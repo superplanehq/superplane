@@ -45,6 +45,10 @@ func (e *cliAuthError) Error() string {
 		return "Complete the SuperPlane owner setup in the browser, then try again"
 	case "sign_in_required":
 		return "The CLI session is no longer valid. Run superplane auth login again"
+	case "organization_unavailable":
+		return "your account is not a member of that organization. Join it in the browser, then try again"
+	case "sso_required":
+		return "this organization requires SSO. Sign in through the organization in your browser, then try again"
 	default:
 		return fmt.Sprintf("SuperPlane could not complete the CLI authentication request (HTTP %d)", e.status)
 	}
@@ -152,26 +156,19 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 		return fmt.Errorf("SuperPlane returned an invalid CLI session")
 	}
 
-	if grant.OrganizationID == nil || *grant.OrganizationID == uuid.Nil {
-		return fmt.Errorf("join an organization in the browser, then run superplane auth login again")
-	}
-	if grant.UserID == uuid.Nil {
-		return fmt.Errorf("SuperPlane returned an invalid CLI session")
-	}
-
+	// Sign-in does not select an organization. A command resolves one when
+	// it needs it.
 	selected := ConfigContext{
-		URL:              client.baseURL,
-		Organization:     grant.Organization,
-		OrganizationID:   grant.OrganizationID.String(),
-		OrganizationSlug: grant.OrganizationSlug,
-		Email:            grant.Email,
-		CredentialKind:   deviceCredential,
+		URL:            client.baseURL,
+		Email:          grant.Email,
+		CredentialKind: deviceCredential,
 	}
 	if err := saveCredentialContext(ctx, selected, grant.AccessToken, cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	saved = true
-	printSignedIn(out, grant.Email, grant.Organization)
+	printSignedIn(out, grant.Email, "")
+	fmt.Fprintln(out, "  Run superplane context ORGANIZATION to choose an organization.")
 	return nil
 }
 
@@ -300,6 +297,10 @@ func printSignedIn(out io.Writer, email, organization string) {
 }
 
 func (client *cliAuthClient) request(ctx context.Context, method, path, token string, payload, result any) error {
+	return client.requestWithHeaders(ctx, method, path, token, nil, payload, result)
+}
+
+func (client *cliAuthClient) requestWithHeaders(ctx context.Context, method, path, token string, headers map[string]string, payload, result any) error {
 	var body io.Reader
 	if payload != nil {
 		request, err := json.Marshal(payload)
@@ -317,6 +318,9 @@ func (client *cliAuthClient) request(ctx context.Context, method, path, token st
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for name, value := range headers {
+		req.Header.Set(name, value)
 	}
 
 	response, err := client.http.Do(req)

@@ -5,13 +5,12 @@ import { CLIAuthorize } from "./CLIAuthorize";
 
 const url = "/account/cli/authorize/:requestId";
 
-function approval(organizations: { id: string; name: string; slug: string }[], state = "pending") {
+function approval(state = "pending") {
   const view = {
     account_id: "account-1",
     email: "dev@example.com",
     requested_at: "2026-12-15T10:30:00Z",
     state,
-    organizations,
   };
   return [
     http.get(url, () => HttpResponse.json(view)),
@@ -51,26 +50,11 @@ export const Loading: Story = {
   },
 };
 
-export const NoOrganizations: Story = { parameters: { msw: { handlers: approval([]) } } };
+export const Pending: Story = { parameters: { msw: { handlers: approval() } } };
 
-export const OneOrganization: Story = {
-  parameters: { msw: { handlers: approval([{ id: "org-1", name: "Acme", slug: "acme" }]) } },
-};
+export const Approved: Story = { parameters: { msw: { handlers: approval("approved") } } };
 
-export const SeveralOrganizations: Story = {
-  parameters: {
-    msw: {
-      handlers: approval([
-        { id: "org-1", name: "Acme", slug: "acme" },
-        { id: "org-2", name: "Acme", slug: "acme-ops" },
-      ]),
-    },
-  },
-};
-
-export const Approved: Story = { parameters: { msw: { handlers: approval([], "approved") } } };
-
-export const Closed: Story = { parameters: { msw: { handlers: approval([], "denied") } } };
+export const Closed: Story = { parameters: { msw: { handlers: approval("denied") } } };
 
 export const Expired: Story = {
   parameters: {

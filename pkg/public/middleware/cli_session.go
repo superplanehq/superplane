@@ -25,11 +25,16 @@ func IsCLISession(ctx context.Context) bool {
 	return isCLI
 }
 
-type CLIIdentity struct {
-	Account      *models.Account
+// CLIAccountSession is a live account session. It carries no organization.
+type CLIAccountSession struct {
+	Account *models.Account
+	Session *models.CLIDeviceSession
+}
+
+// CLIMembership is the membership that a request targets.
+type CLIMembership struct {
 	User         *models.User
 	Organization *models.Organization
-	Session      *models.CLIDeviceSession
 }
 
 func BearerCLISessionHash(r *http.Request) (string, error) {
@@ -40,8 +45,9 @@ func BearerCLISessionHash(r *http.Request) (string, error) {
 	return crypto.HashToken(token), nil
 }
 
-// AuthenticateCLISession authenticates an account scoped to its approved membership.
-func AuthenticateCLISession(r *http.Request, checker OrganizationSSOChecker) (*CLIIdentity, error) {
+// AuthenticateCLISession authenticates the account session. It does not
+// check any organization membership.
+func AuthenticateCLISession(r *http.Request) (*CLIAccountSession, error) {
 	hash, err := BearerCLISessionHash(r)
 	if err != nil {
 		return nil, err
@@ -62,7 +68,7 @@ func AuthenticateCLISession(r *http.Request, checker OrganizationSSOChecker) (*C
 		return nil, ErrCLISessionUnauthorized
 	}
 
-	identity, err := ResolveCLIIdentity(ctx, db, session, checker)
+	account, err := ResolveCLIAccount(db, session)
 	if err != nil {
 		return nil, err
 	}
@@ -76,13 +82,13 @@ func AuthenticateCLISession(r *http.Request, checker OrganizationSSOChecker) (*C
 			return nil, err
 		}
 	}
-	return identity, nil
+	return &CLIAccountSession{Account: account, Session: session}, nil
 }
 
-// ResolveCLIIdentity checks live account, membership and SSO policy on
-// redemption and on each later authenticated request.
-func ResolveCLIIdentity(ctx context.Context, tx *gorm.DB, session *models.CLIDeviceSession, checker OrganizationSSOChecker) (*CLIIdentity, error) {
-	if session.AccountID == nil || session.OrganizationID == nil || session.UserID == nil {
+// ResolveCLIAccount checks the live account state on redemption and on each
+// later authenticated request.
+func ResolveCLIAccount(tx *gorm.DB, session *models.CLIDeviceSession) (*models.Account, error) {
+	if session.AccountID == nil {
 		return nil, ErrCLISessionUnauthorized
 	}
 	account, err := models.FindActiveAccount(tx, *session.AccountID)
@@ -95,17 +101,23 @@ func ResolveCLIIdentity(ctx context.Context, tx *gorm.DB, session *models.CLIDev
 	if session.PasswordVersion != account.PasswordVersion() {
 		return nil, ErrCLISessionUnauthorized
 	}
+	return account, nil
+}
 
-	user, err := models.FindActiveHumanUserByAccountAndOrganization(tx, *session.OrganizationID, account.ID)
-	if err != nil {
-		return nil, err
+// ResolveCLIMembership resolves the account's current membership in the
+// organization that a request targets, then enforces SSO. It never falls back
+// to another organization.
+func ResolveCLIMembership(ctx context.Context, tx *gorm.DB, account *models.Account, session *models.CLIDeviceSession, organizationRef string, checker OrganizationSSOChecker) (*CLIMembership, error) {
+	if organizationRef == "" {
+		return nil, errors.New(OrganizationNotFoundError)
 	}
-	if *session.UserID != user.ID {
-		return nil, ErrCLISessionUnauthorized
-	}
-	organization, err := models.FindOrganizationByIDInTransaction(tx, session.OrganizationID.String())
+	organization, err := models.FindOrganizationByIDOrSlug(tx, organizationRef)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(OrganizationNotFoundError)
+	}
+	user, err := models.FindActiveHumanUserByAccountAndOrganization(tx, organization.ID, account.ID)
+	if err != nil {
+		return nil, errors.New(OrganizationNotFoundError)
 	}
 	if checker != nil {
 		required, err := checker.CheckOrganizationAccess(ctx, user, enterprise.SSOAccessSession{
@@ -119,7 +131,24 @@ func ResolveCLIIdentity(ctx context.Context, tx *gorm.DB, session *models.CLIDev
 			return nil, &ssoRequiredError{StartURL: required.StartURL}
 		}
 	}
-	return &CLIIdentity{Account: account, User: user, Organization: organization, Session: session}, nil
+	return &CLIMembership{User: user, Organization: organization}, nil
+}
+
+// FindCLIOrganizationRef returns the organization the request targets.
+func FindCLIOrganizationRef(r *http.Request) string {
+	return findOrganizationID(r)
+}
+
+func IsCLIOrganizationUnavailable(err error) bool {
+	return err != nil && err.Error() == OrganizationNotFoundError
+}
+
+func IsCLISSORequired(err error) (string, bool) {
+	var required *ssoRequiredError
+	if errors.As(err, &required) {
+		return required.StartURL, true
+	}
+	return "", false
 }
 
 func IsCLISessionRejection(err error) bool {

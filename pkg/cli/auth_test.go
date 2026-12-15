@@ -148,7 +148,7 @@ func TestWaitForApprovalContextDone(t *testing.T) {
 	require.Equal(t, cliauth.Expired, rejection.code)
 }
 
-func TestBrowserLoginRejectsSessionWithoutOrganization(t *testing.T) {
+func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	setupViper(t)
 	keyring.MockInit()
 	t.Cleanup(keyring.MockRestore)
@@ -178,11 +178,21 @@ func TestBrowserLoginRejectsSessionWithoutOrganization(t *testing.T) {
 	require.NoError(t, err)
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
-	cmd.SetOut(&bytes.Buffer{})
+	var output bytes.Buffer
+	cmd.SetOut(&output)
 
-	require.Error(t, loginWithBrowser(cmd, client, true))
-	require.Empty(t, GetContexts())
-	require.True(t, cancelled.Load())
+	require.NoError(t, loginWithBrowser(cmd, client, true))
+	require.False(t, cancelled.Load())
+	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
+	contexts := GetContexts()
+	require.Len(t, contexts, 1)
+	require.Equal(t, deviceCredential, contexts[0].credentialType())
+	require.Empty(t, contexts[0].OrganizationID)
+	require.Equal(t, "user@example.com", contexts[0].Email)
+
+	// Commands that need an organization explain how to choose one.
+	require.ErrorContains(t, requireOrganizationTarget(), "superplane context ORGANIZATION")
+	require.Empty(t, deviceOrganizationID())
 }
 
 func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
@@ -223,26 +233,72 @@ func TestLogoutOfflineRequiresLocalFlag(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-func TestWhoamiUsesOrganizationMembershipIdentity(t *testing.T) {
-	setupViper(t)
-
-	memberID, orgID, accountID := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func cliSessionServer(t *testing.T, accountID, memberID, orgID string, headers chan<- string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != cliauth.SessionPath {
 			http.NotFound(w, r)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"account_id": accountID, "user_id": memberID, "email": "user@example.com",
-			"organization_id": orgID, "organization": "Example Team", "organization_slug": "example",
-		})
+		session := map[string]string{"account_id": accountID, "email": "user@example.com"}
+		if header := r.Header.Get(organizationHeader); header != "" {
+			if header != orgID && header != "example" {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(cliauth.Error{Code: "organization_unavailable"})
+				return
+			}
+			session["user_id"], session["organization_id"] = memberID, orgID
+			session["organization"], session["organization_slug"] = "Example Team", "example"
+		}
+		if headers != nil {
+			headers <- r.Header.Get(organizationHeader)
+		}
+		_ = json.NewEncoder(w).Encode(session)
 	}))
-	defer server.Close()
-	selected := ConfigContext{URL: server.URL, CredentialID: uuid.NewString(), CredentialKind: deviceCredential, CredentialInFile: true}
+}
+
+func saveDeviceContextForTest(t *testing.T, selected ConfigContext) {
+	t.Helper()
+	selected.CredentialID, selected.CredentialKind, selected.CredentialInFile = uuid.NewString(), deviceCredential, true
 	require.NoError(t, writeCredentialFile(selected.CredentialID, cliauth.CredentialPrefix+strings.Repeat("x", 43)))
 	require.NoError(t, SaveContexts([]ConfigContext{selected}))
 	_, err := saveCurrent(selected)
 	require.NoError(t, err)
+}
+
+func TestWhoamiShowsAccountWithoutOrganization(t *testing.T) {
+	setupViper(t)
+	t.Setenv(EnvURL, "")
+	t.Setenv(EnvToken, "")
+
+	accountID := uuid.NewString()
+	headers := make(chan string, 1)
+	server := cliSessionServer(t, accountID, uuid.NewString(), uuid.NewString(), headers)
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com"})
+
+	var output bytes.Buffer
+	renderer, err := core.NewRenderer("json", &output)
+	require.NoError(t, err)
+	require.NoError(t, (&whoamiCommand{}).Execute(core.CommandContext{Context: t.Context(), Renderer: renderer}))
+	var identity map[string]string
+	require.NoError(t, json.Unmarshal(output.Bytes(), &identity))
+	require.Equal(t, accountID, identity["id"])
+	require.Equal(t, "user@example.com", identity["email"])
+	require.NotContains(t, identity, "organizationId")
+	require.Empty(t, <-headers)
+}
+
+func TestWhoamiUsesSelectedOrganizationMembership(t *testing.T) {
+	setupViper(t)
+	t.Setenv(EnvURL, "")
+	t.Setenv(EnvToken, "")
+
+	memberID, orgID := uuid.NewString(), uuid.NewString()
+	headers := make(chan string, 1)
+	server := cliSessionServer(t, uuid.NewString(), memberID, orgID, headers)
+	defer server.Close()
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", OrganizationID: orgID})
 
 	var output bytes.Buffer
 	renderer, err := core.NewRenderer("json", &output)
@@ -253,11 +309,36 @@ func TestWhoamiUsesOrganizationMembershipIdentity(t *testing.T) {
 	require.Equal(t, memberID, identity["id"])
 	require.Equal(t, "Example Team", identity["organizationName"])
 	require.Equal(t, "example", identity["organizationSlug"])
-	current, ok := GetCurrentContext()
+	require.Equal(t, orgID, <-headers)
+}
+
+func TestContextSelectsNewlyJoinedOrganizationWithSavedCredential(t *testing.T) {
+	setupViper(t)
+	t.Setenv(EnvURL, "")
+	t.Setenv(EnvToken, "")
+
+	orgID := uuid.NewString()
+	server := cliSessionServer(t, uuid.NewString(), uuid.NewString(), orgID, nil)
+	defer server.Close()
+	app := "old-app"
+	saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com", App: &app})
+	before, ok := GetCurrentContext()
 	require.True(t, ok)
-	require.Equal(t, "user@example.com", current.Email)
-	require.Equal(t, "Example Team", current.Organization)
-	require.Equal(t, "example", current.OrganizationSlug)
+
+	_, handled, err := selectDeviceOrganization(t.Context(), "other", "")
+	require.True(t, handled)
+	require.Error(t, err)
+
+	selected, handled, err := selectDeviceOrganization(t.Context(), "example", "")
+	require.True(t, handled)
+	require.NoError(t, err)
+	require.Equal(t, orgID, selected.OrganizationID)
+	require.Equal(t, "Example Team", selected.Organization)
+	require.Equal(t, before.CredentialID, selected.CredentialID)
+	require.Nil(t, selected.App)
+	require.NoError(t, requireOrganizationTarget())
+	require.Equal(t, orgID, deviceOrganizationID())
+	require.Len(t, GetContexts(), 1)
 }
 
 func TestConnectRejectsBrowserCredentialBeforeNetworkRequest(t *testing.T) {

@@ -1,26 +1,21 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "react-router";
+import { useParams } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatAbsolute } from "@/lib/datetime";
 import { LoginLayout } from "./LoginLayout";
-import "./CLIAuthorize.css";
-
-type OrganizationChoice = { id: string; name: string; slug: string };
 
 type Approval = {
   account_id: string;
   email: string;
   requested_at: string;
   state: "pending" | "approved" | "denied" | "cancelled" | "redeemed" | "revoked";
-  organizations: OrganizationChoice[] | null;
 };
 
 type Decision = { account_id: string } & (
-  | { decision: "approve"; organization_id: string; user_code: string }
+  | { decision: "approve"; user_code: string }
   | { decision: "deny" }
 );
 
@@ -47,16 +42,11 @@ async function fetchApproval(requestId: string, signal?: AbortSignal, decision?:
 }
 
 function isClosedRequest(error: Error | null): boolean {
-  return (
-    error instanceof ApprovalError && ["expired_token", "request_closed", "new_request_required"].includes(error.code)
-  );
+  return error instanceof ApprovalError && ["expired_token", "request_closed"].includes(error.code);
 }
 
 function requiresFreshApproval(error: Error): boolean {
-  return (
-    error instanceof ApprovalError &&
-    ["account_changed", "organization_required", "organization_unavailable"].includes(error.code)
-  );
+  return error instanceof ApprovalError && error.code === "account_changed";
 }
 
 function approvalErrorMessage(error: Error | null): string {
@@ -64,9 +54,6 @@ function approvalErrorMessage(error: Error | null): string {
     switch (error.code) {
       case "account_changed":
         return "Your account changed. Check the account and enter your terminal code again.";
-      case "organization_required":
-      case "organization_unavailable":
-        return "Select an organization that you can access.";
       case "invalid_user_code":
         return "The code did not match. Check your terminal and try again.";
       case "support_session":
@@ -135,45 +122,6 @@ function CLIApproval({ requestId }: { requestId: string }) {
   );
 }
 
-function organizationLabel(organization: OrganizationChoice) {
-  return `${organization.name} (${organization.slug})`;
-}
-
-function CLIOrganizationSelect({
-  organizations,
-  value,
-  disabled,
-  onChange,
-}: {
-  organizations: OrganizationChoice[];
-  value: string;
-  disabled: boolean;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <Label htmlFor="cli-organization" className="text-muted-foreground dark:text-muted-foreground">
-        Organization
-      </Label>
-      <Select value={value} onValueChange={onChange} disabled={disabled}>
-        <SelectTrigger
-          id="cli-organization"
-          className="cli-organization-trigger min-h-11 w-full border-border bg-card px-3 text-left text-inherit whitespace-normal focus-visible:ring-0 data-[size=default]:h-auto dark:border-border dark:bg-card dark:text-inherit"
-        >
-          <SelectValue placeholder="Select an organization" />
-        </SelectTrigger>
-        <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
-          {organizations.map((organization) => (
-            <SelectItem key={organization.id} value={organization.id} className="wrap-anywhere">
-              {organizationLabel(organization)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
-
 type ApprovalFormProps = {
   approval: Approval;
   error: string | null;
@@ -182,36 +130,22 @@ type ApprovalFormProps = {
 };
 
 function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFormProps) {
-  const [organizationId, setOrganizationId] = useState("");
   const [terminalCode, setTerminalCode] = useState("");
-  const organizations = approval.organizations ?? [];
-  const onlyOrganization = organizations.length === 1 ? organizations[0] : undefined;
-  const selected = onlyOrganization ?? organizations.find((organization) => organization.id === organizationId);
-  const hasOrganizations = organizations.length > 0;
   const userCode = terminalCode.trim();
-  const canApprove = !isPending && selected !== undefined && userCode !== "";
+  const canApprove = !isPending && userCode !== "";
 
   const approve = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canApprove) {
       return;
     }
-    onDecision({
-      decision: "approve",
-      account_id: approval.account_id,
-      organization_id: selected.id,
-      user_code: userCode,
-    });
+    onDecision({ decision: "approve", account_id: approval.account_id, user_code: userCode });
   };
 
   return (
     <LoginLayout
-      heading={hasOrganizations ? "Approve CLI sign-in" : "CLI sign-in"}
-      subheading={
-        hasOrganizations
-          ? "Approve only a sign-in request you started in your terminal."
-          : "You need an organization to sign in to the CLI."
-      }
+      heading="Approve CLI sign-in"
+      subheading="Approve only a sign-in request you started in your terminal."
     >
       <form className="space-y-5" onSubmit={approve}>
         <dl className="space-y-4 text-sm">
@@ -225,52 +159,27 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
               <time dateTime={approval.requested_at}>{formatAbsolute(approval.requested_at)}</time>
             </dd>
           </div>
-          {onlyOrganization && (
-            <div className="space-y-1">
-              <dt className="font-mono text-xs font-medium text-muted-foreground">Organization</dt>
-              <dd className="wrap-anywhere font-medium">{organizationLabel(onlyOrganization)}</dd>
-            </div>
-          )}
         </dl>
 
-        {organizations.length > 1 && (
-          <CLIOrganizationSelect
-            organizations={organizations}
-            value={selected?.id ?? ""}
+        <div className="space-y-2">
+          <Label htmlFor="cli-terminal-code" className="text-muted-foreground dark:text-muted-foreground">
+            Terminal code
+          </Label>
+          <Input
+            id="cli-terminal-code"
+            autoCapitalize="characters"
+            autoComplete="off"
+            spellCheck={false}
+            value={terminalCode}
+            onChange={(event) => setTerminalCode(event.target.value)}
             disabled={isPending}
-            onChange={setOrganizationId}
           />
-        )}
-
-        {hasOrganizations ? (
-          <>
-            <div className="space-y-2">
-              <Label htmlFor="cli-terminal-code" className="text-muted-foreground dark:text-muted-foreground">
-                Terminal code
-              </Label>
-              <Input
-                id="cli-terminal-code"
-                autoCapitalize="characters"
-                autoComplete="off"
-                spellCheck={false}
-                value={terminalCode}
-                onChange={(event) => setTerminalCode(event.target.value)}
-                disabled={isPending}
-              />
-            </div>
-            <p id="cli-approval-permissions" className="text-sm text-muted-foreground">
-              The CLI can use your permissions in the selected organization.
-            </p>
-          </>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            <Link to="/onboarding" className="underline underline-offset-2">
-              Create an organization
-            </Link>{" "}
-            in your browser or ask an organization admin for an invitation. Then run <code>superplane auth login</code>{" "}
-            again.
-          </p>
-        )}
+        </div>
+        <p id="cli-approval-permissions" className="text-sm text-muted-foreground">
+          The terminal can use this account&apos;s current and future organization memberships while the session remains
+          valid. Organization permissions and SSO still apply to each request. You do not need an organization to sign
+          in.
+        </p>
 
         {error && (
           <p role="alert" className="text-sm text-destructive">
@@ -288,16 +197,14 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           >
             Deny sign-in
           </Button>
-          {hasOrganizations && (
-            <Button
-              type="submit"
-              className="h-11 flex-1 px-2"
-              aria-describedby="cli-approval-permissions"
-              disabled={!canApprove}
-            >
-              Approve sign-in
-            </Button>
-          )}
+          <Button
+            type="submit"
+            className="h-11 flex-1 px-2"
+            aria-describedby="cli-approval-permissions"
+            disabled={!canApprove}
+          >
+            Approve sign-in
+          </Button>
         </div>
       </form>
     </LoginLayout>

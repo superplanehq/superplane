@@ -39,7 +39,16 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 
 	selected, err := SwitchContextByOrganization(ctx.Args[0], urlFlag)
 	if err != nil {
-		return err
+		// A newly joined organization has no saved context yet. A browser
+		// sign-in can target it with the same credential.
+		joined, handled, joinErr := selectDeviceOrganization(ctx.Context, ctx.Args[0], urlFlag)
+		if !handled {
+			return err
+		}
+		if joinErr != nil {
+			return joinErr
+		}
+		selected = joined
 	}
 	return renderContextOutput(ctx, *selected)
 }

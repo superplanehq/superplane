@@ -30,8 +30,6 @@ type CLIDeviceSession struct {
 	ExpiresAt          time.Time
 	FailedCodeAttempts int
 	AccountID          *uuid.UUID
-	UserID             *uuid.UUID
-	OrganizationID     *uuid.UUID
 	PasswordVersion    string
 	SSO                string
 	TokenHash          *string
@@ -45,8 +43,7 @@ func (CLIDeviceSession) TableName() string { return "cli_device_sessions" }
 // the limit also applies across API replicas.
 func CreateCLIDeviceSession(db *gorm.DB, session *CLIDeviceSession, lifetime time.Duration, limit int) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		// Use the same database clock that records membership activation.
-		var now time.Time
+				var now time.Time
 		err := tx.Raw("SELECT clock_timestamp() FROM pg_advisory_xact_lock(hashtextextended(?, 0))", "cli-device:"+session.StartedFrom).
 			Row().Scan(&now)
 		if err != nil {
@@ -113,45 +110,4 @@ func DeleteExpiredCLIDeviceSessions(tx *gorm.DB, now time.Time, limit int) (int6
 		Order("COALESCE(session_expires_at, expires_at), id").Limit(limit)
 	result := tx.Where("id IN (?)", expired).Delete(&CLIDeviceSession{})
 	return result.RowsAffected, result.Error
-}
-
-func LockCLIApprovalMembership(tx *gorm.DB, organizationID, accountID uuid.UUID) (*User, error) {
-	// Bind an active organization before its membership. This also prevents
-	// the session's foreign key check from waiting on a later lock.
-	if _, err := FindOrganizationByIDInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID.String()); err != nil {
-		return nil, err
-	}
-	return FindActiveHumanUserByAccountAndOrganization(tx.Clauses(clause.Locking{Strength: "UPDATE"}), organizationID, accountID)
-}
-
-func ListCLIOrganizationsForAccount(tx *gorm.DB, accountID uuid.UUID) ([]Organization, error) {
-	var organizations []Organization
-	err := cliOrganizationsForAccount(tx, accountID, nil).Order("name, id").Find(&organizations).Error
-	return organizations, err
-}
-
-// HasCLIOrganizationBefore reports whether a current membership was active
-// when the CLI request started.
-func HasCLIOrganizationBefore(tx *gorm.DB, accountID uuid.UUID, requestedAt time.Time) (bool, error) {
-	query := cliOrganizationsForAccount(tx, accountID, &requestedAt).Select("1").Limit(1)
-	var exists bool
-	err := tx.Raw("SELECT EXISTS (?)", query).Scan(&exists).Error
-	return exists, err
-}
-
-func cliOrganizationsForAccount(tx *gorm.DB, accountID uuid.UUID, requestedAt *time.Time) *gorm.DB {
-	memberships := tx.Model(&User{}).Select("organization_id").
-		Where("account_id = ? AND type = ?", accountID, UserTypeHuman)
-	if requestedAt != nil {
-		// Existing memberships predate membership_started_at. Their original
-		// creation time remains the fallback until the next restoration.
-		memberships = memberships.Where("COALESCE(membership_started_at, created_at AT TIME ZONE 'UTC', '-infinity'::timestamptz) <= ?", *requestedAt)
-	}
-	return tx.Model(&Organization{}).Where("id IN (?)", memberships)
-}
-
-func revokeCLIDeviceSessionsForMember(tx *gorm.DB, userID uuid.UUID) error {
-	return tx.Model(&CLIDeviceSession{}).
-		Where("user_id = ? AND state IN ?", userID, []string{CLIDeviceApproved, CLIDeviceRedeemed}).
-		Update("state", CLIDeviceRevoked).Error
 }

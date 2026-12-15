@@ -29,7 +29,9 @@ func TestCLICredentialGatewayPolicy(t *testing.T) {
 
 	orgPath := "/api/v1/organizations/" + r.Organization.ID.String()
 	request := func(method, path, body string) *httptest.ResponseRecorder {
-		return execRequest(server, requestParams{method: method, path: path, authToken: token, body: []byte(body), contentType: "application/json"})
+		return execRequest(server, requestParams{method: method, path: path, authToken: token, body: []byte(body), contentType: "application/json",
+			headers: map[string]string{"X-Organization-Id": r.Organization.ID.String()},
+		})
 	}
 	for _, path := range []string{
 		"/api/v1/me/token",
@@ -106,8 +108,7 @@ func newAuthenticatedCLICredential(t *testing.T, r *support.ResourceRegistry) st
 	require.NoError(t, database.DB(t.Context()).Create(&models.CLIDeviceSession{
 		ID: uuid.New(), DeviceHash: crypto.HashToken(uuid.NewString()), State: models.CLIDeviceRedeemed,
 		UserCode: "ABCD-EFGH", StartedFrom: "192.0.2.5", CreatedAt: now, ExpiresAt: expires,
-		AccountID: &r.Account.ID, UserID: &r.User,
-		OrganizationID: &r.Organization.ID, PasswordVersion: r.Account.PasswordVersion(),
+		AccountID: &r.Account.ID, PasswordVersion: r.Account.PasswordVersion(),
 		TokenHash: new(crypto.HashToken(token)), SessionStartedAt: &now, SessionExpiresAt: &expires,
 	}).Error)
 	return token

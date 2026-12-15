@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,25 +26,26 @@ func (w *whoamiCommand) Execute(ctx core.CommandContext) error {
 		if err != nil {
 			return fmt.Errorf("could not read the local CLI credential: %w", err)
 		}
-		var session cliauth.Session
-		if err := client.request(ctx.Context, http.MethodGet, cliauth.SessionPath, token, nil, &session); err != nil {
+		session, err := describeCLISession(ctx.Context, client, token, selected.OrganizationID)
+		var rejection *cliAuthError
+		if errors.As(err, &rejection) && rejection.code == "organization_unavailable" {
+			// The account is still signed in after its membership ends.
+			fmt.Fprintf(ctx.Cmd.ErrOrStderr(), "Warning: your account is no longer a member of the selected organization.\n")
+			session, err = describeCLISession(ctx.Context, client, token, "")
+		}
+		if err != nil {
 			return err
 		}
-		if session.OrganizationID == nil || *session.OrganizationID == uuid.Nil || session.UserID == uuid.Nil {
+		if session.AccountID == uuid.Nil || session.Email == "" {
 			return fmt.Errorf("SuperPlane returned an invalid CLI session")
 		}
-		orgID := session.OrganizationID.String()
-		if selected.OrganizationID != orgID || selected.Organization != session.Organization ||
-			selected.OrganizationSlug != session.OrganizationSlug || selected.Email != session.Email {
-			selected.OrganizationID = orgID
-			selected.Organization = session.Organization
-			selected.OrganizationSlug = session.OrganizationSlug
-			selected.Email = session.Email
-			if err := updateCLIIdentity(ctx.Context, selected); err != nil {
-				return err
-			}
+		var id, orgID string
+		if session.UserID != nil && session.OrganizationID != nil {
+			id, orgID = session.UserID.String(), session.OrganizationID.String()
+		} else {
+			id = session.AccountID.String()
 		}
-		return renderCLIIdentity(ctx, session.UserID.String(), session.Email, orgID, session.Organization, session.OrganizationSlug)
+		return renderCLIIdentity(ctx, id, session.Email, orgID, session.Organization, session.OrganizationSlug)
 	}
 
 	response, _, err := ctx.API.MeAPI.MeMe(ctx.Context).Execute()
@@ -63,6 +66,18 @@ func (w *whoamiCommand) Execute(ctx core.CommandContext) error {
 		}
 	}
 	return renderCLIIdentity(ctx, response.User.GetId(), response.User.GetEmail(), orgID, organizationLabel, organizationSlug)
+}
+
+// describeCLISession asks the server who owns the credential. With an
+// organization, the server also checks the account's current membership.
+func describeCLISession(ctx context.Context, client *cliAuthClient, token, organization string) (cliauth.Session, error) {
+	var session cliauth.Session
+	var headers map[string]string
+	if organization != "" {
+		headers = map[string]string{organizationHeader: organization}
+	}
+	err := client.requestWithHeaders(ctx, http.MethodGet, cliauth.SessionPath, token, headers, nil, &session)
+	return session, err
 }
 
 func renderCLIIdentity(ctx core.CommandContext, id, email, orgID, orgName, orgSlug string) error {
@@ -100,6 +115,6 @@ var whoamiCmd = &cobra.Command{
 }
 
 func init() {
-	core.Bind(whoamiCmd, &whoamiCommand{}, defaultBindOptions())
+	core.Bind(whoamiCmd, &whoamiCommand{}, identityBindOptions())
 	RootCmd.AddCommand(whoamiCmd)
 }

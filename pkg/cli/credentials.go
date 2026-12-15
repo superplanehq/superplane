@@ -89,6 +89,11 @@ func updateCLIIdentity(ctx context.Context, identity ConfigContext) error {
 		contexts := readContexts(config)
 		for i := range contexts {
 			if ContextSelector(contexts[i]) == ContextSelector(identity) {
+				if contexts[i].OrganizationID != identity.OrganizationID {
+					// Saved app and workspace choices belong to the previous organization.
+					contexts[i].App, contexts[i].Canvas = nil, nil
+					contexts[i].Workspace, contexts[i].Factory = nil, nil
+				}
 				contexts[i].OrganizationID = identity.OrganizationID
 				contexts[i].Organization = identity.Organization
 				contexts[i].OrganizationSlug = identity.OrganizationSlug

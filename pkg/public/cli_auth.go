@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -19,7 +18,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"gorm.io/gorm"
@@ -32,25 +30,17 @@ const (
 	cliUserCodeAttempts = 5
 )
 
-type cliOrganizationChoice struct {
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name"`
-	Slug string    `json:"slug"`
-}
-
 type cliApprovalView struct {
-	AccountID     uuid.UUID               `json:"account_id"`
-	RequestedAt   time.Time               `json:"requested_at"`
-	State         string                  `json:"state"`
-	Email         string                  `json:"email"`
-	Organizations []cliOrganizationChoice `json:"organizations"`
+	AccountID   uuid.UUID `json:"account_id"`
+	RequestedAt time.Time `json:"requested_at"`
+	State       string    `json:"state"`
+	Email       string    `json:"email"`
 }
 
 type cliApprovalDecision struct {
-	Decision       string     `json:"decision"`
-	AccountID      uuid.UUID  `json:"account_id"`
-	UserCode       string     `json:"user_code"`
-	OrganizationID *uuid.UUID `json:"organization_id"`
+	Decision  string    `json:"decision"`
+	AccountID uuid.UUID `json:"account_id"`
+	UserCode  string    `json:"user_code"`
 }
 
 type cliRequestError struct {
@@ -140,9 +130,9 @@ func (s *Server) pollCLIDevice(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 
-		// Read the active membership without another row lock. Removal takes
-		// the member lock first and revokes this session before it commits.
-		identity, err := middleware.ResolveCLIIdentity(ctx, tx, session, s.sso)
+		// Redemption checks only the account. Organization access is checked
+		// on each organization request.
+		account, err := middleware.ResolveCLIAccount(tx, session)
 		if middleware.IsCLISessionRejection(err) {
 			return cliError(http.StatusBadRequest, cliauth.AccessDenied)
 		}
@@ -164,7 +154,7 @@ func (s *Server) pollCLIDevice(w http.ResponseWriter, r *http.Request) {
 		session.State = models.CLIDeviceRedeemed
 		session.TokenHash = &tokenHash
 		session.SessionExpiresAt = &expiresAt
-		grant = cliauth.TokenGrant{AccessToken: token, Session: describeCLIIdentity(identity)}
+		grant = cliauth.TokenGrant{AccessToken: token, Session: describeCLIAccount(account)}
 		return session.Save(tx)
 	})
 	if err != nil {
@@ -292,30 +282,12 @@ func loadCLIApprovalView(db *gorm.DB, account *models.Account, id uuid.UUID) (*c
 		return nil, cliError(http.StatusNotFound, cliauth.Expired)
 	}
 
-	view := &cliApprovalView{
-		AccountID:     account.ID,
-		RequestedAt:   session.CreatedAt,
-		State:         session.State,
-		Email:         account.Email,
-		Organizations: []cliOrganizationChoice{},
-	}
-	if session.State != models.CLIDevicePending {
-		return view, nil
-	}
-	organizations, err := models.ListCLIOrganizationsForAccount(db, account.ID)
-	if err != nil {
-		return nil, err
-	}
-	if len(organizations) == 0 {
-		return view, nil
-	}
-	if err := requireCLIOrganizationBefore(db, account.ID, session.CreatedAt); err != nil {
-		return nil, err
-	}
-	for _, organization := range organizations {
-		view.Organizations = append(view.Organizations, cliOrganizationChoice{ID: organization.ID, Name: organization.Name, Slug: organization.Slug})
-	}
-	return view, nil
+	return &cliApprovalView{
+		AccountID:   account.ID,
+		RequestedAt: session.CreatedAt,
+		State:       session.State,
+		Email:       account.Email,
+	}, nil
 }
 
 // decideCLIDevice returns a separate code rejection so that the request can
@@ -336,18 +308,6 @@ func (s *Server) decideCLIDevice(r *http.Request, tx *gorm.DB, account *models.A
 	}
 	if current.IsBlocked() || current.PasswordVersion() != account.PasswordVersion() {
 		return nil, cliError(http.StatusUnauthorized, "sign_in_required")
-	}
-
-	// Membership removal can lock the organization, then the member, then
-	// the device sessions. Use the same order before approving a request.
-	var member *models.User
-	if decision.Decision == "approve" && decision.OrganizationID != nil {
-		member, err = models.LockCLIApprovalMembership(tx, *decision.OrganizationID, current.ID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			member = nil
-		} else if err != nil {
-			return nil, err
-		}
 	}
 
 	session, err := models.LockCLIDeviceSession(tx, id)
@@ -379,63 +339,20 @@ func (s *Server) decideCLIDevice(r *http.Request, tx *gorm.DB, account *models.A
 		}
 		return cliError(http.StatusBadRequest, "invalid_user_code"), session.Save(tx)
 	}
-	if decision.OrganizationID == nil {
-		return nil, cliError(http.StatusBadRequest, "organization_required")
-	}
-	if member == nil {
-		return nil, cliError(http.StatusForbidden, "organization_unavailable")
-	}
-	if err := requireCLIOrganizationBefore(tx, current.ID, session.CreatedAt); err != nil {
-		return nil, err
-	}
-	if err := s.approveCLIDevice(r, session, current, member); err != nil {
+	if err := s.approveCLIDevice(r, session, current); err != nil {
 		return nil, err
 	}
 	return nil, session.Save(tx)
 }
 
-func requireCLIOrganizationBefore(db *gorm.DB, accountID uuid.UUID, requestedAt time.Time) error {
-	eligible, err := models.HasCLIOrganizationBefore(db, accountID, requestedAt)
-	if err != nil {
-		return err
-	}
-	if !eligible {
-		return cliError(http.StatusConflict, "new_request_required")
-	}
-	return nil
-}
-
-func (s *Server) approveCLIDevice(r *http.Request, session *models.CLIDeviceSession, account *models.Account, member *models.User) error {
+func (s *Server) approveCLIDevice(r *http.Request, session *models.CLIDeviceSession, account *models.Account) error {
 	browser, err := authentication.AccountSessionFromRequest(r, s.jwt)
 	if err != nil || browser.AccountID != account.ID.String() {
 		return cliError(http.StatusUnauthorized, "sign_in_required")
 	}
-	if checker := s.sso; checker != nil {
-		required, err := checker.CheckOrganizationAccess(r.Context(), member, enterprise.SSOAccessSession{
-			AccountID: account.ID,
-			SSO:       browser.SSO,
-		})
-		if err != nil {
-			return err
-		}
-		if required != nil {
-			target, err := url.Parse(required.StartURL)
-			if err != nil {
-				return err
-			}
-			query := target.Query()
-			query.Set("redirect", cliauth.AuthorizePath+session.ID.String())
-			target.RawQuery = query.Encode()
-			failure := cliError(http.StatusUnauthorized, "sso_required")
-			failure.body.StartURL = target.String()
-			return failure
-		}
-	}
 
 	session.AccountID = &account.ID
 	session.PasswordVersion = account.PasswordVersion()
-	session.UserID = &member.ID
-	session.OrganizationID = &member.OrganizationID
 	session.SSO = browser.SSO
 	session.SessionStartedAt = &browser.SessionStart
 	session.State = models.CLIDeviceApproved
@@ -457,7 +374,7 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	identity, err := middleware.AuthenticateCLISession(r, s.sso)
+	accountSession, err := middleware.AuthenticateCLISession(r)
 	if middleware.IsCLISessionRejection(err) {
 		writeCLIError(w, cliError(http.StatusUnauthorized, "sign_in_required"))
 		return
@@ -466,18 +383,35 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, err)
 		return
 	}
-	writeCLIJSON(w, http.StatusOK, describeCLIIdentity(identity))
+	session := describeCLIAccount(accountSession.Account)
+	// An organization is optional. It is checked for the current account
+	// membership on this request.
+	if ref := middleware.FindCLIOrganizationRef(r); ref != "" {
+		membership, err := middleware.ResolveCLIMembership(r.Context(), database.DB(r.Context()), accountSession.Account, accountSession.Session, ref, s.sso)
+		if startURL, ok := middleware.IsCLISSORequired(err); ok {
+			failure := cliError(http.StatusUnauthorized, "sso_required")
+			failure.body.StartURL = startURL
+			writeCLIError(w, failure)
+			return
+		}
+		if middleware.IsCLIOrganizationUnavailable(err) {
+			writeCLIError(w, cliError(http.StatusNotFound, "organization_unavailable"))
+			return
+		}
+		if err != nil {
+			writeCLIError(w, err)
+			return
+		}
+		session.UserID = &membership.User.ID
+		session.OrganizationID = &membership.Organization.ID
+		session.Organization = membership.Organization.Name
+		session.OrganizationSlug = membership.Organization.Slug
+	}
+	writeCLIJSON(w, http.StatusOK, session)
 }
 
-func describeCLIIdentity(identity *middleware.CLIIdentity) cliauth.Session {
-	return cliauth.Session{
-		AccountID:        identity.Account.ID,
-		Email:            identity.Account.Email,
-		UserID:           identity.User.ID,
-		OrganizationID:   &identity.Organization.ID,
-		Organization:     identity.Organization.Name,
-		OrganizationSlug: identity.Organization.Slug,
-	}
+func describeCLIAccount(account *models.Account) cliauth.Session {
+	return cliauth.Session{AccountID: account.ID, Email: account.Email}
 }
 
 func cliRandomSecret() string {

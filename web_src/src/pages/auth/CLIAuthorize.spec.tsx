@@ -5,12 +5,10 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { CLIAuthorize } from "./CLIAuthorize";
 
-const organization = { id: "org-1", name: "Engineering", slug: "engineering" };
 const pendingApproval = {
   account_id: "account-1",
   email: "dev@example.com",
   requested_at: "2026-12-15T10:30:00Z",
-  organizations: [organization],
   state: "pending",
 };
 const terminalCode = "ABCD-EFGH";
@@ -35,7 +33,7 @@ function approvalButton() {
 describe("CLI browser approval", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("requires the terminal code and submits it for the displayed account and organization", async () => {
+  it("requires the terminal code and submits it for the displayed account", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
       Response.json({ ...pendingApproval, state: init?.method === "POST" ? "approved" : "pending" }),
     );
@@ -45,7 +43,6 @@ describe("CLI browser approval", () => {
     const approve = await approvalButton();
     expect(approve).toBeDisabled();
     expect(screen.getByText("dev@example.com")).toBeInTheDocument();
-    expect(screen.getByText(/Engineering \(engineering\)/)).toBeInTheDocument();
 
     const user = userEvent.setup();
     await user.type(screen.getByRole("textbox", { name: "Terminal code" }), ` ${terminalCode} `);
@@ -58,21 +55,20 @@ describe("CLI browser approval", () => {
     expect(JSON.parse(String(decision?.[1]?.body))).toEqual({
       decision: "approve",
       account_id: "account-1",
-      organization_id: "org-1",
       user_code: terminalCode,
     });
   });
 
-  it("offers browser recovery without approval when the account has no organizations", async () => {
+  it("does not require an organization to approve", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json({ ...pendingApproval, organizations: [] })),
+      vi.fn(async () => Response.json(pendingApproval)),
     );
     renderApproval();
 
-    await screen.findByRole("button", { name: "Deny sign-in" });
-    expect(screen.queryByRole("button", { name: "Approve sign-in" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Create an organization" })).toHaveAttribute("href", "/onboarding");
+    expect(await approvalButton()).toBeDisabled();
+    expect(screen.getByText(/current and future organization memberships/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
   });
 
   it("reloads the account after an account change and requires fresh terminal confirmation", async () => {
@@ -94,23 +90,6 @@ describe("CLI browser approval", () => {
     expect(screen.getByRole("textbox", { name: "Terminal code" })).toHaveValue("");
   });
 
-  it("refreshes membership after the selected organization becomes unavailable", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json(pendingApproval))
-      .mockResolvedValueOnce(Response.json({ error: "organization_unavailable" }, { status: 403 }))
-      .mockResolvedValueOnce(Response.json({ ...pendingApproval, organizations: [] }));
-    vi.stubGlobal("fetch", fetchMock);
-    renderApproval();
-
-    const approve = await approvalButton();
-    fireEvent.change(screen.getByRole("textbox", { name: "Terminal code" }), { target: { value: terminalCode } });
-    fireEvent.click(approve);
-
-    expect(await screen.findByRole("link", { name: "Create an organization" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Approve sign-in" })).not.toBeInTheDocument();
-  });
-
   it("lets the user correct an invalid terminal code", async () => {
     const fetchMock = vi
       .fn()
@@ -130,33 +109,6 @@ describe("CLI browser approval", () => {
     fireEvent.click(approve);
     expect(await screen.findByRole("heading", { name: "You are signed in." })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(3);
-  });
-
-  it("requires a fresh terminal request when loading the approval", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json({ error: "new_request_required" }, { status: 409 })),
-    );
-    renderApproval();
-
-    expect(await screen.findByText(/Run superplane auth login again/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
-  });
-
-  it("requires a fresh terminal request if membership changed before approval", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json(pendingApproval))
-      .mockResolvedValueOnce(Response.json({ error: "new_request_required" }, { status: 409 }));
-    vi.stubGlobal("fetch", fetchMock);
-    renderApproval();
-
-    const approve = await approvalButton();
-    fireEvent.change(screen.getByRole("textbox", { name: "Terminal code" }), { target: { value: terminalCode } });
-    fireEvent.click(approve);
-
-    expect(await screen.findByText(/Run superplane auth login again/)).toBeInTheDocument();
-    expect(screen.queryByRole("textbox", { name: "Terminal code" })).not.toBeInTheDocument();
   });
 
   it.each([

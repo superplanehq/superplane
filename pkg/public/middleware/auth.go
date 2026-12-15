@@ -262,6 +262,17 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 						http.Error(w, models.AccountBlockedMessage, http.StatusForbidden)
 						return
 					}
+					if startURL, ok := IsCLISSORequired(err); ok {
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("X-SuperPlane-SSO-Start", startURL)
+						w.WriteHeader(http.StatusUnauthorized)
+						_ = json.NewEncoder(w).Encode(map[string]string{"code": "sso_required", "startUrl": startURL})
+						return
+					}
+					if IsCLIOrganizationUnavailable(err) {
+						http.Error(w, "Not Found", http.StatusNotFound)
+						return
+					}
 					http.Error(w, "Unauthorized", http.StatusUnauthorized)
 					return
 				}
@@ -337,11 +348,16 @@ func authenticateOrganizationBearer(r *http.Request, jwtSigner *jwt.Signer, chec
 		user, claims, err := authenticateUserByToken(r.Context(), r, jwtSigner)
 		return user, claims, false, err
 	}
-	identity, err := AuthenticateCLISession(r, checker)
+	session, err := AuthenticateCLISession(r)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	return identity.User, nil, true, nil
+	// The organization comes from the request. Membership is checked on every call.
+	membership, err := ResolveCLIMembership(r.Context(), database.DB(r.Context()), session.Account, session.Session, findOrganizationID(r), checker)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return membership.User, nil, true, nil
 }
 
 func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jwt.Signer) (*models.User, *jwt.ScopedTokenClaims, error) {

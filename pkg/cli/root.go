@@ -23,6 +23,7 @@ import (
 	tasks "github.com/superplanehq/superplane/pkg/cli/commands/tasks"
 	workspaces "github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
 const (
@@ -107,7 +108,7 @@ func initConfig() {
 
 func defaultBindOptions() core.BindOptions {
 	return core.BindOptions{
-		NewAPIClient:        DefaultClient,
+		NewAPIClient:        organizationClient,
 		DefaultOutputFormat: GetOutputFormat,
 		NewConfigContext: func() core.ConfigContext {
 			if context, ok := GetEnvironmentContext(); ok {
@@ -125,6 +126,22 @@ func defaultBindOptions() core.BindOptions {
 			return NewCurrentContext(context)
 		},
 	}
+}
+
+// identityBindOptions is for commands that can run without an organization.
+func identityBindOptions() core.BindOptions {
+	options := defaultBindOptions()
+	options.NewAPIClient = DefaultClient
+	return options
+}
+
+// organizationClient builds a client for commands that act on an organization.
+func organizationClient() *openapi_client.APIClient {
+	if err := requireOrganizationTarget(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		Exit(1)
+	}
+	return DefaultClient()
 }
 
 // localBindOptions is for commands that never call the API with the saved
