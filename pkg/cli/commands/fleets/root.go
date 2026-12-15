@@ -16,6 +16,7 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 	root.AddCommand(newDescribeCommand(options))
 	root.AddCommand(newCreateCommand(options))
 	root.AddCommand(newUpdateCommand(options))
+	root.AddCommand(newDeleteCommand(options))
 	root.AddCommand(newListTasksCommand(options))
 	return root
 }

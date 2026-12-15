@@ -9,6 +9,7 @@ import {
   fleetLinkClass,
 } from "./fleetStyles";
 import { ChevronLeft } from "lucide-react";
+import { DeleteFleetButton } from "./DeleteFleetButton";
 import { FleetEnabledButton } from "./FleetEnabledButton";
 import { FleetRunners } from "./FleetRunners";
 import { LoadError } from "./LoadError";
@@ -196,6 +197,9 @@ function FleetDetails({
       </div>
       {!record.enabled && (
         <p>This fleet is disabled. New work and runner registration stop. Active work and cleanup remain available.</p>
+      )}
+      {access.canManageRunners && (
+        <DeleteFleetButton organizationId={organizationId} fleetId={fleetId} basePath={basePath} />
       )}
       <FleetSettings
         organizationId={organizationId}

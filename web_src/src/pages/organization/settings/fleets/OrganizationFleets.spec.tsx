@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router";
@@ -141,6 +141,10 @@ beforeEach(() => {
         return json({ fleets, runnerAccessEnabled: accessUnavailable ? undefined : enabled });
       }
       if (url.pathname.endsWith("/fleets/self-hosted")) {
+        if (request.method === "DELETE") {
+          fleets = [];
+          return json({});
+        }
         if (request.method === "PATCH") bodies.push(await request.json());
         return json({ fleet: fleets[0] });
       }
@@ -187,6 +191,15 @@ afterEach(() => {
 });
 
 describe("organization fleet management", () => {
+  it("deletes an enabled fleet after confirmation and returns to the fleet list", async () => {
+    mount("/org-1/fleets/self-hosted");
+    fireEvent.click(await screen.findByRole("button", { name: "Delete fleet" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(requests.some((request) => request.method === "DELETE")).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete fleet" }));
+    expect(await screen.findByText("No organization fleets.")).toBeInTheDocument();
+  });
+
   it("keeps fleets visible when access is unavailable and restores configuration on Retry", async () => {
     accessUnavailable = true;
     mount();

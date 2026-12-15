@@ -57,7 +57,7 @@ export function FleetRunners({ organizationId, fleetId }: { organizationId: stri
                   runners={rows}
                   organizationId={organizationId}
                   fleetId={fleetId}
-                  canTerminate={access.canTerminate}
+                  canTerminate={access.canManageRunners}
                 />
               )}
               <PageControls
