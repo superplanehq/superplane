@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfigurationFieldRenderer } from "@/ui/configurationFieldRenderer";
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { IntegrationInstructions } from "@/ui/IntegrationInstructions";
+import { isTeamsManifestDownload } from "@/lib/browserAction";
 import { hiddenFieldsForHostedJira } from "@/lib/integrations";
 import { configurationWithSetupReturnPath } from "@/lib/integrationSetupReturn";
 import { getIntegrationTypeDisplayName } from "@/lib/integrationDisplayName";
@@ -74,6 +75,36 @@ export interface IntegrationCreateDialogProps {
 
 const NO_EXISTING_NAMES: Set<string> = new Set();
 const NO_HIDDEN_FIELDS: string[] = [];
+const SLACK_CREDENTIALS = ["botToken", "signingSecret"];
+
+function selectSetupFields(
+  providerName: string | undefined,
+  fields: ConfigurationField[],
+  browserAction: OrganizationsBrowserAction | undefined,
+  actionLaunched: boolean,
+) {
+  if (isTeamsManifestDownload(browserAction)) return [];
+  if (providerName !== "slack") return fields;
+  return fields.flatMap((field) => {
+    if (!SLACK_CREDENTIALS.includes(field.name ?? "")) return [field];
+    return actionLaunched ? [{ ...field, required: true }] : [];
+  });
+}
+
+function legacySetupForm(
+  providerName: string | undefined,
+  fields: ConfigurationField[],
+  browserAction: OrganizationsBrowserAction | undefined,
+  actionLaunched: boolean,
+  configuration: Record<string, unknown>,
+) {
+  const setupFields = selectSetupFields(providerName, fields, browserAction, actionLaunched);
+  const setupFieldsReady = areRequiredCreateFieldsFilled(setupFields, configuration);
+  // Teams can start with no credentials to get the Azure Portal action.
+  const needsAzurePortal =
+    providerName === "teams" && !browserAction && !(configuration.appId && configuration.appPassword);
+  return { setupFields, setupFieldsReady, canStart: setupFieldsReady || needsAzurePortal };
+}
 
 export function IntegrationCreateDialog({
   open,
@@ -163,19 +194,19 @@ export function IntegrationCreateDialog({
   }, [handleOpenChange]);
 
   const {
-    browserAction: createIntegrationBrowserAction,
-    browserActionCompleted,
-    setBrowserAction: setCreateIntegrationBrowserAction,
+    browserAction,
+    actionLaunched,
+    setupError,
     resetBrowserAction,
-    continueBrowserAction: handleBrowserActionContinue,
-    saveBrowserActionConfig: handleBrowserActionConfigSave,
-    finishBrowserActionSetup: handleFinishBrowserActionSetup,
+    launchBrowserAction,
+    saveBrowserActionConfig,
   } = useBrowserActionSetup({
     updateIntegrationMutation,
     configuration,
     organizationId,
     integrationId: resolvedIntegrationId,
     integrationName: effectiveIntegrationName,
+    providerName: integrationDefinition?.name,
     returnTo: setupReturnTo,
     onCreated,
     handleClose,
@@ -203,8 +234,14 @@ export function IntegrationCreateDialog({
     setCreatedName,
   ]);
 
-  const canSubmit =
-    Boolean(effectiveIntegrationName.trim()) && areRequiredCreateFieldsFilled(createStepFields, configuration);
+  const { setupFields, setupFieldsReady, canStart } = legacySetupForm(
+    integrationDefinition?.name,
+    createStepFields,
+    browserAction,
+    actionLaunched,
+    configuration,
+  );
+  const canConnect = Boolean(effectiveIntegrationName.trim()) && canStart;
 
   const handleSubmit = useCallback(async () => {
     if (!integrationDefinition?.name || !organizationId) return;
@@ -214,7 +251,7 @@ export function IntegrationCreateDialog({
       showErrorToast("Integration name is required");
       return;
     }
-    if (!areRequiredCreateFieldsFilled(createStepFields, configuration)) {
+    if (!canConnect) {
       showErrorToast("Enter every required field.");
       return;
     }
@@ -265,7 +302,7 @@ export function IntegrationCreateDialog({
       }
 
       if (browserAction) {
-        setCreateIntegrationBrowserAction(browserAction);
+        resetBrowserAction(browserAction);
         if (integration?.metadata?.id) {
           setCreatedIntegrationId(integration.metadata.id);
         }
@@ -300,7 +337,7 @@ export function IntegrationCreateDialog({
     integrationDefinition?.name,
     organizationId,
     effectiveIntegrationName,
-    createStepFields,
+    canConnect,
     configuration,
     existingIntegrationNames,
     githubBaseName,
@@ -309,7 +346,7 @@ export function IntegrationCreateDialog({
     handleClose,
     onCreated,
     onCapabilitySetupRequired,
-    setCreateIntegrationBrowserAction,
+    resetBrowserAction,
     setCreatedName,
     setupReturnTo,
     resolvedIntegrationId,
@@ -367,13 +404,13 @@ export function IntegrationCreateDialog({
               )}
             </div>
           </div>
-          {!pendingWebhookSetup && (createIntegrationBrowserAction?.description || selectedInstructions) && (
+          {!pendingWebhookSetup && (
             <IntegrationInstructions
-              description={
-                browserActionCompleted
-                  ? [selectedInstructions, createIntegrationBrowserAction?.description].filter(Boolean).join("\n\n")
-                  : ((createIntegrationBrowserAction?.description || selectedInstructions) ?? "")
-              }
+              description={selectedInstructions}
+              browserAction={browserAction}
+              providerName={integrationDefinition.name}
+              onFollowAction={launchBrowserAction}
+              actionLaunched={actionLaunched}
               className="mt-2"
             />
           )}
@@ -427,7 +464,7 @@ export function IntegrationCreateDialog({
             </>
           ) : (
             <>
-              {!browserActionCompleted && !isGitHub && (
+              {!browserAction && !isGitHub && (
                 <div>
                   <Label className="text-gray-800 dark:text-gray-100 mb-2">
                     Integration Name
@@ -442,9 +479,9 @@ export function IntegrationCreateDialog({
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">A unique name for this integration</p>
                 </div>
               )}
-              {createStepFields.length > 0 && (
+              {setupFields.length > 0 && (
                 <div className="space-y-4">
-                  {createStepFields.map((field: ConfigurationField) => {
+                  {setupFields.map((field: ConfigurationField) => {
                     if (!field.name) return null;
                     return (
                       <ConfigurationFieldRenderer
@@ -470,20 +507,23 @@ export function IntegrationCreateDialog({
 
         <IntegrationCreateDialogFooter
           pendingWebhookSetup={pendingWebhookSetup}
-          createIntegrationBrowserAction={createIntegrationBrowserAction}
-          browserActionCompleted={browserActionCompleted}
+          hasBrowserAction={!!browserAction}
+          canSaveBrowserAction={!browserAction?.url || actionLaunched}
           mutationPending={updateIntegrationMutation.isPending}
           isCreatePending={isCreatePending}
-          canSubmit={canSubmit}
+          canSubmit={browserAction ? setupFieldsReady : canConnect}
           onCompleteWebhookSetup={handleCompleteWebhookSetup}
-          onBrowserActionContinue={handleBrowserActionContinue}
-          onBrowserActionConfigSave={handleBrowserActionConfigSave}
-          onFinishBrowserActionSetup={handleFinishBrowserActionSetup}
+          onBrowserActionConfigSave={saveBrowserActionConfig}
           onSubmit={handleSubmit}
           onClose={handleClose}
         />
 
-        {createError ? (
+        {setupError ? (
+          <Alert variant="destructive">
+            <AlertTitle>Unable to complete setup</AlertTitle>
+            <AlertDescription>{setupError}</AlertDescription>
+          </Alert>
+        ) : createError ? (
           <Alert variant="destructive" className="mt-4">
             <AlertTitle>Unable to create integration</AlertTitle>
             <AlertDescription>Failed to create integration: {getApiErrorMessage(createError)}</AlertDescription>
