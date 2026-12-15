@@ -393,3 +393,16 @@ func TestCurrentContext_SetActiveWorkspace_WritesWorkspace(t *testing.T) {
 	require.Equal(t, "ws-1", *saved.Workspace)
 	require.Nil(t, saved.Factory)
 }
+
+func TestSwitchContextRejectsSharedNameAcrossOrganizations(t *testing.T) {
+	setupViper(t)
+
+	const url = "https://app.superplane.com"
+	a := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-a", CredentialID: "a"}
+	b := ConfigContext{URL: url, Organization: "Shared", OrganizationID: "org-b", CredentialID: "b"}
+	require.NoError(t, SaveContexts([]ConfigContext{a, b}))
+
+	_, err := SwitchContextByOrganization("Shared", "")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "multiple saved contexts")
+}
