@@ -17,6 +17,7 @@ import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
 import {
   FEATURE_FACTORY_DATADOG_INTAKE,
+  FEATURE_FACTORY_EDITOR,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
   FEATURE_WORKSPACE_SKILLS,
 } from "@/lib/experimentalFeatures";
@@ -1439,6 +1440,7 @@ describe("LinesPage board stages", () => {
     const user = userEvent.setup();
     renderLinesBoard();
 
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("lines-stage-reorder-phase-0")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("lines-board-view-menu"));
     expect(screen.queryByRole("menuitem", { name: "Edit stages" })).not.toBeInTheDocument();
@@ -2512,6 +2514,208 @@ describe("LinesPage stage editing", () => {
     await user.click(screen.getByTestId("lines-board-view-menu"));
     await user.click(screen.getByRole("menuitem", { name: "Edit stages" }));
   };
+
+  it("keeps board stage editing available when the visual editor is off", async () => {
+    renderLinesBoard();
+
+    expect(screen.queryByRole("button", { name: "Edit" }) === null).toBe(true);
+    await enterStageEditing(userEvent.setup());
+    expect(screen.getByRole("button", { name: "Add stage" })).toBeVisible();
+  });
+
+  it("opens a PR for the reviewed draft without updating the live stages", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    const user = userEvent.setup();
+    const request = vi
+      .spyOn(apiClient, "factoriesOpenFactoryConfigurationPullRequest")
+      .mockImplementation(async (options) => ({
+        request: new Request("http://localhost/preview"),
+        response: new Response(),
+        data: options.body.previewOnly
+          ? { previewToken: "reviewed", proposed: [] }
+          : { url: "https://github.com/acme/app/pull/7" },
+      }));
+    try {
+      renderLinesBoard(undefined, undefined, {
+        ...REFUND_FACTORY,
+        onboarding: { ...REFUND_FACTORY.onboarding, appRepository: "acme/app", defaultBranch: "release" },
+      });
+      await user.click(screen.getByRole("button", { name: "Edit" }));
+      await user.click(within(screen.getByTestId("lines-stage-shell-phase-0")).getByRole("switch"));
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      const branch = await screen.findByLabelText("Branch name");
+      await user.clear(branch);
+      await user.type(branch, "team/review");
+      const message = screen.getByLabelText("Pull request message");
+      await user.clear(message);
+      await user.type(message, "Review auto-advance");
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0][0].body.previewOnly).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Open pull request" }));
+      expect(await screen.findByRole("link", { name: "View pull request" })).toHaveAttribute(
+        "href",
+        "https://github.com/acme/app/pull/7",
+      );
+      expect(request.mock.calls[1][0].body).toMatchObject({
+        branch: "team/review",
+        baseBranch: "release",
+        description: "Review auto-advance",
+        previewToken: "reviewed",
+        stageConfiguration: {
+          stages: expect.arrayContaining([expect.objectContaining({ key: "phase-0", autoAdvance: false })]),
+        },
+      });
+      expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it("opens the stage picker without discarding the canvas draft", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const stage = within(screen.getByTestId("lines-stage-shell-verify"));
+    await user.click(stage.getByRole("switch"));
+    await user.click(stage.getByRole("button", { name: /^Add automation/ }));
+    expect(await screen.findByTestId("add-column-automation-template-checks")).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("keeps incoming events with their automation and omits stage-triggered work", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryIntakes.mockReturnValue({ data: [GITHUB_ISSUES_INTAKE] });
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    renderLinesBoard();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const canvas = within(screen.getByRole("region", { name: "Factory editor" }));
+    const incoming = { name: /External event from GitHub/ };
+    expect(canvas.getAllByRole("group", incoming)).toHaveLength(2);
+    const incomingEventsSwitch = canvas.getByRole("switch", { name: "Show incoming events" });
+    await user.click(incomingEventsSwitch);
+    expect(canvas.queryAllByRole("group", incoming)).toHaveLength(0);
+    await user.click(incomingEventsSwitch);
+    expect(within(canvas.getByTestId("lines-stage-shell-backlog")).getByRole("group", incoming)).toBeVisible();
+    const done = within(canvas.getByTestId("lines-stage-shell-done"));
+    fireEvent.keyDown(done.getByRole("button", { name: "Move PR Closure" }), { key: "ArrowUp" });
+    expect(done.queryByRole("group", incoming)).not.toBeInTheDocument();
+    expect(within(canvas.getByTestId("lines-stage-shell-verify")).getByRole("group", incoming)).toBeVisible();
+  });
+
+  it("opens PR Closure from the direct route into the final stage", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const paths = screen.getByRole("switch", { name: "Show transitions paths" });
+    const closure = { name: /any stage.*Done/i };
+    expect(screen.getByRole("button", closure)).toBeVisible();
+    await user.click(paths);
+    expect(screen.queryAllByRole("button", closure)).toHaveLength(0);
+    await user.click(paths);
+    await user.click(screen.getByRole("button", closure));
+    const dialog = await screen.findByTestId("merge-confidence-config");
+    expect(within(dialog).getByRole("heading", { name: "PR Closure" })).toBeVisible();
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("returns to the unsaved factory draft after editing an automation", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryAutomations.mockReturnValue({ data: [{ id: "app-refund-implementer", name: "Implement" }] });
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const initialLocation = screen.getByTestId("lines-test-location").textContent;
+    const stage = within(screen.getByTestId("lines-stage-shell-phase-0"));
+    await user.click(stage.getByRole("switch"));
+    await user.click(stage.getByRole("button", { name: /^Edit automation:/ }));
+    const editor = await screen.findByTestId("merge-confidence-config");
+    expect(screen.getByTestId("lines-test-location").textContent).toBe(initialLocation);
+    expect(within(editor).getByRole("spinbutton", { name: "Maximum simultaneous runs" })).toBeEnabled();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(editor).not.toBeInTheDocument());
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(stage.getByRole("switch")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it.each(["pointer", "stage picker"])("moves an automation to another stage with the %s", async (interaction) => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+
+    const done = within(screen.getByTestId("lines-stage-shell-done"));
+    const verifyStage = screen.getByTestId("lines-stage-shell-verify");
+    const handle = done.getByRole("button", { name: "Move PR Closure" });
+    if (interaction === "pointer") {
+      const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(verifyStage);
+      const row = done.getByRole("listitem");
+      const bounds = vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 180, 240, 30));
+      try {
+        fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, button: 0, clientX: 25, clientY: 200 });
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        const preview = screen.getByTestId("automation-drag-preview");
+        expect(preview).toHaveTextContent("Closes tasks when all linked pull requests merge or close");
+        expect(preview).toHaveTextContent("Drop in Verify");
+        expect(preview.style.width).toBe("240px");
+        expect(preview.style.transform).toBe("translate3d(10px, 80px, 0) scale(1)");
+        hitTest.mockReturnValue(handle);
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 200 });
+        expect(preview).toHaveTextContent("No drop target");
+        hitTest.mockReturnValue(verifyStage);
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        fireEvent.pointerUp(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        expect(screen.queryByTestId("automation-drag-preview")).not.toBeInTheDocument();
+      } finally {
+        bounds.mockRestore();
+        hitTest.mockRestore();
+      }
+    } else {
+      await user.click(handle);
+      await user.click(screen.getByRole("button", { name: "Verify" }));
+    }
+
+    const verify = within(verifyStage);
+    expect(verify.getByRole("button", { name: "Move PR Closure" })).toHaveFocus();
+    expect(done.queryAllByRole("button", { name: "Move PR Closure" })).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
+  it("edits stage settings and automation placement together from the board header", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    const user = userEvent.setup();
+    updateFactoryLineMutateAsync.mockResolvedValueOnce({});
+    renderLinesBoard(undefined, vi.fn(), REFUND_FACTORY, ICON_VIEW);
+    await user.click(within(screen.getByTestId("lines-detail-header")).getByRole("button", { name: "Edit" }));
+
+    const canvas = within(await screen.findByRole("region", { name: "Factory editor" }));
+    const source = within(canvas.getByTestId("lines-stage-shell-phase-0"));
+    fireEvent.keyDown(source.getByRole("button", { name: /^Move / }), { key: "ArrowDown" });
+    await user.click(source.getByRole("switch"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Save changes" }));
+    expect(updateFactoryLineMutateAsync).toHaveBeenCalledTimes(1);
+    expect(updateFactoryLineMutateAsync.mock.calls[0][0].stageConfiguration).toMatchObject({
+      stages: expect.arrayContaining([expect.objectContaining({ key: "phase-0", autoAdvance: false })]),
+      automationMoves: [expect.objectContaining({ sourceKey: "phase-0", destinationKey: "phase-1" })],
+    });
+    expect(await screen.findByRole("button", { name: "Edit" })).toBeVisible();
+  });
 
   it("shows reorder handles only while editing stages", async () => {
     const user = userEvent.setup();
