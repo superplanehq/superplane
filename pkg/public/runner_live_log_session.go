@@ -27,8 +27,9 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
+	allowed, err := s.canReadRunnerLogs(r.Context(), user, canvasID)
 	if err != nil {
+		middleware.SetServerError(r.Context(), err, nil)
 		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
 		return
 	}

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +23,7 @@ import (
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	runnerlogsfs "github.com/superplanehq/superplane/pkg/runners/logs/fs"
 	"github.com/superplanehq/superplane/test/support"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"go.opentelemetry.io/otel"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -120,16 +120,26 @@ func TestHandleRunnerTaskLogsReadsLiveAndFinalLogs(t *testing.T) {
 	require.Equal(t, http.StatusOK, incremental.Code)
 	assert.Equal(t, "second\n", incremental.Body.String())
 
+	operatorAccountID := createRunnerLogReader(t, resource, resource.Organization.ID, models.RoleOrgOperator)
+	operatorLogs := func(t *testing.T) *httptest.ResponseRecorder {
+		t.Helper()
+		return runnerTaskLogsGETAs(t, server, signer, operatorAccountID, resource.Organization.ID, canvasID, executionID, "")
+	}
+	t.Run("operator cannot read live logs", func(t *testing.T) {
+		response := operatorLogs(t)
+		assert.Equal(t, http.StatusForbidden, response.Code)
+		assert.NotContains(t, response.Body.String(), "first")
+	})
+
 	t.Run("does not return logs across organizations", func(t *testing.T) {
 		otherOrganization := support.CreateOrganization(t, resource, resource.UserModel.ID)
-		otherUser := support.CreateUser(t, resource, otherOrganization.ID)
-		require.NotNil(t, otherUser.AccountID)
+		otherAccountID := createRunnerLogReader(t, resource, otherOrganization.ID, models.RoleOrgAdmin)
 
 		response := runnerTaskLogsGETAs(
 			t,
 			server,
 			signer,
-			*otherUser.AccountID,
+			otherAccountID,
 			otherOrganization.ID,
 			canvasID,
 			executionID,
@@ -189,6 +199,12 @@ func TestHandleRunnerTaskLogsReadsLiveAndFinalLogs(t *testing.T) {
 	require.NoError(t, gzipReader.Close())
 	assert.Equal(t, "final\n", string(content))
 
+	t.Run("operator cannot stream an archive", func(t *testing.T) {
+		response := operatorLogs(t)
+		assert.Equal(t, http.StatusForbidden, response.Code)
+		assert.Empty(t, response.Header().Get("Content-Encoding"))
+	})
+
 	t.Run("records a final log read error for the error tracker", func(t *testing.T) {
 		const forcedError = "blob head refused the log object"
 		transport := sentrytest.BindHub(t)
@@ -234,6 +250,16 @@ func TestHandleRunnerTaskLogsReadsLiveAndFinalLogs(t *testing.T) {
 		assert.Equal(t, forcedError, sentrytest.ExceptionText(events[0]))
 		assert.NotContains(t, events[0].Message, "HTTP 500")
 	})
+}
+
+func createRunnerLogReader(t *testing.T, resource *support.ResourceRegistry, organizationID uuid.UUID, role string) uuid.UUID {
+	t.Helper()
+	account, err := models.CreateAccount("Runner log reader", "runner-log-reader-"+uuid.NewString()+"@example.com")
+	require.NoError(t, err)
+	user, err := models.CreateUser(organizationID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	require.NoError(t, resource.AuthService.AssignRole(user.ID.String(), role, organizationID.String(), models.DomainTypeOrganization))
+	return account.ID
 }
 
 func TestHandleRunnerTaskLogsWaitsUntilTheTaskStarts(t *testing.T) {
@@ -485,7 +511,9 @@ func TestRunnerLogsAuthorizeCanvasExecutionAndTask(t *testing.T) {
 	blob.SetCurrent(signingBlobProvider{Provider: provider, signedURL: "https://storage.example/private"})
 	t.Cleanup(func() { blob.SetCurrent(previous) })
 	task := createSessionRunnerTask(t, resource)
-	require.NoError(t, database.DB(t.Context()).Model(&task).Update("backend", models.RunnerTaskBackendLegacy).Error)
+	require.NoError(t, database.DB(t.Context()).Model(&task).Updates(map[string]any{
+		"backend": models.RunnerTaskBackendLegacy, "payload_ciphertext": nil,
+	}).Error)
 	canvasID, executionID := createCanvasWithComponentExecution(t, resource, "runner", "authorized", map[string]any{
 		runneraction.ExecutionMetadataBrokerTaskID: task.ID.String(),
 	})
@@ -507,6 +535,7 @@ func TestRunnerLogsAuthorizeCanvasExecutionAndTask(t *testing.T) {
 	require.NoError(t, err)
 	_, err = models.CreateUser(resource.Organization.ID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)
+	operatorAccountID := createRunnerLogReader(t, resource, resource.Organization.ID, models.RoleOrgOperator)
 	for _, endpoint := range []string{"runner-live-logs/session", "runner-logs"} {
 		t.Run(endpoint, func(t *testing.T) {
 			request := func(accountID, canvasID, executionID uuid.UUID) *httptest.ResponseRecorder {
@@ -514,13 +543,20 @@ func TestRunnerLogsAuthorizeCanvasExecutionAndTask(t *testing.T) {
 					fmt.Sprintf("/api/v1/canvases/%s/node-executions/%s/%s", canvasID, executionID, endpoint))
 			}
 			allowed := request(resource.Account.ID, canvasID, executionID)
-			require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, allowed.Code, allowed.Body.String())
+			if endpoint == "runner-logs" {
+				require.Equal(t, http.StatusNoContent, allowed.Code, allowed.Body.String())
+				assert.Equal(t, "https://storage.example/private", allowed.Header().Get(runnerlogs.HeaderURL))
+			} else {
+				require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
+				assert.Contains(t, allowed.Body.String(), "stream_url")
+			}
 			for _, item := range []struct {
 				name                             string
 				accountID, canvasID, executionID uuid.UUID
 				status                           int
 			}{
 				{"no canvas permission", account.ID, canvasID, executionID, http.StatusForbidden},
+				{"operator cannot access historical logs", operatorAccountID, canvasID, executionID, http.StatusForbidden},
 				{"foreign canvas", resource.Account.ID, foreignCanvas.ID, executionID, http.StatusNotFound},
 				{"mixed execution", resource.Account.ID, canvasID, otherExecutionID, http.StatusNotFound},
 				{"mixed canvas", resource.Account.ID, otherCanvasID, executionID, http.StatusNotFound},
