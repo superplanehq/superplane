@@ -4,10 +4,10 @@ import (
 	"fmt"
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
-	"github.com/superplanehq/superplane/pkg/components/runner/cursor"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/workers/internal/cursor"
 )
 
 // Cursor canvases are seeded by an operator. Public registry lookups (including

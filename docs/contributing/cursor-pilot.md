@@ -62,7 +62,7 @@ Use one disposable local installation. Use a test organization and a workspace w
 
 11. Disable Cursor for the organization and start a second task. Confirm dispatch fails and no new Cursor runner task starts. Re-enable Cursor and disconnect the assigned member. Confirm dispatch fails again.
 
-The database-backed `TestCursorRunnerCredentialFollowsPersistedAssignment` exercises the reservation and credential routes with two fixture credentials. It includes stale redelivery, concurrent access, flag-off drain, revocation, and a persisted Merge confidence report. The adapter fixture runs with `node --test pkg/components/runner/cursor/run_test.js`.
+The database-backed `TestCursorRunnerCredentialFollowsPersistedAssignment` exercises the reservation and credential routes with two fixture credentials. It includes stale redelivery, concurrent access, flag-off drain, revocation, and a persisted Merge confidence report. The adapter fixture runs with `node --test pkg/workers/internal/cursor/run_test.js`.
 
 **Live evidence pending:** record the reviewed SHA, runner image ID, task result, final event, and denied paths after the connected-account run. Do not include credentials or authentication responses.
 

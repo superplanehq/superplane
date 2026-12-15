@@ -84,7 +84,8 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   fs.mkdirSync(checkout);
   fs.writeFileSync(path.join(task, "task_cwd"), checkout);
   for (const name of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(__dirname, name), path.join(task, name));
-  for (const name of ["activity_stream.js", "runner_credentials.js"]) fs.copyFileSync(path.join(__dirname, "..", name), path.join(task, name));
+  const runnerAssets = path.join(__dirname, "../../../components/runner");
+  for (const name of ["activity_stream.js", "runner_credentials.js"]) fs.copyFileSync(path.join(runnerAssets, name), path.join(task, name));
   fs.writeFileSync(path.join(task, "fixture.js"), fixture);
   fs.writeFileSync(path.join(task, "workspace_mcp.json"), JSON.stringify({servers: [{name: "restricted", disabledTools: ["delete_everything"], url: "http://localhost"}]}));
   const socketPath = path.join(root, "credential.sock");
