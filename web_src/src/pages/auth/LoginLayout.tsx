@@ -12,7 +12,7 @@ export function LoginLayout({
 }: {
   heading: string;
   subheading: string;
-  children: ReactNode;
+  children?: ReactNode;
   footer?: ReactNode;
 }) {
   return (
