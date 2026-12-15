@@ -9,6 +9,12 @@ import (
 
 const TokenScopesMetadataKey = "x-token-scopes"
 const SupportSessionMetadataKey = "x-support-session"
+const WorkspaceInitSessionMetadataKey = "x-workspace-init-session"
+
+func IsWorkspaceInitSession(ctx context.Context) bool {
+	value, ok := getFirstMetadataValue(ctx, WorkspaceInitSessionMetadataKey)
+	return ok && value == "true"
+}
 
 func SetSupportSessionInMetadata(ctx context.Context) context.Context {
 	return metadata.NewIncomingContext(ctx, metadata.Pairs(SupportSessionMetadataKey, "true"))

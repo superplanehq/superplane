@@ -290,7 +290,7 @@ func TestApplyConfigurationSubmitsCapturedPlanInput(t *testing.T) {
 		case "/api/v1/factories/example/configuration:plan":
 			planned = body
 			require.NoError(t, os.WriteFile(path, []byte("changed after preview"), 0600))
-			_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"implementation/implement","fieldPath":"with.agent.additional_instructions","previousValue":"old","requestedValue":"Follow AGENTS.md."}]}`)
+			_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"stages.implementation.automations.implement","fieldPath":"stages[0].automations[0].with.agent.additional_instructions","previousValue":"old\nsecond line","requestedValue":"Follow AGENTS.md."}]}`)
 		case "/api/v1/factories/example/configuration:apply":
 			assert.Equal(t, "preview-token", body["baseStateToken"])
 			assert.Equal(t, planned["bundle"], body["bundle"])
@@ -303,11 +303,11 @@ func TestApplyConfigurationSubmitsCapturedPlanInput(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	root.SetArgs([]string{"apply", "--workspace", "example", "-f", path, "--yes"})
+	root.SetArgs([]string{"apply", "--workspace", "example", "-f", path, "--yes", "--diff"})
 	require.NoError(t, root.Execute())
 	assert.Len(t, requests, 2)
-	assert.Contains(t, stdout.String(), "old")
-	assert.Contains(t, stdout.String(), "Follow AGENTS.md.")
+	assert.Contains(t, stdout.String(), "- second line\n")
+	assert.Contains(t, stdout.String(), "+ Follow AGENTS.md.\n")
 }
 
 func TestConfigurationRoundTripsCustomFilesAcrossStages(t *testing.T) {
@@ -560,6 +560,10 @@ func TestConfigurationPlanAndApplyStopBeforePublishing(t *testing.T) {
 			switch scenario {
 			case "plan", "unchanged":
 				require.NoError(t, err)
+				if scenario == "unchanged" {
+					assert.Contains(t, stdout.String(), "No changes.")
+					assert.NotContains(t, stdout.String(), "Apply these changes?")
+				}
 			case "diagnostics":
 				require.Error(t, err)
 				assert.Contains(t, stdout.String(), ".superplane/main.yml")
