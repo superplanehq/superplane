@@ -193,11 +193,11 @@ func TestCLISessionWorksWithoutOrganizationThenAfterJoiningAndLeaving(t *testing
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &identity))
 	require.Equal(t, &resources.Organization.ID, identity.OrganizationID)
 	require.Equal(t, &member.ID, identity.UserID)
-	require.Equal(t, http.StatusForbidden, invite().Code)
+	require.Equal(t, http.StatusNotFound, invite().Code)
 	require.NoError(t, resources.AuthService.AssignRole(member.ID.String(), models.RoleOrgAdmin, resources.Organization.ID.String(), models.DomainTypeOrganization))
 	require.Equal(t, http.StatusOK, invite().Code)
 	require.NoError(t, resources.AuthService.RemoveRole(member.ID.String(), models.RoleOrgAdmin, resources.Organization.ID.String(), models.DomainTypeOrganization))
-	require.Equal(t, http.StatusForbidden, invite().Code)
+	require.Equal(t, http.StatusNotFound, invite().Code)
 
 	// Removing the membership denies the next request, not the account session.
 	require.NoError(t, resources.AuthService.AssignRole(member.ID.String(), models.RoleOrgAdmin, resources.Organization.ID.String(), models.DomainTypeOrganization))

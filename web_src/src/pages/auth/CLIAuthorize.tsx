@@ -14,10 +14,7 @@ type Approval = {
   state: "pending" | "approved" | "denied" | "cancelled" | "redeemed" | "revoked";
 };
 
-type Decision = { account_id: string } & (
-  | { decision: "approve"; user_code: string }
-  | { decision: "deny" }
-);
+type Decision = { account_id: string } & ({ decision: "approve"; user_code: string } | { decision: "deny" });
 
 class ApprovalError extends Error {
   constructor(readonly code: string) {
