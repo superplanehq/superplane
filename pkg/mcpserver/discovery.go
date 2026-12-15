@@ -19,7 +19,7 @@ func AuthorizationServerMetadata(origin string) map[string]any {
 		"code_challenge_methods_supported":      []string{"S256"},
 		"token_endpoint_auth_methods_supported": []string{"none"},
 		"client_id_metadata_document_supported": true,
-		"scopes_supported":                      GrantedScopes,
+		"scopes_supported":                      SupportedScopes,
 	}
 }
 
