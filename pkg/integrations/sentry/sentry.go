@@ -51,14 +51,14 @@ const (
    > **Token Permissions:**  
    > ` + "`Project -> Read`" + ` · ` + "`Releases -> Read & Write (project:releases)`" + ` · ` + "`Team -> Read`" + ` · ` + "`Issue & Event -> Read & Write`" + ` · ` + "`Organization -> Read & Write`" + `
 
-2. In Sentry, go to **Settings → Integrations → Custom Integrations → Create New Integration → Internal Integration**.
+2. Click **Open Sentry**. If the form does not open, go to **Settings → Integrations → Custom Integrations**. Select **Create New Integration → Internal Integration**.
 3. Name it ` + "`%s`" + `, leave **Webhook URL** empty, and save. Copy the **Client Secret** shown on the bottom of the integration page.
 4. Fill in **Sentry URL**, **User Token**, **Integration Name**, and **Client Secret** below, then save. SuperPlane configures the webhook and subscribes to issue events automatically.
 `
 
 	manualWebhookDescription = `
 - SuperPlane connected to Sentry, but it could not automatically configure the internal integration webhook.
-- Click **Continue** to open the **Custom Integrations** page in Sentry.
+- Click **Open Sentry** to open the **Custom Integrations** page.
 - Open the ` + "`%s`" + ` integration and set:
   - **Webhook URL**: ` + "`%s`" + `
   - **Webhook Subscriptions**: ` + "`issue`" + `
@@ -66,21 +66,21 @@ const (
 
 	missingIntegrationDescription = `
 - SuperPlane connected to Sentry, but it could not find an internal integration named ` + "`%s`" + `.
-- Click **Continue** to open the **Custom Integrations** page in Sentry.
+- Click **Open Sentry** to open the **Custom Integrations** page.
 - Create an internal integration with that exact name, or update **Integration Name** in SuperPlane to match the name already in Sentry.
 - Save the integration in SuperPlane again after fixing the name so SuperPlane can configure the webhook automatically.
 `
 
 	multipleIntegrationsDescription = `
 - SuperPlane connected to Sentry, but multiple internal integrations matched the name ` + "`%s`" + `.
-- Click **Continue** to open the **Custom Integrations** page in Sentry.
+- Click **Open Sentry** to open the **Custom Integrations** page.
 - Rename one of the matching integrations in Sentry or choose a unique **Integration Name** in SuperPlane.
 - Save the integration in SuperPlane again after fixing the name so SuperPlane can configure the webhook automatically.
 `
 
 	noIntegrationsDescription = `
 - SuperPlane connected to Sentry, but there are no custom integrations in this Sentry organization yet.
-- Click **Continue** to open the **Custom Integrations** page in Sentry.
+- Click **Open Sentry** to open the **Custom Integrations** page.
 - Create the internal integration first, then save the integration in SuperPlane again so SuperPlane can configure the webhook automatically.
 `
 )
@@ -393,9 +393,10 @@ func (s *Sentry) Sync(ctx core.SyncContext) error {
 			orgSlug = metadata.Organization.Slug
 		}
 		ctx.Integration.NewBrowserAction(core.BrowserAction{
-			Description: webhookBrowserActionDescription(config.IntegrationName, warning, eventsURL(ctx)),
-			URL:         developerSettingsURL(config.BaseURL, orgSlug),
-			Method:      http.MethodGet,
+			OpenInNewTab: true,
+			Description:  webhookBrowserActionDescription(config.IntegrationName, warning, eventsURL(ctx)),
+			URL:          developerSettingsURL(config.BaseURL, orgSlug),
+			Method:       http.MethodGet,
 		})
 
 		if syncWarningShouldError(warning) {
@@ -410,6 +411,7 @@ func (s *Sentry) Sync(ctx core.SyncContext) error {
 
 func (s *Sentry) createSetupPrompt(ctx core.SyncContext, config Configuration) error {
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
+		OpenInNewTab: true,
 		Description: fmt.Sprintf(
 			appSetupDescription,
 			displayIntegrationName(config.IntegrationName),
