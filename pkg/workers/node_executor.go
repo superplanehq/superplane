@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -488,7 +489,7 @@ func (w *NodeExecutor) executeActionNode(
 	if frozen := execution.FrozenComponentName(); frozen != "" {
 		componentName = frozen
 	}
-	action, err := w.registry.GetAction(componentName)
+	action, err := workerAction(w.registry, componentName)
 	if err != nil {
 		logger.Errorf("action %s not found: %v", componentName, err)
 		return fmt.Errorf("action %s not found: %w", componentName, err)
@@ -611,10 +612,26 @@ func (w *NodeExecutor) executeActionNode(
 			}
 		}
 	}
-	executeErr := contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
+	var executeErr error
+	if componentName == models.CursorRunnerComponent {
+		requested, _ := execution.Configuration.Data()["model"].(string)
+		authorization, err := models.AuthorizeCursorDispatch(tx, workflow.OrganizationID, execution, requested)
+		if err != nil {
+			var busy *models.CodexConnectionBusyError
+			if errors.As(err, &busy) {
+				return err
+			}
+			return failNodeExecution(tx, ctx.ExecutionState, execution.RunID, err)
+		}
+		configuration := maps.Clone(execution.Configuration.Data())
+		configuration["model"] = authorization.Model
+		ctx.Configuration = configuration
+		ctx.RunnerTasks = contexts.NewRunnerTaskContext(tx, w.encryptor, workflow.OrganizationID).WithCursorAuthorization(authorization)
+	}
+	executeErr = contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
 	if executeErr == nil {
 		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
-		if componentName == "runnerClaudeCode" && credentials["source"] == "subscription" {
+		if componentName == models.CursorRunnerComponent || (componentName == "runnerClaudeCode" && credentials["source"] == "subscription") {
 			// Roll back the lease and its task together if setup fails before
 			// recording the execution. The outer transaction records the failure.
 			executeErr = tx.Transaction(func(_ *gorm.DB) error { return action.Execute(ctx) })
