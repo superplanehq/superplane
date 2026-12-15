@@ -162,6 +162,10 @@ func (t *RunnerTask) RequireSubscriptionLeaseContinuation(tx *gorm.DB) error {
 }
 
 func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error {
+	if t.CursorAuthorization.Data() != nil {
+		_, err := t.cursorConnection(tx, nil)
+		return err
+	}
 	lease, err := FindCodexLeaseByTask(tx, t.ID)
 	if err != nil {
 		return err

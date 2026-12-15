@@ -219,6 +219,17 @@ func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory stri
 }
 
 func (a *Agent) executeWithCredentials(ctx context.Context, executor Executor, task *api.TaskPayload, live io.Writer, resultPath string) (int, error) {
+	if task.CursorSubscription {
+		if task.ExecutionMode != "host" || task.DockerImage != "" || !a.Config.Registration.Ephemeral {
+			return 1, errCursorCredential
+		}
+		broker, cleanup, err := a.startCursorCredentialBroker(ctx, task.ID)
+		if err != nil {
+			return 1, err
+		}
+		defer cleanup()
+		task.Environment = append(task.Environment, api.EnvironmentVariable{Name: api.CursorCredentialSocketEnvironment, Value: broker})
+	}
 	accessContext, cleanup, failures, err := a.taskCredentials(ctx, task)
 	if err != nil {
 		return 1, err

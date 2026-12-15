@@ -55,8 +55,10 @@ func RejectRunnerTaskWithInvalidSubscription(tx *gorm.DB, taskID uuid.UUID, runn
 	var result RunnerTaskReservationResult
 	err := tx.Transaction(func(tx *gorm.DB) error {
 		lock := clause.Locking{Strength: "UPDATE"}
+		var runner *Runner
 		if runnerID != nil {
-			if _, err := FindRunner(tx.Clauses(lock), *runnerID); err != nil {
+			var err error
+			if runner, err = FindRunner(tx.Clauses(lock), *runnerID); err != nil {
 				return err
 			}
 		}
@@ -71,7 +73,12 @@ func RejectRunnerTaskWithInvalidSubscription(tx *gorm.DB, taskID uuid.UUID, runn
 		} else if !task.isUnassigned() {
 			return nil
 		}
-		admissionErr := task.RequireSubscriptionLeaseAdmission(tx)
+		var admissionErr error
+		if task.CursorAuthorization.Data() != nil && runner != nil && task.CancelRequestedAt == nil {
+			admissionErr = task.CheckCursorDelivery(tx, runner)
+		} else {
+			admissionErr = task.RequireSubscriptionLeaseAdmission(tx)
+		}
 		if !IsPermanentSubscriptionAdmissionError(admissionErr) {
 			return admissionErr
 		}
