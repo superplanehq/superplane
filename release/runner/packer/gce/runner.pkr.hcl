@@ -188,6 +188,11 @@ build {
   }
 
   provisioner "shell" {
+    script          = "${path.root}/../aws/scripts/install-osv-scanner.sh"
+    execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
+  }
+
+  provisioner "shell" {
     inline = [
       "curl --fail --silent --show-error --location https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh --output /tmp/add-ops-agent-repo.sh",
       "sudo bash /tmp/add-ops-agent-repo.sh --also-install",

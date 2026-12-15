@@ -44,6 +44,9 @@ var RootCmd = &cobra.Command{
 		if !Verbose {
 			log.SetOutput(io.Discard)
 		}
+		if cmd.CommandPath() == "superplane workspace init" && os.Getenv(EnvToken) == "" {
+			return nil
+		}
 		return ValidateEnvironmentContext()
 	},
 }
@@ -86,9 +89,9 @@ func initConfig() {
 		// #nosec G304 -- the path is fixed beneath the current user's home directory.
 		file, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600)
 		if err != nil {
-			fmt.Println("Warning: could not ensure config file exists:", err)
+			fmt.Fprintln(os.Stderr, "Warning: could not ensure config file exists:", err)
 		} else if err := file.Close(); err != nil {
-			fmt.Println("Warning: could not close config file:", err)
+			fmt.Fprintln(os.Stderr, "Warning: could not close config file:", err)
 		}
 	}
 
@@ -97,7 +100,7 @@ func initConfig() {
 
 	if err := viper.ReadInConfig(); err == nil {
 		if Verbose {
-			fmt.Println("Using config file:", viper.ConfigFileUsed())
+			fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
 		}
 	}
 }
@@ -106,6 +109,12 @@ func defaultBindOptions() core.BindOptions {
 	return core.BindOptions{
 		NewAPIClient:        DefaultClient,
 		DefaultOutputFormat: GetOutputFormat,
+		SaveWorkspaceInitContext: func(baseURL, organizationID, organizationName, token string) error {
+			_, err := UpsertContext(ConfigContext{
+				URL: baseURL, Organization: organizationName, OrganizationID: organizationID, APIToken: token,
+			})
+			return err
+		},
 		NewConfigContext: func() core.ConfigContext {
 			if context, ok := GetEnvironmentContext(); ok {
 				if selected, ok := GetCurrentContext(); ok && selected.URL == context.URL {
@@ -129,6 +138,9 @@ func GetAPIURL() string {
 		return context.URL
 	}
 
+	if configured := normalizeBaseURL(os.Getenv(EnvURL)); configured != "" && os.Getenv(EnvToken) == "" {
+		return configured
+	}
 	if currentContext, ok := GetCurrentContext(); ok {
 		return currentContext.URL
 	}
@@ -142,6 +154,9 @@ func GetAPIToken() string {
 	}
 
 	if currentContext, ok := GetCurrentContext(); ok {
+		if configured := normalizeBaseURL(os.Getenv(EnvURL)); configured != "" && configured != currentContext.URL {
+			return ""
+		}
 		return currentContext.APIToken
 	}
 

@@ -92,7 +92,7 @@ It combines both GitHub status systems into one snapshot. It then waits until ev
 
 - **Repository**: Select the GitHub repository
 - **Ref**: Full commit SHA to watch
-- **Check Names**: Exact check or status names to require
+- **Check Names**: Exact check or status names to require. Use * alone to select all checks reported for the commit
 - **Timeout Seconds**: Maximum wait time. Default: 3600.
 
 ## Output Channels
@@ -153,7 +153,7 @@ func (c *WaitForPullRequestChecks) Configuration() []configuration.Field {
 			Label:       "Check Names",
 			Type:        configuration.FieldTypeList,
 			Required:    true,
-			Description: "Exact check or status names to require.",
+			Description: "Exact check or status names to require. Use * alone to select all checks reported for the commit.",
 			TypeOptions: &configuration.TypeOptions{
 				List: &configuration.ListTypeOptions{
 					ItemLabel: "Check name",
@@ -676,6 +676,9 @@ func checkNameConfigured(name string, configured []string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		return false
+	}
+	if len(configured) == 1 && configured[0] == AllCheckNames {
+		return true
 	}
 	return slices.ContainsFunc(configured, func(configuredName string) bool {
 		return strings.ToLower(strings.TrimSpace(configuredName)) == name
