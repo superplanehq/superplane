@@ -22,11 +22,13 @@ import {
 } from "../pages/work-order-split-run/draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "../pages/work-order-split-run/DraftStartSelectionLabel";
+import { DraftStartFastModeItem, type TaskFastModeScope } from "../TaskFastModeMenuItem";
 
 const MENU_ITEM_CLASS = "cursor-pointer text-[13px]";
 
 export function MobileDraftStartModelSelect({
   catalog,
+  task,
   model,
   thinkingLevel,
   defaults,
@@ -34,6 +36,7 @@ export function MobileDraftStartModelSelect({
   disabled = false,
 }: {
   catalog?: FactoryLineRunnerModels;
+  task?: TaskFastModeScope;
   model?: string;
   thinkingLevel?: string;
   defaults: DraftStartDefaults;
@@ -110,6 +113,7 @@ export function MobileDraftStartModelSelect({
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
         ) : null}
+        <DraftStartFastModeItem task={task} model={model} defaults={defaults} catalog={catalog} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

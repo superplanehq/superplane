@@ -989,8 +989,11 @@ func TestCodexRunSelectsAuthenticationForCodexChild(t *testing.T) {
 		name         string
 		subscription bool
 		suppliedKeys bool
+		fastMode     bool
 	}{
 		{name: "API key", suppliedKeys: true},
+		{name: "API key ignores fast mode", suppliedKeys: true, fastMode: true},
+		{name: "subscription fast mode", subscription: true, fastMode: true},
 		{name: "subscription without API keys", subscription: true},
 		{name: "subscription removes API keys", subscription: true, suppliedKeys: true},
 	} {
@@ -1004,6 +1007,7 @@ func TestCodexRunSelectsAuthenticationForCodexChild(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(taskDir, "codex"), []byte(`#!/usr/bin/env node
 const fs = require("fs");
 fs.writeFileSync(process.env.RECEIVED_ENVIRONMENT, JSON.stringify(process.env));
+if (process.argv[2] === "exec") fs.writeFileSync(process.env.RECEIVED_ENVIRONMENT + ".args", JSON.stringify(process.argv.slice(2)));
 process.stdout.write('{"type":"thread.started","thread_id":"thread-1"}\n{"type":"item.completed","item":{"id":"reply-1","type":"agent_message","text":"ok"}}\n');
 `), 0o700))
 			script, err := filepath.Abs("run.js")
@@ -1015,6 +1019,9 @@ process.stdout.write('{"type":"thread.started","thread_id":"thread-1"}\n{"type":
 				"SUPERPLANE_RESULT_FILE="+result,
 				"RECEIVED_ENVIRONMENT="+received,
 			)
+			if test.fastMode {
+				cmd.Env = append(cmd.Env, "SUPERPLANE_CODEX_FAST_MODE=true")
+			}
 			if test.suppliedKeys {
 				cmd.Env = append(cmd.Env, "OPENAI_API_KEY=sk-from-openai", "OPENAI_BASE_URL=https://api.example.com")
 				if test.subscription {
@@ -1039,6 +1046,15 @@ process.stdout.write('{"type":"thread.started","thread_id":"thread-1"}\n{"type":
 			require.NoError(t, err)
 			var got map[string]string
 			require.NoError(t, json.Unmarshal(encoded, &got))
+			arguments, err := os.ReadFile(received + ".args")
+			require.NoError(t, err)
+			var args []string
+			require.NoError(t, json.Unmarshal(arguments, &args))
+			if test.subscription && test.fastMode {
+				assert.Contains(t, args, `service_tier="fast"`)
+			} else {
+				assert.NotContains(t, args, `service_tier="fast"`)
+			}
 			if test.subscription {
 				assert.Empty(t, got["CODEX_API_KEY"])
 				assert.Empty(t, got["OPENAI_API_KEY"])

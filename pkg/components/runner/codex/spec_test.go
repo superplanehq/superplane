@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -10,7 +11,49 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/test/support/contexts"
 )
+
+func TestCodexExecutePassesTaskFastModeToSubscriptionRunner(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret")
+	for _, tc := range []struct {
+		name    string
+		source  string
+		enabled bool
+		want    string
+	}{
+		{"subscription default", "subscription", false, "false"},
+		{"subscription fast", "subscription", true, "true"},
+		{"API key ignores fast", "secret", true, "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tasks := &contexts.RunnerTaskContext{}
+			err := (&RunCodex{}).Execute(core.ExecutionContext{
+				OrganizationID: uuid.NewString(), BaseURL: "http://superplane.test",
+				RunnerTasks: tasks, CodexSubscription: subscriptionLease{},
+				Configuration: map[string]any{
+					"machineType": "e1-large-amd64", "fastMode": tc.enabled,
+					"credentials": map[string]any{"source": tc.source, "secret": map[string]any{"secret": "openai", "key": "api_key"}},
+					"steps":       []map[string]any{{"name": "Implement", "type": "prompt", "prompt": "Implement the task"}},
+				},
+				Secrets:        &contexts.SecretsContext{Values: map[string][]byte{"openai/api_key": []byte("test-key")}},
+				Webhook:        &contexts.NodeWebhookContext{},
+				ExecutionState: &contexts.ExecutionStateContext{KVs: map[string]string{}},
+				Requests:       &contexts.RequestContext{},
+			})
+			require.NoError(t, err)
+			var payload struct {
+				Environment []runner.TaskEnvironmentVariable `json:"environment"`
+			}
+			require.NoError(t, json.Unmarshal(tasks.Payload, &payload))
+			values := map[string]string{}
+			for _, variable := range payload.Environment {
+				values[variable.Name] = variable.Value
+			}
+			assert.Equal(t, tc.want, values["SUPERPLANE_CODEX_FAST_MODE"])
+		})
+	}
+}
 
 func TestDecodeRunCodexSpecAllowsBashOnly(t *testing.T) {
 	t.Parallel()

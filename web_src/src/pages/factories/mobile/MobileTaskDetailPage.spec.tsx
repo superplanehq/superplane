@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import type { FactoriesFactory, FactoriesWorkOrder } from "@/api-client";
@@ -22,6 +22,7 @@ import {
 } from "../__fixtures__/factoryPageResponses";
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { MobileTaskDetailPage } from "./MobileTaskDetailPage";
+import { TestLineSwitch, TestDefaultsSave } from "./mobileTaskTestControls";
 
 const useWorkOrder = vi.fn((): { data: FactoriesWorkOrder | undefined; isLoading: boolean; isError: boolean } => ({
   data: undefined,
@@ -123,8 +124,10 @@ beforeAll(() => {
 });
 
 const originalFetch = globalThis.fetch.bind(globalThis);
+let supportsFastMode = false;
 
 beforeEach(() => {
+  supportsFastMode = false;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (new URL(request.url).pathname.endsWith("/line-runner-models")) {
@@ -132,6 +135,7 @@ beforeEach(() => {
         models: [
           { id: "claude-opus-4-6", name: "claude-opus-4-6" },
           { id: "long-model", name: "Anthropic Claude Opus 4.6 with extended context" },
+          ...(supportsFastMode ? [{ id: "openai/gpt-6.1-sol", supportsFastMode: true }] : []),
         ],
       });
     }
@@ -144,36 +148,6 @@ afterEach(() => vi.unstubAllGlobals());
 function LocationProbe() {
   const location = useLocation();
   return <div data-testid="mobile-task-location">{`${location.pathname}${location.search}`}</div>;
-}
-
-function TestLineSwitch() {
-  const [, setSearchParams] = useSearchParams();
-  return (
-    <button
-      type="button"
-      data-testid="mobile-task-test-line"
-      onClick={() => setSearchParams({ lineId: REFUND_LINE_HOTFIX_ID })}
-    >
-      Switch test line
-    </button>
-  );
-}
-
-function TestDefaultsSave() {
-  const client = useQueryClient();
-  return (
-    <button
-      onClick={() =>
-        client.setQueryData(canvasKeys.detail("org-1", "app-refund-implementer"), {
-          spec: {
-            nodes: [{ component: "runnerOpenRouter", configuration: { model: "saved-model", thinkingLevel: "low" } }],
-          },
-        })
-      }
-    >
-      Save defaults
-    </button>
-  );
 }
 
 function renderTask(
@@ -548,6 +522,18 @@ describe("MobileTaskDetailPage model select", () => {
       model: undefined,
       thinkingLevel: undefined,
     });
+  });
+
+  it("offers Fast mode for a supported subscription when Planning is off", async () => {
+    supportsFastMode = true;
+    renderDraft({
+      ...factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: false, confidence: false }),
+      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Fast mode" }));
+    expect(screen.getByRole("menuitemcheckbox", { name: /Fast mode/ })).toBeEnabled();
+    expect(screen.queryByTestId("mobile-task-model-list")).not.toBeInTheDocument();
   });
 
   it("disables the model control while start is busy", () => {

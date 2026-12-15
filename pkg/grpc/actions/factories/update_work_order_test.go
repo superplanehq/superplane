@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -83,6 +84,43 @@ func Test__UpdateWorkOrder(t *testing.T) {
 		code, _, ok := grpcerrors.HandlerStatus(err)
 		assert.True(t, ok)
 		assert.Equal(t, codes.InvalidArgument, code)
+	})
+
+	t.Run("persists subscription fast mode independently of content", func(t *testing.T) {
+		db := database.DB(t.Context())
+		enabled := true
+		_, err := UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
+			FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), FastMode: &enabled,
+		})
+		require.Error(t, err, "API-key and hosted workspaces cannot enable fast mode")
+		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+		claude := string(models.SubscriptionProviderClaude)
+		require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+			CodexSubscription: &enabled, MemberSubscriptionProvider: &claude,
+		}))
+		_, err = UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
+			FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), FastMode: &enabled,
+		})
+		code, _, ok := grpcerrors.HandlerStatus(err)
+		require.True(t, ok, "Claude subscription workspaces cannot enable fast mode")
+		assert.Equal(t, codes.InvalidArgument, code)
+		codex := string(models.SubscriptionProviderCodex)
+		require.NoError(t, factoryModel.UpdateOnboarding(db, models.FactoryOnboardingPatch{MemberSubscriptionProvider: &codex}))
+		for _, selected := range []bool{true, false} {
+			resp, err := UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
+				FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), FastMode: &selected,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, selected, resp.Order.FastMode)
+			title := "Keep this preference"
+			_, err = UpdateWorkOrder(ctx, r.Organization.ID.String(), &pb.UpdateWorkOrderRequest{
+				FactoryId: factoryModel.ID.String(), OrderId: order.ID.String(), Title: &title,
+			})
+			require.NoError(t, err)
+			stored, err := factoryModel.FindWorkOrder(db, order.ID)
+			require.NoError(t, err)
+			assert.Equal(t, selected, stored.FastMode)
+		}
 	})
 
 	t.Run("rejects a request with no fields", func(t *testing.T) {
