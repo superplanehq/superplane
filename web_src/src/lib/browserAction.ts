@@ -1,11 +1,25 @@
 import type { OrganizationsBrowserAction } from "@/api-client";
 
-/**
- * Opens a provider browser action in the same tab. POST actions submit a
- * hidden form. GET actions assign the location.
- */
+export function isTeamsManifestDownload(action: OrganizationsBrowserAction | undefined): boolean {
+  return action?.url?.startsWith("data:application/zip;base64,") ?? false;
+}
+
+export function isRedirectBrowserAction(action: OrganizationsBrowserAction | undefined): boolean {
+  return !!action?.url && !action.openInNewTab && !isTeamsManifestDownload(action);
+}
+
 export function followBrowserAction(action: OrganizationsBrowserAction | undefined): boolean {
   if (!action?.url) return false;
+
+  if (isTeamsManifestDownload(action)) {
+    const link = document.createElement("a");
+    link.href = action.url;
+    link.download = "teams-manifest.zip";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return true;
+  }
 
   if (action.method?.toUpperCase() === "POST" && action.formFields) {
     const form = document.createElement("form");
@@ -21,6 +35,11 @@ export function followBrowserAction(action: OrganizationsBrowserAction | undefin
     });
     document.body.appendChild(form);
     form.submit();
+    return true;
+  }
+
+  if (action.openInNewTab) {
+    window.open(action.url, "_blank", "noopener,noreferrer");
     return true;
   }
 
