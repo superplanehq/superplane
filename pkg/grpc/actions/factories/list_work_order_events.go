@@ -2,7 +2,6 @@ package factories
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/database"
@@ -75,8 +74,8 @@ func serializeWorkOrderEvents(events []models.FactoryWorkOrderEvent) ([]*pb.Work
 }
 
 func serializeWorkOrderEvent(event models.FactoryWorkOrderEvent) (*pb.WorkOrderEvent, error) {
-	var payload map[string]any
-	if err := json.Unmarshal(event.Data, &payload); err != nil {
+	payload, err := event.ReadablePayload()
+	if err != nil {
 		return nil, err
 	}
 

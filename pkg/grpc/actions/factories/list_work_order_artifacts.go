@@ -59,7 +59,7 @@ func serializeArtifacts(artifacts []models.FactoryWorkOrderArtifact) ([]*pb.Work
 }
 
 func serializeArtifact(artifact *models.FactoryWorkOrderArtifact) (*pb.WorkOrderArtifact, error) {
-	data, err := decodeArtifactStruct(artifact.Data)
+	data, err := decodeArtifactStruct(artifact.ReadableData())
 	if err != nil {
 		return nil, err
 	}

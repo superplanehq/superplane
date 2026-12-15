@@ -322,15 +322,20 @@ func (s *Server) runnerPlanningUpdate(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	db := database.DB(r.Context())
-	update := models.PlanningSessionUpdate{Spec: req.Spec}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	update := models.PlanningSessionUpdate{Spec: req.Spec, RedactSpec: redact}
 	if req.Scores != nil {
 		update.Scores = &models.PlanningReviewScores{
-			Clarity:       models.PlanningScoreValue{Score: req.Scores.Clarity.Score, Summary: req.Scores.Clarity.Summary},
-			Complexity:    models.PlanningScoreValue{Score: req.Scores.Complexity.Score, Summary: req.Scores.Complexity.Summary},
-			Verifiability: models.PlanningScoreValue{Score: req.Scores.Verifiability.Score, Summary: req.Scores.Verifiability.Summary},
+			Clarity:       models.PlanningScoreValue{Score: req.Scores.Clarity.Score, Summary: redact(req.Scores.Clarity.Summary)},
+			Complexity:    models.PlanningScoreValue{Score: req.Scores.Complexity.Score, Summary: redact(req.Scores.Complexity.Summary)},
+			Verifiability: models.PlanningScoreValue{Score: req.Scores.Verifiability.Score, Summary: redact(req.Scores.Verifiability.Summary)},
 		}
 	}
 	if req.Survey != nil {
+		redactPlanningSurvey(req.Survey.Questions, redact)
 		update.Survey = &models.PlanningSessionSurvey{Questions: req.Survey.Questions}
 	}
 	hadSpec := messages.HasPlanningReadyPlan(db, session)
@@ -363,7 +368,11 @@ func (s *Server) handleRunnerPlanningSpec(w http.ResponseWriter, r *http.Request
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
-	if err := proposePlanningSpecAndNotify(database.DB(r.Context()), session, req.Body); err != nil {
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if err := proposePlanningSpecAndNotify(database.DB(r.Context()), session, req.Body, redact); err != nil {
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
@@ -434,6 +443,11 @@ func (s *Server) handleRunnerPlanningSurvey(w http.ResponseWriter, r *http.Reque
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	redactPlanningSurvey(req.Questions, redact)
 	if err := session.ProposeSurvey(database.DB(r.Context()), models.PlanningSessionSurvey{
 		Questions: req.Questions,
 	}); err != nil {
@@ -565,9 +579,9 @@ func captureAutoStartedWorkOrder(db *gorm.DB, order *models.FactoryWorkOrder) {
 	})
 }
 
-func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string) error {
+func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string, redact func(string) string) error {
 	hadSpec := messages.HasPlanningReadyPlan(db, session)
-	if err := session.ProposeSpec(db, body); err != nil {
+	if err := session.PublishSpec(db, body, redact); err != nil {
 		return err
 	}
 	if hadSpec {

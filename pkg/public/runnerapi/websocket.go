@@ -494,6 +494,9 @@ func (s *Server) reconcileRunnerConnection(
 	if spec.ClaudeSubscription && !slices.Contains(connection.capabilities, api.ClaudeSubscriptionProxyCapability) {
 		return errRunnerUpgradeRequired
 	}
+	if spec.IsolateRefinementEnv && !slices.Contains(connection.capabilities, api.RefinementEnvironmentCapability) {
+		return errRunnerUpgradeRequired
+	}
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
