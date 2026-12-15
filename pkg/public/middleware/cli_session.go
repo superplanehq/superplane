@@ -17,6 +17,14 @@ import (
 
 var ErrCLISessionUnauthorized = errors.New("CLI session is not authorized")
 
+type cliSessionContextKey struct{}
+
+// IsCLISession reports whether organization authentication accepted a device credential.
+func IsCLISession(ctx context.Context) bool {
+	isCLI, _ := ctx.Value(cliSessionContextKey{}).(bool)
+	return isCLI
+}
+
 type CLIIdentity struct {
 	Account      *models.Account
 	User         *models.User
@@ -32,8 +40,7 @@ func BearerCLISessionHash(r *http.Request) (string, error) {
 	return crypto.HashToken(token), nil
 }
 
-// AuthenticateCLISession authenticates an account scoped to its approved
-// membership, if one exists. Organization routes must also require User.
+// AuthenticateCLISession authenticates an account scoped to its approved membership.
 func AuthenticateCLISession(r *http.Request, checker OrganizationSSOChecker) (*CLIIdentity, error) {
 	hash, err := BearerCLISessionHash(r)
 	if err != nil {
@@ -75,7 +82,7 @@ func AuthenticateCLISession(r *http.Request, checker OrganizationSSOChecker) (*C
 // ResolveCLIIdentity checks live account, membership and SSO policy on
 // redemption and on each later authenticated request.
 func ResolveCLIIdentity(ctx context.Context, tx *gorm.DB, session *models.CLIDeviceSession, checker OrganizationSSOChecker) (*CLIIdentity, error) {
-	if session.AccountID == nil {
+	if session.AccountID == nil || session.OrganizationID == nil || session.UserID == nil {
 		return nil, ErrCLISessionUnauthorized
 	}
 	account, err := models.FindActiveAccount(tx, *session.AccountID)
@@ -89,16 +96,11 @@ func ResolveCLIIdentity(ctx context.Context, tx *gorm.DB, session *models.CLIDev
 		return nil, ErrCLISessionUnauthorized
 	}
 
-	identity := &CLIIdentity{Account: account, Session: session}
-	if session.OrganizationID == nil {
-		return identity, nil
-	}
-
 	user, err := models.FindActiveHumanUserByAccountAndOrganization(tx, *session.OrganizationID, account.ID)
 	if err != nil {
 		return nil, err
 	}
-	if session.UserID == nil || *session.UserID != user.ID {
+	if *session.UserID != user.ID {
 		return nil, ErrCLISessionUnauthorized
 	}
 	organization, err := models.FindOrganizationByIDInTransaction(tx, session.OrganizationID.String())
@@ -117,9 +119,7 @@ func ResolveCLIIdentity(ctx context.Context, tx *gorm.DB, session *models.CLIDev
 			return nil, &ssoRequiredError{StartURL: required.StartURL}
 		}
 	}
-	identity.User = user
-	identity.Organization = organization
-	return identity, nil
+	return &CLIIdentity{Account: account, User: user, Organization: organization, Session: session}, nil
 }
 
 func IsCLISessionRejection(err error) bool {

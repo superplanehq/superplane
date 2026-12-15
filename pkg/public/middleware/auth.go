@@ -255,7 +255,7 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 			// we expect a user API token.
 			//
 			if r.Header.Get("Authorization") != "" {
-				user, scopedClaims, err := authenticateOrganizationBearer(r.WithContext(ctx), jwtSigner, checker)
+				user, scopedClaims, isCLI, err := authenticateOrganizationBearer(r.WithContext(ctx), jwtSigner, checker)
 
 				if err != nil {
 					if errors.Is(err, models.ErrAccountBlocked) {
@@ -267,6 +267,9 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 				}
 
 				ctx = context.WithValue(ctx, UserContextKey, user)
+				if isCLI {
+					ctx = context.WithValue(ctx, cliSessionContextKey{}, true)
+				}
 				SetRequestLogUser(ctx, user)
 				if scopedClaims != nil {
 					ctx = context.WithValue(ctx, ScopedTokenClaimsContextKey, scopedClaims)
@@ -325,22 +328,20 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationS
 	}
 }
 
-func authenticateOrganizationBearer(r *http.Request, jwtSigner *jwt.Signer, checker OrganizationSSOChecker) (*models.User, *jwt.ScopedTokenClaims, error) {
+func authenticateOrganizationBearer(r *http.Request, jwtSigner *jwt.Signer, checker OrganizationSSOChecker) (*models.User, *jwt.ScopedTokenClaims, bool, error) {
 	token, err := getBearerToken(r)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if !cliauth.IsCredential(token) {
-		return authenticateUserByToken(r.Context(), r, jwtSigner)
+		user, claims, err := authenticateUserByToken(r.Context(), r, jwtSigner)
+		return user, claims, false, err
 	}
 	identity, err := AuthenticateCLISession(r, checker)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	if identity.User == nil {
-		return nil, nil, ErrCLISessionUnauthorized
-	}
-	return identity.User, nil, nil
+	return identity.User, nil, true, nil
 }
 
 func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jwt.Signer) (*models.User, *jwt.ScopedTokenClaims, error) {

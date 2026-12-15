@@ -3,12 +3,3 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-
-.login-brand-fields [data-slot="button"].cli-approve-button[type="button"] {
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.login-brand-fields [data-slot="button"].cli-approve-button[type="button"]:hover {
-  background: color-mix(in oklab, var(--primary) 90%, var(--primary-foreground));
-}

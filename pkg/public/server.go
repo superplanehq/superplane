@@ -346,6 +346,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		runtime.WithIncomingHeaderMatcher(headersMatcher),
 		runtime.WithMiddlewares(
 			grpc.GatewayRecoveryMiddleware(),
+			restrictCLICredentialIssuance,
 			grpc.GatewayAuthorizationMiddleware(authorizer),
 		),
 		runtime.WithErrorHandler(grpc.SanitizedGatewayErrorHandler),
@@ -630,13 +631,6 @@ func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFu
 			return
 		}
 
-		if r.Method == http.MethodPost && isOrganizationCredentialIssuance(r.URL.Path) {
-			if _, err := middleware.BearerCLISessionHash(r); err == nil {
-				http.Error(w, "Sign in to SuperPlane in your browser to create access credentials.", http.StatusForbidden)
-				return
-			}
-		}
-
 		r2 := middleware.CloneGatewayRequest(r)
 		r2.Header.Set("x-User-id", user.ID.String())
 		r2.Header.Set("x-Organization-id", user.OrganizationID.String())
@@ -675,15 +669,6 @@ func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFu
 
 		middleware.TraceGatewayServe(r.Context(), w, gateway, r2.WithContext(r.Context()))
 	})
-}
-
-// A revocable CLI session cannot issue credentials that outlive its session policy.
-func isOrganizationCredentialIssuance(path string) bool {
-	switch path {
-	case "/api/v1/me/token", "/api/v1/me/tokens", "/api/v1/api-keys", "/api/v1/sso/scim-tokens":
-		return true
-	}
-	return strings.HasPrefix(path, "/api/v1/api-keys/") && strings.HasSuffix(path, "/token")
 }
 
 func apiKeyCanvasScopes(canvasIDs []string) []string {
@@ -743,18 +728,28 @@ func (s *Server) RegisterOpenAPIHandler() {
 func (s *Server) RegisterWebSocketRoutes() {
 	log.Info("Registering websocket routes")
 
+	authenticate := s.organizationAuth()
+	protected := func(handler http.HandlerFunc) http.Handler {
+		return authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A device credential is valid only on requests that recheck its session.
+			if middleware.IsCLISession(r.Context()) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+			handler(w, r)
+		}))
+	}
+
 	// WebSocket endpoint - protected by organization scoped authentication
 	s.Router.Handle(
 		"/ws/{workflowId}",
-		s.organizationAuth().
-			Middleware(http.HandlerFunc(s.handleWebSocket)),
+		protected(s.handleWebSocket),
 	)
 
 	// Factory WebSocket: org-scoped work-order updates for a single factory.
 	s.Router.Handle(
 		"/ws/factories/{factoryId}",
-		s.organizationAuth().
-			Middleware(http.HandlerFunc(s.handleFactoryWebSocket)),
+		protected(s.handleFactoryWebSocket),
 	)
 
 	// Public line board. The message is only board_changed.
@@ -766,13 +761,11 @@ func (s *Server) RegisterWebSocketRoutes() {
 	// User notifications WebSocket: live alerts for the authenticated user.
 	s.Router.Handle(
 		"/ws/users/notifications",
-		s.organizationAuth().
-			Middleware(http.HandlerFunc(s.handleUserNotificationsWebSocket)),
+		protected(s.handleUserNotificationsWebSocket),
 	)
 	s.Router.Handle(
 		"/ws/integrations/webhook-setup",
-		s.organizationAuth().
-			Middleware(http.HandlerFunc(s.handleWebhookSetupWebSocket)),
+		protected(s.handleWebhookSetupWebSocket),
 	)
 }
 
@@ -927,11 +920,6 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	publicRoute.HandleFunc(s.BasePath+"/linear/oauth/callback", s.HandleLinearOAuthCallback).Methods("GET")
 	publicRoute.HandleFunc(s.BasePath+"/linear/webhook", s.HandleLinearAppWebhook).Methods("POST")
 	publicRoute.HandleFunc(s.BasePath+"/mcp-oauth/callback", s.HandleMCPOAuthCallback).Methods("GET")
-
-	r.Path("/organizations").Methods(http.MethodPost).MatcherFunc(func(request *http.Request, _ *mux.RouteMatch) bool {
-		_, err := middleware.BearerCLISessionHash(request)
-		return err == nil
-	}).Handler(protectOrigin(http.HandlerFunc(s.createCLIFirstOrganization)))
 
 	// Account-based endpoints (use account session, not organization context)
 	accountRoute := r.NewRoute().Subrouter()
@@ -1213,10 +1201,6 @@ func (s *Server) createOrganization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.createOrganizationForAccount(w, r, account, nil)
-}
-
-func (s *Server) createOrganizationForAccount(w http.ResponseWriter, r *http.Request, account *models.Account, cliSession *models.CLIDeviceSession) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
@@ -1242,13 +1226,6 @@ func (s *Server) createOrganizationForAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer tx.Rollback()
-
-	if cliSession != nil {
-		if err := requireFirstCLIOrganization(tx, account, cliSession); err != nil {
-			writeCLIError(w, err)
-			return
-		}
-	}
 
 	creationStatus, err := s.describeOrganizationCreationStatus(tx, account.ID.String())
 	if err != nil {
@@ -1314,13 +1291,6 @@ func (s *Server) createOrganizationForAccount(w http.ResponseWriter, r *http.Req
 		log.Errorf("Error setting creator for organization %s (%s): %v", organization.Name, organization.ID, err)
 		http.Error(w, "Failed to create organization", http.StatusInternalServerError)
 		return
-	}
-
-	if cliSession != nil {
-		if err := bindCLIFirstOrganization(tx, cliSession, account.ID, organization.ID); err != nil {
-			writeCLIError(w, err)
-			return
-		}
 	}
 
 	err = tx.Commit().Error

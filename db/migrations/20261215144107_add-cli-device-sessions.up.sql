@@ -2,6 +2,7 @@ CREATE TABLE cli_device_sessions (
     id uuid PRIMARY KEY,
     device_hash text NOT NULL UNIQUE,
     user_code text NOT NULL,
+    failed_code_attempts integer NOT NULL DEFAULT 0 CHECK (failed_code_attempts BETWEEN 0 AND 5),
     state text NOT NULL CHECK (state IN ('pending', 'approved', 'denied', 'cancelled', 'redeemed', 'revoked')),
     started_from text NOT NULL,
     created_at timestamp with time zone NOT NULL,
@@ -16,7 +17,10 @@ CREATE TABLE cli_device_sessions (
     token_hash text UNIQUE,
     session_started_at timestamp with time zone,
     session_expires_at timestamp with time zone,
-    CHECK ((user_id IS NULL) = (organization_id IS NULL))
+    CHECK ((user_id IS NULL) = (organization_id IS NULL)),
+    CHECK (state NOT IN ('approved', 'redeemed') OR (
+        account_id IS NOT NULL AND user_id IS NOT NULL AND organization_id IS NOT NULL AND session_started_at IS NOT NULL
+    ))
 );
 
 CREATE INDEX idx_cli_device_sessions_start_rate ON cli_device_sessions (started_from, created_at);

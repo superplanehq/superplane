@@ -41,10 +41,12 @@ type DeviceProof struct {
 }
 
 type Session struct {
-	AccountID      uuid.UUID  `json:"account_id"`
-	Email          string     `json:"email"`
-	OrganizationID *uuid.UUID `json:"organization_id,omitempty"`
-	Organization   string     `json:"organization,omitempty"`
+	AccountID        uuid.UUID  `json:"account_id"`
+	Email            string     `json:"email"`
+	UserID           uuid.UUID  `json:"user_id"`
+	OrganizationID   *uuid.UUID `json:"organization_id,omitempty"`
+	Organization     string     `json:"organization,omitempty"`
+	OrganizationSlug string     `json:"organization_slug,omitempty"`
 }
 
 type TokenGrant struct {

@@ -75,12 +75,14 @@ func init() {
 	login.Flags().StringVar(&baseURL, "url", hostedAuthURL, "SuperPlane installation URL")
 	login.Flags().BoolVar(&noBrowser, "no-browser", false, "Print the sign-in link without opening a browser")
 	login.Flags().BoolVar(&withToken, "with-token", false, "Read an existing API token from standard input")
-	auth.AddCommand(login, &cobra.Command{
+	logout := &cobra.Command{
 		Use:   "logout",
 		Short: "Sign out of the current CLI context",
 		Args:  cobra.NoArgs,
 		RunE:  logoutCLI,
-	})
+	}
+	logout.Flags().Bool("local", false, "Remove the local credential without revoking the session")
+	auth.AddCommand(login, logout)
 	RootCmd.AddCommand(auth)
 }
 
@@ -130,7 +132,7 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 
 	link := client.baseURL + cliauth.AuthorizePath + device.RequestID.String()
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Open this link to sign in to SuperPlane:\n%s\n\nConfirm that the browser shows this code:\n\n    %s\n\n", link, device.UserCode)
+	fmt.Fprintf(out, "Open this link to sign in to SuperPlane:\n%s\n\nEnter this code in the browser:\n\n    %s\n\n", link, device.UserCode)
 	fmt.Fprintln(out, "Waiting for approval…")
 	if !noBrowser {
 		go func() {
@@ -150,13 +152,20 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 		return fmt.Errorf("SuperPlane returned an invalid CLI session")
 	}
 
-	selected := ConfigContext{
-		URL:            client.baseURL,
-		Organization:   grant.Organization,
-		CredentialKind: deviceCredential,
+	if grant.OrganizationID == nil || *grant.OrganizationID == uuid.Nil {
+		return fmt.Errorf("join an organization in the browser, then run superplane auth login again")
 	}
-	if grant.OrganizationID != nil {
-		selected.OrganizationID = grant.OrganizationID.String()
+	if grant.UserID == uuid.Nil {
+		return fmt.Errorf("SuperPlane returned an invalid CLI session")
+	}
+
+	selected := ConfigContext{
+		URL:              client.baseURL,
+		Organization:     grant.Organization,
+		OrganizationID:   grant.OrganizationID.String(),
+		OrganizationSlug: grant.OrganizationSlug,
+		Email:            grant.Email,
+		CredentialKind:   deviceCredential,
 	}
 	if err := saveCredentialContext(ctx, selected, grant.AccessToken, cmd.ErrOrStderr()); err != nil {
 		return err
@@ -227,10 +236,12 @@ func importAPIToken(cmd *cobra.Command, client *cliAuthClient) error {
 		return fmt.Errorf("SuperPlane could not verify the API token organization")
 	}
 	selected := ConfigContext{
-		URL:            client.baseURL,
-		Organization:   org.Organization.Metadata.GetName(),
-		OrganizationID: orgID,
-		CredentialKind: apiTokenCredential,
+		URL:              client.baseURL,
+		Organization:     org.Organization.Metadata.GetName(),
+		OrganizationID:   orgID,
+		OrganizationSlug: org.Organization.Metadata.GetSlug(),
+		Email:            me.User.GetEmail(),
+		CredentialKind:   apiTokenCredential,
 	}
 	if err := saveCredentialContext(cmd.Context(), selected, token, cmd.ErrOrStderr()); err != nil {
 		return err
@@ -247,25 +258,38 @@ func logoutCLI(cmd *cobra.Command, _ []string) error {
 	if !ok {
 		return fmt.Errorf("there is no active CLI context")
 	}
-	if selected.CredentialKind == deviceCredential {
-		client, err := newCLIAuthClient(selected.URL)
-		if err != nil {
-			return err
-		}
-		token, err := selected.loadCredential()
-		if err != nil {
-			if !isMissingCredential(err) {
-				return fmt.Errorf("could not read the local CLI credential: %w", err)
-			}
-		} else if err := client.request(cmd.Context(), http.MethodDelete, cliauth.SessionPath, token, nil, nil); err != nil {
-			return err
+	localOnly, err := cmd.Flags().GetBool("local")
+	if err != nil {
+		return err
+	}
+	deviceSession := selected.credentialType() == deviceCredential
+	if deviceSession && !localOnly {
+		if err := revokeCLISession(cmd.Context(), selected); err != nil {
+			return fmt.Errorf("%w. Use superplane auth logout --local to remove only the local credential", err)
 		}
 	}
 	if err := removeCredentialContext(cmd.Context(), selected); err != nil {
 		return err
 	}
+	if deviceSession && localOnly {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: The remote CLI session may still be active.")
+		fmt.Fprintln(cmd.OutOrStdout(), "Removed the local CLI context.")
+		return nil
+	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Signed out of SuperPlane.")
 	return nil
+}
+
+func revokeCLISession(ctx context.Context, selected ConfigContext) error {
+	client, err := newCLIAuthClient(selected.URL)
+	if err != nil {
+		return err
+	}
+	token, err := selected.loadCredential()
+	if err != nil {
+		return fmt.Errorf("could not read the local CLI credential: %w", err)
+	}
+	return client.request(ctx, http.MethodDelete, cliauth.SessionPath, token, nil, nil)
 }
 
 func printSignedIn(out io.Writer, email, organization string) {

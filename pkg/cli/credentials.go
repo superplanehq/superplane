@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
 	"github.com/spf13/viper"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/zalando/go-keyring"
 )
 
@@ -20,6 +22,16 @@ const (
 	deviceCredential       = "device"
 	apiTokenCredential     = "api-token"
 )
+
+func (c ConfigContext) credentialType() string {
+	if c.CredentialKind != "" {
+		return c.CredentialKind
+	}
+	if cliauth.IsCredential(c.APIToken) {
+		return deviceCredential
+	}
+	return apiTokenCredential
+}
 
 func (c ConfigContext) loadCredential() (string, error) {
 	if c.CredentialID == "" {
@@ -49,18 +61,20 @@ func saveCredentialContext(ctx context.Context, selected ConfigContext, token st
 		fmt.Fprintln(stderr, "Warning: The system credential store is unavailable. SuperPlane saved this credential in a private file.")
 	}
 
-	err = updateAuthConfig(ctx, func() {
-		contexts := GetContexts()
+	err = updateAuthConfig(ctx, func(config *viper.Viper) error {
+		contexts := readContexts(config)
 		for i := len(contexts) - 1; selected.OrganizationID != "" && i >= 0; i-- {
 			previous := contexts[i]
-			if previous.URL == selected.URL && previous.OrganizationID == selected.OrganizationID {
+			if previous.URL == selected.URL && previous.OrganizationID == selected.OrganizationID &&
+				strings.EqualFold(previous.Email, selected.Email) {
 				selected.App, selected.Canvas = previous.App, previous.Canvas
 				selected.Workspace, selected.Factory = previous.Workspace, previous.Factory
 				break
 			}
 		}
-		viper.Set(ConfigKeyContexts, append(contexts, selected))
-		viper.Set(ConfigKeyCurrentContext, ContextSelector(selected))
+		config.Set(ConfigKeyContexts, append(contexts, selected))
+		config.Set(ConfigKeyCurrentContext, ContextSelector(selected))
+		return nil
 	})
 	if err != nil {
 		if cleanupErr := selected.deleteCredential(); cleanupErr != nil {
@@ -70,46 +84,45 @@ func saveCredentialContext(ctx context.Context, selected ConfigContext, token st
 	return err
 }
 
-func saveCLIOrganization(ctx context.Context, selected ConfigContext, orgID, organization string) error {
-	return updateAuthConfig(ctx, func() {
-		contexts := GetContexts()
+func updateCLIIdentity(ctx context.Context, identity ConfigContext) error {
+	return updateAuthConfig(ctx, func(config *viper.Viper) error {
+		contexts := readContexts(config)
 		for i := range contexts {
-			if contexts[i].CredentialID == selected.CredentialID {
-				contexts[i].OrganizationID = orgID
-				contexts[i].Organization = organization
-				viper.Set(ConfigKeyContexts, contexts)
-				return
+			if ContextSelector(contexts[i]) == ContextSelector(identity) {
+				contexts[i].OrganizationID = identity.OrganizationID
+				contexts[i].Organization = identity.Organization
+				contexts[i].OrganizationSlug = identity.OrganizationSlug
+				contexts[i].Email = identity.Email
+				config.Set(ConfigKeyContexts, contexts)
+				break
 			}
 		}
+		return nil
 	})
 }
 
 func removeCredentialContext(ctx context.Context, selected ConfigContext) error {
-	if err := selected.deleteCredential(); err != nil {
-		return err
-	}
-	return updateAuthConfig(ctx, func() {
-		var remaining []ConfigContext
+	if err := updateAuthConfig(ctx, func(config *viper.Viper) error {
 		selector := ContextSelector(selected)
-		for _, existing := range GetContexts() {
+		contexts := readContexts(config)
+		remaining := make([]ConfigContext, 0, len(contexts))
+		for _, existing := range contexts {
 			if ContextSelector(existing) != selector {
 				remaining = append(remaining, existing)
 			}
 		}
-		viper.Set(ConfigKeyContexts, remaining)
-		if normalizeContextSelector(viper.GetString(ConfigKeyCurrentContext)) != selector {
-			return
+		config.Set(ConfigKeyContexts, remaining)
+		if normalizeContextSelector(config.GetString(ConfigKeyCurrentContext)) == selector {
+			config.Set(ConfigKeyCurrentContext, "")
 		}
-		next := ""
-		if len(remaining) > 0 {
-			next = ContextSelector(remaining[len(remaining)-1])
-		}
-		viper.Set(ConfigKeyCurrentContext, next)
-	})
-}
-
-func isMissingCredential(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, keyring.ErrNotFound)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := selected.deleteCredential(); err != nil {
+		return fmt.Errorf("the CLI context was removed, but its local credential could not be deleted: %w", err)
+	}
+	return nil
 }
 
 func (c ConfigContext) deleteCredential() error {
@@ -175,12 +188,16 @@ func writeCredentialFile(id, token string) error {
 	return nil
 }
 
-func updateAuthConfig(ctx context.Context, update func()) error {
+func updateAuthConfig(ctx context.Context, update func(*viper.Viper) error) error {
 	path := viper.ConfigFileUsed()
 	if path == "" {
 		return fmt.Errorf("CLI configuration file is unavailable")
 	}
-	lock := flock.New(path + ".lock")
+	target, err := resolveAuthConfigPath(path)
+	if err != nil {
+		return fmt.Errorf("resolve CLI configuration path: %w", err)
+	}
+	lock := flock.New(target + ".lock")
 	lockContext, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	locked, err := lock.TryLockContext(lockContext, 50*time.Millisecond)
@@ -191,24 +208,45 @@ func updateAuthConfig(ctx context.Context, update func()) error {
 
 	// The browser approval can take minutes. Reload while holding the lock so
 	// simultaneous logins preserve each other's contexts.
-	if err := viper.ReadInConfig(); err != nil && !errors.Is(err, os.ErrNotExist) {
+	config := viper.New()
+	config.SetConfigFile(path)
+	if err := config.ReadInConfig(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read CLI configuration: %w", err)
 	}
-	update()
+	if err := update(config); err != nil {
+		return err
+	}
 
-	file, err := os.CreateTemp(filepath.Dir(path), ".superplane-*"+filepath.Ext(path))
+	file, err := os.CreateTemp(filepath.Dir(target), ".superplane-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := viper.WriteConfigAs(file.Name()); err != nil {
+	defer file.Close()
+	if err := config.WriteConfigTo(file); err != nil {
 		return fmt.Errorf("write CLI configuration: %w", err)
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("sync CLI configuration: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close CLI configuration: %w", err)
+	}
+	if err := os.Rename(file.Name(), target); err != nil {
 		return fmt.Errorf("replace CLI configuration: %w", err)
 	}
+
+	viper.Set(ConfigKeyContexts, readContexts(config))
+	viper.Set(ConfigKeyCurrentContext, config.GetString(ConfigKeyCurrentContext))
 	return nil
+}
+
+func resolveAuthConfigPath(path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+			return path, nil
+		}
+	}
+	return target, err
 }

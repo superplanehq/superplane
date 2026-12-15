@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -19,6 +20,8 @@ const (
 type ConfigContext struct {
 	URL              string  `json:"url" yaml:"url"`
 	Organization     string  `json:"organization" yaml:"organization"`
+	OrganizationSlug string  `json:"organizationSlug,omitempty" yaml:"organizationSlug,omitempty"`
+	Email            string  `json:"email,omitempty" yaml:"email,omitempty"`
 	OrganizationID   string  `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
 	APIToken         string  `json:"apiToken,omitempty" yaml:"apiToken,omitempty"`
 	CredentialID     string  `json:"credentialId,omitempty" yaml:"credentialId,omitempty"`
@@ -49,6 +52,8 @@ func normalizeContext(context ConfigContext) ConfigContext {
 	context.URL = normalizeBaseURL(context.URL)
 	context.Organization = strings.TrimSpace(context.Organization)
 	context.OrganizationID = strings.TrimSpace(context.OrganizationID)
+	context.OrganizationSlug = strings.TrimSpace(context.OrganizationSlug)
+	context.Email = strings.TrimSpace(context.Email)
 	context.APIToken = strings.TrimSpace(context.APIToken)
 	return context
 }
@@ -80,8 +85,12 @@ func normalizeContextSelector(raw string) string {
 }
 
 func GetContexts() []ConfigContext {
+	return readContexts(viper.GetViper())
+}
+
+func readContexts(config *viper.Viper) []ConfigContext {
 	var contexts []ConfigContext
-	if err := viper.UnmarshalKey(ConfigKeyContexts, &contexts); err != nil {
+	if err := config.UnmarshalKey(ConfigKeyContexts, &contexts); err != nil {
 		return nil
 	}
 
@@ -165,7 +174,7 @@ func SaveContexts(contexts []ConfigContext) error {
 }
 
 // SwitchContext makes the context identified by (baseURL, org) current. The
-// org argument matches on organization ID first and then on organization name.
+// org argument matches on organization ID first and then on organization name or slug.
 func SwitchContext(baseURL, org string) (*ConfigContext, error) {
 	contexts := GetContexts()
 	if len(contexts) == 0 {
@@ -189,7 +198,7 @@ func SwitchContext(baseURL, org string) (*ConfigContext, error) {
 		if context.OrganizationID == name {
 			matchesByID = append(matchesByID, context)
 		}
-		if context.Organization == name {
+		if context.Organization == name || context.OrganizationSlug == name {
 			matchesByName = append(matchesByName, context)
 		}
 	}
@@ -220,7 +229,7 @@ func contextMatchesOrgArg(c ConfigContext, orgOrID string) bool {
 	if c.OrganizationID != "" && c.OrganizationID == orgOrID {
 		return true
 	}
-	return c.Organization == orgOrID
+	return c.Organization == orgOrID || c.OrganizationSlug == orgOrID
 }
 
 func distinctBaseURLs(contexts []ConfigContext) []string {
@@ -248,8 +257,8 @@ func formatURLBulletList(urls []string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// SwitchContextByOrganization sets the current context using organization id or
-// name across saved installations. When urlFilter is non-empty, only contexts
+// SwitchContextByOrganization sets the current context using organization ID, name,
+// or slug across saved installations. When urlFilter is non-empty, only contexts
 // at that base URL are considered (so multiple matches are always same-installation
 // duplicates, never cross-installation ambiguity). Multiple matches on different
 // base URLs without urlFilter returns an error that lists installations and suggests --url.
@@ -309,38 +318,54 @@ func SwitchContextByOrganization(orgOrID, urlFilter string) (*ConfigContext, err
 }
 
 func saveCurrent(selected ConfigContext) (*ConfigContext, error) {
-	viper.Set(ConfigKeyCurrentContext, ContextSelector(selected))
-	if err := WriteConfig(); err != nil {
+	selector := ContextSelector(selected)
+	err := updateAuthConfig(context.Background(), func(config *viper.Viper) error {
+		for _, current := range readContexts(config) {
+			if ContextSelector(current) == selector {
+				selected = current
+				config.Set(ConfigKeyCurrentContext, selector)
+				return nil
+			}
+		}
+		return fmt.Errorf("the selected CLI context is no longer saved")
+	})
+	if err != nil {
 		return nil, err
 	}
 	return &selected, nil
 }
 
-func UpsertContext(context ConfigContext) (ConfigContext, error) {
-	context = normalizeContext(context)
-	if context.URL == "" {
+func UpsertContext(selected ConfigContext) (ConfigContext, error) {
+	selected = normalizeContext(selected)
+	if selected.URL == "" {
 		return ConfigContext{}, fmt.Errorf("organization URL is required")
 	}
-	if context.APIToken == "" && context.CredentialID == "" {
+	if selected.APIToken == "" && selected.CredentialID == "" {
 		return ConfigContext{}, fmt.Errorf("API token is required")
 	}
 
-	contexts := GetContexts()
-	existingIndex := findMatchingContextIndex(contexts, context)
+	err := updateAuthConfig(context.Background(), func(config *viper.Viper) error {
+		contexts := readContexts(config)
+		existingIndex := findMatchingContextIndex(contexts, selected)
 
-	if existingIndex >= 0 {
-		contexts[existingIndex] = context
-	} else {
-		contexts = append(contexts, context)
-	}
+		if existingIndex >= 0 {
+			contexts[existingIndex] = selected
+		} else {
+			if selected.CredentialID != "" {
+				return fmt.Errorf("the selected CLI context is no longer saved")
+			}
+			contexts = append(contexts, selected)
+		}
 
-	viper.Set(ConfigKeyContexts, contexts)
-	viper.Set(ConfigKeyCurrentContext, ContextSelector(context))
-	if err := WriteConfig(); err != nil {
+		config.Set(ConfigKeyContexts, contexts)
+		config.Set(ConfigKeyCurrentContext, ContextSelector(selected))
+		return nil
+	})
+	if err != nil {
 		return ConfigContext{}, err
 	}
 
-	return context, nil
+	return selected, nil
 }
 
 func findMatchingContextIndex(contexts []ConfigContext, context ConfigContext) int {

@@ -30,6 +30,7 @@ type CLIDeviceSession struct {
 	ExpiresAt           time.Time
 	NextPollAt          *time.Time
 	PollIntervalSeconds int
+	FailedCodeAttempts  int
 	AccountID           *uuid.UUID
 	UserID              *uuid.UUID
 	OrganizationID      *uuid.UUID
@@ -96,21 +97,6 @@ func RevokeCLIDeviceSession(tx *gorm.DB, hash string) error {
 		Update("state", CLIDeviceRevoked).Error
 }
 
-func (s *CLIDeviceSession) BindFirstOrganization(tx *gorm.DB, owner *User) error {
-	if !owner.IsOwner || !owner.IsHuman() || owner.AccountID == nil || s.AccountID == nil || *s.AccountID != *owner.AccountID {
-		return errors.New("CLI session account must own the first organization")
-	}
-	result := tx.Model(s).Where("organization_id IS NULL AND state = ? AND session_expires_at > ?", CLIDeviceRedeemed, time.Now()).
-		Updates(map[string]any{"organization_id": owner.OrganizationID, "user_id": owner.ID})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return errors.New("CLI account session cannot be bound")
-	}
-	return nil
-}
-
 func DeleteExpiredCLIDeviceSessions(tx *gorm.DB, now time.Time, limit int) (int64, error) {
 	expired := tx.Model(&CLIDeviceSession{}).Select("id").
 		Where("COALESCE(session_expires_at, expires_at) <= ?", now).
@@ -119,10 +105,25 @@ func DeleteExpiredCLIDeviceSessions(tx *gorm.DB, now time.Time, limit int) (int6
 	return result.RowsAffected, result.Error
 }
 
+func LockCLIApprovalMembership(tx *gorm.DB, organizationID, accountID uuid.UUID) (*User, error) {
+	// Bind an active organization before its membership. This also prevents
+	// the session's foreign key check from waiting on a later lock.
+	if _, err := FindOrganizationByIDInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID.String()); err != nil {
+		return nil, err
+	}
+	return FindActiveHumanUserByAccountAndOrganization(tx.Clauses(clause.Locking{Strength: "UPDATE"}), organizationID, accountID)
+}
+
 func ListCLIOrganizationsForAccount(tx *gorm.DB, accountID uuid.UUID) ([]Organization, error) {
 	var organizations []Organization
 	memberships := tx.Model(&User{}).Select("organization_id").
 		Where("account_id = ? AND type = ?", accountID, UserTypeHuman)
 	err := tx.Where("id IN (?)", memberships).Order("name, id").Find(&organizations).Error
 	return organizations, err
+}
+
+func revokeCLIDeviceSessionsForMember(tx *gorm.DB, userID uuid.UUID) error {
+	return tx.Model(&CLIDeviceSession{}).
+		Where("user_id = ? AND state IN ?", userID, []string{CLIDeviceApproved, CLIDeviceRedeemed}).
+		Update("state", CLIDeviceRevoked).Error
 }

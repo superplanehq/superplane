@@ -5,10 +5,21 @@ import { CLIAuthorize } from "./CLIAuthorize";
 
 const url = "/account/cli/authorize/:requestId";
 
-function approval(organizations: { id: string; name: string }[] | null, state = "pending") {
-  return http.get(url, () =>
-    HttpResponse.json({ email: "dev@example.com", user_code: "ABCD-EFGH", state, organizations }),
-  );
+function approval(organizations: { id: string; name: string; slug: string }[], state = "pending") {
+  const view = {
+    account_id: "account-1",
+    email: "dev@example.com",
+    requested_at: "2026-12-15T10:30:00Z",
+    state,
+    organizations,
+  };
+  return [
+    http.get(url, () => HttpResponse.json(view)),
+    http.post(url, async ({ request }) => {
+      const { decision } = (await request.json()) as { decision: "approve" | "deny" };
+      return HttpResponse.json({ ...view, state: decision === "approve" ? "approved" : "denied" });
+    }),
+  ];
 }
 
 const meta = {
@@ -40,32 +51,30 @@ export const Loading: Story = {
   },
 };
 
-export const NoOrganizations: Story = { parameters: { msw: { handlers: [approval([])] } } };
+export const NoOrganizations: Story = { parameters: { msw: { handlers: approval([]) } } };
 
 export const OneOrganization: Story = {
-  parameters: { msw: { handlers: [approval([{ id: "org-1", name: "Acme" }])] } },
+  parameters: { msw: { handlers: approval([{ id: "org-1", name: "Acme", slug: "acme" }]) } },
 };
 
 export const SeveralOrganizations: Story = {
   parameters: {
     msw: {
-      handlers: [
-        approval([
-          { id: "org-1", name: "Acme" },
-          { id: "org-2", name: "Globex" },
-        ]),
-      ],
+      handlers: approval([
+        { id: "org-1", name: "Acme", slug: "acme" },
+        { id: "org-2", name: "Acme", slug: "acme-ops" },
+      ]),
     },
   },
 };
 
-export const Approved: Story = { parameters: { msw: { handlers: [approval([], "approved")] } } };
+export const Approved: Story = { parameters: { msw: { handlers: approval([], "approved") } } };
 
-export const Closed: Story = { parameters: { msw: { handlers: [approval([], "denied")] } } };
+export const Closed: Story = { parameters: { msw: { handlers: approval([], "denied") } } };
 
 export const Expired: Story = {
   parameters: {
-    msw: { handlers: [http.get(url, () => HttpResponse.json({ error: "expired_token" }, { status: 410 }))] },
+    msw: { handlers: [http.get(url, () => HttpResponse.json({ error: "expired_token" }, { status: 404 }))] },
   },
 };
 

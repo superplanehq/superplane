@@ -403,6 +403,7 @@ CREATE TABLE public.cli_device_sessions (
     id uuid NOT NULL,
     device_hash text NOT NULL,
     user_code text NOT NULL,
+    failed_code_attempts integer DEFAULT 0 NOT NULL,
     state text NOT NULL,
     started_from text NOT NULL,
     created_at timestamp with time zone NOT NULL,
@@ -418,6 +419,8 @@ CREATE TABLE public.cli_device_sessions (
     session_started_at timestamp with time zone,
     session_expires_at timestamp with time zone,
     CONSTRAINT cli_device_sessions_check CHECK (((user_id IS NULL) = (organization_id IS NULL))),
+    CONSTRAINT cli_device_sessions_check1 CHECK (((state <> ALL (ARRAY['approved'::text, 'redeemed'::text])) OR ((account_id IS NOT NULL) AND (user_id IS NOT NULL) AND (organization_id IS NOT NULL) AND (session_started_at IS NOT NULL)))),
+    CONSTRAINT cli_device_sessions_failed_code_attempts_check CHECK (((failed_code_attempts >= 0) AND (failed_code_attempts <= 5))),
     CONSTRAINT cli_device_sessions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'cancelled'::text, 'redeemed'::text, 'revoked'::text])))
 );
 
@@ -7911,8 +7914,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261214182145	f
-20261214193259	f
+20261215144107	f
 \.
 
 
