@@ -55,7 +55,23 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		writeRunnerLiveLogSessionError(w, r, err)
 		return
 	}
+	if !s.authorizeRunnerLogs(w, r, user, access.Task) {
+		return
+	}
 	s.serveRunnerTaskLogs(w, r, access.Task, r.URL.Query().Get("after"))
+}
+
+func (s *Server) authorizeRunnerLogs(w http.ResponseWriter, r *http.Request, user *models.User, task *models.RunnerTask) bool {
+	allowed, err := s.canReadRunnerLogs(r.Context(), user, task)
+	if err != nil {
+		middleware.SetServerError(r.Context(), err, nil)
+		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
+		return false
+	}
+	if !allowed {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+	}
+	return allowed
 }
 
 func (s *Server) serveRunnerTaskLogs(
@@ -222,16 +238,19 @@ func (s *Server) serveFinalRunnerTaskLog(
 		return
 	}
 
-	signedURL, signErr := provider.SignedGetURL(r.Context(), key, runnerLogSignedURLTTL)
-	if signErr == nil {
-		writeRunnerLogState(w, models.RunnerTaskLogStateArchived, cursor)
-		w.Header().Set(runnerlogs.HeaderURL, signedURL)
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if !errors.Is(signErr, blob.ErrSignedURLUnsupported) {
-		writeCouldNotReadTaskLogs(w, r, signErr)
-		return
+	// Keep sensitive and historical archives behind this route's authorization.
+	if !task.LogsRequireSecretRead() {
+		signedURL, signErr := provider.SignedGetURL(r.Context(), key, runnerLogSignedURLTTL)
+		if signErr == nil {
+			writeRunnerLogState(w, models.RunnerTaskLogStateArchived, cursor)
+			w.Header().Set(runnerlogs.HeaderURL, signedURL)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !errors.Is(signErr, blob.ErrSignedURLUnsupported) {
+			writeCouldNotReadTaskLogs(w, r, signErr)
+			return
+		}
 	}
 
 	reader, err := provider.Get(r.Context(), key)

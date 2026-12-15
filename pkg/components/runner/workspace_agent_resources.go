@@ -16,11 +16,12 @@ import (
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
+	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
 	"gorm.io/gorm"
 )
 
 const (
-	WorkspaceMCPConfigPath          = "workspace_mcp.json"
+	WorkspaceMCPConfigPath          = runnerapi.WorkspaceMCPConfigPath
 	EnvSuperplaneWorkspaceMCPConfig = "SUPERPLANE_WORKSPACE_MCP_CONFIG"
 	workspaceMCPConfigEnvValue      = "$SUPERPLANE_TASK_DIR/" + WorkspaceMCPConfigPath
 	workspaceClaudeSkillPath        = ".claude/skills/%s/SKILL.md"

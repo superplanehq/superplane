@@ -74,6 +74,8 @@ type RunnerTask struct {
 	 * Terminal transitions discard it; nil represents SQL NULL.
 	 */
 	PayloadCiphertext []byte
+	// Nil means the task predates log classification.
+	LogContainsSecrets *bool
 
 	/*
 	 * CompletionHash makes runner completion idempotent across reconnects.
@@ -133,6 +135,10 @@ func (t *RunnerTask) IsTerminal() bool {
 	default:
 		return false
 	}
+}
+
+func (t *RunnerTask) LogsRequireSecretRead() bool {
+	return t.Backend != RunnerTaskBackendIntegrated || t.LogContainsSecrets == nil || *t.LogContainsSecrets
 }
 
 /*
@@ -595,16 +601,22 @@ func (t *RunnerTask) Complete(
  * database.
  */
 type RunnerTaskLogLifecycle struct {
-	TaskID          uuid.UUID `gorm:"primaryKey"`
-	ActiveStore     string
-	State           string
-	FinalObjectKey  *string
-	FinalCursor     *string
-	Truncated       bool
-	CleanupAfter    *time.Time
-	ProcessingUntil *time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	TaskID              uuid.UUID `gorm:"primaryKey"`
+	ActiveStore         string
+	State               string
+	FinalObjectKey      *string
+	FinalCursor         *string
+	Truncated           bool
+	RedactionCiphertext []byte
+	CleanupAfter        *time.Time
+	ProcessingUntil     *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+func (t *RunnerTask) SaveLogRedaction(tx *gorm.DB, ciphertext []byte) error {
+	return tx.Model(&RunnerTaskLogLifecycle{}).Where("task_id = ?", t.ID).
+		Update("redaction_ciphertext", ciphertext).Error
 }
 
 func (t *RunnerTask) FindLifecycle(tx *gorm.DB) (*RunnerTaskLogLifecycle, error) {

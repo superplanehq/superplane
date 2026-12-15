@@ -46,9 +46,20 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 	if err != nil {
 		return fmt.Errorf("invalid runner task ID: %w", err)
 	}
-	payload, err = withDefaultLogUploadPolicy(payload)
+	var spec runnerapi.TaskPayload
+	if err := json.Unmarshal(payload, &spec); err != nil {
+		return fmt.Errorf("runner task payload must be valid JSON: %w", err)
+	}
+	values, err := spec.LogSecrets()
 	if err != nil {
 		return err
+	}
+	hasSecrets := len(values) > 0 || spec.ClaudeSubscription || len(spec.Authorization) > 0
+	policy := runnerapi.DefaultLogUploadPolicy()
+	spec.LogUploadPolicy = &policy
+	payload, err = json.Marshal(spec)
+	if err != nil {
+		return fmt.Errorf("marshal runner task payload: %w", err)
 	}
 	return c.tx.Transaction(func(tx *gorm.DB) error {
 		fleet, err := models.FindEnabledRunnerFleetForOrganization(tx, c.organizationID, fleetID)
@@ -72,32 +83,19 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 
 		now := time.Now()
 		task := &models.RunnerTask{
-			ID:                id,
-			OrganizationID:    c.organizationID,
-			FleetID:           fleet.ID,
-			Backend:           models.RunnerTaskBackendIntegrated,
-			State:             models.RunnerTaskStatePending,
-			PayloadCiphertext: encrypted,
-			QueuedAt:          now,
-			CreatedAt:         now,
-			UpdatedAt:         now,
+			ID:                 id,
+			OrganizationID:     c.organizationID,
+			FleetID:            fleet.ID,
+			Backend:            models.RunnerTaskBackendIntegrated,
+			State:              models.RunnerTaskStatePending,
+			PayloadCiphertext:  encrypted,
+			LogContainsSecrets: &hasSecrets,
+			QueuedAt:           now,
+			CreatedAt:          now,
+			UpdatedAt:          now,
 		}
 		return tx.Create(task).Error
 	})
-}
-
-func withDefaultLogUploadPolicy(payload []byte) ([]byte, error) {
-	var task runnerapi.TaskPayload
-	if err := json.Unmarshal(payload, &task); err != nil {
-		return nil, fmt.Errorf("runner task payload must be valid JSON: %w", err)
-	}
-	policy := runnerapi.DefaultLogUploadPolicy()
-	task.LogUploadPolicy = &policy
-	payload, err := json.Marshal(task)
-	if err != nil {
-		return nil, fmt.Errorf("marshal runner task payload: %w", err)
-	}
-	return payload, nil
 }
 
 func (c *RunnerTaskContext) Find(rawID string) (*core.RunnerTask, error) {
