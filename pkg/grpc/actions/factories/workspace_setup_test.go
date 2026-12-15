@@ -120,11 +120,11 @@ name: Dependency review
 stages:
   - id: backlog
     name: Backlog
-    automations: []
-  - id: done
-    name: Done
     automations:
       - {id: scan, name: Scan dependencies, uses: automations/scan.yml}
+  - id: done
+    name: Done
+    automations: []
 `
 
 func TestWorkspaceSetupFirstApplyUsesFilesEditedAfterDownload(t *testing.T) {
