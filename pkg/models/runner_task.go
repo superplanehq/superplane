@@ -119,6 +119,26 @@ func FindRunnerTask(tx *gorm.DB, id uuid.UUID) (*RunnerTask, error) {
 	return &task, nil
 }
 
+// FindActiveRefinementTask binds a legacy session token to a unique running task.
+func FindActiveRefinementTask(tx *gorm.DB, orgID, runID, executionID uuid.UUID) (*RunnerTask, error) {
+	query := tx.Model(&RunnerTask{}).Distinct("runner_tasks.*").
+		Joins("JOIN workflow_node_execution_kvs kv ON kv.key = 'task_id' AND kv.value = runner_tasks.id::text").
+		Joins("JOIN workflow_node_executions e ON e.id = kv.execution_id AND e.workflow_id = kv.workflow_id AND e.node_id = kv.node_id").
+		Where("e.run_id = ? AND e.state = ? AND runner_tasks.organization_id = ?", runID, CanvasNodeExecutionStateStarted, orgID).
+		Where("runner_tasks.state = ? AND runner_tasks.cancel_requested_at IS NULL", RunnerTaskStateRunning)
+	if executionID != uuid.Nil {
+		query = query.Where("e.id = ?", executionID)
+	}
+	var tasks []RunnerTask
+	if err := query.Limit(2).Find(&tasks).Error; err != nil {
+		return nil, err
+	}
+	if len(tasks) != 1 {
+		return nil, ErrRunnerTaskNotFound
+	}
+	return &tasks[0], nil
+}
+
 func (t *RunnerTask) CanCancelImmediately() bool {
 	return t.RunnerID == nil && (t.State == RunnerTaskStatePending || t.State == RunnerTaskStateQueued)
 }

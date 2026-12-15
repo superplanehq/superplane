@@ -23,6 +23,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	"gorm.io/gorm"
@@ -60,14 +61,16 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	}, 60))
 
 	assert.ElementsMatch(t, globalRunnerToolsWith("propose_plan"), listRunnerTools(t, server, token))
+	token = bindPlanningPublicationTask(t, r, token)
 
 	rec := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task/plan", `{
 		"scores": {
-			"clarity": {"score": 3, "summary": "Outcome, scope, and done are defined."},
+			"clarity": {"score": 3, "summary": "Outcome defined. fixture-provider-credential fixture-mcp+query"},
 			"complexity": {"score": 2, "summary": "One agent can finish this in one run."},
 			"verifiability": {"score": 3, "summary": "Existing tests cover the change."}
 		},
-		"spec": "# Retry refunds\n\nStop double charges.\n"
+		"spec": "# Retry refunds\n\nStop double charges. fixture-github-credential fixture-provider-credential fixture-custom-value fixture-mcp%2Bquery fixture-other-query\n\n[Notes](sp-file://10000000-0000-4000-8000-000000000001)",
+		"survey": {"questions": [{"prompt":"Choose a service. fixture-mcp+query","options":["Payments fixture-provider-credential","Billing"],"recommended_option":"Payments fixture-provider-credential"}]}
 	}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"status":"shown"}`, rec.Body.String())
@@ -78,10 +81,26 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	checks, err := order.ListChecks(db)
 	require.NoError(t, err)
 	assert.Len(t, checks, 3)
+	for _, check := range checks {
+		assert.NotContains(t, check.Summary, "fixture-provider-credential")
+		assert.NotContains(t, check.Summary, "fixture-mcp+query")
+	}
+	reloaded, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	question := reloaded.CurrentSurvey().Questions[0]
+	assert.Equal(t, "Choose a service. [REDACTED]", question.Prompt)
+	assert.Equal(t, "Payments [REDACTED]", question.RecommendedOption)
+	assert.Contains(t, question.Options, question.RecommendedOption)
 	artifacts, err := order.ListArtifacts(db)
 	require.NoError(t, err)
 	require.NotEmpty(t, artifacts)
 	assert.Contains(t, string(artifacts[0].Data), "Stop double charges.")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-github-credential")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-provider-credential")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-custom-value")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-mcp%2Bquery")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-other-query")
+	assert.Contains(t, artifacts[0].PublishedPlanBody(), "[Notes](sp-file://10000000-0000-4000-8000-000000000001)")
 
 	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
 	taskToken := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
@@ -326,6 +345,45 @@ func mustPlanningGlobalRunnerToken(t *testing.T, r *support.ResourceRegistry, se
 	}, 60))
 	require.NotEmpty(t, token)
 	return token
+}
+
+func bindPlanningPublicationTask(t *testing.T, r *support.ResourceRegistry, token string) string {
+	t.Helper()
+	db := database.DB(t.Context())
+	signer := jwt.NewSigner("test")
+	scope, err := runner.ParseRunnerToken(signer, token)
+	require.NoError(t, err)
+	fleet := models.RunnerFleet{ID: uuid.New(), Slug: support.RandomName("plan-fleet"), ScopeType: models.RunnerFleetScopeInstallation, Enabled: true, RunnerVersion: "test"}
+	require.NoError(t, fleet.Create(db))
+	id := uuid.New()
+	scope.RunnerTaskID = id
+	auth, err := json.Marshal(scope)
+	require.NoError(t, err)
+	payload, err := json.Marshal(api.TaskPayload{
+		ID: id.String(), Authorization: auth, IsolateRefinementEnv: true, ExecutionMode: "host",
+		Environment: []api.EnvironmentVariable{
+			{Name: "GITHUB_TOKEN", Value: "fixture-github-credential"},
+			{Name: "OPENROUTER_API_KEY", Value: "fixture-provider-credential"},
+			{Name: "DESIGN_ACCESS", Value: "fixture-custom-value"},
+			{Name: runner.EnvSecretNames, Value: `["DESIGN_ACCESS"]`},
+		},
+		Files: []api.TaskFile{{
+			Path:    runner.WorkspaceMCPConfigPath,
+			Content: `{"servers":[{"url":"https://example.com/mcp?auth=fixture-mcp%2Bquery&auth=fixture-other-query"}]}`,
+		}},
+	})
+	require.NoError(t, err)
+	ciphertext, err := r.Encryptor.Encrypt(t.Context(), payload, []byte(id.String()))
+	require.NoError(t, err)
+	now := time.Now()
+	require.NoError(t, db.Create(&models.RunnerTask{
+		ID: id, OrganizationID: scope.OrganizationID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
+		State: models.RunnerTaskStateRunning, QueuedAt: now, StartedAt: &now, PayloadCiphertext: ciphertext,
+	}).Error)
+	require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, scope.CanvasID, scope.NodeID, scope.NodeExecutionID, "task_id", id.String()))
+	bound, err := runner.MintRunnerToken(signer, *scope, time.Minute)
+	require.NoError(t, err)
+	return bound
 }
 
 func postRunnerArtifactFile(t *testing.T, server *Server, token string, body []byte) *httptest.ResponseRecorder {

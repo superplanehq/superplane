@@ -31,12 +31,16 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 	if max <= 0 {
 		max = 512 * 1024
 	}
-	env, err := processEnvironment(task.Environment)
+	buildEnvironment := processEnvironment
+	if task.IsolateRefinementEnv {
+		buildEnvironment = refinementEnvironment
+	}
+	env, err := buildEnvironment(task.Environment)
 	if err != nil {
 		return 1, "", err
 	}
 	workDir := h.TaskWorkDir
-	if h.ResetTaskHome {
+	if h.ResetTaskHome || task.IsolateRefinementEnv {
 		isolated, err := createIsolatedTaskHome(h.TaskWorkDir, task.ID)
 		if err != nil {
 			return 1, "", err
