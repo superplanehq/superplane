@@ -238,62 +238,14 @@ func ResolveRunnableHostedLLMModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid
 		return defaultModel, nil
 	}
 
-	fallback, found, err := firstSelectableHostedLLMModel(tx, orgID, factoryID, defaultModel.Provider)
+	models, err := ResolveSelectableLLMModels(tx, orgID, factoryID, UsageProviderOpenRouter, UsageFundingSourceHosted)
 	if err != nil {
 		return DefaultHostedLLMModel{}, err
 	}
-	if !found {
+	if len(models) == 0 {
 		return DefaultHostedLLMModel{}, ErrSuperPlaneRunnerModelNotAllowed
 	}
-	return fallback, nil
-}
-
-func firstSelectableHostedLLMModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, preferredProvider string) (DefaultHostedLLMModel, bool, error) {
-	for _, provider := range hostedModelProviderOrder(preferredProvider) {
-		canRun, err := hostedProviderCanRun(tx, provider)
-		if err != nil {
-			return DefaultHostedLLMModel{}, false, err
-		}
-		if !canRun {
-			continue
-		}
-		modelIDs, err := ResolveSelectableLLMModels(tx, orgID, factoryID, provider, UsageFundingSourceHosted)
-		if err != nil {
-			return DefaultHostedLLMModel{}, false, err
-		}
-		if len(modelIDs) == 0 {
-			continue
-		}
-		return DefaultHostedLLMModel{Provider: provider, Model: modelIDs[0]}, true, nil
-	}
-	return DefaultHostedLLMModel{}, false, nil
-}
-
-func hostedProviderCanRun(tx *gorm.DB, provider string) (bool, error) {
-	row, err := FindHostedLLMProvider(tx, provider)
-	if err != nil {
-		if errors.Is(err, ErrHostedLLMProviderNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	return row.CanRunHosted(), nil
-}
-
-func hostedModelProviderOrder(preferredProvider string) []string {
-	providers := KnownHostedLLMProviders()
-	if preferredProvider == "" {
-		return providers
-	}
-	ordered := make([]string, 0, len(providers))
-	ordered = append(ordered, preferredProvider)
-	for _, provider := range providers {
-		if provider == preferredProvider {
-			continue
-		}
-		ordered = append(ordered, provider)
-	}
-	return ordered
+	return DefaultHostedLLMModel{Provider: UsageProviderOpenRouter, Model: models[0]}, nil
 }
 
 func AnnotateSuperPlaneRunnerNodes(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, nodes []Node) error {

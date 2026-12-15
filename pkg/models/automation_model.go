@@ -138,40 +138,11 @@ func resolveHostedAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.
 		model, err := ResolveRunnableHostedLLMModel(tx, orgID, factoryID)
 		return AutomationModelRoute{Provider: model.Provider, Model: model.Model, FundingSource: UsageFundingSourceHosted}, err
 	}
-	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx)
+	permitted, err := ResolveSelectableLLMModels(tx, orgID, factoryID, UsageProviderOpenRouter, UsageFundingSourceHosted)
 	if err != nil {
 		return AutomationModelRoute{}, err
 	}
-	var routes []AutomationModelRoute
-	for _, provider := range KnownHostedLLMProviders() {
-		row, err := FindHostedLLMProvider(tx, provider)
-		if errors.Is(err, ErrHostedLLMProviderNotFound) {
-			continue
-		}
-		if err != nil {
-			return AutomationModelRoute{}, err
-		}
-		if !row.Enabled || !row.CanRunHosted() {
-			continue
-		}
-		permitted, err := ResolveSelectableLLMModels(tx, orgID, factoryID, provider, UsageFundingSourceHosted)
-		if err != nil {
-			return AutomationModelRoute{}, err
-		}
-		for _, native := range automationCatalogMatches(provider, requested, permitted) {
-			routes = append(routes, AutomationModelRoute{Provider: provider, Model: native, FundingSource: UsageFundingSourceHosted})
-		}
-	}
-	preferred := make([]AutomationModelRoute, 0, len(routes))
-	for _, route := range routes {
-		if route.Provider == defaultModel.Provider {
-			preferred = append(preferred, route)
-		}
-	}
-	if len(preferred) > 0 {
-		routes = preferred
-	}
-	return singleAutomationModelRoute(requested, routes)
+	return resolveAutomationCatalogModel(UsageProviderOpenRouter, UsageFundingSourceHosted, requested, permitted)
 }
 
 func resolveAutomationCatalogModel(provider, source, requested string, permitted []string) (AutomationModelRoute, error) {

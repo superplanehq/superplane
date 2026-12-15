@@ -79,11 +79,24 @@ func TestHostExecutorKeepsDaemonEnvironmentOutOfTasks(t *testing.T) {
 	t.Setenv("RUNNER_REGISTRATION_TOKEN", "synthetic-grant")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "synthetic-daemon-key")
 	t.Setenv("GITHUB_TOKEN", "synthetic-daemon-token")
+	t.Setenv("HTTP_PROXY", "http://proxy.example:3128")
+	t.Setenv("HTTPS_PROXY", "https://user:synthetic-password@proxy.example")
+	t.Setenv("https_proxy", "proxy.example:3128")
+	t.Setenv("NO_PROXY", "localhost,.internal.example")
+	t.Setenv("SSL_CERT_FILE", "/etc/ssl/custom-ca.pem")
+	t.Setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/node-ca.pem")
 	const check = `test -z "${RUNNER_REGISTRATION_TOKEN+x}${AWS_SECRET_ACCESS_KEY+x}"`
 	workDir := t.TempDir()
 	executor := &HostExecutor{TaskWorkDir: workDir}
 	t.Run("empty inputs", func(t *testing.T) {
-		task := &api.TaskPayload{Command: []string{sh, "-ec", check + `; test -z "${GITHUB_TOKEN+x}"; printf ok`}}
+		task := &api.TaskPayload{Command: []string{sh, "-ec", check + `
+test -z "${GITHUB_TOKEN+x}${HTTPS_PROXY+x}"
+test "$HTTP_PROXY" = http://proxy.example:3128
+test "$https_proxy" = proxy.example:3128
+test "$NO_PROXY" = localhost,.internal.example
+test "$SSL_CERT_FILE" = /etc/ssl/custom-ca.pem
+test "$NODE_EXTRA_CA_CERTS" = /etc/ssl/node-ca.pem
+printf ok`}}
 		exit, output, err := executor.Execute(t.Context(), task, nil, "")
 		if err != nil || exit != 0 || output != "ok" {
 			t.Fatalf("task failed: exit=%d err=%v output=%q", exit, err, output)

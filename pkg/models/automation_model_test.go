@@ -86,12 +86,11 @@ func TestResolveAutomationModelUsesCurrentHostedRoute(t *testing.T) {
 	setDefault(models.UsageProviderOpenAI, "gpt-6.2-sol")
 	second, err := resolve("gpt-6.2-sol")
 	require.NoError(t, err)
-	assert.Equal(t, models.AutomationModelRoute{Provider: "openai", Model: "gpt-6.2-sol", FundingSource: "hosted"}, second)
-	assert.Equal(t, "openrouter", first.Provider)
+	assert.Equal(t, first, second)
 
 	setDefault(models.UsageProviderAnthropic, "claude-sonnet-4-6")
-	_, err = resolve("gpt-6.2-sol")
-	assert.ErrorIs(t, err, models.ErrAutomationModelAmbiguous)
+	_, err = resolve("claude-sonnet-4-6")
+	assert.ErrorIs(t, err, models.ErrAutomationModelUnavailable)
 	qualified, err := resolve("other-vendor/gpt-6.2-sol")
 	require.NoError(t, err)
 	assert.Equal(t, "other-vendor/gpt-6.2-sol", qualified.Model)
@@ -99,14 +98,13 @@ func TestResolveAutomationModelUsesCurrentHostedRoute(t *testing.T) {
 	assert.ErrorIs(t, err, models.ErrAutomationModelUnavailable)
 
 	inherit := false
-	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenAI, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{}, &inherit)
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{"other-vendor/gpt-6.2-sol"}, &inherit)
 	require.NoError(t, err)
-	sole, err := resolve("gpt-6.2-sol")
-	require.NoError(t, err)
-	assert.Equal(t, "openrouter", sole.Provider)
+	_, err = resolve("gpt-6.2-sol")
+	assert.ErrorIs(t, err, models.ErrAutomationModelUnavailable)
 	inherited, err := resolve("")
 	require.NoError(t, err)
-	assert.Equal(t, "claude-sonnet-4-6", inherited.Model)
+	assert.Equal(t, "other-vendor/gpt-6.2-sol", inherited.Model)
 }
 
 func TestResolveAutomationModelMatchesBYOKNativeCatalog(t *testing.T) {
