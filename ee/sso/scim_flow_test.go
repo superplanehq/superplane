@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"gorm.io/gorm"
 )
 
@@ -88,17 +89,27 @@ func TestSCIMUsers(t *testing.T) {
 	})
 
 	t.Run("deactivates and reactivates with a string boolean", func(t *testing.T) {
+		db := database.DB(t.Context())
+		member, err := models.FindActiveUserByEmailInTransaction(db, f.r.Organization.ID.String(), "ada@example.com")
+		require.NoError(t, err)
+		sessionRequest := redeemedCLISessionRequest(t, member, "")
+		_, err = middleware.AuthenticateCLISession(sessionRequest, f.service)
+		require.NoError(t, err)
+
 		patch := `{"Operations":[{"op":"replace","value":{"active":"false"}}]}`
 		response := f.scim(http.MethodPatch, conn, secret, "/Users/"+userID, patch)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		_, err := models.FindActiveUserByEmailInTransaction(database.Conn(), f.r.Organization.ID.String(), "ada@example.com")
+		_, err = models.FindActiveUserByEmailInTransaction(db, f.r.Organization.ID.String(), "ada@example.com")
 		require.Error(t, err)
 
 		patch = `{"Operations":[{"op":"replace","value":{"active":"TRUE"}}]}`
 		response = f.scim(http.MethodPatch, conn, secret, "/Users/"+userID, patch)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		_, err = models.FindActiveUserByEmailInTransaction(database.Conn(), f.r.Organization.ID.String(), "ada@example.com")
+		restored, err := models.FindActiveUserByEmailInTransaction(db, f.r.Organization.ID.String(), "ada@example.com")
 		require.NoError(t, err)
+		require.Equal(t, member.ID, restored.ID)
+		_, err = middleware.AuthenticateCLISession(sessionRequest, f.service)
+		require.True(t, middleware.IsCLISessionRejection(err), "expected credential rejection, got %v", err)
 	})
 
 	t.Run("rolls back deactivation when membership removal fails", func(t *testing.T) {

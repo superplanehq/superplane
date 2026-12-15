@@ -1,0 +1,448 @@
+package public
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cliauth"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/enterprise"
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/gorm"
+)
+
+func TestCLIDeviceApprovalCanOnlyBeRedeemedOnce(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, cookie := setupTestServer(resources, t)
+	grant := startCLIDeviceForTest(t, server)
+	decisionPath := cliauth.ApprovalAPIPath + grant.RequestID.String()
+	decision := cliDecisionForTest(t, "approve", account.ID, grant.UserCode)
+	require.Equal(t, http.StatusUnauthorized, cliAuthRequest(server, http.MethodPost, decisionPath, "", "", decision).Code)
+
+	view := cliAuthRequest(server, http.MethodGet, decisionPath, cookie, "", nil)
+	require.Equal(t, http.StatusOK, view.Code)
+	var approval struct {
+		AccountID   uuid.UUID `json:"account_id"`
+		Email       string    `json:"email"`
+		RequestedAt time.Time `json:"requested_at"`
+	}
+	require.NoError(t, json.Unmarshal(view.Body.Bytes(), &approval))
+	require.Equal(t, account.ID, approval.AccountID)
+	require.Equal(t, account.Email, approval.Email)
+	require.WithinDuration(t, time.Now(), approval.RequestedAt, time.Minute)
+	require.NotContains(t, view.Body.String(), "user_code")
+	require.NotContains(t, view.Body.String(), grant.UserCode)
+
+	// Browser approval is not blocked by an organization SSO policy.
+	policy := &cliApprovalSSO{required: true}
+	server.sso = policy
+	approved := cliAuthRequest(server, http.MethodPost, decisionPath, cookie, "", decision)
+	require.Equal(t, http.StatusOK, approved.Code)
+	require.NotContains(t, approved.Body.String(), grant.DeviceCode)
+	require.NotContains(t, approved.Body.String(), grant.UserCode)
+
+	var results [2]*httptest.ResponseRecorder
+	var attempts sync.WaitGroup
+	proof := cliProofForTest(t, grant)
+	for i := range results {
+		attempts.Go(func() {
+			results[i] = cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", proof)
+		})
+	}
+	attempts.Wait()
+	require.ElementsMatch(t, []int{http.StatusOK, http.StatusBadRequest}, []int{results[0].Code, results[1].Code})
+	for _, result := range results {
+		if result.Code != http.StatusOK {
+			requireCLICode(t, result, http.StatusBadRequest, cliauth.InvalidGrant)
+			continue
+		}
+
+		var grant cliauth.TokenGrant
+		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &grant))
+		require.NotEmpty(t, grant.AccessToken)
+		require.Equal(t, account.ID, grant.AccountID)
+		require.Equal(t, account.Email, grant.Email)
+		require.Nil(t, grant.OrganizationID)
+
+		// SSO applies when the credential targets an organization.
+		withOrganization := map[string]string{"X-Organization-Id": resources.Organization.ID.String()}
+		requireCLICode(t, cliOrganizationRequest(server, cliauth.SessionPath, grant.AccessToken, withOrganization), http.StatusUnauthorized, "sso_required")
+		require.Equal(t, http.StatusOK, cliAuthRequest(server, http.MethodGet, cliauth.SessionPath, "", grant.AccessToken, nil).Code)
+	}
+}
+
+func TestCLIDeviceApprovalRequiresTheAccountShownToTheUser(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, cookie := setupTestServer(resources, t)
+	other, err := models.CreateAccount("Other Account", support.RandomName("other")+"@test.com")
+	require.NoError(t, err)
+	_, err = models.CreateUser(resources.Organization.ID, other.ID, other.Email, other.Name)
+	require.NoError(t, err)
+	otherCookie, err := authentication.GenerateAccountToken(server.jwt, other.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+
+	for _, decision := range []string{"approve", "deny"} {
+		t.Run(decision, func(t *testing.T) {
+			grant := startCLIDeviceForTest(t, server)
+			path := cliauth.ApprovalAPIPath + grant.RequestID.String()
+			view := cliAuthRequest(server, http.MethodGet, path, cookie, "", nil)
+			require.Equal(t, http.StatusOK, view.Code)
+
+			body := cliDecisionForTest(t, decision, account.ID, grant.UserCode)
+			requireCLICode(t, cliAuthRequest(server, http.MethodPost, path, otherCookie, "", body), http.StatusConflict, "account_changed")
+			require.Equal(t, http.StatusOK, cliAuthRequest(server, http.MethodPost, path, cookie, "", body).Code)
+		})
+	}
+}
+
+func TestCLIDeviceApprovalClosesAfterFiveIncorrectCodes(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, cookie := setupTestServer(resources, t)
+	secondAPI, _, _ := setupTestServer(resources, t)
+	other, err := models.CreateAccount("Other Account", support.RandomName("other")+"@test.com")
+	require.NoError(t, err)
+	_, err = models.CreateUser(resources.Organization.ID, other.ID, other.Email, other.Name)
+	require.NoError(t, err)
+	otherCookie, err := authentication.GenerateAccountToken(secondAPI.jwt, other.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	grant := startCLIDeviceForTest(t, server)
+	path := cliauth.ApprovalAPIPath + grant.RequestID.String()
+	wrong := cliDecisionForTest(t, "approve", account.ID, "0000-0000")
+	otherWrong := cliDecisionForTest(t, "approve", other.ID, "0000-0000")
+
+	var results [5]*httptest.ResponseRecorder
+	var attempts sync.WaitGroup
+	for i := range results {
+		attempts.Go(func() {
+			if i%2 == 0 {
+				results[i] = cliAuthRequest(server, http.MethodPost, path, cookie, "", wrong)
+				return
+			}
+			results[i] = cliAuthRequest(secondAPI, http.MethodPost, path, otherCookie, "", otherWrong)
+		})
+	}
+	attempts.Wait()
+	closed := 0
+	for _, result := range results {
+		if result.Code == http.StatusConflict {
+			requireCLICode(t, result, http.StatusConflict, "request_closed")
+			closed++
+			continue
+		}
+		requireCLICode(t, result, http.StatusBadRequest, "invalid_user_code")
+	}
+	require.Equal(t, 1, closed)
+	correct := cliDecisionForTest(t, "approve", account.ID, grant.UserCode)
+	requireCLICode(t, cliAuthRequest(server, http.MethodPost, path, cookie, "", correct), http.StatusConflict, "request_closed")
+	requireCLICode(t, cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", cliProofForTest(t, grant)), http.StatusBadRequest, cliauth.AccessDenied)
+}
+
+func TestCLISessionWorksWithoutOrganizationThenAfterJoiningAndLeaving(t *testing.T) {
+	resources := support.Setup(t)
+	server, _, _ := setupTestServer(resources, t)
+	server.InitRouter()
+	registerTestGRPCGateway(t, server, resources.AuthService, resources.Registry, resources.Encryptor, support.NewOIDCProvider())
+	t.Setenv(billingmodels.BillingEnabledEnv, "no")
+	account, err := models.CreateAccount("No Organizations", support.RandomName("no-org")+"@test.com")
+	require.NoError(t, err)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+
+	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	organization := map[string]string{"X-Organization-Id": resources.Organization.ID.String()}
+	orgPath := "/api/v1/organizations/" + resources.Organization.ID.String()
+	invite := func() *httptest.ResponseRecorder {
+		return execRequest(server, requestParams{
+			method: http.MethodPost, path: orgPath + "/invitations", authToken: token, headers: organization,
+			body: []byte(`{"email":"cli-invitation@example.com"}`), contentType: "application/json",
+		})
+	}
+
+	// Sign-in works without a membership and identifies the account.
+	var identity cliauth.Session
+	rec := cliAuthRequest(server, http.MethodGet, cliauth.SessionPath, "", token, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &identity))
+	require.Equal(t, account.ID, identity.AccountID)
+	require.Equal(t, account.Email, identity.Email)
+	require.Nil(t, identity.OrganizationID)
+
+	// Organization operations are denied until the account has access.
+	requireCLICode(t, cliOrganizationRequest(server, cliauth.SessionPath, token, organization), http.StatusNotFound, "organization_unavailable")
+	require.Equal(t, http.StatusNotFound, invite().Code)
+	require.Equal(t, http.StatusNotFound, execRequest(server, requestParams{method: http.MethodGet, path: "/api/v1/me", authToken: token}).Code)
+
+	// Joining later enables the same credential. Permissions still apply.
+	member, err := models.CreateUser(resources.Organization.ID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	rec = cliOrganizationRequest(server, cliauth.SessionPath, token, organization)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &identity))
+	require.Equal(t, &resources.Organization.ID, identity.OrganizationID)
+	require.Equal(t, &member.ID, identity.UserID)
+	require.Equal(t, http.StatusForbidden, invite().Code)
+	require.NoError(t, resources.AuthService.AssignRole(member.ID.String(), models.RoleOrgAdmin, resources.Organization.ID.String(), models.DomainTypeOrganization))
+	require.Equal(t, http.StatusOK, invite().Code)
+	require.NoError(t, resources.AuthService.RemoveRole(member.ID.String(), models.RoleOrgAdmin, resources.Organization.ID.String(), models.DomainTypeOrganization))
+	require.Equal(t, http.StatusForbidden, invite().Code)
+
+	// Removing the membership denies the next request, not the account session.
+	require.NoError(t, resources.AuthService.AssignRole(member.ID.String(), models.RoleOrgAdmin, resources.Organization.ID.String(), models.DomainTypeOrganization))
+	require.Equal(t, http.StatusOK, invite().Code)
+	require.NoError(t, member.SoftDelete(database.DB(t.Context()), time.Now(), ""))
+	require.Equal(t, http.StatusNotFound, invite().Code)
+	requireCLICode(t, cliOrganizationRequest(server, cliauth.SessionPath, token, organization), http.StatusNotFound, "organization_unavailable")
+	require.Equal(t, http.StatusOK, cliAuthRequest(server, http.MethodGet, cliauth.SessionPath, "", token, nil).Code)
+}
+
+func TestCLISessionUsesMembershipJoinedBeforeApprovalAndNeverSwitchesOrganizations(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, cookie := setupTestServer(resources, t)
+	grant := startCLIDeviceForTest(t, server)
+	other, err := models.CreateOrganization(support.RandomName("other-org"), "")
+	require.NoError(t, err)
+	_, err = models.CreateUser(other.ID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	body := cliDecisionForTest(t, "approve", account.ID, grant.UserCode)
+	require.Equal(t, http.StatusOK, cliAuthRequest(server, http.MethodPost, cliauth.ApprovalAPIPath+grant.RequestID.String(), cookie, "", body).Code)
+	token := redeemCLIDeviceForTest(t, server, grant)
+
+	for _, organization := range []*models.Organization{resources.Organization, other} {
+		var identity cliauth.Session
+		rec := cliOrganizationRequest(server, cliauth.SessionPath, token, map[string]string{"X-Organization-Id": organization.ID.String()})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &identity))
+		require.Equal(t, &organization.ID, identity.OrganizationID)
+	}
+
+	// A request without an organization, or for an organization where the
+	// account is not a member, is not redirected to another one.
+	third, err := models.CreateOrganization(support.RandomName("third-org"), "")
+	require.NoError(t, err)
+	requireCLICode(t, cliOrganizationRequest(server, cliauth.SessionPath, token, map[string]string{"X-Organization-Id": third.ID.String()}), http.StatusNotFound, "organization_unavailable")
+	require.Nil(t, func() *uuid.UUID {
+		var identity cliauth.Session
+		rec := cliAuthRequest(server, http.MethodGet, cliauth.SessionPath, "", token, nil)
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &identity))
+		return identity.OrganizationID
+	}())
+}
+
+func TestCLISessionEnforcesSSOOnEachOrganizationRequest(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, cookie := setupTestServer(resources, t)
+	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	organization := map[string]string{"X-Organization-Id": resources.Organization.ID.String()}
+	policy := &cliApprovalSSO{}
+	server.sso = policy
+
+	require.Equal(t, http.StatusOK, cliOrganizationRequest(server, cliauth.SessionPath, token, organization).Code)
+	policy.required = true
+	requireCLICode(t, cliOrganizationRequest(server, cliauth.SessionPath, token, organization), http.StatusUnauthorized, "sso_required")
+	policy.required = false
+	require.Equal(t, http.StatusOK, cliOrganizationRequest(server, cliauth.SessionPath, token, organization).Code)
+}
+
+func TestCLISessionProtectionsAreNotReactivatedByMembership(t *testing.T) {
+	resources := support.Setup(t)
+	server, _, _ := setupTestServer(resources, t)
+	db := database.DB(t.Context())
+	account, err := models.CreateAccount("Later Member", support.RandomName("later")+"@test.com")
+	require.NoError(t, err)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	organization := map[string]string{"X-Organization-Id": resources.Organization.ID.String()}
+
+	revoked := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	expired := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	blocked := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	require.Equal(t, http.StatusNoContent, cliAuthRequest(server, http.MethodDelete, cliauth.SessionPath, "", revoked, nil).Code)
+	require.NoError(t, db.Model(&models.CLIDeviceSession{}).Where("token_hash = ?", crypto.HashToken(expired)).
+		Update("session_expires_at", time.Now().Add(-time.Minute)).Error)
+	require.NoError(t, db.Model(account).Update("blocked_at", time.Now()).Error)
+
+	_, err = models.CreateUser(resources.Organization.ID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	for _, token := range []string{revoked, expired, blocked} {
+		require.Equal(t, http.StatusUnauthorized, cliOrganizationRequest(server, cliauth.SessionPath, token, organization).Code)
+	}
+}
+
+func TestCLIDeviceSessionKeepsBrowserAbsoluteDeadline(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, _ := setupTestServer(resources, t)
+	db := database.DB(t.Context())
+	now := time.Now().Truncate(time.Second)
+	browserStart := now.Add(4 * time.Minute).Add(-authentication.AccountSessionMaxAge())
+	deadline := browserStart.Add(authentication.AccountSessionMaxAge())
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), browserStart, time.Hour)
+	require.NoError(t, err)
+
+	grant := approveCLIDeviceForTest(t, server, account.ID, cookie)
+	token := redeemCLIDeviceForTest(t, server, grant)
+	session, err := models.FindCLIDeviceSession(db, grant.RequestID)
+	require.NoError(t, err)
+	require.NotNil(t, session.SessionStartedAt)
+	require.NotNil(t, session.SessionExpiresAt)
+	require.True(t, session.SessionStartedAt.Equal(browserStart))
+	require.True(t, session.SessionExpiresAt.Equal(deadline))
+
+	require.NoError(t, db.Model(session).Update("session_expires_at", now.Add(time.Minute)).Error)
+	require.Equal(t, http.StatusOK, cliAuthRequest(server, http.MethodGet, cliauth.SessionPath, "", token, nil).Code)
+	session, err = models.FindCLIDeviceSession(db, grant.RequestID)
+	require.NoError(t, err)
+	require.True(t, session.SessionExpiresAt.Equal(deadline))
+
+	unredeemed := approveCLIDeviceForTest(t, server, account.ID, cookie)
+	expired := now.Add(-authentication.AccountSessionMaxAge()).Add(-time.Minute)
+	require.NoError(t, db.Model(&models.CLIDeviceSession{}).Where("id IN ?", []uuid.UUID{grant.RequestID, unredeemed.RequestID}).Update("session_started_at", expired).Error)
+	require.Equal(t, http.StatusUnauthorized, cliAuthRequest(server, http.MethodGet, cliauth.SessionPath, "", token, nil).Code)
+	requireCLICode(t, cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", cliProofForTest(t, unredeemed)), http.StatusBadRequest, cliauth.Expired)
+}
+
+func TestCLIDevicePasswordChangeInvalidatesApprovedAndRedeemedSessions(t *testing.T) {
+	resources := support.Setup(t)
+	server, account, cookie := setupTestServer(resources, t)
+	approved := approveCLIDeviceForTest(t, server, account.ID, cookie)
+	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	require.NoError(t, account.MarkPasswordChangedInTransaction(database.DB(t.Context()), time.Now()))
+	requireCLICode(t, cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", cliProofForTest(t, approved)), http.StatusBadRequest, cliauth.AccessDenied)
+	require.Equal(t, http.StatusUnauthorized, cliAuthRequest(server, http.MethodGet, cliauth.SessionPath, "", token, nil).Code)
+}
+
+func cliAuthRequest(server *Server, method, path, cookie, bearer string, body []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if cookie != "" {
+		req.AddCookie(&http.Cookie{Name: "account_token", Value: cookie})
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	rec := httptest.NewRecorder()
+	server.Router.ServeHTTP(rec, req)
+	return rec
+}
+
+func startCLIDeviceForTest(t *testing.T, server *Server) cliauth.DeviceGrant {
+	t.Helper()
+	start := cliAuthRequest(server, http.MethodPost, cliauth.DevicePath, "", "", nil)
+	require.Equal(t, http.StatusOK, start.Code, start.Body.String())
+	var grant cliauth.DeviceGrant
+	require.NoError(t, json.Unmarshal(start.Body.Bytes(), &grant))
+	require.NotEmpty(t, grant.DeviceCode)
+	require.NotEmpty(t, grant.UserCode)
+	require.NotEqual(t, uuid.Nil, grant.RequestID)
+	return grant
+}
+
+func approveCLIDeviceForTest(t *testing.T, server *Server, accountID uuid.UUID, cookie string) cliauth.DeviceGrant {
+	t.Helper()
+	grant := startCLIDeviceForTest(t, server)
+	body := cliDecisionForTest(t, "approve", accountID, grant.UserCode)
+	approved := cliAuthRequest(server, http.MethodPost, cliauth.ApprovalAPIPath+grant.RequestID.String(), cookie, "", body)
+	require.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
+	return grant
+}
+
+func redeemCLIDeviceForTest(t *testing.T, server *Server, grant cliauth.DeviceGrant) string {
+	t.Helper()
+	redeemed := cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", cliProofForTest(t, grant))
+	require.Equal(t, http.StatusOK, redeemed.Code, redeemed.Body.String())
+	var session cliauth.TokenGrant
+	require.NoError(t, json.Unmarshal(redeemed.Body.Bytes(), &session))
+	require.NotEmpty(t, session.AccessToken)
+	return session.AccessToken
+}
+
+func cliDecisionForTest(t *testing.T, decision string, accountID uuid.UUID, userCode string) []byte {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"decision": decision, "account_id": accountID, "user_code": userCode,
+	})
+	require.NoError(t, err)
+	return body
+}
+
+func cliOrganizationRequest(server *Server, path, bearer string, headers map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	rec := httptest.NewRecorder()
+	server.Router.ServeHTTP(rec, req)
+	return rec
+}
+
+func cliProofForTest(t *testing.T, grant cliauth.DeviceGrant) []byte {
+	t.Helper()
+	body, err := json.Marshal(cliauth.DeviceProof{DeviceCode: grant.DeviceCode})
+	require.NoError(t, err)
+	return body
+}
+
+func requireCLICode(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	require.Equal(t, status, rec.Code, rec.Body.String())
+	var failure cliauth.Error
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &failure))
+	require.Equal(t, code, failure.Code)
+}
+
+type cliApprovalSSO struct {
+	enterprise.SSO
+	required bool
+}
+
+func (policy *cliApprovalSSO) CheckOrganizationAccess(context.Context, *models.User, enterprise.SSOAccessSession) (*enterprise.SSORequired, error) {
+	if policy.required {
+		return &enterprise.SSORequired{StartURL: "/auth/sso/example/start"}, nil
+	}
+	return nil, nil
+}
+
+func TestCLIDeviceThrottledPollsNeverReachTheDatabase(t *testing.T) {
+	resources := support.Setup(t)
+	server, _, _ := setupTestServer(resources, t)
+	grant := startCLIDeviceForTest(t, server)
+	proof := cliProofForTest(t, grant)
+
+	requireCLICode(t, cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", proof), http.StatusBadRequest, cliauth.Pending)
+
+	var before models.CLIDeviceSession
+	require.NoError(t, database.DB(t.Context()).First(&before, "id = ?", grant.RequestID).Error)
+
+	db := database.DB(t.Context())
+	var queries atomic.Int32
+	require.NoError(t, db.Callback().Query().Register("test:count_cli_poll_queries", func(*gorm.DB) { queries.Add(1) }))
+	require.NoError(t, db.Callback().Row().Register("test:count_cli_poll_rows", func(*gorm.DB) { queries.Add(1) }))
+	require.NoError(t, db.Callback().Update().Register("test:count_cli_poll_updates", func(*gorm.DB) { queries.Add(1) }))
+	t.Cleanup(func() {
+		_ = db.Callback().Query().Remove("test:count_cli_poll_queries")
+		_ = db.Callback().Row().Remove("test:count_cli_poll_rows")
+		_ = db.Callback().Update().Remove("test:count_cli_poll_updates")
+	})
+
+	for range 3 {
+		requireCLICode(t, cliAuthRequest(server, http.MethodPost, cliauth.TokenPath, "", "", proof), http.StatusTooManyRequests, cliauth.SlowDown)
+	}
+	require.Zero(t, queries.Load())
+
+	var after models.CLIDeviceSession
+	require.NoError(t, database.DB(t.Context()).First(&after, "id = ?", grant.RequestID).Error)
+	require.Equal(t, before, after)
+}

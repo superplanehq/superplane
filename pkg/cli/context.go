@@ -25,11 +25,7 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 			return err
 		}
 
-		org := selected.OrganizationID
-		if org == "" {
-			org = selected.Organization
-		}
-		switched, err := SwitchContext(selected.URL, org)
+		switched, err := saveCurrent(*selected)
 		if err != nil {
 			return err
 		}
@@ -43,16 +39,25 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 
 	selected, err := SwitchContextByOrganization(ctx.Args[0], urlFlag)
 	if err != nil {
-		return err
+		// A newly joined organization has no saved context yet. A browser
+		// sign-in can target it with the same credential.
+		joined, handled, joinErr := selectDeviceOrganization(ctx.Context, ctx.Args[0], urlFlag)
+		if !handled {
+			return err
+		}
+		if joinErr != nil {
+			return joinErr
+		}
+		selected = joined
 	}
 	return renderContextOutput(ctx, *selected)
 }
 
 var contextCmd = &cobra.Command{
 	Use:   "context [ORG_OR_ID]",
-	Short: "Switch CLI context by organization id or name",
-	Long: "With ORG_OR_ID, switches to the saved context for that organization (matches id first, then name). " +
-		"If the same id or name exists on multiple installations, pass --url with the installation base URL. " +
+	Short: "Switch CLI context by organization",
+	Long: "With ORG_OR_ID, switches to the saved context for that organization (matches the ID, name, or slug). " +
+		"If the organization matches multiple installations, pass --url with the installation base URL. " +
 		"Without arguments, lists contexts and prompts for a selection (same as \"superplane contexts\"). " +
 		"To switch using an explicit base URL and organization, use \"superplane contexts BASE_URL ORGANIZATION\".",
 	Args: cobra.MaximumNArgs(1),
@@ -60,6 +65,6 @@ var contextCmd = &cobra.Command{
 
 func init() {
 	contextCmd.Flags().String("url", "", "installation base URL when multiple contexts match")
-	core.Bind(contextCmd, &ContextCommand{}, defaultBindOptions())
+	core.Bind(contextCmd, &ContextCommand{}, localBindOptions())
 	RootCmd.AddCommand(contextCmd)
 }
