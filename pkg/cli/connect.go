@@ -75,6 +75,6 @@ var connectCmd = &cobra.Command{
 }
 
 func init() {
-	core.Bind(connectCmd, &ConnectCommand{}, defaultBindOptions())
+	core.Bind(connectCmd, &ConnectCommand{}, localBindOptions())
 	RootCmd.AddCommand(connectCmd)
 }
