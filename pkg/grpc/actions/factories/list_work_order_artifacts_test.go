@@ -31,7 +31,7 @@ func TestListWorkOrderArtifactsWithholdsUnverifiedPlan(t *testing.T) {
 	request := &pb.ListWorkOrderArtifactsRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()}
 	read := func() map[string]any {
 		t.Helper()
-		response, err := ListWorkOrderArtifacts(t.Context(), r.Organization.ID.String(), request)
+		response, err := ListWorkOrderArtifacts(t.Context(), r.Organization.ID.String(), request, true)
 		require.NoError(t, err)
 		bodies := map[string]any{}
 		for _, artifact := range response.Artifacts {

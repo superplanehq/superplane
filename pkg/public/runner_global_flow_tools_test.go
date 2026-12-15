@@ -55,6 +55,18 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	}
 	require.NoError(t, mergeconfidence.PrepareRunner(db, &mixed))
 	require.NotEmpty(t, mixed.RunnerEnvironment[runner.EnvSuperplaneRunnerAuthorization])
+	codexCtx := mixed
+	codexTasks := &testcontexts.RunnerTaskContext{}
+	codexCtx.RunnerTasks = codexTasks
+	codexCtx.Configuration = map[string]any{
+		"machineType": runner.MachineTypeE1LargeAMD64,
+		"model":       "gpt-5.4",
+		"credentials": map[string]any{"source": runner.CredentialsSourceSubscription},
+		"steps":       []map[string]any{{"name": "Refine task", "type": "prompt", "prompt": "Review the task"}},
+	}
+	require.ErrorContains(t, (&codex.RunCodex{}).Execute(codexCtx), "use an API key for Codex refinement")
+	require.Empty(t, codexTasks.CreatedID)
+
 	token = runnerTokenFrom(runner.AttachRunnerEnv(mixed, []runner.TaskEnvironmentVariable{
 		{Name: runner.EnvSuperplanePlanningID, Value: session.ID.String()},
 		{Name: runner.EnvSuperplaneRunToken, Value: planningToken},
@@ -69,7 +81,7 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 			"complexity": {"score": 2, "summary": "One agent can finish this in one run."},
 			"verifiability": {"score": 3, "summary": "Existing tests cover the change."}
 		},
-		"spec": "# Retry refunds\n\nStop double charges. fixture-github-credential fixture-provider-credential fixture-custom-value fixture-mcp%2Bquery fixture-other-query\n\n[Notes](sp-file://10000000-0000-4000-8000-000000000001)",
+		"spec": "# Retry refunds\n\nStop double charges. Test us-eastern and v1. Short key: \u00601\u0060. fixture-github-credential fixture-provider-credential fixture-custom-value fixture-mcp%2Bquery fixture-other-query\n\n[Notes](sp-file://10000000-0000-4000-8000-000000000001)",
 		"survey": {"questions": [{"prompt":"Choose a service. fixture-mcp+query","options":["Payments fixture-provider-credential","Billing"],"recommended_option":"Payments fixture-provider-credential"}]}
 	}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -100,6 +112,7 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	assert.NotContains(t, string(artifacts[0].Data), "fixture-custom-value")
 	assert.NotContains(t, string(artifacts[0].Data), "fixture-mcp%2Bquery")
 	assert.NotContains(t, string(artifacts[0].Data), "fixture-other-query")
+	assert.Contains(t, artifacts[0].PublishedPlanBody(), "Test us-eastern and v1. Short key: `[REDACTED]`.")
 	assert.Contains(t, artifacts[0].PublishedPlanBody(), "[Notes](sp-file://10000000-0000-4000-8000-000000000001)")
 
 	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
@@ -349,6 +362,24 @@ func mustPlanningGlobalRunnerToken(t *testing.T, r *support.ResourceRegistry, se
 
 func bindPlanningPublicationTask(t *testing.T, r *support.ResourceRegistry, token string) string {
 	t.Helper()
+	return bindPublicationTask(t, r, token, api.TaskPayload{
+		IsolateRefinementEnv: true,
+		Environment: []api.EnvironmentVariable{
+			{Name: "GITHUB_TOKEN", Value: "fixture-github-credential"},
+			{Name: "OPENROUTER_API_KEY", Value: "fixture-provider-credential"},
+			{Name: "DESIGN_ACCESS", Value: "fixture-custom-value"},
+			{Name: "SHORT_API_KEY", Value: "1"},
+			{Name: runner.EnvSecretNames, Value: `["DESIGN_ACCESS"]`},
+		},
+		Files: []api.TaskFile{{
+			Path:    runner.WorkspaceMCPConfigPath,
+			Content: `{"servers":[{"url":"https://example.com/mcp?auth=fixture-mcp%2Bquery&auth=fixture-other-query&region=us-east"}]}`,
+		}},
+	})
+}
+
+func bindPublicationTask(t *testing.T, r *support.ResourceRegistry, token string, spec api.TaskPayload) string {
+	t.Helper()
 	db := database.DB(t.Context())
 	signer := jwt.NewSigner("test")
 	scope, err := runner.ParseRunnerToken(signer, token)
@@ -359,19 +390,8 @@ func bindPlanningPublicationTask(t *testing.T, r *support.ResourceRegistry, toke
 	scope.RunnerTaskID = id
 	auth, err := json.Marshal(scope)
 	require.NoError(t, err)
-	payload, err := json.Marshal(api.TaskPayload{
-		ID: id.String(), Authorization: auth, IsolateRefinementEnv: true, ExecutionMode: "host",
-		Environment: []api.EnvironmentVariable{
-			{Name: "GITHUB_TOKEN", Value: "fixture-github-credential"},
-			{Name: "OPENROUTER_API_KEY", Value: "fixture-provider-credential"},
-			{Name: "DESIGN_ACCESS", Value: "fixture-custom-value"},
-			{Name: runner.EnvSecretNames, Value: `["DESIGN_ACCESS"]`},
-		},
-		Files: []api.TaskFile{{
-			Path:    runner.WorkspaceMCPConfigPath,
-			Content: `{"servers":[{"url":"https://example.com/mcp?auth=fixture-mcp%2Bquery&auth=fixture-other-query"}]}`,
-		}},
-	})
+	spec.ID, spec.Authorization, spec.ExecutionMode = id.String(), auth, "host"
+	payload, err := json.Marshal(spec)
 	require.NoError(t, err)
 	ciphertext, err := r.Encryptor.Encrypt(t.Context(), payload, []byte(id.String()))
 	require.NoError(t, err)

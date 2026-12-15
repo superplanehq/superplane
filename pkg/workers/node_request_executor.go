@@ -527,7 +527,7 @@ func (e *NodeRequestExecutor) invokeExecutionComponentHook(
 		Publications:   contexts.NewPublicationContext(tx, workflow.OrganizationID, node, execution),
 		Requests:       contexts.NewExecutionRequestContext(tx, execution).WithCurrentRequest(request),
 		Auth:           contexts.NewAuthReader(tx, workflow.OrganizationID, e.authService, nil),
-		Secrets:        contexts.NewSecretsContext(tx, e.registry, workflow.OrganizationID, e.encryptor),
+		Secrets:        contexts.NewSecretsContext(tx, e.registry, workflow.OrganizationID, e.encryptor).WithRun(execution.RunID),
 		Runs:           runCancellations.Bind(contexts.NewRunExecutionContext(tx, workflow, node, execution)),
 		Factory: contexts.NewFactoryContext(tx, workflow, execution).
 			WithNewEvents(onNewEvents).

@@ -597,6 +597,9 @@ func (s *Server) completeRunnerTask(
 		if err != nil {
 			return err
 		}
+		if task.RunnerID == nil || *task.RunnerID != currentRunner.ID {
+			return models.ErrRunnerTaskNotCompletable
+		}
 		lease, err := models.FindCodexLeaseByTask(tx, task.ID)
 		if err != nil {
 			return err
@@ -607,6 +610,9 @@ func (s *Server) completeRunnerTask(
 				return err
 			}
 			loginConnections = append(loginConnections, *connection)
+		}
+		if !task.IsTerminal() && !lease.Login() {
+			complete.Result, complete.Error = s.redactTaskCompletion(tx, task, complete)
 		}
 		completedNow, err = task.Complete(
 			tx,

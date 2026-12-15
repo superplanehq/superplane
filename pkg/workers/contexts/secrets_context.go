@@ -3,6 +3,7 @@ package contexts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -25,6 +26,12 @@ type SecretsContext struct {
 	registry       *registry.Registry
 	encryptor      crypto.Encryptor
 	organizationID uuid.UUID
+	runID          uuid.UUID
+}
+
+func (c *SecretsContext) WithRun(runID uuid.UUID) *SecretsContext {
+	c.runID = runID
+	return c
 }
 
 func NewSecretsContext(tx *gorm.DB, reg *registry.Registry, organizationID uuid.UUID, encryptor crypto.Encryptor) *SecretsContext {
@@ -120,6 +127,13 @@ func (c *SecretsContext) GetIntegrationSecrets(integrationName string) (core.Int
 		Logger:      logging.ForIntegration(*integration),
 		HTTP:        c.registry.HTTPContextInTransaction(c.tx),
 		Integration: NewIntegrationContext(c.tx, nil, integration, c.encryptor, c.registry, nil),
+	}
+	if integration.AppName == models.ProviderGitHub && c.runID != uuid.Nil {
+		session, err := models.FindPlanningSessionByRun(c.tx, c.runID)
+		if err != nil && !errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
+			return core.IntegrationSecrets{}, fmt.Errorf("check refinement repository access: %w", err)
+		}
+		secretCtx.ReadOnlyRepositoryAccess = session != nil && session.IsAnalysisSession()
 	}
 
 	return provider.ResolveSecrets(secretCtx)

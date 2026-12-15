@@ -68,6 +68,10 @@ type FactoryWorkOrderArtifactParams struct {
 
 // ReadableData withholds historical plan bodies whose publication cannot be verified.
 func (a *FactoryWorkOrderArtifact) ReadableData() datatypes.JSON {
+	return a.ReadableDataForAgentContentAccess(true)
+}
+
+func (a *FactoryWorkOrderArtifact) ReadableDataForAgentContentAccess(allowed bool) datatypes.JSON {
 	if !a.isPlanningSpec() {
 		return a.Data
 	}
@@ -75,7 +79,7 @@ func (a *FactoryWorkOrderArtifact) ReadableData() datatypes.JSON {
 	if json.Unmarshal(a.Data, &data) != nil || data == nil {
 		return nil
 	}
-	filterPlanningArtifactData(data, a.PlanPublicationVerified, a.CreatedByID != nil)
+	filterPlanningArtifactData(data, allowed && a.PlanPublicationVerified, a.CreatedByID != nil)
 	encoded, _ := encodeArtifactData(data)
 	return encoded
 }

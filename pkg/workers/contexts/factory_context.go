@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/blob"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -881,7 +882,7 @@ func (c *FactoryContext) AddWorkOrderComment(params core.AddWorkOrderCommentPara
 	}
 
 	if _, err := order.RecordCommentAdded(c.tx, models.FactoryWorkOrderCommentParams{
-		Body:   body,
+		Body:   runner.RedactCredentialForms(body),
 		Author: author,
 		Run:    c.runRef(),
 	}); err != nil {

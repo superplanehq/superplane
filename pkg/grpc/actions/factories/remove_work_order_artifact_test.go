@@ -81,7 +81,7 @@ func TestRemoveWorkOrderArtifactAcceptsTheListedRunKey(t *testing.T) {
 	listed, err := ListWorkOrderArtifacts(ctx, r.Organization.ID.String(), &pb.ListWorkOrderArtifactsRequest{
 		FactoryId: factoryModel.ID.String(),
 		OrderId:   order.ID.String(),
-	})
+	}, false)
 	require.NoError(t, err)
 	require.Len(t, listed.Artifacts, 1)
 

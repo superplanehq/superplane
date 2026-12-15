@@ -401,7 +401,7 @@ func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, 
 	resp, err := factories.ListWorkOrderArtifacts(toolContext(ctx, claims), claims.OrgID.String(), &pb.ListWorkOrderArtifactsRequest{
 		FactoryId: factory.ID.String(),
 		OrderId:   task,
-	})
+	}, false)
 	if err != nil {
 		return ToolResult{}, actionError(err)
 	}
