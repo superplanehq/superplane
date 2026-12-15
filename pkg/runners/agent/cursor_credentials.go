@@ -70,9 +70,27 @@ func (a *Agent) startCursorCredentialBroker(ctx context.Context, taskID string) 
 func (a *Agent) requestCursorCredential(ctx context.Context, taskID string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	const maxAttempts = 3
+	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return nil, errCursorCredential
+		}
+		key, retry, err := a.requestCursorCredentialOnce(ctx, taskID)
+		if !retry || attempt == maxAttempts {
+			return key, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errCursorCredential
+		case <-time.After(time.Duration(attempt) * time.Second):
+		}
+	}
+}
+
+func (a *Agent) requestCursorCredentialOnce(ctx context.Context, taskID string) ([]byte, bool, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(a.Config.BaseURL, "/")+api.CursorCredentialPath(taskID), nil)
 	if err != nil {
-		return nil, errCursorCredential
+		return nil, false, errCursorCredential
 	}
 	request.Header.Set("Authorization", "Bearer "+a.Config.Registration.AccessToken)
 	client := a.HTTP
@@ -83,16 +101,17 @@ func (a *Agent) requestCursorCredential(ctx context.Context, taskID string) ([]b
 	bounded.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := bounded.Do(request)
 	if err != nil {
-		return nil, errCursorCredential
+		return nil, true, errCursorCredential
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, errCursorCredential
+		retry := response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests
+		return nil, retry, errCursorCredential
 	}
 	key, err := io.ReadAll(io.LimitReader(response.Body, 16385))
-	if err != nil || len(key) == 0 || len(key) > 16384 {
+	if err != nil || ctx.Err() != nil || len(key) == 0 || len(key) > 16384 {
 		clear(key)
-		return nil, errCursorCredential
+		return nil, false, errCursorCredential
 	}
-	return key, nil
+	return key, false, nil
 }

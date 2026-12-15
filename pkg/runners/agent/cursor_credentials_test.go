@@ -16,7 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/protocol"
 )
 
-func TestCursorCredentialBrokerRechecksEveryRequestAndCleansUp(t *testing.T) {
+func TestCursorCredentialBrokerRetriesBusyAPIAndRechecksEveryRequest(t *testing.T) {
 	taskID := uuid.NewString()
 	var calls atomic.Int32
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,11 +24,14 @@ func TestCursorCredentialBrokerRechecksEveryRequestAndCleansUp(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if calls.Add(1) > 1 {
+		switch calls.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			_, _ = io.WriteString(w, "fixture-sdk-key")
+		default:
 			w.WriteHeader(http.StatusForbidden)
-			return
 		}
-		_, _ = io.WriteString(w, "fixture-sdk-key")
 	}))
 	t.Cleanup(apiServer.Close)
 	a := &Agent{Config: Config{BaseURL: apiServer.URL, Registration: protocol.Registration{AccessToken: "test-runner", Ephemeral: true}}}
@@ -52,6 +55,7 @@ func TestCursorCredentialBrokerRechecksEveryRequestAndCleansUp(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusForbidden, response.StatusCode)
 	_ = response.Body.Close()
+	require.EqualValues(t, 3, calls.Load(), "authorization denials must not be retried")
 	cancel()
 	cleanup()
 	_, err = os.Stat(socket)
