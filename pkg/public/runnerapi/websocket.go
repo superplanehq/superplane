@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -45,10 +46,11 @@ var runnerUpgrader = websocket.Upgrader{
 }
 
 type runnerConnection struct {
-	socket       *websocket.Conn
-	mu           sync.Mutex
-	capabilities []string
-	offeredTask  string
+	socket              *websocket.Conn
+	mu                  sync.Mutex
+	capabilities        []string
+	offeredTask         string
+	offeredLogRedaction []byte
 }
 
 func (c *runnerConnection) write(message any) error {
@@ -163,6 +165,7 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			connection.offeredTask = ""
+			connection.offeredLogRedaction = nil
 		case messageTypePong:
 			if err := authenticatedRunner.TouchConnection(
 				database.DB(r.Context()),
@@ -448,7 +451,7 @@ func (s *Server) reconcileRunnerConnection(
 		if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 			return err
 		}
-		if err := s.startRunnerTask(ctx, runner, task.ID, connectionID); err != nil {
+		if err := s.startRunnerTask(ctx, runner, task.ID, connectionID, connection.offeredLogRedaction); err != nil {
 			return err
 		}
 	}
@@ -497,6 +500,10 @@ func (s *Server) reconcileRunnerConnection(
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
+	redaction, err := runnerlogs.SealRedaction(ctx, s.encryptor, task.ID, payload)
+	if err != nil {
+		return fmt.Errorf("prepare runner log redaction: %w", err)
+	}
 	if err := connection.write(taskMessage{
 		Type:           messageTypeTask,
 		Task:           json.RawMessage(payload),
@@ -507,10 +514,11 @@ func (s *Server) reconcileRunnerConnection(
 	if confirmReceipt {
 		// Keep the task reserved until receipt so runner callbacks see a running task.
 		connection.offeredTask = task.ID.String()
+		connection.offeredLogRedaction = redaction
 		return nil
 	}
 
-	return s.startRunnerTask(ctx, runner, task.ID, connectionID)
+	return s.startRunnerTask(ctx, runner, task.ID, connectionID, redaction)
 }
 
 func (s *Server) startRunnerTask(
@@ -518,6 +526,7 @@ func (s *Server) startRunnerTask(
 	runner *models.Runner,
 	taskID uuid.UUID,
 	connectionID uuid.UUID,
+	redaction []byte,
 ) error {
 	var startedTask *models.RunnerTask
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -535,6 +544,22 @@ func (s *Server) startRunnerTask(
 		}
 		if err := currentTask.Start(tx, currentRunner, s.activeLogStoreName, time.Now()); err != nil {
 			return err
+		}
+		if len(redaction) == 0 && currentTask.LogsRequireSecretRead() {
+			encryptor := encryption.ForDB(tx, s.encryptor)
+			payload, err := encryptor.Decrypt(ctx, currentTask.PayloadCiphertext, []byte(taskID.String()))
+			if err != nil {
+				return fmt.Errorf("decrypt runner task payload for log redaction: %w", err)
+			}
+			redaction, err = runnerlogs.SealRedaction(ctx, encryptor, taskID, payload)
+			if err != nil {
+				return fmt.Errorf("prepare runner log redaction: %w", err)
+			}
+		}
+		if len(redaction) > 0 {
+			if err := currentTask.SaveLogRedaction(tx, redaction); err != nil {
+				return err
+			}
 		}
 		startedTask = currentTask
 		*runner = *currentRunner

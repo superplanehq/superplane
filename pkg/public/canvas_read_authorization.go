@@ -33,13 +33,11 @@ func (s *Server) canReadCanvas(ctx context.Context, user *models.User, canvasID 
 	return s.authService.CheckOrganizationPermission(ctx, user.ID.String(), user.OrganizationID.String(), "canvases", "read")
 }
 
-func (s *Server) canReadRunnerLogs(ctx context.Context, user *models.User, canvasID uuid.UUID) (bool, error) {
-	allowed, err := s.canReadCanvas(ctx, user, canvasID)
-	if err != nil || !allowed {
-		return false, err
+func (s *Server) canReadRunnerLogs(ctx context.Context, user *models.User, task *models.RunnerTask) (bool, error) {
+	if !task.LogsRequireSecretRead() {
+		return true, nil
 	}
 
-	// Runner logs have no sensitivity classification and can contain organization secrets.
 	if user.HasAPIKeyCanvasScope() {
 		return false, nil
 	}

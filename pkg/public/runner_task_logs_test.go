@@ -226,6 +226,12 @@ func TestHandleRunnerTaskLogsReadsLiveAndFinalLogs(t *testing.T) {
 
 	const signedURL = "https://storage.example/logs"
 	blob.SetCurrent(signingBlobProvider{Provider: provider, signedURL: signedURL})
+	historical := runnerTaskLogsGET(t, server, signer, resource, canvasID, executionID, "")
+	require.Equal(t, http.StatusOK, historical.Code)
+	assert.Empty(t, historical.Header().Get(runnerlogs.HeaderURL))
+	assert.Equal(t, "gzip", historical.Header().Get("Content-Encoding"))
+
+	require.NoError(t, database.DB(t.Context()).Model(&task).Update("log_contains_secrets", false).Error)
 	signed := runnerTaskLogsGET(t, server, signer, resource, canvasID, executionID, "")
 	require.Equal(t, http.StatusNoContent, signed.Code)
 	assert.Equal(t, signedURL, signed.Header().Get(runnerlogs.HeaderURL))
@@ -479,8 +485,8 @@ func TestHandleImportedRunnerTaskLogs(t *testing.T) {
 
 			blob.SetCurrent(signingBlobProvider{Provider: provider, signedURL: "https://storage.example/historical"})
 			signed := runnerTaskLogsGET(t, server, signer, resource, canvasID, executionID, "")
-			require.Equal(t, http.StatusNoContent, signed.Code)
-			assert.Equal(t, "https://storage.example/historical", signed.Header().Get(runnerlogs.HeaderURL))
+			require.Equal(t, http.StatusOK, signed.Code)
+			assert.Empty(t, signed.Header().Get(runnerlogs.HeaderURL))
 			blob.SetCurrent(provider)
 
 			// Some historical executions only retained the task_id KV.
@@ -544,8 +550,8 @@ func TestRunnerLogsAuthorizeCanvasExecutionAndTask(t *testing.T) {
 			}
 			allowed := request(resource.Account.ID, canvasID, executionID)
 			if endpoint == "runner-logs" {
-				require.Equal(t, http.StatusNoContent, allowed.Code, allowed.Body.String())
-				assert.Equal(t, "https://storage.example/private", allowed.Header().Get(runnerlogs.HeaderURL))
+				require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
+				assert.Equal(t, "private log content", allowed.Body.String())
 			} else {
 				require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
 				assert.Contains(t, allowed.Body.String(), "stream_url")

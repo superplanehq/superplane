@@ -27,7 +27,7 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	allowed, err := s.canReadRunnerLogs(r.Context(), user, canvasID)
+	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
 	if err != nil {
 		middleware.SetServerError(r.Context(), err, nil)
 		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
@@ -47,6 +47,9 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 	access, err := runneraction.ResolveLiveLogAccess(database.DB(r.Context()), user.OrganizationID, canvasID, executionID)
 	if err != nil {
 		writeRunnerLiveLogSessionError(w, r, err)
+		return
+	}
+	if !s.authorizeRunnerLogs(w, r, user, access.Task) {
 		return
 	}
 	pricing, err := runneraction.ResolveHostedUsagePricing(database.DB(r.Context()), user.OrganizationID, access.ComponentName, access.Configuration)
