@@ -133,6 +133,23 @@ describe("usage icons", () => {
     renderUsage();
     expect(screen.queryByRole("button", { name: "ChatGPT usage" })).not.toBeInTheDocument();
   });
+
+  it("summarizes the reported limits on each connected provider's icon", () => {
+    state.claude = readyClaude([
+      { id: "five_hour", usedPercent: 35 },
+      { id: "seven_day", usedPercent: 60 },
+    ]);
+    state.codex = readyCodex;
+    state.codexUsage = loaded([
+      codexConnection("c1", "work", [{ limitId: "codex", primary: { usedPercent: 31, windowDurationMins: "10080" } }]),
+    ]);
+    renderUsage();
+
+    expect(screen.getByRole("button", { name: "Claude usage" })).toHaveAccessibleDescription(
+      expect.stringMatching(/Weekly 40% remaining.*5-hour 65% remaining/),
+    );
+    expect(screen.getByRole("button", { name: "ChatGPT usage" })).toHaveAccessibleDescription("Weekly 69% remaining");
+  });
 });
 
 describe("usage panel", () => {
@@ -140,7 +157,7 @@ describe("usage panel", () => {
     state.claude = readyClaude([]);
     renderUsage();
     await userEvent.click(screen.getByRole("button", { name: "Claude usage" }));
-    expect(screen.getByText("Usage unavailable")).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { name: "Usage" })).getByText("Usage unavailable")).toBeVisible();
   });
 
   it("shows only the reported windows with their labels", async () => {
@@ -164,7 +181,9 @@ describe("usage panel", () => {
     ]);
     renderUsage();
 
-    await userEvent.click(screen.getByRole("button", { name: "Claude usage" }));
+    const claude = screen.getByRole("button", { name: "Claude usage" });
+    expect(claude).toHaveAccessibleDescription("5-hour Update needed");
+    await userEvent.click(claude);
     expect(screen.getByTestId("subscription-usage-row")).toHaveTextContent("Update needed");
     await userEvent.keyboard("{Escape}");
 
@@ -187,7 +206,7 @@ describe("usage panel", () => {
     renderUsage();
     await userEvent.click(screen.getByRole("button", { name: "ChatGPT usage" }));
     expect(screen.queryByTestId("subscription-usage-row")).not.toBeInTheDocument();
-    expect(screen.getByText("Usage unavailable")).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { name: "Usage" })).getByText("Usage unavailable")).toBeVisible();
   });
 
   it("groups rows by connection when several Codex connections are ready", async () => {
@@ -211,6 +230,22 @@ describe("usage panel", () => {
     const link = within(screen.getByLabelText("Usage")).getByRole("link");
     expect(link.getAttribute("href")).toBe(`/${FACTORIES_ORGANIZATION_ID}/workspaces/rf/settings/account/claude-code`);
   });
+
+  it("switches to the hovered provider even when the previous panel was opened by a click", async () => {
+    state.claude = readyClaude();
+    state.codex = readyCodex;
+    renderUsage();
+    const user = userEvent.setup();
+    const claude = screen.getByRole("button", { name: "Claude usage" });
+    const codex = screen.getByRole("button", { name: "ChatGPT usage" });
+
+    await user.click(claude);
+    await user.hover(codex);
+    expect(within(screen.getByLabelText("Usage")).getByRole("link", { name: "ChatGPT settings" })).toBeVisible();
+
+    await user.hover(claude);
+    expect(within(screen.getByLabelText("Usage")).getByRole("link", { name: "Claude settings" })).toBeVisible();
+  });
 });
 
 describe("keyboard use", () => {
@@ -231,13 +266,17 @@ describe("keyboard use", () => {
     expect(trigger).toHaveFocus();
   });
 
-  it("keeps the panel open when tabbing into the settings link", async () => {
+  it("keeps the panel open when tabbing into the settings link and returns focus on Escape", async () => {
     state.claude = readyClaude([{ id: "five_hour", usedPercent: 10, resetsAt: inHours(2) }]);
     renderUsage();
     await userEvent.tab();
     await userEvent.tab();
     expect(within(screen.getByLabelText("Usage")).getByRole("link")).toHaveFocus();
     expect(screen.getByLabelText("Usage")).toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Usage")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Claude usage" })).toHaveFocus();
   });
 
   it("opens on hover", async () => {

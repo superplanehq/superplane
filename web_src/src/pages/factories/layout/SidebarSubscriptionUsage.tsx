@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { Link } from "react-router";
 
 import type { FactoriesClaudeUsageWindow, FactoriesCodexUsageWindow, MeCodexUsageConnection } from "@/api-client";
@@ -14,18 +14,18 @@ import {
   usageWindowStatus,
   windowDurationLabel,
 } from "@/lib/subscriptionUsage";
+import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { claudeConnectionReady, useClaudeConnection } from "../claude/useClaudeConnection";
 import { factorySettingsSectionPath } from "../lib/factoryPagePaths";
 import { codexSubscriptionReady, useFactoryCodexConnection } from "../pages/onboarding/useFactoryCodexConnection";
 import { ClaudeSettingsIcon, CodexSettingsIcon } from "../pages/settings/settingsServiceIcons";
 import { factoriesRailControlClassName } from "./factoriesRail";
+import { SidebarUsageRings, type UsageRingWindow } from "./SidebarUsageRings";
 
-interface UsageRowData {
+interface UsageRowData extends UsageRingWindow {
   key: string;
   label: string;
-  usedPercent?: number;
-  resetsAt?: string;
 }
 
 interface UsageGroup {
@@ -35,19 +35,25 @@ interface UsageGroup {
 }
 
 function claudeRows(windows: FactoriesClaudeUsageWindow[] | undefined): UsageRowData[] {
-  return (windows ?? []).map((window, index) => ({
-    key: `${window.id ?? "window"}-${index}`,
-    label: standardWindowLabel({ id: window.id }) ?? (window.label || window.id || "Usage window"),
-    usedPercent: window.usedPercent,
-    resetsAt: window.resetsAt,
-  }));
+  return (windows ?? []).map((window, index) => {
+    const standardLabel = standardWindowLabel({ id: window.id });
+    return {
+      key: `${window.id ?? "window"}-${index}`,
+      label: standardLabel ?? (window.label || window.id || "Usage window"),
+      standardLabel,
+      usedPercent: window.usedPercent,
+      resetsAt: window.resetsAt,
+    };
+  });
 }
 
 function codexWindowRow(key: string, window: FactoriesCodexUsageWindow, fallbackLabel: string): UsageRowData {
   const minutes = Number(window.windowDurationMins);
+  const standardLabel = standardWindowLabel({ minutes });
   return {
     key,
-    label: standardWindowLabel({ minutes }) ?? windowDurationLabel(minutes) ?? fallbackLabel,
+    label: standardLabel ?? windowDurationLabel(minutes) ?? fallbackLabel,
+    standardLabel,
     usedPercent: window.usedPercent,
     resetsAt: window.resetsAt,
   };
@@ -124,39 +130,60 @@ function UsagePanelBody({ groups, loading }: { groups: UsageGroup[]; loading: bo
 
 const CLOSE_DELAY_MS = 120;
 
+type UsagePanelOpenReason = "hovered" | "focused" | "pinned";
+type ActiveUsagePanel = { triggerId: string } & Partial<Record<UsagePanelOpenReason, boolean>>;
+
 function UsageTrigger({
   name,
   icon,
   settingsPath,
   children,
+  activePanel,
+  setActivePanel,
+  windows = [],
+  fallbackStatus = "Usage unavailable",
 }: {
   name: string;
   icon: ReactNode;
   settingsPath: string;
   children: ReactNode;
+  activePanel: ActiveUsagePanel | null;
+  setActivePanel: Dispatch<SetStateAction<ActiveUsagePanel | null>>;
+  windows?: UsageRingWindow[];
+  fallbackStatus?: string;
 }) {
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const triggerId = useId();
+  const descriptionId = `${triggerId}-usage`;
+  const interaction = activePanel?.triggerId === triggerId ? activePanel : null;
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const skipNextFocus = useRef(false);
+  const restoringFocus = useRef(false);
 
-  const hoverStart = useCallback(() => {
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  const setOpenReason = (reason: UsagePanelOpenReason, isActive: boolean) => {
+    setActivePanel((current) => {
+      if (current?.triggerId === triggerId) {
+        const next = { ...current, [reason]: isActive };
+        return next.hovered || next.focused || next.pinned ? next : null;
+      }
+      return isActive ? { triggerId, [reason]: true } : current;
+    });
+  };
+
+  const hoverStart = () => {
     clearTimeout(closeTimer.current);
-    skipNextFocus.current = false;
-    setHovered(true);
-  }, []);
-  const hoverEnd = useCallback(() => {
+    setOpenReason("hovered", true);
+  };
+  const hoverEnd = () => {
     clearTimeout(closeTimer.current);
-    closeTimer.current = setTimeout(() => setHovered(false), CLOSE_DELAY_MS);
-  }, []);
+    closeTimer.current = setTimeout(() => setOpenReason("hovered", false), CLOSE_DELAY_MS);
+  };
 
   const closeAll = () => {
     clearTimeout(closeTimer.current);
-    setHovered(false);
-    setFocused(false);
-    setPinned(false);
+    setActivePanel((current) => (current?.triggerId === triggerId ? null : current));
   };
 
   return (
@@ -168,36 +195,37 @@ function UsageTrigger({
       onBlur={(event) => {
         // Keep the panel open while focus moves between the trigger and the panel.
         if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-        skipNextFocus.current = false;
-        setFocused(false);
+        setOpenReason("focused", false);
       }}
     >
       <Popover
-        open={hovered || focused || pinned}
+        open={interaction !== null}
         onOpenChange={(next) => {
           if (!next) closeAll();
         }}
       >
         <PopoverTrigger asChild>
           <Button
+            ref={trigger}
             type="button"
             variant="ghost"
             size="icon-sm"
             aria-label={name}
-            className={factoriesRailControlClassName}
+            aria-describedby={descriptionId}
+            className={cn(
+              factoriesRailControlClassName,
+              "relative size-9 hover:bg-transparent dark:hover:bg-transparent",
+            )}
             onClick={(event) => {
               event.preventDefault();
-              setPinned((current) => !current);
+              setOpenReason("pinned", !interaction?.pinned);
             }}
             onFocus={() => {
-              if (skipNextFocus.current) {
-                skipNextFocus.current = false;
-                return;
-              }
-              setFocused(true);
+              if (!restoringFocus.current) setOpenReason("focused", true);
             }}
           >
             {icon}
+            <SidebarUsageRings descriptionId={descriptionId} windows={windows} fallbackStatus={fallbackStatus} />
           </Button>
         </PopoverTrigger>
         <PopoverContent
@@ -207,10 +235,14 @@ function UsageTrigger({
           container={container}
           aria-label="Usage"
           onOpenAutoFocus={(event) => event.preventDefault()}
+          // Switching panels by hover must leave keyboard focus alone.
+          onCloseAutoFocus={(event) => event.preventDefault()}
           onEscapeKeyDown={() => {
-            skipNextFocus.current = true;
+            restoringFocus.current = true;
+            trigger.current?.focus();
+            restoringFocus.current = false;
           }}
-          className="w-64 space-y-3 p-3"
+          className="w-64 space-y-3 p-3 data-[state=closed]:hidden"
         >
           <p className="text-[13px] font-semibold">Usage</p>
           {children}
@@ -239,16 +271,22 @@ export function SubscriptionUsageIcons({
   claudeUsage,
   codexUsage,
 }: SubscriptionUsageIconsProps) {
+  const [activePanel, setActivePanel] = useState<ActiveUsagePanel | null>(null);
   if (!claudeUsage && !codexUsage) return null;
-  const claudeGroups = [{ key: "claude", rows: claudeRows(claudeUsage) }].filter((group) => group.rows.length > 0);
+  const claudeWindows = claudeRows(claudeUsage);
+  const claudeGroups = claudeWindows.length ? [{ key: "claude", rows: claudeWindows }] : [];
+  const codexUsageGroups = codexGroups(codexUsage?.connections);
 
   return (
-    <div className="mb-1 flex flex-col items-center gap-1" data-testid="sidebar-subscription-usage">
+    <div className="mb-1 flex flex-col items-center gap-1.5" data-testid="sidebar-subscription-usage">
       {claudeUsage ? (
         <UsageTrigger
           name="Claude usage"
           icon={<ClaudeSettingsIcon className="size-4" />}
           settingsPath={factorySettingsSectionPath(organizationId, factoryKey, "account", "claude-code")}
+          activePanel={activePanel}
+          setActivePanel={setActivePanel}
+          windows={claudeWindows}
         >
           <UsagePanelBody groups={claudeGroups} loading={false} />
         </UsageTrigger>
@@ -258,8 +296,12 @@ export function SubscriptionUsageIcons({
           name="ChatGPT usage"
           icon={<CodexSettingsIcon className="size-4" />}
           settingsPath={factorySettingsSectionPath(organizationId, factoryKey, "account", "codex-usage")}
+          activePanel={activePanel}
+          setActivePanel={setActivePanel}
+          windows={codexUsageGroups.flatMap((group) => group.rows)}
+          fallbackStatus={codexUsage.loading ? "Loading usage…" : "Usage unavailable"}
         >
-          <UsagePanelBody groups={codexGroups(codexUsage.connections)} loading={codexUsage.loading === true} />
+          <UsagePanelBody groups={codexUsageGroups} loading={codexUsage.loading === true} />
         </UsageTrigger>
       ) : null}
     </div>

@@ -121,8 +121,8 @@ function FactorySettingsLayoutContent({
     [describedWorkspace, configurationSource],
   );
   const [navQuery, setNavQuery] = useState("");
-  const navGroups = useVisibleFactorySettingsNavGroups(organizationId);
-  const searchIndex = useFactorySettingsSearchIndex(navGroups);
+  const { navGroups, searchableGroups } = useVisibleFactorySettingsNavGroups(organizationId, factoryId);
+  const searchIndex = useFactorySettingsSearchIndex(searchableGroups);
   const searchResults = useMemo(() => searchFactorySettings(searchIndex, navQuery), [navQuery, searchIndex]);
   const isSearching = navQuery.trim().length > 0;
 

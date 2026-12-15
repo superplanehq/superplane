@@ -3,8 +3,13 @@ import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
+import { useCursorConnection } from "@/hooks/useCursorConnection";
+import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { FEATURE_CURSOR, FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
+import { subscriptionUsageVisible } from "@/lib/subscriptionUsage";
 
+import { claudeConnectionReady, useClaudeConnection } from "../../claude/useClaudeConnection";
+import { codexSubscriptionReady, useFactoryCodexConnection } from "../onboarding/useFactoryCodexConnection";
 import {
   type FactorySettingsNavGroup,
   filterFactorySettingsNavGroupsByPermission,
@@ -52,11 +57,16 @@ function visibleFactorySettingsNavGroups(
  * Settings nav groups the current user can open: permission-gated items are
  * removed, then items with unavailable experimental features.
  */
-export function useVisibleFactorySettingsNavGroups(organizationId: string): FactorySettingsNavGroup[] {
+export function useVisibleFactorySettingsNavGroups(organizationId: string, factoryId: string) {
   const settingsNavGroups = useFactorySettingsNavGroups();
-  const { hasPermission, isLoading: permissionsLoading } = usePermissions();
+  const { currentUserId, hasPermission, isLoading: permissionsLoading } = usePermissions();
   const { has: hasExperimentalFeature } = useExperimentalFeature(organizationId);
   const claude = useClaudeSubscriptionAccess(organizationId);
+  const supportSession = useIsSupportSession();
+  const claudeConnection = useClaudeConnection(organizationId, claude.enabled === true).query;
+  const codexConnection = useFactoryCodexConnection(organizationId, factoryId, true, false).query;
+  const cursorEnabled = hasExperimentalFeature(FEATURE_CURSOR) && !supportSession;
+  const cursorConnection = useCursorConnection(organizationId, currentUserId ?? "", cursorEnabled).query;
   const billingProductEnabled = useBillingProductEnabled();
   const fleetAccess = useOrganizationFleetAccess(organizationId);
   const permitted = filterFactorySettingsNavGroupsByPermission(settingsNavGroups, hasPermission, permissionsLoading);
@@ -69,8 +79,29 @@ export function useVisibleFactorySettingsNavGroups(organizationId: string): Fact
           items: group.items.filter((item) => item.id !== "organization-fleets"),
         }))
         .filter((group) => group.items.length > 0);
-  if (billingProductEnabled) {
-    return visible;
+  // Keep connection pages searchable so users can make or restore a connection.
+  const searchableGroups = billingProductEnabled ? visible : omitFactorySettingsBillingItem(visible);
+  const connectedSubscriptionIds = new Set<string>();
+  if (subscriptionUsageVisible(claudeConnection, claudeConnectionReady(claudeConnection.data))) {
+    connectedSubscriptionIds.add("account-claude-code");
   }
-  return omitFactorySettingsBillingItem(visible);
+  if (
+    subscriptionUsageVisible(
+      codexConnection,
+      codexSubscriptionReady(codexConnection.data) && codexConnection.data?.eligible !== false,
+    )
+  ) {
+    connectedSubscriptionIds.add("account-codex-usage");
+  }
+  if (cursorEnabled && subscriptionUsageVisible(cursorConnection, cursorConnection.data?.status === "ready")) {
+    connectedSubscriptionIds.add("account-cursor");
+  }
+  const navGroups = searchableGroups
+    .map((group) =>
+      group.id === "subscriptions"
+        ? { ...group, items: group.items.filter((item) => connectedSubscriptionIds.has(item.id)) }
+        : group,
+    )
+    .filter((group) => group.items.length > 0);
+  return { navGroups, searchableGroups };
 }

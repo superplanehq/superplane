@@ -40,8 +40,7 @@ const codexConnections = [
     limits: [
       {
         limitId: "codex",
-        primary: { usedPercent: 25, windowDurationMins: "300", resetsAt: inHours(2) },
-        secondary: { usedPercent: 40, windowDurationMins: "10080", resetsAt: inHours(48) },
+        secondary: { usedPercent: 31, windowDurationMins: "10080", resetsAt: inHours(48) },
       },
     ],
   },
