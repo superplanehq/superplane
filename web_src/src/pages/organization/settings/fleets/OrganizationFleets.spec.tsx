@@ -96,8 +96,17 @@ async function refresh() {
   });
 }
 
+async function openFleetActions() {
+  await userEvent.click(await screen.findByRole("button", { name: "Fleet actions" }));
+}
+
+async function selectFleetAction(name: string) {
+  await openFleetActions();
+  fireEvent.click(await screen.findByRole("menuitem", { name }));
+}
+
 async function generateRegistration() {
-  fireEvent.click(await screen.findByRole("button", { name: "Connect runner" }));
+  await selectFleetAction("Connect runner");
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
   fireEvent.click(screen.getByRole("button", { name: "Generate registration" }));
 }
@@ -193,7 +202,7 @@ afterEach(() => {
 describe("organization fleet management", () => {
   it("deletes an enabled fleet after confirmation and returns to the fleet list", async () => {
     mount("/org-1/fleets/self-hosted");
-    fireEvent.click(await screen.findByRole("button", { name: "Delete fleet" }));
+    await selectFleetAction("Delete fleet");
     const dialog = await screen.findByRole("dialog");
     expect(requests.some((request) => request.method === "DELETE")).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete fleet" }));
@@ -211,7 +220,7 @@ describe("organization fleet management", () => {
     expect(await screen.findByRole("button", { name: "Create fleet" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
-  it("creates an enabled fleet and changes its runner version without changing its ID", async () => {
+  it("creates an enabled fleet and edits its metadata in one request", async () => {
     const view = mount();
     fireEvent.click(await screen.findByRole("button", { name: "Create fleet" }));
     fireEvent.change(screen.getByLabelText("Fleet ID"), { target: { value: "new-fleet" } });
@@ -222,11 +231,11 @@ describe("organization fleet management", () => {
     await user.click(screen.getByRole("combobox", { name: "Architecture" }));
     await user.click(await screen.findByRole("option", { name: "ARM64 (arm64)" }));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.queryByRole("textbox", { name: /capabilities/i })).not.toBeInTheDocument();
     for (const [label, value] of [
       ["CPU millicores", "2000"],
       ["Memory MB", "4096"],
       ["Disk GB", "40"],
-      ["Capabilities (comma-separated)", "docker, gpu"],
     ]) {
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     }
@@ -242,16 +251,16 @@ describe("organization fleet management", () => {
         cpuMillicores: 2000,
         memoryMb: 4096,
         diskGb: 40,
-        capabilities: ["docker", "gpu"],
       },
     });
     view.unmount();
     mount("/org-1/fleets/self-hosted");
-    fireEvent.click(await screen.findByRole("button", { name: "Change runner version" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit metadata" }));
     fireEvent.change(screen.getByLabelText("Runner version"), { target: { value: "v3" } });
+    fireEvent.change(screen.getByLabelText("Disk GB"), { target: { value: "80" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(bodies).toHaveLength(2));
-    expect(bodies[1]).toEqual({ runnerVersion: "v3" });
+    expect(bodies[1]).toEqual({ runnerVersion: "v3", spec: { ...fleet.spec, diskGb: 80 } });
     expect(bodies[1]).not.toHaveProperty("fleetId");
   });
   it("shows navigation and configuration after an access grant during a billing outage", async () => {
@@ -371,20 +380,20 @@ describe("organization fleet management", () => {
     await screen.findByText(/runner --url/);
     enabled = false;
     await refresh();
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Change runner version" })).not.toBeInTheDocument(),
-    );
-    expect(screen.queryByRole("button", { name: "Connect runner" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Disable fleet" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Edit metadata" })).not.toBeInTheDocument());
+    await openFleetActions();
+    expect(screen.queryByRole("menuitem", { name: "Connect runner" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Disable fleet" })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain(syntheticToken);
-    expect(screen.getByRole("heading", { name: "Runners" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Runners" })).toBeInTheDocument();
   });
 
   it("keeps administrator actions unavailable to read-only users", async () => {
     writable = false;
     mount("/org-1/fleets/self-hosted");
     await screen.findByText("runner-1");
+    expect(screen.queryByRole("button", { name: "Fleet actions" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Terminate runner" })).not.toBeInTheDocument();
   });
 
@@ -420,7 +429,7 @@ describe("organization fleet management", () => {
       const storage = vi.spyOn(Storage.prototype, "setItem");
       const diagnostics = vi.spyOn(console, "error");
       mount("/org-1/fleets/self-hosted");
-      fireEvent.click(await screen.findByRole("button", { name: "Connect runner" }));
+      await selectFleetAction("Connect runner");
       if (mode === "reusable") {
         const user = userEvent.setup();
         await user.click(screen.getByRole("button", { name: "Reusable" }));
