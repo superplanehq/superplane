@@ -113,6 +113,9 @@ func StartFactoryAgentResourceOAuth(
 		Resource:              discovery.Resource,
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
+			return err
+		}
 		config := resource.Config.Data()
 		if err := resource.ReloadForUpdate(tx); err != nil {
 			return err
@@ -163,6 +166,9 @@ func DisconnectFactoryAgentResourceOAuth(
 
 	var revocation *oauthRevocation
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
+			return err
+		}
 		if err := resource.ReloadForUpdate(tx); err != nil {
 			return err
 		}
@@ -312,6 +318,9 @@ func finishFactoryAgentResourceOAuth(ctx context.Context, deps IntakeDependencie
 ) error {
 	connected := false
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
+			return err
+		}
 		if err := resource.LockClaimedOAuthAttempt(tx, claim); err != nil {
 			return err
 		}

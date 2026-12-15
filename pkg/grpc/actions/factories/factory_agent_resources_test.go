@@ -35,6 +35,101 @@ func enableWorkspaceSkills(t *testing.T, orgID uuid.UUID) {
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureWorkspaceSkills))
 }
 
+func TestDisconnectFactoryAgentResourceOAuthDuringRefresh(t *testing.T) {
+	r := support.Setup(t)
+	enableWorkspaceSkills(t, r.Organization.ID)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "mcp", true, models.FactoryAgentResourceConfig{
+		Transport: "http",
+		URL:       "https://mcp.example.com/mcp",
+		Auth:      models.FactoryAgentResourceAuthOAuth,
+	})
+	require.NoError(t, err)
+	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
+	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
+		ClientID:      "client-1",
+		TokenEndpoint: "https://mcp.example.com/token",
+	}))
+	refresh, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "old-refresh")
+	require.NoError(t, err)
+	require.NoError(t, resource.UpsertSecret(db, models.FactoryAgentResourceSecretRefreshToken, refresh))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	refreshPID := make(chan int, 1)
+	respond := make(chan struct{})
+	refreshDone := make(chan error, 1)
+	go func() {
+		refreshDone <- db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+			var pid int
+			if err := conn.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+				return err
+			}
+			client := mcpTokenEndpoint(func(req *http.Request) (*http.Response, error) {
+				refreshPID <- pid
+				select {
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				case <-respond:
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+						`{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`,
+					))}, nil
+				}
+			})
+			_, err := mcp.MintFactoryAgentResourceAccessToken(ctx, r.Encryptor, client, conn, resource)
+			return err
+		})
+	}()
+	var pid int
+	select {
+	case pid = <-refreshPID:
+	case err := <-refreshDone:
+		t.Fatalf("refresh returned before reaching the token endpoint: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	disconnectDone := make(chan struct{})
+	var disconnectErr error
+	go func() {
+		defer close(disconnectDone)
+		_, disconnectErr = DisconnectFactoryAgentResourceOAuth(ctx, IntakeDependencies{Encryptor: r.Encryptor}, r.Organization.ID.String(), &pb.DisconnectFactoryAgentResourceOAuthRequest{
+			FactoryId: factory.ID.String(), ResourceId: resource.ID.String(),
+		})
+	}()
+	// Release the provider response once disconnect waits for refresh or returns.
+	assert.Eventually(t, func() bool {
+		select {
+		case <-disconnectDone:
+			return true
+		default:
+		}
+		var waiting bool
+		err := db.WithContext(ctx).Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", pid).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
+	close(respond)
+	require.NoError(t, <-refreshDone)
+	<-disconnectDone
+	require.NoError(t, disconnectErr)
+
+	saved, err := factory.FindAgentResource(db, resource.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.FactoryAgentResourceOAuthNotConnected, saved.OAuthState())
+	for _, name := range []string{models.FactoryAgentResourceSecretRefreshToken, models.FactoryAgentResourceSecretAccessToken} {
+		_, err := saved.FindSecret(db, name)
+		assert.ErrorIs(t, err, models.ErrFactoryAgentResourceSecretNotFound)
+	}
+}
+
+type mcpTokenEndpoint func(*http.Request) (*http.Response, error)
+
+func (f mcpTokenEndpoint) Do(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func Test__DeleteFactoryAgentResourceRevokesOAuth(t *testing.T) {
 	r := support.Setup(t)
 	enableWorkspaceSkills(t, r.Organization.ID)
