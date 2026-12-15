@@ -1001,6 +1001,8 @@ message ListRunnerFleetTasksResponse {
 
 message ListManagedRunnerFleetsResponse {
   repeated Fleet fleets = 1;
+  // Omitted if runner access could not be determined. Existing fleets remain visible.
+  optional bool runner_access_enabled = 2;
 }
 
 message CreateRunnerFleetRequest {

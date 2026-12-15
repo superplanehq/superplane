@@ -326,6 +326,7 @@ export interface FactoriesFixture {
   organizationFleetManagement?: {
     fleets: SuperplaneOrganizationsFleet[];
     runners: SuperplaneOrganizationsRunner[];
+    runnerAccessEnabled?: boolean;
     error?: boolean;
     connection?: "waiting" | "connected" | "expired";
     pendingTermination?: boolean;

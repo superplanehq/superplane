@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
+	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/datatypes"
 )
@@ -98,7 +98,7 @@ func TestOrganizationRunnerAPIAuthorizationAndCleanup(t *testing.T) {
 	ownedRunner := &pb.CreateFleetRunnerResponse{}
 	require.NoError(t, protojson.Unmarshal(s.request(http.MethodPost, s.runnersPath(),
 		[]byte(`{"fleetId":"direct","ephemeral":true,"fleetManagerId":"manager","provider":"test"}`), http.StatusOK), ownedRunner))
-	require.NoError(t, models.DisableExperimentalFeature(s.resource.Organization.ID, features.FeatureOrganizationRunners))
+	require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), s.resource.Organization.ID, false))
 	require.NoError(t, owned.SetEnabled(db, false))
 	list := &pb.ListManagedRunnerFleetsResponse{}
 	require.NoError(t, protojson.Unmarshal(s.request(http.MethodGet, base, nil, http.StatusOK), list))
@@ -116,7 +116,7 @@ func TestOrganizationRunnerAPIAuthorizationAndCleanup(t *testing.T) {
 		{http.MethodPost, s.runnersPath(), `{"fleetId":"direct","ephemeral":true}`},
 	} {
 		body := s.request(request.method, request.path, []byte(request.body), http.StatusBadRequest)
-		require.Contains(t, string(body), "organization_runners")
+		require.Contains(t, string(body), "self-hosted runners")
 	}
 	s.request(http.MethodDelete, s.runnerPath(ownedRunner.Runner.Id), nil, http.StatusOK)
 	ownedCleanupPath := s.runnersPath() + "/" + ownedRunner.Runner.Id + ":provider-deleted"

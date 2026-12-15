@@ -7,16 +7,19 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
 )
 
 func Test__ListOrganizationRunnerFleets(t *testing.T) {
+	t.Setenv(billingmodels.BillingEnabledEnv, "yes")
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 
@@ -57,7 +60,29 @@ func Test__ListOrganizationRunnerFleets(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, response.Fleets, 1)
 		assert.Equal(t, installationFleet.Slug, response.Fleets[0].Id)
-		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationRunners))
+		orgID := r.Organization.ID.String()
+		ctx := context.WithValue(t.Context(), authorization.DomainIdContextKey, orgID)
+		request := &pb.ListManagedRunnerFleetsRequest{Id: orgID}
+		service := NewRunnerService(nil)
+		managed, err := service.ListManagedRunnerFleets(ctx, request)
+		require.NoError(t, err)
+		require.Equal(t, new(false), managed.RunnerAccessEnabled)
+		require.Len(t, managed.Fleets, 2, "access loss must not hide managed fleets")
+
+		t.Setenv(billingmodels.BillingEnabledEnv, "no")
+		response, err = ListOrganizationRunnerFleets(t.Context(), r.Organization.ID.String())
+		require.NoError(t, err)
+		require.Len(t, response.Fleets, 2)
+
+		t.Setenv(billingmodels.BillingEnabledEnv, "yes")
+		plan := &billingmodels.BillingPlan{
+			Key: "runner_" + uuid.NewString()[:8], Name: "Runner access",
+			Category: "paid", Visibility: "private", CreditFrequency: "none", CreditExpiration: "never",
+			Features: []string{"organization_runners"},
+		}
+		require.NoError(t, billingmodels.SaveBillingPlan(db, plan))
+		_, err = billingmodels.SetAdminOrganizationPlan(db, r.Organization.ID, plan.Key, nil)
+		require.NoError(t, err)
 		response, err = ListOrganizationRunnerFleets(t.Context(), r.Organization.ID.String())
 		require.NoError(t, err)
 		require.Len(t, response.Fleets, 2)
@@ -66,6 +91,9 @@ func Test__ListOrganizationRunnerFleets(t *testing.T) {
 		assert.Equal(t, int32(8000), response.Fleets[0].Spec.CpuMillicores)
 		assert.Equal(t, organizationFleet.Slug, response.Fleets[1].Id)
 		assert.Equal(t, models.RunnerFleetScopeOrganization, response.Fleets[1].Scope)
+		managed, err = service.ListManagedRunnerFleets(ctx, request)
+		require.NoError(t, err)
+		require.Equal(t, new(true), managed.RunnerAccessEnabled)
 	})
 }
 

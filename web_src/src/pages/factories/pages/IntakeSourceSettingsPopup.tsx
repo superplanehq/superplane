@@ -341,6 +341,11 @@ function IntakeGeneralTab({
   );
   const isGitHub = sourceId === "github-issues";
   const ownerAtBottom = intakeOwnerAfterFilters(sourceId);
+  const { linearLabelsRequired, linearProjectsRequired } = linearIntakeSelectionRequirements(
+    sourceId,
+    linearFilterChoices,
+    draft,
+  );
 
   return (
     <>
@@ -384,12 +389,8 @@ function IntakeGeneralTab({
       <IntakeSourceSettingsFooter
         sourceId={sourceId}
         draft={draft}
-        linearLabelsRequired={
-          sourceId === "linear-issues" && linearFilterChoices.labels && draft.linearLabels.length === 0
-        }
-        linearProjectsRequired={
-          sourceId === "linear-issues" && linearFilterChoices.projects && draft.linearProjectIds.length === 0
-        }
+        linearLabelsRequired={linearLabelsRequired}
+        linearProjectsRequired={linearProjectsRequired}
         canEdit={canEdit}
         savePending={savePending}
         saveError={saveError}
@@ -406,6 +407,18 @@ function IntakeGeneralTab({
 
 function intakeOwnerAfterFilters(sourceId: LineIntakeSourceId): boolean {
   return sourceId === "github-issues" || sourceId === "linear-issues";
+}
+
+function linearIntakeSelectionRequirements(
+  sourceId: LineIntakeSourceId,
+  linearFilterChoices: LinearFilterChoices,
+  draft: IntakeSourceSettings,
+) {
+  return {
+    linearLabelsRequired: sourceId === "linear-issues" && linearFilterChoices.labels && draft.linearLabels.length === 0,
+    linearProjectsRequired:
+      sourceId === "linear-issues" && linearFilterChoices.projects && draft.linearProjectIds.length === 0,
+  };
 }
 
 function IntakeFilterFields({
