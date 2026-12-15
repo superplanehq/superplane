@@ -104,6 +104,7 @@ export function LineStageEditStrip({
   onDragEnd,
   onKeyDown,
   onDelete,
+  deleteDisabledReason,
   onAutoAdvanceChange,
 }: {
   stage: LineBoardStage;
@@ -112,6 +113,7 @@ export function LineStageEditStrip({
   onDragEnd: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   onDelete?: () => void;
+  deleteDisabledReason?: string;
   onAutoAdvanceChange: (enabled: boolean) => void;
 }) {
   if (stage.kind === "STAGE_KIND_BACKLOG" || stage.kind === "STAGE_KIND_DONE") {
@@ -150,18 +152,22 @@ export function LineStageEditStrip({
           </div>
         )}
         {onDelete ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={`Delete ${stage.name}`}
-            title="Delete stage"
-            data-testid={`lines-stage-delete-${stage.key}`}
-            className="size-6 rounded-sm text-muted-foreground hover:text-destructive"
-            onClick={onDelete}
-          >
-            <Trash2 className="size-3.5" aria-hidden />
-          </Button>
+          <span title={deleteDisabledReason}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={`Delete ${stage.name}`}
+              title={deleteDisabledReason ? undefined : "Delete stage"}
+              aria-description={deleteDisabledReason}
+              disabled={Boolean(deleteDisabledReason)}
+              data-testid={`lines-stage-delete-${stage.key}`}
+              className="size-6 rounded-sm text-muted-foreground hover:text-destructive"
+              onClick={onDelete}
+            >
+              <Trash2 className="size-3.5" aria-hidden />
+            </Button>
+          </span>
         ) : (
           <span className="size-6" aria-hidden />
         )}

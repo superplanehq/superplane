@@ -219,7 +219,9 @@ func TestOpenConfigurationPR(t *testing.T) {
 				switch r.URL.Path {
 				case "/repos/acme/config/git/trees":
 					require.Equal(t, "root", body["base_tree"])
-					require.Contains(t, fmt.Sprint(body["tree"]), "name: Review")
+					require.Equal(t, []any{map[string]any{
+						"path": "teams/delivery.yaml", "mode": "100644", "type": "blob", "content": "name: Review",
+					}}, body["tree"])
 					writeConfigurationGitHubJSON(t, w, map[string]string{"sha": "edited"})
 				case "/repos/acme/config/git/commits":
 					require.Equal(t, []any{"original"}, body["parents"])
@@ -244,8 +246,10 @@ func TestOpenConfigurationPR(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			change := GitHubChange{Repository: "acme/config", Base: "release", Branch: "team/review", Description: "Review the stages", Parent: "original", Tree: "root"}
-			link, err := change.Open(t.Context(), client, []File{{Path: ManifestPath, Content: "name: Review"}})
+			change := GitHubChange{Repository: "acme/config", Base: "release", Branch: "team/review", Description: "Review the stages", Parent: "original", Tree: "root", ManifestPath: "teams/delivery.yaml"}
+			_, err := change.Open(t.Context(), client, []File{{Path: ".superplane/other.yaml", Content: "name: Other"}})
+			require.Error(t, err)
+			link, err := change.Open(t.Context(), client, []File{{Path: change.ManifestPath, Content: "name: Review"}})
 			if collision {
 				require.ErrorIs(t, err, ErrBranchRejected)
 				return

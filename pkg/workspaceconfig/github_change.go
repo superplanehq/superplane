@@ -17,6 +17,7 @@ var ErrFileMissing = errors.New("the configured file is missing from the commit"
 type GitHubChange struct {
 	Repository, Base, Branch, Description string
 	Parent, Tree                          string
+	ManifestPath                          string // If set, only update this existing manifest.
 }
 
 // Open writes an immutable Git tree and commit before creating a new ref.
@@ -26,7 +27,11 @@ func (change GitHubChange) Open(ctx context.Context, client *gh.Client, files []
 	entries := make([]*gh.TreeEntry, 0, len(files))
 	for _, file := range files {
 		name, err := NormalizePath(file.Path)
-		if err != nil || name != file.Path || !strings.HasPrefix(name, ".superplane/") {
+		allowed := strings.HasPrefix(name, ".superplane/")
+		if change.ManifestPath != "" {
+			allowed = name == change.ManifestPath
+		}
+		if err != nil || name != file.Path || !allowed {
 			return "", fmt.Errorf("invalid factory file path")
 		}
 		entries = append(entries, &gh.TreeEntry{Path: &file.Path, Mode: gh.Ptr("100644"), Type: gh.Ptr("blob"), Content: &file.Content})

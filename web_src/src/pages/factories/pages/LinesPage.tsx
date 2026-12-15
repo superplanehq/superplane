@@ -1907,6 +1907,10 @@ function PhaseBoard({
   const prTarget = useFactoryPullRequestTarget(lineId);
   const editingStages = canManageStages && stageEditing !== null;
   const canvasEditing = editingStages && stageEditing === "canvas";
+  const stageDeletionRestriction = (stage: LineBoardStage) =>
+    canvasEditing && prTarget && (stage.stepIndex !== undefined || stage.key === "verify")
+      ? "Pull requests can only delete custom stages."
+      : undefined;
   const savedStagesVersion = JSON.stringify(stagesForSave(orderedStages));
   const currentStageDraft = stageDraft?.lineId === lineId ? stageDraft : null;
   const hasNewerStages = Boolean(
@@ -2000,7 +2004,7 @@ function PhaseBoard({
     }
   };
   const requestDeleteStage = (stage: LineBoardStage) => {
-    if (!draftStages) return;
+    if (!draftStages || stageDeletionRestriction(stage)) return;
     setDraftStages(removeLineBoardStage(draftStages, stage.id));
   };
   const requestDiscardStages = () => {
@@ -2402,6 +2406,7 @@ function PhaseBoard({
         onDragEnd={finishStageDrag}
         onKeyDown={(event) => moveStageWithKeyboard(event, stage)}
         onDelete={() => requestDeleteStage(stage)}
+        deleteDisabledReason={stageDeletionRestriction(stage)}
         onAutoAdvanceChange={setAutoAdvance}
       />
     ) : null;

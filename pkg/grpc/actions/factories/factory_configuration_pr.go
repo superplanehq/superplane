@@ -36,7 +36,6 @@ type configurationProposal struct {
 	change       workspaceconfig.GitHubChange
 	integration  *models.Integration
 	repositoryID int64
-	synced       bool
 }
 
 func (p *configurationProposal) prepare(tx *gorm.DB, organizationID string, req *pb.OpenFactoryConfigurationPullRequestRequest) error {
@@ -52,18 +51,19 @@ func (p *configurationProposal) prepare(tx *gorm.DB, organizationID string, req 
 	cfg := target.factory.OnboardingConfigValue()
 	repo, base, provider := cfg.AppRepository, cfg.DefaultBranch, cfg.VCSProvider
 	p.repositoryID = cfg.AppRepositoryID
+	var manifestPath string
 	source, err := models.FindFactoryConfigurationSource(tx, org, target.factory.ID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 	if err == nil && source.Enabled {
-		if source.LineID != target.line.ID || source.ManifestPath != factoryConfigurationManifestPath || source.ProviderName() != models.ProviderGitHub {
+		if source.LineID != target.line.ID || source.ProviderName() != models.ProviderGitHub {
 			return invalidArgument("Select the line that syncs with GitHub.")
 		}
 		if err := source.ValidateAccess(tx); err != nil {
 			return err
 		}
-		p.synced = true
+		manifestPath = source.ManifestPath
 		repo, base, provider = source.Repository, source.Branch, source.ProviderName()
 		p.repositoryID = source.RepositoryID
 		p.integration, err = models.FindIntegrationInTransaction(tx, org, source.IntegrationID)
@@ -76,7 +76,7 @@ func (p *configurationProposal) prepare(tx *gorm.DB, organizationID string, req 
 	if (provider != "" && provider != models.ProviderGitHub) || repo == "" || base == "" || repo != req.Repository || base != req.BaseBranch {
 		return invalidArgument("Check the GitHub repository and base branch in workspace settings.")
 	}
-	p.change = workspaceconfig.GitHubChange{Repository: repo, Base: base, Branch: req.Branch, Description: req.Description}
+	p.change = workspaceconfig.GitHubChange{Repository: repo, Base: base, Branch: req.Branch, Description: req.Description, ManifestPath: manifestPath}
 	return nil
 }
 
@@ -89,9 +89,13 @@ func (p *configurationProposal) load(ctx context.Context, client *gh.Client) (*p
 	if !strings.EqualFold(repo.GetFullName(), p.change.Repository) || (p.repositoryID != 0 && repo.GetID() != p.repositoryID) {
 		return nil, false, invalidArgument("The GitHub repository changed. Check the workspace settings.")
 	}
-	parent, remote, err := workspaceconfig.LoadGitHubConfiguration(ctx, client, p.change.Repository, p.change.Base, factoryConfigurationManifestPath)
+	manifestPath := p.change.ManifestPath
+	if manifestPath == "" {
+		manifestPath = factoryConfigurationManifestPath
+	}
+	parent, remote, err := workspaceconfig.LoadGitHubConfiguration(ctx, client, p.change.Repository, p.change.Base, manifestPath)
 	var loadErr *workspaceconfig.LoadError
-	initial := !p.synced && errors.As(err, &loadErr) && loadErr.Path == factoryConfigurationManifestPath && errors.Is(err, workspaceconfig.ErrFileMissing)
+	initial := p.change.ManifestPath == "" && errors.As(err, &loadErr) && loadErr.Path == manifestPath && errors.Is(err, workspaceconfig.ErrFileMissing)
 	if err != nil && !initial {
 		return nil, false, err
 	}
@@ -100,8 +104,9 @@ func (p *configurationProposal) load(ctx context.Context, client *gh.Client) (*p
 		return nil, false, err
 	}
 	p.change.Parent, p.change.Tree = parent, commit.GetTree().GetSHA()
-	bundle := &pb.FactoryConfigurationBundle{ManifestPath: factoryConfigurationManifestPath}
+	bundle := &pb.FactoryConfigurationBundle{ManifestPath: manifestPath}
 	if !initial {
+		bundle.ManifestPath = remote.ManifestPath
 		for _, file := range remote.Files {
 			bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{Path: file.Path, Content: file.Content})
 		}
@@ -119,9 +124,6 @@ func (p *configurationProposal) load(ctx context.Context, client *gh.Client) (*p
 	}
 	slices.Sort(paths)
 	for _, path := range paths {
-		if err := p.change.CheckNewFile(ctx, client, path); err != nil {
-			return nil, false, err
-		}
 		bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{Path: path, Content: export.Sources[path]})
 	}
 	return bundle, true, nil
@@ -162,6 +164,11 @@ func OpenFactoryConfigurationPullRequest(ctx context.Context, deps IntakeDepende
 	response.Proposed = bundle.Files[:1]
 	if initial {
 		response.Proposed = bundle.Files
+		for _, file := range bundle.Files[1:] {
+			if err := proposal.change.CheckNewFile(ctx, client, file.Path); err != nil {
+				return nil, factoryErrorToStatus(err, "Could not add the automation file. Check the repository and branch.")
+			}
+		}
 	}
 	change := proposal.change
 	hash := sha256.New()

@@ -2541,6 +2541,10 @@ describe("LinesPage stage editing", () => {
         onboarding: { ...REFUND_FACTORY.onboarding, appRepository: "acme/app", defaultBranch: "release" },
       });
       await user.click(screen.getByRole("button", { name: "Edit" }));
+      expect(screen.getByRole("button", { name: "Delete Verify" })).toBeDisabled();
+      expect(
+        within(screen.getByTestId("lines-stage-shell-phase-0")).getByRole("button", { name: /^Delete / }),
+      ).toBeDisabled();
       await user.click(within(screen.getByTestId("lines-stage-shell-phase-0")).getByRole("switch"));
       await user.click(screen.getByRole("button", { name: "Save changes" }));
       const branch = await screen.findByLabelText("Branch name");
