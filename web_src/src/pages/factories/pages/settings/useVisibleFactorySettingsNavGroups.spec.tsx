@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "bun:test";
+import { render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { meListCodexUsage } from "@/api-client";
 import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsNavGroups";
@@ -11,10 +11,17 @@ let hosted = true;
 let modelStatusEnabled = false;
 let cursorEnabled = false;
 let canReadFactories = true;
+let connectionStatus = "ready";
 
-vi.mock("@/api-client", () => ({ meListCodexUsage: vi.fn() }));
+vi.mock("@/api-client", () => ({
+  meListCodexUsage: vi.fn(),
+  meDescribeClaudeConnection: async () => ({ data: { connection: { status: connectionStatus } } }),
+  meDescribeCodexConnection: async () => ({ data: { connection: { status: connectionStatus } } }),
+  meDescribeCursorConnection: async () => ({ data: { connection: { status: connectionStatus } } }),
+}));
 vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({
+    currentUserId: "member-1",
     hasPermission: (resource: string, action: string) =>
       resource !== "factories" || action !== "read" || canReadFactories,
     isLoading: false,
@@ -39,18 +46,19 @@ vi.mock("@/hooks/useExperimentalFeature", () => ({
   }),
 }));
 vi.mock("@/hooks/useBillingProductEnabled", () => ({ useBillingProductEnabled: () => true }));
+vi.mock("@/hooks/useSupportSession", () => ({ useIsSupportSession: () => false }));
 vi.mock("@/hooks/useOrganizationFleetManagement", () => ({
   useOrganizationFleetAccess: () => ({ showNavigation: true }),
 }));
 
 function SettingsNavigation({ query = "" }: { query?: string }) {
-  const groups = useVisibleFactorySettingsNavGroups("org-1");
-  const results = searchFactorySettings(buildFactorySettingsSearchIndex({ navGroups: groups }), query);
+  const { navGroups, searchableGroups } = useVisibleFactorySettingsNavGroups("org-1", "factory-1");
+  const results = searchFactorySettings(buildFactorySettingsSearchIndex({ navGroups: searchableGroups }), query);
   return (
     <nav>
-      {groups.flatMap((group) =>
+      {navGroups.flatMap((group) =>
         group.items.map((item) => (
-          <a key={item.id} href={`/${item.scope}/${item.section}`}>
+          <a key={item.id} href={`/${item.scope}/${item.section}`} data-group={group.id}>
             {item.label}
           </a>
         )),
@@ -64,15 +72,22 @@ function SettingsNavigation({ query = "" }: { query?: string }) {
   );
 }
 
+beforeEach(() => {
+  connectionStatus = "ready";
+  hosted = true;
+  claudeEnabled = false;
+  cursorEnabled = false;
+});
+
 describe("Codex navigation", () => {
-  it("shows Codex without loading connection status", () => {
+  it("shows a connected Codex subscription without loading usage", async () => {
     const client = new QueryClient();
     render(
       <QueryClientProvider client={client}>
         <SettingsNavigation />
       </QueryClientProvider>,
     );
-    expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("href", "/account/codex-usage");
+    expect(await screen.findByRole("link", { name: "Codex" })).toHaveAttribute("href", "/account/codex-usage");
     expect(meListCodexUsage).not.toHaveBeenCalled();
   });
 });
@@ -81,7 +96,7 @@ it.each([
   { hosted: true, optIn: true, visible: true },
   { hosted: true, optIn: false, visible: false },
   { hosted: false, optIn: false, visible: true },
-])("shows Claude account navigation with hosted=$hosted and opt-in=$optIn", (scenario) => {
+])("shows Claude account navigation with hosted=$hosted and opt-in=$optIn", async (scenario) => {
   hosted = scenario.hosted;
   claudeEnabled = scenario.optIn;
   render(
@@ -89,11 +104,46 @@ it.each([
       <SettingsNavigation query="Claude Code" />
     </QueryClientProvider>,
   );
-  expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(scenario.visible);
+  await waitFor(() => expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(scenario.visible));
   expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(
     scenario.visible,
   );
-  expect(screen.getByRole("link", { name: "Codex" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Codex" })).toBeInTheDocument();
+});
+
+describe("Subscriptions group", () => {
+  it("keeps Codex in Subscriptions when feature and access rules hide the other pages", async () => {
+    hosted = true;
+    claudeEnabled = false;
+    cursorEnabled = false;
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SettingsNavigation />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "Codex" })).toHaveAttribute("data-group", "subscriptions");
+    expect(screen.queryByRole("link", { name: "Cursor" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Claude Code" })).not.toBeInTheDocument();
+    view.unmount();
+  });
+});
+
+it("lists connected Codex, Claude Code, and Cursor in order under Subscriptions", async () => {
+  hosted = true;
+  claudeEnabled = true;
+  cursorEnabled = true;
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => {
+    const links = screen.getAllByRole("link").filter((link) => link.getAttribute("data-group") === "subscriptions");
+    expect(links.map((link) => link.textContent)).toEqual(["Codex", "Claude Code", "Cursor"]);
+  });
+  view.unmount();
+  claudeEnabled = false;
+  cursorEnabled = false;
 });
 
 describe("Model status discovery", () => {
@@ -133,17 +183,32 @@ describe("Workspace webhook discovery", () => {
 
 describe("Cursor discovery", () => {
   for (const enabled of [false, true]) {
-    it(`${enabled ? "shows" : "hides"} Cursor navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
+    it(`${enabled ? "shows" : "hides"} connected Cursor navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, async () => {
       cursorEnabled = enabled;
       const view = render(
         <QueryClientProvider client={new QueryClient()}>
           <SettingsNavigation query="personal connection" />
         </QueryClientProvider>,
       );
-      expect(screen.queryByRole("link", { name: "Cursor" }) !== null).toBe(enabled);
+      await waitFor(() => expect(screen.queryByRole("link", { name: "Cursor" }) !== null).toBe(enabled));
       expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Cursor")).toBe(enabled);
       view.unmount();
       cursorEnabled = false;
     });
   }
+
+  it("hides disconnected subscriptions from navigation and keeps their pages searchable", async () => {
+    connectionStatus = "disconnected";
+    claudeEnabled = true;
+    cursorEnabled = true;
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsNavigation query="Cursor" />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(client.getQueryData(["cursor-connection", "org-1", "member-1"])).toBeDefined());
+    expect(screen.getAllByRole("link").some((link) => link.getAttribute("data-group") === "subscriptions")).toBe(false);
+    expect(screen.getAllByTestId("search-result").some((result) => result.textContent === "Cursor")).toBe(true);
+  });
 });

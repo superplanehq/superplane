@@ -74,7 +74,7 @@ describe("FactorySettingsLayout at phone width", () => {
     expect(await screen.findByTestId("factory-settings-mobile-index")).toBeInTheDocument();
   }, 15000);
 
-  it("opens Cursor from the mobile Account settings when enabled", async () => {
+  it("opens the Cursor connection page from mobile Settings search", async () => {
     const user = userEvent.setup();
     render(
       <FactoriesHarness
@@ -84,7 +84,10 @@ describe("FactorySettingsLayout at phone width", () => {
     );
 
     const index = await screen.findByTestId("factory-settings-mobile-index");
-    await user.click(await within(index).findByRole("link", { name: "Cursor" }));
+    expect(within(index).queryByRole("link", { name: "Cursor" })).not.toBeInTheDocument();
+    await user.type(within(index).getByTestId("factory-settings-find"), "Cursor");
+    const results = await within(index).findByTestId("factory-settings-search-results");
+    await user.click(within(results).getByRole("link", { name: "Cursor Subscriptions" }));
     expect(await screen.findByRole("heading", { name: "Cursor" })).toBeInTheDocument();
   });
 

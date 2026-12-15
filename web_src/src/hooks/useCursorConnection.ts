@@ -16,12 +16,13 @@ function readConnection(response: { data?: { connection?: MeCursorConnection } }
   return response.data.connection;
 }
 
-export function useCursorConnection(organizationId: string, memberId: string) {
+export function useCursorConnection(organizationId: string, memberId: string, enabled = true) {
   const queryClient = useQueryClient();
   // Sibling workspaces share this status. Workspace model queries do not consume Cursor yet.
   const queryKey = ["cursor-connection", organizationId, memberId] as const;
   const query = useQuery({
     queryKey,
+    enabled: enabled && Boolean(organizationId && memberId),
     queryFn: async ({ signal }) =>
       readConnection(
         await meDescribeCursorConnection(
