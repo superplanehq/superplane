@@ -361,7 +361,7 @@ func Test__CreateFactoryAgentResourceKeepsGoingWhenToolListFails(t *testing.T) {
 	assert.Empty(t, saved.Config.Data().DisabledTools)
 }
 
-func Test__finishFactoryAgentResourceOAuthConnectLeavesDefaultUnsetWhenListFails(t *testing.T) {
+func Test__finishFactoryAgentResourceOAuthLeavesDefaultUnsetWhenListFails(t *testing.T) {
 	r := support.Setup(t)
 	enableWorkspaceSkills(t, r.Organization.ID)
 	db := database.DB(t.Context())
@@ -369,12 +369,7 @@ func Test__finishFactoryAgentResourceOAuthConnectLeavesDefaultUnsetWhenListFails
 	require.NoError(t, err)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/token" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"access_token":"access","token_type":"Bearer","expires_in":3600}`)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
+		assert.Equal(t, "Bearer access", req.Header.Get("Authorization"))
 		_, _ = io.WriteString(w, "<html>not json</html>")
 	}))
 	t.Cleanup(server.Close)
@@ -385,23 +380,18 @@ func Test__finishFactoryAgentResourceOAuthConnectLeavesDefaultUnsetWhenListFails
 		Auth:      models.FactoryAgentResourceAuthOAuth,
 	})
 	require.NoError(t, err)
-	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
-		TokenEndpoint: server.URL + "/token",
-		ClientID:      "client-1",
-	}))
-	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
-	require.NoError(t, err)
-	require.NoError(t, resource.UpsertSecret(db, models.FactoryAgentResourceSecretRefreshToken, encrypted))
-
-	finishFactoryAgentResourceOAuthConnect(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, db, resource)
+	require.NoError(t, resource.ClaimOAuthAttempt(db, "test-claim"))
+	require.NoError(t, finishFactoryAgentResourceOAuth(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, db, resource,
+		"test-claim", &mcp.TokenResponse{AccessToken: "access"}, r.User, models.FactoryAgentResourceOAuthNeedsReconnect, ""))
 
 	saved, err := factory.FindAgentResource(db, resource.ID)
 	require.NoError(t, err)
+	assert.Equal(t, models.FactoryAgentResourceOAuthConnected, saved.OAuthState())
 	assert.False(t, saved.Config.Data().ToolsDefaultApplied)
 	assert.Empty(t, saved.Config.Data().DisabledTools)
 }
 
-func Test__finishFactoryAgentResourceOAuthConnectRejectsDuplicateURL(t *testing.T) {
+func Test__finishFactoryAgentResourceOAuthRejectsDuplicateURL(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -416,10 +406,9 @@ func Test__finishFactoryAgentResourceOAuthConnectRejectsDuplicateURL(t *testing.
 	second, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "mobbin-retry", true, oauth)
 	require.NoError(t, err)
 	require.NoError(t, first.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
-	require.NoError(t, second.UpsertSecret(db, models.FactoryAgentResourceSecretRefreshToken, []byte("refresh")))
-	require.NoError(t, second.UpsertSecret(db, models.FactoryAgentResourceSecretAccessToken, []byte("access")))
-
-	finishFactoryAgentResourceOAuthConnect(t.Context(), IntakeDependencies{}, db, second)
+	require.NoError(t, second.ClaimOAuthAttempt(db, "test-claim"))
+	require.NoError(t, finishFactoryAgentResourceOAuth(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, db, second,
+		"test-claim", &mcp.TokenResponse{AccessToken: "access", RefreshToken: "refresh"}, r.User, models.FactoryAgentResourceOAuthNeedsReconnect, ""))
 
 	assert.Equal(t, models.FactoryAgentResourceOAuthNeedsReconnect, second.OAuthState())
 	assert.Equal(t, "This MCP server is already connected.", second.OAuthError)
