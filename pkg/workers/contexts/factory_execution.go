@@ -15,6 +15,9 @@ func NewFactoryExecutionStateContext(tx *gorm.DB, execution *models.CanvasNodeEx
 }
 
 func PrepareFactoryAgentContext(tx *gorm.DB, ctx *core.ExecutionContext, component string) error {
+	if component == models.CursorRunnerComponent {
+		return mergeconfidence.PrepareCursorRunner(tx, ctx)
+	}
 	if !models.IsAgentRunnerComponent(component) {
 		return nil
 	}

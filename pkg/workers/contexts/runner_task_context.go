@@ -14,16 +14,23 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
 	runnercontrol "github.com/superplanehq/superplane/pkg/runners/control"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
 type RunnerTaskContext struct {
-	tx             *gorm.DB
-	encryptor      crypto.Encryptor
-	organizationID uuid.UUID
-	snapshotID     string
-	snapshot       *core.RunnerTask
-	snapshotError  error
+	tx                  *gorm.DB
+	encryptor           crypto.Encryptor
+	organizationID      uuid.UUID
+	snapshotID          string
+	snapshot            *core.RunnerTask
+	snapshotError       error
+	cursorAuthorization *models.CursorRunAuthorization
+}
+
+func (c *RunnerTaskContext) WithCursorAuthorization(authorization *models.CursorRunAuthorization) *RunnerTaskContext {
+	c.cursorAuthorization = authorization
+	return c
 }
 
 func NewRunnerTaskContext(
@@ -46,7 +53,21 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 	if err != nil {
 		return fmt.Errorf("invalid runner task ID: %w", err)
 	}
-	payload, err = withDefaultLogUploadPolicy(payload)
+	var spec runnerapi.TaskPayload
+	if err := json.Unmarshal(payload, &spec); err != nil {
+		return fmt.Errorf("runner task payload must be valid JSON: %w", err)
+	}
+	if spec.CursorSubscription != (c.cursorAuthorization != nil) || (spec.CursorSubscription && (spec.ExecutionMode != "host" || spec.DockerImage != "" || spec.ClaudeSubscription)) {
+		return models.ErrCursorRunIneligible
+	}
+	for _, entry := range spec.Environment {
+		if entry.Name == runnerapi.CursorCredentialSocketEnvironment {
+			return models.ErrCursorRunIneligible
+		}
+	}
+	policy := runnerapi.DefaultLogUploadPolicy()
+	spec.LogUploadPolicy = &policy
+	payload, err = json.Marshal(spec)
 	if err != nil {
 		return err
 	}
@@ -57,6 +78,11 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 		}
 		if err := fleet.RequireAdmission(tx); err != nil {
 			return err
+		}
+		if c.cursorAuthorization != nil {
+			if err := c.cursorAuthorization.CheckFleet(fleet); err != nil {
+				return err
+			}
 		}
 		if err := fleet.RequireComputeCredit(tx, c.organizationID); err != nil {
 			return err
@@ -72,32 +98,19 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 
 		now := time.Now()
 		task := &models.RunnerTask{
-			ID:                id,
-			OrganizationID:    c.organizationID,
-			FleetID:           fleet.ID,
-			Backend:           models.RunnerTaskBackendIntegrated,
-			State:             models.RunnerTaskStatePending,
-			PayloadCiphertext: encrypted,
-			QueuedAt:          now,
-			CreatedAt:         now,
-			UpdatedAt:         now,
+			ID:                  id,
+			OrganizationID:      c.organizationID,
+			FleetID:             fleet.ID,
+			Backend:             models.RunnerTaskBackendIntegrated,
+			State:               models.RunnerTaskStatePending,
+			PayloadCiphertext:   encrypted,
+			CursorAuthorization: datatypes.NewJSONType(c.cursorAuthorization),
+			QueuedAt:            now,
+			CreatedAt:           now,
+			UpdatedAt:           now,
 		}
 		return tx.Create(task).Error
 	})
-}
-
-func withDefaultLogUploadPolicy(payload []byte) ([]byte, error) {
-	var task runnerapi.TaskPayload
-	if err := json.Unmarshal(payload, &task); err != nil {
-		return nil, fmt.Errorf("runner task payload must be valid JSON: %w", err)
-	}
-	policy := runnerapi.DefaultLogUploadPolicy()
-	task.LogUploadPolicy = &policy
-	payload, err := json.Marshal(task)
-	if err != nil {
-		return nil, fmt.Errorf("marshal runner task payload: %w", err)
-	}
-	return payload, nil
 }
 
 func (c *RunnerTaskContext) Find(rawID string) (*core.RunnerTask, error) {

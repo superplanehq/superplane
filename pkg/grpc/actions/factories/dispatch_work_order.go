@@ -280,6 +280,17 @@ func dispatchWorkOrderOnLineTx(
 		if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, thinkingLevel); err != nil {
 			return err
 		}
+		if models.IsCursorPilotFactory(factory.ID) {
+			for _, step := range steps[firstStep:] {
+				version, err := models.FindLiveCanvasVersionInTransaction(tx, step.AppID)
+				if err != nil {
+					return err
+				}
+				if err := order.ValidateCursorLineStep(tx, version, model); err != nil {
+					return err
+				}
+			}
+		}
 		return requireSavedBranchForImplementation(tx, factory, order, steps, firstStep)
 	}
 	retryStep := replaceActive && startIndex > 0
