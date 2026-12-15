@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/blob"
@@ -22,7 +24,9 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/models/factory"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"github.com/superplanehq/superplane/test/support"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"gorm.io/datatypes"
 )
 
@@ -766,6 +770,7 @@ type artifactProvider struct {
 	content   []byte
 	signedURL string
 	signedTTL time.Duration
+	signErr   error
 }
 
 func (p *artifactProvider) Name() string { return p.name }
@@ -784,7 +789,7 @@ func (p *artifactProvider) Head(context.Context, string) (*blob.ObjectInfo, erro
 func (p *artifactProvider) Delete(context.Context, string) error { return nil }
 func (p *artifactProvider) SignedGetURL(_ context.Context, _ string, ttl time.Duration) (string, error) {
 	p.signedTTL = ttl
-	return p.signedURL, nil
+	return p.signedURL, p.signErr
 }
 
 func TestServePublicArtifactSupportsFilesystemRanges(t *testing.T) {
@@ -818,6 +823,35 @@ func TestServePublicArtifactRedirectsS3Gets(t *testing.T) {
 	assert.Equal(t, http.StatusTemporaryRedirect, response.Code)
 	assert.Equal(t, provider.signedURL, response.Header().Get("Location"))
 	assert.Equal(t, 5*time.Minute, provider.signedTTL)
+}
+
+func TestServePublicArtifactRedactsPublicIDFromSigningFailureEvent(t *testing.T) {
+	const publicID = "c7c76733-b09f-485b-a079-72fe99a7e779"
+	const route = "/api/v1/public/artifacts/"
+	const filename = "screen.png"
+	transport := sentrytest.BindHub(t)
+	provider := &artifactProvider{name: blob.ProviderS3, signErr: errors.New("storage unavailable")}
+	file := &models.File{Filename: filename, ContentType: "image/png", StorageKey: "artifact/screen"}
+	handler := middleware.LoggingMiddleware(log.New())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		servePublicArtifact(w, r, provider, file)
+	}))
+	request := httptest.NewRequest(http.MethodGet, route+publicID+"/"+filename, nil)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusInternalServerError, response.Code)
+	events := transport.Events()
+	require.Len(t, events, 1)
+	event := events[0]
+	require.NotNil(t, event.Request)
+	encoded, err := json.Marshal(event)
+	require.NoError(t, err)
+	assert.False(t, bytes.Contains(encoded, []byte(publicID)), "serialized event contains the public artifact ID")
+	assert.Equal(t, "http://example.com"+route+"[redacted]/"+filename, event.Request.URL)
+	assert.Equal(t, "HTTP 500 "+route+"[redacted]/"+filename, event.Message)
+	assert.Equal(t, "500", event.Tags["status"])
+	assert.Equal(t, route+publicID+"/"+filename, request.URL.Path)
 }
 
 func TestServePublicArtifactRedirectsGCSGets(t *testing.T) {
