@@ -419,43 +419,7 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
         return factory ? { json: { factory: factoryWithLineMetrics(factory) } } : { json: {} };
       },
     },
-    {
-      pattern: re("/api/v1/factories/([^/]+)/configuration:openPullRequest"),
-      resolve: (match, _method, body) => {
-        const request = body as FactoriesOpenFactoryConfigurationPullRequestBody;
-        if (!request.previewOnly) return { json: { url: "https://github.com/acme/payments/pull/7" } };
-        const factory = fixture.factories.find((item) => item.id === match[1]);
-        const line = factory?.lines?.find((item) => item.id === request.lineId);
-        if (!line) return { status: 404, json: {} };
-        const apps = fixture.appsByFactoryId[match[1]];
-        const names = new Map(line.steps?.map((step, index) => [index, automationNameForLineStep(step, apps, index)]));
-        const saved = orderedLineBoardStages(line, names);
-        const file = (stages: NonNullable<typeof request.stageConfiguration>["stages"], previous = false) => ({
-          path: ".superplane/main.yml",
-          content: dump({
-            apiVersion: "v2",
-            kind: "Factory",
-            name: factory?.name,
-            stages: stages?.map((stage) => ({
-              id: stage.key,
-              name: stage.name,
-              auto_advance: stage.autoAdvance ?? true,
-              automations:
-                request.stageConfiguration?.automationMoves
-                  ?.filter((move) => (previous ? move.sourceKey : move.destinationKey) === stage.key)
-                  .map((move) => ({ id: move.automationId })) ?? [],
-            })),
-          }),
-        });
-        return {
-          json: {
-            previewToken: "storybook",
-            previous: [file(saved, true)],
-            proposed: [file(request.stageConfiguration?.stages)],
-          },
-        };
-      },
-    },
+    factoryConfigurationPullRequestRoute(fixture),
     factoryConfigurationSourceRoute(fixture),
     ...factoryAutomationRoutes(fixture),
     ...factoryIntakeRoutes(fixture),
@@ -508,6 +472,46 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
     },
     ...factoryModelSettingsRoutes(fixture),
   ];
+}
+
+function factoryConfigurationPullRequestRoute(fixture: FactoriesFixture): FactoriesRoute {
+  return {
+    pattern: re("/api/v1/factories/([^/]+)/configuration:openPullRequest"),
+    resolve: (match, _method, body) => {
+      const request = body as FactoriesOpenFactoryConfigurationPullRequestBody;
+      if (!request.previewOnly) return { json: { url: "https://github.com/acme/payments/pull/7" } };
+      const factory = fixture.factories.find((item) => item.id === match[1]);
+      const line = factory?.lines?.find((item) => item.id === request.lineId);
+      if (!line) return { status: 404, json: {} };
+      const apps = fixture.appsByFactoryId[match[1]];
+      const names = new Map(line.steps?.map((step, index) => [index, automationNameForLineStep(step, apps, index)]));
+      const saved = orderedLineBoardStages(line, names);
+      const file = (stages: NonNullable<typeof request.stageConfiguration>["stages"], previous = false) => ({
+        path: ".superplane/main.yml",
+        content: dump({
+          apiVersion: "v2",
+          kind: "Factory",
+          name: factory?.name,
+          stages: stages?.map((stage) => ({
+            id: stage.key,
+            name: stage.name,
+            auto_advance: stage.autoAdvance ?? true,
+            automations:
+              request.stageConfiguration?.automationMoves
+                ?.filter((move) => (previous ? move.sourceKey : move.destinationKey) === stage.key)
+                .map((move) => ({ id: move.automationId })) ?? [],
+          })),
+        }),
+      });
+      return {
+        json: {
+          previewToken: "storybook",
+          previous: [file(saved, true)],
+          proposed: [file(request.stageConfiguration?.stages)],
+        },
+      };
+    },
+  };
 }
 
 function factoryConfigurationSourceRoute(fixture: FactoriesFixture): FactoriesRoute {
