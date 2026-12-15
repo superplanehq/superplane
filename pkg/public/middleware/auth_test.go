@@ -162,7 +162,7 @@ func TestOrganizationAuthMiddleware_BearerAuth(t *testing.T) {
 	t.Run("existing api token still reaches next handler", func(t *testing.T) {
 		rawToken, err := crypto.Base64String(32)
 		require.NoError(t, err)
-		require.NoError(t, r.UserModel.UpdateTokenHash(crypto.HashToken(rawToken)))
+		require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
 		req.Header.Set("Authorization", "Bearer "+rawToken)
@@ -242,11 +242,11 @@ func TestOrganizationAuthMiddleware_BearerAuth(t *testing.T) {
 	t.Run("personal token for blocked account is rejected", func(t *testing.T) {
 		rawToken, err := crypto.Base64String(32)
 		require.NoError(t, err)
-		require.NoError(t, r.UserModel.UpdateTokenHash(crypto.HashToken(rawToken)))
+		require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 		require.NoError(t, r.Account.Block(database.Conn(), time.Now()))
 
 		// Re-set hash after block cleared it so we exercise the blocked-account check.
-		require.NoError(t, r.UserModel.UpdateTokenHash(crypto.HashToken(rawToken)))
+		require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
 		req.Header.Set("Authorization", "Bearer "+rawToken)
@@ -257,6 +257,51 @@ func TestOrganizationAuthMiddleware_BearerAuth(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, res.Code)
 		assert.Contains(t, res.Body.String(), models.AccountBlockedMessage)
 	})
+}
+
+func TestOrganizationAuthMiddleware_RejectsCredentialsForDeletedOrganization(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	signer := jwt.NewSigner("test-secret")
+	key, err := models.CreateAPIKey(db, r.Organization.ID, "Deletion test key", nil, r.User, nil, nil)
+	require.NoError(t, err)
+	keyToken, err := crypto.Base64String(32)
+	require.NoError(t, err)
+	require.NoError(t, key.UpdateTokenHash(db, crypto.HashToken(keyToken)))
+	personalToken, err := crypto.Base64String(32)
+	require.NoError(t, err)
+	require.NoError(t, models.CreateUserAPIToken(db, models.NewUserAPIToken(r.User, "Deletion test token", crypto.HashToken(personalToken))))
+	scopedToken, err := signer.GenerateScopedToken(jwt.ScopedTokenClaims{
+		Subject: r.User.String(), OrgID: r.Organization.ID.String(), Purpose: "test-scope", Scopes: []string{"canvases:read"},
+	}, time.Hour)
+	require.NoError(t, err)
+
+	// Bypass credential cleanup to represent an organization deleted before revocation was added.
+	require.NoError(t, db.Delete(r.Organization).Error)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	for _, test := range []struct {
+		name, token string
+		handler     http.Handler
+	}{
+		{"legacy API key", keyToken, OrganizationAuthMiddleware(signer)(next)},
+		{"named personal token", personalToken, OrganizationAuthMiddleware(signer)(next)},
+		{"scoped token", scopedToken, OrganizationAuthMiddleware(signer)(next)},
+		{"named personal token on admin routes", personalToken, AdminAuthMiddleware(signer, "")(next)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer "+test.token)
+			res := httptest.NewRecorder()
+			test.handler.ServeHTTP(res, req)
+			assert.Equal(t, http.StatusUnauthorized, res.Code)
+		})
+	}
+	storedToken, err := models.FindUserAPITokenByHash(db, crypto.HashToken(personalToken))
+	require.NoError(t, err)
+	assert.Nil(t, storedToken.LastUsedAt)
 }
 
 func TestOrganizationAuthMiddleware_PersonalAPIToken(t *testing.T) {
@@ -389,7 +434,7 @@ func TestOrganizationAuthMiddleware_APIKeyWithDeletedCreator(t *testing.T) {
 		nil,
 	)
 	require.NoError(t, err)
-	require.NoError(t, apiKey.UpdateTokenHash(crypto.HashToken(rawToken)))
+	require.NoError(t, apiKey.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(rawToken)))
 	require.NoError(t, r.UserModel.Delete())
 
 	handler := OrganizationAuthMiddleware(signer)(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

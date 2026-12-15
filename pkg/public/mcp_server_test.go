@@ -407,6 +407,7 @@ func TestMCPUnauthenticatedGETReturns401(t *testing.T) {
 func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
+	handler := server.httpHandler()
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureSuperPlaneMCPServer))
 	factory, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, "OpenCode", "", "OPC")
@@ -439,21 +440,34 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	authReq.Host = "localhost:8000"
 	authReq.AddCookie(&http.Cookie{Name: "account_token", Value: token})
 	authRec := httptest.NewRecorder()
-	server.Router.ServeHTTP(authRec, authReq)
+	handler.ServeHTTP(authRec, authReq)
 	require.Equal(t, http.StatusOK, authRec.Code)
+	assertFramingDenied(t, authRec.Result().Header)
 	consent := mcpConsentToken(t, authRec.Body.String())
 
 	form := url.Values{}
 	form.Set("consent", consent)
 	form.Set("organization_id", r.Organization.ID.String())
 	form.Set("workspaces_for", r.Organization.ID.String())
+	submitConsent := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+		req.Host = "localhost:8000"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("consent error blocks framing", func(t *testing.T) {
+		rec := submitConsent()
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Result().Header.Get("Content-Type"), "text/html")
+		assertFramingDenied(t, rec.Result().Header)
+	})
+
 	form.Set("factory_id", factory.ID.String())
-	postReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
-	postReq.Host = "localhost:8000"
-	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	postReq.AddCookie(&http.Cookie{Name: "account_token", Value: token})
-	postRec := httptest.NewRecorder()
-	server.Router.ServeHTTP(postRec, postReq)
+	postRec := submitConsent()
 	require.Equal(t, http.StatusFound, postRec.Code)
 	location, err := url.Parse(postRec.Header().Get("Location"))
 	require.NoError(t, err)

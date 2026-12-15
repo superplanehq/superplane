@@ -555,7 +555,9 @@ CREATE TABLE public.factory_agent_resources (
     oauth_pending_state text DEFAULT ''::text NOT NULL,
     oauth_pending_expiry timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    oauth_pending_account_id uuid,
+    oauth_pending_session_id uuid
 );
 
 
