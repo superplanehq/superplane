@@ -8,10 +8,14 @@ import (
 )
 
 type AgentCredentialsOptions struct {
-	SecretLabel       string
-	IntegrationName   string
-	IntegrationLabel  string
+	SecretLabel      string
+	IntegrationName  string
+	IntegrationLabel string
+	// AllowSubscription adds a CredentialsSourceSubscription option: the task
+	// owner's connected subscription, in Factory canvases only.
 	AllowSubscription bool
+	// SubscriptionLabel names that option. The default is "ChatGPT subscription".
+	SubscriptionLabel string
 }
 
 func AgentCredentialsField(opts AgentCredentialsOptions) configuration.Field {
@@ -26,7 +30,11 @@ func AgentCredentialsField(opts AgentCredentialsOptions) configuration.Field {
 		options = append(options, configuration.FieldOption{Label: label, Value: CredentialsSourceIntegration})
 	}
 	if opts.AllowSubscription {
-		options = append(options, configuration.FieldOption{Label: "ChatGPT subscription", Value: CredentialsSourceSubscription})
+		label := strings.TrimSpace(opts.SubscriptionLabel)
+		if label == "" {
+			label = "ChatGPT subscription"
+		}
+		options = append(options, configuration.FieldOption{Label: label, Value: CredentialsSourceSubscription})
 	}
 
 	schema := []configuration.Field{

@@ -37,7 +37,7 @@ func TestFlowTools(t *testing.T) {
 		"stop_run", "move_task", "search_chat_history",
 	}, AllowedRunnerTools(RunnerFlowAssistant, ScopesForFlow(RunnerFlowAssistant)))
 	assert.Empty(t, ScopesForFlow("deploy"))
-	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "move_task", "attach_task"}, AllowedRunnerTools(RunnerFlowSchedule, ScopesForFlow(RunnerFlowSchedule)))
+	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "close_task", "move_task", "attach_task"}, AllowedRunnerTools(RunnerFlowSchedule, ScopesForFlow(RunnerFlowSchedule)))
 }
 
 func TestTaskCapabilityScopes(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	runneractions "github.com/superplanehq/superplane/pkg/grpc/actions/runners"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -28,7 +27,7 @@ func TestConcurrentRunnerRetriesRemainFleetLocal(t *testing.T) {
 				other, err := models.CreateOrganization("Other runner organization", "")
 				require.NoError(t, err)
 				for i, id := range []uuid.UUID{r.Organization.ID, other.ID} {
-					require.NoError(t, models.EnableExperimentalFeature(id, features.FeatureOrganizationRunners))
+					require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), id, true))
 					fleets[i] = createTestFleet(t, scope, &id)
 				}
 			}

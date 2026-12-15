@@ -578,6 +578,12 @@ test("each global tool command calls that tool", async () => {
       body: { result: "rejected" },
     },
     {
+      argv: ["task", "close", "--task", "SP-7", "--result", "archived"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/task/close",
+      body: { task: "SP-7", result: "archived" },
+    },
+    {
       argv: ["task", "artifact", "remove", "--name", "Staging"],
       method: "DELETE",
       url: "https://app.example/api/v1/runner/task/artifacts",

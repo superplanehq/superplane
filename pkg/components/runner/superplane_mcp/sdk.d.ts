@@ -1,7 +1,7 @@
 /** Authoring types for the bundled JavaScript SDK. Inputs use runner tool field names. */
 declare module "@superplane/sdk" {
   export type TaskState = "draft" | "open" | "closed";
-  export type TaskResult = "completed" | "rejected" | "failed";
+  export type TaskResult = "completed" | "rejected" | "failed" | "archived";
   export type ArtifactType = "markdown" | "link" | "file";
   export type ErrorCode =
     | "invalid_input"
@@ -198,7 +198,9 @@ declare module "@superplane/sdk" {
         owner_from_pr?: boolean;
       }): Promise<Task & { created: boolean }>;
       /** Close this run's task. The default result is completed. */
-      close(input?: { result?: TaskResult }): Promise<Task>;
+      close(input?: { task?: never; result?: Exclude<TaskResult, "archived"> }): Promise<Task>;
+      /** From a workspace run, archive an idle task that this automation created. */
+      close(input: { task: string; result?: "archived" }): Promise<Task>;
       /** Move a task to a stage, next stage, or previous stage. Workspace runs must supply task. */
       move(
         input: MoveTaskInput,

@@ -75,8 +75,11 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		}
 		agent.LLMProvider = installed.LLMProvider
 	}
-	if agent.subscription() && !factory.OnboardingConfigValue().CodexSubscription {
-		return nil, source.Diagnostic("agent", "Configure a ChatGPT subscription for this workspace.")
+	if err := agent.checkSubscriptionFeature(tx, factory); err != nil {
+		return nil, err
+	}
+	if agent.usesOtherSubscriptionProvider(factory.SubscriptionProvider()) {
+		return nil, source.Diagnostic("agent", "Configure the matching subscription in workspace settings.")
 	}
 	requested := ""
 	if settings != nil {

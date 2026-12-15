@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -273,7 +274,7 @@ func Test__SerializeLineRunnerModels__NamesHostedSelectableKeys(t *testing.T) {
 	modelsProto := serializeLineRunnerModels([]string{
 		models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, models.UsageProviderOpenRouter, "x-ai/grok-4.6"),
 		"opus",
-	})
+	}, nil)
 	require.Len(t, modelsProto, 2)
 	assert.Equal(t, "hosted::openrouter::x-ai/grok-4.6", modelsProto[0].GetId())
 	assert.Equal(t, "x-ai/grok-4.6", modelsProto[0].GetName())
@@ -306,6 +307,46 @@ func TestLineRunnerModelsKeepSubscriptionAndAPIKeyCatalogsSeparate(t *testing.T)
 		}
 		assert.Equal(t, []string{"gpt-4o"}, ids)
 	}
+}
+
+func TestListFactoryLineRunnerModelsReturnsClaudeSubscriptionNamesAndEfforts(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	subscription, provider := true, string(models.SubscriptionProviderClaude)
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,
+	}))
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	connection, err := models.FindClaudeConnection(db, r.Organization.ID, r.User)
+	require.NoError(t, err)
+	require.NoError(t, connection.FinishCatalog(db, []models.ClaudeModel{
+		{ID: "sonnet[1m]", DisplayName: "Claude Sonnet 5 (1M context)", ResolvedModel: "claude-sonnet-5", SupportedEffortLevels: &[]string{"low", "high"}},
+		{ID: "opus", DisplayName: "Claude Opus 5.5", ResolvedModel: "claude-opus-5-5", SupportedEffortLevels: &[]string{"low", "medium", "high", "xhigh", "max"}},
+		{ID: "haiku", ResolvedModel: "claude-haiku-4-5", SupportedEffortLevels: &[]string{}},
+		{ID: "sonnet", ResolvedModel: "claude-sonnet-5-5"},
+	}, time.Now()))
+	app := createLineAppWithRunner(t, r, factory.ID, runnerClaudeCode, "subscription", "sonnet[1m]")
+	_, err = factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+
+	response, err := ListFactoryLineRunnerModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factory.ID.String(), LineName: "ship",
+	})
+	require.NoError(t, err)
+	names := make(map[string]string, len(response.Models))
+	for _, model := range response.Models {
+		names[model.GetId()] = model.GetName()
+	}
+	assert.Equal(t, "Claude Sonnet 5 (1M context)", names["sonnet[1m]"])
+	assert.Equal(t, []string{"low", "high"}, response.GetDefaultThinking().GetSupportedEffortLevels())
+	assert.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, response.GetThinkingByModel()["opus"].GetSupportedEffortLevels())
+	require.Contains(t, response.GetThinkingByModel(), "haiku", "reported no support is distinct from unknown support")
+	assert.Empty(t, response.GetThinkingByModel()["haiku"].GetSupportedEffortLevels())
+	assert.NotContains(t, response.GetThinkingByModel(), "sonnet")
 }
 
 func Test__ListLineRunnerModels__NoRunnerNodesReturnsEmpty(t *testing.T) {

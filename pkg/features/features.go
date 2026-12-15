@@ -25,6 +25,9 @@ const FeatureFactories = "factories"
 // new Cursor runs. Status, cleanup, and switch-away remain available when off.
 const FeatureCursor = "cursor"
 
+// FeatureClaudeCodeBYOS allows members to use a personal Claude subscription for workspace tasks.
+const FeatureClaudeCodeBYOS = "claude_code_byos"
+
 // FeatureNewIntegrationSetupFlow enables the SetupProvider wizard for
 // integrations that register one (for example GitHub). When disabled, create
 // still uses the legacy IntegrationCreateDialog path.
@@ -76,8 +79,6 @@ const FeatureGitHubEnterpriseServer = "github_enterprise_server"
 // An organization must enable it.
 const FeatureFactoryStepActions = "factory_step_actions"
 
-const FeatureOrganizationRunners = "organization_runners"
-
 // FeatureFactoryStageRuns is the released stage board with run history,
 // notifications, and inline task runs. The ID preserves stored settings.
 const FeatureFactoryStageRuns = "factory_stage_runs"
@@ -93,9 +94,9 @@ func released() *bool {
 }
 
 var registry = []Feature{
+	{ID: FeatureClaudeCodeBYOS, Label: "Claude Code subscriptions", Description: "Allow members to run workspace tasks with their own Claude subscription"},
 	{ID: FeatureCursor, Label: "Cursor", Description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs"},
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
-	{ID: FeatureOrganizationRunners, Label: "Organization runners", Description: "Manage self-hosted fleets and runners for an organization"},
 	{ID: FeatureFactories, Label: "Factories", Description: "Software factories for work orders and production workflows"},
 	{ID: FeatureNewIntegrationSetupFlow, Label: "New Integration Setup Flow", Description: "Use the multi-step SetupProvider wizard when connecting integrations such as GitHub"},
 	{ID: FeatureFactoryScheduledIntake, Label: "Scheduled Intake", Description: "Propose backlog tasks on a schedule"},
