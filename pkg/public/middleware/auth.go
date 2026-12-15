@@ -743,6 +743,16 @@ func AccountFromRequest(r *http.Request, jwtSigner *jwt.Signer) (*models.Account
 	return account, true
 }
 
+// RealAccountSessionFromRequest requires a valid account cookie and excludes
+// support sessions. Older cookies must refresh or sign in to obtain a session ID.
+func RealAccountSessionFromRequest(r *http.Request, signer *jwt.Signer) (authentication.AccountSession, bool) {
+	if _, ok := AccountFromRequest(r, signer); !ok || isActiveSupportSession(signer, r) {
+		return authentication.AccountSession{}, false
+	}
+	session, err := authentication.AccountSessionFromRequest(r, signer)
+	return session, err == nil && session.ID != ""
+}
+
 // getValidatedAccountFromCookie reads the account_token cookie, loads the
 // matching account, and rejects the request if the token's iat is older
 // than the account's PasswordChangedAt. Use this anywhere a cookie-based
