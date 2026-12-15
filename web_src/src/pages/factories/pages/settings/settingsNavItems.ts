@@ -64,8 +64,10 @@ export interface FactorySettingsNavItem {
   permission?: { resource: string; action: string };
 }
 
+export type FactorySettingsNavGroupId = FactorySettingsScope | "subscriptions";
+
 export interface FactorySettingsNavGroup {
-  id: FactorySettingsScope;
+  id: FactorySettingsNavGroupId;
   label: string;
   items: FactorySettingsNavItem[];
 }
@@ -130,6 +132,12 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "selected workspaces",
         ],
       },
+    ],
+  },
+  {
+    id: "subscriptions",
+    label: "Subscriptions",
+    items: [
       {
         id: "account-codex-usage",
         label: "Codex",
