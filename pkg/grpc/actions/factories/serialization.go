@@ -14,12 +14,13 @@ import (
 
 func serializeFactory(factory *models.Factory) *pb.Factory {
 	serialized := &pb.Factory{
-		Id:          factory.ID.String(),
-		Name:        factory.Name,
-		Description: factory.Description,
-		Key:         factory.Key,
-		UrlId:       factory.URLID,
-		Onboarding:  serializeFactoryOnboarding(factory),
+		Id:                 factory.ID.String(),
+		Name:               factory.Name,
+		Description:        factory.Description,
+		Key:                factory.Key,
+		UrlId:              factory.URLID,
+		Onboarding:         serializeFactoryOnboarding(factory),
+		AwaitingFirstApply: factory.IsAwaitingFirstApply(),
 	}
 	if factory.HostedSpendBudgetCents != nil {
 		serialized.HostedSpendBudgetCents = factory.HostedSpendBudgetCents

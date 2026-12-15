@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -44,17 +43,8 @@ func SetGitHubEnterprise(impl enterprise.GitHubEnterprise) {
 	gitHubEnterprise = impl
 }
 
-type transactionalDB interface {
-	DB() *gorm.DB
-}
-
 func setupDB(httpCtx core.HTTPContext) *gorm.DB {
-	if holder, ok := httpCtx.(transactionalDB); ok {
-		if db := holder.DB(); db != nil {
-			return db
-		}
-	}
-	return database.Conn()
+	return common.SetupDB(httpCtx)
 }
 
 func authorizeGitHubEnterpriseHost(ctx context.Context, tx *gorm.DB, orgID uuid.UUID, host common.Host) error {

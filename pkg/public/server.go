@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	cryptorand "crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +35,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	organizationactions "github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/licensing"
@@ -50,6 +50,7 @@ import (
 	pbAdminOrganizations "github.com/superplanehq/superplane/pkg/protos/admin/organizations"
 	pbAdminRunners "github.com/superplanehq/superplane/pkg/protos/admin/runners"
 	pbAdminSSO "github.com/superplanehq/superplane/pkg/protos/admin/sso"
+	pbAdminTemplates "github.com/superplanehq/superplane/pkg/protos/admin/workspace_templates"
 	pbAPIKeys "github.com/superplanehq/superplane/pkg/protos/api_keys"
 	pbCanvases "github.com/superplanehq/superplane/pkg/protos/canvases"
 	pbFactories "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -460,6 +461,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	if err := pbAdminRunners.RegisterRunnersHandlerServer(ctx, adminGatewayMux, services.AdminRunners); err != nil {
 		return err
 	}
+	if err := pbAdminTemplates.RegisterWorkspaceTemplatesHandlerServer(ctx, adminGatewayMux, services.AdminWorkspaceTemplates); err != nil {
+		return err
+	}
 	if err := pbAdminKeys.RegisterKeysHandlerServer(ctx, adminGatewayMux, services.AdminKeys); err != nil {
 		return err
 	}
@@ -474,6 +478,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	}
 	adminGatewayHandler := s.grpcGatewayAccountHandler(adminGatewayMux)
 	s.adminRouter.PathPrefix("/installation/fleets").Handler(adminGatewayHandler)
+	s.adminRouter.PathPrefix("/installation/workspace-templates").Handler(adminGatewayHandler)
 	s.adminRouter.PathPrefix("/installation/keys").Handler(adminGatewayHandler)
 	// Define all new admin organization endpoints in protos/admin/organizations.proto.
 	// Keep existing HTTP handlers until they migrate to the admin gRPC gateway.
@@ -597,12 +602,23 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.PathPrefix("/api/v1/invitations").Handler(protectedAccountGRPCHandler)
 	s.Router.PathPrefix("/api/v1/integrations").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/secrets").Handler(protectedGRPCHandler)
+	for _, path := range []string{
+		"/api/v1/me/vcs/github/onboarding",
+		"/api/v1/me/vcs/github/identity",
+		"/api/v1/me/vcs/github/installations:start",
+		"/api/v1/me/vcs/github/installations/{installation_id}:configure",
+	} {
+		s.Router.Handle(path, workspaceInitOrganizationOrAccount(protectedGRPCHandler, protectedAccountGRPCHandler))
+	}
 	s.Router.PathPrefix("/api/v1/me").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/actions").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/triggers").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/widgets").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/api-keys").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/workflows").Handler(protectedGRPCHandler)
+	setupBearer := s.workspaceInitBearerGateway(grpcGatewayMux, protectedGRPCHandler)
+	s.Router.PathPrefix("/api/v1/workspace-templates").Handler(setupBearer)
+	s.Router.PathPrefix("/api/v1/workspace-setups").Handler(setupBearer)
 	s.Router.Handle("/api/v1/factories/{factory_id}/agent-resources/{resource_id}/oauth:start",
 		orgAuthMiddleware(s.requireMCPOAuthSession(s.organizationGatewayHandler(grpcGatewayMux))),
 	).Methods(http.MethodPost)
@@ -613,9 +629,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 
 func headersMatcher(key string) (string, bool) {
 	switch key {
-	case "Grpc-Metadata-X-User-Id", "Grpc-Metadata-X-Organization-Id", "Grpc-Metadata-X-Account-Id", "Grpc-Metadata-X-Token-Scopes", "Grpc-Metadata-X-Support-Session":
+	case "Grpc-Metadata-X-User-Id", "Grpc-Metadata-X-Organization-Id", "Grpc-Metadata-X-Account-Id", "Grpc-Metadata-X-Token-Scopes", "Grpc-Metadata-X-Support-Session", "Grpc-Metadata-X-Workspace-Init-Session":
 		return "", false
-	case "X-User-Id", "X-Organization-Id", "X-Account-Id", "X-Support-Session":
+	case "X-User-Id", "X-Organization-Id", "X-Account-Id", "X-Support-Session", "X-Workspace-Init-Session":
 		return key, true
 	case "X-Token-Scopes":
 		return key, true
@@ -633,8 +649,11 @@ func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFu
 		}
 
 		r2 := middleware.CloneGatewayRequest(r)
+		r2.Header = r.Header.Clone()
 		r2.Header.Set("x-User-id", user.ID.String())
 		r2.Header.Set("x-Organization-id", user.OrganizationID.String())
+		r2.Header.Del("x-account-id")
+		r2.Header.Del(authentication.WorkspaceInitSessionMetadataKey)
 		if user.AccountID != nil {
 			r2.Header.Set("x-account-id", user.AccountID.String())
 		}
@@ -694,6 +713,10 @@ func (s *Server) grpcGatewayAccountHandler(grpcGatewayMux *runtime.ServeMux) htt
 			return
 		}
 
+		r2.Header = r.Header.Clone()
+		r2.Header.Del("x-user-id")
+		r2.Header.Del("x-organization-id")
+		r2.Header.Del(authentication.WorkspaceInitSessionMetadataKey)
 		r2.Header.Set("x-account-id", account.ID.String())
 		middleware.TraceGatewayServe(r.Context(), w, grpcGatewayMux, r2.WithContext(r.Context()))
 	})
@@ -920,6 +943,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	accountRoute.HandleFunc("/account/linked-accounts/{provider}/{providerID}", s.disconnectLinkedAccount).Methods("DELETE")
 	accountRoute.HandleFunc("/account/limits", s.getOrganizationCreationStatus).Methods("GET")
 	accountRoute.HandleFunc("/account/onboarding", s.createInitialWorkspace).Methods("POST")
+	accountRoute.HandleFunc("/api/v1/workspace-init/session", s.createWorkspaceInitSession).Methods("POST")
 	accountRoute.HandleFunc("/account/password", s.changePassword).Methods("POST")
 	accountRoute.HandleFunc("/organizations", s.listAccountOrganizations).Methods("GET")
 	accountRoute.HandleFunc("/organizations", s.createOrganization).Methods("POST")
@@ -1206,7 +1230,7 @@ func (s *Server) createOrganization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := acquireOrganizationCreationLock(r.Context(), account.ID)
+	tx, err := organizationactions.AcquireCreationLock(r.Context(), account.ID)
 	if err != nil {
 		log.WithError(err).WithField("account_id", account.ID).Error("failed to lock organization creation")
 		http.Error(w, "Failed to create organization", http.StatusInternalServerError)
@@ -1328,7 +1352,7 @@ func (s *Server) createInitialWorkspace(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	creationLock, err := acquireOrganizationCreationLock(r.Context(), account.ID)
+	creationLock, err := organizationactions.AcquireCreationLock(r.Context(), account.ID)
 	if err != nil {
 		log.WithError(err).WithField("account_id", account.ID).Error("failed to lock initial workspace creation")
 		http.Error(w, "Failed to create workspace", http.StatusInternalServerError)
@@ -1375,37 +1399,6 @@ func (s *Server) createInitialWorkspace(w http.ResponseWriter, r *http.Request) 
 	recordOrganizationCreated(organization, account, "initial_onboarding")
 
 	writeInitialWorkspaceResponse(w, organization, workspace)
-}
-
-// acquireOrganizationCreationLock serializes organization creation for one account.
-// Waiting requests release their database connections between attempts.
-func acquireOrganizationCreationLock(ctx context.Context, accountID uuid.UUID) (*gorm.DB, error) {
-	lockKey := int64(binary.BigEndian.Uint64(accountID[:8]))
-
-	for {
-		tx := database.DB(ctx).Begin()
-		if tx.Error != nil {
-			return nil, tx.Error
-		}
-
-		var locked bool
-		if err := tx.Raw("SELECT pg_try_advisory_xact_lock(?)", lockKey).Scan(&locked).Error; err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-		if locked {
-			return tx, nil
-		}
-		if err := tx.Rollback().Error; err != nil {
-			return nil, err
-		}
-
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
 }
 
 func findInitialWorkspace(tx *gorm.DB, accountID, attemptID uuid.UUID) (*models.Organization, *models.Factory, bool, error) {
