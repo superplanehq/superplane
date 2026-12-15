@@ -1,6 +1,7 @@
 package runnerapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,9 +12,12 @@ import (
 	"github.com/gorilla/mux"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Only the runner process credential can renew a task's tool credential.
@@ -77,8 +81,38 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 		}
 		credential.ClaudeSubscriptionToken = token
 	}
+	if credential.Token != "" {
+		err := s.recordToolTokenRedaction(r.Context(), db, task, spec, credential.Token)
+		if errors.Is(err, models.ErrTaskLogLifecycleClosed) {
+			writeError(w, http.StatusForbidden, "runner task is inactive")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "runner log redaction is unavailable")
+			return
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, credential)
+}
+
+func (s *Server) recordToolTokenRedaction(ctx context.Context, db *gorm.DB, task *models.RunnerTask, spec api.TaskPayload, token string) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Serialize renewals with each other and with log finalization.
+		lifecycle, err := task.FindLifecycle(tx.Clauses(clause.Locking{Strength: "UPDATE"}))
+		if err != nil {
+			return err
+		}
+		if lifecycle.State != models.RunnerTaskLogStateActive {
+			return models.ErrTaskLogLifecycleClosed
+		}
+		encryptor := encryption.ForDB(tx, s.encryptor)
+		ciphertext, err := runnerlogs.ExtendRedaction(ctx, encryptor, task.ID, lifecycle.RedactionCiphertext, spec, token)
+		if err != nil {
+			return err
+		}
+		return task.SaveLogRedaction(tx, ciphertext)
+	})
 }
 
 func (s *Server) mintTaskToolToken(w http.ResponseWriter, db *gorm.DB, task *models.RunnerTask, authorization json.RawMessage, ttl time.Duration) (string, bool) {

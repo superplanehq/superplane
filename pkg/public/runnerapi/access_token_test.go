@@ -55,7 +55,10 @@ func TestTaskAccessTokenRequiresItsActiveAssignedRunner(t *testing.T) {
 	}
 	authorization, err := json.Marshal(scope)
 	require.NoError(t, err)
-	payload, err := json.Marshal(api.TaskPayload{ID: id.String(), Authorization: authorization, ExecutionTimeoutSeconds: new(3600)})
+	payload, err := json.Marshal(api.TaskPayload{
+		ID: id.String(), Authorization: authorization, ExecutionTimeoutSeconds: new(3600),
+		Environment: []api.EnvironmentVariable{{Name: "FIXTURE_API_KEY", Value: "fixture-api-key"}},
+	})
 	require.NoError(t, err)
 	now := time.Now()
 	task := &models.RunnerTask{ID: id, OrganizationID: resource.Organization.ID, FleetID: fleet.ID,
@@ -122,6 +125,31 @@ func TestTaskAccessTokenRequiresItsActiveAssignedRunner(t *testing.T) {
 	require.Equal(t, scope, *parsed, "request input must never extend stored grants")
 	require.WithinDuration(t, time.Now().Add(5*time.Minute), credential.ExpiresAt, 2*time.Second)
 	require.Equal(t, http.StatusUnauthorized, request(credential.Token).Code, "a stolen access token cannot renew itself")
+	t.Run("all issued tool tokens and payload credentials are masked in stored logs", func(t *testing.T) {
+		// Move the deadline inside the renewal window to obtain a distinct token.
+		require.NoError(t, db.Model(task).Update("started_at", time.Now().Add(-59*time.Minute)).Error)
+		renewed := request(identity.AccessToken)
+		require.Equal(t, http.StatusOK, renewed.Code)
+		var renewal api.RunnerAccessToken
+		require.NoError(t, json.Unmarshal(renewed.Body.Bytes(), &renewal))
+		if renewal.Token == "" || renewal.Token == credential.Token {
+			t.Fatal("expected a distinct renewal token")
+		}
+		url := httpServer.URL + "/runner/v1/tasks/" + id.String() + "/logs/chunks/0"
+		line := `{"type":"line","text":"tool ` + credential.Token + ` renewed ` + renewal.Token + ` key fixture-api-key"}` + "\n"
+		assertUploadStatus(t, url, identity.AccessToken, line, http.StatusNoContent)
+		read, err := store.ReadAfter(t.Context(), id, "")
+		require.NoError(t, err)
+		defer read.Content.Close()
+		var entry struct {
+			Text string `json:"text"`
+		}
+		require.NoError(t, json.NewDecoder(read.Content).Decode(&entry))
+		// Do not include token material in failure output.
+		if entry.Text != "tool [REDACTED] renewed [REDACTED] key [REDACTED]" {
+			t.Fatal("stored log did not mask all credentials")
+		}
+	})
 	otherRunner := &models.Runner{ID: uuid.New(), FleetID: fleet.ID, State: models.RunnerStateIdle, RunnerVersion: fleet.RunnerVersion}
 	require.NoError(t, db.Create(otherRunner).Error)
 	other := otherRunner.ID

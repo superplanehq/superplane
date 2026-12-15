@@ -21,8 +21,33 @@ func SealRedaction(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.
 		return nil, errors.New("invalid runner task payload")
 	}
 	values, err := spec.LogSecrets()
-	if err != nil || len(values) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	return sealRedactionValues(ctx, encryptor, taskID, values)
+}
+
+// ExtendRedaction keeps older credentials because their output may still be in the runner spool.
+func ExtendRedaction(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.UUID, ciphertext []byte, spec api.TaskPayload, credential string) ([]byte, error) {
+	var values []string
+	var err error
+	if len(ciphertext) == 0 {
+		values, err = spec.LogSecrets()
+	} else {
+		values, err = openRedactionValues(ctx, encryptor, taskID, ciphertext)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(ciphertext) > 0 && slices.Contains(values, credential) {
+		return ciphertext, nil
+	}
+	return sealRedactionValues(ctx, encryptor, taskID, append(values, credential))
+}
+
+func sealRedactionValues(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.UUID, values []string) ([]byte, error) {
+	if len(values) == 0 {
+		return nil, nil
 	}
 	encoded, err := json.Marshal(values)
 	if err != nil {
@@ -35,6 +60,14 @@ func OpenRedaction(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.
 	if len(ciphertext) == 0 {
 		return &Redactor{}, nil
 	}
+	values, err := openRedactionValues(ctx, encryptor, taskID, ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	return newRedactor(values), nil
+}
+
+func openRedactionValues(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.UUID, ciphertext []byte) ([]string, error) {
 	encoded, err := encryptor.Decrypt(ctx, ciphertext, redactionAAD(taskID))
 	if err != nil {
 		return nil, err
@@ -43,7 +76,7 @@ func OpenRedaction(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.
 	if json.Unmarshal(encoded, &values) != nil {
 		return nil, errors.New("invalid runner log redaction values")
 	}
-	return newRedactor(values), nil
+	return values, nil
 }
 
 func redactionAAD(taskID uuid.UUID) []byte { return []byte("runner-log-redaction:" + taskID.String()) }
