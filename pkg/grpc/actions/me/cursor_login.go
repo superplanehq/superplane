@@ -20,17 +20,17 @@ import (
 //go:embed cursor_login.cjs
 var cursorLoginScript string
 
-func (l *CursorLogins) runLogin(c *models.CursorConnection, encryptor crypto.Encryptor) error {
+func (l *CursorLogins) runLogin(c *models.CursorConnection, encryptor crypto.Encryptor) ([]byte, error) {
 	ctx, cancel := context.WithDeadline(context.Background(), *c.AttemptExpiresAt)
 	defer cancel()
 	privateDirectory, err := os.MkdirTemp("", "superplane-cursor-login-")
 	if err != nil {
-		return cursorLoginFailure()
+		return nil, cursorLoginFailure()
 	}
 	defer os.RemoveAll(privateDirectory)
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return cursorLoginFailure()
+		return nil, cursorLoginFailure()
 	}
 	defer reader.Close()
 	defer writer.Close()
@@ -40,7 +40,7 @@ func (l *CursorLogins) runLogin(c *models.CursorConnection, encryptor crypto.Enc
 	cmd.ExtraFiles = []*os.File{writer}
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
-		return cursorLoginFailure()
+		return nil, cursorLoginFailure()
 	}
 	_ = writer.Close()
 	defer func() { cancel(); _ = cmd.Wait() }()
@@ -52,10 +52,10 @@ func (l *CursorLogins) runLogin(c *models.CursorConnection, encryptor crypto.Enc
 		LoginURL string `json:"loginUrl"`
 	}
 	if err := decoder.Decode(&prompt); err != nil {
-		return cursorLoginFailure()
+		return nil, cursorLoginFailure()
 	}
 	if err := c.RecordLoginURL(database.DB(ctx), prompt.LoginURL, time.Now()); err != nil {
-		return cursorLoginFailure()
+		return nil, cursorLoginFailure()
 	}
 	close(urlReady)
 	var result struct {
@@ -63,23 +63,25 @@ func (l *CursorLogins) runLogin(c *models.CursorConnection, encryptor crypto.Enc
 		APIKeyExpiresAtMs int64  `json:"apiKeyExpiresAtMs"`
 	}
 	if err := decoder.Decode(&result); err != nil {
-		return cursorLoginFailure()
+		return nil, cursorLoginFailure()
 	}
 	expiresAt := time.UnixMilli(result.APIKeyExpiresAtMs)
 	if !validCursorCredential(result.APIKey, expiresAt) {
-		return cursorLoginFailure()
+		return nil, cursorLoginFailure()
 	}
+	var ciphertext []byte
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		ciphertext, err := encryption.ForDB(tx, encryptor).Encrypt(ctx, []byte(result.APIKey), []byte(c.ID.String()))
+		var err error
+		ciphertext, err = encryption.ForDB(tx, encryptor).Encrypt(ctx, []byte(result.APIKey), []byte(c.ID.String()))
 		if err != nil {
 			return err
 		}
 		return c.CompleteLogin(tx, ciphertext, expiresAt, time.Now())
 	})
 	if err != nil {
-		return cursorLoginFailure()
+		return nil, cursorLoginFailure()
 	}
-	return nil
+	return ciphertext, nil
 }
 
 func watchCursorLogin(ctx context.Context, cancel context.CancelFunc, c *models.CursorConnection, urlReady <-chan struct{}) {
