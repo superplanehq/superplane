@@ -59,6 +59,53 @@ export type RunPositionAutoSaveOptions = {
   setLastSavedWorkflowSnapshot: (workflow: CanvasesCanvas | null) => void;
 };
 
+type ReconcileSavedPositionsOptions = Pick<
+  RunPositionAutoSaveOptions,
+  | "pendingPositionUpdatesRef"
+  | "isEditing"
+  | "canvasRef"
+  | "queryClient"
+  | "applyLocalWorkflowUpdate"
+  | "setLastSavedWorkflowSnapshot"
+> & {
+  organizationId: string;
+  canvasId: string;
+  updatedWorkflow: CanvasesCanvas;
+  positionUpdates: Map<string, { x: number; y: number }>;
+};
+
+function reconcileSavedPositions({
+  organizationId,
+  canvasId,
+  updatedWorkflow,
+  positionUpdates,
+  pendingPositionUpdatesRef,
+  isEditing,
+  canvasRef,
+  queryClient,
+  applyLocalWorkflowUpdate,
+  setLastSavedWorkflowSnapshot,
+}: ReconcileSavedPositionsOptions): void {
+  applyLocalWorkflowUpdate(updatedWorkflow);
+  setLastSavedWorkflowSnapshot(updatedWorkflow);
+
+  positionUpdates.forEach((savedPosition, nodeId) => {
+    if (pendingPositionUpdatesRef.current.get(nodeId) === savedPosition) {
+      pendingPositionUpdatesRef.current.delete(nodeId);
+    }
+  });
+
+  const currentWorkflow = resolveEditableWorkflowSnapshot({
+    isEditing,
+    renderedWorkflow: canvasRef.current,
+    detailWorkflow: queryClient.getQueryData<CanvasesCanvas>(canvasKeys.detail(organizationId, canvasId)),
+  });
+
+  if (currentWorkflow?.spec?.nodes && pendingPositionUpdatesRef.current.size > 0) {
+    applyLocalWorkflowUpdate(mergePendingPositionUpdates(currentWorkflow, pendingPositionUpdatesRef.current));
+  }
+}
+
 export async function runPositionAutoSave({
   setIsPositionAutoSaveQueued,
   organizationId,
@@ -114,24 +161,18 @@ export async function runPositionAutoSave({
       return;
     }
 
-    applyLocalWorkflowUpdate(updatedWorkflow);
-    setLastSavedWorkflowSnapshot(updatedWorkflow);
-
-    positionUpdates.forEach((_, nodeId) => {
-      if (pendingPositionUpdatesRef.current.get(nodeId) === positionUpdates.get(nodeId)) {
-        pendingPositionUpdatesRef.current.delete(nodeId);
-      }
-    });
-
-    const currentWorkflow = resolveEditableWorkflowSnapshot({
+    reconcileSavedPositions({
+      organizationId,
+      canvasId,
+      updatedWorkflow,
+      positionUpdates,
+      pendingPositionUpdatesRef,
       isEditing,
-      renderedWorkflow: canvasRef.current,
-      detailWorkflow: queryClient.getQueryData<CanvasesCanvas>(canvasKeys.detail(organizationId, canvasId)),
+      canvasRef,
+      queryClient,
+      applyLocalWorkflowUpdate,
+      setLastSavedWorkflowSnapshot,
     });
-
-    if (currentWorkflow?.spec?.nodes && pendingPositionUpdatesRef.current.size > 0) {
-      applyLocalWorkflowUpdate(mergePendingPositionUpdates(currentWorkflow, pendingPositionUpdatesRef.current));
-    }
   } catch (error) {
     console.error("Failed to auto-save", error);
   } finally {
