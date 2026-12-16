@@ -129,13 +129,6 @@ describe("Intake run evidence", () => {
   });
   it.each([
     {
-      sourceId: "sentry-exceptions",
-      data: {
-        data: { issue: { shortId: "APP-12", title: "Checkout error", permalink: "https://sentry.io/issues/12" } },
-      },
-      key: "APP-12",
-    },
-    {
       sourceId: "linear-issues",
       data: {
         action: "create",
@@ -188,6 +181,59 @@ describe("Intake run evidence", () => {
     expect(run.source?.title).toBe("Checkout error");
     if (sourceId === "linear-issues") expect(run.source?.url).toBe("https://linear.app/example/issue/ENG-42");
     expect(run.task).toBeUndefined();
+  });
+  it.each([
+    {
+      name: "prefers the nested issue over a competing top-level issue",
+      data: {
+        data: {
+          issue: { shortId: "APP-12", id: 12, title: "Checkout error", permalink: "https://sentry.io/issues/12" },
+        },
+        issue: { shortId: "APP-99", title: "Other error", permalink: "https://sentry.io/issues/99" },
+      },
+      expected: { reference: "APP-12", title: "Checkout error", url: "https://sentry.io/issues/12" },
+    },
+    {
+      name: "uses a top-level issue when the nested issue is missing",
+      data: {
+        issue: { shortId: "APP-13", title: "Top-level error", permalink: "https://sentry.io/issues/13" },
+      },
+      expected: { reference: "APP-13", title: "Top-level error", url: "https://sentry.io/issues/13" },
+    },
+    {
+      name: "uses the top-level ID fallback and trims titles when the nested issue is null",
+      data: {
+        data: { issue: null },
+        issue: { shortId: " ", id: 14, title: " Checkout error ", permalink: "http://sentry.io/issues/14" },
+      },
+      expected: { reference: "14", title: "Checkout error", url: "http://sentry.io/issues/14" },
+    },
+    {
+      name: "uses the generic reference and filters non-HTTP permalinks",
+      data: { data: { issue: { title: "Checkout error", permalink: "javascript:alert(1)" } } },
+      expected: { reference: "Sentry issue", title: "Checkout error", url: undefined },
+    },
+    {
+      name: "omits a source without a title",
+      data: { issue: { shortId: "APP-15", permalink: "https://sentry.io/issues/15" } },
+      expected: undefined,
+    },
+    {
+      name: "does not replace a non-nullish invalid nested issue with a valid top-level issue",
+      data: {
+        data: { issue: false },
+        issue: { shortId: "APP-16", title: "Top-level error", permalink: "https://sentry.io/issues/16" },
+      },
+      expected: undefined,
+    },
+  ])("reads Sentry source details: $name", ({ data, expected }) => {
+    const run = toAutomationRun(
+      { ...received, rootEvent: { data: { type: "source.event", data } }, executions: [] },
+      [],
+      Date.now(),
+      "sentry-exceptions",
+    );
+    expect(run.source).toEqual(expected);
   });
   it("does not attach a different task that happens to share the incoming title", () => {
     const run = toAutomationRun(
