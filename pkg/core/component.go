@@ -36,6 +36,7 @@ type ExecutionContext struct {
 	Configuration     any
 	Logger            *log.Entry
 	HTTP              HTTPContext
+	DialTCP           TCPDialer
 	Metadata          MetadataWriter
 	NodeMetadata      MetadataReader
 	ExecutionState    ExecutionStateContext

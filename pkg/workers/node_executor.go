@@ -512,6 +512,7 @@ func (w *NodeExecutor) executeActionNode(
 		builder = builder.WithPreviousExecution(execution.PreviousExecutionID)
 	}
 
+	network := w.registry.HTTPContextInTransaction(tx)
 	ctx := core.ExecutionContext{
 		ID:             execution.ID,
 		RunID:          execution.RunID,
@@ -524,7 +525,8 @@ func (w *NodeExecutor) executeActionNode(
 		BaseURL:        w.baseURL,
 		Configuration:  execution.Configuration.Data(),
 		Data:           input,
-		HTTP:           w.registry.HTTPContextInTransaction(tx),
+		HTTP:           network,
+		DialTCP:        network.DialTCP,
 		Metadata:       contexts.NewExecutionMetadataContext(tx, execution),
 		NodeMetadata:   contexts.NewNodeMetadataContext(tx, node),
 		ExecutionState: contexts.NewExecutionStateContext(tx, execution, onNewEvents),
