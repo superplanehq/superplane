@@ -19,65 +19,79 @@ describe("IntegrationCreateDialog", () => {
   beforeEach(() => updateIntegration.mockReset());
   afterEach(() => vi.restoreAllMocks());
 
-  it("shows Slack instructions before connecting and keeps credentials after a sync error", async () => {
-    const user = userEvent.setup();
-    const launch = spyOn(window, "open").mockReturnValue(null);
-    const steps = "Create a Slack app and copy its credentials.";
-    const browserAction = { url: "https://api.slack.com/apps", description: steps, openInNewTab: true };
-    const create = vi.fn().mockResolvedValue({
-      integration: { metadata: { id: "slack-1" }, status: { state: "pending", browserAction } },
-    });
-    updateIntegration
-      .mockResolvedValueOnce({
-        data: { integration: { status: { state: "error", stateDescription: "Invalid Slack token", browserAction } } },
-      })
-      .mockResolvedValueOnce({ data: { integration: { status: { state: "ready" } } } });
-    const onCreated = vi.fn();
-    const onOpenChange = vi.fn();
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <IntegrationCreateDialog
-          open
-          organizationId="org-1"
-          defaultName="slack"
-          integrationDefinition={{
-            name: "slack",
-            instructions: steps,
-            configuration: [
-              { name: "botToken", label: "Bot Token", type: "string", sensitive: true },
-              { name: "signingSecret", label: "Signing Secret", type: "string", sensitive: true },
-            ],
-          }}
-          onCreateIntegration={create}
-          onCreated={onCreated}
-          onOpenChange={onOpenChange}
-        />
-      </QueryClientProvider>,
-    );
-    expect(screen.getByText(steps)).toBeVisible();
-    expect(screen.queryByTestId("string-field-bottoken")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("string-field-signingsecret")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Connect" }));
-    await user.click(await screen.findByRole("button", { name: "Open Slack" }));
-    expect(launch).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(steps)).toBeVisible();
+  it.each([false, true])(
+    "opens factory Slack setup and keeps credentials after a sync error (popup blocked: %s)",
+    async (popupBlocked) => {
+      const user = userEvent.setup();
+      const popup = { location: { replace: vi.fn() }, close: vi.fn(), opener: window };
+      const launch = spyOn(window, "open").mockReturnValue(popupBlocked ? null : (popup as unknown as Window));
+      const steps = "Create a Slack app and copy its credentials.";
+      const browserAction = { url: "https://api.slack.com/apps", description: steps, openInNewTab: true };
+      const create = vi.fn().mockResolvedValue({
+        integration: { metadata: { id: "slack-1" }, status: { state: "pending", browserAction } },
+      });
+      updateIntegration
+        .mockResolvedValueOnce({
+          data: { integration: { status: { state: "error", stateDescription: "Invalid Slack token", browserAction } } },
+        })
+        .mockResolvedValueOnce({ data: { integration: { status: { state: "ready" } } } });
+      const onCreated = vi.fn();
+      const onOpenChange = vi.fn();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <IntegrationCreateDialog
+            open
+            appearance="factories"
+            organizationId="org-1"
+            defaultName="slack"
+            integrationDefinition={{
+              name: "slack",
+              instructions: steps,
+              configuration: [
+                { name: "botToken", label: "Bot Token", type: "string", sensitive: true },
+                { name: "signingSecret", label: "Signing Secret", type: "string", sensitive: true },
+              ],
+            }}
+            onCreateIntegration={create}
+            onCreated={onCreated}
+            onOpenChange={onOpenChange}
+          />
+        </QueryClientProvider>,
+      );
+      expect(screen.getByText(steps)).toBeVisible();
+      expect(screen.queryByTestId("string-field-bottoken")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("string-field-signingsecret")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Open Slack" }));
+      expect(launch).toHaveBeenCalledWith("about:blank", "_blank");
+      if (popupBlocked) {
+        expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+        await user.click(await screen.findByRole("button", { name: "Open Slack" }));
+        expect(launch).toHaveBeenLastCalledWith(browserAction.url, "_blank", "noopener,noreferrer");
+      } else {
+        expect(popup.opener).toBeNull();
+        expect(popup.location.replace).toHaveBeenCalledWith(browserAction.url);
+        expect(popup.close).not.toHaveBeenCalled();
+      }
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(steps)).toBeVisible();
 
-    const token = screen.getByTestId("string-field-bottoken");
-    const secret = screen.getByTestId("string-field-signingsecret");
-    const save = screen.getByRole("button", { name: "Save" });
-    await user.type(token, "test-token");
-    expect(save).toBeDisabled();
-    await user.type(secret, "test-secret");
-    await user.click(save);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid Slack token");
-    expect(token).toHaveValue("test-token");
-    expect(secret).toHaveValue("test-secret");
-    expect(onOpenChange).not.toHaveBeenCalled();
-    expect(onCreated).not.toHaveBeenCalled();
-    await user.click(save);
-    expect(onCreated).toHaveBeenCalledWith("slack-1", "slack");
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-  });
+      const token = screen.getByTestId("string-field-bottoken");
+      const secret = screen.getByTestId("string-field-signingsecret");
+      const save = screen.getByRole("button", { name: "Save" });
+      await user.type(token, "test-token");
+      expect(save).toBeDisabled();
+      await user.type(secret, "test-secret");
+      await user.click(save);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Invalid Slack token");
+      expect(token).toHaveValue("test-token");
+      expect(secret).toHaveValue("test-secret");
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(onCreated).not.toHaveBeenCalled();
+      await user.click(save);
+      expect(onCreated).toHaveBeenCalledWith("slack-1", "slack");
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    },
+  );
 
   it("resumes a saved manual action without a new-tab flag and advances to same-tab OAuth", async () => {
     const user = userEvent.setup();

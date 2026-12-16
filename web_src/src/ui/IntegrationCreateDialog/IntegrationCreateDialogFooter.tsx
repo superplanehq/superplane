@@ -1,3 +1,4 @@
+import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { DialogFooter } from "@/components/ui/dialog";
@@ -6,6 +7,7 @@ import type { IntegrationCreateDialogProps } from ".";
 
 interface IntegrationCreateDialogFooterProps {
   appearance: NonNullable<IntegrationCreateDialogProps["appearance"]>;
+  openProviderName?: string;
   pendingWebhookSetup: { id: string; webhookUrl: string; config: Record<string, unknown> } | null;
   hasBrowserAction: boolean;
   canSaveBrowserAction: boolean;
@@ -20,6 +22,7 @@ interface IntegrationCreateDialogFooterProps {
 
 export function IntegrationCreateDialogFooter({
   appearance,
+  openProviderName,
   pendingWebhookSetup,
   hasBrowserAction,
   canSaveBrowserAction,
@@ -76,10 +79,16 @@ export function IntegrationCreateDialogFooter({
         onClick={() => void onSubmit()}
         disabled={!canSubmit}
         loading={isCreatePending}
-        loadingText="Connecting..."
+        loadingText={openProviderName ? `Opening ${openProviderName}...` : "Connecting..."}
         className="flex items-center gap-2"
       >
-        Connect
+        {openProviderName ? (
+          <>
+            Open {openProviderName} <ExternalLink className="size-4" aria-hidden />
+          </>
+        ) : (
+          "Connect"
+        )}
       </LoadingButton>
       <Button variant="outline" onClick={onClose} disabled={isCreatePending}>
         Cancel

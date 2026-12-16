@@ -27,7 +27,7 @@ import {
 import { createWithGeneratedName, useGeneratedIntegrationName } from "./generatedName";
 import { IntegrationCreateDialogFooter } from "./IntegrationCreateDialogFooter";
 import { IntegrationNameField } from "./IntegrationNameField";
-import { useBrowserActionSetup } from "./useBrowserActionSetup";
+import { navigateSetupTab, openSetupTab, useBrowserActionSetup } from "./useBrowserActionSetup";
 import type {
   ConfigurationField,
   IntegrationsIntegrationDefinition,
@@ -245,7 +245,7 @@ export function IntegrationCreateDialog({
     actionLaunched,
     configuration,
   );
-  const canConnect = Boolean(effectiveIntegrationName.trim()) && canStart;
+  const opensSlackOnSubmit = appearance === "factories" && integrationDefinition?.name === "slack";
 
   const handleSubmit = useCallback(async () => {
     if (!integrationDefinition?.name || !organizationId) return;
@@ -255,13 +255,14 @@ export function IntegrationCreateDialog({
       showErrorToast("Integration name is required");
       return;
     }
-    if (!canConnect) {
+    if (!canStart) {
       showErrorToast("Enter every required field.");
       return;
     }
 
     setCreateError(null);
     setIsCreatePending(true);
+    let setupTab = opensSlackOnSubmit ? openSetupTab() : null;
     try {
       const createConfiguration = configurationWithSetupReturnPath(configuration, setupReturnTo);
       const save = async (): Promise<{ result: OrganizationsCreateIntegrationResponse; name: string }> => {
@@ -306,10 +307,12 @@ export function IntegrationCreateDialog({
       }
 
       if (browserAction) {
-        resetBrowserAction(browserAction);
         if (integration?.metadata?.id) {
           setCreatedIntegrationId(integration.metadata.id);
         }
+        const launched = navigateSetupTab(setupTab, browserAction);
+        if (launched) setupTab = null;
+        resetBrowserAction(browserAction, launched);
         return;
       }
       // Save succeeds even when setup fails. Keep the connection so the next submit updates it.
@@ -335,13 +338,15 @@ export function IntegrationCreateDialog({
       setCreateError(error);
       showErrorToast(getApiErrorMessage(error, "Failed to create integration"));
     } finally {
+      setupTab?.close();
       setIsCreatePending(false);
     }
   }, [
     integrationDefinition?.name,
     organizationId,
     effectiveIntegrationName,
-    canConnect,
+    canStart,
+    opensSlackOnSubmit,
     configuration,
     existingIntegrationNames,
     githubBaseName,
@@ -381,7 +386,7 @@ export function IntegrationCreateDialog({
       : integrationHomeHref;
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={isCreatePending && opensSlackOnSubmit ? undefined : handleOpenChange}>
       <DialogContent
         className={cn(
           "max-h-[80vh] overflow-y-auto",
@@ -506,12 +511,13 @@ export function IntegrationCreateDialog({
 
         <IntegrationCreateDialogFooter
           appearance={appearance}
+          openProviderName={opensSlackOnSubmit ? displayName : undefined}
           pendingWebhookSetup={pendingWebhookSetup}
           hasBrowserAction={!!browserAction}
           canSaveBrowserAction={!browserAction?.url || actionLaunched}
           mutationPending={updateIntegrationMutation.isPending}
           isCreatePending={isCreatePending}
-          canSubmit={browserAction ? setupFieldsReady : canConnect}
+          canSubmit={browserAction ? setupFieldsReady : Boolean(effectiveIntegrationName.trim()) && canStart}
           onCompleteWebhookSetup={handleCompleteWebhookSetup}
           onBrowserActionConfigSave={saveBrowserActionConfig}
           onSubmit={handleSubmit}

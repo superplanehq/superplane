@@ -27,7 +27,7 @@ import (
 const (
 	appBootstrapDescription = `
 To set up the Slack app:
-1. After you connect, click **Open Slack** to open the prefilled app manifest in a new tab.
+1. Select **Open Slack** to open the prefilled app manifest in a new tab.
 2. Select a workspace and click **Next**. Review the manifest and click **Create**.
 3. In **Basic Information**, copy the **Signing Secret**.
 4. In **OAuth & Permissions**, click **Install to Workspace** and authorize the app.
