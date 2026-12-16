@@ -45,6 +45,30 @@ func TestHostExecutorMaterializesTaskFiles(t *testing.T) {
 	}
 }
 
+func TestHostExecutorRefinementSeparatesCheckoutAndAgentCredentials(t *testing.T) {
+	t.Setenv("RUNNER_REGISTRATION_TOKEN", "fixture-runner-registration")
+	t.Setenv("OPENROUTER_API_KEY", "fixture-host-provider")
+	task := &api.TaskPayload{
+		ID: "refinement-test", IsolateRefinementEnv: true,
+		Environment: []api.EnvironmentVariable{
+			{Name: "GITHUB_TOKEN", Value: "fixture-checkout"},
+			{Name: "BITBUCKET_TOKEN", Value: "fixture-bitbucket"},
+			{Name: "OPENROUTER_API_KEY", Value: "fixture-task-provider"},
+			{Name: "DESIGN_ACCESS", Value: "fixture-design"},
+			{Name: "SUPERPLANE_SECRET_ENV_NAMES", Value: `["DESIGN_ACCESS"]`},
+		},
+		Files: []api.TaskFile{{Path: "checkout.sh", Content: `test "$GITHUB_TOKEN" = fixture-checkout && test "$BITBUCKET_TOKEN" = fixture-bitbucket && test -z "${OPENROUTER_API_KEY:-}${DESIGN_ACCESS:-}${RUNNER_REGISTRATION_TOKEN:-}" && touch checkout-complete`}},
+		Commands: models.CommandList{
+			{CheckoutOnly: true, Command: `bash "$SUPERPLANE_TASK_DIR/checkout.sh"`},
+			{Command: `test -f checkout-complete && test -z "${GITHUB_TOKEN:-}${BITBUCKET_TOKEN:-}${DESIGN_ACCESS:-}${RUNNER_REGISTRATION_TOKEN:-}" && test "$OPENROUTER_API_KEY" = fixture-task-provider && printf 'ready'`},
+		},
+	}
+	exit, output, err := (&HostExecutor{TaskWorkDir: t.TempDir()}).Execute(t.Context(), task, nil, "")
+	if err != nil || exit != 0 || !strings.Contains(output, "ready") {
+		t.Fatalf("refinement task did not start with its isolated environment: exit=%d err=%v", exit, err)
+	}
+}
+
 func TestHostExecutorArgvUsesTaskEnvironmentWithResultFile(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {

@@ -345,7 +345,11 @@ func (s *FactoryService) DescribeWorkOrder(ctx context.Context, req *pb.Describe
 
 func (s *FactoryService) ListWorkOrderEvents(ctx context.Context, req *pb.ListWorkOrderEventsRequest) (*pb.ListWorkOrderEventsResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.ListWorkOrderEvents(ctx, organizationID, req)
+	allowed, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_order_agent_content")
+	if err != nil {
+		return nil, err
+	}
+	return actions.ListWorkOrderEvents(ctx, organizationID, req, allowed)
 }
 
 func (s *FactoryService) UpdateWorkOrderAssignees(
@@ -399,7 +403,11 @@ func (s *FactoryService) AddWorkOrderComment(ctx context.Context, req *pb.AddWor
 
 func (s *FactoryService) ListWorkOrderArtifacts(ctx context.Context, req *pb.ListWorkOrderArtifactsRequest) (*pb.ListWorkOrderArtifactsResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.ListWorkOrderArtifacts(ctx, organizationID, req)
+	allowed, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_order_agent_content")
+	if err != nil {
+		return nil, err
+	}
+	return actions.ListWorkOrderArtifacts(ctx, organizationID, req, allowed)
 }
 
 func (s *FactoryService) CreateWorkOrderArtifact(ctx context.Context, req *pb.CreateWorkOrderArtifactRequest) (*pb.CreateWorkOrderArtifactResponse, error) {
@@ -409,7 +417,11 @@ func (s *FactoryService) CreateWorkOrderArtifact(ctx context.Context, req *pb.Cr
 
 func (s *FactoryService) RemoveWorkOrderArtifact(ctx context.Context, req *pb.RemoveWorkOrderArtifactRequest) (*pb.RemoveWorkOrderArtifactResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.RemoveWorkOrderArtifact(ctx, organizationID, req)
+	allowed, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_order_agent_content")
+	if err != nil {
+		return nil, err
+	}
+	return actions.RemoveWorkOrderArtifact(ctx, organizationID, req, allowed)
 }
 
 func (s *FactoryService) AddWorkOrderChecks(ctx context.Context, req *pb.AddWorkOrderChecksRequest) (*pb.AddWorkOrderChecksResponse, error) {

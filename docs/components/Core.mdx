@@ -2026,6 +2026,12 @@ Choose **SSH key** or **Password**, then select the organization Secret and the 
 - **Connection retry** (optional): Enable to retry connecting when the host is not reachable yet (e.g. server still booting). Set number of retries and interval between attempts.
 - **Execution retry** (optional): Enable to retry running the command when the exit status is not 0. Set number of retries and interval between attempts.
 
+### Destination restrictions
+
+SuperPlane checks the hostname and resolved IP addresses before each connection. The installation network policy blocks private destinations by default.
+Only installation operators can permit private destinations. SSH always blocks localhost, loopback, link-local, and unspecified addresses, and known cloud metadata destinations.
+The node fails without a retry when the policy blocks the destination. Retrying cannot change the policy decision.
+
 ### Output
 
 - **success**: Exit code 0
