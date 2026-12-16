@@ -126,6 +126,34 @@ func Test__UpdateIntegration(t *testing.T) {
 		assert.Contains(t, updateResponse.Integration.Status.StateDescription, "sync failed on update")
 	})
 
+	t.Run("provider can report an error alongside a new setup action", func(t *testing.T) {
+		const reason = "Add the webhook URL to finish setup."
+		r.Registry.Integrations["dummy"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+			OnSync: func(ctx core.SyncContext) error {
+				ctx.Integration.NewBrowserAction(core.BrowserAction{URL: "https://provider.example/setup", OpenInNewTab: true})
+				if ctx.Configuration.(map[string]any)["retry"] != true {
+					ctx.Integration.Error(reason)
+				}
+				return nil
+			},
+		})
+
+		orgID := r.Organization.ID.String()
+		created, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, "dummy", support.RandomName("integration"), nil)
+		require.NoError(t, err)
+		id := created.GetIntegration().GetMetadata().GetId()
+		updated, err := UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, nil, "")
+		require.NoError(t, err)
+		status := updated.GetIntegration().GetStatus()
+		assert.Equal(t, models.IntegrationStateError, status.GetState())
+		assert.Equal(t, reason, status.GetStateDescription())
+		assert.True(t, status.GetBrowserAction().GetOpenInNewTab())
+
+		updated, err = UpdateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, id, map[string]any{"retry": true}, "")
+		require.NoError(t, err)
+		assert.Equal(t, models.IntegrationStatePending, updated.GetIntegration().GetStatus().GetState())
+	})
+
 	t.Run("invalid integration ID -> error", func(t *testing.T) {
 		//
 		// Try to update with an invalid integration ID

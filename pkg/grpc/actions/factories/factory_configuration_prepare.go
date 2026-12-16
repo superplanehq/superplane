@@ -208,7 +208,7 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 			return nil, configurationPreparationError("with", err.Error())
 		}
 		for _, node := range prepared.Nodes {
-			if node.ErrorMessage != nil {
+			if node.ErrorMessage != nil && !node.HasHostedReadinessError() {
 				message := fmt.Sprintf("%s: %s", node.Name, *node.ErrorMessage)
 				if strings.Contains(*node.ErrorMessage, "is not enabled for integration") {
 					return nil, configurationPreparationError("uses", message+" Check capabilities in integration settings.")
@@ -516,6 +516,8 @@ func configurationIntakeProvider(source string) string {
 		return intakeDatadogAppName
 	case models.FactoryIntakeSourceLinearIssues:
 		return intakeLinearAppName
+	case models.FactoryIntakeSourceSlackMentions:
+		return intakeSlackAppName
 	default:
 		return ""
 	}
@@ -532,6 +534,8 @@ func configurationIntakeBinding(binding factoryConfigurationBinding, integration
 		configuration["service"] = binding.ResourceID
 	case models.FactoryIntakeSourceSentryExceptions:
 		applySentryProjectConfiguration(configuration, sentryProjectIDsFromResource(binding.ResourceID))
+	case models.FactoryIntakeSourceSlackMentions:
+		configuration["channel"] = binding.ResourceID
 	case models.FactoryIntakeSourceLinearIssues:
 		configuration = linearBindingConfiguration(binding.TeamID, linearProjectIDsFromResource(binding.ResourceID))
 	}
@@ -664,8 +668,11 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 		}
 	}
 	feedback.Repository = binding.ResourceID
-	// Defaults can be exported before a check list is selected. Preparation of
-	// the requested graph still requires the provider's public settings.
+	if prepared != nil && source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
+		if _, present := section["check_names"]; !present {
+			return nil, configurationPreparationError("with.pr_feedback.check_names", "Enter the exact check names for your repository, for example [\"lint\", \"build\"].")
+		}
+	}
 	if prepared != nil {
 		_, err := factoryAutomationPolicy(tx, factory, "configuration-pr-feedback-settings", []any{source, feedback}, func() (bool, error) {
 			err := validatePRFeedbackSettingsForSource(tx, factory.OrganizationID, source, feedback, nil)

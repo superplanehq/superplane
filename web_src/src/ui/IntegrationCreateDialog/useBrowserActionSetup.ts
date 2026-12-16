@@ -1,11 +1,9 @@
 import { useCallback, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import type { OrganizationsBrowserAction } from "@/api-client";
-import { integrationKeys } from "@/hooks/useIntegrations";
+import type { OrganizationsBrowserAction, OrganizationsIntegration } from "@/api-client";
 import type { useUpdateIntegration } from "@/hooks/useIntegrations";
-import { followBrowserAction } from "@/lib/browserAction";
-import { rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
-import { showErrorToast } from "@/lib/toast";
+import { followBrowserAction, isRedirectBrowserAction, isTeamsManifestDownload } from "@/lib/browserAction";
+import { getApiErrorMessage } from "@/lib/errors";
+import { configurationWithSetupReturnPath, rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
 
 interface UseBrowserActionSetupParams {
   updateIntegrationMutation: ReturnType<typeof useUpdateIntegration>;
@@ -13,98 +11,106 @@ interface UseBrowserActionSetupParams {
   organizationId: string;
   integrationId: string | undefined;
   integrationName: string;
+  providerName?: string;
   /** Where to send the browser after the external provider redirects back. */
   returnTo?: string;
   onCreated?: (integrationId: string, instanceName: string) => void;
   handleClose: () => void;
 }
 
-/** Owns the browser-action step of integration creation: state plus the three ways it can be advanced. */
+export function openSetupTab(): Window | null {
+  // Reserve the tab during the click, before the server returns the manifest URL.
+  const tab = window.open("about:blank", "_blank");
+  if (tab) tab.opener = null;
+  return tab;
+}
+
+export function navigateSetupTab(tab: Window | null, action: OrganizationsBrowserAction): boolean {
+  if (!tab || tab.closed || !action.openInNewTab || !action.url?.startsWith("https://")) return false;
+  tab.location.replace(action.url);
+  return true;
+}
+
+function isNextAction(current: OrganizationsBrowserAction | undefined, next: OrganizationsBrowserAction): boolean {
+  return (
+    current?.url !== next.url ||
+    current?.description !== next.description ||
+    current?.openInNewTab !== next.openInNewTab ||
+    current?.method !== next.method
+  );
+}
+
 export function useBrowserActionSetup({
   updateIntegrationMutation,
   configuration,
   organizationId,
   integrationId,
   integrationName,
+  providerName,
   returnTo,
   onCreated,
   handleClose,
 }: UseBrowserActionSetupParams) {
-  const queryClient = useQueryClient();
   const [browserAction, setBrowserAction] = useState<OrganizationsBrowserAction | undefined>(undefined);
-  const [browserActionCompleted, setBrowserActionCompleted] = useState(false);
+  const [actionLaunched, setActionLaunched] = useState(false);
+  const [setupError, setSetupError] = useState<string>();
 
-  const resetBrowserAction = useCallback((next?: OrganizationsBrowserAction) => {
+  const resetBrowserAction = useCallback((next?: OrganizationsBrowserAction, launched = false) => {
     setBrowserAction(next);
-    setBrowserActionCompleted(false);
+    setActionLaunched(launched);
+    setSetupError(undefined);
   }, []);
 
-  // Opens the action's URL (or submits its POST form) in the same tab, so the provider
-  // redirects back into this same window. A single tab keeps one origin, so the return
-  // marker in localStorage survives the round trip and the caller regains control.
-  const continueBrowserAction = useCallback(() => {
-    if (!browserAction) return;
-    // The provider redirects back to the integration page after setup. Record
-    // where to continue so callers such as workspace setup regain control. The
-    // legacy GitHub connect creates a new integration during the round trip, so
-    // the marker is stored per organization, not per integration id.
-    rememberIntegrationSetupReturn(organizationId, returnTo, integrationId);
-    followBrowserAction(browserAction);
-  }, [browserAction, organizationId, returnTo, integrationId]);
+  const launchBrowserAction = () => {
+    const redirects = isRedirectBrowserAction(browserAction, providerName);
+    if (redirects) rememberIntegrationSetupReturn(organizationId, returnTo, integrationId);
+    if (followBrowserAction(browserAction, providerName) && !redirects) setActionLaunched(true);
+  };
 
-  // Used for a browser action with no URL (e.g. "fill in more config and save"): submits the
-  // current configuration and advances to whatever browser action comes next, if any.
-  const saveBrowserActionConfig = useCallback(async () => {
-    try {
-      const response = await updateIntegrationMutation.mutateAsync({ configuration });
-      const nextBrowserAction = response.data?.integration?.status?.browserAction;
-      if (nextBrowserAction) {
-        setBrowserAction(nextBrowserAction);
-        return;
-      }
+  const applySetupResult = (status: OrganizationsIntegration["status"], confirmsTeamsInstallation: boolean) => {
+    const nextAction = status?.browserAction;
+    const ready = status?.state === "ready";
+    // Sentry can report ready before the manual webhook step. Teams can retain its ZIP after confirmation.
+    const hasNextAction =
+      nextAction && !(confirmsTeamsInstallation && ready) && isNextAction(browserAction, nextAction);
+    if (hasNextAction) resetBrowserAction(nextAction);
 
-      handleClose();
-      if (integrationId) {
-        onCreated?.(integrationId, integrationName);
-      }
-    } catch {
-      showErrorToast("Failed to save integration configuration");
+    if (status?.state === "error") {
+      setSetupError(status.stateDescription || "Check the configuration and try again.");
+      return false;
     }
-  }, [updateIntegrationMutation, configuration, integrationId, handleClose, onCreated, integrationName]);
+    if (hasNextAction) return false;
+    if (!ready) setSetupError("Setup is not complete. Check the instructions and try again.");
+    return ready;
+  };
 
-  const finishBrowserActionSetup = useCallback(async () => {
-    if (!integrationId) {
-      handleClose();
-      return;
-    }
+  const saveBrowserActionConfig = async () => {
+    if (!integrationId) return;
+    const confirmsTeamsInstallation = actionLaunched && isTeamsManifestDownload(browserAction);
+    setSetupError(undefined);
     try {
-      await updateIntegrationMutation.mutateAsync({
-        configuration: { ...configuration, installed: "true" },
+      const response = await updateIntegrationMutation.mutateAsync({
+        configuration: configurationWithSetupReturnPath(
+          confirmsTeamsInstallation ? { installed: "true" } : configuration,
+          returnTo,
+        ),
       });
-      await queryClient.invalidateQueries({ queryKey: integrationKeys.connected(organizationId) });
-      onCreated?.(integrationId, integrationName);
+      const integration = response.data?.integration;
+      if (!applySetupResult(integration?.status, confirmsTeamsInstallation)) return;
+
       handleClose();
-    } catch {
-      showErrorToast("Failed to sync integration");
+      onCreated?.(integrationId, integration?.metadata?.name || integrationName);
+    } catch (error) {
+      setSetupError(getApiErrorMessage(error, "SuperPlane could not save the configuration. Try again."));
     }
-  }, [
-    integrationId,
-    updateIntegrationMutation,
-    configuration,
-    queryClient,
-    organizationId,
-    onCreated,
-    integrationName,
-    handleClose,
-  ]);
+  };
 
   return {
     browserAction,
-    browserActionCompleted,
-    setBrowserAction,
+    actionLaunched,
+    setupError,
     resetBrowserAction,
-    continueBrowserAction,
+    launchBrowserAction,
     saveBrowserActionConfig,
-    finishBrowserActionSetup,
   };
 }

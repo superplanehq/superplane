@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -142,8 +143,9 @@ func (c *Client) AuthTest() (*AuthTestResponse, error) {
 }
 
 type ChannelInfo struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	IsMember bool   `json:"is_member"`
 }
 
 type responseMetadata struct {
@@ -157,8 +159,19 @@ func (c *Client) GetChannelInfo(channel string) (*ChannelInfo, error) {
 }
 
 func (c *Client) ListChannels() ([]ChannelInfo, error) {
+	return c.listChannels(url.Values{})
+}
+
+func (c *Client) ListJoinedChannels() ([]ChannelInfo, error) {
+	channels, err := c.listChannels(url.Values{
+		"types": {"public_channel,private_channel"}, "exclude_archived": {"true"},
+	})
+	return slices.DeleteFunc(channels, func(channel ChannelInfo) bool { return !channel.IsMember }), err
+}
+
+func (c *Client) listChannels(query url.Values) ([]ChannelInfo, error) {
 	var channels []ChannelInfo
-	query := url.Values{"limit": {"200"}}
+	query.Set("limit", "200")
 	seen := map[string]bool{}
 	for range 50 {
 		var page struct {

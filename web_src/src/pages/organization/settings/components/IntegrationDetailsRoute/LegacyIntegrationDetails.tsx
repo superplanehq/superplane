@@ -8,7 +8,6 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePermissions } from "@/contexts/usePermissions";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAvailableIntegrations, useDeleteIntegration, useUpdateIntegration } from "@/hooks/useIntegrations";
-import { followBrowserAction } from "@/lib/browserAction";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import { cn } from "@/lib/utils";
@@ -167,14 +166,12 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
         ) : null}
 
         {browserAction ? (
-          <IntegrationInstructions
-            description={browserAction.description}
-            tone="settings"
-            onContinue={browserAction.url ? () => followBrowserAction(browserAction) : undefined}
-          />
+          <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
         ) : null}
 
-        {instructions ? <IntegrationInstructions description={instructions} tone="settings" /> : null}
+        {instructions && instructions !== browserAction?.description?.trim() ? (
+          <IntegrationInstructions description={instructions} tone="settings" />
+        ) : null}
 
         <Tabs
           value={activeTab}

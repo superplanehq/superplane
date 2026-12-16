@@ -182,6 +182,10 @@ spec:
             - name: REDIRECT_HTTP_REQUESTS
               value: "yes"
             {{- end }}
+            {{- if .Values.ingress.trustedProxies }}
+            - name: TRUSTED_PROXIES
+              value: {{ .Values.ingress.trustedProxies | quote }}
+            {{- end }}
             - name: OWNER_SETUP_ENABLED
 {{- if .Values.api.ownerSetupEnabled }}
               value: "yes"

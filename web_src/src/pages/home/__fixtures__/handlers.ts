@@ -1,5 +1,5 @@
 import type { OrganizationsIntegration } from "@/api-client";
-import { FEATURE_CURSOR } from "@/lib/experimentalFeatures";
+import { FEATURE_CURSOR, FEATURE_FACTORY_EDITOR } from "@/lib/experimentalFeatures";
 import {
   STORYBOOK_ME_USER_AVATAR_URL,
   STORYBOOK_ME_USER_EMAIL,
@@ -53,6 +53,7 @@ interface Route {
 }
 
 const STORYBOOK_EXPERIMENTAL_FEATURES = [
+  { id: FEATURE_FACTORY_EDITOR, label: "Factory Editor", released: false },
   {
     id: "factories",
     label: "Factories",

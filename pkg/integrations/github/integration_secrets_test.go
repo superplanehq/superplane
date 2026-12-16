@@ -48,6 +48,10 @@ func TestGitHub__ResolveSecrets__PAT(t *testing.T) {
 	assert.Contains(t, secrets.Setup, "gh auth setup-git --hostname github.com --force")
 	assert.NotContains(t, secrets.Setup, "x-access-token")
 	assert.NotContains(t, secrets.Setup, "ghp_test_token")
+	_, err = (&GitHub{}).ResolveSecrets(core.IntegrationSecretContext{
+		HTTP: &contexts.HTTPContext{}, Integration: integrationCtx, ReadOnlyRepositoryAccess: true,
+	})
+	require.ErrorContains(t, err, "requires a GitHub App connection")
 }
 
 func TestGitHub__ResolveSecrets__HostedBinding(t *testing.T) {
@@ -93,6 +97,17 @@ func TestGitHub__ResolveSecrets__HostedBinding(t *testing.T) {
 	body, err := io.ReadAll(httpCtx.Requests[0].Body)
 	require.NoError(t, err)
 	assertHostedTaskTokenRequest(t, []int64{601}, string(body))
+
+	readHTTP := &contexts.HTTPContext{Responses: []*http.Response{
+		mocks.GitHubResponse(http.StatusCreated, `{"token":"ghs_read_only","expires_at":"2030-01-01T00:00:00Z"}`),
+	}}
+	secrets, err = (&GitHub{}).ResolveSecrets(core.IntegrationSecretContext{
+		HTTP: readHTTP, Integration: integrationCtx, ReadOnlyRepositoryAccess: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("ghs_read_only"), secrets.Values[integrationSecretGitHubToken])
+	require.Len(t, readHTTP.Requests, 1)
+	assert.JSONEq(t, `{"repository_ids":[601],"permissions":{"contents":"read","metadata":"read"}}`, readRequestBody(t, readHTTP.Requests[0]))
 }
 
 func TestGitHub__ResolveSecrets__HostedTokensFollowContextRepositoryAccess(t *testing.T) {

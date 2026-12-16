@@ -381,12 +381,14 @@ func (e *NodeRequestExecutor) invokeNodeComponentHook(logger *log.Entry, tx *gor
 	}
 
 	logger = logging.WithNode(logger, *node)
+	network := e.registry.HTTPContextInTransaction(tx)
 	hookCtx := core.ActionHookContext{
 		Name:          spec.InvokeAction.ActionName,
 		Configuration: configuration,
 		Parameters:    spec.InvokeAction.Parameters,
 		Logger:        logger,
-		HTTP:          e.registry.HTTPContextInTransaction(tx),
+		HTTP:          network,
+		DialTCP:       network.DialTCP,
 		Metadata:      contexts.NewNodeMetadataContext(tx, node),
 		Requests:      contexts.NewNodeRequestContext(tx, node),
 	}
@@ -517,17 +519,19 @@ func (e *NodeRequestExecutor) invokeExecutionComponentHook(
 	if prepareFactoryOutput {
 		executionState = contexts.NewFactoryExecutionStateContext(tx, execution, onNewEvents)
 	}
+	network := e.registry.HTTPContextInTransaction(tx)
 	hookCtx := core.ActionHookContext{
 		Name:           spec.InvokeAction.ActionName,
 		Configuration:  execution.Configuration.Data(),
 		Parameters:     spec.InvokeAction.Parameters,
-		HTTP:           e.registry.HTTPContextInTransaction(tx),
+		HTTP:           network,
+		DialTCP:        network.DialTCP,
 		Metadata:       contexts.NewExecutionMetadataContext(tx, execution),
 		ExecutionState: executionState,
 		Publications:   contexts.NewPublicationContext(tx, workflow.OrganizationID, node, execution),
 		Requests:       contexts.NewExecutionRequestContext(tx, execution).WithCurrentRequest(request),
 		Auth:           contexts.NewAuthReader(tx, workflow.OrganizationID, e.authService, nil),
-		Secrets:        contexts.NewSecretsContext(tx, e.registry, workflow.OrganizationID, e.encryptor),
+		Secrets:        contexts.NewSecretsContext(tx, e.registry, workflow.OrganizationID, e.encryptor).WithRun(execution.RunID),
 		Runs:           runCancellations.Bind(contexts.NewRunExecutionContext(tx, workflow, node, execution)),
 		Factory: contexts.NewFactoryContext(tx, workflow, execution).
 			WithNewEvents(onNewEvents).

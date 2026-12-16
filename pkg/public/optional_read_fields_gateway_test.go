@@ -1,6 +1,7 @@
 package public
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -14,12 +15,80 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	canvaspb "github.com/superplanehq/superplane/pkg/protos/canvases"
+	factorypb "github.com/superplanehq/superplane/pkg/protos/factories"
 	userspb "github.com/superplanehq/superplane/pkg/protos/users"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
+
+func TestWorkOrderArtifactReadRequiresAgentContentPermission(t *testing.T) {
+	r := support.Setup(t)
+	server, _, ownerCookie := setupTestServer(r, t)
+	server.InitRouter()
+	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID.String()
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Read plans", "", "PLANS")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Plan target", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	// Model a verified agent plan at the read boundary. Keep a human artifact
+	// visible to show that artifact listing itself does not require the grant.
+	key := models.PlanningSpecArtifactKey + ":" + order.ID.String()
+	require.NoError(t, order.StorePlanningSpec(db, "# Agent plan", r.User))
+	plan, err := order.FindArtifactByKey(db, key)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(plan).Updates(map[string]any{"created_by_id": nil, "plan_publication_verified": true}).Error)
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, CreatedBy: &r.User,
+		Data: map[string]any{"title": "Notes", "body": "Human notes"},
+	})
+	require.NoError(t, err)
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeLink, Key: "agent-link",
+		Data: map[string]any{"title": "Agent preview", "url": "https://preview.example.net?token=fixture-query-value"},
+	})
+	require.NoError(t, err)
+	linkArtifact, err := order.FindArtifactByKey(db, "agent-link")
+	require.NoError(t, err)
+	require.NotContains(t, string(linkArtifact.Data), "fixture-query-value")
+	narrowToken, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
+		Subject: r.User.String(), OrgID: orgID, Purpose: "artifact-read-test", Scopes: []string{"work_orders:read"},
+	}, time.Hour)
+	require.NoError(t, err)
+	path := fmt.Sprintf("/api/v1/factories/%s/orders/%s/artifacts", factory.ID, order.ID)
+	for _, tc := range []struct{ cookie, token, wantPlan, wantLink string }{
+		{cookie: ownerCookie, wantPlan: "# Agent plan", wantLink: "https://preview.example.net?token=[REDACTED]"}, {token: narrowToken},
+	} {
+		resp := execRequest(server, requestParams{method: http.MethodGet, path: path, authCookie: tc.cookie, authToken: tc.token, headers: map[string]string{"x-organization-id": orgID}})
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var listed factorypb.ListWorkOrderArtifactsResponse
+		require.NoError(t, protojson.Unmarshal(resp.Body.Bytes(), &listed))
+		bodies := map[string]string{}
+		var link string
+		for _, artifact := range listed.GetArtifacts() {
+			fields := artifact.GetData().GetFields()
+			if artifact.GetType() == factorypb.WorkOrderArtifact_TYPE_LINK {
+				link = fields["url"].GetStringValue()
+				continue
+			}
+			bodies[fields["title"].GetStringValue()] = fields["body"].GetStringValue()
+		}
+		require.Equal(t, map[string]string{"plan.md": tc.wantPlan, "Notes": "Human notes"}, bodies)
+		require.Equal(t, tc.wantLink, link)
+		events := execRequest(server, requestParams{method: http.MethodGet, path: fmt.Sprintf("/api/v1/factories/%s/orders/%s/events", factory.ID, order.ID), authCookie: tc.cookie, authToken: tc.token, headers: map[string]string{"x-organization-id": orgID}})
+		require.Equal(t, http.StatusOK, events.Code, events.Body.String())
+		require.NotContains(t, events.Body.String(), "fixture-query-value")
+		if tc.wantLink == "" {
+			require.NotContains(t, events.Body.String(), "https://preview.example.net")
+		} else {
+			require.Contains(t, events.Body.String(), tc.wantLink)
+		}
+	}
+}
 
 func TestGatewayAuthorizesOptionalReadFields(t *testing.T) {
 	r := support.Setup(t)
@@ -64,7 +133,7 @@ func TestGatewayAuthorizesOptionalReadFields(t *testing.T) {
 	require.NoError(t, err)
 	keyToken, err := crypto.Base64String(32)
 	require.NoError(t, err)
-	require.NoError(t, key.UpdateTokenHash(crypto.HashToken(keyToken)))
+	require.NoError(t, key.UpdateTokenHash(db, crypto.HashToken(keyToken)))
 	require.NoError(t, r.AuthService.AssignRole(key.ID.String(), models.RoleOrgOperator, orgID, models.DomainTypeOrganization))
 
 	canvasScope := "canvases:read:" + canvas.ID.String()
