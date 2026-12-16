@@ -269,10 +269,11 @@ type IntegrationSecret struct {
 }
 
 type BrowserAction struct {
-	Description string
-	URL         string
-	Method      string
-	FormFields  map[string]string
+	OpenInNewTab bool
+	Description  string
+	URL          string
+	Method       string
+	FormFields   map[string]string
 }
 
 type HTTPRequestContext struct {
