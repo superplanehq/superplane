@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -12,6 +13,8 @@ import type {
   CanvasesListRunsResponse,
 } from "@/api-client";
 import type * as canvasData from "@/hooks/useCanvasData";
+import type * as factoryData from "@/hooks/useFactoryData";
+import { factoryQueryKeys } from "@/hooks/useFactoryData";
 import * as apiClient from "@/api-client";
 import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
@@ -130,6 +133,18 @@ const useFactoryBoardWorkOrders = vi.fn((_organizationId?: string, _factoryId?: 
   done: idleBoardPage(),
 }));
 const useWorkOrder = vi.fn(() => ({ data: undefined as FactoriesWorkOrder | undefined }));
+// The archive regression selects real queries before mounting the board.
+const liveTaskQueries = vi.hoisted(() => ({ enabled: false }));
+
+function taskQueryMock<Args extends unknown[], Mock, Live>(
+  live: (...args: Args) => Live,
+  mock: (...args: NoInfer<Args>) => Mock,
+) {
+  return function useTaskQuery(...args: Args) {
+    const useQuery = liveTaskQueries.enabled ? live : mock;
+    return useQuery(...args);
+  };
+}
 const useFactoryAutomations = vi.fn(() => ({ data: [] as FactoryAutomation[] }));
 const useFactoryIntakes = vi.fn(() => ({ data: [] as FactoriesFactoryIntake[] }));
 const createFactoryIntakeMutateAsync = vi.fn();
@@ -178,55 +193,56 @@ const CONFIGURED_INTAKES: FactoriesFactoryIntake[] = [
   },
 ];
 
-vi.mock("@/hooks/useFactoryData", () => ({
-  useFactory: () => ({
-    data: { id: "factory-1", planning: { enabled: true, clarity: true, confidence: true } },
-    isPending: false,
-    isError: false,
-    refetch: vi.fn(),
-  }),
-  useUpdateFactory: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useFactoryWorkOrders: () => useFactoryWorkOrders(),
-  useFactoryBoardWorkOrders: (organizationId: string, factoryId: string, options?: unknown) =>
-    useFactoryBoardWorkOrders(organizationId, factoryId, options),
-  useFactoryAutomations: () => useFactoryAutomations(),
-  useCreateFactoryLine: () => ({ mutateAsync: createFactoryLineMutateAsync, isPending: false }),
-  useUpdateFactoryLine: () => ({
-    mutateAsync: updateFactoryLineMutateAsync,
-    get isPending() {
-      return updateLineIsPending.value;
-    },
-  }),
-  useWorkOrder: () => useWorkOrder(),
-  useWorkOrderEvents: () => ({ data: { pages: [] } }),
-  useWorkOrderArtifacts: () => ({ data: [] }),
-  useCreateFactoryAutomation: () => ({ mutateAsync: createFactoryAutomationMutateAsync, isPending: false }),
-  useFactorySchedulePreview: () => ({
-    data: new Date(Date.now() + 86_400_000).toISOString(),
-    isFuture: true,
-    isSuccess: true,
-    isFetching: false,
-    isPending: false,
-    error: null,
-    refetch: vi.fn(),
-  }),
-  useDeleteFactoryAutomation: () => ({ mutateAsync: deleteFactoryAutomationMutateAsync, isPending: false }),
-  useCloseWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useDispatchWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useUpdateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useUpdateWorkOrderAssignees: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useUpdateWorkOrderStatus: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSendWorkOrderToBacklog: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useFactoryWorkOrdersPage: () => ({
-    orders: [],
-    isLoading: false,
-    isPlaceholderData: false,
-    hasNextPage: false,
-    fetchNextPage: vi.fn(),
-    isFetchingNextPage: false,
-  }),
-  useCreateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
-}));
+vi.mock("@/hooks/useFactoryData", () => {
+  const actual = { ...unmockedSrc<typeof factoryData>("hooks/useFactoryData") };
+  return {
+    factoryQueryKeys: actual.factoryQueryKeys,
+    useFactory: () => ({
+      data: { id: "factory-1", planning: { enabled: true, clarity: true, confidence: true } },
+      isPending: false,
+      isError: false,
+      refetch: vi.fn(),
+    }),
+    useUpdateFactory: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useFactoryWorkOrders: () => useFactoryWorkOrders(),
+    useFactoryBoardWorkOrders: taskQueryMock(actual.useFactoryBoardWorkOrders, useFactoryBoardWorkOrders),
+    useFactoryAutomations: () => useFactoryAutomations(),
+    useCreateFactoryLine: () => ({ mutateAsync: createFactoryLineMutateAsync, isPending: false }),
+    useUpdateFactoryLine: () => ({
+      mutateAsync: updateFactoryLineMutateAsync,
+      get isPending() {
+        return updateLineIsPending.value;
+      },
+    }),
+    useWorkOrder: taskQueryMock(actual.useWorkOrder, useWorkOrder),
+    useWorkOrderEvents: () => ({ data: { pages: [] } }),
+    useWorkOrderArtifacts: taskQueryMock(actual.useWorkOrderArtifacts, () => ({ data: [] })),
+    useCreateFactoryAutomation: () => ({ mutateAsync: createFactoryAutomationMutateAsync, isPending: false }),
+    useFactorySchedulePreview: () => ({
+      data: new Date(Date.now() + 86_400_000).toISOString(),
+      isFuture: true,
+      isSuccess: true,
+      isFetching: false,
+      isPending: false,
+      error: null,
+      refetch: vi.fn(),
+    }),
+    useDeleteFactoryAutomation: () => ({ mutateAsync: deleteFactoryAutomationMutateAsync, isPending: false }),
+    useCloseWorkOrder: taskQueryMock(actual.useCloseWorkOrder, () => ({ mutateAsync: vi.fn(), isPending: false })),
+    useDispatchWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateWorkOrderAssignees: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateWorkOrderStatus: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useSendWorkOrderToBacklog: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useFactoryWorkOrdersPage: taskQueryMock(actual.useFactoryWorkOrdersPage, () => ({
+      orders: [],
+      isLoading: false,
+      isPlaceholderData: false,
+      ...idleBoardPage(),
+    })),
+    useCreateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  };
+});
 
 vi.mock("@/hooks/useFactoryIntakeData", () => ({
   useFactoryIntakes: () => useFactoryIntakes(),
@@ -788,6 +804,82 @@ describe("LinesPage board", () => {
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
       `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/842`,
     );
+  });
+
+  it("returns to the board when a refresh removes the draft before archive completes", async () => {
+    const [candidate] = REVIEW_CANDIDATE_WORK_ORDERS;
+    const order = { ...candidate, origin: undefined, checks: DEFAULT_CHECKS_BY_ORDER_ID[candidate.id ?? ""] };
+    const board = factoryHomePath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const response = { request: new Request("http://localhost/tasks"), response: new Response() };
+    let archived = false;
+    let resolveClose!: (result: { data: { order: FactoriesWorkOrder } } & typeof response) => void;
+    const closeResponse = new Promise<{ data: { order: FactoriesWorkOrder } } & typeof response>((resolve) => {
+      resolveClose = resolve;
+    });
+    const close = vi.spyOn(apiClient, "factoriesCloseWorkOrder").mockReturnValue(closeResponse);
+    const list = vi.spyOn(apiClient, "factoriesListWorkOrders").mockImplementation(async ({ query }) => ({
+      ...response,
+      data: { orders: !archived && query?.states?.includes("STATE_DRAFT") ? [order] : [] },
+    }));
+    const describe = vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockImplementation(async () => {
+      if (archived) throw new Error("Not Found");
+      return { ...response, data: { order } };
+    });
+    const artifacts = vi.spyOn(apiClient, "factoriesListWorkOrderArtifacts").mockResolvedValue({
+      ...response,
+      data: { artifacts: [] },
+    });
+    liveTaskQueries.enabled = true;
+    const view = render(
+      <LinesBoardSpecHarness
+        path={`${board}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`}
+        queryClient={client}
+      />,
+    );
+    try {
+      const popup = within(await screen.findByTestId("work-order-split-run"));
+      const card = screen.getByTestId(`work-order-card-${order.id}`);
+      expect(card).toBeVisible();
+      fireEvent.click(popup.getByRole("button", { name: "Archive" }));
+      await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+
+      archived = true;
+      await act(async () => {
+        await client.invalidateQueries({
+          queryKey: factoryQueryKeys.workOrdersPagePrefix("org-1", PRIMARY_FACTORY_ID),
+        });
+      });
+      // Poll a boolean to avoid formatting the whole popup while it is still mounted.
+      await waitFor(() => expect(screen.queryByTestId("work-order-split-run") !== null).toBe(false));
+      // The list refresh can trigger a permalink lookup before the archive response arrives.
+      await waitFor(() =>
+        expect(
+          client.getQueryState(factoryQueryKeys.workOrderDetail("org-1", PRIMARY_FACTORY_ID, order.number ?? ""))
+            ?.status,
+        ).toBe("error"),
+      );
+      describe.mockClear();
+
+      await act(async () => {
+        resolveClose({
+          ...response,
+          data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } },
+        });
+      });
+
+      await waitFor(() => expect(screen.getByTestId("lines-test-location").textContent).toBe(board));
+      expect(card).not.toBeInTheDocument();
+      expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
+      expect(describe).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      liveTaskQueries.enabled = false;
+      close.mockRestore();
+      list.mockRestore();
+      describe.mockRestore();
+      artifacts.mockRestore();
+    }
   });
 
   it("keeps the line board without a popup when the permalink is unknown", () => {

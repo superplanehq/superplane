@@ -189,6 +189,7 @@ import { canvasKeyForAutomation, type SplitRunCanvasKey } from "./work-order-spl
 import { columnAppsFromFactoryApps, splitRunFixtureForWorkOrder } from "./work-order-split-run/splitRunMocks";
 import { useColumnAppCheckRuns } from "./work-order-split-run/useColumnAppCheckRuns";
 import { useSplitRunFooterCloser } from "./work-order-split-run/useSplitRunFooterCloser";
+import { useCurrentPopupDismiss } from "./work-order-split-run/useCurrentPopupDismiss";
 import {
   factoryAppConfigurePath,
   factoryAppRunPath,
@@ -375,7 +376,7 @@ export function LinesPage() {
   const subscription = configuredWorkspaceSubscription(factory?.onboarding);
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
-  const { search, state: locationState } = useLocation();
+  const { key: locationKey, search, state: locationState } = useLocation();
   const boardLineId = workOrderBoardLineIdFromSearch(search);
   const navigate = useNavigate();
   const showColumnAutomations = useFactoryPreviewFlag("columnAutomations");
@@ -465,6 +466,15 @@ export function LinesPage() {
     enabled: addPRFeedbackOpen && Boolean(githubIntegrationId) && supportsReviewBots,
   });
   const [peekHint, setPeekHint] = useState<FactoriesWorkOrder | null>(null);
+  const closePeek = () => {
+    setPeekHint(null);
+    navigate(factoryHomePath(organizationId, routeSegment), { replace: true });
+  };
+  // A refresh can remove the popup before the archive response arrives.
+  const dismissArchivedPeek = useCurrentPopupDismiss(
+    `${locationKey}:${routeOrderNumber ?? peekHint?.id ?? ""}`,
+    closePeek,
+  );
   const cardActions = useWorkOrderCardActions(organizationId, factoryId);
   const {
     addressingFeedbackOrderIds,
@@ -720,11 +730,6 @@ export function LinesPage() {
     navigate(workOrderDetailPath(organizationId, routeSegment, number), {
       state: { peekOrder: target, lineId: selectedLine.id },
     });
-  };
-
-  const closePeek = () => {
-    setPeekHint(null);
-    navigate(factoryHomePath(organizationId, routeSegment), { replace: true });
   };
 
   const viewedAutomation = factoryApps.find((app) => app.id === automationViewCanvasId);
@@ -992,6 +997,7 @@ export function LinesPage() {
             peekOrder={peekOrder ?? undefined}
             onOpenWorkOrder={openWorkOrder}
             onClosePeek={closePeek}
+            onArchivePeek={dismissArchivedPeek}
             planningEnabled={factory?.planning?.enabled !== false}
           />
         </div>
@@ -1149,6 +1155,7 @@ function LineDetail({
   peekOrder,
   onOpenWorkOrder,
   onClosePeek,
+  onArchivePeek,
   planningEnabled,
 }: {
   organizationId: string;
@@ -1183,6 +1190,7 @@ function LineDetail({
   peekOrder?: FactoriesWorkOrder | null;
   onOpenWorkOrder: (orderId: string, order?: FactoriesWorkOrder) => void;
   onClosePeek: () => void;
+  onArchivePeek: () => void;
   planningEnabled: boolean;
 }) {
   const steps = line.steps ?? [];
@@ -1450,6 +1458,7 @@ function LineDetail({
           factoryApps={apps}
           manualCustomAutomations={manualCustomAutomations}
           onClose={onClosePeek}
+          onArchived={onArchivePeek}
         />
       ) : null}
     </div>
@@ -1474,6 +1483,7 @@ function LineBoardSplitRunPopup({
   factoryApps,
   manualCustomAutomations,
   onClose,
+  onArchived,
 }: {
   organizationId: string;
   factoryId: string;
@@ -1492,6 +1502,7 @@ function LineBoardSplitRunPopup({
   factoryApps: Array<{ id?: string; name?: string; columnKey?: string; templateId?: string }>;
   manualCustomAutomations: readonly ManualCustomAutomation[];
   onClose: () => void;
+  onArchived: () => void;
 }) {
   const { data: describedOrder } = useWorkOrder(organizationId, factoryId, peekOrderId);
   const backlogCustomRuns = useBacklogCustomRuns(organizationId, peekOrderId, factoryApps);
@@ -1543,6 +1554,7 @@ function LineBoardSplitRunPopup({
             : undefined
         }
         onClose={onClose}
+        onArchived={onArchived}
         manualCustomAutomations={manualCustomAutomations}
         backlogCustomRunsStatus={backlogCustomRuns}
         fixed
