@@ -3,7 +3,6 @@ package runnerapi
 import (
 	"bytes"
 	"context"
-
 	"errors"
 	"io"
 	"net/http"
@@ -102,11 +101,13 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 		switch path {
 		case cursor.Stream:
 			var upstream uuid.UUID
+			var deadline time.Time
 			err = grant.authorize(db, func(tx *gorm.DB, a *models.FactoryCursorRunLease, _ *models.CursorConnection) error {
 				if err := a.OpenStream(tx, streamID); err != nil {
 					return err
 				}
 				upstream = *a.UpstreamID
+				deadline = *a.GrantExpiresAt
 				return nil
 			})
 			if err != nil {
@@ -119,7 +120,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 				defer stop()
 				_ = models.CloseCursorStream(database.DB(cleanup), grant.task, upstream)
 			}()
-			go grant.watchStream(ctx, cancel, upstream)
+			go grant.watchStream(ctx, cancel, upstream, deadline)
 			body = cursor.StreamBody(upstream)
 		case cursor.Bidi:
 			if msg.Sequence == 0 {
@@ -175,27 +176,28 @@ func validCursorRequest(r *http.Request, path string, body []byte) bool {
 	return false
 }
 
-// Recheck the persisted binding even if the SDK sends no further messages.
-// Renewals on another API replica extend the lease, never the signed JWT.
-func (g *cursorGrant) watchStream(ctx context.Context, cancel context.CancelFunc, upstream uuid.UUID) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+// Grant renewal checks authorization and persists the deadline across replicas.
+// An open stream only needs to check for an extension when its deadline expires.
+func (g *cursorGrant) watchStream(ctx context.Context, cancel context.CancelFunc, upstream uuid.UUID, deadline time.Time) {
+	defer cancel()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			err := g.authorize(database.DB(ctx), func(_ *gorm.DB, a *models.FactoryCursorRunLease, _ *models.CursorConnection) error {
-				if a.UpstreamID == nil || *a.UpstreamID != upstream {
-					return models.ErrCursorRunIneligible
-				}
-				return nil
-			})
-			if err != nil {
-				cancel()
-				return
-			}
+		case <-timer.C:
 		}
+		lookup, stop := context.WithTimeout(ctx, time.Second)
+		lease, err := models.FindCursorRunLease(database.DB(lookup), g.task)
+		stop()
+		if err != nil || lease == nil || lease.AdmittedRunnerID == nil || *lease.AdmittedRunnerID != g.runner ||
+			lease.UpstreamID == nil || *lease.UpstreamID != upstream || lease.GrantExpiresAt == nil ||
+			!lease.GrantExpiresAt.After(deadline) || !lease.GrantExpiresAt.After(time.Now()) {
+			return
+		}
+		deadline = *lease.GrantExpiresAt
+		timer.Reset(time.Until(deadline))
 	}
 }
 

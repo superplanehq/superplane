@@ -112,7 +112,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NoError(t, err)
 	executor := workers.NewNodeExecutor(r.Encryptor, r.Registry, nil, "http://app.test", "", "", r.AuthService)
 
-	newExecution := func(owners []uuid.UUID, linked bool) (*models.FactoryWorkOrder, *models.CanvasNodeExecution) {
+	newExecution := func(owners []uuid.UUID, linked bool, timeout int) (*models.FactoryWorkOrder, *models.CanvasNodeExecution) {
 		t.Helper()
 		order, err := factory.CreateWorkOrder(db, "Run Cursor", "", &r.User, []uuid.UUID{r.User}, nil)
 		require.NoError(t, err)
@@ -142,14 +142,15 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		require.NoError(t, err)
 		config, err := contexts.NewNodeConfigurationBuilder(db, canvas.ID).WithNodeID(agentNode).WithRunID(runID).WithRootEvent(&event.ID).Build(node.Configuration.Data())
 		require.NoError(t, err)
+		config["executionTimeoutSeconds"] = timeout
 		require.NoError(t, db.Model(execution).Updates(map[string]any{"run_id": runID, "state": models.CanvasNodeExecutionStatePending, "configuration": datatypes.NewJSONType(config)}).Error)
 		require.NoError(t, executor.LockAndProcessNodeExecution(execution.ID))
 		return order, execution
 	}
 
-	newTask := func(owner uuid.UUID) (*models.FactoryWorkOrder, *models.RunnerTask) {
+	newTaskWithTimeout := func(owner uuid.UUID, timeout int) (*models.FactoryWorkOrder, *models.RunnerTask) {
 		t.Helper()
-		order, execution := newExecution([]uuid.UUID{owner}, true)
+		order, execution := newExecution([]uuid.UUID{owner}, true, timeout)
 		catalog, err := factoryactions.ListFactoryLineRunnerModels(
 			authentication.SetUserIdInMetadata(t.Context(), r.User.String()), org.String(),
 			&factoriespb.ListFactoryLineRunnerModelsRequest{FactoryId: factory.ID.String(), LineName: line.Name, OrderId: order.ID.String()},
@@ -178,6 +179,10 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		require.NoError(t, db.Model(task).Update("state", models.RunnerTaskStateQueued).Error)
 		return order, task
 	}
+	newTask := func(owner uuid.UUID) (*models.FactoryWorkOrder, *models.RunnerTask) {
+		t.Helper()
+		return newTaskWithTimeout(owner, 0)
+	}
 
 	start := func(task *models.RunnerTask) (*models.Runner, string) {
 		t.Helper()
@@ -191,12 +196,15 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return task.Start(tx, runner, runnerlogs.StoreFS, now) }))
 		return runner, token
 	}
-	request := func(taskID uuid.UUID, token string) *httptest.ResponseRecorder {
+	requestOn := func(s *Server, taskID uuid.UUID, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/runner/v1/tasks/"+taskID.String()+"/access-token", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		recorder := httptest.NewRecorder()
-		server.Handler().ServeHTTP(recorder, req)
+		s.Handler().ServeHTTP(recorder, req)
 		return recorder
+	}
+	request := func(taskID uuid.UUID, token string) *httptest.ResponseRecorder {
+		return requestOn(server, taskID, token)
 	}
 	deny := func(taskID uuid.UUID, token string, status int) {
 		t.Helper()
@@ -207,12 +215,12 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	}
 
 	for _, owners := range [][]uuid.UUID{nil, {r.User, second.ID}} {
-		_, execution := newExecution(owners, true)
+		_, execution := newExecution(owners, true, 0)
 		stored, err := models.FindNodeExecutionInTransaction(db, canvas.ID, execution.ID)
 		require.NoError(t, err)
 		require.Contains(t, stored.ResultMessage, "Assign one eligible owner")
 	}
-	_, unattended := newExecution([]uuid.UUID{r.User}, false)
+	_, unattended := newExecution([]uuid.UUID{r.User}, false, 0)
 	stored, err := models.FindNodeExecutionInTransaction(db, canvas.ID, unattended.ID)
 	require.NoError(t, err)
 	require.Contains(t, stored.ResultMessage, models.ErrSubscriptionTaskAssociation.Error())
@@ -220,7 +228,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.ErrorIs(t, plainContext.Create(uuid.NewString(), fleet.Slug, []byte(`{"cursor_subscription":true,"execution_mode":"host"}`)), models.ErrCursorRunIneligible)
 	require.ErrorIs(t, plainContext.Create(uuid.NewString(), fleet.Slug, []byte(`{"environment":[{"name":"SUPERPLANE_CURSOR_CREDENTIAL_SOCKET","value":"/tmp/key"}]}`)), models.ErrCursorRunIneligible)
 
-	_, unsupported := newExecution([]uuid.UUID{r.User}, true)
+	_, unsupported := newExecution([]uuid.UUID{r.User}, true, 0)
 	stored, err = models.FindNodeExecutionInTransaction(db, canvas.ID, unsupported.ID)
 	require.NoError(t, err)
 	require.Contains(t, stored.ResultMessage, "The selected runner fleet does not support Cursor")
@@ -268,17 +276,24 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	require.NotContains(t, response.Body.String(), secondKey)
 
-	streamOrder, streamTask := newTask(r.User)
-	_, streamToken := start(streamTask)
-	checkCursorStream(t, server, readCursorGrant(t, request(streamTask.ID, streamToken)), readCursorGrant(t, response), func() {
+	streamOrder, streamTask := newTaskWithTimeout(r.User, 14)
+	streamRunner, streamToken := start(streamTask)
+	// Shorten only the opening grant so a real renewal can extend it to the execution deadline.
+	openingExpiry := time.Now().Add(8 * time.Second)
+	openingGrant, err := server.mintCursorGrant(db, streamTask, streamRunner.ID, openingExpiry)
+	require.NoError(t, err)
+	checkCursorStream(t, server, api.RunnerAccessToken{CursorSubscriptionToken: openingGrant, ExpiresAt: openingExpiry}, readCursorGrant(t, response), func(delay time.Duration) <-chan error {
 		tx := db.Begin()
 		require.NoError(t, tx.Error)
 		require.NoError(t, tx.Model(streamOrder).UpdateColumn("updated_at", time.Now()).Error)
-		time.AfterFunc(150*time.Millisecond, func() { _ = tx.Commit().Error })
+		released := make(chan error, 1)
+		time.AfterFunc(delay, func() { released <- tx.Commit().Error })
+		return released
+	}, func(replica *Server) *httptest.ResponseRecorder {
+		return requestOn(replica, streamTask.ID, streamToken)
 	}, func() {
 		require.NoError(t, streamOrder.ReplaceAssignees(db, []uuid.UUID{second.ID}))
 	})
-	deny(streamTask.ID, streamToken, http.StatusForbidden)
 
 	// Exercise a real delivery, scoped Merge confidence call and completion.
 	mergeOrder, finished := newTask(r.User)

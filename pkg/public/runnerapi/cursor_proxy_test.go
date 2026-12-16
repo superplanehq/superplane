@@ -25,7 +25,7 @@ type cursorTransport func(*http.Request) (*http.Response, error)
 
 func (f cursorTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, holdOrder func(), revoke func()) {
+func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, holdOrder func(time.Duration) <-chan error, renew func(*Server) *httptest.ResponseRecorder, revoke func()) {
 	t.Helper()
 	replica, err := NewServer(server.signer, server.encryptor, server.activeLogStoreName, nil)
 	require.NoError(t, err)
@@ -143,17 +143,35 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.Equal(t, 403, appendMessage(grant, msg(uuid.New(), "", 2)))
 	later := make(chan int, 1)
 	go func() { later <- appendMessage(grant, msg(id, "", 3)) }()
-	holdOrder()
+	released := holdOrder(150 * time.Millisecond)
 	require.Equal(t, 200, appendMessage(grant, msg(id, "", 2)), "a short task update must not interrupt an authorized stream")
+	require.NoError(t, <-released)
 	require.Equal(t, 200, <-later)
 	require.EqualValues(t, 4, forwarded.Load())
-	revoke()
-	require.Equal(t, 403, appendMessage(grant, msg(id, "", 4)))
+
+	renewed := readCursorGrant(t, renew(replica))
+	require.True(t, renewed.ExpiresAt.After(own.ExpiresAt))
+	require.True(t, renewed.ExpiresAt.Equal(renewed.ExecutionDeadline))
+	// Hold the row across the old polling window and the original lease deadline.
+	require.NoError(t, <-holdOrder(max(4*time.Second, time.Until(own.ExpiresAt.Add(250*time.Millisecond)))))
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("revoked stream remained active")
+		t.Fatal("work order lock interrupted the stream before its extended deadline")
+	default:
 	}
+	require.Equal(t, 401, appendMessage(grant, msg(id, "", 4)), "the original JWT must still expire for new requests")
+	require.Equal(t, 200, appendMessage(renewed.CursorSubscriptionToken, msg(id, "", 4)))
+	revoke()
+	grant = renewed.CursorSubscriptionToken
+	require.Equal(t, 403, appendMessage(grant, msg(id, "", 5)))
+	require.Equal(t, 403, renew(replica).Code)
+	select {
+	case <-done:
+		require.False(t, time.Now().Before(renewed.ExpiresAt), "the idle stream closed before its extended deadline")
+	case <-time.After(time.Until(renewed.ExpiresAt.Add(2 * time.Second))):
+		t.Fatal("idle stream remained active after the lease expired")
+	}
+	require.Empty(t, opened, "the provider stream must not be replayed")
 }
 
 func readCursorGrant(t *testing.T, r *httptest.ResponseRecorder) api.RunnerAccessToken {

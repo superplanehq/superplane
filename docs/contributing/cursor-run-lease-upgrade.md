@@ -38,7 +38,8 @@ again before it removes the old columns in one transaction.
    streams through the target ingress.
 3. Publish the runner image with `@cursor/sdk` 1.5.3. Run `check-cursor-sdk`
    in the image. Verify a connected member can edit a file, run a shell
-   step and resume the session. Check that reassignment stops an open stream.
+   step and resume the session. Check that reassignment blocks new requests
+   and grant renewal.
 4. Use the matching runner version on an ephemeral installation fleet.
    Add `cursor_subscription_proxy_v1` only to verified fleets. Check stream
    failures, grant renewals and lease cleanup after rollout.
@@ -48,6 +49,12 @@ native ID, parameters and maximum mode against the selected catalog variant.
 Each active lease maps the SDK stream to a new upstream ID. API replicas
 use this mapping and the next sequence number to reject replay. Check the
 wire format and repeat these tests before changing the SDK version.
+
+The runner API checks authorization on each new proxy request and grant
+renewal. The runner normally renews a five-minute grant after about three
+minutes. If the API denies renewal, the runner stops the task and closes the
+stream. An idle stream closes at its lease deadline unless another renewal
+extends the same stream's lease. The execution deadline caps every extension.
 
 To stop new runs, remove the fleet capability. Cancel active tasks and
 confirm runner termination. Keep the lease schema and the server proxy.
