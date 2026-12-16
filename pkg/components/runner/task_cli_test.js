@@ -516,7 +516,6 @@ test("each global tool command calls that tool", async () => {
   const taskEnv = {
     ...env,
     SUPERPLANE_TASK_DIR: taskDir,
-    SUPERPLANE_ANALYSIS_SPEC_FILE: path.join(taskDir, "written-spec.md"),
   };
   const calls = [];
   const fetchImpl = async (url, options) => {
