@@ -78,6 +78,16 @@ spec:
                 name: {{ include "secrets.linear.name" . }}
             {{- end }}
           env:
+            {{- $slackSecret := .Values.slackApp.secretName }}
+            {{- if $slackSecret }}
+            {{- range list "SUPERPLANE_SLACK_APP_ID" "SUPERPLANE_SLACK_CLIENT_ID" "SUPERPLANE_SLACK_CLIENT_SECRET" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $slackSecret | quote }}
+                  key: {{ . }}
+            {{- end }}
+            {{- end }}
             - name: START_CONSUMERS
               value: "yes"
             - name: START_EVENT_ROUTER

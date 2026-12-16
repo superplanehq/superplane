@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mitchellh/mapstructure"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -36,6 +38,21 @@ To set up the Slack app:
 `
 )
 
+const oauthInstructions = `
+In [SuperPlane](https://app.superplane.com), sign in and open your
+organization's **Integrations** page.
+
+1. Select **Connect Slack**.
+2. In Slack, select your workspace and click **Allow**.
+
+Slack can ask a workspace admin to approve the app. The SuperPlane Marketplace
+app requires a paid Slack workspace.
+
+### Manual setup
+
+If your SuperPlane instance has no OAuth app, use the manual setup below.
+`
+
 func init() {
 	registry.RegisterIntegration("slack", &Slack{})
 }
@@ -44,11 +61,18 @@ type Slack struct{}
 
 type Metadata struct {
 	URL    string `mapstructure:"url" json:"url"`
-	TeamID string `mapstructure:"team_id" json:"team_id"`
+	TeamID string `mapstructure:"team_id" json:"team_id,omitempty"`
 	Team   string `mapstructure:"team" json:"team"`
 	UserID string `mapstructure:"user_id" json:"user_id"`
 	User   string `mapstructure:"user" json:"user"`
 	BotID  string `mapstructure:"bot_id" json:"bot_id"`
+
+	OAuthInstalledAt  int64  `mapstructure:"oauthInstalledAt" json:"oauthInstalledAt,omitempty"`
+	OAuthAppID        string `mapstructure:"oauthAppId" json:"oauthAppId,omitempty"`
+	OAuthActorID      string `mapstructure:"oauthActorId" json:"oauthActorId,omitempty"`
+	OAuthReturnPath   string `mapstructure:"oauthReturnPath" json:"oauthReturnPath,omitempty"`
+	OAuthStateHash    string `mapstructure:"oauthStateHash" json:"oauthStateHash,omitempty"`
+	OAuthStateExpires int64  `mapstructure:"oauthStateExpires" json:"oauthStateExpires,omitempty"`
 }
 
 func (s *Slack) Name() string {
@@ -68,7 +92,7 @@ func (s *Slack) Description() string {
 }
 
 func (s *Slack) Instructions() string {
-	return appBootstrapDescription + `
+	return oauthInstructions + appBootstrapDescription + `
 ### Create Factory tasks from Slack mentions
 
 1. Connect Slack and invite the Slack app to the channel.
@@ -118,7 +142,21 @@ func (s *Slack) Triggers() []core.Trigger {
 }
 
 func (s *Slack) Cleanup(ctx core.IntegrationCleanupContext) error {
-	return nil
+	metadata := OAuthMetadata(ctx.Integration.GetMetadata())
+	if metadata.OAuthAppID == "" {
+		return nil
+	}
+	token, err := oauthToken(ctx.Integration)
+	if err != nil || len(token) == 0 {
+		return err
+	}
+	app := config.LoadSlackAppConfig()
+	if app.AppID != metadata.OAuthAppID || app.ClientSecret == "" {
+		return fmt.Errorf("Slack app credentials are unavailable for uninstall")
+	}
+	requestCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return UninstallOAuthApp(requestCtx, ctx.HTTP, app, string(token))
 }
 
 func (s *Slack) Sync(ctx core.SyncContext) error {
@@ -126,6 +164,11 @@ func (s *Slack) Sync(ctx core.SyncContext) error {
 	err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata)
 	if err != nil {
 		return fmt.Errorf("failed to decode metadata: %v", err)
+	}
+
+	settings, _ := ctx.Configuration.(map[string]any)
+	if useOAuth, _ := settings[oauthSetupKey].(bool); metadata.OAuthAppID != "" || useOAuth {
+		return s.syncOAuth(ctx, metadata)
 	}
 
 	//
@@ -277,6 +320,10 @@ func (s *Slack) appManifest(ctx core.SyncContext) ([]byte, error) {
 }
 
 func (s *Slack) HandleRequest(ctx core.HTTPRequestContext) {
+	if OAuthMetadata(ctx.Integration.GetMetadata()).OAuthAppID != "" {
+		ctx.Response.WriteHeader(http.StatusNotFound)
+		return
+	}
 	body, err := s.readAndVerify(ctx)
 	if err != nil {
 		ctx.Logger.Errorf("error verifying slack request: %v", err)
@@ -330,23 +377,24 @@ func (s *Slack) handleEvent(ctx core.HTTPRequestContext, body []byte) {
 		return
 	}
 
+	if err := s.DispatchEvent(ctx, eventType, event); err != nil {
+		ctx.Logger.Errorf("error sending Slack event: %v", err)
+	}
+}
+
+// DispatchEvent sends an authenticated event to the integration's subscriptions.
+func (s *Slack) DispatchEvent(ctx core.HTTPRequestContext, eventType string, event any) error {
 	subscriptions, err := ctx.Integration.ListSubscriptions()
 	if err != nil {
-		ctx.Logger.Errorf("error listing subscriptions: %v", err)
-		ctx.Response.WriteHeader(500)
-		return
+		return err
 	}
-
+	var deliveryErrors []error
 	for _, subscription := range subscriptions {
-		if !s.subscriptionApplies(ctx, subscription, eventType) {
-			continue
-		}
-
-		err = subscription.SendMessage(event)
-		if err != nil {
-			ctx.Logger.Errorf("error sending message from app: %v", err)
+		if s.subscriptionApplies(ctx, subscription, eventType) {
+			deliveryErrors = append(deliveryErrors, subscription.SendMessage(event))
 		}
 	}
+	return errors.Join(deliveryErrors...)
 }
 
 func (s *Slack) handleChallenge(ctx core.HTTPRequestContext, payload EventPayload) {
@@ -386,27 +434,26 @@ type InteractionAction struct {
 }
 
 func (s *Slack) handleInteractivity(ctx core.HTTPRequestContext, body []byte) {
-	formValues, err := url.ParseQuery(string(body))
+	payload, err := DecodeInteraction(body)
 	if err != nil {
-		ctx.Logger.Errorf("error parsing form data: %v", err)
+		ctx.Logger.Errorf("invalid Slack interaction: %v", err)
 		ctx.Response.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	s.DispatchInteraction(ctx, payload)
+}
 
-	payloadStr := formValues.Get("payload")
-	if payloadStr == "" {
-		ctx.Logger.Errorf("missing payload in form data")
-		ctx.Response.WriteHeader(http.StatusBadRequest)
-		return
-	}
-
+func DecodeInteraction(body []byte) (InteractionPayload, error) {
 	var payload InteractionPayload
-	if err := json.Unmarshal([]byte(payloadStr), &payload); err != nil {
-		ctx.Logger.Errorf("error unmarshaling interaction payload: %v", err)
-		ctx.Response.WriteHeader(http.StatusBadRequest)
-		return
+	values, err := url.ParseQuery(string(body))
+	if err != nil {
+		return payload, err
 	}
+	err = json.Unmarshal([]byte(values.Get("payload")), &payload)
+	return payload, err
+}
 
+func (s *Slack) DispatchInteraction(ctx core.HTTPRequestContext, payload InteractionPayload) {
 	if payload.Type != "block_actions" {
 		ctx.Logger.Infof("ignoring interaction type: %s", payload.Type)
 		ctx.Response.WriteHeader(http.StatusOK)
@@ -601,19 +648,29 @@ func (s *Slack) readAndVerify(ctx core.HTTPRequestContext) ([]byte, error) {
 		return nil, fmt.Errorf("error reading request body: %v", err)
 	}
 
-	timestampHeader := ctx.Request.Header.Get("X-Slack-Request-Timestamp")
+	if err := VerifyRequestSignature(ctx.Request.Header, body, signingSecret); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func VerifyRequestSignature(headers http.Header, body, signingSecret []byte) error {
+	if len(signingSecret) == 0 {
+		return fmt.Errorf("signing secret not configured")
+	}
+	timestampHeader := headers.Get("X-Slack-Request-Timestamp")
 	if timestampHeader == "" {
-		return nil, fmt.Errorf("missing X-Slack-Request-Timestamp header")
+		return fmt.Errorf("missing X-Slack-Request-Timestamp header")
 	}
 
-	signatureHeader := ctx.Request.Header.Get("X-Slack-Signature")
+	signatureHeader := headers.Get("X-Slack-Signature")
 	if signatureHeader == "" {
-		return nil, fmt.Errorf("missing X-Slack-Signature header")
+		return fmt.Errorf("missing X-Slack-Signature header")
 	}
 
 	timestamp, err := strconv.ParseInt(timestampHeader, 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("invalid timestamp format: %v", err)
+		return fmt.Errorf("invalid timestamp format: %v", err)
 	}
 
 	// Validate timestamp to prevent replay attacks (within 5 minutes)
@@ -623,11 +680,11 @@ func (s *Slack) readAndVerify(ctx core.HTTPRequestContext) ([]byte, error) {
 		timeDiff = -timeDiff
 	}
 	if timeDiff > 5*time.Minute {
-		return nil, fmt.Errorf("request timestamp too old: %v", timeDiff)
+		return fmt.Errorf("request timestamp too old: %v", timeDiff)
 	}
 
 	// Create the signature base string: v0:{timestamp}:{body}
-	sigBaseString := fmt.Sprintf("v0:%d:%s", timestamp, string(body))
+	sigBaseString := fmt.Sprintf("v0:%s:%s", timestampHeader, string(body))
 
 	// Compute HMAC-SHA256
 	h := hmac.New(sha256.New, signingSecret)
@@ -636,10 +693,10 @@ func (s *Slack) readAndVerify(ctx core.HTTPRequestContext) ([]byte, error) {
 
 	// Compare signatures using constant-time comparison
 	if !hmac.Equal([]byte(computedSignature), []byte(signatureHeader)) {
-		return nil, fmt.Errorf("invalid signature")
+		return fmt.Errorf("invalid signature")
 	}
 
-	return body, nil
+	return nil
 }
 
 func (s *Slack) Hooks() []core.Hook {
