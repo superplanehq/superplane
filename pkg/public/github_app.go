@@ -247,9 +247,8 @@ func githubAppSetupOrganizationIDAt(ctx context.Context, state string) uuid.UUID
 }
 
 // HandleGitHubAppWebhook validates the public App signature and updates the
-// global catalog. Repository events reach nodes through the repository hook
-// that WebhookProvisioner registers for each webhook, so this endpoint does
-// not deliver them.
+// global catalog. Configuration sync uses dedicated repository hooks.
+// Repository node events use their own provisioned hooks.
 func (s *Server) HandleGitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 	app, ok := common.ResolveHostedApp(r.Context())
 	if !ok {

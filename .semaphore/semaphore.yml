@@ -37,7 +37,7 @@ blocks:
   - name: "Backend Tests"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       prologue:
         commands:
@@ -64,6 +64,7 @@ blocks:
             - make test.release
             - make test.image
             - make test.sharding
+            - make test.ci.failure.intake
             - make test.dev.disk
             - make check.db.structure
             - make check.db.migrations
@@ -89,7 +90,7 @@ blocks:
     dependencies: []
     # Run full workflow tests after merge to reduce feature-branch CI cost.
     run:
-      when: "branch = 'main' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "branch = 'main' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       prologue:
         commands:
@@ -163,16 +164,16 @@ blocks:
   - name: "Frontend Tests"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       prologue:
         commands:
+          - "cache restore go-mod-$(checksum go.sum),go-mod"
+          - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
           - make ci.setup.ui
       jobs:
         - name: Storybook Build
           commands:
-            - "cache restore go-mod-$(checksum go.sum),go-mod"
-            - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
             - make ci.setup.modules
             - make check.tool.configs
             - make check.build.storybook
@@ -207,7 +208,7 @@ blocks:
   - name: "Build Image"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       secrets:
         - name: ghcr-push-token
@@ -225,10 +226,23 @@ blocks:
 
 after_pipeline:
   task:
+    env_vars:
+      - name: SUPERPLANE_CI_WEBHOOK_URL
+        value: "https://app.superplane.com/api/v1/webhooks/17061215-c1dc-4afe-9a8c-ce5953750a10"
+    secrets:
+      - name: superplane-ci-failures
     jobs:
       - name: Submit Reports
         commands:
           - test-results gen-pipeline-report
+      - name: Send CI failure to SuperPlane
+        commands:
+          - |
+            set -euo pipefail
+            if [ "$SEMAPHORE_GIT_REF" = refs/heads/main ] && [ "$SEMAPHORE_PIPELINE_RESULT" = failed ]; then
+              checkout
+              bash scripts/notify_ci_failure.sh
+            fi
 
 promotions:
   - name: Prepare Runner Release
@@ -279,4 +293,4 @@ promotions:
     pipeline_file: promote.yml
     deployment_target: production
     auto_promote:
-      when: "branch = 'main' AND result = 'passed' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "branch = 'main' AND result = 'passed' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"

@@ -15,7 +15,7 @@ import {
 import type * as canvasData from "@/hooks/useCanvasData";
 import { showErrorToast } from "@/lib/toast";
 import { unmockedSrc } from "@/test/unmockedModule";
-import { CodexActionProvider } from "../codex/CodexActionProvider";
+import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionProvider";
 import { factoryCodexConnectionKey } from "./onboarding/useFactoryCodexConnection";
 
 vi.mock("@/api-client", () => ({
@@ -75,17 +75,20 @@ const importFactoryIntakeItem = vi.fn();
 const enabledExperimentalFeatures = new Set<string>();
 let codexConnection: FactoriesFactoryCodexConnection;
 
-function renderSubscriptionBoard() {
+function renderSubscriptionBoard(subscriptionProvider = "codex") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const openCreateWorkOrder = vi.fn();
   render(
     <QueryClientProvider client={client}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <LinesBoardSpecHarness
           openCreateWorkOrder={openCreateWorkOrder}
-          factory={{ ...REFUND_FACTORY, onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true } }}
+          factory={{
+            ...REFUND_FACTORY,
+            onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider },
+          }}
         />
-      </CodexActionProvider>
+      </SubscriptionActionProvider>
     </QueryClientProvider>,
   );
   return { client, openCreateWorkOrder };
@@ -100,6 +103,7 @@ vi.mock("./planningSessionClient", () => ({
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (featureId: string) => enabledExperimentalFeatures.has(featureId),
+    organizationReady: true,
     enabledExperimentalFeatures: [...enabledExperimentalFeatures],
     isLoading: false,
   }),
@@ -322,6 +326,13 @@ describe("LinesPage backlog create", () => {
       expect(importFactoryIntakeItem).not.toHaveBeenCalled();
     },
   );
+
+  it("offers Claude sign-in when a new task requires a Claude owner", async () => {
+    enabledExperimentalFeatures.add("claude_code_byos");
+    renderSubscriptionBoard("claude");
+    await userEvent.setup().click(screen.getByTestId("lines-backlog-create"));
+    expect(await screen.findByRole("button", { name: "Connect Claude" })).toBeInTheDocument();
+  });
 
   it("opens the menu directly when the current member has a subscription connected", async () => {
     Element.prototype.scrollIntoView = vi.fn();

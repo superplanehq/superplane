@@ -349,6 +349,18 @@ func applyIntakeSettingsToGraph(
 	nodes []models.Node,
 	edges []models.Edge,
 ) ([]models.Node, []models.Edge, error) {
+	return writeIntakeSettingsToGraph(source, graph, spec, settings, nodes, edges, true)
+}
+
+func writeIntakeSettingsToGraph(
+	source string,
+	graph intakeGraph,
+	spec models.LiveCanvasSpec,
+	settings *pb.FactoryIntake_Settings,
+	nodes []models.Node,
+	edges []models.Edge,
+	requireScope bool,
+) ([]models.Node, []models.Edge, error) {
 	if settings.DefaultOwnerId != nil {
 		if !intakeSourceSupportsDefaultOwner(source) {
 			return nil, nil, invalidArgument("default task owner is not supported for this intake")
@@ -384,10 +396,10 @@ func applyIntakeSettingsToGraph(
 			return nil, nil, err
 		}
 	}
-	if source == models.FactoryIntakeSourceLinearIssues && !linearIntakeHasScope(updated) {
+	if requireScope && source == models.FactoryIntakeSourceLinearIssues && !linearIntakeHasScope(updated) {
 		return nil, nil, invalidArgument("a Linear team is required")
 	}
-	if source == models.FactoryIntakeSourceSentryExceptions && len(updated.SentryProjectIDs) == 0 {
+	if requireScope && source == models.FactoryIntakeSourceSentryExceptions && len(updated.SentryProjectIDs) == 0 {
 		return nil, nil, invalidArgument("at least one Sentry project is required")
 	}
 	if intakeSourceHasFilterNode(source) &&
@@ -426,7 +438,9 @@ func applyIntakeSettingsToGraph(
 				nodes[i].Configuration = configuration
 			case models.FactoryIntakeSourceSentryExceptions:
 				configuration["actions"] = intakeSentryActionsFor(updated)
-				applySentryProjectConfiguration(configuration, updated.SentryProjectIDs)
+				if requireScope || len(updated.SentryProjectIDs) > 0 {
+					applySentryProjectConfiguration(configuration, updated.SentryProjectIDs)
+				}
 				nodes[i].Configuration = configuration
 			case models.FactoryIntakeSourceJiraIssues:
 				configuration["events"] = intakeTriggerEventsFor(updated)

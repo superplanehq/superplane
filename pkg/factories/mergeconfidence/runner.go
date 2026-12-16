@@ -278,7 +278,7 @@ func PrepareRunner(tx *gorm.DB, ctx *core.ExecutionContext) error {
 	ctx.RunnerEnvironment = map[string]string{}
 	for _, item := range prepared {
 		switch item.Name {
-		case runner.EnvSuperplaneBaseURL, runner.EnvSuperplaneRunnerToken, runner.EnvSuperplaneTaskID:
+		case runner.EnvSuperplaneBaseURL, runner.EnvSuperplaneRunnerAuthorization, runner.EnvSuperplaneTaskID:
 			ctx.RunnerEnvironment[item.Name] = item.Value
 		}
 	}

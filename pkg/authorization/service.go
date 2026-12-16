@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -313,7 +314,15 @@ func (a *AuthService) UpdateGroup(domainID string, domainType string, groupName 
 }
 
 func (a *AuthService) AddUserToGroup(domainID string, domainType string, userID string, group string) error {
-	return a.withWriteEnforcer(domainType, domainID, func(enforcer casbin.IEnforcer) error {
+	return database.Conn().Transaction(func(tx *gorm.DB) error {
+		if err := refuseManagedServicePrivileges(tx, userID); err != nil {
+			return err
+		}
+		enforcer, err := a.newFilteredEnforcer(tx, policyFiltersForDomain(domainType, domainID))
+		if err != nil {
+			return err
+		}
+		enforcer.EnableAutoSave(true)
 		domain := prefixDomain(domainType, domainID)
 		groupExists, err := a.groupExistsWithEnforcer(enforcer, group, domain)
 		if err != nil {
@@ -508,12 +517,33 @@ func (a *AuthService) AssignRole(userID, role, domainID string, domainType strin
 }
 
 func (a *AuthService) AssignRoleInTransaction(tx *gorm.DB, userID, role, domainID, domainType string) error {
+	if err := refuseManagedServicePrivileges(tx, userID); err != nil {
+		return err
+	}
 	enforcer, err := a.newFilteredEnforcer(tx, policyFiltersForDomain(domainType, domainID))
 	if err != nil {
 		return err
 	}
 	enforcer.EnableAutoSave(true)
 	return a.assignRoleWithEnforcer(enforcer, userID, role, domainID, domainType)
+}
+
+func refuseManagedServicePrivileges(tx *gorm.DB, userID string) error {
+	id, err := uuid.Parse(userID)
+	if err != nil {
+		return nil
+	}
+	user, err := models.FindActiveUserByIDAnyOrg(tx.Unscoped(), id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if user.IsManagedService() {
+		return errors.New("managed service users cannot receive organization privileges")
+	}
+	return nil
 }
 
 func (a *AuthService) assignRoleWithEnforcer(enforcer casbin.IEnforcer, userID, role, domainID, domainType string) error {
@@ -651,6 +681,9 @@ func (a *AuthService) GetOrgUsersForRole(ctx context.Context, role string, orgID
 }
 
 func (a *AuthService) SetupOrganization(tx *gorm.DB, orgID, ownerID string) error {
+	if err := refuseManagedServicePrivileges(tx, ownerID); err != nil {
+		return err
+	}
 	//
 	// First, we update our own database tables,
 	// with the metadata about the roles that will be created in casbin.

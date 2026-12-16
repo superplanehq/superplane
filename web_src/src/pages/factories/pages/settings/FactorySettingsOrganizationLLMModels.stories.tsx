@@ -274,6 +274,20 @@ export const UnavailableSubscriptionModels: Story = {
       }),
     ),
 };
+export const RoundRobin: Story = {
+  render: () => {
+    const state = fixture("subscription");
+    state.factories = state.factories.map((factory) => ({
+      ...factory,
+      onboarding: {
+        ...factory.onboarding,
+        codexAssignmentMode: "round_robin",
+        codexAssignmentMemberIds: ["ada", "grace", "disconnected-member"],
+      },
+    }));
+    return renderFixture(state);
+  },
+};
 export const NoConnectedMembers: Story = {
   render: () => renderFixture(fixture("subscription", { codexMembers: [] })),
 };

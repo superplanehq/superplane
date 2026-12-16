@@ -2,13 +2,16 @@ package public
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/enterprise"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/mcp"
@@ -85,35 +88,77 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	organizationID := strings.TrimSpace(r.FormValue("organization_id"))
 	workspacesFor := strings.TrimSpace(r.FormValue("workspaces_for"))
-	if workspacesFor == "" || workspacesFor != organizationID {
+	writeSelectionPage := func(message string, status int) {
 		token, mintErr := mcpserver.MintConsentToken(s.jwt, *consent)
 		if mintErr != nil {
 			http.Error(w, "failed to start authorization", http.StatusInternalServerError)
 			return
 		}
-		s.writeConsentPage(w, r, account, consentClientName(client), token, organizationID, "", http.StatusOK)
-		return
+		s.writeConsentPage(w, r, account, consentClientName(client), token, organizationID, message, status)
 	}
-	userID, orgID, factoryIDs, err := mcpserver.ResolveConsentWorkspaces(r.Context(), account, organizationID, r.PostForm["factory_id"])
-	if err != nil {
-		token, mintErr := mcpserver.MintConsentToken(s.jwt, *consent)
-		if mintErr != nil {
-			http.Error(w, "failed to start authorization", http.StatusInternalServerError)
-			return
-		}
-		s.writeConsentPage(w, r, account, consentClientName(client), token, organizationID, err.Error(), http.StatusBadRequest)
+	if workspacesFor == "" || workspacesFor != organizationID {
+		writeSelectionPage("", http.StatusOK)
 		return
 	}
 
-	code, err := mcpserver.CreateAuthorizationCode(db, &mcpserver.AuthorizeRequest{
-		ClientID:            consent.ClientID,
-		RedirectURI:         consent.RedirectURI,
-		State:               consent.State,
-		CodeChallenge:       consent.CodeChallenge,
-		CodeChallengeMethod: consent.CodeChallengeMethod,
-		Resource:            consent.Resource,
-		ResponseType:        consent.ResponseType,
-	}, userID, orgID, factoryIDs)
+	var checkedMember *models.User
+	if s.sso != nil {
+		member, _, err := mcpserver.ResolveConsentWorkspaces(db, account, organizationID, r.PostForm["factory_id"])
+		if err != nil {
+			writeSelectionPage(err.Error(), http.StatusBadRequest)
+			return
+		}
+		// The SSO checker reads through its own database handle.
+		if !s.checkMCPConsentSSO(w, r, account, member) {
+			return
+		}
+		checkedMember = member
+	}
+
+	var code string
+	staleAccount := errors.New("account credentials changed")
+	staleMembership := errors.New("organization membership changed")
+	var consentErr error
+	err = db.Transaction(func(tx *gorm.DB) error {
+		locked, err := models.LockAccount(tx, account.ID)
+		if err != nil {
+			return err
+		}
+		if locked.IsBlocked() || locked.PasswordVersion() != account.PasswordVersion() {
+			return staleAccount
+		}
+		member, factoryIDs, err := mcpserver.ResolveConsentWorkspaces(tx, locked, organizationID, r.PostForm["factory_id"])
+		if err != nil {
+			consentErr = err
+			return err
+		}
+		if checkedMember != nil && (member.ID != checkedMember.ID || member.IsOwner != checkedMember.IsOwner) {
+			return staleMembership
+		}
+		code, err = mcpserver.CreateAuthorizationCode(tx, &mcpserver.AuthorizeRequest{
+			ClientID:            consent.ClientID,
+			RedirectURI:         consent.RedirectURI,
+			State:               consent.State,
+			CodeChallenge:       consent.CodeChallenge,
+			CodeChallengeMethod: consent.CodeChallengeMethod,
+			Resource:            consent.Resource,
+			ResponseType:        consent.ResponseType,
+		}, member.ID, member.OrganizationID, factoryIDs)
+		return err
+	})
+	if errors.Is(err, staleAccount) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if errors.Is(err, staleMembership) {
+		writeSelectionPage("Your organization membership changed. Try again.", http.StatusConflict)
+		return
+	}
+	if consentErr != nil {
+		writeSelectionPage(consentErr.Error(), http.StatusBadRequest)
+		return
+	}
+
 	if err != nil {
 		http.Error(w, "failed to create authorization code", http.StatusInternalServerError)
 		return
@@ -124,6 +169,29 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, redirect, http.StatusFound) // #nosec G710 -- ResolveClient validates the registered OAuth redirect URI.
+}
+
+func (s *Server) checkMCPConsentSSO(w http.ResponseWriter, r *http.Request, account *models.Account, member *models.User) bool {
+	session, err := authentication.AccountSessionFromRequest(r, s.jwt)
+	if err != nil || session.AccountID != account.ID.String() {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	required, err := s.sso.CheckOrganizationAccess(r.Context(), member, enterprise.SSOAccessSession{
+		AccountID: account.ID,
+		SSO:       session.SSO,
+	})
+	if err != nil {
+		log.WithError(err).Error("failed to check SSO for MCP consent")
+		http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
+		return false
+	}
+	if required != nil {
+		w.Header().Set("X-SuperPlane-SSO-Start", required.StartURL)
+		http.Error(w, "This organization requires SSO. Sign in through the organization and try again.", http.StatusUnauthorized)
+		return false
+	}
+	return true
 }
 
 func consentClientName(client *mcpserver.Client) string {
@@ -177,7 +245,7 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		})
-		if txErr != nil && oauthErr == nil {
+		if txErr != nil {
 			writeOAuthError(w, &mcpserver.OAuthError{Code: "server_error", Description: "failed to exchange code", Status: http.StatusInternalServerError})
 			return
 		}
@@ -191,7 +259,7 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		})
-		if txErr != nil && oauthErr == nil {
+		if txErr != nil {
 			writeOAuthError(w, &mcpserver.OAuthError{Code: "server_error", Description: "failed to refresh token", Status: http.StatusInternalServerError})
 			return
 		}
@@ -205,13 +273,14 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	access, err := mcpserver.MintAccessToken(s.jwt, mcpserver.AccessClaims{
-		UserID:     issue.UserID,
-		OrgID:      issue.OrgID,
-		FactoryID:  issue.FactoryID,
-		FactoryIDs: issue.FactoryIDs,
-		ClientID:   issue.ClientID,
-		Resource:   issue.Resource,
-		Scopes:     issue.Scopes,
+		PasswordVersion: issue.PasswordVersion,
+		UserID:          issue.UserID,
+		OrgID:           issue.OrgID,
+		FactoryID:       issue.FactoryID,
+		FactoryIDs:      issue.FactoryIDs,
+		ClientID:        issue.ClientID,
+		Resource:        issue.Resource,
+		Scopes:          issue.Scopes,
 	}, mcpserver.AccessTokenTTL)
 	if err != nil {
 		writeOAuthError(w, &mcpserver.OAuthError{Code: "server_error", Description: "failed to mint access token", Status: http.StatusInternalServerError})
@@ -264,7 +333,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		"organization_id": claims.OrgID.String(),
 		"object":          "mcp",
 	})
-	if mcpserver.UserAccountBlocked(database.DB(r.Context()), claims.UserID) {
+	if mcpserver.UserAccountBlocked(database.DB(r.Context()), claims.UserID) || !mcpserver.AccessPasswordIsFresh(database.DB(r.Context()), claims) {
 		w.Header().Set("WWW-Authenticate", mcpserver.WWWAuthenticate(origin))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return

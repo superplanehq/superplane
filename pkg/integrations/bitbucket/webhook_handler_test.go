@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
@@ -225,4 +226,37 @@ func Test__BitbucketWebhookHandler__WorkspaceRepositories(t *testing.T) {
 		assert.Equal(t, "partner/web", stored.RepositoryFullNameFor("repo-web"))
 		assert.Equal(t, "acme/api", stored.RepositoryFullNameFor("{repo-api}"))
 	})
+}
+
+func TestBitbucketConfigurationSubscriptionChecksInstallationAndRepository(t *testing.T) {
+	bitbucketapp.SetSystemTokenSource(func(string) (string, time.Time, error) { return "source-token", time.Now().Add(time.Hour), nil })
+	t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
+	for _, tc := range []struct {
+		name, installation, repository string
+		available                      bool
+	}{
+		{"selected repository", "source-installation", "selected-repository", true},
+		{"different repository", "source-installation", "another-repository", false},
+		{"different installation", "other-installation", "selected-repository", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			integration := &contexts.IntegrationContext{Metadata: map[string]any{"authType": AuthTypeForgeApp, "forgeInstallationId": tc.installation, "workspace": map[string]any{"slug": "acme"}}}
+			httpContext := &contexts.HTTPContext{Responses: []*http.Response{{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"uuid":"{` + tc.repository + `}","full_name":"acme/config"}`))}}}
+			webhook := &contexts.WebhookContext{Configuration: models.FactoryConfigurationSyncWebhookConfiguration{Type: models.WebhookTypeFactoryConfigurationSync, Provider: models.ProviderBitbucket, InstallationExternalID: "source-installation", RepositoryExternalID: "selected-repository", Repository: "acme/config"}}
+			handler := &BitbucketWebhookHandler{}
+			ctx := core.WebhookHandlerContext{Integration: integration, HTTP: httpContext, Webhook: webhook}
+			metadata, err := handler.Setup(ctx)
+			if !tc.available {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			subscription := metadata.(*BitbucketWebhook)
+			require.Equal(t, "{selected-repository}", subscription.RepositoryUUID)
+			require.Len(t, httpContext.Requests, 1)
+			require.Equal(t, http.MethodGet, httpContext.Requests[0].Method, "Forge must use a local subscription")
+			require.NoError(t, handler.Cleanup(ctx))
+			require.Len(t, httpContext.Requests, 1, "disabling a local subscription needs no remote mutation")
+		})
+	}
 }

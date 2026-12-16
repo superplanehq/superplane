@@ -37,11 +37,6 @@ func PublishFactoryWorkOrderUpdated(factoryID, orderID, reason string) error {
 	return NewFactoryWorkOrderUpdatedMessage(factoryID, orderID, reason).Publish()
 }
 
-// PublishFactoryCodexConnectionUpdated contains no personal account data.
-func PublishFactoryCodexConnectionUpdated(factoryID string) error {
-	return PublishFactoryWorkOrderUpdated(factoryID, "", "codex_connection")
-}
-
 // PublishCodexConnectionChanges runs after commit. Login completion can change
 // eligibility and catalogs even when it does not change a task's state.
 func PublishCodexConnectionChanges(db *gorm.DB, previous []models.FactoryCodexConnection) {
@@ -68,12 +63,21 @@ func PublishCodexConnectionChanges(db *gorm.DB, previous []models.FactoryCodexCo
 
 // PublishOrganizationCodexConnectionUpdated carries no personal account details.
 func PublishOrganizationCodexConnectionUpdated(db *gorm.DB, organizationID uuid.UUID) error {
+	return publishOrganizationSubscriptionUpdated(db, organizationID, "codex_connection")
+}
+
+// PublishOrganizationClaudeConnectionUpdated invalidates member, usage and model views.
+func PublishOrganizationClaudeConnectionUpdated(db *gorm.DB, organizationID uuid.UUID) error {
+	return publishOrganizationSubscriptionUpdated(db, organizationID, "claude_connection")
+}
+
+func publishOrganizationSubscriptionUpdated(db *gorm.DB, organizationID uuid.UUID, reason string) error {
 	factories, err := models.ListFactories(db, organizationID)
 	if err != nil {
 		return err
 	}
 	for _, factory := range factories {
-		if err := PublishFactoryCodexConnectionUpdated(factory.ID.String()); err != nil {
+		if err := PublishFactoryWorkOrderUpdated(factory.ID.String(), "", reason); err != nil {
 			return err
 		}
 	}

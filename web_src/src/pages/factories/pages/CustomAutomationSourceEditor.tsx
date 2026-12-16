@@ -1,14 +1,18 @@
+import { ClaudeSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
+import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
+import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { useId, useState } from "react";
+import { useContext, useEffect, useId, useState } from "react";
 import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEditorAgent";
 import { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import {
-  customAutomationRunContext,
-  customAutomationTriggersForRun,
+  RUN_LIMIT_ERROR,
+  validAutomationRunLimit,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
 } from "../lib/customAutomation";
@@ -44,11 +48,16 @@ export function CustomAutomationSourceEditor({
   onDelete?: () => void;
   onClose: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const yamlId = useId();
   const definition = model.definition;
   const live = useFactoryCustomAutomation(organizationId, factoryId, automationId);
-  const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
+  const membershipWarning = live.data?.settings?.triggers?.find(
+    (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
+  )?.orgMembershipWarning;
+  const access = useContext(ClaudeSubscriptionAccessContext);
+  const { agent, customProvider, ready, blockedAccess } = useCustomAutomationEditorAgent(
     organizationId,
     factory?.onboarding,
     automationId,
@@ -56,18 +65,20 @@ export function CustomAutomationSourceEditor({
   );
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
+  const hosted = useAutomationHostedModels(model, agent);
 
-  const isHosted = agent?.component === "runnerSuperPlane";
-  const { data: hostedModels } = useSelectableLLMModels(organizationId, {
-    factoryId,
-    sources: ["hosted"],
-    enabled: isHosted && !model.isYamlOpen,
-  });
-  const hosted = isHosted ? { models: hostedModels ?? [], savedKey: agent.model } : undefined;
+  const needsClaude = usesClaudeCredentials(definition?.agent, Boolean(blockedAccess));
+  if (needsClaude && access.message) return <p role="status">{access.message}</p>;
+  const unavailableSource = needsClaude && access.enabled === false ? MODEL_SOURCE_UNAVAILABLE : undefined;
 
   const save = () => {
+    if (unavailableSource) return;
     if (definition?.triggers.length === 0) {
       setSaveError("Add at least one trigger.");
+      return;
+    }
+    if (definition?.max_simultaneous_runs !== undefined && !validAutomationRunLimit(definition.max_simultaneous_runs)) {
+      setSaveError(RUN_LIMIT_ERROR);
       return;
     }
     setSaveError("");
@@ -83,17 +94,18 @@ export function CustomAutomationSourceEditor({
             id={yamlId}
             value={model.source}
             onChange={(event) => {
+              if (configurationReadOnly) return;
               setFormTriggers(undefined);
               setSaveError("");
               model.editYaml(event.target.value);
             }}
-            readOnly={saving || deleting}
+            readOnly={configurationReadOnly || saving || deleting}
             spellCheck={false}
             data-global-shortcuts="ignore"
             className="min-h-0 flex-1 resize-none font-mono"
           />
         </div>
-        <CustomAutomationSetupFooter {...form} error={saveError || error || model.problem} />
+        <CustomAutomationSetupFooter {...form} error={unavailableSource || saveError || error || model.problem} />
       </>
     );
   }
@@ -101,35 +113,66 @@ export function CustomAutomationSourceEditor({
   const visual = automationDefinitionCanvas(definition, agent, customProvider, hosted);
   const triggers = formTriggers ?? visual.triggers;
 
-  const editTriggers = (next: CustomAutomationTrigger[], selected?: boolean) => {
-    // Keep hidden triggers in the form draft when switching between task and column runs.
+  const editTriggers = (next: CustomAutomationTrigger[]) => {
     setFormTriggers(next);
-    const runsOnTask = customAutomationRunContext(stage, next, selected);
-    const active = customAutomationTriggersForRun(next, runsOnTask);
-    model.editCanvas({
-      run_context: runsOnTask === undefined ? undefined : runsOnTask ? "task" : "workspace",
-      triggers: automationDefinitionTriggers(active, stage),
-    });
+    const original = new Map(triggers.map((trigger, index) => [trigger.id, definition.triggers[index]!]));
+    model.editCanvas({ triggers: automationDefinitionTriggers(next, stage, original) });
   };
   return (
     <CustomAutomationSetupForm
       {...form}
       {...visual}
-      triggers={triggers}
+      triggers={triggers.map((trigger) =>
+        trigger.mode === "pr_opened" ? { ...trigger, orgMembershipWarning: membershipWarning } : trigger,
+      )}
       showModel={ready}
       organizationId={organizationId}
       factoryId={factoryId}
       factoryKey={routeSegment}
       columnKey={stage}
       asCode
-      error={saveError || error}
+      integrationSettings={
+        <AutomationIntegrationSettings
+          organizationId={organizationId}
+          value={definition.integrations}
+          onChange={(integrations) => model.editCanvas({ integrations })}
+        />
+      }
+      error={unavailableSource || saveError || error}
       onNameChange={(name) => model.editCanvas({ name })}
       onIconChange={(icon) => model.editCanvas({ icon })}
-      onTriggersChange={(next) => editTriggers(next, visual.runsOnTask)}
-      onRunsOnTaskChange={(runsOnTask) => editTriggers(triggers, runsOnTask)}
+      onTriggersChange={editTriggers}
       onDraftChange={(next) => model.editCanvas(settingsEdit(visual.draft, next, definition, hosted))}
     />
   );
+}
+
+function usesClaudeCredentials(agent: AutomationDefinition["agent"], inherited: boolean) {
+  if (!agent?.credentials) return inherited;
+  return agent.harness === "claude-code" && agent.credentials.source === "subscription";
+}
+
+function useAutomationHostedModels(
+  model: ReturnType<typeof useCustomAutomationSourceDraft>,
+  agent: ReturnType<typeof useCustomAutomationEditorAgent>["agent"],
+): AutomationHostedModels {
+  const { organizationId, factoryId } = useFactoriesLayout();
+  const definition = model.definition;
+  const isHosted = agent?.component === "runnerSuperPlane";
+  const modelSource = isHosted ? "hosted" : agent?.credentialSource === "subscription" ? "subscription" : "byok";
+  const { data: hostedModels } = useSelectableLLMModels(organizationId, {
+    factoryId,
+    sources: [modelSource],
+    enabled: !!agent?.component && !model.isYamlOpen,
+  });
+  const hosted = { models: hostedModels ?? [], savedKey: agent?.model };
+  const portableModel = hostedModelForYaml(definition?.agent?.model, hosted);
+  useEffect(() => {
+    if (model.isYamlOpen || !hostedModels || !definition?.agent?.model || portableModel === definition.agent.model)
+      return;
+    model.editCanvas({ agent: { ...definition.agent, model: portableModel } });
+  }, [model, definition, hostedModels, portableModel]);
+  return hosted;
 }
 
 function settingsEdit(
@@ -142,6 +185,13 @@ function settingsEdit(
   const after = next.components[0]?.configuration;
   if (!before || !after) return {};
   const patch: Partial<AutomationDefinition> = {};
+  const limit = next.components[0]?.concurrency.max;
+  if (limit !== previous.components[0]?.concurrency.max) {
+    patch.max_simultaneous_runs = limit ? Number(limit) : undefined;
+  }
+  if (after.machineType !== before.machineType && typeof after.machineType === "string") {
+    patch.fleet = after.machineType;
+  }
   const agent = { ...definition.agent };
   let agentChanged = false;
   if (after.steps !== before.steps && Array.isArray(after.steps)) {

@@ -79,6 +79,14 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/app/build/superplane"]
           envFrom:
+            {{- if .Values.bitbucketApp.secretName }}
+            - secretRef:
+                name: {{ .Values.bitbucketApp.secretName }}
+            {{- end }}
+            {{- if .Values.githubApp.secretName }}
+            - secretRef:
+                name: {{ .Values.githubApp.secretName }}
+            {{- end }}
             - configMapRef:
                 name: {{ .Values.domain.configMapName }}
             - secretRef:
@@ -186,6 +194,8 @@ spec:
               value: {{ ternary "yes" "no" .Values.installation.beaconEnabled | quote }}
             - name: SUPERPLANE_INSTALLATION_TYPE
               value: {{ .Values.installation.type | quote }}
+            - name: SUPERPLANE_SELF_HOSTED
+              value: "yes"
             - name: SUPERPLANE_VERSION
               value: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
             {{- include "superplane.billingEnabledEnv" . | nindent 12 }}

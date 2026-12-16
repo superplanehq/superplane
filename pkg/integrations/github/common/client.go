@@ -116,6 +116,10 @@ func (c *Client) GetRepository(ctx context.Context, repository string) (*github.
 	return c.underlying.Repositories.Get(ctx, owner, name)
 }
 
+func (c *Client) GetOrganizationMembership(ctx context.Context, organization, login string) (*github.Membership, *github.Response, error) {
+	return c.underlying.Organizations.GetOrgMembership(ctx, login, organization)
+}
+
 // ownerAndName accepts either "repo" (scoped to the integration owner) or
 // "owner/repo". Claude components need the latter; GitHub components historically
 // stored the short name.
@@ -326,6 +330,12 @@ func (c *Client) ListReviews(ctx context.Context, repository string, pullNumber 
 	}
 }
 
+func (c *Client) GetReview(ctx context.Context, repository string, pullNumber int, reviewID int64) (*github.PullRequestReview, error) {
+	owner, name := c.ownerAndName(repository)
+	review, _, err := c.underlying.PullRequests.GetReview(ctx, owner, name, pullNumber, reviewID)
+	return review, err
+}
+
 func (c *Client) ListPullRequestComments(ctx context.Context, repository string, pullNumber int) ([]*github.PullRequestComment, error) {
 	owner, name := c.ownerAndName(repository)
 	opts := &github.PullRequestListCommentsOptions{
@@ -508,6 +518,19 @@ func (c *Client) GetRepositoryPermissionLevel(ctx context.Context, repository st
 	}
 
 	return permission, response, err
+}
+
+// RepositoryPermissionAllowsTriage excludes read-only access on public repositories.
+func RepositoryPermissionAllowsTriage(permission *github.RepositoryPermissionLevel) bool {
+	switch permission.GetPermission() {
+	case "triage", "write", "maintain", "admin":
+		return true
+	case "read":
+		// GitHub maps the triage role to the legacy read permission.
+		return permission.GetRoleName() == "triage"
+	default:
+		return false
+	}
 }
 
 func (c *Client) CancelWorkflowRun(repository string, workflowRunID int64) (*github.Response, error) {

@@ -33,7 +33,6 @@ type configurationFixture struct {
 func newConfigurationFixture(t *testing.T) configurationFixture {
 	t.Helper()
 	r, factory := resetTestFactory(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 	support.CompleteFactoryOnboarding(t, factory)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
 	agentID := ""
@@ -153,6 +152,8 @@ func TestFactoryConfigurationRoundTrip(t *testing.T) {
 	require.Equal(t, count, configurationRevisionCount(t, f.canvas))
 	require.Equal(t, resources, configurationResourceCounts(t))
 
+	// The first settings write records that this legacy agent inherits its model.
+	findIntakeNode(before.Nodes, implementationAgentNodeID).Configuration[models.AutomationRequestedModelKey] = ""
 	for _, instructions := range []string{"Follow AGENTS.md.", ""} {
 		bundle.Files[0].Content = strings.ReplaceAll(bundle.Files[0].Content, "additional_instructions: Original instructions", "additional_instructions: \""+instructions+"\"")
 		if instructions == "" {
@@ -319,7 +320,7 @@ func TestFactoryConfigurationGuardsDoNotWrite(t *testing.T) {
 			count := configurationRevisionCount(t, f.canvas)
 			switch guard {
 			case "disabled":
-				require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureFactoryAsCode))
+				require.NoError(t, models.DisableExperimentalFeature(f.r.Organization.ID, features.FeatureFactories))
 			case "permission revoked":
 				f.ctx = authentication.SetUserIdInMetadata(t.Context(), uuid.NewString())
 			case "missing binding":
@@ -410,9 +411,7 @@ func TestFactoryConfigurationRejectsAnotherEnabledOrganizationWithoutWrites(t *t
 	plan := f.plan(t, desired)
 	require.Empty(t, plan.Diagnostics)
 	other := support.CreateOrganization(t, f.r, f.r.User)
-	for _, feature := range []string{features.FeatureFactories, features.FeatureFactoryAsCode} {
-		require.NoError(t, models.EnableExperimentalFeature(other.ID, feature))
-	}
+	require.NoError(t, models.EnableExperimentalFeature(other.ID, features.FeatureFactories))
 	before := configurationResourceCounts(t)
 	_, err := ExportFactoryConfiguration(f.ctx, other.ID.String(), &pb.ExportFactoryConfigurationRequest{
 		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),

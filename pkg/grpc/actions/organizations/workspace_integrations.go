@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -33,6 +34,9 @@ func integrationUsageForWorkspace(tx *gorm.DB, registry *registry.Registry, fact
 		byName[integration.InstallationName] = integration.ID
 	}
 	for _, node := range nodes {
+		for _, binding := range runner.NodeIntegrationBindings(node.Metadata.Data()) {
+			usage.integrationIDs[binding.ID] = true
+		}
 		if node.AppInstallationID != nil {
 			usage.integrationIDs[*node.AppInstallationID] = true
 		}

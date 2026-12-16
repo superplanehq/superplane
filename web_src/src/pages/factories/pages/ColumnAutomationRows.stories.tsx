@@ -14,7 +14,6 @@ import { ColumnAutomationRows } from "./ColumnAutomationRows";
 import { AutomationRowContext } from "./AutomationRowContext";
 import { Button } from "@/components/ui/button";
 import { useColumnAutomationCollapsePreference } from "@/hooks/useColumnAutomationCollapsePreference";
-import { ColumnAutomationToggle } from "./ColumnAutomationDisclosure";
 import { columnAutomationRowsSubheader } from "./columnAutomationRowsSubheader";
 import { lineBoardColumnLaneClassName } from "./lineBoardColumnColors";
 
@@ -181,7 +180,7 @@ export const EditStages: Story = {
                     setPending(true);
                     setStatus("Automation run requested.");
                   }}
-                  runPending={pending}
+                  isRunPending={() => pending}
                 />
               </section>
             ))}
@@ -244,8 +243,7 @@ export const ScheduleControls: Story = {
             setPending(true);
             setStatus("Automation run requested.");
           }}
-          runPending={pending}
-          runningAutomationId={pending ? automation.canvasId : undefined}
+          isRunPending={(id) => pending && id === automation.canvasId}
         />
         {status ? (
           <p role="status" className="text-sm">
@@ -260,7 +258,7 @@ export const ScheduleControls: Story = {
 function Board() {
   return (
     <div className="h-[280px]">
-      <WorkOrderKanbanBoard testId="automation-rows-settings">
+      <WorkOrderKanbanBoard testId="automation-rows-settings" surface="stages">
         <Lane
           title="Backlog"
           colorId="lime"
@@ -320,7 +318,6 @@ function Lane({
       className={colorId ? undefined : "bg-muted"}
       actions={
         <div className="flex shrink-0 items-center gap-0.5">
-          {automations.length ? <ColumnAutomationToggle title={title} disclosure={disclosure} /> : null}
           {showAdd ? (
             <span className="flex size-6 items-center justify-center rounded-md text-muted-foreground">
               <Plus className="size-3.5" aria-hidden />
@@ -333,6 +330,7 @@ function Lane({
       }
       subheaderOwnSpacing
       subheader={columnAutomationRowsSubheader({
+        stageKey: title,
         title,
         automations,
         disclosure,

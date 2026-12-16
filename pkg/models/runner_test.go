@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -50,11 +49,32 @@ func TestOrganizationRunnerFleetIsNotListedAsInstallationFleet(t *testing.T) {
 	assert.Empty(t, list)
 }
 
+func TestOrganizationRunnerFleetReservesInstallationPrefixes(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	organization, err := models.CreateOrganization("Fleet Prefix Organization", "")
+	require.NoError(t, err)
+	db := database.DB(t.Context())
+
+	for _, slug := range []string{"e1-medium-amd64", "e99-custom", "g2-gpu", "a0-builds", "a01-builds", "v1-builds", " E1-builds "} {
+		t.Run(slug, func(t *testing.T) {
+			fleet := newOrganizationTestRunnerFleet(organization.ID, slug)
+			require.ErrorIs(t, fleet.Create(db), models.ErrRunnerFleetIDReserved)
+		})
+	}
+
+	for _, slug := range []string{"builds", "team1-builds", "ee1-builds", "builds-e1-amd64", "e1", "e1x-builds", "superplane-builds", "sp-builds", "K1-builds"} {
+		t.Run(slug, func(t *testing.T) {
+			fleet := newOrganizationTestRunnerFleet(organization.ID, slug)
+			require.NoError(t, fleet.Create(db))
+		})
+	}
+}
+
 func TestEnabledRunnerFleetsForOrganization(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	firstOrganization, err := models.CreateOrganization("First Visible Fleet Organization", "")
 	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(firstOrganization.ID, features.FeatureOrganizationRunners))
+	require.NoError(t, support.SetRunnerAccess(database.DB(t.Context()), firstOrganization.ID, true))
 	secondOrganization, err := models.CreateOrganization("Second Visible Fleet Organization", "")
 	require.NoError(t, err)
 	db := database.DB(t.Context())
@@ -102,9 +122,9 @@ func TestRunnerFleetIDCanBeReusedByDifferentOrganizations(t *testing.T) {
 	require.NoError(t, err)
 	db := database.DB(t.Context())
 
-	firstFleet := newOrganizationTestRunnerFleet(firstOrganization.ID, "s1-hello")
+	firstFleet := newOrganizationTestRunnerFleet(firstOrganization.ID, "shared-amd64")
 	require.NoError(t, firstFleet.Create(db))
-	secondFleet := newOrganizationTestRunnerFleet(secondOrganization.ID, "s1-hello")
+	secondFleet := newOrganizationTestRunnerFleet(secondOrganization.ID, "shared-amd64")
 	require.NoError(t, secondFleet.Create(db))
 	firstScope, err := firstFleet.MetricScope(db)
 	require.NoError(t, err)
@@ -121,10 +141,10 @@ func TestOrganizationRunnerFleetIDCannotConflictWithInstallationFleet(t *testing
 	db := database.DB(t.Context())
 
 	installationFleet := newTestRunnerFleet()
-	installationFleet.Slug = "s1-hello"
+	installationFleet.Slug = "shared-amd64"
 	require.NoError(t, installationFleet.Create(db))
 
-	organizationFleet := newOrganizationTestRunnerFleet(organization.ID, "s1-hello")
+	organizationFleet := newOrganizationTestRunnerFleet(organization.ID, "shared-amd64")
 	assert.ErrorIs(t, organizationFleet.Create(db), models.ErrRunnerFleetIDConflict)
 }
 
@@ -134,11 +154,11 @@ func TestInstallationRunnerFleetIDCannotConflictWithOrganizationFleet(t *testing
 	require.NoError(t, err)
 	db := database.DB(t.Context())
 
-	organizationFleet := newOrganizationTestRunnerFleet(organization.ID, "s1-hello")
+	organizationFleet := newOrganizationTestRunnerFleet(organization.ID, "shared-amd64")
 	require.NoError(t, organizationFleet.Create(db))
 
 	installationFleet := newTestRunnerFleet()
-	installationFleet.Slug = "s1-hello"
+	installationFleet.Slug = "shared-amd64"
 	assert.ErrorIs(t, installationFleet.Create(db), models.ErrRunnerFleetIDConflict)
 }
 

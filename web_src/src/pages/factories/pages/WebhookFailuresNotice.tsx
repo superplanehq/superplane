@@ -7,6 +7,7 @@ import { useConnectedIntegrations, useRetryIntegrationWebhooks } from "@/hooks/u
 import { githubHostFromIntegration, githubRepoWebUrl } from "@/lib/githubHost";
 import { integrationDetailPath } from "@/lib/integrationSettingsPaths";
 import { webhookSetupInProgress } from "@/lib/webhookSetup";
+import { WorkspaceWarning } from "../components/WorkspaceWarning";
 
 import {
   groupWebhookFailuresByRepository,
@@ -81,14 +82,10 @@ function ConnectionWebhookFailures({
   );
 
   return (
-    <div
-      role="alert"
+    <WorkspaceWarning
+      title={setupInProgress ? "Retrying webhook setup" : "Webhook setup failed"}
       aria-label={connectionLabel}
-      className="rounded-lg border border-amber-300 bg-background p-4 dark:border-amber-700"
     >
-      <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-foreground">
-        {setupInProgress ? "Retrying webhook setup" : "Webhook setup failed"}
-      </h2>
       <h3 className="mt-2 break-words text-sm font-medium text-foreground">{connectionLabel}</h3>
       <p className="mt-1 text-sm text-muted-foreground">
         {hasLimitError
@@ -133,7 +130,7 @@ function ConnectionWebhookFailures({
           SuperPlane could not retry all webhooks. Try again.
         </p>
       ) : null}
-    </div>
+    </WorkspaceWarning>
   );
 }
 

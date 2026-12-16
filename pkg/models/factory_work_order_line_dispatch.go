@@ -119,6 +119,8 @@ func (l *FactoryWorkOrderLineDispatch) FirstStepIndexForStage(key string) (int, 
 type FactoryLineStartOptions struct {
 	Model         string
 	ThinkingLevel string
+	// ValidatePlan checks the steps and effective choices before a retry changes any dispatch.
+	ValidatePlan func(steps []FactoryLineStep, startIndex int, model, thinkingLevel string, saved bool) error
 }
 
 func (FactoryWorkOrderLineDispatch) TableName() string {
@@ -470,6 +472,20 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 		UpdatedAt: &now,
 	}
 
+	stageKey, stageName := step.StageKey, step.StageName
+	if stageKey == "" {
+		stageKey = fmt.Sprintf("phase-%d", stepIndex)
+	}
+	if stage, ok := l.StageByKey(stageKey); ok {
+		stageName = stage.Name
+		if display, ok := l.StageByKey(stage.AgentDisplayKey); ok {
+			stageKey, stageName = display.Key, display.Name
+		}
+	}
+	if err := run.SetFactoryStage(tx, l.FactoryID, l.LineID, l.WorkOrderID, stageKey, stageName); err != nil {
+		return nil, err
+	}
+
 	if err := tx.Create(run).Error; err != nil {
 		return nil, err
 	}
@@ -683,16 +699,25 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 	// The order never ran this line, so there is no history to keep. A
 	// traversal on another line is still the one active traversal of the
 	// order, so it must end before the new one opens.
+	var options FactoryLineStartOptions
+	if len(startOptions) > 0 {
+		options = startOptions[0]
+	}
 	target := pickDispatchForStepRetry(onLine, stepIndex)
 	if target == nil {
-		var options FactoryLineStartOptions
-		if len(startOptions) > 0 {
-			options = startOptions[0]
+		steps, err := line.ExecutionPlan(tx)
+		if err != nil {
+			return nil, nil, err
 		}
-		if stepIndex >= len(line.Steps) {
+		if stepIndex >= len(steps) {
 			return nil, nil, ErrFactoryLineStepOutOfRange
 		}
-		for _, step := range line.Steps[stepIndex:] {
+		if options.ValidatePlan != nil {
+			if err := options.ValidatePlan(steps, stepIndex, options.Model, options.ThinkingLevel, false); err != nil {
+				return nil, nil, err
+			}
+		}
+		for _, step := range steps[stepIndex:] {
 			if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, options.Model); err != nil {
 				return nil, nil, err
 			}
@@ -709,7 +734,6 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 
 		return result, append(abandoned, lineStepExecutionResults(result)...), nil
 	}
-	options := FactoryLineStartOptions{Model: target.Model, ThinkingLevel: target.ThinkingLevel}
 	if stepIndex >= len(target.Steps) {
 		return nil, nil, ErrFactoryLineStepOutOfRange
 	}
@@ -725,8 +749,13 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 	if parallelStage && enteringStage {
 		startIndex, _ = target.StageStepRange(stepIndex)
 	}
+	if options.ValidatePlan != nil {
+		if err := options.ValidatePlan(target.Steps, startIndex, target.Model, target.ThinkingLevel, true); err != nil {
+			return nil, nil, err
+		}
+	}
 	for _, step := range target.Steps[startIndex:] {
-		if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, options.Model); err != nil {
+		if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, target.Model); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -916,16 +945,20 @@ func (o *FactoryWorkOrder) HasLineDispatch(tx *gorm.DB) (bool, error) {
 
 func (o *FactoryWorkOrder) FindActiveLineDispatch(tx *gorm.DB) (*FactoryWorkOrderLineDispatch, error) {
 	var dispatch FactoryWorkOrderLineDispatch
-	err := tx.
-		Where("work_order_id = ?", o.ID).
-		Where("state = ?", FactoryWorkOrderLineDispatchStateActive).
-		First(&dispatch).
-		Error
+	err := o.activeLineDispatchQuery(tx).First(&dispatch).Error
 	if err != nil {
 		return nil, err
 	}
 
 	return &dispatch, nil
+}
+
+// TryLockActiveLineDispatch locks the active traversal without waiting.
+func (o *FactoryWorkOrder) TryLockActiveLineDispatch(tx *gorm.DB) error {
+	var dispatch FactoryWorkOrderLineDispatch
+	return o.activeLineDispatchQuery(tx).
+		Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+		First(&dispatch).Error
 }
 
 // StartCustomStageAutomation admits required work on the captured traversal.
@@ -995,6 +1028,10 @@ func (o *FactoryWorkOrder) ensureNoActiveLineDispatch(tx *gorm.DB) error {
 		return nil
 	}
 	return err
+}
+
+func (o *FactoryWorkOrder) activeLineDispatchQuery(tx *gorm.DB) *gorm.DB {
+	return tx.Where("work_order_id = ?", o.ID).Where("state = ?", FactoryWorkOrderLineDispatchStateActive)
 }
 
 func FindWorkOrderLineDispatch(tx *gorm.DB, id uuid.UUID) (*FactoryWorkOrderLineDispatch, error) {

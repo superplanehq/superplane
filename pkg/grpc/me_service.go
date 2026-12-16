@@ -23,6 +23,8 @@ type MeService struct {
 	encryptor          crypto.Encryptor
 	authService        authorization.Authorization
 	installationChecks *me.VCSProviderInstallationChecks
+	cursorLogins       *me.CursorLogins
+	cursorCatalogs     *me.CursorCatalogs
 }
 
 func NewMeService(authService authorization.Authorization, encryptor crypto.Encryptor) *MeService {
@@ -30,7 +32,45 @@ func NewMeService(authService authorization.Authorization, encryptor crypto.Encr
 		encryptor:          encryptor,
 		authService:        authService,
 		installationChecks: me.NewVCSProviderInstallationChecks(vcsProviderInstallationCheckInterval),
+		cursorLogins:       me.NewCursorLogins(),
+		cursorCatalogs:     me.NewCursorCatalogs(nil, encryptor),
 	}
+}
+
+func (s *MeService) RefreshCursorModels(ctx context.Context, req *pb.RefreshCursorModelsRequest) (*pb.RefreshCursorModelsResponse, error) {
+	return s.cursorCatalogs.Refresh(ctx)
+}
+
+func (s *MeService) DescribeCursorConnection(ctx context.Context, req *pb.DescribeCursorConnectionRequest) (*pb.DescribeCursorConnectionResponse, error) {
+	connection, err := s.cursorLogins.Describe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.DescribeCursorConnectionResponse{Connection: connection}, nil
+}
+
+func (s *MeService) StartCursorConnection(ctx context.Context, req *pb.StartCursorConnectionRequest) (*pb.StartCursorConnectionResponse, error) {
+	connection, err := s.cursorLogins.Start(ctx, s.encryptor)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.StartCursorConnectionResponse{Connection: connection}, nil
+}
+
+func (s *MeService) CancelCursorConnection(ctx context.Context, req *pb.CancelCursorConnectionRequest) (*pb.CancelCursorConnectionResponse, error) {
+	connection, err := s.cursorLogins.Cancel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.CancelCursorConnectionResponse{Connection: connection}, nil
+}
+
+func (s *MeService) DisconnectCursorConnection(ctx context.Context, req *pb.DisconnectCursorConnectionRequest) (*pb.DisconnectCursorConnectionResponse, error) {
+	connection, err := s.cursorLogins.Disconnect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.DisconnectCursorConnectionResponse{Connection: connection}, nil
 }
 
 func (s *MeService) Me(ctx context.Context, req *pb.MeRequest) (*pb.MeResponse, error) {
@@ -149,4 +189,24 @@ func (s *MeService) DisconnectCodexConnection(ctx context.Context, req *pb.Disco
 		return nil, err
 	}
 	return &pb.DisconnectCodexConnectionResponse{Connection: result.Connection}, nil
+}
+
+func (s *MeService) DescribeClaudeConnection(ctx context.Context, req *pb.DescribeClaudeConnectionRequest) (*pb.DescribeClaudeConnectionResponse, error) {
+	return me.DescribeClaudeConnection(ctx, s.encryptor)
+}
+
+func (s *MeService) StartClaudeConnection(ctx context.Context, req *pb.StartClaudeConnectionRequest) (*pb.StartClaudeConnectionResponse, error) {
+	return me.StartClaudeConnection(ctx, s.encryptor, req.GetRefreshCatalog())
+}
+
+func (s *MeService) SubmitClaudeConnectionCode(ctx context.Context, req *pb.SubmitClaudeConnectionCodeRequest) (*pb.SubmitClaudeConnectionCodeResponse, error) {
+	return me.SubmitClaudeConnectionCode(ctx, s.encryptor, req.GetCode())
+}
+
+func (s *MeService) CancelClaudeConnection(ctx context.Context, req *pb.CancelClaudeConnectionRequest) (*pb.CancelClaudeConnectionResponse, error) {
+	return me.CancelClaudeConnection(ctx, s.encryptor)
+}
+
+func (s *MeService) DisconnectClaudeConnection(ctx context.Context, req *pb.DisconnectClaudeConnectionRequest) (*pb.DisconnectClaudeConnectionResponse, error) {
+	return me.DisconnectClaudeConnection(ctx, s.encryptor)
 }

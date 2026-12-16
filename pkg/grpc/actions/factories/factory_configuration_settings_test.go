@@ -163,23 +163,14 @@ func TestFactoryConfigurationResetKeepsReboundIntakeTrigger(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			f := configurationCatalogFixture(t)
 			templateID := intakeTemplateID(source)
-			automation := configurationCatalogEntry(t, f, templateID)
-			bundle := configurationCatalogBundle(t, f, automation, templateID)
-			plan := f.plan(t, bundle)
-			require.Empty(t, plan.Diagnostics)
-			_, err := f.apply(bundle, plan.BaseStateToken)
-			require.NoError(t, err)
+			automation, _ := configurationCatalogInstalledIntake(t, f, templateID)
+			bundle := f.export(t)
 			canvas, err := models.FindCanvasByName(database.DB(t.Context()), f.factory.OrganizationID, &f.factory.ID, automation.Name)
 			require.NoError(t, err)
 			binding := *automation.Binding
-			if source == models.FactoryIntakeSourceDatadog {
-				binding.IntegrationID = createReadyOnboardingIntegration(t, f.r.Organization.ID, "datadog")
-				configureConfigurationCatalogIntegration(t, f, binding.IntegrationID, "datadog")
-			} else {
-				binding.ResourceID = "second"
-			}
+			binding.ResourceID = "second"
 			configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(candidate *factoryConfigurationAutomation) { candidate.Binding = &binding })
-			plan = f.plan(t, bundle)
+			plan := f.plan(t, bundle)
 			require.Empty(t, plan.Diagnostics)
 			_, err = f.apply(bundle, plan.BaseStateToken)
 			require.NoError(t, err)

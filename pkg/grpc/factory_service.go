@@ -3,9 +3,11 @@ package grpc
 import (
 	"context"
 
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	actions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/registry"
 )
@@ -39,6 +41,31 @@ func NewFactoryService(
 func (s *FactoryService) ListFactories(ctx context.Context, req *pb.ListFactoriesRequest) (*pb.ListFactoriesResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ListFactories(ctx, organizationID)
+}
+
+func (s *FactoryService) DescribeFactoryConfigurationSource(ctx context.Context, req *pb.DescribeFactoryConfigurationSourceRequest) (*pb.DescribeFactoryConfigurationSourceResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.DescribeFactoryConfigurationSource(ctx, organizationID, req)
+}
+
+func (s *FactoryService) ListFactoryConfigurationSourceBranches(ctx context.Context, req *pb.ListFactoryConfigurationSourceBranchesRequest) (*pb.ListFactoryConfigurationSourceBranchesResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListFactoryConfigurationSourceBranches(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) ConfigureFactoryConfigurationSource(ctx context.Context, req *pb.ConfigureFactoryConfigurationSourceRequest) (*pb.ConfigureFactoryConfigurationSourceResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ConfigureFactoryConfigurationSource(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) DisableFactoryConfigurationSource(ctx context.Context, req *pb.DisableFactoryConfigurationSourceRequest) (*pb.DisableFactoryConfigurationSourceResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.DisableFactoryConfigurationSource(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) SyncFactoryConfigurationNow(ctx context.Context, req *pb.SyncFactoryConfigurationNowRequest) (*pb.SyncFactoryConfigurationNowResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.SyncFactoryConfigurationNow(ctx, s.intakeDeps, organizationID, req)
 }
 
 func (s *FactoryService) ExportFactoryConfiguration(ctx context.Context, req *pb.ExportFactoryConfigurationRequest) (*pb.ExportFactoryConfigurationResponse, error) {
@@ -89,6 +116,11 @@ func (s *FactoryService) SelectFactoryVCSProviderRepository(ctx context.Context,
 func (s *FactoryService) SwitchFactoryModelSource(ctx context.Context, req *pb.SwitchFactoryModelSourceRequest) (*pb.SwitchFactoryModelSourceResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.SwitchFactoryModelSource(ctx, s.registry, organizationID, req)
+}
+
+func (s *FactoryService) ListFactoryClaudeUsage(ctx context.Context, req *pb.ListFactoryClaudeUsageRequest) (*pb.ListFactoryClaudeUsageResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListFactoryClaudeUsage(ctx, organizationID, req)
 }
 
 func (s *FactoryService) ListFactoryCodexUsage(ctx context.Context, req *pb.ListFactoryCodexUsageRequest) (*pb.ListFactoryCodexUsageResponse, error) {
@@ -460,9 +492,22 @@ func (s *FactoryService) DeleteFactoryAgentResource(ctx context.Context, req *pb
 	return actions.DeleteFactoryAgentResource(ctx, s.intakeDeps, organizationID, req)
 }
 
+type mcpOAuthStartKey struct{}
+
+// WithMCPOAuthStart binds the local gateway call to a validated browser session.
+func WithMCPOAuthStart(ctx context.Context, session authentication.AccountSession, redirectURI, clientMetadataURL string) context.Context {
+	return context.WithValue(ctx, mcpOAuthStartKey{}, actions.MCPOAuthStart{
+		Session: session, RedirectURI: redirectURI, ClientMetadataURL: clientMetadataURL,
+	})
+}
+
 func (s *FactoryService) StartFactoryAgentResourceOAuth(ctx context.Context, req *pb.StartFactoryAgentResourceOAuthRequest) (*pb.StartFactoryAgentResourceOAuthResponse, error) {
+	start, ok := ctx.Value(mcpOAuthStartKey{}).(actions.MCPOAuthStart)
+	if !ok {
+		return nil, grpcerrors.Unauthenticated(nil, "browser session required")
+	}
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.StartFactoryAgentResourceOAuth(ctx, s.intakeDeps, organizationID, req)
+	return actions.StartFactoryAgentResourceOAuth(ctx, s.intakeDeps, organizationID, req, start)
 }
 
 func (s *FactoryService) DisconnectFactoryAgentResourceOAuth(ctx context.Context, req *pb.DisconnectFactoryAgentResourceOAuthRequest) (*pb.DisconnectFactoryAgentResourceOAuthResponse, error) {
@@ -528,4 +573,14 @@ func (s *FactoryService) SearchFactoryPullRequestImportItems(ctx context.Context
 func (s *FactoryService) ImportFactoryPullRequest(ctx context.Context, req *pb.ImportFactoryPullRequestRequest) (*pb.ImportFactoryPullRequestResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ImportFactoryPullRequest(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) ListFactoryStageRunSummaries(ctx context.Context, req *pb.ListFactoryStageRunSummariesRequest) (*pb.ListFactoryStageRunSummariesResponse, error) {
+	return actions.ListFactoryStageRunSummaries(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
+}
+func (s *FactoryService) ListFactoryStageRuns(ctx context.Context, req *pb.ListFactoryStageRunsRequest) (*pb.ListFactoryStageRunsResponse, error) {
+	return actions.ListFactoryStageRuns(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
+}
+func (s *FactoryService) DescribeFactoryStageRun(ctx context.Context, req *pb.DescribeFactoryStageRunRequest) (*pb.DescribeFactoryStageRunResponse, error) {
+	return actions.DescribeFactoryStageRun(ctx, ctx.Value(authorization.OrganizationContextKey).(string), req)
 }

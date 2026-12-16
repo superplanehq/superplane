@@ -32,6 +32,7 @@ export function workOrderCardSource(order: FactoriesWorkOrder): WorkOrderCardSou
       name: source.name,
       iconSrc: source.iconSrc,
       iconAlt: source.iconAlt,
+      ...(source.kind === "automation" && source.ticket ? { ticket: source.ticket } : {}),
     };
   }
   if (source.kind !== "intake") {

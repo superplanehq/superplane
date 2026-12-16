@@ -17,6 +17,7 @@ import (
 	polartest "github.com/superplanehq/superplane/ee/billing/testsupport/polar"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -216,6 +217,14 @@ func Test__DeleteOrganization_TransactionRollback(t *testing.T) {
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
 
 	t.Run("auth service failure rolls back organization soft-deletion", func(t *testing.T) {
+		db := database.DB(t.Context())
+		key, err := models.CreateAPIKey(db, r.Organization.ID, "Rollback test key", nil, r.User, nil, nil)
+		require.NoError(t, err)
+		keyHash := crypto.HashToken(uuid.NewString())
+		require.NoError(t, key.UpdateTokenHash(db, keyHash))
+		personalToken := models.NewUserAPIToken(r.User, "Rollback test token", crypto.HashToken(uuid.NewString()))
+		require.NoError(t, models.CreateUserAPIToken(db, personalToken))
+
 		//
 		// Verify organization exists and is not soft-deleted
 		//
@@ -246,6 +255,12 @@ func Test__DeleteOrganization_TransactionRollback(t *testing.T) {
 		foundOrg, err = models.FindOrganizationByID(r.Organization.ID.String())
 		require.NoError(t, err)
 		assert.False(t, foundOrg.DeletedAt.Valid)
+		retainedKey, err := models.FindActiveUserByTokenHashInTransaction(db, keyHash)
+		require.NoError(t, err)
+		assert.Equal(t, key.ID, retainedKey.ID)
+		retainedToken, err := models.FindUserAPITokenByHash(db, personalToken.TokenHash)
+		require.NoError(t, err)
+		assert.Equal(t, personalToken.ID, retainedToken.ID)
 	})
 }
 

@@ -12,6 +12,10 @@ import (
 // version. Event input and agent-supplied owner IDs cannot authorize intake.
 // An unrelated automation returns gorm.ErrRecordNotFound.
 func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, runID uuid.UUID) (uuid.UUID, error) {
+	return findSubscriptionIntakeOwnerForRun(tx, organizationID, factoryID, runID, "")
+}
+
+func findSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, runID uuid.UUID, provider SubscriptionProvider) (uuid.UUID, error) {
 	run, err := FindUnscopedCanvasRun(tx, runID)
 	if err != nil {
 		return uuid.Nil, err
@@ -42,6 +46,15 @@ func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 		if canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyBacklog || run.NodeID != "schedule" {
 			return uuid.Nil, ErrSubscriptionTaskAssociation
 		}
+		// A source switch publishes a new live version. Queued executions still use
+		// their saved agent, even when the new version uses a different provider.
+		if provider == "" && canvas.LiveVersionID != nil && *canvas.LiveVersionID == run.VersionID {
+			factory, err := FindFactory(tx, organizationID, factoryID)
+			if err != nil {
+				return uuid.Nil, err
+			}
+			provider = factory.SubscriptionProvider()
+		}
 		var schedules, agents, markers int
 		for _, node := range version.Nodes {
 			if metadata, ok := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any); ok {
@@ -53,8 +66,11 @@ func FindSubscriptionIntakeOwnerForRun(tx *gorm.DB, organizationID, factoryID, r
 			if node.ID == "schedule" && node.ComponentName() == "schedule" {
 				schedules++
 			}
-			if node.ID == "scheduled-agent" && node.ComponentName() == "runnerCodex" {
-				agents++
+			if node.ID == "scheduled-agent" {
+				nodeProvider := SubscriptionProviderForRunner(node.ComponentName())
+				if nodeProvider != "" && (provider == "" || nodeProvider == provider) {
+					agents++
+				}
 			}
 		}
 		if schedules != 1 || agents != 1 || markers != 1 {
@@ -92,11 +108,19 @@ func RunUsesSupersededVersion(tx *gorm.DB, runID uuid.UUID) (bool, error) {
 // CreateIntakeWorkOrder preserves a configured active owner after their Codex
 // disconnects. Interactive creation continues to require a connected owner.
 func (f *Factory) CreateIntakeWorkOrder(tx *gorm.DB, title, description string, sourceRunID uuid.UUID, origin *WorkOrderOrigin) (*FactoryWorkOrder, error) {
-	ownerID, err := FindSubscriptionIntakeOwnerForRun(tx, f.OrganizationID, f.ID, sourceRunID)
-	if err != nil {
-		return nil, err
-	}
-	return f.insertWorkOrder(tx, title, description, nil, []uuid.UUID{ownerID}, &sourceRunID, origin, nil)
+	var order *FactoryWorkOrder
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		ownerID, err := f.SubscriptionAssigneeForCreatedTask(tx, sourceRunID, true)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			ownerID, err = FindSubscriptionIntakeOwnerForRun(tx, f.OrganizationID, f.ID, sourceRunID)
+		}
+		if err != nil {
+			return err
+		}
+		order, err = f.insertWorkOrder(tx, title, description, nil, []uuid.UUID{ownerID}, &sourceRunID, origin, nil)
+		return err
+	})
+	return order, err
 }
 
 // ValidateSubscriptionIntakeOwners protects settings saved through the canvas
@@ -108,6 +132,9 @@ func ValidateSubscriptionIntakeOwners(tx *gorm.DB, canvas *Canvas, draft, live *
 	f, err := FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
 	if err != nil || !f.OnboardingConfigValue().CodexSubscription {
 		return err
+	}
+	if f.UsesSubscriptionRoundRobin() {
+		return nil
 	}
 	intake, err := FindFactoryIntakeByCanvasID(tx, canvas.ID)
 	if err != nil && !errors.Is(err, ErrFactoryIntakeNotFound) {
@@ -133,12 +160,12 @@ func ValidateSubscriptionIntakeOwners(tx *gorm.DB, canvas *Canvas, draft, live *
 			return nil
 		}
 	}
-	eligible, err := SubscriptionOwnerEligible(tx, canvas.OrganizationID, *canvas.FactoryID, ownerID)
+	eligible, err := SubscriptionOwnerEligibleFor(tx, f.SubscriptionProvider(), canvas.OrganizationID, *canvas.FactoryID, ownerID)
 	if err != nil {
 		return err
 	}
 	if !eligible {
-		return ErrSubscriptionOwnerInvalid
+		return SubscriptionOwnerInvalidFor(f.SubscriptionProvider())
 	}
 	return nil
 }

@@ -41,6 +41,10 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/app/build/superplane"]
           envFrom:
+            {{- if .Values.githubApp.secretName }}
+            - secretRef:
+                name: {{ .Values.githubApp.secretName }}
+            {{- end }}
             - configMapRef:
                 name: {{ .Values.domain.configMapName }}
             - secretRef:
@@ -118,6 +122,8 @@ spec:
               value: "yes"
             - name: START_VCS_PROVIDER_CATALOG_WORKER
               value: "yes"
+            - name: START_FACTORY_CONFIGURATION_SYNC_WORKER
+              value: {{ ternary "yes" "no" .Values.workers.startFactoryConfigurationSyncWorker | quote }}
             - name: RBAC_MODEL_PATH
               value: /app/rbac/rbac_model.conf
             - name: PUBLIC_API_BASE_PATH

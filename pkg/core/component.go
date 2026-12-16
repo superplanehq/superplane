@@ -55,6 +55,8 @@ type ExecutionContext struct {
 	HostedLLM         HostedLLMContext
 	RunnerTasks       RunnerTaskContext
 	CodexSubscription CodexSubscriptionContext
+	// ClaudeSubscription is nil outside Factory canvases.
+	ClaudeSubscription ClaudeSubscriptionContext
 	// ResolvedEnvironment stays in this execution so startup does not resolve credentials twice.
 	ResolvedEnvironment *ResolvedEnvironment
 	// RunnerEnvironment is prepared by the trusted owner, never decoded from component configuration.
@@ -72,6 +74,16 @@ type CodexSubscriptionLease struct {
 // CodexSubscriptionContext reserves the factory ChatGPT connection before a task is created.
 type CodexSubscriptionContext interface {
 	Reserve(taskID uuid.UUID, model string) (CodexSubscriptionLease, error)
+}
+
+type ClaudeSubscriptionLease struct {
+	ConnectionID      uuid.UUID
+	CredentialVersion int64
+}
+
+// ClaudeSubscriptionContext reserves the run owner's connection for a task.
+type ClaudeSubscriptionContext interface {
+	Reserve(taskID uuid.UUID, model string) (ClaudeSubscriptionLease, error)
 }
 
 type AppExecutionContext interface {

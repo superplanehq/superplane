@@ -12,12 +12,14 @@ import { useOrganization } from "../../../hooks/useOrganizationData";
 import { useAccount } from "../../../contexts/useAccount";
 import { useParams } from "react-router";
 import { Members } from "./Members";
+import { SsoSettingsScreen } from "@/pages/factories/pages/settings/sso/FactorySettingsSsoPage";
 import { Integrations } from "./Integrations";
 import { Secrets } from "./Secrets";
 import { SecretDetail } from "./SecretDetail";
 import { APIKeys } from "./ApiKeys";
 import { APIKeyDetail } from "./ApiKeyDetail";
 import SuperplaneLogo from "@/assets/superplane.svg";
+import { submitSignOut } from "@/lib/signOut";
 import { cn } from "@/lib/utils";
 import { appDarkModeClasses } from "@/lib/appDarkModeClasses";
 import {
@@ -126,6 +128,7 @@ export function OrganizationSettings() {
     "profile",
     "general",
     "members",
+    "sso",
     "groups",
     "roles",
     "integrations",
@@ -136,6 +139,7 @@ export function OrganizationSettings() {
   const pathSegments = location.pathname?.split("/").filter(Boolean) || [];
   const settingsIndex = pathSegments.indexOf("settings");
   const segmentsAfterSettings = settingsIndex >= 0 ? pathSegments.slice(settingsIndex + 1) : [];
+  const isFleetDetail = segmentsAfterSettings[0] === "fleets" && segmentsAfterSettings.length > 1;
   const currentSection = segmentsAfterSettings.includes("create-role")
     ? "roles"
     : segmentsAfterSettings.includes("create-group")
@@ -188,6 +192,13 @@ export function OrganizationSettings() {
       permission: { resource: "members", action: "read" },
     },
     {
+      id: "sso",
+      label: "Single Sign-On",
+      href: `/${organizationId}/settings/sso`,
+      Icon: Shield,
+      permission: { resource: "sso", action: "read" },
+    },
+    {
       id: "api-keys",
       label: "API Keys",
       href: `/${organizationId}/settings/api-keys`,
@@ -226,7 +237,7 @@ export function OrganizationSettings() {
 
   const userLinks: NavLink[] = [
     { id: "profile", label: "Profile", href: `/${organizationId}/settings/profile`, Icon: CircleUser },
-    { id: "sign-out", label: "Sign Out", action: () => (window.location.href = "/logout"), Icon: LogOut },
+    { id: "sign-out", label: "Sign Out", action: () => submitSignOut(), Icon: LogOut },
   ];
 
   const isLinkActive = (link: NavLink) => {
@@ -269,6 +280,10 @@ export function OrganizationSettings() {
     members: {
       title: "Members",
       description: "Invite people and manage who has access to this organization.",
+    },
+    sso: {
+      title: "Single Sign-On",
+      description: "Connect one identity provider for this organization.",
     },
     groups: {
       title: "Groups",
@@ -413,15 +428,17 @@ export function OrganizationSettings() {
       </Sidebar>
 
       <div className={cn("flex-1 overflow-auto bg-slate-100 [scrollbar-gutter:stable]", appDarkModeClasses.surface)}>
-        <div className={cn("mx-auto w-full px-8 pb-8", isIntegrationSetupRoute ? "max-w-6xl" : "max-w-3xl")}>
-          <div className="pt-10 pb-8">
-            <h1 className={cn("!text-2xl font-medium text-gray-900", appDarkModeClasses.textPrimary)}>
-              {activeMeta.title}
-            </h1>
-            <p className={cn("mt-2 text-sm text-gray-800", appDarkModeClasses.textSecondary)}>
-              {activeMeta.description}
-            </p>
-          </div>
+        <div className={cn("mx-auto w-full px-8 pt-10 pb-8", isIntegrationSetupRoute ? "max-w-6xl" : "max-w-3xl")}>
+          {!isFleetDetail && (
+            <div className="pb-8">
+              <h1 className={cn("!text-2xl font-medium text-gray-900", appDarkModeClasses.textPrimary)}>
+                {activeMeta.title}
+              </h1>
+              <p className={cn("mt-2 text-sm text-gray-800", appDarkModeClasses.textSecondary)}>
+                {activeMeta.description}
+              </p>
+            </div>
+          )}
           <Routes>
             <Route
               path="fleets"
@@ -474,6 +491,14 @@ export function OrganizationSettings() {
               element={
                 <RequirePermission resource="members" action="read">
                   <Members organizationId={organizationId || ""} />
+                </RequirePermission>
+              }
+            />
+            <Route
+              path="sso"
+              element={
+                <RequirePermission resource="sso" action="read">
+                  <SsoSettingsScreen organizationId={organizationId || ""} />
                 </RequirePermission>
               }
             />

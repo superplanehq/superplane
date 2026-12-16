@@ -136,10 +136,15 @@ func applyPRFeedbackSettings(
 		if err != nil {
 			return err
 		}
-		runnerEnvironmentFrom := prFeedbackEnvironmentFrom(
-			resolvePRFeedbackBinding(tx, factory, updated.Repository),
-			updated.RunnerIntegrationNames,
-		)
+		savedBinding, err := factoryConfigurationSavedBinding(tx, canvas)
+		if err != nil {
+			return err
+		}
+		binding, err := resolveInstalledPRFeedbackBinding(tx, factory, updated.Repository, savedBinding)
+		if err != nil {
+			return err
+		}
+		runnerEnvironmentFrom := prFeedbackEnvironmentFrom(binding, updated.RunnerIntegrationNames)
 		independentDiscussionFlows := graph.hasIndependentDiscussionFlows(spec)
 		provider := ""
 		if factory != nil {

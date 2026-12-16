@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -274,13 +273,17 @@ func (c *UpdateIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateIssue) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.updateIssue", c.perform)
+}
+
+func (c *UpdateIssue) perform(ctx core.ActionCallContext) (any, error) {
 	var config UpdateIssueConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if err := validateUpdateIssue(ctx.Configuration, config); err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	raw, _ := ctx.Configuration.(map[string]any)
@@ -288,7 +291,7 @@ func (c *UpdateIssue) Execute(ctx core.ExecutionContext) error {
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	req := &UpdateIssueRequest{}
@@ -315,7 +318,7 @@ func (c *UpdateIssue) Execute(ctx core.ExecutionContext) error {
 		for _, idStr := range config.Assignees {
 			id, err := strconv.Atoi(idStr)
 			if err != nil {
-				return fmt.Errorf("invalid assignee id %q: %w", idStr, err)
+				return nil, invalidGitLabInput("invalid assignee id")
 			}
 			assigneeIDs = append(assigneeIDs, id)
 		}
@@ -330,22 +333,13 @@ func (c *UpdateIssue) Execute(ctx core.ExecutionContext) error {
 		} else {
 			id, err := strconv.Atoi(config.Milestone)
 			if err != nil {
-				return fmt.Errorf("invalid milestone id %q: %w", config.Milestone, err)
+				return nil, invalidGitLabInput("invalid milestone id")
 			}
 			req.MilestoneID = &id
 		}
 	}
 
-	issue, err := client.UpdateIssue(context.Background(), config.Project, config.IssueIID, req)
-	if err != nil {
-		return fmt.Errorf("failed to update issue: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.updateIssue",
-		[]any{issue},
-	)
+	return client.UpdateIssue(ctx.Context, config.Project, config.IssueIID, req)
 }
 
 func validateUpdateIssue(rawConfig any, config UpdateIssueConfiguration) error {

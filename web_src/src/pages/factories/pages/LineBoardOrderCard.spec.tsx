@@ -9,9 +9,7 @@ import type { FactoriesWorkOrderSummary } from "@/api-client";
 import { FactoriesLayoutContext, type FactoriesLayoutContextValue } from "../layout/factoriesLayoutContext";
 import type { WorkOrderCardContext } from "../workOrders/WorkOrderCard";
 import { LineBoardOrderCard } from "./LineBoardOrderCard";
-import { LineBoardAutomationContext } from "./lineBoardAutomationContext";
 import { BOARD_IMPLEMENT_NOTIFY_ORDER } from "../__fixtures__/lineMetricsBoardOrders";
-import type { ManualCustomAutomation } from "../lib/customAutomation";
 
 const layout: FactoriesLayoutContextValue = {
   organizationId: "org-1",
@@ -51,8 +49,6 @@ function renderCard(
     isAnalyzing?: boolean;
     creditLabel?: string;
     showMergeConfidence?: boolean;
-    automations?: ManualCustomAutomation[];
-    canUpdate?: boolean;
   } = {},
 ) {
   const onOpenWorkOrder = vi.fn();
@@ -61,18 +57,14 @@ function renderCard(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <FactoriesLayoutContext.Provider value={layout}>
-          <LineBoardAutomationContext.Provider
-            value={{ automations: options.automations ?? [], canUpdate: options.canUpdate ?? false }}
-          >
-            <LineBoardOrderCard
-              order={currentOrder}
-              workOrderCardContext={cardContext}
-              onOpenWorkOrder={onOpenWorkOrder}
-              isAnalyzing={options.isAnalyzing}
-              creditLabel={options.creditLabel}
-              showMergeConfidence={options.showMergeConfidence}
-            />
-          </LineBoardAutomationContext.Provider>
+          <LineBoardOrderCard
+            order={currentOrder}
+            workOrderCardContext={cardContext}
+            onOpenWorkOrder={onOpenWorkOrder}
+            isAnalyzing={options.isAnalyzing}
+            creditLabel={options.creditLabel}
+            showMergeConfidence={options.showMergeConfidence}
+          />
         </FactoriesLayoutContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>
@@ -97,69 +89,38 @@ describe("LineBoardOrderCard", () => {
     vi.restoreAllMocks();
   });
 
-  it.each([false, true])(
-    "offers individually selectable required work only with update permission: %s",
-    async (canUpdate) => {
-      const dispatch = BOARD_IMPLEMENT_NOTIFY_ORDER.lineDispatches![0];
-      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
-        async () =>
-          new Response(JSON.stringify({ runId: "manual-run" }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-      );
-      const order = {
-        ...BOARD_IMPLEMENT_NOTIFY_ORDER,
-        id: "board-manual-task",
-        lineDispatches: [
-          {
-            ...dispatch,
-            currentStageKey: "custom-qa",
-            steps: [
-              { appId: "qa", stageKey: "custom-qa", manualStart: true },
-              { appId: "docs", stageKey: "custom-qa", manualStart: true },
-              { appId: "async", stageKey: "custom-qa" },
-            ],
-            stepExecutions: [
-              {
-                ...dispatch.stepExecutions![0],
-                stepIndex: 2,
-                stageKey: "custom-qa",
-                state: "STATE_STARTED" as const,
-                run: { id: "async-run", appId: "async" },
-              },
-            ],
-          },
-        ],
-      };
-      const { onOpenWorkOrder } = renderCard(order, {
-        canUpdate,
-        automations: [
-          { id: "qa", name: "Review task", columnKey: "custom-qa" },
-          { id: "docs", name: "Update Docs", columnKey: "custom-qa" },
-        ],
-      });
-      if (!canUpdate) {
-        expect(screen.queryByRole("button", { name: "Run automation" })).toBeNull();
-        return;
-      }
-      const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: "Run automation" }));
-      await user.click(screen.getByRole("menuitem", { name: "Update Docs" }));
-      expect(await screen.findByRole("status")).toHaveTextContent("Update Docs started.");
-      const startRequest = fetchMock.mock.calls.find(([request]) =>
-        (request instanceof Request ? request.url : String(request)).includes("/custom-automations/docs:run"),
-      );
-      expect(startRequest).toBeDefined();
-      const request = startRequest![0];
-      expect(
-        request instanceof Request ? await request.clone().json() : JSON.parse(String(startRequest![1]?.body)),
-      ).toEqual({ workOrderId: "board-manual-task" });
-      expect(onOpenWorkOrder).not.toHaveBeenCalled();
-      await user.click(screen.getByRole("button", { name: `Open ${order.title}` }));
-      expect(onOpenWorkOrder).toHaveBeenCalledWith(order.id, order);
-    },
-  );
+  it("opens the task without task-level automation actions", async () => {
+    const dispatch = BOARD_IMPLEMENT_NOTIFY_ORDER.lineDispatches![0];
+    const order = {
+      ...BOARD_IMPLEMENT_NOTIFY_ORDER,
+      id: "board-manual-task",
+      lineDispatches: [
+        {
+          ...dispatch,
+          currentStageKey: "custom-qa",
+          steps: [
+            { appId: "qa", stageKey: "custom-qa", manualStart: true },
+            { appId: "docs", stageKey: "custom-qa", manualStart: true },
+            { appId: "async", stageKey: "custom-qa" },
+          ],
+          stepExecutions: [
+            {
+              ...dispatch.stepExecutions![0],
+              stepIndex: 2,
+              stageKey: "custom-qa",
+              state: "STATE_STARTED" as const,
+              run: { id: "async-run", appId: "async" },
+            },
+          ],
+        },
+      ],
+    };
+    const { onOpenWorkOrder } = renderCard(order);
+    expect(screen.queryByRole("button", { name: "Run automation" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: `Open ${order.title}` }));
+    expect(onOpenWorkOrder).toHaveBeenCalledWith(order.id, order);
+  });
 
   it("does not load a planning session for a draft on the board", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");

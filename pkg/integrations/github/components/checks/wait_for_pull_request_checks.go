@@ -437,7 +437,7 @@ func fetchPullRequestCheckSources(client *common.Client, repository, ref string)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		checkRuns, checkErr = listAllCheckRunsForRef(client, ListCheckRunsForRefConfiguration{
+		checkRuns, checkErr = listAllCheckRunsForRef(context.Background(), client, ListCheckRunsForRefConfiguration{
 			Repository: repository,
 			Ref:        ref,
 			Filter:     "latest",

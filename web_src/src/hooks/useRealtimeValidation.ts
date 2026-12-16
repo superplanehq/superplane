@@ -13,6 +13,77 @@ interface UseRealtimeValidationOptions {
   validateOnMount?: boolean;
 }
 
+function collectValidationErrors(fields: ConfigurationField[], values: Record<string, unknown>): ValidationError[] {
+  const errors: ValidationError[] = [];
+
+  const validateNestedFields = (
+    fieldsToValidate: ConfigurationField[],
+    currentValues: Record<string, unknown>,
+    fieldPath = "",
+  ) => {
+    fieldsToValidate.forEach((field) => {
+      if (!field.name) return;
+
+      const fullFieldName = fieldPath ? `${fieldPath}.${field.name}` : field.name;
+      const value = currentValues[field.name];
+
+      // Check if field is visible - skip validation for invisible fields
+      if (!isFieldVisible(field, currentValues)) {
+        return;
+      }
+
+      // Check required validation
+      const isRequired = isFieldRequired(field, currentValues);
+      if (isRequired && (value === undefined || value === null || value === "")) {
+        errors.push({
+          field: fullFieldName,
+          message: "This field is required",
+          type: "required",
+        });
+      }
+
+      // Run field-specific validation only if field has a value
+      if (value !== undefined && value !== null && value !== "") {
+        // Skip expensive validation for clearly invalid input to improve performance
+        let shouldValidate = true;
+
+        if (field.type === "cron") {
+          const cronValue = String(value).trim();
+          // Skip validation if it's clearly incomplete (less than minimum viable cron)
+          if (cronValue.length < 5 || cronValue.split(/\s+/).length < 3) {
+            shouldValidate = false;
+          }
+        }
+
+        if (shouldValidate) {
+          const fieldErrors = validateFieldForSubmission(field, value);
+          fieldErrors.forEach((message) => {
+            errors.push({
+              field: fullFieldName,
+              message,
+              type: "validation_rule",
+            });
+          });
+        }
+      }
+
+      // Handle nested object validation
+      if (field.type === "object" && field.typeOptions?.object?.schema && value) {
+        validateNestedFields(field.typeOptions.object.schema, value as Record<string, unknown>, fullFieldName);
+      }
+
+      // Handle list validation (if list has item validation schema)
+      if (field.type === "list" && Array.isArray(value)) {
+        // For now, we'll skip list item validation since the API doesn't have itemSchema
+        // This can be extended in the future if itemSchema is added to the list type options
+      }
+    });
+  };
+
+  validateNestedFields(fields, values);
+  return errors;
+}
+
 export function useRealtimeValidation(
   fields: ConfigurationField[],
   values: Record<string, unknown>,
@@ -26,76 +97,7 @@ export function useRealtimeValidation(
   const lastValidationRef = useRef<string>("");
 
   // Memoized validation function to prevent unnecessary re-runs
-  const validateAllFields = useCallback(() => {
-    const errors: ValidationError[] = [];
-
-    const validateNestedFields = (
-      fieldsToValidate: ConfigurationField[],
-      currentValues: Record<string, unknown>,
-      fieldPath = "",
-    ) => {
-      fieldsToValidate.forEach((field) => {
-        if (!field.name) return;
-
-        const fullFieldName = fieldPath ? `${fieldPath}.${field.name}` : field.name;
-        const value = currentValues[field.name];
-
-        // Check if field is visible - skip validation for invisible fields
-        if (!isFieldVisible(field, currentValues)) {
-          return;
-        }
-
-        // Check required validation
-        const isRequired = isFieldRequired(field, currentValues);
-        if (isRequired && (value === undefined || value === null || value === "")) {
-          errors.push({
-            field: fullFieldName,
-            message: "This field is required",
-            type: "required",
-          });
-        }
-
-        // Run field-specific validation only if field has a value
-        if (value !== undefined && value !== null && value !== "") {
-          // Skip expensive validation for clearly invalid input to improve performance
-          let shouldValidate = true;
-
-          if (field.type === "cron") {
-            const cronValue = String(value).trim();
-            // Skip validation if it's clearly incomplete (less than minimum viable cron)
-            if (cronValue.length < 5 || cronValue.split(/\s+/).length < 3) {
-              shouldValidate = false;
-            }
-          }
-
-          if (shouldValidate) {
-            const fieldErrors = validateFieldForSubmission(field, value);
-            fieldErrors.forEach((message) => {
-              errors.push({
-                field: fullFieldName,
-                message,
-                type: "validation_rule",
-              });
-            });
-          }
-        }
-
-        // Handle nested object validation
-        if (field.type === "object" && field.typeOptions?.object?.schema && value) {
-          validateNestedFields(field.typeOptions.object.schema, value as Record<string, unknown>, fullFieldName);
-        }
-
-        // Handle list validation (if list has item validation schema)
-        if (field.type === "list" && Array.isArray(value)) {
-          // For now, we'll skip list item validation since the API doesn't have itemSchema
-          // This can be extended in the future if itemSchema is added to the list type options
-        }
-      });
-    };
-
-    validateNestedFields(fields, values);
-    return errors;
-  }, [fields, values]);
+  const validateAllFields = useCallback(() => collectValidationErrors(fields, values), [fields, values]);
 
   // Debounced validation function
   const debouncedValidate = useCallback(() => {

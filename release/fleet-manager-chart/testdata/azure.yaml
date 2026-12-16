@@ -31,5 +31,6 @@ fleets:
       subnetId: /subscriptions/example/subnets/runners
       networkSecurityGroupId: /subscriptions/example/networkSecurityGroups/runners
       identityId: /subscriptions/example/userAssignedIdentities/runner
+      dataCollectionRuleId: /subscriptions/example/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners
       zones: ["1"]
       diskSizeGb: 30

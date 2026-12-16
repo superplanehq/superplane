@@ -5,14 +5,11 @@ import { describe, expect, it, vi } from "bun:test";
 
 import claudeIcon from "@/assets/icons/integrations/claude.svg";
 import cursorIcon from "@/assets/icons/integrations/cursor.svg";
-import githubIcon from "@/assets/icons/integrations/github.svg";
 import superplaneMark from "@/assets/superplane-mark.svg";
 
 import { DRAFT_WORK_ORDER, OPEN_WORK_ORDER } from "../../../__fixtures__/factoryPageResponses";
 import { BOARD_IMPLEMENT_FAILED_ORDER } from "../../../__fixtures__/lineMetricsBoardOrders";
 import { OPEN_WORK_ORDER_CHECKS } from "../../../__fixtures__/workOrderCheckFixtures";
-import { TWO_HOURS_AGO } from "../../../__fixtures__/factoryPageIds";
-import { formatWorkOrderDateTime } from "../../../lib/workOrderDateTime";
 import { buildSplitRunFooter } from "../splitRunFooter";
 import { SPLIT_RUN_RUNNING, splitRunFixtureForWorkOrder } from "../splitRunMocks";
 import { CREATED_MANUALLY, splitRunSourceForOrder } from "../splitRunSource";
@@ -138,10 +135,8 @@ describe("AutomationsConsoleVariant timeline markers", () => {
     if (toggle.getAttribute("aria-expanded") !== "true") {
       await user.click(toggle);
     }
-    const checksTab = within(card).queryByRole("tab", { name: /Checks/ });
-    if (checksTab) {
-      await user.click(checksTab);
-    }
+    await user.click(within(card).getByRole("button", { name: "Show run details" }));
+    await user.click(within(card).getByRole("tab", { name: /Checks/ }));
     expect(within(card).getByText("Clarity")).toBeInTheDocument();
     expect(within(card).getByText("Complexity")).toBeInTheDocument();
     expect(within(card).getByText("Verifiability")).toBeInTheDocument();
@@ -386,9 +381,11 @@ describe("AutomationsConsoleVariant intake", () => {
     const intake = screen.getByTestId("redesign-console-column-intake");
     expect(within(intake).getByText("Intake")).toBeInTheDocument();
     const marker = within(intake).getByTestId("redesign-console-column-marker-intake");
-    expect(marker).toHaveTextContent("GitHub");
-    expect(marker.querySelector("img")).toHaveAttribute("src", githubIcon);
+    expect(marker).toHaveAttribute("data-status", "completed");
     const description = within(intake).getByTestId("redesign-console-task-description");
+    const toggle = within(description).getByRole("button", { name: "Toggle task description" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
     expect(description).toHaveTextContent("Users see duplicate refund entries.");
     expect(within(description).getByTestId("split-run-source-ticket")).toHaveTextContent("acme/payments-service#103");
     expect(within(description).getByTestId("split-run-source-ticket")).toHaveAttribute(
@@ -425,6 +422,7 @@ describe("AutomationsConsoleVariant intake", () => {
     renderConsole(SPLIT_RUN_RUNNING, { taskDescription: "", canEditDescription: true });
 
     const description = screen.getByTestId("redesign-console-task-description");
+    fireEvent.click(within(description).getByRole("button", { name: "Toggle task description" }));
     expect(description).toHaveTextContent("No description yet.");
     expect(within(description).getByTestId("split-run-description-edit")).toBeInTheDocument();
     expect(within(description).getByTestId("split-run-source-ticket")).toHaveTextContent("acme/payments-service#103");
@@ -442,22 +440,17 @@ describe("AutomationsConsoleVariant intake", () => {
       taskDescription: "Users see duplicate refund entries.",
     });
 
-    const marker = screen.getByTestId("redesign-console-column-marker-intake");
-    expect(marker).toHaveTextContent("SuperPlane");
-    expect(marker.querySelector("img")?.getAttribute("src")).toBe(superplaneMark);
     const description = screen.getByTestId("redesign-console-task-description");
     expect(within(description).getByTestId("split-run-source")).toHaveTextContent(SPLIT_RUN_RUNNING.owner.name);
     expect(within(description).getByTestId("redesign-console-intake-added-by")).toHaveTextContent(CREATED_MANUALLY);
     expect(within(description).queryByTestId("split-run-source-ticket")).not.toBeInTheDocument();
   });
 
-  it("uses the current mark when the editable Intake has no source", () => {
+  it("lets users open the description editor when Intake has no source", () => {
     renderConsole(SPLIT_RUN_RUNNING, { source: undefined, taskDescription: "", canEditDescription: true });
 
-    const marker = screen.getByTestId("redesign-console-column-marker-intake");
-    expect(marker).toHaveTextContent("SuperPlane");
-    expect(marker.querySelector("img")?.getAttribute("src")).toBe(superplaneMark);
     const description = screen.getByTestId("redesign-console-task-description");
+    fireEvent.click(within(description).getByRole("button", { name: "Toggle task description" }));
     expect(within(description).getByTestId("split-run-description-edit")).toBeInTheDocument();
   });
 
@@ -470,9 +463,6 @@ describe("AutomationsConsoleVariant intake", () => {
       source: splitRunSourceForOrder({ ...DRAFT_WORK_ORDER, mcpClient: { id: "superplane-local", name } }),
     });
 
-    const marker = screen.getByTestId("redesign-console-column-marker-intake");
-    expect(marker).toHaveTextContent(iconAlt);
-    expect(marker.querySelector("img")?.getAttribute("src")).toBe(iconSrc);
     const description = screen.getByTestId("redesign-console-task-description");
     const source = within(description).getByTestId("split-run-source");
     expect(within(source).getByRole("img", { name: iconAlt }).getAttribute("src")).toBe(iconSrc);
@@ -490,7 +480,7 @@ describe("AutomationsConsoleVariant intake", () => {
     });
     renderConsole(imported, { taskDescription: "Users see duplicate refund entries." });
 
-    const starter = screen.getByRole("img", { name: "Started by Casey Reviewer" });
+    const starter = screen.getByRole("img", { name: /started by Casey Reviewer/ });
     expect(starter).toBeVisible();
     fireEvent.focus(starter);
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Started by Casey Reviewer");
@@ -499,40 +489,5 @@ describe("AutomationsConsoleVariant intake", () => {
     expect(within(description).getByTestId("redesign-console-intake-added-by")).toHaveTextContent(
       `Imported by ${SPLIT_RUN_RUNNING.owner.name}`,
     );
-  });
-});
-
-describe("AutomationsConsoleVariant column timing", () => {
-  const arrived = formatWorkOrderDateTime(new Date(TWO_HOURS_AGO));
-
-  it("stamps Intake without dwell and shows backlog arrival plus time spent", () => {
-    renderConsole(SPLIT_RUN_RUNNING, { taskDescription: "Users see duplicate refund entries." });
-
-    const intake = screen.getByTestId("redesign-console-column-timing-intake");
-    expect(intake).toHaveTextContent(`Arrived ${arrived}`);
-    expect(intake).not.toHaveTextContent("Spent");
-
-    const backlog = screen.getByTestId("redesign-console-column-timing-backlog");
-    expect(backlog).toHaveTextContent(`Arrived ${arrived}`);
-    expect(backlog).toHaveTextContent("Spent 1h");
-
-    expect(screen.queryByTestId("redesign-console-column-timing-verify")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("redesign-console-column-timing-done")).not.toBeInTheDocument();
-  });
-
-  it("shows Verify arrival and time so far while the task waits in that column", () => {
-    const entered = "2026-09-30T12:00:00.000Z";
-    renderConsole({
-      ...SPLIT_RUN_RUNNING,
-      lineStatus: "waiting",
-      currentStepIndex: 0,
-      phases: SPLIT_RUN_RUNNING.phases.map((phase) =>
-        phase.id === "implement" ? { ...phase, status: "passed" as const, endedAt: entered } : phase,
-      ),
-    });
-
-    const verify = screen.getByTestId("redesign-console-column-timing-verify");
-    expect(verify).toHaveTextContent(`Arrived ${formatWorkOrderDateTime(new Date(entered))}`);
-    expect(verify).toHaveTextContent("Spent");
   });
 });

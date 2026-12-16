@@ -44,8 +44,20 @@ CHART_ARCHIVE="fleet-manager-chart-${VERSION#v}.tgz"
 test "$(helm show chart "${OUTPUT_DIR}/${CHART_ARCHIVE}" | awk '$1 == "version:" {print $2}')" = "${VERSION#v}"
 test "$(helm show chart "${OUTPUT_DIR}/${CHART_ARCHIVE}" | awk '$1 == "appVersion:" {print $2}')" = "${VERSION}"
 
+archives=()
+package_binary() {
+  local target="$1"
+  local binary_dir="$2"
+  local asset="fleet-manager-${target}"
+
+  chmod 0755 "${binary_dir}/fleet-manager"
+  cp "${binary_dir}/fleet-manager" "${STAGING_DIR}/sbom-input/${asset}"
+  tar -C "${binary_dir}" -czf "${OUTPUT_DIR}/${asset}.tar.gz" fleet-manager
+  archives+=("${asset}.tar.gz")
+}
+
 for architecture in "${ARCHITECTURES[@]}"; do
-  architecture_dir="${STAGING_DIR}/${architecture}"
+  architecture_dir="${STAGING_DIR}/linux-${architecture}"
   image="superplane-fleet-manager-release:${VERSION#v}-${architecture}"
   mkdir -p "${architecture_dir}"
 
@@ -64,7 +76,6 @@ for architecture in "${ARCHITECTURES[@]}"; do
   container="$(docker create "${image}")"
   docker cp "${container}:/usr/local/bin/fleet-manager" "${architecture_dir}/fleet-manager"
   docker rm "${container}" >/dev/null
-  chmod 0755 "${architecture_dir}/fleet-manager"
 
   reported_version="$(docker run --rm --platform "linux/${architecture}" "${image}" --version)"
   if [ "${reported_version}" != "fleet-manager ${VERSION}" ]; then
@@ -72,11 +83,23 @@ for architecture in "${ARCHITECTURES[@]}"; do
     exit 1
   fi
 
-  cp "${architecture_dir}/fleet-manager" \
-    "${STAGING_DIR}/sbom-input/fleet-manager-linux-${architecture}"
-  tar -C "${architecture_dir}" -czf \
-    "${OUTPUT_DIR}/fleet-manager-linux-${architecture}.tar.gz" \
-    fleet-manager
+  package_binary "linux-${architecture}" "${architecture_dir}"
+done
+
+for architecture in "${ARCHITECTURES[@]}"; do
+  architecture_dir="${STAGING_DIR}/darwin-${architecture}"
+  docker buildx build \
+    --progress=plain \
+    --provenance=false \
+    --build-arg TARGETOS=darwin \
+    --build-arg "TARGETARCH=${architecture}" \
+    --build-arg "FLEET_MANAGER_VERSION=${VERSION}" \
+    --target artifact \
+    --output "type=local,dest=${architecture_dir}" \
+    -f release/fleet-manager/Dockerfile \
+    .
+
+  package_binary "darwin-${architecture}" "${architecture_dir}"
 done
 
 bash "${REPO_ROOT}/release/generate-component-sbom.sh" \
@@ -87,8 +110,7 @@ bash "${REPO_ROOT}/release/generate-component-sbom.sh" \
 (
   cd "${OUTPUT_DIR}"
   artifacts=(
-    fleet-manager-linux-amd64.tar.gz
-    fleet-manager-linux-arm64.tar.gz
+    "${archives[@]}"
     fleet-manager.spdx.json
     "${CHART_ARCHIVE}"
   )

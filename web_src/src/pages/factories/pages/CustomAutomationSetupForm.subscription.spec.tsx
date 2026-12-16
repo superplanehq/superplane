@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
 
+import { AutomationModalProviders } from "./AutomationModalTestProviders";
+import { SourceEditor } from "./customAutomationEditorTestSupport";
 import { CustomAutomationSetupForm } from "./CustomAutomationSetupForm";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 
@@ -19,10 +21,14 @@ const createAutomation = vi.fn(saveAutomation);
 const updateAutomation = vi.fn(saveAutomation);
 
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
-  useFactoryCustomAutomation: (_org: string, _factory: string, id?: string) => ({ data: id ? automation : undefined }),
+  useFactoryCustomAutomation: (_org: string, _factory: string, id?: string) => ({
+    data: id ? automation : undefined,
+    isFetchedAfterMount: true,
+  }),
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: createAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: updateAutomation, isPending: false }),
 }));
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({
   useComponent: (_org: string, component: string) => ({
     data: {
@@ -102,7 +108,6 @@ function Editor({ factory, editing = false }: { factory?: FactoriesFactory; edit
         name={model.name}
         icon={model.icon}
         triggers={model.triggers}
-        runsOnTask={model.runsOnTask}
         draft={model.draft}
         organizationId="org"
         factoryId="factory"
@@ -113,7 +118,6 @@ function Editor({ factory, editing = false }: { factory?: FactoriesFactory; edit
         onNameChange={model.setName}
         onIconChange={model.setIcon}
         onTriggersChange={model.setTriggers}
-        onRunsOnTaskChange={model.setRunsOnTask}
         onDraftChange={model.setDraft}
         onSave={() => void model.save()}
         onClose={() => {}}
@@ -199,4 +203,25 @@ it("changes a saved subscription model without applying workspace agent defaults
   render(<Editor factory={subscriptionFactory} editing />);
   expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("gpt-5.4");
   expect(createAutomation).not.toHaveBeenCalled();
+});
+
+it("blocks saving a Claude harness that inherits disabled subscription credentials", async () => {
+  automation = { settings: { agent: { component: "runnerClaudeCode", credentialSource: "subscription" } } };
+  const source = [
+    "apiVersion: v2",
+    "kind: Automation",
+    "name: Review",
+    "agent: {harness: claude-code}",
+    "triggers: [{uses: manual}]",
+    "steps: [{name: Review, prompt: Review the changes.}]",
+  ].join("\n");
+  const save = vi.fn();
+  render(
+    <AutomationModalProviders>
+      <SourceEditor source={source} save={save} automationId="saved" />
+    </AutomationModalProviders>,
+  );
+  await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toBeVisible();
 });

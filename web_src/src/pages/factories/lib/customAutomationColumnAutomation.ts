@@ -5,6 +5,7 @@ import type { ColumnAutomation } from "./columnAutomations";
 import {
   customAutomationColumn,
   customAutomationModeCopy,
+  supportsBoardManual,
   type CustomAutomationColumn,
   type CustomAutomationMode,
 } from "./customAutomation";
@@ -18,7 +19,7 @@ export function customAutomationColumnAutomation(
     customAutomationMode?: CustomAutomationMode;
     customAutomationIcon?: string;
     customAutomationCronExpression?: string;
-    customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string }>;
+    customAutomationTriggers?: Array<{ mode: CustomAutomationMode; cronExpression?: string; runContext?: string[] }>;
     customAutomationRunsOnTask?: boolean;
   },
   workOrders: FactoriesWorkOrder[],
@@ -50,21 +51,25 @@ export function customAutomationColumnAutomation(
     catalogId: CUSTOM_AUTOMATION_CATALOG_ID,
     canvasId: id,
     columnKey,
-    canRunNow:
-      (columnKey === "backlog" && hasSchedule) || canRunManuallyFromColumn(columnKey, app, listed) ? true : undefined,
+    canRunNow: (columnKey === "backlog" && hasSchedule) || canRunManuallyFromColumn(app, listed) ? true : undefined,
   };
 }
 
 function canRunManuallyFromColumn(
-  column: CustomAutomationColumn,
-  app: { customAutomationRunsOnTask?: boolean; customAutomationMode?: CustomAutomationMode },
-  triggers: Array<{ mode: CustomAutomationMode }>,
+  app: { columnKey?: string; customAutomationRunsOnTask?: boolean; customAutomationMode?: CustomAutomationMode },
+  triggers: Array<{ mode: CustomAutomationMode; runContext?: string[] }>,
 ): boolean {
-  if (column !== "backlog" && column !== "verify") return false;
-  if (app.customAutomationRunsOnTask !== false) return false;
-  return triggers.length > 0
-    ? triggers.some((trigger) => trigger.mode === "manual")
-    : (app.customAutomationMode ?? "manual") === "manual";
+  if (!supportsBoardManual(app.columnKey)) return false;
+  if (triggers.length > 0) {
+    return triggers.some(
+      (trigger) =>
+        trigger.mode === "manual" &&
+        (trigger.runContext?.length
+          ? trigger.runContext.includes("workspace")
+          : app.customAutomationRunsOnTask === false),
+    );
+  }
+  return app.customAutomationRunsOnTask === false && (app.customAutomationMode ?? "manual") === "manual";
 }
 
 function customAutomationTaskStageTargets(
@@ -99,7 +104,7 @@ function primaryCustomAutomationMode(
 
 function customAutomationTriggerSummary(
   app: { customAutomationMode?: CustomAutomationMode; customAutomationCronExpression?: string },
-  listed: Array<{ mode: CustomAutomationMode; cronExpression?: string }>,
+  listed: Array<{ mode: CustomAutomationMode; cronExpression?: string; runContext?: string[] }>,
   columnKey: CustomAutomationColumn,
   fallback: string,
 ): string {

@@ -25,6 +25,21 @@ describe("searchFactorySettings", () => {
     expect(results[0]?.section).toBe("integrations");
   });
 
+  it("ranks Cursor account settings first for a Cursor query", () => {
+    const [firstResult] = searchFactorySettings(index, "Cursor");
+    expect(firstResult).toMatchObject({ title: "Cursor", scope: "account", section: "cursor" });
+  });
+
+  it("lists the provider pages under Subscriptions", () => {
+    const results = searchFactorySettings(index, "subscriptions");
+    const pages = results.filter((result) => result.breadcrumb[0] === "Subscriptions");
+    expect(pages.map((result) => `${result.scope}/${result.section}`).sort()).toEqual([
+      "account/claude-code",
+      "account/codex-usage",
+      "account/cursor",
+    ]);
+  });
+
   it("returns Models under Workspace for your keys", () => {
     const results = searchFactorySettings(index, "your keys");
     expect(

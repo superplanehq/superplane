@@ -385,15 +385,15 @@ func BuildConsentView(ctx context.Context, account *models.Account, selectedOrgI
 	return view, nil
 }
 
-func ResolveConsentWorkspaces(ctx context.Context, account *models.Account, organizationID string, factoryIDs []string) (uuid.UUID, uuid.UUID, []uuid.UUID, error) {
+func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organizationID string, factoryIDs []string) (*models.User, []uuid.UUID, error) {
 	orgID, err := uuid.Parse(strings.TrimSpace(organizationID))
 	if err != nil {
-		return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentOrganizationError)
+		return nil, nil, fmt.Errorf("%s", consentOrganizationError)
 	}
-	db := database.DB(ctx)
 	user, err := models.FindActiveHumanUserByAccountAndOrganization(db, orgID, account.ID)
-	if err != nil || !OrganizationAllowsPublicMCP(orgID) || !organizationAllowsFactories(orgID) {
-		return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentOrganizationError)
+	enabled, featureErr := models.OrganizationHasExperimentalFeatures(db, orgID, features.FeatureSuperPlaneMCPServer, features.FeatureFactories)
+	if err != nil || featureErr != nil || !enabled {
+		return nil, nil, fmt.Errorf("%s", consentOrganizationError)
 	}
 	parsed := make([]uuid.UUID, 0, len(factoryIDs))
 	seen := map[uuid.UUID]struct{}{}
@@ -404,7 +404,7 @@ func ResolveConsentWorkspaces(ctx context.Context, account *models.Account, orga
 		}
 		id, err := uuid.Parse(trimmed)
 		if err != nil || id == uuid.Nil {
-			return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
+			return nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
 		}
 		if _, ok := seen[id]; ok {
 			continue
@@ -412,21 +412,18 @@ func ResolveConsentWorkspaces(ctx context.Context, account *models.Account, orga
 		seen[id] = struct{}{}
 		factory, err := models.FindFactory(db, orgID, id)
 		if err != nil || factory.OrganizationID != orgID {
-			return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
-		}
-		if !OrganizationAllowsPublicMCP(factory.OrganizationID) || !organizationAllowsFactories(factory.OrganizationID) {
-			return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
+			return nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
 		}
 		parsed = append(parsed, id)
 	}
 	if len(parsed) == 0 {
-		return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
+		return nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
 	}
 	normalized, err := models.NormalizeFactoryIDs(parsed)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
+		return nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
 	}
-	return user.ID, orgID, normalized, nil
+	return user, normalized, nil
 }
 
 func accountCanUseOrganization(tx *gorm.DB, account *models.Account, orgID uuid.UUID) bool {

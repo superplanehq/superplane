@@ -1,4 +1,5 @@
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 
@@ -8,12 +9,13 @@ import { LinearIntakeSetupDialog } from "./LinearIntakeSetupDialog";
 import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 
 export function LinearIntakeSetupPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const layout = useFactoriesLayout();
   const { canAct } = usePermissions();
   const lineId = firstFactoryLineId(layout.factory);
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const model = resolveLinearIntakeSetupModel(layout, canAct("factories", "update"), lineId);
+  const model = resolveLinearIntakeSetupModel(layout, canAct("factories", "update") && !configurationReadOnly, lineId);
 
   usePageTitle(model.titleParts);
 

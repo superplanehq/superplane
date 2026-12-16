@@ -53,7 +53,7 @@ func TestRunnerGlobalPlanUpdate(t *testing.T) {
 		}}},
 	}
 	require.NoError(t, mergeconfidence.PrepareRunner(db, &mixed))
-	require.NotEmpty(t, mixed.RunnerEnvironment[runner.EnvSuperplaneRunnerToken])
+	require.NotEmpty(t, mixed.RunnerEnvironment[runner.EnvSuperplaneRunnerAuthorization])
 	token = runnerTokenFrom(runner.AttachRunnerEnv(mixed, []runner.TaskEnvironmentVariable{
 		{Name: runner.EnvSuperplanePlanningID, Value: session.ID.String()},
 		{Name: runner.EnvSuperplaneRunToken, Value: planningToken},
@@ -108,6 +108,8 @@ func TestRunnerGlobalMergeCheck(t *testing.T) {
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
 	require.NoError(t, err)
 	execution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
+	require.NoError(t, db.Model(execution).Update("state", models.CanvasNodeExecutionStatePending).Error)
+	execution.State = models.CanvasNodeExecutionStatePending
 	ctx := core.ExecutionContext{ID: execution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(), OrganizationID: r.Organization.ID.String(), NodeID: nodeID, BaseURL: "http://app.test"}
 	var token string
 	var startups []mergeRunnerStartup
@@ -153,18 +155,21 @@ func TestRunnerGlobalMergeCheck(t *testing.T) {
 				require.NoError(t, mergeconfidence.PrepareRunner(tx, &providerCtx))
 				require.NoError(t, provider.component.Execute(providerCtx))
 				var task struct {
-					Environment []runner.TaskEnvironmentVariable `json:"environment"`
-					Files       []runner.TaskFile                `json:"files"`
+					Environment   []runner.TaskEnvironmentVariable `json:"environment"`
+					Authorization json.RawMessage                  `json:"authorization"`
+					Files         []runner.TaskFile                `json:"files"`
 				}
 				require.NoError(t, json.Unmarshal(tasks.Payload, &task))
-				token = runnerTokenFrom(task.Environment)
-				require.NotEmpty(t, token, "runner token must be issued before the start transaction commits")
-				scope, err := runner.ParseRunnerToken(signer, token)
+				var scope runner.RunnerScope
+				require.NoError(t, json.Unmarshal(task.Authorization, &scope))
+				// Exercise API authorization independently of the trusted runner issuance boundary.
+				scope.RunnerTaskID = uuid.Nil
+				token, err = runner.MintRunnerToken(signer, scope, time.Minute)
 				require.NoError(t, err)
 				assert.Equal(t, []string{"api-latency"}, scope.MergeChecks)
 				assert.Equal(t, map[string]string{"api-latency": "API latency"}, scope.MergeCheckLabels)
 				startups = append(startups, mergeRunnerStartup{provider.name, token, task.Files})
-				assert.ErrorContains(t, runner.ValidateRunnerScope(db, scope), "inactive")
+				assert.ErrorContains(t, runner.ValidateRunnerScope(db, &scope), "inactive")
 				rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/merge-checks", `{"check":"api-latency","score":2,"summary":"Before commit."}`)
 				assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 			})

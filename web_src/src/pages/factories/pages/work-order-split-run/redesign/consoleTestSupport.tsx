@@ -31,7 +31,7 @@ export function renderConsole(
     </QueryClientProvider>
   );
   const view = render(ui(fixture));
-  return { ...view, rerenderConsole: (next: typeof fixture) => view.rerender(ui(next)) };
+  return { ...view, client, rerenderConsole: (next: typeof fixture) => view.rerender(ui(next)) };
 }
 
 function ReportFooterSpend({ spend }: { spend: [string, number, number] }) {

@@ -10,7 +10,7 @@ import (
 
 const (
 	ManifestPath = ".superplane/main.yml"
-	Coverage     = "Workspace name, repositories, stages, and automations"
+	Coverage     = "Workspace name, stages, and automations"
 )
 
 // NormalizePath returns a YAML file path relative to the bundle root.

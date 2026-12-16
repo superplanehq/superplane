@@ -31,7 +31,7 @@ type configurationQueryCountKey struct{}
 
 func countConfigurationQueries(ctx context.Context, run func(context.Context)) configurationQueryCounts {
 	counts := configurationQueryCounters{}
-	for _, category := range []string{"sources", "versions", "metadata", "ownership", "integrations", "policy", "secrets", "locks"} {
+	for _, category := range []string{"sources", "versions", "metadata", "ownership", "integrations", "policy", "secrets", "locks", "attempts"} {
 		counts[category] = &atomic.Int64{}
 	}
 	run(context.WithValue(ctx, configurationQueryCountKey{}, counts))

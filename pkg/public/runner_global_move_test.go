@@ -173,15 +173,21 @@ func TestRunnerMoveTaskStartsLeaveAndDestinationAutomations(t *testing.T) {
 				{models.CanvasColumnKeyImplement, "leave"},
 				{destination, "automatic"},
 			} {
-				canvas, _ := support.CreateCanvas(t, order.OrganizationID, *callerCanvas.CreatedBy, []models.CanvasNode{{
-					NodeID: "on-task", Type: models.NodeTypeTrigger,
-					Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "onWorkOrder"}}),
-					Metadata: datatypes.NewJSONType(map[string]any{
-						models.FactoryAppTemplateMetadataKey: map[string]any{
-							"id": models.FactoryAppTemplateCustomAutomationID, "startMode": automation.mode,
-						},
-					}),
-				}}, nil)
+				canvas, _ := support.CreateCanvas(t, order.OrganizationID, *callerCanvas.CreatedBy, []models.CanvasNode{
+					{
+						NodeID: "on-task", Type: models.NodeTypeTrigger,
+						Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "onWorkOrder"}}),
+						Metadata: datatypes.NewJSONType(map[string]any{
+							models.FactoryAppTemplateMetadataKey: map[string]any{
+								"id": models.FactoryAppTemplateCustomAutomationID, "startMode": automation.mode,
+							},
+						}),
+					},
+					{
+						NodeID: "run", Type: models.NodeTypeComponent,
+						Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}}),
+					},
+				}, []models.Edge{{SourceID: "on-task", TargetID: "run", Channel: "default"}})
 				require.NoError(t, db.Model(canvas).Updates(map[string]any{"factory_id": order.FactoryID, "column_key": automation.column}).Error)
 				automations = append(automations, canvas)
 			}

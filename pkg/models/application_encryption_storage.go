@@ -63,6 +63,24 @@ func ApplicationEncryptedStorage() []EncryptedStorageLocation {
 			Replace:  ReplaceFactoryCodexConnectionBundle,
 		},
 		{
+			Name:     "factory_claude_connections.token_ciphertext",
+			Format:   EncryptedStorageBytes,
+			ReadPage: ReadFactoryClaudeConnectionTokenPage,
+			Replace:  ReplaceFactoryClaudeConnectionToken,
+		},
+		{
+			Name:     "factory_claude_connections.code_ciphertext",
+			Format:   EncryptedStorageBytes,
+			ReadPage: ReadFactoryClaudeConnectionCodePage,
+			Replace:  ReplaceFactoryClaudeConnectionCode,
+		},
+		{
+			Name:     "cursor_connections.credential_ciphertext",
+			Format:   EncryptedStorageBytes,
+			ReadPage: ReadCursorConnectionCredentialPage,
+			Replace:  ReplaceCursorConnectionCredential,
+		},
+		{
 			Name:     "factory_codex_leases.secret_ciphertext",
 			Format:   EncryptedStorageBytes,
 			ReadPage: ReadFactoryCodexLeaseSecretPage,
@@ -127,6 +145,18 @@ func ApplicationEncryptedStorage() []EncryptedStorageLocation {
 			Format:   EncryptedStorageBytes,
 			ReadPage: ReadSentryAppInstallGrantRefreshTokenPage,
 			Replace:  ReplaceSentryAppInstallGrantRefreshToken,
+		},
+		{
+			Name:     "sso_connections.client_secret",
+			Format:   EncryptedStorageBytes,
+			ReadPage: ReadSSOConnectionClientSecretPage,
+			Replace:  ReplaceSSOConnectionClientSecret,
+		},
+		{
+			Name:     "sso_identities.id_token",
+			Format:   EncryptedStorageBytes,
+			ReadPage: ReadSSOIdentityIDTokenPage,
+			Replace:  ReplaceSSOIdentityIDToken,
 		},
 	}
 }
@@ -231,6 +261,34 @@ func ReplaceFactoryCodexConnectionBundle(tx *gorm.DB, row EncryptedStorageRow, r
 	return result.RowsAffected == 1, result.Error
 }
 
+func ReadFactoryClaudeConnectionTokenPage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	return readFactoryClaudeConnectionPage(tx, "token_ciphertext", cursor, limit)
+}
+
+func ReplaceFactoryClaudeConnectionToken(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
+	result := tx.Exec("UPDATE factory_claude_connections SET token_ciphertext = ? WHERE id = CAST(? AS uuid) AND token_ciphertext = ?", replacement, row.Cursor, row.Value)
+	return result.RowsAffected == 1, result.Error
+}
+
+func ReadFactoryClaudeConnectionCodePage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	return readFactoryClaudeConnectionPage(tx, "code_ciphertext", cursor, limit)
+}
+
+func ReplaceFactoryClaudeConnectionCode(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
+	result := tx.Exec("UPDATE factory_claude_connections SET code_ciphertext = ? WHERE id = CAST(? AS uuid) AND code_ciphertext = ?", replacement, row.Cursor, row.Value)
+	return result.RowsAffected == 1, result.Error
+}
+
+func readFactoryClaudeConnectionPage(tx *gorm.DB, column, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	query := tx.Table("factory_claude_connections").
+		Select("id::text, " + column + ", id::text, ''").
+		Where(column + " IS NOT NULL")
+	if cursor != "" {
+		query = query.Where("id > CAST(? AS uuid)", cursor)
+	}
+	return scanEncryptedStorageRows(query.Order("id").Limit(limit), limit)
+}
+
 func ReadFactoryCodexLeaseSecretPage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
 	query := tx.Table("factory_codex_leases").
 		Select("id::text, secret_ciphertext, connection_id::text, ''").
@@ -239,6 +297,19 @@ func ReadFactoryCodexLeaseSecretPage(tx *gorm.DB, cursor string, limit int) ([]E
 		query = query.Where("id > CAST(? AS uuid)", cursor)
 	}
 	return scanEncryptedStorageRows(query.Order("id").Limit(limit), limit)
+}
+
+func ReadCursorConnectionCredentialPage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	query := tx.Table("cursor_connections").Select("id::text, credential_ciphertext, id::text, ''").Where("credential_ciphertext IS NOT NULL")
+	if cursor != "" {
+		query = query.Where("id > CAST(? AS uuid)", cursor)
+	}
+	return scanEncryptedStorageRows(query.Order("id").Limit(limit), limit)
+}
+
+func ReplaceCursorConnectionCredential(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
+	result := tx.Exec("UPDATE cursor_connections SET credential_ciphertext = ? WHERE id = CAST(? AS uuid) AND credential_ciphertext = ?", replacement, row.Cursor, row.Value)
+	return result.RowsAffected == 1, result.Error
 }
 
 func ReplaceFactoryCodexLeaseSecret(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
@@ -383,6 +454,36 @@ func ReadSentryAppInstallGrantRefreshTokenPage(tx *gorm.DB, cursor string, limit
 
 func ReplaceSentryAppInstallGrantRefreshToken(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
 	result := tx.Exec("UPDATE sentry_app_install_grants SET refresh_token = ? WHERE installation_uuid = ? AND refresh_token = ?", replacement, row.Cursor, row.Value)
+	return result.RowsAffected == 1, result.Error
+}
+
+func ReadSSOConnectionClientSecretPage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	query := tx.Table("sso_connections").
+		Select("id::text, client_secret, '" + SSOClientSecretAssociatedData + "', ''").
+		Where("client_secret IS NOT NULL")
+	if cursor != "" {
+		query = query.Where("id > CAST(? AS uuid)", cursor)
+	}
+	return scanEncryptedStorageRows(query.Order("id").Limit(limit), limit)
+}
+
+func ReplaceSSOConnectionClientSecret(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
+	result := tx.Exec("UPDATE sso_connections SET client_secret = ? WHERE id = CAST(? AS uuid) AND client_secret = ?", replacement, row.Cursor, row.Value)
+	return result.RowsAffected == 1, result.Error
+}
+
+func ReadSSOIdentityIDTokenPage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	query := tx.Table("sso_identities").
+		Select("id::text, id_token, '" + SSOIDTokenAssociatedData + "', ''").
+		Where("id_token IS NOT NULL")
+	if cursor != "" {
+		query = query.Where("id > CAST(? AS uuid)", cursor)
+	}
+	return scanEncryptedStorageRows(query.Order("id").Limit(limit), limit)
+}
+
+func ReplaceSSOIdentityIDToken(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
+	result := tx.Exec("UPDATE sso_identities SET id_token = ? WHERE id = CAST(? AS uuid) AND id_token = ?", replacement, row.Cursor, row.Value)
 	return result.RowsAffected == 1, result.Error
 }
 

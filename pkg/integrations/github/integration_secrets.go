@@ -83,7 +83,7 @@ func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integration
 	pem := ""
 	var repositoryIDs []int64
 	if metadata.HostedApp {
-		hosted, err := common.ResolveHostedAppBinding(integrationCtx)
+		hosted, err := common.ResolveHostedAppTaskBinding(integrationCtx)
 		if err != nil {
 			return "", err
 		}

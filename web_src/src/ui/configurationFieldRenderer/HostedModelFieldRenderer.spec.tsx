@@ -154,6 +154,22 @@ describe("HostedModelFieldRenderer", () => {
     });
   });
 
+  it("keeps the model and thinking menu closed when the field is read-only", () => {
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        organizationId="org-1"
+        readOnly
+        onChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.pointerDown(screen.getByText("sonnet 4-6"), { button: 0, ctrlKey: false });
+
+    expect(screen.queryAllByRole("menu")).toHaveLength(0);
+  });
+
   it("shows organization BYOK models for a provider runner without waiting for credentials", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

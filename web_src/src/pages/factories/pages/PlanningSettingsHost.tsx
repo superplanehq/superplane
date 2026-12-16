@@ -6,6 +6,7 @@ import {
   useDeleteFactoryAutomation,
 } from "@/hooks/useFactoryData";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useState } from "react";
 
@@ -121,6 +122,7 @@ function PlanningSettingsLoaded({
   const updateFactory = useUpdateFactory(organizationId, factoryId);
   const deleteAutomation = useDeleteFactoryAutomation(organizationId, factoryId);
   const { canAct } = usePermissions();
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
 
   return (
     <PlanningSettingsPopup
@@ -141,7 +143,7 @@ function PlanningSettingsLoaded({
       saveError={saveError}
       deletePending={deleteAutomation.isPending}
       onDelete={
-        canvasId && canAct("factories", "update")
+        canvasId && canAct("factories", "update") && !configurationReadOnly
           ? async () => {
               await deleteAutomation.mutateAsync(canvasId);
               onClose();

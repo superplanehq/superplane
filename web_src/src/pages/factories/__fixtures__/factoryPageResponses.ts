@@ -15,6 +15,7 @@ import type {
   FactoriesFactoryPullRequest,
   FactoriesWorkOrderRunUsageRow,
   MeDescribeVcsProviderOnboardingResponse,
+  MeCursorConnection,
   MeModelStatusCell,
   MeNotificationSettings,
   FactoriesWorkOrder,
@@ -325,6 +326,7 @@ export interface FactoriesFixture {
   organizationFleetManagement?: {
     fleets: SuperplaneOrganizationsFleet[];
     runners: SuperplaneOrganizationsRunner[];
+    runnerAccessEnabled?: boolean;
     error?: boolean;
     connection?: "waiting" | "connected" | "expired";
     pendingTermination?: boolean;
@@ -388,6 +390,8 @@ export interface FactoriesFixture {
   workspaceModelPolicyError?: string;
   workspaceModelPolicyDelayMs?: { GET?: number; PUT?: number };
   codexConnection?: FactoriesFactoryCodexConnection;
+  cursorConnection?: MeCursorConnection;
+  cursorConnectionReadError?: boolean;
   codexMembers?: FactoriesCodexMemberUsage[];
   codexMembersError?: boolean;
   codexMembersDelayMs?: number;

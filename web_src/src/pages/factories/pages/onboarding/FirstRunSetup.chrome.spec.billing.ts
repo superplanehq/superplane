@@ -6,6 +6,7 @@ export const defaultBillingState = {
   byok: false,
   planActive: false,
   hasPaymentMethod: false,
+  catalogKey: "",
 };
 export const billingState: typeof defaultBillingState & { availablePlans?: OrganizationsBillingPlanOption[] } = {
   ...defaultBillingState,
@@ -16,6 +17,7 @@ const billingData = () => ({
   productFeatures: { byo_key: true },
   planCategory: billingState.planActive ? "paid" : "none",
   creditPurchaseAllowed: billingState.planActive,
+  catalogKey: billingState.catalogKey,
   hasPaymentMethod: billingState.hasPaymentMethod,
 });
 export const refetchBilling = vi.fn(async () => ({ data: billingData() }));

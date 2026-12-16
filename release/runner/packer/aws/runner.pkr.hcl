@@ -62,7 +62,7 @@ variable "instance_type" {
 variable "claude_code_version" {
   type        = string
   description = "Claude Code version installed in the AMIs."
-  default     = "2.1.282"
+  default     = "2.1.341"
 }
 
 variable "opencode_version" {
@@ -74,7 +74,7 @@ variable "opencode_version" {
 variable "codex_version" {
   type        = string
   description = "Codex version installed in the AMIs."
-  default     = "0.163.0"
+  default     = "0.177.1"
 }
 
 variable "playwright_version" {
@@ -149,6 +149,13 @@ build {
   provisioner "shell" {
     script          = "${path.root}/scripts/install-yt-dlp.sh"
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
+  }
+
+  provisioner "shell" {
+    inline = [
+      "command -v journalctl",
+      "jq -e '.definitions.logsDefinition.properties.logs_collected.properties.journald' /opt/aws/amazon-cloudwatch-agent/doc/amazon-cloudwatch-agent-schema.json >/dev/null",
+    ]
   }
 
   post-processor "manifest" {

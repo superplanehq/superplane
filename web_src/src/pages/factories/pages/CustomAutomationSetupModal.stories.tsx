@@ -17,13 +17,56 @@ import {
 
 const automationId = factoryHistoryStoryCanvasId("custom-verify");
 const api = `/api/v1/factories/${factoryHistoryStoryFactory}/custom-automations`;
+const reportScript =
+  'import superplane from "@superplane/sdk";\nawait superplane.artifacts.add({ type: "markdown", title: "Test result", body: "All tests passed." });';
 
 function customAutomationHandlers({
   empty = false,
   automatic = false,
   runsState = "ready",
-}: { empty?: boolean; automatic?: boolean; runsState?: "ready" | "loading" | "error" } = {}) {
+  sourceDelay = 0,
+  javascript = false,
+}: {
+  empty?: boolean;
+  automatic?: boolean;
+  runsState?: "ready" | "loading" | "error";
+  sourceDelay?: number;
+  javascript?: boolean;
+} = {}) {
   return [
+    http.get(`/api/v1/organizations/${factoryHistoryStoryOrganization}/integrations`, () =>
+      HttpResponse.json({
+        integrations: ["github", "jira"].map((provider) => ({
+          metadata: { id: `${provider}-connection`, name: `engineering-${provider}`, integrationName: provider },
+          status: { state: "ready" },
+        })),
+      }),
+    ),
+    http.get(`/api/v1/organizations/${factoryHistoryStoryOrganization}/fleets/available`, () =>
+      HttpResponse.json({ fleets: [] }),
+    ),
+    http.get(`/api/v2/automations/${automationId}`, async () => {
+      if (sourceDelay) await delay(sourceDelay);
+      return HttpResponse.json({
+        id: automationId,
+        factory_id: factoryHistoryStoryFactory,
+        stage: "verify",
+        name: "Deploy preview",
+        revision: 1,
+        yaml: `# Run checks before the preview review.
+apiVersion: v2
+kind: Automation
+name: Deploy preview
+triggers:
+  - uses: manual
+steps:
+  - name: Run checks
+    bash: npm --prefix repo test
+${javascript ? "  - name: Report result\n    javascript: |\n      " + reportScript.replaceAll("\n", "\n      ") + "\n" : ""}  - name: Review preview
+    prompt: Check the preview and report the result.
+`,
+      });
+    }),
     http.get("/api/v1/secrets", () => HttpResponse.json({ secrets: [] })),
     http.get(`${api}/${automationId}`, () =>
       HttpResponse.json({
@@ -33,9 +76,10 @@ function customAutomationHandlers({
             startMode: automatic ? "START_MODE_AUTOMATIC" : "START_MODE_MANUAL",
             agent: { component: "runnerSuperPlane" },
             steps: [
-              { name: "Install dependencies", type: "TYPE_BASH", command: "npm ci", workingDirectory: "repo" },
-              { name: "Run checks", type: "TYPE_BASH", command: "npm test", workingDirectory: "repo" },
+              { name: "Install dependencies", type: "TYPE_BASH", command: "npm --prefix repo ci" },
+              { name: "Run checks", type: "TYPE_BASH", command: "npm --prefix repo test" },
               { name: "Deploy preview", type: "TYPE_PROMPT", prompt: "Deploy a preview for this task." },
+              ...(javascript ? [{ name: "Report result", type: "TYPE_JAVASCRIPT", command: reportScript }] : []),
               { name: "Review preview", type: "TYPE_PROMPT", prompt: "Check the preview and report the result." },
             ],
           },
@@ -70,7 +114,17 @@ function customAutomationHandlers({
   ];
 }
 
-function CustomAutomationPreview({ isNew = false, runs = false }: { isNew?: boolean; runs?: boolean }) {
+function CustomAutomationPreview({
+  isNew = false,
+  runs = false,
+  yamlEnabled = false,
+  yamlManaged = false,
+}: {
+  isNew?: boolean;
+  runs?: boolean;
+  yamlEnabled?: boolean;
+  yamlManaged?: boolean;
+}) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
     <QueryClientProvider client={client}>
@@ -83,12 +137,13 @@ function CustomAutomationPreview({ isNew = false, runs = false }: { isNew?: bool
             factoryId: factoryHistoryStoryFactory,
             factoryKey: "SUPER",
             factory: null,
+            configurationSource: { enabled: yamlManaged },
             factories: [],
             openCreateWorkOrder: () => console.log("Create task"),
           }}
         >
           <CustomAutomationSetupModal
-            lineId="line"
+            yamlEnabled={yamlEnabled}
             automationId={isNew ? undefined : automationId}
             onClose={() => console.log("Close automation")}
           />
@@ -108,6 +163,29 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const SavedConfiguration: Story = { args: {} };
+export const GitHubManaged: Story = {
+  args: { yamlEnabled: true, yamlManaged: true },
+  play: async ({ canvasElement }) => {
+    const dialog = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await dialog.findByRole("button", { name: "View YAML" }));
+    const yaml = dialog.getByRole("textbox", { name: "Automation YAML" });
+    await expect(yaml).toBeEnabled();
+    await expect(yaml).toHaveAttribute("readonly");
+    await userEvent.click(yaml);
+    await expect(yaml).toHaveFocus();
+    await expect(dialog.getByRole("button", { name: "Open visual editor" })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Delete" })).toBeDisabled();
+  },
+};
+export const DelayedSourceConfiguration: Story = {
+  args: { yamlEnabled: true },
+  parameters: {
+    msw: {
+      handlers: customAutomationHandlers({ sourceDelay: 1500 }),
+    },
+  },
+};
 export const SavedHistory: Story = {
   args: { runs: true },
   play: async ({ canvasElement }) => {
@@ -135,3 +213,13 @@ export const ErrorHistory: Story = {
   parameters: { msw: { handlers: customAutomationHandlers({ runsState: "error" }) } },
 };
 export const NewConfiguration: Story = { args: { isNew: true } };
+
+export const JavaScriptConfiguration: Story = {
+  args: { yamlEnabled: true },
+  parameters: { msw: { handlers: customAutomationHandlers({ javascript: true }) } },
+  play: async ({ canvasElement }) => {
+    const dialog = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await dialog.findByText("Report result"));
+    await expect(dialog.getByRole("combobox", { name: "Type" })).toHaveTextContent("JavaScript");
+  },
+};

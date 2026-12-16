@@ -65,6 +65,7 @@ export function LinesBoardSpecHarness({
               >
                 <Routes>
                   <Route path="/org-1/workspaces/:factoryKey" element={<LinesPage />} />
+                  <Route path="/org-1/workspaces/:factoryKey/settings/workspace/models" element={<h1>Models</h1>} />
                   <Route path="/org-1/workspaces/:factoryKey/line/edit" element={<div>Edit line</div>} />
                   <Route
                     path="/org-1/workspaces/:factoryKey/line/setup/comments"

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,15 +12,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/pkg/telemetry"
+	"gorm.io/gorm"
 )
 
 type contextKey string
@@ -31,6 +35,8 @@ const SupportSessionContextKey contextKey = "support_session"
 const ScopedTokenClaimsContextKey contextKey = "scopedTokenClaims"
 const OrganizationNotFoundError string = "organization_not_found_error"
 const AccountNotFoundError string = "account_not_found_error"
+
+var errCredentialOrganizationUnavailable = errors.New("credential organization unavailable")
 
 // SupportSessionInfo is stored in the request context when an admin
 // has a read-only support session for another user.
@@ -225,7 +231,22 @@ func resolveSupportSessionAccount(
 	return targetAccount, info, nil
 }
 
-func OrganizationAuthMiddleware(jwtSigner *jwt.Signer) mux.MiddlewareFunc {
+// OrganizationSSOChecker enforces an active SSO connection on cookie sessions.
+type OrganizationSSOChecker interface {
+	CheckOrganizationAccess(ctx context.Context, user *models.User, session enterprise.SSOAccessSession) (*enterprise.SSORequired, error)
+}
+
+type ssoRequiredError struct {
+	StartURL string
+}
+
+func (e *ssoRequiredError) Error() string { return "sso_required" }
+
+func OrganizationAuthMiddleware(jwtSigner *jwt.Signer, checkers ...OrganizationSSOChecker) mux.MiddlewareFunc {
+	var checker OrganizationSSOChecker
+	if len(checkers) > 0 {
+		checker = checkers[0]
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx, span := telemetry.StartSpan(r.Context(), "auth.organization_auth")
@@ -262,10 +283,18 @@ func OrganizationAuthMiddleware(jwtSigner *jwt.Signer) mux.MiddlewareFunc {
 			// Otherwise, we authenticate the account with the cookie,
 			// and expect an organization ID in the header or query parameters.
 			//
-			user, supportSessionInfo, err := authenticateUserByCookie(ctx, w, jwtSigner, r)
+			user, supportSessionInfo, err := authenticateUserByCookie(ctx, w, jwtSigner, r, checker)
 			if err != nil {
 				if errors.Is(err, models.ErrAccountBlocked) {
 					http.Error(w, models.AccountBlockedMessage, http.StatusForbidden)
+					return
+				}
+				var required *ssoRequiredError
+				if errors.As(err, &required) {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("X-SuperPlane-SSO-Start", required.StartURL)
+					w.WriteHeader(http.StatusUnauthorized)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": "sso_required", "startUrl": required.StartURL})
 					return
 				}
 				if err.Error() == OrganizationNotFoundError {
@@ -314,7 +343,7 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	if err == nil {
 		return user, scopedClaims, nil
 	}
-	if errors.Is(err, models.ErrAccountBlocked) {
+	if errors.Is(err, models.ErrAccountBlocked) || errors.Is(err, errCredentialOrganizationUnavailable) {
 		return nil, nil, err
 	}
 
@@ -329,7 +358,7 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	if err == nil {
 		return user, nil, nil
 	}
-	if errors.Is(err, models.ErrAccountBlocked) {
+	if errors.Is(err, models.ErrAccountBlocked) || errors.Is(err, errCredentialOrganizationUnavailable) {
 		return nil, nil, err
 	}
 
@@ -338,8 +367,12 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	// keys (which still store their token hash there) and any personal
 	// token not yet migrated to user_api_tokens working.
 	//
-	user, err = models.FindActiveUserByTokenHashInTransaction(database.DB(ctx), hashedToken)
+	db := database.DB(ctx)
+	user, err = models.FindActiveUserByTokenHashInTransaction(db, hashedToken)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
 		return nil, nil, err
 	}
 	if user.IsExpiredAPIKey() {
@@ -373,6 +406,10 @@ func authenticateUserByPersonalToken(ctx context.Context, hashedToken string) (*
 		return nil, fmt.Errorf("personal token does not belong to a human user")
 	}
 
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
+		return nil, err
+	}
+
 	if err := rejectIfCredentialAccountBlocked(user); err != nil {
 		return nil, err
 	}
@@ -404,8 +441,12 @@ func authenticateUserByScopedToken(ctx context.Context, token string, jwtSigner 
 		return nil, nil, err
 	}
 
-	user, err := models.FindActiveUserByIDInTransaction(database.DB(ctx), claims.OrgID, claims.Subject)
+	db := database.DB(ctx)
+	user, err := models.FindActiveUserByIDInTransaction(db, claims.OrgID, claims.Subject)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
 		return nil, nil, err
 	}
 
@@ -429,11 +470,19 @@ func authenticateUserByScopedToken(ctx context.Context, token string, jwtSigner 
 	return user, claims, nil
 }
 
+func requireActiveCredentialOrganization(db *gorm.DB, orgID uuid.UUID) error {
+	if _, err := models.FindOrganizationByIDInTransaction(db, orgID.String()); err != nil {
+		return fmt.Errorf("%w: %w", errCredentialOrganizationUnavailable, err)
+	}
+	return nil
+}
+
 func authenticateUserByCookie(
 	ctx context.Context,
 	w http.ResponseWriter,
 	jwtSigner *jwt.Signer,
 	r *http.Request,
+	checker OrganizationSSOChecker,
 ) (*models.User, *SupportSessionInfo, error) {
 	ctx, span := telemetry.StartSpan(ctx, "auth.authenticate_by_cookie")
 	defer span.End()
@@ -469,6 +518,26 @@ func authenticateUserByCookie(
 	user, err = models.FindActiveUserByEmailInTransaction(database.DB(ctx), organizationID, account.Email)
 	if err != nil {
 		return nil, nil, errors.New(OrganizationNotFoundError)
+	}
+	if checker != nil {
+		session, err := authentication.AccountSessionFromRequest(r, jwtSigner)
+		if err != nil {
+			return nil, nil, err
+		}
+		accountID, err := uuid.Parse(session.AccountID)
+		if err != nil {
+			return nil, nil, err
+		}
+		required, err := checker.CheckOrganizationAccess(ctx, user, enterprise.SSOAccessSession{
+			AccountID: accountID,
+			SSO:       session.SSO,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if required != nil {
+			return nil, nil, &ssoRequiredError{StartURL: required.StartURL}
+		}
 	}
 
 	return user, nil, nil
@@ -694,6 +763,16 @@ func AccountFromRequest(r *http.Request, jwtSigner *jwt.Signer) (*models.Account
 		return nil, false
 	}
 	return account, true
+}
+
+// RealAccountSessionFromRequest requires a valid account cookie and excludes
+// support sessions. Older cookies must refresh or sign in to obtain a session ID.
+func RealAccountSessionFromRequest(r *http.Request, signer *jwt.Signer) (authentication.AccountSession, bool) {
+	if _, ok := AccountFromRequest(r, signer); !ok || isActiveSupportSession(signer, r) {
+		return authentication.AccountSession{}, false
+	}
+	session, err := authentication.AccountSessionFromRequest(r, signer)
+	return session, err == nil && session.ID != ""
 }
 
 // getValidatedAccountFromCookie reads the account_token cookie, loads the

@@ -319,6 +319,7 @@ export function renderHost(
     onClose?: () => void;
     path?: string;
     subscription?: boolean;
+    yamlManaged?: boolean;
   } = {},
 ) {
   return render(
@@ -328,12 +329,15 @@ export function renderHost(
           <TooltipProvider>
             <FactoriesLayoutContext.Provider
               value={
-                props.subscription
+                props.subscription || props.yamlManaged
                   ? {
                       organizationId: "org-1",
                       factoryId: "factory-1",
                       factoryKey: "RF",
-                      factory: { onboarding: { codexSubscription: true } },
+                      factory: {
+                        onboarding: { codexSubscription: props.subscription },
+                        configurationSource: { enabled: props.yamlManaged },
+                      },
                       factories: [],
                       openCreateWorkOrder: () => {},
                     }

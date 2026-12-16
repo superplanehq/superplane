@@ -1,3 +1,4 @@
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { Button } from "@/components/ui/button";
 import {
   useCreateFactoryPRFeedbackHandler,
@@ -61,6 +62,7 @@ export function PRFeedbackSettingsHost({
   initialTab = "general",
   onClose,
 }: PRFeedbackSettingsHostProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const navigate = useNavigate();
   const handlersQuery = useFactoryPRFeedbackHandlers(organizationId, factoryId);
   const createHandler = useCreateFactoryPRFeedbackHandler(organizationId, factoryId);
@@ -115,7 +117,7 @@ export function PRFeedbackSettingsHost({
           <PopupHeader title="PR feedback" onClose={onClose} />
           <div className="flex min-h-0 flex-1 flex-col items-start gap-3 px-6 py-6">
             <p className="workspace-body-text text-muted-foreground">{PR_FEEDBACK_SETTINGS_COPY.emptyBody}</p>
-            {canUpdate ? (
+            {canUpdate && !configurationReadOnly ? (
               <Button
                 type="button"
                 disabled={createHandler.isPending}
@@ -192,6 +194,7 @@ function PRFeedbackSettingsLoaded({
   return (
     <PRFeedbackSettingsPopup
       factoryId={factoryId}
+      canEdit={canUpdate}
       organizationId={organizationId}
       githubIntegrationId={githubIntegrationId}
       vcsProvider={vcsProvider}
