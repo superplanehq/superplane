@@ -20,10 +20,10 @@ JSON configuration.
 | `canvas_versions` | Array of approved canvas version UUIDs |
 
 Apply the runner admission migration first. Deploy the application and register
-the approved runner image before you set enrollment. The API and runner API
-use the existing `ENCRYPTION_MASTER_KEYS` configuration. The runner and task
-container require no encryption secret. Clear enrollment to stop further
-credential release.
+the approved runner image before you set enrollment. The API, workers, and
+runner API use the existing `ENCRYPTION_MASTER_KEYS` configuration. The runner
+and task container require no encryption secret. Clear enrollment to stop
+further credential release.
 
 ## Credential handling
 
