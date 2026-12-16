@@ -164,6 +164,11 @@ sentry:
 sentryApp:
   secretName: ""
 
+# Optional Secret for the Slack OAuth app. See the Slack setup guide.
+slackApp:
+  secretName: ""
+  marketplace: false
+
 dash0Web:
   secretName: ""
   enabled: false

@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/dialog";
 import { useCreateFactoryIntake } from "@/hooks/useFactoryIntakeData";
 import { useAvailableIntegrations, useConnectedIntegrations, useCreateIntegration } from "@/hooks/useIntegrations";
+import { usesSlackOAuth } from "@/lib/integrations";
+import { startSlackOAuth } from "@/lib/slackOAuth";
 import { getApiErrorMessage } from "@/lib/errors";
 import { IntegrationCreateDialog } from "@/ui/IntegrationCreateDialog";
 import { useState } from "react";
@@ -19,15 +21,21 @@ import { useIntakeOwnerDraft } from "./useIntakeOwnerDraft";
 export function SlackIntakeSetupDialog({
   organizationId,
   factoryId,
+  returnPath,
+  initialIntegrationId = "",
+  connectionError,
   onClose,
 }: {
   organizationId: string;
   factoryId: string;
+  returnPath?: string;
+  initialIntegrationId?: string;
+  connectionError?: string;
   onClose: () => void;
 }) {
-  const [binding, setBinding] = useState<SlackIntakeBinding>({ integrationId: "", channelId: "" });
+  const [binding, setBinding] = useState<SlackIntakeBinding>({ integrationId: initialIntegrationId, channelId: "" });
   const [connectOpen, setConnectOpen] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<string | undefined>(connectionError);
   const owner = useIntakeOwnerDraft(organizationId, factoryId);
   const create = useCreateFactoryIntake(organizationId, factoryId);
   const connections = useConnectedIntegrations(organizationId);
@@ -41,6 +49,23 @@ export function SlackIntakeSetupDialog({
     }),
   );
   const canSubmit = Boolean(binding.integrationId && binding.channelId && !owner.ownerMissing && !create.isPending);
+
+  const connectSlack = async () => {
+    if (!usesSlackOAuth(slack) || !returnPath) {
+      setConnectOpen(true);
+      return;
+    }
+    setError(undefined);
+    try {
+      await startSlackOAuth({
+        returnTo: returnPath,
+        existingNames,
+        create: async (payload) => (await createConnection.mutateAsync(payload)).data,
+      });
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, "SuperPlane could not connect to Slack. Try again."));
+    }
+  };
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -84,8 +109,8 @@ export function SlackIntakeSetupDialog({
               organizationId={organizationId}
               value={binding}
               onChange={setBinding}
-              disabled={create.isPending}
-              onConnect={slack ? () => setConnectOpen(true) : undefined}
+              disabled={create.isPending || Boolean(createConnection.isPending)}
+              onConnect={slack ? () => void connectSlack() : undefined}
             />
             <IntakeSetupDefaultOwner owner={owner} disabled={create.isPending} />
             {error ? (

@@ -79,6 +79,10 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/app/build/superplane"]
           envFrom:
+            {{- with .Values.slackApp.secretName }}
+            - secretRef:
+                name: {{ . | quote }}
+            {{- end }}
             {{- if .Values.bitbucketApp.secretName }}
             - secretRef:
                 name: {{ .Values.bitbucketApp.secretName }}
@@ -126,6 +130,8 @@ spec:
                 name: {{ include "secrets.linear.name" . }}
             {{- end }}
           env:
+            - name: SUPERPLANE_SLACK_MARKETPLACE_APP
+              value: {{ .Values.slackApp.marketplace | quote }}
             - name: START_PUBLIC_API
               value: "yes"
             - name: START_EVENT_DISTRIBUTER
