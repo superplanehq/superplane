@@ -234,12 +234,12 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if err != nil {
 					return nil, nil, err
 				}
+				canvas, err := models.FindCanvasInTransaction(tx, orgID, id)
+				if err != nil {
+					return nil, nil, err
+				}
 				// Phase runners belong to line steps and need no column attachment.
 				if !firstApply || stage.Run != automation.ID {
-					canvas, err := models.FindCanvasInTransaction(tx, orgID, id)
-					if err != nil {
-						return nil, nil, err
-					}
 					if err := canvas.SetColumnKey(tx, configurationStagePlacement(live)); err != nil {
 						return nil, nil, err
 					}

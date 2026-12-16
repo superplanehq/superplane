@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -90,6 +91,22 @@ func resolveFirstApplyConfigurationStages(target *factoryConfigurationTarget, ma
 		}
 		manifest.Stages[i].Key = key
 		manifest.Stages[i].resolved = &factoryConfigurationStageTarget{stage: stage, key: key}
+	}
+	// Resolve display stages after every stage exists, as the regular apply path does.
+	for i := range manifest.Stages {
+		entry := &manifest.Stages[i]
+		if entry.AgentDisplayStage == nil {
+			continue
+		}
+		field := fmt.Sprintf("stages[%d].agent_display_stage", i)
+		if entry.Run == "" {
+			return configurationDiagnostic(field, "Only stages with a phase runner can set its display stage.")
+		}
+		displayKey, ok := manifest.displayKey(*entry.AgentDisplayStage, entry.resolved.stage.Key, false)
+		if !ok {
+			return configurationDiagnostic(field, "Use the ID of a display stage on this line.")
+		}
+		entry.resolved.stage.AgentDisplayKey = displayKey
 	}
 	return nil
 }
