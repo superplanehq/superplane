@@ -46,7 +46,6 @@ task receipt and token rotation. Keep other fleets disabled for Cursor.
 The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
 It uses the existing encryption and JWT secrets. Do not put a member key on
 a runner. Allow streaming responses on `/runner/v1/cursor-subscription`.
-See the [upgrade and rollout procedure](../../docs/contributing/cursor-run-lease-upgrade.md).
 
 ## Download Fleet Manager
 
