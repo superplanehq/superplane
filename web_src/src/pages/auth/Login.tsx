@@ -124,7 +124,7 @@ const SignUpTermsDisclosure: React.FC = () => (
     >
       Privacy Policy
     </a>
-    ."
+    .
   </p>
 );
 
