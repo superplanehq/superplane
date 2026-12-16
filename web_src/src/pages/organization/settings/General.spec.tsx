@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { client } from "@/api-client/client.gen";
@@ -42,20 +42,55 @@ afterEach(() => {
   window.location.assign = originalAssign;
 });
 
-async function deleteOrganization() {
+function renderGeneralSettings() {
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/org-1/organization/general"]}>
+      <MemoryRouter initialEntries={["/org-1/settings/general"]}>
         <Routes>
-          <Route path="/:organizationId/organization/general" element={<General organization={organization} />} />
+          <Route path="/:organizationId/settings/general" element={<General organization={organization} />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+async function deleteOrganization() {
+  renderGeneralSettings();
   fireEvent.click(screen.getByRole("button", { name: "Delete Organization..." }));
   fireEvent.change(screen.getByLabelText('Type "Acme" to confirm'), { target: { value: "Acme" } });
   fireEvent.click(screen.getByRole("button", { name: "Delete Organization" }));
 }
+
+it.each(["", "   "])("rejects a blank organization name (%j) and saves the corrected name", async (blankName) => {
+  const update = vi.fn(async (_request: RequestInfo | URL) => Response.json({}));
+  client.setConfig({ fetch: update });
+  renderGeneralSettings();
+  const name = screen.getByRole("textbox", { name: "Organization Name" });
+  const successMessage = "Organization updated successfully";
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+  save();
+  expect(await screen.findByText(successMessage)).toBeInTheDocument();
+  update.mockClear();
+
+  fireEvent.change(name, { target: { value: blankName } });
+  await act(async () => {
+    save();
+  });
+  expect(name).toHaveAccessibleDescription("Name is required.");
+  expect(update).not.toHaveBeenCalled();
+  expect(screen.queryByText(successMessage)).not.toBeInTheDocument();
+
+  fireEvent.change(name, { target: { value: "  North Star  " } });
+  expect(screen.queryByText("Name is required.")).not.toBeInTheDocument();
+  save();
+
+  expect(await screen.findByText(successMessage)).toBeInTheDocument();
+  expect(update).toHaveBeenCalledTimes(1);
+  const [request] = update.mock.calls[0];
+  expect(await new Request(request).json()).toEqual({ organization: { metadata: { name: "North Star" } } });
+  expect(name).toHaveValue("North Star");
+});
 
 it("explains a live subscription and opens the billing portal", async () => {
   deleteResponse = Response.json(
