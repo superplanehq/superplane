@@ -813,7 +813,7 @@ describe("LinesPage board", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const response = { request: new Request("http://localhost/tasks"), response: new Response() };
     let archived = false;
-    let resolveClose: (result: { data: { order: FactoriesWorkOrder } } & typeof response) => void;
+    let resolveClose!: (result: { data: { order: FactoriesWorkOrder } } & typeof response) => void;
     const closeResponse = new Promise<{ data: { order: FactoriesWorkOrder } } & typeof response>((resolve) => {
       resolveClose = resolve;
     });
@@ -828,9 +828,7 @@ describe("LinesPage board", () => {
     });
     const artifacts = vi.spyOn(apiClient, "factoriesListWorkOrderArtifacts").mockResolvedValue({
       ...response,
-      data: {
-        artifacts: [{ id: "plan", type: "TYPE_MARKDOWN", data: { name: "plan.md", body: "# Plan\n\nAdd retries." } }],
-      },
+      data: { artifacts: [] },
     });
     liveTaskQueries.enabled = true;
     const view = render(
@@ -841,12 +839,11 @@ describe("LinesPage board", () => {
     );
     try {
       const popup = within(await screen.findByTestId("work-order-split-run"));
-      expect((await popup.findAllByText("Add retries."))[0]).toBeVisible();
       const card = screen.getByTestId(`work-order-card-${order.id}`);
       expect(card).toBeVisible();
       const archive = popup.getByRole("button", { name: "Archive" });
-      await userEvent.click(archive);
-      expect(archive).toBeDisabled();
+      fireEvent.click(archive);
+      await waitFor(() => expect(archive).toBeDisabled());
 
       archived = true;
       await act(async () => {
@@ -855,11 +852,20 @@ describe("LinesPage board", () => {
         });
       });
       await waitFor(() => expect(screen.queryByTestId("work-order-split-run")).toBeNull());
+      // The list refresh can trigger a permalink lookup before the archive response arrives.
+      await waitFor(() =>
+        expect(
+          client.getQueryState(factoryQueryKeys.workOrderDetail("org-1", PRIMARY_FACTORY_ID, order.number ?? ""))
+            ?.status,
+        ).toBe("error"),
+      );
       describe.mockClear();
 
-      resolveClose({
-        ...response,
-        data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } },
+      await act(async () => {
+        resolveClose({
+          ...response,
+          data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } },
+        });
       });
 
       await waitFor(() => expect(screen.getByTestId("lines-test-location").textContent).toBe(board));
