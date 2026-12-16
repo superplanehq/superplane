@@ -21,6 +21,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { settingsCardClassName } from "./settingsPageStyles";
 
 const SUBSCRIPTION_LIVE_REASON = "ORGANIZATION_SUBSCRIPTION_LIVE";
+const ORGANIZATION_NAME_MAX_LENGTH = 255;
 
 interface DeleteError {
   message: string;
@@ -91,10 +92,12 @@ export function General({ organization }: GeneralProps) {
         navigate(`${newPath}${location.search}`, { replace: true });
       }
     } catch (err) {
-      if (slugChanged) {
+      const fallback = "Failed to update organization";
+      const slugOnly = slugChanged && name === (organization.metadata?.name || "");
+      if (slugOnly) {
         setSlugError(getApiErrorMessage(err, "Failed to update organization slug"));
       }
-      setSaveMessage("Failed to update organization");
+      setSaveMessage(slugOnly ? fallback : getApiErrorMessage(err, fallback));
       setTimeout(() => setSaveMessage(null), 3000);
     }
   };
@@ -147,7 +150,7 @@ export function General({ organization }: GeneralProps) {
   return (
     <div className="space-y-6 pt-6 text-left">
       <Fieldset className={cn("space-y-6", settingsCardClassName)}>
-        <Field className="space-y-4">
+        <Field className="space-y-2">
           <Label
             htmlFor="organization-name-input"
             className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
@@ -158,10 +161,15 @@ export function General({ organization }: GeneralProps) {
             id="organization-name-input"
             type="text"
             value={name}
+            maxLength={ORGANIZATION_NAME_MAX_LENGTH}
+            aria-describedby="organization-name-limit"
             onChange={(e) => setName(e.target.value)}
             className="max-w-sm"
             disabled={!canUpdateOrg}
           />
+          <p id="organization-name-limit" className="text-sm text-gray-500 dark:text-gray-400">
+            Maximum {ORGANIZATION_NAME_MAX_LENGTH} characters.
+          </p>
         </Field>
 
         <Field className="space-y-2">

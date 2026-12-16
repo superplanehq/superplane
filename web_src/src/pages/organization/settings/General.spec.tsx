@@ -18,6 +18,7 @@ const organization: OrganizationsOrganization = { metadata: { id: "org-1", name:
 const originalConfig = client.getConfig();
 const originalAssign = window.location.assign;
 let deleteResponse: Response;
+let updateResponse: Response;
 let portalResponse: Response;
 let queryClient: QueryClient;
 
@@ -31,6 +32,9 @@ beforeEach(() => {
       if (url.includes("billing-portal-session")) {
         return portalResponse.clone();
       }
+      if (input instanceof Request && input.method === "PATCH") {
+        return updateResponse.clone();
+      }
       return deleteResponse.clone();
     },
   });
@@ -42,20 +46,38 @@ afterEach(() => {
   window.location.assign = originalAssign;
 });
 
-async function deleteOrganization() {
+function renderGeneralSettings() {
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/org-1/organization/general"]}>
+      <MemoryRouter initialEntries={["/org-1/settings/general"]}>
         <Routes>
-          <Route path="/:organizationId/organization/general" element={<General organization={organization} />} />
+          <Route path="/:organizationId/settings/general" element={<General organization={organization} />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function deleteOrganization() {
+  renderGeneralSettings();
   fireEvent.click(screen.getByRole("button", { name: "Delete Organization..." }));
   fireEvent.change(screen.getByLabelText('Type "Acme" to confirm'), { target: { value: "Acme" } });
   fireEvent.click(screen.getByRole("button", { name: "Delete Organization" }));
 }
+
+it("shows the API validation message when saving the organization name fails", async () => {
+  const message = "Name must be 255 characters or fewer.";
+  updateResponse = Response.json({ code: 3, message }, { status: 400 });
+
+  renderGeneralSettings();
+  fireEvent.change(screen.getByRole("textbox", { name: "Organization Name" }), {
+    target: { value: "a".repeat(256) },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(screen.queryByText("Failed to update organization")).not.toBeInTheDocument();
+});
 
 it("explains a live subscription and opens the billing portal", async () => {
   deleteResponse = Response.json(
@@ -75,7 +97,7 @@ it("explains a live subscription and opens the billing portal", async () => {
   const assign = vi.fn();
   window.location.assign = assign;
 
-  await deleteOrganization();
+  deleteOrganization();
 
   expect(await screen.findByText(SUBSCRIPTION_LIVE_MESSAGE, { exact: false })).toBeInTheDocument();
 
@@ -104,7 +126,7 @@ it("shows an error when the billing portal cannot be opened", async () => {
   const assign = vi.fn();
   window.location.assign = assign;
 
-  await deleteOrganization();
+  deleteOrganization();
 
   fireEvent.click(await screen.findByRole("button", { name: "Open Billing" }));
   expect(await screen.findByText("Could not open the billing portal. Please try again.")).toBeInTheDocument();
@@ -114,7 +136,7 @@ it("shows an error when the billing portal cannot be opened", async () => {
 it("shows the fallback text when the failure has no message", async () => {
   deleteResponse = new Response("", { status: 500 });
 
-  await deleteOrganization();
+  deleteOrganization();
 
   expect(await screen.findByText("Failed to delete organization. Please try again.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Open Billing" })).not.toBeInTheDocument();
