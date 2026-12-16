@@ -9,6 +9,8 @@ import { usePermissions } from "@/contexts/usePermissions";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAvailableIntegrations, useDeleteIntegration, useUpdateIntegration } from "@/hooks/useIntegrations";
 import { getApiErrorMessage } from "@/lib/errors";
+import { openSlackOAuth } from "@/lib/slackOAuth";
+import { INTEGRATION_SETUP_RETURN_PATH_KEY } from "@/lib/integrationSetupReturn";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/ui/alert";
@@ -16,7 +18,7 @@ import { ConfigurationFieldRenderer } from "@/ui/configurationFieldRenderer";
 import { IntegrationInstructions } from "@/ui/IntegrationInstructions";
 import { CircleX, Copy } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { DeleteModal } from "../CapabilityBasedIntegrationDetails/DeleteModal";
 import { Header } from "../CapabilityBasedIntegrationDetails/Header";
@@ -75,6 +77,58 @@ function useLegacyIntegrationName(metadataName: string | undefined, providerName
   return { integrationName, savedIntegrationName, setIntegrationName, setSavedIntegrationName };
 }
 
+function LegacyConnectionInstructions({
+  integration,
+  providerName,
+  instructions,
+  slackOAuth,
+  canUpdate,
+  savedIntegrationName,
+  updateMutation,
+}: {
+  integration: OrganizationsIntegration;
+  providerName: string;
+  instructions: string | undefined;
+  slackOAuth: boolean;
+  canUpdate: boolean;
+  savedIntegrationName: string;
+  updateMutation: ReturnType<typeof useUpdateIntegration>;
+}) {
+  const { pathname } = useLocation();
+  if (slackOAuth) {
+    if (integration.status?.state === "ready" || !canUpdate) return null;
+    const reconnect = async () => {
+      try {
+        const response = await updateMutation.mutateAsync({
+          name: savedIntegrationName,
+          configuration: { [INTEGRATION_SETUP_RETURN_PATH_KEY]: pathname },
+        });
+        openSlackOAuth(response.data.integration?.status?.browserAction);
+      } catch (error) {
+        showErrorToast(getApiErrorMessage(error, "SuperPlane could not connect to Slack. Try again."));
+      }
+    };
+    return (
+      <Button type="button" disabled={updateMutation.isPending} onClick={() => void reconnect()}>
+        Reconnect Slack
+      </Button>
+    );
+  }
+
+  const browserAction = integration.status?.browserAction;
+  const description = instructions?.trim();
+  return (
+    <>
+      {browserAction ? (
+        <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
+      ) : null}
+      {description && description !== browserAction?.description?.trim() ? (
+        <IntegrationInstructions description={description} tone="settings" />
+      ) : null}
+    </>
+  );
+}
+
 export function LegacyIntegrationDetails({ organizationId, integration }: LegacyIntegrationDetailsProps) {
   const navigate = useNavigate();
   const integrationsHref = useIntegrationsBasePath(organizationId);
@@ -106,8 +160,7 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
     () => groupNodeRefsByCanvas(integration.status?.usedIn || []),
     [integration.status?.usedIn],
   );
-  const browserAction = integration.status?.browserAction;
-  const instructions = integrationDef?.instructions?.trim();
+  const slackOAuth = providerName === "slack" && Boolean(integration.status?.metadata?.oauthAppId);
   const hasChanges =
     integrationName.trim() !== savedIntegrationName ||
     JSON.stringify(configuration) !== JSON.stringify(savedConfiguration);
@@ -165,13 +218,15 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
           </Alert>
         ) : null}
 
-        {browserAction ? (
-          <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
-        ) : null}
-
-        {instructions && instructions !== browserAction?.description?.trim() ? (
-          <IntegrationInstructions description={instructions} tone="settings" />
-        ) : null}
+        <LegacyConnectionInstructions
+          integration={integration}
+          providerName={providerName}
+          instructions={integrationDef?.instructions}
+          slackOAuth={slackOAuth}
+          canUpdate={canUpdateIntegrations}
+          savedIntegrationName={savedIntegrationName}
+          updateMutation={updateMutation}
+        />
 
         <Tabs
           value={activeTab}
@@ -194,7 +249,9 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
               <div className="border-b border-border px-6 py-5">
                 <h2 className="text-base font-medium text-foreground">Configuration</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Update the integration name or replace its stored credentials.
+                  {slackOAuth
+                    ? "Update the integration name."
+                    : "Update the integration name or replace its stored credentials."}
                 </p>
               </div>
 
@@ -221,30 +278,31 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
                       </p>
                     </div>
 
-                    {integrationDef?.configuration?.length ? (
-                      integrationDef.configuration.map((field: ConfigurationField) => {
-                        if (!field.name) return null;
-                        const storedValue = configuration[field.name];
-                        return (
-                          <ConfigurationFieldRenderer
-                            key={field.name}
-                            field={editableConfigurationField(field, storedValue)}
-                            value={editableConfigurationValue(field, storedValue)}
-                            onChange={(value) =>
-                              setConfiguration((current) => ({
-                                ...current,
-                                [field.name!]: nextConfigurationValue(field, current[field.name!], value),
-                              }))
-                            }
-                            allValues={configuration}
-                            organizationId={organizationId}
-                            integrationId={integrationId}
-                          />
-                        );
-                      })
-                    ) : (
-                      <p className="text-sm text-muted-foreground">This integration has no configuration fields.</p>
-                    )}
+                    {!slackOAuth &&
+                      (integrationDef?.configuration?.length ? (
+                        integrationDef.configuration.map((field: ConfigurationField) => {
+                          if (!field.name) return null;
+                          const storedValue = configuration[field.name];
+                          return (
+                            <ConfigurationFieldRenderer
+                              key={field.name}
+                              field={editableConfigurationField(field, storedValue)}
+                              value={editableConfigurationValue(field, storedValue)}
+                              onChange={(value) =>
+                                setConfiguration((current) => ({
+                                  ...current,
+                                  [field.name!]: nextConfigurationValue(field, current[field.name!], value),
+                                }))
+                              }
+                              allValues={configuration}
+                              organizationId={organizationId}
+                              integrationId={integrationId}
+                            />
+                          );
+                        })
+                      ) : (
+                        <p className="text-sm text-muted-foreground">This integration has no configuration fields.</p>
+                      ))}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3 border-t border-border bg-muted/40 px-6 py-4">

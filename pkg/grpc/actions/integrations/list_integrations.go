@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
 	actionpb "github.com/superplanehq/superplane/pkg/protos/actions"
 	configpb "github.com/superplanehq/superplane/pkg/protos/configuration"
@@ -66,7 +67,7 @@ func serializeIntegrations(registry *registry.Registry, orgID uuid.UUID, in []co
 		useNewFlow := registry.UseNewSetupFlow(orgID, integration.Name())
 		hostedAppInstall := github.UseHostedInstall(orgID.String(), integration.Name()) ||
 			jira.UseHostedInstall(integration.Name()) ||
-			linear.UseHostedInstall(integration.Name())
+			linear.UseHostedInstall(integration.Name()) || slack.UseHostedInstall(integration.Name())
 		out[i] = &pb.IntegrationDefinition{
 			Name:             integration.Name(),
 			Label:            integration.Label(),

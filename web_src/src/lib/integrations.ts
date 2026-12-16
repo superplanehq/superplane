@@ -25,6 +25,10 @@ export function usesHostedLinearOAuth(definition?: IntegrationsIntegrationDefini
   return definition?.name === "linear" && definition.hostedAppInstall === true;
 }
 
+export function usesSlackOAuth(definition?: IntegrationsIntegrationDefinition): boolean {
+  return definition?.name === "slack" && definition.hostedAppInstall === true;
+}
+
 const HOSTED_JIRA_CREDENTIAL_FIELDS = ["clientId", "clientSecret"];
 
 /** Hide Client ID and Client Secret when SuperPlane holds the Jira OAuth app. */

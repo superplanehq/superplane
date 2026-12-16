@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -46,6 +47,13 @@ func UpdateIntegration(
 	instance, err := models.FindIntegration(org, ID)
 	if err != nil {
 		return nil, grpcerrors.NotFound(err, "integration not found")
+	}
+
+	if instance.AppName == "slack" {
+		if slack.OAuthMetadata(instance.Metadata.Data()).OAuthAppID != "" {
+			return updateSlackOAuth(ctx, registry, instance, baseURL, name, configuration)
+		}
+		delete(configuration, "slackOAuth")
 	}
 
 	if !instance.IsLegacy() {

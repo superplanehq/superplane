@@ -377,6 +377,10 @@ func (a *Integration) HardDelete(tx *gorm.DB) error {
 	return tx.Unscoped().Delete(a).Error
 }
 
+func (a *Integration) Save(tx *gorm.DB) error {
+	return tx.Save(a).Error
+}
+
 func (a *Integration) SoftDelete() error {
 	return a.SoftDeleteInTransaction(database.Conn())
 }
