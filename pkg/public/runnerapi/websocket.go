@@ -443,8 +443,14 @@ func (s *Server) reconcileRunnerConnection(
 		if json.Unmarshal(payload, &spec) != nil {
 			return errors.New("runner task payload is invalid")
 		}
+		if spec.CursorSubscription != (task.CursorAuthorization.Data() != nil) {
+			return errors.New("runner task authorization is invalid")
+		}
 	}
 	if shouldStartTask {
+		if task.CursorAuthorization.Data() != nil && !slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) {
+			return errRunnerUpgradeRequired
+		}
 		if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 			return err
 		}
@@ -467,7 +473,13 @@ func (s *Server) reconcileRunnerConnection(
 		return nil
 	}
 
-	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	if spec.CursorSubscription {
+		err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			return task.CheckCursorDelivery(tx, runner)
+		})
+	} else {
+		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	}
 	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
 		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
@@ -484,7 +496,7 @@ func (s *Server) reconcileRunnerConnection(
 		return err
 	}
 	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription
-	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
+	confirmReceipt := managedCredentials || spec.CursorSubscription || isClaudeConnectionTask(spec)
 	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
 		return errRunnerUpgradeRequired
 	}
@@ -492,6 +504,9 @@ func (s *Server) reconcileRunnerConnection(
 		return errRunnerUpgradeRequired
 	}
 	if spec.ClaudeSubscription && !slices.Contains(connection.capabilities, api.ClaudeSubscriptionProxyCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if spec.CursorSubscription && !slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) {
 		return errRunnerUpgradeRequired
 	}
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {

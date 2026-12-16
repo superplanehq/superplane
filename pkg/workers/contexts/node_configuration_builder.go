@@ -2421,6 +2421,10 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	if err != nil {
 		return nil, err
 	}
+	if node.ComponentName() == models.CursorRunnerComponent {
+		resolved["model"] = override
+		return resolved, nil
+	}
 	if !isAgentModelRunner(node.ComponentName()) {
 		return resolved, nil
 	}

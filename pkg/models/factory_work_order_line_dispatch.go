@@ -442,6 +442,9 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err != nil {
 		return nil, err
 	}
+	if err := order.ValidateCursorLineStep(tx, liveVersion, l.Model); err != nil {
+		return l.rejectStepAdmission(tx, order, stepIndex, err)
+	}
 
 	canvas, err := FindCanvasInTransaction(tx, l.OrganizationID, step.AppID)
 	if err != nil {
