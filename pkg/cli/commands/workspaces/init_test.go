@@ -1,0 +1,292 @@
+package workspaces
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cli/core"
+)
+
+func TestInitRequiresAnOrganizationContextBeforeStarting(t *testing.T) {
+	root := NewCommand(core.BindOptions{})
+	root.SilenceUsage, root.SilenceErrors = true, true
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs([]string{"init"})
+
+	err := root.Execute()
+	require.ErrorContains(t, err, "superplane connect")
+	require.ErrorContains(t, err, "superplane context")
+}
+
+func TestInitExplainsHowToReconnectWhenCredentialsExpire(t *testing.T) {
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/workspace-setups:preview", r.URL.Path)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit"})
+
+	require.ErrorContains(t, root.Execute(), "superplane connect")
+}
+
+func TestInitReportsMissingOptionsBeforeCallingAPI(t *testing.T) {
+	root, stdout := configurationCLI(t, func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+	})
+	root.PersistentFlags().StringP("output", "o", "", "Output format")
+	root.SetArgs([]string{"init", "-o", "json"})
+
+	err := root.Execute()
+
+	require.ErrorContains(t, err, "--template")
+	require.ErrorContains(t, err, "--repo")
+	var result map[string]string
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+	require.Equal(t, err.Error(), result["error"])
+}
+
+func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var requests []string
+	root, stdout := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		var body map[string]string
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		require.NotContains(t, body, "idempotencyKey")
+		require.Equal(t, "acme/widget", body["repository"])
+		require.Equal(t, "@acme/audit", body["template"])
+		if r.URL.Path == "/api/v1/workspace-setups" {
+			require.Equal(t, "pinned", body["sourceSha"])
+			require.Equal(t, "Audit", body["workspaceName"])
+		}
+		writeInitFixture(t, w, r.URL.Path == "/api/v1/workspace-setups")
+	})
+	root.SetErr(os.Stderr)
+	root.PersistentFlags().StringP("output", "o", "", "Output format")
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit", "-o", "json"})
+
+	require.NoError(t, root.Execute())
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+	require.Equal(t, "AUDIT", result["workspace_key"])
+	require.Equal(t, "https://example.test/workspaces/factory", result["workspace_url"])
+	require.Equal(t, "acme/widget", result["repository"])
+	require.Equal(t, "pinned", result["template_revision"])
+	require.Equal(t, ".superplane/main.yml", result["manifest_path"])
+	require.NotContains(t, result, "setup_id")
+	require.Equal(t, []any{
+		"superplane workspace plan --workspace AUDIT",
+		"superplane workspace apply --workspace AUDIT",
+	}, result["next_commands"])
+	require.Equal(t, []string{"/api/v1/workspace-setups:preview", "/api/v1/workspace-setups"}, requests)
+	manifest, err := os.ReadFile(".superplane/main.yml")
+	require.NoError(t, err)
+	require.Equal(t, configurationManifest, string(manifest))
+}
+
+func TestInitRejectsConflictingFilesBeforeCreatingWorkspace(t *testing.T) {
+	for _, conflict := range []string{"file", "symbolic link"} {
+		t.Run(conflict, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			require.NoError(t, os.Mkdir(".superplane", 0755))
+			switch conflict {
+			case "file":
+				require.NoError(t, os.WriteFile(".superplane/main.yml", []byte("my edits"), 0600))
+			case "symbolic link":
+				require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "other.yml"), ".superplane/main.yml"))
+			}
+			root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "/api/v1/workspace-setups:preview", r.URL.Path)
+				writeInitFixture(t, w, false)
+			})
+			root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit"})
+
+			require.ErrorContains(t, root.Execute(), ".superplane/main.yml")
+		})
+	}
+}
+
+func TestInitNamesTheCreatedWorkspaceWhenTheDownloadFails(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var requests []string
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		if r.URL.Path == "/api/v1/workspace-setups" {
+			// A file appearing after the preview makes the download fail.
+			require.NoError(t, os.MkdirAll(".superplane", 0755))
+			require.NoError(t, os.WriteFile(".superplane/main.yml", []byte("my edits"), 0600))
+		}
+		writeInitFixture(t, w, r.URL.Path == "/api/v1/workspace-setups")
+	})
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit"})
+
+	err := root.Execute()
+
+	require.ErrorContains(t, err, "created empty workspace Audit (key AUDIT, https://example.test/workspaces/factory)")
+	require.ErrorContains(t, err, "could not download the template")
+	require.Equal(t, []string{"/api/v1/workspace-setups:preview", "/api/v1/workspace-setups"}, requests)
+	manifest, readErr := os.ReadFile(".superplane/main.yml")
+	require.NoError(t, readErr)
+	require.Equal(t, "my edits", string(manifest))
+}
+
+func TestInitWizardStopsWithoutGitHubAccess(t *testing.T) {
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/workspace-setups/repositories", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"repositories":[]}`))
+	})
+	master, terminal, err := pty.Open()
+	require.NoError(t, err)
+	defer master.Close()
+	defer terminal.Close()
+	root.SetIn(terminal)
+	root.SetErr(terminal)
+	root.SetArgs([]string{"init"})
+
+	require.ErrorContains(t, root.ExecuteContext(t.Context()), "GitHub repositories")
+}
+
+func TestInitWizardReview(t *testing.T) {
+	t.Run("cancel", func(t *testing.T) { runInitReview(t, "\x03") })
+	t.Run("confirm", func(t *testing.T) { runInitReview(t, "\r") })
+}
+
+func runInitReview(t *testing.T, finalKey string) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	require.NoError(t, exec.Command("git", "init", "-q").Run())
+	require.NoError(t, exec.Command("git", "remote", "add", "origin", "git@github.com:acme/local.git").Run())
+	creates := 0
+	root, stdout := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/workspace-setups/repositories":
+			_, _ = w.Write([]byte(`{"repositories":["acme/widget","acme/local"]}`))
+		case "/api/v1/workspace-templates":
+			_, _ = w.Write([]byte(`{"templates":[{"name":"Unrelated","handle":"@acme/unrelated"},{"name":"Audit","handle":"@acme/audit","description":"Audit dependencies"}]}`))
+		case "/api/v1/workspace-setups:preview", "/api/v1/workspace-setups":
+			var body map[string]string
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			require.Equal(t, "acme/widget", body["repository"])
+			require.Equal(t, "@acme/audit", body["template"])
+			created := r.URL.Path == "/api/v1/workspace-setups"
+			if created {
+				creates++
+				require.Equal(t, "pinned", body["sourceSha"])
+				require.Equal(t, "Audit", body["workspaceName"])
+			}
+			writeInitFixture(t, w, created)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	master, terminal, err := pty.Open()
+	require.NoError(t, err)
+	defer master.Close()
+	defer terminal.Close()
+	require.NoError(t, pty.Setsize(terminal, &pty.Winsize{Rows: 36, Cols: 100}))
+	t.Setenv("TERM", "xterm-256color")
+	root.SetErr(terminal)
+	root.SetIn(terminal)
+	root.SetArgs([]string{"init", "--template", "@acme/unrelated"})
+
+	updates := make(chan string, 64)
+	go func() {
+		defer close(updates)
+		buffer := make([]byte, 4096)
+		for {
+			n, err := master.Read(buffer)
+			if n > 0 {
+				select {
+				case updates <- string(buffer[:n]):
+				case <-t.Context().Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(t.Context()) }()
+	waitFor := func(expected string) {
+		t.Helper()
+		timeout := time.NewTimer(5 * time.Second)
+		defer timeout.Stop()
+		var screen strings.Builder
+		for !strings.Contains(screen.String(), expected) {
+			select {
+			case update, ok := <-updates:
+				require.True(t, ok, "terminal closed before rendering %q", expected)
+				screen.WriteString(update)
+			case <-timeout.C:
+				t.Fatalf("terminal did not render %q: %q", expected, screen.String())
+			}
+		}
+	}
+	send := func(keys string) {
+		t.Helper()
+		_, err := master.WriteString(keys)
+		require.NoError(t, err)
+	}
+
+	waitFor("▸ acme/local")
+	send("/widget")
+	waitFor("widget▏")
+	send("\r")
+	waitFor("workspace template do you want to use?")
+	send("/audit")
+	waitFor("audit▏")
+	send("\r")
+	waitFor("Enter Create workspace")
+	send("\x1b[D")
+	waitFor("templates · audit")
+	send("\t")
+	waitFor("Enter Create workspace")
+	send(finalKey)
+	waitFor("\x1b[?1049l")
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("workspace init did not exit after review")
+	}
+	if finalKey == "\r" {
+		require.Equal(t, 1, creates)
+		require.FileExists(t, ".superplane/main.yml")
+		return
+	}
+	require.Zero(t, creates)
+	require.Empty(t, stdout.String())
+	_, err = os.Stat(".superplane")
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool) {
+	t.Helper()
+	files := []map[string]string{{"path": ".superplane/main.yml", "content": configurationManifest}}
+	result := map[string]any{
+		"sourceSha": "pinned", "repository": "acme/widget", "template": "@acme/audit",
+		"branch": "trunk", "manifestPath": ".superplane/main.yml", "files": files,
+		"workspaceName": "Audit", "organizationName": "acme",
+	}
+	if created {
+		result["workspaceKey"] = "AUDIT"
+		result["factoryId"] = "factory"
+		result["workspaceUrl"] = "https://example.test/workspaces/factory"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	require.NoError(t, json.NewEncoder(w).Encode(result))
+}

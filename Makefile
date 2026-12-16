@@ -622,6 +622,7 @@ MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
@@ -645,6 +646,7 @@ REST_API_MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
