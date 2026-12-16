@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -271,6 +272,10 @@ func formatURLBulletList(urls []string) string {
 // savedOrganizationMatch reports the single organization ID and installation URL
 // that saved contexts match for orgOrID. ok is false when nothing matches or the
 // matches are ambiguous, so callers can fall back to SwitchContextByOrganization.
+// errNoSavedContext marks lookups that matched no saved context, as opposed to
+// ambiguous matches that the user must resolve.
+var errNoSavedContext = errors.New("no context found")
+
 func savedOrganizationMatch(orgOrID, urlFilter string) (organizationID, baseURL string, ok bool) {
 	orgOrID = strings.TrimSpace(orgOrID)
 	wantURL := normalizeBaseURL(urlFilter)
@@ -317,9 +322,9 @@ func SwitchContextByOrganization(orgOrID, urlFilter string) (*ConfigContext, err
 
 	if len(candidates) == 0 {
 		if wantURL != "" {
-			return nil, fmt.Errorf("no context found for %q at %s", orgOrID, wantURL)
+			return nil, fmt.Errorf("%w for %q at %s", errNoSavedContext, orgOrID, wantURL)
 		}
-		return nil, fmt.Errorf("no context found for organization %q", orgOrID)
+		return nil, fmt.Errorf("%w for organization %q", errNoSavedContext, orgOrID)
 	}
 
 	if len(candidates) == 1 {

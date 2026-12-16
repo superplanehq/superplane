@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -54,6 +55,10 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 
 	selected, err := SwitchContextByOrganization(ctx.Args[0], urlFlag)
 	if err != nil {
+		// Ambiguous saved matches must be resolved by the user, not guessed.
+		if !errors.Is(err, errNoSavedContext) {
+			return err
+		}
 		// A newly joined organization has no saved context yet. A browser
 		// sign-in can target it with the same credential.
 		joined, handled, joinErr := selectDeviceOrganization(ctx.Context, ctx.Args[0], urlFlag)
