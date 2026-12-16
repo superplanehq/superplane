@@ -3,6 +3,7 @@ package organizations
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -95,6 +96,42 @@ func Test__ListOrganizationRunnerFleets(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, new(true), managed.RunnerAccessEnabled)
 	})
+}
+
+func TestDeleteRunnerFleet(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	fleet := newOrganizationListTestFleet("private-fleet", models.RunnerFleetScopeOrganization, &r.Organization.ID)
+	require.NoError(t, fleet.Create(db))
+	service := NewRunnerService(nil)
+	org := r.Organization.ID.String()
+	ctx := context.WithValue(t.Context(), authorization.DomainIdContextKey, org)
+	req := &pb.DeleteRunnerFleetRequest{Id: org, FleetId: fleet.Slug}
+	runner := &models.Runner{
+		ID: uuid.New(), FleetID: fleet.ID, State: models.RunnerStateIdle, RunnerVersion: "dev",
+		Tags: datatypes.NewJSONType(map[string]string{
+			models.RunnerTagFleetManagerID: "manager", models.RunnerTagProvider: "docker",
+		}),
+	}
+	require.NoError(t, db.Create(runner).Error)
+	_, err := service.DeleteRunnerFleet(ctx, req)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	require.NoError(t, db.Model(runner).Updates(map[string]any{"state": models.RunnerStateTerminated, "terminated_at": time.Now()}).Error)
+
+	task := &models.RunnerTask{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID, RunnerID: &runner.ID,
+		Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateRunning,
+		PayloadCiphertext: []byte("payload"), QueuedAt: time.Now(),
+	}
+	require.NoError(t, db.Create(task).Error)
+	_, err = service.DeleteRunnerFleet(ctx, req)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	require.NoError(t, db.Model(task).Update("state", models.RunnerTaskStateSucceeded).Error)
+	_, err = service.DeleteRunnerFleet(ctx, req)
+	require.NoError(t, err)
+	_, err = service.DescribeRunnerFleet(ctx, &pb.DescribeRunnerFleetRequest{Id: org, FleetId: fleet.Slug})
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+	require.NoError(t, db.First(&models.RunnerTask{}, task.ID).Error)
 }
 
 func newOrganizationListTestFleet(slug, scope string, scopeID *uuid.UUID) *models.RunnerFleet {

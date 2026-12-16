@@ -153,6 +153,10 @@ func (s *OrganizationService) DescribeRunnerFleet(ctx context.Context, req *pb.D
 	return s.runners.DescribeRunnerFleet(ctx, req)
 }
 
+func (s *OrganizationService) DeleteRunnerFleet(ctx context.Context, req *pb.DeleteRunnerFleetRequest) (*pb.DeleteRunnerFleetResponse, error) {
+	return s.runners.DeleteRunnerFleet(ctx, req)
+}
+
 func (s *OrganizationService) UpdateRunnerFleet(ctx context.Context, req *pb.UpdateRunnerFleetRequest) (*pb.UpdateRunnerFleetResponse, error) {
 	return s.runners.UpdateRunnerFleet(ctx, req)
 }
