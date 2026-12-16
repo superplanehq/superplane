@@ -25,7 +25,7 @@ import { factoryAgentPath, factoryListPath, firstFactoryLineId } from "../lib/fa
 import { clearLastVisitedFactory, recordLastVisitedFactory } from "../lib/lastVisitedFactory";
 import { useFactoriesThemeClass } from "../lib/useFactoriesThemeClass";
 import { useOnboardingStorybook } from "../pages/onboarding/useOnboardingStorybook";
-import { isFactoryOnboardingComplete } from "../pages/onboarding/onboardingStatus";
+import { needsFactoryWebOnboarding } from "../pages/onboarding/onboardingStatus";
 import { FactoriesLayoutContext } from "./factoriesLayoutContext";
 import { FactoriesSidebar } from "./FactoriesSidebar";
 import { useCreateWorkOrderDialogState } from "./useCreateWorkOrderDialogState";
@@ -64,7 +64,7 @@ function shouldHideOnboardingSidebar(args: {
   if (isOnboardingSidebarHidden(args.storybookPendingWorkspaceId, args.factoryId)) {
     return true;
   }
-  return !args.hasStorybookOnboarding && args.canConfigure && !isFactoryOnboardingComplete(args.factory);
+  return !args.hasStorybookOnboarding && args.canConfigure && needsFactoryWebOnboarding(args.factory);
 }
 
 export function FactoriesLayout({ children }: { children?: ReactNode }) {

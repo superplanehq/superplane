@@ -24,6 +24,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -550,6 +551,30 @@ func TestResetBuiltInSettingsFailureRollsBackOrganization(t *testing.T) {
 	}
 }
 
+func TestResetSlackIntakePreservesConnectionChannelPauseAndOwner(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: slackIntakeTestHTTP{}}
+	integration := createSlackIntakeTestIntegration(t, r)
+	ctx, orgID := onboardingContext(r), r.Organization.ID.String()
+	_, err := CreateFactoryIntake(ctx, onboardingDeps(r), orgID, &pb.CreateFactoryIntakeRequest{
+		FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_SLACK_MENTIONS,
+		IntegrationId: integration.ID.String(), ResourceId: "C43", Paused: true,
+		Settings: &pb.FactoryIntake_Settings{DefaultOwnerId: proto.String(r.User.String())},
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, resetTestOrganization(t, r))
+	listed, err := ListFactoryIntakes(ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factory.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, listed.GetIntakes(), 1)
+	saved := listed.GetIntakes()[0]
+	assert.True(t, saved.GetHealthy())
+	assert.True(t, saved.GetPaused())
+	assert.Equal(t, integration.ID.String(), saved.GetIntegrationId())
+	assert.Equal(t, "C43", saved.GetResourceId())
+	assert.Equal(t, r.User.String(), saved.GetSettings().GetDefaultOwnerId())
+}
+
 func TestResetIntakePreservesGeneralSettings(t *testing.T) {
 	cases := []struct {
 		source          string
@@ -784,9 +809,10 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					r, factory := resetTestFactory(t)
 					repository := "acme/app"
 					require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{VCSProvider: &provider, AppRepository: &repository}))
+					checkNames := []string{"required-ci"}
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
-						CheckNames: []string{"required-ci"}, MaximumAttempts: 8, VCSProvider: provider,
+						CheckNames: checkNames, MaximumAttempts: 8, VCSProvider: provider,
 						Agent: &intakeAgent{Component: models.SuperPlaneRunnerComponent},
 					}
 					doc := buildDiscussionPRFeedbackCanvas(request)
@@ -855,7 +881,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						assert.Contains(t, prompt, "Read every bot comment, including comments with no mention.")
 						assert.Contains(t, prompt, "Ignore comments SuperPlane already wrote.")
 					} else {
-						assert.Equal(t, []string{"required-ci"}, actual.CheckNames)
+						assert.Equal(t, checkNames, actual.CheckNames)
 					}
 					if provider == models.ProviderGitHub {
 						scoped := workspaceScopeNodeIDs(spec, provider, true)

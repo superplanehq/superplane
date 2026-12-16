@@ -40,12 +40,14 @@ type configurationInput struct {
 	configurationTarget
 	file string
 	root string
+	diff bool
 }
 
 func (c *configurationInput) bind(cmd *cobra.Command) {
 	c.configurationTarget.bind(cmd)
 	cmd.Flags().StringVarP(&c.file, "file", "f", configurationManifestPath, "Factory manifest file (- for stdin)")
 	cmd.Flags().StringVar(&c.root, "root", "", "bundle root for the manifest and automation files")
+	cmd.Flags().BoolVar(&c.diff, "diff", false, "show all change details in the text plan")
 }
 
 func (c configurationInput) readBundle(ctx core.CommandContext) (openapi_client.FactoriesFactoryConfigurationBundle, error) {
@@ -163,7 +165,7 @@ func previewFactoryConfiguration(ctx core.CommandContext, input configurationInp
 	if plan == nil || plan.GetCoverage() != configurationCoverage {
 		return nil, fmt.Errorf("invalid plan response: expected %s", configurationCoverage)
 	}
-	if err := renderConfigurationPlan(ctx, plan); err != nil {
+	if err := renderConfigurationPlan(ctx, input, bundle, plan); err != nil {
 		return nil, err
 	}
 	if len(plan.GetDiagnostics()) != 0 {
@@ -175,29 +177,17 @@ func previewFactoryConfiguration(ctx core.CommandContext, input configurationInp
 	return plan, nil
 }
 
-func renderConfigurationPlan(ctx core.CommandContext, plan *openapi_client.FactoriesPlanFactoryConfigurationResponse) error {
+func renderConfigurationPlan(ctx core.CommandContext, input configurationInput, bundle openapi_client.FactoriesFactoryConfigurationBundle, plan *openapi_client.FactoriesPlanFactoryConfigurationResponse) error {
 	if !ctx.Renderer.IsText() {
 		return ctx.Renderer.Render(plan)
 	}
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
-		if _, err := fmt.Fprintf(stdout, "Coverage: %s (partial workspace configuration).\n", plan.GetCoverage()); err != nil {
-			return err
-		}
-		for _, diagnostic := range plan.GetDiagnostics() {
-			if _, err := fmt.Fprintf(stdout, "%s: %s: %s\n", diagnostic.GetPath(), diagnostic.GetField(), diagnostic.GetMessage()); err != nil {
-				return err
-			}
-		}
-		for _, change := range plan.GetChanges() {
-			if _, err := fmt.Fprintf(stdout, "%s %s\n  Previous: %q\n  Requested: %q\n", change.GetResource(), change.GetFieldPath(), change.GetPreviousValue(), change.GetRequestedValue()); err != nil {
-				return err
-			}
-		}
-		if len(plan.GetChanges()) == 0 && len(plan.GetDiagnostics()) == 0 {
-			_, err := fmt.Fprintln(stdout, "No changes.")
-			return err
-		}
-		return nil
+		manifest := bundle.GetFiles()[0].GetContent()
+		preview := newConfigurationPreview(manifest, plan.GetChanges())
+		output := configurationPlanText{color: configurationPlanColor(stdout), diff: input.diff}
+		output.render(strings.TrimSpace(input.workspace), preview, plan.GetDiagnostics())
+		_, err := io.WriteString(stdout, output.String())
+		return err
 	})
 }
 
@@ -273,7 +263,7 @@ func confirmFactoryConfiguration(ctx core.CommandContext) error {
 	if !ctx.IsInteractive() || !ctx.Renderer.IsText() {
 		return fmt.Errorf("confirmation requires an interactive terminal with text output; pass --yes for noninteractive use")
 	}
-	if _, err := fmt.Fprint(ctx.Cmd.OutOrStdout(), "Apply these changes? [y/N]: "); err != nil {
+	if _, err := fmt.Fprint(ctx.Cmd.OutOrStdout(), "\nApply these changes? [y/N]: "); err != nil {
 		return err
 	}
 	answer, err := bufio.NewReader(ctx.Cmd.InOrStdin()).ReadString('\n')
