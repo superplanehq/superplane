@@ -57,7 +57,8 @@ func (*PrepareMention) Configuration() []configuration.Field {
 
 func (*PrepareMention) ExampleOutput() map[string]any {
 	return map[string]any{
-		"type": "slack.mention.prepared",
+		"type":      "slack.mention.prepared",
+		"timestamp": "2026-01-19T12:00:00Z",
 		"data": map[string]any{
 			"title": "Build time is wrong", "description": "Build time is wrong in the dashboard.",
 			"threadUrl": "https://example.slack.com/archives/C42/p1700000000000001",
