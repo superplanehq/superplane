@@ -88,6 +88,7 @@ func TestInitWizardLoadsRepositoryPagesAndSearchesOnTheServer(t *testing.T) {
 	require.Equal(t, "Current repository", wizard.pickers[chooseRepository].visible()[0].details)
 
 	// A search for a later match goes to the server and resets the cursor.
+	wizard.session = &SetupSession{}
 	wizard.searching = true
 	wizard.pickers[chooseRepository].query = " D"
 	staleSearch := wizard.syncSearch()
@@ -105,9 +106,14 @@ func TestInitWizardLoadsRepositoryPagesAndSearchesOnTheServer(t *testing.T) {
 	require.Empty(t, titles())
 
 	// Clearing a search with no matches reloads the first page.
+	wizard.searching = false
 	wizard.pickers[chooseRepository].query = ""
 	run(wizard.syncSearch())
 	require.Equal(t, "acme/current", titles()[0])
 	require.Contains(t, requests(), repositoryRequest{"zzz", "", "50"})
 	require.Contains(t, requests(), repositoryRequest{"D", "", "50"})
+	require.Contains(t, wizard.View().Content, "Grant repository access")
+	require.NotNil(t, wizard.handleKey(tea.KeyPressMsg{Code: 'g', Text: "g"}))
+	require.True(t, wizard.openBrowser)
+	require.Empty(t, wizard.request.GetRepository())
 }

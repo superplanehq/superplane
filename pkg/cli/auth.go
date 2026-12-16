@@ -45,6 +45,8 @@ func (e *cliAuthError) Error() string {
 		return "Complete the SuperPlane owner setup in the browser, then try again"
 	case "sign_in_required":
 		return "The CLI session is no longer valid. Run superplane auth login again"
+	case "request_unavailable":
+		return "Workspace setup is no longer available. Run superplane workspace init again"
 	case "organization_unavailable":
 		return "your account is not a member of that organization. Join it in the browser, then try again"
 	case "sso_required":
@@ -112,6 +114,20 @@ func newCLIAuthClient(rawURL string) (*cliAuthClient, error) {
 	}, nil
 }
 
+func openBrowser(cmd *cobra.Command, link string) {
+	go func() {
+		if err := browser.OpenURL(link); err != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), "SuperPlane could not open the browser. Open the link to continue.")
+		}
+	}()
+}
+
+func (client *cliAuthClient) cancelRequest(ctx context.Context, method, path, token string, body any) {
+	cancelContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_ = client.request(cancelContext, method, path, token, body, nil)
+}
+
 func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
@@ -128,9 +144,7 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	saved := false
 	defer func() {
 		if !saved {
-			cancelContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			defer cancel()
-			_ = client.request(cancelContext, http.MethodPost, cliauth.CancelPath, "", proof, nil)
+			client.cancelRequest(ctx, http.MethodPost, cliauth.CancelPath, "", proof)
 		}
 	}()
 
@@ -139,11 +153,7 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	fmt.Fprintf(out, "Open this link to sign in to SuperPlane:\n%s\n\nEnter this code in the browser:\n\n    %s\n\n", link, device.UserCode)
 	fmt.Fprintln(out, "Waiting for approval…")
 	if !noBrowser {
-		go func() {
-			if err := browser.OpenURL(link); err != nil {
-				fmt.Fprintln(cmd.ErrOrStderr(), "SuperPlane could not open the browser. Open the link to continue.")
-			}
-		}()
+		openBrowser(cmd, link)
 	}
 
 	wait, cancel := context.WithTimeout(ctx, time.Duration(device.ExpiresIn)*time.Second)
@@ -168,28 +178,36 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	}
 	saved = true
 	printSignedIn(out, grant.Email, "")
-	fmt.Fprintln(out, "  Run superplane context ORGANIZATION to choose an organization.")
+	fmt.Fprintln(out, "  Run superplane workspace init to set up a workspace or superplane context ORGANIZATION to choose an organization.")
 	return nil
 }
 
 func (client *cliAuthClient) waitForApproval(ctx context.Context, proof cliauth.DeviceProof, interval time.Duration) (cliauth.TokenGrant, error) {
 	var grant cliauth.TokenGrant
+	err := pollBrowser(ctx, interval, func() error { return client.request(ctx, http.MethodPost, cliauth.TokenPath, "", proof, &grant) })
+	if errors.Is(err, context.Canceled) {
+		return grant, fmt.Errorf("CLI sign-in cancelled")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return grant, &cliAuthError{code: cliauth.Expired}
+	}
+	return grant, err
+}
+
+func pollBrowser(ctx context.Context, interval time.Duration, poll func() error) error {
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return grant, fmt.Errorf("CLI sign-in cancelled")
-			}
-			return grant, &cliAuthError{code: cliauth.Expired}
+			return ctx.Err()
 		case <-timer.C:
 		}
 
-		err := client.request(ctx, http.MethodPost, cliauth.TokenPath, "", proof, &grant)
+		err := poll()
 		if err == nil {
-			return grant, nil
+			return nil
 		}
 		var rejection *cliAuthError
 		if errors.As(err, &rejection) {
@@ -198,12 +216,12 @@ func (client *cliAuthClient) waitForApproval(ctx context.Context, proof cliauth.
 				interval += 5 * time.Second
 			case cliauth.Pending:
 			default:
-				return grant, err
+				return err
 			}
 		} else {
 			var networkError net.Error
 			if !errors.As(err, &networkError) || !networkError.Timeout() {
-				return grant, err
+				return err
 			}
 			interval *= 2
 		}

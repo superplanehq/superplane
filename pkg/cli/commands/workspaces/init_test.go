@@ -16,7 +16,7 @@ import (
 )
 
 func TestInitRequiresAnOrganizationContextBeforeStarting(t *testing.T) {
-	root := NewCommand(core.BindOptions{})
+	root := NewCommand(core.BindOptions{}, InitOptions{})
 	root.SilenceUsage, root.SilenceErrors = true, true
 	root.SetIn(strings.NewReader(""))
 	root.SetArgs([]string{"init"})
