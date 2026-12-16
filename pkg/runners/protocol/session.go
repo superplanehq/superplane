@@ -31,7 +31,6 @@ var (
 )
 
 type SessionConfig struct {
-	CursorSDKReady   bool
 	BaseURL          string
 	Registration     Registration
 	Version          string
@@ -514,17 +513,13 @@ func (s *Session) receiveProtocolError(raw []byte) error {
 func (s *Session) hello() helloMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	capabilities := []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability, api.ClaudeSubscriptionProxyCapability}
-	if s.config.CursorSDKReady {
-		capabilities = append(capabilities, api.CursorSubscriptionCapability)
-	}
 	return helloMessage{
 		Type:          messageTypeHello,
 		RunnerID:      s.config.Registration.RunnerID,
 		FleetID:       s.config.Registration.FleetID,
 		Version:       s.config.Version,
 		CurrentTaskID: s.currentTask,
-		Capabilities:  capabilities,
+		Capabilities:  []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability, api.ClaudeSubscriptionProxyCapability},
 	}
 }
 

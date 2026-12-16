@@ -73,12 +73,7 @@ func RejectRunnerTaskWithInvalidSubscription(tx *gorm.DB, taskID uuid.UUID, runn
 		} else if !task.isUnassigned() {
 			return nil
 		}
-		var admissionErr error
-		if task.CursorAuthorization.Data() != nil && runner != nil && task.CancelRequestedAt == nil {
-			admissionErr = task.CheckCursorDelivery(tx, runner)
-		} else {
-			admissionErr = task.RequireSubscriptionLeaseAdmission(tx)
-		}
+		admissionErr := task.requireSubscriptionLease(tx, runner, true)
 		if !IsPermanentSubscriptionAdmissionError(admissionErr) {
 			return admissionErr
 		}

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"slices"
@@ -18,23 +19,37 @@ const CursorRunnerComponent = "runnerCursor"
 var ErrCursorRunIneligible = newSubscriptionAdmissionError("Cursor requires an eligible task and an ephemeral installation runner")
 var ErrCursorRunConnection = newSubscriptionAdmissionError("The assigned member's Cursor connection is no longer available")
 var errCursorFleetUnsupported = newSubscriptionAdmissionErrorKind("The selected runner fleet does not support Cursor", ErrCursorRunIneligible)
+var ErrCursorProxyUnavailable = newSubscriptionAdmissionErrorKind("The Cursor subscription proxy is unavailable", ErrCursorRunIneligible)
 
-// CursorRunAuthorization binds one task to its assignee and connection version.
-type CursorRunAuthorization struct {
+// FactoryCursorRunLease binds one task to its assignee and connection version.
+type FactoryCursorRunLease struct {
+	TaskID            uuid.UUID `gorm:"primaryKey"`
 	ExecutionID       uuid.UUID
 	WorkOrderID       uuid.UUID
 	FactoryID         uuid.UUID
-	OwnerID           uuid.UUID
+	OwnerUserID       uuid.UUID
 	AssignedAt        time.Time
 	ConnectionID      uuid.UUID
-	CredentialVersion [sha256.Size]byte
+	CredentialVersion []byte
 	Model             string
 	RunnerVersion     string
+	AdmittedRunnerID  *uuid.UUID
 }
 
-// AuthorizeCursorDispatch binds the attempt before the worker creates its task.
-// The caller holds the execution transaction.
-func AuthorizeCursorDispatch(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution, requested string) (*CursorRunAuthorization, error) {
+func FindCursorRunLease(tx *gorm.DB, taskID uuid.UUID) (*FactoryCursorRunLease, error) {
+	var lease FactoryCursorRunLease
+	err := tx.Take(&lease, "task_id = ?", taskID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &lease, nil
+}
+
+// ResolveCursorRunLease checks the saved execution in the task creation transaction.
+func ResolveCursorRunLease(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution, requested string) (*FactoryCursorRunLease, error) {
 	order, err := cursorExecutionWorkOrder(tx, organizationID, execution)
 	if err != nil {
 		return nil, err
@@ -54,11 +69,19 @@ func AuthorizeCursorDispatch(tx *gorm.DB, organizationID uuid.UUID, execution *C
 	if err != nil {
 		return nil, err
 	}
-	return &CursorRunAuthorization{
+	version := sha256.Sum256(connection.CredentialCiphertext)
+	return &FactoryCursorRunLease{
 		ExecutionID: execution.ID, WorkOrderID: order.ID, FactoryID: factory.ID,
-		OwnerID: connection.OwnerUserID, AssignedAt: assignedAt, ConnectionID: connection.ID,
-		CredentialVersion: sha256.Sum256(connection.CredentialCiphertext), Model: model,
+		OwnerUserID: connection.OwnerUserID, AssignedAt: assignedAt, ConnectionID: connection.ID,
+		CredentialVersion: version[:], Model: model,
 	}, nil
+}
+
+// ReserveCursorRunLease uses the transaction that creates the runner task and
+// records its execution association. The task foreign key is deferred.
+func ReserveCursorRunLease(tx *gorm.DB, lease FactoryCursorRunLease, taskID uuid.UUID, runnerVersion string) error {
+	lease.TaskID, lease.RunnerVersion = taskID, runnerVersion
+	return tx.Create(&lease).Error
 }
 
 // ValidateCursorLineSteps checks the saved assignment before starting a line
@@ -86,35 +109,18 @@ func (f *RunnerFleet) RequireCursorSupport() error {
 	if !slices.Contains(f.Spec.Data().Capabilities, api.CursorSubscriptionCapability) {
 		return errCursorFleetUnsupported
 	}
-	return nil
+	// An SDK-ready fleet is not enough: the server must validate the model and
+	// bind every continuation message before it can expose a provider proxy.
+	return ErrCursorProxyUnavailable
 }
 
-func (t *RunnerTask) CheckCursorDelivery(tx *gorm.DB, runner *Runner) error {
-	if t.CursorAuthorization.Data() == nil {
-		return nil
-	}
-	_, err := t.cursorConnection(tx, runner)
-	return err
-}
-
-// AdmitCursorCredential serializes the first release with flag changes and
-// subsequent releases with membership, assignment and connection revocation.
-// The caller locks the authenticated runner and task in that order.
-func (t *RunnerTask) AdmitCursorCredential(tx *gorm.DB, runner *Runner) (*CursorConnection, error) {
-	if t.State != RunnerTaskStateRunning || t.RunnerID == nil || *t.RunnerID != runner.ID ||
-		t.StartedAt == nil || runner.State != RunnerStateBusy || runner.CurrentConnectionID == nil {
-		return nil, ErrCursorRunIneligible
-	}
-	connection, err := t.cursorConnection(tx, runner)
-	if err != nil {
-		return nil, err
-	}
-	if t.CursorAdmittedRunnerID == nil {
-		if err := tx.Model(t).UpdateColumn("cursor_admitted_runner_id", runner.ID).Error; err != nil {
-			return nil, err
-		}
-	}
-	return connection, nil
+// ReleaseFinishedCursorRunLeases keeps cleanup evidence until a lost or
+// canceled task's runner is gone.
+func ReleaseFinishedCursorRunLeases(tx *gorm.DB) error {
+	active := tx.Table("runner_tasks t").Select("t.id").Joins("LEFT JOIN runners r ON r.id = t.runner_id").
+		Where("t.state IN ? OR (r.id IS NOT NULL AND r.provider_deleted_at IS NULL AND (t.cancel_requested_at IS NOT NULL OR t.state = ?))",
+			[]string{RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning}, RunnerTaskStateLost)
+	return tx.Where("task_id NOT IN (?)", active).Delete(&FactoryCursorRunLease{}).Error
 }
 
 func (o *FactoryWorkOrder) validateCursorModelsForNodes(tx *gorm.DB, nodes []Node, requested string) error {
@@ -144,68 +150,65 @@ func (o *FactoryWorkOrder) validateCursorModelsForNodes(tx *gorm.DB, nodes []Nod
 			return err
 		}
 	}
-	return nil
+	return ErrCursorProxyUnavailable
 }
 
-func (t *RunnerTask) cursorConnection(tx *gorm.DB, runner *Runner) (*CursorConnection, error) {
-	a := t.CursorAuthorization.Data()
-	if a == nil || t.Backend != RunnerTaskBackendIntegrated || t.IsTerminal() || t.CancelRequestedAt != nil {
-		return nil, ErrCursorRunIneligible
+func (a *FactoryCursorRunLease) requireDelivery(tx *gorm.DB, t *RunnerTask, runner *Runner) error {
+	if a.TaskID != t.ID || t.Backend != RunnerTaskBackendIntegrated || t.IsTerminal() || t.CancelRequestedAt != nil {
+		return ErrCursorRunIneligible
 	}
 	if runner != nil && (runner.FleetID != t.FleetID || !runner.Ephemeral || runner.RunnerVersion != a.RunnerVersion ||
-		(t.CursorAdmittedRunnerID != nil && *t.CursorAdmittedRunnerID != runner.ID)) {
-		return nil, ErrCursorRunIneligible
+		(a.AdmittedRunnerID != nil && *a.AdmittedRunnerID != runner.ID)) {
+		return ErrCursorRunIneligible
 	}
 	fleet, err := FindRunnerFleet(tx.Clauses(clause.Locking{Strength: "SHARE"}), t.FleetID)
 	if err != nil {
-		return nil, err
-	}
-	if err := fleet.RequireCursorSupport(); err != nil {
-		return nil, err
+		return err
 	}
 	if fleet.RunnerVersion != a.RunnerVersion {
-		return nil, ErrCursorRunIneligible
+		return ErrCursorRunIneligible
 	}
 	execution, err := t.FindExecution(tx)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrCursorRunIneligible
+		return ErrCursorRunIneligible
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if execution.ID != a.ExecutionID {
-		return nil, ErrCursorRunIneligible
+		return ErrCursorRunIneligible
 	}
 	if component, err := execution.ComponentName(tx); err != nil || component != CursorRunnerComponent {
-		return nil, ErrCursorRunIneligible
+		return ErrCursorRunIneligible
 	}
 	order, err := cursorExecutionWorkOrder(tx, t.OrganizationID, execution)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if order.ID != a.WorkOrderID || order.FactoryID != a.FactoryID {
-		return nil, ErrSubscriptionTaskAssociation
+		return ErrSubscriptionTaskAssociation
 	}
-	connection, _, err := cursorAssignedConnection(tx, order, a, t.CursorAdmittedRunnerID == nil)
+	connection, _, err := cursorAssignedConnection(tx, order, a, a.AdmittedRunnerID == nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if connection.ID != a.ConnectionID || sha256.Sum256(connection.CredentialCiphertext) != a.CredentialVersion {
-		return nil, ErrCursorRunConnection
+	version := sha256.Sum256(connection.CredentialCiphertext)
+	if connection.ID != a.ConnectionID || !bytes.Equal(version[:], a.CredentialVersion) {
+		return ErrCursorRunConnection
 	}
-	if t.CursorAdmittedRunnerID == nil {
+	if a.AdmittedRunnerID == nil {
 		factory, err := FindFactory(tx, t.OrganizationID, a.FactoryID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if _, err := ResolveFactoryCursorSubscriptionModel(tx, factory, a.OwnerID, a.WorkOrderID.String(), a.Model); err != nil {
+		if _, err := ResolveFactoryCursorSubscriptionModel(tx, factory, a.OwnerUserID, a.WorkOrderID.String(), a.Model); err != nil {
 			if errors.Is(err, ErrCursorCatalogRefreshRequired) || errors.Is(err, ErrCursorModelChoiceRequired) {
-				return nil, ErrCursorRunConnection
+				return ErrCursorRunConnection
 			}
-			return nil, err
+			return err
 		}
 	}
-	return connection, nil
+	return fleet.RequireCursorSupport()
 }
 
 func cursorExecutionWorkOrder(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution) (*FactoryWorkOrder, error) {
@@ -253,7 +256,7 @@ func cursorExecutionWorkOrder(tx *gorm.DB, organizationID uuid.UUID, execution *
 	return order, nil
 }
 
-func cursorAssignedConnection(tx *gorm.DB, order *FactoryWorkOrder, expected *CursorRunAuthorization, newAdmission bool) (*CursorConnection, time.Time, error) {
+func cursorAssignedConnection(tx *gorm.DB, order *FactoryWorkOrder, expected *FactoryCursorRunLease, newAdmission bool) (*CursorConnection, time.Time, error) {
 	// Do not wait on work-order updates that may request runner cancellation.
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Take(order, "id = ?", order.ID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -269,7 +272,7 @@ func cursorAssignedConnection(tx *gorm.DB, order *FactoryWorkOrder, expected *Cu
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if len(owners) != 1 || (expected != nil && (owners[0].UserID != expected.OwnerID || !owners[0].CreatedAt.Equal(expected.AssignedAt))) {
+	if len(owners) != 1 || (expected != nil && (owners[0].UserID != expected.OwnerUserID || !owners[0].CreatedAt.Equal(expected.AssignedAt))) {
 		return nil, time.Time{}, ErrSubscriptionOwnerRequired
 	}
 	owner := owners[0].UserID

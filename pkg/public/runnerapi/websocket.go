@@ -435,7 +435,7 @@ func (s *Server) reconcileRunnerConnection(
 
 	var payload []byte
 	var spec api.TaskPayload
-	if shouldSendTask {
+	if shouldSendTask || shouldStartTask || shouldConfirmStart {
 		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
@@ -443,14 +443,15 @@ func (s *Server) reconcileRunnerConnection(
 		if json.Unmarshal(payload, &spec) != nil {
 			return errors.New("runner task payload is invalid")
 		}
-		if spec.CursorSubscription != (task.CursorAuthorization.Data() != nil) {
-			return errors.New("runner task authorization is invalid")
+		lease, err := models.FindCursorRunLease(database.DB(ctx), task.ID)
+		if err != nil {
+			return err
+		}
+		if spec.CursorSubscription || lease != nil {
+			return models.ErrCursorProxyUnavailable
 		}
 	}
 	if shouldStartTask {
-		if task.CursorAuthorization.Data() != nil && !slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) {
-			return errRunnerUpgradeRequired
-		}
 		if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 			return err
 		}
@@ -473,13 +474,7 @@ func (s *Server) reconcileRunnerConnection(
 		return nil
 	}
 
-	if spec.CursorSubscription {
-		err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-			return task.CheckCursorDelivery(tx, runner)
-		})
-	} else {
-		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
-	}
+	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
 	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
 		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
@@ -496,7 +491,7 @@ func (s *Server) reconcileRunnerConnection(
 		return err
 	}
 	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription
-	confirmReceipt := managedCredentials || spec.CursorSubscription || isClaudeConnectionTask(spec)
+	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
 	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
 		return errRunnerUpgradeRequired
 	}
@@ -504,9 +499,6 @@ func (s *Server) reconcileRunnerConnection(
 		return errRunnerUpgradeRequired
 	}
 	if spec.ClaudeSubscription && !slices.Contains(connection.capabilities, api.ClaudeSubscriptionProxyCapability) {
-		return errRunnerUpgradeRequired
-	}
-	if spec.CursorSubscription && !slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) {
 		return errRunnerUpgradeRequired
 	}
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {

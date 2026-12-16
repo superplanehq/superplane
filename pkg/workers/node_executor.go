@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -614,21 +613,11 @@ func (w *NodeExecutor) executeActionNode(
 	}
 	var executeErr error
 	if componentName == models.CursorRunnerComponent {
-		requested, _ := execution.Configuration.Data()["model"].(string)
-		authorization, err := models.AuthorizeCursorDispatch(tx, workflow.OrganizationID, execution, requested)
-		if err != nil {
-			var busy *models.CodexConnectionBusyError
-			if errors.As(err, &busy) {
-				return err
-			}
-			return failNodeExecution(tx, ctx.ExecutionState, execution.RunID, err)
-		}
-		configuration := maps.Clone(execution.Configuration.Data())
-		configuration["model"] = authorization.Model
-		ctx.Configuration = configuration
-		ctx.RunnerTasks = contexts.NewRunnerTaskContext(tx, w.encryptor, workflow.OrganizationID).WithCursorAuthorization(authorization)
+		executeErr = contexts.PrepareCursorSubscription(tx, &ctx, execution, contexts.NewRunnerTaskContext(tx, w.encryptor, workflow.OrganizationID))
 	}
-	executeErr = contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
+	if executeErr == nil {
+		executeErr = contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
+	}
 	if executeErr == nil {
 		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
 		if componentName == models.CursorRunnerComponent || (componentName == "runnerClaudeCode" && credentials["source"] == "subscription") {

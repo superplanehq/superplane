@@ -14,23 +14,17 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
 	runnercontrol "github.com/superplanehq/superplane/pkg/runners/control"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
 type RunnerTaskContext struct {
-	tx                  *gorm.DB
-	encryptor           crypto.Encryptor
-	organizationID      uuid.UUID
-	snapshotID          string
-	snapshot            *core.RunnerTask
-	snapshotError       error
-	cursorAuthorization *models.CursorRunAuthorization
-}
-
-func (c *RunnerTaskContext) WithCursorAuthorization(authorization *models.CursorRunAuthorization) *RunnerTaskContext {
-	c.cursorAuthorization = authorization
-	return c
+	tx             *gorm.DB
+	encryptor      crypto.Encryptor
+	organizationID uuid.UUID
+	snapshotID     string
+	snapshot       *core.RunnerTask
+	snapshotError  error
+	cursor         *CursorSubscriptionContext
 }
 
 func NewRunnerTaskContext(
@@ -57,11 +51,11 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 	if err := json.Unmarshal(payload, &spec); err != nil {
 		return fmt.Errorf("runner task payload must be valid JSON: %w", err)
 	}
-	if spec.CursorSubscription != (c.cursorAuthorization != nil) || (spec.CursorSubscription && (spec.ExecutionMode != "host" || spec.DockerImage != "" || spec.ClaudeSubscription)) {
+	if spec.CursorSubscription != (c.cursor != nil) || (spec.CursorSubscription && (spec.ExecutionMode != "host" || spec.DockerImage != "" || spec.ClaudeSubscription)) {
 		return models.ErrCursorRunIneligible
 	}
 	for _, entry := range spec.Environment {
-		if entry.Name == runnerapi.CursorCredentialSocketEnvironment {
+		if entry.Name == "SUPERPLANE_CURSOR_CREDENTIAL_SOCKET" {
 			return models.ErrCursorRunIneligible
 		}
 	}
@@ -79,14 +73,13 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 		if err := fleet.RequireAdmission(tx); err != nil {
 			return err
 		}
-		cursorAuthorization := c.cursorAuthorization
-		if cursorAuthorization != nil {
+		if c.cursor != nil {
 			if err := fleet.RequireCursorSupport(); err != nil {
 				return err
 			}
-			authorization := *cursorAuthorization
-			authorization.RunnerVersion = fleet.RunnerVersion
-			cursorAuthorization = &authorization
+			if err := c.cursor.Reserve(tx, id, fleet.RunnerVersion); err != nil {
+				return err
+			}
 		}
 		if err := fleet.RequireComputeCredit(tx, c.organizationID); err != nil {
 			return err
@@ -102,16 +95,15 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 
 		now := time.Now()
 		task := &models.RunnerTask{
-			ID:                  id,
-			OrganizationID:      c.organizationID,
-			FleetID:             fleet.ID,
-			Backend:             models.RunnerTaskBackendIntegrated,
-			State:               models.RunnerTaskStatePending,
-			PayloadCiphertext:   encrypted,
-			CursorAuthorization: datatypes.NewJSONType(cursorAuthorization),
-			QueuedAt:            now,
-			CreatedAt:           now,
-			UpdatedAt:           now,
+			ID:                id,
+			OrganizationID:    c.organizationID,
+			FleetID:           fleet.ID,
+			Backend:           models.RunnerTaskBackendIntegrated,
+			State:             models.RunnerTaskStatePending,
+			PayloadCiphertext: encrypted,
+			QueuedAt:          now,
+			CreatedAt:         now,
+			UpdatedAt:         now,
 		}
 		return tx.Create(task).Error
 	})

@@ -175,6 +175,12 @@ func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps Int
 	if err != nil {
 		return nil, err
 	}
+	if desired.displayKey != nil {
+		canvas := &models.Canvas{ID: id}
+		if err := canvas.SetDisplayColumn(tx, *desired.displayKey); err != nil {
+			return nil, err
+		}
+	}
 	if err := saveFactoryConfigurationOwnership(tx, target, stage, desired, id); err != nil {
 		return nil, err
 	}

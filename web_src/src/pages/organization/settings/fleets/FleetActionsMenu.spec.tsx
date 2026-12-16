@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "bun:test";
 import { client } from "@/api-client/client.gen";
-import { FleetEnabledButton } from "./FleetEnabledButton";
+import { FleetActionsMenu } from "./FleetActionsMenu";
 
 const originalConfig = client.getConfig();
 afterEach(() => {
@@ -23,8 +24,18 @@ for (const enabled of [true, false]) {
       },
     });
     const refresh = vi.fn();
-    render(<FleetEnabledButton organizationId="org-1" fleet={{ id: "local", enabled }} refresh={refresh} />);
-    fireEvent.click(screen.getByRole("button", { name: enabled ? "Disable fleet" : "Enable fleet" }));
+    render(
+      <FleetActionsMenu
+        canConfigure
+        basePath="/fleets"
+        onConnect={vi.fn()}
+        organizationId="org-1"
+        fleet={{ id: "local", enabled }}
+        refresh={refresh}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Fleet actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: enabled ? "Disable fleet" : "Enable fleet" }));
     if (enabled) fireEvent.click(screen.getByRole("button", { name: "Confirm disable" }));
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
     expect(body).toEqual({ enabled: !enabled });
@@ -39,8 +50,18 @@ it("keeps the fleet unchanged and offers retry after a failed update", async () 
       failed ? Response.json({ code: 14 }, { status: 503 }) : Response.json({ fleet: { id: "local", enabled: false } }),
   });
   const refresh = vi.fn();
-  render(<FleetEnabledButton organizationId="org-1" fleet={{ id: "local", enabled: true }} refresh={refresh} />);
-  fireEvent.click(screen.getByRole("button", { name: "Disable fleet" }));
+  render(
+    <FleetActionsMenu
+      canConfigure
+      basePath="/fleets"
+      onConnect={vi.fn()}
+      organizationId="org-1"
+      fleet={{ id: "local", enabled: true }}
+      refresh={refresh}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Fleet actions" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Disable fleet" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm disable" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not disable the fleet. Check access and retry.");
   expect(refresh).not.toHaveBeenCalled();

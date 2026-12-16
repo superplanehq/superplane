@@ -9,17 +9,35 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Ellipsis } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/ui/dropdownMenu";
+import { DeleteFleetDialog } from "./DeleteFleetDialog";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 
-export function FleetEnabledButton({
+const menuItemClass = "cursor-pointer hover:bg-foreground/10 focus:bg-foreground/10";
+
+export function FleetActionsMenu({
   organizationId,
   fleet,
   refresh,
+  basePath,
+  canConfigure,
+  onConnect,
 }: {
   organizationId: string;
   fleet: SuperplaneOrganizationsFleet;
   refresh: () => void;
+  basePath: string;
+  canConfigure: boolean;
+  onConnect: () => void;
 }) {
+  const [deleting, setDeleting] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -53,16 +71,48 @@ export function FleetEnabledButton({
   };
   return (
     <div className="relative">
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => (fleet.enabled ? setConfirming(true) : void saveEnabled(true))}
-        disabled={saving}
-      >
-        {saving ? "Saving…" : fleet.enabled ? "Disable fleet" : "Enable fleet"}
-      </Button>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button size="icon-sm" variant="ghost" aria-label="Fleet actions">
+            <Ellipsis aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {canConfigure && (
+            <>
+              {fleet.enabled && (
+                <DropdownMenuItem className={menuItemClass} onSelect={onConnect}>
+                  Connect runner
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                className={menuItemClass}
+                disabled={saving}
+                onSelect={() => (fleet.enabled ? setConfirming(true) : void saveEnabled(true))}
+              >
+                {fleet.enabled ? "Disable fleet" : "Enable fleet"}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          <DropdownMenuItem
+            className={`${menuItemClass} text-destructive focus:text-destructive`}
+            onSelect={() => setDeleting(true)}
+          >
+            Delete fleet
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {deleting && (
+        <DeleteFleetDialog
+          organizationId={organizationId}
+          fleetId={fleet.id!}
+          basePath={basePath}
+          onClose={() => setDeleting(false)}
+        />
+      )}
       <Dialog
-        open={confirming}
+        open={confirming && canConfigure}
         onOpenChange={(open) => {
           if (!saving) setConfirming(open);
         }}

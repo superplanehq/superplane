@@ -151,20 +151,23 @@ func (c *FactoryCodexConnection) AttachLoginLease(tx *gorm.DB) error {
 // membership, and the workspace model policy before allocating a runner.
 // It does not serialize the execution of separate leases.
 func (t *RunnerTask) RequireSubscriptionLeaseAdmission(tx *gorm.DB) error {
-	return t.requireSubscriptionLease(tx, true)
+	return t.requireSubscriptionLease(tx, nil, true)
 }
 
 // RequireSubscriptionLeaseContinuation rechecks revocation, membership, the
 // workspace, and the run owner for a task that already runs. Changes to factories
 // access or model policy must not stop a running task from refreshing its token.
 func (t *RunnerTask) RequireSubscriptionLeaseContinuation(tx *gorm.DB) error {
-	return t.requireSubscriptionLease(tx, false)
+	return t.requireSubscriptionLease(tx, nil, false)
 }
 
-func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error {
-	if t.CursorAuthorization.Data() != nil {
-		_, err := t.cursorConnection(tx, nil)
+func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, runner *Runner, admission bool) error {
+	cursorLease, err := FindCursorRunLease(tx.Clauses(clause.Locking{Strength: "UPDATE"}), t.ID)
+	if err != nil {
 		return err
+	}
+	if cursorLease != nil {
+		return cursorLease.requireDelivery(tx, t, runner)
 	}
 	lease, err := FindCodexLeaseByTask(tx, t.ID)
 	if err != nil {
@@ -189,6 +192,9 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error
 			return err
 		}
 		configuration := execution.Configuration.Data()
+		if execution.FrozenComponentName() == CursorRunnerComponent {
+			return ErrCursorRunIneligible
+		}
 		credentials, _ := configuration["credentials"].(map[string]any)
 		source, _ := credentials["source"].(string)
 		if strings.TrimSpace(source) != "subscription" {

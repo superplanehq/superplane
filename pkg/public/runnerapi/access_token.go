@@ -44,7 +44,7 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var spec api.TaskPayload
-	if json.Unmarshal(payload, &spec) != nil || (len(spec.Authorization) == 0 && !spec.ClaudeSubscription) {
+	if json.Unmarshal(payload, &spec) != nil || spec.CursorSubscription || (len(spec.Authorization) == 0 && !spec.ClaudeSubscription) {
 		writeError(w, http.StatusForbidden, "task does not support renewable credentials")
 		return
 	}

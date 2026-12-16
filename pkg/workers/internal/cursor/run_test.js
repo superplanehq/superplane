@@ -3,7 +3,6 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
-const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { once } = require("node:events");
@@ -13,14 +12,18 @@ const fixture = `
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const expected = { id: "native-model", params: [{id: "thinking", value: "high"}], maxMode: true };
-const credential = "fixture-cursor-secret";
+const credential = "fixture-cursor-proxy-token";
 const scenario = process.argv[3];
 class FileNotFoundError extends Error {}
 const sdk = {
   FileNotFoundError,
   WriteFailedError: class extends Error {},
   JsonlLocalAgentStore: class {},
-  Cursor: { models: { list: async ({apiKey}) => {
+  Cursor: { configure(options) {
+    assert.deepEqual(options, { local: { useHttp1ForAgent: true } });
+    assert.equal(process.env.CURSOR_BACKEND_URL, "http://127.0.0.1:12345/session");
+    assert.equal(process.env.CURSOR_API_BASE_URL, undefined);
+  }, models: { list: async ({apiKey}) => {
     assert.equal(apiKey, credential);
     return [{id: "native-model", variants: [{params: []}, {isDefault: true, params: expected.params, isMaxMode: true}]}];
   } } },
@@ -35,7 +38,7 @@ function agent(options, resumed) {
   assert.equal(options.mode, "agent");
   assert.deepEqual(options.local.settingSources, []);
   assert.deepEqual(Object.keys(options.mcpServers), ["superplane_global"]);
-  assert.equal(options.mcpServers.superplane_global.env.SUPERPLANE_CURSOR_CREDENTIAL_SOCKET, undefined);
+  assert.equal(options.mcpServers.superplane_global.env.CURSOR_BACKEND_URL, undefined);
   assert.equal(options.tools.includes("shell"), false);
   return {
     model: expected, agentId: "local-agent",
@@ -72,7 +75,8 @@ function agent(options, resumed) {
     },
   };
 }
-require("./run").runPrompt(() => sdk, process.argv[2], "native-model").then((code) => { process.exitCode = code; });
+require("./run").runPrompt(() => sdk, process.argv[2], "native-model",
+  {url: "http://127.0.0.1:12345/session", credential}).then((code) => { process.exitCode = code; });
 `;
 
 test("Cursor adapter edits the checkout, resumes, cancels and rejects provider failures", async (t) => {
@@ -88,11 +92,6 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   for (const name of ["activity_stream.js", "runner_credentials.js"]) fs.copyFileSync(path.join(runnerAssets, name), path.join(task, name));
   fs.writeFileSync(path.join(task, "fixture.js"), fixture);
   fs.writeFileSync(path.join(task, "workspace_mcp.json"), JSON.stringify({servers: [{name: "restricted", disabledTools: ["delete_everything"], url: "http://localhost"}]}));
-  const socketPath = path.join(root, "credential.sock");
-  const server = http.createServer((_req, response) => response.end("fixture-cursor-secret"));
-  server.listen(socketPath);
-  await once(server, "listening");
-  t.after(() => server.close());
   fs.symlinkSync(path.join(task, "fixture.js"), path.join(checkout, "outside-link"));
   fs.mkdirSync(path.join(checkout, ".superplane"));
   fs.writeFileSync(path.join(checkout, ".superplane", "private"), "hidden");
@@ -104,7 +103,8 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     const child = spawn(process.execPath, [path.join(task, "fixture.js"), promptPath, scenario], {
       cwd: checkout, stdio: ["ignore", "pipe", "pipe", "ipc"],
       env: {...process.env, SUPERPLANE_TASK_DIR: task, SUPERPLANE_RESULT_FILE: resultFile,
-        SUPERPLANE_CURSOR_CREDENTIAL_SOCKET: socketPath, SUPERPLANE_RUNNER_TOKEN_FILE: path.join(root, "tool-token")},
+        CURSOR_API_BASE_URL: "http://untrusted.test", CURSOR_BACKEND_URL: "http://untrusted.test",
+        SUPERPLANE_RUNNER_TOKEN_FILE: path.join(root, "tool-token")},
     });
     t.after(() => child.kill("SIGKILL"));
     let output = "";
@@ -113,7 +113,7 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     if (scenario === "cancel") child.once("message", () => child.kill("SIGTERM"));
     const [exit] = await once(child, "close");
     const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
-    assert.doesNotMatch(output + JSON.stringify(result), /fixture-cursor-secret/);
+    assert.doesNotMatch(output + JSON.stringify(result), /fixture-cursor-proxy-token/);
     return {exit, result};
   }
 

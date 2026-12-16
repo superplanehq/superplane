@@ -94,12 +94,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	session, err := protocol.NewSession(protocol.SessionConfig{
-		BaseURL:        a.Config.BaseURL,
-		Registration:   a.Config.Registration,
-		Version:        a.Config.Version,
-		ReconnectMin:   a.Config.ReconnectMin,
-		ReconnectMax:   a.Config.ReconnectMax,
-		CursorSDKReady: a.Config.Registration.Ephemeral && cursorSDKInstalled(),
+		BaseURL:      a.Config.BaseURL,
+		Registration: a.Config.Registration,
+		Version:      a.Config.Version,
+		ReconnectMin: a.Config.ReconnectMin,
+		ReconnectMax: a.Config.ReconnectMax,
 	})
 	if err != nil {
 		return err

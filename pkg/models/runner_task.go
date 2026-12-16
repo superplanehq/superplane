@@ -73,9 +73,7 @@ type RunnerTask struct {
 	 * PayloadCiphertext protects task inputs, which can contain credentials and other secrets.
 	 * Terminal transitions discard it; nil represents SQL NULL.
 	 */
-	PayloadCiphertext      []byte
-	CursorAuthorization    datatypes.JSONType[*CursorRunAuthorization] `json:"-"`
-	CursorAdmittedRunnerID *uuid.UUID                                  `json:"-"`
+	PayloadCiphertext []byte
 
 	/*
 	 * CompletionHash makes runner completion idempotent across reconnects.
@@ -151,12 +149,10 @@ func (t *RunnerTask) RequestCancel(tx *gorm.DB, now time.Time) error {
 		result := tx.Model(t).
 			Where("state IN ? AND runner_id IS NULL", []string{RunnerTaskStatePending, RunnerTaskStateQueued}).
 			Updates(map[string]any{
-				"state":                     RunnerTaskStateCanceled,
-				"payload_ciphertext":        nil,
-				"cursor_authorization":      nil,
-				"cursor_admitted_runner_id": nil,
-				"finished_at":               now,
-				"updated_at":                now,
+				"state":              RunnerTaskStateCanceled,
+				"payload_ciphertext": nil,
+				"finished_at":        now,
+				"updated_at":         now,
 			})
 		if result.Error != nil {
 			return result.Error
@@ -166,8 +162,6 @@ func (t *RunnerTask) RequestCancel(tx *gorm.DB, now time.Time) error {
 		}
 		t.State = RunnerTaskStateCanceled
 		t.PayloadCiphertext = nil
-		t.CursorAuthorization = datatypes.NewJSONType[*CursorRunAuthorization](nil)
-		t.CursorAdmittedRunnerID = nil
 		t.FinishedAt = &now
 		t.UpdatedAt = now
 		return nil
@@ -238,13 +232,11 @@ func (t *RunnerTask) FailUnassigned(tx *gorm.DB, message string, now time.Time) 
 			Where("id = ? AND state IN ? AND runner_id IS NULL", t.ID,
 				[]string{RunnerTaskStatePending, RunnerTaskStateQueued}).
 			Updates(map[string]any{
-				"state":                     RunnerTaskStateFailed,
-				"payload_ciphertext":        nil,
-				"cursor_authorization":      nil,
-				"cursor_admitted_runner_id": nil,
-				"error_message":             message,
-				"finished_at":               now,
-				"updated_at":                now,
+				"state":              RunnerTaskStateFailed,
+				"payload_ciphertext": nil,
+				"error_message":      message,
+				"finished_at":        now,
+				"updated_at":         now,
 			})
 		if result.Error != nil {
 			return result.Error
@@ -259,8 +251,6 @@ func (t *RunnerTask) FailUnassigned(tx *gorm.DB, message string, now time.Time) 
 	}
 	t.State = RunnerTaskStateFailed
 	t.PayloadCiphertext = nil
-	t.CursorAuthorization = datatypes.NewJSONType[*CursorRunAuthorization](nil)
-	t.CursorAdmittedRunnerID = nil
 	t.ErrorMessage = &message
 	t.FinishedAt = &now
 	t.UpdatedAt = now
@@ -523,16 +513,14 @@ func (t *RunnerTask) Complete(
 		storedError = &errorMessage
 	}
 	taskResult := tx.Model(t).Updates(map[string]any{
-		"state":                     state,
-		"payload_ciphertext":        nil,
-		"cursor_authorization":      nil,
-		"cursor_admitted_runner_id": nil,
-		"result":                    result,
-		"exit_code":                 exitCode,
-		"error_message":             storedError,
-		"completion_hash":           completionHash,
-		"finished_at":               now,
-		"updated_at":                now,
+		"state":              state,
+		"payload_ciphertext": nil,
+		"result":             result,
+		"exit_code":          exitCode,
+		"error_message":      storedError,
+		"completion_hash":    completionHash,
+		"finished_at":        now,
+		"updated_at":         now,
 	})
 	if taskResult.Error != nil {
 		return false, taskResult.Error
@@ -569,8 +557,6 @@ func (t *RunnerTask) Complete(
 	}
 	t.State = state
 	t.PayloadCiphertext = nil
-	t.CursorAuthorization = datatypes.NewJSONType[*CursorRunAuthorization](nil)
-	t.CursorAdmittedRunnerID = nil
 	t.Result = result
 	t.ExitCode = &exitCode
 	t.ErrorMessage = storedError
@@ -762,14 +748,8 @@ func (t *RunnerTask) reserveLocked(tx *gorm.DB, runner *Runner) error {
 	if err := fleet.RequireComputeCredit(tx, t.OrganizationID); err != nil {
 		return err
 	}
-	var admissionErr error
-	if t.CursorAuthorization.Data() != nil {
-		admissionErr = t.CheckCursorDelivery(tx, runner)
-	} else {
-		admissionErr = t.RequireSubscriptionLeaseAdmission(tx)
-	}
-	if admissionErr != nil {
-		return admissionErr
+	if err := t.requireSubscriptionLease(tx, runner, true); err != nil {
+		return err
 	}
 	if err := t.RequireModelPolicyAdmission(tx); err != nil {
 		return err

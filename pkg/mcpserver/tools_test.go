@@ -35,7 +35,7 @@ func toolClaims(r *support.ResourceRegistry, factoryID uuid.UUID) *AccessClaims 
 		OrgID:     r.Organization.ID,
 		FactoryID: factoryID,
 		Resource:  "http://localhost:8000/mcp",
-		Scopes:    append([]string{}, GrantedScopes...),
+		Scopes:    append([]string{}, SupportedScopes...),
 	}
 }
 

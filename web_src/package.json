@@ -166,7 +166,7 @@
       "fflate": "0.4.9"
     },
     "monaco-editor": {
-      "dompurify": "^3.5.1"
+      "dompurify": "$dompurify"
     },
     "eslint-plugin-import": {
       "eslint": "$eslint"

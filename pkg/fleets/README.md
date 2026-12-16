@@ -38,12 +38,10 @@ command still returns a failure status when synchronization fails.
 
 ### Cursor subscription tasks
 
-Add `cursor_subscription_v1` to `spec.capabilities` only for an installation
-fleet whose runner image includes the Cursor SDK and whose runner version
-supports Cursor subscription tasks. Do not add it to fleets that use the
-shipped VM images. Those images do not include the SDK. SuperPlane checks the
-fleet capability before it creates a task and checks the runner capability
-before it delivers the task. Local setup configures the local Docker fleet.
+Cursor subscription tasks remain disabled until the server can enforce model
+policy and stream ownership for the pinned Cursor SDK. An SDK installation alone
+does not enable the feature. Do not configure `cursor_subscription_proxy_v1`
+on any fleet until SuperPlane supports that protocol.
 
 ## Download Fleet Manager
 

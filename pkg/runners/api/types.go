@@ -14,12 +14,7 @@ const RunnerTaskReceiptCapability = "runner_task_receipt_v1"
 const ClaudeSubscriptionProxyCapability = "claude_subscription_proxy_v1"
 const ClaudeSubscriptionProxyEnvironment = "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY"
 const ClaudeSubscriptionPath = "/runner/v1/claude-subscription"
-const CursorSubscriptionCapability = "cursor_subscription_v1"
-const CursorCredentialSocketEnvironment = "SUPERPLANE_CURSOR_CREDENTIAL_SOCKET"
-
-func CursorCredentialPath(taskID string) string {
-	return "/runner/v1/tasks/" + taskID + "/cursor-credential"
-}
+const CursorSubscriptionCapability = "cursor_subscription_proxy_v1"
 
 type RunnerAccessToken struct {
 	Token                   string    `json:"token"`

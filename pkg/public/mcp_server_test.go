@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/ee/sso"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
@@ -51,7 +52,7 @@ func mcpAccessClaims(r *support.ResourceRegistry, factoryID uuid.UUID) mcpserver
 		FactoryID: factoryID,
 		ClientID:  mcpserver.LocalClientID,
 		Resource:  "http://localhost:8000/mcp",
-		Scopes:    mcpserver.GrantedScopes,
+		Scopes:    mcpserver.SupportedScopes,
 	}
 }
 
@@ -93,7 +94,7 @@ func TestMCPTokenExchangeFailureCases(t *testing.T) {
 		UserID:              r.User,
 		OrganizationID:      r.Organization.ID,
 		FactoryID:           uuid.New(),
-		Scopes:              datatypes.NewJSONSlice(mcpserver.GrantedScopes),
+		Scopes:              datatypes.NewJSONSlice(mcpserver.SupportedScopes),
 		ExpiresAt:           time.Now().Add(time.Minute),
 	}))
 
@@ -435,7 +436,7 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	query.Set("response_type", "code")
 	query.Set("code_challenge", mcp.S256Challenge(mcpTestPKCEVerifier))
 	query.Set("code_challenge_method", "S256")
-	query.Set("state", "state-1")
+	query.Set("state", " state-1 ")
 	authReq := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+query.Encode(), nil)
 	authReq.Host = "localhost:8000"
 	authReq.AddCookie(&http.Cookie{Name: "account_token", Value: token})
@@ -443,6 +444,10 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	handler.ServeHTTP(authRec, authReq)
 	require.Equal(t, http.StatusOK, authRec.Code)
 	assertFramingDenied(t, authRec.Result().Header)
+	require.Contains(t, authRec.Body.String(), "Read tasks")
+	require.Contains(t, authRec.Body.String(), "email addresses")
+	require.Contains(t, authRec.Body.String(), requested)
+	require.NotContains(t, authRec.Body.String(), "Create tasks")
 	consent := mcpConsentToken(t, authRec.Body.String())
 
 	form := url.Values{}
@@ -467,13 +472,14 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	})
 
 	form.Set("factory_id", factory.ID.String())
+	form.Set("scope", "work_orders:create work_orders:update")
 	postRec := submitConsent()
 	require.Equal(t, http.StatusFound, postRec.Code)
 	location, err := url.Parse(postRec.Header().Get("Location"))
 	require.NoError(t, err)
 	require.Equal(t, "127.0.0.1:52291", location.Host)
 	require.Equal(t, "/callback", location.EscapedPath())
-	require.Equal(t, "state-1", location.Query().Get("state"))
+	require.Equal(t, " state-1 ", location.Query().Get("state"))
 	code := location.Query().Get("code")
 	require.NotEmpty(t, code)
 
@@ -487,6 +493,10 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	require.NoError(t, json.Unmarshal(accepted.Body.Bytes(), &tokenBody))
 	require.NotEmpty(t, tokenBody["access_token"])
 	require.NotEmpty(t, tokenBody["refresh_token"])
+	require.Equal(t, "work_orders:read", tokenBody["scope"])
+	claims, err := mcpserver.ParseAccessToken(server.jwt, tokenBody["access_token"].(string), "http://localhost:8000/mcp")
+	require.NoError(t, err)
+	require.Equal(t, []string{"work_orders:read"}, claims.Scopes)
 }
 
 func TestMCPAuthorizeWithoutMatchingWorkspacesForDoesNotCreateCode(t *testing.T) {
@@ -525,6 +535,198 @@ func TestMCPAuthorizeWithoutMatchingWorkspacesForDoesNotCreateCode(t *testing.T)
 	assert.NotEqual(t, http.StatusFound, postRec.Code)
 	assert.Contains(t, postRec.Body.String(), `name="workspaces_for" value="`+r.Organization.ID.String()+`"`)
 	assert.Empty(t, postRec.Header().Get("Location"))
+}
+
+func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
+	r := support.Setup(t)
+	server, account, token := setupTestServer(r, t)
+	db := database.DB(t.Context())
+	workspace := func(orgID uuid.UUID) *models.Factory {
+		require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
+		require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
+		factory, err := models.CreateFactory(db, orgID, "Consent workspace", "", "CNS")
+		require.NoError(t, err)
+		return factory
+	}
+	first := workspace(r.Organization.ID)
+	otherOrg, err := models.CreateOrganization(support.RandomName("org"), "Other")
+	require.NoError(t, err)
+	other := workspace(otherOrg.ID)
+	member, err := models.CreateUser(otherOrg.ID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	orgID := otherOrg.ID.String()
+	reader := &authorization.RoleDefinition{
+		Name: "task-reader", DisplayName: "Task reader", DomainType: models.DomainTypeOrganization,
+		Permissions: []*authorization.Permission{{Resource: "work_orders", Action: "read"}},
+	}
+	require.NoError(t, r.AuthService.CreateCustomRole(orgID, reader))
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), reader.Name, orgID, models.DomainTypeOrganization))
+
+	const read = "work_orders:read"
+	const writes = "work_orders:create work_orders:update"
+	const all = read + " " + writes
+	query := mcpAuthorizationQuery()
+	query.Set("scope", read+" "+all)
+	initial := submitMCPAuthorization(server, token, http.MethodGet, query)
+	require.Equal(t, http.StatusOK, initial.Code)
+	form := url.Values{"consent": {mcpConsentToken(t, initial.Body.String())}, "organization_id": {first.OrganizationID.String()}}
+	review := submitMCPAuthorization(server, token, http.MethodPost, form)
+	require.Equal(t, http.StatusOK, review.Code)
+	assert.Contains(t, review.Body.String(), "Create tasks")
+	assert.Contains(t, review.Body.String(), "Update task assignments")
+	assert.Contains(t, review.Body.String(), "Hand off tasks to start agents")
+	form.Set("consent", mcpConsentToken(t, review.Body.String()))
+	form.Set("workspaces_for", first.OrganizationID.String())
+	form.Set("factory_id", first.ID.String())
+	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), all)
+
+	// Even when the submitted workspace marker matches the new organization,
+	// the previously reviewed consent cannot approve it.
+	form.Set("organization_id", orgID)
+	form.Set("workspaces_for", orgID)
+	form.Set("factory_id", other.ID.String())
+	review = submitMCPAuthorization(server, token, http.MethodPost, form)
+	require.Equal(t, http.StatusOK, review.Code)
+	assert.Empty(t, review.Header().Get("Location"))
+	assert.Contains(t, review.Body.String(), "Read tasks")
+	assert.NotContains(t, review.Body.String(), "Create tasks")
+	form.Set("consent", mcpConsentToken(t, review.Body.String()))
+	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), read)
+
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), models.RoleOrgOperator, orgID, models.DomainTypeOrganization))
+	changed := submitMCPAuthorization(server, token, http.MethodPost, form)
+	require.Equal(t, http.StatusConflict, changed.Code)
+	assert.Empty(t, changed.Header().Get("Location"))
+	assert.Contains(t, changed.Body.String(), "Hand off tasks to start agents")
+
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), reader.Name, orgID, models.DomainTypeOrganization))
+	query.Set("scope", writes)
+	initial = submitMCPAuthorization(server, token, http.MethodGet, query)
+	require.Equal(t, http.StatusOK, initial.Code)
+	form.Set("consent", mcpConsentToken(t, initial.Body.String()))
+	review = submitMCPAuthorization(server, token, http.MethodPost, form)
+	require.Equal(t, http.StatusOK, review.Code)
+	assert.NotContains(t, review.Body.String(), "Allow access</button>")
+	form.Set("consent", mcpConsentToken(t, review.Body.String()))
+	denied := submitMCPAuthorization(server, token, http.MethodPost, form)
+	require.Equal(t, http.StatusConflict, denied.Code)
+	assert.Empty(t, denied.Header().Get("Location"))
+
+	query.Set("scope", read)
+	initial = submitMCPAuthorization(server, token, http.MethodGet, query)
+	require.Equal(t, http.StatusOK, initial.Code)
+	form.Set("consent", mcpConsentToken(t, initial.Body.String()))
+	review = submitMCPAuthorization(server, token, http.MethodPost, form)
+	require.Equal(t, http.StatusOK, review.Code)
+	assert.Contains(t, review.Body.String(), "Read tasks")
+	assert.NotContains(t, review.Body.String(), "Create tasks")
+	form.Set("consent", mcpConsentToken(t, review.Body.String()))
+	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), read)
+}
+
+func TestMCPAuthorizeRejectsInvalidScopes(t *testing.T) {
+	r := support.Setup(t)
+	server, _, token := setupTestServer(r, t)
+	for _, scopes := range [][]string{
+		{"admin"}, {"superplane:admin"}, {"*"}, {"Work_orders:read"}, {""},
+		{"work_orders:read  work_orders:update"}, {"work_orders:read\twork_orders:update"},
+		{"work_orders:read", "work_orders:read"},
+	} {
+		t.Run(strings.Join(scopes, ","), func(t *testing.T) {
+			query := mcpAuthorizationQuery()
+			query.Set("state", "original+state&")
+			query["scope"] = scopes
+			res := submitMCPAuthorization(server, token, http.MethodGet, query)
+			require.Equal(t, http.StatusFound, res.Code)
+			location, err := url.Parse(res.Header().Get("Location"))
+			require.NoError(t, err)
+			assert.Equal(t, "invalid_scope", location.Query().Get("error"))
+			assert.Equal(t, "original+state&", location.Query().Get("state"))
+			assert.Empty(t, location.Query().Get("code"))
+			location.RawQuery = ""
+			assert.Equal(t, query.Get("redirect_uri"), location.String())
+		})
+	}
+	query := mcpAuthorizationQuery()
+	query.Set("scope", "admin")
+	query.Set("redirect_uri", "https://unregistered.example/callback")
+	res := submitMCPAuthorization(server, token, http.MethodGet, query)
+	assert.Equal(t, http.StatusBadRequest, res.Code)
+	assert.Empty(t, res.Header().Get("Location"))
+
+	const invalidCallback = "https://client.example/callback#fragment"
+	registered, err := models.CreateMCPOAuthClient(database.DB(t.Context()), uuid.NewString(), "Callback fixture", []string{invalidCallback})
+	require.NoError(t, err)
+	query.Set("client_id", registered.ClientID)
+	query.Set("redirect_uri", invalidCallback)
+	res = submitMCPAuthorization(server, token, http.MethodGet, query)
+	assert.Equal(t, http.StatusBadRequest, res.Code)
+	assert.Empty(t, res.Header().Get("Location"))
+}
+
+func TestMCPAuthorizeRejectsConsentWithoutScopeReview(t *testing.T) {
+	r := support.Setup(t)
+	server, _, token := setupTestServer(r, t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureSuperPlaneMCPServer))
+	factory, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, "Consent workspace", "", "CNS")
+	require.NoError(t, err)
+	legacy, err := server.jwt.GenerateWithClaims(time.Minute, map[string]string{
+		"purpose": "mcp_consent", "client_id": mcpserver.LocalClientID,
+		"redirect_uri": mcpserver.CursorRedirectURIs[0], "resource": "http://localhost:8000/mcp",
+		"code_challenge": mcp.S256Challenge(mcpTestPKCEVerifier), "code_challenge_method": "S256", "response_type": "code",
+	})
+	require.NoError(t, err)
+	form := url.Values{
+		"consent": {legacy}, "organization_id": {r.Organization.ID.String()},
+		"workspaces_for": {r.Organization.ID.String()}, "factory_id": {factory.ID.String()},
+	}
+	res := submitMCPAuthorization(server, token, http.MethodPost, form)
+	assert.Equal(t, http.StatusBadRequest, res.Code)
+	assert.Empty(t, res.Header().Get("Location"))
+}
+
+func mcpAuthorizationQuery() url.Values {
+	return url.Values{
+		"client_id": {mcpserver.LocalClientID}, "redirect_uri": {mcpserver.CursorRedirectURIs[0]},
+		"response_type": {"code"}, "code_challenge": {mcp.S256Challenge(mcpTestPKCEVerifier)},
+		"code_challenge_method": {"S256"},
+	}
+}
+
+func submitMCPAuthorization(server *Server, token, method string, values url.Values) *httptest.ResponseRecorder {
+	path, body := "/oauth/authorize", ""
+	if method == http.MethodGet {
+		path += "?" + values.Encode()
+	} else {
+		body = values.Encode()
+	}
+	req := mcpRequest(method, path, body)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+	res := httptest.NewRecorder()
+	server.Router.ServeHTTP(res, req)
+	return res
+}
+
+func assertMCPAuthorizationScopes(t *testing.T, server *Server, approval *httptest.ResponseRecorder, scopes string) {
+	t.Helper()
+	require.Equal(t, http.StatusFound, approval.Code, approval.Body.String())
+	location, err := url.Parse(approval.Header().Get("Location"))
+	require.NoError(t, err)
+	code := location.Query().Get("code")
+	require.NotEmpty(t, code)
+	res := exchangeMCPCode(server, code, mcpserver.LocalClientID, mcpserver.CursorRedirectURIs[0])
+	require.Equal(t, http.StatusOK, res.Code)
+	var token struct {
+		AccessToken string `json:"access_token"`
+		Scope       string `json:"scope"`
+	}
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &token))
+	require.Equal(t, scopes, token.Scope)
+	claims, err := mcpserver.ParseAccessToken(server.jwt, token.AccessToken, "http://localhost:8000/mcp")
+	require.NoError(t, err)
+	require.Equal(t, strings.Fields(scopes), claims.Scopes)
 }
 
 func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
@@ -566,6 +768,7 @@ func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
 	consent, err := mcpserver.MintConsentToken(server.jwt, mcpserver.ConsentClaims{
 		ClientID: mcpserver.LocalClientID, RedirectURI: redirectURI, Resource: "http://localhost:8000/mcp",
 		CodeChallenge: mcp.S256Challenge(mcpTestPKCEVerifier), CodeChallengeMethod: "S256", ResponseType: "code",
+		RequestedScopes: []string{"work_orders:read"}, ReviewedOrgID: orgID.String(), ReviewedScopes: []string{"work_orders:read"},
 	})
 	require.NoError(t, err)
 	form := url.Values{

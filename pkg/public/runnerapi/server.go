@@ -16,7 +16,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
-	"github.com/superplanehq/superplane/pkg/runners/api"
 	runnercontrol "github.com/superplanehq/superplane/pkg/runners/control"
 	"github.com/superplanehq/superplane/pkg/workers"
 )
@@ -72,7 +71,6 @@ func (s *Server) registerRoutes() {
 	}).Methods(http.MethodGet)
 	s.router.HandleFunc("/runner/v1/register", s.registerRunner).Methods(http.MethodPost)
 	s.router.Handle("/runner/v1/tasks/{task_id}/access-token", s.authenticateRunner(http.HandlerFunc(s.issueTaskAccessToken))).Methods(http.MethodPost)
-	s.router.Handle(api.CursorCredentialPath("{task_id}"), s.authenticateRunner(http.HandlerFunc(s.issueCursorCredential))).Methods(http.MethodPost)
 	s.registerClaudeSubscriptionRoutes(http.DefaultTransport)
 	s.router.Handle(
 		"/runner/v1/connect",

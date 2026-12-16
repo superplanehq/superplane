@@ -1,7 +1,6 @@
 "use strict";
 
 const fs = require("node:fs");
-const http = require("node:http");
 const path = require("node:path");
 const { checkoutFS } = require("./checkout_fs");
 
@@ -15,32 +14,6 @@ function checkoutDirectory() {
   const relative = path.relative(root, cwd);
   if (relative === ".." || relative.startsWith("../") || path.isAbsolute(relative)) throw new Error();
   return cwd;
-}
-
-function requestKey() {
-  return new Promise((resolve, reject) => {
-    const fail = () => reject(new Error("Cursor credential is unavailable"));
-    const request = http.get({ socketPath: process.env.SUPERPLANE_CURSOR_CREDENTIAL_SOCKET, path: "/" }, async (response) => {
-      if (response.statusCode !== 200) {
-        response.resume();
-        fail();
-        return;
-      }
-      try {
-        let key = "";
-        for await (const chunk of response) {
-          key += chunk.toString();
-          if (key.length > 16384) throw new Error();
-        }
-        if (!key) throw new Error();
-        resolve(key);
-      } catch {
-        fail();
-      }
-    });
-    request.on("error", fail);
-    request.setTimeout(12000, () => request.destroy());
-  });
 }
 
 function selectModel(models, id) {
@@ -80,7 +53,7 @@ function availableUsage(usage = {}) {
   }).filter(([, value]) => typeof value === "number" && Number.isFinite(value) && value >= 0));
 }
 
-async function runPrompt(loadSDK, promptPath, modelID) {
+async function runPrompt(loadSDK, promptPath, modelID, proxy) {
   let run, agent, activity;
   let canceled = false;
   const cancel = () => {
@@ -95,15 +68,19 @@ async function runPrompt(loadSDK, promptPath, modelID) {
   try {
     if (fs.existsSync(usageFile)) total = JSON.parse(fs.readFileSync(usageFile, "utf8")) ?? {};
     const cwd = checkoutDirectory();
-    const apiKey = await requestKey();
-    // Do not pass either the key or the broker path to SDK children.
-    delete process.env.SUPERPLANE_CURSOR_CREDENTIAL_SOCKET;
+    if (!proxy) {
+      message = "The Cursor subscription proxy is unavailable.";
+      throw new Error();
+    }
+    const { url, credential: apiKey } = proxy;
     for (const name of Object.keys(process.env)) {
       if (name.startsWith("CURSOR_")) delete process.env[name];
     }
-    const redactionEnv = { ...process.env, SUPERPLANE_CURSOR_API_KEY: apiKey };
+    process.env.CURSOR_BACKEND_URL = url;
+    const redactionEnv = { ...process.env, SUPERPLANE_CURSOR_PROXY_TOKEN: apiKey };
     const sdk = loadSDK();
     const { Cursor, createAgentPlatform, JsonlLocalAgentStore } = sdk;
+    Cursor.configure({ local: { useHttp1ForAgent: true } });
     message = "The selected model is unavailable for the assigned member's Cursor connection.";
     const models = await Cursor.models.list({ apiKey });
     const model = selectModel(models, modelID);
