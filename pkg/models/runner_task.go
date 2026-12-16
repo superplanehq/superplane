@@ -771,7 +771,7 @@ func (t *RunnerTask) reserveLocked(tx *gorm.DB, runner *Runner) error {
 	if err := fleet.RequireComputeCredit(tx, t.OrganizationID); err != nil {
 		return err
 	}
-	if err := t.RequireSubscriptionLeaseAdmission(tx); err != nil {
+	if err := t.requireSubscriptionLease(tx, runner, true); err != nil {
 		return err
 	}
 	if err := t.RequireModelPolicyAdmission(tx); err != nil {
