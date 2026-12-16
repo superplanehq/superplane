@@ -14,13 +14,14 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
-type claudeSubscriptionProxy struct {
+type subscriptionProxy struct {
 	url    string
 	server *http.Server
+	cursor bool
 	grant  atomic.Pointer[api.RunnerAccessToken]
 }
 
-func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) (*claudeSubscriptionProxy, error) {
+func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) (*subscriptionProxy, error) {
 	target, err := url.Parse(a.Config.BaseURL)
 	if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
 		return nil, errors.New("invalid SuperPlane URL for the Claude subscription proxy")
@@ -31,7 +32,7 @@ func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) 
 		return nil, errors.New("could not start the Claude subscription proxy")
 	}
 	prefix := "/" + uuid.NewString()
-	proxy := &claudeSubscriptionProxy{url: "http://" + listener.Addr().String() + prefix}
+	proxy := &subscriptionProxy{url: "http://" + listener.Addr().String() + prefix}
 	proxy.grant.Store(credential)
 	upstream := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
@@ -68,7 +69,7 @@ func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) 
 	return proxy, nil
 }
 
-func (p *claudeSubscriptionProxy) close() {
+func (p *subscriptionProxy) close() {
 	if p != nil {
 		_ = p.server.Close()
 	}

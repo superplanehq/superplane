@@ -375,7 +375,7 @@ func (e *NodeRequestExecutor) invokeNodeComponentHook(logger *log.Entry, tx *gor
 		}
 	}
 
-	hookProvider, _, err := e.registry.FindActionHook(componentName, spec.InvokeAction.ActionName)
+	hookProvider, err := executionActionHook(e.registry, componentName, spec.InvokeAction.ActionName)
 	if err != nil {
 		return fmt.Errorf("failed to find hook: %v", err)
 	}
@@ -494,7 +494,7 @@ func (e *NodeRequestExecutor) invokeExecutionComponentHook(
 	if frozen := execution.FrozenComponentName(); frozen != "" {
 		componentName = frozen
 	}
-	hookProvider, _, err := e.registry.FindActionHook(componentName, spec.InvokeAction.ActionName)
+	hookProvider, err := executionActionHook(e.registry, componentName, spec.InvokeAction.ActionName)
 	if err != nil {
 		return fmt.Errorf("component not found: %w", err)
 	}
