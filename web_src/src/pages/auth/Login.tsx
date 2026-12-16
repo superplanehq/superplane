@@ -34,6 +34,42 @@ import { resolveEmailFirstSso, ssoStartHref } from "./sso/discover";
 import { ssoAuthErrorMessage } from "./sso/messages";
 import { ContinueWithSso, SsoOrganizationPrompt } from "./sso/SsoLoginControls";
 
+function useInvitationHeading(token: string) {
+  const [preview, setPreview] = useState<{ token: string; heading: string } | null>(null);
+
+  useEffect(() => {
+    setPreview(null);
+    if (!token) return;
+
+    const controller = new AbortController();
+    const loadPreview = async () => {
+      try {
+        const response = await fetch("/auth/invitation-preview", {
+          method: "POST",
+          body: new URLSearchParams({ invite_token: token }),
+          signal: controller.signal,
+        });
+        if (response.status !== 200) return;
+
+        const { organizationName, inviterName } = await response.json();
+        if (controller.signal.aborted || typeof organizationName !== "string" || !organizationName.trim()) return;
+
+        const inviter = typeof inviterName === "string" ? inviterName.trim() : "";
+        const heading = inviter
+          ? `${inviter} invited you to join ${organizationName.trim()}`
+          : `You are invited to join ${organizationName.trim()}`;
+        setPreview({ token, heading });
+      } catch {
+        // A failed preview must not prevent sign-in.
+      }
+    };
+    void loadPreview();
+    return () => controller.abort();
+  }, [token]);
+
+  return preview?.token === token ? preview.heading : null;
+}
+
 type AuthConfig = {
   providers: string[];
   passwordLoginEnabled: boolean;
@@ -333,6 +369,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   }, [safeRedirect]);
 
   const magicLinkToken = searchParams.get("magic_link_token");
+  const invitationHeading = useInvitationHeading(accountLoading || account || magicLinkToken ? "" : inviteToken);
   const redirectTarget = safeRedirect || "";
   const authError = searchParams.get("auth_error");
   const ssoErrorMessage = ssoAuthErrorMessage(authError);
@@ -816,10 +853,14 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const hasAnyFormMethod = canLoginWithPassword || canSignupWithPassword || showProviderButtons || useMagicCodePrimary;
   const providerButtonsNeedTopSpacing = useMagicCodePrimary && magicCodeStep === "email";
 
+  const showInvitation =
+    invitationHeading && showAuthMethods && !configError && magicCodeStep === "email" && !signupEmailProofRequired;
+
   const getHeading = () => {
     if (showSignupClosedNotice) return "Signups are closed";
     if (showSignupWaitlist) return "SuperPlane Cloud";
     if (useMagicCodePrimary && magicCodeStep === "code") return "Check your email";
+    if (showInvitation) return invitationHeading;
     if (isSignupMode) return "Create your account";
     return "Welcome to SuperPlane";
   };
@@ -827,6 +868,11 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const getSubheading = () => {
     if (showSignupClosedNotice) return "New accounts are not available.";
     if (showSignupWaitlist) return "Join the waitlist for access.";
+    if (showInvitation) {
+      return isSignupMode
+        ? "Create an account with the invited email address to accept the invitation."
+        : "Sign in or create an account with the invited email address to accept the invitation.";
+    }
     if (isSignupMode) return "Set up your account.";
     if (useMagicCodePrimary && magicCodeStep === "code") return `We sent a code to ${magicCodeEmail}`;
     return "Log in to continue";
