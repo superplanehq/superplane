@@ -22,6 +22,7 @@ var intakeSourcesWithDefaultOwner = []string{
 	models.FactoryIntakeSourceDatadog,
 	models.FactoryIntakeSourceLinearIssues,
 	models.FactoryIntakeSourceWebhook,
+	models.FactoryIntakeSourceSlackMentions,
 }
 
 func intakeSourceSupportsDefaultOwner(source string) bool {

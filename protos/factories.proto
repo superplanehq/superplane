@@ -1759,6 +1759,7 @@ message FactoryIntake {
     SOURCE_DATADOG = 7;
     SOURCE_LINEAR_ISSUES = 8;
     SOURCE_WEBHOOK = 9;
+    SOURCE_SLACK_MENTIONS = 10;
   }
 
   enum InitialImportStatus {
