@@ -1028,3 +1028,6 @@ func FindSecret(ctx core.IntegrationContext, secretName string) (string, error) 
 
 	return "", fmt.Errorf("secret %s not found", secretName)
 }
+
+// GitHubClient shares the integration's authenticated transport with the workspace configuration loader.
+func (c *Client) GitHubClient() *github.Client { return c.underlying }

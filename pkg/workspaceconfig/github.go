@@ -116,7 +116,7 @@ func (l *gitConfigurationLoader) read(ctx context.Context, filePath string) (str
 		}
 		entry := findGitTreeEntry(tree, part)
 		if entry == nil {
-			return "", &LoadError{Path: filePath, Cause: fmt.Errorf("the configured file is missing from the commit")}
+			return "", &LoadError{Path: filePath, Cause: ErrFileMissing}
 		}
 		if index != len(parts)-1 {
 			if entry.GetMode() != "040000" || entry.GetType() != "tree" {

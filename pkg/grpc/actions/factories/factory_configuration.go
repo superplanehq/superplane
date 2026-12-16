@@ -244,6 +244,11 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 						return nil, nil, err
 					}
 				}
+				if automation.displayKey != nil {
+					if err := canvas.SetDisplayColumn(tx, *automation.displayKey); err != nil {
+						return nil, nil, err
+					}
+				}
 			}
 			// Save identities before resolving automation dependencies.
 			if current == nil || current.placement != automation.placement {
@@ -269,6 +274,12 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 		live := byKey[stage.Key]
 		for _, automation := range stage.Automations {
 			current := automation.current
+			if current != nil && automation.displayKey != nil && current.canvas.DisplayColumnKey != *automation.displayKey {
+				if err := current.canvas.SetDisplayColumn(tx, *automation.displayKey); err != nil {
+					return nil, nil, err
+				}
+				notifications = append(notifications, func() { canvases.PublishCanvasUpdated(current.canvas) })
+			}
 			if automation.prepared != nil {
 				if current != nil && (seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(current, automation, manifest)) {
 					continue

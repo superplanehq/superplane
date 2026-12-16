@@ -77,6 +77,13 @@ service Factories {
     };
   }
 
+  rpc OpenFactoryConfigurationPullRequest(OpenFactoryConfigurationPullRequestRequest) returns (OpenFactoryConfigurationPullRequestResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/configuration:openPullRequest"
+      body: "*"
+    };
+  }
+
   rpc PlanFactoryConfiguration(PlanFactoryConfigurationRequest) returns (PlanFactoryConfigurationResponse) {
     option (google.api.http) = {
       post: "/api/v1/factories/{factory_id}/configuration:plan"
@@ -4030,6 +4037,25 @@ message ExportFactoryConfigurationRequest {
 message ExportFactoryConfigurationResponse {
   FactoryConfigurationBundle bundle = 1;
   string coverage = 2;
+}
+
+message OpenFactoryConfigurationPullRequestRequest {
+  string factory_id = 1;
+  string line_id = 2;
+  FactoryLine.StageConfiguration stage_configuration = 3;
+  string branch = 4;
+  string description = 5;
+  string repository = 6;
+  string base_branch = 7;
+  bool preview_only = 8;
+  string preview_token = 9;
+}
+
+message OpenFactoryConfigurationPullRequestResponse {
+  string url = 1;
+  string preview_token = 2;
+  repeated FactoryConfigurationFile previous = 3;
+  repeated FactoryConfigurationFile proposed = 4;
 }
 
 message PlanFactoryConfigurationRequest {
