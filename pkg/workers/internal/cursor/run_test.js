@@ -132,6 +132,11 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   }});
   assert.equal(fs.readFileSync(path.join(checkout, "fixture.txt"), "utf8"), "first-shell-second");
 
+  const failedAfterSuccess = await prompt("third", "provider-error");
+  assert.equal(failedAfterSuccess.exit, 1);
+  assert.equal(failedAfterSuccess.result.is_error, true);
+  assert.deepEqual(failedAfterSuccess.result.usage, {input_tokens: 6, output_tokens: 10, reasoning_tokens: 4});
+
   for (const [scenario, error] of [["cancel", /canceled/], ["provider-error", /could not run/], ["mismatch", /different model/]]) {
     reset();
     const failed = await prompt("first", scenario);

@@ -90,7 +90,10 @@ async function runPrompt(loadSDK, promptPath, modelID) {
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
   let message = "Cursor could not run this prompt.";
+  const usageFile = path.join(taskDir, "cursor_usage.json");
+  let total = {};
   try {
+    if (fs.existsSync(usageFile)) total = JSON.parse(fs.readFileSync(usageFile, "utf8")) ?? {};
     const cwd = checkoutDirectory();
     const apiKey = await requestKey();
     // Do not pass either the key or the broker path to SDK children.
@@ -155,8 +158,6 @@ async function runPrompt(loadSDK, promptPath, modelID) {
     }
     const succeeded = !canceled && result.status === "finished";
     const usage = availableUsage(result.usage);
-    const usageFile = path.join(taskDir, "cursor_usage.json");
-    const total = fs.existsSync(usageFile) ? JSON.parse(fs.readFileSync(usageFile, "utf8")) : {};
     for (const [key, value] of Object.entries(usage)) total[key] = (total[key] ?? 0) + value;
     const payload = sanitizeLogValue({
       type: "result", model: model.id, is_error: !succeeded, result: succeeded ? (result.result ?? "") : "",
@@ -177,7 +178,10 @@ async function runPrompt(loadSDK, promptPath, modelID) {
   } catch {
     if (canceled) message = "Cursor run canceled.";
     console.error(message);
-    fs.writeFileSync(resultFile, JSON.stringify({ type: "result", is_error: true, error: message, result: "" }));
+    fs.writeFileSync(resultFile, JSON.stringify({
+      type: "result", is_error: true, error: message, result: "",
+      ...(Object.keys(total).length ? { usage: total } : {}),
+    }));
     activity?.end("failed");
     return 1;
   } finally {

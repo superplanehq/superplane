@@ -77,36 +77,6 @@ func (o *FactoryWorkOrder) ValidateCursorLineSteps(tx *gorm.DB, steps []FactoryL
 	return o.validateCursorModelsForNodes(tx, nodes, requested)
 }
 
-func (o *FactoryWorkOrder) validateCursorModelsForNodes(tx *gorm.DB, nodes []Node, requested string) error {
-	if !slices.ContainsFunc(nodes, func(node Node) bool { return node.ComponentName() == CursorRunnerComponent }) {
-		return nil
-	}
-	connection, _, err := cursorAssignedConnection(tx, o, nil, true)
-	if err != nil {
-		return err
-	}
-	factory, err := FindFactory(tx, o.OrganizationID, o.FactoryID)
-	if err != nil {
-		return err
-	}
-	for _, node := range nodes {
-		if node.ComponentName() != CursorRunnerComponent {
-			continue
-		}
-		model := requested
-		if model == "" {
-			model, _ = node.Configuration["model"].(string)
-		}
-		if strings.Contains(model, "{{") {
-			model = ""
-		}
-		if _, err := ResolveFactoryCursorSubscriptionModel(tx, factory, connection.OwnerUserID, o.ID.String(), model); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (f *RunnerFleet) RequireCursorSupport() error {
 	if !f.Enabled || f.ScopeType != RunnerFleetScopeInstallation || f.ScopeID != nil || f.RunnerVersion == "" {
 		return ErrCursorRunIneligible
@@ -140,6 +110,36 @@ func (t *RunnerTask) AdmitCursorCredential(tx *gorm.DB, runner *Runner) (*Cursor
 		}
 	}
 	return connection, nil
+}
+
+func (o *FactoryWorkOrder) validateCursorModelsForNodes(tx *gorm.DB, nodes []Node, requested string) error {
+	if !slices.ContainsFunc(nodes, func(node Node) bool { return node.ComponentName() == CursorRunnerComponent }) {
+		return nil
+	}
+	connection, _, err := cursorAssignedConnection(tx, o, nil, true)
+	if err != nil {
+		return err
+	}
+	factory, err := FindFactory(tx, o.OrganizationID, o.FactoryID)
+	if err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		if node.ComponentName() != CursorRunnerComponent {
+			continue
+		}
+		model := requested
+		if model == "" {
+			model, _ = node.Configuration["model"].(string)
+		}
+		if strings.Contains(model, "{{") {
+			model = ""
+		}
+		if _, err := ResolveFactoryCursorSubscriptionModel(tx, factory, connection.OwnerUserID, o.ID.String(), model); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *RunnerTask) cursorConnection(tx *gorm.DB, runner *Runner) (*CursorConnection, error) {
