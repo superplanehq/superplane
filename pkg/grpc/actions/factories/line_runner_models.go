@@ -126,6 +126,9 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 			return lineRunnerModelCatalog{}, err
 		}
 		for _, node := range []models.Node(version.Nodes) {
+			if node.ComponentName() == models.CursorRunnerComponent && !models.IsCursorCanvasVersionEnrolled(factory.ID, version.ID) {
+				continue
+			}
 			if lineRunnerNodeUsesHostedFunding(node) {
 				catalog.usesHostedFunding = true
 			}
@@ -157,6 +160,29 @@ func lineRunnerNodeUsesHostedFunding(node models.Node) bool {
 }
 
 func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node, ownerIDs ...uuid.UUID) ([]string, map[string]string, error) {
+	if node.ComponentName() == models.CursorRunnerComponent {
+		if len(ownerIDs) != 1 || ownerIDs[0] == uuid.Nil {
+			return nil, nil, nil
+		}
+		factory, err := models.FindFactory(tx, orgID, factoryID)
+		if err != nil {
+			return nil, nil, err
+		}
+		selection, err := models.SelectableCursorModels(tx, orgID, factory, ownerIDs[0], "")
+		if errors.Is(err, models.ErrCursorMemberIneligible) {
+			return nil, nil, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		ids := make([]string, 0, len(selection.Models))
+		names := make(map[string]string, len(selection.Models))
+		for _, model := range selection.Models {
+			ids = append(ids, model.Model.ID)
+			names[model.Model.ID] = model.Label
+		}
+		return ids, names, nil
+	}
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
 	if provider := models.SubscriptionProviderForRunner(node.ComponentName()); provider != "" && credentials["source"] == "subscription" {
 		if len(ownerIDs) != 1 {
