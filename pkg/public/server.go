@@ -934,6 +934,14 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	publicRoute.HandleFunc(s.BasePath+"/jira/oauth/callback", s.HandleJiraOAuthCallback).Methods("GET")
 	publicRoute.HandleFunc(s.BasePath+"/linear/oauth/callback", s.HandleLinearOAuthCallback).Methods("GET")
 	publicRoute.HandleFunc(s.BasePath+"/linear/webhook", s.HandleLinearAppWebhook).Methods("POST")
+	slackOAuthRoute := r.NewRoute().Subrouter()
+	slackOAuthRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
+	slackOAuthRoute.HandleFunc(s.BasePath+"/slack/oauth/start", s.HandleSlackOAuthStart).Methods("GET")
+	slackOAuthRoute.HandleFunc(s.BasePath+"/slack/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
+		s.handleSlackOAuthCallback(w, r, s.registry.HTTPContext())
+	}).Methods("GET")
+	publicRoute.HandleFunc(s.BasePath+"/slack/events", s.HandleSlackAppEvent).Methods("POST")
+	publicRoute.HandleFunc(s.BasePath+"/slack/interactions", s.HandleSlackAppInteraction).Methods("POST")
 	publicRoute.HandleFunc(s.BasePath+"/mcp-oauth/callback", s.HandleMCPOAuthCallback).Methods("GET")
 
 	// Account-based endpoints (use account session, not organization context)
