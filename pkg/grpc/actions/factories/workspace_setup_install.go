@@ -23,6 +23,9 @@ func checkWorkspaceSetupBilling(tx *gorm.DB, organization *models.Organization) 
 	if err == nil {
 		err = billing.AssertOrganizationPaymentMethod(tx, organization.ID)
 	}
+	if err == nil {
+		return nil
+	}
 	var message string
 	switch {
 	case errors.Is(err, billing.ErrPaymentMethodRequired):

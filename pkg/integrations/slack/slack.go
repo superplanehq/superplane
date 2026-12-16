@@ -68,7 +68,15 @@ func (s *Slack) Description() string {
 }
 
 func (s *Slack) Instructions() string {
-	return appBootstrapDescription
+	return appBootstrapDescription + `
+### Create Factory tasks from Slack mentions
+
+1. Connect Slack and invite the Slack app to the channel.
+2. In the Factory, open **Backlog → Add intake → Slack mentions**. Select the Slack connection and channel.
+3. Mention the app in a channel message or in a reply to an existing report.
+
+SuperPlane creates one task per thread. The task links to the thread and includes the original message when Slack allows access. Anyone who can post in the channel can create a task. Use Backlog automations to reply in Slack.
+`
 }
 
 func (s *Slack) Configuration() []configuration.Field {
@@ -99,6 +107,7 @@ func (s *Slack) Actions() []core.Action {
 	return []core.Action{
 		&SendTextMessage{},
 		&WaitForButtonClick{},
+		&PrepareMention{},
 	}
 }
 
