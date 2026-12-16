@@ -208,3 +208,54 @@ func writeConfigurationGitHubJSON(t *testing.T, w http.ResponseWriter, value any
 	w.Header().Set("Content-Type", "application/json")
 	require.NoError(t, json.NewEncoder(w).Encode(value))
 }
+
+func TestOpenConfigurationPR(t *testing.T) {
+	for _, collision := range []bool{false, true} {
+		t.Run(fmt.Sprint(collision), func(t *testing.T) {
+			client := configurationGitHubClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				require.Equal(t, http.MethodPost, r.Method)
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				switch r.URL.Path {
+				case "/repos/acme/config/git/trees":
+					require.Equal(t, "root", body["base_tree"])
+					require.Equal(t, []any{map[string]any{
+						"path": "teams/delivery.yaml", "mode": "100644", "type": "blob", "content": "name: Review",
+					}}, body["tree"])
+					writeConfigurationGitHubJSON(t, w, map[string]string{"sha": "edited"})
+				case "/repos/acme/config/git/commits":
+					require.Equal(t, []any{"original"}, body["parents"])
+					require.Equal(t, "edited", body["tree"])
+					writeConfigurationGitHubJSON(t, w, map[string]string{"sha": "new"})
+				case "/repos/acme/config/git/refs":
+					require.Equal(t, "refs/heads/team/review", body["ref"])
+					require.Equal(t, "new", body["sha"])
+					if collision {
+						http.Error(w, "{}", 422)
+						return
+					}
+					writeConfigurationGitHubJSON(t, w, map[string]string{"ref": "refs/heads/team/review"})
+				case "/repos/acme/config/pulls":
+					require.False(t, collision)
+					require.Equal(t, "team/review", body["head"])
+					require.Equal(t, "release", body["base"])
+					require.Equal(t, "Review the stages", body["body"])
+					writeConfigurationGitHubJSON(t, w, map[string]string{"html_url": "https://github.com/acme/config/pull/7"})
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			change := GitHubChange{Repository: "acme/config", Base: "release", Branch: "team/review", Description: "Review the stages", Parent: "original", Tree: "root", ManifestPath: "teams/delivery.yaml"}
+			_, err := change.Open(t.Context(), client, []File{{Path: ".superplane/other.yaml", Content: "name: Other"}})
+			require.Error(t, err)
+			link, err := change.Open(t.Context(), client, []File{{Path: change.ManifestPath, Content: "name: Review"}})
+			if collision {
+				require.ErrorIs(t, err, ErrBranchRejected)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "https://github.com/acme/config/pull/7", link)
+		})
+	}
+}
