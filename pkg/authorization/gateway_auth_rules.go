@@ -880,6 +880,10 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			DomainType:         models.DomainTypeOrganization,
 			ResourcePathParams: []string{CanvasIDPathParam},
 		},
+		{Method: "GET", Pattern: "/api/v1/workspace-setups/check"}: {
+			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
 		{Method: "POST", Pattern: "/api/v1/workspace-setups:preview"}: {
 			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},

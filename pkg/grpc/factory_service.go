@@ -6,6 +6,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/database"
 	actions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -91,6 +92,11 @@ func (s *FactoryService) ApplyFactoryConfiguration(ctx context.Context, req *pb.
 func (s *FactoryService) ListWorkspaceSetupRepositories(ctx context.Context, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
 	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ListWorkspaceSetupRepositories(ctx, organizationID, req)
+}
+
+func (s *FactoryService) CheckWorkspaceSetup(ctx context.Context, req *pb.CheckWorkspaceSetupRequest) (*pb.CheckWorkspaceSetupResponse, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.CheckWorkspaceSetup(ctx, database.DB(ctx), s.intakeDeps, organizationID, req.GetRepository())
 }
 
 func (s *FactoryService) PreviewWorkspaceSetup(ctx context.Context, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {

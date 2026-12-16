@@ -81,6 +81,10 @@ func TestWorkspaceSetupRequiresRepositoryAccessAtConfirmation(t *testing.T) {
 	list, err := ListWorkspaceSetupRepositories(ctx, org, &pb.ListWorkspaceSetupRepositoriesRequest{})
 	require.NoError(t, err)
 	require.Empty(t, list.Repositories)
+	check, err := CheckWorkspaceSetup(ctx, db, deps, org, request.Repository)
+	require.NoError(t, err)
+	require.True(t, check.RepositoryAccessRequired)
+	require.Empty(t, check.Repository)
 	_, err = CreateWorkspaceSetup(ctx, deps, org, request)
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	require.Contains(t, grpcerrors.StatusMessage(err), "GitHub repository")
@@ -225,7 +229,11 @@ func TestWorkspaceSetupRequiresBillingForTheCurrentOrganization(t *testing.T) {
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	db := database.DB(ctx)
 
-	_, err := CreateWorkspaceSetup(ctx, testIntakeDependencies(r), r.Organization.ID.String(), &pb.WorkspaceSetupRequest{
+	check, err := CheckWorkspaceSetup(ctx, db, testIntakeDependencies(r), r.Organization.ID.String(), "config/workspaces")
+	require.NoError(t, err)
+	require.True(t, check.BillingRequired)
+	require.Equal(t, "config/workspaces", check.Repository)
+	_, err = CreateWorkspaceSetup(ctx, testIntakeDependencies(r), r.Organization.ID.String(), &pb.WorkspaceSetupRequest{
 		Template: template.Handle, Repository: "config/workspaces",
 	})
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))

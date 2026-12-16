@@ -444,3 +444,115 @@ func TestCLIDeviceThrottledPollsNeverReachTheDatabase(t *testing.T) {
 	require.NoError(t, database.DB(t.Context()).First(&after, "id = ?", grant.RequestID).Error)
 	require.Equal(t, before, after)
 }
+
+func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing.T) {
+	r := support.Setup(t)
+	server, _, otherCookie := setupTestServer(r, t)
+	t.Setenv(billingmodels.BillingEnabledEnv, "no")
+	account, err := models.CreateAccount("New member", support.RandomName("cli")+"@test.com")
+	require.NoError(t, err)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	login := func() string {
+		return redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	}
+	token, other := login(), login()
+	start := func(body string) (string, string) {
+		rec := cliAuthRequest(server, "POST", cliauth.OnboardingPath, "", token, []byte(body))
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var grant cliauth.Onboarding
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
+		require.Equal(t, 1800, grant.ExpiresIn)
+		return cliauth.OnboardingPath + "/" + grant.RequestID.String(), cliauth.OnboardingAPIPath + grant.RequestID.String()
+	}
+	_, err = models.CreateOrganization("acme", "")
+	require.NoError(t, err)
+	poll, browser := start("{}")
+	_, concurrent := start("{}")
+	require.Equal(t, 404, cliAuthRequest(server, "GET", poll, "", other, nil).Code)
+	require.Equal(t, 404, cliAuthRequest(server, "POST", browser, otherCookie, "", []byte("{}")).Code)
+	db := database.DB(t.Context())
+	orgs, err := models.ListOrganizationsCreatedByAccount(db, account.ID)
+	require.NoError(t, err)
+	require.Empty(t, orgs)
+
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for _, path := range []string{browser, concurrent} {
+		go func() { results <- cliAuthRequest(server, "POST", path, cookie, "", []byte("{}")) }()
+	}
+	for range 2 {
+		rec := <-results
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+	}
+	orgs, err = models.ListOrganizationsCreatedByAccount(db, account.ID)
+	require.NoError(t, err)
+	require.Len(t, orgs, 1)
+	org := orgs[0]
+	require.True(t, org.CLINamePending)
+	require.Equal(t, account.Name, org.Name)
+	org.Description = "Team projects"
+	require.NoError(t, org.UpdateSettings(db))
+	require.Equal(t, 204, cliAuthRequest(server, "DELETE", poll, "", token, nil).Code)
+	require.Equal(t, 409, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
+	require.Contains(t, cliAuthRequest(server, "GET", cliauth.OrganizationsPath, "", token, nil).Body.String(), org.ID.String())
+	body := "{\"organization_id\":\"" + org.ID.String() + "\",\"repository\":\"acme/api\"}"
+	poll, browser = start(body)
+	require.Equal(t, 400, cliAuthRequest(server, "POST", browser, cookie, "", []byte(`{"repository":"other/repo"}`)).Code)
+	require.Equal(t, 200, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
+	require.Contains(t, cliAuthRequest(server, "GET", poll, "", token, nil).Body.String(), "pending")
+	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{Provider: models.ProviderGitHub, InstallationID: 303, AccountLogin: "acme"}))
+	require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, 303, []models.VCSProviderRepository{{RepositoryID: 404, FullName: "acme/api", DefaultBranch: "main"}}))
+	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(account.ID, models.ProviderGitHub, "606", "contributor", "", "")))
+	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 606, ProviderLogin: "contributor"}}))
+	for range 2 {
+		rec := cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}"))
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var ready cliauth.Onboarding
+		require.NoError(t, json.Unmarshal(cliAuthRequest(server, "GET", poll, "", token, nil).Body.Bytes(), &ready))
+		require.Equal(t, "ready", ready.Status)
+		require.Equal(t, "acme/api", ready.Repository)
+		require.Equal(t, org.ID.String(), ready.OrganizationID)
+	}
+	orgs, err = models.ListOrganizationsCreatedByAccount(db, account.ID)
+	require.NoError(t, err)
+	require.Len(t, orgs, 1)
+	require.Equal(t, "acme", orgs[0].Name)
+	require.False(t, orgs[0].CLINamePending)
+	require.NotEqual(t, "acme", orgs[0].Slug)
+	factories, err := models.ListFactories(db, org.ID)
+	require.NoError(t, err)
+	require.Empty(t, factories)
+	require.NoError(t, db.Model(&models.CLIWorkspaceOnboarding{}).Where("account_id = ?", account.ID).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	require.Equal(t, 410, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
+	require.Contains(t, cliAuthRequest(server, "GET", poll, "", token, nil).Body.String(), "expired")
+	_, browser = start(body)
+	require.Equal(t, 204, cliAuthRequest(server, "DELETE", cliauth.SessionPath, "", token, nil).Code)
+	require.Equal(t, 401, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
+}
+
+func TestCLIWorkspaceSetupRechecksMembershipAndSSOAfterRedirect(t *testing.T) {
+	r := support.Setup(t)
+	server, account, cookie := setupTestServer(r, t)
+	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	input, err := json.Marshal(cliauth.Onboarding{OrganizationID: r.Organization.ID.String()})
+	require.NoError(t, err)
+	rec := cliAuthRequest(server, http.MethodPost, cliauth.OnboardingPath, "", token, input)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var grant cliauth.Onboarding
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
+	resume := func() *httptest.ResponseRecorder {
+		return cliAuthRequest(server, http.MethodPost, cliauth.OnboardingAPIPath+grant.RequestID.String(), cookie, "", []byte("{}"))
+	}
+	policy := &cliApprovalSSO{required: true}
+	server.sso = policy
+	requireCLICode(t, resume(), http.StatusUnauthorized, "sso_required")
+	policy.required = false
+	db := database.DB(t.Context())
+	member, err := models.FindActiveHumanUserByAccountAndOrganization(db, r.Organization.ID, account.ID)
+	require.NoError(t, err)
+	require.NoError(t, member.SoftDelete(db, time.Now(), ""))
+	requireCLICode(t, resume(), http.StatusNotFound, "organization_unavailable")
+	request, err := models.FindCLIWorkspaceOnboarding(db, grant.RequestID, account.ID)
+	require.NoError(t, err)
+	require.Equal(t, "pending", request.Status)
+}
