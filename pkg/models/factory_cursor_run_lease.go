@@ -19,7 +19,6 @@ const CursorRunnerComponent = "runnerCursor"
 var ErrCursorRunIneligible = newSubscriptionAdmissionError("Cursor requires an eligible task and an ephemeral installation runner")
 var ErrCursorRunConnection = newSubscriptionAdmissionError("The assigned member's Cursor connection is no longer available")
 var errCursorFleetUnsupported = newSubscriptionAdmissionErrorKind("The selected runner fleet does not support Cursor", ErrCursorRunIneligible)
-var ErrCursorProxyUnavailable = newSubscriptionAdmissionErrorKind("The Cursor subscription proxy is unavailable", ErrCursorRunIneligible)
 
 // FactoryCursorRunLease binds one task to its assignee and connection version.
 type FactoryCursorRunLease struct {
@@ -34,6 +33,10 @@ type FactoryCursorRunLease struct {
 	Model             string
 	RunnerVersion     string
 	AdmittedRunnerID  *uuid.UUID
+	GrantExpiresAt    *time.Time
+	StreamID          *uuid.UUID
+	UpstreamID        *uuid.UUID
+	NextSequence      int64
 }
 
 func FindCursorRunLease(tx *gorm.DB, taskID uuid.UUID) (*FactoryCursorRunLease, error) {
@@ -109,9 +112,7 @@ func (f *RunnerFleet) RequireCursorSupport() error {
 	if !slices.Contains(f.Spec.Data().Capabilities, api.CursorSubscriptionCapability) {
 		return errCursorFleetUnsupported
 	}
-	// An SDK-ready fleet is not enough: the server must validate the model and
-	// bind every continuation message before it can expose a provider proxy.
-	return ErrCursorProxyUnavailable
+	return nil
 }
 
 // ReleaseFinishedCursorRunLeases keeps cleanup evidence until a lost or
@@ -150,10 +151,10 @@ func (o *FactoryWorkOrder) validateCursorModelsForNodes(tx *gorm.DB, nodes []Nod
 			return err
 		}
 	}
-	return ErrCursorProxyUnavailable
+	return nil
 }
 
-func (a *FactoryCursorRunLease) requireDelivery(tx *gorm.DB, t *RunnerTask, runner *Runner) error {
+func (a *FactoryCursorRunLease) RequireDelivery(tx *gorm.DB, t *RunnerTask, runner *Runner) error {
 	if a.TaskID != t.ID || t.Backend != RunnerTaskBackendIntegrated || t.IsTerminal() || t.CancelRequestedAt != nil {
 		return ErrCursorRunIneligible
 	}
@@ -295,4 +296,70 @@ func cursorAssignedConnection(tx *gorm.DB, order *FactoryWorkOrder, expected *Fa
 		return nil, time.Time{}, ErrCursorRunConnection
 	}
 	return connection, owners[0].CreatedAt, nil
+}
+
+// LockCursorRun serializes grant issuance and stream updates on all API
+// replicas. The caller must commit before any network request.
+func LockCursorRun(tx *gorm.DB, taskID, runnerID uuid.UUID) (*FactoryCursorRunLease, *CursorConnection, error) {
+	lock := clause.Locking{Strength: "UPDATE"}
+	runner, err := FindRunner(tx.Clauses(lock), runnerID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if runner.State != RunnerStateBusy || runner.TerminatedAt != nil || runner.CurrentConnectionID == nil {
+		return nil, nil, ErrCursorRunIneligible
+	}
+	task, err := FindRunnerTask(tx.Clauses(lock), taskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if task.RunnerID == nil || *task.RunnerID != runnerID || task.State != RunnerTaskStateRunning || task.StartedAt == nil {
+		return nil, nil, ErrCursorRunIneligible
+	}
+	var credential RunnerCredential
+	if err := tx.Where("runner_id = ? AND revoked_at IS NULL", runnerID).Take(&credential).Error; err != nil {
+		return nil, nil, err
+	}
+	lease, err := FindCursorRunLease(tx.Clauses(lock), taskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if lease == nil {
+		return nil, nil, ErrCursorRunIneligible
+	}
+	if err := lease.RequireDelivery(tx, task, runner); err != nil {
+		return nil, nil, err
+	}
+	connection, err := FindCursorConnection(tx, task.OrganizationID, lease.OwnerUserID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if connection == nil || connection.ID != lease.ConnectionID {
+		return nil, nil, ErrCursorRunConnection
+	}
+	return lease, connection, nil
+}
+
+func (a *FactoryCursorRunLease) Admit(tx *gorm.DB, runner uuid.UUID, expires time.Time) error {
+	return tx.Model(a).Updates(map[string]any{"admitted_runner_id": runner, "grant_expires_at": expires}).Error
+}
+
+func (a *FactoryCursorRunLease) OpenStream(tx *gorm.DB, id uuid.UUID) error {
+	if a.StreamID != nil {
+		return ErrCursorRunIneligible
+	}
+	upstream := uuid.New()
+	a.UpstreamID = &upstream
+	return tx.Model(a).Updates(map[string]any{"stream_id": id, "upstream_id": upstream, "next_sequence": 0}).Error
+}
+
+func (a *FactoryCursorRunLease) AppendStream(tx *gorm.DB, id uuid.UUID, seq int64) error {
+	if a.StreamID == nil || *a.StreamID != id || a.UpstreamID == nil || a.NextSequence != seq {
+		return ErrCursorRunIneligible
+	}
+	return tx.Model(a).Update("next_sequence", seq+1).Error
+}
+
+func CloseCursorStream(tx *gorm.DB, taskID, upstreamID uuid.UUID) error {
+	return tx.Model(&FactoryCursorRunLease{}).Where("task_id = ? AND upstream_id = ?", taskID, upstreamID).Updates(map[string]any{"stream_id": nil, "upstream_id": nil, "next_sequence": 0}).Error
 }

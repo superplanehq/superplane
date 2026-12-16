@@ -38,10 +38,15 @@ command still returns a failure status when synchronization fails.
 
 ### Cursor subscription tasks
 
-Cursor subscription tasks remain disabled until the server can enforce model
-policy and stream ownership for the pinned Cursor SDK. An SDK installation alone
-does not enable the feature. Do not configure `cursor_subscription_proxy_v1`
-on any fleet until SuperPlane supports that protocol.
+Use an ephemeral installation runner with the approved runner version and
+`@cursor/sdk` 1.5.3. Run `check-cursor-sdk` in the image before you add
+`cursor_subscription_proxy_v1` to the fleet. The runner must also advertise
+task receipt and token rotation. Keep other fleets disabled for Cursor.
+
+The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
+It uses the existing encryption and JWT secrets. Do not put a member key on
+a runner. Allow streaming responses on `/runner/v1/cursor-subscription`.
+See the [upgrade and rollout procedure](../../docs/contributing/cursor-run-lease-upgrade.md).
 
 ## Download Fleet Manager
 

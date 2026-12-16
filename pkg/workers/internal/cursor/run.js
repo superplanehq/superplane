@@ -171,7 +171,14 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy) {
 }
 
 if (require.main === module) {
-  runPrompt(() => require("/opt/cursor-sdk/node_modules/@cursor/sdk"), process.argv[2], process.argv[3])
+  let proxy;
+  try {
+    proxy = JSON.parse(process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY ?? "null");
+  } catch {
+    // Report an unavailable proxy without printing session data.
+  }
+  delete process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY;
+  runPrompt(() => require("/opt/cursor-sdk/node_modules/@cursor/sdk"), process.argv[2], process.argv[3], proxy)
     .then((code) => { process.exitCode = code; }, () => { process.exitCode = 1; });
 }
 

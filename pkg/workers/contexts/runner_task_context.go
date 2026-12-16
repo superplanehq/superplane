@@ -55,7 +55,7 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 		return models.ErrCursorRunIneligible
 	}
 	for _, entry := range spec.Environment {
-		if entry.Name == "SUPERPLANE_CURSOR_CREDENTIAL_SOCKET" {
+		if entry.Name == "SUPERPLANE_CURSOR_CREDENTIAL_SOCKET" || entry.Name == runnerapi.CursorSubscriptionProxyEnvironment {
 			return models.ErrCursorRunIneligible
 		}
 	}

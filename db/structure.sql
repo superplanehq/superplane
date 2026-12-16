@@ -803,6 +803,10 @@ CREATE TABLE public.factory_cursor_run_leases (
     model text NOT NULL,
     runner_version text NOT NULL,
     admitted_runner_id uuid,
+    grant_expires_at timestamp with time zone,
+    stream_id uuid,
+    upstream_id uuid,
+    next_sequence bigint DEFAULT 0 NOT NULL,
     CONSTRAINT factory_cursor_run_leases_credential_version_check CHECK ((octet_length(credential_version) = 32))
 );
 
@@ -3294,6 +3298,14 @@ ALTER TABLE ONLY public.factory_configuration_webhook_deliveries
 
 ALTER TABLE ONLY public.factory_cursor_run_leases
     ADD CONSTRAINT factory_cursor_run_leases_pkey PRIMARY KEY (task_id);
+
+
+--
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_stream_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_stream_id_key UNIQUE (stream_id);
 
 
 --
@@ -7936,7 +7948,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261216152122	f
+20261216183215	f
 \.
 
 

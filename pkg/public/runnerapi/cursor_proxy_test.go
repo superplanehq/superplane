@@ -1,0 +1,140 @@
+package runnerapi
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cursor"
+	"github.com/superplanehq/superplane/pkg/runners/api"
+	"google.golang.org/protobuf/encoding/protowire"
+)
+
+type cursorTransport func(*http.Request) (*http.Response, error)
+
+func (f cursorTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, revoke func()) {
+	t.Helper()
+	replica, err := NewServer(server.signer, server.encryptor, server.activeLogStoreName, nil)
+	require.NoError(t, err)
+	id := uuid.New()
+	jwt := "fixture." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix()))) + ".fixture"
+	opened := make(chan uuid.UUID, 1)
+	var forwarded atomic.Int32
+	provider := cursorTransport(func(r *http.Request) (*http.Response, error) {
+		response := &http.Response{StatusCode: 200, Header: http.Header{"Set-Cookie": {jwt}}, Body: http.NoBody}
+		switch r.URL.Path {
+		case cursor.Exchange:
+			response.Body = io.NopCloser(strings.NewReader(`{"accessToken":"` + jwt + `"}`))
+		case cursor.Catalog:
+			response.Body = io.NopCloser(strings.NewReader(`{"items":[{"id":"other"},{"id":"native-model"}]}`))
+		case cursor.Stream:
+			b, _ := io.ReadAll(r.Body)
+			upstream, err := cursor.ParseStream(b)
+			if err != nil {
+				return nil, err
+			}
+			opened <- upstream
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		case cursor.Bidi:
+			if r.Header.Get("Authorization") != "Bearer "+jwt {
+				return nil, fmt.Errorf("incorrect upstream authorization")
+			}
+			forwarded.Add(1)
+		default:
+			return nil, fmt.Errorf("unexpected upstream request")
+		}
+		return response, nil
+	})
+	server.cursorProvider.Transport = provider
+	replica.cursorProvider.Transport = provider
+	send := func(s *Server, path, token string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(cursor.Method(path), api.CursorSubscriptionPath+path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", map[string]string{cursor.Stream: "application/connect+proto", cursor.Bidi: "application/proto", cursor.Exchange: "application/json"}[path])
+		out := httptest.NewRecorder()
+		s.Handler().ServeHTTP(out, req)
+		return out
+	}
+	require.Equal(t, 401, send(server, cursor.Exchange, own.Token, []byte("{}")).Code)
+	grant := own.CursorSubscriptionToken
+	response := send(server, cursor.Exchange, grant, []byte("{}"))
+	require.Equal(t, 204, response.Code)
+	require.Empty(t, response.Header().Get("Set-Cookie"))
+	require.Empty(t, response.Body.String())
+	catalog := send(server, cursor.Catalog, grant, nil)
+	require.Equal(t, 200, catalog.Code)
+	require.NotContains(t, catalog.Body.String(), "other")
+	require.NotContains(t, catalog.Body.String(), jwt)
+	done := make(chan struct{})
+	go func() { defer close(done); send(server, cursor.Stream, grant, cursor.StreamBody(id)) }()
+	var upstream uuid.UUID
+	select {
+	case upstream = <-opened:
+	case <-time.After(4 * time.Second):
+		t.Fatal("stream did not open")
+	}
+	require.NotEqual(t, id, upstream)
+	msg := func(model string, seq byte) []byte {
+		field := func(n protowire.Number, b []byte) []byte {
+			return protowire.AppendBytes(protowire.AppendTag(nil, n, 2), b)
+		}
+		message := field(1, append(field(9, field(1, []byte(model))), field(25, []byte(id.String()))...))
+		if seq > 0 {
+			message = field(3, []byte{8, 1})
+		}
+		data := append(field(1, hex.AppendEncode(nil, message)), field(2, field(1, []byte(id.String())))...)
+		if seq > 0 {
+			data = append(data, 24, seq)
+		}
+		return data
+	}
+	appendMessage := func(token string, body []byte) int { return send(replica, cursor.Bidi, token, body).Code }
+	require.Equal(t, 403, appendMessage(grant, msg("other", 0)))
+	require.Equal(t, 403, appendMessage(grant, msg("", 1)))
+	require.Zero(t, forwarded.Load())
+	require.Equal(t, 200, appendMessage(grant, msg("native-model", 0)))
+	require.Equal(t, 403, appendMessage(other.CursorSubscriptionToken, msg("", 1)))
+	require.Equal(t, 200, appendMessage(grant, msg("", 1)))
+	require.Equal(t, 403, appendMessage(grant, msg("", 1)))
+	later := make(chan int, 1)
+	go func() { later <- appendMessage(grant, msg("", 3)) }()
+	require.Equal(t, 200, appendMessage(grant, msg("", 2)))
+	require.Equal(t, 200, <-later)
+	require.EqualValues(t, 4, forwarded.Load())
+	revoke()
+	require.Equal(t, 403, appendMessage(grant, msg("", 4)))
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("revoked stream remained active")
+	}
+}
+
+func readCursorGrant(t *testing.T, r *httptest.ResponseRecorder) api.RunnerAccessToken {
+	t.Helper()
+	require.Equal(t, 200, r.Code)
+	var credential api.RunnerAccessToken
+	require.NoError(t, json.Unmarshal(r.Body.Bytes(), &credential))
+	require.NotEmpty(t, credential.CursorSubscriptionToken)
+	return credential
+}
+
+func TestCursorResponseStopsAtSplitCredential(t *testing.T) {
+	w := httptest.NewRecorder()
+	copyCursorResponse(w, io.MultiReader(strings.NewReader("prefix secr"), strings.NewReader("et suffix")), []byte("secret"))
+	require.Equal(t, "prefix ", w.Body.String())
+}

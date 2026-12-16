@@ -167,7 +167,7 @@ func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, runner *Runner, admis
 		return err
 	}
 	if cursorLease != nil {
-		return cursorLease.requireDelivery(tx, t, runner)
+		return cursorLease.RequireDelivery(tx, t, runner)
 	}
 	lease, err := FindCodexLeaseByTask(tx, t.ID)
 	if err != nil {

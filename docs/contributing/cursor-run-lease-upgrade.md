@@ -27,9 +27,26 @@ a temporary migration source to advance past the discarded migration without
 replaying it. It locks the runner task table and checks for active Cursor tasks
 again before it removes the old columns in one transaction.
 
-Keep Cursor runner admission disabled. The SDK can send model options in the
-run request and binary continuation messages on a separate request. Before
-enabling a fleet, verify server-side model and stream ownership checks with
-the pinned SDK. Then verify grant renewal, revocation across API replicas, and
-the full connected-member flow on the development instance. The runner API
-must reach `api.cursor.com` and `api2.cursor.sh` without buffering streams.
+## Enable Cursor on a fleet
+
+1. Apply both lease migrations. Deploy the API, workers and runner API before
+   enabling a fleet. Use the existing `ENCRYPTION_MASTER_KEYS` and `JWT_SECRET`
+   settings. Check the configuration of each process.
+2. Allow the runner API to reach `api.cursor.com` and `api2.cursor.sh` over
+   HTTPS. Disable response buffering on the runner API route. Test long
+   streams through the target ingress.
+3. Publish the runner image with `@cursor/sdk` 1.5.3. Run `check-cursor-sdk`
+   in the image. Verify a connected member can edit a file, run a shell
+   step and resume the session. Check that reassignment stops an open stream.
+4. Use the matching runner version on an ephemeral installation fleet.
+   Add `cursor_subscription_proxy_v1` only to verified fleets. Check stream
+   failures, grant renewals and lease cleanup after rollout.
+
+The SDK sends the model in the first append request. SuperPlane checks its
+native ID, parameters and maximum mode against the selected catalog variant.
+Each active lease maps the SDK stream to a new upstream ID. API replicas
+use this mapping and the next sequence number to reject replay. Check the
+wire format and repeat these tests before changing the SDK version.
+
+To stop new runs, remove the fleet capability. Cancel active tasks and
+confirm runner termination. Keep the lease schema and the server proxy.

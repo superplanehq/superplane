@@ -44,7 +44,7 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var spec api.TaskPayload
-	if json.Unmarshal(payload, &spec) != nil || spec.CursorSubscription || (len(spec.Authorization) == 0 && !spec.ClaudeSubscription) {
+	if json.Unmarshal(payload, &spec) != nil || (spec.CursorSubscription && !validCursorTask(spec, id)) || (len(spec.Authorization) == 0 && !spec.ClaudeSubscription && !spec.CursorSubscription) {
 		writeError(w, http.StatusForbidden, "task does not support renewable credentials")
 		return
 	}
@@ -69,6 +69,19 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		credential.Token = token
+	}
+	if spec.CursorSubscription {
+		token, err := s.mintCursorGrant(db, task, runner.ID, expires)
+		if err != nil {
+			var busy *models.CodexConnectionBusyError
+			status := http.StatusForbidden
+			if errors.As(err, &busy) {
+				status = http.StatusServiceUnavailable
+			}
+			writeError(w, status, "Cursor subscription grant is unavailable")
+			return
+		}
+		credential.CursorSubscriptionToken = token
 	}
 	if spec.ClaudeSubscription {
 		token, ok := s.mintClaudeProxyGrant(w, db, task, expires)
