@@ -177,7 +177,7 @@ func singleIncompleteSessionSetupPath(ctx context.Context, account *models.Accou
 			return "", err
 		}
 		for _, factory := range factories {
-			if factory.IsOnboardingComplete() {
+			if factory.IsOnboardingComplete() || factory.IsAwaitingFirstApply() {
 				continue
 			}
 			if path != "" {
@@ -195,7 +195,7 @@ func singleIncompleteSessionSetupPath(ctx context.Context, account *models.Accou
 func onlyIncompleteFactory(factories []models.Factory) *models.Factory {
 	var incomplete *models.Factory
 	for index := range factories {
-		if factories[index].IsOnboardingComplete() {
+		if factories[index].IsOnboardingComplete() || factories[index].IsAwaitingFirstApply() {
 			continue
 		}
 		if incomplete != nil {

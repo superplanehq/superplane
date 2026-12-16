@@ -141,6 +141,40 @@ func TestFactoryConfigurationPlansIntakesWithCodexOwner(t *testing.T) {
 	require.Equal(t, before, configurationResourceCounts(t))
 }
 
+func TestFactoryConfigurationRunsScriptsBeforeModelSetup(t *testing.T) {
+	f := newConfigurationFixture(t)
+	db := database.DB(t.Context())
+	_, err := models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
+	require.NoError(t, err)
+	bundle := f.export(t)
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[0].Automations = []factoryConfigurationAutomation{
+			{ID: "scan", Name: "Scan dependencies", Uses: "automations/scan.yml"},
+			{ID: "refine", Name: "Analyze task", Uses: "@superplane/task-analysis"},
+		}
+	})
+	bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{Path: ".superplane/automations/scan.yml", Content: `apiVersion: v2
+kind: Automation
+name: Scan dependencies
+triggers:
+  - uses: manual
+    run_context: [workspace]
+  - uses: schedule
+    config: {cron: "0 9 * * *", timezone: "0"}
+steps:
+  - name: Check dependencies
+    bash: osv-scanner --version
+`})
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	_, err = f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	canvas := configurationCanvasByName(t, f, "Scan dependencies")
+	run, err := RunFactoryCustomAutomation(f.ctx, onboardingDeps(f.r), f.r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{FactoryId: f.factory.ID.String(), AutomationId: canvas.ID.String()})
+	require.NoError(t, err)
+	require.NotEmpty(t, run.RunId)
+}
+
 func TestFactoryConfigurationInstallationRollsBackAfterPartialProgress(t *testing.T) {
 	f := newConfigurationFixture(t)
 	bundle := f.export(t)
