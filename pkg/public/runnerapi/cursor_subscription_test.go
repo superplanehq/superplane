@@ -279,20 +279,22 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	streamOrder, streamTask := newTaskWithTimeout(r.User, 14)
 	streamRunner, streamToken := start(streamTask)
 	// Shorten only the opening grant so a real renewal can extend it to the execution deadline.
-	openingExpiry := time.Now().Add(8 * time.Second)
+	openingExpiry := time.Now().Add(9 * time.Second)
 	openingGrant, err := server.mintCursorGrant(db, streamTask, streamRunner.ID, openingExpiry)
 	require.NoError(t, err)
-	checkCursorStream(t, server, api.RunnerAccessToken{CursorSubscriptionToken: openingGrant, ExpiresAt: openingExpiry}, readCursorGrant(t, response), func(delay time.Duration) <-chan error {
-		tx := db.Begin()
-		require.NoError(t, tx.Error)
-		require.NoError(t, tx.Model(streamOrder).UpdateColumn("updated_at", time.Now()).Error)
-		released := make(chan error, 1)
-		time.AfterFunc(delay, func() { released <- tx.Commit().Error })
-		return released
-	}, func(replica *Server) *httptest.ResponseRecorder {
-		return requestOn(replica, streamTask.ID, streamToken)
-	}, func() {
-		require.NoError(t, streamOrder.ReplaceAssignees(db, []uuid.UUID{second.ID}))
+	t.Run("stream ordering and renewal across replicas", func(t *testing.T) {
+		checkCursorStream(t, server, api.RunnerAccessToken{CursorSubscriptionToken: openingGrant, ExpiresAt: openingExpiry}, readCursorGrant(t, response), func(delay time.Duration) <-chan error {
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			require.NoError(t, tx.Model(streamOrder).UpdateColumn("updated_at", time.Now()).Error)
+			released := make(chan error, 1)
+			time.AfterFunc(delay, func() { released <- tx.Commit().Error })
+			return released
+		}, func(replica *Server) *httptest.ResponseRecorder {
+			return requestOn(replica, streamTask.ID, streamToken)
+		}, func() {
+			require.NoError(t, streamOrder.ReplaceAssignees(db, []uuid.UUID{second.ID}))
+		})
 	})
 
 	// Exercise a real delivery, scoped Merge confidence call and completion.
@@ -368,10 +370,25 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	wrongImage := &models.Runner{ID: uuid.New(), FleetID: fleet.ID, RunnerVersion: "different-image", State: models.RunnerStateIdle, Ephemeral: true}
 	require.NoError(t, db.Create(wrongImage).Error)
 	require.ErrorIs(t, queued.Reserve(db, wrongImage.ID), models.ErrCursorRunIneligible)
-	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureCursor))
-	deny(notAdmitted.ID, queuedToken, http.StatusForbidden)
 	queuedRunner := &models.Runner{ID: uuid.New(), FleetID: fleet.ID, RunnerVersion: fleet.RunnerVersion, State: models.RunnerStateIdle, Ephemeral: true}
 	require.NoError(t, db.Create(queuedRunner).Error)
+	t.Run("fleet upgrade preserves admitted grants", func(t *testing.T) {
+		pinnedVersion := fleet.RunnerVersion
+		require.NoError(t, fleet.PinRunnerVersion(db, wrongImage.RunnerVersion))
+		t.Cleanup(func() { require.NoError(t, fleet.PinRunnerVersion(db, pinnedVersion)) })
+		require.ErrorIs(t, queued.Reserve(db, queuedRunner.ID), models.ErrCursorRunIneligible)
+		deny(notAdmitted.ID, queuedToken, http.StatusForbidden)
+
+		renewed := readCursorGrant(t, request(admitted.ID, firstToken))
+		proxy := httptest.NewRequest(http.MethodPost, api.CursorSubscriptionPath+cursor.Exchange, strings.NewReader("{}"))
+		proxy.Header.Set("Authorization", "Bearer "+renewed.CursorSubscriptionToken)
+		proxy.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		server.Handler().ServeHTTP(out, proxy)
+		require.Equal(t, http.StatusNoContent, out.Code)
+	})
+	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureCursor))
+	deny(notAdmitted.ID, queuedToken, http.StatusForbidden)
 	require.ErrorIs(t, queued.Reserve(db, queuedRunner.ID), models.ErrCursorFeatureDisabled)
 	response = request(admitted.ID, firstToken)
 	require.Equal(t, http.StatusOK, response.Code)

@@ -169,7 +169,9 @@ func (a *FactoryCursorRunLease) RequireDelivery(tx *gorm.DB, t *RunnerTask, runn
 	if err != nil {
 		return err
 	}
-	if fleet.RunnerVersion != a.RunnerVersion {
+	// A fleet rollout affects new admissions. The admitted runner must still
+	// match the version pinned to its lease.
+	if a.AdmittedRunnerID == nil && fleet.RunnerVersion != a.RunnerVersion {
 		return ErrCursorRunIneligible
 	}
 	execution, err := t.FindExecution(tx)

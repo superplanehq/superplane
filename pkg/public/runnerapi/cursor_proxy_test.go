@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -72,13 +73,16 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	})
 	server.cursorProvider.Transport = provider
 	replica.cursorProvider.Transport = provider
-	send := func(s *Server, path, token string, body []byte) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(t.Context(), cursor.Method(path), api.CursorSubscriptionPath+path, bytes.NewReader(body))
+	sendWithContext := func(ctx context.Context, s *Server, path, token string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, cursor.Method(path), api.CursorSubscriptionPath+path, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", map[string]string{cursor.Stream: "application/connect+proto", cursor.Bidi: "application/proto", cursor.Exchange: "application/json"}[path])
 		out := httptest.NewRecorder()
 		s.Handler().ServeHTTP(out, req)
 		return out
+	}
+	send := func(s *Server, path, token string, body []byte) *httptest.ResponseRecorder {
+		return sendWithContext(t.Context(), s, path, token, body)
 	}
 	require.Equal(t, 401, send(server, cursor.Exchange, own.Token, []byte("{}")).Code)
 	grant := own.CursorSubscriptionToken
@@ -115,7 +119,9 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	}
 	appendMessage := func(token string, body []byte) int { return send(replica, cursor.Bidi, token, body).Code }
 	require.Equal(t, 403, appendMessage(grant, msg(id, "other", 0)))
-	require.Equal(t, 403, appendMessage(grant, msg(id, "", 1)))
+	wait, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	require.Equal(t, 403, sendWithContext(wait, replica, cursor.Bidi, grant, msg(id, "", 1)).Code)
 	require.Zero(t, forwarded.Load())
 
 	pauseCatalog.Store(true)
@@ -131,12 +137,13 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	select {
 	case status := <-continuation:
 		t.Fatalf("continuation returned HTTP %d before the model check finished", status)
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(2 * time.Second):
 	}
 	require.Zero(t, forwarded.Load())
 	close(allowModelCheck)
 	require.Equal(t, 200, <-initial)
 	require.Equal(t, 200, <-continuation)
+	require.EqualValues(t, 2, forwarded.Load(), "each append must reach Cursor exactly once")
 
 	require.Equal(t, 403, appendMessage(other.CursorSubscriptionToken, msg(id, "", 1)))
 	require.Equal(t, 403, appendMessage(grant, msg(id, "", 1)))

@@ -239,15 +239,30 @@ func copyCursorResponse(w http.ResponseWriter, r io.Reader, secrets ...[]byte) {
 // SDK 1.5.3 sends concurrent appends. A later message can reach a replica
 // first. Wait outside the transaction and never retry a forwarded request.
 var errCursorOutOfOrder = errors.New("waiting for an earlier Cursor message")
+var errCursorAwaitingInitialAppend = errors.New("waiting for Cursor model validation")
 
 func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]byte, *models.CursorConnection, error) {
+	deadline := time.Now().Add(cursor.RequestTimeout + time.Second)
+	if g.expires.Before(deadline) {
+		deadline = g.expires
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	db := database.DB(ctx)
 	var connection *models.CursorConnection
-	var upstream uuid.UUID
-	err := g.authorize(database.DB(ctx), func(tx *gorm.DB, a *models.FactoryCursorRunLease, c *models.CursorConnection) error {
+	var upstream, waitingOn uuid.UUID
+	advance := func(tx *gorm.DB, a *models.FactoryCursorRunLease, c *models.CursorConnection) error {
+		if waitingOn != uuid.Nil && (a.UpstreamID == nil || *a.UpstreamID != waitingOn) {
+			return models.ErrCursorRunIneligible
+		}
 		if a.StreamID == nil && msg.Sequence == 0 {
 			return errCursorOutOfOrder
 		}
 		if a.StreamID != nil && *a.StreamID == msg.ID && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
+			if a.NextSequence == 0 && a.UpstreamID != nil {
+				waitingOn = *a.UpstreamID
+				return errCursorAwaitingInitialAppend
+			}
 			return errCursorOutOfOrder
 		}
 		if err := a.AppendStream(tx, msg.ID, msg.Sequence); err != nil {
@@ -256,9 +271,21 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 		upstream = *a.UpstreamID
 		connection = c
 		return nil
-	})
-	if err != nil {
-		return nil, nil, err
 	}
-	return msg.Forward(upstream), connection, nil
+	// Only model validation gets the longer wait. Database contention keeps
+	// the short transaction retry limit.
+	for {
+		err := g.authorize(db, advance)
+		if err == nil {
+			return msg.Forward(upstream), connection, nil
+		}
+		if !errors.Is(err, errCursorAwaitingInitialAppend) {
+			return nil, nil, err
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
 }
