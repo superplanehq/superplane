@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/superplanehq/superplane/pkg/models/factory"
+	"github.com/superplanehq/superplane/pkg/redaction"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -73,6 +74,9 @@ func (a *FactoryWorkOrderArtifact) ReadableData() datatypes.JSON {
 
 func (a *FactoryWorkOrderArtifact) ReadableDataForAgentContentAccess(allowed bool) datatypes.JSON {
 	if !a.isPlanningSpec() {
+		if !allowed && a.CreatedByID == nil {
+			return nil
+		}
 		return a.Data
 	}
 	var data map[string]any
@@ -128,6 +132,7 @@ func (o *FactoryWorkOrder) CreateArtifact(
 	db *gorm.DB,
 	params FactoryWorkOrderArtifactParams,
 ) (*FactoryWorkOrderArtifact, error) {
+	params = params.redact()
 	artifactType := strings.TrimSpace(params.Type)
 
 	if err := validateArtifactData(artifactType, params.Data); err != nil {
@@ -196,6 +201,7 @@ func (o *FactoryWorkOrder) UpsertArtifact(
 	db *gorm.DB,
 	params FactoryWorkOrderArtifactParams,
 ) (*FactoryWorkOrderArtifact, bool, error) {
+	params.Key = redaction.CredentialForms(params.Key)
 	if strings.TrimSpace(params.Key) == "" {
 		artifact, err := o.CreateArtifact(db, params)
 		return artifact, true, err
@@ -256,6 +262,7 @@ func (o *FactoryWorkOrder) UpsertArtifactByTypeAndTitle(
 	db *gorm.DB,
 	params FactoryWorkOrderArtifactParams,
 ) (*FactoryWorkOrderArtifact, bool, error) {
+	params = params.redact()
 	title, err := requiredArtifactMatchTitle(params.Data)
 	if err != nil {
 		return nil, false, err
@@ -377,6 +384,7 @@ func (o *FactoryWorkOrder) UpdateArtifactData(
 	for updateKey, value := range updates {
 		merged[updateKey] = value
 	}
+	merged = redaction.ObjectStrings(merged, redaction.CredentialForms)
 
 	if err := validateArtifactData(artifact.Type, merged); err != nil {
 		return nil, err
@@ -610,6 +618,7 @@ func (o *FactoryWorkOrder) replaceArtifactData(
 	artifact *FactoryWorkOrderArtifact,
 	params FactoryWorkOrderArtifactParams,
 ) (*FactoryWorkOrderArtifact, error) {
+	params = params.redact()
 	requestedType := strings.TrimSpace(params.Type)
 	if artifact.Type != requestedType {
 		return nil, fmt.Errorf(
@@ -638,20 +647,35 @@ func (o *FactoryWorkOrder) replaceArtifactData(
 
 func (a *FactoryWorkOrderArtifact) replaceData(tx *gorm.DB, data datatypes.JSON, params FactoryWorkOrderArtifactParams) error {
 	updates := map[string]any{"data": data}
-	if a.isPlanningSpec() {
+	planningSpec := a.isPlanningSpec()
+	if planningSpec || params.CreatedBy == nil {
+		// A machine update can replace content on a row first created by a user.
 		updates["created_by_id"] = params.CreatedBy
+	}
+	if planningSpec {
 		updates["plan_publication_verified"] = params.publishedPlan
 	}
 	if err := tx.Model(a).Updates(updates).Error; err != nil {
 		return err
 	}
 	a.Data = data
-	if a.isPlanningSpec() {
+	if planningSpec || params.CreatedBy == nil {
 		a.CreatedByID = params.CreatedBy
 		a.CreatedBy = nil
+	}
+	if planningSpec {
 		a.PlanPublicationVerified = params.publishedPlan
 	}
 	return nil
+}
+
+func (params FactoryWorkOrderArtifactParams) redact() FactoryWorkOrderArtifactParams {
+	if params.publishedPlan {
+		return params // Publication already redacted the body and restored authorized file references.
+	}
+	params.Key = redaction.CredentialForms(params.Key)
+	params.Data = redaction.ObjectStrings(params.Data, redaction.CredentialForms)
+	return params
 }
 
 func findFactoryWorkOrderArtifactByKey(

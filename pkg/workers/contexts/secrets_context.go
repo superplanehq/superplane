@@ -128,15 +128,22 @@ func (c *SecretsContext) GetIntegrationSecrets(integrationName string) (core.Int
 		HTTP:        c.registry.HTTPContextInTransaction(c.tx),
 		Integration: NewIntegrationContext(c.tx, nil, integration, c.encryptor, c.registry, nil),
 	}
-	if integration.AppName == models.ProviderGitHub && c.runID != uuid.Nil {
+	refinement := false
+	if c.runID != uuid.Nil {
 		session, err := models.FindPlanningSessionByRun(c.tx, c.runID)
 		if err != nil && !errors.Is(err, models.ErrFactoryPlanningSessionNotFound) {
 			return core.IntegrationSecrets{}, fmt.Errorf("check refinement repository access: %w", err)
 		}
-		secretCtx.ReadOnlyRepositoryAccess = session != nil && session.IsAnalysisSession()
+		refinement = session != nil && session.IsAnalysisSession()
+		secretCtx.ReadOnlyRepositoryAccess = refinement && integration.AppName == models.ProviderGitHub
 	}
 
-	return provider.ResolveSecrets(secretCtx)
+	secrets, err := provider.ResolveSecrets(secretCtx)
+	secrets.Refinement = refinement
+	if refinement && (integration.AppName == models.ProviderGitHub || integration.AppName == models.ProviderBitbucket) {
+		secrets.CheckoutOnly = true
+	}
+	return secrets, err
 }
 
 func (c *SecretsContext) decryptSecretData(secret *models.Secret) (map[string]string, error) {

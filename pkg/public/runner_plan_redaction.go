@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 )
@@ -28,7 +29,7 @@ func (s *Server) loadPlanningRedactor(r *http.Request, scope *runner.PlanningSes
 	if scope.RunnerTaskID != uuid.Nil {
 		task, err = models.FindRunnerTask(db, scope.RunnerTaskID)
 	} else {
-		task, err = models.FindActiveRefinementTask(db, scope.OrganizationID, scope.CanvasRunID, scope.NodeExecutionID)
+		task, err = models.FindActiveRunnerTaskForExecution(db, scope.OrganizationID, scope.CanvasRunID, scope.NodeExecutionID)
 	}
 	if err != nil {
 		return nil
@@ -52,7 +53,7 @@ func (s *Server) loadPublicationPayload(r *http.Request, task *models.RunnerTask
 		task.CancelRequestedAt != nil || len(task.PayloadCiphertext) == 0 || s.encryptor == nil {
 		return nil
 	}
-	payload, err := s.encryptor.Decrypt(r.Context(), task.PayloadCiphertext, []byte(task.ID.String()))
+	payload, err := encryption.ForDB(database.DB(r.Context()), s.encryptor).Decrypt(r.Context(), task.PayloadCiphertext, []byte(task.ID.String()))
 	var spec api.TaskPayload
 	if err != nil || json.Unmarshal(payload, &spec) != nil || spec.ID != task.ID.String() || api.ValidateEnvironment(spec.Environment) != "" {
 		return nil

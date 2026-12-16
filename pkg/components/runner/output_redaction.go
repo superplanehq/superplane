@@ -8,21 +8,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/redaction"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 var credentialName = regexp.MustCompile(`(?i)api[_-]?key|token|secret|password|credential|private[_-]?key`)
-
-var credentialForms = []struct {
-	pattern     *regexp.Regexp
-	replacement string
-}{
-	{regexp.MustCompile(`(?i)(\bBearer[ \t]+)[A-Za-z0-9._~+/=-]+`), `${1}[REDACTED]`},
-	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`), `[REDACTED]`},
-	{regexp.MustCompile(`\b(?:(?:sk-|rk-|gh[pousr]_|github_pat_|xox[baprs]-|glpat-|npm_)[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b`), `[REDACTED]`},
-	{regexp.MustCompile(`(?i)([?&](?:access[_-]?token|api[_-]?key|token|key|secret|password|(?:x-goog-|x-amz-)?signature|sig|credential)=)[^&#\s)]+`), `${1}[REDACTED]`},
-	{regexp.MustCompile(`(?i)(https?://)[^/@\s]+:[^/@\s]+@`), `${1}[REDACTED]@`},
-}
 
 // NewOutputRedactor uses credentials from the encrypted task payload. A nil
 // result means that the caller cannot verify credential coverage.
@@ -83,15 +73,6 @@ func NewOutputRedactor(spec api.TaskPayload, secrets ...string) func(string) str
 	return newCredentialRedactor(secrets)
 }
 
-// RedactCredentialForms protects automation text whose source task is no
-// longer available. Exact-value redaction occurs before that task completes.
-func RedactCredentialForms(text string) string {
-	for _, form := range credentialForms {
-		text = form.pattern.ReplaceAllString(text, form.replacement)
-	}
-	return text
-}
-
 func newCredentialRedactor(secrets []string) func(string) string {
 	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
 	var pairs []string
@@ -112,7 +93,7 @@ func newCredentialRedactor(secrets []string) func(string) string {
 		for _, value := range shortValues {
 			text = redactStandaloneValue(text, value)
 		}
-		return RedactCredentialForms(text)
+		return redaction.CredentialForms(text)
 	}
 }
 

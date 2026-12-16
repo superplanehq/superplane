@@ -20,10 +20,12 @@ type IntegrationSecretContext struct {
  * credentials, plus optional agent-facing guidance and setup.
  */
 type IntegrationSecrets struct {
-	Values    map[string][]byte
-	Usage     string
-	Setup     string
-	SetupName string
+	Values       map[string][]byte
+	Usage        string
+	Setup        string
+	SetupName    string
+	CheckoutOnly bool
+	Refinement   bool
 }
 
 /*

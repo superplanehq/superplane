@@ -131,10 +131,11 @@ func BuildIntegrationSetupCommands(setups []IntegrationSetup) (commands []TaskCo
 			Mode:    "0644",
 		})
 		commands = append(commands, TaskCommand{
-			Name:    name,
-			Command: WrapAgentStepCommand(fmt.Sprintf(`source "$SUPERPLANE_TASK_DIR/%s"`, path)),
-			Kind:    LiveLogKindSetup,
-			Preview: LiveLogText(name),
+			Name:         name,
+			Command:      WrapAgentStepCommand(fmt.Sprintf(`source "$SUPERPLANE_TASK_DIR/%s"`, path)),
+			Kind:         LiveLogKindSetup,
+			Preview:      LiveLogText(name),
+			CheckoutOnly: setup.CheckoutOnly,
 		})
 	}
 	return commands, files

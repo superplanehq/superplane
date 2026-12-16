@@ -115,7 +115,7 @@ func runnerArtifactViewFrom(orderID uuid.UUID, artifact *models.FactoryWorkOrder
 		ID:        artifact.ID.String(),
 		Key:       runnerArtifactKey(orderID, artifact),
 		Type:      artifact.Type,
-		Title:     artifactTitle(artifact.Data),
+		Title:     runnerArtifactField(data, "title"),
 		URL:       runnerArtifactField(data, "url"),
 		CreatedAt: artifact.CreatedAt.UTC().Format(time.RFC3339),
 	}

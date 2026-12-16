@@ -119,8 +119,8 @@ func FindRunnerTask(tx *gorm.DB, id uuid.UUID) (*RunnerTask, error) {
 	return &task, nil
 }
 
-// FindActiveRefinementTask binds a legacy session token to a unique running task.
-func FindActiveRefinementTask(tx *gorm.DB, orgID, runID, executionID uuid.UUID) (*RunnerTask, error) {
+// FindActiveRunnerTaskForExecution binds a legacy token to a unique running task.
+func FindActiveRunnerTaskForExecution(tx *gorm.DB, orgID, runID, executionID uuid.UUID) (*RunnerTask, error) {
 	query := tx.Model(&RunnerTask{}).Distinct("runner_tasks.*").
 		Joins("JOIN workflow_node_execution_kvs kv ON kv.key = 'task_id' AND kv.value = runner_tasks.id::text").
 		Joins("JOIN workflow_node_executions e ON e.id = kv.execution_id AND e.workflow_id = kv.workflow_id AND e.node_id = kv.node_id").
@@ -133,8 +133,11 @@ func FindActiveRefinementTask(tx *gorm.DB, orgID, runID, executionID uuid.UUID) 
 	if err := query.Limit(2).Find(&tasks).Error; err != nil {
 		return nil, err
 	}
-	if len(tasks) != 1 {
+	if len(tasks) == 0 {
 		return nil, ErrRunnerTaskNotFound
+	}
+	if len(tasks) != 1 {
+		return nil, errors.New("multiple active runner tasks match the execution")
 	}
 	return &tasks[0], nil
 }

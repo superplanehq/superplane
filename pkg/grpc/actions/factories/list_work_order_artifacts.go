@@ -46,6 +46,9 @@ func ListWorkOrderArtifacts(
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to list work order artifacts")
 		}
+		if !canReadAgentContent && artifact.CreatedByID == nil {
+			serialized.Key = ""
+		}
 		result = append(result, serialized)
 	}
 	return &pb.ListWorkOrderArtifactsResponse{Artifacts: result}, nil

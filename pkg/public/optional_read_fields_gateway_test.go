@@ -23,7 +23,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestWorkOrderArtifactReadRequiresAgentContentPermissionForVerifiedPlan(t *testing.T) {
+func TestWorkOrderArtifactReadRequiresAgentContentPermission(t *testing.T) {
 	r := support.Setup(t)
 	server, _, ownerCookie := setupTestServer(r, t)
 	server.InitRouter()
@@ -47,24 +47,46 @@ func TestWorkOrderArtifactReadRequiresAgentContentPermissionForVerifiedPlan(t *t
 		Data: map[string]any{"title": "Notes", "body": "Human notes"},
 	})
 	require.NoError(t, err)
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeLink, Key: "agent-link",
+		Data: map[string]any{"title": "Agent preview", "url": "https://preview.example.net?token=fixture-query-value"},
+	})
+	require.NoError(t, err)
+	linkArtifact, err := order.FindArtifactByKey(db, "agent-link")
+	require.NoError(t, err)
+	require.NotContains(t, string(linkArtifact.Data), "fixture-query-value")
 	narrowToken, err := server.jwt.GenerateScopedToken(jwt.ScopedTokenClaims{
 		Subject: r.User.String(), OrgID: orgID, Purpose: "artifact-read-test", Scopes: []string{"work_orders:read"},
 	}, time.Hour)
 	require.NoError(t, err)
 	path := fmt.Sprintf("/api/v1/factories/%s/orders/%s/artifacts", factory.ID, order.ID)
-	for _, tc := range []struct{ cookie, token, wantPlan string }{
-		{cookie: ownerCookie, wantPlan: "# Agent plan"}, {token: narrowToken},
+	for _, tc := range []struct{ cookie, token, wantPlan, wantLink string }{
+		{cookie: ownerCookie, wantPlan: "# Agent plan", wantLink: "https://preview.example.net?token=[REDACTED]"}, {token: narrowToken},
 	} {
 		resp := execRequest(server, requestParams{method: http.MethodGet, path: path, authCookie: tc.cookie, authToken: tc.token, headers: map[string]string{"x-organization-id": orgID}})
 		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 		var listed factorypb.ListWorkOrderArtifactsResponse
 		require.NoError(t, protojson.Unmarshal(resp.Body.Bytes(), &listed))
 		bodies := map[string]string{}
+		var link string
 		for _, artifact := range listed.GetArtifacts() {
 			fields := artifact.GetData().GetFields()
+			if artifact.GetType() == factorypb.WorkOrderArtifact_TYPE_LINK {
+				link = fields["url"].GetStringValue()
+				continue
+			}
 			bodies[fields["title"].GetStringValue()] = fields["body"].GetStringValue()
 		}
 		require.Equal(t, map[string]string{"plan.md": tc.wantPlan, "Notes": "Human notes"}, bodies)
+		require.Equal(t, tc.wantLink, link)
+		events := execRequest(server, requestParams{method: http.MethodGet, path: fmt.Sprintf("/api/v1/factories/%s/orders/%s/events", factory.ID, order.ID), authCookie: tc.cookie, authToken: tc.token, headers: map[string]string{"x-organization-id": orgID}})
+		require.Equal(t, http.StatusOK, events.Code, events.Body.String())
+		require.NotContains(t, events.Body.String(), "fixture-query-value")
+		if tc.wantLink == "" {
+			require.NotContains(t, events.Body.String(), "https://preview.example.net")
+		} else {
+			require.Contains(t, events.Body.String(), tc.wantLink)
+		}
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 
 const RunnerTokenRotationCapability = "runner_token_rotation_v1"
 const RunnerTaskReceiptCapability = "runner_task_receipt_v1"
-const RefinementEnvironmentCapability = "refinement_environment_v1"
+const RefinementEnvironmentCapability = "refinement_environment_v2"
 const ClaudeSubscriptionProxyCapability = "claude_subscription_proxy_v1"
 const ClaudeSubscriptionProxyEnvironment = "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY"
 const ClaudeSubscriptionPath = "/runner/v1/claude-subscription"

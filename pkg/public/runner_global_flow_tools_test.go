@@ -318,8 +318,12 @@ func TestRunnerGlobalArtifactLink(t *testing.T) {
 	}, 60))
 	require.NotEmpty(t, token)
 	assert.ElementsMatch(t, globalRunnerToolsWith("open_pull_request", "list_pull_requests", "move_task"), listRunnerTools(t, server, token))
+	const secret = "fixture-opaque-artifact-value"
+	token = bindPublicationTask(t, r, token, api.TaskPayload{
+		Environment: []api.EnvironmentVariable{{Name: "EXAMPLE_API_KEY", Value: secret}},
+	})
 
-	body := `{"url":"https://staging.example.com/pr-42","title":"Staging","key":"staging"}`
+	body := `{"url":"https://staging.example.com/pr-42?custom=` + secret + `","title":"` + secret + `","key":"staging"}`
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/links", body)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	artifacts, err := order.ListArtifacts(database.DB(t.Context()))
@@ -328,10 +332,15 @@ func TestRunnerGlobalArtifactLink(t *testing.T) {
 	assert.Equal(t, models.FactoryWorkOrderArtifactTypeLink, artifacts[0].Type)
 	require.NotNil(t, artifacts[0].Key)
 	assert.Equal(t, order.ID.String()+":staging", *artifacts[0].Key)
+	assert.NotContains(t, string(artifacts[0].Data), secret)
+	assert.Contains(t, string(artifacts[0].Data), "[REDACTED]")
 
-	markdown := `{"body":"# Note","title":"Note","key":"note"}`
+	markdown := `{"body":"# Note: ` + secret + `","title":"Note","key":"note"}`
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/markdown", markdown)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	note, err := order.FindArtifactByDisplayKey(database.DB(t.Context()), "note")
+	require.NoError(t, err)
+	assert.Contains(t, string(note.Data), "# Note: [REDACTED]")
 
 	withoutLinks := runnerTokenWithScopes(t, token, runner.ScopeArtifactsRead)
 	rec = runnerRequest(t, server, http.MethodPost, withoutLinks, "/api/v1/runner/task/links", body)
