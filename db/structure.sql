@@ -2775,6 +2775,20 @@ CREATE TABLE public.workflows (
 
 
 --
+-- Name: workspace_templates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.workspace_templates (
+    handle text NOT NULL,
+    description text NOT NULL,
+    repository text NOT NULL,
+    sha text NOT NULL,
+    manifest_path text NOT NULL,
+    files jsonb NOT NULL
+);
+
+
+--
 -- Name: workspace_usage_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4274,6 +4288,14 @@ ALTER TABLE ONLY public.workflow_versions
 
 ALTER TABLE ONLY public.workflows
     ADD CONSTRAINT workflows_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: workspace_templates workspace_templates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_templates
+    ADD CONSTRAINT workspace_templates_pkey PRIMARY KEY (handle);
 
 
 --
@@ -6134,6 +6156,13 @@ CREATE UNIQUE INDEX workflows_organization_id_name_active_key ON public.workflow
 
 
 --
+-- Name: workspace_templates_repository_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_templates_repository_index ON public.workspace_templates USING btree (repository);
+
+
+--
 -- Name: account_linked_accounts account_linked_accounts_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7885,7 +7914,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261215190000	f
+20261215200000	f
 \.
 
 

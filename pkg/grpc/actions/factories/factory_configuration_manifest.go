@@ -42,25 +42,25 @@ type factoryConfigurationManifest struct {
 type factoryConfigurationStage struct {
 	resolved          *factoryConfigurationStageTarget
 	retained          map[uuid.UUID]bool               `yaml:"-" json:"-"`
-	ID                string                           `yaml:"id"`
+	ID                string                           `yaml:"id" json:"id"`
 	Key               string                           `yaml:"-" json:"-"`
-	Name              string                           `yaml:"name"`
-	Run               string                           `yaml:"run,omitempty"`
-	AutoAdvance       *bool                            `yaml:"auto_advance,omitempty"`
-	AgentDisplayStage *string                          `yaml:"agent_display_stage,omitempty"`
-	Automations       []factoryConfigurationAutomation `yaml:"automations"`
+	Name              string                           `yaml:"name" json:"name"`
+	Run               string                           `yaml:"run,omitempty" json:"run,omitempty"`
+	AutoAdvance       *bool                            `yaml:"auto_advance,omitempty" json:"auto_advance,omitempty"`
+	AgentDisplayStage *string                          `yaml:"agent_display_stage,omitempty" json:"agent_display_stage,omitempty"`
+	Automations       []factoryConfigurationAutomation `yaml:"automations" json:"automations"`
 }
 
 type factoryConfigurationAutomation struct {
 	placement           string                                `yaml:"-" json:"-"`
 	displayKey          *string                               `yaml:"-" json:"-"`
 	current             *factoryConfigurationAutomationTarget `yaml:"-" json:"-"`
-	ID                  string                                `yaml:"id"`
-	Name                string                                `yaml:"name,omitempty"`
-	Uses                string                                `yaml:"uses"`
-	DisplayStage        *string                               `yaml:"display_stage,omitempty"`
-	Binding             *factoryConfigurationBinding          `yaml:"binding,omitempty"`
-	With                map[string]any                        `yaml:"with,omitempty"`
+	ID                  string                                `yaml:"id" json:"id"`
+	Name                string                                `yaml:"name,omitempty" json:"name,omitempty"`
+	Uses                string                                `yaml:"uses" json:"uses"`
+	DisplayStage        *string                               `yaml:"display_stage,omitempty" json:"display_stage,omitempty"`
+	Binding             *factoryConfigurationBinding          `yaml:"binding,omitempty" json:"binding,omitempty"`
+	With                map[string]any                        `yaml:"with,omitempty" json:"with,omitempty"`
 	integrationBindings map[string]runner.PublishedIntegrationBinding
 	document            *automationspec.Document
 	resolvedInputs      map[string]string
@@ -451,7 +451,8 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 						}
 					}
 				}
-				if !models.ValidCanvasColumnKey(configurationStagePlacement(live)) {
+				firstPhaseRunner := target.factory.IsAwaitingFirstApply() && stage.Run == automation.ID
+				if !firstPhaseRunner && !models.ValidCanvasColumnKey(configurationStagePlacement(live)) {
 					return configurationDiagnostic(automationPath, "New automations cannot attach to this phase. Use a board stage."), nil
 				}
 				if !strings.HasPrefix(automation.Uses, "@superplane/") {

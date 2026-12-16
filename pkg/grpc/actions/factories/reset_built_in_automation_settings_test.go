@@ -784,9 +784,13 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					r, factory := resetTestFactory(t)
 					repository := "acme/app"
 					require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{VCSProvider: &provider, AppRepository: &repository}))
+					checkNames := []string{"required-ci"}
+					if provider == models.ProviderGitHub && model == "" {
+						checkNames = []string{"*"}
+					}
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
-						CheckNames: []string{"required-ci"}, MaximumAttempts: 8, VCSProvider: provider,
+						CheckNames: checkNames, MaximumAttempts: 8, VCSProvider: provider,
 						Agent: &intakeAgent{Component: models.SuperPlaneRunnerComponent},
 					}
 					doc := buildDiscussionPRFeedbackCanvas(request)
@@ -855,7 +859,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						assert.Contains(t, prompt, "Read every bot comment, including comments with no mention.")
 						assert.Contains(t, prompt, "Ignore comments SuperPlane already wrote.")
 					} else {
-						assert.Equal(t, []string{"required-ci"}, actual.CheckNames)
+						assert.Equal(t, checkNames, actual.CheckNames)
 					}
 					if provider == models.ProviderGitHub {
 						scoped := workspaceScopeNodeIDs(spec, provider, true)
