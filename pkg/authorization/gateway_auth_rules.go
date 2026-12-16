@@ -75,6 +75,7 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		{Method: "GET", Pattern: "/api/v1/organizations/{id}/fleets"}:                                {Resource: "org", Action: "read", DomainType: models.DomainTypeOrganization},
 		{Method: "POST", Pattern: "/api/v1/organizations/{id}/fleets"}:                               {Resource: "org", Action: "update", DomainType: models.DomainTypeOrganization},
 		{Method: "GET", Pattern: "/api/v1/organizations/{id}/fleets/{fleet_id}"}:                     {Resource: "org", Action: "read", DomainType: models.DomainTypeOrganization},
+		{Method: "DELETE", Pattern: "/api/v1/organizations/{id}/fleets/{fleet_id}"}:                  {Resource: "org", Action: "update", DomainType: models.DomainTypeOrganization},
 		{Method: "PATCH", Pattern: "/api/v1/organizations/{id}/fleets/{fleet_id}"}:                   {Resource: "org", Action: "update", DomainType: models.DomainTypeOrganization},
 		{Method: "GET", Pattern: "/api/v1/organizations/{id}/fleets/{fleet_id}/capacity"}:            {Resource: "org", Action: "read", DomainType: models.DomainTypeOrganization},
 		{Method: "GET", Pattern: "/api/v1/organizations/{id}/runners"}:                               {Resource: "org", Action: "read", DomainType: models.DomainTypeOrganization},
@@ -323,6 +324,7 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		// /api/v1/me/last-location, /api/v1/me/codex-usage,
 		// /api/v1/me/codex-connection, /api/v1/me/claude-connection,
 		// /api/v1/me/cursor-connection and their sign-in actions,
+		// the Cursor catalog refresh action,
 		// /api/v1/me/vcs/*, and POST /api/v1/me/feedback have no
 		// entry here on purpose. They only ever act on the calling user's
 		// own record, so GatewayAuthorizer.AuthorizeHTTP's no-rule-found

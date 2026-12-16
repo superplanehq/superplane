@@ -71,6 +71,24 @@ func NormalizeBYOKLLMProvider(provider string) (string, error) {
 	return "", fmt.Errorf("unsupported byok llm provider: %s", provider)
 }
 
+func NormalizeFactoryLLMPolicyScope(provider, fundingSource string) (string, string, error) {
+	source, err := normalizeLLMFundingSource(fundingSource)
+	if err != nil {
+		return "", "", err
+	}
+	if source == UsageFundingSourceSubscription && strings.EqualFold(strings.TrimSpace(provider), UsageProviderCursor) {
+		return UsageProviderCursor, source, nil
+	}
+	normalized, err := NormalizeBYOKLLMProvider(provider)
+	if err != nil {
+		return "", "", err
+	}
+	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
+		return "", "", errors.New("subscription model policies require provider openai, anthropic, or cursor")
+	}
+	return normalized, source, nil
+}
+
 func BYOKIntegrationAppName(provider string) (string, error) {
 	normalized, err := NormalizeBYOKLLMProvider(provider)
 	if err != nil {
@@ -188,16 +206,9 @@ func UpsertOrganizationBYOKModelAllowlist(tx *gorm.DB, orgID uuid.UUID, provider
 }
 
 func FindFactoryLLMModelAllowlist(tx *gorm.DB, factoryID uuid.UUID, provider, fundingSource string) (*FactoryLLMModelAllowlist, error) {
-	normalized, err := NormalizeBYOKLLMProvider(provider)
+	normalized, source, err := NormalizeFactoryLLMPolicyScope(provider, fundingSource)
 	if err != nil {
 		return nil, err
-	}
-	source, err := normalizeLLMFundingSource(fundingSource)
-	if err != nil {
-		return nil, err
-	}
-	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
-		return nil, errors.New("subscription model policies require provider openai or anthropic")
 	}
 
 	var row FactoryLLMModelAllowlist
@@ -215,11 +226,7 @@ func UpsertFactoryLLMModelAllowlist(tx *gorm.DB, orgID, factoryID uuid.UUID, pro
 	if _, err := FindFactory(tx, orgID, factoryID); err != nil {
 		return nil, err
 	}
-	normalized, err := NormalizeBYOKLLMProvider(provider)
-	if err != nil {
-		return nil, err
-	}
-	source, err := normalizeLLMFundingSource(fundingSource)
+	normalized, source, err := NormalizeFactoryLLMPolicyScope(provider, fundingSource)
 	if err != nil {
 		return nil, err
 	}
@@ -233,9 +240,6 @@ func UpsertFactoryLLMModelAllowlist(tx *gorm.DB, orgID, factoryID uuid.UUID, pro
 	}
 	if inheritParent != nil && *inheritParent && len(normalizedModels) > 0 {
 		return nil, ErrInheritedModelSelection
-	}
-	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
-		return nil, errors.New("subscription model policies require provider openai or anthropic")
 	}
 	if source == UsageFundingSourceBYOK {
 		if err := RequireOrganizationBYOKAccess(tx, orgID, normalized); err != nil {

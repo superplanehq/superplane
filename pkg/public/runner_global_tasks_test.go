@@ -129,7 +129,7 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 	require.NotEmpty(t, token)
-	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "move_task", "attach_task"}, listRunnerTools(t, server, token))
+	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "close_task", "move_task", "attach_task"}, listRunnerTools(t, server, token))
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, db.Model(connection).Updates(map[string]any{
@@ -192,7 +192,7 @@ func TestScheduleAutomationCreatesATaskWithoutAnExistingTask(t *testing.T) {
 		})
 	}
 	rec := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/close", `{}`)
-	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "a run with no task must name the task: %s", rec.Body.String())
 
 	const importPath = "/api/v1/runner/tasks/import-pull-request"
 	repo := "acme/app"

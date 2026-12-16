@@ -58,6 +58,12 @@ service Organizations {
     };
   }
 
+  rpc DeleteRunnerFleet(DeleteRunnerFleetRequest) returns (DeleteRunnerFleetResponse) {
+    option (google.api.http) = {
+      delete: "/api/v1/organizations/{id}/fleets/{fleet_id}"
+    };
+  }
+
   rpc GetRunnerFleetCapacity(GetRunnerFleetCapacityRequest) returns (GetRunnerFleetCapacityResponse) {
     option (google.api.http) = {
       get: "/api/v1/organizations/{id}/fleets/{fleet_id}/capacity"
@@ -779,6 +785,8 @@ message ListSelectableLLMModelsRequest {
   string id = 1;
   string factory_id = 2;
   string order_id = 3;
+  string provider = 4;
+  string funding_source = 5;
 }
 
 message SelectableLLMNamedID {
@@ -804,6 +812,10 @@ message SelectableLLMModel {
 message ListSelectableLLMModelsResponse {
   repeated SelectableLLMModel models = 1;
   SelectableLLMThinking default_thinking = 2;
+  // Native model ID, when the selected catalog has a usable default.
+  string effective_default_model_id = 3;
+  // For Cursor: ready, refresh_required, refreshing, retry_later, or unavailable.
+  string catalog_status = 4;
 }
 
 message ListBYOKLLMModelsRequest {
@@ -995,6 +1007,8 @@ message ListRunnerFleetTasksResponse {
 
 message ListManagedRunnerFleetsResponse {
   repeated Fleet fleets = 1;
+  // Omitted if runner access could not be determined. Existing fleets remain visible.
+  optional bool runner_access_enabled = 2;
 }
 
 message CreateRunnerFleetRequest {
@@ -1029,6 +1043,13 @@ message UpdateRunnerFleetRequest {
 message UpdateRunnerFleetResponse {
   Fleet fleet = 1;
 }
+
+message DeleteRunnerFleetRequest {
+  string id = 1;
+  string fleet_id = 2;
+}
+
+message DeleteRunnerFleetResponse {}
 
 message GetRunnerFleetCapacityRequest {
   string id = 1;

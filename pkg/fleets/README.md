@@ -66,8 +66,8 @@ it is set. Single-host installations write the same generated token to
 both variables so current Fleet Manager releases can read it. The token
 generated for single-host installations has access only to installation fleets.
 For organization fleets, set `FLEET_MANAGER_API_TOKEN` to a personal API token
-for an organization administrator. Enable the organization's `organization_runners`
-feature before Fleet Manager creates fleets or runners. The legacy YAML field
+for an organization administrator. When billing is enabled, give the organization access to
+Self-hosted runners through its plan or an organization grant. The legacy YAML field
 `installationAdminToken` remains accepted, but environment injection avoids
 storing the token in the configuration file.
 

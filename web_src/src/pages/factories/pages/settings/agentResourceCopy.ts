@@ -230,6 +230,7 @@ export const AGENT_RESOURCES_COPY = {
   renderInstruction: "Sign in with Render.",
   railwayInstruction: "Sign in with Railway.",
   grafanaInstruction: "Sign in with Grafana.",
+  logbrewInstruction: "Sign in with LogBrew.",
   cloudflareInstruction: "Sign in with Cloudflare.",
   stripeInstruction: "Sign in with Stripe.",
   supabaseInstruction: "Sign in with Supabase.",

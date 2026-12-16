@@ -2,7 +2,7 @@ import type { FactoriesFactory } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { useOrganization } from "@/hooks/useOrganizationData";
 
-import type { FactorySettingsScope } from "../../lib/factoryPagePaths";
+import type { FactorySettingsNavGroupId } from "./settingsNavItems";
 
 export interface FactorySettingsNavHeadingLabels {
   accountLabel: string;
@@ -34,7 +34,7 @@ export function useFactorySettingsNavHeadingLabels(
 }
 
 export function factorySettingsNavGroupHeading(
-  groupId: FactorySettingsScope,
+  groupId: FactorySettingsNavGroupId,
   labels: FactorySettingsNavHeadingLabels,
 ): FactorySettingsNavHeading {
   if (groupId === "workspace") {
@@ -50,6 +50,9 @@ export function factorySettingsNavGroupHeading(
       helper: "Organization",
       testId: "factory-settings-organization-heading",
     };
+  }
+  if (groupId === "subscriptions") {
+    return { name: "Subscriptions", testId: "factory-settings-subscriptions-heading" };
   }
   return { name: labels.accountLabel, testId: "factory-settings-account-heading" };
 }

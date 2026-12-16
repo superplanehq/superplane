@@ -7,11 +7,38 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
+
+func TestCursorCatalogRejectsOwnerRemovedDuringRefresh(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	owner := support.CreateUser(t, r, orgID)
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Resolve model", "", &r.User, []uuid.UUID{owner.ID}, nil)
+	require.NoError(t, err)
+	attempt, started, err := models.BeginCursorLogin(db, orgID, owner.ID, time.Now())
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, attempt.CompleteLogin(db, []byte("fixture"), time.Now().Add(time.Hour), time.Now()))
+	claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, owner.ID)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, owner.SoftDelete(db, time.Now(), ""))
+	require.ErrorIs(t, claim.FinishCatalogRefresh(db, []cursor.Model{{ID: "removed-owner-model"}}, nil), models.ErrCursorMemberIneligible)
+	selection, err := models.SelectableCursorModels(db, orgID, factory, r.User, order.ID.String())
+	require.NoError(t, err)
+	assert.Equal(t, models.CursorCatalogUnavailable, selection.Status)
+	assert.Empty(t, selection.Models)
+}
 
 func TestSubscriptionOwnerAdmissionDistinguishesLoginContention(t *testing.T) {
 	for _, scenario := range []string{"ongoing login", "revoked login", "stale connection", "removed member"} {

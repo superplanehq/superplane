@@ -23,6 +23,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/pkg/telemetry"
+	"gorm.io/gorm"
 )
 
 type contextKey string
@@ -34,6 +35,8 @@ const SupportSessionContextKey contextKey = "support_session"
 const ScopedTokenClaimsContextKey contextKey = "scopedTokenClaims"
 const OrganizationNotFoundError string = "organization_not_found_error"
 const AccountNotFoundError string = "account_not_found_error"
+
+var errCredentialOrganizationUnavailable = errors.New("credential organization unavailable")
 
 // SupportSessionInfo is stored in the request context when an admin
 // has a read-only support session for another user.
@@ -340,7 +343,7 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	if err == nil {
 		return user, scopedClaims, nil
 	}
-	if errors.Is(err, models.ErrAccountBlocked) {
+	if errors.Is(err, models.ErrAccountBlocked) || errors.Is(err, errCredentialOrganizationUnavailable) {
 		return nil, nil, err
 	}
 
@@ -355,7 +358,7 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	if err == nil {
 		return user, nil, nil
 	}
-	if errors.Is(err, models.ErrAccountBlocked) {
+	if errors.Is(err, models.ErrAccountBlocked) || errors.Is(err, errCredentialOrganizationUnavailable) {
 		return nil, nil, err
 	}
 
@@ -364,8 +367,12 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	// keys (which still store their token hash there) and any personal
 	// token not yet migrated to user_api_tokens working.
 	//
-	user, err = models.FindActiveUserByTokenHashInTransaction(database.DB(ctx), hashedToken)
+	db := database.DB(ctx)
+	user, err = models.FindActiveUserByTokenHashInTransaction(db, hashedToken)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
 		return nil, nil, err
 	}
 	if user.IsExpiredAPIKey() {
@@ -399,6 +406,10 @@ func authenticateUserByPersonalToken(ctx context.Context, hashedToken string) (*
 		return nil, fmt.Errorf("personal token does not belong to a human user")
 	}
 
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
+		return nil, err
+	}
+
 	if err := rejectIfCredentialAccountBlocked(user); err != nil {
 		return nil, err
 	}
@@ -430,8 +441,12 @@ func authenticateUserByScopedToken(ctx context.Context, token string, jwtSigner 
 		return nil, nil, err
 	}
 
-	user, err := models.FindActiveUserByIDInTransaction(database.DB(ctx), claims.OrgID, claims.Subject)
+	db := database.DB(ctx)
+	user, err := models.FindActiveUserByIDInTransaction(db, claims.OrgID, claims.Subject)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireActiveCredentialOrganization(db, user.OrganizationID); err != nil {
 		return nil, nil, err
 	}
 
@@ -453,6 +468,13 @@ func authenticateUserByScopedToken(ctx context.Context, token string, jwtSigner 
 	}
 
 	return user, claims, nil
+}
+
+func requireActiveCredentialOrganization(db *gorm.DB, orgID uuid.UUID) error {
+	if _, err := models.FindOrganizationByIDInTransaction(db, orgID.String()); err != nil {
+		return fmt.Errorf("%w: %w", errCredentialOrganizationUnavailable, err)
+	}
+	return nil
 }
 
 func authenticateUserByCookie(
@@ -741,6 +763,16 @@ func AccountFromRequest(r *http.Request, jwtSigner *jwt.Signer) (*models.Account
 		return nil, false
 	}
 	return account, true
+}
+
+// RealAccountSessionFromRequest requires a valid account cookie and excludes
+// support sessions. Older cookies must refresh or sign in to obtain a session ID.
+func RealAccountSessionFromRequest(r *http.Request, signer *jwt.Signer) (authentication.AccountSession, bool) {
+	if _, ok := AccountFromRequest(r, signer); !ok || isActiveSupportSession(signer, r) {
+		return authentication.AccountSession{}, false
+	}
+	session, err := authentication.AccountSessionFromRequest(r, signer)
+	return session, err == nil && session.ID != ""
 }
 
 // getValidatedAccountFromCookie reads the account_token cookie, loads the

@@ -598,7 +598,7 @@ func TestChangePassword_Success(t *testing.T) {
 
 	// Seed an existing API token on the user so we can verify it gets cleared.
 	originalTokenHash := crypto.HashToken("some-existing-api-token")
-	require.NoError(t, r.UserModel.UpdateTokenHash(originalTokenHash))
+	require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), originalTokenHash))
 
 	// Seed a named personal API token so we can verify it gets revoked too.
 	personalToken := models.NewUserAPIToken(r.User, "CI token", crypto.HashToken("some-personal-token"))
