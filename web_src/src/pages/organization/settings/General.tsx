@@ -53,9 +53,12 @@ export function General({ organization }: GeneralProps) {
   const deleteOrganizationMutation = useDeleteOrganization(organizationId || "");
   const canUpdateOrg = canAct("org", "update");
   const canDeleteOrg = canAct("org", "delete");
+  // Match the API's Unicode code point count.
+  const isNameTooLong = [...name].length > ORGANIZATION_NAME_MAX_LENGTH;
+  const canSave = canUpdateOrg && !isNameTooLong;
 
   const handleSave = async () => {
-    if (!canUpdateOrg) return;
+    if (!canSave) return;
     if (!organizationId) {
       console.error("Organization ID is missing");
       return;
@@ -161,14 +164,23 @@ export function General({ organization }: GeneralProps) {
             id="organization-name-input"
             type="text"
             value={name}
-            maxLength={ORGANIZATION_NAME_MAX_LENGTH}
+            aria-invalid={isNameTooLong}
             aria-describedby="organization-name-limit"
             onChange={(e) => setName(e.target.value)}
             className="max-w-sm"
             disabled={!canUpdateOrg}
           />
-          <p id="organization-name-limit" className="text-sm text-gray-500 dark:text-gray-400">
-            Maximum {ORGANIZATION_NAME_MAX_LENGTH} characters.
+          <p
+            id="organization-name-limit"
+            aria-live="polite"
+            className={cn(
+              "text-sm",
+              isNameTooLong ? "text-red-600 dark:text-red-400" : "text-gray-500 dark:text-gray-400",
+            )}
+          >
+            {isNameTooLong
+              ? `Name must be ${ORGANIZATION_NAME_MAX_LENGTH} characters or fewer.`
+              : `Maximum ${ORGANIZATION_NAME_MAX_LENGTH} characters.`}
           </p>
         </Field>
 
@@ -205,7 +217,7 @@ export function General({ organization }: GeneralProps) {
               <LoadingButton
                 type="button"
                 onClick={handleSave}
-                disabled={!canUpdateOrg}
+                disabled={!canSave}
                 loading={updateOrganizationMutation.isPending}
                 loadingText="Saving..."
                 className="max-w-48"

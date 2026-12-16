@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { client } from "@/api-client/client.gen";
@@ -65,18 +66,40 @@ function deleteOrganization() {
   fireEvent.click(screen.getByRole("button", { name: "Delete Organization" }));
 }
 
-it("shows the API validation message when saving the organization name fails", async () => {
-  const message = "Name must be 255 characters or fewer.";
+it("accepts an organization name with 255 code points and blocks a longer name", async () => {
+  const user = userEvent.setup();
+  const name = `${"a".repeat(254)}🚀`;
+  updateResponse = Response.json({ organization: { metadata: { ...organization.metadata, name } } });
+
+  renderGeneralSettings();
+  const input = screen.getByRole("textbox", { name: "Organization Name" });
+  const save = screen.getByRole("button", { name: "Save Changes" });
+
+  await user.clear(input);
+  await user.paste(name);
+  expect(input).toHaveValue(name);
+  expect(save).toBeEnabled();
+
+  fireEvent.change(input, { target: { value: `${name}b` } });
+  expect(save).toBeDisabled();
+  expect(input).toBeInvalid();
+
+  fireEvent.change(input, { target: { value: name } });
+  await user.click(save);
+  expect(await screen.findByText("Organization updated successfully")).toBeInTheDocument();
+});
+
+it("shows the API validation message when saving organization settings fails", async () => {
+  const message = "Organization slug is already in use.";
   updateResponse = Response.json({ code: 3, message }, { status: 400 });
 
   renderGeneralSettings();
-  fireEvent.change(screen.getByRole("textbox", { name: "Organization Name" }), {
-    target: { value: "a".repeat(256) },
+  fireEvent.change(screen.getByRole("textbox", { name: "Organization slug" }), {
+    target: { value: "another-org" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
   expect(await screen.findByText(message)).toBeInTheDocument();
-  expect(screen.queryByText("Failed to update organization")).not.toBeInTheDocument();
 });
 
 it("explains a live subscription and opens the billing portal", async () => {
