@@ -50,6 +50,7 @@ import (
 	pbAdminOrganizations "github.com/superplanehq/superplane/pkg/protos/admin/organizations"
 	pbAdminRunners "github.com/superplanehq/superplane/pkg/protos/admin/runners"
 	pbAdminSSO "github.com/superplanehq/superplane/pkg/protos/admin/sso"
+	pbAdminTemplates "github.com/superplanehq/superplane/pkg/protos/admin/workspace_templates"
 	pbAPIKeys "github.com/superplanehq/superplane/pkg/protos/api_keys"
 	pbCanvases "github.com/superplanehq/superplane/pkg/protos/canvases"
 	pbFactories "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -460,6 +461,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	if err := pbAdminRunners.RegisterRunnersHandlerServer(ctx, adminGatewayMux, services.AdminRunners); err != nil {
 		return err
 	}
+	if err := pbAdminTemplates.RegisterWorkspaceTemplatesHandlerServer(ctx, adminGatewayMux, services.AdminWorkspaceTemplates); err != nil {
+		return err
+	}
 	if err := pbAdminKeys.RegisterKeysHandlerServer(ctx, adminGatewayMux, services.AdminKeys); err != nil {
 		return err
 	}
@@ -474,6 +478,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	}
 	adminGatewayHandler := s.grpcGatewayAccountHandler(adminGatewayMux)
 	s.adminRouter.PathPrefix("/installation/fleets").Handler(adminGatewayHandler)
+	s.adminRouter.PathPrefix("/installation/workspace-templates").Handler(adminGatewayHandler)
 	s.adminRouter.PathPrefix("/installation/keys").Handler(adminGatewayHandler)
 	// Define all new admin organization endpoints in protos/admin/organizations.proto.
 	// Keep existing HTTP handlers until they migrate to the admin gRPC gateway.
@@ -603,6 +608,8 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.PathPrefix("/api/v1/widgets").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/api-keys").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/workflows").Handler(protectedGRPCHandler)
+	s.Router.PathPrefix("/api/v1/workspace-templates").Handler(protectedGRPCHandler)
+	s.Router.PathPrefix("/api/v1/workspace-setups").Handler(protectedGRPCHandler)
 	s.Router.Handle("/api/v1/factories/{factory_id}/agent-resources/{resource_id}/oauth:start",
 		orgAuthMiddleware(s.requireMCPOAuthSession(s.organizationGatewayHandler(grpcGatewayMux))),
 	).Methods(http.MethodPost)
@@ -633,8 +640,10 @@ func (s *Server) organizationGatewayHandler(gateway http.Handler) http.HandlerFu
 		}
 
 		r2 := middleware.CloneGatewayRequest(r)
+		r2.Header = r.Header.Clone()
 		r2.Header.Set("x-User-id", user.ID.String())
 		r2.Header.Set("x-Organization-id", user.OrganizationID.String())
+		r2.Header.Del("x-account-id")
 		if user.AccountID != nil {
 			r2.Header.Set("x-account-id", user.AccountID.String())
 		}
@@ -694,6 +703,9 @@ func (s *Server) grpcGatewayAccountHandler(grpcGatewayMux *runtime.ServeMux) htt
 			return
 		}
 
+		r2.Header = r.Header.Clone()
+		r2.Header.Del("x-user-id")
+		r2.Header.Del("x-organization-id")
 		r2.Header.Set("x-account-id", account.ID.String())
 		middleware.TraceGatewayServe(r.Context(), w, grpcGatewayMux, r2.WithContext(r.Context()))
 	})

@@ -86,9 +86,9 @@ func initConfig() {
 		// #nosec G304 -- the path is fixed beneath the current user's home directory.
 		file, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600)
 		if err != nil {
-			fmt.Println("Warning: could not ensure config file exists:", err)
+			fmt.Fprintln(os.Stderr, "Warning: could not ensure config file exists:", err)
 		} else if err := file.Close(); err != nil {
-			fmt.Println("Warning: could not close config file:", err)
+			fmt.Fprintln(os.Stderr, "Warning: could not close config file:", err)
 		}
 	}
 
@@ -97,7 +97,7 @@ func initConfig() {
 
 	if err := viper.ReadInConfig(); err == nil {
 		if Verbose {
-			fmt.Println("Using config file:", viper.ConfigFileUsed())
+			fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
 		}
 	}
 }
