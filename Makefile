@@ -591,6 +591,7 @@ gen:
 	$(MAKE) format.go
 	$(MAKE) format.js
 	$(MAKE) gen.components.docs
+	$(MAKE) gen.integration.actions.docs
 
 gen.components.docs:
 	rm -rf docs/components
@@ -600,6 +601,17 @@ check.components.docs:
 	rm -rf docs/components
 	$(COMPOSE) run --rm app bash -c "go run scripts/generate_components_docs.go"
 	git diff --exit-code docs/components
+
+.PHONY: gen.integration.actions.docs check.integration.actions.docs
+gen.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d docs/.integration-actions.XXXXXX); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp/reference"; \
+		rm -rf docs/integration-actions; mv "$$tmp/reference" docs/integration-actions'
+
+check.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp"; \
+		diff -ru docs/integration-actions "$$tmp"'
 
 MODULES := \
 	authorization, \
@@ -622,6 +634,7 @@ MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
@@ -645,6 +658,7 @@ REST_API_MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso

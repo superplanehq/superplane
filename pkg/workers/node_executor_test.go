@@ -766,6 +766,14 @@ var agentRunnerCases = []agentRunnerCase{
 		component:     "runnerClaudeCode",
 		configuration: map[string]any{"credentials": map[string]any{"source": "secret"}},
 	},
+	{
+		name:      "script-only SuperPlane runner",
+		component: models.SuperPlaneRunnerComponent,
+		configuration: map[string]any{"steps": []any{
+			map[string]any{"name": "Bash", "type": "bash", "command": "echo ok"},
+			map[string]any{"name": "JavaScript", "type": "javascript", "command": "console.log('ok')"},
+		}},
+	},
 }
 
 // processAgentRunnerStep runs a factory step node for the component and

@@ -169,11 +169,14 @@ func parseFactoryConfigurationPRFeedbackSettings(source string, section map[stri
 			return settings, configurationSettingError("pr_feedback.maximum_attempts", "Use an integer from 1 through 10.")
 		}
 		if _, present := section["check_names"]; present && len(settings.CheckNames) == 0 {
-			return settings, configurationSettingError("pr_feedback.check_names", "Select at least one check name.")
+			return settings, configurationSettingError("pr_feedback.check_names", "Enter the exact check names for your repository.")
 		}
 		for _, name := range settings.CheckNames {
 			if strings.TrimSpace(name) == "" {
 				return settings, configurationSettingError("pr_feedback.check_names", "Use nonempty check names.")
+			}
+			if strings.TrimSpace(name) == "*" {
+				return settings, configurationSettingError("pr_feedback.check_names", "Wildcards are not supported. Enter the exact check names for your repository.")
 			}
 		}
 	}

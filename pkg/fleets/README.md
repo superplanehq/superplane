@@ -63,6 +63,29 @@ Use `checksums.txt` from the same release to verify the archive. Extract it to
 get the `fleet-manager` executable. If you use the Docker provider directly on
 macOS, Fleet Manager needs a working local Docker CLI and daemon.
 
+## Install the Linux systemd service
+
+Extract the Linux archive for the manager host. From that directory, install
+the bundled binary and start Fleet Manager with your prepared configuration.
+The unit requires systemd 247 or later.
+
+```bash
+sudo ./install.sh --config /path/to/fleet-manager.yaml
+sudo systemctl status fleet-manager --no-pager
+```
+
+On first install, enter the API token at the hidden prompt. For an unattended
+install, add `--token-file /path/to/token`. The file must contain one token
+on one line. Add `--docker` for access to the local Docker socket.
+Before you use `--docker`, install the Docker CLI, start the Docker daemon,
+and make sure the `docker` group can access the socket.
+
+To upgrade, extract the new Linux archive and run `sudo ./install.sh` from
+that directory. The installer keeps the configuration in
+`/etc/superplane/fleet-manager.yaml` and the credentials in
+`/etc/superplane/fleet-manager.env`. Supply `--config` or `--token-file`
+to replace the corresponding input. The installer restarts the service.
+
 ## Configure Fleet Manager
 
 Set `FLEET_MANAGER_CONFIG` to the JSON or YAML configuration body, or set

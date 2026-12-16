@@ -2410,7 +2410,7 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 		resolved["model"] = override
 		return resolved, nil
 	}
-	if !isAgentModelRunner(node.ComponentName()) {
+	if !isAgentModelRunner(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), resolved) {
 		return resolved, nil
 	}
 	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
