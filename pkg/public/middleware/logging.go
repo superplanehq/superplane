@@ -252,18 +252,52 @@ func captureHTTPError(r *http.Request, status int) {
 }
 
 func requestForSentry(r *http.Request) *http.Request {
-	if !strings.HasSuffix(r.URL.Path, "/mcp-oauth/callback") {
+	path := r.URL.Path
+	switch {
+	case strings.HasSuffix(path, "/mcp-oauth/callback"):
+		// The callback query carries the authorization code.
+		clone := r.Clone(r.Context())
+		clone.URL.RawQuery = ""
+		clone.URL.ForceQuery = false
+		clone.RequestURI = clone.URL.RequestURI()
+		clone.Header.Del("Authorization")
+		clone.Header.Del("Cookie")
+		clone.Header.Del("Referer")
+		return clone
+	case isIntegrationEventCallback(path):
+		clone := r.Clone(r.Context())
+		query := clone.URL.Query()
+		query.Del("token")
+		clone.URL.RawQuery = query.Encode()
+		clone.RequestURI = clone.URL.RequestURI()
+		return clone
+	case isForgeCallback(path):
+		clone := r.Clone(r.Context())
+		clone.Header.Del("X-Forge-OAuth-System")
+		return clone
+	default:
 		return r
 	}
-	// The callback query carries the authorization code.
-	clone := r.Clone(r.Context())
-	clone.URL.RawQuery = ""
-	clone.URL.ForceQuery = false
-	clone.RequestURI = clone.URL.RequestURI()
-	clone.Header.Del("Authorization")
-	clone.Header.Del("Cookie")
-	clone.Header.Del("Referer")
-	return clone
+}
+
+func isIntegrationEventCallback(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/v1/integrations/")
+	if !ok {
+		return false
+	}
+	// GCP dispatches these callbacks by path suffix under the integration route.
+	id, _, _ := strings.Cut(rest, "/")
+	return id != "" && (strings.HasSuffix(rest, "/events") || strings.HasSuffix(rest, "/pubsub-events"))
+}
+
+func isForgeCallback(path string) bool {
+	_, action, _ := strings.Cut(path, "/bitbucket/forge/")
+	switch action {
+	case "lifecycle", "events", "scheduled", "bootstrap", "uninstall":
+		return true
+	default:
+		return false
+	}
 }
 
 func requestWithoutBody(r *http.Request) *http.Request {
