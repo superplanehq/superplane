@@ -271,6 +271,11 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	streamOrder, streamTask := newTask(r.User)
 	_, streamToken := start(streamTask)
 	checkCursorStream(t, server, readCursorGrant(t, request(streamTask.ID, streamToken)), readCursorGrant(t, response), func() {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		require.NoError(t, tx.Model(streamOrder).UpdateColumn("updated_at", time.Now()).Error)
+		time.AfterFunc(150*time.Millisecond, func() { _ = tx.Commit().Error })
+	}, func() {
 		require.NoError(t, streamOrder.ReplaceAssignees(db, []uuid.UUID{second.ID}))
 	})
 	deny(streamTask.ID, streamToken, http.StatusForbidden)
@@ -328,7 +333,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	finishedTask, err := models.FindRunnerTask(db, finished.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.RunnerTaskStateSucceeded, finishedTask.State)
-	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db))
+	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db, 100))
 	lease, err := models.FindCursorRunLease(db, finished.ID)
 	require.NoError(t, err)
 	require.Nil(t, lease)

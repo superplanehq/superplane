@@ -450,7 +450,9 @@ func (s *Server) reconcileRunnerConnection(
 		if spec.CursorSubscription != (lease != nil) || (spec.CursorSubscription && !validCursorTask(spec, task.ID)) {
 			return models.ErrCursorRunIneligible
 		}
-		if spec.CursorSubscription && (!slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) || !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) || !slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability)) {
+		if spec.CursorSubscription && (!slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability)) {
 			return errRunnerUpgradeRequired
 		}
 	}
@@ -478,7 +480,7 @@ func (s *Server) reconcileRunnerConnection(
 	}
 
 	if spec.CursorSubscription {
-		err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		err = cursorTransaction(database.DB(ctx), func(tx *gorm.DB) error {
 			lease, err := models.FindCursorRunLease(tx, task.ID)
 			if err != nil {
 				return err

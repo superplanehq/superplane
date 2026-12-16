@@ -73,12 +73,7 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 	if spec.CursorSubscription {
 		token, err := s.mintCursorGrant(db, task, runner.ID, expires)
 		if err != nil {
-			var busy *models.CodexConnectionBusyError
-			status := http.StatusForbidden
-			if errors.As(err, &busy) {
-				status = http.StatusServiceUnavailable
-			}
-			writeError(w, status, "Cursor subscription grant is unavailable")
+			writeError(w, cursorGrantStatus(err), "Cursor subscription grant is unavailable")
 			return
 		}
 		credential.CursorSubscriptionToken = token

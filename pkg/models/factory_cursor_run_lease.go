@@ -117,11 +117,14 @@ func (f *RunnerFleet) RequireCursorSupport() error {
 
 // ReleaseFinishedCursorRunLeases keeps cleanup evidence until a lost or
 // canceled task's runner is gone.
-func ReleaseFinishedCursorRunLeases(tx *gorm.DB) error {
-	active := tx.Table("runner_tasks t").Select("t.id").Joins("LEFT JOIN runners r ON r.id = t.runner_id").
-		Where("t.state IN ? OR (r.id IS NOT NULL AND r.provider_deleted_at IS NULL AND (t.cancel_requested_at IS NOT NULL OR t.state = ?))",
-			[]string{RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning}, RunnerTaskStateLost)
-	return tx.Where("task_id NOT IN (?)", active).Delete(&FactoryCursorRunLease{}).Error
+func ReleaseFinishedCursorRunLeases(tx *gorm.DB, limit int) error {
+	finished := tx.Table("factory_cursor_run_leases l").Select("l.task_id").
+		Joins("JOIN runner_tasks t ON t.id = l.task_id").
+		Joins("LEFT JOIN runners r ON r.id = t.runner_id").
+		Where("t.state NOT IN ?", []string{RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning}).
+		Where("r.id IS NULL OR r.provider_deleted_at IS NOT NULL OR (t.cancel_requested_at IS NULL AND t.state <> ?)", RunnerTaskStateLost).
+		Order("l.task_id").Limit(limit)
+	return tx.Where("task_id IN (?)", finished).Delete(&FactoryCursorRunLease{}).Error
 }
 
 func (o *FactoryWorkOrder) validateCursorModelsForNodes(tx *gorm.DB, nodes []Node, requested string) error {

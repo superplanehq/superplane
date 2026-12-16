@@ -25,7 +25,7 @@ type cursorTransport func(*http.Request) (*http.Response, error)
 
 func (f cursorTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, revoke func()) {
+func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, holdOrder func(), revoke func()) {
 	t.Helper()
 	replica, err := NewServer(server.signer, server.encryptor, server.activeLogStoreName, nil)
 	require.NoError(t, err)
@@ -108,7 +108,8 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.Zero(t, forwarded.Load())
 	require.Equal(t, 200, appendMessage(grant, msg("native-model", 0)))
 	require.Equal(t, 403, appendMessage(other.CursorSubscriptionToken, msg("", 1)))
-	require.Equal(t, 200, appendMessage(grant, msg("", 1)))
+	holdOrder()
+	require.Equal(t, 200, appendMessage(grant, msg("", 1)), "a short task update must not interrupt an authorized stream")
 	require.Equal(t, 403, appendMessage(grant, msg("", 1)))
 	later := make(chan int, 1)
 	go func() { later <- appendMessage(grant, msg("", 3)) }()

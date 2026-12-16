@@ -2,6 +2,8 @@ package runnerapi
 
 import (
 	"encoding/hex"
+	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,7 +20,7 @@ func validCursorTask(spec api.TaskPayload, id uuid.UUID) bool {
 
 func (s *Server) mintCursorGrant(db *gorm.DB, task *models.RunnerTask, runner uuid.UUID, expires time.Time) (string, error) {
 	var token string
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err := cursorTransaction(db, func(tx *gorm.DB) error {
 		lease, c, err := models.LockCursorRun(tx, task.ID, runner)
 		if err != nil {
 			return err
@@ -70,7 +72,7 @@ func (s *Server) cursorGrant(token string) (*cursorGrant, error) {
 }
 
 func (g *cursorGrant) authorize(db *gorm.DB, apply func(*gorm.DB, *models.FactoryCursorRunLease, *models.CursorConnection) error) error {
-	return db.Transaction(func(tx *gorm.DB) error {
+	return cursorTransaction(db, func(tx *gorm.DB) error {
 		a, c, err := models.LockCursorRun(tx, g.task, g.runner)
 		if err != nil {
 			return err
@@ -82,4 +84,30 @@ func (g *cursorGrant) authorize(db *gorm.DB, apply func(*gorm.DB, *models.Factor
 		}
 		return apply(tx, a, c)
 	})
+}
+
+// A work-order writer may need to cancel this runner. Release all runner
+// locks before retrying. Never retry a provider call or a policy denial.
+func cursorTransaction(db *gorm.DB, check func(*gorm.DB) error) error {
+	ctx := db.Statement.Context
+	for delay := 10 * time.Millisecond; ; delay *= 2 {
+		err := db.Transaction(check)
+		var busy *models.CodexConnectionBusyError
+		if delay > time.Second || (!errors.As(err, &busy) && !errors.Is(err, errCursorOutOfOrder)) {
+			return err
+		}
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func cursorGrantStatus(err error) int {
+	var busy *models.CodexConnectionBusyError
+	if errors.As(err, &busy) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusForbidden
 }

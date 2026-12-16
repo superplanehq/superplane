@@ -171,7 +171,7 @@ func (w *RunnerCleanupWorker) Process() error {
 	if err := models.ReleaseFinishedClaudeRunLeases(db); err != nil {
 		return err
 	}
-	if err := models.ReleaseFinishedCursorRunLeases(db); err != nil {
+	if err := models.ReleaseFinishedCursorRunLeases(db, runnerRegistrationCleanupBatchSize); err != nil {
 		return err
 	}
 	connections, err := models.ListPendingCodexRevocations(database.DB(context.Background()))

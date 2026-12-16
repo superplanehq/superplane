@@ -68,7 +68,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 			})
 		}
 		if err != nil {
-			w.WriteHeader(http.StatusForbidden)
+			w.WriteHeader(cursorGrantStatus(err))
 			return
 		}
 		key, err := s.encryptor.Decrypt(ctx, connection.CredentialCiphertext, []byte(connection.ID.String()))
@@ -110,7 +110,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 				return nil
 			})
 			if err != nil {
-				w.WriteHeader(http.StatusForbidden)
+				w.WriteHeader(cursorGrantStatus(err))
 				return
 			}
 			defer func() {
@@ -130,7 +130,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 				}
 				body, _, err = grant.appendMessage(ctx, msg)
 				if err != nil {
-					w.WriteHeader(http.StatusForbidden)
+					w.WriteHeader(cursorGrantStatus(err))
 					return
 				}
 			}
@@ -241,31 +241,22 @@ var errCursorOutOfOrder = errors.New("waiting for an earlier Cursor message")
 func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]byte, *models.CursorConnection, error) {
 	var connection *models.CursorConnection
 	var upstream uuid.UUID
-	for delay := 10 * time.Millisecond; ; delay *= 2 {
-		err := g.authorize(database.DB(ctx), func(tx *gorm.DB, a *models.FactoryCursorRunLease, c *models.CursorConnection) error {
-			if a.StreamID == nil && msg.Sequence == 0 {
-				return errCursorOutOfOrder
-			}
-			if a.StreamID != nil && *a.StreamID == msg.ID && a.NextSequence > 0 && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
-				return errCursorOutOfOrder
-			}
-			if err := a.AppendStream(tx, msg.ID, msg.Sequence); err != nil {
-				return err
-			}
-			upstream = *a.UpstreamID
-			connection = c
-			return nil
-		})
-		if err == nil {
-			return msg.Forward(upstream), connection, nil
+	err := g.authorize(database.DB(ctx), func(tx *gorm.DB, a *models.FactoryCursorRunLease, c *models.CursorConnection) error {
+		if a.StreamID == nil && msg.Sequence == 0 {
+			return errCursorOutOfOrder
 		}
-		if !errors.Is(err, errCursorOutOfOrder) || delay > time.Second {
-			return nil, nil, err
+		if a.StreamID != nil && *a.StreamID == msg.ID && a.NextSequence > 0 && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
+			return errCursorOutOfOrder
 		}
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+		if err := a.AppendStream(tx, msg.ID, msg.Sequence); err != nil {
+			return err
 		}
+		upstream = *a.UpstreamID
+		connection = c
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
+	return msg.Forward(upstream), connection, nil
 }

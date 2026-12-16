@@ -58,14 +58,23 @@ func TestCursorLeaseReservationRollsBackAndRetainsLostRunnerEvidence(t *testing.
 
 	require.NoError(t, db.Transaction(reserve))
 	require.Error(t, models.ReserveCursorRunLease(db, lease, task.ID, fleet.RunnerVersion))
-	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db))
+	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db, 1))
 	stored, err = models.FindCursorRunLease(db, task.ID)
 	require.NoError(t, err)
 	require.NotNil(t, stored)
 	require.Equal(t, fingerprint[:], stored.CredentialVersion)
+	other := *task
+	other.ID = uuid.New()
+	other.RunnerID = nil
+	other.State = models.RunnerTaskStateSucceeded
+	require.NoError(t, db.Create(&other).Error)
+	require.NoError(t, models.ReserveCursorRunLease(db, lease, other.ID, fleet.RunnerVersion))
 	require.NoError(t, db.Model(runner).Update("provider_deleted_at", now).Error)
-	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db))
-	stored, err = models.FindCursorRunLease(db, task.ID)
-	require.NoError(t, err)
-	require.Nil(t, stored)
+	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db, 1))
+	var count int64
+	require.NoError(t, db.Model(&models.FactoryCursorRunLease{}).Where("connection_id = ?", connection.ID).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db, 1))
+	require.NoError(t, db.Model(&models.FactoryCursorRunLease{}).Where("connection_id = ?", connection.ID).Count(&count).Error)
+	require.Zero(t, count)
 }
