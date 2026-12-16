@@ -435,13 +435,20 @@ func (s *Server) reconcileRunnerConnection(
 
 	var payload []byte
 	var spec api.TaskPayload
-	if shouldSendTask {
+	if shouldSendTask || shouldStartTask || shouldConfirmStart {
 		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
 		}
 		if json.Unmarshal(payload, &spec) != nil {
 			return errors.New("runner task payload is invalid")
+		}
+		lease, err := models.FindCursorRunLease(database.DB(ctx), task.ID)
+		if err != nil {
+			return err
+		}
+		if spec.CursorSubscription || lease != nil {
+			return models.ErrCursorProxyUnavailable
 		}
 	}
 	if shouldStartTask {

@@ -36,6 +36,13 @@ only within the selected scope. Automatic synchronization failures are logged
 and do not prevent Fleet Manager from starting. An explicit `sync-fleets`
 command still returns a failure status when synchronization fails.
 
+### Cursor subscription tasks
+
+Cursor subscription tasks remain disabled until the server can enforce model
+policy and stream ownership for the pinned Cursor SDK. An SDK installation alone
+does not enable the feature. Do not configure `cursor_subscription_proxy_v1`
+on any fleet until SuperPlane supports that protocol.
+
 ## Download Fleet Manager
 
 Select a `fleet-manager/vX.Y.Z` release and download the archive for your

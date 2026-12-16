@@ -420,7 +420,7 @@ func (a *Agent) executorFor(task *api.TaskPayload) (Executor, error) {
 		return &HostExecutor{
 			MaxOutputBytes: a.Config.MaxOutputBytes,
 			TaskWorkDir:    a.Config.TaskWorkDir,
-			ResetTaskHome:  a.Config.ResetTaskHome,
+			ResetTaskHome:  a.Config.ResetTaskHome || task.CursorSubscription,
 		}, nil
 	case models.ExecutionDocker:
 		return &DockerExecutor{

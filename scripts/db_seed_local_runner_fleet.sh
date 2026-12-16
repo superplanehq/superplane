@@ -40,8 +40,7 @@ VALUES (
     'architecture', 'amd64',
     'cpu_millicores', 2000,
     'memory_mb', 8192,
-    'disk_gb', 30,
-    'capabilities', '[]'::jsonb
+    'disk_gb', 30
   ),
   'dev',
   now(),

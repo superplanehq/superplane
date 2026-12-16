@@ -219,6 +219,9 @@ func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory stri
 }
 
 func (a *Agent) executeWithCredentials(ctx context.Context, executor Executor, task *api.TaskPayload, live io.Writer, resultPath string) (int, error) {
+	if task.CursorSubscription {
+		return 1, errors.New("The Cursor subscription proxy is unavailable")
+	}
 	accessContext, cleanup, failures, err := a.taskCredentials(ctx, task)
 	if err != nil {
 		return 1, err
