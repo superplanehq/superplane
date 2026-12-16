@@ -36,6 +36,7 @@ services:
       PLAYWRIGHT_BROWSERS_PATH: "/ms-playwright"
       START_PUBLIC_API: "yes"
       START_RUNNER_API: "yes"
+      SUPERPLANE_CURSOR_RUNNER_ENROLLMENT: ${SUPERPLANE_CURSOR_RUNNER_ENROLLMENT:-}
       RUNNER_ACTIVE_LOG_FS_PATH: "/var/lib/superplane/active-runner-logs"
       START_RUNNER_LOG_COMPACTOR: "yes"
       START_RUNNER_CLEANUP_WORKER: "yes"

@@ -87,6 +87,12 @@ func assignWorkOrderStarter(tx *gorm.DB, factory *models.Factory, order *models.
 
 func resolveModelCatalogOwner(ctx context.Context, tx *gorm.DB, f *models.Factory, orderRef string) (uuid.UUID, error) {
 	if !f.OnboardingConfigValue().CodexSubscription {
+		if orderRef != "" && models.IsCursorWorkspaceEnrolled(f.ID) {
+			order, err := f.FindWorkOrderByRef(tx, orderRef)
+			if err == nil {
+				return subscriptionOrderOwnerID(tx, order), nil
+			}
+		}
 		return uuid.Nil, nil
 	}
 	callerID, err := codexCallerID(ctx)
