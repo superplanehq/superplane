@@ -2,17 +2,24 @@ package ssh
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/core"
 	"golang.org/x/crypto/ssh"
 )
 
 const AuthMethodSSHKey = "ssh_key"
 const AuthMethodPassword = "password"
+
+var errSSHConnection = errors.New("SSH connection failed")
 
 // Client connects to an SSH server and runs commands.
 // Supports either SSH key or password authentication.
@@ -29,6 +36,7 @@ type Client struct {
 	Password []byte
 
 	authMethod string
+	dialTCP    core.TCPDialer
 	conn       *ssh.Client
 }
 
@@ -60,6 +68,10 @@ func NewClientPassword(host string, port int, username string, password []byte) 
 }
 
 func (c *Client) Connect() (*ssh.Client, error) {
+	if c.dialTCP == nil {
+		return nil, fmt.Errorf("%w: installation network policy is unavailable", core.ErrDestinationPolicy)
+	}
+
 	if c.conn != nil {
 		_, _, err := c.conn.SendRequest("keepalive@superplane", false, nil)
 		if err == nil {
@@ -87,17 +99,31 @@ func (c *Client) Connect() (*ssh.Client, error) {
 		User:            c.Username,
 		Auth:            auth,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // #nosec G106 -- existing SSH workflows do not provide a host-key trust anchor.
-		Timeout:         10 * time.Second,
 	}
 
-	address := fmt.Sprintf("%s:%d", c.Host, c.Port)
-	conn, err := ssh.Dial("tcp", address, config)
+	host := c.Host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	address := net.JoinHostPort(host, strconv.Itoa(c.Port))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	tcpConn, err := c.dialTCP(ctx, address)
+	cancel()
 	if err != nil {
-		return nil, fmt.Errorf("failed to dial: %w", err)
+		if errors.Is(err, core.ErrDestinationPolicy) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", errSSHConnection, err)
 	}
 
-	c.conn = conn
-	return conn, nil
+	conn, channels, requests, err := ssh.NewClientConn(tcpConn, address, config)
+	if err != nil {
+		_ = tcpConn.Close()
+		return nil, fmt.Errorf("%w: %w", errSSHConnection, err)
+	}
+
+	c.conn = ssh.NewClient(conn, channels, requests)
+	return c.conn, nil
 }
 
 func (c *Client) getSigner() (ssh.Signer, error) {

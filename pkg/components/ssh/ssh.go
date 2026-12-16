@@ -138,6 +138,12 @@ Choose **SSH key** or **Password**, then select the organization Secret and the 
 - **Connection retry** (optional): Enable to retry connecting when the host is not reachable yet (e.g. server still booting). Set number of retries and interval between attempts.
 - **Execution retry** (optional): Enable to retry running the command when the exit status is not 0. Set number of retries and interval between attempts.
 
+## Destination restrictions
+
+SuperPlane checks the hostname and resolved IP addresses before each connection. The installation network policy blocks private destinations by default.
+Only installation operators can permit private destinations. SSH always blocks localhost, loopback, link-local, and unspecified addresses, and known cloud metadata destinations.
+The node fails without a retry when the policy blocks the destination. Retrying cannot change the policy decision.
+
 ## Output
 
 - **success**: Exit code 0
@@ -163,8 +169,8 @@ func (c *SSHCommand) Configuration() []configuration.Field {
 			Name:        "host",
 			Label:       "Host",
 			Type:        configuration.FieldTypeString,
-			Description: "Hostname or IP address of the SSH server",
-			Placeholder: "e.g. example.com or 192.168.1.100",
+			Description: "Hostname or IP address of the SSH server. The installation network policy must permit this destination.",
+			Placeholder: "e.g. ssh.example.com",
 			Required:    true,
 		},
 		{
@@ -509,6 +515,7 @@ func (c *SSHCommand) Execute(ctx core.ExecutionContext) error {
 	}
 
 	execCtx := ExecuteSSHContext{
+		dialTCP:      ctx.DialTCP,
 		secretsCtx:   ctx.Secrets,
 		requestsCtx:  ctx.Requests,
 		stateCtx:     ctx.ExecutionState,
@@ -537,6 +544,7 @@ func (c *SSHCommand) HandleHook(ctx core.ActionHookContext) error {
 		}
 
 		execCtx := ExecuteSSHContext{
+			dialTCP:      ctx.DialTCP,
 			secretsCtx:   ctx.Secrets,
 			requestsCtx:  ctx.Requests,
 			stateCtx:     ctx.ExecutionState,
@@ -551,6 +559,7 @@ func (c *SSHCommand) HandleHook(ctx core.ActionHookContext) error {
 }
 
 type ExecuteSSHContext struct {
+	dialTCP     core.TCPDialer
 	secretsCtx  core.SecretsContext
 	requestsCtx core.RequestContext
 	stateCtx    core.ExecutionStateContext
@@ -564,6 +573,7 @@ func (c *SSHCommand) executeSSH(ctx ExecuteSSHContext) error {
 	if err != nil {
 		return err
 	}
+	client.dialTCP = ctx.dialTCP
 	defer client.Close()
 
 	command, stdin, err := c.buildExecutionCommand(ctx.execMetadata)
@@ -571,7 +581,10 @@ func (c *SSHCommand) executeSSH(ctx ExecuteSSHContext) error {
 		return err
 	}
 	result, err := client.ExecuteScript(command, stdin, time.Duration(ctx.execMetadata.Timeout)*time.Second)
-	if c.isConnectError(err) {
+	if errors.Is(err, core.ErrDestinationPolicy) {
+		return ctx.stateCtx.Fail("error", err.Error())
+	}
+	if errors.Is(err, errSSHConnection) {
 		if c.shouldRetry(ctx.execMetadata.ConnectionRetry, c.getRetryAttempt(ctx.metadataCtx)) {
 			err = c.incrementRetryCount(ctx.metadataCtx)
 			if err != nil {
@@ -710,21 +723,6 @@ func (c *SSHCommand) setResultMetadata(metadata core.MetadataWriter, result *Com
 	}
 
 	return metadata.Set(current)
-}
-
-func (c *SSHCommand) isConnectError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	s := strings.ToLower(err.Error())
-
-	return strings.Contains(s, "dial") ||
-		strings.Contains(s, "timeout") ||
-		strings.Contains(s, "connection refused") ||
-		strings.Contains(s, "i/o timeout") ||
-		strings.Contains(s, "connection reset") ||
-		strings.Contains(s, "no route to host")
 }
 
 func (c *SSHCommand) buildRemoteCommand(workingDirectory string, environment []EnvironmentVariable, command string) string {
