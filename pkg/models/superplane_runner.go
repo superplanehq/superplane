@@ -492,7 +492,7 @@ func isHostedProviderRunnerComponent(name string) bool {
 // IsAgentRunnerComponent reports whether the component runs an agent. These
 // are the SuperPlane runner and the Claude Code, Codex, and OpenRouter runners.
 func IsAgentRunnerComponent(name string) bool {
-	return name == SuperPlaneRunnerComponent || isHostedProviderRunnerComponent(name)
+	return name == SuperPlaneRunnerComponent || name == CursorRunnerComponent || isHostedProviderRunnerComponent(name)
 }
 
 func hostedProviderForRunnerComponent(name string) string {

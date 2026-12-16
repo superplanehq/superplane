@@ -788,6 +788,30 @@ CREATE TABLE public.factory_configuration_webhook_deliveries (
 
 
 --
+-- Name: factory_cursor_run_leases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_cursor_run_leases (
+    task_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    execution_id uuid NOT NULL,
+    work_order_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    assigned_at timestamp with time zone NOT NULL,
+    credential_version bytea NOT NULL,
+    model text NOT NULL,
+    runner_version text NOT NULL,
+    admitted_runner_id uuid,
+    grant_expires_at timestamp with time zone,
+    stream_id uuid,
+    upstream_id uuid,
+    next_sequence bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT factory_cursor_run_leases_credential_version_check CHECK ((octet_length(credential_version) = 32))
+);
+
+
+--
 -- Name: factory_intakes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3284,6 +3308,22 @@ ALTER TABLE ONLY public.factory_configuration_webhook_deliveries
 
 
 --
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_pkey PRIMARY KEY (task_id);
+
+
+--
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_stream_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_stream_id_key UNIQUE (stream_id);
+
+
+--
 -- Name: factory_intakes factory_intakes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4460,6 +4500,13 @@ CREATE INDEX factory_configuration_sync_attempts_workspace ON public.factory_con
 --
 
 CREATE INDEX factory_configuration_webhook_deliveries_created_at_idx ON public.factory_configuration_webhook_deliveries USING btree (created_at);
+
+
+--
+-- Name: factory_cursor_run_leases_connection_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_cursor_run_leases_connection_idx ON public.factory_cursor_run_leases USING btree (connection_id);
 
 
 --
@@ -6524,6 +6571,22 @@ ALTER TABLE ONLY public.factory_configuration_webhook_deliveries
 
 
 --
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.cursor_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.runner_tasks(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
+
+
+--
 -- Name: factory_intakes factory_intakes_canvas_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7915,7 +7978,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261216160000	f
+20261216183215	f
 \.
 
 
