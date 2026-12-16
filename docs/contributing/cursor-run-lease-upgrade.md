@@ -1,7 +1,8 @@
 # Upgrade a development database to Cursor run leases
 
 Use this procedure only for `superplane_dev` or `superplane_test` at migration
-`20261215174723`. A clean installation uses the regular migration command.
+`20261215174723` (task columns) or `20261216152122` (first lease table).
+A clean installation uses the regular migration command.
 
 1. Stop new Cursor dispatches. Drain active Cursor tasks and confirm termination
    of canceled or lost Cursor runners.
@@ -29,7 +30,7 @@ again before it removes the old columns in one transaction.
 
 ## Enable Cursor on a fleet
 
-1. Apply both lease migrations. Deploy the API, workers and runner API before
+1. Apply migration `20261216183215`. Deploy the API, workers and runner API before
    enabling a fleet. Use the existing `ENCRYPTION_MASTER_KEYS` and `JWT_SECRET`
    settings. Check the configuration of each process.
 2. Allow the runner API to reach `api.cursor.com` and `api2.cursor.sh` over

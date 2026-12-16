@@ -76,6 +76,7 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 			}
 		}
 		scope.RunnerTaskID = id
+		payload.IsolateRefinementEnv = scope.Flow == RunnerFlowPlanning
 		payload.Authorization, err = json.Marshal(scope)
 		if err != nil {
 			return "", err

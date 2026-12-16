@@ -122,6 +122,13 @@ func processTaskStatus(
 	if result != nil {
 		out["result"] = result
 	}
+	if isAnalysisSessionExecution(state) {
+		// Workflow steps read the published plan through task().spec.
+		delete(out, "result")
+		if errorMessage != "" {
+			out["error"] = "Refinement runner task failed. See the run activity."
+		}
+	}
 	if channel == FailedOutputChannel && !taskCanceled(task) && logger != nil {
 		fields := log.Fields{
 			"component":       "runner.task",
