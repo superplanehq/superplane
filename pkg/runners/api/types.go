@@ -14,6 +14,12 @@ const RunnerTaskReceiptCapability = "runner_task_receipt_v1"
 const ClaudeSubscriptionProxyCapability = "claude_subscription_proxy_v1"
 const ClaudeSubscriptionProxyEnvironment = "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY"
 const ClaudeSubscriptionPath = "/runner/v1/claude-subscription"
+const CursorSubscriptionCapability = "cursor_subscription_v1"
+const CursorCredentialSocketEnvironment = "SUPERPLANE_CURSOR_CREDENTIAL_SOCKET"
+
+func CursorCredentialPath(taskID string) string {
+	return "/runner/v1/tasks/" + taskID + "/cursor-credential"
+}
 
 type RunnerAccessToken struct {
 	Token                   string    `json:"token"`
@@ -93,6 +99,7 @@ type TaskPayload struct {
 	// Authorization is server-authored scope metadata, never a bearer credential.
 	Authorization           json.RawMessage  `json:"authorization,omitempty"`
 	ClaudeSubscription      bool             `json:"claude_subscription,omitempty"`
+	CursorSubscription      bool             `json:"cursor_subscription,omitempty"`
 	CredentialDirectory     string           `json:"-"`
 	Files                   []TaskFile       `json:"files,omitempty"`
 	ExecutionMode           string           `json:"execution_mode"`
