@@ -144,6 +144,10 @@ function draftStartThinkingLabel(value: string | undefined): string {
   return visibleThinkingLevelLabel(value) ?? (value === "auto" ? "Auto" : "Default");
 }
 
+function draftStartThinkingLabelSuffix(thinkingLevel: string | undefined, thinkingLabel: string): string {
+  return thinkingLevel === undefined && thinkingLabel !== "Default" ? " (Default)" : "";
+}
+
 export function resolveDraftStartSelection(
   selection: DraftStartSelection,
   defaults: DraftStartSelection,
@@ -159,7 +163,7 @@ export function resolveDraftStartSelection(
   const name = draftStartModelLabels(model, options, unresolvedModelStatus);
   const thinkingLabel = unresolvedThinkingStatus ?? draftStartThinkingLabel(thinkingLevel ?? defaults.thinkingLevel);
   const modelSource = selection.model === undefined ? " (Default)" : "";
-  const thinkingSource = thinkingLevel === undefined && thinkingLabel !== "Default" ? " (Default)" : "";
+  const thinkingSource = draftStartThinkingLabelSuffix(thinkingLevel, thinkingLabel);
   const hasOnlyUnresolvedDefaults = Boolean(unresolvedModelStatus && unresolvedThinkingStatus);
   return {
     hasOnlyUnresolvedDefaults,
