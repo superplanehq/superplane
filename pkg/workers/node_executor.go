@@ -488,7 +488,7 @@ func (w *NodeExecutor) executeActionNode(
 	if frozen := execution.FrozenComponentName(); frozen != "" {
 		componentName = frozen
 	}
-	action, err := w.registry.GetAction(componentName)
+	action, err := workerAction(w.registry, componentName)
 	if err != nil {
 		logger.Errorf("action %s not found: %v", componentName, err)
 		return fmt.Errorf("action %s not found: %w", componentName, err)
@@ -613,10 +613,16 @@ func (w *NodeExecutor) executeActionNode(
 			}
 		}
 	}
-	executeErr := contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
+	var executeErr error
+	if componentName == models.CursorRunnerComponent {
+		executeErr = contexts.PrepareCursorSubscription(tx, &ctx, execution, contexts.NewRunnerTaskContext(tx, w.encryptor, workflow.OrganizationID))
+	}
+	if executeErr == nil {
+		executeErr = contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
+	}
 	if executeErr == nil {
 		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
-		if componentName == "runnerClaudeCode" && credentials["source"] == "subscription" {
+		if componentName == models.CursorRunnerComponent || (componentName == "runnerClaudeCode" && credentials["source"] == "subscription") {
 			// Roll back the lease and its task together if setup fails before
 			// recording the execution. The outer transaction records the failure.
 			executeErr = tx.Transaction(func(_ *gorm.DB) error { return action.Execute(ctx) })
