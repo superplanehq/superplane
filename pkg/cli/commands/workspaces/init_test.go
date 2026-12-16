@@ -170,7 +170,13 @@ func runInitReview(t *testing.T, finalKey string) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/workspace-setups/repositories":
-			_, _ = w.Write([]byte(`{"repositories":["acme/widget","acme/local"]}`))
+			repositories := []string{}
+			for _, name := range []string{"acme/widget", "acme/local"} {
+				if strings.Contains(name, r.URL.Query().Get("search")) {
+					repositories = append(repositories, name)
+				}
+			}
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repositories": repositories}))
 		case "/api/v1/workspace-templates":
 			_, _ = w.Write([]byte(`{"templates":[{"name":"Unrelated","handle":"@acme/unrelated"},{"name":"Audit","handle":"@acme/audit","description":"Audit dependencies"}]}`))
 		case "/api/v1/workspace-setups:preview", "/api/v1/workspace-setups":
@@ -243,7 +249,7 @@ func runInitReview(t *testing.T, finalKey string) {
 
 	waitFor("▸ acme/local")
 	send("/widget")
-	waitFor("widget▏")
+	waitFor("▸ acme/widget")
 	send("\r")
 	waitFor("workspace template do you want to use?")
 	send("/audit")

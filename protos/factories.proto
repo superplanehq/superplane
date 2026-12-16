@@ -4264,9 +4264,14 @@ message ResolveWorkspaceTemplateResponse {
   FactoryConfigurationBundle bundle = 2;
 }
 
-message ListWorkspaceSetupRepositoriesRequest {}
+message ListWorkspaceSetupRepositoriesRequest {
+  string search = 1;
+  uint32 limit = 2;
+  string cursor = 3;
+}
 message ListWorkspaceSetupRepositoriesResponse {
   repeated string repositories = 1;
+  string next_cursor = 2;
 }
 
 message WorkspaceSetupRequest {

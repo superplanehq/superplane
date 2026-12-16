@@ -3,9 +3,7 @@ package factories
 import (
 	"context"
 	"errors"
-	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -21,13 +19,13 @@ type workspaceSetupCaller struct {
 	user         *models.User
 }
 
-func ListWorkspaceSetupRepositories(ctx context.Context, organizationID string) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+func ListWorkspaceSetupRepositories(ctx context.Context, organizationID string, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
 	db := database.DB(ctx)
 	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not load the workspace setup.")
 	}
-	result, err := caller.listRepositories(ctx, db)
+	result, err := caller.listRepositories(ctx, db, req)
 	return result, factoryErrorToStatus(err, "Could not list connected repositories.")
 }
 
@@ -65,48 +63,49 @@ func (c *workspaceSetupCaller) requireCreate(ctx context.Context, db *gorm.DB, d
 	return requireFactoryConfigurationAccess(db, org)
 }
 
-func (c *workspaceSetupCaller) listRepositories(ctx context.Context, db *gorm.DB) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
-	grants, err := models.ListOrganizationTaskRepositoryNames(db, c.organization.ID, models.ProviderGitHub)
-	if err != nil {
-		return nil, err
+const (
+	defaultWorkspaceSetupRepositoryLimit = 50
+	maxWorkspaceSetupRepositoryLimit     = 100
+)
+
+func (c *workspaceSetupCaller) listRepositories(ctx context.Context, db *gorm.DB, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+	query := models.SetupRepositoryQuery{
+		OrganizationID: c.organization.ID,
+		Provider:       models.ProviderGitHub,
+		Search:         req.GetSearch(),
+		Cursor:         req.GetCursor(),
+		Limit:          int(req.GetLimit()),
 	}
-	repositories := make(map[string]string, len(grants))
-	for _, name := range grants {
-		repositories[strings.ToLower(name)] = name
+	if query.Limit <= 0 {
+		query.Limit = defaultWorkspaceSetupRepositoryLimit
 	}
+	query.Limit = min(query.Limit, maxWorkspaceSetupRepositoryLimit)
 	if c.user.IsHuman() {
-		candidates, err := workspaceSetupCatalogRepositories(ctx, db, c.user)
+		var err error
+		query.Catalog, query.ProviderUserID, err = workspaceSetupCatalog(ctx, db, c.user)
 		if err != nil {
 			return nil, err
 		}
-		for _, repo := range candidates {
-			repositories[strings.ToLower(repo.FullName)] = repo.FullName
-		}
 	}
-	keys := make([]string, 0, len(repositories))
-	for key := range repositories {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	response := &pb.ListWorkspaceSetupRepositoriesResponse{}
-	for _, key := range keys {
-		response.Repositories = append(response.Repositories, repositories[key])
-	}
-	return response, nil
-}
-
-func workspaceSetupCatalogRepositories(ctx context.Context, db *gorm.DB, actor *models.User) ([]models.AccessibleVCSProviderRepository, error) {
-	id, err := linkedWorkspaceSetupGitHubIdentity(db, actor)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		if !githubapp.AccountConnectionRequired(ctx) {
-			return models.ListInstalledVCSProviderRepositories(db, models.ProviderGitHub)
-		}
-		return nil, nil
-	}
+	names, nextCursor, err := models.ListSetupRepositoryNames(db, query)
 	if err != nil {
 		return nil, err
 	}
-	return models.ListAccessibleVCSProviderRepositories(db, models.ProviderGitHub, id)
+	return &pb.ListWorkspaceSetupRepositoriesResponse{Repositories: names, NextCursor: nextCursor}, nil
+}
+
+func workspaceSetupCatalog(ctx context.Context, db *gorm.DB, actor *models.User) (models.SetupRepositoryCatalog, int64, error) {
+	id, err := linkedWorkspaceSetupGitHubIdentity(db, actor)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if !githubapp.AccountConnectionRequired(ctx) {
+			return models.SetupRepositoryCatalogInstalled, 0, nil
+		}
+		return models.SetupRepositoryCatalogNone, 0, nil
+	}
+	if err != nil {
+		return models.SetupRepositoryCatalogNone, 0, err
+	}
+	return models.SetupRepositoryCatalogAccessible, id, nil
 }
 
 func linkedWorkspaceSetupGitHubIdentity(db *gorm.DB, actor *models.User) (int64, error) {

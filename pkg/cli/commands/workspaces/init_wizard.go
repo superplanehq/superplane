@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -25,13 +26,30 @@ type workspaceInitChoice struct {
 	value, title, details string
 }
 
+const (
+	// workspaceInitPageSize is the repository page size requested from the server.
+	workspaceInitPageSize = 50
+	// workspaceInitLoadMoreMargin starts the next page when the highlight is this close to the end.
+	workspaceInitLoadMoreMargin = 5
+	// workspaceInitMaxLookups bounds the exact repository lookups for the first page.
+	workspaceInitMaxLookups = 5
+	// workspaceInitLookupLimit is the server maximum page size, used so an exact name is not crowded out.
+	workspaceInitLookupLimit = 100
+	workspaceInitSearchDelay = 250 * time.Millisecond
+)
+
 type workspaceInitPicker struct {
 	choices   []workspaceInitChoice
 	highlight string
 	query     string
+	// remote pickers are filtered by the server, so their choices are never filtered locally.
+	remote bool
 }
 
 func (p *workspaceInitPicker) visible() []workspaceInitChoice {
+	if p.remote {
+		return p.choices
+	}
 	query := strings.ToLower(strings.TrimSpace(p.query))
 	var results []workspaceInitChoice
 	for _, choice := range p.choices {
@@ -60,9 +78,19 @@ type workspaceInitWizard struct {
 	height    int
 	scroll    int
 
+	// refreshing is true while the first page of a repository list is loading.
 	refreshing bool
-	busy       bool
-	message    string
+	// loaded is true after the first repository page arrives.
+	loaded bool
+	// generation identifies the current repository list. Responses from older lists are ignored.
+	generation int
+	// appliedSearch is the search that produced the current repository list.
+	appliedSearch string
+	searchTicket  int
+	nextCursor    string
+	loadingMore   bool
+	busy          bool
+	message       string
 
 	preview   workspaceSetupPreview
 	confirmed bool
@@ -70,8 +98,15 @@ type workspaceInitWizard struct {
 }
 
 type initRepositoriesMsg struct {
+	generation   int
+	appendPage   bool
 	repositories *openapi_client.FactoriesListWorkspaceSetupRepositoriesResponse
+	pinned       []string
 	err          error
+}
+
+type initSearchMsg struct {
+	ticket int
 }
 
 type initTemplatesMsg struct {
@@ -91,8 +126,9 @@ func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.Fac
 
 	model := &workspaceInitWizard{
 		ctx: ctx, request: *request, remotes: localGitHubRepositories(wizardCtx),
-		refreshing: true,
+		refreshing: true, generation: 1,
 	}
+	model.pickers[chooseRepository].remote = true
 	program := tea.NewProgram(model, tea.WithContext(wizardCtx),
 		tea.WithInput(ctx.Cmd.InOrStdin()), tea.WithOutput(ctx.Cmd.ErrOrStderr()))
 	if _, err := program.Run(); err != nil {
@@ -105,12 +141,89 @@ func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.Fac
 }
 
 func (m *workspaceInitWizard) Init() tea.Cmd {
-	return m.fetchRepositories
+	return m.fetchRepositories(m.generation, "", "")
 }
 
-func (m *workspaceInitWizard) fetchRepositories() tea.Msg {
-	repositories, response, err := m.ctx.API.FactoriesAPI.FactoriesListWorkspaceSetupRepositories(m.ctx.Context).Execute()
-	return initRepositoriesMsg{repositories: repositories, err: workspaceSetupError(response, err)}
+// fetchRepositories loads one page. The first page of an unfiltered list also looks up the
+// current repository and the --repo value by exact name, so they stay first and preselected
+// even when they are on a later page.
+func (m *workspaceInitWizard) fetchRepositories(generation int, search, cursor string) tea.Cmd {
+	api, ctx := m.ctx.API.FactoriesAPI, m.ctx.Context
+	var lookups []string
+	if search == "" && cursor == "" {
+		lookups = m.lookupNames()
+	}
+	return func() tea.Msg {
+		request := api.FactoriesListWorkspaceSetupRepositories(ctx).Limit(workspaceInitPageSize)
+		if search != "" {
+			request = request.Search(search)
+		}
+		if cursor != "" {
+			request = request.Cursor(cursor)
+		}
+		repositories, response, err := request.Execute()
+		message := initRepositoriesMsg{generation: generation, appendPage: cursor != "", repositories: repositories, err: workspaceSetupError(response, err)}
+		if message.err != nil {
+			return message
+		}
+		for _, name := range lookups {
+			found, _, err := api.FactoriesListWorkspaceSetupRepositories(ctx).Search(name).Limit(workspaceInitLookupLimit).Execute()
+			if err != nil {
+				continue
+			}
+			if index := slices.IndexFunc(found.GetRepositories(), func(candidate string) bool { return strings.EqualFold(candidate, name) }); index >= 0 {
+				message.pinned = append(message.pinned, found.GetRepositories()[index])
+			}
+		}
+		return message
+	}
+}
+
+func (m *workspaceInitWizard) lookupNames() []string {
+	var names []string
+	for _, name := range append(slices.Clone(m.remotes), m.request.GetRepository()) {
+		name = strings.TrimSpace(name)
+		if name != "" && !slices.ContainsFunc(names, func(existing string) bool { return strings.EqualFold(existing, name) }) {
+			names = append(names, name)
+		}
+	}
+	return names[:min(len(names), workspaceInitMaxLookups)]
+}
+
+// reloadRepositories starts a new list from the first page and invalidates earlier responses.
+func (m *workspaceInitWizard) reloadRepositories(search string) tea.Cmd {
+	m.generation++
+	m.refreshing, m.loadingMore, m.nextCursor, m.appliedSearch = true, false, "", search
+	return m.fetchRepositories(m.generation, search, "")
+}
+
+// syncSearch reloads the list when the typed search differs from the list on screen.
+func (m *workspaceInitWizard) syncSearch() tea.Cmd {
+	if m.step != chooseRepository {
+		return nil
+	}
+	search := strings.TrimSpace(m.pickers[chooseRepository].query)
+	if search == m.appliedSearch {
+		return nil
+	}
+	return m.reloadRepositories(search)
+}
+
+func (m *workspaceInitWizard) debounceSearch() tea.Cmd {
+	if m.step != chooseRepository {
+		return nil
+	}
+	m.searchTicket++
+	ticket := m.searchTicket
+	return tea.Tick(workspaceInitSearchDelay, func(time.Time) tea.Msg { return initSearchMsg{ticket: ticket} })
+}
+
+func (m *workspaceInitWizard) loadMoreRepositories() tea.Cmd {
+	if m.step != chooseRepository || m.nextCursor == "" || m.loadingMore || m.refreshing {
+		return nil
+	}
+	m.loadingMore = true
+	return m.fetchRepositories(m.generation, m.appliedSearch, m.nextCursor)
 }
 
 func (m *workspaceInitWizard) prepareWorkspace() tea.Cmd {
@@ -130,6 +243,11 @@ func (m *workspaceInitWizard) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		if m.searching {
 			m.pickers[m.step].query += terminalText(message.String())
+			return m, m.debounceSearch()
+		}
+	case initSearchMsg:
+		if message.ticket == m.searchTicket {
+			return m, m.syncSearch()
 		}
 	case initRepositoriesMsg:
 		return m, m.updateRepositories(message)
@@ -142,33 +260,46 @@ func (m *workspaceInitWizard) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *workspaceInitWizard) updateRepositories(message initRepositoriesMsg) tea.Cmd {
-	m.refreshing = false
+	if message.generation != m.generation {
+		return nil
+	}
 	if message.err != nil {
 		return m.fail(message.err)
 	}
+	picker := &m.pickers[chooseRepository]
+	m.nextCursor = message.repositories.GetNextCursor()
 	var choices []workspaceInitChoice
-	for _, repository := range message.repositories.GetRepositories() {
-		choice := workspaceInitChoice{value: repository, title: repository}
-		if slices.ContainsFunc(m.remotes, func(remote string) bool { return strings.EqualFold(remote, repository) }) {
-			choice.details = "Current repository"
+	if message.appendPage {
+		m.loadingMore = false
+		choices = picker.choices
+	} else {
+		m.refreshing, m.loaded = false, true
+		for _, repository := range message.pinned {
+			choices = m.appendRepositoryChoice(choices, repository)
 		}
-		choices = append(choices, choice)
 	}
-	slices.SortFunc(choices, func(a, b workspaceInitChoice) int {
-		if a.details != b.details {
-			return strings.Compare(b.details, a.details)
-		}
-		return strings.Compare(strings.ToLower(a.value), strings.ToLower(b.value))
-	})
-	if len(choices) == 0 {
+	for _, repository := range message.repositories.GetRepositories() {
+		choices = m.appendRepositoryChoice(choices, repository)
+	}
+	if len(choices) == 0 && m.appliedSearch == "" {
 		return m.fail(fmt.Errorf("no GitHub repositories are available. Grant repository access in SuperPlane and try again"))
 	}
-	picker := &m.pickers[chooseRepository]
 	if picker.highlight == "" {
 		picker.highlight = m.request.GetRepository()
 	}
 	setWorkspaceInitChoices(picker, choices)
 	return nil
+}
+
+func (m *workspaceInitWizard) appendRepositoryChoice(choices []workspaceInitChoice, repository string) []workspaceInitChoice {
+	if slices.ContainsFunc(choices, func(choice workspaceInitChoice) bool { return strings.EqualFold(choice.value, repository) }) {
+		return choices
+	}
+	choice := workspaceInitChoice{value: repository, title: repository}
+	if slices.ContainsFunc(m.remotes, func(remote string) bool { return strings.EqualFold(remote, repository) }) {
+		choice.details = "Current repository"
+	}
+	return append(choices, choice)
 }
 
 func setWorkspaceInitChoices(picker *workspaceInitPicker, choices []workspaceInitChoice) {
@@ -250,13 +381,13 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 		if m.searching {
 			m.searching = false
 			m.pickers[m.step].query = ""
-			return nil
+			return m.syncSearch()
 		}
 		if m.step == chooseRepository {
 			return tea.Quit
 		}
 	}
-	if m.busy || (m.refreshing && len(m.pickers[chooseRepository].choices) == 0) {
+	if m.busy || (!m.loaded && m.step == chooseRepository) {
 		return nil
 	}
 	switch key.String() {
@@ -278,9 +409,9 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.selectChoice()
 	case "up":
-		m.moveSelection(-1)
+		return m.moveSelection(-1)
 	case "down":
-		m.moveSelection(1)
+		return m.moveSelection(1)
 	default:
 		if m.step != reviewWorkspace {
 			return m.handlePickerKey(key)
@@ -301,31 +432,35 @@ func (m *workspaceInitWizard) handlePickerKey(key tea.KeyPressMsg) tea.Cmd {
 		default:
 			picker.query += terminalText(key.Key().Text)
 		}
-		return nil
+		return m.debounceSearch()
 	}
 	switch key.String() {
 	case "/":
 		m.searching = true
 	case "r":
 		if m.step == chooseRepository && !m.refreshing {
-			m.refreshing = true
-			return m.fetchRepositories
+			return m.reloadRepositories(m.appliedSearch)
 		}
 	}
 	return nil
 }
 
-func (m *workspaceInitWizard) moveSelection(change int) {
+func (m *workspaceInitWizard) moveSelection(change int) tea.Cmd {
 	if m.step == reviewWorkspace {
 		m.scroll = max(0, min(len(m.preview.files)-m.listHeight(), m.scroll+change))
-		return
+		return nil
 	}
 	picker := &m.pickers[m.step]
 	visible := picker.visible()
-	if len(visible) > 0 {
-		index := max(0, min(len(visible)-1, picker.current(visible)+change))
-		picker.highlight = visible[index].value
+	if len(visible) == 0 {
+		return nil
 	}
+	index := max(0, min(len(visible)-1, picker.current(visible)+change))
+	picker.highlight = visible[index].value
+	if index >= len(visible)-workspaceInitLoadMoreMargin {
+		return m.loadMoreRepositories()
+	}
+	return nil
 }
 
 func (m *workspaceInitWizard) selectChoice() tea.Cmd {
@@ -334,11 +469,15 @@ func (m *workspaceInitWizard) selectChoice() tea.Cmd {
 	if len(choices) == 0 {
 		return nil
 	}
-	choice := choices[picker.current(choices)]
-	picker.highlight, m.searching = choice.value, false
 	if m.step == chooseRepository && m.refreshing {
 		return nil
 	}
+	if m.step == chooseRepository && strings.TrimSpace(picker.query) != m.appliedSearch {
+		// The list on screen is for an older search, so load the matches before selecting.
+		return m.syncSearch()
+	}
+	choice := choices[picker.current(choices)]
+	picker.highlight, m.searching = choice.value, false
 	if m.step == chooseTemplate {
 		m.request.SetTemplate(choice.value)
 		m.busy = true
@@ -419,7 +558,7 @@ func (m *workspaceInitWizard) renderPicker(out *strings.Builder) {
 		fmt.Fprintf(out, "\n  Search %s · %s\n\n", noun, search)
 	}
 	choices := picker.visible()
-	if len(choices) == 0 && picker.query != "" {
+	if len(choices) == 0 && picker.query != "" && !m.refreshing {
 		fmt.Fprintf(out, "  No matching %s.\n", noun)
 	}
 	selected := picker.current(choices)
@@ -447,14 +586,16 @@ func (m *workspaceInitWizard) renderPicker(out *strings.Builder) {
 	if m.message != "" {
 		fmt.Fprintf(out, "\n%s\n", terminalText(m.message))
 	}
-	if m.busy || m.refreshing && m.step == chooseRepository {
+	if m.busy || (m.refreshing || m.loadingMore) && m.step == chooseRepository {
 		out.WriteString("\nLoading…\n")
 	}
 	hints := "↑↓ Select    Enter Continue    / Search    ←→ Tab Navigate    Esc Back    Ctrl+C Cancel"
 	if m.step == chooseRepository {
 		hints = "↑↓ Select    Enter Continue    / Search    R Refresh    Esc Cancel"
-		if len(choices) == 0 {
+		if len(choices) == 0 && picker.query == "" {
 			hints = "R Refresh    Esc Cancel"
+		} else if len(choices) == 0 {
+			hints = "/ Search    R Refresh    Esc Cancel"
 		}
 	}
 	if m.searching {

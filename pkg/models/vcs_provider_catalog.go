@@ -903,13 +903,86 @@ func FindInstalledVCSProviderRepositoryByName(
 	return &repository, nil
 }
 
-func ListOrganizationTaskRepositoryNames(tx *gorm.DB, organizationID uuid.UUID, provider string) ([]string, error) {
-	var names []string
-	err := organizationTaskRepositories(tx, organizationID, provider).
-		Distinct("repository.full_name").
-		Order(clause.OrderByColumn{Column: clause.Column{Table: "repository", Name: "full_name"}, Reorder: true}).
-		Pluck("repository.full_name", &names).Error
-	return names, err
+// SetupRepositoryCatalog selects which catalog repositories a caller may add to organization grants.
+type SetupRepositoryCatalog int
+
+const (
+	SetupRepositoryCatalogNone SetupRepositoryCatalog = iota
+	// SetupRepositoryCatalogInstalled lists every repository in an active installation.
+	SetupRepositoryCatalogInstalled
+	// SetupRepositoryCatalogAccessible lists repositories the provider user collaborates on.
+	SetupRepositoryCatalogAccessible
+)
+
+// SetupRepositoryQuery pages repository names from organization grants and the caller's catalog.
+type SetupRepositoryQuery struct {
+	OrganizationID uuid.UUID
+	Provider       string
+	Catalog        SetupRepositoryCatalog
+	ProviderUserID int64
+	Search         string
+	// Cursor is the lowercase name returned as the previous page's next cursor.
+	Cursor string
+	Limit  int
+}
+
+// ListSetupRepositoryNames returns each eligible repository name once, ordered by lowercase name.
+// The next cursor is empty on the last page.
+func ListSetupRepositoryNames(tx *gorm.DB, query SetupRepositoryQuery) ([]string, string, error) {
+	if query.Limit <= 0 {
+		return nil, "", fmt.Errorf("repository page limit must be positive")
+	}
+	sources := []*gorm.DB{
+		organizationTaskRepositoryBase(tx, query.OrganizationID, query.Provider).
+			Select("LOWER(repository.full_name) AS sort_name, repository.full_name AS full_name"),
+	}
+	switch query.Catalog {
+	case SetupRepositoryCatalogInstalled:
+		sources = append(sources, tx.Table("vcs_provider_repositories AS repository").
+			Select("LOWER(repository.full_name) AS sort_name, repository.full_name AS full_name").
+			Joins("JOIN vcs_provider_installations AS installation ON installation.provider = repository.provider AND installation.installation_id = repository.installation_id").
+			Where("repository.provider = ?", query.Provider).
+			Where("installation.suspended_at IS NULL"))
+	case SetupRepositoryCatalogAccessible:
+		sources = append(sources, tx.Table("vcs_provider_repositories AS repository").
+			Select("LOWER(repository.full_name) AS sort_name, repository.full_name AS full_name").
+			Joins("JOIN vcs_provider_repository_collaborators AS collaborator ON collaborator.provider = repository.provider AND collaborator.repository_id = repository.repository_id").
+			Joins("JOIN vcs_provider_installations AS installation ON installation.provider = repository.provider AND installation.installation_id = repository.installation_id").
+			Where("repository.provider = ?", query.Provider).
+			Where("collaborator.provider_user_id = ?", query.ProviderUserID).
+			Where("installation.suspended_at IS NULL"))
+	}
+
+	sql := "SELECT candidate.sort_name AS sort_name, MIN(candidate.full_name) AS full_name FROM ((?)"
+	args := []any{sources[0]}
+	for _, source := range sources[1:] {
+		sql += " UNION ALL (?)"
+		args = append(args, source)
+	}
+	sql += ") AS candidate WHERE candidate.sort_name LIKE ? AND candidate.sort_name > ? GROUP BY candidate.sort_name ORDER BY candidate.sort_name ASC LIMIT ?"
+	args = append(args, "%"+escapeLikePattern(strings.ToLower(strings.TrimSpace(query.Search)))+"%", strings.ToLower(query.Cursor), query.Limit+1)
+
+	var rows []struct {
+		SortName string
+		FullName string
+	}
+	if err := tx.Raw(sql, args...).Scan(&rows).Error; err != nil {
+		return nil, "", err
+	}
+	nextCursor := ""
+	if len(rows) > query.Limit {
+		rows = rows[:query.Limit]
+		nextCursor = rows[len(rows)-1].SortName
+	}
+	names := make([]string, 0, len(rows))
+	for _, row := range rows {
+		names = append(names, row.FullName)
+	}
+	return names, nextCursor, nil
+}
+
+func escapeLikePattern(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
 func FindOrganizationTaskRepositoryByName(
@@ -965,8 +1038,13 @@ func LockOrganizationTaskRepository(tx *gorm.DB, organizationID uuid.UUID, grant
 }
 
 func organizationTaskRepositories(tx *gorm.DB, organizationID uuid.UUID, provider string) *gorm.DB {
-	return tx.Table("vcs_provider_repositories AS repository").
+	return organizationTaskRepositoryBase(tx, organizationID, provider).
 		Select("repository.*, installation.account_login, installation.account_type, binding.integration_id").
+		Order("binding.created_at ASC, binding.integration_id ASC")
+}
+
+func organizationTaskRepositoryBase(tx *gorm.DB, organizationID uuid.UUID, provider string) *gorm.DB {
+	return tx.Table("vcs_provider_repositories AS repository").
 		Joins("JOIN vcs_provider_installations AS installation ON installation.provider = repository.provider AND installation.installation_id = repository.installation_id").
 		Joins("JOIN vcs_provider_integration_repositories AS access ON access.provider = repository.provider AND access.repository_id = repository.repository_id").
 		Joins("JOIN vcs_provider_integration_bindings AS binding ON binding.integration_id = access.integration_id AND binding.provider = repository.provider AND binding.installation_id = repository.installation_id").
@@ -974,8 +1052,7 @@ func organizationTaskRepositories(tx *gorm.DB, organizationID uuid.UUID, provide
 		Where("binding.organization_id = ? AND repository.provider = ?", organizationID, provider).
 		Where("integration.state = ? AND integration.deleted_at IS NULL", IntegrationStateReady).
 		Where("installation.suspended_at IS NULL").
-		Scopes(vcsProviderTaskRepositoryScope).
-		Order("binding.created_at ASC, binding.integration_id ASC")
+		Scopes(vcsProviderTaskRepositoryScope)
 }
 
 func ListAccessibleVCSProviderRepositories(

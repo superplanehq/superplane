@@ -78,7 +78,7 @@ func TestWorkspaceSetupRequiresRepositoryAccessAtConfirmation(t *testing.T) {
 	request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
 
 	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, nil))
-	list, err := ListWorkspaceSetupRepositories(ctx, org)
+	list, err := ListWorkspaceSetupRepositories(ctx, org, &pb.ListWorkspaceSetupRepositoriesRequest{})
 	require.NoError(t, err)
 	require.Empty(t, list.Repositories)
 	_, err = CreateWorkspaceSetup(ctx, deps, org, request)
@@ -96,7 +96,7 @@ func TestWorkspaceSetupCreatesTheFirstWorkspaceFromALinkedRepository(t *testing.
 	db := database.DB(ctx)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	template := seedWorkspaceSetupCatalog(t, r)
-	list, err := ListWorkspaceSetupRepositories(ctx, org)
+	list, err := ListWorkspaceSetupRepositories(ctx, org, &pb.ListWorkspaceSetupRepositoriesRequest{})
 	require.NoError(t, err)
 	require.Equal(t, []string{"config/workspaces"}, list.Repositories)
 	deps := testIntakeDependencies(r)
@@ -289,7 +289,7 @@ func TestWorkspaceSetupUsesRepositoryGrantsForOrganizationAPIKey(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, models.GrantVCSProviderBindingRepository(db, otherIntegration.ID, models.ProviderGitHub, 405))
 
-	repositories, err := ListWorkspaceSetupRepositories(ctx, orgID.String())
+	repositories, err := ListWorkspaceSetupRepositories(ctx, orgID.String(), &pb.ListWorkspaceSetupRepositoriesRequest{})
 	require.NoError(t, err)
 	require.Equal(t, []string{"config/workspaces"}, repositories.GetRepositories())
 
