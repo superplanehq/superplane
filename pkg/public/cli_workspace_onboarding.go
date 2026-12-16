@@ -9,27 +9,30 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
-	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/me"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"gorm.io/gorm"
 )
 
 const onboardingLifetime = 30 * time.Minute
 
 type browserSetup struct {
+	InstallURL string `json:"install_url,omitempty"`
 	cliauth.Onboarding
 	RepositoryAccessRequired bool `json:"repository_access_required"`
 	BillingRequired          bool `json:"billing_required"`
 }
 
 type setupDecision struct {
+	Install    bool   `json:"install"`
 	Repository string `json:"repository"`
 	Cancel     bool   `json:"cancel"`
 }
@@ -200,7 +203,7 @@ func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Acco
 		}
 		if input.Cancel {
 			req.Status = "cancelled"
-		} else if err := s.checkBrowserSetup(ctx, tx, account, session, req, input.Repository, &view); err != nil {
+		} else if err := s.checkBrowserSetup(ctx, tx, account, session, req, input, &view); err != nil {
 			return err
 		}
 		view.Onboarding = onboardingStatus(req)
@@ -209,18 +212,19 @@ func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Acco
 	return view, err
 }
 
-func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *models.Account, session *models.CLIDeviceSession, req *models.CLIWorkspaceOnboarding, repository string, view *browserSetup) error {
+func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *models.Account, session *models.CLIDeviceSession, req *models.CLIWorkspaceOnboarding, input setupDecision, view *browserSetup) error {
 	member, err := middleware.ResolveCLIMembership(ctx, tx, account, session, req.OrganizationID.String(), s.sso)
 	if err != nil {
 		return cliMembershipError(err)
 	}
+	repository := input.Repository
 	if repository == "" {
 		repository = req.Repository
 	}
 	if !strings.EqualFold(req.Repository, repository) && req.Repository != "" || repository != "" && !workspaceconfig.ValidCatalogRepository(repository) {
 		return cliError(http.StatusBadRequest, "invalid_repository")
 	}
-	ctx = authentication.SetUserIdInMetadata(ctx, member.User.ID.String())
+	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("x-user-id", member.User.ID.String(), "x-organization-id", member.Organization.ID.String()))
 	check, err := factories.CheckWorkspaceSetup(ctx, tx, factories.IntakeDependencies{AuthService: s.authService}, req.OrganizationID.String(), repository)
 	if err != nil {
 		switch grpcerrors.Code(err) {
@@ -236,6 +240,13 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *mo
 	}
 	view.RepositoryAccessRequired = check.RepositoryAccessRequired
 	view.BillingRequired = check.BillingRequired
+	if input.Install && check.Repository == "" {
+		install, err := me.StartGitHubInstallation(ctx, req.ID)
+		if err != nil {
+			return cliError(http.StatusConflict, "installation_unavailable")
+		}
+		view.InstallURL = install.Url
+	}
 	if check.Repository == "" {
 		return nil
 	}
