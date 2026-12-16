@@ -56,6 +56,7 @@ to pick from a list. Non-interactive with no args prints the active workspace id
 	}
 	core.Bind(activeCmd, &activeCommand{}, options)
 
+	root.AddCommand(newInitCommand(options))
 	root.AddCommand(listCmd)
 	root.AddCommand(describeCmd)
 	root.AddCommand(activeCmd)
