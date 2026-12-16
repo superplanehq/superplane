@@ -2,6 +2,7 @@ import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 
+import { SlackIntakeBindingFields } from "./SlackIntakeBindingFields";
 import { IntakeAutomaticIntakeSetting } from "./IntakeAutomaticIntakeSetting";
 import { IntakeSettingsHeader } from "./IntakeSettingsHeader";
 import { IntakeSourceSettingsFooter } from "./IntakeSourceSettingsFooter";
@@ -127,13 +128,15 @@ export function IntakeSourceSettingsPopup({
           loading={automationLoading}
           error={automationError}
           onRetry={onRetryAutomation}
+          runRetryEnabled={sourceId === "slack-mentions" ? canEdit && !paused : undefined}
         />
       ) : (
         <IntakeSettingsTabPanel
           automaticIntakeSetting={
-            sourceId === "github-issues" && onPausedChange ? (
+            onPausedChange ? (
               <IntakeAutomaticIntakeSetting
                 paused={paused}
+                help={sourceId === "slack-mentions" ? "When paused, new mentions do not create tasks." : undefined}
                 disabled={!canEdit || savePending || deletePending}
                 onPausedChange={onPausedChange}
               />
@@ -339,7 +342,6 @@ function IntakeGeneralTab({
       onDraftChange={onDraftChange}
     />
   );
-  const isGitHub = sourceId === "github-issues";
   const ownerAtBottom = intakeOwnerAfterFilters(sourceId);
   const { linearLabelsRequired, linearProjectsRequired } = linearIntakeSelectionRequirements(
     sourceId,
@@ -364,7 +366,7 @@ function IntakeGeneralTab({
           <FactoryConfigurationReadOnlyTooltip>
             <div className="flex min-w-0 flex-col gap-6">
               {sourceId === "dependabot-alerts" && repository ? <NodeConfigRepositoryLine value={repository} /> : null}
-              {isGitHub && automaticIntakeSetting ? (
+              {automaticIntakeSetting ? (
                 <div className="border-b border-border pb-4">{automaticIntakeSetting}</div>
               ) : null}
               {!ownerAtBottom ? ownerField : null}
@@ -456,6 +458,18 @@ function IntakeFilterFields({
         onSettingsChange={onDraftChange}
         organizationId={organizationId}
         integrationId={integrationId}
+      />
+    );
+  }
+  if (sourceId === "slack-mentions" && organizationId) {
+    return (
+      <SlackIntakeBindingFields
+        organizationId={organizationId}
+        disabled={!canEdit}
+        value={{ integrationId: draft.slackIntegrationId, channelId: draft.slackChannelId }}
+        onChange={({ integrationId, channelId }) =>
+          onDraftChange((current) => ({ ...current, slackIntegrationId: integrationId, slackChannelId: channelId }))
+        }
       />
     );
   }

@@ -72,7 +72,8 @@ export function IntakeSourceSettingsFooter({
   const deleteControls = Boolean(onDelete);
   const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
   const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
-  const scopeMissing = linearScopeMissing || sentryProjectsMissing;
+  const slackBindingMissing = sourceId === "slack-mentions" && (!draft.slackIntegrationId || !draft.slackChannelId);
+  const scopeMissing = linearScopeMissing || sentryProjectsMissing || slackBindingMissing;
   const footerError = intakeFooterError(saveError, deleteError, deleteOpen, linearScopeMissing, sentryProjectsMissing);
 
   return (

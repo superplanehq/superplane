@@ -15,6 +15,7 @@ import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 ## Actions
 
 <CardGrid>
+  <LinkCard title="Prepare Slack Mention" href="#prepare-slack-mention" description="Get the original message and link for a Slack mention." />
   <LinkCard title="Send Text Message" href="#send-text-message" description="Send a text message to a Slack channel" />
   <LinkCard title="Wait for Button Click" href="#wait-for-button-click" description="Send a message with buttons and wait for the user to click one" />
 </CardGrid>
@@ -28,6 +29,14 @@ To set up the Slack app:
 4. In **OAuth & Permissions**, click **Install to Workspace** and authorize the app.
 5. In **OAuth & Permissions**, copy the **Bot User OAuth Token**.
 6. Return to SuperPlane. Enter the **Bot Token** and **Signing Secret**, then save.
+
+### Create Factory tasks from Slack mentions
+
+1. Connect Slack and invite the Slack app to the channel.
+2. In the Factory, open **Backlog → Add intake → Slack mentions**. Select the Slack connection and channel.
+3. Mention the app in a channel message or in a reply to an existing report.
+
+SuperPlane creates one task per thread. The task links to the thread and includes the original message when Slack allows access. Anyone who can post in the channel can create a task. Use Backlog automations to reply in Slack.
 
 <a id="on-app-mention"></a>
 
@@ -86,6 +95,27 @@ This trigger automatically sets up a Slack event subscription when configured. T
   },
   "timestamp": "2026-01-19T12:00:00Z",
   "type": "slack.app.mention"
+}
+```
+
+<a id="prepare-slack-mention"></a>
+
+## Prepare Slack Mention
+
+**Component key:** `slack.prepareMention`
+
+Get the original message and link for a Slack mention.
+
+### Example Output
+
+```json
+{
+  "data": {
+    "description": "Build time is wrong in the dashboard.",
+    "threadUrl": "https://example.slack.com/archives/C42/p1700000000000001",
+    "title": "Build time is wrong"
+  },
+  "type": "slack.mention.prepared"
 }
 ```
 

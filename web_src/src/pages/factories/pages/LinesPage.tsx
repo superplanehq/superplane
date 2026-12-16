@@ -93,6 +93,7 @@ import { IntakeWebhookFailureNotice } from "./IntakeWebhookFailureNotice";
 import { WebhookFailuresNotice } from "./WebhookFailuresNotice";
 import { useIntakeWebhookRetry } from "./useIntakeWebhookRetry";
 import { webhookSetupInProgress } from "@/lib/webhookSetup";
+import { SlackIntakeSetupDialog } from "./SlackIntakeSetupDialog";
 import { WebhookIntakeSetupDialog } from "./WebhookIntakeSetupDialog";
 import { NextStepsPanel, WorkspaceNextStepsHeaderBadge } from "./NextStepsPanel";
 import { useWorkspaceNextStepDeferral } from "./workspaceNextStepDeferral";
@@ -466,6 +467,7 @@ export function LinesPage() {
   );
   const [addIntakeOpen, setAddIntakeOpen] = useState(false);
   const [scheduledIntakeOpen, setScheduledIntakeOpen] = useState(false);
+  const [slackIntakeOpen, setSlackIntakeOpen] = useState(false);
   const [webhookIntakeOpen, setWebhookIntakeOpen] = useState(false);
   const [ownerIntakeTemplate, setOwnerIntakeTemplate] = useState<AddIntakeTemplate>();
   const [addPRFeedbackOpen, setAddPRFeedbackOpen] = useState(false);
@@ -704,6 +706,10 @@ export function LinesPage() {
       }
       return;
     }
+    if (template.id === "slack-mentions") {
+      setSlackIntakeOpen(true);
+      return;
+    }
     if (template.id === "webhook") {
       setWebhookIntakeOpen(true);
       return;
@@ -828,6 +834,13 @@ export function LinesPage() {
             setScheduledIntakeOpen(false);
             navigate(factoryColumnAutomationViewPath(organizationId, routeSegment, canvasId));
           }}
+        />
+      ) : null}
+      {slackIntakeOpen ? (
+        <SlackIntakeSetupDialog
+          organizationId={organizationId}
+          factoryId={factoryId}
+          onClose={() => setSlackIntakeOpen(false)}
         />
       ) : null}
       {webhookIntakeOpen ? (
