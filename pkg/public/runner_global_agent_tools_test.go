@@ -102,6 +102,7 @@ func TestRunnerArtifactsByKey(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
 	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	startArtifactTestExecution(t, ctx)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
 
