@@ -16,6 +16,7 @@ const intakeEvents: Record<LineIntakeSourceId, string> = {
   "pagerduty-incidents": "Incident",
   datadog: "Error Tracking alert",
   "linear-issues": "Issue created",
+  "slack-mentions": "App mentioned",
   webhook: webhook.event,
 };
 

@@ -158,6 +158,9 @@ func (t *OnAppMention) validateChannel(ctx core.TriggerContext, config OnAppMent
 	if err != nil {
 		return nil, fmt.Errorf("channel validation failed: %w", err)
 	}
+	if channelInfo == nil {
+		return nil, fmt.Errorf("Slack did not return the selected channel")
+	}
 
 	return &ChannelMetadata{
 		ID:   channelInfo.ID,
@@ -184,8 +187,11 @@ func (t *OnAppMention) OnIntegrationMessage(ctx core.IntegrationMessageContext) 
 		return fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
-	message := ctx.Message.(map[string]any)
-	channel := message["channel"].(string)
+	message, _ := ctx.Message.(map[string]any)
+	channel, _ := message["channel"].(string)
+	if channel == "" {
+		return nil
+	}
 
 	//
 	// If channel configuration is set and does not match the message channel, ignore the message.

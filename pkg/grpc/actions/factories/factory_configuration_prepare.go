@@ -516,6 +516,8 @@ func configurationIntakeProvider(source string) string {
 		return intakeDatadogAppName
 	case models.FactoryIntakeSourceLinearIssues:
 		return intakeLinearAppName
+	case models.FactoryIntakeSourceSlackMentions:
+		return intakeSlackAppName
 	default:
 		return ""
 	}
@@ -532,6 +534,8 @@ func configurationIntakeBinding(binding factoryConfigurationBinding, integration
 		configuration["service"] = binding.ResourceID
 	case models.FactoryIntakeSourceSentryExceptions:
 		applySentryProjectConfiguration(configuration, sentryProjectIDsFromResource(binding.ResourceID))
+	case models.FactoryIntakeSourceSlackMentions:
+		configuration["channel"] = binding.ResourceID
 	case models.FactoryIntakeSourceLinearIssues:
 		configuration = linearBindingConfiguration(binding.TeamID, linearProjectIDsFromResource(binding.ResourceID))
 	}
