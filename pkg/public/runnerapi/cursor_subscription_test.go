@@ -55,7 +55,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	firstKey, secondKey := "test-cursor-credential-first", "test-cursor-credential-second"
 	first := readyCursorConnection(t, db, r, r.User, firstKey)
 	readyCursorConnection(t, db, r, second.ID, secondKey)
-	factory, err := models.CreateFactory(db, org, support.RandomName("pilot"), "", "")
+	factory, err := models.CreateFactory(db, org, support.RandomName("cursor"), "", "")
 	require.NoError(t, err)
 	initialRunner, registration, fleet := createRegistrationFixture(t)
 	signer := jwt.NewSigner("cursor-runner-test")
@@ -99,7 +99,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 			})},
 	}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
-	t.Setenv("SUPERPLANE_CURSOR_PILOT", `{"factory_id":"`+factory.ID.String()+`","fleet_id":"`+fleet.ID.String()+`","runner_version":"`+fleet.RunnerVersion+`","canvas_versions":["`+canvas.LiveVersionID.String()+`"]}`)
+	t.Setenv("SUPERPLANE_CURSOR_RUNNER_ENROLLMENT", `{"factory_id":"`+factory.ID.String()+`","fleet_id":"`+fleet.ID.String()+`","runner_version":"`+fleet.RunnerVersion+`","canvas_versions":["`+canvas.LiveVersionID.String()+`"]}`)
 	_, err = r.Registry.GetAction(models.CursorRunnerComponent)
 	require.Error(t, err)
 	_, err = grpc.NewActionService(r.Registry).DescribeAction(t.Context(), &actionspb.DescribeActionRequest{Name: models.CursorRunnerComponent})
@@ -109,7 +109,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 			Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.CursorRunnerComponent}}}}, nil)
 	require.Error(t, err)
 	require.ErrorContains(t, errors.Unwrap(err), models.CursorRunnerComponent)
-	line, err := factory.CreateLine(db, "pilot", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: "start"}})
+	line, err := factory.CreateLine(db, "Cursor", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: "start"}})
 	require.NoError(t, err)
 	executor := workers.NewNodeExecutor(r.Encryptor, r.Registry, nil, "http://app.test", "", "", r.AuthService)
 
@@ -134,7 +134,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		}
 		require.NoError(t, order.ReplaceAssignees(db, owners))
 		event := support.EmitCanvasEventForNodeWithData(t, canvas.ID, "start", "default", nil, map[string]any{
-			"type": "github.pullRequest", "data": map[string]any{"repository": map[string]any{"full_name": "acme/pilot"},
+			"type": "github.pullRequest", "data": map[string]any{"repository": map[string]any{"full_name": "acme/cursor-checkout"},
 				"pull_request": map[string]any{"number": 42, "head": map[string]any{"sha": "fixture-reviewed-sha"}}},
 		})
 		require.NoError(t, db.Model(event).Update("run_id", runID).Error)
@@ -256,7 +256,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	mergeExecution, err := finished.FindExecution(db)
 	require.NoError(t, err)
 	pr := models.FactoryPullRequest{ID: uuid.New(), OrganizationID: org, FactoryID: factory.ID, WorkOrderID: mergeOrder.ID,
-		Provider: models.ProviderGitHub, Repository: "acme/pilot", Number: 42, URL: "https://github.com/acme/pilot/pull/42", State: models.FactoryPullRequestStateOpen}
+		Provider: models.ProviderGitHub, Repository: "acme/cursor-checkout", Number: 42, URL: "https://github.com/acme/cursor-checkout/pull/42", State: models.FactoryPullRequestStateOpen}
 	require.NoError(t, db.Create(&pr).Error)
 	_, err = pr.CreateActivity(db, models.FactoryPullRequestActivityParams{RunID: mergeExecution.RunID, Title: "Merge confidence", Access: models.FactoryPullRequestAccessConcurrent})
 	require.NoError(t, err)
@@ -333,7 +333,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	response = request(admitted.ID, firstToken)
 	require.Equal(t, http.StatusOK, response.Code)
 	require.True(t, response.Body.String() == firstKey, "an admitted task may drain under its original owner")
-	orderForDeniedDispatch, err := factory.CreateWorkOrder(db, "Denied pilot dispatch", "", &r.User, []uuid.UUID{r.User}, nil)
+	orderForDeniedDispatch, err := factory.CreateWorkOrder(db, "Denied Cursor dispatch", "", &r.User, []uuid.UUID{r.User}, nil)
 	require.NoError(t, err)
 	_, err = factoryactions.DispatchWorkOrder(authentication.SetUserIdInMetadata(t.Context(), r.User.String()), org.String(), &factoriespb.DispatchWorkOrderRequest{
 		FactoryId: factory.ID.String(), OrderId: orderForDeniedDispatch.ID.String(), LineName: line.Name,

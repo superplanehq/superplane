@@ -73,7 +73,7 @@ func PrepareOutputs(tx *gorm.DB, execution *models.CanvasNodeExecution) (payload
 	}
 	activity, err := models.FindPullRequestActivityByRunID(tx, run.ID)
 	if component == models.CursorRunnerComponent && errors.Is(err, models.ErrFactoryPullRequestActivityNotFound) {
-		// A task-bound pilot step can report checks without a pull request.
+		// A task-bound Cursor step can report checks without a pull request.
 		return payloadType, nil, nil
 	}
 	if err != nil {

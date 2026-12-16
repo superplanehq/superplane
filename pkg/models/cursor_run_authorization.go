@@ -16,7 +16,7 @@ import (
 
 const CursorRunnerComponent = "runnerCursor"
 
-var ErrCursorRunIneligible = newSubscriptionAdmissionError("Cursor requires an eligible task and a disposable pilot runner")
+var ErrCursorRunIneligible = newSubscriptionAdmissionError("Cursor requires an eligible task and an enrolled disposable runner")
 var ErrCursorRunConnection = newSubscriptionAdmissionError("The assigned member's Cursor connection is no longer available")
 
 // CursorRunAuthorization binds one task to its assignee and connection version.
@@ -32,29 +32,29 @@ type CursorRunAuthorization struct {
 	RunnerVersion     string
 }
 
-type cursorPilot struct {
+type cursorRunnerEnrollment struct {
 	FactoryID      uuid.UUID   `json:"factory_id"`
 	FleetID        uuid.UUID   `json:"fleet_id"`
 	RunnerVersion  string      `json:"runner_version"`
 	CanvasVersions []uuid.UUID `json:"canvas_versions"`
 }
 
-func loadCursorPilot() cursorPilot {
-	var pilot cursorPilot
-	if json.Unmarshal([]byte(os.Getenv("SUPERPLANE_CURSOR_PILOT")), &pilot) != nil {
-		return cursorPilot{}
+func loadCursorRunnerEnrollment() cursorRunnerEnrollment {
+	var enrollment cursorRunnerEnrollment
+	if json.Unmarshal([]byte(os.Getenv("SUPERPLANE_CURSOR_RUNNER_ENROLLMENT")), &enrollment) != nil {
+		return cursorRunnerEnrollment{}
 	}
-	return pilot
+	return enrollment
 }
 
 // AuthorizeCursorDispatch binds the attempt before the worker creates its task.
 // The caller holds the execution transaction.
 func AuthorizeCursorDispatch(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution, requested string) (*CursorRunAuthorization, error) {
-	pilot := loadCursorPilot()
-	if pilot.FleetID == uuid.Nil || pilot.FactoryID == uuid.Nil || pilot.RunnerVersion == "" {
+	enrollment := loadCursorRunnerEnrollment()
+	if enrollment.FleetID == uuid.Nil || enrollment.FactoryID == uuid.Nil || enrollment.RunnerVersion == "" {
 		return nil, ErrCursorRunIneligible
 	}
-	order, err := pilot.workOrder(tx, organizationID, execution)
+	order, err := enrollment.workOrder(tx, organizationID, execution)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func AuthorizeCursorDispatch(tx *gorm.DB, organizationID uuid.UUID, execution *C
 	return &CursorRunAuthorization{
 		ExecutionID: execution.ID, WorkOrderID: order.ID, FactoryID: factory.ID,
 		OwnerID: connection.OwnerUserID, AssignedAt: assignedAt, ConnectionID: connection.ID,
-		CredentialVersion: sha256.Sum256(connection.CredentialCiphertext), Model: model, RunnerVersion: pilot.RunnerVersion,
+		CredentialVersion: sha256.Sum256(connection.CredentialCiphertext), Model: model, RunnerVersion: enrollment.RunnerVersion,
 	}, nil
 }
 
@@ -86,8 +86,8 @@ func (o *FactoryWorkOrder) ValidateCursorLineStep(tx *gorm.DB, version *CanvasVe
 	if !slices.ContainsFunc(version.Nodes, func(node Node) bool { return node.ComponentName() == CursorRunnerComponent }) {
 		return nil
 	}
-	pilot := loadCursorPilot()
-	if !pilot.includes(o.FactoryID, version.ID) || pilot.FleetID == uuid.Nil || pilot.RunnerVersion == "" {
+	enrollment := loadCursorRunnerEnrollment()
+	if !enrollment.includes(o.FactoryID, version.ID) || enrollment.FleetID == uuid.Nil || enrollment.RunnerVersion == "" {
 		return ErrCursorRunIneligible
 	}
 	connection, _, err := cursorAssignedConnection(tx, o, nil, true)
@@ -116,23 +116,23 @@ func (o *FactoryWorkOrder) ValidateCursorLineStep(tx *gorm.DB, version *CanvasVe
 	return nil
 }
 
-func (p cursorPilot) includes(factoryID, versionID uuid.UUID) bool {
-	return p.FactoryID != uuid.Nil && p.FactoryID == factoryID && slices.Contains(p.CanvasVersions, versionID)
+func (enrollment cursorRunnerEnrollment) includes(factoryID, versionID uuid.UUID) bool {
+	return enrollment.FactoryID != uuid.Nil && enrollment.FactoryID == factoryID && slices.Contains(enrollment.CanvasVersions, versionID)
 }
 
-func IsCursorPilotVersion(factoryID, versionID uuid.UUID) bool {
-	return loadCursorPilot().includes(factoryID, versionID)
+func IsCursorCanvasVersionEnrolled(factoryID, versionID uuid.UUID) bool {
+	return loadCursorRunnerEnrollment().includes(factoryID, versionID)
 }
 
-func IsCursorPilotFactory(factoryID uuid.UUID) bool {
-	return factoryID != uuid.Nil && loadCursorPilot().FactoryID == factoryID
+func IsCursorWorkspaceEnrolled(factoryID uuid.UUID) bool {
+	return factoryID != uuid.Nil && loadCursorRunnerEnrollment().FactoryID == factoryID
 }
 
 func (a *CursorRunAuthorization) CheckFleet(fleet *RunnerFleet) error {
-	pilot := loadCursorPilot()
-	if pilot.FactoryID != a.FactoryID || pilot.FleetID != fleet.ID || !fleet.Enabled ||
+	enrollment := loadCursorRunnerEnrollment()
+	if enrollment.FactoryID != a.FactoryID || enrollment.FleetID != fleet.ID || !fleet.Enabled ||
 		fleet.ScopeType != RunnerFleetScopeInstallation || fleet.ScopeID != nil ||
-		a.RunnerVersion == "" || a.RunnerVersion != pilot.RunnerVersion || fleet.RunnerVersion != a.RunnerVersion {
+		a.RunnerVersion == "" || a.RunnerVersion != enrollment.RunnerVersion || fleet.RunnerVersion != a.RunnerVersion {
 		return ErrCursorRunIneligible
 	}
 	return nil
@@ -195,7 +195,7 @@ func (t *RunnerTask) cursorConnection(tx *gorm.DB, runner *Runner) (*CursorConne
 	if component, err := execution.ComponentName(tx); err != nil || component != CursorRunnerComponent {
 		return nil, ErrCursorRunIneligible
 	}
-	order, err := loadCursorPilot().workOrder(tx, t.OrganizationID, execution)
+	order, err := loadCursorRunnerEnrollment().workOrder(tx, t.OrganizationID, execution)
 	if err != nil {
 		return nil, err
 	}
@@ -224,22 +224,22 @@ func (t *RunnerTask) cursorConnection(tx *gorm.DB, runner *Runner) (*CursorConne
 	return connection, nil
 }
 
-func (p cursorPilot) workOrder(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution) (*FactoryWorkOrder, error) {
-	if p.FactoryID == uuid.Nil || execution.State != CanvasNodeExecutionStateStarted {
+func (enrollment cursorRunnerEnrollment) workOrder(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution) (*FactoryWorkOrder, error) {
+	if enrollment.FactoryID == uuid.Nil || execution.State != CanvasNodeExecutionStateStarted {
 		return nil, ErrCursorRunIneligible
 	}
 	canvas, err := FindCanvasInTransaction(tx, organizationID, execution.WorkflowID)
 	if err != nil {
 		return nil, err
 	}
-	if canvas.FactoryID == nil || *canvas.FactoryID != p.FactoryID {
+	if canvas.FactoryID == nil || *canvas.FactoryID != enrollment.FactoryID {
 		return nil, ErrCursorRunIneligible
 	}
 	run, err := FindCanvasRunInTransaction(tx, canvas.ID, execution.RunID)
 	if err != nil {
 		return nil, err
 	}
-	if run.State == CanvasRunStateFinished || run.State == CanvasRunStateCancelling || !p.includes(*canvas.FactoryID, run.VersionID) {
+	if run.State == CanvasRunStateFinished || run.State == CanvasRunStateCancelling || !enrollment.includes(*canvas.FactoryID, run.VersionID) {
 		return nil, ErrCursorRunIneligible
 	}
 	version, err := FindCanvasVersionInTransaction(tx, canvas.ID, run.VersionID)
@@ -251,12 +251,12 @@ func (p cursorPilot) workOrder(tx *gorm.DB, organizationID uuid.UUID, execution 
 	}) || (execution.FrozenComponentName() != "" && execution.FrozenComponentName() != CursorRunnerComponent) {
 		return nil, ErrCursorRunIneligible
 	}
-	order, err := FindSubscriptionWorkOrderForRun(tx, organizationID, p.FactoryID, run.ID)
+	order, err := FindSubscriptionWorkOrderForRun(tx, organizationID, enrollment.FactoryID, run.ID)
 	if err != nil {
 		return nil, err
 	}
 	// Creator links and taskless automation owners cannot authorize Cursor.
-	linked, err := subscriptionExecutionWorkOrdersForRun(tx, organizationID, p.FactoryID, run.ID)
+	linked, err := subscriptionExecutionWorkOrdersForRun(tx, organizationID, enrollment.FactoryID, run.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -126,7 +126,7 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 			return lineRunnerModelCatalog{}, err
 		}
 		for _, node := range []models.Node(version.Nodes) {
-			if node.ComponentName() == models.CursorRunnerComponent && !models.IsCursorPilotVersion(factory.ID, version.ID) {
+			if node.ComponentName() == models.CursorRunnerComponent && !models.IsCursorCanvasVersionEnrolled(factory.ID, version.ID) {
 				continue
 			}
 			if lineRunnerNodeUsesHostedFunding(node) {
