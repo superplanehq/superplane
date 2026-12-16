@@ -99,7 +99,6 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 			})},
 	}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
-	t.Setenv("SUPERPLANE_CURSOR_RUNNER_ENROLLMENT", `{"factory_id":"`+factory.ID.String()+`","fleet_id":"`+fleet.ID.String()+`","runner_version":"`+fleet.RunnerVersion+`","canvas_versions":["`+canvas.LiveVersionID.String()+`"]}`)
 	_, err = r.Registry.GetAction(models.CursorRunnerComponent)
 	require.Error(t, err)
 	_, err = grpc.NewActionService(r.Registry).DescribeAction(t.Context(), &actionspb.DescribeActionRequest{Name: models.CursorRunnerComponent})
@@ -151,6 +150,13 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	newTask := func(owner uuid.UUID) (*models.FactoryWorkOrder, *models.RunnerTask) {
 		t.Helper()
 		order, execution := newExecution([]uuid.UUID{owner}, true)
+		catalog, err := factoryactions.ListFactoryLineRunnerModels(
+			authentication.SetUserIdInMetadata(t.Context(), r.User.String()), org.String(),
+			&factoriespb.ListFactoryLineRunnerModelsRequest{FactoryId: factory.ID.String(), LineName: line.Name, OrderId: order.ID.String()},
+		)
+		require.NoError(t, err)
+		require.Len(t, catalog.Models, 1)
+		require.Equal(t, "native-model", catalog.Models[0].Id)
 		id, err := models.FindLatestNodeExecutionKVValueInTransaction(db, execution.ID, "task_id")
 		if err != nil {
 			updated, _ := models.FindNodeExecutionInTransaction(db, execution.WorkflowID, execution.ID)

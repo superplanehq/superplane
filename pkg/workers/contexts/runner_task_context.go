@@ -79,10 +79,14 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 		if err := fleet.RequireAdmission(tx); err != nil {
 			return err
 		}
-		if c.cursorAuthorization != nil {
-			if err := c.cursorAuthorization.CheckFleet(fleet); err != nil {
+		cursorAuthorization := c.cursorAuthorization
+		if cursorAuthorization != nil {
+			if err := fleet.RequireCursorSupport(); err != nil {
 				return err
 			}
+			authorization := *cursorAuthorization
+			authorization.RunnerVersion = fleet.RunnerVersion
+			cursorAuthorization = &authorization
 		}
 		if err := fleet.RequireComputeCredit(tx, c.organizationID); err != nil {
 			return err
@@ -104,7 +108,7 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 			Backend:             models.RunnerTaskBackendIntegrated,
 			State:               models.RunnerTaskStatePending,
 			PayloadCiphertext:   encrypted,
-			CursorAuthorization: datatypes.NewJSONType(c.cursorAuthorization),
+			CursorAuthorization: datatypes.NewJSONType(cursorAuthorization),
 			QueuedAt:            now,
 			CreatedAt:           now,
 			UpdatedAt:           now,

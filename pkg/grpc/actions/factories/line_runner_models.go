@@ -39,7 +39,13 @@ func ListFactoryLineRunnerModels(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to resolve model owner")
 	}
-	catalog, err := loadLineRunnerModelCatalog(db, factory, req.GetLineName(), ownerID)
+	owners := lineRunnerModelOwners{subscription: ownerID}
+	if req.GetOrderId() != "" {
+		if order, err := factory.FindWorkOrderByRef(db, req.GetOrderId()); err == nil {
+			owners.cursor = subscriptionOrderOwnerID(db, order)
+		}
+	}
+	catalog, err := loadLineRunnerModelCatalog(db, factory, req.GetLineName(), owners)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list line runner models")
 	}
@@ -91,7 +97,11 @@ func listLineRunnerModels(tx *gorm.DB, orgID, factoryID uuid.UUID, lineName stri
 	if err != nil {
 		return nil, false, err
 	}
-	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, ownerIDs...)
+	var owners lineRunnerModelOwners
+	if len(ownerIDs) == 1 {
+		owners = lineRunnerModelOwners{subscription: ownerIDs[0], cursor: ownerIDs[0]}
+	}
+	catalog, err := loadLineRunnerModelCatalog(tx, factory, lineName, owners)
 	return catalog.ids(), catalog.usesHostedFunding, err
 }
 
@@ -105,7 +115,12 @@ func (c lineRunnerModelCatalog) ids() []string {
 	return slices.Sorted(maps.Keys(c.names))
 }
 
-func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName string, ownerIDs ...uuid.UUID) (lineRunnerModelCatalog, error) {
+type lineRunnerModelOwners struct {
+	subscription uuid.UUID
+	cursor       uuid.UUID
+}
+
+func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName string, owners lineRunnerModelOwners) (lineRunnerModelCatalog, error) {
 	lineName = strings.TrimSpace(lineName)
 	if lineName == "" {
 		return lineRunnerModelCatalog{}, invalidArgument("line_name is required")
@@ -126,13 +141,10 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 			return lineRunnerModelCatalog{}, err
 		}
 		for _, node := range []models.Node(version.Nodes) {
-			if node.ComponentName() == models.CursorRunnerComponent && !models.IsCursorCanvasVersionEnrolled(factory.ID, version.ID) {
-				continue
-			}
 			if lineRunnerNodeUsesHostedFunding(node) {
 				catalog.usesHostedFunding = true
 			}
-			ids, names, err := lineRunnerModelsForNode(tx, factory.OrganizationID, factory.ID, node, ownerIDs...)
+			ids, names, err := lineRunnerModelsForNode(tx, factory, node, owners)
 			if err != nil {
 				return lineRunnerModelCatalog{}, err
 			}
@@ -159,16 +171,13 @@ func lineRunnerNodeUsesHostedFunding(node models.Node) bool {
 	return runnerFundingSource(node.Configuration) == models.UsageFundingSourceHosted
 }
 
-func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node models.Node, ownerIDs ...uuid.UUID) ([]string, map[string]string, error) {
+func lineRunnerModelsForNode(tx *gorm.DB, factory *models.Factory, node models.Node, owners lineRunnerModelOwners) ([]string, map[string]string, error) {
+	orgID, factoryID := factory.OrganizationID, factory.ID
 	if node.ComponentName() == models.CursorRunnerComponent {
-		if len(ownerIDs) != 1 || ownerIDs[0] == uuid.Nil {
+		if owners.cursor == uuid.Nil {
 			return nil, nil, nil
 		}
-		factory, err := models.FindFactory(tx, orgID, factoryID)
-		if err != nil {
-			return nil, nil, err
-		}
-		selection, err := models.SelectableCursorModels(tx, orgID, factory, ownerIDs[0], "")
+		selection, err := models.SelectableCursorModels(tx, orgID, factory, owners.cursor, "")
 		if errors.Is(err, models.ErrCursorMemberIneligible) {
 			return nil, nil, nil
 		}
@@ -185,10 +194,10 @@ func lineRunnerModelsForNode(tx *gorm.DB, orgID, factoryID uuid.UUID, node model
 	}
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
 	if provider := models.SubscriptionProviderForRunner(node.ComponentName()); provider != "" && credentials["source"] == "subscription" {
-		if len(ownerIDs) != 1 {
+		if owners.subscription == uuid.Nil {
 			return nil, nil, nil
 		}
-		return models.FactorySubscriptionModelCatalog(tx, provider, orgID, factoryID, ownerIDs[0])
+		return models.FactorySubscriptionModelCatalog(tx, provider, orgID, factoryID, owners.subscription)
 	}
 	if node.ComponentName() == models.SuperPlaneRunnerComponent {
 		ids, err := hostedSelectableLineRunnerModels(tx, orgID, factoryID)

@@ -10,8 +10,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/internal/cursor"
 )
 
-// Cursor canvases are seeded by an operator. Public registry lookups (including
-// canvas create and publish) must never resolve this action.
+// Public registry lookups, including canvas create and publish, must never
+// resolve the internal Cursor action.
 func workerAction(reg *registry.Registry, name string) (core.Action, error) {
 	if name == models.CursorRunnerComponent {
 		return registry.NewPanicableAction(&cursor.RunCursor{}), nil

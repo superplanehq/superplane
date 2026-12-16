@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 // Cursor file tools use this tree instead of the runner's host filesystem.
-// Shell steps still run separately as trusted instructions from the enrolled canvas.
+// Shell steps still run separately as trusted instructions from the canvas.
 function checkoutFS(root, { FileNotFoundError, WriteFailedError, InvalidGrepPatternError }) {
   root = fs.realpathSync(root);
   const privateNames = new Set([".git", ".superplane"]);

@@ -442,7 +442,7 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err != nil {
 		return nil, err
 	}
-	if err := order.ValidateCursorLineStep(tx, liveVersion, l.Model); err != nil {
+	if err := order.validateCursorModelsForNodes(tx, liveVersion.Nodes, l.Model); err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
 

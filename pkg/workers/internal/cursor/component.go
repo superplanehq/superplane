@@ -20,7 +20,7 @@ var runScript string
 //go:embed checkout_fs.js
 var checkoutFS string
 
-// RunCursor is available only to workers processing seeded factory canvases.
+// RunCursor is an internal worker action for factory tasks.
 type RunCursor struct{}
 
 type runSpec struct {
@@ -38,7 +38,7 @@ func (*RunCursor) Label() string { return "Run Cursor" }
 func (*RunCursor) Icon() string  { return "code" }
 func (*RunCursor) Color() string { return "#171717" }
 func (*RunCursor) Description() string {
-	return "Runs Cursor in the task checkout on an enrolled runner"
+	return "Runs Cursor in the task checkout"
 }
 func (c *RunCursor) Documentation() string       { return c.Description() }
 func (*RunCursor) ExampleOutput() map[string]any { return map[string]any{"type": FinishedEventType} }
