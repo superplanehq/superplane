@@ -92,9 +92,11 @@ type workspaceInitWizard struct {
 	busy          bool
 	message       string
 
-	preview   workspaceSetupPreview
-	confirmed bool
-	err       error
+	preview     workspaceSetupPreview
+	session     *SetupSession
+	openBrowser bool
+	confirmed   bool
+	err         error
 }
 
 type initRepositoriesMsg struct {
@@ -119,20 +121,32 @@ type initPreviewMsg struct {
 	err     error
 }
 
-func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest) (workspaceSetupPreview, error) {
+func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, session *SetupSession) (workspaceSetupPreview, error) {
 	wizardCtx, cancel := context.WithCancel(ctx.Context)
 	defer cancel()
 	ctx.Context = wizardCtx
 
 	model := &workspaceInitWizard{
-		ctx: ctx, request: *request, remotes: localGitHubRepositories(wizardCtx),
+		ctx: ctx, request: *request, session: session, remotes: localGitHubRepositories(wizardCtx),
 		refreshing: true, generation: 1,
 	}
 	model.pickers[chooseRepository].remote = true
-	program := tea.NewProgram(model, tea.WithContext(wizardCtx),
-		tea.WithInput(ctx.Cmd.InOrStdin()), tea.WithOutput(ctx.Cmd.ErrOrStderr()))
-	if _, err := program.Run(); err != nil {
-		return workspaceSetupPreview{}, err
+	for {
+		program := tea.NewProgram(model, tea.WithContext(wizardCtx),
+			tea.WithInput(ctx.Cmd.InOrStdin()), tea.WithOutput(ctx.Cmd.ErrOrStderr()))
+		if _, err := program.Run(); err != nil {
+			return workspaceSetupPreview{}, err
+		}
+		if !model.openBrowser {
+			break
+		}
+		verified, err := session.Open(model.request.GetRepository())
+		if err != nil {
+			return workspaceSetupPreview{}, err
+		}
+		model.request.SetRepository(verified)
+		model.openBrowser, session.billingRequired = false, false
+		model.searching = false
 	}
 	if model.err != nil || !model.confirmed {
 		return workspaceSetupPreview{}, model.err
@@ -141,6 +155,10 @@ func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.Fac
 }
 
 func (m *workspaceInitWizard) Init() tea.Cmd {
+	if m.session != nil && m.request.GetRepository() != "" {
+		m.loaded, m.refreshing = true, false
+		return m.showTemplates()
+	}
 	return m.fetchRepositories(m.generation, "", "")
 }
 
@@ -282,6 +300,10 @@ func (m *workspaceInitWizard) updateRepositories(message initRepositoriesMsg) te
 		choices = m.appendRepositoryChoice(choices, repository)
 	}
 	if len(choices) == 0 && m.appliedSearch == "" {
+		if m.session != nil {
+			m.openBrowser = true
+			return tea.Quit
+		}
 		return m.fail(fmt.Errorf("no GitHub repositories are available. Grant repository access in SuperPlane and try again"))
 	}
 	if picker.highlight == "" {
@@ -383,7 +405,7 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 			m.pickers[m.step].query = ""
 			return m.syncSearch()
 		}
-		if m.step == chooseRepository {
+		if m.step == chooseRepository || (m.step == chooseTemplate && m.pickers[chooseRepository].choices == nil) {
 			return tea.Quit
 		}
 	}
@@ -392,6 +414,9 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	switch key.String() {
 	case "esc", "left", "shift+tab":
+		if m.step == chooseTemplate && m.pickers[chooseRepository].choices == nil {
+			return nil
+		}
 		if m.step > chooseRepository {
 			m.step--
 			m.searching, m.message = false, ""
@@ -402,7 +427,7 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 				m.confirmed = true
 				return tea.Quit
 			}
-			if key.String() == "tab" {
+			if key.String() == "tab" && m.pickers[chooseRepository].choices != nil {
 				m.step = chooseRepository
 			}
 			return nil
@@ -437,6 +462,12 @@ func (m *workspaceInitWizard) handlePickerKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "/":
 		m.searching = true
+	case "g":
+		if m.step == chooseRepository && m.session != nil {
+			m.request.SetRepository("")
+			m.openBrowser = true
+			return tea.Quit
+		}
 	case "r":
 		if m.step == chooseRepository && !m.refreshing {
 			return m.reloadRepositories(m.appliedSearch)
@@ -484,6 +515,10 @@ func (m *workspaceInitWizard) selectChoice() tea.Cmd {
 		return m.prepareWorkspace()
 	}
 	m.request.SetRepository(choice.value)
+	if m.session != nil && m.session.billingRequired {
+		m.openBrowser = true
+		return tea.Quit
+	}
 	return m.showTemplates()
 }
 
@@ -597,6 +632,9 @@ func (m *workspaceInitWizard) renderPicker(out *strings.Builder) {
 		} else if len(choices) == 0 {
 			hints = "/ Search    R Refresh    Esc Cancel"
 		}
+	}
+	if m.step == chooseRepository && m.session != nil {
+		hints += "\nG Grant repository access"
 	}
 	if m.searching {
 		hints = "Type to search    ↑↓ Select    Enter Continue    Esc Clear search"
