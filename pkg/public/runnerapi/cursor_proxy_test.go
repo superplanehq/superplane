@@ -32,6 +32,9 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	id := uuid.New()
 	jwt := "fixture." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix()))) + ".fixture"
 	opened := make(chan uuid.UUID, 1)
+	checkingModel := make(chan struct{})
+	allowModelCheck := make(chan struct{})
+	var pauseCatalog atomic.Bool
 	var forwarded atomic.Int32
 	provider := cursorTransport(func(r *http.Request) (*http.Response, error) {
 		response := &http.Response{StatusCode: 200, Header: http.Header{"Set-Cookie": {jwt}}, Body: http.NoBody}
@@ -39,6 +42,14 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		case cursor.Exchange:
 			response.Body = io.NopCloser(strings.NewReader(`{"accessToken":"` + jwt + `"}`))
 		case cursor.Catalog:
+			if pauseCatalog.Swap(false) {
+				close(checkingModel)
+				select {
+				case <-allowModelCheck:
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			}
 			response.Body = io.NopCloser(strings.NewReader(`{"items":[{"id":"other"},{"id":"native-model"}]}`))
 		case cursor.Stream:
 			b, _ := io.ReadAll(r.Body)
@@ -62,7 +73,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	server.cursorProvider.Transport = provider
 	replica.cursorProvider.Transport = provider
 	send := func(s *Server, path, token string, body []byte) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(cursor.Method(path), api.CursorSubscriptionPath+path, bytes.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), cursor.Method(path), api.CursorSubscriptionPath+path, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", map[string]string{cursor.Stream: "application/connect+proto", cursor.Bidi: "application/proto", cursor.Exchange: "application/json"}[path])
 		out := httptest.NewRecorder()
@@ -88,7 +99,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		t.Fatal("stream did not open")
 	}
 	require.NotEqual(t, id, upstream)
-	msg := func(model string, seq byte) []byte {
+	msg := func(id uuid.UUID, model string, seq byte) []byte {
 		field := func(n protowire.Number, b []byte) []byte {
 			return protowire.AppendBytes(protowire.AppendTag(nil, n, 2), b)
 		}
@@ -103,21 +114,41 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		return data
 	}
 	appendMessage := func(token string, body []byte) int { return send(replica, cursor.Bidi, token, body).Code }
-	require.Equal(t, 403, appendMessage(grant, msg("other", 0)))
-	require.Equal(t, 403, appendMessage(grant, msg("", 1)))
+	require.Equal(t, 403, appendMessage(grant, msg(id, "other", 0)))
+	require.Equal(t, 403, appendMessage(grant, msg(id, "", 1)))
 	require.Zero(t, forwarded.Load())
-	require.Equal(t, 200, appendMessage(grant, msg("native-model", 0)))
-	require.Equal(t, 403, appendMessage(other.CursorSubscriptionToken, msg("", 1)))
-	holdOrder()
-	require.Equal(t, 200, appendMessage(grant, msg("", 1)), "a short task update must not interrupt an authorized stream")
-	require.Equal(t, 403, appendMessage(grant, msg("", 1)))
+
+	pauseCatalog.Store(true)
+	initial := make(chan int, 1)
+	go func() { initial <- send(server, cursor.Bidi, grant, msg(id, "native-model", 0)).Code }()
+	select {
+	case <-checkingModel:
+	case <-time.After(4 * time.Second):
+		t.Fatal("initial append did not reach the model catalog")
+	}
+	continuation := make(chan int, 1)
+	go func() { continuation <- appendMessage(grant, msg(id, "", 1)) }()
+	select {
+	case status := <-continuation:
+		t.Fatalf("continuation returned HTTP %d before the model check finished", status)
+	case <-time.After(100 * time.Millisecond):
+	}
+	require.Zero(t, forwarded.Load())
+	close(allowModelCheck)
+	require.Equal(t, 200, <-initial)
+	require.Equal(t, 200, <-continuation)
+
+	require.Equal(t, 403, appendMessage(other.CursorSubscriptionToken, msg(id, "", 1)))
+	require.Equal(t, 403, appendMessage(grant, msg(id, "", 1)))
+	require.Equal(t, 403, appendMessage(grant, msg(uuid.New(), "", 2)))
 	later := make(chan int, 1)
-	go func() { later <- appendMessage(grant, msg("", 3)) }()
-	require.Equal(t, 200, appendMessage(grant, msg("", 2)))
+	go func() { later <- appendMessage(grant, msg(id, "", 3)) }()
+	holdOrder()
+	require.Equal(t, 200, appendMessage(grant, msg(id, "", 2)), "a short task update must not interrupt an authorized stream")
 	require.Equal(t, 200, <-later)
 	require.EqualValues(t, 4, forwarded.Load())
 	revoke()
-	require.Equal(t, 403, appendMessage(grant, msg("", 4)))
+	require.Equal(t, 403, appendMessage(grant, msg(id, "", 4)))
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):

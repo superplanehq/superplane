@@ -245,7 +245,7 @@ func (g *cursorGrant) appendMessage(ctx context.Context, msg *cursor.Append) ([]
 		if a.StreamID == nil && msg.Sequence == 0 {
 			return errCursorOutOfOrder
 		}
-		if a.StreamID != nil && *a.StreamID == msg.ID && a.NextSequence > 0 && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
+		if a.StreamID != nil && *a.StreamID == msg.ID && msg.Sequence > a.NextSequence && msg.Sequence-a.NextSequence <= 16 {
 			return errCursorOutOfOrder
 		}
 		if err := a.AppendStream(tx, msg.ID, msg.Sequence); err != nil {
