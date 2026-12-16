@@ -38,7 +38,7 @@ func setProcessEnv(cmd *exec.Cmd, name, hostPath string) {
 		return
 	}
 	pair := name + "=" + strings.TrimSpace(hostPath)
-	if len(cmd.Env) > 0 {
+	if cmd.Env != nil {
 		cmd.Env = append(cmd.Env, pair)
 		return
 	}

@@ -519,7 +519,7 @@ func (s *Session) hello() helloMessage {
 		FleetID:       s.config.Registration.FleetID,
 		Version:       s.config.Version,
 		CurrentTaskID: s.currentTask,
-		Capabilities:  []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability, api.ClaudeSubscriptionProxyCapability},
+		Capabilities:  []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability, api.ClaudeSubscriptionProxyCapability, api.RefinementEnvironmentCapability},
 	}
 }
 

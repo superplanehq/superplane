@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,12 +32,24 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 	if max <= 0 {
 		max = 512 * 1024
 	}
-	env, err := processEnvironment(task.Environment)
+	var checkoutVariables []api.EnvironmentVariable
+	variables := task.Environment
+	commands := task.Commands
+	buildEnvironment := processEnvironment
+	if task.IsolateRefinementEnv {
+		buildEnvironment = refinementEnvironment
+		var err error
+		checkoutVariables, variables, err = refinementTaskEnvironment(variables)
+		if err != nil {
+			return 1, "", err
+		}
+	}
+	env, err := buildEnvironment(variables)
 	if err != nil {
 		return 1, "", err
 	}
 	workDir := h.TaskWorkDir
-	if h.ResetTaskHome {
+	if h.ResetTaskHome || task.IsolateRefinementEnv {
 		isolated, err := createIsolatedTaskHome(h.TaskWorkDir, task.ID)
 		if err != nil {
 			return 1, "", err
@@ -53,6 +66,35 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 		defer os.RemoveAll(taskDir)
 		env = withTaskDirEnv(env, taskDir)
 	}
+	if task.IsolateRefinementEnv {
+		checkout := make(models.CommandList, 0, len(commands))
+		commands = make(models.CommandList, 0, len(task.Commands))
+		for _, command := range task.Commands {
+			if command.CheckoutOnly {
+				checkout = append(checkout, command)
+				continue
+			}
+			commands = append(commands, command)
+		}
+		if len(checkout) > 0 {
+			checkoutEnv, err := refinementEnvironment(checkoutVariables)
+			if err != nil {
+				return 1, "", err
+			}
+			checkoutEnv = withHomeEnv(withTaskDirEnv(checkoutEnv, taskDir), workDir)
+			if taskDir != "" {
+				// The checkout helper normally gets this path from agent preparation.
+				if err := os.WriteFile(filepath.Join(taskDir, "task_cwd"), []byte(workDir+"\n"), 0o600); err != nil { // #nosec G703 -- taskDir is the runner's isolated task directory.
+					return 1, "", err
+				}
+			}
+			// Use a separate process so agent steps cannot read the checkout shell's environment.
+			exit, output, err := runHostShellDirectiveList(ctx, max, workDir, directivesFromCommands(checkout), checkoutEnv, live, "")
+			if err != nil || exit != 0 || len(commands) == 0 {
+				return exit, output, err
+			}
+		}
+	}
 	switch api.RunModeForTask(task) {
 	case models.RunModeJavaScript:
 		return runJavaScriptHost(ctx, max, workDir, task, env, live, resultHostPath)
@@ -61,8 +103,8 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 	case models.RunModeBash:
 		return runBashHost(ctx, max, workDir, task, env, live, resultHostPath)
 	}
-	if len(task.Commands) > 0 {
-		return runHostShellDirectiveList(ctx, max, workDir, directivesFromCommands(task.Commands), env, live, resultHostPath)
+	if len(commands) > 0 {
+		return runHostShellDirectiveList(ctx, max, workDir, directivesFromCommands(commands), env, live, resultHostPath)
 	}
 	if len(task.Command) == 0 {
 		return 1, "", errors.New("empty command")
