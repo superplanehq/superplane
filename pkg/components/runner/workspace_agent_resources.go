@@ -865,10 +865,11 @@ func factoryCheckoutCommands(files []TaskFile, skipCheckout bool) []TaskCommand 
 	commands := make([]TaskCommand, 0, 2)
 	if !skipCheckout {
 		commands = append(commands, TaskCommand{
-			Name:    "Checkout",
-			Command: WrapAgentStepCommand("checkout"),
-			Kind:    LiveLogKindBash,
-			Preview: LiveLogText("Checkout"),
+			Name:         "Checkout",
+			Command:      WrapAgentStepCommand("checkout"),
+			Kind:         LiveLogKindBash,
+			Preview:      LiveLogText("Checkout"),
+			CheckoutOnly: true,
 		})
 	}
 	setup := setupCommandsFromFiles(files)

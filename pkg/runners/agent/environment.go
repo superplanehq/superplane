@@ -1,12 +1,44 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/runners/api"
 )
+
+var refinementCredentialName = regexp.MustCompile(`(?i)api[_-]?key|token|secret|password|credential|private[_-]?key`)
+
+func refinementTaskEnvironment(variables []api.EnvironmentVariable) (checkout, agent []api.EnvironmentVariable, err error) {
+	const secretNames = "SUPERPLANE_SECRET_ENV_NAMES"
+	var secrets []string
+	for _, variable := range variables {
+		if variable.Name == secretNames && json.Unmarshal([]byte(variable.Value), &secrets) != nil {
+			return nil, nil, errors.New("invalid refinement secret names")
+		}
+	}
+	for _, variable := range variables {
+		switch variable.Name {
+		case "GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SUPERPLANE_GITHUB_CONTEXT_TOKEN", "BITBUCKET_TOKEN", "BITBUCKET_GIT_USERNAME", "BITBUCKET_EMAIL":
+			checkout = append(checkout, variable)
+		case "OPENAI_API_KEY", "CODEX_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CUSTOM_LLM_API_KEY", tokenFileEnvironment, api.ClaudeSubscriptionProxyEnvironment:
+			agent = append(agent, variable)
+		case "GITHUB_SERVER_URL", "GITHUB_API_URL", "GITHUB_GRAPHQL_URL", "GH_HOST":
+			checkout = append(checkout, variable)
+		default:
+			if variable.Name == secretNames || refinementCredentialName.MatchString(variable.Name) || slices.Contains(secrets, variable.Name) {
+				continue
+			}
+			checkout = append(checkout, variable)
+			agent = append(agent, variable)
+		}
+	}
+	return checkout, agent, nil
+}
 
 const superplaneBaseURLEnvironmentVariable = "SUPERPLANE_BASE_URL"
 
@@ -64,6 +96,21 @@ func processEnvironment(environment []api.EnvironmentVariable) ([]string, error)
 		out = append(out, pair)
 	}
 	return append(out, pairs...), nil
+}
+
+func refinementEnvironment(environment []api.EnvironmentVariable) ([]string, error) {
+	pairs, err := environmentPairs(environment)
+	if err != nil {
+		return nil, err
+	}
+	// Use only runtime settings needed to locate tools and validate TLS.
+	env := []string{}
+	for _, name := range []string{"PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	return append(env, pairs...), nil
 }
 
 func withHomeEnv(env []string, home string) []string {
