@@ -3,18 +3,12 @@ package workspaces
 import (
 	"context"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/pkg/browser"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
@@ -26,10 +20,6 @@ const (
 	chooseTemplate
 	reviewWorkspace
 )
-
-const repositoryAccessChoice = "+"
-
-var workspaceInitBrowserOutput sync.Mutex
 
 type workspaceInitChoice struct {
 	value, title, details string
@@ -45,8 +35,7 @@ func (p *workspaceInitPicker) visible() []workspaceInitChoice {
 	query := strings.ToLower(strings.TrimSpace(p.query))
 	var results []workspaceInitChoice
 	for _, choice := range p.choices {
-		if choice.value == repositoryAccessChoice ||
-			strings.Contains(strings.ToLower(choice.title+" "+choice.details+" "+choice.value), query) {
+		if strings.Contains(strings.ToLower(choice.title+" "+choice.details+" "+choice.value), query) {
 			results = append(results, choice)
 		}
 	}
@@ -60,11 +49,9 @@ func (p *workspaceInitPicker) current(choices []workspaceInitChoice) int {
 }
 
 type workspaceInitWizard struct {
-	ctx         core.CommandContext
-	request     openapi_client.FactoriesWorkspaceSetupRequest
-	remotes     []string
-	saveContext func(baseURL, organizationID, organizationName, token string) error
-	notify      func(string)
+	ctx     core.CommandContext
+	request openapi_client.FactoriesWorkspaceSetupRequest
+	remotes []string
 
 	step      workspaceInitStep
 	pickers   [2]workspaceInitPicker
@@ -73,14 +60,9 @@ type workspaceInitWizard struct {
 	height    int
 	scroll    int
 
-	bootstrap         bool
-	browserAuthorized bool
-	accessURL         string
-	waitingURL        string
-	watchAccess       bool
-	refreshing        bool
-	busy              bool
-	message           string
+	refreshing bool
+	busy       bool
+	message    string
 
 	preview   workspaceSetupPreview
 	confirmed bool
@@ -89,12 +71,6 @@ type workspaceInitWizard struct {
 
 type initRepositoriesMsg struct {
 	repositories *openapi_client.FactoriesListWorkspaceSetupRepositoriesResponse
-	unauthorized bool
-	err          error
-}
-
-type initOrganizationMsg struct {
-	organization *openapi_client.FactoriesSelectWorkspaceSetupRepositoryResponse
 	err          error
 }
 
@@ -108,26 +84,17 @@ type initPreviewMsg struct {
 	err     error
 }
 
-type initBrowserMsg struct{ err error }
-type initAuthURLMsg string
-type initAuthMsg struct {
-	token string
-	err   error
-}
-type initRefreshTick struct{}
-
-func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, saveContext func(string, string, string, string) error) (workspaceSetupPreview, error) {
+func runWorkspaceInitWizard(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest) (workspaceSetupPreview, error) {
 	wizardCtx, cancel := context.WithCancel(ctx.Context)
 	defer cancel()
 	ctx.Context = wizardCtx
 
 	model := &workspaceInitWizard{
 		ctx: ctx, request: *request, remotes: localGitHubRepositories(wizardCtx),
-		saveContext: saveContext, refreshing: true,
+		refreshing: true,
 	}
 	program := tea.NewProgram(model, tea.WithContext(wizardCtx),
 		tea.WithInput(ctx.Cmd.InOrStdin()), tea.WithOutput(ctx.Cmd.ErrOrStderr()))
-	model.notify = func(address string) { program.Send(initAuthURLMsg(address)) }
 	if _, err := program.Run(); err != nil {
 		return workspaceSetupPreview{}, err
 	}
@@ -143,19 +110,15 @@ func (m *workspaceInitWizard) Init() tea.Cmd {
 
 func (m *workspaceInitWizard) fetchRepositories() tea.Msg {
 	repositories, response, err := m.ctx.API.FactoriesAPI.FactoriesListWorkspaceSetupRepositories(m.ctx.Context).Execute()
-	return initRepositoriesMsg{repositories: repositories, unauthorized: response != nil && response.StatusCode == http.StatusUnauthorized, err: err}
+	return initRepositoriesMsg{repositories: repositories, err: workspaceSetupError(response, err)}
 }
 
 func (m *workspaceInitWizard) prepareWorkspace() tea.Cmd {
 	request := m.request
 	return func() tea.Msg {
-		preview, _, err := previewWorkspaceSetup(m.ctx.Context, m.ctx.API, &request)
+		preview, err := previewWorkspaceSetup(m.ctx.Context, m.ctx.API, &request)
 		return initPreviewMsg{preview: preview, err: err}
 	}
-}
-
-func workspaceInitRefresh() tea.Cmd {
-	return tea.Tick(4*time.Second, func(time.Time) tea.Msg { return initRefreshTick{} })
 }
 
 func (m *workspaceInitWizard) Update(message tea.Msg) (tea.Model, tea.Cmd) {
@@ -168,37 +131,12 @@ func (m *workspaceInitWizard) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.searching {
 			m.pickers[m.step].query += terminalText(message.String())
 		}
-	case initRefreshTick:
-		if m.step == chooseRepository && !m.refreshing && !m.busy {
-			m.refreshing = true
-			return m, tea.Batch(m.fetchRepositories, workspaceInitRefresh())
-		}
-		return m, workspaceInitRefresh()
 	case initRepositoriesMsg:
 		return m, m.updateRepositories(message)
-	case initOrganizationMsg:
-		return m, m.organizationSelected(message)
 	case initTemplatesMsg:
 		return m, m.updateTemplates(message)
 	case initPreviewMsg:
 		return m, m.updatePreview(message)
-	case initBrowserMsg:
-		if message.err != nil {
-			m.message = "Open the link above to continue in your browser."
-		}
-	case initAuthURLMsg:
-		m.waitingURL = string(message)
-		return m, openWorkspaceInitBrowser(string(message))
-	case initAuthMsg:
-		m.waitingURL = ""
-		if message.err != nil {
-			return m, m.fail(message.err)
-		}
-		m.ctx.API.GetConfig().AddDefaultHeader("Authorization", "Bearer "+message.token)
-		m.browserAuthorized = true
-		m.busy = false
-		m.refreshing = true
-		return m, m.fetchRepositories
 	}
 	return m, nil
 }
@@ -206,26 +144,8 @@ func (m *workspaceInitWizard) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 func (m *workspaceInitWizard) updateRepositories(message initRepositoriesMsg) tea.Cmd {
 	m.refreshing = false
 	if message.err != nil {
-		if message.unauthorized && m.ctx.API.GetConfig().DefaultHeader["Authorization"] == "" {
-			baseURL, err := m.ctx.API.GetConfig().ServerURL(0, nil)
-			if err != nil {
-				return m.fail(err)
-			}
-			m.busy = true
-			return func() tea.Msg {
-				token, err := authorizeWorkspaceInit(m.ctx.Context, baseURL, m.notify)
-				return initAuthMsg{token: token, err: err}
-			}
-		}
-		if m.watchAccess {
-			m.message = core.FormatCommandError(message.err).Error()
-			return nil
-		}
 		return m.fail(message.err)
 	}
-	m.bootstrap = message.repositories.GetBootstrapOrganization()
-	m.accessURL = message.repositories.GetConnectUrl()
-	m.message = message.repositories.GetEmptyReason()
 	var choices []workspaceInitChoice
 	for _, repository := range message.repositories.GetRepositories() {
 		choice := workspaceInitChoice{value: repository, title: repository}
@@ -240,22 +160,12 @@ func (m *workspaceInitWizard) updateRepositories(message initRepositoriesMsg) te
 		}
 		return strings.Compare(strings.ToLower(a.value), strings.ToLower(b.value))
 	})
+	if len(choices) == 0 {
+		return m.fail(fmt.Errorf("no GitHub repositories are available. Grant repository access in SuperPlane and try again"))
+	}
 	picker := &m.pickers[chooseRepository]
-	if picker.highlight == "" || (picker.highlight == repositoryAccessChoice && len(choices) > 0) {
+	if picker.highlight == "" {
 		picker.highlight = m.request.GetRepository()
-	}
-	if m.accessURL != "" {
-		label := "Add or change repository access"
-		if len(choices) == 0 {
-			label = "Connect GitHub"
-			if m.message == "" {
-				m.message = "No GitHub repositories are available to your account."
-			}
-		}
-		choices = append(choices, workspaceInitChoice{value: repositoryAccessChoice, title: label})
-	}
-	if len(choices) == 0 && m.message == "" {
-		m.message = "No GitHub repositories are available to your account."
 	}
 	setWorkspaceInitChoices(picker, choices)
 	return nil
@@ -272,33 +182,6 @@ func setWorkspaceInitChoices(picker *workspaceInitPicker, choices []workspaceIni
 	}
 }
 
-func (m *workspaceInitWizard) organizationSelected(message initOrganizationMsg) tea.Cmd {
-	m.busy = false
-	if message.err != nil {
-		m.message = core.FormatCommandError(message.err).Error()
-		return nil
-	}
-	if m.browserAuthorized {
-		token := message.organization.GetCliToken()
-		if token == "" {
-			return m.fail(fmt.Errorf("could not connect the SuperPlane CLI to the organization"))
-		}
-		baseURL, err := m.ctx.API.GetConfig().ServerURL(0, nil)
-		if err != nil {
-			return m.fail(err)
-		}
-		if m.saveContext != nil {
-			if err := m.saveContext(baseURL, message.organization.GetOrganizationId(), message.organization.GetOrganizationName(), token); err != nil {
-				return m.fail(fmt.Errorf("save the SuperPlane organization context: %w", err))
-			}
-		}
-		m.ctx.API.GetConfig().AddDefaultHeader("Authorization", "Bearer "+token)
-		m.browserAuthorized = false
-	}
-	m.bootstrap = false
-	return m.showTemplates()
-}
-
 func (m *workspaceInitWizard) showTemplates() tea.Cmd {
 	m.step, m.message = chooseTemplate, ""
 	if m.pickers[chooseTemplate].choices != nil {
@@ -306,9 +189,9 @@ func (m *workspaceInitWizard) showTemplates() tea.Cmd {
 	}
 	m.busy = true
 	return func() tea.Msg {
-		result, _, err := m.ctx.API.FactoriesAPI.FactoriesListWorkspaceTemplates(m.ctx.Context).Execute()
+		result, response, err := m.ctx.API.FactoriesAPI.FactoriesListWorkspaceTemplates(m.ctx.Context).Execute()
 		if err != nil {
-			return initTemplatesMsg{err: err}
+			return initTemplatesMsg{err: workspaceSetupError(response, err)}
 		}
 		return initTemplatesMsg{templates: result.GetTemplates()}
 	}
@@ -363,13 +246,6 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "ctrl+c":
 		return tea.Quit
-	case "c":
-		if m.waitingURL != "" {
-			return tea.SetClipboard(m.waitingURL)
-		}
-		if m.step == chooseRepository && m.watchAccess && !m.searching {
-			return tea.SetClipboard(m.accessURL)
-		}
 	case "esc":
 		if m.searching {
 			m.searching = false
@@ -400,7 +276,7 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 			return nil
 		}
-		return m.selectChoice(key.String() == "enter")
+		return m.selectChoice()
 	case "up":
 		m.moveSelection(-1)
 	case "down":
@@ -452,7 +328,7 @@ func (m *workspaceInitWizard) moveSelection(change int) {
 	}
 }
 
-func (m *workspaceInitWizard) selectChoice(enter bool) tea.Cmd {
+func (m *workspaceInitWizard) selectChoice() tea.Cmd {
 	picker := &m.pickers[m.step]
 	choices := picker.visible()
 	if len(choices) == 0 {
@@ -468,50 +344,8 @@ func (m *workspaceInitWizard) selectChoice(enter bool) tea.Cmd {
 		m.busy = true
 		return m.prepareWorkspace()
 	}
-	if choice.value == repositoryAccessChoice {
-		if enter {
-			return m.openRepositoryAccess()
-		}
-		return nil
-	}
 	m.request.SetRepository(choice.value)
-	if !m.bootstrap && !m.browserAuthorized {
-		return m.showTemplates()
-	}
-	m.busy = true
-	request := openapi_client.NewFactoriesSelectWorkspaceSetupRepositoryRequestWithDefaults()
-	request.SetRepository(choice.value)
-	return func() tea.Msg {
-		result, _, err := m.ctx.API.FactoriesAPI.FactoriesSelectWorkspaceSetupRepository(m.ctx.Context).Body(*request).Execute()
-		return initOrganizationMsg{organization: result, err: err}
-	}
-}
-
-func (m *workspaceInitWizard) openRepositoryAccess() tea.Cmd {
-	open := openWorkspaceInitBrowser(m.accessURL)
-	if m.watchAccess {
-		return open
-	}
-	m.watchAccess = true
-	return tea.Batch(open, workspaceInitRefresh())
-}
-
-func openWorkspaceInitBrowser(address string) tea.Cmd {
-	return func() tea.Msg {
-		u, err := url.Parse(address)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-			return initBrowserMsg{err: fmt.Errorf("invalid browser URL")}
-		}
-		// Keep browser output out of the wizard and structured CLI output.
-		workspaceInitBrowserOutput.Lock()
-		stdout, stderr := browser.Stdout, browser.Stderr
-		browser.Stdout, browser.Stderr = io.Discard, io.Discard
-		defer func() {
-			browser.Stdout, browser.Stderr = stdout, stderr
-			workspaceInitBrowserOutput.Unlock()
-		}()
-		return initBrowserMsg{err: browser.OpenURL(address)}
-	}
+	return m.showTemplates()
 }
 
 func localGitHubRepositories(ctx context.Context) []string {
@@ -549,10 +383,6 @@ func (m *workspaceInitWizard) View() tea.View {
 	}
 	out.WriteString("\n\n")
 	switch {
-	case m.waitingURL != "":
-		out.WriteString("Authorize the SuperPlane CLI in your browser.\n\n")
-		m.renderBrowserLink(&out, m.waitingURL)
-		out.WriteString("\nC Copy link    Ctrl+C Cancel\n")
 	case m.step == reviewWorkspace:
 		m.renderReview(&out)
 	default:
@@ -574,9 +404,6 @@ func (m *workspaceInitWizard) renderPicker(out *strings.Builder) {
 	noun := "repositories"
 	if m.step == chooseRepository {
 		out.WriteString("Which repository do you want to work on?\n")
-		if m.bootstrap {
-			out.WriteString("Selecting a repository creates an organization named after its verified GitHub owner.\n")
-		}
 	} else {
 		noun = "templates"
 		out.WriteString("Which workspace template do you want to use?\n")
@@ -613,16 +440,9 @@ func (m *workspaceInitWizard) renderPicker(out *strings.Builder) {
 		switch {
 		case start+index == selected:
 			fmt.Fprintf(out, "  \x1b[1;36m▸ %s\x1b[0m\n", line)
-		case choice.value == repositoryAccessChoice:
-			fmt.Fprintf(out, "  + %s\n", line)
 		default:
 			fmt.Fprintf(out, "    %s\n", line)
 		}
-	}
-	if m.watchAccess && m.step == chooseRepository {
-		out.WriteString("\n")
-		m.renderBrowserLink(out, m.accessURL)
-		out.WriteString("Waiting for repository access. The list refreshes when GitHub grants access.\n")
 	}
 	if m.message != "" {
 		fmt.Fprintf(out, "\n%s\n", terminalText(m.message))
@@ -635,29 +455,12 @@ func (m *workspaceInitWizard) renderPicker(out *strings.Builder) {
 		hints = "↑↓ Select    Enter Continue    / Search    R Refresh    Esc Cancel"
 		if len(choices) == 0 {
 			hints = "R Refresh    Esc Cancel"
-		} else if choices[selected].value == repositoryAccessChoice {
-			hints = "↑↓ Select    Enter Open browser    / Search    R Refresh    Esc Cancel"
 		}
 	}
 	if m.searching {
 		hints = "Type to search    ↑↓ Select    Enter Continue    Esc Clear search"
-	} else if m.watchAccess && m.step == chooseRepository {
-		hints += "    C Copy link"
 	}
 	fmt.Fprintf(out, "\n%s\n", hints)
-}
-
-func (m *workspaceInitWizard) renderBrowserLink(out *strings.Builder, address string) {
-	line := []rune(terminalText(address))
-	width := max(10, m.width)
-	if m.width == 0 {
-		width = 80
-	}
-	for len(line) > width {
-		fmt.Fprintln(out, string(line[:width]))
-		line = line[width:]
-	}
-	fmt.Fprintln(out, string(line))
 }
 
 func (m *workspaceInitWizard) renderReview(out *strings.Builder) {

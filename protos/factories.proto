@@ -116,10 +116,6 @@ service Factories {
     option (google.api.http) = { get: "/api/v1/workspace-setups/repositories" };
   }
 
-  rpc SelectWorkspaceSetupRepository(SelectWorkspaceSetupRepositoryRequest) returns (SelectWorkspaceSetupRepositoryResponse) {
-    option (google.api.http) = { post: "/api/v1/workspace-setups/repositories:select" body: "*" };
-  }
-
   rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
     option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
   }
@@ -4245,27 +4241,13 @@ message ResolveWorkspaceTemplateResponse {
 message ListWorkspaceSetupRepositoriesRequest {}
 message ListWorkspaceSetupRepositoriesResponse {
   repeated string repositories = 1;
-  string organization_name = 2;
-  string connect_url = 3;
-  bool bootstrap_organization = 4;
-  string empty_reason = 5;
-}
-
-message SelectWorkspaceSetupRepositoryRequest {
-  string repository = 1;
-}
-
-message SelectWorkspaceSetupRepositoryResponse {
-  string organization_id = 1;
-  string organization_name = 2;
-  string cli_token = 3;
 }
 
 message WorkspaceSetupRequest {
-  string template = 2;
-  string repository = 3;
-  string source_sha = 4;
-  string workspace_name = 5;
+  string template = 1;
+  string repository = 2;
+  string source_sha = 3;
+  string workspace_name = 4;
 }
 
 message WorkspaceSetupFile {
@@ -4274,16 +4256,15 @@ message WorkspaceSetupFile {
 }
 
 message WorkspaceSetupResult {
-  string template = 2;
-  string source_sha = 3;
-  string repository = 4;
-  string branch = 5;
-  string manifest_path = 6;
-  repeated WorkspaceSetupFile files = 7;
-  string factory_id = 8;
-  string workspace_key = 9;
-  string workspace_name = 10;
-  string workspace_url = 11;
-  string organization_name = 12;
-  string organization_id = 13;
+  string template = 1;
+  string source_sha = 2;
+  string repository = 3;
+  string branch = 4;
+  string manifest_path = 5;
+  repeated WorkspaceSetupFile files = 6;
+  string factory_id = 7;
+  string workspace_key = 8;
+  string workspace_name = 9;
+  string workspace_url = 10;
+  string organization_name = 11;
 }

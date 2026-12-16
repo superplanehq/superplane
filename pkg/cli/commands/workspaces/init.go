@@ -19,17 +19,16 @@ import (
 )
 
 type initCommand struct {
-	template    string
-	repository  string
-	saveContext func(string, string, string, string) error
+	template   string
+	repository string
 }
 
 func newInitCommand(options core.BindOptions) *cobra.Command {
-	c := &initCommand{saveContext: options.SaveWorkspaceInitContext}
+	c := &initCommand{}
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create an empty workspace and download its template",
-		Long:  "Create an empty workspace and download its template to .superplane/. Run with --repo and --template to skip the wizard. Retrying an interrupted init creates another empty workspace.",
+		Long:  "Create an empty workspace in the current organization and download its template to .superplane/. Connect the CLI and grant access to a GitHub repository before you run this command. Run with --repo and --template to skip the wizard. Retrying an interrupted init creates another empty workspace.",
 		Args:  cobra.NoArgs,
 	}
 	f := cmd.Flags()
@@ -55,6 +54,9 @@ type workspaceSetupPreview struct {
 }
 
 func (c *initCommand) run(ctx core.CommandContext) error {
+	if ctx.Config == nil {
+		return errors.New("no organization selected. Run superplane context <organization> to select one. To connect the CLI, run superplane connect <base-url> <api-token>")
+	}
 	request := openapi_client.NewFactoriesWorkspaceSetupRequest()
 	repository, template := strings.TrimSpace(c.repository), strings.TrimSpace(c.template)
 	if repository != "" {
@@ -68,7 +70,7 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		request.SetTemplate(template)
 	}
 	if repository != "" && template != "" {
-		preview, _, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
+		preview, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
 		if err != nil {
 			return err
 		}
@@ -85,7 +87,7 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		return fmt.Errorf("supply %s for unattended workspace setup", strings.Join(missing, " and "))
 	}
 
-	preview, err := runWorkspaceInitWizard(ctx, request, c.saveContext)
+	preview, err := runWorkspaceInitWizard(ctx, request)
 	if err != nil || preview.result == nil {
 		return err
 	}
@@ -94,19 +96,26 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	return finishWorkspaceSetup(ctx, request, preview)
 }
 
-func previewWorkspaceSetup(ctx context.Context, api *openapi_client.APIClient, request *openapi_client.FactoriesWorkspaceSetupRequest) (workspaceSetupPreview, *http.Response, error) {
+func workspaceSetupError(response *http.Response, err error) error {
+	if response != nil && response.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w. Run superplane connect <base-url> <api-token> to reconnect the CLI", core.FormatCommandError(err))
+	}
+	return err
+}
+
+func previewWorkspaceSetup(ctx context.Context, api *openapi_client.APIClient, request *openapi_client.FactoriesWorkspaceSetupRequest) (workspaceSetupPreview, error) {
 	result, response, err := api.FactoriesAPI.FactoriesPreviewWorkspaceSetup(ctx).Body(*request).Execute()
 	if err != nil {
-		return workspaceSetupPreview{}, response, err
+		return workspaceSetupPreview{}, workspaceSetupError(response, err)
 	}
 	if result.GetSourceSha() == "" || result.GetWorkspaceName() == "" {
-		return workspaceSetupPreview{}, response, fmt.Errorf("workspace setup preview is missing its template revision, or workspace name")
+		return workspaceSetupPreview{}, fmt.Errorf("workspace setup preview is missing its template revision or workspace name")
 	}
 	files, err := validateSetupBundle(result)
 	if err != nil {
-		return workspaceSetupPreview{}, response, err
+		return workspaceSetupPreview{}, err
 	}
-	return workspaceSetupPreview{result: result, files: files}, response, nil
+	return workspaceSetupPreview{result: result, files: files}, nil
 }
 
 func validateSetupBundle(result *openapi_client.FactoriesWorkspaceSetupResult) ([]openapi_client.FactoriesFactoryConfigurationFile, error) {
@@ -133,9 +142,9 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	}
 	request.SetSourceSha(preview.result.GetSourceSha())
 	request.SetWorkspaceName(preview.result.GetWorkspaceName())
-	created, _, err := ctx.API.FactoriesAPI.FactoriesCreateWorkspaceSetup(ctx.Context).Body(*request).Execute()
+	created, response, err := ctx.API.FactoriesAPI.FactoriesCreateWorkspaceSetup(ctx.Context).Body(*request).Execute()
 	if err != nil {
-		return err
+		return workspaceSetupError(response, err)
 	}
 	if created.GetFactoryId() == "" || created.GetWorkspaceKey() == "" || created.GetWorkspaceUrl() == "" {
 		return fmt.Errorf("workspace setup response is missing the workspace ID, key, or URL")

@@ -101,11 +101,6 @@ func GetEnvironmentContext() (ConfigContext, bool) {
 
 func ValidateEnvironmentContext() error {
 	_, _, err := environmentContext()
-	if err != nil && os.Getenv(EnvToken) == "" {
-		if current, ok := GetCurrentContext(); ok && current.URL == normalizeBaseURL(os.Getenv(EnvURL)) {
-			return nil
-		}
-	}
 	return err
 }
 

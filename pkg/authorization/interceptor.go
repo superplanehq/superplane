@@ -20,8 +20,6 @@ type AuthorizationRule struct {
 	Action             string
 	DomainType         string
 	ResourcePathParams []string
-	// AllowWorkspaceInitSession admits the account credential issued for first organization setup.
-	AllowWorkspaceInitSession bool
 	// RequiredActions must all be granted in addition to Action.
 	RequiredActions []string
 	// LegacyActions keeps persisted grants working during permission migrations.

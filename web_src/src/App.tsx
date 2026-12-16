@@ -93,7 +93,6 @@ import {
 import { WorkspaceLoadingProvider } from "./pages/factories/layout/workspaceLoading";
 import { OnboardingEntryPathProvider } from "./pages/factories/pages/onboarding/OnboardingEntryPathProvider";
 import { InitialWorkspaceOnboarding } from "./pages/factories/pages/onboarding/InitialWorkspaceOnboarding";
-import { WorkspaceInitGitHubPage } from "./pages/factories/pages/onboarding/WorkspaceInitGitHubPage";
 import { OrganizationSettingsBillingPage } from "./pages/factories/pages/organizationSettings/OrganizationSettingsBillingPage";
 import { OnboardingWorkspaceResolutionProvider } from "./pages/factories/pages/onboarding/OnboardingWorkspaceResolutionProvider";
 import {
@@ -321,7 +320,6 @@ function AppRouter() {
               <Route path="invitations/:token" element={withAuthOnly(InviteLinkAccept)} />
               {/* GitHub App owners who approve an install request may not have a SuperPlane session. */}
               <Route path="github/approved" element={<GitHubInstallApprovedPage />} />
-              <Route path="github/workspace-init" element={withAuthOnly(WorkspaceInitGitHubPage)} />
               {organizationScopedRouteTree()}
               <Route path="*" element={<Navigate to="/" />} />
             </Routes>

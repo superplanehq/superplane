@@ -46,7 +46,6 @@ require (
 	github.com/mitchellh/mapstructure v1.4.3
 	github.com/mxschmitt/playwright-go v0.6201.1
 	github.com/nulab/autog v0.11.0
-	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/posthog/posthog-go v1.35.1
 	github.com/rabbitmq/amqp091-go v1.15.0
 	github.com/renderedtext/go-tackle v0.0.0-20251117195301-3a303949d759
@@ -163,6 +162,7 @@ require (
 	github.com/microsoft/go-mssqldb v1.7.2 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
+	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230126093431-47fa9a501578 // indirect

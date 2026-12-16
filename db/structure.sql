@@ -1881,8 +1881,7 @@ CREATE TABLE public.organizations (
     created_by_account_id uuid,
     suspended_at timestamp with time zone,
     suspended_by_account_id uuid,
-    suspension_reason text DEFAULT ''::text NOT NULL,
-    workspace_setup_bootstrapped boolean DEFAULT false NOT NULL
+    suspension_reason text DEFAULT ''::text NOT NULL
 );
 
 
@@ -7837,7 +7836,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261215180001	f
+20261215180000	f
 \.
 
 

@@ -18,7 +18,6 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 )
 
 const setupTestManifest = `apiVersion: v2
@@ -58,15 +57,40 @@ steps:
     bash: echo clean
 `
 
-func TestWorkspaceSetupCreatesAnEmptyWorkspaceAnd(t *testing.T) {
+func TestWorkspaceSetupRequiresRepositoryAccessAtConfirmation(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
+	org := r.Organization.ID.String()
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	template := seedWorkspaceSetupCatalog(t, r)
+	t.Setenv("GITHUB_CLIENT_ID", "test-client")
+	t.Setenv("GITHUB_CLIENT_SECRET", "test-secret")
+	deps := testIntakeDependencies(r)
+	request := &pb.WorkspaceSetupRequest{Template: template.Handle, Repository: "config/workspaces"}
+	preview, err := PreviewWorkspaceSetup(ctx, deps, org, request)
+	require.NoError(t, err)
+	request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
+
+	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, nil))
+	list, err := ListWorkspaceSetupRepositories(ctx, org)
+	require.NoError(t, err)
+	require.Empty(t, list.Repositories)
+	_, err = CreateWorkspaceSetup(ctx, deps, org, request)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	require.Contains(t, grpcerrors.StatusMessage(err), "GitHub repository")
+	workspaces, err := models.ListFactories(db, r.Organization.ID)
+	require.NoError(t, err)
+	require.Empty(t, workspaces)
+}
+
+func TestWorkspaceSetupCreatesTheFirstWorkspaceFromALinkedRepository(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	org := r.Organization.ID.String()
 	db := database.DB(ctx)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
-	template := seedWorkspaceSetupCatalog(t)
-	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(r.Account.ID, models.ProviderGitHub, "606", "contributor", "", "")))
-	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 606, ProviderLogin: "contributor"}}))
+	template := seedWorkspaceSetupCatalog(t, r)
 	list, err := ListWorkspaceSetupRepositories(ctx, org)
 	require.NoError(t, err)
 	require.Equal(t, []string{"config/workspaces"}, list.Repositories)
@@ -111,7 +135,6 @@ func TestWorkspaceSetupCreatesAnEmptyWorkspaceAnd(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, result.WorkspaceName+" 2", other.WorkspaceName)
 	require.Contains(t, other.Files[0].Content, "name: "+other.WorkspaceName)
-
 }
 
 const setupEditableManifest = `apiVersion: v2
@@ -134,12 +157,10 @@ func TestWorkspaceSetupFirstApplyUsesFilesEditedAfterDownload(t *testing.T) {
 	db := database.DB(ctx)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	seedAutomationTestFleets(t, "e1-large-amd64")
-	template := seedWorkspaceSetupCatalog(t)
+	template := seedWorkspaceSetupCatalog(t, r)
 	template.ManifestPath = "scan.yml"
 	template.Files = map[string]string{"scan.yml": setupEditableManifest, "automations/scan.yml": setupTestAutomation}
 	require.NoError(t, models.ReplaceWorkspaceTemplateRepository(db, template.Repository, []models.WorkspaceTemplate{template}))
-	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(r.Account.ID, models.ProviderGitHub, "606", "contributor", "", "")))
-	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 606, ProviderLogin: "contributor"}}))
 
 	deps := testIntakeDependencies(r)
 	request := &pb.WorkspaceSetupRequest{Template: template.Handle, Repository: "config/workspaces"}
@@ -189,55 +210,27 @@ func TestWorkspaceSetupFirstApplyUsesFilesEditedAfterDownload(t *testing.T) {
 	require.True(t, scriptFound)
 }
 
-func TestWorkspaceSetupCreatesFirstOrganizationAtSelectionAndKeepsItWhenBillingBlocksSetup(t *testing.T) {
+func TestWorkspaceSetupRequiresBillingForTheCurrentOrganization(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("GITHUB_CLIENT_ID", "test-client")
 	t.Setenv("GITHUB_CLIENT_SECRET", "test-secret")
 	t.Setenv(billing.BillingEnabledEnv, "yes")
 	t.Setenv("BASE_URL", "https://superplane.example")
-	template := seedWorkspaceSetupCatalog(t)
-	db := database.DB(t.Context())
-	account, err := models.CreateAccountInTransaction(db, "New account", support.RandomName("setup")+"@example.com")
-	require.NoError(t, err)
-	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-account-id", account.ID.String(), authentication.WorkspaceInitSessionMetadataKey, "true"))
-	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(account.ID, models.ProviderGitHub, "606", "contributor", "", "")))
-	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 606, ProviderLogin: "contributor"}}))
+	template := seedWorkspaceSetupCatalog(t, r)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	db := database.DB(ctx)
 
-	repositories, err := ListWorkspaceSetupRepositories(ctx, "")
-	require.NoError(t, err)
-	require.True(t, repositories.BootstrapOrganization)
-	require.Equal(t, []string{"config/workspaces"}, repositories.Repositories)
-	require.Equal(t, "https://superplane.example/github/workspace-init", repositories.ConnectUrl)
-	userRows, err := models.ListActiveHumanUsersForAccount(db, account.ID)
-	require.NoError(t, err)
-	require.Empty(t, userRows)
-
-	deps := testIntakeDependencies(r)
-	selection, err := SelectWorkspaceSetupRepository(ctx, deps, "", &pb.SelectWorkspaceSetupRepositoryRequest{Repository: "config/workspaces"})
-	require.NoError(t, err)
-	require.Equal(t, "config", selection.OrganizationName)
-	require.NotEmpty(t, selection.CliToken)
-	again, err := SelectWorkspaceSetupRepository(ctx, deps, "", &pb.SelectWorkspaceSetupRepositoryRequest{Repository: "config/workspaces"})
-	require.NoError(t, err)
-	require.Equal(t, selection.OrganizationId, again.OrganizationId)
-	org := uuid.MustParse(selection.OrganizationId)
-	factories, err := models.ListFactories(db, org)
-	require.NoError(t, err)
-	require.Empty(t, factories)
-
-	_, err = CreateWorkspaceSetup(ctx, deps, "", &pb.WorkspaceSetupRequest{
+	_, err := CreateWorkspaceSetup(ctx, testIntakeDependencies(r), r.Organization.ID.String(), &pb.WorkspaceSetupRequest{
 		Template: template.Handle, Repository: "config/workspaces",
 	})
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
-	organization, findErr := models.FindOrganizationByIDInTransaction(db, selection.OrganizationId)
-	require.NoError(t, findErr)
-	require.Contains(t, grpcerrors.StatusMessage(err), "https://superplane.example/"+organization.Slug+"/organization/billing")
-	factories, err = models.ListFactories(db, org)
+	require.Contains(t, grpcerrors.StatusMessage(err), "https://superplane.example/"+r.Organization.Slug+"/organization/billing")
+	factories, err := models.ListFactories(db, r.Organization.ID)
 	require.NoError(t, err)
 	require.Empty(t, factories)
 }
 
-func seedWorkspaceSetupCatalog(t *testing.T) models.WorkspaceTemplate {
+func seedWorkspaceSetupCatalog(t *testing.T, r *support.ResourceRegistry) models.WorkspaceTemplate {
 	t.Helper()
 	saveInstallationGitHubApp(t)
 	db := database.DB(t.Context())
@@ -246,6 +239,8 @@ func seedWorkspaceSetupCatalog(t *testing.T) models.WorkspaceTemplate {
 		{RepositoryID: 404, FullName: "config/workspaces", DefaultBranch: "old"},
 		{RepositoryID: 405, FullName: "config/restricted", DefaultBranch: "trunk"},
 	}))
+	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(r.Account.ID, models.ProviderGitHub, "606", "contributor", "", "")))
+	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 606, ProviderLogin: "contributor"}}))
 	template := models.WorkspaceTemplate{
 		Handle: "@config/scan", Repository: "config/templates", SHA: strings.Repeat("b", 40), ManifestPath: "templates/scan.yml",
 		Files: map[string]string{
@@ -318,6 +313,7 @@ func TestWorkspaceSetupUsesRepositoryGrantsForOrganizationAPIKey(t *testing.T) {
 	request.Repository = "config/other"
 	_, err = PreviewWorkspaceSetup(ctx, deps, orgID.String(), request)
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	require.Contains(t, grpcerrors.StatusMessage(err), "GitHub repository")
 }
 
 type setupGitHub struct{}

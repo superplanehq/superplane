@@ -22,14 +22,13 @@ import (
 )
 
 const (
-	EnvGitHubAppID             = config.EnvGitHubAppID
-	EnvGitHubAppSlug           = config.EnvGitHubAppSlug
-	EnvGitHubAppPrivateKey     = config.EnvGitHubAppPrivateKey
-	EnvGitHubAppWebhookSecret  = config.EnvGitHubAppWebhookSecret
-	hostedAppInstallStateTTL   = 7 * 24 * time.Hour
-	hostedAppInstallIntent     = "github-app-install"
-	workspaceInitInstallIntent = "workspace-init-github-app-install"
-	hostedAppInstallPrefix     = "github-install:"
+	EnvGitHubAppID            = config.EnvGitHubAppID
+	EnvGitHubAppSlug          = config.EnvGitHubAppSlug
+	EnvGitHubAppPrivateKey    = config.EnvGitHubAppPrivateKey
+	EnvGitHubAppWebhookSecret = config.EnvGitHubAppWebhookSecret
+	hostedAppInstallStateTTL  = 7 * 24 * time.Hour
+	hostedAppInstallIntent    = "github-app-install"
+	hostedAppInstallPrefix    = "github-install:"
 )
 
 // HostedApp is SuperPlane Cloud's public GitHub App. The process holds the
@@ -198,24 +197,16 @@ func HostedAppInstallURL(slug, state string) string {
 }
 
 func SignHostedAppInstallState(secret string, organizationID uuid.UUID) (string, error) {
-	return signHostedAppInstallState(secret, organizationID, hostedAppInstallIntent)
-}
-
-func SignWorkspaceInitInstallState(secret string, organizationID uuid.UUID) (string, error) {
-	return signHostedAppInstallState(secret, organizationID, workspaceInitInstallIntent)
-}
-
-func signHostedAppInstallState(secret string, organizationID uuid.UUID, intent string) (string, error) {
 	if strings.TrimSpace(secret) == "" {
 		return "", errors.New("GitHub App setup state secret is required")
 	}
-	if organizationID == uuid.Nil && intent == hostedAppInstallIntent {
+	if organizationID == uuid.Nil {
 		return "", errors.New("organization id is required")
 	}
 
 	token, err := jwt.NewSigner(secret).GenerateWithClaims(hostedAppInstallStateTTL, map[string]string{
 		"sub":    organizationID.String(),
-		"intent": intent,
+		"intent": hostedAppInstallIntent,
 		"jti":    uuid.NewString(),
 	})
 	if err != nil {
@@ -225,14 +216,6 @@ func signHostedAppInstallState(secret string, organizationID uuid.UUID, intent s
 }
 
 func VerifyHostedAppInstallState(secret, state string) (uuid.UUID, error) {
-	return verifyHostedAppInstallState(secret, state, hostedAppInstallIntent)
-}
-
-func VerifyWorkspaceInitInstallState(secret, state string) (uuid.UUID, error) {
-	return verifyHostedAppInstallState(secret, state, workspaceInitInstallIntent)
-}
-
-func verifyHostedAppInstallState(secret, state, expectedIntent string) (uuid.UUID, error) {
 	if strings.TrimSpace(secret) == "" {
 		return uuid.Nil, errors.New("GitHub App setup state secret is required")
 	}
@@ -248,12 +231,12 @@ func verifyHostedAppInstallState(secret, state, expectedIntent string) (uuid.UUI
 	intent, _ := claims["intent"].(string)
 	nonce, _ := claims["jti"].(string)
 	subject, _ := claims["sub"].(string)
-	if intent != expectedIntent || nonce == "" || subject == "" {
+	if intent != hostedAppInstallIntent || nonce == "" || subject == "" {
 		return uuid.Nil, errors.New("invalid GitHub App setup state claims")
 	}
 
 	organizationID, err := uuid.Parse(subject)
-	if err != nil || (organizationID == uuid.Nil && expectedIntent == hostedAppInstallIntent) {
+	if err != nil || organizationID == uuid.Nil {
 		return uuid.Nil, errors.New("invalid organization id in GitHub App setup state")
 	}
 	return organizationID, nil

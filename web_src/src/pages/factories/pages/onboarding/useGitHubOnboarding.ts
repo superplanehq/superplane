@@ -33,7 +33,7 @@ export function githubOnboardingPollInterval(data: GitHubOnboardingPollingState 
 
 export function useGitHubOnboarding(
   organizationId: string,
-  options: { poll?: boolean; pollWhileSynchronizing?: boolean; workspaceInit?: boolean } = {},
+  options: { poll?: boolean; pollWhileSynchronizing?: boolean } = {},
 ) {
   const queryClient = useQueryClient();
   const query = useQuery({
@@ -44,7 +44,7 @@ export function useGitHubOnboarding(
       );
       return response.data ?? ({} as MeDescribeVcsProviderOnboardingResponse);
     },
-    enabled: Boolean(organizationId) || options.workspaceInit === true,
+    enabled: Boolean(organizationId),
     staleTime: 0,
     refetchInterval: (current) => {
       if (options.poll === false && !(options.pollWhileSynchronizing && current.state.data?.synchronizing))
@@ -57,11 +57,7 @@ export function useGitHubOnboarding(
   const startInstallation = useMutation({
     mutationFn: async () => {
       const response = await meStartVcsProviderInstallation(
-        withOrganizationHeader({
-          organizationId,
-          path: { provider: githubProvider },
-          body: { workspaceInit: options.workspaceInit },
-        }),
+        withOrganizationHeader({ organizationId, path: { provider: githubProvider }, body: {} }),
       );
       if (!response.data?.url) throw new Error("GitHub did not return an installation URL");
       return response.data.url;

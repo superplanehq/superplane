@@ -34,7 +34,6 @@ type Organization struct {
 	Slug                        string
 	Description                 string
 	CreatedByAccountID          *uuid.UUID
-	WorkspaceSetupBootstrapped  bool
 	AllowedProviders            datatypes.JSONSlice[string]
 	EnabledExperimentalFeatures datatypes.JSONSlice[string]
 	UsageRetentionWindowDays    *int32
@@ -471,18 +470,6 @@ func SetOrganizationCreatedByAccount(tx *gorm.DB, organizationID, accountID uuid
 		Where("id = ?", organizationID).
 		Update("created_by_account_id", accountID).
 		Error
-}
-
-func (o *Organization) MarkWorkspaceSetupBootstrap(tx *gorm.DB, accountID uuid.UUID) error {
-	err := tx.Model(o).Updates(map[string]any{
-		"created_by_account_id": accountID, "workspace_setup_bootstrapped": true,
-	}).Error
-	if err != nil {
-		return err
-	}
-	o.CreatedByAccountID = &accountID
-	o.WorkspaceSetupBootstrapped = true
-	return nil
 }
 
 // UpdateSettings writes editable metadata without replacing concurrent state changes.

@@ -12,7 +12,29 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cli/core"
 )
+
+func TestInitRequiresAnOrganizationContextBeforeStarting(t *testing.T) {
+	root := NewCommand(core.BindOptions{})
+	root.SilenceUsage, root.SilenceErrors = true, true
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs([]string{"init"})
+
+	err := root.Execute()
+	require.ErrorContains(t, err, "superplane connect")
+	require.ErrorContains(t, err, "superplane context")
+}
+
+func TestInitExplainsHowToReconnectWhenCredentialsExpire(t *testing.T) {
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/workspace-setups:preview", r.URL.Path)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	root.SetArgs([]string{"init", "--repo", "acme/widget", "--template", "@acme/audit"})
+
+	require.ErrorContains(t, root.Execute(), "superplane connect")
+}
 
 func TestInitReportsMissingOptionsBeforeCallingAPI(t *testing.T) {
 	root, stdout := configurationCLI(t, func(_ http.ResponseWriter, r *http.Request) {
@@ -116,23 +138,53 @@ func TestInitNamesTheCreatedWorkspaceWhenTheDownloadFails(t *testing.T) {
 	require.Equal(t, "my edits", string(manifest))
 }
 
-func TestInitWizardSearchesBothPickersAndCancelsFromReview(t *testing.T) {
+func TestInitWizardStopsWithoutGitHubAccess(t *testing.T) {
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/workspace-setups/repositories", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"repositories":[]}`))
+	})
+	master, terminal, err := pty.Open()
+	require.NoError(t, err)
+	defer master.Close()
+	defer terminal.Close()
+	root.SetIn(terminal)
+	root.SetErr(terminal)
+	root.SetArgs([]string{"init"})
+
+	require.ErrorContains(t, root.ExecuteContext(t.Context()), "GitHub repositories")
+}
+
+func TestInitWizardReview(t *testing.T) {
+	t.Run("cancel", func(t *testing.T) { runInitReview(t, "\x03") })
+	t.Run("confirm", func(t *testing.T) { runInitReview(t, "\r") })
+}
+
+func runInitReview(t *testing.T, finalKey string) {
+	t.Helper()
 	t.Chdir(t.TempDir())
 	require.NoError(t, exec.Command("git", "init", "-q").Run())
 	require.NoError(t, exec.Command("git", "remote", "add", "origin", "git@github.com:acme/local.git").Run())
+	creates := 0
 	root, stdout := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/workspace-setups/repositories":
-			_, _ = w.Write([]byte(`{"repositories":["acme/widget","acme/local"],"organizationName":"acme"}`))
+			_, _ = w.Write([]byte(`{"repositories":["acme/widget","acme/local"]}`))
 		case "/api/v1/workspace-templates":
 			_, _ = w.Write([]byte(`{"templates":[{"name":"Unrelated","handle":"@acme/unrelated"},{"name":"Audit","handle":"@acme/audit","description":"Audit dependencies"}]}`))
-		case "/api/v1/workspace-setups:preview":
+		case "/api/v1/workspace-setups:preview", "/api/v1/workspace-setups":
 			var body map[string]string
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 			require.Equal(t, "acme/widget", body["repository"])
 			require.Equal(t, "@acme/audit", body["template"])
-			writeInitFixture(t, w, false)
+			created := r.URL.Path == "/api/v1/workspace-setups"
+			if created {
+				creates++
+				require.Equal(t, "pinned", body["sourceSha"])
+				require.Equal(t, "Audit", body["workspaceName"])
+			}
+			writeInitFixture(t, w, created)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -202,15 +254,21 @@ func TestInitWizardSearchesBothPickersAndCancelsFromReview(t *testing.T) {
 	waitFor("templates · audit")
 	send("\t")
 	waitFor("Enter Create workspace")
-	send("\x03")
+	send(finalKey)
 	waitFor("\x1b[?1049l")
 
 	select {
 	case err := <-done:
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("workspace init did not exit after cancellation")
+		t.Fatal("workspace init did not exit after review")
 	}
+	if finalKey == "\r" {
+		require.Equal(t, 1, creates)
+		require.FileExists(t, ".superplane/main.yml")
+		return
+	}
+	require.Zero(t, creates)
 	require.Empty(t, stdout.String())
 	_, err = os.Stat(".superplane")
 	require.ErrorIs(t, err, os.ErrNotExist)

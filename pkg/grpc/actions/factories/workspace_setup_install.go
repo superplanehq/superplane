@@ -69,7 +69,7 @@ func createWorkspaceSetupFactory(ctx context.Context, tx *gorm.DB, deps IntakeDe
 func bindWorkspaceSetupRepository(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, org uuid.UUID, reviewed *models.GrantedVCSProviderRepository) (*models.Integration, error) {
 	repository, err := findWorkspaceSetupRepository(ctx, tx, org, reviewed.RepositoryID, reviewed.FullName)
 	if err != nil {
-		return nil, configurationSourceRepositoryError(err)
+		return nil, workspaceSetupRepositoryError(err)
 	}
 	if repository.InstallationID != reviewed.InstallationID || !strings.EqualFold(repository.FullName, reviewed.FullName) {
 		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Review the workspace setup again.")
@@ -77,15 +77,15 @@ func bindWorkspaceSetupRepository(ctx context.Context, tx *gorm.DB, deps IntakeD
 	if repository.IntegrationID != uuid.Nil {
 		repository, err = models.LockOrganizationTaskRepository(tx, org, repository)
 		if err != nil {
-			return nil, configurationSourceRepositoryError(err)
+			return nil, workspaceSetupRepositoryError(err)
 		}
 		integration, err := models.FindIntegrationInTransaction(tx, org, repository.IntegrationID)
-		return integration, configurationSourceRepositoryError(err)
+		return integration, workspaceSetupRepositoryError(err)
 	}
 
 	selection, err := selectConfigurationSourceRepository(ctx, tx, deps, org.String(), &pb.ConfigureFactoryConfigurationSourceRequest{RepositoryId: repository.RepositoryID})
 	if err != nil {
-		return nil, configurationSourceRepositoryError(err)
+		return nil, workspaceSetupRepositoryError(err)
 	}
 	if selection.source.InstallationID != repository.InstallationID || selection.source.Repository != repository.FullName {
 		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub repository installation changed. Review the workspace setup again.")

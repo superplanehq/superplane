@@ -19,7 +19,6 @@ func PreviewWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiz
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not load the workspace setup.")
 	}
-	ctx = caller.withActor(ctx)
 	plan, _, err := planWorkspaceSetup(ctx, deps, caller, req)
 	return plan, factoryErrorToStatus(err, "Could not preview the workspace setup.")
 }
@@ -35,16 +34,9 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 	if err != nil {
 		return nil, err
 	}
-	ctx = caller.withActor(ctx)
 	plan, repository, err := planWorkspaceSetup(ctx, deps, caller, req)
 	if err != nil {
 		return nil, err
-	}
-	if caller.organization == nil {
-		if err := caller.createFirstOrganization(ctx, deps, repository); err != nil {
-			return nil, err
-		}
-		ctx = caller.withActor(ctx)
 	}
 	if err := caller.requireCreate(ctx, db, deps); err != nil {
 		return nil, err
@@ -81,8 +73,6 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		plan.FactoryId = factory.ID.String()
 		plan.WorkspaceKey = factory.Key
 		plan.WorkspaceUrl = setupWorkspaceURL(caller.organization, factory)
-		plan.OrganizationId = caller.organization.ID.String()
-		plan.OrganizationName = caller.organization.Name
 		return nil
 	})
 	if err != nil {
@@ -93,10 +83,8 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 
 func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, caller *workspaceSetupCaller, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, *models.GrantedVCSProviderRepository, error) {
 	db := database.DB(ctx)
-	if caller.organization != nil {
-		if err := caller.requireCreate(ctx, db, deps); err != nil {
-			return nil, nil, err
-		}
+	if err := caller.requireCreate(ctx, db, deps); err != nil {
+		return nil, nil, err
 	}
 	if req.GetTemplate() == "" || !workspaceconfig.ValidCatalogRepository(req.GetRepository()) {
 		return nil, nil, grpcerrors.InvalidArgument(nil, "Provide the template and a GitHub repository in owner/name format.")
@@ -111,9 +99,9 @@ func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, caller *wo
 	if req.GetSourceSha() != "" && req.GetSourceSha() != template.SHA {
 		return nil, nil, grpcerrors.FailedPrecondition(nil, "The template revision changed. Review the workspace setup again.")
 	}
-	repository, err := caller.findRepository(ctx, db, req.GetRepository())
+	repository, err := findWorkspaceSetupRepository(ctx, db, caller.organization.ID, 0, req.GetRepository())
 	if err != nil {
-		return nil, nil, configurationSourceRepositoryError(err)
+		return nil, nil, workspaceSetupRepositoryError(err)
 	}
 	branch, err := workspaceSetupDefaultBranch(ctx, db, deps, &repository.AccessibleVCSProviderRepository)
 	if err != nil {
@@ -123,11 +111,9 @@ func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, caller *wo
 	if err != nil {
 		return nil, nil, err
 	}
-	if caller.organization != nil {
-		name, err = models.NextWorkspaceSetupName(db, caller.organization.ID, name)
-		if err != nil {
-			return nil, nil, err
-		}
+	name, err = models.NextWorkspaceSetupName(db, caller.organization.ID, name)
+	if err != nil {
+		return nil, nil, err
 	}
 	files, err := setupLocalBundle(template, name)
 	if err != nil {
@@ -136,11 +122,7 @@ func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, caller *wo
 	plan := &pb.WorkspaceSetupResult{
 		Template: template.Handle, SourceSha: template.SHA,
 		Repository: repository.FullName, Branch: branch, ManifestPath: workspaceSetupManifestPath,
-		Files: files, WorkspaceName: name, OrganizationName: repository.AccountLogin,
-	}
-	if caller.organization != nil {
-		plan.OrganizationId = caller.organization.ID.String()
-		plan.OrganizationName = caller.organization.Name
+		Files: files, WorkspaceName: name, OrganizationName: caller.organization.Name,
 	}
 	return plan, repository, nil
 }

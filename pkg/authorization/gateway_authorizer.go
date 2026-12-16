@@ -53,16 +53,12 @@ func (a *GatewayAuthorizer) AuthorizeHTTP(
 	}
 
 	userID := firstHTTPHeader(r, "x-user-id")
-	organizationID := firstHTTPHeader(r, "x-organization-id")
-	if rule.AllowWorkspaceInitSession && userID == "" && organizationID == "" &&
-		firstHTTPHeader(r, "x-account-id") != "" && firstHTTPHeader(r, "x-workspace-init-session") == "true" {
-		return withAuthorizedContext(ctx, pathParams, ""), nil
-	}
 	if userID == "" {
 		log.Errorf("User not found in request headers")
 		return nil, status.Error(codes.NotFound, "Not found")
 	}
 
+	organizationID := firstHTTPHeader(r, "x-organization-id")
 	orgID, licenseRequired, err := organizationForLicenseRule(userID, organizationID, rule)
 	if err != nil {
 		return nil, err
