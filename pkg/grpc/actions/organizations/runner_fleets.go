@@ -136,6 +136,27 @@ func (s *RunnerService) DescribeRunnerFleet(ctx context.Context, req *pb.Describ
 	return &pb.DescribeRunnerFleetResponse{Fleet: managedFleet(fleet)}, nil
 }
 
+func (s *RunnerService) DeleteRunnerFleet(ctx context.Context, req *pb.DeleteRunnerFleetRequest) (*pb.DeleteRunnerFleetResponse, error) {
+	fleet, err := s.fleet(ctx, req.GetId(), req.GetFleetId())
+	if err != nil {
+		return nil, err
+	}
+	err = fleet.DeleteOrganizationFleet(database.DB(ctx))
+	if errors.Is(err, models.ErrRunnerFleetHasTasks) {
+		return nil, grpcerrors.FailedPrecondition(err, "Finish or cancel all fleet tasks before deleting the fleet.")
+	}
+	if errors.Is(err, models.ErrRunnerFleetInUse) {
+		return nil, grpcerrors.FailedPrecondition(err, "Terminate all fleet runners before deleting the fleet.")
+	}
+	if errors.Is(err, models.ErrRunnerFleetNotFound) {
+		return nil, grpcerrors.NotFound(err, "fleet not found")
+	}
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "failed to delete fleet")
+	}
+	return &pb.DeleteRunnerFleetResponse{}, nil
+}
+
 func (s *RunnerService) UpdateRunnerFleet(ctx context.Context, req *pb.UpdateRunnerFleetRequest) (*pb.UpdateRunnerFleetResponse, error) {
 	fleet, err := s.fleet(ctx, req.GetId(), req.GetFleetId())
 	if err != nil {

@@ -133,7 +133,7 @@ func mintFactoryAgentResourceAccessToken(
 	var accessToken string
 	var refreshFailure error
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := lockFactoryAgentResourceRefreshTx(tx, resource.ID); err != nil {
+		if err := LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
 			return err
 		}
 		if err := reloadFactoryAgentResource(tx, resource); err != nil {
@@ -296,7 +296,9 @@ func accessTokenUnexpired(expiresAt, now time.Time) bool {
 	return !expiresAt.IsZero() && expiresAt.After(now)
 }
 
-func lockFactoryAgentResourceRefreshTx(tx *gorm.DB, id uuid.UUID) error {
+// LockFactoryAgentResourceOAuth serializes OAuth writes with token refresh.
+// Acquire this transaction lock before locking the resource or its secrets.
+func LockFactoryAgentResourceOAuth(tx *gorm.DB, id uuid.UUID) error {
 	return tx.Exec(
 		"SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
 		factoryAgentResourceRefreshLockPrefix+id.String(),
