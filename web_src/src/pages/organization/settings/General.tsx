@@ -40,6 +40,7 @@ export function General({ organization }: GeneralProps) {
   useReportPageReady(!permissionsLoading);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [name, setName] = useState(organization.metadata?.name || "");
+  const [nameError, setNameError] = useState<string | null>(null);
   const [slug, setSlug] = useState(organization.metadata?.slug || "");
   const [slugError, setSlugError] = useState<string | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
@@ -60,6 +61,13 @@ export function General({ organization }: GeneralProps) {
       return;
     }
 
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setSaveMessage(null);
+      setNameError("Name is required.");
+      return;
+    }
+
     const trimmedSlug = slug.trim();
     const currentSlug = organization.metadata?.slug || "";
     const slugChanged = trimmedSlug !== currentSlug;
@@ -77,10 +85,11 @@ export function General({ organization }: GeneralProps) {
       setSaveMessage(null);
 
       await updateOrganizationMutation.mutateAsync({
-        name: name,
+        name: trimmedName,
         slug: slugChanged ? trimmedSlug : undefined,
       });
 
+      setName((currentName) => (currentName === name ? trimmedName : currentName));
       setSaveMessage("Organization updated successfully");
       setTimeout(() => setSaveMessage(null), 3000);
 
@@ -158,10 +167,20 @@ export function General({ organization }: GeneralProps) {
             id="organization-name-input"
             type="text"
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              setNameError(null);
+            }}
             className="max-w-sm"
             disabled={!canUpdateOrg}
+            aria-invalid={!!nameError}
+            aria-describedby={nameError ? "organization-name-error" : undefined}
           />
+          {nameError && (
+            <p id="organization-name-error" role="alert" className="text-sm text-red-600 dark:text-red-400">
+              {nameError}
+            </p>
+          )}
         </Field>
 
         <Field className="space-y-2">

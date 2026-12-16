@@ -34,8 +34,12 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 	previousName := organization.Name
 	previousSlug := organization.Slug
 
-	if pbOrganization.Metadata.Name != "" {
-		organization.Name = pbOrganization.Metadata.Name
+	if pbOrganization.Metadata.Name != nil {
+		name := strings.TrimSpace(pbOrganization.Metadata.GetName())
+		if name == "" {
+			return nil, grpcerrors.InvalidArgument(nil, "organization name is required")
+		}
+		organization.Name = name
 	}
 
 	if pbOrganization.Metadata.Description != "" {
@@ -74,7 +78,7 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 		Organization: &pb.Organization{
 			Metadata: &pb.Organization_Metadata{
 				Id:          organization.ID.String(),
-				Name:        organization.Name,
+				Name:        &organization.Name,
 				Slug:        organization.Slug,
 				Description: organization.Description,
 				CreatedAt:   timestamppb.New(*organization.CreatedAt),
