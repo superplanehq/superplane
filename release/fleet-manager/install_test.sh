@@ -16,6 +16,17 @@ chmod +x /usr/local/bin/systemctl
 groupadd docker
 printf 'id: test\n' >/tmp/config
 printf 'test-token\n' >/tmp/token
+if ./install.sh --config /tmp/config --token-file /tmp/token --docker >/tmp/install.log 2>&1; then
+  echo 'Install succeeded without the Docker CLI' >&2
+  exit 1
+fi
+grep -F 'Docker CLI' /tmp/install.log
+test ! -e /etc/superplane
+test ! -e /usr/local/bin/fleet-manager
+test ! -e /etc/systemd/system/fleet-manager.service
+test ! -e /tmp/systemctl.log
+
+ln -s /bin/true /usr/local/bin/docker
 ./install.sh --config /tmp/config --token-file /tmp/token --docker
 cmp fleet-manager /usr/local/bin/fleet-manager
 cmp /tmp/config /etc/superplane/fleet-manager.yaml

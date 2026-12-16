@@ -26,6 +26,10 @@ done
 
 [[ $(uname -s) == Linux && $EUID == 0 ]] || fail 'run this installer as root on Linux'
 command -v systemctl >/dev/null || fail 'systemd is required'
+if "$docker"; then
+  command -v docker >/dev/null || fail 'install the Docker CLI before using --docker'
+  getent group docker >/dev/null || fail 'create the Docker socket group before using --docker'
+fi
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 "$bundle/fleet-manager" --version >/dev/null || fail 'use the release archive for this host architecture'
 
@@ -40,9 +44,6 @@ flock -x 9
 
 config=${config:-$config_dir/fleet-manager.yaml}
 [[ -s $config && -f $config ]] || fail 'supply an existing configuration with --config'
-if "$docker"; then
-  getent group docker >/dev/null || fail 'create the Docker socket group before using --docker'
-fi
 
 umask 077
 stage=$(mktemp -d "$config_dir/.fleet-manager.XXXXXXXX")

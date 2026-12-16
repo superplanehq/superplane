@@ -66,6 +66,8 @@ sudo systemctl status fleet-manager --no-pager
 On first install, enter the API token at the hidden prompt. For an unattended
 install, add `--token-file /path/to/token`. The file must contain one token
 on one line. Add `--docker` for access to the local Docker socket.
+Before you use `--docker`, install the Docker CLI, start the Docker daemon,
+and make sure the `docker` group can access the socket.
 
 To upgrade, extract the new Linux archive and run `sudo ./install.sh` from
 that directory. The installer keeps the configuration in
