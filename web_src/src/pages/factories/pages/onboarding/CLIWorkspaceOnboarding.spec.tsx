@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { CLIWorkspaceOnboarding } from "./CLIWorkspaceOnboarding";
 
 const github = vi.hoisted(() => ({ identity: undefined as { login: string } | undefined }));
+const billing = vi.hoisted(() => ({ subscriptionStatus: undefined as string | undefined }));
 vi.mock("./useGitHubOnboarding", () => ({
   useGitHubInstallationChecks: () => undefined,
   useGitHubOnboarding: () => ({
@@ -20,13 +21,19 @@ vi.mock("./useGitHubOnboarding", () => ({
 vi.mock("@/contexts/PermissionsProvider", () => ({
   PermissionsProvider: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("./useOnboardingCardStep", () => ({
-  useOnboardingCardStep: () => ({
-    ready: true,
-    available: true,
-    required: true,
-    hasPaymentMethod: true,
-    planActive: true,
+vi.mock("@/contexts/usePermissions", () => ({
+  usePermissions: () => ({ canAct: () => true, isLoading: false }),
+}));
+vi.mock("@/hooks/useOrganizationBilling", () => ({
+  useOrganizationBilling: () => ({
+    isSuccess: true,
+    data: {
+      billingEnabled: true,
+      hasPaymentMethod: true,
+      planCategory: billing.subscriptionStatus ? "free" : "paid",
+      polarSubscriptionStatus: billing.subscriptionStatus,
+      availablePlans: [{ key: "pay_as_you_go" }],
+    },
     refetch: async () => undefined,
   }),
 }));
@@ -39,6 +46,7 @@ const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   github.identity = undefined;
+  billing.subscriptionStatus = undefined;
   window.history.replaceState(null, "", "/");
 });
 
@@ -89,4 +97,16 @@ it("rechecks billing after checkout without asking for a repository", async () =
   await screen.findByTestId("cli-setup-ready");
   expect(calls).toHaveLength(2);
   expect(screen.queryByTestId("first-run-connect-github")).toBeNull();
+});
+
+it.each(["paused", "past_due"])("lets an admin fix a %s subscription and recheck billing", async (status) => {
+  billing.subscriptionStatus = status;
+  const calls = start({ repository: "acme/api", billing_required: true });
+
+  const billingLink = await screen.findByRole("link", { name: /open billing settings/i });
+  expect(billingLink).toHaveAttribute("href", "/org/organization/billing");
+  expect(billingLink).toHaveAttribute("target", "_blank");
+  await userEvent.click(screen.getByRole("button", { name: "Check billing" }));
+  await screen.findByRole("heading", { name: "Return to your terminal" });
+  expect(calls).toEqual([{}, {}]);
 });

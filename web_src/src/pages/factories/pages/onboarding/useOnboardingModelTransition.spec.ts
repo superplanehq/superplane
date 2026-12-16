@@ -14,6 +14,7 @@ const cardStep: OnboardingCardStep = {
   available: false,
   required: false,
   requiresAdmin: false,
+  subscriptionNeedsRecovery: false,
   planActive: false,
   hasPaymentMethod: false,
   refetch: async () => undefined,

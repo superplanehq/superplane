@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { PermissionsProvider } from "@/contexts/PermissionsProvider";
 import { linkedAccountConnectHref } from "@/lib/accountSettings";
 import { startPublicGitHubAppCreate } from "@/lib/githubAppManifest";
+import { organizationSettingsSectionPath } from "../../lib/factoryPagePaths";
 import { FirstRunCardScreenHost } from "./FirstRunCardScreenHost";
 import { FirstRunConnectScreen } from "./first-run/FirstRunConnectScreen";
 import { FirstRunChooseScreen } from "./first-run/FirstRunChooseScreen";
@@ -142,6 +143,32 @@ function SetupBilling({
   finish: () => Promise<void>;
 }) {
   const cardStep = useOnboardingCardStep(organizationId);
+  if (cardStep.ready && cardStep.available && cardStep.subscriptionNeedsRecovery) {
+    return (
+      <FirstRunShell testId="cli-setup-billing-recovery" visual="preview" chrome={{ stepIndex: 1, stepCount: 2 }}>
+        <FirstRunHeading headline="Fix your subscription">
+          <p>Open billing settings in a new tab. Fix your subscription, then return here to check billing.</p>
+        </FirstRunHeading>
+        <div className="mt-5 flex flex-wrap gap-3">
+          <Button asChild>
+            <a href={organizationSettingsSectionPath(organizationId, "billing")} target="_blank" rel="noopener">
+              Open billing settings
+            </a>
+          </Button>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={async () => {
+              await finish();
+              void cardStep.refetch();
+            }}
+          >
+            Check billing
+          </Button>
+        </div>
+      </FirstRunShell>
+    );
+  }
   if (cardStep.ready && !cardStep.available)
     return (
       <FirstRunShell testId="cli-setup-admin" visual="preview">

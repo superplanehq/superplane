@@ -25,6 +25,7 @@ function cardStep(overrides: Partial<OnboardingCardStep> = {}): OnboardingCardSt
     available: true,
     required: true,
     requiresAdmin: false,
+    subscriptionNeedsRecovery: false,
     payAsYouGo: { key: "pay_as_you_go", name: "Pay-as-you-go" },
     planActive: false,
     hasPaymentMethod: false,
