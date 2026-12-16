@@ -841,9 +841,8 @@ describe("LinesPage board", () => {
       const popup = within(await screen.findByTestId("work-order-split-run"));
       const card = screen.getByTestId(`work-order-card-${order.id}`);
       expect(card).toBeVisible();
-      const archive = popup.getByRole("button", { name: "Archive" });
-      fireEvent.click(archive);
-      await waitFor(() => expect(archive).toBeDisabled());
+      fireEvent.click(popup.getByRole("button", { name: "Archive" }));
+      await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
 
       archived = true;
       await act(async () => {
@@ -851,7 +850,8 @@ describe("LinesPage board", () => {
           queryKey: factoryQueryKeys.workOrdersPagePrefix("org-1", PRIMARY_FACTORY_ID),
         });
       });
-      await waitFor(() => expect(screen.queryByTestId("work-order-split-run")).toBeNull());
+      // Poll a boolean to avoid formatting the whole popup while it is still mounted.
+      await waitFor(() => expect(screen.queryByTestId("work-order-split-run") !== null).toBe(false));
       // The list refresh can trigger a permalink lookup before the archive response arrives.
       await waitFor(() =>
         expect(
