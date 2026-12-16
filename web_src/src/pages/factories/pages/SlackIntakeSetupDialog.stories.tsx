@@ -190,7 +190,7 @@ export const CreateError: Story = {
   },
   play: async ({ canvasElement }) => {
     const page = await selectChannel(canvasElement);
-    await userEvent.click(page.getByRole("button", { name: "Add intake" }));
+    await userEvent.click(await page.findByRole("button", { name: "Add intake", exact: true }));
     await page.findByRole("alert");
   },
 };
