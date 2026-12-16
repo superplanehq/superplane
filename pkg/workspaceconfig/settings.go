@@ -11,7 +11,7 @@ func AllowsResourceBinding(uses string) bool {
 	switch uses {
 	case "@superplane/intake/sentry-exceptions", "@superplane/intake/jira-issues",
 		"@superplane/intake/linear-issues", "@superplane/intake/pagerduty-incidents",
-		"@superplane/intake/datadog", "@superplane/intake/webhook":
+		"@superplane/intake/datadog", "@superplane/intake/webhook", "@superplane/intake/slack-mentions":
 		return true
 	default:
 		return false
