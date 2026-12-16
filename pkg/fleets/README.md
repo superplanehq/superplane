@@ -36,6 +36,18 @@ only within the selected scope. Automatic synchronization failures are logged
 and do not prevent Fleet Manager from starting. An explicit `sync-fleets`
 command still returns a failure status when synchronization fails.
 
+### Cursor subscription tasks
+
+Use an ephemeral installation runner with the approved runner version and
+`@cursor/sdk` 1.5.3. Run `check-cursor-sdk` in the image before you add
+`cursor_subscription_proxy_v1` to the fleet. The runner must also advertise
+task receipt and token rotation. Keep other fleets disabled for Cursor.
+
+The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
+It uses the existing encryption and JWT secrets. Do not put a member key on
+a runner. Allow streaming responses on `/runner/v1/cursor-subscription`.
+See the [upgrade and rollout procedure](../../docs/contributing/cursor-run-lease-upgrade.md).
+
 ## Download Fleet Manager
 
 Select a `fleet-manager/vX.Y.Z` release and download the archive for your

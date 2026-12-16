@@ -148,7 +148,7 @@ func processTaskStatus(
 
 func taskFailureMessage(task *core.RunnerTask, finishedEventType string, result any) string {
 	message := strings.TrimSpace(task.ErrorMessage)
-	if finishedEventType != "runnerCodex.finished" || !strings.EqualFold(strings.TrimSpace(task.State), "failed") {
+	if (finishedEventType != "runnerCodex.finished" && finishedEventType != "runnerCursor.finished") || !strings.EqualFold(strings.TrimSpace(task.State), "failed") {
 		return message
 	}
 	if message != "" &&

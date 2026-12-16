@@ -17,7 +17,7 @@ const (
 )
 
 var (
-	ErrCursorFeatureDisabled  = errors.New("Cursor is disabled for this organization")
+	ErrCursorFeatureDisabled  = newSubscriptionAdmissionError("Cursor is disabled for this organization")
 	ErrCursorMemberIneligible = errors.New("Cursor requires an active member with a usable account")
 	ErrCursorAttemptStale     = errors.New("Cursor sign-in attempt is no longer active")
 )

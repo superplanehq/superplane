@@ -435,13 +435,25 @@ func (s *Server) reconcileRunnerConnection(
 
 	var payload []byte
 	var spec api.TaskPayload
-	if shouldSendTask {
+	if shouldSendTask || shouldStartTask || shouldConfirmStart {
 		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
 		}
 		if json.Unmarshal(payload, &spec) != nil {
 			return errors.New("runner task payload is invalid")
+		}
+		lease, err := models.FindCursorRunLease(database.DB(ctx), task.ID)
+		if err != nil {
+			return err
+		}
+		if spec.CursorSubscription != (lease != nil) || (spec.CursorSubscription && !validCursorTask(spec, task.ID)) {
+			return models.ErrCursorRunIneligible
+		}
+		if spec.CursorSubscription && (!slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability)) {
+			return errRunnerUpgradeRequired
 		}
 	}
 	if shouldStartTask {
@@ -467,7 +479,20 @@ func (s *Server) reconcileRunnerConnection(
 		return nil
 	}
 
-	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	if spec.CursorSubscription {
+		err = cursorTransaction(database.DB(ctx), func(tx *gorm.DB) error {
+			lease, err := models.FindCursorRunLease(tx, task.ID)
+			if err != nil {
+				return err
+			}
+			if lease == nil {
+				return models.ErrCursorRunIneligible
+			}
+			return lease.RequireDelivery(tx, task, runner)
+		})
+	} else {
+		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	}
 	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
 		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
@@ -483,7 +508,7 @@ func (s *Server) reconcileRunnerConnection(
 	if err != nil {
 		return err
 	}
-	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription
+	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription || spec.CursorSubscription
 	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
 	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
 		return errRunnerUpgradeRequired
