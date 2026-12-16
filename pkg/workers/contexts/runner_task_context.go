@@ -50,11 +50,9 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 	if err := json.Unmarshal(payload, &spec); err != nil {
 		return fmt.Errorf("runner task payload must be valid JSON: %w", err)
 	}
-	values, err := spec.LogSecrets()
-	if err != nil {
+	if _, err := spec.LogSecrets(); err != nil {
 		return err
 	}
-	hasSecrets := len(values) > 0 || spec.ClaudeSubscription || len(spec.Authorization) > 0
 	policy := runnerapi.DefaultLogUploadPolicy()
 	spec.LogUploadPolicy = &policy
 	payload, err = json.Marshal(spec)
@@ -83,16 +81,15 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 
 		now := time.Now()
 		task := &models.RunnerTask{
-			ID:                 id,
-			OrganizationID:     c.organizationID,
-			FleetID:            fleet.ID,
-			Backend:            models.RunnerTaskBackendIntegrated,
-			State:              models.RunnerTaskStatePending,
-			PayloadCiphertext:  encrypted,
-			LogContainsSecrets: &hasSecrets,
-			QueuedAt:           now,
-			CreatedAt:          now,
-			UpdatedAt:          now,
+			ID:                id,
+			OrganizationID:    c.organizationID,
+			FleetID:           fleet.ID,
+			Backend:           models.RunnerTaskBackendIntegrated,
+			State:             models.RunnerTaskStatePending,
+			PayloadCiphertext: encrypted,
+			QueuedAt:          now,
+			CreatedAt:         now,
+			UpdatedAt:         now,
 		}
 		return tx.Create(task).Error
 	})

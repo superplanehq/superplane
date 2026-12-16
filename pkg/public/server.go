@@ -27,6 +27,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -345,6 +346,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		runtime.WithIncomingHeaderMatcher(headersMatcher),
 		runtime.WithMiddlewares(
 			grpc.GatewayRecoveryMiddleware(),
+			restrictCLICredentialIssuance,
 			grpc.GatewayAuthorizationMiddleware(authorizer),
 		),
 		runtime.WithErrorHandler(grpc.SanitizedGatewayErrorHandler),
@@ -603,6 +605,9 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.PathPrefix("/api/v1/widgets").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/api-keys").Handler(protectedGRPCHandler)
 	s.Router.PathPrefix("/api/v1/workflows").Handler(protectedGRPCHandler)
+	s.Router.Handle("/api/v1/factories/{factory_id}/agent-resources/{resource_id}/oauth:start",
+		orgAuthMiddleware(s.requireMCPOAuthSession(s.organizationGatewayHandler(grpcGatewayMux))),
+	).Methods(http.MethodPost)
 	s.Router.PathPrefix("/api/v1/factories").Handler(protectedGRPCHandler)
 
 	return nil
@@ -726,18 +731,28 @@ func (s *Server) RegisterOpenAPIHandler() {
 func (s *Server) RegisterWebSocketRoutes() {
 	log.Info("Registering websocket routes")
 
+	authenticate := s.organizationAuth()
+	protected := func(handler http.HandlerFunc) http.Handler {
+		return authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A device credential is valid only on requests that recheck its session.
+			if middleware.IsCLISession(r.Context()) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+			handler(w, r)
+		}))
+	}
+
 	// WebSocket endpoint - protected by organization scoped authentication
 	s.Router.Handle(
 		"/ws/{workflowId}",
-		s.organizationAuth().
-			Middleware(http.HandlerFunc(s.handleWebSocket)),
+		protected(s.handleWebSocket),
 	)
 
 	// Factory WebSocket: org-scoped work-order updates for a single factory.
 	s.Router.Handle(
 		"/ws/factories/{factoryId}",
-		s.organizationAuth().
-			Middleware(http.HandlerFunc(s.handleFactoryWebSocket)),
+		protected(s.handleFactoryWebSocket),
 	)
 
 	// Public line board. The message is only board_changed.
@@ -749,13 +764,11 @@ func (s *Server) RegisterWebSocketRoutes() {
 	// User notifications WebSocket: live alerts for the authenticated user.
 	s.Router.Handle(
 		"/ws/users/notifications",
-		s.organizationAuth().
-			Middleware(http.HandlerFunc(s.handleUserNotificationsWebSocket)),
+		protected(s.handleUserNotificationsWebSocket),
 	)
 	s.Router.Handle(
 		"/ws/integrations/webhook-setup",
-		s.organizationAuth().
-			Middleware(http.HandlerFunc(s.handleWebhookSetupWebSocket)),
+		protected(s.handleWebhookSetupWebSocket),
 	)
 }
 
@@ -851,6 +864,11 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 
 	// Health check
 	publicRoute.HandleFunc("/health", s.HealthCheck).Methods("GET")
+	publicRoute.Handle(cliauth.DevicePath, protectOrigin(http.HandlerFunc(s.startCLIDevice))).Methods(http.MethodPost)
+	publicRoute.Handle(cliauth.TokenPath, protectOrigin(http.HandlerFunc(s.pollCLIDevice))).Methods(http.MethodPost)
+	publicRoute.Handle(cliauth.CancelPath, protectOrigin(http.HandlerFunc(s.cancelCLIDevice))).Methods(http.MethodPost)
+	r.Handle(cliauth.SessionPath, protectOrigin(http.HandlerFunc(s.handleCLISession))).Methods(http.MethodGet, http.MethodDelete)
+
 	publicRoute.Handle("/api/v1/setup-owner", protectOrigin(http.HandlerFunc(s.setupOwner))).Methods("POST")
 	publicRoute.HandleFunc("/api/v1/setup-owner/status", s.setupOwnerStatus).Methods("GET")
 	publicRoute.HandleFunc("/api/v1/public/files/{file_id}", s.handlePublicFileDownload).Methods("GET")
@@ -911,6 +929,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	accountRoute.Use(protectOrigin)
 	accountRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
 	accountRoute.HandleFunc("/account", s.getAccount).Methods("GET")
+	accountRoute.HandleFunc(cliauth.ApprovalAPIPath+"{id}", s.handleCLIDeviceApproval).Methods(http.MethodGet, http.MethodPost)
 	accountRoute.HandleFunc("/account", s.updateAccount).Methods("PATCH")
 	accountRoute.HandleFunc("/account", s.deleteAccount).Methods("DELETE")
 	accountRoute.HandleFunc("/account/providers/{provider}", s.disconnectAccountProvider).Methods("DELETE")
@@ -1892,21 +1911,24 @@ func (s *Server) Serve(host string, port int) error {
 	log.Info("Starting WebSocket hub")
 	s.wsHub.Run()
 
-	handler := http.Handler(s.Router)
-	if os.Getenv("REDIRECT_HTTP_REQUESTS") == "yes" {
-		handler = middleware.RedirectInsecureForwardedHTTP(handler, s.BaseURL)
-	}
-
 	s.httpServer = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", host, port),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Minute,
 		WriteTimeout:      15 * time.Minute,
 		IdleTimeout:       60 * time.Second,
-		Handler:           handler,
+		Handler:           s.httpHandler(),
 	}
 
 	return s.httpServer.ListenAndServe()
+}
+
+func (s *Server) httpHandler() http.Handler {
+	handler := http.Handler(s.Router)
+	if os.Getenv("REDIRECT_HTTP_REQUESTS") == "yes" {
+		handler = middleware.RedirectInsecureForwardedHTTP(handler, s.BaseURL)
+	}
+	return middleware.DenyFraming(handler)
 }
 
 func (s *Server) Close() {
@@ -2599,6 +2621,9 @@ func (s *Server) setupDevProxy(webBasePath string) {
 	proxy := httputil.NewSingleHostReverseProxy(target) // #nosec G704 -- the proxy target comes only from trusted development configuration.
 
 	proxy.ModifyResponse = func(res *http.Response) error {
+		// The public listener sets the only X-Frame-Options value.
+		res.Header.Del("X-Frame-Options")
+
 		contentType := res.Header.Get("Content-Type")
 		if !strings.HasPrefix(contentType, "text/html") {
 			return nil

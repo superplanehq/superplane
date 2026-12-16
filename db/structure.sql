@@ -396,6 +396,31 @@ ALTER SEQUENCE public.casbin_rule_id_seq OWNED BY public.casbin_rule.id;
 
 
 --
+-- Name: cli_device_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cli_device_sessions (
+    id uuid NOT NULL,
+    device_hash text NOT NULL,
+    user_code text NOT NULL,
+    failed_code_attempts integer DEFAULT 0 NOT NULL,
+    state text NOT NULL,
+    started_from text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    account_id uuid,
+    password_version text DEFAULT ''::text NOT NULL,
+    sso text DEFAULT ''::text NOT NULL,
+    token_hash text,
+    session_started_at timestamp with time zone,
+    session_expires_at timestamp with time zone,
+    CONSTRAINT cli_device_sessions_check CHECK (((state <> ALL (ARRAY['approved'::text, 'redeemed'::text])) OR ((account_id IS NOT NULL) AND (session_started_at IS NOT NULL)))),
+    CONSTRAINT cli_device_sessions_failed_code_attempts_check CHECK (((failed_code_attempts >= 0) AND (failed_code_attempts <= 5))),
+    CONSTRAINT cli_device_sessions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'cancelled'::text, 'redeemed'::text, 'revoked'::text])))
+);
+
+
+--
 -- Name: credit_packs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -555,7 +580,9 @@ CREATE TABLE public.factory_agent_resources (
     oauth_pending_state text DEFAULT ''::text NOT NULL,
     oauth_pending_expiry timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    oauth_pending_account_id uuid,
+    oauth_pending_session_id uuid
 );
 
 
@@ -3020,6 +3047,30 @@ ALTER TABLE ONLY public.casbin_rule
 
 
 --
+-- Name: cli_device_sessions cli_device_sessions_device_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_device_hash_key UNIQUE (device_hash);
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_token_hash_key UNIQUE (token_hash);
+
+
+--
 -- Name: credit_packs credit_packs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4591,6 +4642,27 @@ CREATE INDEX idx_casbin_rule_v1 ON public.casbin_rule USING btree (v1);
 --
 
 CREATE INDEX idx_casbin_rule_v2 ON public.casbin_rule USING btree (v2);
+
+
+--
+-- Name: idx_cli_device_sessions_account_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_account_id ON public.cli_device_sessions USING btree (account_id);
+
+
+--
+-- Name: idx_cli_device_sessions_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING btree (COALESCE(session_expires_at, expires_at), id);
+
+
+--
+-- Name: idx_cli_device_sessions_start_rate; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_start_rate ON public.cli_device_sessions USING btree (started_from, created_at);
 
 
 --
@@ -6224,6 +6296,14 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 
 --
+-- Name: cli_device_sessions cli_device_sessions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
 -- Name: cursor_connections cursor_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7807,7 +7887,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261215184929	f
+20261216170258	f
 \.
 
 

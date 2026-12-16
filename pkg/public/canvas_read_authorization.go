@@ -33,11 +33,7 @@ func (s *Server) canReadCanvas(ctx context.Context, user *models.User, canvasID 
 	return s.authService.CheckOrganizationPermission(ctx, user.ID.String(), user.OrganizationID.String(), "canvases", "read")
 }
 
-func (s *Server) canReadRunnerLogs(ctx context.Context, user *models.User, task *models.RunnerTask) (bool, error) {
-	if !task.LogsRequireSecretRead() {
-		return true, nil
-	}
-
+func (s *Server) canReadLegacyRunnerLogs(ctx context.Context, user *models.User) (bool, error) {
 	if user.HasAPIKeyCanvasScope() {
 		return false, nil
 	}

@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -28,7 +32,7 @@ func SealRedaction(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.
 }
 
 // ExtendRedaction keeps older credentials because their output may still be in the runner spool.
-func ExtendRedaction(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.UUID, ciphertext []byte, spec api.TaskPayload, credential string) ([]byte, error) {
+func ExtendRedaction(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.UUID, ciphertext []byte, spec api.TaskPayload, credentials ...string) ([]byte, error) {
 	var values []string
 	var err error
 	if len(ciphertext) == 0 {
@@ -39,10 +43,16 @@ func ExtendRedaction(ctx context.Context, encryptor crypto.Encryptor, taskID uui
 	if err != nil {
 		return nil, err
 	}
-	if len(ciphertext) > 0 && slices.Contains(values, credential) {
+	previousCount := len(values)
+	for _, credential := range credentials {
+		if credential != "" && !slices.Contains(values, credential) {
+			values = append(values, credential)
+		}
+	}
+	if len(ciphertext) > 0 && len(values) == previousCount {
 		return ciphertext, nil
 	}
-	return sealRedactionValues(ctx, encryptor, taskID, append(values, credential))
+	return sealRedactionValues(ctx, encryptor, taskID, values)
 }
 
 func sealRedactionValues(ctx context.Context, encryptor crypto.Encryptor, taskID uuid.UUID, values []string) ([]byte, error) {
@@ -85,9 +95,18 @@ type Redactor struct {
 	replace *strings.Replacer
 }
 
+const redactionMarker = "[REDACTED]"
+
 func newRedactor(values []string) *Redactor {
 	var patterns []string
 	for _, value := range values {
+		// Encodings of very short values are likely to match unrelated log text.
+		if len(value) >= 8 {
+			for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+				patterns = append(patterns, encoding.EncodeToString([]byte(value)))
+			}
+			patterns = append(patterns, url.QueryEscape(value), url.PathEscape(value))
+		}
 		// The spool trims and splits process output on newlines before encoding it.
 		for _, part := range append([]string{value}, strings.Split(value, "\n")...) {
 			if part = strings.TrimSpace(part); part != "" {
@@ -95,15 +114,17 @@ func newRedactor(values []string) *Redactor {
 			}
 		}
 	}
-	slices.Sort(patterns)
-	patterns = slices.Compact(patterns)
-	slices.SortStableFunc(patterns, func(a, b string) int { return len(b) - len(a) })
 	if len(patterns) == 0 {
 		return &Redactor{}
 	}
+	// Compaction must preserve markers written when the runner uploaded the log.
+	patterns = append(patterns, redactionMarker)
+	slices.Sort(patterns)
+	patterns = slices.Compact(patterns)
+	slices.SortStableFunc(patterns, func(a, b string) int { return len(b) - len(a) })
 	pairs := make([]string, 0, len(patterns)*2)
 	for _, pattern := range patterns {
-		pairs = append(pairs, pattern, "[REDACTED]")
+		pairs = append(pairs, pattern, redactionMarker)
 	}
 	return &Redactor{replace: strings.NewReplacer(pairs...)}
 }
@@ -133,33 +154,62 @@ func (r *Redactor) WriteNDJSON(dst io.Writer, src io.Reader) (int64, error) {
 }
 
 func (r *Redactor) redactLine(line []byte) []byte {
-	var record map[string]json.RawMessage
-	if json.Unmarshal(line, &record) != nil || record == nil {
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil || decoder.Decode(new(any)) != io.EOF {
 		return []byte(r.replace.Replace(string(line)))
 	}
-	changed := false
-	for name, value := range record {
-		// The type is fixed protocol metadata, not process output.
-		if name == "type" {
-			continue
-		}
-		var text string
-		if len(value) > 0 && value[0] == '"' && json.Unmarshal(value, &text) == nil {
-			if masked := r.replace.Replace(text); masked != text {
-				record[name], _ = json.Marshal(masked)
-				changed = true
-			}
-			continue
-		}
-		// Unknown structured fields are not part of the log protocol.
-		if len(value) > 0 && bytes.ContainsAny(value[:1], "[{") {
-			delete(record, name)
-			changed = true
-		}
-	}
-	if !changed {
-		return line
-	}
-	encoded, _ := json.Marshal(record)
+	encoded, _ := json.Marshal(r.redactValue(value, true))
 	return append(encoded, '\n')
+}
+
+func (r *Redactor) redactValue(value any, topLevel bool) any {
+	switch value := value.(type) {
+	case string:
+		return r.replace.Replace(value)
+	case json.Number:
+		if text := value.String(); r.replace.Replace(text) != text {
+			return redactionMarker
+		}
+	case []any:
+		for i, entry := range value {
+			value[i] = r.redactValue(entry, false)
+		}
+		return value
+	case map[string]any:
+		maskedObject := make(map[string]any, len(value))
+		for _, name := range slices.Sorted(maps.Keys(value)) {
+			entry := value[name]
+			if topLevel && name == "type" && isLogRecordType(entry) {
+				maskedObject[name] = entry
+				continue
+			}
+			base := r.replace.Replace(name)
+			maskedName := base
+			if base != name {
+				for suffix := 2; logFieldExists(value, maskedName) || logFieldExists(maskedObject, maskedName); suffix++ {
+					maskedName = base + "_" + strconv.Itoa(suffix)
+				}
+			}
+			maskedObject[maskedName] = r.redactValue(entry, false)
+		}
+		return maskedObject
+	}
+	return value
+}
+
+func logFieldExists(record map[string]any, name string) bool {
+	_, exists := record[name]
+	return exists
+}
+
+func isLogRecordType(value any) bool {
+	text, _ := value.(string)
+	switch text {
+	case "line", "cmd_start", "cmd_end", "tool_start", "tool_end":
+		return true
+	default:
+		return false
+	}
 }

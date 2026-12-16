@@ -19,6 +19,7 @@ import (
 )
 
 const runnerLogSignedURLTTL = 15 * time.Minute
+const legacyRunnerLogAccessWindow = 30 * 24 * time.Hour
 
 func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetUserFromContext(r.Context())
@@ -55,6 +56,10 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		writeRunnerLiveLogSessionError(w, r, err)
 		return
 	}
+	if access.Task.IsWaitingForLogs() {
+		writeRunnerLogNotReady(w)
+		return
+	}
 	if !s.authorizeRunnerLogs(w, r, user, access.Task) {
 		return
 	}
@@ -62,7 +67,21 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authorizeRunnerLogs(w http.ResponseWriter, r *http.Request, user *models.User, task *models.RunnerTask) bool {
-	allowed, err := s.canReadRunnerLogs(r.Context(), user, task)
+	if !task.HasUnclassifiedLogs() {
+		return true
+	}
+	// Old logs can contain credentials that are no longer available to redact.
+	finishedAt := task.CreatedAt
+	if task.FinishedAt != nil {
+		finishedAt = *task.FinishedAt
+	}
+	if task.IsTerminal() && time.Since(finishedAt) >= legacyRunnerLogAccessWindow {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "Task logs not found", http.StatusNotFound)
+		return false
+	}
+
+	allowed, err := s.canReadLegacyRunnerLogs(r.Context(), user)
 	if err != nil {
 		middleware.SetServerError(r.Context(), err, nil)
 		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
@@ -238,8 +257,8 @@ func (s *Server) serveFinalRunnerTaskLog(
 		return
 	}
 
-	// Keep sensitive and historical archives behind this route's authorization.
-	if !task.LogsRequireSecretRead() {
+	// Use signed URLs only for archives from tasks that did not receive credentials.
+	if !task.HasUnclassifiedLogs() && !*task.LogContainsSecrets {
 		signedURL, signErr := provider.SignedGetURL(r.Context(), key, runnerLogSignedURLTTL)
 		if signErr == nil {
 			writeRunnerLogState(w, models.RunnerTaskLogStateArchived, cursor)

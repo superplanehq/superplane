@@ -72,7 +72,7 @@ func TestRunnerTaskLogCompactorFinalizesTaskLogs(t *testing.T) {
 	require.NoError(t, activeStore.Initialize(t.Context(), task.ID))
 	_, err = activeStore.Append(t.Context(), task.ID, 0, []byte("first\n"))
 	require.NoError(t, err)
-	_, err = activeStore.Append(t.Context(), task.ID, 1, []byte(`{"type":"line","text":"second fixture-key"}`+"\n"))
+	_, err = activeStore.Append(t.Context(), task.ID, 1, []byte(`{"type":"line","text":"second fixture-key","details":{"usage":9007199254740993,"labels":["ok","Zml4dHVyZS1rZXk="]}}`+"\n"))
 	require.NoError(t, err)
 
 	compactor := NewRunnerTaskLogCompactor(provider, activeStore, encryptor, installationID, time.Second, time.Minute)
@@ -102,7 +102,9 @@ func TestRunnerTaskLogCompactorFinalizesTaskLogs(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, gzipReader.Close())
 	require.NoError(t, finalReader.Close())
-	assert.Equal(t, "first\n"+`{"text":"second [REDACTED]","type":"line"}`+"\n", string(content))
+	_, record, _ := strings.Cut(string(content), "\n")
+	assert.JSONEq(t, `{"text":"second [REDACTED]","type":"line","details":{"usage":9007199254740993,"labels":["ok","[REDACTED]"]}}`, record)
+	assert.Contains(t, record, `9007199254740993`)
 
 	require.NoError(t, db.Model(&models.RunnerTaskLogLifecycle{}).
 		Where("task_id = ?", task.ID).

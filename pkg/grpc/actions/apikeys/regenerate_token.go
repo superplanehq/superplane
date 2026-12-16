@@ -5,6 +5,7 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/api_keys"
@@ -39,7 +40,7 @@ func RegenerateAPIKeyToken(ctx context.Context, req *pb.RegenerateAPIKeyTokenReq
 		return nil, grpcerrors.Internal(err, "failed to generate new token")
 	}
 
-	err = user.UpdateTokenHash(crypto.HashToken(plainToken))
+	err = user.UpdateTokenHash(database.DB(ctx), crypto.HashToken(plainToken))
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to update token")
 	}

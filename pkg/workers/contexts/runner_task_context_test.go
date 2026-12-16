@@ -45,17 +45,11 @@ func TestRunnerTaskContextAddsDefaultLogUploadPolicy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.RunnerTaskStatePending, task.State)
 	assert.Nil(t, task.ReadyAt)
-	assert.False(t, task.LogsRequireSecretRead())
+	assert.Nil(t, task.LogContainsSecrets, "only the runner API can confirm log redaction at dispatch")
 	var stored runnerapi.TaskPayload
 	require.NoError(t, json.Unmarshal(task.PayloadCiphertext, &stored))
 	require.NotNil(t, stored.LogUploadPolicy)
 	assert.Equal(t, runnerapi.DefaultLogUploadPolicy(), *stored.LogUploadPolicy)
-
-	secretID := uuid.New()
-	require.NoError(t, context.Create(secretID.String(), fleet.Slug, []byte(`{"environment":[{"name":"SUPERPLANE_SECRET_ENV_NAMES","value":"[\"DESIGN\"]"},{"name":"DESIGN","value":"fixture"}]}`)))
-	secretTask, err := models.FindRunnerTask(db, secretID)
-	require.NoError(t, err)
-	assert.True(t, secretTask.LogsRequireSecretRead())
 }
 
 func TestRunnerTaskContextRejectsPaidFleetWithoutCredit(t *testing.T) {

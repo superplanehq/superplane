@@ -4,7 +4,7 @@ import type {
   OrganizationsIntegration,
 } from "@/api-client";
 
-import { followBrowserAction } from "@/lib/browserAction";
+import { followBrowserAction, isRedirectBrowserAction } from "@/lib/browserAction";
 import { INTEGRATION_SETUP_RETURN_PATH_KEY, rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
 import { createWithGeneratedName } from "@/ui/IntegrationCreateDialog/generatedName";
 
@@ -46,7 +46,7 @@ export function findPendingLinearConnection(connected: LinearConnectionSummary[]
     (item) =>
       item.metadata?.integrationName === "linear" &&
       item.status?.state !== "ready" &&
-      Boolean(item.status?.browserAction?.url),
+      isRedirectBrowserAction(item.status?.browserAction, "linear"),
   );
 }
 
@@ -92,10 +92,10 @@ export async function startDirectLinearConnect(args: StartDirectLinearConnectArg
     },
   });
 
-  rememberIntegrationSetupReturn(args.organizationId, args.returnTo);
   const action = result.integration?.status?.browserAction;
-  if (!action?.url) {
+  if (!isRedirectBrowserAction(action, "linear")) {
     throw new Error("The Linear authorization page did not open.");
   }
+  rememberIntegrationSetupReturn(args.organizationId, args.returnTo);
   return followBrowserAction(action);
 }

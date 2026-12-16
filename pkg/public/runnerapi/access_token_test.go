@@ -117,6 +117,9 @@ func TestTaskAccessTokenRequiresItsActiveAssignedRunner(t *testing.T) {
 	}
 	issued := request(identity.AccessToken)
 	require.Equal(t, http.StatusOK, issued.Code, issued.Body.String())
+	started, err := models.FindRunnerTask(db, task.ID)
+	require.NoError(t, err)
+	require.False(t, started.HasUnclassifiedLogs(), "a delivered task with credentials must be eligible for canvas log access")
 	require.Equal(t, "no-store", issued.Header().Get("Cache-Control"))
 	var credential api.RunnerAccessToken
 	require.NoError(t, json.Unmarshal(issued.Body.Bytes(), &credential))
@@ -191,6 +194,16 @@ func TestClaudeGrantCanOnlyBeRenewedByItsRunnerWhileTheLeaseIsActive(t *testing.
 		PayloadCiphertext: []byte(`{"claude_subscription":true,"execution_timeout_seconds":3600}`),
 	}
 	require.NoError(t, db.Create(task).Error)
+	store, err := runnerlogsfs.New(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, store.Setup(runnerlogs.SetupContext{Context: t.Context(), MeterProvider: otel.GetMeterProvider()}))
+	previous := runnerlogs.Current()
+	runnerlogs.SetCurrent(store)
+	t.Cleanup(func() { runnerlogs.SetCurrent(previous) })
+	require.NoError(t, store.Initialize(t.Context(), task.ID))
+	require.NoError(t, db.Create(&models.RunnerTaskLogLifecycle{
+		TaskID: task.ID, ActiveStore: runnerlogs.StoreFS, State: models.RunnerTaskLogStateActive,
+	}).Error)
 	require.NoError(t, models.EnableExperimentalFeature(task.OrganizationID, features.FeatureClaudeCodeBYOS))
 	connection, err := models.FindOrCreateClaudeConnection(db, task.OrganizationID, resource.User, now)
 	require.NoError(t, err)
@@ -227,6 +240,20 @@ func TestClaudeGrantCanOnlyBeRenewedByItsRunnerWhileTheLeaseIsActive(t *testing.
 	require.WithinDuration(t, time.Now().Add(runneraction.RunnerAccessTokenTTL), time.Unix(int64(claims["exp"].(float64)), 0), 2*time.Second)
 	require.Equal(t, http.StatusUnauthorized, request(credential.ClaudeSubscriptionToken).Code)
 	require.Equal(t, http.StatusOK, request(identity.AccessToken).Code)
+	req := httptest.NewRequest(http.MethodPut, "/runner/v1/tasks/"+task.ID.String()+"/logs/chunks/0",
+		strings.NewReader(`{"type":"line","text":"grant `+credential.ClaudeSubscriptionToken+`"}`+"\n"))
+	req.Header.Set("Authorization", "Bearer "+identity.AccessToken)
+	logged := httptest.NewRecorder()
+	server.Handler().ServeHTTP(logged, req)
+	require.Equal(t, http.StatusNoContent, logged.Code)
+	read, err := store.ReadAfter(t.Context(), task.ID, "")
+	require.NoError(t, err)
+	defer read.Content.Close()
+	var entry struct{ Text string }
+	require.NoError(t, json.NewDecoder(read.Content).Decode(&entry))
+	if entry.Text != "grant [REDACTED]" {
+		t.Fatal("stored log did not mask the Claude proxy credential")
+	}
 
 	require.NoError(t, db.Model(connection).Update("credential_version", connection.CredentialVersion+1).Error)
 	require.Equal(t, http.StatusForbidden, request(identity.AccessToken).Code)

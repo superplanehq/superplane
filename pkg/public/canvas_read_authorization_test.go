@@ -33,18 +33,18 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 		map[string]any{runneraction.ExecutionMetadataBrokerTaskID: task.ID.String()},
 	)
 	otherCanvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
-	cleanTask := createSessionRunnerTask(t, r)
-	require.NoError(t, database.DB(t.Context()).Model(&cleanTask).Update("log_contains_secrets", false).Error)
-	cleanCanvas, cleanExecution := createCanvasWithComponentExecution(
-		t, r, runneraction.ComponentName, "clean-runner",
-		map[string]any{runneraction.ExecutionMetadataBrokerTaskID: cleanTask.ID.String()},
+	classifiedTask := createSessionRunnerTask(t, r)
+	require.NoError(t, database.DB(t.Context()).Model(&classifiedTask).Update("log_contains_secrets", true).Error)
+	classifiedCanvas, classifiedExecution := createCanvasWithComponentExecution(
+		t, r, runneraction.ComponentName, "classified-runner",
+		map[string]any{runneraction.ExecutionMetadataBrokerTaskID: classifiedTask.ID.String()},
 	)
 	readKey := func(name, allowedCanvas string, grantRole bool) (*models.User, string) {
 		key, err := models.CreateAPIKey(database.DB(t.Context()), r.Organization.ID, name, nil, r.User, nil, []string{allowedCanvas})
 		require.NoError(t, err)
 		token, err := crypto.Base64String(32)
 		require.NoError(t, err)
-		require.NoError(t, key.UpdateTokenHash(crypto.HashToken(token)))
+		require.NoError(t, key.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(token)))
 		if grantRole {
 			require.NoError(t, r.AuthService.AssignRole(key.ID.String(), models.RoleOrgAdmin, r.Organization.ID.String(), models.DomainTypeOrganization))
 		}
@@ -67,9 +67,9 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 	otherKey, nonmatchingKey := readKey("other canvas key", otherCanvas.ID.String(), true)
 	_, noRoleKey := readKey("key without canvas read", canvasID.String(), false)
 	operator := support.CreateUser(t, r, r.Organization.ID)
-	_, cleanKey := readKey("clean canvas key", cleanCanvas.String(), true)
-	for _, token := range []string{cleanKey, scopedToken(operator.ID.String(), "read", cleanCanvas.String())} {
-		path := fmt.Sprintf("/api/v1/canvases/%s/node-executions/%s", cleanCanvas, cleanExecution)
+	_, classifiedKey := readKey("classified canvas key", classifiedCanvas.String(), true)
+	for _, token := range []string{classifiedKey, scopedToken(operator.ID.String(), "read", classifiedCanvas.String())} {
+		path := fmt.Sprintf("/api/v1/canvases/%s/node-executions/%s", classifiedCanvas, classifiedExecution)
 		for suffix, status := range map[string]int{"/runner-live-logs/session": http.StatusOK, "/runner-logs": http.StatusNoContent} {
 			req := httptest.NewRequest(http.MethodGet, path+suffix, nil)
 			req.Header.Set("Authorization", "Bearer "+token)
@@ -140,4 +140,16 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("expired legacy logs are unavailable even with secret read", func(t *testing.T) {
+		require.NoError(t, database.DB(t.Context()).Model(&task).Update("finished_at", time.Now().AddDate(0, 0, -31)).Error)
+		token := scopedToken(r.User.String(), "read", canvasID.String(), secretRead)
+		for _, suffix := range []string{"/runner-live-logs/session", "/runner-logs"} {
+			req := httptest.NewRequest(http.MethodGet, executionPath+suffix, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		}
+	})
 }

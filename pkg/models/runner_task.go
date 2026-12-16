@@ -74,7 +74,7 @@ type RunnerTask struct {
 	 * Terminal transitions discard it; nil represents SQL NULL.
 	 */
 	PayloadCiphertext []byte
-	// Nil means the task predates log classification.
+	// Nil means log redaction was not confirmed at dispatch.
 	LogContainsSecrets *bool
 
 	/*
@@ -137,8 +137,12 @@ func (t *RunnerTask) IsTerminal() bool {
 	}
 }
 
-func (t *RunnerTask) LogsRequireSecretRead() bool {
-	return t.Backend != RunnerTaskBackendIntegrated || t.LogContainsSecrets == nil || *t.LogContainsSecrets
+func (t *RunnerTask) HasUnclassifiedLogs() bool {
+	return t.Backend != RunnerTaskBackendIntegrated || t.LogContainsSecrets == nil
+}
+
+func (t *RunnerTask) IsWaitingForLogs() bool {
+	return t.Backend == RunnerTaskBackendIntegrated && t.StartedAt == nil && !t.IsTerminal() && t.State != RunnerTaskStateRunning
 }
 
 /*
@@ -617,6 +621,15 @@ type RunnerTaskLogLifecycle struct {
 func (t *RunnerTask) SaveLogRedaction(tx *gorm.DB, ciphertext []byte) error {
 	return tx.Model(&RunnerTaskLogLifecycle{}).Where("task_id = ?", t.ID).
 		Update("redaction_ciphertext", ciphertext).Error
+}
+
+func (t *RunnerTask) ClassifyLogs(tx *gorm.DB, ciphertext []byte, containsSecrets bool) error {
+	if len(ciphertext) > 0 {
+		if err := t.SaveLogRedaction(tx, ciphertext); err != nil {
+			return err
+		}
+	}
+	return tx.Model(t).UpdateColumn("log_contains_secrets", containsSecrets).Error
 }
 
 func (t *RunnerTask) FindLifecycle(tx *gorm.DB) (*RunnerTaskLogLifecycle, error) {

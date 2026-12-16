@@ -205,6 +205,15 @@ func TestHandleRunnerTaskLogsReadsLiveAndFinalLogs(t *testing.T) {
 		assert.Empty(t, response.Header().Get("Content-Encoding"))
 	})
 
+	t.Run("operator can stream a classified archive that used secrets", func(t *testing.T) {
+		db := database.DB(t.Context())
+		require.NoError(t, db.Model(&task).Update("log_contains_secrets", true).Error)
+		defer func() { require.NoError(t, db.Model(&task).Update("log_contains_secrets", nil).Error) }()
+		response := operatorLogs(t)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.Equal(t, compressed.Bytes(), response.Body.Bytes())
+	})
+
 	t.Run("records a final log read error for the error tracker", func(t *testing.T) {
 		const forcedError = "blob head refused the log object"
 		transport := sentrytest.BindHub(t)
@@ -305,6 +314,10 @@ func TestHandleRunnerTaskLogsWaitsUntilTheTaskStarts(t *testing.T) {
 	assert.Equal(t, "no-store", waiting.Header().Get("Cache-Control"))
 	assert.Equal(t, runneraction.LiveLogSessionNotReadyErrorCode, waiting.Header().Get(runneraction.LiveLogErrorCodeHeader))
 	assert.Contains(t, waiting.Body.String(), "Logs are not available for this execution yet")
+	operator := createRunnerLogReader(t, resource, resource.Organization.ID, models.RoleOrgOperator)
+	waiting = runnerTaskLogsGETAs(t, server, signer, operator, resource.Organization.ID, canvasID, executionID, "")
+	require.Equal(t, http.StatusNotFound, waiting.Code)
+	assert.Equal(t, runneraction.LiveLogSessionNotReadyErrorCode, waiting.Header().Get(runneraction.LiveLogErrorCodeHeader))
 
 	finished := createRunnerTaskForLogTest(t, resource, fleet.ID, models.RunnerTaskStateSucceeded)
 	require.NoError(t, database.Conn().Model(&finished).Update("started_at", time.Now()).Error)

@@ -49,7 +49,7 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		writeRunnerLiveLogSessionError(w, r, err)
 		return
 	}
-	if !s.authorizeRunnerLogs(w, r, user, access.Task) {
+	if !access.Task.IsWaitingForLogs() && !s.authorizeRunnerLogs(w, r, user, access.Task) {
 		return
 	}
 	pricing, err := runneraction.ResolveHostedUsagePricing(database.DB(r.Context()), user.OrganizationID, access.ComponentName, access.Configuration)

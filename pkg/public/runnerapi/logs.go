@@ -92,7 +92,7 @@ func (s *Server) redactLogChunk(r *http.Request, task *models.RunnerTask, lifecy
 	ctx := r.Context()
 	encryptor := encryption.ForDB(database.DB(ctx), s.encryptor)
 	ciphertext := lifecycle.RedactionCiphertext
-	if len(ciphertext) == 0 && task.LogsRequireSecretRead() {
+	if len(ciphertext) == 0 && task.HasUnclassifiedLogs() {
 		// A runner may already have started this task before the deployment.
 		payload, err := encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {

@@ -17,7 +17,6 @@ import (
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -50,7 +49,7 @@ type runnerConnection struct {
 	mu                  sync.Mutex
 	capabilities        []string
 	offeredTask         string
-	offeredLogRedaction []byte
+	offeredLogRedaction *taskLogRedaction
 }
 
 func (c *runnerConnection) write(message any) error {
@@ -500,9 +499,13 @@ func (s *Server) reconcileRunnerConnection(
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
-	redaction, err := runnerlogs.SealRedaction(ctx, s.encryptor, task.ID, payload)
+	ciphertext, err := runnerlogs.SealRedaction(ctx, s.encryptor, task.ID, payload)
 	if err != nil {
 		return fmt.Errorf("prepare runner log redaction: %w", err)
+	}
+	redaction := &taskLogRedaction{
+		ciphertext:      ciphertext,
+		containsSecrets: len(ciphertext) > 0 || managedCredentials,
 	}
 	if err := connection.write(taskMessage{
 		Type:           messageTypeTask,
@@ -521,12 +524,17 @@ func (s *Server) reconcileRunnerConnection(
 	return s.startRunnerTask(ctx, runner, task.ID, connectionID, redaction)
 }
 
+type taskLogRedaction struct {
+	ciphertext      []byte
+	containsSecrets bool
+}
+
 func (s *Server) startRunnerTask(
 	ctx context.Context,
 	runner *models.Runner,
 	taskID uuid.UUID,
 	connectionID uuid.UUID,
-	redaction []byte,
+	redaction *taskLogRedaction,
 ) error {
 	var startedTask *models.RunnerTask
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -545,19 +553,10 @@ func (s *Server) startRunnerTask(
 		if err := currentTask.Start(tx, currentRunner, s.activeLogStoreName, time.Now()); err != nil {
 			return err
 		}
-		if len(redaction) == 0 && currentTask.LogsRequireSecretRead() {
-			encryptor := encryption.ForDB(tx, s.encryptor)
-			payload, err := encryptor.Decrypt(ctx, currentTask.PayloadCiphertext, []byte(taskID.String()))
-			if err != nil {
-				return fmt.Errorf("decrypt runner task payload for log redaction: %w", err)
-			}
-			redaction, err = runnerlogs.SealRedaction(ctx, encryptor, taskID, payload)
-			if err != nil {
-				return fmt.Errorf("prepare runner log redaction: %w", err)
-			}
-		}
-		if len(redaction) > 0 {
-			if err := currentTask.SaveLogRedaction(tx, redaction); err != nil {
+		// A reconnect can acknowledge a delivery from another server. Only the
+		// server that prepared the delivered payload can classify its logs.
+		if redaction != nil {
+			if err := currentTask.ClassifyLogs(tx, redaction.ciphertext, redaction.containsSecrets); err != nil {
 				return err
 			}
 		}

@@ -81,22 +81,20 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 		}
 		credential.ClaudeSubscriptionToken = token
 	}
-	if credential.Token != "" {
-		err := s.recordToolTokenRedaction(r.Context(), db, task, spec, credential.Token)
-		if errors.Is(err, models.ErrTaskLogLifecycleClosed) {
-			writeError(w, http.StatusForbidden, "runner task is inactive")
-			return
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "runner log redaction is unavailable")
-			return
-		}
+	err = s.recordTokenRedaction(r.Context(), db, task, spec, credential)
+	if errors.Is(err, models.ErrTaskLogLifecycleClosed) {
+		writeError(w, http.StatusForbidden, "runner task is inactive")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "runner log redaction is unavailable")
+		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, credential)
 }
 
-func (s *Server) recordToolTokenRedaction(ctx context.Context, db *gorm.DB, task *models.RunnerTask, spec api.TaskPayload, token string) error {
+func (s *Server) recordTokenRedaction(ctx context.Context, db *gorm.DB, task *models.RunnerTask, spec api.TaskPayload, credential api.RunnerAccessToken) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		// Serialize renewals with each other and with log finalization.
 		lifecycle, err := task.FindLifecycle(tx.Clauses(clause.Locking{Strength: "UPDATE"}))
@@ -107,7 +105,7 @@ func (s *Server) recordToolTokenRedaction(ctx context.Context, db *gorm.DB, task
 			return models.ErrTaskLogLifecycleClosed
 		}
 		encryptor := encryption.ForDB(tx, s.encryptor)
-		ciphertext, err := runnerlogs.ExtendRedaction(ctx, encryptor, task.ID, lifecycle.RedactionCiphertext, spec, token)
+		ciphertext, err := runnerlogs.ExtendRedaction(ctx, encryptor, task.ID, lifecycle.RedactionCiphertext, spec, credential.Token, credential.ClaudeSubscriptionToken)
 		if err != nil {
 			return err
 		}
