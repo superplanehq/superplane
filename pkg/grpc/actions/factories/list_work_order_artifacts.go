@@ -16,6 +16,7 @@ func ListWorkOrderArtifacts(
 	ctx context.Context,
 	organizationID string,
 	req *pb.ListWorkOrderArtifactsRequest,
+	canReadAgentContent bool,
 ) (*pb.ListWorkOrderArtifactsResponse, error) {
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
@@ -38,28 +39,27 @@ func ListWorkOrderArtifacts(
 		return nil, factoryErrorToStatus(err, "failed to list work order artifacts")
 	}
 
-	serialized, err := serializeArtifacts(artifacts)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to list work order artifacts")
-	}
-
-	return &pb.ListWorkOrderArtifactsResponse{Artifacts: serialized}, nil
-}
-
-func serializeArtifacts(artifacts []models.FactoryWorkOrderArtifact) ([]*pb.WorkOrderArtifact, error) {
 	result := make([]*pb.WorkOrderArtifact, 0, len(artifacts))
 	for i := range artifacts {
-		serialized, err := serializeArtifact(&artifacts[i])
+		artifact := &artifacts[i]
+		serialized, err := serializeArtifactData(artifact, artifact.ReadableDataForAgentContentAccess(canReadAgentContent))
 		if err != nil {
-			return nil, err
+			return nil, factoryErrorToStatus(err, "failed to list work order artifacts")
+		}
+		if !canReadAgentContent && artifact.CreatedByID == nil {
+			serialized.Key = ""
 		}
 		result = append(result, serialized)
 	}
-	return result, nil
+	return &pb.ListWorkOrderArtifactsResponse{Artifacts: result}, nil
 }
 
 func serializeArtifact(artifact *models.FactoryWorkOrderArtifact) (*pb.WorkOrderArtifact, error) {
-	data, err := decodeArtifactStruct(artifact.Data)
+	return serializeArtifactData(artifact, artifact.ReadableData())
+}
+
+func serializeArtifactData(artifact *models.FactoryWorkOrderArtifact, readableData []byte) (*pb.WorkOrderArtifact, error) {
+	data, err := decodeArtifactStruct(readableData)
 	if err != nil {
 		return nil, err
 	}
