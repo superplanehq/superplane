@@ -406,3 +406,43 @@ func TestSwitchContextRejectsSharedNameAcrossOrganizations(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "multiple saved contexts")
 }
+
+func TestSavedOrganizationMatchResolvesNameAndAmbiguity(t *testing.T) {
+	setupViper(t)
+
+	a := ConfigContext{
+		URL:            "https://app.superplane.com",
+		Organization:   "Playground",
+		OrganizationID: "aaaaaaaa-0000-0000-0000-000000000001",
+		APIToken:       "tok-a",
+	}
+	b := ConfigContext{
+		URL:            "https://staging.example.com",
+		Organization:   "Shared",
+		OrganizationID: "bbbbbbbb-0000-0000-0000-000000000002",
+		APIToken:       "tok-b",
+	}
+	c := ConfigContext{
+		URL:            "https://app.superplane.com",
+		Organization:   "Shared",
+		OrganizationID: "cccccccc-0000-0000-0000-000000000003",
+		APIToken:       "tok-c",
+	}
+	require.NoError(t, SaveContexts([]ConfigContext{a, b, c}))
+
+	id, url, ok := savedOrganizationMatch("Playground", "")
+	require.True(t, ok)
+	require.Equal(t, a.OrganizationID, id)
+	require.Equal(t, a.URL, url)
+
+	_, _, ok = savedOrganizationMatch("Shared", "")
+	require.False(t, ok)
+
+	id, url, ok = savedOrganizationMatch("Shared", b.URL)
+	require.True(t, ok)
+	require.Equal(t, b.OrganizationID, id)
+	require.Equal(t, b.URL, url)
+
+	_, _, ok = savedOrganizationMatch("Unknown", "")
+	require.False(t, ok)
+}

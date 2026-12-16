@@ -268,6 +268,25 @@ func formatURLBulletList(urls []string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
+// savedOrganizationMatch reports the single organization ID and installation URL
+// that saved contexts match for orgOrID. ok is false when nothing matches or the
+// matches are ambiguous, so callers can fall back to SwitchContextByOrganization.
+func savedOrganizationMatch(orgOrID, urlFilter string) (organizationID, baseURL string, ok bool) {
+	orgOrID = strings.TrimSpace(orgOrID)
+	wantURL := normalizeBaseURL(urlFilter)
+	var candidates []ConfigContext
+	for _, c := range GetContexts() {
+		if !contextMatchesOrgArg(c, orgOrID) || (wantURL != "" && c.URL != wantURL) {
+			continue
+		}
+		candidates = append(candidates, c)
+	}
+	if len(candidates) == 0 || len(distinctBaseURLs(candidates)) != 1 || !sameOrganization(candidates) {
+		return "", "", false
+	}
+	return candidates[0].OrganizationID, candidates[0].URL, candidates[0].OrganizationID != ""
+}
+
 // SwitchContextByOrganization sets the current context using organization ID, name,
 // or slug across saved installations. When urlFilter is non-empty, only contexts
 // at that base URL are considered (so multiple matches are always same-installation
