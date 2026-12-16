@@ -220,6 +220,17 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.ErrorIs(t, plainContext.Create(uuid.NewString(), fleet.Slug, []byte(`{"cursor_subscription":true,"execution_mode":"host"}`)), models.ErrCursorRunIneligible)
 	require.ErrorIs(t, plainContext.Create(uuid.NewString(), fleet.Slug, []byte(`{"environment":[{"name":"SUPERPLANE_CURSOR_CREDENTIAL_SOCKET","value":"/tmp/key"}]}`)), models.ErrCursorRunIneligible)
 
+	_, unsupported := newExecution([]uuid.UUID{r.User}, true)
+	stored, err = models.FindNodeExecutionInTransaction(db, canvas.ID, unsupported.ID)
+	require.NoError(t, err)
+	require.Contains(t, stored.ResultMessage, "The selected runner fleet does not support Cursor")
+	_, err = models.FindLatestNodeExecutionKVValueInTransaction(db, unsupported.ID, "task_id")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	spec := fleet.Spec.Data()
+	spec.Capabilities = append(spec.Capabilities, api.CursorSubscriptionCapability)
+	require.NoError(t, db.Model(fleet).Update("spec", datatypes.NewJSONType(spec)).Error)
+
 	_, admitted := newTask(r.User)
 	_, firstToken := start(admitted)
 	_, secondTask := newTask(second.ID)

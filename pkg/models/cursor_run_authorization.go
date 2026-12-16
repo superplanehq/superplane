@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -16,6 +17,7 @@ const CursorRunnerComponent = "runnerCursor"
 
 var ErrCursorRunIneligible = newSubscriptionAdmissionError("Cursor requires an eligible task and an ephemeral installation runner")
 var ErrCursorRunConnection = newSubscriptionAdmissionError("The assigned member's Cursor connection is no longer available")
+var errCursorFleetUnsupported = newSubscriptionAdmissionErrorKind("The selected runner fleet does not support Cursor", ErrCursorRunIneligible)
 
 // CursorRunAuthorization binds one task to its assignee and connection version.
 type CursorRunAuthorization struct {
@@ -80,6 +82,9 @@ func (o *FactoryWorkOrder) ValidateCursorLineSteps(tx *gorm.DB, steps []FactoryL
 func (f *RunnerFleet) RequireCursorSupport() error {
 	if !f.Enabled || f.ScopeType != RunnerFleetScopeInstallation || f.ScopeID != nil || f.RunnerVersion == "" {
 		return ErrCursorRunIneligible
+	}
+	if !slices.Contains(f.Spec.Data().Capabilities, api.CursorSubscriptionCapability) {
+		return errCursorFleetUnsupported
 	}
 	return nil
 }

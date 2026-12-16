@@ -36,6 +36,15 @@ only within the selected scope. Automatic synchronization failures are logged
 and do not prevent Fleet Manager from starting. An explicit `sync-fleets`
 command still returns a failure status when synchronization fails.
 
+### Cursor subscription tasks
+
+Add `cursor_subscription_v1` to `spec.capabilities` only for an installation
+fleet whose runner image includes the Cursor SDK and whose runner version
+supports Cursor subscription tasks. Do not add it to fleets that use the
+shipped VM images. Those images do not include the SDK. SuperPlane checks the
+fleet capability before it creates a task and checks the runner capability
+before it delivers the task. Local setup configures the local Docker fleet.
+
 ## Download Fleet Manager
 
 Select a `fleet-manager/vX.Y.Z` release and download the archive for your
