@@ -23,12 +23,24 @@ for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
     echo "Error: checksums.txt is missing ${archive}" >&2
     exit 1
   fi
-  if [ "$(tar -tzf "${RELEASE_DIR}/${archive}")" != fleet-manager ]; then
-    echo "Error: ${archive} must contain only fleet-manager" >&2
+  members=fleet-manager
+  if [[ ${target} == linux-* ]]; then
+    members+=$'\ninstall.sh'
+  fi
+  if [ "$(tar -tzf "${RELEASE_DIR}/${archive}" | LC_ALL=C sort)" != "${members}" ]; then
+    echo "Error: ${archive} has unexpected archive contents" >&2
     exit 1
   fi
   mkdir "${TMP_DIR}/${target}"
   tar -xzf "${RELEASE_DIR}/${archive}" -C "${TMP_DIR}/${target}"
+  if [[ ${target} == linux-* ]]; then
+    installer="${TMP_DIR}/${target}/install.sh"
+    if [[ ! -f ${installer} || -L ${installer} || ! -x ${installer} ]] ||
+      ! cmp -s "${installer}" "${REPO_ROOT}/release/fleet-manager/install.sh"; then
+      echo "Error: ${archive} has an invalid installer" >&2
+      exit 1
+    fi
+  fi
   binary="${TMP_DIR}/${target}/fleet-manager"
   if [ ! -f "${binary}" ] || [ -L "${binary}" ] || [ ! -x "${binary}" ]; then
     echo "Error: ${archive} must contain a Fleet Manager executable" >&2
