@@ -133,7 +133,7 @@ func TestGatewayAuthorizesOptionalReadFields(t *testing.T) {
 	require.NoError(t, err)
 	keyToken, err := crypto.Base64String(32)
 	require.NoError(t, err)
-	require.NoError(t, key.UpdateTokenHash(crypto.HashToken(keyToken)))
+	require.NoError(t, key.UpdateTokenHash(db, crypto.HashToken(keyToken)))
 	require.NoError(t, r.AuthService.AssignRole(key.ID.String(), models.RoleOrgOperator, orgID, models.DomainTypeOrganization))
 
 	canvasScope := "canvases:read:" + canvas.ID.String()

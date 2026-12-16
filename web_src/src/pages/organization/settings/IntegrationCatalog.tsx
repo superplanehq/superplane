@@ -1,17 +1,10 @@
-import { Loader2, Plug, Search, X } from "lucide-react";
+import { Plug, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PermissionTooltip } from "@/components/PermissionGate";
-import { ConfigurationFieldRenderer } from "@/ui/configurationFieldRenderer";
-import { getApiErrorMessage } from "@/lib/errors";
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
-import { IntegrationInstructions } from "@/ui/IntegrationInstructions";
-import { Alert, AlertDescription, AlertTitle } from "@/ui/alert";
-import { Icon } from "@/components/Icon";
+import { IntegrationCreateDialog } from "@/ui/IntegrationCreateDialog";
 import { cn } from "@/lib/utils";
-import { settingsModalClassName } from "./settingsPageStyles";
 import { GitHubAppInstallationLink } from "./GitHubAppInstallationLink";
 import { GitHubHostBadge } from "./GitHubHostBadge";
 import { GitHubConnectControls } from "./GitHubConnectControls";
@@ -50,11 +43,18 @@ export function IntegrationCatalog({
       ) : (
         <CatalogList appearance={appearance} catalog={catalog} styles={styles} />
       )}
-      {appearance === "factories" ? (
-        <FactoriesConnectModal catalog={catalog} />
-      ) : (
-        <LegacyConnectModal catalog={catalog} />
-      )}
+      <IntegrationCreateDialog
+        appearance={appearance}
+        open={Boolean(catalog.selectedIntegration)}
+        onOpenChange={(open) => !open && catalog.handleCloseModal()}
+        integrationDefinition={catalog.selectedIntegration}
+        organizationId={organizationId}
+        defaultName={catalog.defaultName}
+        existingIntegrationNames={catalog.integrationNames}
+        onCreateIntegration={async (payload) => (await catalog.createIntegrationMutation.mutateAsync(payload)).data}
+        onCreated={catalog.openCreatedIntegration}
+        onCapabilitySetupRequired={(providerName, id) => catalog.openInstance(providerName, id, true)}
+      />
     </div>
   );
 }
@@ -256,182 +256,6 @@ function CatalogInstanceRow({
             Configure
           </Button>
         </PermissionTooltip>
-      </div>
-    </div>
-  );
-}
-
-function ConnectFields({ catalog }: { catalog: CatalogState }) {
-  const selected = catalog.selectedIntegration;
-  if (!selected) {
-    return null;
-  }
-  return (
-    <>
-      {catalog.selectedInstructions ? <IntegrationInstructions description={catalog.selectedInstructions} /> : null}
-      <div>
-        <Label className="mb-2">
-          Integration name
-          <span className="ml-1">*</span>
-        </Label>
-        <Input
-          type="text"
-          value={catalog.integrationName}
-          onChange={(event) => catalog.setIntegrationName(event.target.value)}
-          placeholder="e.g., my-app-integration"
-          required
-          disabled={!catalog.canCreateIntegrations}
-        />
-        <p className="mt-2 text-[12px] text-muted-foreground">A unique name for this integration.</p>
-      </div>
-      {selected.configuration && selected.configuration.length > 0 ? (
-        <div className="space-y-4">
-          {selected.configuration
-            .filter((field) => Boolean(field.name))
-            .map((field) => (
-              <ConfigurationFieldRenderer
-                key={field.name!}
-                field={field}
-                value={catalog.configuration[field.name!]}
-                onChange={(value) => catalog.setConfiguration({ ...catalog.configuration, [field.name!]: value })}
-                allValues={catalog.configuration}
-                organizationId={catalog.organizationId}
-              />
-            ))}
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-function ConnectErrors({ catalog }: { catalog: CatalogState }) {
-  if (!catalog.createIntegrationMutation.isError) {
-    return null;
-  }
-  return (
-    <Alert variant="destructive" className="mt-4">
-      <AlertTitle>Unable to create integration</AlertTitle>
-      <AlertDescription>
-        Failed to create integration: {getApiErrorMessage(catalog.createIntegrationMutation.error)}
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-function FactoriesConnectModal({ catalog }: { catalog: CatalogState }) {
-  return (
-    <Dialog
-      open={catalog.isModalOpen && Boolean(catalog.selectedIntegration)}
-      onOpenChange={(open) => !open && catalog.handleCloseModal()}
-    >
-      <DialogContent className="max-h-[80vh] max-w-2xl overflow-y-auto">
-        {catalog.selectedIntegration ? (
-          <>
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-3">
-                <IntegrationIcon
-                  integrationName={catalog.selectedIntegration.name}
-                  iconSlug={catalog.selectedIntegration.icon}
-                  className="size-6 text-muted-foreground"
-                />
-                Connect {catalog.selectedIntegration.label || catalog.selectedIntegration.name}
-              </DialogTitle>
-            </DialogHeader>
-            <div className="space-y-4">
-              <ConnectFields catalog={catalog} />
-            </div>
-            <div className="mt-6 flex justify-start gap-3">
-              <Button
-                onClick={() => void catalog.handleConnect()}
-                disabled={
-                  catalog.createIntegrationMutation.isPending || !catalog.canConnect || !catalog.canCreateIntegrations
-                }
-                className="flex items-center gap-2"
-              >
-                {catalog.createIntegrationMutation.isPending ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    Connecting...
-                  </>
-                ) : (
-                  "Connect"
-                )}
-              </Button>
-              <Button
-                variant="outline"
-                onClick={catalog.handleCloseModal}
-                disabled={catalog.createIntegrationMutation.isPending}
-              >
-                Cancel
-              </Button>
-            </div>
-            <ConnectErrors catalog={catalog} />
-          </>
-        ) : null}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function LegacyConnectModal({ catalog }: { catalog: CatalogState }) {
-  if (!catalog.isModalOpen || !catalog.selectedIntegration) {
-    return null;
-  }
-  const selected = catalog.selectedIntegration;
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className={cn(settingsModalClassName, "max-h-[80vh] max-w-2xl overflow-y-auto")}>
-        <div className="p-6">
-          <div className="mb-6 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <IntegrationIcon
-                integrationName={selected.name}
-                iconSlug={selected.icon}
-                className="h-6 w-6 text-gray-500 dark:text-gray-400"
-              />
-              <h3 className="text-base font-semibold text-gray-800 dark:text-gray-100">
-                Connect {selected.label || selected.name}
-              </h3>
-            </div>
-            <button
-              onClick={catalog.handleCloseModal}
-              className="text-gray-500 hover:text-gray-800 dark:hover:text-gray-300"
-              disabled={catalog.createIntegrationMutation.isPending}
-            >
-              <Icon name="x" size="sm" />
-            </button>
-          </div>
-          <div className="space-y-4">
-            <ConnectFields catalog={catalog} />
-          </div>
-          <div className="mt-6 flex justify-start gap-3">
-            <Button
-              color="blue"
-              onClick={() => void catalog.handleConnect()}
-              disabled={
-                catalog.createIntegrationMutation.isPending || !catalog.canConnect || !catalog.canCreateIntegrations
-              }
-              className="flex items-center gap-2"
-            >
-              {catalog.createIntegrationMutation.isPending ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Connecting...
-                </>
-              ) : (
-                "Connect"
-              )}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={catalog.handleCloseModal}
-              disabled={catalog.createIntegrationMutation.isPending}
-            >
-              Cancel
-            </Button>
-          </div>
-          <ConnectErrors catalog={catalog} />
-        </div>
       </div>
     </div>
   );

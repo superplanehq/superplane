@@ -17,15 +17,17 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 		Kind       string `yaml:"kind"`
 		Name       string `yaml:"name"`
 		Stages     []struct {
-			ID          string `yaml:"id"`
-			Name        string `yaml:"name"`
-			Run         string `yaml:"run"`
-			AutoAdvance *bool  `yaml:"auto_advance"`
-			Automations []struct {
-				ID      string `yaml:"id"`
-				Name    string `yaml:"name"`
-				Uses    string `yaml:"uses"`
-				Binding *struct {
+			ID                string  `yaml:"id"`
+			Name              string  `yaml:"name"`
+			Run               string  `yaml:"run"`
+			AutoAdvance       *bool   `yaml:"auto_advance"`
+			AgentDisplayStage *string `yaml:"agent_display_stage"`
+			Automations       []struct {
+				ID           string  `yaml:"id"`
+				Name         string  `yaml:"name"`
+				Uses         string  `yaml:"uses"`
+				DisplayStage *string `yaml:"display_stage"`
+				Binding      *struct {
 					ResourceID string `yaml:"resource_id"`
 					TeamID     string `yaml:"team_id"`
 				} `yaml:"binding"`

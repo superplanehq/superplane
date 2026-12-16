@@ -43,7 +43,7 @@ const (
 	appBootstrapDescription = `
 To complete the GitHub app setup:
 
-1. The "**Continue**" button/link will take you to GitHub with the app manifest pre-filled.
+1. Click **Open GitHub** to open the prefilled app manifest.
 2. **Create GitHub App**: Give the new app a name, and click the "Create" button.
 3. **Install GitHub App**: Install the new GitHub app in the user/organization.
 `

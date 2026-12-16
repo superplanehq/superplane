@@ -70,6 +70,7 @@ export function DatadogIntakeSetupDialog(props: DatadogIntakeSetupDialogProps) {
         <IntakeSetupDefaultOwner owner={setup.owner} disabled={setup.createIntake.isPending} />
       </IntakeSetupWizard>
       <IntegrationCreateDialog
+        appearance="factories"
         open={setup.connectOpen}
         onOpenChange={setup.setConnectOpen}
         integrationDefinition={setup.datadogDefinition}

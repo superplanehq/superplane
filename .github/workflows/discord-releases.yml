@@ -1,0 +1,30 @@
+name: Discord release notifications
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post release link to Discord
+        shell: bash
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_ANNOUNCEMENTS_RELEASES_WEBHOOK_URL }}
+        run: |
+          jq '
+            .release |
+            # Keep the Markdown link on one line and escape its label.
+            ((.name | select(length > 0)) // .tag_name
+              | gsub("[\r\n]+"; " ")
+              | gsub("(?<c>[][\\\\])"; "\\\(.c)")) as $title |
+            {
+              content: "🚀 [\($title)](\(.html_url))",
+              flags: 4,
+              allowed_mentions: {parse: []}
+            }
+          ' "$GITHUB_EVENT_PATH" | curl --fail --silent --show-error --output /dev/null \
+            --json @- "$DISCORD_WEBHOOK_URL?wait=true"

@@ -38,7 +38,7 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 		require.NoError(t, err)
 		token, err := crypto.Base64String(32)
 		require.NoError(t, err)
-		require.NoError(t, key.UpdateTokenHash(crypto.HashToken(token)))
+		require.NoError(t, key.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(token)))
 		if grantRole {
 			require.NoError(t, r.AuthService.AssignRole(key.ID.String(), models.RoleOrgAdmin, r.Organization.ID.String(), models.DomainTypeOrganization))
 		}

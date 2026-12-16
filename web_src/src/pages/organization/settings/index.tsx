@@ -139,6 +139,7 @@ export function OrganizationSettings() {
   const pathSegments = location.pathname?.split("/").filter(Boolean) || [];
   const settingsIndex = pathSegments.indexOf("settings");
   const segmentsAfterSettings = settingsIndex >= 0 ? pathSegments.slice(settingsIndex + 1) : [];
+  const isFleetDetail = segmentsAfterSettings[0] === "fleets" && segmentsAfterSettings.length > 1;
   const currentSection = segmentsAfterSettings.includes("create-role")
     ? "roles"
     : segmentsAfterSettings.includes("create-group")
@@ -427,15 +428,17 @@ export function OrganizationSettings() {
       </Sidebar>
 
       <div className={cn("flex-1 overflow-auto bg-slate-100 [scrollbar-gutter:stable]", appDarkModeClasses.surface)}>
-        <div className={cn("mx-auto w-full px-8 pb-8", isIntegrationSetupRoute ? "max-w-6xl" : "max-w-3xl")}>
-          <div className="pt-10 pb-8">
-            <h1 className={cn("!text-2xl font-medium text-gray-900", appDarkModeClasses.textPrimary)}>
-              {activeMeta.title}
-            </h1>
-            <p className={cn("mt-2 text-sm text-gray-800", appDarkModeClasses.textSecondary)}>
-              {activeMeta.description}
-            </p>
-          </div>
+        <div className={cn("mx-auto w-full px-8 pt-10 pb-8", isIntegrationSetupRoute ? "max-w-6xl" : "max-w-3xl")}>
+          {!isFleetDetail && (
+            <div className="pb-8">
+              <h1 className={cn("!text-2xl font-medium text-gray-900", appDarkModeClasses.textPrimary)}>
+                {activeMeta.title}
+              </h1>
+              <p className={cn("mt-2 text-sm text-gray-800", appDarkModeClasses.textSecondary)}>
+                {activeMeta.description}
+              </p>
+            </div>
+          )}
           <Routes>
             <Route
               path="fleets"
