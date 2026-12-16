@@ -81,4 +81,3 @@ func selectDeviceOrganization(ctx context.Context, organization, urlFilter strin
 	selected, err := saveCurrent(current)
 	return selected, true, err
 }
-
