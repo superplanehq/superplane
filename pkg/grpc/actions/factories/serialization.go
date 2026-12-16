@@ -349,6 +349,8 @@ func serializeFactoryIntakeSource(source string) pb.FactoryIntake_Source {
 		return pb.FactoryIntake_SOURCE_LINEAR_ISSUES
 	case models.FactoryIntakeSourceWebhook:
 		return pb.FactoryIntake_SOURCE_WEBHOOK
+	case models.FactoryIntakeSourceSlackMentions:
+		return pb.FactoryIntake_SOURCE_SLACK_MENTIONS
 	default:
 		return pb.FactoryIntake_SOURCE_UNSPECIFIED
 	}
@@ -372,6 +374,8 @@ func parseFactoryIntakeSource(source pb.FactoryIntake_Source) (string, error) {
 		return models.FactoryIntakeSourceLinearIssues, nil
 	case pb.FactoryIntake_SOURCE_WEBHOOK:
 		return models.FactoryIntakeSourceWebhook, nil
+	case pb.FactoryIntake_SOURCE_SLACK_MENTIONS:
+		return models.FactoryIntakeSourceSlackMentions, nil
 	default:
 		return "", invalidArgument("intake source is required")
 	}
