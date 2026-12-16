@@ -93,6 +93,7 @@ import {
 import { WorkspaceLoadingProvider } from "./pages/factories/layout/workspaceLoading";
 import { OnboardingEntryPathProvider } from "./pages/factories/pages/onboarding/OnboardingEntryPathProvider";
 import { InitialWorkspaceOnboarding } from "./pages/factories/pages/onboarding/InitialWorkspaceOnboarding";
+import { OrganizationSettingsBillingPage } from "./pages/factories/pages/organizationSettings/OrganizationSettingsBillingPage";
 import { OnboardingWorkspaceResolutionProvider } from "./pages/factories/pages/onboarding/OnboardingWorkspaceResolutionProvider";
 import {
   LegacyFactoryOrganizationSettingsRedirect,
@@ -242,6 +243,10 @@ function organizationScopedRouteTree() {
           )}
         />
       </Route>
+      <Route
+        path="organization/billing"
+        element={withAuthPermissionAndFactoriesFeature(OrganizationSettingsBillingPage, "org", "read")}
+      />
       <Route
         path="organization/*"
         element={withAuthPermissionAndFactoriesFeature(LegacyOrganizationSettingsRedirect, "factories", "read")}
