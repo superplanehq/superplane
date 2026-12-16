@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/superplanehq/superplane/pkg/blob"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -69,6 +70,15 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		factory, err := createWorkspaceSetupFactory(ctx, tx, deps, caller.organization.ID, repository, plan)
 		if err != nil {
 			return err
+		}
+		// A cancelled browser request can leave a provisional name even
+		// when repository access is available on the next terminal run.
+		if caller.organization.CLINamePending && caller.user.AccountID != nil {
+			owner, _, _ := strings.Cut(repository.FullName, "/")
+			if err := caller.organization.NameFromCLIRepository(tx, *caller.user.AccountID, owner); err != nil {
+				return err
+			}
+			plan.OrganizationName = caller.organization.Name
 		}
 		plan.FactoryId = factory.ID.String()
 		plan.WorkspaceKey = factory.Key

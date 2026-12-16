@@ -18,23 +18,43 @@ import (
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
 
+var ErrInteractiveSetupRequired = errors.New("run superplane workspace init without flags in a terminal to complete setup")
+
+type SetupSession struct {
+	OrganizationID  string
+	billingRequired bool
+	Open            func(repository string) (string, error)
+}
+
+type InitOptions struct {
+	core.BindOptions
+	Resolve func(*core.CommandContext, bool) (*SetupSession, error)
+}
+
 type initCommand struct {
+	options    InitOptions
 	template   string
 	repository string
 }
 
-func newInitCommand(options core.BindOptions) *cobra.Command {
-	c := &initCommand{}
+func newInitCommand(options InitOptions) *cobra.Command {
+	c := &initCommand{options: options}
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create an empty workspace and download its template",
-		Long:  "Create an empty workspace in the current organization and download its template to .superplane/. Connect the CLI and grant access to a GitHub repository before you run this command. Run with --repo and --template to skip the wizard. Retrying an interrupted init creates another empty workspace.",
-		Args:  cobra.NoArgs,
+		Long: `Create an empty workspace and download its template to .superplane/.
+Run superplane auth login first. Select an organization and a GitHub repository.
+If setup requires GitHub access or billing, complete those steps in the browser.
+Review the template in the terminal before you create the workspace.
+
+Use --repo and --template together to skip the wizard and browser.
+If the download fails after creation, a retry can create another workspace.`,
+		Args: cobra.NoArgs,
 	}
 	f := cmd.Flags()
 	f.StringVar(&c.template, "template", "", "registered template handle (@owner/name)")
 	f.StringVar(&c.repository, "repo", "", "GitHub repository (owner/name)")
-	core.Bind(cmd, c, options)
+	core.Bind(cmd, c, options.BindOptions)
 	return cmd
 }
 
@@ -69,14 +89,8 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	if template != "" {
 		request.SetTemplate(template)
 	}
-	if repository != "" && template != "" {
-		preview, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
-		if err != nil {
-			return err
-		}
-		return finishWorkspaceSetup(ctx, request, preview)
-	}
-	if !ctx.IsInteractive() {
+	unattended := repository != "" && template != ""
+	if !unattended && !ctx.IsInteractive() {
 		var missing []string
 		if repository == "" {
 			missing = append(missing, "--repo")
@@ -87,13 +101,60 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		return fmt.Errorf("supply %s for unattended workspace setup", strings.Join(missing, " and "))
 	}
 
-	preview, err := runWorkspaceInitWizard(ctx, request)
+	var session *SetupSession
+	if c.options.Resolve != nil {
+		var err error
+		session, err = c.options.Resolve(&ctx, unattended)
+		if err != nil {
+			return err
+		}
+	}
+	if err := session.prepare(ctx, request, unattended); err != nil {
+		return err
+	}
+	if unattended {
+		preview, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
+		if err != nil {
+			return err
+		}
+		return finishWorkspaceSetup(ctx, request, preview)
+	}
+
+	preview, err := runWorkspaceInitWizard(ctx, request, session)
 	if err != nil || preview.result == nil {
 		return err
 	}
 	request.SetRepository(preview.result.GetRepository())
 	request.SetTemplate(preview.result.GetTemplate())
 	return finishWorkspaceSetup(ctx, request, preview)
+}
+
+func (s *SetupSession) prepare(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, unattended bool) error {
+	if s == nil {
+		// API tokens already identify the organization and use the normal preview checks.
+		return nil
+	}
+	repository := request.GetRepository()
+	if s.OrganizationID != "" {
+		check, _, err := ctx.API.FactoriesAPI.FactoriesCheckWorkspaceSetup(ctx.Context).Repository(repository).Execute()
+		if err != nil {
+			return err
+		}
+		// Keep repository selection in the terminal when only billing is missing.
+		if !check.GetRepositoryAccessRequired() && (repository == "" || !check.GetBillingRequired()) {
+			s.billingRequired = check.GetBillingRequired()
+			return nil
+		}
+	}
+	if unattended {
+		return ErrInteractiveSetupRequired
+	}
+	verified, err := s.Open(repository)
+	if err != nil {
+		return err
+	}
+	request.SetRepository(verified)
+	return nil
 }
 
 func workspaceSetupError(response *http.Response, err error) error {

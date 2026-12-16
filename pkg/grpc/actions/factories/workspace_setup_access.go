@@ -11,12 +11,57 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
+	"google.golang.org/grpc/codes"
 	"gorm.io/gorm"
 )
 
 type workspaceSetupCaller struct {
 	organization *models.Organization
 	user         *models.User
+}
+
+// CheckWorkspaceSetup uses the same catalog and policy as preview and creation.
+// Only missing grants and billing prerequisites can be resolved in the browser.
+func CheckWorkspaceSetup(ctx context.Context, db *gorm.DB, deps IntakeDependencies, organizationID, repository string) (*pb.CheckWorkspaceSetupResponse, error) {
+	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Could not load the workspace setup.")
+	}
+	if err := caller.requireCreate(ctx, db, deps); err != nil {
+		return nil, factoryErrorToStatus(err, "Could not check workspace permissions.")
+	}
+
+	result := &pb.CheckWorkspaceSetupResponse{}
+	if repository != "" {
+		if !workspaceconfig.ValidCatalogRepository(repository) {
+			return nil, grpcerrors.InvalidArgument(nil, "Provide a GitHub repository in owner/name format.")
+		}
+		grant, err := findWorkspaceSetupRepository(ctx, db, caller.organization.ID, 0, repository)
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			result.RepositoryAccessRequired = true
+		case err != nil:
+			return nil, factoryErrorToStatus(err, "Could not check repository access.")
+		default:
+			result.Repository = grant.FullName
+		}
+	} else {
+		list, err := caller.listRepositories(ctx, db, &pb.ListWorkspaceSetupRepositoriesRequest{Limit: 1})
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "Could not check repository access.")
+		}
+		result.RepositoryAccessRequired = len(list.Repositories) == 0
+	}
+	err = checkWorkspaceSetupBilling(db, caller.organization)
+	if grpcerrors.Code(err) == codes.FailedPrecondition {
+		result.BillingRequired = true
+		return result, nil
+	}
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Could not check billing.")
+	}
+	return result, nil
 }
 
 func ListWorkspaceSetupRepositories(ctx context.Context, organizationID string, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {

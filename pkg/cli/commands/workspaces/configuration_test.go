@@ -41,12 +41,13 @@ func configurationCLI(t *testing.T, handler http.HandlerFunc) (*cobra.Command, *
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	ctx, stdout := clitest.NewCommandContext(t, server, "text")
-	root := NewCommand(core.BindOptions{
+	options := core.BindOptions{
 		NewAPIClient: func() *openapi_client.APIClient { return ctx.API },
 		NewConfigContext: func() core.ConfigContext {
 			return &clitest.FakeConfig{ActiveWorkspace: "active-workspace"}
 		},
-	})
+	}
+	root := NewCommand(options, InitOptions{BindOptions: options})
 	root.SetOut(stdout)
 	root.SetErr(stdout)
 	root.SetIn(strings.NewReader(""))

@@ -123,6 +123,10 @@ service Factories {
     option (google.api.http) = { get: "/api/v1/workspace-setups/repositories" };
   }
 
+  rpc CheckWorkspaceSetup(CheckWorkspaceSetupRequest) returns (CheckWorkspaceSetupResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/check" };
+  }
+
   rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
     option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
   }
@@ -4273,6 +4277,16 @@ message ListWorkspaceSetupRepositoriesRequest {
 message ListWorkspaceSetupRepositoriesResponse {
   repeated string repositories = 1;
   string next_cursor = 2;
+}
+
+message CheckWorkspaceSetupRequest {
+  string repository = 1;
+}
+
+message CheckWorkspaceSetupResponse {
+  bool repository_access_required = 1;
+  bool billing_required = 2;
+  string repository = 3;
 }
 
 message WorkspaceSetupRequest {
