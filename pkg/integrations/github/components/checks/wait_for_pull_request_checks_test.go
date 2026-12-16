@@ -127,10 +127,9 @@ func Test__WaitForPullRequestChecks__Execute(t *testing.T) {
 		assert.Contains(t, err.Error(), "checkNames is required")
 	})
 
-	for _, selector := range []string{"build", "*"} {
-		t.Run("emits failed for check selector "+selector, func(t *testing.T) {
-			httpCtx := newSnapshotHTTP(
-				fmt.Sprintf(`{
+	t.Run("emits failed when a selected check failed", func(t *testing.T) {
+		httpCtx := newSnapshotHTTP(
+			fmt.Sprintf(`{
 				"total_count": 1,
 				"check_runs": [{
 					"id": 1,
@@ -142,33 +141,32 @@ func Test__WaitForPullRequestChecks__Execute(t *testing.T) {
 					"app": {"slug": "github-actions"}
 				}]
 			}`, sha),
-				fmt.Sprintf(`{
+			fmt.Sprintf(`{
 				"sha": %q,
 				"state": "failure",
 				"total_count": 0,
 				"statuses": []
 			}`, sha),
-			)
-			executionState := &contexts.ExecutionStateContext{}
+		)
+		executionState := &contexts.ExecutionStateContext{}
 
-			err := component.Execute(core.ExecutionContext{
-				Configuration: WaitForPullRequestChecksConfiguration{
-					Repository: "hello",
-					Ref:        sha,
-					CheckNames: []string{selector},
-				},
-				HTTP:           httpCtx,
-				Integration:    mocks.IntegrationContextForNewSetupFlow(),
-				ExecutionState: executionState,
-				Requests:       &contexts.RequestContext{},
-				Metadata:       &contexts.MetadataContext{},
-				Logger:         logrus.NewEntry(logrus.New()),
-			})
-
-			require.NoError(t, err)
-			assert.Equal(t, waitChecksFailedChannel, executionState.Channel)
+		err := component.Execute(core.ExecutionContext{
+			Configuration: WaitForPullRequestChecksConfiguration{
+				Repository: "hello",
+				Ref:        sha,
+				CheckNames: []string{"build"},
+			},
+			HTTP:           httpCtx,
+			Integration:    mocks.IntegrationContextForNewSetupFlow(),
+			ExecutionState: executionState,
+			Requests:       &contexts.RequestContext{},
+			Metadata:       &contexts.MetadataContext{},
+			Logger:         logrus.NewEntry(logrus.New()),
 		})
-	}
+
+		require.NoError(t, err)
+		assert.Equal(t, waitChecksFailedChannel, executionState.Channel)
+	})
 
 	t.Run("keys the wait by the lowercase full repository name", func(t *testing.T) {
 		executionState := &contexts.ExecutionStateContext{}
@@ -300,7 +298,7 @@ func Test__WaitForPullRequestChecks__HandleWebhook(t *testing.T) {
 		workspaceConfig := WaitForPullRequestChecksConfiguration{
 			Repository: "{{ root().data.repository.full_name }}",
 			Ref:        sha,
-			CheckNames: []string{"*"},
+			CheckNames: []string{"build"},
 		}
 
 		code, _, err := component.HandleWebhook(signedWaitChecksRequest(

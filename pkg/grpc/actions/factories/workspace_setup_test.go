@@ -38,7 +38,12 @@ stages:
     name: Verify
     automations:
       - {id: feedback, name: Feedback, uses: '@superplane/pr-discussion'}
-      - {id: checks, name: Checks, uses: '@superplane/pr-checks'}
+      - id: checks
+        name: Checks
+        uses: '@superplane/pr-checks'
+        with:
+          pr_feedback:
+            check_names: [lint, build]
       - {id: confidence, name: Merge confidence, uses: '@superplane/merge-confidence'}
   - id: done
     name: Done

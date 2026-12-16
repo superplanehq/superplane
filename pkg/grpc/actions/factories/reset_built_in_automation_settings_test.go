@@ -785,9 +785,6 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					repository := "acme/app"
 					require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{VCSProvider: &provider, AppRepository: &repository}))
 					checkNames := []string{"required-ci"}
-					if provider == models.ProviderGitHub && model == "" {
-						checkNames = []string{"*"}
-					}
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
 						CheckNames: checkNames, MaximumAttempts: 8, VCSProvider: provider,

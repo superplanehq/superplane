@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
-	githubchecks "github.com/superplanehq/superplane/pkg/integrations/github/components/checks"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
@@ -665,8 +664,10 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 		}
 	}
 	feedback.Repository = binding.ResourceID
-	if source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks && factoryVCSProviderOrDefault(factory) == models.ProviderGitHub && len(feedback.CheckNames) == 0 {
-		feedback.CheckNames = []string{githubchecks.AllCheckNames}
+	if prepared != nil && source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
+		if _, present := section["check_names"]; !present {
+			return nil, configurationPreparationError("with.pr_feedback.check_names", "Enter the exact check names for your repository, for example [\"lint\", \"build\"].")
+		}
 	}
 	if prepared != nil {
 		_, err := factoryAutomationPolicy(tx, factory, "configuration-pr-feedback-settings", []any{source, feedback}, func() (bool, error) {
