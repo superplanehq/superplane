@@ -4656,13 +4656,11 @@ CREATE INDEX idx_cli_device_sessions_account_id ON public.cli_device_sessions US
 CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING btree (COALESCE(session_expires_at, expires_at), id);
 
 
-
 --
 -- Name: idx_cli_device_sessions_start_rate; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_cli_device_sessions_start_rate ON public.cli_device_sessions USING btree (started_from, created_at);
-
 
 
 --
@@ -6301,8 +6299,6 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 ALTER TABLE ONLY public.cli_device_sessions
     ADD CONSTRAINT cli_device_sessions_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
-
-
 
 
 --
