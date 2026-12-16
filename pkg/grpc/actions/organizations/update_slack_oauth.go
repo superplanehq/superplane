@@ -49,7 +49,7 @@ func updateSlackOAuth(ctx context.Context, registry *registry.Registry, instance
 				current.StateDescription = ""
 			}
 		}
-		return tx.Save(current).Error
+		return current.Save(tx)
 	})
 	if err != nil {
 		return nil, err

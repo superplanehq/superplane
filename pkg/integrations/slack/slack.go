@@ -59,6 +59,8 @@ func init() {
 
 type Slack struct{}
 
+var errListSlackSubscriptions = errors.New("could not list Slack event subscriptions")
+
 type Metadata struct {
 	URL    string `mapstructure:"url" json:"url"`
 	TeamID string `mapstructure:"team_id" json:"team_id,omitempty"`
@@ -379,6 +381,9 @@ func (s *Slack) handleEvent(ctx core.HTTPRequestContext, body []byte) {
 
 	if err := s.DispatchEvent(ctx, eventType, event); err != nil {
 		ctx.Logger.Errorf("error sending Slack event: %v", err)
+		if errors.Is(err, errListSlackSubscriptions) {
+			ctx.Response.WriteHeader(http.StatusInternalServerError)
+		}
 	}
 }
 
@@ -386,7 +391,7 @@ func (s *Slack) handleEvent(ctx core.HTTPRequestContext, body []byte) {
 func (s *Slack) DispatchEvent(ctx core.HTTPRequestContext, eventType string, event any) error {
 	subscriptions, err := ctx.Integration.ListSubscriptions()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errListSlackSubscriptions, err)
 	}
 	var deliveryErrors []error
 	for _, subscription := range subscriptions {

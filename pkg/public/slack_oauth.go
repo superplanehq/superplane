@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -49,7 +50,7 @@ func (s *Server) HandleSlackOAuthStart(w http.ResponseWriter, r *http.Request) {
 		metadata.OAuthStateExpires = time.Now().Add(slackOAuthLifetime).Unix()
 		connection := contexts.NewIntegrationContext(tx, nil, integration, s.encryptor, s.registry, nil)
 		connection.SetMetadata(metadata)
-		return tx.Model(integration).Update("metadata", integration.Metadata).Error
+		return integration.SaveSlackOAuthMetadata(tx)
 	})
 	if err != nil {
 		http.Error(w, "This Slack authorization expired. Start again in SuperPlane.", http.StatusBadRequest)
@@ -58,7 +59,7 @@ func (s *Server) HandleSlackOAuthStart(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, slack.OAuthAuthorizeURL(app, s.BaseURL, metadata.TeamID, state.String()), http.StatusSeeOther)
 }
 
-func (s *Server) HandleSlackOAuthCallback(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSlackOAuthCallback(w http.ResponseWriter, r *http.Request, transport core.HTTPContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	app := config.LoadSlackAppConfig()
@@ -91,7 +92,7 @@ func (s *Server) HandleSlackOAuthCallback(w http.ResponseWriter, r *http.Request
 			return gorm.ErrRecordNotFound
 		}
 		pending = current
-		return tx.Model(current).Update("browser_action", nil).Error
+		return current.ConsumeSlackOAuthAction(tx)
 	})
 	if err != nil {
 		http.Error(w, "This Slack authorization expired. Start again in SuperPlane.", http.StatusBadRequest)
@@ -103,12 +104,11 @@ func (s *Server) HandleSlackOAuthCallback(w http.ResponseWriter, r *http.Request
 	if r.URL.Query().Get("error") == "access_denied" {
 		outcome = "denied"
 	} else if code := r.URL.Query().Get("code"); code != "" {
-		connectedID, outcome = s.exchangeSlackOAuth(r, app, pending, metadata, code)
+		connectedID, outcome = s.exchangeSlackOAuth(r, transport, app, pending, metadata, code)
 	}
 	if outcome != "" {
 		// Limit the update to this attempt so a newer authorization can continue.
-		_ = db.Model(pending).Where("metadata->>'oauthStateHash' = ?", stateHash).
-			Updates(map[string]any{"state": models.IntegrationStateError, "state_description": slackOAuthErrorMessage(outcome)}).Error
+		_ = pending.SetSlackOAuthError(db, stateHash, slackOAuthErrorMessage(outcome))
 	}
 	organizationID := pending.OrganizationID.String()
 	var organizationSlug string
@@ -145,10 +145,9 @@ func (s *Server) canFinishSlackOAuth(r *http.Request, pending *models.Integratio
 	return false
 }
 
-func (s *Server) exchangeSlackOAuth(r *http.Request, app config.SlackAppConfig, pending *models.Integration, metadata slack.Metadata, code string) (uuid.UUID, string) {
+func (s *Server) exchangeSlackOAuth(r *http.Request, transport core.HTTPContext, app config.SlackAppConfig, pending *models.Integration, metadata slack.Metadata, code string) (uuid.UUID, string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	transport := s.registry.HTTPContext()
 	grant, err := slack.ExchangeOAuthCode(ctx, transport, app, s.BaseURL, code)
 	if err != nil {
 		return uuid.Nil, "authorization"
@@ -198,7 +197,7 @@ func (s *Server) exchangeSlackOAuth(r *http.Request, app config.SlackAppConfig, 
 			return nil
 		}
 		if owner.ID != uuid.Nil && owner.ID != current.ID {
-			if err := tx.Delete(current).Error; err != nil {
+			if err := current.SoftDeleteInTransaction(tx); err != nil {
 				return err
 			}
 			current, err = models.LockSlackIntegration(tx, owner.ID)
@@ -217,7 +216,7 @@ func (s *Server) exchangeSlackOAuth(r *http.Request, app config.SlackAppConfig, 
 		integration.Ready()
 		integration.RemoveBrowserAction()
 		connectedID, outcome = current.ID, ""
-		return tx.Save(current).Error
+		return current.Save(tx)
 	})
 	if err != nil && outcome != "billing" {
 		return uuid.Nil, "authorization"

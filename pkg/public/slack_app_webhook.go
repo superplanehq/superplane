@@ -120,7 +120,7 @@ func (s *Server) handleSlackLifecycle(tx *gorm.DB, integration *models.Integrati
 	metadata.URL = ""
 	connection.SetMetadata(metadata)
 	connection.Error("Slack removed access to this integration. Reconnect Slack to continue.")
-	return tx.Save(current).Error
+	return current.Save(tx)
 }
 
 func (s *Server) HandleSlackAppInteraction(w http.ResponseWriter, r *http.Request) {

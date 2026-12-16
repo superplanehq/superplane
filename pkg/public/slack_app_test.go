@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -62,7 +64,7 @@ func TestSlackOAuthCallbackBindsActorAndConsumesState(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, slack.OAuthCallbackPath+"?error=access_denied&state="+state, nil)
 		req = req.WithContext(context.WithValue(req.Context(), middleware.AccountContextKey, account))
 		rec := httptest.NewRecorder()
-		server.HandleSlackOAuthCallback(rec, req)
+		server.handleSlackOAuthCallback(rec, req, nil)
 		return rec
 	}
 	require.Equal(t, http.StatusForbidden, callback(anotherAccount).Code)
@@ -71,6 +73,84 @@ func TestSlackOAuthCallbackBindsActorAndConsumesState(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, response.Code)
 	require.Equal(t, strings.Replace(destination, "?slackIntake=1", "?slackError=denied&slackIntake=1", 1), response.Header().Get("Location"))
 	require.Equal(t, http.StatusBadRequest, callback(resources.Account).Code)
+}
+
+func TestSlackOAuthCallbackConnectsAndReusesTheWorkspace(t *testing.T) {
+	resources := support.Setup(t)
+	defer resources.Close()
+	configureTestSlackApp(t)
+	server := &Server{
+		authService: resources.AuthService, encryptor: resources.Encryptor,
+		registry: resources.Registry, BaseURL: "https://superplane.example",
+	}
+	destination := "/" + resources.Organization.Slug + "/workspaces/support"
+	db := database.DB(t.Context())
+	connect := func(name, code string) *models.Integration {
+		pending := createTestSlackConnection(t, resources, name, map[string]any{
+			"oauthAppId": "A1", "oauthActorId": resources.User.String(), "oauthReturnPath": destination + "?slackIntake=1",
+		})
+		action := datatypes.NewJSONType(models.BrowserAction{URL: slack.OAuthStartPath + "?integrationId=" + pending.ID.String()})
+		pending.BrowserAction = &action
+		require.NoError(t, pending.Save(db))
+
+		send := func(target string, handler http.HandlerFunc) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req = req.WithContext(context.WithValue(req.Context(), middleware.AccountContextKey, resources.Account))
+			rec := httptest.NewRecorder()
+			handler(rec, req)
+			require.Equal(t, http.StatusSeeOther, rec.Code)
+			return rec
+		}
+		started := send(action.Data().URL, server.HandleSlackOAuthStart)
+		authorize, err := url.Parse(started.Header().Get("Location"))
+		require.NoError(t, err)
+		scope := authorize.Query().Get("scope")
+		token := "bot-" + code
+		transport := slackOAuthTestTransport(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/api/oauth.v2.access":
+				require.NoError(t, req.ParseForm())
+				require.Equal(t, code, req.Form.Get("code"))
+				return slackOAuthTestResponse(fmt.Sprintf(`{"ok":true,"app_id":"A1","access_token":%q,"token_type":"bot","team":{"id":"T1"},"bot_user_id":"U1","scope":%q}`, token, scope)), nil
+			case "/api/auth.test":
+				require.Equal(t, "Bearer "+token, req.Header.Get("Authorization"))
+				return slackOAuthTestResponse(`{"ok":true,"team":"Support","team_id":"T1","user_id":"U1","bot_id":"B1","url":"https://support.slack.com"}`), nil
+			default:
+				return nil, fmt.Errorf("unexpected Slack API request %s", req.URL.Path)
+			}
+		})
+		callbackQuery := url.Values{"code": {code}, "state": {authorize.Query().Get("state")}}
+		result := send(slack.OAuthCallbackPath+"?"+callbackQuery.Encode(), func(w http.ResponseWriter, r *http.Request) {
+			server.handleSlackOAuthCallback(w, r, transport)
+		})
+		current, err := models.FindSlackOAuthWorkspace(db, "A1", "T1")
+		require.NoError(t, err)
+		require.Equal(t, destination+"?slackIntake=1&slackIntegrationId="+current.ID.String(), result.Header().Get("Location"))
+		require.Equal(t, models.IntegrationStateReady, current.State)
+		require.Nil(t, current.BrowserAction)
+		connection := contexts.NewIntegrationContext(db, nil, current, resources.Encryptor, resources.Registry, nil)
+		secrets, err := connection.GetSecrets()
+		require.NoError(t, err)
+		require.Len(t, secrets, 1)
+		require.Equal(t, token, string(secrets[0].Value))
+		return current
+	}
+
+	first := connect("existing-slack", "initial")
+	second := connect("duplicate-slack", "new")
+	require.Equal(t, first.ID, second.ID)
+	require.Equal(t, first.InstallationName, second.InstallationName)
+	connections, err := models.ListIntegrations(db, resources.Organization.ID)
+	require.NoError(t, err)
+	require.Len(t, connections, 1)
+}
+
+type slackOAuthTestTransport func(*http.Request) (*http.Response, error)
+
+func (f slackOAuthTestTransport) Do(request *http.Request) (*http.Response, error) { return f(request) }
+
+func slackOAuthTestResponse(body string) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
 }
 
 func TestSlackAppDeliversMentionsOnlyToTheAuthorizedWorkspaceOnce(t *testing.T) {

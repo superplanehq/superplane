@@ -77,9 +77,60 @@ function useLegacyIntegrationName(metadataName: string | undefined, providerName
   return { integrationName, savedIntegrationName, setIntegrationName, setSavedIntegrationName };
 }
 
+function LegacyConnectionInstructions({
+  integration,
+  providerName,
+  instructions,
+  slackOAuth,
+  canUpdate,
+  savedIntegrationName,
+  updateMutation,
+}: {
+  integration: OrganizationsIntegration;
+  providerName: string;
+  instructions: string | undefined;
+  slackOAuth: boolean;
+  canUpdate: boolean;
+  savedIntegrationName: string;
+  updateMutation: ReturnType<typeof useUpdateIntegration>;
+}) {
+  const { pathname } = useLocation();
+  if (slackOAuth) {
+    if (integration.status?.state === "ready" || !canUpdate) return null;
+    const reconnect = async () => {
+      try {
+        const response = await updateMutation.mutateAsync({
+          name: savedIntegrationName,
+          configuration: { [INTEGRATION_SETUP_RETURN_PATH_KEY]: pathname },
+        });
+        openSlackOAuth(response.data.integration?.status?.browserAction);
+      } catch (error) {
+        showErrorToast(getApiErrorMessage(error, "SuperPlane could not connect to Slack. Try again."));
+      }
+    };
+    return (
+      <Button type="button" disabled={updateMutation.isPending} onClick={() => void reconnect()}>
+        Reconnect Slack
+      </Button>
+    );
+  }
+
+  const browserAction = integration.status?.browserAction;
+  const description = instructions?.trim();
+  return (
+    <>
+      {browserAction ? (
+        <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
+      ) : null}
+      {description && description !== browserAction?.description?.trim() ? (
+        <IntegrationInstructions description={description} tone="settings" />
+      ) : null}
+    </>
+  );
+}
+
 export function LegacyIntegrationDetails({ organizationId, integration }: LegacyIntegrationDetailsProps) {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
   const integrationsHref = useIntegrationsBasePath(organizationId);
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const [activeTab, setActiveTab] = useState<LegacyIntegrationTab>("configuration");
@@ -109,20 +160,7 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
     () => groupNodeRefsByCanvas(integration.status?.usedIn || []),
     [integration.status?.usedIn],
   );
-  const browserAction = integration.status?.browserAction;
   const slackOAuth = providerName === "slack" && Boolean(integration.status?.metadata?.oauthAppId);
-  const reconnectSlack = async () => {
-    try {
-      const response = await updateMutation.mutateAsync({
-        name: savedIntegrationName,
-        configuration: { [INTEGRATION_SETUP_RETURN_PATH_KEY]: pathname },
-      });
-      openSlackOAuth(response.data.integration?.status?.browserAction);
-    } catch (error) {
-      showErrorToast(getApiErrorMessage(error, "SuperPlane could not connect to Slack. Try again."));
-    }
-  };
-  const instructions = slackOAuth ? "" : integrationDef?.instructions?.trim();
   const hasChanges =
     integrationName.trim() !== savedIntegrationName ||
     JSON.stringify(configuration) !== JSON.stringify(savedConfiguration);
@@ -180,18 +218,15 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
           </Alert>
         ) : null}
 
-        {slackOAuth && integration.status?.state !== "ready" && canUpdateIntegrations ? (
-          <Button type="button" disabled={updateMutation.isPending} onClick={() => void reconnectSlack()}>
-            Reconnect Slack
-          </Button>
-        ) : null}
-        {browserAction && !slackOAuth ? (
-          <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
-        ) : null}
-
-        {instructions && instructions !== browserAction?.description?.trim() ? (
-          <IntegrationInstructions description={instructions} tone="settings" />
-        ) : null}
+        <LegacyConnectionInstructions
+          integration={integration}
+          providerName={providerName}
+          instructions={integrationDef?.instructions}
+          slackOAuth={slackOAuth}
+          canUpdate={canUpdateIntegrations}
+          savedIntegrationName={savedIntegrationName}
+          updateMutation={updateMutation}
+        />
 
         <Tabs
           value={activeTab}

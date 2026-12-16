@@ -27,6 +27,20 @@ func LockSlackIntegration(tx *gorm.DB, id uuid.UUID) (*Integration, error) {
 	return &integration, err
 }
 
+func (a *Integration) SaveSlackOAuthMetadata(tx *gorm.DB) error {
+	return tx.Model(a).Update("metadata", a.Metadata).Error
+}
+
+func (a *Integration) ConsumeSlackOAuthAction(tx *gorm.DB) error {
+	a.BrowserAction = nil
+	return tx.Model(a).Update("browser_action", nil).Error
+}
+
+func (a *Integration) SetSlackOAuthError(tx *gorm.DB, stateHash, description string) error {
+	return tx.Model(a).Where("metadata->>'oauthStateHash' = ?", stateHash).
+		Updates(map[string]any{"state": IntegrationStateError, "state_description": description}).Error
+}
+
 // FindSlackOAuthWorkspace includes soft-deleted connections until their cleanup finishes.
 func FindSlackOAuthWorkspace(tx *gorm.DB, appID, teamID string) (*Integration, error) {
 	var integration Integration
