@@ -374,21 +374,37 @@ export function intakeSettingsFromApi(
     filterByLabel: labels.length > 0,
     assignment: assignmentFromApi(settings?.assignment),
     ...intakeTogglesFromApi(settings),
-    jiraMoveOnComplete: settings?.jiraMoveOnComplete ?? DEFAULT_GITHUB_INTAKE_SETTINGS.jiraMoveOnComplete,
-    jiraCompletionColumn: settings?.jiraCompletionColumn?.trim() ?? "",
+    ...jiraCompletionFromApi(settings),
     sentryLevels: SENTRY_INTAKE_LEVELS.filter((level) => (settings?.sentryLevels ?? []).includes(level)),
     sentryProjectIds: normalizeLinearValues(settings?.sentryProjectIds ?? []),
     dependabotSeverities: normalizeDependabotSeverities(settings?.dependabotSeverities ?? []),
+    ...datadogSettingsFromApi(settings),
+    ...linearScopeFromApi(settings),
+    ...webhookSettingsFromApi(settings),
+  };
+}
+
+function jiraCompletionFromApi(
+  settings: FactoriesFactoryIntakeSettings | undefined,
+): Pick<IntakeSourceSettings, "jiraMoveOnComplete" | "jiraCompletionColumn"> {
+  return {
+    jiraMoveOnComplete: settings?.jiraMoveOnComplete ?? DEFAULT_GITHUB_INTAKE_SETTINGS.jiraMoveOnComplete,
+    jiraCompletionColumn: settings?.jiraCompletionColumn?.trim() ?? "",
+  };
+}
+
+function datadogSettingsFromApi(
+  settings: FactoriesFactoryIntakeSettings | undefined,
+): Pick<
+  IntakeSourceSettings,
+  "datadogTriggeredAlerts" | "datadogRetriggeredAlerts" | "datadogEnvironments" | "datadogService"
+> {
+  return {
     datadogTriggeredAlerts: settings?.datadogTriggeredAlerts ?? DEFAULT_DATADOG_INTAKE_SETTINGS.datadogTriggeredAlerts,
     datadogRetriggeredAlerts:
       settings?.datadogRetriggeredAlerts ?? DEFAULT_DATADOG_INTAKE_SETTINGS.datadogRetriggeredAlerts,
     datadogEnvironments: normalizeDatadogEnvironments(settings?.datadogEnvironments ?? []),
     datadogService: "",
-    ...linearScopeFromApi(settings),
-    webhookId: "",
-    webhookTitlePath: settings?.webhookTitlePath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookTitlePath,
-    webhookDescriptionPath: settings?.webhookDescriptionPath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookDescriptionPath,
-    webhookLinkPath: settings?.webhookLinkPath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookLinkPath,
   };
 }
 
@@ -404,6 +420,17 @@ function linearScopeFromApi(
     linearIncludeIssuesWithoutProject:
       settings?.linearIncludeIssuesWithoutProject ?? DEFAULT_GITHUB_INTAKE_SETTINGS.linearIncludeIssuesWithoutProject,
     linearLabels: normalizeLinearValues(settings?.linearLabels ?? []),
+  };
+}
+
+function webhookSettingsFromApi(
+  settings: FactoriesFactoryIntakeSettings | undefined,
+): Pick<IntakeSourceSettings, "webhookId" | "webhookTitlePath" | "webhookDescriptionPath" | "webhookLinkPath"> {
+  return {
+    webhookId: "",
+    webhookTitlePath: settings?.webhookTitlePath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookTitlePath,
+    webhookDescriptionPath: settings?.webhookDescriptionPath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookDescriptionPath,
+    webhookLinkPath: settings?.webhookLinkPath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookLinkPath,
   };
 }
 
