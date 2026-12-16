@@ -258,16 +258,16 @@ Docker fleets can also configure the container process:
 | `docker.entrypoint` | Override the entrypoint with an executable and its arguments. An empty list keeps the image entrypoint. |
 
 Fleet Manager passes each entrypoint item as a separate argument. It appends
-the runner's `--url` and `--registration-token` arguments after the configured
-entrypoint arguments. It does not interpret shell expressions or remove
-empty arguments.
+the runner's `--url` and `--registration-token-file` arguments after the configured
+entrypoint arguments. It does not interpret shell expressions or remove empty arguments.
+Use a runner image that supports `--registration-token-file` before you update Fleet Manager.
 
 For example, keep Docker's init process as root and run the released runner
 as `node` through `setpriv`:
 
 ```yaml
 docker:
-  image: ghcr.io/superplanehq/runner:v0.2.1
+  image: ghcr.io/superplanehq/runner:<runner-release>
   architecture: amd64
   network: superplane_default
   runnerApiUrl: http://app:8000
@@ -293,6 +293,10 @@ Use the Daytona image ID and region that match the imported image.
 The image entrypoint must start the runner, and the binary version must match
 the fleet's `runnerVersion`. The released SuperPlane runner image includes
 the entrypoint and tools for host-mode tasks.
+
+Cloud bootstrap data and Daytona sandbox configuration can retain consumed
+registration grants until resource deletion. The runner removes the local
+grant file or clears the legacy environment variable before it accepts tasks.
 
 ```yaml
 fleets:
