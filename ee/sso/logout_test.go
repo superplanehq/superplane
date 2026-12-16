@@ -13,10 +13,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cliauth"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/public/middleware"
 )
 
 func TestLogoutRedirectAndBackchannel(t *testing.T) {
@@ -47,6 +50,9 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 			AuthUnix:     time.Now().Unix(),
 		}}),
 	}
+	cliRequest := redeemedCLISessionRequest(t, f.r.UserModel, session.SSO)
+	requireCLIMembership(t, f, cliRequest)
+
 	target, ok := f.service.LogoutRedirect(f.ctx(), f.r.Account.ID, session)
 	require.True(t, ok)
 	require.Contains(t, target, fake.issuer+"/logout")
@@ -68,9 +74,57 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 	identity, err := models.FindSSOIdentityBySubject(database.Conn(), conn.ID, fake.subject)
 	require.NoError(t, err)
 	require.NotNil(t, identity.SessionsRevokedAt)
+	err = resolveCLIMembership(f, cliRequest)
+	require.True(t, middleware.IsCLISessionRejection(err), "expected credential rejection, got %v", err)
 	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logoutToken).Code)
 
 	require.Equal(t, http.StatusBadRequest, postLogout(f, conn.ID, "not-a-token").Code)
+}
+
+// resolveCLIMembership authenticates the account session, then checks the
+// membership in the fixture organization and its SSO state.
+func resolveCLIMembership(f *flow, request *http.Request) error {
+	session, err := middleware.AuthenticateCLISession(request)
+	if err != nil {
+		return err
+	}
+	_, err = middleware.ResolveCLIMembership(request.Context(), database.DB(request.Context()), session.Account, session.Session,
+		f.r.Organization.ID.String(), f.service)
+	return err
+}
+
+func requireCLIMembership(t *testing.T, f *flow, request *http.Request) {
+	t.Helper()
+	require.NoError(t, resolveCLIMembership(f, request))
+}
+
+func redeemedCLISessionRequest(t *testing.T, member *models.User, sso string) *http.Request {
+	t.Helper()
+	db := database.DB(t.Context())
+	account, err := models.FindActiveAccount(db, *member.AccountID)
+	require.NoError(t, err)
+	token := cliauth.CredentialPrefix + strings.Repeat("A", 43)
+	hash := crypto.HashToken(token)
+	now := time.Now()
+	expiresAt := now.Add(time.Hour)
+	require.NoError(t, db.Create(&models.CLIDeviceSession{
+		ID:               uuid.New(),
+		DeviceHash:       crypto.HashToken("test-cli-device"),
+		UserCode:         "TEST-CODE",
+		State:            models.CLIDeviceRedeemed,
+		StartedFrom:      "127.0.0.1",
+		CreatedAt:        now,
+		ExpiresAt:        expiresAt,
+		AccountID:        &account.ID,
+		PasswordVersion:  account.PasswordVersion(),
+		SSO:              sso,
+		TokenHash:        &hash,
+		SessionStartedAt: &now,
+		SessionExpiresAt: &expiresAt,
+	}).Error)
+	request := httptest.NewRequest(http.MethodGet, cliauth.SessionPath, nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	return request
 }
 
 func TestPendingSCIMIdentityReceivesSubject(t *testing.T) {
