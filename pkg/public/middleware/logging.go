@@ -287,7 +287,11 @@ func isIntegrationEventCallback(path string) bool {
 	}
 	// GCP dispatches these callbacks by path suffix under the integration route.
 	id, _, _ := strings.Cut(rest, "/")
-	return id != "" && (strings.HasSuffix(rest, "/events") || strings.HasSuffix(rest, "/pubsub-events"))
+	return id != "" && (strings.HasSuffix(rest, "/events") ||
+		strings.HasSuffix(rest, "/cloud-build-events") ||
+		strings.HasSuffix(rest, "/artifact-push-events") ||
+		strings.HasSuffix(rest, "/artifact-analysis-events") ||
+		strings.HasSuffix(rest, "/pubsub-events"))
 }
 
 func isForgeCallback(path string) bool {

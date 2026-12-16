@@ -200,6 +200,9 @@ func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
 
 	paths := []string{
 		integrationPath + "/events",
+		integrationPath + "/cloud-build-events",
+		integrationPath + "/artifact-push-events",
+		integrationPath + "/artifact-analysis-events",
 		integrationPath + "/pubsub-events",
 		"/api/v1/bitbucket/forge/lifecycle",
 		"/api/v1/bitbucket/forge/events",
