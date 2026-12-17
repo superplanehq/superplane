@@ -53,6 +53,26 @@ $_$;
 
 
 --
+-- Name: mirror_legacy_cursor_login_reservation(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mirror_legacy_cursor_login_reservation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id, reserved_at)
+    VALUES (NEW.organization_id, NEW.owner_user_id, NEW.attempt_id, NEW.legacy_reserved_at)
+    ON CONFLICT DO NOTHING;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    NEW.expires_at := '-infinity';
+    RETURN NEW;
+END;
+$$;
+
+
+--
 -- Name: preserve_cursor_lease_funding_member(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -69,6 +89,22 @@ BEGIN
     RETURN OLD;
 END;
 $_$;
+
+
+--
+-- Name: reserve_legacy_cursor_login_attempt_id(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.reserve_legacy_cursor_login_attempt_id() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id)
+    VALUES (NEW.organization_id, NEW.owner_user_id, NEW.attempt_id)
+    ON CONFLICT DO NOTHING;
+    RETURN NEW;
+END;
+$$;
 
 
 --
@@ -518,9 +554,39 @@ CREATE TABLE public.cursor_connections (
     plan_period_end timestamp with time zone,
     usage_observed_at timestamp with time zone,
     usage_credential_version bytea,
+    grok_models_used_percent double precision,
+    other_models_used_percent double precision,
+    model_usage_observed_at timestamp with time zone,
     CONSTRAINT cursor_connections_attempt CHECK (((attempt_id IS NULL) = (attempt_expires_at IS NULL))),
     CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL))),
+    CONSTRAINT cursor_connections_grok_models_used_percent_check CHECK (((grok_models_used_percent >= (0)::double precision) AND (grok_models_used_percent <= (100)::double precision))),
+    CONSTRAINT cursor_connections_other_models_used_percent_check CHECK (((other_models_used_percent >= (0)::double precision) AND (other_models_used_percent <= (100)::double precision))),
     CONSTRAINT cursor_connections_plan_used_percent_check CHECK (((plan_used_percent >= (0)::double precision) AND (plan_used_percent <= (100)::double precision)))
+);
+
+
+--
+-- Name: cursor_legacy_login_attempt_ids; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cursor_legacy_login_attempt_ids (
+    organization_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    attempt_id uuid NOT NULL,
+    reserved_at timestamp with time zone
+);
+
+
+--
+-- Name: cursor_login_attempt_ids; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cursor_login_attempt_ids (
+    organization_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    attempt_id uuid NOT NULL,
+    expires_at timestamp with time zone DEFAULT '-infinity'::timestamp with time zone NOT NULL,
+    legacy_reserved_at timestamp with time zone
 );
 
 
@@ -3195,6 +3261,22 @@ ALTER TABLE ONLY public.cursor_connections
 
 
 --
+-- Name: cursor_legacy_login_attempt_ids cursor_legacy_login_attempt_ids_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_legacy_login_attempt_ids
+    ADD CONSTRAINT cursor_legacy_login_attempt_ids_pkey PRIMARY KEY (organization_id, owner_user_id, attempt_id);
+
+
+--
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_pkey PRIMARY KEY (organization_id, owner_user_id, attempt_id);
+
+
+--
 -- Name: data_migrations data_migrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4451,6 +4533,34 @@ CREATE INDEX bitbucket_forge_installations_workspace_uuid_idx ON public.bitbucke
 --
 
 CREATE UNIQUE INDEX credit_packs_polar_product_id_idx ON public.credit_packs USING btree (polar_product_id) WHERE (deleted_at IS NULL);
+
+
+--
+-- Name: cursor_legacy_login_attempt_ids_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cursor_legacy_login_attempt_ids_owner_idx ON public.cursor_legacy_login_attempt_ids USING btree (owner_user_id);
+
+
+--
+-- Name: cursor_legacy_login_attempt_ids_recent_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cursor_legacy_login_attempt_ids_recent_idx ON public.cursor_legacy_login_attempt_ids USING btree (organization_id, owner_user_id, reserved_at) WHERE (reserved_at IS NOT NULL);
+
+
+--
+-- Name: cursor_login_attempt_ids_expiry_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cursor_login_attempt_ids_expiry_idx ON public.cursor_login_attempt_ids USING btree (organization_id, owner_user_id, expires_at);
+
+
+--
+-- Name: cursor_login_attempt_ids_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cursor_login_attempt_ids_owner_idx ON public.cursor_login_attempt_ids USING btree (owner_user_id);
 
 
 --
@@ -6274,10 +6384,24 @@ CREATE INDEX workspace_templates_repository_index ON public.workspace_templates 
 
 
 --
+-- Name: cursor_login_attempt_ids mirror_legacy_cursor_login_reservation; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER mirror_legacy_cursor_login_reservation BEFORE INSERT ON public.cursor_login_attempt_ids FOR EACH ROW WHEN (("substring"((new.attempt_id)::text, 15, 1) = '4'::text)) EXECUTE FUNCTION public.mirror_legacy_cursor_login_reservation();
+
+
+--
 -- Name: factory_cursor_run_leases preserve_cursor_lease_funding_member; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE TRIGGER preserve_cursor_lease_funding_member BEFORE DELETE ON public.factory_cursor_run_leases FOR EACH ROW EXECUTE FUNCTION public.preserve_cursor_lease_funding_member();
+
+
+--
+-- Name: cursor_connections reserve_legacy_cursor_login_attempt_id; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER reserve_legacy_cursor_login_attempt_id AFTER INSERT OR UPDATE OF attempt_id ON public.cursor_connections FOR EACH ROW WHEN (("substring"((new.attempt_id)::text, 15, 1) = '4'::text)) EXECUTE FUNCTION public.reserve_legacy_cursor_login_attempt_id();
 
 
 --
@@ -6469,6 +6593,38 @@ ALTER TABLE ONLY public.cursor_connections
 
 ALTER TABLE ONLY public.cursor_connections
     ADD CONSTRAINT cursor_connections_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_legacy_login_attempt_ids cursor_legacy_login_attempt_ids_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_legacy_login_attempt_ids
+    ADD CONSTRAINT cursor_legacy_login_attempt_ids_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_legacy_login_attempt_ids cursor_legacy_login_attempt_ids_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_legacy_login_attempt_ids
+    ADD CONSTRAINT cursor_legacy_login_attempt_ids_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -8055,7 +8211,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217210409	f
+20261217214608	f
 \.
 
 

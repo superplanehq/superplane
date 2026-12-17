@@ -36,8 +36,8 @@ export const SUPERPLANE_MCP_SERVER_COPY = {
   connectTitle: "Connect a client",
   tools: {
     cursor: {
-      label: "Cursor",
-      steps: ["Open MCP settings in Cursor.", "Paste this object into mcp.json.", "Sign in when Cursor asks."],
+      label: "Grok Build",
+      steps: ["Open MCP settings in Grok Build.", "Paste this object into mcp.json.", "Sign in when Grok Build asks."],
     },
     claudeCode: {
       label: "Claude Code",
