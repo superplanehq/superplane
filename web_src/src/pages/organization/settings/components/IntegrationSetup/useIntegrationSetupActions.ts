@@ -264,10 +264,7 @@ function useSubmitCurrentStepAction({
     if (!integrationId || !progress.currentStep || state.isSetupStepStale || isRefreshingStep) {
       return;
     }
-    if (!expectedStepRevision || getApiErrorReason(submitStepMutation.error) === "SETUP_STEP_CHANGED") {
-      await refreshStep();
-      return;
-    }
+    if (!expectedStepRevision) return;
 
     if (!canSubmitStep(progress.currentStep, state.selectedCapabilities)) return;
 
@@ -279,7 +276,10 @@ function useSubmitCurrentStepAction({
       });
       state.setCreatedIntegration(response.data?.integration || null);
     } catch (error) {
-      if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") await refreshStep();
+      if (getApiErrorReason(error) === "SETUP_STEP_CHANGED" && isActive.current) {
+        state.markSetupStepStale();
+        await refreshStep();
+      }
     }
   };
   return { handleSubmitCurrentStep, isRefreshingStep, refreshStep };

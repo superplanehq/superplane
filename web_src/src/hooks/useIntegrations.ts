@@ -1,4 +1,4 @@
-import { CancelledError, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   integrationsListIntegrations,
   organizationsListIntegrations,
@@ -108,6 +108,12 @@ export const useConnectedIntegrations = (
   });
 };
 
+export class EmptyIntegrationDescribeError extends Error {
+  constructor() {
+    super("The integration description is empty.");
+  }
+}
+
 export async function fetchIntegration(organizationId: string, integrationId: string, signal: AbortSignal) {
   const response = await organizationsDescribeIntegration(
     withOrganizationHeader({
@@ -118,8 +124,7 @@ export async function fetchIntegration(organizationId: string, integrationId: st
     }),
   );
   const integration = response.data?.integration;
-  // An empty response must not replace a cached integration or mark it as failed.
-  if (!integration) throw new CancelledError({ revert: true });
+  if (!integration) throw new EmptyIntegrationDescribeError();
   return integration;
 }
 

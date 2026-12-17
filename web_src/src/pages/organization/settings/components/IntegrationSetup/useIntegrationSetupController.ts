@@ -6,9 +6,11 @@ import type {
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { integrationDetailPath, useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import {
+  integrationKeys,
   useAvailableIntegrations,
   useConnectedIntegrations,
   useCreateIntegration,
@@ -92,12 +94,10 @@ export function useIntegrationSetupRoute(organizationId: string) {
 function useIntegrationSetupQueries(organizationId: string, setupIntegrationId?: string) {
   const { data: availableIntegrations = [], isLoading: isAvailableIntegrationsLoading } = useAvailableIntegrations();
   const { data: connectedIntegrations = [] } = useConnectedIntegrations(organizationId);
+  const canHydrateUnverifiedStep = useCanHydrateUnverifiedStep(organizationId, setupIntegrationId);
   const resumeQuery = useIntegration(organizationId, setupIntegrationId || "", hasMissingSetupRevision);
   const resumeDescribe = resumeQuery.data;
-  const awaitingFreshDescribe =
-    resumeDescribe &&
-    hasMissingSetupRevision(resumeDescribe) &&
-    !(resumeQuery.isSuccess && resumeQuery.isFetchedAfterMount);
+  const awaitingFreshDescribe = resumeDescribe && hasMissingSetupRevision(resumeDescribe) && !canHydrateUnverifiedStep;
 
   return {
     availableIntegrations,
@@ -109,6 +109,30 @@ function useIntegrationSetupQueries(organizationId: string, setupIntegrationId?:
     retryResumeDescribe: resumeQuery.refetch,
     isAvailableIntegrationsLoading,
   };
+}
+
+function useCanHydrateUnverifiedStep(organizationId: string, integrationId?: string) {
+  const queryClient = useQueryClient();
+  const [canHydrateUnverifiedStep, setCanHydrateUnverifiedStep] = useState(() => {
+    const describe = queryClient.getQueryData<OrganizationsIntegration>(
+      integrationKeys.integration(organizationId, integrationId || ""),
+    );
+    return Boolean(describe && !hasMissingSetupRevision(describe));
+  });
+  useEffect(() => {
+    if (!integrationId || canHydrateUnverifiedStep) return;
+    const cache = queryClient.getQueryCache();
+    const queryKey = integrationKeys.integration(organizationId, integrationId);
+    return cache.subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      const query = cache.find<OrganizationsIntegration>({ queryKey, exact: true });
+      if (event.query !== query) return;
+      const describe = query.state.data;
+      // A revisionless cache write cannot substitute for the initial describe.
+      if (describe && (!event.action.manual || !hasMissingSetupRevision(describe))) setCanHydrateUnverifiedStep(true);
+    });
+  }, [queryClient, organizationId, integrationId, canHydrateUnverifiedStep]);
+  return canHydrateUnverifiedStep;
 }
 
 interface IntegrationSetupMetadataParams {
@@ -171,12 +195,19 @@ function useIntegrationSetupLocalState({
     isSetupStepStale: boolean;
   }>({ createdIntegration: null, stepInputs: {}, isSetupStepStale: false });
   const setCreatedIntegration = useCallback((integration: OrganizationsIntegration | null) => {
-    setDraft({ createdIntegration: integration, stepInputs: {}, isSetupStepStale: false });
+    setDraft({
+      createdIntegration: integration,
+      stepInputs: {},
+      isSetupStepStale: Boolean(integration && hasMissingSetupRevision(integration)),
+    });
+  }, []);
+  const markSetupStepStale = useCallback(() => {
+    setDraft((current) => ({ ...current, isSetupStepStale: true }));
   }, []);
   const applyRefreshedIntegration = useCallback((integration: OrganizationsIntegration) => {
     setDraft((current) => {
-      if (current.createdIntegration && hasMissingSetupRevision(integration)) {
-        return { ...current, isSetupStepStale: true };
+      if (hasMissingSetupRevision(integration)) {
+        return { ...current, createdIntegration: current.createdIntegration ?? integration, isSetupStepStale: true };
       }
       return {
         createdIntegration: integration,
@@ -213,6 +244,7 @@ function useIntegrationSetupLocalState({
     createdIntegration,
     setCreatedIntegration,
     applyRefreshedIntegration,
+    markSetupStepStale,
     isSetupStepStale,
     stepInputs,
     setStepInput,
