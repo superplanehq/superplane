@@ -15,20 +15,21 @@ import (
 )
 
 const (
-	Catalog  = "/v1/models"
-	Exchange = "/auth/exchange_user_api_key"
-	Privacy  = "/aiserver.v1.DashboardService/GetUserPrivacyMode"
-	Config   = "/aiserver.v1.ServerConfigService/GetServerConfig"
-	Team     = "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam"
-	Stream   = "/agent.v1.AgentService/RunSSE"
-	Bidi     = "/aiserver.v1.BidiService/BidiAppend"
+	Catalog   = "/v1/models"
+	Exchange  = "/auth/exchange_user_api_key"
+	Privacy   = "/aiserver.v1.DashboardService/GetUserPrivacyMode"
+	Config    = "/aiserver.v1.ServerConfigService/GetServerConfig"
+	Team      = "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam"
+	TeamRepos = "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam"
+	Stream    = "/agent.v1.AgentService/RunSSE"
+	Bidi      = "/aiserver.v1.BidiService/BidiAppend"
 )
 
 func Method(path string) string {
 	switch path {
 	case Catalog:
 		return http.MethodGet
-	case Exchange, Privacy, Config, Team, Stream, Bidi:
+	case Exchange, Privacy, Config, Team, TeamRepos, Stream, Bidi:
 		return http.MethodPost
 	}
 	return ""
