@@ -1447,6 +1447,10 @@ message Factory {
     string template_id = 7;
     // Optional board placement. Does not change execution membership.
     string display_column_key = 8;
+    // Stable ID declared in the applied workspace manifest, when available.
+    string manifest_id = 9;
+    // Stage that owns the applied manifest entry, if different from board placement.
+    string manifest_stage_key = 10;
   }
 
   string id = 1;
