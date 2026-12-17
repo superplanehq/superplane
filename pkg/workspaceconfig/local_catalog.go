@@ -71,7 +71,7 @@ func LoadLocalStdlibCatalog(ctx context.Context, checkout string) (string, []Cat
 }
 
 func readLocalGit(ctx context.Context, checkout string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "-C", checkout}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "-C", checkout}, args...)...) // #nosec G204 -- executable is fixed to git and arguments are built by this package.
 	output, err := cmd.Output()
 	if exit, ok := err.(*exec.ExitError); ok {
 		return "", fmt.Errorf("git %s in %s: %w: %s", args[0], checkout, err, strings.TrimSpace(string(exit.Stderr)))

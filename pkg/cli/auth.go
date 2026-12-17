@@ -143,7 +143,7 @@ func copyLoginCode(ctx context.Context, code string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	write := func(name string, args ...string) bool {
-		cmd := exec.CommandContext(ctx, name, args...)
+		cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- only fixed clipboard helper commands are invoked; the code is passed on stdin.
 		cmd.Stdin = strings.NewReader(code)
 		return cmd.Run() == nil
 	}

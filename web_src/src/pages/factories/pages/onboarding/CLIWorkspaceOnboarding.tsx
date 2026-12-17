@@ -77,6 +77,16 @@ export function CLIWorkspaceOnboarding() {
 
 type ProviderScreen = "providers" | "enterprise-host" | null;
 
+function isAgentPending(result: Setup): boolean {
+  return (
+    result.status === "pending" &&
+    Boolean(result.repository) &&
+    !result.repository_access_required &&
+    !result.billing_required &&
+    Boolean(result.model_sources?.browser_setup_required)
+  );
+}
+
 function setupScreen(setup: Setup | undefined, providerScreen: ProviderScreen) {
   if (!setup) return null;
   if (!setup.repository && !setup.repository_host) return providerScreen ?? "providers";
@@ -108,14 +118,8 @@ function useWorkspaceSetup(id: string) {
           return;
         }
         setSetup(result);
-        const agentPending =
-          result.status === "pending" &&
-          Boolean(result.repository) &&
-          !result.repository_access_required &&
-          !result.billing_required &&
-          Boolean(result.model_sources?.browser_setup_required);
         setAgentNotice(
-          decision.continue_in_terminal && agentPending
+          decision.continue_in_terminal && isAgentPending(result)
             ? "No model source is ready yet. Connect one, then check the connection again."
             : "",
         );

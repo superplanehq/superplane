@@ -79,8 +79,7 @@ export function CLIBitbucketAccess({
       if (submittedRepository.current === available) return;
       submittedRepository.current = available;
       onRepository(available);
-    }
-    else if (autoContinue) onContinue();
+    } else if (autoContinue) onContinue();
   }, [available, autoContinue, bitbucket.isError, busy, onContinue, onRepository]);
 
   if (bitbucket.isError || !bitbucket.data?.providerConfigured || available || autoContinue) {

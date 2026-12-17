@@ -180,8 +180,8 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
         )}
 
         <p id="cli-access-notice" className="text-sm text-muted-foreground">
-          The CLI acts with your account&apos;s permissions in every organization you belong to now or join later, for as
-          long as this sign-in session is valid.
+          The CLI acts with your account&apos;s permissions in every organization you belong to now or join later, for
+          as long as this sign-in session is valid.
         </p>
 
         <div className="flex gap-3 border-t border-border pt-4">
