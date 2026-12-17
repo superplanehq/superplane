@@ -110,6 +110,10 @@ func handledRequestFields(r *http.Request, status int, duration time.Duration) l
 
 // Public links and invitations carry credentials in the path, not just the query.
 func requestLogPath(r *http.Request) string {
+	root, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if rest != "" && (strings.EqualFold(root, "invite") || strings.EqualFold(root, "invitations")) {
+		return "/" + root + "/[redacted]"
+	}
 	for _, prefix := range []string{
 		"/api/v1/invitations/", "/api/v1/invite-links/",
 		"/api/v1/public/badges/", "/api/v1/public/artifacts/",
@@ -252,29 +256,68 @@ func captureHTTPError(r *http.Request, status int) {
 }
 
 func requestForSentry(r *http.Request) *http.Request {
-	path := requestLogPath(r)
-	redactPath := path != r.URL.Path
-	isCallback := strings.HasSuffix(r.URL.Path, "/mcp-oauth/callback")
-	if !redactPath && !isCallback {
+	path := r.URL.Path
+	redactedPath := requestLogPath(r)
+	redactPath := redactedPath != path
+	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
+	isIntegrationCallback := isIntegrationEventCallback(path)
+	isForge := isForgeCallback(path)
+	if !redactPath && !isMCPCallback && !isIntegrationCallback && !isForge {
 		return r
 	}
 
 	clone := r.Clone(r.Context())
-	// The referring page can also carry the credential.
-	clone.Header.Del("Referer")
+	if redactPath || isMCPCallback {
+		// The referring page can also carry the credential.
+		clone.Header.Del("Referer")
+	}
 	if redactPath {
-		clone.URL.Path = path
+		clone.URL.Path = redactedPath
 		clone.URL.RawPath = ""
 	}
-	if isCallback {
+	if isMCPCallback {
 		// The callback query carries the authorization code.
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
 		clone.Header.Del("Authorization")
 		clone.Header.Del("Cookie")
 	}
-	clone.RequestURI = clone.URL.RequestURI()
+	if isIntegrationCallback {
+		query := clone.URL.Query()
+		query.Del("token")
+		clone.URL.RawQuery = query.Encode()
+	}
+	if isForge {
+		clone.Header.Del("X-Forge-OAuth-System")
+	}
+	if redactPath || isMCPCallback || isIntegrationCallback {
+		clone.RequestURI = clone.URL.RequestURI()
+	}
 	return clone
+}
+
+func isIntegrationEventCallback(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/v1/integrations/")
+	if !ok {
+		return false
+	}
+	// GCP dispatches these callbacks by path suffix under the integration route.
+	id, _, _ := strings.Cut(rest, "/")
+	return id != "" && (strings.HasSuffix(rest, "/events") ||
+		strings.HasSuffix(rest, "/cloud-build-events") ||
+		strings.HasSuffix(rest, "/artifact-push-events") ||
+		strings.HasSuffix(rest, "/artifact-analysis-events") ||
+		strings.HasSuffix(rest, "/pubsub-events"))
+}
+
+func isForgeCallback(path string) bool {
+	_, action, _ := strings.Cut(path, "/bitbucket/forge/")
+	switch action {
+	case "lifecycle", "events", "scheduled", "bootstrap", "uninstall":
+		return true
+	default:
+		return false
+	}
 }
 
 func requestWithoutBody(r *http.Request) *http.Request {
