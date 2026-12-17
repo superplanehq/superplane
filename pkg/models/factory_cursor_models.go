@@ -333,11 +333,9 @@ func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options Fact
 			choices = map[string]CursorChoice{}
 		}
 		model, variant := options.Model, options.CursorVariant
-		if saved != nil {
-			previous, ok := saved[node.ID]
-			if !ok {
-				return nil, ErrCursorModelChoiceRequired
-			}
+		// Automation edits after queueing (added or removed runners) must not
+		// strand the dispatch: saved choices win, new nodes resolve fresh.
+		if previous, ok := saved[node.ID]; ok {
 			model, variant = previous.Model, previous.Variant
 		} else if model == "" {
 			var err error
@@ -352,9 +350,6 @@ func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options Fact
 			return nil, err
 		}
 		choices[node.ID] = choice
-	}
-	if saved != nil && len(saved) != len(choices) {
-		return nil, ErrCursorModelChoiceRequired
 	}
 	return choices, nil
 }
