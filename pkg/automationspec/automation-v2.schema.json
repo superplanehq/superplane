@@ -100,7 +100,7 @@
           "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/githubPullRequest" } } },
           "else": {
             "if": { "properties": { "uses": { "const": "pull_request_opened" } } },
-            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false }, "only_org_members": { "type": "boolean", "default": false } } } } },
+            "then": { "properties": { "config": { "$ref": "#/$defs/pullRequestOpened" } } },
             "else": { "properties": { "config": false } }
           }
         }
@@ -109,10 +109,19 @@
     "isSchedule": { "type": "object", "properties": { "uses": { "const": "schedule" } }, "required": ["uses"] },
     "isWebhook": { "type": "object", "properties": { "uses": { "const": "webhook" } }, "required": ["uses"] },
     "isGitHubPullRequest": { "type": "object", "properties": { "uses": { "const": "github_pull_request" } }, "required": ["uses"] },
+    "repositoryName": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+    "pullRequestOpened": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "include_drafts": { "type": "boolean", "default": false },
+        "only_org_members": { "type": "boolean", "default": false },
+        "repositories": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/repositoryName" } }
+      }
+    },
     "githubPullRequest": {
       "type": "object", "additionalProperties": false, "required": ["repository"],
       "properties": {
-        "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+        "repository": { "$ref": "#/$defs/repositoryName" },
         "actions": {
           "type": "array", "minItems": 1, "uniqueItems": true, "default": ["opened"],
           "items": { "enum": ["opened", "synchronize", "reopened", "ready_for_review", "closed"] }
