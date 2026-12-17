@@ -101,6 +101,20 @@ func BYOKIntegrationAppName(provider string) (string, error) {
 	return appName, nil
 }
 
+// ListOrganizationBYOKModelAllowlists returns only saved policies. An empty
+// list disables a provider, while a missing policy inherits its catalog.
+func ListOrganizationBYOKModelAllowlists(tx *gorm.DB, orgID uuid.UUID) (map[string][]string, error) {
+	var rows []OrganizationBYOKModelAllowlist
+	if err := tx.Where("organization_id = ?", orgID).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	policies := make(map[string][]string, len(rows))
+	for _, row := range rows {
+		policies[row.Provider] = row.AllowedModels
+	}
+	return policies, nil
+}
+
 func FindOrganizationBYOKModelAllowlist(tx *gorm.DB, orgID uuid.UUID, provider string) (*OrganizationBYOKModelAllowlist, error) {
 	normalized, err := NormalizeBYOKLLMProvider(provider)
 	if err != nil {

@@ -11,6 +11,8 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workspaceconfig"
+	"google.golang.org/grpc/codes"
 	"gorm.io/gorm"
 )
 
@@ -19,13 +21,63 @@ type workspaceSetupCaller struct {
 	user         *models.User
 }
 
-func ListWorkspaceSetupRepositories(ctx context.Context, organizationID string, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+// CheckWorkspaceSetup uses the same catalog and policy as preview and creation.
+func CheckWorkspaceSetup(ctx context.Context, db *gorm.DB, deps IntakeDependencies, organizationID, repository, host string) (*pb.CheckWorkspaceSetupResponse, error) {
+	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Could not load the workspace setup.")
+	}
+	if err := caller.requireCreate(ctx, db, deps); err != nil {
+		return nil, factoryErrorToStatus(err, "Could not check workspace permissions.")
+	}
+	host, valid := workspaceconfig.WorkspaceRepositoryHost(host)
+	if !valid {
+		return nil, grpcerrors.InvalidArgument(nil, "Select a supported Git provider.")
+	}
+
+	sources, err := caller.modelSources(ctx, db, deps)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Could not check model sources.")
+	}
+	result := &pb.CheckWorkspaceSetupResponse{ModelSources: sources.view}
+	if repository != "" {
+		if !workspaceconfig.ValidWorkspaceRepository(host, repository) {
+			return nil, grpcerrors.InvalidArgument(nil, "Provide a repository in owner/name format.")
+		}
+		grant, err := caller.resolveRepository(ctx, db, deps, host, repository)
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			result.RepositoryAccessRequired = true
+		case err != nil:
+			return nil, factoryErrorToStatus(err, "Could not check repository access.")
+		default:
+			result.Repository = grant.name
+		}
+	} else {
+		list, err := caller.listRepositories(ctx, db, deps, &pb.ListWorkspaceSetupRepositoriesRequest{Limit: 1, RepositoryHost: host})
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "Could not check repository access.")
+		}
+		result.RepositoryAccessRequired = len(list.Repositories) == 0
+	}
+	err = checkWorkspaceSetupBilling(db, caller.organization)
+	if grpcerrors.Code(err) == codes.FailedPrecondition {
+		result.BillingRequired = true
+		return result, nil
+	}
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "Could not check billing.")
+	}
+	return result, nil
+}
+
+func ListWorkspaceSetupRepositories(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
 	db := database.DB(ctx)
 	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not load the workspace setup.")
 	}
-	result, err := caller.listRepositories(ctx, db, req)
+	result, err := caller.listRepositories(ctx, db, deps, req)
 	return result, factoryErrorToStatus(err, "Could not list connected repositories.")
 }
 
@@ -68,7 +120,14 @@ const (
 	maxWorkspaceSetupRepositoryLimit     = 100
 )
 
-func (c *workspaceSetupCaller) listRepositories(ctx context.Context, db *gorm.DB, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+func (c *workspaceSetupCaller) listRepositories(ctx context.Context, db *gorm.DB, deps IntakeDependencies, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+	host, valid := workspaceconfig.WorkspaceRepositoryHost(req.GetRepositoryHost())
+	if !valid {
+		return nil, grpcerrors.InvalidArgument(nil, "Select a supported Git provider.")
+	}
+	if host != workspaceconfig.GitHubRepositoryHost {
+		return c.listExternalRepositories(ctx, db, deps, host, req)
+	}
 	query := models.SetupRepositoryQuery{
 		OrganizationID: c.organization.ID,
 		Provider:       models.ProviderGitHub,
@@ -162,7 +221,7 @@ func findWorkspaceSetupRepository(ctx context.Context, db *gorm.DB, org uuid.UUI
 
 func workspaceSetupRepositoryError(err error) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return grpcerrors.PermissionDenied(err, "You need access to this GitHub repository. Check repository access in SuperPlane and try again.")
+		return grpcerrors.PermissionDenied(err, "You need access to this repository. Check repository access in SuperPlane and try again.")
 	}
 	return err
 }
