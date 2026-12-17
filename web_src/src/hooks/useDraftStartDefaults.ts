@@ -183,7 +183,9 @@ function cursorSelectionIssue(
   selection: DraftStartSelection,
   defaults: DraftStartDefaults,
 ) {
-  if (!selection.model && !defaults.values) return draftStartDefaultsStatus(defaults);
+  if (!selection.model && !defaults.values && !catalog.effectiveDefaultModelId) {
+    return draftStartDefaultsStatus(defaults);
+  }
   const model = selection.model || defaults.values?.model || catalog.effectiveDefaultModelId;
   // Without a shared model, each stage uses its own saved settings resolved by the server.
   if (!model) return undefined;
