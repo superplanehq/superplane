@@ -17,6 +17,7 @@ interface SettingsOptions {
   failRetry?: boolean;
   initialPath?: string;
   mergeCheckSteps?: { name: string; type: "prompt"; prompt: string }[];
+  customSource?: boolean;
 }
 const canvasPath = "/api/v1/canvases/review-request-app";
 const model = (id: string) => ({
@@ -85,17 +86,19 @@ class SettingsServer {
           Response.json({
             canvas: {
               spec: {
-                nodes: [
-                  {
-                    id: "assess-risk",
-                    configuration: {
-                      steps: options.mergeCheckSteps ?? [
-                        { name: "Security", type: "prompt", prompt: "Merge check: security." },
-                        { name: "API compatibility", type: "prompt", prompt: "Merge check: api-compatibility." },
-                      ],
-                    },
-                  },
-                ],
+                nodes: options.customSource
+                  ? [{ id: "verify", configuration: {} }]
+                  : [
+                      {
+                        id: "assess-risk",
+                        configuration: {
+                          steps: options.mergeCheckSteps ?? [
+                            { name: "Security", type: "prompt", prompt: "Merge check: security." },
+                            { name: "API compatibility", type: "prompt", prompt: "Merge check: api-compatibility." },
+                          ],
+                        },
+                      },
+                    ],
               },
             },
           }),

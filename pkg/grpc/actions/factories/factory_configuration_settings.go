@@ -156,7 +156,7 @@ func factoryConfigurationPRFeedbackFields(source string) map[string]string {
 	if source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
 		return map[string]string{"check_names": "CheckNames", "maximum_attempts": "MaximumAttempts"}
 	}
-	return map[string]string{"mention": "Mention", "ignore_bots": "IgnoreBots", "address_all_bots": "AddressAllBots", "allowed_bots": "AllowedBots"}
+	return map[string]string{"mention": "Mention", "ignore_bots": "IgnoreBots", "address_all_bots": "AddressAllBots", "address_code_review_findings": "AddressCodeReviewFindings", "allowed_bots": "AllowedBots"}
 }
 
 func parseFactoryConfigurationPRFeedbackSettings(source string, section map[string]any) (prFeedbackSettings, error) {

@@ -75,6 +75,7 @@ class SuperPlane {
       addComment: (input) => call("add_pull_request_comment", input),
       close: (input) => call("close_pull_request", input),
       merge: (input) => call("merge_pull_request", input),
+      publishMergeConfidence: (input) => call("publish_merge_confidence", input),
     };
   }
 }

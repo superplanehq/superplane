@@ -153,6 +153,16 @@ function ReviewChecksField({
     if (!options.has(id)) options.set(id, id);
   }
   const selectedChecks = editor.reviewChecks.length === 0 ? [...options.keys()] : editor.reviewChecks;
+  if (editor.supportsReviewChecks && options.size === 0 && mergeChecks?.length === 0) {
+    return (
+      <div data-testid="review-request-checks-from-source">
+        <p className="text-base font-medium sm:text-sm">Merge confidence checks</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          The source automation reports its own checks. Review request uses all of them.
+        </p>
+      </div>
+    );
+  }
   return (
     <fieldset disabled={disabled || !editor.supportsReviewChecks} aria-describedby="review-request-checks-help">
       <legend className="text-base font-medium sm:text-sm">Merge confidence checks</legend>

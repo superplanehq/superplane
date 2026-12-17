@@ -50,5 +50,6 @@ func (s *Server) runnerTaskTarget(w http.ResponseWriter, r *http.Request, scope 
 	}
 	target.canvasID = scope.CanvasID
 	target.canvasRunID = scope.CanvasRunID
+	target.nodeID = scope.NodeID
 	return target, true
 }

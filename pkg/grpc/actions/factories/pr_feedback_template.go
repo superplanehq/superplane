@@ -80,20 +80,21 @@ var prFeedbackTriggerNodeIDs = []string{
 }
 
 type prFeedbackBuildRequest struct {
-	Name                   string
-	Repository             string
-	Mention                string
-	IgnoreBots             bool
-	AddressAllBots         bool
-	IncludeVisualEvidence  bool
-	AllowedBots            []string
-	CheckNames             []string
-	MaximumAttempts        int
-	RunnerIntegrationNames []string
-	Binding                *intakeBinding
-	Agent                  *intakeAgent
-	AgentSettings          map[string]*factoryAgentSettings
-	TriggerSettings        map[string]*factoryTriggerSettings
+	Name                      string
+	Repository                string
+	Mention                   string
+	IgnoreBots                bool
+	AddressAllBots            bool
+	AddressCodeReviewFindings bool
+	IncludeVisualEvidence     bool
+	AllowedBots               []string
+	CheckNames                []string
+	MaximumAttempts           int
+	RunnerIntegrationNames    []string
+	Binding                   *intakeBinding
+	Agent                     *intakeAgent
+	AgentSettings             map[string]*factoryAgentSettings
+	TriggerSettings           map[string]*factoryTriggerSettings
 	// VCSProvider selects the Git host. Empty means GitHub.
 	VCSProvider string
 }
@@ -159,7 +160,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Name:          "On PR Review",
 			Type:          yaml.NodeTypeTrigger,
 			Component:     "github.onPRReview",
-			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
+			Configuration: prFeedbackReviewTriggerConfiguration(mention, request),
 			Integration:   request.Binding.integrationRef(),
 		},
 		FindID:       prFeedbackReviewFindNodeID,
@@ -465,6 +466,14 @@ func prFeedbackReplyTriggerConfiguration(mention string, ignoreBots bool, allowe
 	configuration := prFeedbackTriggerConfiguration(mention, ignoreBots, allowedBots, addressAllBots)
 	configuration["includeReviewSubmissions"] = includeReviewSubmissions
 	configuration["commentScope"] = prFeedbackCommentScopeReplies
+	return configuration
+}
+
+func prFeedbackReviewTriggerConfiguration(mention string, request prFeedbackBuildRequest) map[string]any {
+	configuration := prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots)
+	if request.AddressCodeReviewFindings {
+		configuration["addressCodeReviewFindings"] = true
+	}
 	return configuration
 }
 
@@ -777,21 +786,28 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 }
 
 func prFeedbackGitHubReadInstructions(request prFeedbackBuildRequest) []string {
-	if request.AddressAllBots {
-		return []string{
-			"Read unresolved review threads.",
-			"Read pull request conversation comments that mention " + prFeedbackPromptMention(request) + ".",
-			"Read every bot comment, including comments with no mention.",
-			"Ignore comments SuperPlane already wrote.",
-		}
-	}
-	return []string{
+	instructions := []string{
 		"Read unresolved review threads.",
 		"Read pull request conversation comments that mention @superplaneagent.",
 		"Also read comments from bots that the automation allows, even without a mention.",
 		"Ignore comments from all other bots.",
 		"Ignore replies that SuperPlane Agent already wrote.",
 	}
+	if request.AddressAllBots {
+		instructions = []string{
+			"Read unresolved review threads.",
+			"Read pull request conversation comments that mention " + prFeedbackPromptMention(request) + ".",
+			"Read every bot comment, including comments with no mention.",
+			"Ignore comments SuperPlane already wrote.",
+		}
+	}
+	if request.AddressCodeReviewFindings {
+		instructions = append(instructions,
+			"Exception: address unresolved SuperPlane code review findings. Each finding ends with an ocr-finding marker.",
+			"Fix each valid finding. If a finding is wrong, reply on its thread with the reason and do not change the code.",
+		)
+	}
+	return instructions
 }
 
 func prFeedbackBitbucketReadInstructions(request prFeedbackBuildRequest) []string {

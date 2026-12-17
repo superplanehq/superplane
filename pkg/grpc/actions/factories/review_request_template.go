@@ -63,8 +63,7 @@ func resolveReviewRequestSource(db *gorm.DB, factory *models.Factory, canvas *mo
 		if err != nil {
 			return "", err
 		}
-		template, ok := resolveFactoryTemplate(live.Nodes)
-		if !ok || template.id != "risk-score" || template.provider != models.ProviderGitHub {
+		if !reviewRequestSourceCandidate(live, requested != "") {
 			continue
 		}
 		if source != "" {
@@ -79,6 +78,16 @@ func resolveReviewRequestSource(db *gorm.DB, factory *models.Factory, canvas *mo
 		return "", invalidArgument("The Merge confidence app must belong to this workspace.")
 	}
 	return "", invalidArgument("Add Merge confidence to this workspace before you add Review request.")
+}
+
+// A custom automation can publish merge confidence through the runner, but
+// only an explicit selection pins it as the source.
+func reviewRequestSourceCandidate(live *models.CanvasVersion, explicit bool) bool {
+	if explicit && models.FactoryAppTemplateID(live.Nodes) == models.FactoryAppTemplateCustomAutomationID {
+		return true
+	}
+	template, ok := resolveFactoryTemplate(live.Nodes)
+	return ok && template.id == "risk-score" && template.provider == models.ProviderGitHub
 }
 
 // configureReviewRequestFindings applies the findings settings saved on the
