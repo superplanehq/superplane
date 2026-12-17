@@ -15,7 +15,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
@@ -299,7 +298,7 @@ func TestCanvasPublisherRejectsCursorNodeOutsideSubscriptionFactory(t *testing.T
 	require.NoError(t, err)
 	err = publisher.Publish(t.Context())
 	require.Error(t, err)
-	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 }
 
 func Test__CanvasPublisher_Publish(t *testing.T) {
