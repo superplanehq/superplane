@@ -38,10 +38,20 @@ command still returns a failure status when synchronization fails.
 
 ### Cursor subscription tasks
 
-Use an ephemeral installation runner with the approved runner version and
-`@cursor/sdk` 1.5.3. Run `check-cursor-sdk` in the image before you add
-`cursor_subscription_proxy_v1` to the fleet. The runner must also advertise
-task receipt and token rotation. Keep other fleets disabled for Cursor.
+Use an ephemeral installation fleet for Cursor subscription tasks.
+
+1. Run the **Prepare Runner Release** promotion on `main` with
+   `RELEASE_VERSION=v0.6.0`.
+2. Build the [AWS](../../release/runner/packer/aws/README.md),
+   [Azure](../../release/runner/packer/azure/README.md), and
+   [GCP](../../release/runner/packer/gce/README.md) images from the release
+   source commit. These builds run `check-cursor-sdk` as the runner user.
+3. Set the fleet's `runnerVersion` to `v0.6.0` and update its image reference.
+   For Docker, use `ghcr.io/superplanehq/runner:v0.6.0`.
+4. Verify that `check-cursor-sdk` passes as the runner user on the selected
+   image. Then add `cursor_subscription_proxy_v1` to the fleet's
+   `spec.capabilities`. The runner must also advertise task receipt and
+   token rotation.
 
 The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
 It uses the existing encryption and JWT secrets. Do not put a member key on
