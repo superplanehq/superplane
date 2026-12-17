@@ -732,6 +732,7 @@ func TestValidateConfigurationReportsLocalFileDiagnostics(t *testing.T) {
 	for _, test := range []struct{ name, adjustment, file, field string }{
 		{name: "valid file"},
 		{name: "duplicate ID", adjustment: "  - id: implementation\n    name: Duplicate\n    automations: []\n", file: "main.yml", field: "stages[1].id"},
+		{name: "null stage", adjustment: "  - null\n", file: "main.yml", field: "stages[1]"},
 		{name: "missing reference", file: "review.yml", field: "stages.automations.uses"},
 		{name: "symlink escape", file: "review.yml", field: "stages.automations.uses"},
 	} {

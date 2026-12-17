@@ -89,6 +89,21 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 	seenStages := map[string]bool{}
 	seenAutomations := map[string]bool{}
 	stageNodes := manifestField(root, "stages").Content
+	// The YAML decoder skips null sequence entries when decoding structs.
+	// Reject them before matching decoded entries to their source locations.
+	for i, stage := range stageNodes {
+		stagePath := fmt.Sprintf("stages[%d]", i)
+		if stage.Kind != yaml.MappingNode {
+			return nil, manifestError("", stagePath, "use a stage mapping", stage)
+		}
+		if automations := manifestField(stage, "automations"); automations != nil && automations.Kind == yaml.SequenceNode {
+			for j, automation := range automations.Content {
+				if automation.Kind != yaml.MappingNode {
+					return nil, manifestError("", fmt.Sprintf("%s.automations[%d]", stagePath, j), "use an automation mapping", automation)
+				}
+			}
+		}
+	}
 	for i, stage := range manifest.Stages {
 		prefix, node := fmt.Sprintf("stages[%d].", i), stageNodes[i]
 		if stage.ID == "" || strings.TrimSpace(stage.ID) != stage.ID || seenStages[stage.ID] {
