@@ -184,7 +184,7 @@ func renderConfigurationPlan(ctx core.CommandContext, input configurationInput, 
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
 		manifest := bundle.GetFiles()[0].GetContent()
 		preview := newConfigurationPreview(manifest, plan.GetChanges())
-		output := configurationPlanText{color: configurationPlanColor(stdout), diff: input.diff}
+		output := configurationPlanText{color: terminalStylesEnabled(stdout), diff: input.diff}
 		output.render(strings.TrimSpace(input.workspace), preview, plan.GetDiagnostics())
 		_, err := io.WriteString(stdout, output.String())
 		return err

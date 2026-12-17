@@ -21,8 +21,8 @@ type configurationPlanText struct {
 	color, diff bool
 }
 
-func configurationPlanColor(stdout io.Writer) bool {
-	file, ok := stdout.(*os.File)
+func terminalStylesEnabled(out io.Writer) bool {
+	file, ok := out.(*os.File)
 	return ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" &&
 		(isatty.IsTerminal(file.Fd()) || isatty.IsCygwinTerminal(file.Fd()))
 }
