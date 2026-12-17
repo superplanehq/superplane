@@ -3,6 +3,8 @@ import { SetupCard } from "./SetupCard";
 import { SetupHeader } from "./SetupHeader";
 import { SetupLoading } from "./SetupLoading";
 import { StepHistory } from "./StepHistory";
+import { Alert, AlertTitle } from "@/ui/alert";
+import { Button } from "@/components/ui/button";
 
 type IntegrationSetupController = ReturnType<typeof useIntegrationSetupController>;
 
@@ -14,11 +16,15 @@ export function SetupView({ setup }: SetupViewProps) {
   const { actions, metadata, mutations, organizationId, progress, queries, route, state } = setup;
   const activeError = getActiveError(mutations);
   const isReverting = getIsReverting(mutations);
-  const discardDisabled = getDiscardDisabled(mutations);
+  const discardDisabled = getDiscardDisabled(mutations) || actions.isRefreshingStep;
   const canDiscard = getCanDiscard(setup);
 
   if (queries.isAvailableIntegrationsLoading) {
     return <SetupLoading />;
+  }
+
+  if (route.setupIntegrationId && !state.createdIntegration) {
+    return <ResumeSetupStatus integrationId={route.setupIntegrationId} queries={queries} />;
   }
 
   const setupHeader = (
@@ -44,7 +50,7 @@ export function SetupView({ setup }: SetupViewProps) {
       integrationCapabilities={metadata.integrationCapabilities}
       selectedCapabilities={state.selectedCapabilities}
       isCreatePending={mutations.createMutation.isPending}
-      isSubmitting={mutations.submitStepMutation.isPending}
+      isSubmitting={mutations.submitStepMutation.isPending || actions.isRefreshingStep}
       isReverting={isReverting}
       onInstanceNameChange={state.setInstanceName}
       onToggleCapability={actions.toggleCapabilitySelection}
@@ -77,6 +83,32 @@ export function SetupView({ setup }: SetupViewProps) {
           {setupCard}
         </>
       )}
+    </div>
+  );
+}
+
+function ResumeSetupStatus({
+  integrationId,
+  queries,
+}: {
+  integrationId: string;
+  queries: IntegrationSetupController["queries"];
+}) {
+  if (queries.isResumeDescribePending || queries.resumeIntegrationDescribe?.metadata?.id === integrationId) {
+    return <SetupLoading />;
+  }
+  return (
+    <div className="space-y-4 px-4 pt-6 sm:px-6">
+      <Alert variant="destructive">
+        <AlertTitle>Could not load the integration setup.</AlertTitle>
+      </Alert>
+      <Button
+        variant="outline"
+        disabled={queries.isResumeDescribeFetching}
+        onClick={() => void queries.retryResumeDescribe()}
+      >
+        Retry
+      </Button>
     </div>
   );
 }

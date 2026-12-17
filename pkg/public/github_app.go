@@ -14,6 +14,7 @@ import (
 	gh "github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
 	appcatalog "github.com/superplanehq/superplane/pkg/githubapp"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
@@ -116,6 +117,9 @@ func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 // one unfinished workspace. Two unfinished workspaces return home so install
 // does not open the wrong one. This does not create a workspace.
 func (s *Server) githubAppSetupRedirect(r *http.Request, organizationID uuid.UUID, state string) string {
+	if path := cliInstallReturn(r.Context(), state); path != "" {
+		return path
+	}
 	if strings.TrimSpace(state) != "" {
 		path, err := incompleteOrganizationSetupPath(r.Context(), organizationID)
 		if err != nil {
@@ -227,7 +231,26 @@ func (s *Server) handleGitHubAppInstallRequest(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to queue GitHub App request refresh", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusFound)
+	path := cliInstallReturn(r.Context(), r.URL.Query().Get("state"))
+	if path == "" {
+		path = "/"
+	}
+	http.Redirect(w, r, path, http.StatusFound) // #nosec G710 -- fixed route with a signed UUID.
+}
+
+func cliInstallReturn(ctx context.Context, state string) string {
+	if state == "" {
+		return ""
+	}
+	cfg, err := appcatalog.ResolveProcess(ctx)
+	if err != nil || !cfg.Enabled() {
+		return ""
+	}
+	_, id, err := common.VerifyWorkspaceInstallState(cfg.WebhookSecret, state)
+	if err != nil || id == uuid.Nil {
+		return ""
+	}
+	return cliauth.OnboardingPage + id.String()
 }
 
 func githubAppSetupOrganizationID(state string) uuid.UUID {

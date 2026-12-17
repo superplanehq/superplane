@@ -19,14 +19,19 @@ import {
 } from "@/hooks/useIntegrations";
 import { getIntegrationTypeDisplayName } from "@/lib/integrationDisplayName";
 import { useIntegrationSetupActions } from "./useIntegrationSetupActions";
-import { applyResumeDescribeIfChanged, canRevertSetupStep, getCurrentSetupStep, getNextIntegrationName } from "./lib";
+import {
+  applyResumeDescribeIfChanged,
+  canRevertSetupStep,
+  getCurrentSetupStep,
+  getNextIntegrationName,
+  isSameInputStep,
+} from "./lib";
 
 type IntegrationSetupRouteState = {
   integrationId?: string;
 };
 
-export function useIntegrationSetupController(organizationId: string) {
-  const route = useIntegrationSetupRoute(organizationId);
+export function useIntegrationSetupController(organizationId: string, route: IntegrationSetupRoute) {
   const queries = useIntegrationSetupQueries(organizationId, route.setupIntegrationId);
   const metadata = useIntegrationSetupMetadata({
     availableIntegrations: queries.availableIntegrations,
@@ -43,6 +48,7 @@ export function useIntegrationSetupController(organizationId: string) {
   useSyncSelectedCapabilitiesForStep(progress.currentStep, state.setSelectedCapabilities);
   const mutations = useIntegrationSetupMutations(organizationId, state.createdIntegration);
   const actions = useIntegrationSetupActions({
+    organizationId,
     route,
     state,
     progress,
@@ -64,7 +70,7 @@ export function useIntegrationSetupController(organizationId: string) {
   };
 }
 
-function useIntegrationSetupRoute(organizationId: string) {
+export function useIntegrationSetupRoute(organizationId: string) {
   const navigate = useNavigate();
   const location = useLocation();
   const { integrationName: routeIntegrationName } = useParams<{ integrationName: string }>();
@@ -85,16 +91,15 @@ function useIntegrationSetupRoute(organizationId: string) {
 function useIntegrationSetupQueries(organizationId: string, setupIntegrationId?: string) {
   const { data: availableIntegrations = [], isLoading: isAvailableIntegrationsLoading } = useAvailableIntegrations();
   const { data: connectedIntegrations = [] } = useConnectedIntegrations(organizationId);
-  const { data: resumeIntegrationDescribe, isPending: isResumeDescribePending } = useIntegration(
-    organizationId,
-    setupIntegrationId || "",
-  );
+  const resumeQuery = useIntegration(organizationId, setupIntegrationId || "");
 
   return {
     availableIntegrations,
     connectedIntegrations,
-    resumeIntegrationDescribe,
-    isResumeDescribePending,
+    resumeIntegrationDescribe: resumeQuery.data,
+    isResumeDescribePending: resumeQuery.isPending,
+    isResumeDescribeFetching: resumeQuery.isFetching,
+    retryResumeDescribe: resumeQuery.refetch,
     isAvailableIntegrationsLoading,
   };
 }
@@ -161,13 +166,11 @@ function useIntegrationSetupLocalState({
       setCreatedIntegration,
       hasEditedInstanceName,
       setInstanceName,
-      setSelectedCapabilities,
       setStepInputs,
     }),
     [hasEditedInstanceName],
   );
 
-  useResetSetupState(integrationName, lastResumeDescribeKey, setters);
   useDefaultInstanceName(
     instanceName,
     integrationName,
@@ -175,7 +178,13 @@ function useIntegrationSetupLocalState({
     hasEditedInstanceName,
     setInstanceName,
   );
-  useResumeIntegrationDescribe(setupIntegrationId, resumeIntegrationDescribe, lastResumeDescribeKey, setters);
+  useResumeIntegrationDescribe(
+    setupIntegrationId,
+    resumeIntegrationDescribe,
+    createdIntegration,
+    lastResumeDescribeKey,
+    setters,
+  );
 
   return {
     instanceName,
@@ -211,7 +220,7 @@ function getCapabilitySelectionOfferKey(currentStep: IntegrationSetupStepDefinit
 
   return JSON.stringify({
     name: currentStep.name ?? "",
-    capabilities: (currentStep.capabilities ?? []).filter((name): name is string => Boolean(name)),
+    capabilities: (currentStep.capabilities ?? []).filter((name): name is string => Boolean(name)).sort(),
   });
 }
 
@@ -256,27 +265,11 @@ export type IntegrationSetupState = ReturnType<typeof useIntegrationSetupLocalSt
 export type IntegrationSetupProgress = ReturnType<typeof useIntegrationSetupProgress>;
 export type IntegrationSetupMutations = ReturnType<typeof useIntegrationSetupMutations>;
 
-interface ResetStateSetters {
+interface ResumeStateSetters {
   setCreatedIntegration: Dispatch<SetStateAction<OrganizationsIntegration | null>>;
   hasEditedInstanceName: MutableRefObject<boolean>;
   setInstanceName: Dispatch<SetStateAction<string>>;
-  setSelectedCapabilities: Dispatch<SetStateAction<Set<string>>>;
   setStepInputs: Dispatch<SetStateAction<Record<string, unknown>>>;
-}
-
-function useResetSetupState(
-  integrationName: string,
-  lastResumeDescribeKey: MutableRefObject<string | null>,
-  setters: ResetStateSetters,
-) {
-  useEffect(() => {
-    lastResumeDescribeKey.current = null;
-    setters.hasEditedInstanceName.current = false;
-    setters.setCreatedIntegration(null);
-    setters.setStepInputs({});
-    setters.setInstanceName("");
-    setters.setSelectedCapabilities(new Set());
-  }, [integrationName, lastResumeDescribeKey, setters]);
 }
 
 function useDefaultInstanceName(
@@ -298,18 +291,20 @@ function useDefaultInstanceName(
 function useResumeIntegrationDescribe(
   setupIntegrationId: string | undefined,
   resumeIntegrationDescribe: OrganizationsIntegration | null | undefined,
+  createdIntegration: OrganizationsIntegration | null,
   lastResumeDescribeKey: MutableRefObject<string | null>,
-  setters: ResetStateSetters,
+  setters: ResumeStateSetters,
 ) {
   useEffect(() => {
     applyResumeDescribeIfChanged(setupIntegrationId, resumeIntegrationDescribe, lastResumeDescribeKey, (describe) => {
       setters.setCreatedIntegration(describe);
-      setters.setStepInputs({});
-      setters.setSelectedCapabilities(new Set());
+      if (!isSameInputStep(getCurrentSetupStep(createdIntegration), getCurrentSetupStep(describe))) {
+        setters.setStepInputs({});
+      }
       setters.hasEditedInstanceName.current = true;
       setters.setInstanceName(describe.metadata?.name || describe.metadata?.integrationName || "");
     });
-  }, [setupIntegrationId, resumeIntegrationDescribe, lastResumeDescribeKey, setters]);
+  }, [setupIntegrationId, resumeIntegrationDescribe, createdIntegration, lastResumeDescribeKey, setters]);
 }
 
 interface CompletionRedirectParams {

@@ -108,19 +108,21 @@ export const useConnectedIntegrations = (
   });
 };
 
-// Hook to fetch a single integration
+export async function fetchIntegration(organizationId: string, integrationId: string) {
+  const response = await organizationsDescribeIntegration(
+    withOrganizationHeader({
+      organizationId,
+      path: { id: organizationId, integrationId },
+      throwOnError: true,
+    }),
+  );
+  return response.data?.integration ?? null;
+}
+
 export const useIntegration = (organizationId: string, integrationId: string) => {
   return useQuery({
     queryKey: integrationKeys.integration(organizationId, integrationId),
-    queryFn: async () => {
-      const response = await organizationsDescribeIntegration(
-        withOrganizationHeader({
-          organizationId,
-          path: { id: organizationId, integrationId },
-        }),
-      );
-      return response.data?.integration || null;
-    },
+    queryFn: () => fetchIntegration(organizationId, integrationId),
     staleTime: 2 * 60 * 1000, // 2 minutes
     gcTime: 5 * 60 * 1000, // 5 minutes
     enabled: !!organizationId && !!integrationId,
@@ -213,6 +215,7 @@ export const integrationResourcesQueryOptions = (
           organizationId,
           path: { id: organizationId, integrationId },
           query,
+          throwOnError: true,
         }),
       );
       return response.data?.resources || [];
@@ -269,15 +272,22 @@ export const useNextIntegrationSetupStep = (organizationId: string) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (data: { integrationId: string; inputs?: Record<string, unknown>; capabilities?: string[] }) => {
+    mutationFn: async (data: {
+      integrationId: string;
+      expectedStepRevision: string;
+      inputs?: Record<string, unknown>;
+      capabilities?: string[];
+    }) => {
       return await organizationsNextIntegrationSetupStep(
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId, integrationId: data.integrationId },
           body: {
+            expectedStepRevision: data.expectedStepRevision,
             inputs: data.inputs,
             capabilities: data.capabilities,
           },
+          throwOnError: true,
         }),
       );
     },

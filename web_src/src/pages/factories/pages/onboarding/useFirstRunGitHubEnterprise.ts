@@ -5,6 +5,7 @@ import {
   useNextIntegrationSetupStep,
 } from "@/hooks/useIntegrations";
 import { rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
+import { getApiErrorReason } from "@/lib/errors";
 import { openRedirectPrompt } from "@/lib/integrations";
 import { connectPrivateGitHubApp, githubPrivateAppSetupPath } from "@/lib/privateGitHubApp";
 import { useMemo } from "react";
@@ -18,6 +19,12 @@ const GITHUB_LOCATION_ENTERPRISE_CLOUD = "ghe.com";
 
 function githubEnterpriseIntegrationsBasePath(organizationId: string, factoryKey: string) {
   return factorySettingsSectionPath(organizationId, factoryKey, "organization", "integrations");
+}
+
+function getOwnerStepRevision(described: ReturnType<typeof useIntegration>) {
+  if (described.isError || described.isFetching) return undefined;
+  const setup = described.data?.status?.setupState;
+  return setup?.currentStep?.name === "selectOwner" ? setup.revision : undefined;
 }
 
 export function useFirstRunGitHubEnterprise(args: {
@@ -44,10 +51,15 @@ export function useFirstRunGitHubEnterprise(args: {
   );
   const integrationId = args.integrationId?.trim() ?? "";
   const described = useIntegration(args.organizationId, integrationId);
-  const instance = described.data ?? connected.find((integration) => integration.metadata?.id === integrationId);
+  const instance =
+    described.data === undefined
+      ? connected.find((integration) => integration.metadata?.id === integrationId)
+      : described.data;
   const ready = instance?.status?.state === "ready";
-  const currentStep = instance?.status?.setupState?.currentStep;
+  const setupState = instance?.status?.setupState;
+  const currentStep = setupState?.currentStep;
   const currentStepName = currentStep?.name?.trim() ?? "";
+  const ownerRevision = getOwnerStepRevision(described);
   const integrationsBasePath = githubEnterpriseIntegrationsBasePath(args.organizationId, args.factoryKey);
 
   const connect = async (host: string, returnTo: string) => {
@@ -72,17 +84,24 @@ export function useFirstRunGitHubEnterprise(args: {
   };
 
   const submitOwner = async (owner: string, returnTo: string) => {
-    if (!integrationId) return false;
+    if (!integrationId || !ownerRevision)
+      throw new Error("Could not load the GitHub Enterprise setup step. Try again.");
     rememberIntegrationSetupReturn(args.organizationId, returnTo);
-    const response = await nextSetupStep.mutateAsync({
-      integrationId,
-      inputs: {
-        githubLocation: GITHUB_LOCATION_ENTERPRISE_CLOUD,
-        host: args.host?.trim() ?? "",
-        ownerType: GITHUB_OWNER_TYPE_ORGANIZATION,
-        owner,
-      },
-    });
+    const response = await nextSetupStep
+      .mutateAsync({
+        integrationId,
+        expectedStepRevision: ownerRevision,
+        inputs: {
+          githubLocation: GITHUB_LOCATION_ENTERPRISE_CLOUD,
+          host: args.host?.trim() ?? "",
+          ownerType: GITHUB_OWNER_TYPE_ORGANIZATION,
+          owner,
+        },
+      })
+      .catch(async (error: unknown) => {
+        if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") await described.refetch();
+        throw error;
+      });
     const step = response.data?.integration?.status?.setupState?.currentStep;
     if (!step?.redirectPrompt?.url) {
       throw new Error("The private GitHub App setup page did not open.");
@@ -107,5 +126,13 @@ export function useFirstRunGitHubEnterprise(args: {
     return true;
   };
 
-  return { connect, submitOwner, resume, ready, currentStepName };
+  return {
+    connect,
+    submitOwner,
+    resume,
+    ready,
+    currentStepName,
+    ownerStepReady: Boolean(ownerRevision),
+    retryOwnerStep: described.isFetching ? undefined : () => void described.refetch(),
+  };
 }

@@ -5,7 +5,6 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/models"
-	"gorm.io/datatypes"
 )
 
 type IntegrationSetupContext struct {
@@ -23,11 +22,6 @@ func (c *IntegrationSetupContext) SetStep(step core.SetupStep) error {
 		return fmt.Errorf("setup state already set")
 	}
 
-	setupState := datatypes.NewJSONType(models.SetupState{
-		CurrentStep:   &step,
-		PreviousSteps: []core.SetupStep{},
-	})
-
-	c.Integration.SetupState = &setupState
+	c.Integration.SetSetupStep(&step, nil)
 	return nil
 }

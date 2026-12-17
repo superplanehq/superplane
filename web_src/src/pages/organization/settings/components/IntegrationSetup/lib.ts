@@ -82,6 +82,13 @@ export function canRevertSetupStep(integration: OrganizationsIntegration | null)
   return previousSteps.length > 0;
 }
 
+export function isSameInputStep(
+  current: IntegrationSetupStepDefinition | null,
+  refreshed: IntegrationSetupStepDefinition | null | undefined,
+): boolean {
+  return current?.type === "INPUTS" && refreshed?.type === "INPUTS" && current.name === refreshed.name;
+}
+
 /** Used for grouped capability checkbox UI and for clearing/selecting groups in sync. */
 export function getGroupToggleState(capabilityNames: string[], selected: ReadonlySet<string>): "all" | "some" | "none" {
   if (capabilityNames.length === 0) {
