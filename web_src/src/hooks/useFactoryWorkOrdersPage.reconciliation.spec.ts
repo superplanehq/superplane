@@ -69,17 +69,43 @@ describe("board pagination reconciliation", () => {
     });
     await waitFor(() => expect(result.current.totalCount).toBe(1));
     expect(result.current.orders).toEqual([first]);
+    expect(factoriesListWorkOrders.mock.calls.at(-1)?.[0].query).toMatchObject({ limit: 1 });
   });
 
-  it("recovers when a second move empties the replacement first page", async () => {
+  it("recounts a server total when a known unloaded task leaves during refresh", async () => {
+    const unloaded = { id: "unloaded", state: "STATE_DRAFT" as const };
+    const first = { data: { orders: [{ id: "first" }], hasNextPage: true, totalCount: 3 } };
+    const stale = deferredPage<typeof first>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce({ data: { ...first.data, totalCount: 2 } });
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(3));
+    client.setQueryData(factoryQueryKeys.workOrderDetail("org", "factory", unloaded.id), unloaded);
+    await act(async () => {
+      const refreshing = refresh();
+      applyWorkOrderToListCaches(client, "org", "factory", unloaded.id, { ...unloaded, state: "STATE_OPEN" });
+      stale.resolve(first);
+      await refreshing;
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(2));
+    expect(result.current.orders).toEqual(first.data.orders);
+  });
+
+  it.each([false, true])("bounds cursor recovery when live moves continue=%s", async (continueMoving) => {
     const first = page([{ id: "first" }], true);
     const stale = deferredPage();
     const restart = deferredPage();
+    const followUp = deferredPage();
+    const followUpRestart = deferredPage();
     factoriesListWorkOrders
       .mockResolvedValueOnce(first)
       .mockReturnValueOnce(stale.promise)
       .mockReturnValueOnce(restart.promise)
-      .mockResolvedValueOnce(page([{ id: "remaining" }]));
+      .mockReturnValueOnce(followUp.promise)
+      .mockReturnValueOnce(followUpRestart.promise)
+      .mockResolvedValue(page([{ id: "unexpected" }]));
     const { client, result, refresh } = mountBoard();
     await waitFor(() => expect(result.current.hasNextPage).toBe(true));
     act(() => {
@@ -92,7 +118,26 @@ describe("board pagination reconciliation", () => {
       applyWorkOrderToListCaches(client, "org", "factory", "replacement", { state: "STATE_OPEN" });
       restart.resolve(page([{ id: "replacement" }], true));
     });
-    await waitFor(() => expect(result.current.orders).toEqual([{ id: "remaining" }]));
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(4));
+    if (!continueMoving) {
+      act(() => followUp.resolve(page([{ id: "remaining" }])));
+      await waitFor(() => expect(result.current.orders).toEqual([{ id: "remaining" }]));
+      return;
+    }
+    const query = client
+      .getQueryCache()
+      .find({ queryKey: factoryQueryKeys.workOrdersPage("org", "factory", BOARD_BACKLOG_STATES) });
+    await act(async () => {
+      applyWorkOrderToListCaches(client, "org", "factory", "third", { state: "STATE_OPEN" });
+      followUp.resolve(page([{ id: "third" }], true));
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(5));
+    await act(async () => {
+      applyWorkOrderToListCaches(client, "org", "factory", "fourth", { state: "STATE_OPEN" });
+      followUpRestart.resolve(page([{ id: "fourth" }], true));
+      await query?.promise;
+    });
+    expect(factoriesListWorkOrders).toHaveBeenCalledTimes(5);
   });
 
   it("does not restore an archived card when a delayed save arrives during Load more", async () => {

@@ -19,7 +19,13 @@ vi.mock("@/api-client", () => ({
   factoriesListWorkOrders,
 }));
 
-import { factoryQueryKeys, useDispatchWorkOrder, useFactoryWorkOrdersPage } from "./useFactoryData";
+import {
+  factoryQueryKeys,
+  useDispatchWorkOrder,
+  useFactoryWorkOrders,
+  useFactoryWorkOrdersPage,
+} from "./useFactoryData";
+import { applyWorkOrderToListCaches, removeWorkOrderFromListCaches } from "./workOrderListCache";
 
 const ORGANIZATION_ID = "org-1";
 const FACTORY_ID = "factory-1";
@@ -76,6 +82,7 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     vi.clearAllMocks();
     factoriesDispatchWorkOrder.mockReset();
     factoriesResumeHandOffWorkOrder.mockReset();
+    factoriesListWorkOrders.mockReset();
   });
 
   it("moves the card to the first phase column before the dispatch request resolves", async () => {
@@ -91,30 +98,36 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     queryClient.setQueryData(backlog, { pages: [{ orders: [order], hasNextPage: true }], pageParams: [undefined] });
     const open = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"]);
     queryClient.setQueryData(open, { pages: [{ orders: [], hasNextPage: false }], pageParams: [undefined] });
-    const { result } = renderHook(() => useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID), {
-      wrapper: createWrapper(queryClient),
-    });
+    factoriesListWorkOrders.mockResolvedValue({ data: { orders: [order], hasNextPage: false } });
+    const { result } = renderHook(
+      () => ({
+        dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
+        list: useFactoryWorkOrders(ORGANIZATION_ID, FACTORY_ID),
+        backlog: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"], 1, { enabled: false }),
+        open: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"], 1, { enabled: false }),
+      }),
+      { wrapper: createWrapper(queryClient) },
+    );
 
     act(() => {
-      result.current.mutate({ orderId: "wo-1", lineName: "hotfix" });
+      result.current.dispatch.mutate({ orderId: "wo-1", lineName: "hotfix" });
     });
 
     // onMutate runs as a microtask, ahead of the (never-resolving) request
     // above; wait only for that patch, not for any response.
     await waitFor(() => {
-      const orders = ordersInCache(queryClient);
+      const orders = result.current.list.data ?? [];
       expect(collectLineBacklogOrders(orders).map((order) => order.id)).not.toContain("wo-1");
     });
 
-    const orders = ordersInCache(queryClient);
+    const orders = result.current.list.data ?? [];
     const board = buildLinePhaseBoard(LINE, orders);
 
     expect(board[0]?.runs.map((run) => run.workOrderId)).toContain("wo-1");
-    expect(queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(backlog)?.pages[0]?.orders).toEqual([]);
+    expect(result.current.backlog.orders).toEqual([]);
+    expect(result.current.backlog.hasNextPage).toBe(true);
     expect(queryClient.getQueryState(backlog)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(open)?.pages[0]?.orders[0]?.checkScores).toEqual(
-      checkScores,
-    );
+    expect(result.current.open.orders[0]?.checkScores).toEqual(checkScores);
     expect(factoriesDispatchWorkOrder).toHaveBeenCalledTimes(1);
     expect(factoriesResumeHandOffWorkOrder).not.toHaveBeenCalled();
   });
@@ -173,12 +186,124 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
       await client.invalidateQueries({ queryKey: prefix });
     });
     const backlogKey = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"]);
-    expect(queryOrders(client, backlogKey)).toEqual([]);
+    expect(queryOrders(client, backlogKey)).toEqual([order]);
     expect(result.current.backlog.orders).toEqual([]);
     expect(result.current.open.orders.map(({ id }) => id)).toEqual([order.id]);
     act(() => fail(new Error("dispatch failed")));
     await waitFor(() => expect(result.current.backlog.orders).toEqual([order]));
     expect(result.current.open.orders).toEqual([]);
+  });
+
+  it("keeps Load more and the repaired total while dispatch is pending, then leaves other cache changes intact on failure", async () => {
+    const order = draftOrder();
+    const archived = { ...draftOrder(), id: "archive" };
+    const last = { ...draftOrder(), id: "last" };
+    const client = seedClient([order, archived]);
+    let rejectDispatch!: (error: Error) => void;
+    factoriesDispatchWorkOrder.mockReturnValue(new Promise((_resolve, reject) => (rejectDispatch = reject)));
+    let finishTail!: (response: unknown) => void;
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [order], hasNextPage: true, totalCount: 3 } })
+      .mockImplementationOnce(() => new Promise((resolve) => (finishTail = resolve)))
+      .mockResolvedValueOnce({ data: { orders: [order], hasNextPage: true, totalCount: 2 } });
+    const { result } = renderHook(
+      () => ({
+        dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
+        backlog: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"], 2),
+      }),
+      { wrapper: createWrapper(client) },
+    );
+    await waitFor(() => expect(result.current.backlog.orders).toEqual([order]));
+    act(() => result.current.dispatch.mutate({ orderId: order.id!, lineName: LINE.name }));
+    await waitFor(() => expect(result.current.backlog.orders).toEqual([]));
+    expect(result.current.backlog.hasNextPage).toBe(true);
+    expect(result.current.backlog.totalCount).toBe(2);
+    await act(async () => {
+      const loading = result.current.backlog.fetchNextPage();
+      removeWorkOrderFromListCaches(client, ORGANIZATION_ID, FACTORY_ID, archived.id!);
+      finishTail({ data: { orders: [last], hasNextPage: false, totalCount: 3 } });
+      await loading;
+    });
+    await waitFor(() => expect(result.current.backlog.orders).toEqual([last]));
+    expect(result.current.backlog.totalCount).toBe(1);
+    expect(factoriesListWorkOrders.mock.calls[1]?.[0].query.beforeId).toBe(order.id);
+    const key = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"]);
+    await act(async () => {
+      rejectDispatch(new Error("dispatch failed"));
+    });
+    await waitFor(() => expect(result.current.backlog.orders).toEqual([order, last]));
+    expect(queryOrders(client, key)).toEqual([order, last]);
+    expect(ordersInCache(client)).toEqual([order]);
+  });
+
+  it("uses a newer assignee and keeps an equal-timestamp server dispatch from Load more", async () => {
+    const order = { ...draftOrder(), assignees: [{ id: "alice" }], updatedAt: "2026-01-01T00:00:00Z" };
+    const updated = { ...order, assignees: [{ id: "bob" }], updatedAt: "2026-01-02T00:00:00Z" };
+    const confirmed: FactoriesWorkOrder = {
+      ...updated,
+      state: "STATE_OPEN",
+      lineDispatches: [{ id: "server-dispatch", line: { id: LINE.id }, stepExecutions: [{ id: "server-run" }] }],
+    };
+    const other = { id: "other", state: "STATE_OPEN" };
+    factoriesDispatchWorkOrder.mockReturnValue(new Promise(() => {}));
+    factoriesListWorkOrders.mockResolvedValue({ data: { orders: [other], hasNextPage: true } });
+    const client = seedClient([order]);
+    const { result, rerender } = renderHook(
+      ({ enabled }) => ({
+        dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
+        open: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"], 1, { enabled }),
+      }),
+      { initialProps: { enabled: false }, wrapper: createWrapper(client) },
+    );
+    act(() => result.current.dispatch.mutate({ orderId: order.id!, lineName: LINE.name }));
+    await waitFor(() => expect(result.current.open.orders[0]?.assignees).toEqual(order.assignees));
+    act(() => applyWorkOrderToListCaches(client, ORGANIZATION_ID, FACTORY_ID, order.id!, updated));
+    rerender({ enabled: true });
+    await waitFor(() => expect(result.current.open.orders.map(({ id }) => id)).toEqual([order.id, other.id]));
+    expect(result.current.open.orders[0]?.assignees).toEqual(updated.assignees);
+    factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [confirmed], hasNextPage: false } });
+    await act(async () => {
+      await result.current.open.fetchNextPage();
+    });
+    const key = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"]);
+    expect(queryOrders(client, key)).toEqual([other, confirmed]);
+    await waitFor(() => expect(result.current.open.orders).toEqual([other, confirmed]));
+  });
+
+  it("does not clear another pending dispatch when an archived dispatch fails", async () => {
+    const orders = ["a", "b", "c"].map((id) => ({ ...draftOrder(), id }));
+    const client = seedClient(orders);
+    const reject = new Map<string, (error: Error) => void>();
+    factoriesDispatchWorkOrder.mockImplementation(
+      ({ path }) => new Promise((_resolve, fail) => reject.set(path.orderId, fail)),
+    );
+    factoriesListWorkOrders.mockResolvedValue({ data: { orders: [], hasNextPage: false } });
+    const { result } = renderHook(
+      () => ({
+        dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
+        open: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"], 2),
+      }),
+      { wrapper: createWrapper(client) },
+    );
+    const start = (orderId: string) => act(() => result.current.dispatch.mutate({ orderId, lineName: LINE.name }));
+    const fail = (orderId: string) => act(() => reject.get(orderId)?.(new Error("dispatch failed")));
+    start("a");
+    start("b");
+    const visibleIds = () => result.current.open.orders.map(({ id }) => id);
+    await waitFor(() => expect(visibleIds()).toEqual(["b", "a"]));
+    act(() => removeWorkOrderFromListCaches(client, ORGANIZATION_ID, FACTORY_ID, "a"));
+    fail("b");
+    await waitFor(() => expect(visibleIds()).toEqual([]));
+    start("c");
+    await waitFor(() => expect(visibleIds()).toEqual(["c"]));
+    fail("a");
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"]),
+      });
+    });
+    expect(visibleIds()).toEqual(["c"]);
+    expect(ordersInCache(client).map(({ id }) => id)).toEqual(["b", "c"]);
   });
 
   it("writes the server order into the cache once the dispatch resolves", async () => {

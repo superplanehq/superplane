@@ -3,6 +3,7 @@ import type { InfiniteData, Query } from "@tanstack/react-query";
 import {
   getWorkOrdersNextPageParam,
   needsBoardStart,
+  withBoardTotal,
   type WorkOrdersPage,
   type WorkOrdersPageCursor,
 } from "@/pages/factories/lib/workOrderListPagination";
@@ -21,6 +22,7 @@ export type BoardFetchState = {
   membershipRevision: number;
   fetched?: BoardPages;
   pageCount: number;
+  checkingCount?: boolean;
 };
 export type BoardRepair = {
   data: BoardPages;
@@ -29,6 +31,8 @@ export type BoardRepair = {
   count?: number;
   recounted?: boolean;
 };
+
+const boardCursorRecovery = { fetchMore: undefined };
 
 export function appendBoardPages(query: Query, data: BoardPages): BoardPages {
   // The next-page request captured the loaded pages before intervening writes.
@@ -41,19 +45,47 @@ export function refreshAfterBoardRepair(
   repair: BoardRepair,
   pending: BoardFetchState,
   lostCursor: boolean,
+  fetchPage: FetchBoardPage,
 ) {
   const staleCount = repair.count !== undefined && repair.countRevision !== pending.membershipRevision;
-  if (!staleCount && !(lostCursor && getWorkOrdersNextPageParam(repair.data.pages.at(-1)))) return;
+  const recoverCursor =
+    lostCursor && query.state.fetchMeta !== boardCursorRecovery && getWorkOrdersNextPageParam(repair.data.pages.at(-1));
+  if (!staleCount && !recoverCursor) return;
 
   // Wait for the repaired pages to commit before starting a separate fetch.
   void query.promise
-    ?.then(() => {
-      const data = query.state.data as BoardPages | undefined;
-      if (query.isActive() && query.state.fetchStatus === "idle" && data && (staleCount || needsBoardStart(data))) {
-        return query.fetch();
+    ?.then(async () => {
+      const state = query.state;
+      const data = state.data as BoardPages | undefined;
+      if (!query.isActive() || state.fetchStatus !== "idle" || !data) return;
+      if (recoverCursor && needsBoardStart(data)) {
+        await query.fetch(undefined, { meta: boardCursorRecovery });
+      } else if (staleCount) {
+        await updateBoardCount(query, data, pending, fetchPage);
       }
     })
     .catch(() => undefined);
+}
+
+async function updateBoardCount(query: Query, data: BoardPages, pending: BoardFetchState, fetchPage: FetchBoardPage) {
+  const state = query.state;
+  const revision = pending.membershipRevision;
+  const checked = pending.archiveChecks.length;
+  pending.checkingCount = true;
+  try {
+    const { totalCount } = await fetchPage(undefined, pending.signal, 1);
+    if (
+      query.isActive() &&
+      query.state === state &&
+      revision === pending.membershipRevision &&
+      checked === pending.archiveChecks.length &&
+      totalCount !== undefined
+    ) {
+      query.setData(withBoardTotal(data, totalCount), { manual: true });
+    }
+  } finally {
+    pending.checkingCount = false;
+  }
 }
 
 export function repairBoard(
@@ -64,7 +96,8 @@ export function repairBoard(
 ): Promise<BoardRepair> | undefined {
   if (repair.checked < pending.archiveChecks.length) return repairArchivedRows(repair, pending, nextPage, fetchPage);
   const countRevision = pending.membershipRevision;
-  if (repair.recounted || repair.count === undefined || repair.countRevision === countRevision) return;
+  if (repair.recounted || repair.countRevision === countRevision) return;
+  if (repair.count === undefined && !repair.data.pages.some((page) => page.totalCount !== undefined)) return;
   // Recount once so membership changes cannot keep this fetch pending.
   return fetchPage(undefined, pending.signal, 1).then(({ totalCount }) => ({
     ...repair,

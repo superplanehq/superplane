@@ -9,7 +9,7 @@ import {
   type BoardRepair,
   type FetchBoardPage,
 } from "./workOrderBoardRepair";
-import { boardOptimisticMoves, recordOptimisticBoardMove } from "./workOrderBoardOptimistic";
+import { observeOptimisticBoardMoves, removeOptimisticBoardMove } from "./workOrderBoardOptimistic";
 
 import {
   factoryWorkOrdersPagePrefix,
@@ -24,13 +24,7 @@ import {
   type WorkOrdersPage,
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
-import {
-  boardOrderIsNewer,
-  isNewerTimestamp,
-  newerSnapshot,
-  patchedWorkOrder,
-  preserveNewerRows,
-} from "./workOrderListSummary";
+import { boardOrderIsNewer, newerSnapshot, patchedWorkOrder, preserveNewerRows } from "./workOrderListSummary";
 
 function workOrdersListKey(organizationId: string, factoryId: string) {
   return ["factories", organizationId, factoryId, "work-orders"] as const;
@@ -79,7 +73,7 @@ function loadedWorkOrderPagesAreComplete(pages: readonly WorkOrdersPage[]): bool
   return last !== undefined && !last.hasNextPage;
 }
 
-function describedOrderBelongsOnPage(
+export function describedOrderBelongsOnPage(
   described: FactoriesWorkOrder,
   states: readonly FactoriesWorkOrderState[],
   query: WorkOrdersPageQuery,
@@ -196,30 +190,11 @@ export function applyWorkOrderToListCaches(
   return syncWorkOrderListCaches(queryClient, workOrdersListKey(organizationId, factoryId), orderId, described);
 }
 
-export function applyOptimisticWorkOrderToListCaches(
-  queryClient: QueryClient,
-  organizationId: string,
-  factoryId: string,
-  orderId: string,
-  described: FactoriesWorkOrder,
-) {
-  const source = syncWorkOrderListCaches(
-    queryClient,
-    workOrdersListKey(organizationId, factoryId),
-    orderId,
-    described,
-    true,
-  );
-  if (source === "incoming")
-    return recordOptimisticBoardMove(queryClient, organizationId, factoryId, orderId, described);
-}
-
 function syncWorkOrderListCaches(
   queryClient: QueryClient,
   key: ReturnType<typeof workOrdersListKey>,
   orderId: string,
   described: FactoriesWorkOrder,
-  optimistic = false,
 ) {
   const [, organizationId, factoryId] = key;
   const boards = queryClient
@@ -231,17 +206,18 @@ function syncWorkOrderListCaches(
   const listOrder = queryClient.getQueryData<FactoriesWorkOrderSummary[]>(key)?.find(({ id }) => id === orderId);
   const previous = newestBoardSnapshot(boards, orderId, newerSnapshot(detail, listOrder));
   const order = newerSnapshot(described, previous) ?? described;
+  observeOptimisticBoardMoves(queryClient, organizationId, factoryId, [order]);
   queryClient.setQueryData<FactoriesWorkOrderSummary[]>(key, (orders) =>
     patchCachedWorkOrderList(orders, orderId, order),
   );
 
   for (const query of boards) {
     const current = query.state.data as BoardPages | undefined;
-    if (!optimistic) recordBoardUpdate(query, current, orderId, order, previous);
+    recordBoardUpdate(query, current, orderId, order, previous);
     const next = replayBoardUpdates(query, current, [[orderId, order]]);
     if (!next || next === current) continue;
     queryClient.setQueryData(query.queryKey, next);
-    if (!optimistic && needsBoardStart(next) && !activeBoardFetch(query)) {
+    if (needsBoardStart(next) && !activeBoardFetch(query)) {
       void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
     }
   }
@@ -268,7 +244,7 @@ function recordBoardUpdate(
   order: FactoriesWorkOrderSummary,
   previous: FactoriesWorkOrderSummary | undefined,
 ) {
-  const pending = activeBoardFetch(query);
+  const pending = boardFetchForWrite(query);
   if (!pending) return;
   const states = workOrdersPageStatesFromKey(query.queryKey);
   const filters = workOrdersPageQueryFromKey(query.queryKey);
@@ -302,7 +278,7 @@ function withoutWorkOrderPages(data: InfiniteData<WorkOrdersPage>, orderId: stri
 type ArchiveContext = { order: FactoriesWorkOrder; unknownMembershipKeys: ReadonlyArray<readonly unknown[]> };
 
 function recordArchive(query: Query, orderId: string, loaded: boolean, context?: ArchiveContext) {
-  const pending = activeBoardFetch(query);
+  const pending = boardFetchForWrite(query);
   if (!pending) return;
   // Keep checking for stale rows even when the task does not match the filter.
   const mayChangeCount =
@@ -329,7 +305,7 @@ export function removeWorkOrderFromListCaches(
   orderId: string,
   archiveContext?: ArchiveContext,
 ): void {
-  boardOptimisticMoves(queryClient, organizationId, factoryId)?.delete(orderId);
+  removeOptimisticBoardMove(queryClient, organizationId, factoryId, orderId);
   queryClient.setQueryData<FactoriesWorkOrderSummary[]>(workOrdersListKey(organizationId, factoryId), (orders) => {
     if (!orders) {
       return orders;
@@ -386,8 +362,14 @@ async function resumeArchivePagination(query: Query) {
 const archivesDuringFetch = new WeakMap<Query, BoardFetchState>();
 
 function activeBoardFetch(query: Query) {
+  if (query.state.fetchStatus !== "idle") return boardFetchForWrite(query);
+}
+
+function boardFetchForWrite(query: Query) {
   const pending = archivesDuringFetch.get(query);
-  if (query.state.fetchStatus !== "idle" && pending && !pending.signal.aborted) return pending;
+  if (pending && !pending.signal.aborted && (pending.checkingCount || query.state.fetchStatus !== "idle")) {
+    return pending;
+  }
 }
 
 function archiveFetchState(query: Query, signal: AbortSignal) {
@@ -413,12 +395,11 @@ export async function reconcileWorkOrderPageFetch<T>(
   query: Query,
   signal: AbortSignal,
   fetchPage: FetchBoardPage,
-  getOptimisticMoves?: () => ReadonlyMap<string, FactoriesWorkOrderSummary> | undefined,
+  observeRows?: (orders: Iterable<FactoriesWorkOrderSummary>) => void,
 ): Promise<T> {
   const pending = archiveFetchState(query, signal);
   const forward = query.state.fetchMeta?.fetchMore?.direction === "forward";
-  const fetched = pending.fetched ?? ((await fetch()) as BoardPages);
-  pending.fetched = fetched;
+  const fetched = (pending.fetched ??= (await fetch()) as BoardPages);
   let nextPage = forward && pending.pageCount > 0 ? fetched.pages[pending.pageCount] : undefined;
   let repair: BoardRepair = {
     data: nextPage ? { pages: [nextPage], pageParams: [fetched.pageParams.at(-1)] } : fetched,
@@ -436,9 +417,10 @@ export async function reconcileWorkOrderPageFetch<T>(
     const replayed = replayBoardUpdates(query, nextPage ? appendBoardPages(query, fresh) : fresh, pending.updates)!;
     const lostCursor = needsBoardStart(replayed);
     if (restarted || !lostCursor) {
-      refreshAfterBoardRepair(query, repair, pending, lostCursor);
+      refreshAfterBoardRepair(query, repair, pending, lostCursor, fetchPage);
       pending.fetched = undefined;
-      return replayOptimisticMoves(query, withBoardTotal(replayed, repair.count), pending, getOptimisticMoves?.()) as T;
+      observeRows?.(replayed.pages.flatMap((page) => page.orders));
+      return withBoardTotal(replayed, repair.count) as T;
     }
     // Restart when no retained page can supply a cursor.
     restarted = true;
@@ -448,19 +430,6 @@ export async function reconcileWorkOrderPageFetch<T>(
     repair = { ...repair, data: { pages: [first], pageParams: [undefined] }, count: first.totalCount, countRevision };
   }
   return fetched as T;
-}
-
-function replayOptimisticMoves(
-  query: Query,
-  data: BoardPages,
-  pending: BoardFetchState,
-  moves?: ReadonlyMap<string, FactoriesWorkOrderSummary>,
-) {
-  for (const [id, order] of moves ?? []) {
-    if (pending.archives.has(id) || isNewerTimestamp(pending.updates.get(id)?.updatedAt, order.updatedAt)) continue;
-    data = replayBoardUpdates(query, data, [[id, order]])!;
-  }
-  return data;
 }
 
 function replayBoardUpdates(
@@ -508,19 +477,13 @@ export function cachedWorkOrderFromLists(
   const list =
     queryClient.getQueryData<FactoriesWorkOrderSummary[]>(workOrdersListKey(organizationId, factoryId)) ?? [];
   const fromList = list.find((order) => order.id === orderId);
-  if (fromList) {
-    return fromList;
-  }
-  for (const query of queryClient.getQueryCache().findAll({
-    queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
-  })) {
-    const data = query.state.data as InfiniteData<WorkOrdersPage> | undefined;
-    const match = flattenWorkOrdersPages(data?.pages).find((order) => order.id === orderId);
-    if (match) {
-      return match;
-    }
-  }
-  return undefined;
+  return newestBoardSnapshot(
+    queryClient.getQueryCache().findAll({
+      queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
+    }),
+    orderId,
+    fromList,
+  );
 }
 
 export function cachedWorkOrderIdsFromLists(
