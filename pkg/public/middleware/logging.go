@@ -260,6 +260,8 @@ func requestForSentry(r *http.Request) *http.Request {
 	}
 
 	clone := r.Clone(r.Context())
+	// The referring page can also carry the credential.
+	clone.Header.Del("Referer")
 	if redactPath {
 		clone.URL.Path = path
 		clone.URL.RawPath = ""
@@ -270,7 +272,6 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.URL.ForceQuery = false
 		clone.Header.Del("Authorization")
 		clone.Header.Del("Cookie")
-		clone.Header.Del("Referer")
 	}
 	clone.RequestURI = clone.URL.RequestURI()
 	return clone

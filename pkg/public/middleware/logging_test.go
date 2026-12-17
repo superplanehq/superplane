@@ -196,11 +196,12 @@ func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
 		method   string
 		path     string
 		redacted string
+		referer  string
 	}{
-		{"invitation", http.MethodPost, "/api/v1/invitations/" + credential + "/accept", "/api/v1/invitations/[redacted]/accept"},
-		{"invite link", http.MethodPost, "/api/v1/invite-links/" + credential + "/accept", "/api/v1/invite-links/[redacted]/accept"},
-		{"badge", http.MethodGet, "/api/v1/public/badges/" + credential + ".svg", "/api/v1/public/badges/[redacted]"},
-		{"artifact", http.MethodGet, "/api/v1/public/artifacts/" + credential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf"},
+		{"invitation", http.MethodPost, "/api/v1/invitations/" + credential + "/accept", "/api/v1/invitations/[redacted]/accept", "http://example.com/invitations/" + credential},
+		{"invite link", http.MethodPost, "/api/v1/invite-links/" + credential + "/accept", "/api/v1/invite-links/[redacted]/accept", "http://example.com/invite/" + credential},
+		{"badge", http.MethodGet, "/api/v1/public/badges/" + credential + ".svg", "/api/v1/public/badges/[redacted]", ""},
+		{"artifact", http.MethodGet, "/api/v1/public/artifacts/" + credential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", ""},
 	}
 	for _, route := range routes {
 		for _, failure := range []string{"500", "panic"} {
@@ -216,6 +217,9 @@ func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
 					w.WriteHeader(http.StatusInternalServerError)
 				}))
 				request := httptest.NewRequest(route.method, route.path, nil)
+				if route.referer != "" {
+					request.Header.Set("Referer", route.referer)
+				}
 				recorder := httptest.NewRecorder()
 				if failure == "panic" {
 					require.PanicsWithValue(t, panicValue, func() { handler.ServeHTTP(recorder, request) })
@@ -225,6 +229,7 @@ func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
 				}
 				assert.Equal(t, route.path, request.URL.Path)
 				assert.Equal(t, route.path, request.RequestURI)
+				assert.Equal(t, route.referer, request.Referer())
 
 				events := transport.Events()
 				require.Len(t, events, 1)
