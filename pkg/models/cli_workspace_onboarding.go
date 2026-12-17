@@ -1,0 +1,87 @@
+package models
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type CLIWorkspaceOnboarding struct {
+	ID             uuid.UUID
+	SessionID      uuid.UUID
+	AccountID      uuid.UUID
+	OrganizationID *uuid.UUID
+	Repository     string
+	RepositoryHost string
+	Status         string
+	ExpiresAt      time.Time
+}
+
+// CLIOrganizationOnboarding lasts across cancelled and expired browser requests.
+type CLIOrganizationOnboarding struct {
+	AttemptID uuid.UUID `json:"attempt_id"`
+	Name      string    `json:"name"`
+	Slug      string    `json:"slug"`
+}
+
+func (o *Organization) IsPendingCLIWorkspaceOnboarding(accountID uuid.UUID) bool {
+	return o.CLIWorkspaceOnboarding != nil && o.CreatedByAccountID != nil && *o.CreatedByAccountID == accountID
+}
+
+func (o *Organization) SetCLIWorkspaceOnboarding(tx *gorm.DB, attemptID uuid.UUID) error {
+	o.CLIWorkspaceOnboarding = &CLIOrganizationOnboarding{AttemptID: attemptID, Name: o.Name, Slug: o.Slug}
+	return tx.Model(o).Select("cli_workspace_onboarding").UpdateColumns(o).Error
+}
+
+// FinishCLIWorkspaceOnboarding passes the pending first-run state to the confirmed workspace.
+func (o *Organization) FinishCLIWorkspaceOnboarding(tx *gorm.DB, workspace *Factory, owner string) error {
+	initial := o.CLIWorkspaceOnboarding
+	if err := o.nameFromInitialIdentity(tx, initial.Name, initial.Slug, owner); err != nil {
+		return err
+	}
+	if !workspace.IsInitialOnboarding() {
+		if err := workspace.SetInitialOnboardingAttempt(tx, initial.AttemptID); err != nil {
+			return err
+		}
+	}
+	if err := tx.Model(o).UpdateColumn("cli_workspace_onboarding", nil).Error; err != nil {
+		return err
+	}
+	o.CLIWorkspaceOnboarding = nil
+	return nil
+}
+
+func ListCLIOrganizations(tx *gorm.DB, accountID uuid.UUID) ([]Organization, error) {
+	var organizations []Organization
+	err := tx.Model(&Organization{}).Joins("JOIN users ON users.organization_id = organizations.id").
+		Where("users.account_id = ? AND users.type = ? AND users.deleted_at IS NULL", accountID, UserTypeHuman).
+		Order("organizations.name, organizations.slug").Find(&organizations).Error
+	return organizations, err
+}
+
+func FindCLIWorkspaceOnboarding(tx *gorm.DB, id, accountID uuid.UUID) (*CLIWorkspaceOnboarding, error) {
+	var request CLIWorkspaceOnboarding
+	err := tx.First(&request, "id = ? AND account_id = ?", id, accountID).Error
+	return &request, err
+}
+
+func LockCLIWorkspaceOnboarding(tx *gorm.DB, id, accountID uuid.UUID) (*CLIWorkspaceOnboarding, error) {
+	return FindCLIWorkspaceOnboarding(tx.Clauses(clause.Locking{Strength: "UPDATE"}), id, accountID)
+}
+
+func (r *CLIWorkspaceOnboarding) Save(tx *gorm.DB) error {
+	result := tx.Model(r).Where("status = 'pending' AND expires_at > clock_timestamp()").
+		Select("organization_id", "repository", "repository_host", "status").Updates(r)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
+}
+
+func DeleteExpiredCLIWorkspaceOnboardings(tx *gorm.DB, now time.Time, limit int) (int64, error) {
+	expired := tx.Model(&CLIWorkspaceOnboarding{}).Select("id").Where("expires_at <= ?", now).Order("expires_at, id").Limit(limit)
+	result := tx.Where("id IN (?)", expired).Delete(&CLIWorkspaceOnboarding{})
+	return result.RowsAffected, result.Error
+}

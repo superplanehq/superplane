@@ -59,7 +59,7 @@ describe("CLI browser approval", () => {
     });
   });
 
-  it("does not require an organization to approve", async () => {
+  it("omits organization membership guidance from the approval form", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => Response.json(pendingApproval)),
@@ -67,7 +67,7 @@ describe("CLI browser approval", () => {
     renderApproval();
 
     expect(await approvalButton()).toBeDisabled();
-    expect(screen.getByText(/current and future organization memberships/)).toBeInTheDocument();
+    expect(screen.queryByText(/organization memberships/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
   });
 
