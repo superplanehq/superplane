@@ -97,6 +97,7 @@ stages:
           agent:
             model: gpt-6.2-sol
           pr_feedback:
+            address_code_review_findings: true
             allowed_bots:
               - greptile-apps
       - id: deploy-to-preview
@@ -111,21 +112,6 @@ stages:
           pr_feedback:
             check_names:
               - 'ci/semaphoreci/pr: CI'
-      - id: merge-confidence
-        name: Merge confidence
-        uses: '@superplane/merge-confidence'
-        with:
-          agent:
-            model: claude-opus-5-5
-          template:
-            enabled_checks:
-              - risk
-              - performance
-              - security
-              - correctness
-              - reversibility
-            publish_pr_check: false
-            publish_results: false
       - id: review-pull-request
         name: Review pull request
         uses: automations/review-pull-request.yaml
@@ -138,7 +124,7 @@ stages:
           template:
             fallback_reviewer: lucaspin
             merge_confidence:
-              automation: merge-confidence
+              automation: review-pull-request
               stage: verify
             publish_pr_check: true
             publish_review_findings: true
