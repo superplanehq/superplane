@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the image job with local stubs for Docker and the asset upload.
+# Run the image job with local stubs for Docker, asset upload, and retry delays.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -74,7 +74,12 @@ cat > bin/git <<EOF
 #!/usr/bin/env bash
 echo '$sha'
 EOF
-chmod +x bin/{make,docker,aws,git}
+
+cat > bin/sleep <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x bin/{make,docker,aws,git,sleep}
 
 run_job() {
   status=0
