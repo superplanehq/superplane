@@ -187,14 +187,17 @@ func TestCursorModelsForCustomStage(t *testing.T) {
 
 func TestCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T) {
 	t.Run("explicit variant", func(t *testing.T) {
-		checkCursorQueueAndRetryPreserveTheOriginalChoice(t, "thinking=high")
+		checkCursorQueueAndRetryPreserveTheOriginalChoice(t, "thinking=high", true)
 	})
 	t.Run("no variant", func(t *testing.T) {
-		checkCursorQueueAndRetryPreserveTheOriginalChoice(t, "")
+		checkCursorQueueAndRetryPreserveTheOriginalChoice(t, "", true)
+	})
+	t.Run("late runner without a default variant", func(t *testing.T) {
+		checkCursorQueueAndRetryPreserveTheOriginalChoice(t, "", false)
 	})
 }
 
-func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant string) {
+func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant string, lateDefault bool) {
 	t.Helper()
 	r, factory := resetTestFactory(t)
 	ctx := onboardingContext(r)
@@ -260,7 +263,7 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 	claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, r.User)
 	require.NoError(t, err)
 	require.True(t, started)
-	chosen.Variants[0].Default = true
+	chosen.Variants[0].Default = lateDefault
 	require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{{ID: "new", Default: true}, chosen}, nil))
 	require.NoError(t, active.Execution.MarkFinished(db, models.CanvasRunResultPassed))
 	var admitted []*models.FactoryLineStepResult
@@ -287,11 +290,15 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 		require.Empty(t, choices[0].VariantId)
 		require.Equal(t, "second-agent", choices[1].NodeId)
 		require.Equal(t, "chosen", choices[1].Model)
-		require.Equal(t, "thinking=high", choices[1].VariantId)
+		if lateDefault {
+			require.Equal(t, "thinking=high", choices[1].VariantId)
+		} else {
+			require.Empty(t, choices[1].VariantId)
+		}
 		claim, started, err = models.ClaimCursorCatalogRefresh(db, orgID, r.User)
 		require.NoError(t, err)
 		require.True(t, started)
-		chosen.Variants[0].Default = false
+		chosen.Variants[0].Default = !lateDefault
 		require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{chosen}, nil))
 	}
 	require.NoError(t, admitted[0].Execution.MarkFinished(db, models.CanvasRunResultFailed))
@@ -303,7 +310,11 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 	check(retry)
 	built, err := contexts.NewNodeConfigurationBuilder(db, app.ID).WithRunID(retry.Run.ID).WithNodeID(added.ID).Build(added.Configuration)
 	require.NoError(t, err)
-	require.Equal(t, "thinking=high", built["cursorVariant"])
+	if lateDefault {
+		require.Equal(t, "thinking=high", built["cursorVariant"])
+	} else {
+		require.NotContains(t, built, "cursorVariant")
+	}
 }
 
 func TestCursorLateStepRetainsStartVariantAndRecordsEachAttempt(t *testing.T) {
