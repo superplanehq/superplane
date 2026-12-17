@@ -98,13 +98,20 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	factory, err = models.FindFactory(db, orgID, factory.ID)
 	require.NoError(t, err)
 	require.Equal(t, "cursor", string(factory.SubscriptionProvider()))
-	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"}})
+	// The line override also applies to Grok Build, which cannot run a hosted-only model.
+	seedHostedModels(t, db, models.UsageProviderOpenAI, "gpt-5")
+	hosted := createLineAppWithRunner(t, r, factory.ID, runnerCodex, "hosted", "gpt-5")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: hosted.ID, Entrypoint: "start"},
+	})
 	require.NoError(t, err)
 	order, err := factory.CreateWorkOrder(db, "Run Cursor", "", &r.User, []uuid.UUID{owner.ID}, nil)
 	require.NoError(t, err)
 	choices, err := ListFactoryLineRunnerModels(ctx, orgID.String(), &pb.ListFactoryLineRunnerModelsRequest{FactoryId: factory.ID.String(), LineName: line.Name, OrderId: order.ID.String()})
 	require.NoError(t, err)
 	require.Equal(t, []string{"chosen", "theirs"}, codexLineModelIDs(choices.Models))
+	require.True(t, choices.UsesHostedFunding)
 	require.Equal(t, "theirs", choices.EffectiveDefaultModelId)
 	req := &pb.DispatchWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: line.Name, Model: "mine"}
 	_, err = DispatchWorkOrder(ctx, orgID.String(), req)
