@@ -460,7 +460,8 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err != nil {
 		return nil, err
 	}
-	if _, err := order.cursorChoices(tx, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model}, step.CursorChoices); err != nil {
+	resolvedChoices, err := order.cursorChoices(tx, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model}, step.CursorChoices)
+	if err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
 
@@ -509,7 +510,7 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 
 	if len(step.CursorChoices) > 0 {
 		snapshot := run.FactoryContext.Data()
-		snapshot.CursorChoices = step.CursorChoices
+		snapshot.CursorChoices = resolvedChoices
 		run.FactoryContext = factoryRunContext(snapshot)
 	}
 	if err := tx.Create(run).Error; err != nil {
