@@ -33,21 +33,21 @@ func (c *GetDailyUsageData) Label() string {
 }
 
 func (c *GetDailyUsageData) Description() string {
-	return "Fetches daily team usage metrics from Cursor's Admin API."
+	return "Fetches daily team usage metrics from the Grok Build Admin API."
 }
 
 func (c *GetDailyUsageData) Documentation() string {
-	return `The Get Daily Usage Data component fetches team usage metrics from Cursor's Admin API.
+	return `The Get Daily Usage Data component fetches team usage metrics from the Grok Build Admin API.
 
 ## Use Cases
 
 - **Usage reporting**: Track team productivity and AI usage patterns
 - **Cost tracking**: Monitor usage-based requests and subscription consumption
-- **Analytics dashboards**: Build custom dashboards with Cursor usage data
+- **Analytics dashboards**: Build custom dashboards with Grok Build usage data
 
 ## How It Works
 
-1. Fetches usage data for the specified date range from Cursor's Admin API
+1. Fetches usage data for the specified date range from the Grok Build Admin API
 2. Returns detailed metrics per user including lines added/deleted, requests, and model usage
 
 ## Configuration
@@ -66,7 +66,7 @@ The output includes per-user daily metrics:
 
 ## Notes
 
-- Requires a valid Cursor Admin API key configured in the integration
+- Requires a valid Grok Build Admin API key configured in the integration
 - Only returns data for active users`
 }
 
@@ -189,7 +189,7 @@ func (c *GetDailyUsageData) Execute(ctx core.ExecutionContext) error {
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create cursor client: %w", err)
+		return fmt.Errorf("failed to create Grok Build client: %w", err)
 	}
 
 	if client.AdminKey == "" {

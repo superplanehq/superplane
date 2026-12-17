@@ -117,6 +117,7 @@ func (l *FactoryWorkOrderLineDispatch) FirstStepIndexForStage(key string) (int, 
 
 // FactoryLineStartOptions records the choices made for one Start action.
 type FactoryLineStartOptions struct {
+	CursorVariant string
 	Model         string
 	ThinkingLevel string
 	// ValidatePlan checks the steps and effective choices before a retry changes any dispatch.
@@ -174,6 +175,11 @@ func (l *FactoryLine) DispatchStageFromWithModel(
 	model string,
 	thinkingLevel string,
 ) (*FactoryWorkOrderLineDispatch, []*FactoryLineStepResult, error) {
+	return l.DispatchStageWithOptions(tx, order, startIndex, FactoryLineStartOptions{Model: model, ThinkingLevel: thinkingLevel})
+}
+
+func (l *FactoryLine) DispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOrder, startIndex int, options FactoryLineStartOptions) (*FactoryWorkOrderLineDispatch, []*FactoryLineStepResult, error) {
+	model, thinkingLevel := options.Model, options.ThinkingLevel
 	if err := order.RequireExecutionOwner(tx, true); err != nil {
 		return nil, nil, err
 	}
@@ -188,7 +194,17 @@ func (l *FactoryLine) DispatchStageFromWithModel(
 	if startIndex < 0 || startIndex >= len(steps) {
 		return nil, nil, ErrFactoryLineStepOutOfRange
 	}
-	for _, step := range steps[startIndex:] {
+	first := startIndex
+	for first > 0 && steps[first].StageKey != "" && steps[first-1].StageKey == steps[first].StageKey {
+		first--
+	}
+	if err := order.snapshotCursorChoices(tx, steps[first:], options); err != nil {
+		return nil, nil, err
+	}
+	for _, step := range steps[first:] {
+		if len(step.CursorChoices) > 0 {
+			continue
+		}
 		if err := order.ValidateSubscriptionCanvasModels(tx, step.AppID, model); err != nil {
 			return nil, nil, err
 		}
@@ -421,8 +437,10 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err := order.RequireExecutionOwner(tx, true); err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
-	if err := order.ValidateSubscriptionCanvasModels(tx, step.AppID, l.Model); err != nil {
-		return l.rejectStepAdmission(tx, order, stepIndex, err)
+	if len(step.CursorChoices) == 0 {
+		if err := order.ValidateSubscriptionCanvasModels(tx, step.AppID, l.Model); err != nil {
+			return l.rejectStepAdmission(tx, order, stepIndex, err)
+		}
 	}
 
 	node, err := FindCanvasNode(tx, step.AppID, step.Entrypoint)
@@ -442,7 +460,7 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err != nil {
 		return nil, err
 	}
-	if err := order.validateCursorModelsForNodes(tx, liveVersion.Nodes, l.Model); err != nil {
+	if _, err := order.cursorChoices(tx, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model}, step.CursorChoices); err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
 
@@ -489,6 +507,11 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 		return nil, err
 	}
 
+	if len(step.CursorChoices) > 0 {
+		snapshot := run.FactoryContext.Data()
+		snapshot.CursorChoices = step.CursorChoices
+		run.FactoryContext = factoryRunContext(snapshot)
+	}
 	if err := tx.Create(run).Error; err != nil {
 		return nil, err
 	}
@@ -730,12 +753,16 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 			return nil, nil, err
 		}
 
-		_, result, err := line.DispatchFromWithModel(tx, o, stepIndex, options.Model, options.ThinkingLevel)
+		_, results, err := line.DispatchStageWithOptions(tx, o, stepIndex, options)
 		if err != nil {
 			return nil, nil, err
 		}
+		var result *FactoryLineStepResult
+		if len(results) > 0 {
+			result = results[0]
+		}
 
-		return result, append(abandoned, lineStepExecutionResults(result)...), nil
+		return result, append(abandoned, lineStepExecutionResults(results...)...), nil
 	}
 	if stepIndex >= len(target.Steps) {
 		return nil, nil, ErrFactoryLineStepOutOfRange
@@ -758,7 +785,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		}
 	}
 	for _, step := range target.Steps[startIndex:] {
-		if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, target.Model); err != nil {
+		if err := o.validateSubscriptionStep(tx, step, target.Model); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -876,9 +903,7 @@ func (l *FactoryWorkOrderLineDispatch) settleOpenWorkRange(tx *gorm.DB, start, e
 	if start >= end {
 		return nil
 	}
-	if err := tx.
-		Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end).
-		Delete(&FactoryWorkOrderQueueItem{}).Error; err != nil {
+	if err := l.cancelQueuedSteps(tx, start, end); err != nil {
 		return err
 	}
 
@@ -994,7 +1019,7 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 		if err := o.RequireExecutionOwner(tx, true); err != nil {
 			return nil, err
 		}
-		if err := o.ValidateSubscriptionCanvasModels(tx, appID, locked.Model); err != nil {
+		if err := o.validateSubscriptionStep(tx, step, locked.Model); err != nil {
 			return nil, err
 		}
 		var queued int64
