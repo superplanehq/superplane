@@ -1,10 +1,12 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import type * as SdkGen from "@/api-client/sdk.gen";
+import type { OrganizationsIntegration } from "@/api-client";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { unmockedSrc } from "@/test/unmockedModule";
+import { integrationKeys } from "@/hooks/useIntegrations";
 import { IntegrationSetup } from ".";
 
 const {
@@ -38,7 +40,7 @@ function renderIntegrationSetup(search = "") {
     },
   });
 
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[`/org-123/settings/integrations/setup/github${search}`]}>
         <Link to="?integrationId=other">Switch integration</Link>
@@ -51,7 +53,10 @@ function renderIntegrationSetup(search = "") {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
+
+const resumeKey = integrationKeys.integration("org-123", "connection");
 
 describe("PreCreateIntegrationSetup", () => {
   beforeEach(() => {
@@ -96,17 +101,49 @@ describe("PreCreateIntegrationSetup", () => {
     expect(await screen.findByRole("button", { name: "Finish" })).toBeEnabled();
   });
 
+  it("offers a way back while offline and resumes setup when the connection returns", async () => {
+    organizationsDescribeIntegration.mockResolvedValue({
+      data: {
+        integration: { metadata: { id: "connection" }, status: { setupState: { currentStep: { type: "DONE" } } } },
+      },
+    });
+    onlineManager.setOnline(false);
+    const { unmount } = renderIntegrationSetup("?integrationId=connection");
+
+    try {
+      expect(await screen.findByRole("alert")).toHaveTextContent(/offline/i);
+      expect(screen.getByRole("link", { name: /integrations/i })).toHaveAttribute(
+        "href",
+        "/org-123/settings/integrations",
+      );
+      expect(organizationsDescribeIntegration).not.toHaveBeenCalled();
+
+      await act(async () => onlineManager.setOnline(true));
+      expect(await screen.findByRole("button", { name: "Finish" })).toBeEnabled();
+    } finally {
+      unmount();
+      onlineManager.setOnline(true);
+    }
+  });
+
   it.each([
     { change: "revision", keepOwner: true },
+    { change: "capability order", keepOwner: true },
     { change: "instructions", keepOwner: false },
     { change: "field definition", keepOwner: false },
+    { change: "overlapping refreshes", keepOwner: true },
   ])("reconciles drafts when refreshing changes the $change", async ({ change, keepOwner }) => {
     const user = userEvent.setup();
-    const describe = (revision?: string) => ({
+    const capabilities: NonNullable<NonNullable<OrganizationsIntegration["status"]>["capabilities"]> = [
+      { name: "read", state: "STATE_ENABLED" },
+      { name: "write", state: "STATE_DISABLED" },
+    ];
+    const describe = (revision?: string, capabilityStates = capabilities) => ({
       data: {
         integration: {
           metadata: { id: "connection" },
           status: {
+            capabilities: capabilityStates,
             setupState: {
               revision,
               currentStep: {
@@ -120,6 +157,13 @@ describe("PreCreateIntegrationSetup", () => {
                     type: "string",
                     required: Boolean(revision && change === "field definition"),
                   },
+                  {
+                    name: "ownerType",
+                    label: "Owner Type",
+                    type: "string",
+                    required: true,
+                    defaultValue: "organization",
+                  },
                   { name: "token", label: "Token", type: "string", sensitive: true, required: true },
                 ],
               },
@@ -132,32 +176,65 @@ describe("PreCreateIntegrationSetup", () => {
     const refresh = new Promise<ReturnType<typeof describe>>((resolve) => (finishRefresh = resolve));
     organizationsDescribeIntegration.mockResolvedValueOnce(describe()).mockReturnValueOnce(refresh);
     organizationsNextIntegrationSetupStep.mockResolvedValue(describe("next"));
-    renderIntegrationSetup("?integrationId=connection");
+    const { queryClient } = renderIntegrationSetup("?integrationId=connection");
 
     const owner = await screen.findByTestId("string-field-owner");
     await user.type(owner, "acme");
     await user.type(screen.getByTestId("string-field-token"), "old-token");
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.type(owner, "-dev");
-    finishRefresh(describe("fresh"));
+    const fresh = describe("fresh", change === "capability order" ? [...capabilities].reverse() : capabilities);
+    if (change === "overlapping refreshes") {
+      queryClient.setQueryData(resumeKey, fresh.data.integration);
+      await waitFor(() => expect(screen.getByTestId("string-field-token")).toHaveValue(""));
+      await user.type(screen.getByTestId("string-field-token"), "new-token");
+    }
+    await act(async () => finishRefresh(fresh));
     const next = await screen.findByRole("button", { name: "Next" });
-    expect(screen.getByTestId("string-field-token")).toHaveValue("");
-    expect(owner).toHaveValue(keepOwner ? "acme-dev" : "");
-    await user.click(next);
-    expect(organizationsNextIntegrationSetupStep).not.toHaveBeenCalled();
+    expect(screen.getByTestId("string-field-owner")).toHaveValue(keepOwner ? "acme-dev" : "");
+    if (change !== "overlapping refreshes") {
+      expect(screen.getByTestId("string-field-token")).toHaveValue("");
+      await user.click(next);
+      expect(organizationsNextIntegrationSetupStep).not.toHaveBeenCalled();
 
-    if (!keepOwner) await user.type(owner, "other");
-    await user.type(screen.getByTestId("string-field-token"), "new-token");
+      if (!keepOwner) await user.type(screen.getByTestId("string-field-owner"), "other");
+      await user.type(screen.getByTestId("string-field-token"), "new-token");
+    }
     await user.click(next);
 
     expect(organizationsNextIntegrationSetupStep).toHaveBeenCalledWith(
       expect.objectContaining({
         body: expect.objectContaining({
           expectedStepRevision: "fresh",
-          inputs: { owner: keepOwner ? "acme-dev" : "other", token: "new-token" },
+          inputs: { owner: keepOwner ? "acme-dev" : "other", ownerType: "organization", token: "new-token" },
         }),
       }),
     );
+  });
+
+  it("clears the credential draft when the resumed capability state changes at the same revision", async () => {
+    const user = userEvent.setup();
+    const describe = (state: "STATE_ENABLED" | "STATE_DISABLED"): OrganizationsIntegration => ({
+      metadata: { id: "connection" },
+      status: {
+        capabilities: [{ name: "read", state }],
+        setupState: {
+          revision: "current",
+          currentStep: {
+            name: "account",
+            type: "INPUTS",
+            inputs: [{ name: "token", label: "Token", type: "string", sensitive: true }],
+          },
+        },
+      },
+    });
+    organizationsDescribeIntegration.mockResolvedValue({ data: { integration: describe("STATE_ENABLED") } });
+    const { queryClient } = renderIntegrationSetup("?integrationId=connection");
+
+    await user.type(await screen.findByTestId("string-field-token"), "old-token");
+    queryClient.setQueryData(resumeKey, describe("STATE_DISABLED"));
+
+    await waitFor(() => expect(screen.getByTestId("string-field-token")).toHaveValue(""));
   });
 
   it("keeps capability opt-outs when only the revision changes", async () => {

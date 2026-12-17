@@ -82,12 +82,14 @@ export function canRevertSetupStep(integration: OrganizationsIntegration | null)
   return previousSteps.length > 0;
 }
 
-function inputStepContext(integration: OrganizationsIntegration) {
+export function getInputStepContext(integration: OrganizationsIntegration) {
   return JSON.stringify({
     step: integration.status?.setupState?.currentStep,
     previousSteps: integration.status?.setupState?.previousSteps,
     properties: integration.status?.properties,
-    capabilities: integration.status?.capabilities,
+    capabilities: integration.status?.capabilities
+      ?.slice()
+      .sort((left, right) => (left.name ?? "").localeCompare(right.name ?? "")),
     configuration: integration.spec?.configuration,
   });
 }
@@ -107,7 +109,11 @@ export function reconcileStepInputs(
   refreshed: OrganizationsIntegration,
 ): Record<string, unknown> {
   const setup = refreshed.status?.setupState;
-  if (!current || setup?.currentStep?.type !== "INPUTS" || inputStepContext(current) !== inputStepContext(refreshed)) {
+  if (
+    !current ||
+    setup?.currentStep?.type !== "INPUTS" ||
+    getInputStepContext(current) !== getInputStepContext(refreshed)
+  ) {
     return {};
   }
   if (current.status?.setupState?.revision === setup.revision) return values;
@@ -141,10 +147,13 @@ export function getGroupToggleState(capabilityNames: string[], selected: Readonl
   return "some";
 }
 
-/** Key that changes when a resumed integration or its setup revision changes. */
+/** Key that changes when the setup revision or input context changes. */
 export function getResumeDescribeStateKey(describe: OrganizationsIntegration): string {
-  const { currentStep, revision } = describe.status?.setupState ?? {};
-  return JSON.stringify([describe.metadata?.updatedAt, currentStep?.name, revision]);
+  return JSON.stringify([
+    describe.metadata?.updatedAt,
+    describe.status?.setupState?.revision,
+    getInputStepContext(describe),
+  ]);
 }
 
 /**

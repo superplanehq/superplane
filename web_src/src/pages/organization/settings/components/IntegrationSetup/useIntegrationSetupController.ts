@@ -99,6 +99,7 @@ function useIntegrationSetupQueries(organizationId: string, setupIntegrationId?:
     resumeIntegrationDescribe: resumeQuery.data,
     isResumeDescribePending: resumeQuery.isPending,
     isResumeDescribeFetching: resumeQuery.isFetching,
+    isResumeDescribePaused: resumeQuery.isPaused,
     retryResumeDescribe: resumeQuery.refetch,
     isAvailableIntegrationsLoading,
   };
@@ -158,17 +159,30 @@ function useIntegrationSetupLocalState({
     hasEditedInstanceName.current = true;
     setInstanceName(value);
   }, []);
-  const [createdIntegration, setCreatedIntegration] = useState<OrganizationsIntegration | null>(null);
-  const [stepInputs, setStepInputs] = useState<Record<string, unknown>>({});
+  const [{ createdIntegration, stepInputs }, setDraft] = useState<{
+    createdIntegration: OrganizationsIntegration | null;
+    stepInputs: Record<string, unknown>;
+  }>({ createdIntegration: null, stepInputs: {} });
+  const setCreatedIntegration = useCallback((integration: OrganizationsIntegration | null) => {
+    setDraft({ createdIntegration: integration, stepInputs: {} });
+  }, []);
+  const applyRefreshedIntegration = useCallback((integration: OrganizationsIntegration) => {
+    setDraft((current) => ({
+      createdIntegration: integration,
+      stepInputs: reconcileStepInputs(current.stepInputs, current.createdIntegration, integration),
+    }));
+  }, []);
+  const setStepInput = useCallback((fieldName: string, value: unknown) => {
+    setDraft((current) => ({ ...current, stepInputs: { ...current.stepInputs, [fieldName]: value } }));
+  }, []);
   const [selectedCapabilities, setSelectedCapabilities] = useState<Set<string>>(new Set());
   const setters = useMemo(
     () => ({
-      setCreatedIntegration,
+      applyRefreshedIntegration,
       hasEditedInstanceName,
       setInstanceName,
-      setStepInputs,
     }),
-    [hasEditedInstanceName],
+    [applyRefreshedIntegration],
   );
 
   useDefaultInstanceName(
@@ -178,21 +192,16 @@ function useIntegrationSetupLocalState({
     hasEditedInstanceName,
     setInstanceName,
   );
-  useResumeIntegrationDescribe(
-    setupIntegrationId,
-    resumeIntegrationDescribe,
-    createdIntegration,
-    lastResumeDescribeKey,
-    setters,
-  );
+  useResumeIntegrationDescribe(setupIntegrationId, resumeIntegrationDescribe, lastResumeDescribeKey, setters);
 
   return {
     instanceName,
     setInstanceName: handleInstanceNameChange,
     createdIntegration,
     setCreatedIntegration,
+    applyRefreshedIntegration,
     stepInputs,
-    setStepInputs,
+    setStepInput,
     selectedCapabilities,
     setSelectedCapabilities,
   };
@@ -266,10 +275,9 @@ export type IntegrationSetupProgress = ReturnType<typeof useIntegrationSetupProg
 export type IntegrationSetupMutations = ReturnType<typeof useIntegrationSetupMutations>;
 
 interface ResumeStateSetters {
-  setCreatedIntegration: Dispatch<SetStateAction<OrganizationsIntegration | null>>;
+  applyRefreshedIntegration: (integration: OrganizationsIntegration) => void;
   hasEditedInstanceName: MutableRefObject<boolean>;
   setInstanceName: Dispatch<SetStateAction<string>>;
-  setStepInputs: Dispatch<SetStateAction<Record<string, unknown>>>;
 }
 
 function useDefaultInstanceName(
@@ -291,18 +299,16 @@ function useDefaultInstanceName(
 function useResumeIntegrationDescribe(
   setupIntegrationId: string | undefined,
   resumeIntegrationDescribe: OrganizationsIntegration | null | undefined,
-  createdIntegration: OrganizationsIntegration | null,
   lastResumeDescribeKey: MutableRefObject<string | null>,
   setters: ResumeStateSetters,
 ) {
   useEffect(() => {
     applyResumeDescribeIfChanged(setupIntegrationId, resumeIntegrationDescribe, lastResumeDescribeKey, (describe) => {
-      setters.setCreatedIntegration(describe);
-      setters.setStepInputs((values) => reconcileStepInputs(values, createdIntegration, describe));
+      setters.applyRefreshedIntegration(describe);
       setters.hasEditedInstanceName.current = true;
       setters.setInstanceName(describe.metadata?.name || describe.metadata?.integrationName || "");
     });
-  }, [setupIntegrationId, resumeIntegrationDescribe, createdIntegration, lastResumeDescribeKey, setters]);
+  }, [setupIntegrationId, resumeIntegrationDescribe, lastResumeDescribeKey, setters]);
 }
 
 interface CompletionRedirectParams {

@@ -10,7 +10,7 @@ import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
 import { showErrorToast, showInfoToast } from "@/lib/toast";
 import { fetchIntegration } from "@/hooks/useIntegrations";
 import { getApiErrorReason } from "@/lib/errors";
-import { getGroupToggleState, reconcileStepInputs } from "./lib";
+import { getGroupToggleState } from "./lib";
 import type { IntegrationSetupStepDefinition, IntegrationSetupStepDefinitionType } from "@/api-client";
 
 interface SetupActionsParams {
@@ -29,7 +29,6 @@ export function useIntegrationSetupActions({ organizationId, route, state, progr
     revertStepMutation: mutations.revertStepMutation,
     setSelectedCapabilities: state.setSelectedCapabilities,
   });
-  const handleStepInputChange = useStepInputChange(state.setStepInputs);
   const submission = useSubmitCurrentStepAction({ organizationId, state, progress, mutations });
   const handleRevertCurrentStep = useRevertCurrentStepAction({ state, progress, mutations });
   const handleDiscardIntegration = useDiscardIntegrationAction({ route, state, mutations });
@@ -41,7 +40,6 @@ export function useIntegrationSetupActions({ organizationId, route, state, progr
 
   return {
     handleCreateIntegration,
-    handleStepInputChange,
     ...submission,
     handleDiscardIntegration,
     handleSetupStepBack,
@@ -71,7 +69,6 @@ function useCreateIntegrationHandler({ route, state, mutations }: CreateIntegrat
         ...(configuration ? { configuration } : {}),
       });
       state.setCreatedIntegration(response.data?.integration || null);
-      state.setStepInputs({});
     } catch {
       // Error is shown by inline alert.
     }
@@ -141,15 +138,6 @@ function useCapabilitySelectionActions({
   };
 }
 
-function useStepInputChange(setStepInputs: Dispatch<SetStateAction<Record<string, unknown>>>) {
-  return useCallback(
-    (fieldName: string, value: unknown) => {
-      setStepInputs((currentValues) => ({ ...currentValues, [fieldName]: value }));
-    },
-    [setStepInputs],
-  );
-}
-
 interface CurrentStepActionParams {
   state: IntegrationSetupState;
   progress: IntegrationSetupProgress;
@@ -211,8 +199,7 @@ function useSubmitCurrentStepAction({
         showErrorToast("The setup step is unavailable. Reload the page and try again.");
         return;
       }
-      state.setCreatedIntegration(integration);
-      state.setStepInputs((values) => reconcileStepInputs(values, state.createdIntegration, integration));
+      state.applyRefreshedIntegration(integration);
       submitStepMutation.reset();
       if (stepType) showInfoToast("Review the current setup step before you continue.");
     } catch {
@@ -241,7 +228,6 @@ function useSubmitCurrentStepAction({
         ...submitStepBody(progress.currentStep.type!, state),
       });
       state.setCreatedIntegration(response.data?.integration || null);
-      state.setStepInputs({});
     } catch (error) {
       if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") await refreshStep(integrationId);
     }
@@ -263,7 +249,6 @@ function useRevertCurrentStepAction({ state, progress, mutations }: CurrentStepA
     try {
       const response = await mutations.revertStepMutation.mutateAsync({ integrationId });
       state.setCreatedIntegration(response.data?.integration || null);
-      state.setStepInputs({});
     } catch {
       // Error is shown by inline alert.
     }

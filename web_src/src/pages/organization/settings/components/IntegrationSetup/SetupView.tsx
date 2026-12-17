@@ -5,6 +5,7 @@ import { SetupLoading } from "./SetupLoading";
 import { StepHistory } from "./StepHistory";
 import { Alert, AlertTitle } from "@/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Link } from "react-router";
 
 type IntegrationSetupController = ReturnType<typeof useIntegrationSetupController>;
 
@@ -19,12 +20,12 @@ export function SetupView({ setup }: SetupViewProps) {
   const discardDisabled = getDiscardDisabled(mutations) || actions.isRefreshingStep;
   const canDiscard = getCanDiscard(setup);
 
-  if (queries.isAvailableIntegrationsLoading) {
+  if (queries.isAvailableIntegrationsLoading && !queries.isResumeDescribePaused) {
     return <SetupLoading />;
   }
 
   if (route.setupIntegrationId && !state.createdIntegration) {
-    return <ResumeSetupStatus integrationId={route.setupIntegrationId} queries={queries} />;
+    return <ResumeSetupStatus route={route} queries={queries} />;
   }
 
   const setupHeader = (
@@ -56,7 +57,7 @@ export function SetupView({ setup }: SetupViewProps) {
       onToggleCapability={actions.toggleCapabilitySelection}
       onToggleCapabilityGroup={actions.toggleCapabilityGroup}
       onCreate={actions.handleCreateIntegration}
-      onStepInputChange={actions.handleStepInputChange}
+      onStepInputChange={state.setStepInput}
       onSubmitCurrentStep={actions.handleSubmitCurrentStep}
       onSetupStepBack={() => void actions.handleSetupStepBack()}
     />
@@ -88,27 +89,37 @@ export function SetupView({ setup }: SetupViewProps) {
 }
 
 function ResumeSetupStatus({
-  integrationId,
+  route,
   queries,
 }: {
-  integrationId: string;
+  route: IntegrationSetupController["route"];
   queries: IntegrationSetupController["queries"];
 }) {
-  if (queries.isResumeDescribePending || queries.resumeIntegrationDescribe?.metadata?.id === integrationId) {
+  if (
+    queries.isResumeDescribeFetching ||
+    queries.resumeIntegrationDescribe?.metadata?.id === route.setupIntegrationId
+  ) {
     return <SetupLoading />;
   }
   return (
     <div className="space-y-4 px-4 pt-6 sm:px-6">
       <Alert variant="destructive">
-        <AlertTitle>Could not load the integration setup.</AlertTitle>
+        <AlertTitle>
+          {queries.isResumeDescribePaused
+            ? "You are offline. Reconnect to continue setup."
+            : "Could not load the integration setup."}
+        </AlertTitle>
       </Alert>
-      <Button
-        variant="outline"
-        disabled={queries.isResumeDescribeFetching}
-        onClick={() => void queries.retryResumeDescribe()}
-      >
-        Retry
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        {!queries.isResumeDescribePaused && (
+          <Button variant="outline" onClick={() => void queries.retryResumeDescribe()}>
+            Retry
+          </Button>
+        )}
+        <Button asChild variant="link">
+          <Link to={route.integrationsHref}>Back to Integrations</Link>
+        </Button>
+      </div>
     </div>
   );
 }
