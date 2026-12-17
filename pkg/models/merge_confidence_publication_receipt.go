@@ -10,10 +10,11 @@ import (
 // MergeConfidencePublication records the first accepted result even after the
 // broadcast worker deletes its queued message.
 type MergeConfidencePublication struct {
-	RunID         uuid.UUID `gorm:"primaryKey"`
-	PullRequestID uuid.UUID `gorm:"primaryKey"`
-	OverallScore  float64
-	OverallLevel  string
+	RunID          uuid.UUID `gorm:"primaryKey"`
+	PullRequestID  uuid.UUID `gorm:"primaryKey"`
+	ReviewedCommit string
+	OverallScore   float64
+	OverallLevel   string
 }
 
 func (p *MergeConfidencePublication) TableName() string { return "merge_confidence_publications" }

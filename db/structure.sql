@@ -1637,7 +1637,8 @@ CREATE TABLE public.merge_confidence_publications (
     run_id uuid NOT NULL,
     pull_request_id uuid NOT NULL,
     overall_score double precision NOT NULL,
-    overall_level text NOT NULL
+    overall_level text NOT NULL,
+    reviewed_commit text NOT NULL
 );
 
 
@@ -8022,7 +8023,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217213454	f
+20261217222105	f
 \.
 
 

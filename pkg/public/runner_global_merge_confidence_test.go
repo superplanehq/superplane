@@ -114,6 +114,16 @@ func TestPublishRunnerMergeConfidence(t *testing.T) {
 		assert.Empty(t, messages())
 	})
 
+	t.Run("a second commit from the same run conflicts", func(t *testing.T) {
+		const moved = "ffffffffffffffffffffffffffffffffffffffff"
+		second := request
+		second.ReviewedCommit = moved
+		_, err := server.publishRunnerMergeConfidence(t.Context(), task, target(pullRequest, `{"state":"open","head":{"sha":"`+moved+`"}}`), second)
+		var conflict *factoryactions.AutomationPullRequestConflict
+		require.ErrorAs(t, err, &conflict)
+		assert.Empty(t, messages())
+	})
+
 	t.Run("concurrent calls for a second pull request queue one report", func(t *testing.T) {
 		second, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{
 			Provider: models.ProviderGitHub, ExternalID: "8", Repository: "acme/api", Number: 8,

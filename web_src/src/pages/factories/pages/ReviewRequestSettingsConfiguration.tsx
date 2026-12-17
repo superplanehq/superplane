@@ -146,6 +146,7 @@ function ReviewChecksField({
   editor,
   mergeChecks,
   mergeChecksUnavailable,
+  mergeChecksFromSource,
   disabled,
 }: ConfigurationProps & { disabled: boolean }) {
   const options = new Map(mergeChecks?.map(({ id, label }) => [id, label]));
@@ -153,7 +154,7 @@ function ReviewChecksField({
     if (!options.has(id)) options.set(id, id);
   }
   const selectedChecks = editor.reviewChecks.length === 0 ? [...options.keys()] : editor.reviewChecks;
-  if (editor.supportsReviewChecks && !mergeChecksUnavailable && mergeChecks?.length === 0) {
+  if (editor.supportsReviewChecks && !mergeChecksUnavailable && mergeChecksFromSource) {
     return (
       <div data-testid="review-request-checks-from-source">
         <p className="text-base font-medium sm:text-sm">Merge confidence checks</p>

@@ -262,3 +262,9 @@ func TestRunnerPullRequestErrorReportsBitbucketFailures(t *testing.T) {
 	writeRunnerPullRequestError(rec, factoryactions.ErrTaskPullRequestBitbucketNotConnected)
 	assert.Equal(t, http.StatusConflict, rec.Code)
 }
+
+func TestRedactCheckIDClearsDashDelimitedCredential(t *testing.T) {
+	redact := runner.NewOutputRedactor(api.TaskPayload{}, "k3y9")
+	assert.Empty(t, redactCheckID(redact, "risk-k3y9-high"))
+	assert.Equal(t, "security", redactCheckID(redact, "security"))
+}

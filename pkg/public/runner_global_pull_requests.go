@@ -157,8 +157,7 @@ func runnerGitHubPullRequestHandler[T interface{ linkedID() uuid.UUID }](s *Serv
 				return
 			}
 			for i := range report.Checks {
-				// A redacted ID fails ID validation, so the error never echoes the protected value.
-				report.Checks[i].ID = redact(report.Checks[i].ID)
+				report.Checks[i].ID = redactCheckID(redact, report.Checks[i].ID)
 				report.Checks[i].Label = redact(report.Checks[i].Label)
 				report.Checks[i].Summary = redact(report.Checks[i].Summary)
 			}
@@ -288,4 +287,14 @@ func writeRunnerPullRequestError(w http.ResponseWriter, err error) {
 		log.WithError(err).Error("runner pull request request failed")
 		http.Error(w, "Pull request request failed", http.StatusInternalServerError)
 	}
+}
+
+// redactCheckID clears an ID that contains a credential, including a short
+// credential between dashes. The empty ID fails validation without echoing it.
+func redactCheckID(redact func(string) string, id string) string {
+	segments := strings.ReplaceAll(id, "-", " ")
+	if redact(id) != id || redact(segments) != segments {
+		return ""
+	}
+	return id
 }

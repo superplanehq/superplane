@@ -33,6 +33,7 @@ export interface ReviewRequestSettingsPopupProps {
   reviewers: string[];
   mergeChecks?: { id: string; label: string }[];
   mergeChecksUnavailable?: boolean;
+  mergeChecksFromSource?: boolean;
   reviewersLoading?: boolean;
   reviewersError?: boolean;
   onRetryReviewers?: () => void;
@@ -160,11 +161,11 @@ function useReviewMergeChecks(organizationId: string, graph: IntakeAutomationGra
   const mergeConfidence = useCanvas(organizationId, sourceId, { enabled: Boolean(sourceId) });
   const nodes = mergeConfidence.data?.spec?.nodes;
   const assessment = nodes?.find((node) => node.id === "assess-risk");
-  // A custom automation source has no assessment node. It reports its own checks.
-  const mergeChecks = nodes && !assessment ? [] : availableMergeChecks(assessment?.configuration?.steps);
   return {
-    mergeChecks,
+    mergeChecks: availableMergeChecks(assessment?.configuration?.steps),
     mergeChecksUnavailable: !sourceId || mergeConfidence.isError,
+    // A custom automation source has no assessment node. It reports its own checks.
+    mergeChecksFromSource: Boolean(nodes && !assessment),
   };
 }
 

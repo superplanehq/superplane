@@ -43,7 +43,7 @@ func (s *Server) publishRunnerMergeConfidence(ctx context.Context, task *taskOwn
 		return nil, err
 	}
 	if accepted {
-		return mergeConfidencePublishedResult(publication), nil
+		return acceptedMergeConfidence(publication, input)
 	}
 	report, err := s.verifiedMergeConfidenceReport(ctx, task, target, input)
 	if err != nil {
@@ -60,6 +60,7 @@ func (s *Server) publishRunnerMergeConfidence(ctx context.Context, task *taskOwn
 	}
 	// GitHub calls stay outside the transaction, which holds a lock.
 	err = publication.PublishOnce(database.DB(ctx), func(tx *gorm.DB, receipt *models.MergeConfidencePublication) error {
+		receipt.ReviewedCommit = report.ReviewedCommit
 		receipt.OverallScore = *report.OverallScore
 		receipt.OverallLevel = report.OverallLevel
 		return models.CreateAppMessage(tx, task.canvasID, task.nodeID, payload, task.canvasRunID)
@@ -67,15 +68,24 @@ func (s *Server) publishRunnerMergeConfidence(ctx context.Context, task *taskOwn
 	if err != nil {
 		return nil, err
 	}
-	return mergeConfidencePublishedResult(publication), nil
+	return acceptedMergeConfidence(publication, input)
 }
 
-func mergeConfidencePublishedResult(publication models.MergeConfidencePublication) map[string]any {
-	return map[string]any{"status": "published", "report_id": publication.RunID.String(), "overall_score": publication.OverallScore, "overall_level": publication.OverallLevel}
+// acceptedMergeConfidence replays the first result only for the commit it
+// reviewed. A run cannot publish a second commit for the same pull request.
+func acceptedMergeConfidence(publication models.MergeConfidencePublication, input runnerPublishMergeConfidenceRequest) (map[string]any, error) {
+	if publication.ReviewedCommit != normalizedReviewedCommit(input) {
+		return nil, &factoryactions.AutomationPullRequestConflict{Message: "This run already published merge confidence for another commit."}
+	}
+	return map[string]any{"status": "published", "report_id": publication.RunID.String(), "overall_score": publication.OverallScore, "overall_level": publication.OverallLevel}, nil
+}
+
+func normalizedReviewedCommit(input runnerPublishMergeConfidenceRequest) string {
+	return strings.ToLower(strings.TrimSpace(input.ReviewedCommit))
 }
 
 func (s *Server) verifiedMergeConfidenceReport(ctx context.Context, task *taskOwnerTarget, target *factoryactions.AutomationPullRequest, input runnerPublishMergeConfidenceRequest) (mergeconfidence.ReportData, error) {
-	reviewedCommit := strings.ToLower(strings.TrimSpace(input.ReviewedCommit))
+	reviewedCommit := normalizedReviewedCommit(input)
 	report, err := mergeconfidence.PublishedReport(reviewedCommit, publishedChecks(input.Checks))
 	if err != nil {
 		return report, runnerPullRequestInputError(err.Error())

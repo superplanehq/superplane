@@ -237,6 +237,16 @@ describe("Review request production settings", () => {
     expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual([]);
   });
 
+  it("keeps saved checks when the built-in source has no enabled checks", async () => {
+    const user = userEvent.setup();
+    const settings = renderSettings({ mergeCheckSteps: [], savedReviewChecks: ["security"] });
+    expect(await screen.findByRole("checkbox", { name: "security" })).toBeChecked();
+    expect(screen.queryByTestId("review-request-checks-from-source")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("review-request-settings-save"));
+    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(1));
+    expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual(["security"]);
+  });
+
   it("publishes review findings to selected destinations and keeps the choices through off, reload, and save", async () => {
     const user = userEvent.setup();
     const settings = renderSettings();

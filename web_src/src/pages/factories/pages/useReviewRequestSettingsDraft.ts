@@ -23,6 +23,7 @@ export function useReviewRequestSettingsDraft({
   error,
   mergeChecks,
   mergeChecksUnavailable,
+  mergeChecksFromSource,
   onSaveNode,
   onClose,
 }: {
@@ -31,6 +32,7 @@ export function useReviewRequestSettingsDraft({
   error?: boolean;
   mergeChecks?: { id: string }[];
   mergeChecksUnavailable?: boolean;
+  mergeChecksFromSource?: boolean;
   onSaveNode: (update: NodeConfigurationSave) => Promise<void>;
   onClose: () => void;
 }) {
@@ -53,7 +55,7 @@ export function useReviewRequestSettingsDraft({
     try {
       const availableCheckIds =
         agentSettings.supportsReviewChecks && !mergeChecksUnavailable ? mergeChecks?.map(({ id }) => id) : undefined;
-      await onSaveNode(settingsUpdates(graph, agent, draft, availableCheckIds));
+      await onSaveNode(settingsUpdates(graph, agent, draft, availableCheckIds, Boolean(mergeChecksFromSource)));
       onClose();
     } catch (failure) {
       setSaveError(getApiErrorMessage(failure, "Could not save Review request. Try again."));
@@ -179,13 +181,14 @@ function settingsUpdates(
   agent: SuperplaneComponentsNode,
   draft: PlanningReviewDraft,
   availableCheckIds: string[] | undefined,
+  checksFromSource: boolean,
 ): NodeConfigurationSave {
   const component = draft.components[0];
   const check = prCheckActivation(agent, component.configuration);
   const findings = reviewFindingsActivation(agent.configuration, component.configuration);
-  // A source without known checks, such as a custom automation, uses every reported check.
+  // A custom automation source uses every check that it reports.
   const selectsAllChecks =
-    availableCheckIds?.length === 0 ||
+    checksFromSource ||
     selectsEveryAvailableCheck(readReviewChecks(component.configuration.reviewChecks), availableCheckIds);
   const updates: NodeConfigurationUpdate[] = [
     {
