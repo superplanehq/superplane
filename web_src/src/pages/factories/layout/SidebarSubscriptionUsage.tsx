@@ -1,10 +1,20 @@
 import { useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { Link } from "react-router";
 
-import type { FactoriesClaudeUsageWindow, FactoriesCodexUsageWindow, MeCodexUsageConnection } from "@/api-client";
+import type {
+  FactoriesClaudeUsageWindow,
+  FactoriesCodexUsageWindow,
+  MeCodexUsageConnection,
+  MeDescribeCursorUsageResponse,
+} from "@/api-client";
 import { Button } from "@/components/ui/button";
+import { usePermissions } from "@/contexts/usePermissions";
 import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useCodexUsage } from "@/hooks/useCodexUsage";
+import { useCursorStatus } from "@/hooks/useCursorConnection";
+import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
+import { useCursorUsage } from "@/hooks/useCursorUsage";
+import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
 import {
   formatTimeUntil,
@@ -19,7 +29,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { claudeConnectionReady, useClaudeConnection } from "../claude/useClaudeConnection";
 import { factorySettingsSectionPath } from "../lib/factoryPagePaths";
 import { codexSubscriptionReady, useFactoryCodexConnection } from "../pages/onboarding/useFactoryCodexConnection";
-import { ClaudeSettingsIcon, CodexSettingsIcon } from "../pages/settings/settingsServiceIcons";
+import { ClaudeSettingsIcon, CodexSettingsIcon, CursorSettingsIcon } from "../pages/settings/settingsServiceIcons";
 import { factoriesRailControlClassName } from "./factoriesRail";
 import { SidebarUsageRings, type UsageRingWindow } from "./SidebarUsageRings";
 
@@ -84,6 +94,18 @@ function codexGroups(connections: MeCodexUsageConnection[] | undefined): UsageGr
   return withRows;
 }
 
+function cursorGroups({ planUsedPercent, planPeriodEnd }: MeDescribeCursorUsageResponse): UsageGroup[] {
+  if (!Number.isFinite(planUsedPercent) || !planPeriodEnd) return [];
+  const plan = {
+    key: "plan",
+    label: "Grok Build plan",
+    standardLabel: "Plan",
+    usedPercent: planUsedPercent,
+    resetsAt: planPeriodEnd,
+  };
+  return [{ key: "cursor", rows: [plan] }];
+}
+
 function UsageRow({ row }: { row: UsageRowData }) {
   const expired = useTimeHasPassed(row.resetsAt);
   const [, setMinute] = useState(0);
@@ -137,20 +159,18 @@ function UsageTrigger({
   name,
   icon,
   settingsPath,
-  children,
+  groups,
+  loading = false,
   activePanel,
   setActivePanel,
-  windows = [],
-  fallbackStatus = "Usage unavailable",
 }: {
   name: string;
   icon: ReactNode;
   settingsPath: string;
-  children: ReactNode;
+  groups: UsageGroup[];
+  loading?: boolean;
   activePanel: ActiveUsagePanel | null;
   setActivePanel: Dispatch<SetStateAction<ActiveUsagePanel | null>>;
-  windows?: UsageRingWindow[];
-  fallbackStatus?: string;
 }) {
   const triggerId = useId();
   const descriptionId = `${triggerId}-usage`;
@@ -225,7 +245,11 @@ function UsageTrigger({
             }}
           >
             {icon}
-            <SidebarUsageRings descriptionId={descriptionId} windows={windows} fallbackStatus={fallbackStatus} />
+            <SidebarUsageRings
+              descriptionId={descriptionId}
+              windows={groups.flatMap((group) => group.rows)}
+              fallbackStatus={loading ? "Loading usage…" : "Usage unavailable"}
+            />
           </Button>
         </PopoverTrigger>
         <PopoverContent
@@ -245,7 +269,7 @@ function UsageTrigger({
           className="w-64 space-y-3 p-3 data-[state=closed]:hidden"
         >
           <p className="text-[13px] font-semibold">Usage</p>
-          {children}
+          <UsagePanelBody groups={groups} loading={loading} />
           <Link to={settingsPath} className="block text-[12px] text-muted-foreground underline hover:text-foreground">
             {name.replace(" usage", "")} settings
           </Link>
@@ -262,6 +286,8 @@ interface SubscriptionUsageIconsProps {
   claudeUsage?: FactoriesClaudeUsageWindow[];
   /** Saved Codex usage. Undefined hides the ChatGPT icon. */
   codexUsage?: { connections: MeCodexUsageConnection[]; loading?: boolean };
+  /** Grok Build reports one limit for the full plan. */
+  cursorUsage?: MeDescribeCursorUsageResponse & { loading?: boolean };
 }
 
 /** The icons and panels, without data loading. */
@@ -270,12 +296,11 @@ export function SubscriptionUsageIcons({
   factoryKey,
   claudeUsage,
   codexUsage,
+  cursorUsage,
 }: SubscriptionUsageIconsProps) {
   const [activePanel, setActivePanel] = useState<ActiveUsagePanel | null>(null);
-  if (!claudeUsage && !codexUsage) return null;
+  if (!claudeUsage && !codexUsage && !cursorUsage) return null;
   const claudeWindows = claudeRows(claudeUsage);
-  const claudeGroups = claudeWindows.length ? [{ key: "claude", rows: claudeWindows }] : [];
-  const codexUsageGroups = codexGroups(codexUsage?.connections);
 
   return (
     <div className="mb-1 flex flex-col items-center gap-1.5" data-testid="sidebar-subscription-usage">
@@ -286,10 +311,8 @@ export function SubscriptionUsageIcons({
           settingsPath={factorySettingsSectionPath(organizationId, factoryKey, "account", "claude-code")}
           activePanel={activePanel}
           setActivePanel={setActivePanel}
-          windows={claudeWindows}
-        >
-          <UsagePanelBody groups={claudeGroups} loading={false} />
-        </UsageTrigger>
+          groups={claudeWindows.length ? [{ key: "claude", rows: claudeWindows }] : []}
+        />
       ) : null}
       {codexUsage ? (
         <UsageTrigger
@@ -298,14 +321,35 @@ export function SubscriptionUsageIcons({
           settingsPath={factorySettingsSectionPath(organizationId, factoryKey, "account", "codex-usage")}
           activePanel={activePanel}
           setActivePanel={setActivePanel}
-          windows={codexUsageGroups.flatMap((group) => group.rows)}
-          fallbackStatus={codexUsage.loading ? "Loading usage…" : "Usage unavailable"}
-        >
-          <UsagePanelBody groups={codexUsageGroups} loading={codexUsage.loading === true} />
-        </UsageTrigger>
+          groups={codexGroups(codexUsage.connections)}
+          loading={codexUsage.loading}
+        />
+      ) : null}
+      {cursorUsage ? (
+        <UsageTrigger
+          name="Grok Build usage"
+          icon={<CursorSettingsIcon className="size-4" />}
+          settingsPath={factorySettingsSectionPath(organizationId, factoryKey, "account", "cursor")}
+          activePanel={activePanel}
+          setActivePanel={setActivePanel}
+          groups={cursorGroups(cursorUsage)}
+          loading={cursorUsage.loading}
+        />
       ) : null}
     </div>
   );
+}
+
+function useSidebarCursorUsage(organizationId: string) {
+  const { currentUserId = "" } = usePermissions();
+  const access = useCursorSubscriptionAccess(organizationId);
+  const supportSession = useIsSupportSession();
+  const enabled = access.enabled === true && !supportSession && Boolean(currentUserId);
+  const status = useCursorStatus(organizationId, currentUserId, enabled, "navigation");
+  const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready");
+  const usage = useCursorUsage(organizationId, currentUserId, visible ? status.data : undefined);
+  if (!visible) return undefined;
+  return usage.isSuccess ? usage.data : { loading: usage.isPending };
 }
 
 /**
@@ -333,6 +377,7 @@ export function SidebarSubscriptionUsage({
     codexSubscriptionReady(codexConnection) && codexConnection?.eligible !== false,
   );
   const codexUsage = useCodexUsage(organizationId, codexVisible);
+  const cursorUsage = useSidebarCursorUsage(organizationId);
 
   return (
     <SubscriptionUsageIcons
@@ -340,6 +385,7 @@ export function SidebarSubscriptionUsage({
       factoryKey={factoryKey}
       claudeUsage={claudeVisible ? (claude.query.data?.usage ?? []) : undefined}
       codexUsage={codexVisible ? { connections: codexUsage.data ?? [], loading: codexUsage.isPending } : undefined}
+      cursorUsage={cursorUsage}
     />
   );
 }
