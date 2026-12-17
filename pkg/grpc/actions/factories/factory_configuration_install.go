@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -107,17 +108,25 @@ func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget) 
 
 func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManifest, target *factoryConfigurationTarget) *pb.FactoryConfigurationDiagnostic {
 	type candidate struct{ stage, id, canvas string }
+	// Inference picks only the built-in app. An explicit reference can also
+	// select an automation that publishes merge confidence.
 	candidates := map[[2]string]candidate{}
+	publishers := map[[2]string]candidate{}
 	for _, stage := range manifest.Stages {
 		for _, automation := range stage.Automations {
-			if automation.prepared == nil || automation.prepared.TemplateID != "risk-score" {
+			builtIn := automation.prepared != nil && automation.prepared.TemplateID == "risk-score"
+			if !builtIn && !configurationPublishesMergeConfidence(automation) {
 				continue
 			}
 			canvas := configurationManifestReference(stage.Key, automation.ID)
 			if current := automation.current; current != nil {
 				canvas = current.canvas.ID.String()
 			}
-			candidates[[2]string{stage.ID, automation.ID}] = candidate{stage.ID, automation.ID, canvas}
+			key := [2]string{stage.ID, automation.ID}
+			publishers[key] = candidate{stage.ID, automation.ID, canvas}
+			if builtIn {
+				candidates[key] = publishers[key]
+			}
 		}
 	}
 	for i := range manifest.Stages {
@@ -140,9 +149,9 @@ func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManif
 					return configurationDiagnostic(field, "Use explicit stage and automation strings.")
 				}
 				var exists bool
-				selected, exists = candidates[[2]string{stageKey, id}]
+				selected, exists = publishers[[2]string{stageKey, id}]
 				if !exists {
-					return configurationDiagnostic(field, "Select a Merge confidence automation included in this manifest.")
+					return configurationDiagnostic(field, "Select a Merge confidence automation, or an automation with the publish_merge_confidence grant, included in this manifest.")
 				}
 			} else {
 				if len(candidates) != 1 {
@@ -166,6 +175,10 @@ func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManif
 		}
 	}
 	return nil
+}
+
+func configurationPublishesMergeConfidence(automation factoryConfigurationAutomation) bool {
+	return automation.prepared == nil && automation.document != nil && slices.Contains(automation.document.GitHubPullRequestTools, "publish_merge_confidence")
 }
 
 func factoryConfigurationBindingChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {

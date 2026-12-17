@@ -227,6 +227,16 @@ describe("Review request production settings", () => {
     expect(await screen.findByRole("checkbox", { name: "API compatibility" })).toBeChecked();
   });
 
+  it("uses every reported check when a custom automation is the source", async () => {
+    const user = userEvent.setup();
+    const settings = renderSettings({ customSource: true });
+    expect(await screen.findByTestId("review-request-checks-from-source")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Merge confidence checks" })).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("review-request-settings-save"));
+    await waitFor(() => expect(settings.onClose).toHaveBeenCalledTimes(1));
+    expect(savedConfiguration(settings, "select-reviewers")?.reviewChecks).toEqual([]);
+  });
+
   it("publishes review findings to selected destinations and keeps the choices through off, reload, and save", async () => {
     const user = userEvent.setup();
     const settings = renderSettings();

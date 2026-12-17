@@ -38,6 +38,7 @@ type taskOwnerTarget struct {
 	candidates  []models.TaskOwnerCandidate
 	canvasID    uuid.UUID
 	canvasRunID uuid.UUID
+	nodeID      string
 }
 
 func (s *Server) handleRunnerPlanningSuggestOwners(w http.ResponseWriter, r *http.Request) {

@@ -294,6 +294,29 @@ declare module "@superplane/sdk" {
           expected_head_sha: string;
         },
       ): Promise<{ merged: boolean; sha: string }>;
+      /**
+       * Publish a merge confidence report for the current head. Review request
+       * reads it like a Merge confidence result. Requires the
+       * `publish_merge_confidence` grant.
+       */
+      publishMergeConfidence(
+        input: LinkedPullRequestInput & {
+          reviewed_commit: string;
+          checks: Array<{
+            id: string;
+            label?: string;
+            score: 1 | 2 | 3 | 4 | 5;
+            max_score?: 5;
+            level: "positive" | "caution" | "critical";
+            summary: string;
+          }>;
+        },
+      ): Promise<{
+        status: "published";
+        report_id: string;
+        overall_score: number;
+        overall_level: "positive" | "caution" | "critical";
+      }>;
     };
   }
 

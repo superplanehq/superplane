@@ -1126,21 +1126,22 @@ func materializePRFeedbackDefaults(
 		return nil, err
 	}
 	request := prFeedbackBuildRequest{
-		Name:                   canvas.Name,
-		Repository:             settings.Repository,
-		Mention:                settings.Mention,
-		IgnoreBots:             settings.IgnoreBots,
-		AddressAllBots:         settings.AddressAllBots,
-		IncludeVisualEvidence:  prFeedbackVisualEvidenceEnabled(graph, spec),
-		AllowedBots:            settings.AllowedBots,
-		CheckNames:             settings.CheckNames,
-		MaximumAttempts:        prFeedbackResetMaximumAttempts(handler),
-		RunnerIntegrationNames: settings.RunnerIntegrationNames,
-		Binding:                binding,
-		Agent:                  resetFactoryIntakeAgent(tx, factory, version.Nodes),
-		VCSProvider:            factoryVCSProviderOrDefault(factory),
-		AgentSettings:          prFeedbackAgentSettingsFromGraph(graph, spec, savedSettings),
-		TriggerSettings:        prFeedbackTriggerSettingsFromGraph(graph, savedSettings),
+		Name:                      canvas.Name,
+		Repository:                settings.Repository,
+		Mention:                   settings.Mention,
+		IgnoreBots:                settings.IgnoreBots,
+		AddressAllBots:            settings.AddressAllBots,
+		AddressCodeReviewFindings: settings.AddressCodeReviewFindings,
+		IncludeVisualEvidence:     prFeedbackVisualEvidenceEnabled(graph, spec),
+		AllowedBots:               settings.AllowedBots,
+		CheckNames:                settings.CheckNames,
+		MaximumAttempts:           prFeedbackResetMaximumAttempts(handler),
+		RunnerIntegrationNames:    settings.RunnerIntegrationNames,
+		Binding:                   binding,
+		Agent:                     resetFactoryIntakeAgent(tx, factory, version.Nodes),
+		VCSProvider:               factoryVCSProviderOrDefault(factory),
+		AgentSettings:             prFeedbackAgentSettingsFromGraph(graph, spec, savedSettings),
+		TriggerSettings:           prFeedbackTriggerSettingsFromGraph(graph, savedSettings),
 	}
 
 	templateID := prFeedbackDiscussionTemplateID

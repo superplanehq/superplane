@@ -36,7 +36,7 @@
     "agent": { "$ref": "#/$defs/agent" },
     "github_pull_request_tools": {
       "type": "array", "uniqueItems": true,
-      "items": { "enum": ["list_pull_request_review_candidates", "ensure_pull_request_reviewers", "add_pull_request_comment", "close_pull_request", "merge_pull_request"] }
+      "items": { "enum": ["list_pull_request_review_candidates", "ensure_pull_request_reviewers", "add_pull_request_comment", "close_pull_request", "merge_pull_request", "publish_merge_confidence"] }
     },
     "triggers": {
       "type": "array",
