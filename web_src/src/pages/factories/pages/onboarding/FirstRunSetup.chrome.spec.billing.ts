@@ -25,9 +25,9 @@ vi.mock("@/hooks/useOrganizationBilling", () => ({
   organizationBillingQueryKey: (id: string) => ["organizations", id, "billing"],
   useOrganizationBilling: () => ({
     data: billingState.lookup === "ready" ? billingData() : undefined,
-    isPending: false,
+    isPending: billingState.lookup === "retrying",
     isSuccess: billingState.lookup === "ready",
-    isError: billingState.lookup !== "ready",
+    isError: billingState.lookup === "failed",
     isFetching: billingState.lookup === "retrying",
     refetch: refetchBilling,
   }),

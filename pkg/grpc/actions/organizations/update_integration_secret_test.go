@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -14,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
@@ -78,7 +78,7 @@ func Test__UpdateIntegrationSecret(t *testing.T) {
 		assert.Equal(t, codes.NotFound, code)
 	})
 
-	t.Run("locks the integration before rotating the secret", func(t *testing.T) {
+	t.Run("validates without the integration lock and refuses to overwrite a concurrent rotation", func(t *testing.T) {
 		resp, err := CreateIntegration(
 			ctx,
 			r.Registry,
@@ -95,16 +95,20 @@ func Test__UpdateIntegrationSecret(t *testing.T) {
 
 		integrationID := uuid.MustParse(resp.Integration.Metadata.Id)
 		seedIntegrationSecret(t, r, integrationID, "api_token", "secret-value")
-		providerCalled := false
+		rotateDuringValidation := false
 		r.Registry.SetupProviders["dummy"] = impl.NewDummyIntegrationSetupProvider(impl.DummyIntegrationSetupProviderOptions{
 			OnSecretUpdate: func(update core.SecretUpdateContext) (*core.SetupStep, error) {
-				providerCalled = true
-				// A concurrent workspace bind cannot lock the integration once rotation starts.
+				// Workspace binding can lock the integration while validation is in flight.
 				db := database.DB(ctx).Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"})
-				_, err := models.FindIntegrationInTransaction(db, r.Organization.ID, integrationID)
-				var lockErr *pgconn.PgError
-				if assert.ErrorAs(t, err, &lockErr) {
-					assert.Equal(t, "55P03", lockErr.Code)
+				integration, err := models.FindIntegrationInTransaction(db, r.Organization.ID, integrationID)
+				if err != nil {
+					return nil, err
+				}
+				if rotateDuringValidation {
+					secrets := contexts.NewIntegrationSecretStorage(database.DB(ctx), r.Encryptor, integration)
+					if err := secrets.Update(update.SecretName, "concurrent-secret"); err != nil {
+						return nil, err
+					}
 				}
 				return nil, update.Secrets.Update(update.SecretName, update.Value)
 			},
@@ -113,6 +117,17 @@ func Test__UpdateIntegrationSecret(t *testing.T) {
 		updated, err := UpdateIntegrationSecret(ctx, r.Registry, r.Organization.ID.String(), resp.Integration.Metadata.Id, "api_token", "new-secret")
 		require.NoError(t, err)
 		require.NotNil(t, updated.Integration)
-		require.True(t, providerCalled)
+		integration, err := models.FindIntegrationInTransaction(database.DB(ctx), r.Organization.ID, integrationID)
+		require.NoError(t, err)
+		secret, err := contexts.NewIntegrationSecretStorage(database.DB(ctx), r.Encryptor, integration).Get("api_token")
+		require.NoError(t, err)
+		require.Equal(t, "new-secret", secret)
+
+		rotateDuringValidation = true
+		_, err = UpdateIntegrationSecret(ctx, r.Registry, r.Organization.ID.String(), resp.Integration.Metadata.Id, "api_token", "stale-secret")
+		require.Equal(t, codes.Aborted, grpcerrors.Code(err))
+		secret, err = contexts.NewIntegrationSecretStorage(database.DB(ctx), r.Encryptor, integration).Get("api_token")
+		require.NoError(t, err)
+		require.Equal(t, "concurrent-secret", secret)
 	})
 }

@@ -378,6 +378,7 @@ function CompleteSetupScreen({
 }) {
   const { search } = useLocation();
   const attemptedCheckout = useRef<string | null>(null);
+  const billingFailed = flow.cardStep.failed || flow.recoveringAgentBilling;
   useEffect(() => {
     const params = new URLSearchParams(search);
     const checkout = params.get("checkout_id");
@@ -393,7 +394,7 @@ function CompleteSetupScreen({
     <FirstRunShell testId="first-run-complete" chrome={chrome} busy={flow.busy} sphere={sphere} visual="preview">
       <FirstRunHeading headline="Complete workspace setup">
         <p>
-          {flow.cardStep.failed
+          {billingFailed
             ? "SuperPlane could not verify billing. Try again."
             : flow.cardStep.requiresAdmin
               ? "Ask an organization admin to complete payment setup."
@@ -404,9 +405,9 @@ function CompleteSetupScreen({
       </FirstRunHeading>
       <Button
         disabled={flow.busy || (!flow.cardStep.ready && !flow.cardStep.failed) || flow.cardStep.requiresAdmin}
-        onClick={() => void (flow.cardStep.failed ? flow.cardStep.refetch() : flow.finishSetup())}
+        onClick={() => void (billingFailed ? flow.cardStep.refetch() : flow.finishSetup())}
       >
-        {flow.cardStep.failed ? "Try again" : "Continue"}
+        {billingFailed ? "Try again" : "Continue"}
       </Button>
     </FirstRunShell>
   );

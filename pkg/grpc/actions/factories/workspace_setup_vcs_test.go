@@ -11,6 +11,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	github "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	workercontexts "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/contexts"
@@ -87,15 +88,27 @@ func TestWorkspaceSetupBindRejectsRotatedEnterpriseCredentials(t *testing.T) {
 	require.NoError(t, secrets.Create(core.IntegrationSecretDefinition{Name: github.GitHubAppPEM, Value: "original"}))
 	checked, err := models.ListIntegrationSecretsInTransaction(db, id)
 	require.NoError(t, err)
-	repository := workspaceSetupRepository{enterprise: integration, enterpriseSecrets: checked}
+	plan := &workspaceSetupPlan{
+		WorkspaceSetupResult: &pb.WorkspaceSetupResult{WorkspaceName: "Enterprise Setup", Repository: "acme/api", Branch: "main"},
+		repository:           &workspaceSetupRepository{enterprise: integration, enterpriseSecrets: checked, enterpriseRepositoryID: 42},
+	}
+	caller := &workspaceSetupCaller{organization: r.Organization, user: r.UserModel}
 	// Binding uses the completed remote check; the locked phase needs no GitHub client.
-	bind := func() error {
-		return db.Transaction(func(tx *gorm.DB) error {
-			_, err := repository.bind(ctx, tx, IntakeDependencies{}, org)
+	create := func() (*models.Factory, error) {
+		var factory *models.Factory
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			factory, err = configureWorkspaceSetupFactory(ctx, tx, IntakeDependencies{}, caller, plan, nil)
 			return err
 		})
+		return factory, err
 	}
-	require.NoError(t, bind())
+	factory, err := create()
+	require.NoError(t, err)
+	stored, err := models.FindFactoryByID(db, factory.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 42, stored.OnboardingConfigValue().AppRepositoryID)
 	require.NoError(t, secrets.Update(github.GitHubAppPEM, "rotated"))
-	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(bind()))
+	_, err = create()
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 }

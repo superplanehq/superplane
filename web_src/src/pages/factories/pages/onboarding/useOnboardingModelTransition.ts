@@ -14,6 +14,7 @@ export function useOnboardingModelTransition(
   const cardStep = useOnboardingCardStep(organizationId);
   const [ticketsSaved, setTicketsSaved] = useState(false);
   const [pending, setPending] = useState(false);
+  const [agentBillingFailed, setAgentBillingFailed] = useState(false);
   // The step count stays stable after the card step was shown, even once the
   // plan is active and the step is no longer required.
   const [cardStepShown, setCardStepShown] = useState(false);
@@ -61,8 +62,13 @@ export function useOnboardingModelTransition(
     openAgentOrContinue,
   ]);
   const agentOffered = access.showConnectAgent;
-  const screen = screenWithOnboardingAccess(navigation.screen, cardStep, access, hasStartingCreditStep);
   const waitingForAgentBilling = navigation.screen === "agent" && !cardStep.ready;
+  // A retry with no cached data resets the query error before billing answers.
+  const recoveringAgentBilling = waitingForAgentBilling && (cardStep.failed || agentBillingFailed);
+  if (recoveringAgentBilling !== agentBillingFailed) setAgentBillingFailed(recoveringAgentBilling);
+  const screen = recoveringAgentBilling
+    ? "complete"
+    : screenWithOnboardingAccess(navigation.screen, cardStep, access, hasStartingCreditStep);
   useEffect(() => {
     if (screen !== "card" && screen !== "credit-card") return;
     // A legacy card link can show the credit offer after payment setup is complete.
@@ -78,6 +84,7 @@ export function useOnboardingModelTransition(
     hasCardStep: cardStep.required || cardStepShown,
     hasStartingCreditStep,
     cardStep,
+    recoveringAgentBilling,
     accessError: access.error,
     afterTickets: async () => {
       setTicketsSaved(true);

@@ -58,7 +58,7 @@ func configureWorkspaceSetupFactory(ctx context.Context, tx *gorm.DB, deps Intak
 	}
 	integrationID := integration.ID.String()
 	provider := integration.AppName
-	var repositoryID int64
+	repositoryID := repository.enterpriseRepositoryID
 	var externalID string
 	if repository.github != nil {
 		repositoryID = repository.github.RepositoryID

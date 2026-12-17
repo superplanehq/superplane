@@ -132,7 +132,7 @@ func TestPreviewWorkspaceSetupCancelsTheProviderRequest(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("provider request did not receive cancellation")
 	}
-	require.Error(t, <-result)
+	require.ErrorIs(t, <-result, context.Canceled)
 }
 
 func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {

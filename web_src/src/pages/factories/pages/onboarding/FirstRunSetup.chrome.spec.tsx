@@ -451,6 +451,13 @@ describe("FirstRunSetup chrome", () => {
     billingState.lookup = "retrying";
     rerender(setup());
     expect(screen.getByLabelText("Setup route")).toHaveTextContent("step=agent");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled();
+    expect(screen.queryByTestId("first-run-agent")).not.toBeInTheDocument();
+
+    billingState.lookup = "failed";
+    rerender(setup());
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    expect(refetchBilling).toHaveBeenCalledTimes(2);
 
     billingState.lookup = "ready";
     rerender(setup());

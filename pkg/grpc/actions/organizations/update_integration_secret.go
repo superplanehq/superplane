@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
+	"reflect"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -38,60 +38,7 @@ func UpdateIntegrationSecret(
 		return nil, grpcerrors.InvalidArgument(nil, "invalid integration ID")
 	}
 
-	var integration *models.Integration
-	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		// Workspace setup locks the integration before reading its secrets.
-		var err error
-		integration, err = models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), org, id)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return grpcerrors.NotFound(err, "integration not found")
-		}
-		if err != nil {
-			return err
-		}
-		secret, err := findSecret(tx, integration, secretName)
-		if err != nil {
-			return err
-		}
-		if !secret.Editable {
-			return grpcerrors.InvalidArgument(nil, fmt.Sprintf("secret %s is not editable", secretName))
-		}
-		setupProvider, err := registry.GetSetupProvider(integration.AppName)
-		if err != nil {
-			return err
-		}
-		logrus.WithField("integration_id", integration.ID).WithField("source", "user_update").Info("Integration operation may write secrets")
-		setupStep, err := setupProvider.OnSecretUpdate(core.SecretUpdateContext{
-			SecretName:   secretName,
-			Value:        value,
-			Logger:       logrus.WithField("integration_id", integration.ID),
-			HTTP:         registry.HTTPContextInTransaction(tx),
-			Secrets:      contexts.NewIntegrationSecretStorage(tx, registry.Encryptor, integration),
-			Properties:   contexts.NewIntegrationPropertyStorage(integration),
-			Capabilities: contexts.NewCapabilityContext(registry.AllCapabilities(integration.AppName), integration.Capabilities),
-		})
-
-		if err != nil {
-			return err
-		}
-
-		//
-		// If a new setup step is returned, we need to update the setup state.
-		//
-		if setupStep != nil {
-			newState := datatypes.NewJSONType(models.SetupState{
-				CurrentStep:   setupStep,
-				PreviousSteps: []core.SetupStep{},
-			})
-
-			integration.SetupState = &newState
-		}
-
-		now := time.Now()
-		integration.UpdatedAt = &now
-		return tx.Save(integration).Error
-	})
-
+	integration, err := updateIntegrationSecret(database.DB(ctx), registry, org, id, secretName, value)
 	if err != nil {
 		if _, _, ok := grpcerrors.HandlerStatus(err); ok {
 			return nil, err
@@ -108,6 +55,89 @@ func UpdateIntegrationSecret(
 	return &pb.UpdateIntegrationSecretResponse{
 		Integration: proto,
 	}, nil
+}
+
+func updateIntegrationSecret(db *gorm.DB, registry *registry.Registry, org, id uuid.UUID, secretName, value string) (*models.Integration, error) {
+	snapshot, err := models.FindIntegrationInTransaction(db, org, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, grpcerrors.NotFound(err, "integration not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	secret, err := findSecret(db, snapshot, secretName)
+	if err != nil {
+		return nil, err
+	}
+	if !secret.Editable {
+		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("secret %s is not editable", secretName))
+	}
+	setupProvider, err := registry.GetSetupProvider(snapshot.AppName)
+	if err != nil {
+		return nil, err
+	}
+
+	// Provider validation can make HTTP requests. Stage the value before taking locks.
+	update := &pendingSecretUpdate{name: secretName}
+	setupStep, err := setupProvider.OnSecretUpdate(core.SecretUpdateContext{
+		SecretName:   secretName,
+		Value:        value,
+		Logger:       logrus.WithField("integration_id", id),
+		HTTP:         registry.HTTPContext(),
+		Secrets:      update,
+		Properties:   contexts.NewIntegrationPropertyStorage(snapshot),
+		Capabilities: contexts.NewCapabilityContext(registry.AllCapabilities(snapshot.AppName), snapshot.Capabilities),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var integration *models.Integration
+	err = db.Transaction(func(tx *gorm.DB) error {
+		// Match the lock order in workspace setup and setup-step revert.
+		var err error
+		integration, err = models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), org, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && !reflect.DeepEqual(snapshot, integration)) {
+			return grpcerrors.Conflict(err, "The integration changed. Try again.")
+		}
+		if err != nil {
+			return err
+		}
+		current, err := findSecret(tx.Clauses(clause.Locking{Strength: "UPDATE"}), integration, secretName)
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && !reflect.DeepEqual(secret, current)) {
+			return grpcerrors.Conflict(err, "The integration secret changed. Try again.")
+		}
+		if err != nil {
+			return err
+		}
+
+		if update.value != nil {
+			logrus.WithField("integration_id", id).WithField("source", "user_update").Info("Integration operation may write secrets")
+			secrets := contexts.NewIntegrationSecretStorage(tx, registry.Encryptor, integration)
+			if err := secrets.Update(secretName, *update.value); err != nil {
+				return err
+			}
+		}
+		if setupStep != nil {
+			newState := datatypes.NewJSONType(models.SetupState{CurrentStep: setupStep, PreviousSteps: []core.SetupStep{}})
+			integration.SetupState = &newState
+		}
+		return tx.Save(integration).Error
+	})
+	return integration, err
+}
+
+type pendingSecretUpdate struct {
+	name  string
+	value *string
+}
+
+func (u *pendingSecretUpdate) Update(name, value string) error {
+	if name != u.name {
+		return fmt.Errorf("cannot update a different secret: %s", name)
+	}
+	u.value = &value
+	return nil
 }
 
 func findSecret(tx *gorm.DB, integration *models.Integration, secretName string) (*models.IntegrationSecret, error) {

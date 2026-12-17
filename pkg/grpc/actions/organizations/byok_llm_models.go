@@ -145,6 +145,9 @@ func listBYOKCandidateModels(ctx context.Context, tx *gorm.DB, reg *registry.Reg
 		Parameters:  map[string]string{"type": "model"},
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 
@@ -221,6 +224,8 @@ func ensureBYOKAccess(tx *gorm.DB, orgID uuid.UUID, provider, internalMessage st
 // bugs still surface as a 500 and page the on-call.
 func classifyBYOKListError(err error) error {
 	switch {
+	case err == context.Canceled || err == context.DeadlineExceeded:
+		return err
 	case core.IsProviderRateLimited(err):
 		return grpcerrors.ResourceExhausted(err, "The model provider rate limited the request. Try again shortly.")
 	case core.IsProviderAuthOrNetworkError(err):
