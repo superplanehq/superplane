@@ -125,6 +125,7 @@ func startGitHubAppCatalogWorker(ctx context.Context) {
 func startWorkers(
 	encryptor crypto.Encryptor,
 	registry *registry.Registry,
+	webhookRegistry *registry.Registry,
 	oidcProvider oidc.Provider,
 	baseURL string,
 	authService authorization.Authorization,
@@ -259,14 +260,14 @@ func startWorkers(
 			log.Println("Starting Webhook Provisioner")
 		}
 		webhookBaseURL := getWebhookBaseURL(baseURL)
-		w := workers.NewWebhookProvisioner(webhookBaseURL, encryptor, registry)
+		w := workers.NewWebhookProvisioner(webhookBaseURL, encryptor, webhookRegistry)
 		go w.Start(context.Background())
 	}
 
 	if os.Getenv("START_WEBHOOK_CLEANUP_WORKER") == "yes" {
 		log.Println("Starting Webhook Cleanup Worker")
 
-		w := workers.NewWebhookCleanupWorker(encryptor, registry, getWebhookBaseURL(baseURL))
+		w := workers.NewWebhookCleanupWorker(encryptor, webhookRegistry, getWebhookBaseURL(baseURL))
 		go w.Start(context.Background())
 	}
 
@@ -722,7 +723,8 @@ func pprofHandler() http.Handler {
 	return mux
 }
 
-func Start() {
+// Start runs the server. Extra blocked hosts apply only to webhook workers.
+func Start(webhookBlockedHosts ...string) {
 	billing.Bind(eebilling.New(polar.NewRuntime()))
 	configureLogging()
 	setupOtel()
@@ -815,7 +817,7 @@ func Start() {
 		activeLogStoreName = activeLogStore.Name()
 	}
 
-	registry, err := registry.NewRegistryWithOptions(registry.RegistryOptions{
+	registryOptions := registry.RegistryOptions{
 		Encryptor: encryptorInstance,
 		HTTP: registry.HTTPOptions{
 			MaxResponseBytes: DefaultMaxHTTPResponseBytes,
@@ -843,11 +845,32 @@ func Start() {
 			},
 			PolicyCacheTTL: 5 * time.Second,
 		},
-	})
+	}
+	reg, err := registry.NewRegistryWithOptions(registryOptions)
 
 	if err != nil {
 		panic(fmt.Sprintf("failed to create registry: %v", err))
 	}
+	webhookRegistry := reg
+	if len(webhookBlockedHosts) != 0 {
+		resolve := registryOptions.HTTP.PolicyResolver
+		resolveInTransaction := registryOptions.HTTP.PolicyResolverInTransaction
+		registryOptions.HTTP.PolicyResolver = func() (registry.HTTPPolicy, error) {
+			policy, err := resolve()
+			policy.BlockedHosts = append(policy.BlockedHosts, webhookBlockedHosts...)
+			return policy, err
+		}
+		registryOptions.HTTP.PolicyResolverInTransaction = func(tx *gorm.DB) (registry.HTTPPolicy, error) {
+			policy, err := resolveInTransaction(tx)
+			policy.BlockedHosts = append(policy.BlockedHosts, webhookBlockedHosts...)
+			return policy, err
+		}
+		webhookRegistry, err = registry.NewRegistryWithOptions(registryOptions)
+		if err != nil {
+			panic(fmt.Sprintf("failed to create webhook registry: %v", err))
+		}
+	}
+	registry := reg
 	go func() {
 		if err := factoryactions.UpgradeGitHubIntakeAuthorGates(context.Background(), factoryactions.IntakeDependencies{
 			Registry: registry, Encryptor: encryptorInstance, AuthService: authService, WebhookBaseURL: webhooksBaseURL,
@@ -907,6 +930,7 @@ func Start() {
 	startWorkers(
 		encryptorInstance,
 		registry,
+		webhookRegistry,
 		oidcProvider,
 		baseURL,
 		authService,

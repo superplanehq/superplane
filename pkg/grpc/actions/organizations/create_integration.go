@@ -25,7 +25,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -176,12 +175,7 @@ func setupIntegration(registry *registry.Registry, setupProvider core.Integratio
 			Configuration:  newIntegration.Configuration.Data(),
 		})
 
-		setupState := datatypes.NewJSONType(models.SetupState{
-			CurrentStep:   &firstStep,
-			PreviousSteps: []core.SetupStep{},
-		})
-
-		newIntegration.SetupState = &setupState
+		newIntegration.SetSetupStep(&firstStep, nil)
 		newIntegration.Capabilities = capabilityCtx.States()
 		return tx.Save(newIntegration).Error
 	})
@@ -329,6 +323,7 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		state := instance.SetupState.Data()
 		proto.Status.SetupState = &pb.Integration_SetupState{
 			PreviousSteps: []*pb.Integration_SetupStepDefinition{},
+			Revision:      instance.SetupStepRevision(),
 		}
 
 		if state.CurrentStep != nil {

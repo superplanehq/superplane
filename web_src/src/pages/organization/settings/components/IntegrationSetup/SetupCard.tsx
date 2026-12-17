@@ -7,6 +7,7 @@ import type {
 import { Alert, AlertDescription, AlertTitle } from "@/ui/alert";
 import { getApiErrorMessage } from "@/lib/errors";
 import { CurrentStep } from "./CurrentStep";
+import { getInputStepContext } from "./lib";
 import { PreCreateIntegrationSetup } from "./PreCreateIntegrationSetup";
 
 interface SetupCardProps {
@@ -75,6 +76,7 @@ export function SetupCard({
         />
       ) : (
         <CurrentStep
+          key={currentStep?.type === "INPUTS" ? getInputStepContext(createdIntegration) : undefined}
           organizationId={organizationId}
           currentStep={currentStep}
           values={stepInputs}

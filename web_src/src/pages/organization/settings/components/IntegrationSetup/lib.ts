@@ -82,6 +82,49 @@ export function canRevertSetupStep(integration: OrganizationsIntegration | null)
   return previousSteps.length > 0;
 }
 
+export function getInputStepContext(integration: OrganizationsIntegration) {
+  return JSON.stringify({
+    step: integration.status?.setupState?.currentStep,
+    previousSteps: integration.status?.setupState?.previousSteps,
+    properties: integration.status?.properties,
+    capabilities: integration.status?.capabilities
+      ?.slice()
+      .sort((left, right) => (left.name ?? "").localeCompare(right.name ?? "")),
+    configuration: integration.spec?.configuration,
+  });
+}
+
+function containsSensitiveInput(field: ConfigurationField): boolean {
+  const { object, list } = field.typeOptions ?? {};
+  return Boolean(
+    field.sensitive ||
+      object?.schema?.some(containsSensitiveInput) ||
+      list?.itemDefinition?.schema?.some(containsSensitiveInput),
+  );
+}
+
+export function reconcileStepInputs(
+  values: Record<string, unknown>,
+  current: OrganizationsIntegration | null,
+  refreshed: OrganizationsIntegration,
+): Record<string, unknown> {
+  const setup = refreshed.status?.setupState;
+  if (
+    !current ||
+    setup?.currentStep?.type !== "INPUTS" ||
+    getInputStepContext(current) !== getInputStepContext(refreshed)
+  ) {
+    return {};
+  }
+  if (current.status?.setupState?.revision === setup.revision) return values;
+
+  const retained = { ...values };
+  for (const field of setup.currentStep.inputs ?? []) {
+    if (field.name && containsSensitiveInput(field)) delete retained[field.name];
+  }
+  return retained;
+}
+
 /** Used for grouped capability checkbox UI and for clearing/selecting groups in sync. */
 export function getGroupToggleState(capabilityNames: string[], selected: ReadonlySet<string>): "all" | "some" | "none" {
   if (capabilityNames.length === 0) {
@@ -104,10 +147,13 @@ export function getGroupToggleState(capabilityNames: string[], selected: Readonl
   return "some";
 }
 
-/** Key that bumps when resumed describe timestamps or setup step advances. */
+/** Key that changes when the setup revision or input context changes. */
 export function getResumeDescribeStateKey(describe: OrganizationsIntegration): string {
-  const setupStepName = describe.status?.setupState?.currentStep?.name ?? "";
-  return `${describe.metadata?.updatedAt ?? ""}:${setupStepName}`;
+  return JSON.stringify([
+    describe.metadata?.updatedAt,
+    describe.status?.setupState?.revision,
+    getInputStepContext(describe),
+  ]);
 }
 
 /**

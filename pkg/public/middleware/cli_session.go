@@ -60,14 +60,10 @@ func AuthenticateCLISession(r *http.Request) (*CLIAccountSession, error) {
 	}
 
 	now := time.Now()
-	if session.SessionStartedAt == nil || session.SessionExpiresAt == nil || !now.Before(*session.SessionExpiresAt) {
+	if !LiveCLISession(session, now) {
 		return nil, ErrCLISessionUnauthorized
 	}
 	expiresAt := session.SessionStartedAt.Add(authentication.AccountSessionMaxAge())
-	if !now.Before(expiresAt) {
-		return nil, ErrCLISessionUnauthorized
-	}
-
 	account, err := ResolveCLIAccount(db, session)
 	if err != nil {
 		return nil, err
@@ -83,6 +79,12 @@ func AuthenticateCLISession(r *http.Request) (*CLIAccountSession, error) {
 		}
 	}
 	return &CLIAccountSession{Account: account, Session: session}, nil
+}
+
+func LiveCLISession(session *models.CLIDeviceSession, now time.Time) bool {
+	return session.State == models.CLIDeviceRedeemed && session.SessionStartedAt != nil &&
+		session.SessionExpiresAt != nil && now.Before(*session.SessionExpiresAt) &&
+		now.Before(session.SessionStartedAt.Add(authentication.AccountSessionMaxAge()))
 }
 
 // ResolveCLIAccount checks the live account state on redemption and on each
