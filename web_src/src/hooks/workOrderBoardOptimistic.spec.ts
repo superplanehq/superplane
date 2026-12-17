@@ -49,7 +49,26 @@ describe("dispatch overlays", () => {
     expect(backlog(1, 4).totalCount).toBe(3);
     observe(confirmed);
     expect(backlog(1, 4).totalCount).toBe(3);
-    expect(backlog(2, 3).totalCount).toBe(3);
+    expect(backlog(2, 3).totalCount).toBeUndefined();
+  });
+
+  it("keeps an incoming card visible without reporting an uncertain total after an unrelated recount", () => {
+    const client = new QueryClient();
+    const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
+    const rows = [{ id: "other" }];
+    client.setQueryData(key, { pages: [{ orders: rows, hasNextPage: true, totalCount: 20 }], countVersion: 1 });
+    const { moves } = pendingDispatch(client);
+    const queryHash = client.getQueryCache().find({ queryKey: key })!.queryHash;
+    const open = (version: number, totalCount: number) =>
+      overlayBoardMoves(rows, moves(), (order) => order.state === "STATE_OPEN", {
+        queryHash,
+        version,
+        totalCount,
+        hasMore: true,
+      });
+
+    expect(open(1, 20).totalCount).toBe(21);
+    expect(open(2, 19)).toEqual({ orders: [optimistic, ...rows], totalCount: undefined });
   });
 
   it("does not confirm from old dispatch history after a newer live edit", () => {

@@ -281,7 +281,7 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
   });
 
   it.each([false, true])(
-    "does not subtract a dispatch from a fresh server total with more pages=%s",
+    "only reports a fresh total when an absent dispatch source is known with more pages=%s",
     async (hasNextPage) => {
       const order = draftOrder();
       const remaining = { ...draftOrder(), id: "remaining" };
@@ -309,7 +309,7 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
       expect(
         queryOrders(client, factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"])),
       ).toEqual([remaining]);
-      await waitFor(() => expect(result.current.backlog.totalCount).toBe(initialTotal - 1));
+      await waitFor(() => expect(result.current.backlog.totalCount).toBe(hasNextPage ? undefined : initialTotal - 1));
     },
   );
 

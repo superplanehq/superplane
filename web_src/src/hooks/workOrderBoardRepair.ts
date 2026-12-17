@@ -33,7 +33,8 @@ export type BoardRepair = {
 };
 
 const boardCursorRecovery = { fetchMore: undefined };
-const maxFollowUpCountRequests = 2;
+const maxImmediateCountRequests = 2;
+const boardCountQuietPeriodMs = 300;
 let countVersion = 0;
 
 // Keep the version stable through local row patches. Only a new server count replaces its basis.
@@ -59,7 +60,7 @@ export function refreshAfterBoardRepair(
   fetchPage: FetchBoardPage,
 ) {
   const staleCount =
-    replayed.pages.at(-1)?.hasNextPage &&
+    !isCompleteBoardFetch(repair.data) &&
     repair.count !== undefined &&
     repair.countRevision !== pending.membershipRevision;
   const recoverCursor =
@@ -92,8 +93,11 @@ async function updateBoardCount(
 ) {
   pending.checkingCount = true;
   try {
-    for (let attempt = 0; attempt < maxFollowUpCountRequests; attempt++) {
-      if (!canRepairBoardCount(query, completedFetch, pending)) return;
+    let attempts = 0;
+    while (canRepairBoardCount(query, completedFetch, pending)) {
+      if (attempts++ >= maxImmediateCountRequests && !(await waitForBoardCountQuiet(query, completedFetch, pending))) {
+        return;
+      }
       const revision = pending.membershipRevision;
       const { totalCount } = await fetchPage(undefined, pending.signal, 1);
       if (!canRepairBoardCount(query, completedFetch, pending)) return;
@@ -106,6 +110,15 @@ async function updateBoardCount(
   } finally {
     pending.checkingCount = false;
   }
+}
+
+async function waitForBoardCountQuiet(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
+  while (canRepairBoardCount(query, completedFetch, pending)) {
+    const revision = pending.membershipRevision;
+    await new Promise<void>((resolve) => setTimeout(resolve, boardCountQuietPeriodMs));
+    if (revision === pending.membershipRevision) return canRepairBoardCount(query, completedFetch, pending);
+  }
+  return false;
 }
 
 function canRepairBoardCount(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
@@ -125,7 +138,7 @@ export function repairBoard(
 ): Promise<BoardRepair> | undefined {
   if (repair.checked < pending.archiveChecks.length) return repairArchivedRows(repair, pending, nextPage, fetchPage);
   const countRevision = pending.membershipRevision;
-  if (!repair.data.pages.at(-1)?.hasNextPage || repair.recounted || repair.countRevision === countRevision) return;
+  if (isCompleteBoardFetch(repair.data) || repair.recounted || repair.countRevision === countRevision) return;
   if (repair.count === undefined && !repair.data.pages.some((page) => page.totalCount !== undefined)) return;
   // Recount once so membership changes cannot keep this fetch pending.
   return fetchPage(undefined, pending.signal, 1).then(({ totalCount }) => ({
@@ -183,7 +196,12 @@ async function refreshArchivedPageSuffix(
 }
 
 async function refreshArchivedPageCount(data: BoardPages, signal: AbortSignal, fetchPage: FetchBoardPage) {
-  if (data.pages[0]?.totalCount === undefined || !data.pages.at(-1)?.hasNextPage) return {};
+  if (data.pages[0]?.totalCount === undefined || isCompleteBoardFetch(data)) return {};
   // An unloaded archived task can affect the total even when no row is stale.
   return { count: (await fetchPage(undefined, signal, 1)).totalCount };
+}
+
+export function isCompleteBoardFetch(data: BoardPages): boolean {
+  // Only a single response with no cursor can prove that all matching rows were loaded.
+  return data.pages.length === 1 && data.pages[0]?.hasNextPage === false && data.pageParams[0] === undefined;
 }

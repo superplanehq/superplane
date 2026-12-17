@@ -2,6 +2,7 @@ import type { FactoriesWorkOrder, FactoriesWorkOrderState, FactoriesWorkOrderSum
 import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 import {
   appendBoardPages,
+  isCompleteBoardFetch,
   refreshAfterBoardRepair,
   repairBoard,
   withFreshBoardCount,
@@ -421,7 +422,7 @@ export async function reconcileWorkOrderPageFetch<T>(
       refreshAfterBoardRepair(query, repair, pending, replayed, fetchPage);
       pending.fetched = undefined;
       observeRows?.(replayed.pages.flatMap((page) => page.orders));
-      return reconciledBoardTotal(replayed, repair.count, Boolean(nextPage)) as T;
+      return reconciledBoardTotal(replayed, repair) as T;
     }
     // Restart when no retained page can supply a cursor.
     restarted = true;
@@ -433,12 +434,12 @@ export async function reconcileWorkOrderPageFetch<T>(
   return fetched as T;
 }
 
-function reconciledBoardTotal(data: BoardPages, repairedCount: number | undefined, forward: boolean) {
-  const total = repairedCount ?? data.pages[0]?.totalCount;
+function reconciledBoardTotal(data: BoardPages, repair: BoardRepair) {
+  const total = repair.count ?? repair.data.pages.at(-1)?.totalCount ?? data.pages[0]?.totalCount;
   if (total === undefined) return data;
-  if (loadedWorkOrderPagesAreComplete(data.pages))
-    return withBoardTotal(data, flattenWorkOrdersPages(data.pages).length);
-  return forward && repairedCount === undefined ? data : withFreshBoardCount(data, total);
+  if (isCompleteBoardFetch(repair.data)) return withBoardTotal(data, flattenWorkOrdersPages(data.pages).length);
+  // A terminal cursor page can omit tasks whose position changed between requests.
+  return withFreshBoardCount(data, total);
 }
 
 function replayBoardUpdates(

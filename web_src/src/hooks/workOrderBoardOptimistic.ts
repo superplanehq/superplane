@@ -48,9 +48,8 @@ export function recordOptimisticBoardMove(
   })) {
     const data = query.state.data as BoardPages | undefined;
     if (
-      data?.pages.at(-1)?.hasNextPage &&
-      data.pages[0]?.totalCount !== undefined &&
-      !data.pages.some((page) => page.orders.some((order) => order.id === id))
+      data?.pages[0]?.totalCount !== undefined &&
+      !data.pages.some((page) => page.orders.some((row) => row.id === id))
     ) {
       countVersions.set(query.queryHash, data.countVersion ?? 0);
     }
@@ -110,17 +109,21 @@ export function overlayBoardMoves(
   countBasis?: { totalCount?: number; hasMore?: boolean; queryHash: string; version: number },
 ) {
   let totalCount = countBasis?.totalCount;
+  const hasUnloadedRows = countBasis?.hasMore || (totalCount !== undefined && totalCount > rows.length);
   for (const move of moves ?? []) {
     const i = rows.findIndex(({ id }) => id === move.order.id);
     const order = pendingBoardOrder(move, rows[i]);
     if (!order) continue;
     const included = belongs(order);
     if (totalCount !== undefined && countBasis) {
-      if (i >= 0 || !countBasis.hasMore) {
+      if (i >= 0 || !hasUnloadedRows) {
         totalCount += Number(included) - Number(i >= 0);
-      } else if (move.countVersions.get(countBasis.queryHash) === countBasis.version) {
-        // An absent row on a fresh partial page does not tell us if its total includes the task.
-        totalCount += Number(included) - Number(belongs(move.previous));
+      } else if (included !== belongs(move.previous)) {
+        // A fresh count cannot tell us whether it includes a task outside the loaded rows.
+        totalCount =
+          move.countVersions.get(countBasis.queryHash) === countBasis.version
+            ? totalCount + (included ? 1 : -1)
+            : undefined;
       }
     }
     if (i < 0) {

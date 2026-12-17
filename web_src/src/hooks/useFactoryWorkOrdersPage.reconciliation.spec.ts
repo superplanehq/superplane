@@ -52,7 +52,8 @@ describe("board pagination reconciliation", () => {
       .mockReturnValueOnce(repair.promise)
       .mockReturnValueOnce(recount.promise)
       .mockReturnValueOnce(followUpCount.promise)
-      .mockReturnValueOnce(lastAttempt.promise);
+      .mockReturnValueOnce(lastAttempt.promise)
+      .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: false, totalCount: 1 } });
     const { client, result, refresh } = mountBoard();
     await waitFor(() => expect(result.current.totalCount).toBe(5));
     act(() => {
@@ -95,13 +96,14 @@ describe("board pagination reconciliation", () => {
         unknownMembershipKeys: [],
       });
       if (scenario === "busy") removeWorkOrderFromListCaches(client, "org", "factory", "another-unloaded");
-      lastAttempt.resolve({ data: { orders: [first], hasNextPage: true, totalCount: 1 } });
+      lastAttempt.resolve({ data: { orders: [first], hasNextPage: true, totalCount: scenario === "busy" ? 2 : 1 } });
     });
     expect(factoriesListWorkOrders).toHaveBeenCalledTimes(6);
-    if (scenario === "busy") return;
     await waitFor(() => expect(result.current.totalCount).toBe(1));
     expect(result.current.orders).toEqual([first]);
-    expect(factoriesListWorkOrders.mock.calls.slice(4).map(([input]) => input.query.limit)).toEqual([1, 1]);
+    expect(factoriesListWorkOrders.mock.calls.slice(4).map(([input]) => input.query.limit)).toEqual(
+      scenario === "busy" ? [1, 1, 1] : [1, 1],
+    );
   });
 
   it("derives a complete count from replayed rows without a count-only request", async () => {
@@ -121,6 +123,30 @@ describe("board pagination reconciliation", () => {
     await waitFor(() => expect(result.current.orders).toEqual([remaining]));
     expect(result.current.totalCount).toBe(1);
     expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the latest server total when a terminal cursor page overlaps earlier rows", async () => {
+    const first = { id: "first" };
+    const cursor = { id: "cursor" };
+    const last = { id: "last" };
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [first, cursor], hasNextPage: true, totalCount: 3 } })
+      .mockResolvedValueOnce({ data: { orders: [first, last], hasNextPage: false, totalCount: 4 } })
+      .mockResolvedValueOnce({ data: { orders: [first, cursor], hasNextPage: true, totalCount: 4 } })
+      .mockResolvedValueOnce({ data: { orders: [first, last], hasNextPage: false, totalCount: 5 } });
+    const { result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    expect(result.current.hasNextPage).toBe(false);
+    expect(result.current.orders).toEqual([first, cursor, last]);
+    await act(async () => {
+      await refresh();
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(5));
+    expect(result.current.orders).toEqual([first, cursor, last]);
   });
 
   it("recounts a server total when a known unloaded task leaves during refresh", async () => {
