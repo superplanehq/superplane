@@ -183,10 +183,10 @@ function settingsUpdates(
   const component = draft.components[0];
   const check = prCheckActivation(agent, component.configuration);
   const findings = reviewFindingsActivation(agent.configuration, component.configuration);
-  const selectsAllChecks = selectsEveryAvailableCheck(
-    readReviewChecks(component.configuration.reviewChecks),
-    availableCheckIds,
-  );
+  // A source without known checks, such as a custom automation, uses every reported check.
+  const selectsAllChecks =
+    availableCheckIds?.length === 0 ||
+    selectsEveryAvailableCheck(readReviewChecks(component.configuration.reviewChecks), availableCheckIds);
   const updates: NodeConfigurationUpdate[] = [
     {
       ...nodeUpdate(agent),

@@ -17,6 +17,8 @@ interface SettingsOptions {
   failRetry?: boolean;
   initialPath?: string;
   mergeCheckSteps?: { name: string; type: "prompt"; prompt: string }[];
+  customSource?: boolean;
+  savedReviewChecks?: string[];
 }
 const canvasPath = "/api/v1/canvases/review-request-app";
 const model = (id: string) => ({
@@ -72,6 +74,8 @@ class SettingsServer {
       delete agent?.configuration?.reviewThreshold;
       delete agent?.configuration?.reviewChecks;
     }
+    const agent = this.stored.spec?.nodes?.find((node) => node.id === "select-reviewers");
+    if (options.savedReviewChecks && agent?.configuration) agent.configuration.reviewChecks = options.savedReviewChecks;
     this.handlers = new Map<string, Handler>([
       [`POST ${canvasPath}/triggers/review-request-trigger/events/report-event/reemit`, () => this.retry()],
       [`POST ${canvasPath}/staging/commit`, () => this.commit()],
@@ -85,17 +89,19 @@ class SettingsServer {
           Response.json({
             canvas: {
               spec: {
-                nodes: [
-                  {
-                    id: "assess-risk",
-                    configuration: {
-                      steps: options.mergeCheckSteps ?? [
-                        { name: "Security", type: "prompt", prompt: "Merge check: security." },
-                        { name: "API compatibility", type: "prompt", prompt: "Merge check: api-compatibility." },
-                      ],
-                    },
-                  },
-                ],
+                nodes: options.customSource
+                  ? [{ id: "verify", configuration: {} }]
+                  : [
+                      {
+                        id: "assess-risk",
+                        configuration: {
+                          steps: options.mergeCheckSteps ?? [
+                            { name: "Security", type: "prompt", prompt: "Merge check: security." },
+                            { name: "API compatibility", type: "prompt", prompt: "Merge check: api-compatibility." },
+                          ],
+                        },
+                      },
+                    ],
               },
             },
           }),

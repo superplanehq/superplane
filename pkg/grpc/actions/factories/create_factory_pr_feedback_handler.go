@@ -124,18 +124,19 @@ func createPRFeedbackCanvas(
 ) (uuid.UUID, error) {
 	binding := resolvePRFeedbackBinding(db, factory, settings.Repository)
 	request := prFeedbackBuildRequest{
-		Name:                   name,
-		Repository:             settings.Repository,
-		Mention:                settings.Mention,
-		IgnoreBots:             settings.IgnoreBots,
-		AddressAllBots:         settings.AddressAllBots,
-		AllowedBots:            settings.AllowedBots,
-		CheckNames:             settings.CheckNames,
-		MaximumAttempts:        settings.MaximumAttempts,
-		RunnerIntegrationNames: settings.RunnerIntegrationNames,
-		Binding:                binding,
-		Agent:                  resolveIntakeAgent(db, factory),
-		VCSProvider:            factory.OnboardingConfigValue().EffectiveVCSProvider(),
+		Name:                      name,
+		Repository:                settings.Repository,
+		Mention:                   settings.Mention,
+		IgnoreBots:                settings.IgnoreBots,
+		AddressAllBots:            settings.AddressAllBots,
+		AddressCodeReviewFindings: settings.AddressCodeReviewFindings,
+		AllowedBots:               settings.AllowedBots,
+		CheckNames:                settings.CheckNames,
+		MaximumAttempts:           settings.MaximumAttempts,
+		RunnerIntegrationNames:    settings.RunnerIntegrationNames,
+		Binding:                   binding,
+		Agent:                     resolveIntakeAgent(db, factory),
+		VCSProvider:               factory.OnboardingConfigValue().EffectiveVCSProvider(),
 	}
 	var canvasDoc *yaml.Canvas
 	if source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {

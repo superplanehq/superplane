@@ -99,6 +99,15 @@ test("all linked PR methods preserve selectors and concurrency inputs", async (t
       "merge",
       { ...selected, method: "squash", expected_head_sha: "head" },
     ],
+    [
+      "publishMergeConfidence",
+      "merge-confidence",
+      {
+        ...selected,
+        reviewed_commit: "head",
+        checks: [{ id: "security", score: 5, level: "positive", summary: "No findings." }],
+      },
+    ],
   ];
   for (const [method, route, input] of cases) {
     assert.deepEqual(await superplane.pullRequests[method](input), {

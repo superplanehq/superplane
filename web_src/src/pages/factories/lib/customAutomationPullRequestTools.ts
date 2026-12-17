@@ -6,6 +6,7 @@ export function parseGitHubPullRequestTools(value: unknown): string[] | undefine
     "add_pull_request_comment",
     "close_pull_request",
     "merge_pull_request",
+    "publish_merge_confidence",
   ];
   if (
     !Array.isArray(value) ||

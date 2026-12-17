@@ -36,6 +36,9 @@ const (
 	ScopeCommentPullRequest RunnerToolScope = "pull_requests:comment"
 	ScopeClosePullRequest   RunnerToolScope = "pull_requests:close"
 	ScopeMergePullRequest   RunnerToolScope = "pull_requests:merge"
+	// ScopePublishMergeConfidence lets an automation report replace the
+	// built-in Merge confidence app as the Review request source.
+	ScopePublishMergeConfidence RunnerToolScope = "pull_requests:publish_merge_confidence"
 )
 
 // RunnerTool is one tool of the global runner MCP server and the scope that
@@ -72,13 +75,14 @@ var runnerTools = []RunnerTool{
 	{Name: "add_pull_request_comment", Scope: ScopeCommentPullRequest},
 	{Name: "close_pull_request", Scope: ScopeClosePullRequest},
 	{Name: "merge_pull_request", Scope: ScopeMergePullRequest},
+	{Name: "publish_merge_confidence", Scope: ScopePublishMergeConfidence},
 	{Name: "move_task", Scope: ScopeTasksMove},
 	{Name: "attach_task", Scope: ScopeTasksAttach},
 }
 
 func IsGitHubPullRequestScope(scope RunnerToolScope) bool {
 	switch scope {
-	case ScopeReviewCandidates, ScopeEnsureReviewers, ScopeCommentPullRequest, ScopeClosePullRequest, ScopeMergePullRequest:
+	case ScopeReviewCandidates, ScopeEnsureReviewers, ScopeCommentPullRequest, ScopeClosePullRequest, ScopeMergePullRequest, ScopePublishMergeConfidence:
 		return true
 	default:
 		return false

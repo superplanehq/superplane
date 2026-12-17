@@ -674,6 +674,9 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 		}
 	}
 	feedback.Repository = binding.ResourceID
+	if feedback.AddressCodeReviewFindings && factoryVCSProviderOrDefault(factory) == models.ProviderBitbucket {
+		return nil, configurationPreparationError("with.pr_feedback.address_code_review_findings", "Bitbucket has no review submissions. Remove this setting.")
+	}
 	if prepared != nil && source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
 		if _, present := section["check_names"]; !present {
 			return nil, configurationPreparationError("with.pr_feedback.check_names", "Enter the exact check names for your repository, for example [\"lint\", \"build\"].")
@@ -691,7 +694,7 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 	if prepared != nil {
 		feedback.RunnerIntegrationNames = prepared.RunnerIntegrationNames
 	}
-	request := prFeedbackBuildRequest{Name: name, Repository: feedback.Repository, Mention: feedback.Mention, IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots, CheckNames: feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts, RunnerIntegrationNames: feedback.RunnerIntegrationNames, Binding: configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues), Agent: agent, VCSProvider: factoryVCSProviderOrDefault(factory)}
+	request := prFeedbackBuildRequest{Name: name, Repository: feedback.Repository, Mention: feedback.Mention, IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AddressCodeReviewFindings: feedback.AddressCodeReviewFindings, AllowedBots: feedback.AllowedBots, CheckNames: feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts, RunnerIntegrationNames: feedback.RunnerIntegrationNames, Binding: configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues), Agent: agent, VCSProvider: factoryVCSProviderOrDefault(factory)}
 	document := buildDiscussionPRFeedbackCanvas(request)
 	trigger := prFeedbackCommentTriggerNodeID
 	if templateID == prFeedbackChecksTemplateID {

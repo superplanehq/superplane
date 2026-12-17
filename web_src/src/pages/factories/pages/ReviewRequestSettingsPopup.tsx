@@ -158,9 +158,12 @@ function useReviewMergeChecks(organizationId: string, graph: IntakeAutomationGra
   const source = graph.specNodes?.find((node) => node.id === REVIEW_REQUEST_TRIGGER_NODE_ID)?.configuration?.app;
   const sourceId = typeof source === "string" ? source : "";
   const mergeConfidence = useCanvas(organizationId, sourceId, { enabled: Boolean(sourceId) });
-  const steps = mergeConfidence.data?.spec?.nodes?.find((node) => node.id === "assess-risk")?.configuration?.steps;
+  const nodes = mergeConfidence.data?.spec?.nodes;
+  const assessment = nodes?.find((node) => node.id === "assess-risk");
+  // A custom automation source has no assessment node. It reports its own checks.
+  const mergeChecks = nodes && !assessment ? [] : availableMergeChecks(assessment?.configuration?.steps);
   return {
-    mergeChecks: availableMergeChecks(steps),
+    mergeChecks,
     mergeChecksUnavailable: !sourceId || mergeConfidence.isError,
   };
 }
