@@ -1,5 +1,5 @@
 import type { FactoriesWorkOrder, FactoriesWorkOrderState, FactoriesWorkOrderSummary } from "@/api-client";
-import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 
 import {
   factoryWorkOrdersPagePrefix,
@@ -328,6 +328,26 @@ export function removeWorkOrderFromListCaches(
   }
 }
 
+const pendingArchivePagination = new WeakMap<Query, Promise<unknown> | undefined>();
+
+function resumeArchivePagination(query: Query, queryClient: QueryClient) {
+  // A later archive replaces the refresh, but inherits the request to load more.
+  const ready = (query.state.fetchStatus === "idle" ? undefined : query.promise) ?? Promise.resolve();
+  pendingArchivePagination.set(query, ready);
+  void ready
+    .then(() => {
+      if (pendingArchivePagination.get(query) !== ready) return;
+      pendingArchivePagination.delete(query);
+      const data = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
+      if (query.isActive() && getWorkOrdersNextPageParam(data?.pages.at(-1))) {
+        return query.fetch(undefined, { meta: { fetchMore: { direction: "forward" } }, cancelRefetch: false });
+      }
+    })
+    .catch(() => {
+      if (pendingArchivePagination.get(query) === ready) pendingArchivePagination.delete(query);
+    });
+}
+
 export function updateWorkOrderListsAfterArchive(
   queryClient: QueryClient,
   organizationId: string,
@@ -342,45 +362,28 @@ export function updateWorkOrderListsAfterArchive(
       ? pageKeysWithUnknownWorkOrderMembership(queryClient, organizationId, factoryId, orderId, previousOrder)
       : []),
   ]);
-  const nextPageRequests = queryClient
+  const pages = queryClient
     .getQueryCache()
-    .findAll({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) })
-    .flatMap((query) => {
-      if (query.state.fetchStatus === "idle") return [];
+    .findAll({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
+  for (const query of pages) {
+    if (query.state.fetchStatus === "idle") continue;
+    // Cached fields can be stale, so a filter mismatch cannot rule out an in-flight response.
+    if (query.state.fetchMeta?.fetchMore?.direction === "forward") {
+      pendingArchivePagination.set(query, undefined);
       const data = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
-      const mayContainOrder =
-        !previousOrder ||
-        orderIsOnLoadedPages(data?.pages ?? [], orderId) ||
-        describedOrderBelongsOnPage(
-          previousOrder,
-          workOrdersPageStatesFromKey(query.queryKey),
-          workOrdersPageQueryFromKey(query.queryKey),
-        );
-      if (!mayContainOrder) return [];
-
-      // A pre-archive response can overwrite the cache patch or use a removed cursor.
-      const loadingNextPage = query.state.fetchMeta?.fetchMore?.direction === "forward";
-      void query.cancel({ revert: true });
-      if (loadingNextPage) return [query];
+      if (!orderIsOnLoadedPages(data?.pages ?? [], orderId)) pagesToRefresh.add(query.queryKey);
+    } else {
       pagesToRefresh.add(query.queryKey);
-      return [];
-    });
+    }
+    void query.cancel({ revert: true });
+  }
 
   removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, orderId);
   for (const queryKey of pagesToRefresh) {
     void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
   }
-  for (const query of nextPageRequests) {
-    // Wait if the count needs a refresh or removal exhausted the cached cursor.
-    const ready = query.state.fetchStatus === "idle" ? Promise.resolve() : query.promise;
-    void ready
-      ?.then(() => {
-        const data = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
-        if (query.isActive() && getWorkOrdersNextPageParam(data?.pages.at(-1))) {
-          return query.fetch(undefined, { meta: { fetchMore: { direction: "forward" } }, cancelRefetch: false });
-        }
-      })
-      .catch(() => {});
+  for (const query of pages) {
+    if (pendingArchivePagination.has(query)) resumeArchivePagination(query, queryClient);
   }
 }
 

@@ -154,12 +154,16 @@ describe("useCloseWorkOrder archive pagination", () => {
     factoriesCloseWorkOrder.mockReset();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(factoryQueryKeys.workOrderDetail(organizationId, factoryId, order.id), order);
-    const response = deferred<{ data: { order: object } }>();
-    factoriesCloseWorkOrder.mockReturnValue(response.promise);
+    function deferArchive(id: string) {
+      const response = deferred<{ data: { order: object } }>();
+      factoriesCloseWorkOrder.mockReturnValueOnce(response.promise);
+      return () =>
+        response.resolve({ data: { order: { ...order, id, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } } });
+    }
     return {
       wrapper: createWrapper(client),
-      finish: () =>
-        response.resolve({ data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } } }),
+      finish: deferArchive(order.id),
+      deferArchive,
     };
   }
 
@@ -189,7 +193,66 @@ describe("useCloseWorkOrder archive pagination", () => {
     await waitFor(() => expect(result.current.page.totalCount).toBe(2));
   });
 
-  it("resumes an affected load from the refreshed cursor and lets an unrelated load finish", async () => {
+  it("refreshes an in-flight first page even if its assignee does not match the cached task", async () => {
+    const { wrapper, finish } = archiveScenario();
+    const stalePage = deferred<ReturnType<typeof ordersPage>>();
+    factoriesListWorkOrders.mockReturnValueOnce(stalePage.promise).mockResolvedValueOnce(ordersPage([{ id: "other" }]));
+    const { result } = renderHook(
+      () => ({
+        page: useFactoryWorkOrdersPage(organizationId, factoryId, BOARD_BACKLOG_STATES, 1, { userId: "user-2" }),
+        close: useCloseWorkOrder(organizationId, factoryId),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      const archived = result.current.close.mutateAsync({ orderId: order.id, result: "RESULT_ARCHIVED" });
+      finish();
+      await archived;
+      stalePage.resolve(ordersPage([{ id: order.id }]));
+    });
+
+    await waitFor(() => expect(result.current.page.orders).toEqual([{ id: "other" }]));
+  });
+
+  it("resumes Load more after a second archive replaces the cursor refresh", async () => {
+    const { wrapper, finish, deferArchive } = archiveScenario();
+    const finishSecond = deferArchive("second-archive");
+    const staleLoad = deferred<ReturnType<typeof ordersPage>>();
+    const firstRefresh = deferred<ReturnType<typeof ordersPage>>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [order], hasNextPage: true } })
+      .mockReturnValueOnce(staleLoad.promise)
+      .mockReturnValueOnce(firstRefresh.promise)
+      .mockResolvedValueOnce({ data: { orders: [{ id: "fresh-cursor" }], hasNextPage: true } })
+      .mockResolvedValueOnce(ordersPage([{ id: "next-task" }]));
+    const { result } = renderHook(
+      () => ({
+        page: useFactoryWorkOrdersPage(organizationId, factoryId, BOARD_BACKLOG_STATES, 1),
+        close: useCloseWorkOrder(organizationId, factoryId),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.page.hasNextPage).toBe(true));
+    await act(async () => {
+      void result.current.page.fetchNextPage();
+      const archived = result.current.close.mutateAsync({ orderId: order.id, result: "RESULT_ARCHIVED" });
+      finish();
+      await archived;
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
+    await act(async () => {
+      const archived = result.current.close.mutateAsync({ orderId: "second-archive", result: "RESULT_ARCHIVED" });
+      finishSecond();
+      await archived;
+      firstRefresh.resolve(ordersPage([{ id: "second-archive" }]));
+      staleLoad.resolve(ordersPage([{ id: "second-archive" }]));
+    });
+
+    await waitFor(() => expect(result.current.page.orders).toEqual([{ id: "fresh-cursor" }, { id: "next-task" }]));
+  });
+
+  it("resumes pending loads from their refreshed cursors", async () => {
     const { wrapper, finish } = archiveScenario();
     const unrelatedPage = deferred<ReturnType<typeof ordersPage>>();
     const stalePage = deferred<ReturnType<typeof ordersPage>>();
@@ -229,7 +292,7 @@ describe("useCloseWorkOrder archive pagination", () => {
     });
 
     await waitFor(() => expect(result.current.affected.orders.map(({ id }) => id)).toEqual(["draft-2", "draft-3"]));
-    expect(result.current.unrelated.orders.map(({ id }) => id)).toEqual(["open-1", "open-2"]);
+    await waitFor(() => expect(result.current.unrelated.orders.map(({ id }) => id)).toEqual(["open-1", "open-2"]));
   });
 });
 
