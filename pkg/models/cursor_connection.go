@@ -281,6 +281,7 @@ func cursorDisconnectUpdates(now time.Time) map[string]any {
 	return map[string]any{
 		"credential_ciphertext": nil, "credential_expires_at": nil, "attempt_id": nil, "attempt_expires_at": nil, "login_url": "", "updated_at": now,
 		"catalog_models": nil, "catalog_observed_at": nil, "catalog_refresh_id": nil, "catalog_retry_at": nil,
-		"plan_used_percent": nil, "plan_period_end": nil, "usage_observed_at": nil, "usage_credential_version": nil,
+		"plan_used_percent": nil, "grok_models_used_percent": nil, "other_models_used_percent": nil,
+		"plan_period_end": nil, "usage_observed_at": nil, "usage_credential_version": nil,
 	}
 }

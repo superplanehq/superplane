@@ -38,7 +38,9 @@ const plan = {
   planUsedPercent: 27.5,
   planPeriodEnd: new Date(Date.now() + 7 * 86400000).toISOString(),
 };
-export const Connected: Story = { render: () => renderConnection(ready, false, plan) };
+export const Connected: Story = {
+  render: () => renderConnection(ready, false, { ...plan, grokModelsUsedPercent: 2, otherModelsUsedPercent: 1 }),
+};
 export const PlanUnavailable: Story = { render: () => renderConnection(ready) };
 export const LimitReached: Story = {
   render: () => renderConnection(ready, false, { ...plan, planUsedPercent: 100, lastFailureReason: "cursor_quota" }),

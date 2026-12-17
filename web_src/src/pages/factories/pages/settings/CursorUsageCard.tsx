@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useCursorUsage } from "@/hooks/useCursorUsage";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
 import { formatAbsolute } from "@/lib/datetime";
-import { remainingPercent } from "@/lib/subscriptionUsage";
+import { cursorUsageRows } from "@/lib/subscriptionUsage";
 import { FactorySettingsCard } from "./FactorySettingsCard";
 
 const recovery = new Map([
@@ -65,40 +65,48 @@ export function CursorUsageCard({ organizationId, memberId, connection }: Cursor
   );
 }
 
-type PlanUsage = Pick<MeDescribeCursorUsageResponse, "planUsedPercent" | "planPeriodEnd">;
-
-export function CursorPlan({ usage, summary = false }: { usage: PlanUsage; summary?: boolean }) {
-  const { planUsedPercent, planPeriodEnd } = usage;
+export function CursorPlan({ usage, summary = false }: { usage: MeDescribeCursorUsageResponse; summary?: boolean }) {
+  const { planPeriodEnd } = usage;
   const expired = useTimeHasPassed(planPeriodEnd);
-  const remaining = remainingPercent(planUsedPercent);
-  if (remaining == null || !planPeriodEnd || expired) {
+  const rows = cursorUsageRows(usage);
+  if (!planPeriodEnd || expired || !rows.length) {
     return <p className="text-muted-foreground">Plan usage unavailable.</p>;
   }
 
-  const label = remaining.toLocaleString("en-US", { maximumFractionDigits: 1 });
-  const balance = (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <span className={summary ? "text-muted-foreground" : undefined}>Grok Build plan</span>
-      <span className="font-medium tabular-nums">{label}% remaining</span>
-    </div>
-  );
-  if (summary) return balance;
   return (
-    <div className="space-y-2">
-      {balance}
-      <div
-        role="meter"
-        aria-label="Grok Build plan remaining"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={remaining}
-        className="h-1.5 overflow-hidden rounded-full bg-muted"
-      >
-        <div className="h-full rounded-full bg-primary" style={{ width: `${remaining}%` }} />
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Period ends <time dateTime={planPeriodEnd}>{formatAbsolute(planPeriodEnd)}</time>
-      </p>
+    <div className="space-y-2 text-[13px]">
+      {rows.map(({ key, label, usedPercent }) => {
+        const showRemaining = key === "plan";
+        const unit = showRemaining ? "remaining" : "used";
+        const value = showRemaining ? 100 - usedPercent : usedPercent;
+        return (
+          <div key={key} className="space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className={summary ? "text-muted-foreground" : undefined}>{label}</span>
+              <span className="font-medium tabular-nums">
+                {value.toLocaleString("en-US", { maximumFractionDigits: 1 })}% {unit}
+              </span>
+            </div>
+            {!summary && (
+              <div
+                role="meter"
+                aria-label={`${label} ${unit}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={value}
+                className="h-1.5 overflow-hidden rounded-full bg-muted"
+              >
+                <div className="h-full rounded-full bg-primary" style={{ width: `${value}%` }} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {!summary && (
+        <p className="text-xs text-muted-foreground">
+          Resets <time dateTime={planPeriodEnd}>{formatAbsolute(planPeriodEnd)}</time>
+        </p>
+      )}
     </div>
   );
 }

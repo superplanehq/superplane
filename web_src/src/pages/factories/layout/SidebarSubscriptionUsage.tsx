@@ -17,6 +17,7 @@ import { useCursorUsage } from "@/hooks/useCursorUsage";
 import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
 import {
+  cursorUsageRows,
   formatTimeUntil,
   remainingPercent,
   standardWindowLabel,
@@ -29,6 +30,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { claudeConnectionReady, useClaudeConnection } from "../claude/useClaudeConnection";
 import { factorySettingsSectionPath } from "../lib/factoryPagePaths";
 import { codexSubscriptionReady, useFactoryCodexConnection } from "../pages/onboarding/useFactoryCodexConnection";
+import { CursorPlan } from "../pages/settings/CursorUsageCard";
 import { ClaudeSettingsIcon, CodexSettingsIcon, CursorSettingsIcon } from "../pages/settings/settingsServiceIcons";
 import { factoriesRailControlClassName } from "./factoriesRail";
 import { SidebarUsageRings, type UsageRingWindow } from "./SidebarUsageRings";
@@ -94,16 +96,12 @@ function codexGroups(connections: MeCodexUsageConnection[] | undefined): UsageGr
   return withRows;
 }
 
-function cursorGroups({ planUsedPercent, planPeriodEnd }: MeDescribeCursorUsageResponse): UsageGroup[] {
-  if (!Number.isFinite(planUsedPercent) || !planPeriodEnd) return [];
-  const plan = {
-    key: "plan",
-    label: "Grok Build plan",
-    standardLabel: "Plan",
-    usedPercent: planUsedPercent,
-    resetsAt: planPeriodEnd,
-  };
-  return [{ key: "cursor", rows: [plan] }];
+function cursorGroups(usage: MeDescribeCursorUsageResponse): UsageGroup[] {
+  const rows = cursorUsageRows(usage).map((row) => ({
+    ...row,
+    standardLabel: row.key === "plan" ? "Plan" : row.label,
+  }));
+  return rows.length ? [{ key: "cursor", rows }] : [];
 }
 
 function UsageRow({ row }: { row: UsageRowData }) {
@@ -160,6 +158,7 @@ function UsageTrigger({
   icon,
   settingsPath,
   groups,
+  children,
   loading = false,
   activePanel,
   setActivePanel,
@@ -168,6 +167,7 @@ function UsageTrigger({
   icon: ReactNode;
   settingsPath: string;
   groups: UsageGroup[];
+  children?: ReactNode;
   loading?: boolean;
   activePanel: ActiveUsagePanel | null;
   setActivePanel: Dispatch<SetStateAction<ActiveUsagePanel | null>>;
@@ -269,7 +269,7 @@ function UsageTrigger({
           className="w-64 space-y-3 p-3 data-[state=closed]:hidden"
         >
           <p className="text-[13px] font-semibold">Usage</p>
-          <UsagePanelBody groups={groups} loading={loading} />
+          {children ?? <UsagePanelBody groups={groups} loading={loading} />}
           <Link to={settingsPath} className="block text-[12px] text-muted-foreground underline hover:text-foreground">
             {name.replace(" usage", "")} settings
           </Link>
@@ -286,7 +286,6 @@ interface SubscriptionUsageIconsProps {
   claudeUsage?: FactoriesClaudeUsageWindow[];
   /** Saved Codex usage. Undefined hides the ChatGPT icon. */
   codexUsage?: { connections: MeCodexUsageConnection[]; loading?: boolean };
-  /** Grok Build reports one limit for the full plan. */
   cursorUsage?: MeDescribeCursorUsageResponse & { loading?: boolean };
 }
 
@@ -334,7 +333,9 @@ export function SubscriptionUsageIcons({
           setActivePanel={setActivePanel}
           groups={cursorGroups(cursorUsage)}
           loading={cursorUsage.loading}
-        />
+        >
+          {cursorUsage.planPeriodEnd ? <CursorPlan usage={cursorUsage} /> : null}
+        </UsageTrigger>
       ) : null}
     </div>
   );
