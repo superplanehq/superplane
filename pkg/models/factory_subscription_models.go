@@ -194,14 +194,6 @@ func LoadClaudeSubscriptionModelCatalog(tx *gorm.DB, organizationID, factoryID, 
 	return catalog, nil
 }
 
-func cursorOwnerModels(tx *gorm.DB, orgID, factoryID, ownerID uuid.UUID) (CursorModelSelection, error) {
-	factory, err := FindFactory(tx, orgID, factoryID)
-	if err != nil {
-		return CursorModelSelection{}, err
-	}
-	return SelectableCursorModels(tx, orgID, factory, ownerID, "")
-}
-
 // ResolveFactorySubscriptionModel resolves a native runner model against the owner's current subscription.
 func ResolveFactorySubscriptionModel(tx *gorm.DB, provider SubscriptionProvider, organizationID, factoryID, ownerID uuid.UUID, requested string) (string, error) {
 	if provider == SubscriptionProviderCodex {
@@ -238,6 +230,14 @@ func ResolveFactoryClaudeSubscriptionModel(tx *gorm.DB, organizationID, factoryI
 	}
 	// An empty CLI model argument selects the seat default.
 	return catalog.defaultModelID, catalog.DefaultModel(), nil
+}
+
+func cursorOwnerModels(tx *gorm.DB, orgID, factoryID, ownerID uuid.UUID) (CursorModelSelection, error) {
+	factory, err := FindFactory(tx, orgID, factoryID)
+	if err != nil {
+		return CursorModelSelection{}, err
+	}
+	return SelectableCursorModels(tx, orgID, factory, ownerID, "")
 }
 
 func usesClaudeCodeBYOS(node Node) bool {

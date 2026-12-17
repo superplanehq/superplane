@@ -237,16 +237,6 @@ func ListEligibleCursorModels(tx *gorm.DB, orgID uuid.UUID) ([]string, map[strin
 
 const cursorBoundCatalogSQL = "catalog_observed_at IS NOT NULL AND catalog_models->>'credential' = encode(sha256(credential_ciphertext), 'hex')"
 
-func readyCursorConnections(tx *gorm.DB, orgID uuid.UUID) *gorm.DB {
-	return tx.Model(&CursorConnection{}).
-		Joins("JOIN users ON users.id = cursor_connections.owner_user_id AND users.organization_id = cursor_connections.organization_id").
-		Joins("JOIN accounts ON accounts.id = users.account_id").
-		Where("cursor_connections.organization_id = ? AND users.type = ?", orgID, UserTypeHuman).
-		Where("users.deleted_at IS NULL AND accounts.deleted_at IS NULL AND accounts.blocked_at IS NULL").
-		Where("octet_length(credential_ciphertext) > 0 AND credential_expires_at > statement_timestamp()").
-		Where("(attempt_expires_at > statement_timestamp() AND cursor_connections.updated_at > statement_timestamp() - (? * interval '1 second')) IS NOT TRUE", cursorHeartbeatTimeout.Seconds())
-}
-
 // ValidateCursorAutomationNodes permits unrelated edits after a rollback or disconnect.
 // A task's own member and model policy are checked again at admission.
 func ValidateCursorAutomationNodes(tx *gorm.DB, canvas *Canvas, previous, nodes []Node) error {
@@ -305,6 +295,16 @@ func ValidateCursorAutomationNodes(tx *gorm.DB, canvas *Canvas, previous, nodes 
 		}
 	}
 	return nil
+}
+
+func readyCursorConnections(tx *gorm.DB, orgID uuid.UUID) *gorm.DB {
+	return tx.Model(&CursorConnection{}).
+		Joins("JOIN users ON users.id = cursor_connections.owner_user_id AND users.organization_id = cursor_connections.organization_id").
+		Joins("JOIN accounts ON accounts.id = users.account_id").
+		Where("cursor_connections.organization_id = ? AND users.type = ?", orgID, UserTypeHuman).
+		Where("users.deleted_at IS NULL AND accounts.deleted_at IS NULL AND accounts.blocked_at IS NULL").
+		Where("octet_length(credential_ciphertext) > 0 AND credential_expires_at > statement_timestamp()").
+		Where("(attempt_expires_at > statement_timestamp() AND cursor_connections.updated_at > statement_timestamp() - (? * interval '1 second')) IS NOT TRUE", cursorHeartbeatTimeout.Seconds())
 }
 
 // snapshotCursorChoices freezes native model IDs and parameters before queueing.
