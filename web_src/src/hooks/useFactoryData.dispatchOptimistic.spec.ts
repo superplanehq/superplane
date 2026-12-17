@@ -85,6 +85,8 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     const checkScores = [{ key: "quality", score: 4, maxScore: 5 }];
     const order = { ...draftOrder(), checkScores };
     const queryClient = seedClient([order]);
+    const backlog = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"]);
+    queryClient.setQueryData(backlog, { pages: [{ orders: [order], hasNextPage: true }], pageParams: [undefined] });
     const open = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"]);
     queryClient.setQueryData(open, { pages: [{ orders: [], hasNextPage: false }], pageParams: [undefined] });
     const { result } = renderHook(() => useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID), {
@@ -106,6 +108,8 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     const board = buildLinePhaseBoard(LINE, orders);
 
     expect(board[0]?.runs.map((run) => run.workOrderId)).toContain("wo-1");
+    expect(queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(backlog)?.pages[0]?.orders).toEqual([]);
+    expect(queryClient.getQueryState(backlog)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(open)?.pages[0]?.orders[0]?.checkScores).toEqual(
       checkScores,
     );

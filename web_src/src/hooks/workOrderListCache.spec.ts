@@ -151,6 +151,41 @@ it("recounts when a duplicate archive gains count relevance during a repair", as
   expect((await refetch).pages[0]?.totalCount).toBe(1);
 });
 
+it.each([false, true])("bounds archive recounts with membership changes=%s", async (movesCards) => {
+  const client = new QueryClient();
+  const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
+  const initial = {
+    pageParams: [undefined],
+    pages: [{ orders: [{ id: "first" }, { id: "second" }, { id: "third" }], hasNextPage: true, totalCount: 4 }],
+  };
+  client.setQueryData(key, initial);
+  const query = client.getQueryCache().find({ queryKey: key })!;
+  query.setState({ fetchStatus: "fetching" });
+  let requests = 0;
+  const refetch = reconcileWorkOrderPageFetch(
+    () => initial,
+    query,
+    new AbortController().signal,
+    async () => {
+      if (++requests === 1) {
+        applyWorkOrderToListCaches(client, "org", "factory", "first", { state: "STATE_OPEN", title: "Edited title" });
+        applyWorkOrderToListCaches(client, "org", "factory", "other", { state: "STATE_DRAFT" });
+      }
+      const moved = ["second", "third"][requests - 1];
+      if (movesCards && moved) {
+        applyWorkOrderToListCaches(client, "org", "factory", moved, { state: "STATE_DRAFT" });
+      }
+      return { ...initial.pages[0]!, totalCount: requests === 1 ? 3 : 2 };
+    },
+  );
+  removeWorkOrderFromListCaches(client, "org", "factory", "unloaded");
+  const result = await refetch;
+  expect(result.pages[0]?.orders[0]).toMatchObject({ title: "Edited title" });
+  expect(result.pages[0]?.orders.map(({ id }) => id)).toEqual(movesCards ? ["first"] : ["first", "second", "third"]);
+  expect(result.pages[0]?.totalCount).toBe(movesCards ? 2 : 3);
+  expect(requests).toBe(movesCards ? 2 : 1);
+});
+
 it("refreshes from the start when replay removes the only fetched row", async () => {
   const client = new QueryClient();
   const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);

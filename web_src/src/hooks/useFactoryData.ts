@@ -69,12 +69,14 @@ import {
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
 import {
+  applyOptimisticWorkOrderToListCaches,
   applyWorkOrderToListCaches,
   cachedWorkOrderFromLists,
   pageKeysWithUnknownWorkOrderMembership,
   reconcileWorkOrderPageFetch,
   updateWorkOrderListsAfterArchive,
 } from "./workOrderListCache";
+import { isNewerTimestamp } from "./workOrderListSummary";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
 import {
@@ -751,7 +753,10 @@ export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: s
       // refetch would resort the backlog and jump the card. Patch in place
       // instead and keep the column order the user was looking at.
       applyWorkOrderToListCaches(queryClient, organizationId, factoryId, variables.orderId, order);
-      queryClient.setQueryData(workOrderDetailKey(organizationId, factoryId, variables.orderId), order);
+      queryClient.setQueryData<FactoriesWorkOrder | null>(
+        workOrderDetailKey(organizationId, factoryId, variables.orderId),
+        (current) => (current === null || isNewerTimestamp(current?.updatedAt, order.updatedAt) ? current : order),
+      );
       void queryClient.invalidateQueries({
         queryKey: workOrderEventsKey(organizationId, factoryId, variables.orderId),
       });
@@ -828,7 +833,7 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
       // Dispatch still succeeds — the card just waits for the invalidated
       // list below to move it, same as before this change.
       if (line && current) {
-        applyWorkOrderToListCaches(
+        applyOptimisticWorkOrderToListCaches(
           queryClient,
           organizationId,
           factoryId,

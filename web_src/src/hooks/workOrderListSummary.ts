@@ -1,5 +1,6 @@
 import type { FactoriesWorkOrder, FactoriesWorkOrderSummary } from "@/api-client";
 import type { WorkOrdersPage } from "@/pages/factories/lib/workOrderListPagination";
+import type { InfiniteData } from "@tanstack/react-query";
 
 const SUMMARY_FIELDS = [
   "id",
@@ -50,4 +51,31 @@ export function boardOrderIsNewer(data: { pages: WorkOrdersPage[] } | undefined,
   return data?.pages.some((page) =>
     page.orders.some((order) => order.id === orderId && isNewerTimestamp(order.updatedAt, updatedAt)),
   );
+}
+
+export function newerSnapshot(
+  current: FactoriesWorkOrderSummary | undefined,
+  candidate: FactoriesWorkOrderSummary | undefined,
+): FactoriesWorkOrderSummary | undefined {
+  return candidate && (!current || isNewerTimestamp(candidate.updatedAt, current.updatedAt)) ? candidate : current;
+}
+
+export function preserveNewerRows<T>(
+  data: InfiniteData<WorkOrdersPage, T>,
+  current: InfiniteData<WorkOrdersPage> | undefined,
+): InfiniteData<WorkOrdersPage, T> {
+  if (!current) return data;
+  const live = new Map<string, FactoriesWorkOrderSummary>();
+  for (const page of current.pages) {
+    for (const row of page.orders) {
+      if (row.id) live.set(row.id, newerSnapshot(row, live.get(row.id)) ?? row);
+    }
+  }
+  return {
+    ...data,
+    pages: data.pages.map((page) => ({
+      ...page,
+      orders: page.orders.map((row) => (row.id ? (newerSnapshot(row, live.get(row.id)) ?? row) : row)),
+    })),
+  };
 }

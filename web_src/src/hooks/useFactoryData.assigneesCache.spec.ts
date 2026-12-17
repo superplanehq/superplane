@@ -104,4 +104,27 @@ describe("useUpdateWorkOrderAssignees list cache", () => {
       true,
     );
   });
+
+  it("uses the newer detail to reconcile a board with an older assignee", async () => {
+    const client = new QueryClient();
+    const alice = factoryWorkOrdersPageKey(ORGANIZATION_ID, FACTORY_ID, BOARD_BACKLOG_STATES, { userId: "alice" });
+    const detail = factoryQueryKeys.workOrderDetail(ORGANIZATION_ID, FACTORY_ID, "task");
+    const older = summary("task", "2026-01-01T00:00:00Z", [{ id: "alice" }]);
+    const newer = summary("task", "2026-01-03T00:00:00Z", [{ id: "bob" }]);
+    client.setQueryData(alice, { pages: [{ orders: [older], hasNextPage: false }], pageParams: [undefined] });
+    client.setQueryData(detail, newer);
+    factoriesUpdateWorkOrderAssignees.mockResolvedValue({
+      data: { order: { ...older, updatedAt: "2026-01-02T00:00:00Z" } },
+    });
+    const { result } = renderHook(() => useUpdateWorkOrderAssignees(ORGANIZATION_ID, FACTORY_ID), {
+      wrapper: createWrapper(client),
+    });
+
+    await act(async () => {
+      await result.current.mutateAsync({ orderId: "task", assigneeIds: ["alice"] });
+    });
+
+    expect(client.getQueryData<InfiniteData<WorkOrdersPage>>(alice)?.pages[0]?.orders).toEqual([]);
+    expect(client.getQueryData(detail)).toEqual(newer);
+  });
 });
