@@ -194,6 +194,7 @@ func TestBuildAgentTaskAppliesStepWorkingDirectory(t *testing.T) {
 	assert.Equal(t, LLMUsageScript, requireBrokerFile(t, files, "llm_usage.js").Content)
 	assert.Equal(t, TurnTelemetryScript, requireBrokerFile(t, files, "turn_telemetry.js").Content)
 	assert.Equal(t, ActivityStreamScript, requireBrokerFile(t, files, "activity_stream.js").Content)
+	assert.Equal(t, TaskChatFinalReplyScript, requireBrokerFile(t, files, "task_chat_final_reply.js").Content)
 }
 
 func TestBuildAgentTaskDeliversBrowserGuidanceWithoutVisualEvidence(t *testing.T) {

@@ -130,7 +130,7 @@ func attachPlanningSessionFiles(task OpenRouterTask, environment []runner.TaskEn
 // Line apps never attach a planning token, so they keep the default step list
 // and finish.
 func applyPlanningFollowUp(task OpenRouterTask, environment []runner.TaskEnvironmentVariable, spec RunOpenRouterSpec) OpenRouterTask {
-	if !runner.HasPlanningSessionToken(environment) {
+	if !runner.HasConversationWait(environment) {
 		return task
 	}
 	task.Files = runner.AppendAttachmentSetupFiles(runner.AppendAttachmentLimitFile(append(task.Files, runner.FollowUpLoopFile())))
