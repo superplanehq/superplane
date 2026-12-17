@@ -68,7 +68,7 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	support.SetHostedDefaultModel(t, "")
 	owner := support.CreateUser(t, r, orgID)
 	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
 	original := *app.LiveVersionID
@@ -133,9 +133,9 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	require.Equal(t, []string{"chosen"}, step.RequestedModels)
 	require.Equal(t, []string{"High"}, step.RequestedCursorVariants)
 	require.Empty(t, response.Order.LineDispatches[0].StepExecutions[0].ExecutedModels)
-	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, change(uuid.Nil, "hosted"))
-	require.Error(t, change(owner.ID, "cursor-subscription"))
+	require.ErrorIs(t, change(owner.ID, "cursor-subscription"), models.ErrCursorFeatureDisabled)
 	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
 	require.NoError(t, err)
 	require.Equal(t, []string{"chosen"}, history.Order.LineDispatches[0].Steps[0].RequestedModels)

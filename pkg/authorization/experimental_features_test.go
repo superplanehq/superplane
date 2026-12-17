@@ -165,7 +165,7 @@ func TestModelSourceRouteAllowsHostedRecoveryWithoutBYOK(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestCursorUsageRequiresWorkspaceReadAccessAndCursor(t *testing.T) {
+func TestCursorUsageRequiresWorkspaceReadAccess(t *testing.T) {
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
 	t.Cleanup(clearOrganizationPermissionCacheForTest)
 	org, err := models.CreateOrganization("cursor-usage-"+uuid.NewString()[:8], "")
@@ -178,8 +178,6 @@ func TestCursorUsageRequiresWorkspaceReadAccessAndCursor(t *testing.T) {
 		_, err := NewGatewayAuthorizer(checker).AuthorizeHTTP(t.Context(), request, route, nil)
 		return err
 	}
-	require.Equal(t, codes.PermissionDenied, status.Code(authorize(true)))
-	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureCursor))
 	require.Equal(t, codes.NotFound, status.Code(authorize(false)))
 	require.NoError(t, authorize(true))
 }

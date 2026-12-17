@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/cursor"
-	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -53,7 +52,7 @@ func SelectableCursorModels(tx *gorm.DB, orgID uuid.UUID, factory *Factory, call
 			return out, err
 		}
 	}
-	enabled, err := OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureCursor)
+	enabled, err := CursorSubscriptionAvailable(tx, orgID)
 	if err != nil || !enabled {
 		return out, err
 	}
@@ -183,7 +182,7 @@ func (selection CursorModelSelection) resolve(requested string) (string, error) 
 
 // ListEligibleCursorModels supplies the shared policy union, with no provider or credential access.
 func ListEligibleCursorModels(tx *gorm.DB, orgID uuid.UUID) ([]string, map[string]string, error) {
-	enabled, err := OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureCursor)
+	enabled, err := CursorSubscriptionAvailable(tx, orgID)
 	if err != nil || !enabled {
 		return nil, nil, err
 	}

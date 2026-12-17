@@ -21,8 +21,7 @@ type Feature struct {
 // for a organization until the feature is generally available.
 const FeatureFactories = "factories"
 
-// FeatureCursor admits personal sign-in, workspace switches into Cursor, and
-// new Cursor runs. Status, cleanup, and switch-away remain available when off.
+// FeatureCursor enables Grok Build subscriptions when the installation has a hosted default. Status, cleanup, and switch-away remain available when off.
 const FeatureCursor = "cursor"
 
 // FeatureClaudeCodeBYOS allows members to use a personal Claude subscription for workspace tasks.

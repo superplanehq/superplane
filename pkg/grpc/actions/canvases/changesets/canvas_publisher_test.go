@@ -255,6 +255,7 @@ func TestCanvasPublisherAllowsUnrelatedEditsAfterCursorRollback(t *testing.T) {
 	}, nil)
 	canvas.FactoryID = &factory.ID
 	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 
 	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)

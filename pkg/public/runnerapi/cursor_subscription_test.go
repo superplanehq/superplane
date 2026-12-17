@@ -378,6 +378,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		server.Handler().ServeHTTP(out, proxy)
 		require.Equal(t, http.StatusNoContent, out.Code)
 	})
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureCursor))
 	deny(notAdmitted.ID, queuedToken, http.StatusForbidden)
 	require.ErrorIs(t, queued.Reserve(db, queuedRunner.ID), models.ErrCursorFeatureDisabled)
