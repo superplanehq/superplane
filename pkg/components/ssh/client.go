@@ -21,7 +21,15 @@ const AuthMethodSSHKey = "ssh_key"
 const AuthMethodPassword = "password"
 
 var errSSHConnection = errors.New("SSH connection failed")
-var errHostKeyMismatch = errors.New("SSH host key fingerprint does not match")
+
+type hostKeyMismatchError struct {
+	keyType     string
+	fingerprint string
+}
+
+func (e *hostKeyMismatchError) Error() string {
+	return fmt.Sprintf("SSH host key fingerprint does not match (unverified host key: %s %s)", e.keyType, e.fingerprint)
+}
 
 func validateHostKeyFingerprint(fingerprint string) error {
 	const prefix = "SHA256:"
@@ -145,8 +153,9 @@ func (c *Client) Connect() (*ssh.Client, error) {
 }
 
 func (c *Client) verifyHostKey(_ string, _ net.Addr, key ssh.PublicKey) error {
-	if ssh.FingerprintSHA256(key) != c.hostKeyFingerprint {
-		return errHostKeyMismatch
+	fingerprint := ssh.FingerprintSHA256(key)
+	if fingerprint != c.hostKeyFingerprint {
+		return &hostKeyMismatchError{keyType: key.Type(), fingerprint: fingerprint}
 	}
 	return nil
 }

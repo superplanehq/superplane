@@ -143,9 +143,11 @@ Choose **SSH key** or **Password**, then select the organization Secret and the 
 
 ## Verify the server identity
 
-Get the host key fingerprint from your server administrator through a trusted channel. If you administer the server, use ` + "`ssh-keygen -E sha256 -lf`" + ` on the active SSH host public key from a trusted console. Copy the complete ` + "`SHA256:`" + ` value into **Host key fingerprint** and save the node.
+Use the fingerprint of the host key that SuperPlane negotiates with the server. If the server offers several host keys, a valid fingerprint for a different key does not match.
 
-SuperPlane checks the fingerprint before login for both password and SSH key authentication. If the fingerprint does not match, the run fails without a retry. Verify the fingerprint with the server administrator before you update the node.
+Get the fingerprint from your server administrator through a trusted channel. If you administer the server, run ` + "`ssh-keygen -E sha256 -lf /path/to/host_key.pub`" + ` on the active host public key from a trusted server console. Copy the complete ` + "`SHA256:`" + ` value into **Host key fingerprint** and save the node.
+
+SuperPlane checks the fingerprint before login for both password and SSH key authentication. If the fingerprint does not match, the run fails without a retry. The error shows the type and fingerprint of the unverified host key that SuperPlane received. Compare both values with the server's active host public keys through a trusted source. Update the node only after you confirm that the key belongs to the intended server.
 
 After an upgrade, existing runs and pending retries without a fingerprint fail before connecting. After an upgrade or host key rotation, confirm the current fingerprint, save it on the node, and start a new run. Pending retries keep the original run's settings.
 
@@ -615,8 +617,8 @@ func (c *SSHCommand) executeSSH(ctx ExecuteSSHContext) error {
 		return err
 	}
 	result, err := client.ExecuteScript(command, stdin, time.Duration(ctx.execMetadata.Timeout)*time.Second)
-	if errors.Is(err, errHostKeyMismatch) {
-		return ctx.stateCtx.Fail("error", errHostKeyMismatch.Error()+". Verify it with the server administrator before you update the node and start a new run.")
+	if mismatch, ok := errors.AsType[*hostKeyMismatchError](err); ok {
+		return ctx.stateCtx.Fail("error", mismatch.Error()+". Verify the host key with the server administrator before you update the node and start a new run.")
 	}
 	if errors.Is(err, core.ErrDestinationPolicy) {
 		return ctx.stateCtx.Fail("error", err.Error())

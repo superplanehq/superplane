@@ -249,6 +249,7 @@ func TestSSHCommandVerifiesServerBeforeAuthentication(t *testing.T) {
 				require.False(t, authenticated)
 				require.Empty(t, state.channel)
 				require.Contains(t, state.failure, "does not match")
+				require.Contains(t, state.failure, "unverified host key: ssh-ed25519 "+fingerprint)
 				require.Contains(t, state.failure, "server administrator")
 				return
 			}
