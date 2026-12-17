@@ -9,9 +9,12 @@ DEV_SETUP_DBS="superplane_dev superplane_test" make dev.setup
 make dev.server
 ```
 
-Open [SuperPlane](http://localhost:8000). Use a test organization with the
-`cursor` feature enabled, two members, two workspaces and a test repository.
-Live prompts use the selected member's Grok Build account.
+Open [SuperPlane](http://localhost:8000). Use a test organization with two
+members, two workspaces and a test repository. If the installation has a
+hosted default model, enable the `cursor` feature for the organization and
+select Grok Build in workspace settings. Workspace onboarding offers
+subscriptions when the installation has no hosted default model. Live
+prompts use the selected member's Grok Build account.
 
 ## Connect and activate
 
@@ -76,9 +79,10 @@ Live prompts use the selected member's Grok Build account.
    saved owner. The standalone pull request and webhook automations must use
    the confirmed workspace owner. Remove the owner before the runner claims
    the work and confirm that it cannot obtain a grant.
-2. Disable the organization feature while one task is queued and another
-   has a runner grant. The queued task must receive no grant. The admitted
-   task can finish while the original owner and connection remain valid.
+2. On an installation with a hosted default model, disable the organization
+   feature while one task is queued and another has a runner grant.
+   The queued task must receive no grant. The admitted task can finish while
+   the original owner and connection remain valid.
 3. Check that sign-in and activation are unavailable. Disconnect the account,
    switch back to the previous model source and inspect the earlier attempts.
 

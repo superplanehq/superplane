@@ -205,11 +205,6 @@ function AgentConnectionChoices({
             providerKeysOffered={providerKeysOffered}
             onSelectModelSource={modelSource.onSelect}
           />
-          {cursorChoice && (
-            <fieldset className="mt-3 grid min-w-0 gap-2" disabled={saving || loading}>
-              {cursorChoice}
-            </fieldset>
-          )}
         </FirstRunPanel>
       ) : null}
       {showProviders ? (

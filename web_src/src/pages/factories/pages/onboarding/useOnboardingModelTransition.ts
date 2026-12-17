@@ -14,12 +14,10 @@ export function useOnboardingModelTransition(
 ) {
   const access = useBYOKAccess(organizationId);
   const cursorSelected = model.agentCredentialChoice === "cursor-subscription";
-  const cursorOffered = cursorSelected || Boolean(model.subscription?.cursor);
   const cardStep = useOnboardingCardStep(organizationId);
   const [ticketsSaved, setTicketsSaved] = useState(false);
   const [pending, setPending] = useState(false);
-  // The BYOK check reads the same organization flags as Grok Build.
-  const checkingModelAccess = !cursorOffered && access.isLoading;
+  const checkingModelAccess = access.isLoading;
   // The step count stays stable after the card step was shown, even once the
   // plan is active and the step is no longer required.
   const [cardStepShown, setCardStepShown] = useState(false);
@@ -34,7 +32,7 @@ export function useOnboardingModelTransition(
   const openAgentOrContinue = useCallback(async () => {
     if (!cardStep.ready) return;
     try {
-      if (cursorOffered || (await access.verify())) {
+      if (await access.verify()) {
         navigation.goToScreen("agent");
         return;
       }
@@ -42,7 +40,7 @@ export function useOnboardingModelTransition(
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "SuperPlane could not verify model access. Try again.");
     }
-  }, [access, cursorOffered, navigation, openCreditsOrFinish, cardStep.ready]);
+  }, [access, navigation, openCreditsOrFinish, cardStep.ready]);
   useEffect(() => {
     if (!ticketsSaved || model.saving || !cardStep.ready || checkingModelAccess) return;
     setTicketsSaved(false);
@@ -67,7 +65,7 @@ export function useOnboardingModelTransition(
     hasStartingCreditStep,
     openAgentOrContinue,
   ]);
-  const agentOffered = access.allowed || cursorOffered || checkingModelAccess;
+  const agentOffered = access.allowed || checkingModelAccess;
   const screen = screenWithOnboardingAccess(navigation.screen, cardStep, agentOffered, hasStartingCreditStep);
   const checkingCursorOwner = cursorSelected && model.agentLoading === true;
   const completingSetup = screen === "complete" || screen === "card" || isStartingCreditScreen(screen);

@@ -7,6 +7,7 @@ import {
   meStartCursorConnection,
   meRefreshCursorModels,
   organizationsListSelectableLlmModels,
+  organizationsDescribeOrganizationWorkspaceUsage,
   factoriesListFactoryCursorUsage,
   factoriesListFactoryOwnerEligibility,
   type FactoriesListFactoryLlmModelsResponse,
@@ -107,15 +108,17 @@ export function cursorSourceCases(
     expect(switchSource).not.toHaveBeenCalled();
   });
 
-  it("previews affected automations and uses the selected member for the Grok Build switch", async () => {
-    enableCursor();
+  it("switches to Grok Build without opt-in when there is no hosted default", async () => {
+    vi.mocked(organizationsDescribeOrganizationWorkspaceUsage).mockResolvedValue({
+      data: { selfHosted: true },
+    } as never);
     vi.mocked(factoriesListFactoryOwnerEligibility).mockResolvedValue({
       data: { members: [{ userId: "other", eligible: true }], affectedAutomations: ["Fix failing tests"] },
     } as never);
     renderPage("AGENT_HARNESS_SUPERPLANE");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Change model source" }));
-    await user.click(screen.getByRole("button", { name: "Select Grok Build subscriptions" }));
+    await user.click(await screen.findByRole("button", { name: "Select Grok Build subscriptions" }));
     expect(await screen.findByText("Fix failing tests")).toBeVisible();
     expect(screen.getByRole("button", { name: "Switch to Grok Build" })).toBeDisabled();
     await user.click(screen.getByRole("combobox", { name: "Default task owner (required)" }));
