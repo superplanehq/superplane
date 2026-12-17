@@ -207,6 +207,7 @@ export async function provisionWorkspace(args: {
     issuesSource: apiIssuesSource(args.issuesChoice),
     agentHarness: args.agentPlan.harness,
     codexSubscription: args.agentPlan.credentialsSource === "subscription",
+    ...(args.agentPlan.defaultOwnerId ? { defaultOwnerId: args.agentPlan.defaultOwnerId } : {}),
   });
   const updated = await args.updateOnboarding({ defaultBranch });
   const provisionBranch = branchFromOnboardingUpdate(updated) || defaultBranch;
@@ -315,6 +316,8 @@ async function verifyOnboardingPlan(
   savedPlan: OnboardingAgentPlan | undefined,
 ) {
   try {
+    // The Cursor organization flag applies independently of hosted model availability.
+    if (savedPlan?.component === "runnerCursor") return { plan: savedPlan, bypassAnalysis: false };
     if (savedPlan?.credentialsSource === "subscription") {
       const hosted = await usage.refetch();
       if (hosted.error || !hosted.data || hasHostedDefaultModel(hosted.data)) {

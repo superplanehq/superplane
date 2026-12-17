@@ -120,7 +120,7 @@ function DesignTokensGallery() {
       <header>
         <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-foreground">Factories design tokens</h1>
         <p className="mt-1 text-[13px] text-muted-foreground">
-          v3 Cursor-inspired palette, radius, and typography scale as consumed by /factories.
+          Factories use this v3 palette, radius, and typography scale.
         </p>
       </header>
 

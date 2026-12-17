@@ -190,7 +190,7 @@ func validCursorRequest(r *http.Request, path string, body []byte) bool {
 		return kind == "application/connect+proto" && len(body) == 43
 	case cursor.Bidi:
 		return kind == "application/proto"
-	case cursor.Config:
+	case cursor.Config, cursor.TeamRepos:
 		return kind == "application/proto" && len(body) == 0
 	case cursor.Team:
 		return kind == "application/proto" && bytes.Equal(body, []byte{16, 1})

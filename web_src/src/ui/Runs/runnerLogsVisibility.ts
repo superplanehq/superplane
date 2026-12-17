@@ -1,16 +1,8 @@
 import type { CanvasesCanvasNodeExecution } from "@/api-client";
+import { AGENT_HARNESS_COMPONENTS } from "@/lib/agentRunnerSteps";
 import type { RunInspectorNodeSection } from "./types";
 
-const RUNNER_COMPONENTS = new Set([
-  "runner",
-  "runnerBash",
-  "runnerJS",
-  "runnerPython",
-  "runnerSuperPlane",
-  "runnerClaudeCode",
-  "runnerCodex",
-  "runnerOpenRouter",
-]);
+const RUNNER_COMPONENTS = new Set(["runner", "runnerBash", "runnerJS", "runnerPython", ...AGENT_HARNESS_COMPONENTS]);
 const BROKER_TASK_ID_METADATA_KEY = "runner_broker_task_id";
 
 export function shouldShowRunnerLogs(section: RunInspectorNodeSection): boolean {

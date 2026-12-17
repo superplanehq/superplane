@@ -217,6 +217,14 @@ func (l *CursorLogins) status(c *models.CursorConnection, enabled bool) *pb.Curs
 	if c.CredentialExpiresAt != nil {
 		result.CredentialExpiresAt = timestamppb.New(*c.CredentialExpiresAt)
 	}
+	if enabled && c.HasCurrentPlanUsage(now) {
+		result.Usage = &pb.DescribeCursorUsageResponse{
+			PlanUsedPercent:        c.PlanUsedPercent,
+			GrokModelsUsedPercent:  c.GrokModelsUsedPercent,
+			OtherModelsUsedPercent: c.OtherModelsUsedPercent,
+			PlanPeriodEnd:          timestamppb.New(*c.PlanPeriodEnd),
+		}
+	}
 	return result
 }
 
