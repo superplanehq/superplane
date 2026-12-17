@@ -37,12 +37,18 @@ func loadFirstApplyConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 	if err != nil || integration == nil || integration.State != models.IntegrationStateReady || integration.AppName != config.EffectiveVCSProvider() {
 		return nil, unsupportedConfigurationTarget("Reconnect the workspace repository before you apply its configuration.")
 	}
-	config.AgentHarness, config.AgentIntegrationID, err = initialConfigurationAgentSettings(tx, factory)
-	if err != nil {
-		return nil, err
+	// Older CLI workspaces did not record a model source at creation.
+	if config.AgentHarness == "" {
+		config.AgentHarness, config.AgentIntegrationID, err = initialConfigurationAgentSettings(tx, factory)
+		if err != nil {
+			return nil, err
+		}
+		factory.OnboardingConfig = datatypes.NewJSONType(config)
 	}
-	// Plan and apply validate with the same prospective settings. Only apply saves them.
-	factory.OnboardingConfig = datatypes.NewJSONType(config)
+	// The normal agent lookup falls back to other keys if the saved one is gone.
+	if config.AgentIntegrationID != "" && intakeAgentFromSetup(tx, factory, config.AgentIntegrationID) == nil {
+		return nil, unsupportedConfigurationTarget("The model source saved for this workspace is no longer available. A replacement key has a new ID, so select the replacement under Model source in the workspace settings, then run the plan again.")
+	}
 	target := &factoryConfigurationTarget{factory: factory, line: line, reads: reads}
 	if err := loadFactoryConfigurationRepositories(tx, target); err != nil {
 		return nil, err

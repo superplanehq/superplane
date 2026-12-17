@@ -8,10 +8,11 @@ import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../../__fixtures__/factoryPageResponses";
 import {
   CONNECTED_SETUP_INTEGRATIONS,
+  CONNECT_AGENT,
+  HOSTED_AND_KEYS,
   factoriesFixtureWithSetupAnswers,
   SETUP_ANSWERS,
 } from "../../__fixtures__/setupStoryFixtures";
-import { FEATURE_ORGANIZATION_BYOK } from "@/lib/experimentalFeatures";
 import { HOSTED_DEFAULT_USAGE_REPORT, NO_GRANT_USAGE_REPORT } from "../../__fixtures__/usageReportFixtures";
 import { OnboardingPage } from "./OnboardingPage";
 
@@ -28,6 +29,9 @@ beforeEach(() => {
   client.setConfig({
     baseUrl: "http://localhost",
     fetch: async (request) => {
+      if (request instanceof Request && request.url.endsWith("/workspace-setups/model-sources") && connectionResponse) {
+        return Response.json({ showConnectAgent: true, ready: [{ id: "subscription" }] });
+      }
       if (
         request instanceof Request &&
         request.method === "GET" &&
@@ -55,7 +59,11 @@ it("finishes with a provider key and model without a hosted default or BYOK flag
   fixture.intakesByFactoryId = { [PRIMARY_FACTORY_ID]: [] };
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: false } };
   fixture.byokConnectedProviders = ["anthropic"];
-  fixture.codexConnection = { eligible: true, status: "ready", availableModels: ["subscription-model"] };
+  fixture.workspaceModelSources = {
+    showConnectAgent: true,
+    ready: [{ id: "subscription" }, { id: "anthropic" }],
+    connectable: [{ id: "openai" }, { id: "openrouter" }],
+  };
   localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "own-key");
   fixture.factories = fixture.factories.map((factory) =>
     factory.id === PRIMARY_FACTORY_ID
@@ -136,6 +144,7 @@ it.each(["missing", "not-ready"])(
     });
     fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: false } };
     fixture.byokConnectedProviders = ["anthropic"];
+    fixture.workspaceModelSources = { showConnectAgent: true, ready: [{ id: "anthropic" }] };
     localStorage.setItem(`superplane:onboarding-agent-integration:${PRIMARY_FACTORY_ID}`, "stale-key");
     render(
       <FactoriesHarness
@@ -186,6 +195,7 @@ it("connects a subscription, restores it after navigation, and provisions Codex"
         pageOverrides={{ onboarding: OnboardingPage }}
       />,
     );
+  fixture.workspaceModelSources = CONNECT_AGENT;
   const first = mount("issues");
   await user.click(await screen.findByTestId("first-run-analyze-tickets", {}, { timeout: 8000 }));
   expect(await screen.findByRole("button", { name: "Connect Anthropic" })).toBeInTheDocument();
@@ -234,21 +244,14 @@ it("connects a subscription, restores it after navigation, and provisions Codex"
   );
 }, 20000);
 
-it.each([
-  { status: "pending", eligible: true },
-  { status: "ready", eligible: true, reservationHeld: true, availableModels: ["subscription-model"] },
-  { status: "disconnected", eligible: true },
-  { status: "reconnect_required", eligible: true },
-  { status: "ready", eligible: false, availableModels: ["subscription-model"] },
-  { status: "ready", eligible: true, availableModels: [] },
-])("blocks subscription completion for connection %j even with an API key and credit", async (connection) => {
+it.each([false, true])("requires a connection despite available credit (saved subscription: %s)", async (saved) => {
   const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
     organizationWorkspaceUsage: { ...NO_GRANT_USAGE_REPORT, remainingCreditCents: "5000" },
   });
-  fixture.codexConnection = connection;
+  fixture.workspaceModelSources = CONNECT_AGENT;
   fixture.factories = fixture.factories.map((factory) =>
     factory.id === PRIMARY_FACTORY_ID
-      ? { ...factory, onboarding: { ...factory.onboarding, codexSubscription: true } }
+      ? { ...factory, onboarding: { ...factory.onboarding, codexSubscription: saved } }
       : factory,
   );
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: false } };
@@ -264,7 +267,7 @@ it.each([
   );
   expect(await screen.findByRole("button", { name: /Codex subscription/ }, { timeout: 8000 })).toHaveAttribute(
     "aria-pressed",
-    "true",
+    String(saved),
   );
   expect(screen.getByTestId("first-run-finish-setup")).toBeDisabled();
   expect(installFactory).not.toHaveBeenCalled();
@@ -274,7 +277,8 @@ it.each(["subscription", "factory fallback"])("ignores stale %s on hosted onboar
   const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
     organizationWorkspaceUsage: HOSTED_DEFAULT_USAGE_REPORT,
   });
-  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: true } };
+  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: false } };
+  fixture.workspaceModelSources = HOSTED_AND_KEYS;
   fixture.factories = fixture.factories.map((factory) =>
     factory.id === PRIMARY_FACTORY_ID
       ? { ...factory, onboarding: { ...factory.onboarding, codexSubscription: source === "factory fallback" } }
@@ -287,7 +291,7 @@ it.each(["subscription", "factory fallback"])("ignores stale %s on hosted onboar
     <FactoriesHarness
       mode="app"
       billingEnabled={false}
-      experimentalFeatures={[FEATURE_ORGANIZATION_BYOK]}
+      experimentalFeatures={[]}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
       factoriesFixture={fixture}
       orgIntegrations={CONNECTED_SETUP_INTEGRATIONS}
@@ -311,7 +315,11 @@ it("keeps a saved hosted choice ahead of a stored subscription when subscription
     organizationWorkspaceUsage: NO_GRANT_USAGE_REPORT,
   });
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: false } };
-  fixture.codexConnection = { eligible: true, status: "ready", availableModels: ["subscription-model"] };
+  fixture.workspaceModelSources = {
+    showConnectAgent: true,
+    ready: [{ id: "subscription" }, { id: "anthropic" }],
+    connectable: [{ id: "openai" }, { id: "openrouter" }],
+  };
   fixture.factories = fixture.factories.map((factory) =>
     factory.id === PRIMARY_FACTORY_ID
       ? { ...factory, lines: [], onboarding: { ...factory.onboarding, codexSubscription: true } }
