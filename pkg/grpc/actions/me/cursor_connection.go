@@ -127,13 +127,13 @@ func (l *CursorLogins) Start(ctx context.Context, encryptor crypto.Encryptor) (*
 	if started {
 		if !l.available() || encryptor == nil {
 			l.endLogin(connection)
-			return nil, grpcerrors.FailedPrecondition(nil, "Cursor sign-in is unavailable on this API.")
+			return nil, grpcerrors.FailedPrecondition(nil, "Grok Build sign-in is unavailable on this API.")
 		}
 		select {
 		case cursorLoginSlots <- struct{}{}:
 		default:
 			l.endLogin(connection)
-			return nil, grpcerrors.ResourceExhausted(nil, "Cursor sign-in is busy. Try again later.")
+			return nil, grpcerrors.ResourceExhausted(nil, "Grok Build sign-in is busy. Try again later.")
 		}
 		go func() {
 			ciphertext := l.finishLogin(connection, encryptor)
@@ -224,7 +224,7 @@ func (l *CursorLogins) status(c *models.CursorConnection, enabled bool) *pb.Curs
 func cursorIdentity(ctx context.Context) (uuid.UUID, uuid.UUID, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	if len(md.Get(authentication.TokenScopesMetadataKey)) > 0 || authentication.IsSupportSessionFromMetadata(ctx) {
-		return uuid.Nil, uuid.Nil, grpcerrors.PermissionDenied(nil, "Sign in as yourself to access your Cursor connection.")
+		return uuid.Nil, uuid.Nil, grpcerrors.PermissionDenied(nil, "Sign in as yourself to access your Grok Build connection.")
 	}
 	organizationID, err := currentOrganizationID(ctx)
 	if err != nil {
@@ -236,11 +236,11 @@ func cursorIdentity(ctx context.Context) (uuid.UUID, uuid.UUID, error) {
 
 func cursorConnectionError(err error) error {
 	if errors.Is(err, models.ErrCursorFeatureDisabled) || errors.Is(err, models.ErrCursorMemberIneligible) || errors.Is(err, gorm.ErrRecordNotFound) {
-		return grpcerrors.PermissionDenied(nil, "Cursor requires an active member and organization access.")
+		return grpcerrors.PermissionDenied(nil, "Grok Build requires an active member and organization access.")
 	}
-	return grpcerrors.Internal(errors.New("Cursor connection storage failed"), "Could not access the Cursor connection.")
+	return grpcerrors.Internal(errors.New("Cursor connection storage failed"), "Could not access the Grok Build connection.")
 }
 
 func cursorLoginFailure() error {
-	return grpcerrors.FailedPrecondition(nil, "Could not complete Cursor sign-in. Try again.")
+	return grpcerrors.FailedPrecondition(nil, "Could not complete Grok Build sign-in. Try again.")
 }
