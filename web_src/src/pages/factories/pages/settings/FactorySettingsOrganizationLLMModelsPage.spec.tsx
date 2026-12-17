@@ -16,7 +16,8 @@ import { unmockedSrc } from "@/test/unmockedModule";
 
 import { providerBilling, providerUpgradeCases } from "./organizationLLMModels.upgrade.spec.cases";
 import { renderPage } from "./organizationLLMModels.spec.render";
-import { assignmentSettingsCases } from "./organizationLLMModels.assignment.spec.cases";
+import { cursorPolicyCases, cursorSourceCases } from "./organizationLLMModels.cursor.spec.cases";
+import { assignmentSettingsCases, mockCodexMemberUsage } from "./organizationLLMModels.assignment.spec.cases";
 import { hostedDefault, subscriptionModelSourceSwitchCases } from "./organizationLLMModels.subscription.spec.cases";
 
 const saveModels = vi.fn();
@@ -27,6 +28,8 @@ let keysIncluded = true;
 let canConnect = true;
 let enabledFeatures = ["organization_byok", "claude_code_byos"];
 let featuresLoading = false;
+let organizationReady = true;
+const retryOrganization = vi.fn();
 let codexConnection: FactoriesFactoryCodexConnection | undefined;
 type Model = { id: string; name: string };
 type Policy = { parent: Model[]; selected: Model[]; inheritParent: boolean; configuredModels: Model[] };
@@ -50,7 +53,8 @@ vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => enabledFeatures.includes(id),
-    organizationReady: true,
+    organizationReady,
+    retryOrganization,
     isLoading: featuresLoading,
   }),
 }));
@@ -74,6 +78,11 @@ vi.mock("@/hooks/useLLMModelAllowlists", () => ({
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<Record<string, unknown>>("api-client/index.ts"),
   meDescribeClaudeConnection: vi.fn(),
+  meDescribeCursorConnection: vi.fn(),
+  meCancelCursorConnection: vi.fn(),
+  meStartCursorConnection: vi.fn(),
+  meRefreshCursorModels: vi.fn(),
+  organizationsListSelectableLlmModels: vi.fn(),
   meStartClaudeConnection: vi.fn(),
   factoriesListFactoryClaudeUsage: vi.fn(),
   meDescribeCodexConnection: vi.fn(),
@@ -81,6 +90,7 @@ vi.mock("@/api-client", () => ({
   meCancelCodexConnection: vi.fn(),
   factoriesListFactoryOwnerEligibility: vi.fn(),
   factoriesListFactoryCodexUsage: vi.fn(),
+  factoriesListFactoryCursorUsage: vi.fn(async () => ({ data: { members: [] } })),
   organizationsDescribeOrganizationWorkspaceUsage: vi.fn(),
 }));
 vi.mock("@/contexts/usePermissions", () => ({
@@ -113,6 +123,8 @@ describe("workspace LLM model settings", () => {
     keysIncluded = true;
     canConnect = true;
     featuresLoading = false;
+    organizationReady = true;
+    retryOrganization.mockClear();
     vi.mocked(organizationsDescribeOrganizationWorkspaceUsage)
       .mockReset()
       .mockResolvedValue({ data: hostedDefault } as never);
@@ -146,30 +158,7 @@ describe("workspace LLM model settings", () => {
             },
           }) as never,
       );
-    vi.mocked(factoriesListFactoryCodexUsage)
-      .mockReset()
-      .mockResolvedValue({
-        data: {
-          members: [
-            {
-              userId: "other",
-              displayName: "Other member",
-              email: "other@example.com",
-              observedAt: new Date().toISOString(),
-              limits: [
-                {
-                  limitId: "codex",
-                  primary: {
-                    usedPercent: 25,
-                    windowDurationMins: "300",
-                    resetsAt: new Date(Date.now() + 3600000).toISOString(),
-                  },
-                },
-              ],
-            },
-          ],
-        },
-      } as never);
+    mockCodexMemberUsage();
     saveAssignment.mockReset().mockResolvedValue({});
     saveModels.mockReset().mockResolvedValue({});
     switchSource.mockReset().mockResolvedValue({});
@@ -179,6 +168,23 @@ describe("workspace LLM model settings", () => {
   providerUpgradeCases((rollout) => {
     keysIncluded = false;
     enabledFeatures = rollout ? ["organization_byok"] : [];
+  });
+
+  cursorSourceCases(switchSource, saveAssignment, () => enabledFeatures.push("cursor"));
+  cursorPolicyCases(saveModels, policies, () => enabledFeatures.push("cursor"));
+
+  it("lets an admin retry a failed Grok Build access check before changing the source", async () => {
+    organizationReady = false;
+    renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor" });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Try again" }));
+    expect(retryOrganization).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Change model source" })).not.toBeInTheDocument();
+  });
+
+  it("waits for Grok Build access before marking the source unavailable", () => {
+    featuresLoading = true;
+    renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor" });
+    expect(screen.getByRole("status")).toHaveTextContent(/checking model access/i);
   });
 
   it("shows only the saved source and keeps it selected while a switch is canceled", async () => {

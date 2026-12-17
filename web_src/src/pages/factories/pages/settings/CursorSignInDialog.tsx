@@ -12,6 +12,7 @@ import { LoadingButton } from "@/components/ui/loading-button";
 
 export function CursorSignInDialog({
   open,
+  available,
   loginUrl,
   canceling,
   error,
@@ -19,6 +20,7 @@ export function CursorSignInDialog({
   onCancel,
 }: {
   open: boolean;
+  available: boolean;
   loginUrl?: string;
   canceling: boolean;
   error?: string;
@@ -29,10 +31,9 @@ export function CursorSignInDialog({
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>Sign in to Cursor</DialogTitle>
+          <DialogTitle>Sign in to Grok Build</DialogTitle>
           <DialogDescription>
-            {loginUrl ? "Sign in to Cursor in a new tab. Then return here." : "Wait for the Cursor sign-in link."}{" "}
-            Closing this view does not cancel sign-in.
+            {signInInstructions(available, loginUrl)} Closing this view does not cancel sign-in.
           </DialogDescription>
         </DialogHeader>
         {error ? (
@@ -47,10 +48,10 @@ export function CursorSignInDialog({
           <LoadingButton variant="outline" loading={canceling} onClick={onCancel}>
             Cancel sign-in
           </LoadingButton>
-          {loginUrl ? (
+          {available && loginUrl ? (
             <Button asChild>
               <a href={loginUrl} target="_blank" rel="noopener noreferrer">
-                Open Cursor
+                Open Grok Build
               </a>
             </Button>
           ) : null}
@@ -58,4 +59,10 @@ export function CursorSignInDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+function signInInstructions(available: boolean, loginUrl?: string) {
+  if (!available) return "Grok Build sign-in is unavailable. Cancel this sign-in attempt.";
+  if (!loginUrl) return "Wait for the Grok Build sign-in link.";
+  return "Sign in to Grok Build in a new tab. Then return here.";
 }
