@@ -879,6 +879,9 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	publicRoute.Handle(cliauth.DevicePath, protectOrigin(http.HandlerFunc(s.startCLIDevice))).Methods(http.MethodPost)
 	publicRoute.Handle(cliauth.TokenPath, protectOrigin(http.HandlerFunc(s.pollCLIDevice))).Methods(http.MethodPost)
 	publicRoute.Handle(cliauth.CancelPath, protectOrigin(http.HandlerFunc(s.cancelCLIDevice))).Methods(http.MethodPost)
+	r.Handle(cliauth.OrganizationsPath, protectOrigin(http.HandlerFunc(s.handleCLIWorkspaceSetup))).Methods(http.MethodGet)
+	r.Handle(cliauth.OnboardingPath, protectOrigin(http.HandlerFunc(s.handleCLIWorkspaceSetup))).Methods(http.MethodPost)
+	r.Handle(cliauth.OnboardingPath+"/{id}", protectOrigin(http.HandlerFunc(s.handleCLIWorkspaceSetup))).Methods(http.MethodGet, http.MethodDelete)
 	r.Handle(cliauth.SessionPath, protectOrigin(http.HandlerFunc(s.handleCLISession))).Methods(http.MethodGet, http.MethodDelete)
 
 	publicRoute.Handle("/api/v1/setup-owner", protectOrigin(http.HandlerFunc(s.setupOwner))).Methods("POST")
@@ -941,6 +944,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	accountRoute.Use(protectOrigin)
 	accountRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
 	accountRoute.HandleFunc("/account", s.getAccount).Methods("GET")
+	accountRoute.HandleFunc(cliauth.OnboardingAPIPath+"{id}", s.browserWorkspaceSetup).Methods(http.MethodGet, http.MethodPost)
 	accountRoute.HandleFunc(cliauth.ApprovalAPIPath+"{id}", s.handleCLIDeviceApproval).Methods(http.MethodGet, http.MethodPost)
 	accountRoute.HandleFunc("/account", s.updateAccount).Methods("PATCH")
 	accountRoute.HandleFunc("/account", s.deleteAccount).Methods("DELETE")
@@ -1559,32 +1563,47 @@ func accountOwnsGitHubName(tx *gorm.DB, account *models.Account, owner string) b
 }
 
 func (s *Server) createInitialOrganizationAndWorkspace(tx *gorm.DB, account *models.Account, owner string, attemptID uuid.UUID) (*models.Organization, *models.Factory, error) {
+	organization, err := s.createInitialOrganization(tx, account, owner)
+	if err != nil {
+		return nil, nil, err
+	}
+	workspace, err := models.CreateFactory(tx, organization.ID, "New workspace", "", "")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create initial workspace: %w", err)
+	}
+	if err := workspace.SetInitialOnboardingAttempt(tx, attemptID); err != nil {
+		return nil, nil, fmt.Errorf("set initial workspace onboarding attempt: %w", err)
+	}
+	return organization, workspace, nil
+}
+
+func (s *Server) createInitialOrganization(tx *gorm.DB, account *models.Account, owner string) (*models.Organization, error) {
 	for attempt := 1; attempt <= 100; attempt++ {
 		organizationName := owner
 		if attempt > 1 {
 			suffix, err := randomOrganizationSuffix()
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			organizationName = fmt.Sprintf("%s-%s", owner, suffix)
 		}
 
 		savepoint := fmt.Sprintf("initial_organization_name_%d", attempt)
 		if err := tx.SavePoint(savepoint).Error; err != nil {
-			return nil, nil, fmt.Errorf("create organization savepoint: %w", err)
+			return nil, fmt.Errorf("create organization savepoint: %w", err)
 		}
 
-		organization, workspace, err := s.createInitialOrganizationAttempt(tx, account, organizationName, attemptID)
+		organization, err := s.createInitialOrganizationAttempt(tx, account, organizationName)
 		if errors.Is(err, models.ErrNameAlreadyUsed) || errors.Is(err, models.ErrSlugAlreadyUsed) {
 			if rollbackErr := tx.RollbackTo(savepoint).Error; rollbackErr != nil {
-				return nil, nil, fmt.Errorf("rollback organization name: %w", rollbackErr)
+				return nil, fmt.Errorf("rollback organization name: %w", rollbackErr)
 			}
 			continue
 		}
-		return organization, workspace, err
+		return organization, err
 	}
 
-	return nil, nil, fmt.Errorf("could not find an available organization name for %q", owner)
+	return nil, fmt.Errorf("could not find an available organization name for %q", owner)
 }
 
 const organizationSuffixAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -1602,31 +1621,24 @@ func randomOrganizationSuffix() (string, error) {
 	return string(suffix), nil
 }
 
-func (s *Server) createInitialOrganizationAttempt(tx *gorm.DB, account *models.Account, organizationName string, attemptID uuid.UUID) (*models.Organization, *models.Factory, error) {
+func (s *Server) createInitialOrganizationAttempt(tx *gorm.DB, account *models.Account, organizationName string) (*models.Organization, error) {
 	organization, err := models.CreateOrganizationInTransaction(tx, organizationName, "")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	user, err := models.CreateUserInTransaction(tx, organization.ID, account.ID, account.Email, account.Name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create organization owner: %w", err)
+		return nil, fmt.Errorf("create organization owner: %w", err)
 	}
 	if err := s.authService.SetupOrganization(tx, organization.ID.String(), user.ID.String()); err != nil {
-		return nil, nil, fmt.Errorf("set up organization roles: %w", err)
+		return nil, fmt.Errorf("set up organization roles: %w", err)
 	}
 	if err := models.SetOrganizationCreatedByAccount(tx, organization.ID, account.ID); err != nil {
-		return nil, nil, fmt.Errorf("set organization creator: %w", err)
+		return nil, fmt.Errorf("set organization creator: %w", err)
 	}
 
-	workspace, err := models.CreateFactory(tx, organization.ID, "New workspace", "", "")
-	if err != nil {
-		return nil, nil, fmt.Errorf("create initial workspace: %w", err)
-	}
-	if err := workspace.SetInitialOnboardingAttempt(tx, attemptID); err != nil {
-		return nil, nil, fmt.Errorf("set initial workspace onboarding attempt: %w", err)
-	}
-	return organization, workspace, nil
+	return organization, nil
 }
 
 type AccountSupportSession struct {
