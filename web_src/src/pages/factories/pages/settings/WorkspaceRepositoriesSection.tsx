@@ -504,16 +504,19 @@ export function RepositoryChoice({
   }
   return (
     <div className="flex flex-col gap-6">
-      <RepositoryPicker
-        host={host}
-        repos={catalog}
-        selectedRepo={null}
-        onSelect={onSelect}
-        disabled={disabled}
-        listClassName="max-h-96 min-h-72"
-      />
+      {error ? (
+        <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p>
+      ) : (
+        <RepositoryPicker
+          host={host}
+          repos={catalog}
+          selectedRepo={null}
+          onSelect={onSelect}
+          disabled={disabled}
+          listClassName="max-h-96 min-h-72"
+        />
+      )}
       <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
-      {error ? <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p> : null}
     </div>
   );
 }

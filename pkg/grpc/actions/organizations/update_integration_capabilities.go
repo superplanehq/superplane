@@ -243,13 +243,7 @@ func handleRequestingCapabilties(tx *gorm.DB, registry *registry.Registry, integ
 	//
 	// It it does, we need to initiate a new setup flow.
 	//
-	newState := models.SetupState{
-		CurrentStep:   nextStep,
-		PreviousSteps: []core.SetupStep{},
-	}
-
-	nextSetupState := datatypes.NewJSONType(newState)
-	integration.SetupState = &nextSetupState
+	integration.SetSetupStep(nextStep, nil)
 	integration.Capabilities = capabilityCtx.States()
 	return nil
 }

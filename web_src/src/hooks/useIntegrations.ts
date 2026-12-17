@@ -269,15 +269,22 @@ export const useNextIntegrationSetupStep = (organizationId: string) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (data: { integrationId: string; inputs?: Record<string, unknown>; capabilities?: string[] }) => {
+    mutationFn: async (data: {
+      integrationId: string;
+      expectedStepRevision: string;
+      inputs?: Record<string, unknown>;
+      capabilities?: string[];
+    }) => {
       return await organizationsNextIntegrationSetupStep(
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId, integrationId: data.integrationId },
           body: {
+            expectedStepRevision: data.expectedStepRevision,
             inputs: data.inputs,
             capabilities: data.capabilities,
           },
+          throwOnError: true,
         }),
       );
     },

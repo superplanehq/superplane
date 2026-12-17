@@ -17,7 +17,7 @@ const described = vi.hoisted(
       data: null as {
         status?: {
           state?: string;
-          setupState?: { currentStep?: { name?: string; redirectPrompt?: { url?: string } } };
+          setupState?: { revision?: string; currentStep?: { name?: string; redirectPrompt?: { url?: string } } };
         };
       } | null,
     }) satisfies { data: unknown },
@@ -109,6 +109,9 @@ describe("useFirstRunGitHubEnterprise", () => {
 
   it("opens GitHub from the organization step without leaving onboarding", async () => {
     const user = userEvent.setup();
+    described.data = {
+      status: { setupState: { revision: "owner-step-revision", currentStep: { name: "selectOwner" } } },
+    };
     nextStepMutate.mockResolvedValue({
       data: { integration: { status: { setupState: { currentStep: CREATE_APP_STEP } } } },
     });
@@ -118,6 +121,7 @@ describe("useFirstRunGitHubEnterprise", () => {
 
     expect(nextStepMutate).toHaveBeenCalledWith({
       integrationId: "int-ghe",
+      expectedStepRevision: "owner-step-revision",
       inputs: {
         githubLocation: "ghe.com",
         host: "acme.ghe.com",
