@@ -47,7 +47,7 @@ func loadFirstApplyConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 	}
 	// The normal agent lookup falls back to other keys if the saved one is gone.
 	if config.AgentIntegrationID != "" && intakeAgentFromSetup(tx, factory, config.AgentIntegrationID) == nil {
-		return nil, unsupportedConfigurationTarget("Reconnect the workspace model source before you apply its configuration.")
+		return nil, unsupportedConfigurationTarget("The model source saved for this workspace is no longer available. A replacement key has a new ID, so select the replacement under Model source in the workspace settings, then run the plan again.")
 	}
 	target := &factoryConfigurationTarget{factory: factory, line: line, reads: reads}
 	if err := loadFactoryConfigurationRepositories(tx, target); err != nil {
