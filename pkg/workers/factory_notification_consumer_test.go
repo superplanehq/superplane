@@ -2,6 +2,7 @@ package workers
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -77,10 +78,12 @@ func Test__FactoryNotificationConsumer(t *testing.T) {
 		emailService := services.NewNoopEmailService()
 		consume(t, newConsumer(emailService), agentQuestionMessage())
 
+		taskURL := fmt.Sprintf("https://app.superplane.com/%s/workspaces/%s/task/%d", r.Organization.ID, factoryModel.RouteSegment(), order.Number)
 		sent := emailService.SentWorkOrderNotificationEmails()
 		recipients := make([]string, 0, len(sent))
 		for _, email := range sent {
 			recipients = append(recipients, email.ToEmail)
+			assert.Equal(t, taskURL, email.Data.WorkOrderLink)
 		}
 		assert.ElementsMatch(t, []string{creator.GetEmail(), starter.GetEmail()}, recipients)
 	})

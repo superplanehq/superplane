@@ -39,6 +39,7 @@ export type WorkOrderSplitRunPopupProps = Omit<WorkOrderSplitRunBodyProps, "foot
   analysisRuns?: BacklogAnalysisRun[];
   backlogCustomRunsStatus?: { isError: boolean; isFetching: boolean; retry: () => void };
   onClose?: () => void;
+  onArchived?: () => void;
   fixed?: boolean;
   onDispatch?: (model?: string, thinkingLevel?: string) => Promise<void>;
   isDispatching?: boolean;
