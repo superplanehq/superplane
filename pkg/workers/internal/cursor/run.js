@@ -186,6 +186,13 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID = "") {
   let failureReason, result, redactionEnv = process.env;
   let succeeded = false;
   const streamed = {};
+  let assistantText = "";
+
+  function flushAssistantText(end = assistantText.length) {
+    if (end > 0) console.log(sanitizeLogText(assistantText.slice(0, end), redactionEnv));
+    assistantText = assistantText.slice(end + 1);
+  }
+
   try {
     state = readMeasurements();
     const cwd = checkoutDirectory();
@@ -257,22 +264,27 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID = "") {
       if (event.type === "assistant") {
         for (const block of event.message.content) {
           if (block.type !== "text") continue;
-          const text = sanitizeLogText(block.text, redactionEnv);
           if (activity.enabled) {
             const id = `message-${++sequence}`;
-            activity.appendContent("assistant", id, text);
+            activity.appendContent("assistant", id, sanitizeLogText(block.text, redactionEnv));
             activity.endContent(id);
           } else {
-            console.log(text);
+            // The SDK emits text deltas. The runner records each newline as a log entry.
+            assistantText += block.text;
+            const newline = assistantText.lastIndexOf("\n");
+            if (newline >= 0) flushAssistantText(newline);
           }
         }
       } else if (event.type === "usage") {
+        flushAssistantText();
         addUsage(streamed, availableUsage(event.usage));
       } else if (event.type === "tool_call") {
+        flushAssistantText();
         if (event.status === "running") activity.startTool({ id: event.call_id, kind: "tool", name: event.name });
         else activity.endTool(event.call_id, { status: event.status === "completed" ? "passed" : "failed" });
       }
     }
+    flushAssistantText();
     result = await run.wait();
     if ((run.model && !matchesModel(run.model, model)) || (result.model && !matchesModel(result.model, model))) {
       message = "Grok Build reported a different model than the selected model.";
@@ -288,6 +300,7 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID = "") {
     fs.writeFileSync(countFile, String(turn));
     succeeded = true;
   } catch (error) {
+    flushAssistantText();
     failureReason ??= cursorFailure(error);
     if (error?.status === 422) message = "Select an available Grok Build model and variant for the assigned member.";
     if (canceled) message = "Grok Build run canceled.";
