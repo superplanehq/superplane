@@ -28,7 +28,11 @@ func WorkspaceLink(ctx core.CommandContext, workspace openapi_client.FactoriesFa
 	if segment == "" {
 		segment = workspace.GetId()
 	}
-	link, _ := url.JoinPath(base, org, "workspaces", segment)
+	// JoinPath normalizes dot segments even after PathEscape.
+	if org == "." || org == ".." || segment == "" || segment == "." || segment == ".." {
+		return ""
+	}
+	link, _ := url.JoinPath(base, url.PathEscape(org), "workspaces", url.PathEscape(segment))
 	return link
 }
 

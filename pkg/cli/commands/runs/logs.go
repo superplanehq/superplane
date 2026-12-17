@@ -59,7 +59,7 @@ func (c *logsCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return fmt.Errorf("server returned an invalid run canvas ID")
 	}
-	reader, err := newRunnerLogReader(ctx, canvasID.String())
+	reader, err := newRunnerLogReader(ctx, canvasID)
 	if err != nil {
 		return err
 	}
@@ -129,13 +129,13 @@ func writeRunLogs(w io.Writer, logs []attemptLogs) error {
 
 const runnerLogRequestTimeout = 30 * time.Second
 
-func newRunnerLogReader(ctx core.CommandContext, canvasID string) (runnerLogReader, error) {
+func newRunnerLogReader(ctx core.CommandContext, canvasID uuid.UUID) (runnerLogReader, error) {
 	config := ctx.API.GetConfig()
 	base, err := config.ServerURL(0, nil)
 	if err != nil {
 		return runnerLogReader{}, err
 	}
-	endpoint, err := url.JoinPath(base, "api/v1/canvases", canvasID, "node-executions")
+	endpoint, err := url.JoinPath(base, "api/v1/canvases", url.PathEscape(canvasID.String()), "node-executions")
 	if err != nil {
 		return runnerLogReader{}, err
 	}

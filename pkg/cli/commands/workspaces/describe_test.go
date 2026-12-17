@@ -70,6 +70,16 @@ func TestDescribeCommandUsesWorkspaceFlag(t *testing.T) {
 	require.Contains(t, stdout.String(), "/org/workspaces/super")
 }
 
+func TestDescribeCommandOmitsLinkForDotOrganization(t *testing.T) {
+	server := newDescribeFactoryServer(t, "/api/v1/factories/super")
+	ctx, stdout := cli.NewCommandContext(t, server, "text")
+	ctx.Args = []string{"super"}
+	ctx.API.GetConfig().AddDefaultHeader("x-organization-id", ".")
+
+	require.NoError(t, (&describeCommand{}).Execute(ctx))
+	require.NotContains(t, stdout.String(), server.URL)
+}
+
 func TestDescribeCommandUsesActiveWorkspace(t *testing.T) {
 	workspaceID := "11111111-1111-1111-1111-111111111111"
 	ctx, stdout := cli.NewCommandContextWithConfig(
