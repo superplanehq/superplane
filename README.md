@@ -75,8 +75,6 @@ The workflow stays yours as your tools change. Switch models, runners or CI prov
 4. Start the task and follow it through implementation and verification.
 5. Review the resulting pull request before merging.
 
-To use the terminal, [set up a workspace from the CLI](docs/cli-workspace-setup.md).
-
 Follow the [quickstart](https://docs.superplane.com/get-started/quickstart/) for setup or learn how to [build your own software factory](https://docs.superplane.com/concepts/building-your-factory/).
 
 ### Self-host
