@@ -853,7 +853,8 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					checkNames := []string{"required-ci"}
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
-						CheckNames: checkNames, MaximumAttempts: 8, VCSProvider: provider,
+						AddressCodeReviewFindings: provider == models.ProviderGitHub,
+						CheckNames:                checkNames, MaximumAttempts: 8, VCSProvider: provider,
 						Agent: &intakeAgent{Component: models.SuperPlaneRunnerComponent},
 					}
 					doc := buildDiscussionPRFeedbackCanvas(request)
@@ -908,6 +909,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						assert.Equal(t, "@review", actual.Mention)
 						assert.False(t, actual.IgnoreBots)
 						assert.True(t, actual.AddressAllBots)
+						assert.Equal(t, provider == models.ProviderGitHub, actual.AddressCodeReviewFindings, "reset keeps the review trigger findings setting")
 						assert.Empty(t, actual.AllowedBots)
 						prompt := ""
 						runner := findIntakeNode(version.Nodes, prFeedbackRunnerNodeID)

@@ -79,8 +79,9 @@ and the task CLI. A method does not grant permission to use its operation.
 - A workspace run can find, create, and import tasks. It can attach to or move
   eligible tasks that wait in the automation's stage after stage work passes.
   Pass `task` when you attach or move a task from a workspace run.
-- Review candidates, reviewer requests, comments, PR closing, and PR merging
-  require explicit `github_pull_request_tools` grants in the published automation.
+- Review candidates, reviewer requests, comments, PR closing, PR merging, and
+  merge confidence publication require explicit `github_pull_request_tools`
+  grants in the published automation.
   These operations apply to linked GitHub PRs. SuperPlane checks active grants
   on every request.
 
@@ -124,8 +125,9 @@ names match the tool inputs, including `pull_request_id` and `expected_head_sha`
 | `pullRequests.addComment({ pull_request_id, body })`                              | Adds a conversation comment. Returns `{ id, url }`.                                                                                                                                       |
 | `pullRequests.close({ pull_request_id })`                                         | Closes without merging. Returns `{ state, changed }`.                                                                                                                                     |
 | `pullRequests.merge({ pull_request_id, method, expected_head_sha })`              | Requires expected head and method: `merge`, `squash`, or `rebase`. Existing Factory checks and GitHub rules apply. Returns `{ merged, sha }`.                                             |
+| `pullRequests.publishMergeConfidence({ pull_request_id, reviewed_commit, checks })` | Requires the full current head SHA and 1–10 checks. Each check requires `id`, `score` (whole number 1–5), `level`, and `summary`. Broadcasts `merge-confidence.completed` for Review request. Returns `{ status, report_id, overall_score, overall_level }`. Calls for the same run and pull request return the first accepted result without another broadcast. |
 
-For the last five PR methods, omit `pull_request_id` only when the run identifies
+For the last six PR methods, omit `pull_request_id` only when the run identifies
 the PR or the task has exactly one linked GitHub PR. For multiple linked PRs,
 pass the ID returned by `pullRequests.list()`.
 
@@ -217,6 +219,36 @@ await superplane.pullRequests.merge({
 
 To close instead, grant `close_pull_request` and call
 `await superplane.pullRequests.close()`.
+
+### Merge confidence from a custom review
+
+A review automation can replace the built-in Merge confidence app as the
+Review request source. Grant `publish_merge_confidence` and publish one report
+for the head that you reviewed:
+
+```javascript
+const { head_sha } = await superplane.pullRequests.listReviewCandidates();
+await superplane.pullRequests.publishMergeConfidence({
+  reviewed_commit: head_sha,
+  checks: [
+    { id: "security", score: 5, level: "positive", summary: "No findings." },
+    { id: "correctness", score: 2, level: "critical", summary: "The retry loop never stops." },
+  ],
+});
+```
+
+SuperPlane fills the PR identity, task URL, and overall rating. The overall
+score is the lowest check score. The overall level is the most severe check
+level. If the PR head moved, the call fails with `conflict`. Select the
+automation in the Review request manifest settings:
+
+```yaml
+- id: review-request
+  uses: "@superplane/review-request"
+  with:
+    template:
+      merge_confidence: {stage: verify, automation: code-review}
+```
 
 ## Errors
 
@@ -337,10 +369,13 @@ superplane task pr ensure-reviewers --reviewers-file reviewers.json --expected-h
 superplane task pr comment --body-file comment.md
 superplane task pr close
 superplane task pr merge --method squash --expected-head-sha "$HEAD_SHA"
+superplane task pr merge-confidence --reviewed-commit "$HEAD_SHA" --checks-file checks.json
 ```
 
 `reviewers.json` contains selected reviewer identities, for example
-`[{"id":123,"login":"reviewer"}]`. Each command accepts `--pull-request-id` when
+`[{"id":123,"login":"reviewer"}]`. `checks.json` contains the merge confidence
+checks, for example `[{"id":"security","score":5,"level":"positive","summary":"No findings."}]`.
+Each command accepts `--pull-request-id` when
 needed. Raw `github.mergePullRequest` is not callable. Use the guarded task merge
 method, CLI command, or MCP tool.
 

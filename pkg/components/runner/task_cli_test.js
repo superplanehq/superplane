@@ -131,11 +131,15 @@ test("task PR commands use guarded endpoints and keep reviewer identities", asyn
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sp-pr-")), "reviewers.json");
   t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
   fs.writeFileSync(file, JSON.stringify([{ id: 7, login: "reviewer" }]));
+  const checksFile = path.join(path.dirname(file), "checks.json");
+  const checks = [{ id: "security", score: 5, level: "positive", summary: "No findings." }];
+  fs.writeFileSync(checksFile, JSON.stringify(checks));
   const cases = [
     { args: ["review-candidates"], route: "review-candidates", input: {} },
     { args: ["ensure-reviewers", "--reviewers-file", file, "--expected-head-sha", "head"], route: "reviewers", input: { reviewers: [{ id: 7, login: "reviewer" }], expected_head_sha: "head" } },
     { args: ["close", "--pull-request-id", "pr-1"], route: "close", input: { pull_request_id: "pr-1" } },
     { args: ["merge", "--method", "squash", "--expected-head-sha", "head"], route: "merge", input: { method: "squash", expected_head_sha: "head" } },
+    { args: ["merge-confidence", "--reviewed-commit", "head", "--checks-file", checksFile], route: "merge-confidence", input: { reviewed_commit: "head", checks } },
   ];
   for (const { args, route, input } of cases) {
     let calls = 0;

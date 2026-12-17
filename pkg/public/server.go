@@ -547,6 +547,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/comments", runnerGitHubPullRequestHandler(s, runner.ScopeCommentPullRequest, addRunnerPullRequestComment)).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/close", runnerGitHubPullRequestHandler(s, runner.ScopeClosePullRequest, closeRunnerPullRequest)).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/merge", runnerGitHubPullRequestHandler(s, runner.ScopeMergePullRequest, mergeRunnerPullRequest)).Methods(http.MethodPost)
+	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/merge-confidence", runnerGitHubPullRequestHandler(s, runner.ScopePublishMergeConfidence, s.publishRunnerMergeConfidence)).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts", s.handleRunnerArtifactUpload).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts/links", s.handleRunnerArtifactLink).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/artifacts/markdown", s.handleRunnerArtifactMarkdown).Methods(http.MethodPost)

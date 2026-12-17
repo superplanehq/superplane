@@ -23,13 +23,16 @@ const (
 )
 
 type prCommentTriggerConfiguration struct {
-	Repository               string   `json:"repository" mapstructure:"repository"`
-	ContentFilter            string   `json:"contentFilter" mapstructure:"contentFilter"`
-	IgnoreBots               bool     `json:"ignoreBots" mapstructure:"ignoreBots"`
-	AddressAllBots           bool     `json:"addressAllBots" mapstructure:"addressAllBots"`
-	AllowedBots              []string `json:"allowedBots" mapstructure:"allowedBots"`
-	IncludeReviewSubmissions *bool    `json:"includeReviewSubmissions" mapstructure:"includeReviewSubmissions"`
-	CommentScope             string   `json:"commentScope" mapstructure:"commentScope"`
+	Repository     string `json:"repository" mapstructure:"repository"`
+	ContentFilter  string `json:"contentFilter" mapstructure:"contentFilter"`
+	IgnoreBots     bool   `json:"ignoreBots" mapstructure:"ignoreBots"`
+	AddressAllBots bool   `json:"addressAllBots" mapstructure:"addressAllBots"`
+	// AddressCodeReviewFindings accepts a SuperPlane review only for its
+	// inline code review findings. Other SuperPlane comments stay ignored.
+	AddressCodeReviewFindings bool     `json:"addressCodeReviewFindings" mapstructure:"addressCodeReviewFindings"`
+	AllowedBots               []string `json:"allowedBots" mapstructure:"allowedBots"`
+	IncludeReviewSubmissions  *bool    `json:"includeReviewSubmissions" mapstructure:"includeReviewSubmissions"`
+	CommentScope              string   `json:"commentScope" mapstructure:"commentScope"`
 }
 
 func (c prCommentTriggerConfiguration) includeReviewSubmissions() bool {

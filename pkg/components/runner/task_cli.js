@@ -227,6 +227,15 @@ const COMMANDS = [
     tool: "merge_pull_request",
   },
   {
+    words: ["task", "pr", "merge-confidence"],
+    usage: "superplane task pr merge-confidence --reviewed-commit SHA --checks-file PATH [--pull-request-id ID]",
+    flags: ["reviewed-commit", "checks-file", "pull-request-id"],
+    alias: { "reviewed-commit": "reviewed_commit", "checks-file": "checksFile", "pull-request-id": "pull_request_id" },
+    required: ["reviewed_commit", "checksFile"],
+    prepare: ({ checksFile, ...input }) => ({ ...input, checks: readJSON(checksFile) }),
+    tool: "publish_merge_confidence",
+  },
+  {
     words: ["task", "move"],
     usage: "superplane task move [--task TASK] (--stage STAGE | --next | --previous)",
     flags: ["task", "stage", "column", "next", "previous"],

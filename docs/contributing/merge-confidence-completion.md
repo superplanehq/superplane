@@ -11,6 +11,14 @@ The app uses the existing `filter` and `broadcastMessage` actions. It does not
 request reviewers, change checks, or add a consumer. Bitbucket keeps its
 existing publication behavior and shared report format.
 
+A custom automation can publish the same event with
+`pullRequests.publishMergeConfidence` and the `publish_merge_confidence`
+grant. See [Automation SDK](../automation-sdk.md). The runner endpoint
+resolves the linked PR, rejects a stale head, and writes the payload below
+from the persisted PR. `reportId` is the automation run ID. The message
+source is the runner node of that run. Review request accepts that
+automation only through an explicit `merge_confidence` reference.
+
 ## Payload contract
 
 The `onBroadcast` trigger receives the existing `app.broadcast` envelope.
@@ -115,7 +123,8 @@ settings. Reset does not activate a Review request feature.
 The API publication dispatcher and canvas workers use existing database and
 integration configuration. Delivery requires `START_APP_MESSAGE_WORKER=yes`
 on the process that runs `AppMessageWorker`. Runners need no new configuration.
-This change adds no service, endpoint, credential, or Secret key.
+The runner publication endpoint runs in the API process and uses the same
+worker. Neither path adds a service, credential, or Secret key.
 
 Local Compose enables the worker in the combined app process. The bundled
 Helm chart enables it in the worker deployment. Keep this worker enabled

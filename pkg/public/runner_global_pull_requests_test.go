@@ -153,6 +153,7 @@ func TestRunnerGitHubPullRequestGrants(t *testing.T) {
 	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
 	assert.Contains(t, listRunnerTools(t, server, token), "close_pull_request")
 	assert.Equal(t, http.StatusForbidden, call("merge", `{"method":"squash","expected_head_sha":"abc"}`).Code)
+	assert.Equal(t, http.StatusForbidden, call("merge-confidence", `{"reviewed_commit":"abc","checks":[]}`).Code)
 	assert.Equal(t, http.StatusBadRequest, call("close", `{"repository":"acme/other"}`).Code)
 	rec := call("close", `{}`)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
