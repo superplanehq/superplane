@@ -79,6 +79,31 @@ func configurationDiagnostic(field, message string) *pb.FactoryConfigurationDiag
 	return &pb.FactoryConfigurationDiagnostic{Field: field, Message: message}
 }
 
+func (manifest *factoryConfigurationManifest) checkWorkspaceName(tx *gorm.DB, factory *models.Factory) (*pb.FactoryConfigurationDiagnostic, error) {
+	if manifest.Name == factory.Name {
+		return nil, nil
+	}
+	conflict, err := factory.FindNameConflict(tx, manifest.Name)
+	if err != nil || conflict == nil {
+		return nil, err
+	}
+	return manifest.workspaceNameConflict(conflict), nil
+}
+
+func (manifest *factoryConfigurationManifest) workspaceNameConflict(conflict *models.Factory) *pb.FactoryConfigurationDiagnostic {
+	message := fmt.Sprintf("The name %q is already in use in this organization.", manifest.Name)
+	switch {
+	case conflict != nil && conflict.DeletedAt.Valid:
+		message = fmt.Sprintf("A deleted workspace still reserves the name %q.", manifest.Name)
+	case conflict != nil:
+		message = fmt.Sprintf("Workspace %s already uses the name %q.", conflict.Key, manifest.Name)
+	}
+	diagnostic := configurationDiagnostic("name", message+" Change the name in this manifest.")
+	diagnostic.Path = manifest.ManifestPath
+	addConfigurationDiagnosticLocation(diagnostic, manifest.root)
+	return diagnostic
+}
+
 func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (manifestResult *factoryConfigurationManifest, diagnosticResult *pb.FactoryConfigurationDiagnostic) {
 	manifestPath, err := workspaceconfig.NormalizePath(bundle.GetManifestPath())
 	if err != nil {
