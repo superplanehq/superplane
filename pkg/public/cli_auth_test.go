@@ -445,6 +445,66 @@ func TestCLIDeviceThrottledPollsNeverReachTheDatabase(t *testing.T) {
 	require.Equal(t, before, after)
 }
 
+func TestBrowserOnboardingResumesOrganizationCreatedByCLI(t *testing.T) {
+	r := support.Setup(t)
+	support.SetHostedDefaultModel(t, "")
+	t.Setenv(billingmodels.BillingEnabledEnv, "no")
+	server, _, _ := setupTestServer(r, t)
+	account, err := models.CreateAccount("New member", support.RandomName("cli")+"@test.com")
+	require.NoError(t, err)
+	cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	start := cliAuthRequest(server, http.MethodPost, cliauth.OnboardingPath, "", token, []byte(`{}`))
+	require.Equal(t, http.StatusOK, start.Code, start.Body.String())
+	var grant cliauth.Onboarding
+	require.NoError(t, json.Unmarshal(start.Body.Bytes(), &grant))
+	setup := cliAuthRequest(server, http.MethodPost, cliauth.OnboardingAPIPath+grant.RequestID.String(), cookie, "", []byte(`{}`))
+	require.Equal(t, http.StatusOK, setup.Code, setup.Body.String())
+
+	db := database.DB(t.Context())
+	orgs, err := models.ListOrganizationsCreatedByAccount(db, account.ID)
+	require.NoError(t, err)
+	require.Len(t, orgs, 1)
+	org := orgs[0]
+	workspaces, err := models.ListFactories(db, org.ID)
+	require.NoError(t, err)
+	require.Empty(t, workspaces)
+
+	body, err := json.Marshal(initialWorkspaceRequest{Owner: account.Name, AttemptID: uuid.NewString()})
+	require.NoError(t, err)
+
+	policy := &cliApprovalSSO{required: true}
+	server.sso = policy
+	blocked := cliAuthRequest(server, http.MethodPost, "/account/onboarding", cookie, "", body)
+	require.Equal(t, http.StatusUnauthorized, blocked.Code, blocked.Body.String())
+	require.Equal(t, "/auth/sso/example/start", blocked.Header().Get("X-SuperPlane-SSO-Start"))
+	workspaces, err = models.ListFactories(db, org.ID)
+	require.NoError(t, err)
+	require.Empty(t, workspaces)
+
+	policy.required = false
+	resume := cliAuthRequest(server, http.MethodPost, "/account/onboarding", cookie, "", body)
+	require.Equal(t, http.StatusOK, resume.Code, resume.Body.String())
+	var result initialWorkspaceResponse
+	require.NoError(t, json.Unmarshal(resume.Body.Bytes(), &result))
+	require.Equal(t, org.Slug, result.OrganizationSlug)
+
+	workspaces, err = models.ListFactories(db, org.ID)
+	require.NoError(t, err)
+	require.Len(t, workspaces, 1)
+	require.Equal(t, workspaces[0].Key, result.WorkspaceKey)
+	require.True(t, workspaces[0].IsPendingInitialOnboarding())
+	require.NoError(t, db.Model(&workspaces[0]).Update("onboarding_completed_at", time.Now()).Error)
+	retry := cliAuthRequest(server, http.MethodPost, "/account/onboarding", cookie, "", body)
+	require.Equal(t, http.StatusOK, retry.Code, retry.Body.String())
+	require.JSONEq(t, resume.Body.String(), retry.Body.String())
+	orgs, err = models.ListOrganizationsCreatedByAccount(db, account.ID)
+	require.NoError(t, err)
+	require.Len(t, orgs, 1)
+	require.False(t, orgs[0].IsPendingCLIWorkspaceOnboarding(account.ID))
+}
+
 func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing.T) {
 	r := support.Setup(t)
 	support.SetHostedDefaultModel(t, "")

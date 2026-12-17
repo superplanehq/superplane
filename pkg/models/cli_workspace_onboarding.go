@@ -46,6 +46,12 @@ func (o *Organization) FinishCLIWorkspaceOnboarding(tx *gorm.DB, workspace *Fact
 			return err
 		}
 	}
+	return o.ClearCLIWorkspaceOnboarding(tx)
+}
+
+// ClearCLIWorkspaceOnboarding removes the organization marker after its
+// initial onboarding state moves to a workspace.
+func (o *Organization) ClearCLIWorkspaceOnboarding(tx *gorm.DB) error {
 	if err := tx.Model(o).UpdateColumn("cli_workspace_onboarding", nil).Error; err != nil {
 		return err
 	}
