@@ -242,7 +242,7 @@ func captureHTTPError(r *http.Request, status int) {
 			scope.SetTag(key, value)
 		}
 		if !hasCause {
-			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, r.URL.Path))
+			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, request.URL.Path))
 			return
 		}
 
@@ -252,17 +252,28 @@ func captureHTTPError(r *http.Request, status int) {
 }
 
 func requestForSentry(r *http.Request) *http.Request {
-	if !strings.HasSuffix(r.URL.Path, "/mcp-oauth/callback") {
+	path := requestLogPath(r)
+	redactPath := path != r.URL.Path
+	isCallback := strings.HasSuffix(r.URL.Path, "/mcp-oauth/callback")
+	if !redactPath && !isCallback {
 		return r
 	}
-	// The callback query carries the authorization code.
+
 	clone := r.Clone(r.Context())
-	clone.URL.RawQuery = ""
-	clone.URL.ForceQuery = false
-	clone.RequestURI = clone.URL.RequestURI()
-	clone.Header.Del("Authorization")
-	clone.Header.Del("Cookie")
+	// The referring page can also carry the credential.
 	clone.Header.Del("Referer")
+	if redactPath {
+		clone.URL.Path = path
+		clone.URL.RawPath = ""
+	}
+	if isCallback {
+		// The callback query carries the authorization code.
+		clone.URL.RawQuery = ""
+		clone.URL.ForceQuery = false
+		clone.Header.Del("Authorization")
+		clone.Header.Del("Cookie")
+	}
+	clone.RequestURI = clone.URL.RequestURI()
 	return clone
 }
 
