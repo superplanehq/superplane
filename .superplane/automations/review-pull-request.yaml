@@ -32,28 +32,20 @@ steps:
     javascript: |-
       import fs from "node:fs";
       import { execFileSync } from "node:child_process";
-      import { setTimeout as wait } from "node:timers/promises";
       import superplane from "@superplane/sdk";
 
       const dir = process.env.SUPERPLANE_TASK_DIR + "/review";
       fs.mkdirSync(dir, { recursive: true });
       fs.rmSync(dir + "/head", { force: true });
       const head = execFileSync("git", ["-C", "repo", "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-      for (let attempt = 0; ; attempt++) {
-        const { status } = await superplane.pullRequests.reportReview({ phase: "begin", expected_head_sha: head });
-        if (status === "busy" && attempt < 240) {
-          await wait(10000);
-          continue;
-        }
-        if (status === "busy") throw new Error("The previous review did not finish in time.");
-        if (status !== "ready") {
-          console.log("Skip review. Revision is " + status + ".");
-          break;
-        }
+      const { status } = await superplane.pullRequests.reportReview({ phase: "begin", expected_head_sha: head });
+      if (status === "busy") throw new Error("Another review is active for this pull request.");
+      if (status !== "ready") {
+        console.log("Skip review. Revision is " + status + ".");
+      } else {
         const task = await superplane.tasks.getCurrent();
         fs.writeFileSync(dir + "/task.md", [task?.title, task?.description].join("\n"));
         fs.writeFileSync(dir + "/head", head);
-        break;
       }
 
   - name: Review changes

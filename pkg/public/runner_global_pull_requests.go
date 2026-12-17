@@ -154,12 +154,16 @@ func runnerGitHubPullRequestHandler[T interface{ linkedID() uuid.UUID }](s *Serv
 			http.Error(w, "Invalid pull request tool input", http.StatusBadRequest)
 			return
 		}
-		if review, ok := any(&input).(*runnerCodeReviewRequest); ok && len(review.Findings) > 0 {
+		if review, ok := any(&input).(*runnerCodeReviewRequest); ok {
 			redact, allowed := s.pullRequestRedactor(w, r, scope)
 			if !allowed {
 				return
 			}
 			for i := range review.Findings {
+				if redact(review.Findings[i].Path) != review.Findings[i].Path {
+					http.Error(w, "A finding path contains a credential.", http.StatusBadRequest)
+					return
+				}
 				review.Findings[i].Body = redact(review.Findings[i].Body)
 			}
 		}

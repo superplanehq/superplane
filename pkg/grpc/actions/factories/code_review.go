@@ -64,6 +64,18 @@ func (target *AutomationPullRequest) ReportReview(ctx context.Context, workspace
 	if live.GetState() != "open" || live.GetDraft() || live.GetHead().GetSHA() != input.Head {
 		return "stale", nil
 	}
+	// A push can succeed even if the feedback runner loses its result file.
+	// A signed-off fix identifies its parent independently of the webhook sender.
+	canFix := len(input.Findings) > 0 && live.GetHead().GetRef() != "" && strings.EqualFold(live.GetHead().GetRepo().GetFullName(), pr.Repository)
+	if canFix {
+		commit, _, err := target.Client.GetCommit(ctx, pr.Repository, input.Head)
+		if err != nil {
+			return "", err
+		}
+		if parents := commit.Parents; len(parents) == 1 {
+			canFix = !strings.Contains(commit.GetCommit().GetMessage(), "\nSuperPlane-Review-Fix: "+parents[0].GetSHA()+"\n")
+		}
+	}
 	status := "ready"
 	var emitted []models.CanvasEvent
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -124,8 +136,7 @@ func (target *AutomationPullRequest) ReportReview(ctx context.Context, workspace
 		if err != nil {
 			return err
 		}
-		sameRepository := strings.EqualFold(live.GetHead().GetRepo().GetFullName(), pr.Repository)
-		if len(input.Findings) > 0 && sameRepository && live.GetHead().GetRef() != "" && automaticReviewFixAllowed(root) {
+		if canFix && automaticReviewFixAllowed(root) {
 			emitted, err = queueReviewFix(tx, workspace, canvas, review, report, live.GetHead().GetRef(), input.Findings)
 			if err != nil {
 				return err

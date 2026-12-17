@@ -109,21 +109,27 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, trigger)
 	require.Contains(t, trigger.Configuration.Data()["actions"], "ready_for_review")
+	items := map[uuid.UUID]*models.CanvasNodeQueueItem{}
 	newRun := func(head string) uuid.UUID {
 		t.Helper()
 		event := support.EmitCanvasEventForNodeWithData(t, producer.ID, trigger.NodeID, "default", nil, map[string]any{
 			"type": "github.pullRequest", "data": map[string]any{
-				"action": "synchronize", "sender": map[string]any{"type": "User"},
+				"pullRequest": map[string]any{"id": pr.ID.String()},
+				"action":      "synchronize", "sender": map[string]any{"type": "User"},
 				"pull_request": map[string]any{"head": map[string]any{"sha": head}},
 			},
 		})
+		items[event.RunID] = &models.CanvasNodeQueueItem{RootEventID: event.ID, RunID: event.RunID, WorkflowID: producer.ID}
 		return event.RunID
 	}
 	report := func(run uuid.UUID, head, phase, want string) {
 		t.Helper()
 		live := fmt.Sprintf(`{"state":"open","head":{"ref":"topic","sha":%q,"repo":{"full_name":"acme/app"}}}`, head)
 		client, err := common.NewClient(mocks.IntegrationContextForNewSetupFlow(), &testcontexts.HTTPContext{
-			ResponsesByPath: map[string][]*http.Response{"/repos/acme/app/pulls/42": {mocks.GitHubResponse(200, live)}},
+			ResponsesByPath: map[string][]*http.Response{
+				"/repos/acme/app/pulls/42":        {mocks.GitHubResponse(200, live)},
+				"/repos/acme/app/commits/" + head: {mocks.GitHubResponse(200, `{"commit":{"message":"a change"}}`)},
+			},
 		})
 		require.NoError(t, err)
 		input := CodeReviewInput{Phase: phase, Head: head}
@@ -136,6 +142,12 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 		require.Equal(t, want, status)
 	}
 	original, next := newRun("original"), newRun("fixed")
+	ready, err := items[original].AdmitCodeReview(db)
+	require.NoError(t, err)
+	require.True(t, ready)
+	ready, err = items[next].AdmitCodeReview(db)
+	require.NoError(t, err)
+	require.False(t, ready)
 	report(original, "original", "begin", "ready")
 	report(original, "original", "complete", "reported")
 	report(original, "original", "complete", "reported")
@@ -151,6 +163,9 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 		Data: models.NewJSONValue(map[string]any{"data": map[string]any{"result": map[string]any{"fixSha": "fixed"}}}),
 	}).Error)
 	require.NoError(t, FinishCodeReviewFeedback(db, fix))
+	ready, err = items[next].AdmitCodeReview(db)
+	require.NoError(t, err)
+	require.True(t, ready)
 	report(next, "fixed", "begin", "ready")
 	report(next, "fixed", "complete", "reported")
 	var messages []models.AppMessage

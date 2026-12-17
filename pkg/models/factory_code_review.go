@@ -6,7 +6,43 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+const FactoryCodeReviewRunner = "factoryCodeReviewRunner"
+
+// AdmitCodeReview leaves waiting revisions in the durable node queue. The
+// reservation and runner dispatch commit together, before checkout starts.
+func (item *CanvasNodeQueueItem) AdmitCodeReview(tx *gorm.DB) (bool, error) {
+	event, err := FindCanvasEventInTransaction(tx, item.RootEventID)
+	if err != nil {
+		return false, err
+	}
+	payload, _ := RootEventSourcePayload(event.Data.Data()).(map[string]any)
+	linked, _ := payload["pullRequest"].(map[string]any)
+	id, _ := linked["id"].(string)
+	github, _ := payload["pull_request"].(map[string]any)
+	head, _ := github["head"].(map[string]any)
+	sha, _ := head["sha"].(string)
+	prID, err := uuid.Parse(id)
+	if err != nil || sha == "" {
+		// Other triggers have no linked review to serialize.
+		return true, nil
+	}
+	var pr FactoryPullRequest
+	workspace := tx.Model(&Canvas{}).Select("factory_id").Where("id = ?", item.WorkflowID)
+	err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND factory_id = (?)", prID, workspace).Take(&pr).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Let the normal task authorization path reject a removed link.
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	review, err := pr.ReserveCodeReview(tx, item.RunID, sha, true)
+	return review != nil, err
+}
 
 // FactoryCodeReview binds a review and its single optional fix to immutable runs.
 // The PR row serializes admission and publication across automatic and manual runs.

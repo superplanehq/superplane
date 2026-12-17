@@ -24,7 +24,7 @@ func addCodeReviewFeedback(canvas *yaml.Canvas, request prFeedbackBuildRequest) 
 Verify each issue in the checked-out code. Fix only confirmed issues in scope. Run focused tests. If the change is unsafe or ambiguous, leave it for human review.
 Do not commit, push, change branches, post comments, resolve threads or invoke any remote write. The next step publishes one commit if necessary.`},
 		map[string]any{"type": "bash", "name": "Push verified fixes", "workingDirectory": "repo", "command": checkReviewRevision + "\n" + pushReviewFix})
-	key := &yaml.ConcurrencySpec{Key: "review-{{ root().data.payload.pullRequestId }}"}
+	const key = "review-{{ root().data.payload.pullRequestId }}"
 	canvas.Spec.Nodes = append(canvas.Spec.Nodes,
 		yaml.Node{
 			ID: codeReviewTrigger, Name: "On review findings", Type: yaml.NodeTypeTrigger, Component: "onBroadcast",
@@ -36,7 +36,7 @@ Do not commit, push, change branches, post comments, resolve threads or invoke a
 		},
 		yaml.Node{
 			ID: activity, Name: "Claim review findings", Type: yaml.NodeTypeAction,
-			Component: prFeedbackActivityComponent, Concurrency: key,
+			Component: prFeedbackActivityComponent, Concurrency: &yaml.ConcurrencySpec{Key: key},
 			Configuration: map[string]any{
 				"pullRequestId": "{{ root().data.payload.pullRequestId }}", "access": "exclusive",
 				"title": "Address review findings", "description": "Review findings for {{ root().data.payload.reviewedCommit }}.",
@@ -45,7 +45,7 @@ Do not commit, push, change branches, post comments, resolve threads or invoke a
 		},
 		request.AgentSettings[codeReviewRunner].configure(yaml.Node{
 			ID: codeReviewRunner, Name: "Address review findings", Type: yaml.NodeTypeAction,
-			Component: request.Agent.component(), Concurrency: key, Configuration: configuration,
+			Component: request.Agent.component(), Concurrency: &yaml.ConcurrencySpec{Key: key}, Configuration: configuration,
 			Position: yaml.Position{X: prFeedbackRunnerX, Y: 920},
 		}),
 	)
@@ -62,6 +62,7 @@ gh api "repos/$REPO/pulls/$PR_NUMBER" | jq -e --arg sha "$PR_REVISION" --arg rep
 
 const pushReviewFix = `git add -A
 if git diff --cached --quiet; then exit 0; fi
-git commit -s -m "fix: Address code review findings"
-git push origin "HEAD:refs/heads/$PR_HEAD"
+git commit -s -m "fix: Address code review findings" -m "SuperPlane-Review-Fix: $PR_REVISION"
+test "$(git rev-parse HEAD^)" = "$PR_REVISION"
+git push --force-with-lease="refs/heads/$PR_HEAD:$PR_REVISION" origin "HEAD:refs/heads/$PR_HEAD"
 jq -n --arg fixSha "$(git rev-parse HEAD)" '{fixSha:$fixSha}' > "$SUPERPLANE_RESULT_FILE"`

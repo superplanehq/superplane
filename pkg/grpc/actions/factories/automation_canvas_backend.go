@@ -255,7 +255,8 @@ func (b CanvasAutomationBackend) compile(
 	}
 	for i := range nodes {
 		node := &nodes[i]
-		if node.ComponentName() == "github.onPullRequest" && placement.Stage == models.CanvasColumnKeyVerify && customReviewProducer(source) {
+		review := placement.Stage == models.CanvasColumnKeyVerify && customReviewProducer(source)
+		if review && node.ComponentName() == "github.onPullRequest" {
 			metadata, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 			if metadata["startMode"] == models.FactoryCustomAutomationPRUpdatedMode {
 				metadata["reportsReviews"] = true
@@ -264,6 +265,12 @@ func (b CanvasAutomationBackend) compile(
 		}
 		if !isFactoryAgentHarness(node.ComponentName()) {
 			continue
+		}
+		if review {
+			if node.Metadata == nil {
+				node.Metadata = map[string]any{}
+			}
+			node.Metadata[models.FactoryCodeReviewRunner] = true
 		}
 		action, err := b.Deps.Registry.GetAction(node.ComponentName())
 		if err != nil {
