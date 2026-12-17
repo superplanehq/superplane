@@ -58,7 +58,7 @@ function mountAgentStep(hosted = false, cursor?: "ready" | "pending") {
   return render(
     <FactoriesHarness
       mode="app"
-      experimentalFeatures={cursor ? ["cursor"] : hosted ? ["organization_byok", "claude_code_byos"] : []}
+      experimentalFeatures={hosted ? ["organization_byok", "claude_code_byos", "cursor"] : []}
       billingEnabled={false}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
       factoriesFixture={fixture}
@@ -119,34 +119,30 @@ it("resumes a pending Grok Build sign-in without activating the workspace after 
   expect(await screen.findByRole("button", { name: "Sign in to Grok Build" })).toBeEnabled();
 }, 20000);
 
-it.each([false, true])(
-  "confirms a connected Grok Build owner during setup with hosted default %s",
-  async (hosted) => {
-    const user = userEvent.setup();
-    mountAgentStep(hosted, "ready");
-    await user.click(await screen.findByRole("button", { name: /Grok Build subscription/ }, { timeout: 8000 }));
-    const finish = screen.getByTestId("first-run-finish-setup");
-    await waitFor(() => expect(finish).toBeEnabled());
-    expect(installFactory).not.toHaveBeenCalled();
-    await user.click(finish);
-    await waitFor(async () => {
-      const saved = await factoriesDescribeFactory({ path: { id: PRIMARY_FACTORY_ID } });
-      expect(saved.data?.factory?.onboarding).toMatchObject({
-        agentHarness: "AGENT_HARNESS_CURSOR",
-        codexSubscription: true,
-        codexDefaultOwnerId: STORYBOOK_ME_USER_ID,
-      });
+it("confirms a connected Grok Build owner during setup without opt-in", async () => {
+  const user = userEvent.setup();
+  mountAgentStep(false, "ready");
+  await user.click(await screen.findByRole("button", { name: /Grok Build subscription/ }, { timeout: 8000 }));
+  const finish = screen.getByTestId("first-run-finish-setup");
+  await waitFor(() => expect(finish).toBeEnabled());
+  expect(installFactory).not.toHaveBeenCalled();
+  await user.click(finish);
+  await waitFor(async () => {
+    const saved = await factoriesDescribeFactory({ path: { id: PRIMARY_FACTORY_ID } });
+    expect(saved.data?.factory?.onboarding).toMatchObject({
+      agentHarness: "AGENT_HARNESS_CURSOR",
+      codexSubscription: true,
+      codexDefaultOwnerId: STORYBOOK_ME_USER_ID,
     });
-    await waitFor(() =>
-      expect(installFactory).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentRewrite: expect.objectContaining({ component: "runnerCursor", credentials: { source: "subscription" } }),
-        }),
-      ),
-    );
-  },
-  20000,
-);
+  });
+  await waitFor(() =>
+    expect(installFactory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentRewrite: expect.objectContaining({ component: "runnerCursor", credentials: { source: "subscription" } }),
+      }),
+    ),
+  );
+}, 20000);
 
 it.each(["disconnected", "ready"] as const)(
   "requires an eligible connection when Claude is %s",
@@ -195,12 +191,13 @@ it("finishes setup on Claude Code with the member's Claude subscription", async 
   );
 }, 20000);
 
-it("offers hosted models and API keys without subscriptions when a hosted default exists", async () => {
-  localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "claude-subscription");
-  mountAgentStep(true);
+it("hides subscriptions with a hosted default even when Grok Build is enabled and saved", async () => {
+  localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "cursor-subscription");
+  mountAgentStep(true, "ready");
   expect(await screen.findByRole("button", { name: /Use your own key/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /SuperPlane-hosted models/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Codex subscription/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Claude Code subscription/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Grok Build subscription/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog", { name: "Connect Claude Code" })).not.toBeInTheDocument();
 });

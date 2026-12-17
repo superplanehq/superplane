@@ -12,6 +12,7 @@ import { client } from "@/api-client/client.gen";
 import { AccountContext } from "@/contexts/accountContextState";
 import { PermissionsContext } from "@/contexts/permissionsContextState";
 import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
+import { HOSTED_DEFAULT_USAGE_REPORT } from "../../__fixtures__/usageReportFixtures";
 import { FactorySettingsAccountCursorPage } from "./FactorySettingsAccountCursorPage";
 import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
 
@@ -26,7 +27,16 @@ let queryClient: QueryClient;
 beforeEach(() => {
   queryClient = new QueryClient();
   requests.mockReset();
-  client.setConfig({ baseUrl: "http://localhost", fetch: (input, init) => requests(new Request(input, init)) });
+  client.setConfig({
+    baseUrl: "http://localhost",
+    fetch: (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname.endsWith("/workspace-usage")) {
+        return Promise.resolve(Response.json(HOSTED_DEFAULT_USAGE_REPORT));
+      }
+      return requests(request);
+    },
+  });
 });
 
 afterEach(() => {
