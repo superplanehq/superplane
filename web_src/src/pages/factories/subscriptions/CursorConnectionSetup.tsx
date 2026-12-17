@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { organizationsListSelectableLlmModels, type MeCursorConnection } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
-import { useCursorConnectionSetup } from "@/hooks/useCursorConnectionSetup";
+import type { useCursorConnectionSetup } from "@/hooks/useCursorConnectionSetup";
 import {
   cursorLoginUrl,
   cursorSignInErrorMessage,
@@ -19,11 +19,6 @@ type SetupProps = {
   onConnected: () => void;
   onCancel: () => void;
 };
-
-export function CursorConnectionSetup(props: SetupProps) {
-  const setup = useCursorConnectionSetup(props.organizationId, true, true);
-  return <CursorConnectionSetupContent {...props} setup={setup} />;
-}
 
 export function CursorConnectionSetupContent({
   organizationId,
@@ -51,6 +46,7 @@ export function CursorConnectionSetupContent({
   if (connection?.status === "ready") {
     return (
       <CursorSetupCatalog
+        key={JSON.stringify([organizationId, factoryId, currentUserId])}
         organizationId={organizationId}
         factoryId={factoryId}
         memberId={currentUserId}
@@ -161,8 +157,10 @@ function CursorSetupCatalog({
   onConnected: () => void;
 }) {
   const queryClient = useQueryClient();
+  const queryKey = ["organizations", organizationId, "selectable-llm-models", factoryId, "cursor-preview", memberId];
+  const [initialUpdateCount] = useState(() => queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0);
   const catalog = useQuery({
-    queryKey: ["organizations", organizationId, "selectable-llm-models", factoryId, "cursor-preview", memberId],
+    queryKey,
     queryFn: async ({ signal }) => {
       const result = await organizationsListSelectableLlmModels(
         withOrganizationHeader({
@@ -181,7 +179,8 @@ function CursorSetupCatalog({
     refetchInterval: ({ state }) => {
       if (state.status !== "success") return false;
       // Sign-in can finish just before the server starts its initial catalog refresh.
-      if (state.data?.catalogStatus === "refresh_required" && state.dataUpdateCount < 3) return 2000;
+      if (state.data?.catalogStatus === "refresh_required" && state.dataUpdateCount - initialUpdateCount < 3)
+        return 2000;
       return state.data?.catalogStatus === "refreshing" ? 2000 : false;
     },
   });

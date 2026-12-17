@@ -1,7 +1,9 @@
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
+import userEvent from "@testing-library/user-event";
 
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
 import { organizationKeys } from "@/hooks/useOrganizationData";
@@ -15,6 +17,7 @@ import { REFUND_FACTORY } from "../../__fixtures__/factoryPageResponses";
 import { HOSTED_DEFAULT_USAGE_REPORT } from "../../__fixtures__/usageReportFixtures";
 import { FactorySettingsAccountCursorPage } from "./FactorySettingsAccountCursorPage";
 import { FactorySettingsLayoutContext } from "./factorySettingsLayoutContext";
+import { SubscriptionConnectionSetupDialog } from "../../subscriptions/SubscriptionConnectionSetupDialog";
 
 const loginUrl = "https://cursor.com/login?attempt=example";
 const disconnected: MeCursorConnection = { available: true, status: "disconnected" };
@@ -47,7 +50,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function page({ member = "ada", org = "org-1", workspace = "factory-1", support = false, throughRoute = false } = {}) {
+function page({
+  member = "ada",
+  org = "org-1",
+  workspace = "factory-1",
+  support = false,
+  throughRoute = false,
+  content = (<FactorySettingsAccountCursorPage />) as ReactNode,
+} = {}) {
   return (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[`/${org}/workspaces/${workspace}/settings/account/cursor`]}>
@@ -86,7 +96,7 @@ function page({ member = "ada", org = "org-1", workspace = "factory-1", support 
                   <Route path="/:organizationId/workspaces/:factoryKey/settings">{factorySettingsSectionRoutes}</Route>
                 </Routes>
               ) : (
-                <FactorySettingsAccountCursorPage />
+                content
               )}
             </FactorySettingsLayoutContext.Provider>
           </PermissionsContext.Provider>
@@ -451,4 +461,77 @@ describe("Grok Build account settings", () => {
     await waitPastPollInterval();
     expect(requests).toHaveBeenCalledTimes(unmountedReads);
   }, 9000);
+});
+
+describe("Grok Build subscription setup dialog", () => {
+  function setupDialog(onOpenChange: (open: boolean) => void, onConnected = vi.fn()) {
+    return page({
+      content: (
+        <SubscriptionConnectionSetupDialog
+          provider="cursor"
+          organizationId="org-1"
+          factoryId="factory-1"
+          open
+          onOpenChange={onOpenChange}
+          onConnected={onConnected}
+        />
+      ),
+    });
+  }
+
+  it("keeps the dialog open during Start and cancels sign-in before dismissal", async () => {
+    let attemptId: string | undefined;
+    let finishStart = (_response: Response) => {};
+    let finishCancel = (_response: Response) => {};
+    const start = new Promise<Response>((resolve) => {
+      finishStart = resolve;
+    });
+    const cancelled = new Promise<Response>((resolve) => {
+      finishCancel = resolve;
+    });
+    requests.mockImplementation(async (request) => {
+      if (request.url.endsWith(":cancel")) {
+        expect(await request.json()).toEqual({ attemptId });
+        return cancelled;
+      }
+      if (request.method === "POST") {
+        ({ attemptId } = await request.json());
+        return start;
+      }
+      return connectionResponse(attemptId ? { ...pending, attemptId } : disconnected);
+    });
+    const onOpenChange = vi.fn();
+    const user = userEvent.setup();
+    render(setupDialog(onOpenChange));
+    await user.click(await button("Sign in to Grok Build"));
+    await waitFor(() => expect(attemptId).toBeDefined());
+    await user.keyboard("{Escape}");
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(writes()).toEqual(["POST /api/v1/me/cursor-connection"]);
+    vi.spyOn(window, "open").mockReturnValue(null);
+    finishStart(connectionResponse({ ...pending, attemptId }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel sign-in" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(writes()).toContain("POST /api/v1/me/cursor-connection:cancel"));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    finishCancel(connectionResponse(disconnected));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("polls for a catalog even when an earlier setup used the polling budget", async () => {
+    const catalogKey = ["organizations", "org-1", "selectable-llm-models", "factory-1", "cursor-preview", "ada"];
+    for (let i = 0; i < 3; i++) queryClient.setQueryData(catalogKey, { catalogStatus: "refresh_required" });
+    let catalogReads = 0;
+    requests.mockImplementation(async (request) => {
+      if (!request.url.includes("selectable-llm-models")) return connectionResponse(ready);
+      return Response.json(
+        ++catalogReads === 1
+          ? { catalogStatus: "refresh_required" }
+          : { catalogStatus: "ready", models: [{ model: { id: "auto" } }] },
+      );
+    });
+    const onConnected = vi.fn();
+    render(setupDialog(vi.fn(), onConnected));
+    await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1), { timeout: 3500 });
+  });
 });

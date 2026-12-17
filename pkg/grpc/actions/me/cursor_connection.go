@@ -261,12 +261,12 @@ func (l *CursorLogins) status(c *models.CursorConnection, enabled bool) *pb.Curs
 		revision := sha256.Sum256(c.CredentialCiphertext)
 		result.CredentialRevision = hex.EncodeToString(revision[:])
 	}
-	if enabled && c.HasCurrentPlanUsage(now) {
+	if usage := c.CurrentPlanUsage(now); enabled && usage != nil {
 		result.Usage = &pb.DescribeCursorUsageResponse{
-			PlanUsedPercent:        c.PlanUsedPercent,
-			GrokModelsUsedPercent:  c.GrokModelsUsedPercent,
-			OtherModelsUsedPercent: c.OtherModelsUsedPercent,
-			PlanPeriodEnd:          timestamppb.New(*c.PlanPeriodEnd),
+			PlanUsedPercent:        usage.PlanUsedPercent,
+			GrokModelsUsedPercent:  usage.GrokModelsUsedPercent,
+			OtherModelsUsedPercent: usage.OtherModelsUsedPercent,
+			PlanPeriodEnd:          timestamppb.New(*usage.PlanPeriodEnd),
 		}
 	}
 	return result

@@ -96,6 +96,25 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, status.Usage)
 
+	// An older API instance can update the aggregate after the billing period ends.
+	nextEnd := end.Add(time.Hour)
+	require.NoError(t, db.Model(connection).UpdateColumns(map[string]any{
+		"plan_used_percent": 10.0,
+		"plan_period_end":   nextEnd,
+		"usage_observed_at": time.Now(),
+	}).Error)
+	legacy := members()[other.ID.String()]
+	require.Equal(t, new(10.0), legacy.PlanUsedPercent)
+	require.True(t, nextEnd.Equal(legacy.PlanPeriodEnd.AsTime()))
+	require.Nil(t, legacy.GrokModelsUsedPercent)
+	require.Nil(t, legacy.OtherModelsUsedPercent)
+	status, err = logins.Describe(otherCtx)
+	require.NoError(t, err)
+	require.NotNil(t, status.Usage)
+	require.Equal(t, new(10.0), status.Usage.PlanUsedPercent)
+	require.Nil(t, status.Usage.GrokModelsUsedPercent)
+	require.Nil(t, status.Usage.OtherModelsUsedPercent)
+
 	// A fresh total-only reading must replace both previous allowances.
 	service.readPlan = func(context.Context, string, string) (*cursor.PlanUsage, error) {
 		return &cursor.PlanUsage{PercentUsed: new(0.0), PeriodEnd: end}, nil

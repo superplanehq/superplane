@@ -156,40 +156,49 @@ export const AllConnected: Story = {
 };
 export const CursorSubscription: Story = {
   name: "Grok Build subscription",
-  render: () => {
-    const cursorUsage = { grokModelsUsedPercent: 25, otherModelsUsedPercent: 10, planPeriodEnd: daysFromNow(12) };
-    const state = fixture("subscription", {
-      cursorConnection: { status: "ready", available: true },
-      cursorUsage,
-      cursorMembers: ORGANIZATION_USERS.map(({ id, name, email }, index) => ({
-        userId: id,
-        displayName: name,
-        email,
-        ...(index < 3 && {
-          ...cursorUsage,
-          grokModelsUsedPercent: 25 * (index + 1),
-          observedAt: minutesAgo(index + 1),
-        }),
-      })),
-    });
-    state.factories = state.factories.map((factory) => ({
-      ...factory,
-      onboarding: {
-        ...factory.onboarding,
-        agentHarness: "AGENT_HARNESS_CURSOR",
-        subscriptionProvider: "cursor",
-        codexDefaultOwnerId: STORYBOOK_ME_USER_ID,
-      },
-    }));
-    return (
-      <FactoriesHarness
-        pathSuffix={modelsPath}
-        experimentalFeatures={[...features, FEATURE_CURSOR]}
-        factoriesFixture={state}
-      />
-    );
-  },
+  render: () => renderCursorSubscription(true),
 };
+
+export const CursorSubscriptionDisconnectedAdmin: Story = {
+  name: "Grok Build subscription with a disconnected admin",
+  render: () => renderCursorSubscription(false),
+};
+
+function renderCursorSubscription(viewerConnected: boolean) {
+  const cursorUsage = { grokModelsUsedPercent: 25, otherModelsUsedPercent: 10, planPeriodEnd: daysFromNow(12) };
+  const connectedMembers = ORGANIZATION_USERS.filter(({ id }) => viewerConnected || id !== STORYBOOK_ME_USER_ID);
+  const state = fixture("subscription", {
+    cursorConnection: { status: viewerConnected ? "ready" : "disconnected", available: true },
+    workspaceCursorCatalogIds: ["auto", "composer-2"],
+    cursorUsage,
+    cursorMembers: connectedMembers.map(({ id, name, email }, index) => ({
+      userId: id,
+      displayName: name,
+      email,
+      ...(index < 3 && {
+        ...cursorUsage,
+        grokModelsUsedPercent: 25 * (index + 1),
+        observedAt: minutesAgo(index + 1),
+      }),
+    })),
+  });
+  state.factories = state.factories.map((factory) => ({
+    ...factory,
+    onboarding: {
+      ...factory.onboarding,
+      agentHarness: "AGENT_HARNESS_CURSOR",
+      subscriptionProvider: "cursor",
+      codexDefaultOwnerId: viewerConnected ? STORYBOOK_ME_USER_ID : connectedMembers[0]?.id,
+    },
+  }));
+  return (
+    <FactoriesHarness
+      pathSuffix={modelsPath}
+      experimentalFeatures={[...features, FEATURE_CURSOR]}
+      factoriesFixture={state}
+    />
+  );
+}
 
 export const Subscription: Story = {
   render: () =>

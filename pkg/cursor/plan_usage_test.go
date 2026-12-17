@@ -87,6 +87,12 @@ func TestPlanUsageRequiresAnExplicitCurrentPercentage(t *testing.T) {
 	require.Equal(t, new(2.0), usage.GrokModelsUsedPercent)
 	require.Equal(t, new(1.0), usage.OtherModelsUsedPercent)
 
+	usage, err = report(t, 200, `{`+period+`,"planUsage":{"autoPercentUsed":0}}`)
+	require.NoError(t, err)
+	require.Nil(t, usage.PercentUsed)
+	require.Equal(t, new(0.0), usage.GrokModelsUsedPercent)
+	require.Nil(t, usage.OtherModelsUsedPercent)
+
 	usage, err = report(t, 200, `{`+period+`,"planUsage":{"totalPercentUsed":18,"autoPercentUsed":-1,"apiPercentUsed":101}}`)
 	require.NoError(t, err)
 	require.Equal(t, new(18.0), usage.PercentUsed)
@@ -98,7 +104,7 @@ func TestPlanUsageRequiresAnExplicitCurrentPercentage(t *testing.T) {
 		"expired":            fmt.Sprintf(`{"billingCycleStart":%d,"billingCycleEnd":%d,%s}`, start-1000, start, zero),
 		"future":             fmt.Sprintf(`{"billingCycleStart":%d,"billingCycleEnd":%d,%s}`, end, end+1000, zero),
 		"invalid end":        fmt.Sprintf(`{"billingCycleStart":%d,"billingCycleEnd":%d,%s}`, start, now.UnixNano(), zero),
-		"missing total":      `{` + period + `,"planUsage":{"autoPercentUsed":0},"spendLimitUsage":{"overallUsed":5}}`,
+		"missing percentage": `{` + period + `,"spendLimitUsage":{"overallUsed":5}}`,
 		"invalid percentage": `{` + period + `,"planUsage":{"totalPercentUsed":101}}`,
 		"too large":          valid + strings.Repeat(" ", 1<<20),
 	} {

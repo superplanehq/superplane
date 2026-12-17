@@ -60,8 +60,7 @@ function stringIds(value: unknown): string[] {
 }
 
 function catalogIds(fixture: FactoriesFixture, provider: string, source: string) {
-  if (source === "subscription" && provider === "cursor")
-    return fixture.cursorConnection?.status === "ready" ? ["auto", "composer-2"] : [];
+  if (source === "subscription" && provider === "cursor") return fixture.workspaceCursorCatalogIds ?? [];
   if (source === "subscription") return fixture.codexConnection?.availableModels ?? [];
   if (source === "byok" && fixture.byokCandidatesByProvider?.[provider])
     return fixture.byokCandidatesByProvider[provider];

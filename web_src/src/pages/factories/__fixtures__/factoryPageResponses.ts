@@ -397,6 +397,7 @@ export interface FactoriesFixture {
   cursorUsage?: MeDescribeCursorUsageResponse;
   cursorMembers?: FactoriesCursorMemberUsage[];
   cursorConnectionReadError?: boolean;
+  workspaceCursorCatalogIds?: string[];
   codexMembers?: FactoriesCodexMemberUsage[];
   codexMembersError?: boolean;
   codexMembersDelayMs?: number;

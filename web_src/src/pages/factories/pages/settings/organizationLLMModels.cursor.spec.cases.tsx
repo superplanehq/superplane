@@ -110,6 +110,19 @@ export function cursorSourceCases(
     expect(await screen.findByText("This owner is no longer a member. Select a different owner.")).toBeVisible();
   });
 
+  it("warns when the connected default owner has no usable models", async () => {
+    enableCursor();
+    vi.mocked(factoriesListFactoryCursorUsage).mockResolvedValueOnce({
+      data: { members: [{ userId: "me", displayName: "Current member" }] },
+    } as never);
+    vi.mocked(factoriesListFactoryOwnerEligibility).mockResolvedValue({
+      data: { subscription: true, members: [{ userId: "me", eligible: false }] },
+    } as never);
+    renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor", codexDefaultOwnerId: "me" });
+    expect(await screen.findByText(/this owner has no usable grok build models/i)).toBeVisible();
+    expect(screen.queryByText(/does not have a ready grok build connection/i)).not.toBeInTheDocument();
+  });
+
   it("checks the roster again before saying a default owner has left", async () => {
     enableCursor();
     const client = new QueryClient();

@@ -61,7 +61,7 @@ func readPlanUsage(body io.Reader) (*PlanUsage, error) {
 		GrokModelsUsedPercent:  validPercent(report.PlanUsage.AutoPercentUsed),
 		OtherModelsUsedPercent: validPercent(report.PlanUsage.APIPercentUsed),
 	}
-	if plan.PercentUsed == nil && (plan.GrokModelsUsedPercent == nil || plan.OtherModelsUsedPercent == nil) {
+	if plan.PercentUsed == nil && plan.GrokModelsUsedPercent == nil && plan.OtherModelsUsedPercent == nil {
 		return nil, errProvider
 	}
 	start, startErr := report.BillingCycleStart.Int64()

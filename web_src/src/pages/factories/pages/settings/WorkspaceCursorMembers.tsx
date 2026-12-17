@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { factoriesListFactoryCursorUsage } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { organizationUsersOptions } from "@/hooks/useOrganizationData";
 import { getOrgUserDisplayFromUser, UNKNOWN_ORG_USER_NAME } from "@/lib/orgUserDisplay";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
@@ -15,8 +16,10 @@ function defaultOwnerStatus(
   ready: boolean,
   rosterLoaded: boolean,
   currentMember: boolean,
+  eligible: boolean | undefined,
 ) {
-  if (!ownerId || ready) return;
+  if (!ownerId) return;
+  if (ready) return eligible === false ? "This owner has no usable Grok Build models in this workspace." : undefined;
   if (rosterLoaded && !currentMember) return "This owner is no longer a member. Select a different owner.";
   return "This owner does not have a ready Grok Build connection.";
 }
@@ -41,12 +44,33 @@ function useCursorOwnerRoster(organizationId: string, missingOwnerId: string | u
   };
 }
 
-export function WorkspaceCursorMembers({
-  accountLink,
-  ...props
-}: WorkspaceSubscriptionMemberProps & { accountLink: ReactNode }) {
-  const { organizationId, factoryId, defaultOwnerId, canUpdate, onChangeDefaultOwner } = props;
-  const query = useQuery({
+function useCursorDefaultOwner(
+  { organizationId, factoryId, defaultOwnerId }: WorkspaceSubscriptionMemberProps,
+  query: ReturnType<typeof useCursorMemberUsage>,
+) {
+  const ownerUsage = query.data?.find((member) => member.userId === defaultOwnerId);
+  const eligibility = useFactoryOwnerEligibility(organizationId, defaultOwnerId ? factoryId : "");
+  const ownerEligibility = eligibility.data?.members?.find((member) => member.userId === defaultOwnerId);
+  const { owner, rosterLoaded } = useCursorOwnerRoster(
+    organizationId,
+    query.isSuccess && !ownerUsage ? defaultOwnerId : undefined,
+  );
+  return {
+    ownerName: owner ? getOrgUserDisplayFromUser(owner)?.name : ownerUsage?.displayName || ownerUsage?.email,
+    ownerStatus: query.isSuccess
+      ? defaultOwnerStatus(
+          defaultOwnerId,
+          Boolean(ownerUsage),
+          rosterLoaded,
+          Boolean(owner),
+          ownerEligibility?.eligible,
+        )
+      : undefined,
+  };
+}
+
+function useCursorMemberUsage(organizationId: string, factoryId: string) {
+  return useQuery({
     queryKey: ["factories", organizationId, factoryId, "cursor-usage"],
     // Other members can refresh their own plans while this page is closed.
     staleTime: 0,
@@ -59,16 +83,16 @@ export function WorkspaceCursorMembers({
       return response.data.members ?? [];
     },
   });
+}
+
+export function WorkspaceCursorMembers({
+  accountLink,
+  ...props
+}: WorkspaceSubscriptionMemberProps & { accountLink: ReactNode }) {
+  const { organizationId, factoryId, defaultOwnerId, canUpdate, onChangeDefaultOwner } = props;
+  const query = useCursorMemberUsage(organizationId, factoryId);
   const members = query.data ?? [];
-  const ownerUsage = members.find((member) => member.userId === defaultOwnerId);
-  const { owner, rosterLoaded } = useCursorOwnerRoster(
-    organizationId,
-    query.isSuccess && !ownerUsage ? defaultOwnerId : undefined,
-  );
-  const ownerName = owner ? getOrgUserDisplayFromUser(owner)?.name : ownerUsage?.displayName || ownerUsage?.email;
-  const ownerStatus = query.isSuccess
-    ? defaultOwnerStatus(defaultOwnerId, Boolean(ownerUsage), rosterLoaded, Boolean(owner))
-    : undefined;
+  const { ownerName, ownerStatus } = useCursorDefaultOwner(props, query);
   return (
     <>
       <WorkspaceSubscriptionMembers

@@ -172,18 +172,24 @@ describe("workspace LLM model settings", () => {
   });
   cursorPolicyCases(saveModels, policies, () => enabledFeatures.push("cursor"));
 
-  it("lets an admin retry a failed Grok Build access check before changing the source", async () => {
+  it("lets an admin retry a failed Grok Build access check or change the source", async () => {
     organizationReady = false;
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor" });
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Try again" }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
     expect(retryOrganization).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("button", { name: "Change model source" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Change model source" }));
+    await user.click(screen.getByRole("button", { name: "Select SuperPlane" }));
+    await user.click(screen.getByRole("button", { name: "Switch to SuperPlane" }));
+    expect(switchSource).toHaveBeenCalledWith({ source: "hosted", apiKey: undefined });
   });
 
-  it("waits for Grok Build access before marking the source unavailable", () => {
+  it("keeps the source switcher available while checking Grok Build access", () => {
     featuresLoading = true;
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor" });
-    expect(screen.getByRole("status")).toHaveTextContent(/checking model access/i);
+    expect(screen.getByText(/checking model access/i)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Change model source" })).toBeEnabled();
+    expect(screen.queryByRole("status", { name: "Model source unavailable" })).not.toBeInTheDocument();
   });
 
   it("shows only the saved source and keeps it selected while a switch is canceled", async () => {
