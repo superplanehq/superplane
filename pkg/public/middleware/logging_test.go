@@ -188,6 +188,61 @@ func TestLoggingMiddleware_ServerErrorWithoutCauseKeepsStatusMessage(t *testing.
 	assert.Equal(t, "502", events[0].Tags["status"])
 }
 
+func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
+	credential := uuid.NewString()
+	const panicValue = "middleware test panic"
+	routes := []struct {
+		name     string
+		method   string
+		path     string
+		redacted string
+	}{
+		{"invitation", http.MethodPost, "/api/v1/invitations/" + credential + "/accept", "/api/v1/invitations/[redacted]/accept"},
+		{"invite link", http.MethodPost, "/api/v1/invite-links/" + credential + "/accept", "/api/v1/invite-links/[redacted]/accept"},
+		{"badge", http.MethodGet, "/api/v1/public/badges/" + credential + ".svg", "/api/v1/public/badges/[redacted]"},
+		{"artifact", http.MethodGet, "/api/v1/public/artifacts/" + credential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf"},
+	}
+	for _, route := range routes {
+		for _, failure := range []string{"500", "panic"} {
+			t.Run(route.name+"/"+failure, func(t *testing.T) {
+				transport := bindMiddlewareSentryHub(t)
+				logger, _ := newJSONLogger()
+				handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, route.path, r.URL.Path)
+					assert.Equal(t, route.path, r.RequestURI)
+					if failure == "panic" {
+						panic(panicValue)
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				request := httptest.NewRequest(route.method, route.path, nil)
+				recorder := httptest.NewRecorder()
+				if failure == "panic" {
+					require.PanicsWithValue(t, panicValue, func() { handler.ServeHTTP(recorder, request) })
+				} else {
+					handler.ServeHTTP(recorder, request)
+					assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+				}
+				assert.Equal(t, route.path, request.URL.Path)
+				assert.Equal(t, route.path, request.RequestURI)
+
+				events := transport.Events()
+				require.Len(t, events, 1)
+				event := events[0]
+				payload, err := json.Marshal(event)
+				require.NoError(t, err)
+				require.False(t, bytes.Contains(payload, []byte(credential)), "Sentry event contains the path credential")
+				require.NotNil(t, event.Request)
+				assert.Equal(t, "http://example.com"+route.redacted, event.Request.URL)
+				assert.Equal(t, "500", event.Tags["status"])
+				if failure == "500" {
+					assert.Equal(t, "HTTP 500 "+route.redacted, event.Message)
+				}
+			})
+		}
+	}
+}
+
 func bindMiddlewareSentryHub(t *testing.T) *memorySentryTransport {
 	t.Helper()
 	transport := &memorySentryTransport{}
