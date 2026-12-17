@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/blob"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	openrouterapi "github.com/superplanehq/superplane/pkg/integrations/openrouter"
@@ -107,13 +108,20 @@ func TestRunSuperPlaneExecuteRejectsSharedHostedCredentials(t *testing.T) {
 }
 
 func TestRunSuperPlaneExecuteUsesNodeModelOverDefault(t *testing.T) {
-	req := executeSuperPlaneWithConfig(t, map[string]any{
+	title := promptWithSignedReference(t)
+	configuration := map[string]any{
 		"machineType": testRunnerMachineType,
 		"model":       "openrouter::anthropic/claude-sonnet-4-6",
-		"steps": []map[string]any{
-			{"name": "Hello", "type": "prompt", "prompt": "hello"},
+		"steps": []any{
+			map[string]any{"name": "Hello", "type": "prompt", "prompt": "Title: {{ root().data.pull_request.title }}"},
 		},
-	}, core.DefaultHostedLLMModel{
+	}
+	resolved, err := workercontexts.NewNodeConfigurationBuilder(nil, uuid.Nil).
+		WithConfigurationFields((&RunSuperPlane{}).Configuration()).
+		WithRootPayload(map[string]any{"data": map[string]any{"pull_request": map[string]any{"title": title}}}).
+		Build(configuration)
+	require.NoError(t, err)
+	req := executeSuperPlaneWithConfig(t, resolved, core.DefaultHostedLLMModel{
 		Provider: models.UsageProviderAnthropic,
 		Model:    "claude-sonnet-4-6",
 	}, core.HostedLLMAccess{
@@ -127,6 +135,17 @@ func TestRunSuperPlaneExecuteUsesNodeModelOverDefault(t *testing.T) {
 	prepare := requireTaskFile(t, req.Files, "prepare.sh").Content
 	assert.Contains(t, prepare, "opencode CLI not found")
 	assert.NotContains(t, strings.Join(commandStrings(req.Commands), "\n"), " 128")
+	assert.Contains(t, requireTaskFile(t, req.Files, "prompts/01-hello.txt").Content, "Title: "+title)
+	assert.False(t, hasTaskFile(req.Files, "attachments/manifest.json"))
+	assert.NotContains(t, strings.Join(commandStrings(req.Commands), "\n"), "fetch_task_attachments.sh")
+}
+
+func promptWithSignedReference(t *testing.T) string {
+	t.Helper()
+	t.Setenv("BASE_URL", "https://app.example")
+	url, err := blob.FileAccessURL(uuid.New(), time.Hour, []byte("test-signing-key"))
+	require.NoError(t, err)
+	return "Reference: " + url
 }
 
 func TestRunSuperPlaneExecuteMintsOpenRouterChildKey(t *testing.T) {

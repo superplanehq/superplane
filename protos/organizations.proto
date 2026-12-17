@@ -596,7 +596,7 @@ service Organizations {
 message Organization {
   message Metadata {
     string id = 1;
-    string name = 2;
+    optional string name = 2;
     string description = 3;
     google.protobuf.Timestamp created_at = 4;
     google.protobuf.Timestamp updated_at = 5;
