@@ -144,6 +144,7 @@ type MobileBoardModel = {
 function columnPaging(page: FactoryBoardColumnPage, isPlaceholderData: boolean): ColumnPaging {
   return {
     hasMore: !isPlaceholderData && page.hasNextPage,
+    canRetryFromStart: !isPlaceholderData && page.canRetryFromStart,
     isLoading: page.isFetchingNextPage,
     hasPageError: page.isFetchNextPageError,
     onLoadMore: page.fetchNextPage,

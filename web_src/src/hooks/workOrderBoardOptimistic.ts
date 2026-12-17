@@ -3,7 +3,11 @@ import { skipToken, useQuery, type QueryClient } from "@tanstack/react-query";
 import { isNewerTimestamp } from "./workOrderListSummary";
 
 type Move = { previous: FactoriesWorkOrderSummary; order: FactoriesWorkOrderSummary };
-export type OptimisticBoardMove = Move & { token: symbol; latest?: FactoriesWorkOrderSummary; confirmed?: boolean };
+export type OptimisticBoardMove = Move & {
+  token: symbol;
+  latest?: FactoriesWorkOrderSummary;
+  confirmed?: FactoriesWorkOrderSummary;
+};
 
 function movesKey(organizationId: string, factoryId: string) {
   return ["factories", organizationId, factoryId, "pending-board-dispatches"] as const;
@@ -54,8 +58,11 @@ export function observeOptimisticBoardMoves(
   const snapshots = new Map(Array.from(orders, (order) => [order.id, order]));
   const next = moves.map((move) => {
     const current = snapshots.get(move.order.id);
-    if (!current || move.confirmed) return move;
-    if (confirmsBoardMove(current, move)) return { ...move, confirmed: true };
+    if (!current) return move;
+    if (move.confirmed) {
+      return isNewerTimestamp(current.updatedAt, move.confirmed.updatedAt) ? { ...move, confirmed: current } : move;
+    }
+    if (confirmsBoardMove(current, move)) return { ...move, confirmed: current };
     if (isNewerTimestamp(current.updatedAt, (move.latest ?? move.previous).updatedAt))
       return { ...move, latest: current };
     return move;
@@ -83,7 +90,7 @@ export function overlayBoardMoves(
   rows: FactoriesWorkOrderSummary[],
   moves: OptimisticBoardMove[] | undefined,
   belongs: (order: FactoriesWorkOrderSummary) => boolean = () => true,
-  totalCount?: number,
+  { totalCount, hasMore = false }: { totalCount?: number; hasMore?: boolean } = {},
 ) {
   for (const move of moves ?? []) {
     const i = rows.findIndex(({ id }) => id === move.order.id);
@@ -91,7 +98,7 @@ export function overlayBoardMoves(
     if (!change) continue;
     const { previous, order } = change;
     const included = belongs(order);
-    if (totalCount !== undefined) totalCount += Number(included) - Number(belongs(previous));
+    if (totalCount !== undefined) totalCount += Number(included) - Number(i >= 0 || (hasMore && belongs(previous)));
     if (i < 0) {
       if (included) rows = [order, ...rows];
     } else {
@@ -104,7 +111,11 @@ export function overlayBoardMoves(
 
 function pendingBoardChange(move: OptimisticBoardMove, row?: FactoriesWorkOrderSummary) {
   const dispatch = move.order.lineDispatches?.at(-1);
-  if (!dispatch || move.confirmed || (row && confirmsBoardMove(row, move))) return;
+  if (!dispatch || (row && confirmsBoardMove(row, move))) return;
+  if (move.confirmed) {
+    if (row && isNewerTimestamp(row.updatedAt, move.confirmed.updatedAt)) return;
+    return { previous: move.confirmed, order: move.confirmed };
+  }
   const latest = move.latest ?? move.previous;
   const previous = row && isNewerTimestamp(row.updatedAt, latest.updatedAt) ? row : latest;
   return {

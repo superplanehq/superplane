@@ -246,15 +246,23 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     };
     const other = { id: "other", state: "STATE_OPEN" };
     factoriesDispatchWorkOrder.mockReturnValue(new Promise(() => {}));
-    factoriesListWorkOrders.mockResolvedValue({ data: { orders: [other], hasNextPage: true } });
+    factoriesListWorkOrders.mockImplementation(({ query }) =>
+      Promise.resolve(
+        query.states.includes("STATE_DRAFT")
+          ? { data: { orders: [order], hasNextPage: false, totalCount: 1 } }
+          : { data: { orders: [other], hasNextPage: true } },
+      ),
+    );
     const client = seedClient([order]);
     const { result, rerender } = renderHook(
       ({ enabled }) => ({
         dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
         open: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"], 1, { enabled }),
+        backlog: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"], 2),
       }),
       { initialProps: { enabled: false }, wrapper: createWrapper(client) },
     );
+    await waitFor(() => expect(result.current.backlog.orders).toEqual([order]));
     act(() => result.current.dispatch.mutate({ orderId: order.id!, lineName: LINE.name }));
     await waitFor(() => expect(result.current.open.orders[0]?.assignees).toEqual(order.assignees));
     act(() => applyWorkOrderToListCaches(client, ORGANIZATION_ID, FACTORY_ID, order.id!, updated));
@@ -268,6 +276,37 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     const key = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"]);
     expect(queryOrders(client, key)).toEqual([other, confirmed]);
     await waitFor(() => expect(result.current.open.orders).toEqual([other, confirmed]));
+    expect(result.current.backlog.orders).toEqual([]);
+    expect(result.current.backlog.totalCount).toBe(0);
+  });
+
+  it("does not subtract a pending dispatch from a complete server total that already excludes it", async () => {
+    const order = draftOrder();
+    const remaining = { ...draftOrder(), id: "remaining" };
+    const client = seedClient([order]);
+    factoriesDispatchWorkOrder.mockReturnValue(new Promise(() => {}));
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [order, remaining], hasNextPage: false, totalCount: 2 } })
+      .mockResolvedValueOnce({ data: { orders: [remaining], hasNextPage: false, totalCount: 1 } });
+    const { result } = renderHook(
+      () => ({
+        dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
+        backlog: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"], 2),
+      }),
+      { wrapper: createWrapper(client) },
+    );
+    await waitFor(() => expect(result.current.backlog.totalCount).toBe(2));
+    act(() => result.current.dispatch.mutate({ orderId: order.id!, lineName: LINE.name }));
+    await waitFor(() => expect(result.current.backlog.orders).toEqual([remaining]));
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"]),
+      });
+    });
+    expect(queryOrders(client, factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"]))).toEqual([
+      remaining,
+    ]);
+    await waitFor(() => expect(result.current.backlog.totalCount).toBe(1));
   });
 
   it("does not clear another pending dispatch when an archived dispatch fails", async () => {

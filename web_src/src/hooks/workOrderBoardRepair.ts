@@ -53,39 +53,52 @@ export function refreshAfterBoardRepair(
   if (!staleCount && !recoverCursor) return;
 
   // Wait for the repaired pages to commit before starting a separate fetch.
-  void query.promise
+  const completedFetch = query.promise;
+  void completedFetch
     ?.then(async () => {
       const state = query.state;
       const data = state.data as BoardPages | undefined;
-      if (!query.isActive() || state.fetchStatus !== "idle" || !data) return;
+      if (!query.isActive() || query.promise !== completedFetch || state.fetchStatus !== "idle" || !data) return;
       if (recoverCursor && needsBoardStart(data)) {
         await query.fetch(undefined, { meta: boardCursorRecovery });
       } else if (staleCount) {
-        await updateBoardCount(query, data, pending, fetchPage);
+        await updateBoardCount(query, completedFetch, pending, fetchPage);
       }
     })
     .catch(() => undefined);
 }
 
-async function updateBoardCount(query: Query, data: BoardPages, pending: BoardFetchState, fetchPage: FetchBoardPage) {
-  const state = query.state;
-  const revision = pending.membershipRevision;
-  const checked = pending.archiveChecks.length;
+async function updateBoardCount(
+  query: Query,
+  completedFetch: Promise<unknown>,
+  pending: BoardFetchState,
+  fetchPage: FetchBoardPage,
+) {
   pending.checkingCount = true;
   try {
-    const { totalCount } = await fetchPage(undefined, pending.signal, 1);
-    if (
-      query.isActive() &&
-      query.state === state &&
-      revision === pending.membershipRevision &&
-      checked === pending.archiveChecks.length &&
-      totalCount !== undefined
-    ) {
-      query.setData(withBoardTotal(data, totalCount), { manual: true });
+    while (canRepairBoardCount(query, completedFetch, pending)) {
+      const revision = pending.membershipRevision;
+      const checked = pending.archiveChecks.length;
+      const { totalCount } = await fetchPage(undefined, pending.signal, 1);
+      if (!canRepairBoardCount(query, completedFetch, pending)) return;
+      // Coalesce writes during the request into one new count-only request.
+      if (revision !== pending.membershipRevision || checked !== pending.archiveChecks.length) continue;
+      const data = query.state.data as BoardPages | undefined;
+      if (data && totalCount !== undefined) query.setData(withBoardTotal(data, totalCount), { manual: true });
+      return;
     }
   } finally {
     pending.checkingCount = false;
   }
+}
+
+function canRepairBoardCount(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
+  return (
+    !pending.signal.aborted &&
+    query.isActive() &&
+    query.promise === completedFetch &&
+    query.state.fetchStatus === "idle"
+  );
 }
 
 export function repairBoard(

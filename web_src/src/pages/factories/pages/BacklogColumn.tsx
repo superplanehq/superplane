@@ -65,6 +65,7 @@ export type BacklogColumnProps = {
     hasMore: boolean;
     isLoading: boolean;
     onLoadMore: () => void;
+    canRetryFromStart?: boolean;
   };
   cardsPending?: boolean;
 };
@@ -303,6 +304,7 @@ function BacklogColumnOrderList({
       pending={Boolean(cardsPending)}
       className={workOrderKanbanLaneScrollClassName}
       testId="lines-backlog-column-scroll"
+      onRetryFromStart={paging?.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
       onScroll={(element) => {
         handleScroll(element);
         loadMoreIfNeeded(element);

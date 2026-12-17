@@ -119,6 +119,7 @@ import {
 
 type BoardColumnPaging = {
   hasMore: boolean;
+  canRetryFromStart?: boolean;
   isLoading: boolean;
   onLoadMore: () => void;
 };
@@ -1043,16 +1044,19 @@ export function LinesPage() {
             columnPaging={{
               backlog: {
                 hasMore: !isPlaceholderData && backlogPage.hasNextPage,
+                canRetryFromStart: !isPlaceholderData && backlogPage.canRetryFromStart,
                 isLoading: backlogPage.isFetchingNextPage,
                 onLoadMore: backlogPage.fetchNextPage,
               },
               open: {
                 hasMore: !isPlaceholderData && openPage.hasNextPage,
+                canRetryFromStart: !isPlaceholderData && openPage.canRetryFromStart,
                 isLoading: openPage.isFetchingNextPage,
                 onLoadMore: openPage.fetchNextPage,
               },
               done: {
                 hasMore: !isPlaceholderData && donePage.hasNextPage,
+                canRetryFromStart: !isPlaceholderData && donePage.canRetryFromStart,
                 isLoading: donePage.isFetchingNextPage,
                 onLoadMore: donePage.fetchNextPage,
               },
@@ -2810,7 +2814,7 @@ function VerifyColumn({
       tone="neutral"
       surfaceClassName={lane.surfaceClassName}
       emptyDescription="No tasks in Verify."
-      keepChildrenWhenEmpty={cardsPending}
+      keepChildrenWhenEmpty={cardsPending || paging.canRetryFromStart}
       className={lane.className}
       actions={
         <div className="flex shrink-0 items-center gap-0.5">
@@ -2864,6 +2868,7 @@ function VerifyColumn({
         pending={cardsPending}
         className={workOrderKanbanLaneScrollClassName}
         testId="lines-verify-column-scroll"
+        onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
         onScroll={(element) => {
           handleScroll(element);
           loadMoreIfNeeded(element);
@@ -2942,7 +2947,7 @@ function DoneColumn({
       tone="done"
       surfaceClassName={lane.surfaceClassName}
       emptyDescription="No tasks in Done."
-      keepChildrenWhenEmpty={cardsPending}
+      keepChildrenWhenEmpty={cardsPending || paging.canRetryFromStart}
       className={lane.className}
       actions={
         <div className="flex shrink-0 items-center gap-0.5">
@@ -2981,6 +2986,7 @@ function DoneColumn({
         pending={cardsPending}
         className={workOrderKanbanLaneScrollClassName}
         testId="lines-done-column-scroll"
+        onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
         onScroll={(element) => {
           handleScroll(element);
           loadMoreIfNeeded(element);
@@ -3092,7 +3098,7 @@ function PhaseColumn({
         surfaceClassName={lane.surfaceClassName}
         className={lane.className}
         emptyDescription="Nothing here."
-        keepChildrenWhenEmpty={cardsPending}
+        keepChildrenWhenEmpty={cardsPending || paging.canRetryFromStart}
         canRename={canRename}
         onRename={onRename}
         titleTestId={`lines-column-title-phase-${column.stepIndex}`}
@@ -3136,6 +3142,7 @@ function PhaseColumn({
           pending={cardsPending}
           className={workOrderKanbanLaneScrollClassName}
           testId={`lines-phase-column-scroll-${column.stepIndex}`}
+          onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
           onScroll={(element) => {
             handleScroll(element);
             loadMoreIfNeeded(element);

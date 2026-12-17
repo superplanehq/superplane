@@ -60,6 +60,7 @@ import {
   factoryWorkOrdersPagePrefix,
   flattenWorkOrdersPages,
   getWorkOrdersNextPageParam,
+  needsBoardStart,
   normalizeWorkOrdersPageQuery,
   uniqueWorkOrdersById,
   WORK_ORDER_LIST_PAGE_SIZE,
@@ -91,6 +92,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type UseInfiniteQueryResult,
   type InfiniteData,
   type QueryFunctionContext,
 } from "@tanstack/react-query";
@@ -341,21 +343,30 @@ export function useFactoryWorkOrdersPage(
     flattenWorkOrdersPages(query.data?.pages),
     query.isPlaceholderData ? undefined : moves,
     (order) => describedOrderBelongsOnPage(order, states, pageQuery),
-    query.data?.pages[0]?.totalCount,
+    { totalCount: query.data?.pages[0]?.totalCount, hasMore: query.data?.pages.at(-1)?.hasNextPage },
   );
   return {
     ...visible,
     isLoading: query.isLoading,
     isPlaceholderData: query.isPlaceholderData,
-    hasNextPage: Boolean(query.hasNextPage),
-    fetchNextPage: query.fetchNextPage,
-    isFetchingNextPage: query.isFetchingNextPage,
+    ...workOrderBoardPaging(query),
+  };
+}
+
+function workOrderBoardPaging(query: UseInfiniteQueryResult<InfiniteData<WorkOrdersPage>>) {
+  const canRetryFromStart = Boolean(!query.isPlaceholderData && query.data && needsBoardStart(query.data));
+  return {
+    hasNextPage: query.hasNextPage,
+    canRetryFromStart,
+    fetchNextPage: canRetryFromStart ? () => query.refetch({ cancelRefetch: false }) : query.fetchNextPage,
+    isFetchingNextPage: canRetryFromStart ? query.isFetching : query.isFetchingNextPage,
     isFetchNextPageError: query.isFetchNextPageError,
   };
 }
 
 export type FactoryBoardColumnPage = {
   hasNextPage: boolean;
+  canRetryFromStart?: boolean;
   isFetchingNextPage: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
@@ -374,6 +385,7 @@ export type FactoryBoardWorkOrders = {
 function boardColumnPage(page: ReturnType<typeof useFactoryWorkOrdersPage>): FactoryBoardColumnPage {
   return {
     hasNextPage: page.hasNextPage,
+    canRetryFromStart: page.canRetryFromStart,
     isFetchingNextPage: page.isFetchingNextPage,
     isFetchNextPageError: page.isFetchNextPageError,
     fetchNextPage: () => {

@@ -659,6 +659,25 @@ describe("LinesPage board", () => {
     expect(fetchNextOpen).not.toHaveBeenCalled();
   });
 
+  it("lets users retry a cursorless empty column without starting another automatic fetch", () => {
+    const retry = vi.fn();
+    useFactoryBoardWorkOrders.mockReturnValue({
+      workOrders: [],
+      isLoading: false,
+      isPlaceholderData: false,
+      backlog: idleBoardPage(),
+      open: idleBoardPage(),
+      done: { ...idleBoardPage(), canRetryFromStart: true, fetchNextPage: retry },
+    });
+    renderLinesBoard();
+
+    const done = within(screen.getByTestId("lines-done-column"));
+    fireEvent.scroll(done.getByTestId("lines-done-column-scroll"));
+    expect(retry).not.toHaveBeenCalled();
+    fireEvent.click(done.getByRole("button", { name: "Load more tasks" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
   it("fades the board cards in after a filter placeholder stretch", () => {
     useFactoryBoardWorkOrders.mockReturnValue({
       workOrders: [DRAFT_WORK_ORDER],
