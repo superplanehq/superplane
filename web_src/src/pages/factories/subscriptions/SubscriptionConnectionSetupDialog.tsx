@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ComponentProps } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useCursorConnectionSetup } from "@/hooks/useCursorConnectionSetup";
 import { CursorConnectionSetupContent } from "./CursorConnectionSetup";
@@ -19,14 +19,31 @@ export function SubscriptionConnectionSetupDialog({
 }
 
 function CursorSetup({ organizationId, factoryId, onOpenChange, onConnected }: SetupProps) {
-  const setup = useCursorConnectionSetup(organizationId, true, true);
-  const close = () => onOpenChange(false);
-  const dismiss = async () => {
-    if (setup.opening) return;
-    if (await setup.cancelSetup()) close();
+  const dismissing = useRef(false);
+  const [dismissRequested, setDismissRequested] = useState(false);
+  const setup = useCursorConnectionSetup(organizationId, true, true, () => !dismissing.current);
+  const busy = setup.change.isPending || (setup.opening && setup.query.isFetching);
+  const requestDismissal = () => {
+    if (dismissing.current) return;
+    dismissing.current = true;
+    setDismissRequested(true);
   };
+  const finishDismissal = useEffectEvent(async () => {
+    setDismissRequested(false);
+    if (await setup.cancelSetup()) onOpenChange(false);
+    else dismissing.current = false;
+  });
+  useEffect(() => {
+    if (dismissRequested && !busy) void finishDismissal();
+  }, [dismissRequested, busy]);
+
   return (
-    <Dialog open onOpenChange={(open) => !open && void dismiss()}>
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) requestDismissal();
+      }}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Connect Grok Build</DialogTitle>
@@ -38,8 +55,12 @@ function CursorSetup({ organizationId, factoryId, onOpenChange, onConnected }: S
           organizationId={organizationId}
           factoryId={factoryId}
           setup={setup}
-          onConnected={() => (onConnected ? void onConnected() : close())}
-          onCancel={close}
+          onConnected={() => {
+            if (dismissing.current) return;
+            if (onConnected) void onConnected();
+            else onOpenChange(false);
+          }}
+          onCancel={requestDismissal}
         />
       </DialogContent>
     </Dialog>

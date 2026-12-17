@@ -1,8 +1,10 @@
 import { useContext, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { MeCursorConnection } from "@/api-client";
 import { AccountContext } from "@/contexts/accountContextState";
 import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorReason } from "@/lib/errors";
-import { useCursorConnection } from "./useCursorConnection";
+import { cursorConnectionKey, useCursorConnection } from "./useCursorConnection";
 
 function localAttemptToCancel(change: ReturnType<typeof useCursorConnection>["change"]) {
   if (typeof change.variables !== "object") return;
@@ -27,11 +29,17 @@ function useResumedCursorAttempt(scope: string, query: ReturnType<typeof useCurs
   };
 }
 
-export function useCursorConnectionSetup(organizationId: string, open: boolean, cancelResumedSignIn = false) {
+export function useCursorConnectionSetup(
+  organizationId: string,
+  open: boolean,
+  cancelResumedSignIn = false,
+  canOpenSignIn?: () => boolean,
+) {
   const { currentUserId } = usePermissions();
+  const queryClient = useQueryClient();
   const support = useContext(AccountContext)?.account?.support_session?.active;
   const enabled = open && !support;
-  const { query, change, refresh } = useCursorConnection(organizationId, currentUserId ?? "", enabled);
+  const { query, change, refresh } = useCursorConnection(organizationId, currentUserId ?? "", enabled, canOpenSignIn);
   const resumeScope = cancelResumedSignIn && enabled && currentUserId ? `${organizationId}:${currentUserId}` : "";
   const { pendingId, resumedId, opening } = useResumedCursorAttempt(resumeScope, query);
   const cancelling = useRef(false);
@@ -40,12 +48,15 @@ export function useCursorConnectionSetup(organizationId: string, open: boolean, 
   const retryingCancellation = typeof action === "object" && action.type === "cancel";
   const attemptId = localAttemptToCancel(change) ?? resumedId;
   const canCancelPendingAttempt = Boolean(attemptId && pendingId === attemptId);
+  const isReady = () =>
+    queryClient.getQueryData<MeCursorConnection>(cursorConnectionKey(organizationId, currentUserId ?? ""))?.status ===
+    "ready";
   const cancelSetup = async () => {
     if (cancelling.current || change.isPending) return false;
     if (!enabled || !currentUserId) return true;
     // Send the ID even if Start failed before the status read could confirm it.
     // The server leaves any other pending attempt alone.
-    if (query.data?.status === "ready" || !attemptId) {
+    if (isReady() || !attemptId) {
       change.reset();
       return true;
     }
@@ -55,6 +66,10 @@ export function useCursorConnectionSetup(organizationId: string, open: boolean, 
       change.reset();
       return true;
     } catch {
+      if (isReady()) {
+        change.reset();
+        return true;
+      }
       // The sign-in form displays the mutation error and lets the user retry.
       return false;
     } finally {

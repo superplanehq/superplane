@@ -13,10 +13,10 @@ export function useFactoryOwnerEligibility(
   orderId?: string,
   prospectiveSubscription = false,
   /** The subscription of a planned switch: codex, claude or cursor. Used only with prospectiveSubscription. */
-  subscriptionProvider = "",
+  options: { subscriptionProvider?: string; refreshOnReturn?: boolean } = {},
 ) {
   const { currentUserId } = usePermissions();
-  const prospectiveSubscriptionProvider = prospectiveSubscription ? subscriptionProvider : "";
+  const prospectiveSubscriptionProvider = prospectiveSubscription ? (options.subscriptionProvider ?? "") : "";
   return useQuery({
     queryKey: [
       ...factoryOwnerEligibilityKey(organizationId, factoryId, orderId, currentUserId),
@@ -40,5 +40,7 @@ export function useFactoryOwnerEligibility(
     },
     enabled: Boolean(organizationId && factoryId),
     staleTime: 15000,
+    refetchOnWindowFocus: options.refreshOnReturn ? "always" : undefined,
+    refetchOnReconnect: options.refreshOnReturn ? "always" : undefined,
   });
 }

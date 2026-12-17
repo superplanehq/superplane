@@ -1,0 +1,199 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "bun:test";
+import { useState } from "react";
+import {
+  meDescribeCursorConnection,
+  meStartCursorConnection,
+  meCancelCursorConnection,
+  organizationsListSelectableLlmModels,
+} from "@/api-client";
+import { unmockedSrc } from "@/test/unmockedModule";
+import { cursorConnectionKey } from "@/hooks/useCursorConnection";
+import { SubscriptionConnectionSetupDialog } from "./SubscriptionConnectionSetupDialog";
+
+vi.mock("@/api-client", () => ({
+  ...unmockedSrc<Record<string, unknown>>("api-client/index.ts"),
+  meDescribeCursorConnection: vi.fn(),
+  meStartCursorConnection: vi.fn(),
+  meCancelCursorConnection: vi.fn(),
+  organizationsListSelectableLlmModels: vi.fn(),
+}));
+vi.mock("@/contexts/usePermissions", () => ({
+  usePermissions: () => ({ canAct: () => true, currentUserId: "me", isLoading: false }),
+}));
+
+function DismissibleCursorSetup({ onConnected }: { onConnected: () => void }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <SubscriptionConnectionSetupDialog
+      provider="cursor"
+      organizationId="org"
+      factoryId="factory"
+      open={open}
+      onOpenChange={setOpen}
+      onConnected={onConnected}
+    />
+  );
+}
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("Grok Build connection setup", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["Close", "outside click", "Escape during Start", "Escape before a ready response"])(
+    "cancels its attempt before dismissing with %s",
+    async (action) => {
+      const connection = { status: "disconnected", available: true };
+      const pending = { ...connection, status: "pending", loginUrl: "https://cursor.com/login", attemptId: "existing" };
+      const readyOnDismissal = action === "Escape before a ready response";
+      const duringStart = action.startsWith("Escape");
+      const start = deferred();
+      const cancel = deferred();
+      const onConnected = vi.fn();
+      const openTab = vi.spyOn(window, "open").mockImplementation(() => null);
+      const client = new QueryClient();
+      vi.mocked(meDescribeCursorConnection).mockResolvedValue({
+        data: { connection: duringStart ? connection : pending },
+      } as never);
+      vi.mocked(meStartCursorConnection)
+        .mockReset()
+        .mockImplementation(async (options) => {
+          await start.promise;
+          const startedConnection = readyOnDismissal
+            ? { ...connection, status: "ready" }
+            : { ...pending, attemptId: options?.body?.attemptId };
+          vi.mocked(meDescribeCursorConnection).mockResolvedValue({ data: { connection: startedConnection } } as never);
+          return { data: { connection: startedConnection } } as never;
+        });
+      vi.mocked(meCancelCursorConnection)
+        .mockReset()
+        .mockImplementation(async () => {
+          await cancel.promise;
+          return { data: { connection } } as never;
+        });
+      vi.mocked(organizationsListSelectableLlmModels).mockResolvedValue({
+        data: { catalogStatus: "refresh_required" },
+      } as never);
+      render(
+        <QueryClientProvider client={client}>
+          <DismissibleCursorSetup onConnected={onConnected} />
+        </QueryClientProvider>,
+      );
+      const user = userEvent.setup();
+      if (duringStart) {
+        await user.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
+        await waitFor(() => expect(meStartCursorConnection).toHaveBeenCalled());
+        await user.keyboard("{Escape}");
+        expect(meCancelCursorConnection).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog")).toBeVisible();
+        await act(async () => start.resolve());
+      } else {
+        await screen.findByRole("button", { name: "Cancel sign-in" });
+        if (action === "Close") await user.click(screen.getByRole("button", { name: "Close" }));
+        else {
+          const overlay = document.querySelector('[data-slot="dialog-overlay"]')!;
+          fireEvent.pointerDown(overlay, { button: 0, pointerType: "mouse" });
+          fireEvent.click(overlay);
+        }
+      }
+      if (!readyOnDismissal) {
+        await waitFor(() => expect(meCancelCursorConnection).toHaveBeenCalledTimes(1));
+        const attemptId = duringStart
+          ? vi.mocked(meStartCursorConnection).mock.calls.at(-1)?.[0]?.body?.attemptId
+          : "existing";
+        expect(vi.mocked(meCancelCursorConnection).mock.calls[0][0]?.body?.attemptId).toBe(attemptId);
+        expect(screen.getByRole("dialog")).toBeVisible();
+        await act(async () => cancel.resolve());
+      }
+      await waitFor(() => expect(Boolean(screen.queryByRole("dialog"))).toBe(false));
+      expect(meCancelCursorConnection).toHaveBeenCalledTimes(readyOnDismissal ? 0 : 1);
+      expect(openTab).not.toHaveBeenCalled();
+      expect(onConnected).not.toHaveBeenCalled();
+    },
+  );
+
+  it("closes after a failed cancellation if sign-in finished in the meantime", async () => {
+    const client = new QueryClient();
+    const cancellation = deferred();
+    const onConnected = vi.fn();
+    const ready = { status: "ready", available: true };
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({
+      data: { connection: { status: "pending", attemptId: "existing", available: true } },
+    } as never);
+    vi.mocked(meCancelCursorConnection)
+      .mockReset()
+      .mockReturnValueOnce(cancellation.promise as never);
+    vi.mocked(organizationsListSelectableLlmModels).mockResolvedValue({
+      data: { catalogStatus: "refresh_required" },
+    } as never);
+    render(
+      <QueryClientProvider client={client}>
+        <DismissibleCursorSetup onConnected={onConnected} />
+      </QueryClientProvider>,
+    );
+    const cancel = await screen.findByRole("button", { name: "Cancel sign-in" });
+    const close = screen.getByRole("button", { name: "Close" });
+    act(() => {
+      fireEvent.click(cancel);
+      fireEvent.click(close);
+    });
+    await waitFor(() => expect(meCancelCursorConnection).toHaveBeenCalledTimes(1));
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({ data: { connection: ready } } as never);
+    await act(async () => client.setQueryData(cursorConnectionKey("org", "me"), ready));
+    await act(async () => cancellation.reject(new Error("Connection lost")));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(meCancelCursorConnection).toHaveBeenCalledTimes(1);
+    expect(onConnected).not.toHaveBeenCalled();
+  });
+
+  it.each(["reopened setup", "replacement credential"])("polls for models after %s", async (scenario) => {
+    const client = new QueryClient();
+    const replacing = scenario === "replacement credential";
+    for (let i = 0; i < 3; i++) {
+      client.setQueryData(["organizations", "org", "selectable-llm-models", "factory", "cursor-preview", "me"], {
+        catalogStatus: "refresh_required",
+      });
+    }
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
+    vi.mocked(organizationsListSelectableLlmModels)
+      .mockReset()
+      .mockResolvedValueOnce({ data: { catalogStatus: "refresh_required" } } as never)
+      .mockResolvedValue({ data: { catalogStatus: "ready", models: [{ model: { id: "composer" } }] } } as never);
+    const onConnected = vi.fn();
+    if (replacing) {
+      vi.mocked(organizationsListSelectableLlmModels)
+        .mockReset()
+        .mockResolvedValue({ data: { catalogStatus: "refresh_required" } } as never);
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <DismissibleCursorSetup onConnected={onConnected} />
+      </QueryClientProvider>,
+    );
+    if (replacing) {
+      await screen.findByRole("button", { name: "Refresh models" });
+      vi.mocked(organizationsListSelectableLlmModels)
+        .mockReset()
+        .mockResolvedValueOnce({ data: { catalogStatus: "refresh_required" } } as never)
+        .mockResolvedValue({ data: { catalogStatus: "ready", models: [{ model: { id: "composer" } }] } } as never);
+      await act(async () =>
+        client.setQueryData(cursorConnectionKey("org", "me"), {
+          status: "ready",
+          credentialRevision: "replacement",
+        }),
+      );
+    }
+    await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1), { timeout: 3000 });
+  });
+});

@@ -180,13 +180,9 @@ function ConnectedOwnerSelect({
   helpId: string;
   onConnectSubscription?: () => void;
 }) {
-  const eligibility = useFactoryOwnerEligibility(
-    organizationId,
-    factoryId,
-    undefined,
-    prospectiveSubscription,
-    provider,
-  );
+  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, prospectiveSubscription, {
+    subscriptionProvider: provider,
+  });
   const copy = SUBSCRIPTION_OWNER_COPY[provider];
   const { data: users = [] } = useOrganizationUsers(organizationId);
   const displays = buildOrgUserDisplayMap(users);

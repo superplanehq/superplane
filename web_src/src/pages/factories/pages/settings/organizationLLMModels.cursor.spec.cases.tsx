@@ -121,9 +121,19 @@ export function cursorSourceCases(
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor", codexDefaultOwnerId: "me" });
     expect(await screen.findByText(/this owner has no usable grok build models/i)).toBeVisible();
     expect(screen.queryByText(/does not have a ready grok build connection/i)).not.toBeInTheDocument();
+    vi.mocked(factoriesListFactoryCursorUsage).mockResolvedValueOnce({
+      data: { members: [{ userId: "me", displayName: "Current member" }] },
+    } as never);
+    vi.mocked(factoriesListFactoryOwnerEligibility).mockResolvedValue({
+      data: { subscription: true, members: [{ userId: "me", eligible: true }] },
+    } as never);
+    const refresh = screen.getByRole("button", { name: "Refresh owner status" });
+    await userEvent.setup().click(refresh);
+    await waitFor(() => expect(refresh).toBeEnabled());
+    expect(screen.queryByText(/this owner has no usable grok build models/i)).not.toBeInTheDocument();
   });
 
-  it("refreshes the owner connection on focus after a disconnect in another session", async () => {
+  it("refreshes the owner connection and eligibility after changes in another session", async () => {
     enableCursor();
     let connected = true;
     focusManager.setFocused(false);
@@ -147,12 +157,15 @@ export function cursorSourceCases(
       });
       await screen.findByRole("row", { name: /Other member/ });
       connected = false;
-      await client.invalidateQueries({
-        predicate: ({ queryKey }) => queryKey[3] === "owner-eligibility",
-        refetchType: "none",
-      });
       act(() => focusManager.setFocused(true));
       expect(await screen.findByText(/this owner does not have a ready grok build connection/i)).toBeVisible();
+      connected = true;
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      expect(await screen.findByRole("row", { name: /Other member/ })).toBeVisible();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Refresh owner status" })).toBeEnabled());
       expect(screen.queryByText(/this owner has no usable grok build models/i)).not.toBeInTheDocument();
     } finally {
       focusManager.setFocused(undefined);

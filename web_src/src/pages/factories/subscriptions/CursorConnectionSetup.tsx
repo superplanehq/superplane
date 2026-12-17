@@ -31,7 +31,6 @@ export function CursorConnectionSetupContent({
   const connection = query.data;
 
   if (support) return <p role="status">{SUPPORT_SESSION_READ_ONLY_MESSAGE}</p>;
-  if (!currentUserId || query.isPending || setup.opening) return <p role="status">Loading Grok Build connection…</p>;
   if (query.isError) {
     return (
       <div role="alert">
@@ -42,14 +41,16 @@ export function CursorConnectionSetupContent({
       </div>
     );
   }
+  if (!currentUserId || query.isPending || setup.opening) return <p role="status">Loading Grok Build connection…</p>;
 
   if (connection?.status === "ready") {
     return (
       <CursorSetupCatalog
-        key={JSON.stringify([organizationId, factoryId, currentUserId])}
+        key={JSON.stringify([organizationId, factoryId, currentUserId, connection.credentialRevision])}
         organizationId={organizationId}
         factoryId={factoryId}
         memberId={currentUserId}
+        credentialRevision={connection.credentialRevision}
         refresh={refresh}
         onConnected={onConnected}
       />
@@ -62,9 +63,7 @@ export function CursorConnectionSetupContent({
       change={change}
       canCancelPendingAttempt={setup.canCancelPendingAttempt}
       retryingCancellation={setup.retryingCancellation}
-      onCancel={async () => {
-        if (await setup.cancelSetup()) onCancel();
-      }}
+      onCancel={onCancel}
     />
   );
 }
@@ -147,17 +146,27 @@ function CursorSetupCatalog({
   organizationId,
   factoryId,
   memberId,
+  credentialRevision,
   refresh,
   onConnected,
 }: {
   organizationId: string;
   factoryId: string;
   memberId: string;
+  credentialRevision?: string;
   refresh: ReturnType<typeof useCursorConnection>["refresh"];
   onConnected: () => void;
 }) {
   const queryClient = useQueryClient();
-  const queryKey = ["organizations", organizationId, "selectable-llm-models", factoryId, "cursor-preview", memberId];
+  const queryKey = [
+    "organizations",
+    organizationId,
+    "selectable-llm-models",
+    factoryId,
+    "cursor-preview",
+    memberId,
+    ...(credentialRevision ? [credentialRevision] : []),
+  ];
   const [initialUpdateCount] = useState(() => queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0);
   const catalog = useQuery({
     queryKey,

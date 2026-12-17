@@ -95,7 +95,12 @@ export function useCursorStatus(
   });
 }
 
-export function useCursorConnection(organizationId: string, memberId: string, enabled = true) {
+export function useCursorConnection(
+  organizationId: string,
+  memberId: string,
+  enabled = true,
+  canOpenSignIn?: () => boolean,
+) {
   const queryClient = useQueryClient();
   const queryKey = cursorConnectionKey(organizationId, memberId);
   const query = useCursorStatus(organizationId, memberId, enabled, "manage");
@@ -119,7 +124,8 @@ export function useCursorConnection(organizationId: string, memberId: string, en
         action === "disconnect" ||
         action.type !== "start" ||
         connection.status !== "pending" ||
-        !connection.available
+        !connection.available ||
+        canOpenSignIn?.() === false
       )
         return;
       const loginUrl = cursorLoginUrl(connection.loginUrl);
