@@ -132,10 +132,12 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, workspaces)
 
-	// A restricted hosted catalog must not block an eligible provider key.
+	// An eligible provider key must remain available when the organization blocks every hosted provider.
 	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", key).Update("state", models.IntegrationStateReady).Error)
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, org, models.UsageProviderAnthropic, []string{})
-	require.NoError(t, err)
+	for _, provider := range models.KnownHostedLLMProviders() {
+		_, err := models.UpsertOrganizationHostedModelAllowlist(db, org, provider, []string{})
+		require.NoError(t, err)
+	}
 	require.Equal(t, []string{"openai"}, sourceIDs(check().Ready))
 	_, err = models.UpsertOrganizationBYOKModelAllowlist(db, org, models.UsageProviderOpenAI, []string{})
 	require.NoError(t, err)
