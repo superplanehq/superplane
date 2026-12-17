@@ -219,11 +219,10 @@ func reserveCursorLoginAttemptID(tx *gorm.DB, organizationID, ownerID, attemptID
 	if matching {
 		return false, nil
 	}
-	// The old API also keeps a temporary copy of legacy IDs in its own quota table.
+	// Count direct legacy writes from the previous API as well as the shared quota rows.
 	var count int
 	if err := tx.Raw(`SELECT
-		(SELECT count(*) FROM cursor_login_attempt_ids WHERE organization_id = ? AND owner_user_id = ? AND expires_at > ?
-		 AND substring(attempt_id::text, 15, 1) <> '4')
+		(SELECT count(*) FROM cursor_login_attempt_ids WHERE organization_id = ? AND owner_user_id = ? AND expires_at > ?)
 		+ (SELECT count(*) FROM cursor_legacy_login_attempt_ids WHERE organization_id = ? AND owner_user_id = ? AND reserved_at > ?)`,
 		organizationID, ownerID, now, organizationID, ownerID, now.Add(-cursorAttemptIDMaxAge)).Row().Scan(&count); err != nil {
 		return false, err
@@ -231,11 +230,7 @@ func reserveCursorLoginAttemptID(tx *gorm.DB, organizationID, ownerID, attemptID
 	if count >= cursorAttemptIDLimit {
 		return false, ErrCursorAttemptIDLimit
 	}
-	if expires == nil {
-		result := tx.Exec(`INSERT INTO cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id, reserved_at)
-			VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, organizationID, ownerID, attemptID, now)
-		return result.RowsAffected == 1, result.Error
-	}
+	// The trigger gives UUIDv4 reservations a short quota window and saves their replay history.
 	result := tx.Exec(`INSERT INTO cursor_login_attempt_ids (organization_id, owner_user_id, attempt_id, expires_at)
 		VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, organizationID, ownerID, attemptID, expires)
 	return result.RowsAffected == 1, result.Error

@@ -47,7 +47,8 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
   const dialog = switcher.dialog;
   const choosing = dialog?.step === "choose";
   const revoked = switcher.revokedCursorSetup;
-  const cursor = useCursorConnectionSetup(settings.organizationId, revoked || isCursorSetup(dialog));
+  const cursorStep = isCursorSetup(dialog);
+  const cursor = useCursorConnectionSetup(settings.organizationId, revoked || cursorStep, false, undefined, cursorStep);
   const setup = useWorkspaceSubscriptionSetup(settings, cursor);
   const retryCleanup = useRevokedCursorCleanup(cursor, revoked, switcher.clearRevokedCursorSetup);
   const closeDialog = async () => {

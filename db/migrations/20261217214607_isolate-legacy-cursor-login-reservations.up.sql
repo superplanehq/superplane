@@ -3,6 +3,13 @@ BEGIN;
 LOCK TABLE cursor_connections IN EXCLUSIVE MODE;
 LOCK TABLE cursor_login_attempt_ids IN ACCESS EXCLUSIVE MODE;
 
+DO $migration$
+BEGIN
+IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'cursor_login_attempt_ids'::regclass
+           AND tgname = 'mirror_legacy_cursor_login_reservation') THEN
+    RETURN;
+END IF;
+
 -- Keep permanent UUIDv4 reservations out of the table counted by older APIs.
 CREATE TABLE IF NOT EXISTS cursor_legacy_login_attempt_ids (
     organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -60,5 +67,7 @@ CREATE OR REPLACE TRIGGER mirror_legacy_cursor_login_reservation
 BEFORE INSERT ON cursor_login_attempt_ids
 FOR EACH ROW WHEN (substring(NEW.attempt_id::text, 15, 1) = '4')
 EXECUTE FUNCTION mirror_legacy_cursor_login_reservation();
+END;
+$migration$;
 
 COMMIT;

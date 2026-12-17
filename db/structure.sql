@@ -76,13 +76,13 @@ CREATE FUNCTION public.mirror_legacy_cursor_login_reservation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    NEW.legacy_reserved_at := clock_timestamp();
-    INSERT INTO public.cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id, reserved_at)
-    VALUES (NEW.organization_id, NEW.owner_user_id, NEW.attempt_id, NEW.legacy_reserved_at)
+    INSERT INTO public.cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id)
+    VALUES (NEW.organization_id, NEW.owner_user_id, NEW.attempt_id)
     ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN
         RETURN NULL;
     END IF;
+    NEW.legacy_reserved_at := clock_timestamp();
     NEW.expires_at := NEW.legacy_reserved_at + interval '5 minutes';
     RETURN NEW;
 END;
@@ -120,6 +120,24 @@ BEGIN
     VALUES (NEW.organization_id, NEW.owner_user_id, NEW.attempt_id)
     ON CONFLICT DO NOTHING;
     RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: share_legacy_cursor_login_quota(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.share_legacy_cursor_login_quota() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO public.cursor_login_attempt_ids (organization_id, owner_user_id, attempt_id, legacy_reserved_at, expires_at)
+    VALUES (NEW.organization_id, NEW.owner_user_id, NEW.attempt_id, NEW.reserved_at, NEW.reserved_at + interval '5 minutes')
+    ON CONFLICT DO NOTHING;
+    UPDATE public.cursor_legacy_login_attempt_ids SET reserved_at = NULL
+    WHERE organization_id = NEW.organization_id AND owner_user_id = NEW.owner_user_id AND attempt_id = NEW.attempt_id;
+    RETURN NULL;
 END;
 $$;
 
@@ -6411,7 +6429,7 @@ CREATE TRIGGER keep_cursor_execution_funding_member BEFORE UPDATE OF metadata ON
 -- Name: cursor_login_attempt_ids mirror_legacy_cursor_login_reservation; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER mirror_legacy_cursor_login_reservation BEFORE INSERT ON public.cursor_login_attempt_ids FOR EACH ROW WHEN (("substring"((new.attempt_id)::text, 15, 1) = '4'::text)) EXECUTE FUNCTION public.mirror_legacy_cursor_login_reservation();
+CREATE TRIGGER mirror_legacy_cursor_login_reservation BEFORE INSERT ON public.cursor_login_attempt_ids FOR EACH ROW WHEN ((("substring"((new.attempt_id)::text, 15, 1) = '4'::text) AND (pg_trigger_depth() = 0))) EXECUTE FUNCTION public.mirror_legacy_cursor_login_reservation();
 
 
 --
@@ -6426,6 +6444,13 @@ CREATE TRIGGER preserve_cursor_lease_funding_member BEFORE DELETE ON public.fact
 --
 
 CREATE TRIGGER reserve_legacy_cursor_login_attempt_id AFTER INSERT OR UPDATE OF attempt_id ON public.cursor_connections FOR EACH ROW WHEN (("substring"((new.attempt_id)::text, 15, 1) = '4'::text)) EXECUTE FUNCTION public.reserve_legacy_cursor_login_attempt_id();
+
+
+--
+-- Name: cursor_legacy_login_attempt_ids share_legacy_cursor_login_quota; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER share_legacy_cursor_login_quota AFTER INSERT ON public.cursor_legacy_login_attempt_ids FOR EACH ROW WHEN ((new.reserved_at IS NOT NULL)) EXECUTE FUNCTION public.share_legacy_cursor_login_quota();
 
 
 --
@@ -8235,7 +8260,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217221219	f
+20261217222609	f
 \.
 
 

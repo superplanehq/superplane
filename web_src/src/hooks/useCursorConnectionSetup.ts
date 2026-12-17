@@ -1,10 +1,15 @@
 import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MeCursorConnection } from "@/api-client";
 import { AccountContext } from "@/contexts/accountContextState";
 import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorReason } from "@/lib/errors";
-import { cursorConnectionKey, cursorOfflineError, useCursorConnection } from "./useCursorConnection";
+import {
+  abandonedCursorAttemptKey,
+  cursorConnectionKey,
+  cursorOfflineError,
+  useCursorConnection,
+} from "./useCursorConnection";
 
 function localAttemptToCancel(change: ReturnType<typeof useCursorConnection>["change"]) {
   if (typeof change.variables !== "object") return;
@@ -14,6 +19,31 @@ function localAttemptToCancel(change: ReturnType<typeof useCursorConnection>["ch
   if (getApiErrorReason(change.error) === "CURSOR_ATTEMPT_ID_FUTURE") return;
   if (change.data && change.data.connection.attemptId !== attemptId) return;
   return attemptId;
+}
+
+function useSetupSignal(scope: string) {
+  const signal = useRef<AbortSignal | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!scope) return;
+    const controller = new AbortController();
+    signal.current = controller.signal;
+    return () => controller.abort();
+  }, [scope]);
+  return signal;
+}
+
+function useSetupSignals(scope: string, visible: boolean) {
+  const lifetime = useSetupSignal(scope);
+  const visibility = useSetupSignal(visible ? scope : "");
+  return () => ({ lifetime: lifetime.current, visible: visibility.current });
+}
+
+function useAbandonedAttempt(organizationId: string, memberId: string, pendingId?: string) {
+  const { data } = useQuery<string | null>({
+    queryKey: abandonedCursorAttemptKey(organizationId, memberId),
+    queryFn: skipToken,
+  });
+  return pendingId === data ? pendingId : undefined;
 }
 
 function useResumedCursorAttempt(scope: string, query: ReturnType<typeof useCursorConnection>["query"]) {
@@ -35,35 +65,27 @@ export function useCursorConnectionSetup(
   open: boolean,
   cancelResumedSignIn = false,
   canOpenSignIn?: () => boolean,
+  visible = open,
 ) {
   const { currentUserId } = usePermissions();
   const queryClient = useQueryClient();
   const support = useContext(AccountContext)?.account?.support_session?.active;
   const enabled = open && !support;
-  const lifetime = useRef<AbortSignal>(null);
-  useLayoutEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller.signal;
-    return () => controller.abort();
-  }, []);
-  const { query, change, refresh } = useCursorConnection(
-    organizationId,
-    currentUserId ?? "",
-    enabled,
-    canOpenSignIn,
-    () => lifetime.current ?? undefined,
-  );
-  const resumeScope = cancelResumedSignIn && enabled && currentUserId ? `${organizationId}:${currentUserId}` : "";
+  const memberId = currentUserId ?? "";
+  const scope = JSON.stringify([organizationId, memberId]);
+  const getSignals = useSetupSignals(scope, visible && !support);
+  const { query, change, refresh } = useCursorConnection(organizationId, memberId, enabled, canOpenSignIn, getSignals);
+  const resumeScope = cancelResumedSignIn && enabled ? scope : "";
   const { pendingId, resumedId, opening } = useResumedCursorAttempt(resumeScope, query);
+  const abandonedId = useAbandonedAttempt(organizationId, memberId, pendingId);
   const cancelling = useRef(false);
 
   const action = change.variables;
   const retryingCancellation = typeof action === "object" && action.type === "cancel";
-  const attemptId = localAttemptToCancel(change) ?? resumedId;
+  const attemptId = localAttemptToCancel(change) ?? resumedId ?? abandonedId;
   const canCancelPendingAttempt = Boolean(attemptId && pendingId === attemptId);
   const isReady = () =>
-    queryClient.getQueryData<MeCursorConnection>(cursorConnectionKey(organizationId, currentUserId ?? ""))?.status ===
-    "ready";
+    queryClient.getQueryData<MeCursorConnection>(cursorConnectionKey(organizationId, memberId))?.status === "ready";
   const cancelSetup = async () => {
     if (cancelling.current || change.isPending) return false;
     if (!enabled || !currentUserId) return true;

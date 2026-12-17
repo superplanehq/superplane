@@ -16,6 +16,7 @@ import {
 import { usersListUsers } from "@/api-client/sdk.gen";
 import { modelsPage, renderPage } from "./organizationLLMModels.spec.render";
 import { organizationKeys } from "@/hooks/useOrganizationData";
+import { cursorOfflineCleanupCases } from "./organizationLLMModels.cursorOffline.spec.cases";
 
 export function mockWorkspaceMembers() {
   vi.mocked(usersListUsers)
@@ -403,6 +404,7 @@ export function cursorSourceCases(
           setCursorEnabled(true);
           view.rerender(modelsPage("AGENT_HARNESS_SUPERPLANE", false, client));
         });
+        expect(openTab).not.toHaveBeenCalled();
       } else if (action.startsWith("unmount")) {
         if (action === "unmount during reconciliation") await waitFor(() => expect(reconciling).toBe(true));
         view.unmount();
@@ -421,6 +423,8 @@ export function cursorSourceCases(
       );
     },
   );
+
+  cursorOfflineCleanupCases(enableCursor);
 
   it.each(["Back", "Escape"])("leaves another view's pending sign-in alone on %s", async (action) => {
     enableCursor();
