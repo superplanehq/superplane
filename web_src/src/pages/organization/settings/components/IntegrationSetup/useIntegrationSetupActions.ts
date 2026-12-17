@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import type {
   IntegrationSetupMutations,
   IntegrationSetupProgress,
@@ -7,18 +7,21 @@ import type {
   IntegrationSetupState,
 } from "./useIntegrationSetupController";
 import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
-import { showErrorToast } from "@/lib/toast";
+import { showErrorToast, showInfoToast } from "@/lib/toast";
+import { fetchIntegration } from "@/hooks/useIntegrations";
+import { getApiErrorReason } from "@/lib/errors";
 import { getGroupToggleState } from "./lib";
-import type { IntegrationSetupStepDefinitionType } from "@/api-client";
+import type { IntegrationSetupStepDefinition, IntegrationSetupStepDefinitionType } from "@/api-client";
 
 interface SetupActionsParams {
+  organizationId: string;
   route: IntegrationSetupRoute;
   state: IntegrationSetupState;
   progress: IntegrationSetupProgress;
   mutations: IntegrationSetupMutations;
 }
 
-export function useIntegrationSetupActions({ route, state, progress, mutations }: SetupActionsParams) {
+export function useIntegrationSetupActions({ organizationId, route, state, progress, mutations }: SetupActionsParams) {
   const handleCreateIntegration = useCreateIntegrationHandler({ route, state, mutations });
   const capabilityToggles = useCapabilitySelectionActions({
     createMutation: mutations.createMutation,
@@ -27,7 +30,7 @@ export function useIntegrationSetupActions({ route, state, progress, mutations }
     setSelectedCapabilities: state.setSelectedCapabilities,
   });
   const handleStepInputChange = useStepInputChange(state.setStepInputs);
-  const handleSubmitCurrentStep = useSubmitCurrentStepAction({ state, progress, mutations });
+  const submission = useSubmitCurrentStepAction({ organizationId, state, progress, mutations });
   const handleRevertCurrentStep = useRevertCurrentStepAction({ state, progress, mutations });
   const handleDiscardIntegration = useDiscardIntegrationAction({ route, state, mutations });
   const handleSetupStepBack = useSetupStepBackAction({
@@ -39,7 +42,7 @@ export function useIntegrationSetupActions({ route, state, progress, mutations }
   return {
     handleCreateIntegration,
     handleStepInputChange,
-    handleSubmitCurrentStep,
+    ...submission,
     handleDiscardIntegration,
     handleSetupStepBack,
     ...capabilityToggles,
@@ -169,36 +172,72 @@ function submitStepBody(type: IntegrationSetupStepDefinitionType, state: Integra
   return {};
 }
 
-function useSubmitCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {
-  return useCallback(async () => {
-    const integrationId = state.createdIntegration?.metadata?.id;
-    if (!integrationId || !progress.currentStep) {
-      return;
-    }
+function canSubmitStep(step: IntegrationSetupStepDefinition, selectedCapabilities: Set<string>) {
+  if (step.type !== "DONE" && !step.name) return false;
+  if (step.type === "CAPABILITY_SELECTION" && step.capabilities?.length && selectedCapabilities.size === 0) {
+    showErrorToast("Select at least one capability");
+    return false;
+  }
+  return true;
+}
 
-    if (progress.currentStep.type !== "DONE" && !progress.currentStep.name) {
-      return;
-    }
+function useSubmitCurrentStepAction({
+  organizationId,
+  state,
+  progress,
+  mutations,
+}: CurrentStepActionParams & { organizationId: string }) {
+  const [isRefreshingStep, setIsRefreshingStep] = useState(false);
+  const { submitStepMutation } = mutations;
+  const expectedStepRevision = state.createdIntegration?.status?.setupState?.revision;
 
-    if (progress.currentStep.type === "CAPABILITY_SELECTION") {
-      const offered = progress.currentStep.capabilities ?? [];
-      if (offered.length > 0 && state.selectedCapabilities.size === 0) {
-        showErrorToast("Select at least one capability");
+  const refreshStep = async (integrationId: string) => {
+    setIsRefreshingStep(true);
+    try {
+      const integration = await fetchIntegration(organizationId, integrationId);
+      if (!integration) throw new Error("Integration not found");
+      const setup = integration.status?.setupState;
+      if (setup?.currentStep?.type && !setup.revision) {
+        showErrorToast("The setup step is unavailable. Reload the page and try again.");
         return;
       }
+      state.setCreatedIntegration(integration);
+      state.setStepInputs({});
+      state.setSelectedCapabilities(new Set(setup?.currentStep?.capabilities?.filter(Boolean) ?? []));
+      submitStepMutation.reset();
+      if (setup?.currentStep?.type) showInfoToast("Review the current setup step before you continue.");
+    } catch {
+      showErrorToast("Could not load the current setup step. Try again.");
+    } finally {
+      setIsRefreshingStep(false);
+    }
+  };
+
+  const handleSubmitCurrentStep = async () => {
+    const integrationId = state.createdIntegration?.metadata?.id;
+    if (!integrationId || !progress.currentStep || isRefreshingStep) {
+      return;
+    }
+    if (!expectedStepRevision || getApiErrorReason(submitStepMutation.error) === "SETUP_STEP_CHANGED") {
+      await refreshStep(integrationId);
+      return;
     }
 
+    if (!canSubmitStep(progress.currentStep, state.selectedCapabilities)) return;
+
     try {
-      const response = await mutations.submitStepMutation.mutateAsync({
+      const response = await submitStepMutation.mutateAsync({
         integrationId,
+        expectedStepRevision,
         ...submitStepBody(progress.currentStep.type!, state),
       });
       state.setCreatedIntegration(response.data?.integration || null);
       state.setStepInputs({});
-    } catch {
-      // Error is shown by inline alert.
+    } catch (error) {
+      if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") await refreshStep(integrationId);
     }
-  }, [state, progress.currentStep, mutations.submitStepMutation]);
+  };
+  return { handleSubmitCurrentStep, isRefreshingStep };
 }
 
 function useRevertCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {

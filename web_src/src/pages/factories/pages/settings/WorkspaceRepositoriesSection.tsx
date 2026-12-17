@@ -406,8 +406,7 @@ function AddRepositoryDialog(props: {
             ) : null}
             <RepositoryChoice
               organizationId={props.organizationId}
-              host={choices.host}
-              bitbucket={choices.bitbucket}
+              {...choices}
               connected={Boolean(choices.integrationId)}
               loading={choices.isLoading}
               error={choices.isError}
@@ -478,6 +477,8 @@ export function RepositoryChoice({
   connected,
   loading,
   error,
+  canGrantAccess,
+  retryRepositories,
   catalog,
   disabled,
   onSelect,
@@ -488,6 +489,8 @@ export function RepositoryChoice({
   connected: boolean;
   loading: boolean;
   error: boolean;
+  canGrantAccess: boolean;
+  retryRepositories: () => void;
   catalog: string[];
   disabled: boolean;
   onSelect: (name: string) => void;
@@ -504,16 +507,25 @@ export function RepositoryChoice({
   }
   return (
     <div className="flex flex-col gap-6">
-      <RepositoryPicker
-        host={host}
-        repos={catalog}
-        selectedRepo={null}
-        onSelect={onSelect}
-        disabled={disabled}
-        listClassName="max-h-96 min-h-72"
-      />
-      <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
-      {error ? <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p> : null}
+      {error ? (
+        <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p>
+      ) : (
+        <RepositoryPicker
+          host={host}
+          repos={catalog}
+          selectedRepo={null}
+          onSelect={onSelect}
+          disabled={disabled}
+          listClassName="max-h-96 min-h-72"
+        />
+      )}
+      {error && !canGrantAccess ? (
+        <Button type="button" variant="outline" onClick={retryRepositories}>
+          Retry repository list
+        </Button>
+      ) : (
+        <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
+      )}
     </div>
   );
 }

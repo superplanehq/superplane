@@ -46,8 +46,10 @@ export function useFirstRunGitHubEnterprise(args: {
   const described = useIntegration(args.organizationId, integrationId);
   const instance = described.data ?? connected.find((integration) => integration.metadata?.id === integrationId);
   const ready = instance?.status?.state === "ready";
-  const currentStep = instance?.status?.setupState?.currentStep;
+  const setupState = instance?.status?.setupState;
+  const currentStep = setupState?.currentStep;
   const currentStepName = currentStep?.name?.trim() ?? "";
+  const ownerRevision = currentStepName === "selectOwner" ? setupState?.revision : undefined;
   const integrationsBasePath = githubEnterpriseIntegrationsBasePath(args.organizationId, args.factoryKey);
 
   const connect = async (host: string, returnTo: string) => {
@@ -72,10 +74,12 @@ export function useFirstRunGitHubEnterprise(args: {
   };
 
   const submitOwner = async (owner: string, returnTo: string) => {
-    if (!integrationId) return false;
+    if (!integrationId || !ownerRevision)
+      throw new Error("Could not load the GitHub Enterprise setup step. Try again.");
     rememberIntegrationSetupReturn(args.organizationId, returnTo);
     const response = await nextSetupStep.mutateAsync({
       integrationId,
+      expectedStepRevision: ownerRevision,
       inputs: {
         githubLocation: GITHUB_LOCATION_ENTERPRISE_CLOUD,
         host: args.host?.trim() ?? "",
@@ -107,5 +111,13 @@ export function useFirstRunGitHubEnterprise(args: {
     return true;
   };
 
-  return { connect, submitOwner, resume, ready, currentStepName };
+  return {
+    connect,
+    submitOwner,
+    resume,
+    ready,
+    currentStepName,
+    ownerStepReady: Boolean(ownerRevision),
+    retryOwnerStep: described.isFetching ? undefined : () => void described.refetch(),
+  };
 }
