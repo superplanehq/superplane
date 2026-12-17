@@ -1,10 +1,13 @@
 import type { FactoriesWorkOrderSummary } from "@/api-client";
+import { factoryWorkOrdersPagePrefix } from "@/pages/factories/lib/workOrderListPagination";
 import { skipToken, useQuery, type QueryClient } from "@tanstack/react-query";
+import type { BoardPages } from "./workOrderBoardRepair";
 import { isNewerTimestamp } from "./workOrderListSummary";
 
 type Move = { previous: FactoriesWorkOrderSummary; order: FactoriesWorkOrderSummary };
 export type OptimisticBoardMove = Move & {
   token: symbol;
+  countVersions: Map<string, number>;
   latest?: FactoriesWorkOrderSummary;
   confirmed?: FactoriesWorkOrderSummary;
 };
@@ -39,9 +42,22 @@ export function recordOptimisticBoardMove(
 ) {
   const key = movesKey(organizationId, factoryId);
   const token = Symbol();
+  const countVersions = new Map<string, number>();
+  for (const query of client.getQueryCache().findAll({
+    queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
+  })) {
+    const data = query.state.data as BoardPages | undefined;
+    if (
+      data?.pages.at(-1)?.hasNextPage &&
+      data.pages[0]?.totalCount !== undefined &&
+      !data.pages.some((page) => page.orders.some((order) => order.id === id))
+    ) {
+      countVersions.set(query.queryHash, data.countVersion ?? 0);
+    }
+  }
   client.setQueryData<OptimisticBoardMove[]>(key, (moves) => [
     ...(moves ?? []).filter(({ order }) => order.id !== id),
-    { ...move, token },
+    { ...move, token, countVersions },
   ]);
   return () => removeOptimisticBoardMove(client, organizationId, factoryId, id, token);
 }
@@ -62,9 +78,10 @@ export function observeOptimisticBoardMoves(
     if (move.confirmed) {
       return isNewerTimestamp(current.updatedAt, move.confirmed.updatedAt) ? { ...move, confirmed: current } : move;
     }
+    const latest = move.latest ?? move.previous;
+    if (isNewerTimestamp(latest.updatedAt, current.updatedAt)) return move;
     if (confirmsBoardMove(current, move)) return { ...move, confirmed: current };
-    if (isNewerTimestamp(current.updatedAt, (move.latest ?? move.previous).updatedAt))
-      return { ...move, latest: current };
+    if (isNewerTimestamp(current.updatedAt, latest.updatedAt)) return { ...move, latest: current };
     return move;
   });
   if (next.some((move, index) => move !== moves[index])) client.setQueryData(key, next);
@@ -90,15 +107,22 @@ export function overlayBoardMoves(
   rows: FactoriesWorkOrderSummary[],
   moves: OptimisticBoardMove[] | undefined,
   belongs: (order: FactoriesWorkOrderSummary) => boolean = () => true,
-  { totalCount, hasMore = false }: { totalCount?: number; hasMore?: boolean } = {},
+  countBasis?: { totalCount?: number; hasMore?: boolean; queryHash: string; version: number },
 ) {
+  let totalCount = countBasis?.totalCount;
   for (const move of moves ?? []) {
     const i = rows.findIndex(({ id }) => id === move.order.id);
-    const change = pendingBoardChange(move, rows[i]);
-    if (!change) continue;
-    const { previous, order } = change;
+    const order = pendingBoardOrder(move, rows[i]);
+    if (!order) continue;
     const included = belongs(order);
-    if (totalCount !== undefined) totalCount += Number(included) - Number(i >= 0 || (hasMore && belongs(previous)));
+    if (totalCount !== undefined && countBasis) {
+      if (i >= 0 || !countBasis.hasMore) {
+        totalCount += Number(included) - Number(i >= 0);
+      } else if (move.countVersions.get(countBasis.queryHash) === countBasis.version) {
+        // An absent row on a fresh partial page does not tell us if its total includes the task.
+        totalCount += Number(included) - Number(belongs(move.previous));
+      }
+    }
     if (i < 0) {
       if (included) rows = [order, ...rows];
     } else {
@@ -109,17 +133,16 @@ export function overlayBoardMoves(
   return { orders: rows, totalCount: totalCount === undefined ? undefined : Math.max(0, totalCount) };
 }
 
-function pendingBoardChange(move: OptimisticBoardMove, row?: FactoriesWorkOrderSummary) {
-  const dispatch = move.order.lineDispatches?.at(-1);
-  if (!dispatch || (row && confirmsBoardMove(row, move))) return;
+function pendingBoardOrder(move: OptimisticBoardMove, row?: FactoriesWorkOrderSummary) {
   if (move.confirmed) {
-    if (row && isNewerTimestamp(row.updatedAt, move.confirmed.updatedAt)) return;
-    return { previous: move.confirmed, order: move.confirmed };
+    if (!row || isNewerTimestamp(move.confirmed.updatedAt, row.updatedAt)) return move.confirmed;
+    if (isNewerTimestamp(row.updatedAt, move.confirmed.updatedAt) || confirmsBoardMove(row, move)) return;
+    return move.confirmed;
   }
+  const dispatch = move.order.lineDispatches?.at(-1);
+  if (!dispatch) return;
   const latest = move.latest ?? move.previous;
+  if (row && !isNewerTimestamp(latest.updatedAt, row.updatedAt) && confirmsBoardMove(row, move)) return;
   const previous = row && isNewerTimestamp(row.updatedAt, latest.updatedAt) ? row : latest;
-  return {
-    previous,
-    order: { ...previous, state: move.order.state, lineDispatches: [...(previous.lineDispatches ?? []), dispatch] },
-  };
+  return { ...previous, state: move.order.state, lineDispatches: [...(previous.lineDispatches ?? []), dispatch] };
 }

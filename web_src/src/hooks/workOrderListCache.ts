@@ -4,6 +4,7 @@ import {
   appendBoardPages,
   refreshAfterBoardRepair,
   repairBoard,
+  withFreshBoardCount,
   type BoardFetchState,
   type BoardPages,
   type BoardRepair,
@@ -272,7 +273,7 @@ function withoutWorkOrderPages(data: InfiniteData<WorkOrdersPage>, orderId: stri
     })),
     removed ? -1 : 0,
   );
-  return trimEmptyBoardTail({ pages, pageParams: data.pageParams });
+  return trimEmptyBoardTail({ ...data, pages });
 }
 
 type ArchiveContext = { order: FactoriesWorkOrder; unknownMembershipKeys: ReadonlyArray<readonly unknown[]> };
@@ -294,6 +295,7 @@ function recordArchive(query: Query, orderId: string, loaded: boolean, context?:
   if (previous === undefined || (!previous && mayChangeCount)) {
     pending.archives.set(orderId, mayChangeCount);
     pending.archiveChecks.push(mayChangeCount);
+    if (mayChangeCount) pending.membershipRevision++;
   }
   pending.updates.delete(orderId);
 }
@@ -415,12 +417,11 @@ export async function reconcileWorkOrderPageFetch<T>(
     }
     const fresh = preserveNewerRows(repair.data, query.state.data as BoardPages | undefined);
     const replayed = replayBoardUpdates(query, nextPage ? appendBoardPages(query, fresh) : fresh, pending.updates)!;
-    const lostCursor = needsBoardStart(replayed);
-    if (restarted || !lostCursor) {
-      refreshAfterBoardRepair(query, repair, pending, lostCursor, fetchPage);
+    if (restarted || !needsBoardStart(replayed)) {
+      refreshAfterBoardRepair(query, repair, pending, replayed, fetchPage);
       pending.fetched = undefined;
       observeRows?.(replayed.pages.flatMap((page) => page.orders));
-      return withBoardTotal(replayed, repair.count) as T;
+      return reconciledBoardTotal(replayed, repair.count, Boolean(nextPage)) as T;
     }
     // Restart when no retained page can supply a cursor.
     restarted = true;
@@ -430,6 +431,14 @@ export async function reconcileWorkOrderPageFetch<T>(
     repair = { ...repair, data: { pages: [first], pageParams: [undefined] }, count: first.totalCount, countRevision };
   }
   return fetched as T;
+}
+
+function reconciledBoardTotal(data: BoardPages, repairedCount: number | undefined, forward: boolean) {
+  const total = repairedCount ?? data.pages[0]?.totalCount;
+  if (total === undefined) return data;
+  if (loadedWorkOrderPagesAreComplete(data.pages))
+    return withBoardTotal(data, flattenWorkOrdersPages(data.pages).length);
+  return forward && repairedCount === undefined ? data : withFreshBoardCount(data, total);
 }
 
 function replayBoardUpdates(

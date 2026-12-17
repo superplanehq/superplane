@@ -80,7 +80,7 @@ export function getWorkOrdersNextPageParam(lastPage: WorkOrdersPage | undefined)
   return last?.id ? { beforeId: last.id } : undefined;
 }
 
-export function trimEmptyBoardTail<T>(data: InfiniteData<WorkOrdersPage, T>): InfiniteData<WorkOrdersPage, T> {
+export function trimEmptyBoardTail<T extends InfiniteData<WorkOrdersPage>>(data: T): T {
   const { pages, pageParams } = data;
   const last = pages.at(-1);
   if (!last || last.orders.length > 0 || pages.length < 2) return data;
@@ -90,7 +90,7 @@ export function trimEmptyBoardTail<T>(data: InfiniteData<WorkOrdersPage, T>): In
   }
   const retained = pages.slice(0, retainedCount);
   retained[retained.length - 1] = { ...retained[retained.length - 1]!, hasNextPage: last.hasNextPage };
-  return { pages: retained, pageParams: pageParams.slice(0, retained.length) };
+  return { ...data, pages: retained, pageParams: pageParams.slice(0, retained.length) };
 }
 
 export function needsBoardStart(data: InfiniteData<WorkOrdersPage>): boolean {

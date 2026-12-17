@@ -2339,6 +2339,7 @@ function PhaseBoard({
               : []
           }
           cardsPending={cardsPending}
+          paging={columnPaging.open}
           workOrderCardContext={workOrderCardContext}
           onOpenWorkOrder={onOpenWorkOrder}
           colorId={columnColors[stage.key] ?? null}
@@ -2659,6 +2660,7 @@ function CustomStageColumn({
   validateName,
   runs,
   cardsPending,
+  paging,
   workOrderCardContext,
   onOpenWorkOrder,
   colorId,
@@ -2678,6 +2680,7 @@ function CustomStageColumn({
   validateName: (name: string) => string;
   runs: LinePhaseRunCard[];
   cardsPending: boolean;
+  paging: BoardColumnPaging;
   workOrderCardContext: WorkOrderCardContext;
   onOpenWorkOrder: (orderId: string, order?: FactoriesWorkOrder) => void;
   colorId: LineBoardColumnColorId | null;
@@ -2702,7 +2705,7 @@ function CustomStageColumn({
       titleTestId={`lines-column-title-${stage.key}`}
       count={runs.length}
       emptyDescription="No tasks in this stage."
-      keepChildrenWhenEmpty={cardsPending}
+      keepChildrenWhenEmpty={cardsPending || paging.canRetryFromStart}
       surfaceClassName={lane.surfaceClassName}
       className={lane.className}
       testId={`lines-custom-stage-${stage.key}`}
@@ -2738,7 +2741,11 @@ function CustomStageColumn({
         testId: `lines-custom-stage-${stage.key}-automation-rows`,
       })}
     >
-      <LineBoardColumnCardList pending={cardsPending} className={workOrderKanbanLaneScrollClassName}>
+      <LineBoardColumnCardList
+        pending={cardsPending}
+        className={workOrderKanbanLaneScrollClassName}
+        onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
+      >
         {runs.map((run) => (
           <li key={run.executionId}>
             <PhaseRunCard run={run} workOrderCardContext={workOrderCardContext} onOpenWorkOrder={onOpenWorkOrder} />

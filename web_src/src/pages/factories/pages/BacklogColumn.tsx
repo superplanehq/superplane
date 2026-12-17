@@ -138,7 +138,9 @@ export function BacklogColumn({
         tone="neutral"
         surfaceClassName={lane.surfaceClassName}
         emptyDescription="No tasks in the backlog."
-        emptyContent={isFirstRunOnboardingFactory(factoryKey) ? <BacklogOnboardingCard /> : undefined}
+        emptyContent={
+          !paging?.canRetryFromStart && isFirstRunOnboardingFactory(factoryKey) ? <BacklogOnboardingCard /> : undefined
+        }
         keepChildrenWhenEmpty
         className={lane.className}
         actions={

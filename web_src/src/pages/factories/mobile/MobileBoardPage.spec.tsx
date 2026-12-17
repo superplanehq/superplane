@@ -18,6 +18,7 @@ import { DRAFT_WORK_ORDER, createMobileBoardRenderer, stubElementHeights } from 
 
 const idleBoardPage = (): {
   hasNextPage: boolean;
+  canRetryFromStart?: boolean;
   isFetchingNextPage: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
@@ -466,7 +467,7 @@ describe("MobileBoardPage", () => {
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
   });
 
-  it("stops automatic loads after a page error until the user retries", async () => {
+  it.each([false, true])("offers one retry after a page error with cursor recovery=%s", async (canRetryFromStart) => {
     const user = userEvent.setup();
     const fetchNextPage = vi.fn();
     const observers: ResizeObserverCallback[] = [];
@@ -484,9 +485,10 @@ describe("MobileBoardPage", () => {
     globalThis.ResizeObserver = ImmediateResizeObserver as unknown as typeof ResizeObserver;
 
     try {
-      boardWorkOrders.mockReturnValue([DRAFT_WORK_ORDER]);
+      boardWorkOrders.mockReturnValue(canRetryFromStart ? [] : [DRAFT_WORK_ORDER]);
       backlogPage.mockReturnValue({
-        hasNextPage: true,
+        hasNextPage: !canRetryFromStart,
+        canRetryFromStart,
         isFetchingNextPage: false,
         isFetchNextPageError: true,
         fetchNextPage,
@@ -497,6 +499,7 @@ describe("MobileBoardPage", () => {
       expect(fetchNextPage).not.toHaveBeenCalled();
       expect(within(backlog).getByRole("alert")).toHaveTextContent("SuperPlane could not load more tasks.");
       expect(within(backlog).queryByRole("status", { name: "Loading more" })).not.toBeInTheDocument();
+      expect(within(backlog).queryByRole("button", { name: "Load more tasks" })).not.toBeInTheDocument();
 
       fireEvent.scroll(within(backlog).getByTestId("mobile-board-column-scroll-backlog"));
       observers.at(-1)?.([], {} as ResizeObserver);

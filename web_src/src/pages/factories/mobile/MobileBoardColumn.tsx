@@ -62,7 +62,9 @@ export function MobileColumn({
           pending={cardsPending}
           className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-24 [scrollbar-width:none]"
           testId={`mobile-board-column-scroll-${column.key}`}
-          onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
+          onRetryFromStart={
+            paging.canRetryFromStart && !paging.isLoading && !paging.hasPageError ? paging.onLoadMore : undefined
+          }
           onScroll={loadIfVisible}
         >
           {column.cards.map((card) => (

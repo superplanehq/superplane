@@ -83,10 +83,12 @@ import {
   recordOptimisticBoardMove,
   useBoardOptimisticMoves,
 } from "./workOrderBoardOptimistic";
+import type { BoardPages } from "./workOrderBoardRepair";
 import { newerSnapshot } from "./workOrderListSummary";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
 import {
+  hashKey,
   keepPreviousData,
   useInfiniteQuery,
   useMutation,
@@ -311,14 +313,9 @@ export function useFactoryWorkOrdersPage(
   };
   type PageKey = ReturnType<typeof factoryWorkOrdersPageKey>;
   type PageContext = QueryFunctionContext<PageKey, WorkOrdersPageCursor | undefined>;
-  const query = useInfiniteQuery<
-    WorkOrdersPage,
-    Error,
-    InfiniteData<WorkOrdersPage>,
-    PageKey,
-    WorkOrdersPageCursor | undefined
-  >({
-    queryKey: factoryQueryKeys.workOrdersPage(organizationId, factoryId, states, pageQuery),
+  const queryKey = factoryQueryKeys.workOrdersPage(organizationId, factoryId, states, pageQuery);
+  const query = useInfiniteQuery<WorkOrdersPage, Error, BoardPages, PageKey, WorkOrdersPageCursor | undefined>({
+    queryKey,
     queryFn: ({ pageParam, signal }) => fetchPage(pageParam, signal),
     persister: (fetch, context, query) =>
       reconcileWorkOrderPageFetch(
@@ -343,7 +340,12 @@ export function useFactoryWorkOrdersPage(
     flattenWorkOrdersPages(query.data?.pages),
     query.isPlaceholderData ? undefined : moves,
     (order) => describedOrderBelongsOnPage(order, states, pageQuery),
-    { totalCount: query.data?.pages[0]?.totalCount, hasMore: query.data?.pages.at(-1)?.hasNextPage },
+    {
+      totalCount: query.data?.pages[0]?.totalCount,
+      hasMore: query.data?.pages.at(-1)?.hasNextPage,
+      queryHash: hashKey(queryKey),
+      version: query.data?.countVersion ?? 0,
+    },
   );
   return {
     ...visible,
@@ -360,7 +362,7 @@ function workOrderBoardPaging(query: UseInfiniteQueryResult<InfiniteData<WorkOrd
     canRetryFromStart,
     fetchNextPage: canRetryFromStart ? () => query.refetch({ cancelRefetch: false }) : query.fetchNextPage,
     isFetchingNextPage: canRetryFromStart ? query.isFetching : query.isFetchingNextPage,
-    isFetchNextPageError: query.isFetchNextPageError,
+    isFetchNextPageError: canRetryFromStart ? query.isRefetchError : query.isFetchNextPageError,
   };
 }
 

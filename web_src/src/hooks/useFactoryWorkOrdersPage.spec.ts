@@ -415,7 +415,6 @@ describe("useCloseWorkOrder archive pagination", () => {
       undefined,
       "first",
       "first",
-      undefined,
     ]);
   });
 
