@@ -317,7 +317,7 @@ describe("useCloseWorkOrder archive pagination", () => {
     expect(factoriesListWorkOrders.mock.calls[1]?.[0].signal.aborted).toBe(true);
     expect(
       client.getQueryData(factoryQueryKeys.workOrdersPage(organizationId, factoryId, BOARD_BACKLOG_STATES)),
-    ).toEqual({
+    ).toMatchObject({
       pageParams: [undefined],
       pages: [{ orders: [other], hasNextPage: false, totalCount: 1 }],
     });
@@ -415,7 +415,9 @@ describe("useCloseWorkOrder archive pagination", () => {
       undefined,
       "first",
       "first",
+      undefined,
     ]);
+    expect(factoriesListWorkOrders.mock.calls[5]?.[0].query.limit).toBe(1);
   });
 
   it("preserves a websocket patch without recounting an unrelated column", async () => {

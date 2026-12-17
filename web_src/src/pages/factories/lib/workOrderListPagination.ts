@@ -48,6 +48,7 @@ export type WorkOrdersPage = {
   orders: FactoriesWorkOrderSummary[];
   hasNextPage: boolean;
   totalCount?: number;
+  countVersion?: number;
 };
 
 export function uniqueWorkOrdersById<T extends { id?: string }>(orders: T[]): T[] {
@@ -67,7 +68,7 @@ export function uniqueWorkOrdersById<T extends { id?: string }>(orders: T[]): T[
 }
 
 export function flattenWorkOrdersPages(
-  pages: Array<WorkOrdersPage | undefined> | undefined,
+  pages: readonly (WorkOrdersPage | undefined)[] | undefined,
 ): FactoriesWorkOrderSummary[] {
   return uniqueWorkOrdersById(pages?.flatMap((page) => page?.orders ?? []) ?? []);
 }

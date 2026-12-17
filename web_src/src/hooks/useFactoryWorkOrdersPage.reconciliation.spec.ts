@@ -10,7 +10,11 @@ const { factoriesListWorkOrders } = vi.hoisted(() => ({ factoriesListWorkOrders:
 vi.mock("@/api-client", () => ({ factoriesListWorkOrders }));
 
 import { factoryQueryKeys, useFactoryWorkOrdersPage } from "./useFactoryData";
-import { applyWorkOrderToListCaches, removeWorkOrderFromListCaches } from "./workOrderListCache";
+import {
+  applyWorkOrderToListCaches,
+  removeWorkOrderFromListCaches,
+  updateWorkOrderListsAfterArchive,
+} from "./workOrderListCache";
 
 function page(orders: FactoriesWorkOrderSummary[], hasNextPage = false) {
   return { data: { orders, hasNextPage } };
@@ -147,6 +151,29 @@ describe("board pagination reconciliation", () => {
     });
     await waitFor(() => expect(result.current.totalCount).toBe(5));
     expect(result.current.orders).toEqual([first, cursor, last]);
+  });
+
+  it("refreshes a terminal column when an archive could remove a row skipped by pagination", async () => {
+    const first = { id: "first" };
+    const cursor = { id: "cursor" };
+    const last = { id: "last" };
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [first, cursor], hasNextPage: true, totalCount: 4 } })
+      .mockResolvedValueOnce({ data: { orders: [first, last], hasNextPage: false, totalCount: 4 } })
+      .mockResolvedValueOnce({ data: { orders: [first, cursor], hasNextPage: true, totalCount: 3 } })
+      .mockResolvedValueOnce({ data: { orders: [last], hasNextPage: false, totalCount: 3 } });
+    const { client, result } = mountBoard();
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.hasNextPage).toBe(false));
+    expect(result.current.totalCount).toBe(4);
+    expect(result.current.orders).toEqual([first, cursor, last]);
+
+    act(() => updateWorkOrderListsAfterArchive(client, "org", "factory", "skipped"));
+
+    await waitFor(() => expect(result.current.totalCount).toBe(3));
   });
 
   it("recounts a server total when a known unloaded task leaves during refresh", async () => {

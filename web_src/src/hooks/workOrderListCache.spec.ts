@@ -293,14 +293,14 @@ describe("patchCachedWorkOrderPages", () => {
     const next = patchCachedWorkOrderPages(
       {
         pageParams: [undefined],
-        pages: [{ orders: [{ id: "wo-2", title: "Other", state: "STATE_OPEN" }], hasNextPage: false, totalCount: 8 }],
+        pages: [{ orders: [{ id: "wo-2", title: "Other", state: "STATE_OPEN" }], hasNextPage: false, totalCount: 1 }],
       },
       "wo-1",
       { id: "wo-1", title: "New", state: "STATE_OPEN", checks: [] },
       ["STATE_OPEN"],
     );
     expect(next?.pages[0]?.orders.map((order) => order.id)).toEqual(["wo-1", "wo-2"]);
-    expect(next?.pages[0]?.totalCount).toBe(9);
+    expect(next?.pages[0]?.totalCount).toBe(2);
   });
 
   it("does not increment totalCount when the task may already be on a later page", () => {

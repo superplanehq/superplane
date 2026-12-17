@@ -426,8 +426,12 @@ describe("LinesPage backlog create", () => {
     expect(screen.queryByText("No tasks in the backlog.")).not.toBeInTheDocument();
   });
 
-  it.each(["done", "open"] as const)("lets an empty lane restart %s pagination on request", async (column) => {
-    const retry = { ...idleBoardPage(), canRetryFromStart: true };
+  it.each([
+    ["done", true],
+    ["open", true],
+    ["open", false],
+  ] as const)("lets an empty lane load more %s tasks with cursor recovery=%s", async (column, canRetryFromStart) => {
+    const retry = { ...idleBoardPage(), canRetryFromStart, hasNextPage: !canRetryFromStart };
     useFactoryBoardWorkOrders.mockReturnValue({
       workOrders: [],
       isLoading: false,

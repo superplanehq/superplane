@@ -309,7 +309,7 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
       expect(
         queryOrders(client, factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"])),
       ).toEqual([remaining]);
-      await waitFor(() => expect(result.current.backlog.totalCount).toBe(hasNextPage ? undefined : initialTotal - 1));
+      await waitFor(() => expect(result.current.backlog.totalCount).toBe(hasNextPage ? null : initialTotal - 1));
     },
   );
 

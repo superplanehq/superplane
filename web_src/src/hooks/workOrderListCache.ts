@@ -20,7 +20,6 @@ import {
   needsBoardStart,
   shiftPagesTotalCount,
   trimEmptyBoardTail,
-  withBoardTotal,
   workOrderMatchesPageQuery,
   workOrdersPageQueryFromKey,
   type WorkOrdersPage,
@@ -72,7 +71,9 @@ function orderIsOnLoadedPages(pages: readonly WorkOrdersPage[] | undefined, orde
 
 function loadedWorkOrderPagesAreComplete(pages: readonly WorkOrdersPage[]): boolean {
   const last = pages.at(-1);
-  return last !== undefined && !last.hasNextPage;
+  if (!last || last.hasNextPage) return false;
+  const total = pages[0]?.totalCount;
+  return total === undefined || total <= flattenWorkOrdersPages(pages).length;
 }
 
 export function describedOrderBelongsOnPage(
@@ -429,17 +430,21 @@ export async function reconcileWorkOrderPageFetch<T>(
     nextPage = undefined;
     const countRevision = pending.membershipRevision;
     const first = await fetchPage(undefined, signal);
-    repair = { ...repair, data: { pages: [first], pageParams: [undefined] }, count: first.totalCount, countRevision };
+    repair = { ...repair, data: { pages: [first], pageParams: [undefined] }, countPage: first, countRevision };
   }
   return fetched as T;
 }
 
 function reconciledBoardTotal(data: BoardPages, repair: BoardRepair) {
-  const total = repair.count ?? repair.data.pages.at(-1)?.totalCount ?? data.pages[0]?.totalCount;
-  if (total === undefined) return data;
-  if (isCompleteBoardFetch(repair.data)) return withBoardTotal(data, flattenWorkOrdersPages(data.pages).length);
+  const countPage = [repair.countPage, repair.data.pages.at(-1), repair.data.pages[0]].find(
+    (page) => page?.totalCount !== undefined,
+  );
+  if (!countPage) return data;
+  if (isCompleteBoardFetch(repair.data)) {
+    return withFreshBoardCount(data, { ...countPage, totalCount: flattenWorkOrdersPages(data.pages).length });
+  }
   // A terminal cursor page can omit tasks whose position changed between requests.
-  return withFreshBoardCount(data, total);
+  return withFreshBoardCount(data, countPage);
 }
 
 function replayBoardUpdates(

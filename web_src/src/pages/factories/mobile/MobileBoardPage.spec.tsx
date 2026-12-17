@@ -22,7 +22,7 @@ const idleBoardPage = (): {
   isFetchingNextPage: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
-  totalCount?: number;
+  totalCount?: number | null;
 } => ({ hasNextPage: false, isFetchingNextPage: false, isFetchNextPageError: false, fetchNextPage: vi.fn() });
 const boardWorkOrders = vi.fn((): FactoriesWorkOrder[] => []);
 const backlogPage = vi.fn(idleBoardPage);
@@ -228,6 +228,15 @@ describe("MobileBoardPage", () => {
     expect(screen.getByTestId("mobile-board-tab-backlog")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("mobile-board-tab-done")).toHaveAttribute("aria-selected", "false");
     expect(screen.getByTestId("mobile-board-column-done")).toHaveTextContent("No tasks in Done.");
+  });
+
+  it("omits the Backlog badge when the server total is uncertain", () => {
+    boardWorkOrders.mockReturnValue([DRAFT_WORK_ORDER]);
+    backlogPage.mockReturnValue({ ...idleBoardPage(), hasNextPage: true, totalCount: null });
+    renderBoard();
+
+    expect(screen.getByRole("tab", { name: "Backlog" })).toBeInTheDocument();
+    expect(screen.getByText(DRAFT_WORK_ORDER.title!)).toBeInTheDocument();
   });
 
   it("moves the selected column when a tab is tapped", async () => {

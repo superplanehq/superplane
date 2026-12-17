@@ -83,7 +83,7 @@ import {
   recordOptimisticBoardMove,
   useBoardOptimisticMoves,
 } from "./workOrderBoardOptimistic";
-import type { BoardPages } from "./workOrderBoardRepair";
+import { nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
 import { newerSnapshot } from "./workOrderListSummary";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
@@ -293,6 +293,7 @@ export function useFactoryWorkOrdersPage(
   const queryClient = useQueryClient();
   const moves = useBoardOptimisticMoves(organizationId, factoryId);
   const fetchPage = async (pageParam: WorkOrdersPageCursor | undefined, signal: AbortSignal, limit = pageSize) => {
+    const countVersion = nextBoardCountVersion();
     const response = await factoriesListWorkOrders(
       withOrganizationHeader({
         organizationId,
@@ -309,7 +310,7 @@ export function useFactoryWorkOrdersPage(
         },
       }),
     );
-    return workOrdersPageFromResponse(response.data);
+    return { ...workOrdersPageFromResponse(response.data), countVersion };
   };
   type PageKey = ReturnType<typeof factoryWorkOrdersPageKey>;
   type PageContext = QueryFunctionContext<PageKey, WorkOrdersPageCursor | undefined>;
@@ -372,7 +373,7 @@ export type FactoryBoardColumnPage = {
   isFetchingNextPage: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
-  totalCount?: number;
+  totalCount?: number | null;
 };
 
 export type FactoryBoardWorkOrders = {

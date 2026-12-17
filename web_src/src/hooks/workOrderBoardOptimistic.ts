@@ -1,7 +1,7 @@
 import type { FactoriesWorkOrderSummary } from "@/api-client";
 import { factoryWorkOrdersPagePrefix } from "@/pages/factories/lib/workOrderListPagination";
 import { skipToken, useQuery, type QueryClient } from "@tanstack/react-query";
-import type { BoardPages } from "./workOrderBoardRepair";
+import { nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
 import { isNewerTimestamp } from "./workOrderListSummary";
 
 type Move = { previous: FactoriesWorkOrderSummary; order: FactoriesWorkOrderSummary };
@@ -10,6 +10,7 @@ export type OptimisticBoardMove = Move & {
   countVersions: Map<string, number>;
   latest?: FactoriesWorkOrderSummary;
   confirmed?: FactoriesWorkOrderSummary;
+  confirmedAtVersion?: number;
 };
 
 function movesKey(organizationId: string, factoryId: string) {
@@ -79,7 +80,9 @@ export function observeOptimisticBoardMoves(
     }
     const latest = move.latest ?? move.previous;
     if (isNewerTimestamp(latest.updatedAt, current.updatedAt)) return move;
-    if (confirmsBoardMove(current, move)) return { ...move, confirmed: current };
+    if (confirmsBoardMove(current, move)) {
+      return { ...move, confirmed: current, confirmedAtVersion: nextBoardCountVersion() };
+    }
     if (isNewerTimestamp(current.updatedAt, latest.updatedAt)) return { ...move, latest: current };
     return move;
   });
@@ -108,22 +111,23 @@ export function overlayBoardMoves(
   belongs: (order: FactoriesWorkOrderSummary) => boolean = () => true,
   countBasis?: { totalCount?: number; hasMore?: boolean; queryHash: string; version: number },
 ) {
-  let totalCount = countBasis?.totalCount;
+  let totalCount: number | null | undefined = countBasis?.totalCount;
   const hasUnloadedRows = countBasis?.hasMore || (totalCount !== undefined && totalCount > rows.length);
   for (const move of moves ?? []) {
     const i = rows.findIndex(({ id }) => id === move.order.id);
     const order = pendingBoardOrder(move, rows[i]);
     if (!order) continue;
     const included = belongs(order);
-    if (totalCount !== undefined && countBasis) {
+    if (typeof totalCount === "number" && countBasis) {
       if (i >= 0 || !hasUnloadedRows) {
         totalCount += Number(included) - Number(i >= 0);
       } else if (included !== belongs(move.previous)) {
-        // A fresh count cannot tell us whether it includes a task outside the loaded rows.
-        totalCount =
-          move.countVersions.get(countBasis.queryHash) === countBasis.version
-            ? totalCount + (included ? 1 : -1)
-            : undefined;
+        if (move.countVersions.get(countBasis.queryHash) === countBasis.version) {
+          totalCount += included ? 1 : -1;
+        } else if (move.confirmedAtVersion === undefined || countBasis.version <= move.confirmedAtVersion) {
+          // A request sent before confirmation can count either side of the move.
+          totalCount = null;
+        }
       }
     }
     if (i < 0) {
@@ -133,7 +137,7 @@ export function overlayBoardMoves(
       rows.splice(i, 1, ...(included ? [order] : []));
     }
   }
-  return { orders: rows, totalCount: totalCount === undefined ? undefined : Math.max(0, totalCount) };
+  return { orders: rows, totalCount: typeof totalCount === "number" ? Math.max(0, totalCount) : totalCount };
 }
 
 function pendingBoardOrder(move: OptimisticBoardMove, row?: FactoriesWorkOrderSummary) {

@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "bun:test";
 import type { FactoriesWorkOrderSummary } from "@/api-client";
 import { factoryWorkOrdersPageKey } from "@/pages/factories/lib/workOrderListPagination";
+import { nextBoardCountVersion } from "./workOrderBoardRepair";
 import {
   observeOptimisticBoardMoves,
   overlayBoardMoves,
@@ -35,7 +36,8 @@ describe("dispatch overlays", () => {
     const client = new QueryClient();
     const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_DRAFT"]);
     const rows = [{ id: "remaining" }];
-    client.setQueryData(key, { pages: [{ orders: rows, hasNextPage: true, totalCount: 4 }], countVersion: 1 });
+    const initial = nextBoardCountVersion();
+    client.setQueryData(key, { pages: [{ orders: rows, hasNextPage: true, totalCount: 4 }], countVersion: initial });
     const { moves, observe } = pendingDispatch(client);
     const queryHash = client.getQueryCache().find({ queryKey: key })!.queryHash;
     const backlog = (version: number, totalCount: number) =>
@@ -46,17 +48,20 @@ describe("dispatch overlays", () => {
         hasMore: true,
       });
 
-    expect(backlog(1, 4).totalCount).toBe(3);
+    expect(backlog(initial, 4).totalCount).toBe(3);
+    const overlapping = nextBoardCountVersion();
     observe(confirmed);
-    expect(backlog(1, 4).totalCount).toBe(3);
-    expect(backlog(2, 3).totalCount).toBeUndefined();
+    expect(backlog(initial, 4).totalCount).toBe(3);
+    expect(backlog(overlapping, 4).totalCount).toBeNull();
+    expect(backlog(nextBoardCountVersion(), 3).totalCount).toBe(3);
   });
 
   it("keeps an incoming card visible without reporting an uncertain total after an unrelated recount", () => {
     const client = new QueryClient();
     const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
     const rows = [{ id: "other" }];
-    client.setQueryData(key, { pages: [{ orders: rows, hasNextPage: true, totalCount: 20 }], countVersion: 1 });
+    const initial = nextBoardCountVersion();
+    client.setQueryData(key, { pages: [{ orders: rows, hasNextPage: true, totalCount: 20 }], countVersion: initial });
     const { moves } = pendingDispatch(client);
     const queryHash = client.getQueryCache().find({ queryKey: key })!.queryHash;
     const open = (version: number, totalCount: number) =>
@@ -67,8 +72,8 @@ describe("dispatch overlays", () => {
         hasMore: true,
       });
 
-    expect(open(1, 20).totalCount).toBe(21);
-    expect(open(2, 19)).toEqual({ orders: [optimistic, ...rows], totalCount: undefined });
+    expect(open(initial, 20).totalCount).toBe(21);
+    expect(open(nextBoardCountVersion(), 19)).toEqual({ orders: [optimistic, ...rows], totalCount: null });
   });
 
   it("does not confirm from old dispatch history after a newer live edit", () => {

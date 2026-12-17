@@ -2695,6 +2695,7 @@ function CustomStageColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const canLoadMore = paging.hasMore || paging.canRetryFromStart;
   return (
     <WorkOrderBoardLane
       title={stage.name}
@@ -2705,7 +2706,7 @@ function CustomStageColumn({
       titleTestId={`lines-column-title-${stage.key}`}
       count={runs.length}
       emptyDescription="No tasks in this stage."
-      keepChildrenWhenEmpty={cardsPending || paging.canRetryFromStart}
+      keepChildrenWhenEmpty={cardsPending || canLoadMore}
       surfaceClassName={lane.surfaceClassName}
       className={lane.className}
       testId={`lines-custom-stage-${stage.key}`}
@@ -2744,7 +2745,7 @@ function CustomStageColumn({
       <LineBoardColumnCardList
         pending={cardsPending}
         className={workOrderKanbanLaneScrollClassName}
-        onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
+        onRetryFromStart={canLoadMore && !paging.isLoading ? paging.onLoadMore : undefined}
       >
         {runs.map((run) => (
           <li key={run.executionId}>
