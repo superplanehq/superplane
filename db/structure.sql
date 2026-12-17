@@ -458,8 +458,13 @@ CREATE TABLE public.cursor_connections (
     catalog_refresh_id uuid,
     catalog_refresh_until timestamp with time zone,
     catalog_retry_at timestamp with time zone,
+    plan_used_percent double precision,
+    plan_period_end timestamp with time zone,
+    usage_observed_at timestamp with time zone,
+    usage_credential_version bytea,
     CONSTRAINT cursor_connections_attempt CHECK (((attempt_id IS NULL) = (attempt_expires_at IS NULL))),
-    CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL)))
+    CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL))),
+    CONSTRAINT cursor_connections_plan_used_percent_check CHECK (((plan_used_percent >= (0)::double precision) AND (plan_used_percent <= (100)::double precision)))
 );
 
 
