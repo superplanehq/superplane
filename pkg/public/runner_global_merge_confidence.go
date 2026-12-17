@@ -9,6 +9,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/models"
+	"gorm.io/gorm"
 )
 
 // mergeConfidenceCompletedEvent is the broadcast type that Review request reads.
@@ -36,21 +37,32 @@ func (s *Server) publishRunnerMergeConfidence(ctx context.Context, task *taskOwn
 	if task.nodeID == "" {
 		return nil, errors.New("runner node is missing")
 	}
+	publication := models.MergeConfidencePublication{RunID: task.canvasRunID, PullRequestID: target.PullRequest.ID}
+	err := publication.PublishOnce(database.DB(ctx), func(tx *gorm.DB, receipt *models.MergeConfidencePublication) error {
+		return s.queueRunnerMergeConfidence(ctx, tx, task, target, input, receipt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"status": "published", "report_id": publication.RunID.String(), "overall_score": publication.OverallScore, "overall_level": publication.OverallLevel}, nil
+}
+
+func (s *Server) queueRunnerMergeConfidence(ctx context.Context, tx *gorm.DB, task *taskOwnerTarget, target *factoryactions.AutomationPullRequest, input runnerPublishMergeConfidenceRequest, receipt *models.MergeConfidencePublication) error {
 	reviewedCommit := strings.ToLower(strings.TrimSpace(input.ReviewedCommit))
 	report, err := mergeconfidence.PublishedReport(reviewedCommit, publishedChecks(input.Checks))
 	if err != nil {
-		return nil, runnerPullRequestInputError(err.Error())
+		return runnerPullRequestInputError(err.Error())
 	}
 
 	pullRequest, _, err := target.Client.GetPullRequest(ctx, target.PullRequest.Repository, int(target.PullRequest.Number))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if pullRequest.GetState() != "open" {
-		return nil, &factoryactions.AutomationPullRequestConflict{Message: "The pull request is not open."}
+		return &factoryactions.AutomationPullRequestConflict{Message: "The pull request is not open."}
 	}
 	if pullRequest.GetHead().GetSHA() != reviewedCommit {
-		return nil, &factoryactions.AutomationPullRequestConflict{Message: "The pull request head moved. Review the current head before you publish."}
+		return &factoryactions.AutomationPullRequestConflict{Message: "The pull request head moved. Review the current head before you publish."}
 	}
 
 	report.PullRequestID = target.PullRequest.ID.String()
@@ -66,10 +78,9 @@ func (s *Server) publishRunnerMergeConfidence(ctx context.Context, task *taskOwn
 		"reviewedCommit":  report.ReviewedCommit,
 		"mergeConfidence": report,
 	}
-	if err := models.CreateAppMessage(database.DB(ctx), task.canvasID, task.nodeID, payload, task.canvasRunID); err != nil {
-		return nil, err
-	}
-	return map[string]any{"status": "published", "report_id": task.canvasRunID.String(), "overall_score": report.OverallScore, "overall_level": report.OverallLevel}, nil
+	receipt.OverallScore = *report.OverallScore
+	receipt.OverallLevel = report.OverallLevel
+	return models.CreateAppMessage(tx, task.canvasID, task.nodeID, payload, task.canvasRunID)
 }
 
 func publishedChecks(checks []runnerPublishedMergeConfidenceCheck) []mergeconfidence.PublishedCheck {

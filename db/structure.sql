@@ -1630,6 +1630,18 @@ CREATE TABLE public.mcp_oauth_refresh_tokens (
 
 
 --
+-- Name: merge_confidence_publications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.merge_confidence_publications (
+    run_id uuid NOT NULL,
+    pull_request_id uuid NOT NULL,
+    overall_score double precision NOT NULL,
+    overall_level text NOT NULL
+);
+
+
+--
 -- Name: organization_billing_checkouts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3717,6 +3729,14 @@ ALTER TABLE ONLY public.mcp_oauth_refresh_tokens
 
 
 --
+-- Name: merge_confidence_publications merge_confidence_publications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merge_confidence_publications
+    ADD CONSTRAINT merge_confidence_publications_pkey PRIMARY KEY (run_id, pull_request_id);
+
+
+--
 -- Name: organization_billing_checkouts organization_billing_checkouts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5257,6 +5277,13 @@ CREATE INDEX idx_linear_webhook_receipts_delivery ON public.linear_webhook_recei
 --
 
 CREATE INDEX idx_linear_webhook_receipts_received_at ON public.linear_webhook_receipts USING btree (received_at DESC);
+
+
+--
+-- Name: idx_merge_confidence_publications_pull_request_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_merge_confidence_publications_pull_request_id ON public.merge_confidence_publications USING btree (pull_request_id);
 
 
 --
@@ -7196,6 +7223,22 @@ ALTER TABLE ONLY public.installation_licenses
 
 
 --
+-- Name: merge_confidence_publications merge_confidence_publications_pull_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merge_confidence_publications
+    ADD CONSTRAINT merge_confidence_publications_pull_request_id_fkey FOREIGN KEY (pull_request_id) REFERENCES public.factory_pull_requests(id) ON DELETE CASCADE;
+
+
+--
+-- Name: merge_confidence_publications merge_confidence_publications_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merge_confidence_publications
+    ADD CONSTRAINT merge_confidence_publications_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.workflow_runs(id) ON DELETE CASCADE;
+
+
+--
 -- Name: organization_billing_checkouts organization_billing_checkouts_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7979,7 +8022,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217123240	f
+20261217213454	f
 \.
 
 

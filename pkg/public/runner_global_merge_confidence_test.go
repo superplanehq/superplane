@@ -3,7 +3,9 @@ package public
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,13 +32,15 @@ func TestPublishRunnerMergeConfidence(t *testing.T) {
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	server := &Server{BaseURL: "https://superplane.test"}
 	task := &taskOwnerTarget{factory: factory, order: order, canvasID: uuid.MustParse(ctx.WorkflowID), canvasRunID: ctx.RunID, nodeID: ctx.NodeID}
-	target := func(pull string) *factoryactions.AutomationPullRequest {
+	target := func(pr *models.FactoryPullRequest, response string) *factoryactions.AutomationPullRequest {
+		t.Helper()
 		client, err := common.NewClient(mocks.IntegrationContextForNewSetupFlow(), &testcontexts.HTTPContext{ResponsesByPath: map[string][]*http.Response{
-			"/repos/acme/api/pulls/7": {mocks.GitHubResponse(200, pull)},
+			fmt.Sprintf("/repos/%s/pulls/%d", pr.Repository, pr.Number): {mocks.GitHubResponse(200, response)},
 		}})
 		require.NoError(t, err)
-		return &factoryactions.AutomationPullRequest{Client: client, PullRequest: pullRequest}
+		return &factoryactions.AutomationPullRequest{Client: client, PullRequest: pr}
 	}
+	const open = `{"state":"open","head":{"sha":"` + head + `"}}`
 	request := runnerPublishMergeConfidenceRequest{ReviewedCommit: head, Checks: []runnerPublishedMergeConfidenceCheck{
 		{ID: "security", Score: 5, Level: "positive", Summary: "No issues."},
 		{ID: "correctness", Label: "Correctness", Score: 2, MaxScore: 5, Level: "critical", Summary: "Nil dereference."},
@@ -48,7 +52,7 @@ func TestPublishRunnerMergeConfidence(t *testing.T) {
 	}
 
 	t.Run("rejects a report for a stale head", func(t *testing.T) {
-		_, err := server.publishRunnerMergeConfidence(t.Context(), task, target(`{"state":"open","head":{"sha":"ffffffffffffffffffffffffffffffffffffffff"}}`), request)
+		_, err := server.publishRunnerMergeConfidence(t.Context(), task, target(pullRequest, `{"state":"open","head":{"sha":"ffffffffffffffffffffffffffffffffffffffff"}}`), request)
 		var conflict *factoryactions.AutomationPullRequestConflict
 		require.ErrorAs(t, err, &conflict)
 		assert.Empty(t, messages())
@@ -57,14 +61,14 @@ func TestPublishRunnerMergeConfidence(t *testing.T) {
 	t.Run("rejects an invalid score before it reads GitHub", func(t *testing.T) {
 		invalid := request
 		invalid.Checks = []runnerPublishedMergeConfidenceCheck{{ID: "security", Score: 6, Level: "positive", Summary: "Fine."}}
-		_, err := server.publishRunnerMergeConfidence(t.Context(), task, nil, invalid)
+		_, err := server.publishRunnerMergeConfidence(t.Context(), task, &factoryactions.AutomationPullRequest{PullRequest: pullRequest}, invalid)
 		var input runnerPullRequestInputError
 		require.True(t, errors.As(err, &input))
 		assert.Empty(t, messages())
 	})
 
 	t.Run("broadcasts the completion event for the resolved pull request", func(t *testing.T) {
-		result, err := server.publishRunnerMergeConfidence(t.Context(), task, target(`{"state":"open","head":{"sha":"`+head+`"}}`), request)
+		result, err := server.publishRunnerMergeConfidence(t.Context(), task, target(pullRequest, open), request)
 		require.NoError(t, err)
 		assert.Equal(t, "critical", result.(map[string]any)["overall_level"])
 		saved := messages()
@@ -96,5 +100,40 @@ func TestPublishRunnerMergeConfidence(t *testing.T) {
 		assert.Contains(t, payload.MergeConfidence.TaskURL, "https://superplane.test/")
 		require.Len(t, payload.MergeConfidence.Checks, 2)
 		assert.Equal(t, "Security", payload.MergeConfidence.Checks[0].Label, "a missing label uses the check name")
+	})
+
+	t.Run("retries return the first result after delivery", func(t *testing.T) {
+		saved := messages()
+		require.Len(t, saved, 1)
+		require.NoError(t, saved[0].Delete(db))
+		retry := request
+		retry.Checks = request.Checks[:1]
+		result, err := server.publishRunnerMergeConfidence(t.Context(), task, target(pullRequest, `{"state":"closed"}`), retry)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"status": "published", "report_id": task.canvasRunID.String(), "overall_score": 2.0, "overall_level": "critical"}, result)
+		assert.Empty(t, messages())
+	})
+
+	t.Run("concurrent calls for a second pull request queue one report", func(t *testing.T) {
+		second, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{
+			Provider: models.ProviderGitHub, ExternalID: "8", Repository: "acme/api", Number: 8,
+			URL: "https://github.com/acme/api/pull/8", State: models.FactoryPullRequestStateOpen,
+		})
+		require.NoError(t, err)
+		var calls sync.WaitGroup
+		start := make(chan struct{})
+		for range 2 {
+			pr := target(second, open)
+			calls.Go(func() {
+				<-start
+				result, err := server.publishRunnerMergeConfidence(t.Context(), task, pr, request)
+				if assert.NoError(t, err) {
+					assert.Equal(t, "critical", result.(map[string]any)["overall_level"])
+				}
+			})
+		}
+		close(start)
+		calls.Wait()
+		require.Len(t, messages(), 1)
 	})
 }
