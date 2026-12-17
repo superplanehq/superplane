@@ -433,6 +433,8 @@ func ListActiveHumanUsersForAccount(tx *gorm.DB, accountID uuid.UUID) ([]User, e
 	return users, err
 }
 
+// FindActiveHumanUserByAccountAndOrganization relies on GORM's soft-delete scope.
+// Do not pass an unscoped transaction.
 func FindActiveHumanUserByAccountAndOrganization(tx *gorm.DB, orgID, accountID uuid.UUID) (*User, error) {
 	var user User
 
