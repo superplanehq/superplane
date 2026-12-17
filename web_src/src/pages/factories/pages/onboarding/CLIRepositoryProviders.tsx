@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import type { MeDescribeVcsProviderOnboardingResponse } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,9 @@ import { GitHubAppInstallationLink } from "@/pages/organization/settings/GitHubA
 import { CLIGitHub } from "./CLIGitHub";
 import { FirstRunHeading, FirstRunShell } from "./first-run/FirstRunShell";
 import { sphereFor } from "./first-run/firstRunSphereFor";
+import { bitbucketInstallationAttemptMs } from "./bitbucketOnboardingPoll";
 import { useBitbucketOnboarding } from "./useBitbucketOnboarding";
+import { installedSlugs } from "./useFirstRunBitbucket";
 import { navigateGitHubWindow, openGitHubWindow } from "./useFirstRunGitHub";
 
 export function CLIBitbucketAccess({
@@ -38,8 +40,30 @@ export function CLIBitbucketAccess({
   onContinue: () => void;
 }) {
   const [error, setError] = useState("");
-  const [installing, setInstalling] = useState(false);
-  const bitbucket = useBitbucketOnboarding(organizationId, { attemptActive: installing });
+  // An installation attempt forces polling until a new workspace appears, the
+  // five-minute window ends, or the user closes the popup.
+  const [attempt, setAttempt] = useState<{ knownSlugs: string[] } | null>(null);
+  const popupRef = useRef<Window | null>(null);
+  const bitbucket = useBitbucketOnboarding(organizationId, { attemptActive: attempt !== null });
+  const slugs = installedSlugs(bitbucket.data).join(",");
+  const refetchOnboarding = bitbucket.refetch;
+  useEffect(() => {
+    if (attempt && slugs.split(",").some((slug) => slug && !attempt.knownSlugs.includes(slug))) setAttempt(null);
+  }, [attempt, slugs]);
+  useEffect(() => {
+    if (!attempt) return;
+    const timeout = setTimeout(() => setAttempt(null), bitbucketInstallationAttemptMs);
+    const watch = setInterval(() => {
+      if (!popupRef.current?.closed) return;
+      popupRef.current = null;
+      setAttempt(null);
+      void refetchOnboarding();
+    }, 1_000);
+    return () => {
+      clearTimeout(timeout);
+      clearInterval(watch);
+    };
+  }, [attempt, refetchOnboarding]);
   const { data: organization } = useOrganization(organizationId);
   const { connected, available, canContinue, autoContinue } = bitbucketRepositoryAccess(
     bitbucket.data,
@@ -47,9 +71,15 @@ export function CLIBitbucketAccess({
     accessRequired,
     manageAccess,
   );
+  const submittedRepository = useRef("");
   useEffect(() => {
     if (busy || bitbucket.isError) return;
-    if (available) onRepository(available);
+    // Submit a selected repository once; a link with grant=1 must not resubmit it.
+    if (available) {
+      if (submittedRepository.current === available) return;
+      submittedRepository.current = available;
+      onRepository(available);
+    }
     else if (autoContinue) onContinue();
   }, [available, autoContinue, bitbucket.isError, busy, onContinue, onRepository]);
 
@@ -67,10 +97,11 @@ export function CLIBitbucketAccess({
     window.location.assign(linkedAccountConnectHref("bitbucket", cliWorkspaceSetupReturnPath(manageAccess)));
   const grant = async () => {
     const popup = openGitHubWindow();
+    popupRef.current = popup;
     setError("");
     try {
       const url = await bitbucket.startInstallation.mutateAsync();
-      setInstalling(true);
+      setAttempt({ knownSlugs: slugs.split(",").filter(Boolean) });
       navigateGitHubWindow(popup, url);
     } catch {
       popup?.close();

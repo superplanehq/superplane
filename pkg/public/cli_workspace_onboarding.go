@@ -190,9 +190,26 @@ func browserSetupRequest(tx *gorm.DB, account *models.Account, id uuid.UUID) (*m
 	return req, session, nil
 }
 
+// providerCheckTimeout bounds repository provider calls, which run outside
+// database locks so cancellation and session revocation are never blocked.
+const providerCheckTimeout = 20 * time.Second
+
+// setupPlan is the provider check made before the locked update. The update
+// uses it only if the request still matches what was checked.
+type setupPlan struct {
+	organizationID string
+	repository     string
+	host           string
+	repoHost       string
+	check          *pb.CheckWorkspaceSetupResponse
+	err            error
+	checked        bool
+}
+
 func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Account, id uuid.UUID, method string, input setupDecision) (browserSetup, error) {
 	var view browserSetup
 	db := database.DB(ctx)
+	var plan *setupPlan
 	if method == http.MethodPost && !input.Cancel {
 		req, err := models.FindCLIWorkspaceOnboarding(db, id, account.ID)
 		if err != nil {
@@ -202,6 +219,10 @@ func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Acco
 			if err := s.prepareCLIOrganization(ctx, account, id); err != nil {
 				return view, err
 			}
+		}
+		plan, err = s.planBrowserSetup(ctx, db, account, id, input)
+		if err != nil {
+			return view, err
 		}
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -215,7 +236,7 @@ func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Acco
 		}
 		if input.Cancel {
 			req.Status = "cancelled"
-		} else if err := s.checkBrowserSetup(ctx, tx, account, session, req, input, &view); err != nil {
+		} else if err := s.checkBrowserSetup(ctx, tx, account, session, req, input, plan, &view); err != nil {
 			return err
 		}
 		view.Onboarding = onboardingStatus(req)
@@ -224,37 +245,107 @@ func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Acco
 	return view, err
 }
 
-func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *models.Account, session *models.CLIDeviceSession, req *models.CLIWorkspaceOnboarding, input setupDecision, view *browserSetup) error {
-	member, err := middleware.ResolveCLIMembership(ctx, tx, account, session, req.OrganizationID.String(), s.sso)
-	if err != nil {
-		return cliMembershipError(err)
-	}
+type setupSelection struct {
+	repository string
+	host       string
+	// selectedHost is set when the input chose a provider.
+	selectedHost string
+}
+
+func resolveSetupSelection(req *models.CLIWorkspaceOnboarding, input setupDecision) (setupSelection, error) {
 	repository := input.Repository
 	if repository == "" {
 		repository = req.Repository
 	}
 	if req.Repository != "" && !strings.EqualFold(req.Repository, repository) {
-		return cliError(http.StatusBadRequest, "invalid_repository")
+		return setupSelection{}, cliError(http.StatusBadRequest, "invalid_repository")
 	}
 	host, _ := workspaceconfig.WorkspaceRepositoryHost(req.RepositoryHost)
+	selected := ""
 	if input.RepositoryHost != "" {
 		selectedHost, valid := workspaceconfig.WorkspaceRepositoryHost(input.RepositoryHost)
 		if !valid || (req.Repository != "" && selectedHost != host) {
-			return cliError(http.StatusBadRequest, "invalid_repository_host")
+			return setupSelection{}, cliError(http.StatusBadRequest, "invalid_repository_host")
 		}
-		host, req.RepositoryHost = selectedHost, selectedHost
+		host, selected = selectedHost, selectedHost
 	}
 	if repository != "" && !workspaceconfig.ValidWorkspaceRepository(host, repository) {
-		return cliError(http.StatusBadRequest, "invalid_repository")
+		return setupSelection{}, cliError(http.StatusBadRequest, "invalid_repository")
+	}
+	return setupSelection{repository: repository, host: host, selectedHost: selected}, nil
+}
+
+func (sel setupSelection) chooseProviderFirst(req *models.CLIWorkspaceOnboarding, input setupDecision) bool {
+	repoHost := req.RepositoryHost
+	if sel.selectedHost != "" {
+		repoHost = sel.selectedHost
 	}
 	// The first visit can choose a provider before checking a provider's access.
-	if req.RepositoryHost == "" && repository == "" && !input.ContinueInTerminal && !input.Install {
+	return repoHost == "" && sel.repository == "" && !input.ContinueInTerminal && !input.Install
+}
+
+func setupCheckContext(ctx context.Context, member *middleware.CLIMembership) context.Context {
+	return metadata.NewIncomingContext(ctx, metadata.Pairs("x-user-id", member.User.ID.String(), "x-organization-id", member.Organization.ID.String()))
+}
+
+// planBrowserSetup reads the request in a short transaction, then calls the
+// repository provider with no locks held.
+func (s *Server) planBrowserSetup(ctx context.Context, db *gorm.DB, account *models.Account, id uuid.UUID, input setupDecision) (*setupPlan, error) {
+	plan := &setupPlan{}
+	var member *middleware.CLIMembership
+	var sel setupSelection
+	err := db.Transaction(func(tx *gorm.DB) error {
+		req, session, err := browserSetupRequest(tx, account, id)
+		if err != nil || req.Status == "ready" {
+			return err
+		}
+		m, err := middleware.ResolveCLIMembership(ctx, tx, account, session, req.OrganizationID.String(), s.sso)
+		if err != nil {
+			return cliMembershipError(err)
+		}
+		sel, err = resolveSetupSelection(req, input)
+		if err != nil || sel.chooseProviderFirst(req, input) {
+			return err
+		}
+		member = m
+		plan.organizationID, plan.repository, plan.host = req.OrganizationID.String(), sel.repository, sel.host
+		plan.repoHost = req.RepositoryHost
+		return nil
+	})
+	if err != nil || member == nil {
+		return plan, err
+	}
+	checkCtx, cancel := context.WithTimeout(setupCheckContext(ctx, member), providerCheckTimeout)
+	defer cancel()
+	deps := factories.IntakeDependencies{AuthService: s.authService, Registry: s.registry, Encryptor: s.encryptor}
+	plan.check, plan.err = factories.CheckWorkspaceSetup(checkCtx, db, deps, plan.organizationID, sel.repository, sel.host)
+	plan.checked = true
+	return plan, nil
+}
+
+func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *models.Account, session *models.CLIDeviceSession, req *models.CLIWorkspaceOnboarding, input setupDecision, plan *setupPlan, view *browserSetup) error {
+	member, err := middleware.ResolveCLIMembership(ctx, tx, account, session, req.OrganizationID.String(), s.sso)
+	if err != nil {
+		return cliMembershipError(err)
+	}
+	sel, err := resolveSetupSelection(req, input)
+	if err != nil {
+		return err
+	}
+	repository, host := sel.repository, sel.host
+	if sel.selectedHost != "" {
+		req.RepositoryHost = sel.selectedHost
+	}
+	if sel.chooseProviderFirst(req, input) {
 		view.RepositoryAccessRequired = true
 		return nil
 	}
-	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("x-user-id", member.User.ID.String(), "x-organization-id", member.Organization.ID.String()))
-	deps := factories.IntakeDependencies{AuthService: s.authService, Registry: s.registry, Encryptor: s.encryptor}
-	check, err := factories.CheckWorkspaceSetup(ctx, tx, deps, req.OrganizationID.String(), repository, host)
+	// The provider answer is valid only for the selection it checked.
+	if plan == nil || !plan.checked || plan.organizationID != req.OrganizationID.String() || plan.repository != repository || plan.host != host {
+		return cliError(http.StatusConflict, "request_changed")
+	}
+	ctx = setupCheckContext(ctx, member)
+	check, err := plan.check, plan.err
 	if err != nil {
 		switch grpcerrors.Code(err) {
 		case codes.PermissionDenied:

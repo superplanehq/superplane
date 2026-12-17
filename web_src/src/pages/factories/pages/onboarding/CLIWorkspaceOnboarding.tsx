@@ -77,11 +77,12 @@ export function CLIWorkspaceOnboarding() {
 
 type ProviderScreen = "providers" | "enterprise-host" | null;
 
-function setupScreen(setup: Setup | undefined, providerScreen: ProviderScreen, managingAccess: boolean) {
+function setupScreen(setup: Setup | undefined, providerScreen: ProviderScreen) {
   if (!setup) return null;
   if (!setup.repository && !setup.repository_host) return providerScreen ?? "providers";
   if (setup.repository_access_required) return providerScreen;
-  if (setup.billing_required) return managingAccess ? providerScreen : "billing";
+  // A selected repository with pending billing proceeds even if the link asked to manage access.
+  if (setup.billing_required) return "billing";
   // Repository-free access checks hand selection back to the terminal first.
   if (setup.repository && setup.model_sources?.browser_setup_required) return "agent";
   return providerScreen;
@@ -95,6 +96,7 @@ function useWorkspaceSetup(id: string) {
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [agentNotice, setAgentNotice] = useState("");
   const submit = useCallback(
     async (decision: Decision = {}) => {
       setBusy(true);
@@ -106,6 +108,17 @@ function useWorkspaceSetup(id: string) {
           return;
         }
         setSetup(result);
+        const agentPending =
+          result.status === "pending" &&
+          Boolean(result.repository) &&
+          !result.repository_access_required &&
+          !result.billing_required &&
+          Boolean(result.model_sources?.browser_setup_required);
+        setAgentNotice(
+          decision.continue_in_terminal && agentPending
+            ? "No model source is ready yet. Connect one, then check the connection again."
+            : "",
+        );
         if (decision.repository_host) setProviderScreen(null);
         if (decision.continue_in_terminal) setManagingAccess(false);
         if ((decision.repository || decision.continue_in_terminal) && result.repository_access_required)
@@ -122,12 +135,13 @@ function useWorkspaceSetup(id: string) {
     void submit();
   }, [submit]);
 
-  const screen = setupScreen(setup, providerScreen, managingAccess);
-  return { setup, screen, managingAccess, busy, error, submit, setError, setProviderScreen };
+  const screen = setupScreen(setup, providerScreen);
+  return { setup, screen, managingAccess, busy, error, agentNotice, submit, setError, setProviderScreen };
 }
 
 function WorkspaceSetup({ id }: { id: string }) {
-  const { setup, screen, managingAccess, busy, error, submit, setError, setProviderScreen } = useWorkspaceSetup(id);
+  const { setup, screen, managingAccess, busy, error, agentNotice, submit, setError, setProviderScreen } =
+    useWorkspaceSetup(id);
   const [billingBusy, setBillingBusy] = useState(false);
   const continueInTerminal = useCallback(() => submit({ continue_in_terminal: true }), [submit]);
   const pending = setup?.status === "pending";
@@ -162,6 +176,7 @@ function WorkspaceSetup({ id }: { id: string }) {
             connectable={setup.model_sources?.connectable}
             busy={busy}
             checkConnection={continueInTerminal}
+            notice={agentNotice}
           />
         </PermissionsProvider>
       ) : screen === "providers" ? (

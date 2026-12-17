@@ -178,6 +178,7 @@ export function FirstRunAgentScreen({
   onRequestConnect,
   onContinue,
   checkConnection = false,
+  notice,
 }: {
   organizationId: string;
   setup: AgentSetup;
@@ -194,6 +195,7 @@ export function FirstRunAgentScreen({
   onRequestConnect: (id: IntegrationId) => void;
   onContinue: () => void;
   checkConnection?: boolean;
+  notice?: string;
 }) {
   const canFinish = agentFinishReady({
     modelSourceChoice: modelSource.offered,
@@ -256,6 +258,11 @@ export function FirstRunAgentScreen({
           >
             {continueLabel(checkConnection, modelSource)}
           </LoadingButton>
+          {notice ? (
+            <p className="text-[13px] text-muted-foreground" role="status">
+              {notice}
+            </p>
+          ) : null}
         </div>
       </div>
     </FirstRunShell>

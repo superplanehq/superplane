@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -291,6 +291,43 @@ it.each(["subscription", "key"])("checks the %s connection before it returns to 
   }
   await screen.findByTestId("cli-setup-ready");
   expect(calls).toEqual([{}, { continue_in_terminal: true }]);
+});
+
+it("tells the member when no model source is ready after Check connection", async () => {
+  const pending = {
+    organization_id: "org",
+    repository_host: "github.com",
+    status: "pending",
+    repository: "acme/api",
+    model_sources: { browser_setup_required: true, connectable: [{ id: "openai" }] },
+  };
+  const calls: unknown[] = [];
+  window.history.replaceState(null, "", path);
+  globalThis.fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)));
+    return Response.json(pending);
+  }) as unknown as typeof fetch;
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/cli/workspace-onboarding/:requestId" element={<CLIWorkspaceOnboarding />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await screen.findByTestId("first-run-agent");
+  expect(screen.queryByText(/No model source is ready yet/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  expect(await screen.findByText(/No model source is ready yet/)).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  await waitFor(() => expect(calls).toEqual([{}, { continue_in_terminal: true }, { continue_in_terminal: true }]));
+  expect(screen.queryByTestId("cli-setup-ready")).toBeNull();
+});
+
+it("continues to billing when a grant link already has a selected repository", async () => {
+  const { calls } = start({ repository: "acme/api", billing_required: true }, "?grant=1");
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(screen.queryByTestId("cli-connect-github")).toBeNull();
+  expect(screen.queryByTestId("cli-bitbucket-status")).toBeNull();
 });
 
 it("returns OpenRouter authorization to the CLI link after the organization URL switches to its slug", async () => {

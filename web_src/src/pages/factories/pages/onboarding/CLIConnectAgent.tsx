@@ -19,12 +19,14 @@ export function CLIConnectAgent({
   connectable,
   busy,
   checkConnection,
+  notice,
 }: {
   organizationId: string;
   repository?: string;
   connectable?: FactoriesWorkspaceModelSource[];
   busy: boolean;
   checkConnection: () => void;
+  notice?: string;
 }) {
   // Provider callbacks look up the return link by organization slug.
   const { data: organization, isLoading } = useOrganization(requestOrganizationId);
@@ -66,6 +68,7 @@ export function CLIConnectAgent({
         modelSource={{ offered: false, choice, onSelect: setChoice }}
         onRequestConnect={dialogs.requestConnect}
         checkConnection
+        notice={notice}
         onContinue={checkConnection}
       />
       {dialogs.integrationDialogs}
