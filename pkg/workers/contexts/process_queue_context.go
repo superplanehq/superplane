@@ -109,7 +109,9 @@ func BuildProcessQueueContext(
 			UpdatedAt:           &now,
 		}
 
-		if _, managed := config[models.AutomationRequestedModelKey]; managed {
+		if node.ComponentName() == models.CursorRunnerComponent {
+			execution.Metadata = datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionFrozenComponentKey: models.CursorRunnerComponent})
+		} else if _, managed := config[models.AutomationRequestedModelKey]; managed {
 			credentials, _ := config["credentials"].(map[string]any)
 			if credentials["source"] == models.UsageFundingSourceHosted {
 				// Legacy provider nodes must run the hosted router selected for this execution.

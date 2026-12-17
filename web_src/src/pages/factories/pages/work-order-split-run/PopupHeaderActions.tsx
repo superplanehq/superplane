@@ -1,4 +1,4 @@
-import { Trash2 } from "lucide-react";
+import { Archive } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -49,7 +49,7 @@ function PopupArchiveButton({ onArchive, busy }: { onArchive: () => void | Promi
             aria-label="Archive"
             data-testid="popup-work-order-archive-button"
           >
-            <Trash2 className="h-4 w-4" aria-hidden />
+            <Archive className="h-4 w-4" aria-hidden />
           </Button>
         </span>
       </TooltipTrigger>
