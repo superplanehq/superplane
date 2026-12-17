@@ -1,5 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type {
   IntegrationSetupMutations,
   IntegrationSetupProgress,
@@ -8,10 +9,14 @@ import type {
 } from "./useIntegrationSetupController";
 import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
 import { showErrorToast, showInfoToast } from "@/lib/toast";
-import { fetchIntegration } from "@/hooks/useIntegrations";
+import { fetchIntegration, integrationKeys } from "@/hooks/useIntegrations";
 import { getApiErrorReason } from "@/lib/errors";
-import { getGroupToggleState } from "./lib";
-import type { IntegrationSetupStepDefinition, IntegrationSetupStepDefinitionType } from "@/api-client";
+import { getGroupToggleState, getResumeDescribeStateKey } from "./lib";
+import type {
+  IntegrationSetupStepDefinition,
+  IntegrationSetupStepDefinitionType,
+  OrganizationsIntegration,
+} from "@/api-client";
 
 interface SetupActionsParams {
   organizationId: string;
@@ -175,6 +180,7 @@ function useSubmitCurrentStepAction({
   progress,
   mutations,
 }: CurrentStepActionParams & { organizationId: string }) {
+  const queryClient = useQueryClient();
   const [isRefreshingStep, setIsRefreshingStep] = useState(false);
   const isActive = useRef(false);
   useEffect(() => {
@@ -189,9 +195,16 @@ function useSubmitCurrentStepAction({
   const refreshStep = async (integrationId: string) => {
     if (!isActive.current) return;
     setIsRefreshingStep(true);
+    const queryKey = integrationKeys.integration(organizationId, integrationId);
+    const cachedBefore = queryClient.getQueryData<OrganizationsIntegration | null>(queryKey);
     try {
       const integration = await fetchIntegration(organizationId, integrationId);
       if (!isActive.current) return;
+      const cachedAfter = queryClient.getQueryData<OrganizationsIntegration | null>(queryKey);
+      if (wasRefreshSuperseded(cachedBefore, cachedAfter, integration)) {
+        submitStepMutation.reset();
+        return;
+      }
       if (!integration) throw new Error("Integration not found");
       const { currentStep, revision } = integration.status?.setupState ?? {};
       const stepType = currentStep?.type;
@@ -233,6 +246,16 @@ function useSubmitCurrentStepAction({
     }
   };
   return { handleSubmitCurrentStep, isRefreshingStep };
+}
+
+function wasRefreshSuperseded(
+  before: OrganizationsIntegration | null | undefined,
+  after: OrganizationsIntegration | null | undefined,
+  refreshed: OrganizationsIntegration | null,
+) {
+  if (before === after) return false;
+  const latestKey = getResumeDescribeStateKey(after);
+  return latestKey !== getResumeDescribeStateKey(before) && latestKey !== getResumeDescribeStateKey(refreshed);
 }
 
 function useRevertCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {

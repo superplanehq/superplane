@@ -83,15 +83,26 @@ export function canRevertSetupStep(integration: OrganizationsIntegration | null)
 }
 
 export function getInputStepContext(integration: OrganizationsIntegration) {
-  return JSON.stringify({
-    step: integration.status?.setupState?.currentStep,
-    previousSteps: integration.status?.setupState?.previousSteps,
-    properties: integration.status?.properties,
-    capabilities: integration.status?.capabilities
-      ?.slice()
-      .sort((left, right) => (left.name ?? "").localeCompare(right.name ?? "")),
-    configuration: integration.spec?.configuration,
-  });
+  return JSON.stringify(
+    {
+      step: integration.status?.setupState?.currentStep,
+      previousSteps: integration.status?.setupState?.previousSteps,
+      properties: integration.status?.properties,
+      capabilities: integration.status?.capabilities
+        ?.slice()
+        .sort((left, right) => (left.name ?? "").localeCompare(right.name ?? "")),
+      configuration: integration.spec?.configuration,
+    },
+    (_, value: unknown) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+      const object = value as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.keys(object)
+          .sort()
+          .map((key) => [key, object[key]]),
+      );
+    },
+  );
 }
 
 function containsSensitiveInput(field: ConfigurationField): boolean {
@@ -148,7 +159,8 @@ export function getGroupToggleState(capabilityNames: string[], selected: Readonl
 }
 
 /** Key that changes when the setup revision or input context changes. */
-export function getResumeDescribeStateKey(describe: OrganizationsIntegration): string {
+export function getResumeDescribeStateKey(describe: OrganizationsIntegration | null | undefined): string | null {
+  if (!describe) return null;
   return JSON.stringify([
     describe.metadata?.updatedAt,
     describe.status?.setupState?.revision,

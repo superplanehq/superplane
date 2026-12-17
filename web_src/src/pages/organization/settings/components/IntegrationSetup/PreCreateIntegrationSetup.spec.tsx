@@ -129,9 +129,12 @@ describe("PreCreateIntegrationSetup", () => {
   it.each([
     { change: "revision", keepOwner: true },
     { change: "capability order", keepOwner: true },
+    { change: "nested configuration key order", keepOwner: true },
+    { change: "configuration array order", keepOwner: false },
     { change: "instructions", keepOwner: false },
     { change: "field definition", keepOwner: false },
     { change: "overlapping refreshes", keepOwner: true },
+    { change: "superseded refresh", keepOwner: true },
   ])("reconciles drafts when refreshing changes the $change", async ({ change, keepOwner }) => {
     const user = userEvent.setup();
     const capabilities: NonNullable<NonNullable<OrganizationsIntegration["status"]>["capabilities"]> = [
@@ -142,6 +145,16 @@ describe("PreCreateIntegrationSetup", () => {
       data: {
         integration: {
           metadata: { id: "connection" },
+          spec: {
+            configuration: {
+              target: [
+                revision && change === "nested configuration key order"
+                  ? { project: "test", organization: "acme" }
+                  : { organization: "acme", project: "test" },
+              ],
+              priority: revision && change === "configuration array order" ? ["write", "read"] : ["read", "write"],
+            },
+          },
           status: {
             capabilities: capabilityStates,
             setupState: {
@@ -184,15 +197,16 @@ describe("PreCreateIntegrationSetup", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.type(owner, "-dev");
     const fresh = describe("fresh", change === "capability order" ? [...capabilities].reverse() : capabilities);
-    if (change === "overlapping refreshes") {
+    const hasConcurrentDescribe = change === "overlapping refreshes" || change === "superseded refresh";
+    if (hasConcurrentDescribe) {
       queryClient.setQueryData(resumeKey, fresh.data.integration);
       await waitFor(() => expect(screen.getByTestId("string-field-token")).toHaveValue(""));
       await user.type(screen.getByTestId("string-field-token"), "new-token");
     }
-    await act(async () => finishRefresh(fresh));
+    await act(async () => finishRefresh(change === "superseded refresh" ? describe("superseded") : fresh));
     const next = await screen.findByRole("button", { name: "Next" });
     expect(screen.getByTestId("string-field-owner")).toHaveValue(keepOwner ? "acme-dev" : "");
-    if (change !== "overlapping refreshes") {
+    if (!hasConcurrentDescribe) {
       expect(screen.getByTestId("string-field-token")).toHaveValue("");
       await user.click(next);
       expect(organizationsNextIntegrationSetupStep).not.toHaveBeenCalled();
