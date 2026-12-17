@@ -28,6 +28,7 @@ func (f cursorTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 
 func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, holdOrder func(time.Duration) <-chan error, renew func(*Server) *httptest.ResponseRecorder, revoke func()) {
 	t.Helper()
+	const teamReposPath = "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam"
 	replica, err := NewServer(server.signer, server.encryptor, server.activeLogStoreName, nil)
 	require.NoError(t, err)
 	id := uuid.New()
@@ -42,6 +43,11 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		switch r.URL.Path {
 		case cursor.Exchange:
 			response.Body = io.NopCloser(strings.NewReader(`{"accessToken":"` + jwt + `"}`))
+		case teamReposPath:
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+jwt {
+				return nil, fmt.Errorf("incorrect upstream team repository request")
+			}
+			response.Header.Set("Content-Type", "application/proto")
 		case cursor.Catalog:
 			if pauseCatalog.Swap(false) {
 				close(checkingModel)
@@ -94,6 +100,19 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.Equal(t, 200, catalog.Code)
 	require.NotContains(t, catalog.Body.String(), "other")
 	require.NotContains(t, catalog.Body.String(), jwt)
+	lookupTeamRepos := func(token string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, api.CursorSubscriptionPath+teamReposPath, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/proto")
+		out := httptest.NewRecorder()
+		server.Handler().ServeHTTP(out, req)
+		return out
+	}
+	require.Equal(t, http.StatusUnauthorized, lookupTeamRepos(own.Token, nil).Code)
+	require.Equal(t, http.StatusBadRequest, lookupTeamRepos(grant, []byte{8, 1}).Code)
+	repos := lookupTeamRepos(grant, nil)
+	require.Equal(t, http.StatusOK, repos.Code)
+	require.Equal(t, "application/proto", repos.Header().Get("Content-Type"))
 	done := make(chan struct{})
 	go func() { defer close(done); send(server, cursor.Stream, grant, cursor.StreamBody(id)) }()
 	var upstream uuid.UUID

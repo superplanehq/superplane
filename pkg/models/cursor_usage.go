@@ -10,12 +10,14 @@ import (
 )
 
 type CursorMemberUsage struct {
-	OwnerUserID     uuid.UUID
-	Name            string
-	Email           string
-	PlanUsedPercent *float64
-	PlanPeriodEnd   *time.Time
-	UsageObservedAt *time.Time
+	OwnerUserID            uuid.UUID
+	Name                   string
+	Email                  string
+	PlanUsedPercent        *float64
+	GrokModelsUsedPercent  *float64
+	OtherModelsUsedPercent *float64
+	PlanPeriodEnd          *time.Time
+	UsageObservedAt        *time.Time
 }
 
 // StorePlanUsage ignores responses for a replaced account and older requests
@@ -26,10 +28,12 @@ func (c *CursorConnection) StorePlanUsage(db *gorm.DB, plan cursor.PlanUsage, ob
 		Where("sha256(credential_ciphertext) = ? AND credential_expires_at > clock_timestamp()", version[:]).
 		Where("usage_credential_version IS DISTINCT FROM ? OR usage_observed_at < ?", version[:], observedAt).
 		UpdateColumns(map[string]any{
-			"plan_used_percent":        plan.PercentUsed,
-			"plan_period_end":          plan.PeriodEnd,
-			"usage_observed_at":        observedAt,
-			"usage_credential_version": version[:],
+			"plan_used_percent":         plan.PercentUsed,
+			"grok_models_used_percent":  plan.GrokModelsUsedPercent,
+			"other_models_used_percent": plan.OtherModelsUsedPercent,
+			"plan_period_end":           plan.PeriodEnd,
+			"usage_observed_at":         observedAt,
+			"usage_credential_version":  version[:],
 		})
 	return result.RowsAffected > 0, result.Error
 }
@@ -42,9 +46,11 @@ func ListCursorMemberUsage(tx *gorm.DB, orgID uuid.UUID) ([]CursorMemberUsage, e
 	}
 	var members []CursorMemberUsage
 	err := readyCursorConnections(tx, orgID).
-		Select(`owner_user_id, users.name, users.email, plan_period_end, usage_observed_at,
-			CASE WHEN usage_credential_version = sha256(credential_ciphertext)
-				AND plan_period_end > statement_timestamp() THEN plan_used_percent END AS plan_used_percent`).
+		Select(`owner_user_id, users.name, users.email, snapshot.*`).
+		Joins(`LEFT JOIN LATERAL (
+			SELECT plan_used_percent, grok_models_used_percent, other_models_used_percent, plan_period_end, usage_observed_at
+			WHERE usage_credential_version = sha256(credential_ciphertext) AND plan_period_end > statement_timestamp()
+		) AS snapshot ON true`).
 		Order("owner_user_id").Scan(&members).Error
 	return members, err
 }
