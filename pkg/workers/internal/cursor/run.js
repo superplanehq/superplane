@@ -187,10 +187,20 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID = "") {
   let succeeded = false;
   const streamed = {};
   let assistantText = "";
+  let sequence = 0;
 
   function flushAssistantText(end = assistantText.length) {
-    if (end > 0) console.log(sanitizeLogText(assistantText.slice(0, end), redactionEnv));
+    const raw = assistantText.slice(0, end);
     assistantText = assistantText.slice(end + 1);
+    if (!raw) return;
+    const text = sanitizeLogText(raw, redactionEnv);
+    if (!activity.enabled) {
+      console.log(text);
+      return;
+    }
+    const id = `message-${++sequence}`;
+    activity.appendContent("assistant", id, text);
+    activity.endContent(id);
   }
 
   try {
@@ -259,27 +269,19 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID = "") {
     const prompt = preparePrompt(promptPath, planning, fresh, taskTools);
     run = await agent.send(prompt, { model, mode: options.mode, mcpServers: options.mcpServers });
     if (canceled) await run.cancel();
-    let sequence = 0;
     for await (const event of run.stream()) {
       if (event.type === "assistant") {
         for (const block of event.message.content) {
           if (block.type !== "text") continue;
-          if (activity.enabled) {
-            const id = `message-${++sequence}`;
-            activity.appendContent("assistant", id, sanitizeLogText(block.text, redactionEnv));
-            activity.endContent(id);
-          } else {
-            // The SDK emits text deltas. The runner records each newline as a log entry.
-            assistantText += block.text;
-            const newline = assistantText.lastIndexOf("\n");
-            if (newline >= 0) flushAssistantText(newline);
-          }
+          // A credential can span SDK deltas. Redact complete lines before either output sees them.
+          assistantText += block.text;
+          const newline = assistantText.lastIndexOf("\n");
+          if (newline >= 0) flushAssistantText(newline);
         }
       } else if (event.type === "usage") {
-        flushAssistantText();
         addUsage(streamed, availableUsage(event.usage));
       } else if (event.type === "tool_call") {
-        flushAssistantText();
+        if (!activity.enabled) flushAssistantText();
         if (event.status === "running") activity.startTool({ id: event.call_id, kind: "tool", name: event.name });
         else activity.endTool(event.call_id, { status: event.status === "completed" ? "passed" : "failed" });
       }
