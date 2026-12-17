@@ -157,7 +157,7 @@ export const AllConnected: Story = {
 export const CursorSubscription: Story = {
   name: "Grok Build subscription",
   render: () => {
-    const cursorUsage = { planUsedPercent: 25, planPeriodEnd: daysFromNow(12) };
+    const cursorUsage = { grokModelsUsedPercent: 25, otherModelsUsedPercent: 10, planPeriodEnd: daysFromNow(12) };
     const state = fixture("subscription", {
       cursorConnection: { status: "ready", available: true },
       cursorUsage,
@@ -165,7 +165,11 @@ export const CursorSubscription: Story = {
         userId: id,
         displayName: name,
         email,
-        ...(index < 3 && { ...cursorUsage, planUsedPercent: 25 * (index + 1), observedAt: minutesAgo(index + 1) }),
+        ...(index < 3 && {
+          ...cursorUsage,
+          grokModelsUsedPercent: 25 * (index + 1),
+          observedAt: minutesAgo(index + 1),
+        }),
       })),
     });
     state.factories = state.factories.map((factory) => ({
