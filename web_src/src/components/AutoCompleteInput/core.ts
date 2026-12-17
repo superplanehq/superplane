@@ -1401,49 +1401,8 @@ function resolveExprToValue<TGlobals extends Record<string, unknown>>(baseExpr: 
   if (normalized === null) {
     return undefined;
   }
-  expr = normalized;
-
-  const tokens: Token[] = [];
-  let i = 0;
-  const identRe = /^[$A-Za-z_][$A-Za-z0-9_]*/;
-
-  while (i < expr.length) {
-    const rest = expr.slice(i);
-
-    if (rest[0] === ".") {
-      tokens.push({ t: "dot" });
-      i += 1;
-      continue;
-    }
-
-    if (rest[0] === "[") {
-      const quotedMatch = rest.match(/^\[\s*(['"])(.*?)\1\s*\]/);
-      if (quotedMatch) {
-        tokens.push({ t: "key", v: unescapeString(quotedMatch[2] ?? "") });
-        i += quotedMatch[0].length;
-        continue;
-      }
-
-      const numberMatch = rest.match(/^\[\s*(\d+)\s*\]/);
-      if (numberMatch) {
-        tokens.push({ t: "key", v: numberMatch[1] });
-        i += numberMatch[0].length;
-        continue;
-      }
-
-      return undefined;
-      continue;
-    }
-
-    const im = rest.match(identRe);
-    if (im) {
-      tokens.push({ t: "ident", v: im[0] });
-      i += im[0].length;
-      continue;
-    }
-
-    return undefined;
-  }
+  const tokens = tokenizeExpr(normalized);
+  if (tokens === undefined) return undefined;
 
   let cur: unknown;
   let pos = 0;
@@ -1478,6 +1437,46 @@ function resolveExprToValue<TGlobals extends Record<string, unknown>>(baseExpr: 
   }
 
   return cur;
+}
+
+function tokenizeExpr(expr: string): Token[] | undefined {
+  const tokens: Token[] = [];
+
+  for (let i = 0; i < expr.length; ) {
+    const rest = expr.slice(i);
+
+    if (rest[0] === ".") {
+      tokens.push({ t: "dot" });
+      i += 1;
+      continue;
+    }
+
+    if (rest[0] === "[") {
+      const quotedMatch = rest.match(/^\[\s*(['"])(.*?)\1\s*\]/);
+      if (quotedMatch) {
+        tokens.push({ t: "key", v: unescapeString(quotedMatch[2] ?? "") });
+        i += quotedMatch[0].length;
+        continue;
+      }
+
+      const numberMatch = rest.match(/^\[\s*(\d+)\s*\]/);
+      if (numberMatch) {
+        tokens.push({ t: "key", v: numberMatch[1] });
+        i += numberMatch[0].length;
+        continue;
+      }
+
+      return undefined;
+    }
+
+    const identMatch = rest.match(/^[$A-Za-z_][$A-Za-z0-9_]*/);
+    if (!identMatch) return undefined;
+
+    tokens.push({ t: "ident", v: identMatch[0] });
+    i += identMatch[0].length;
+  }
+
+  return tokens;
 }
 
 function normalizeSpecialFunctionExpr(expr: string): string | null {
