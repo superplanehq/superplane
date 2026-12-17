@@ -5,7 +5,6 @@ import type { FirstRunScreen } from "./firstRunScreens";
 import type { OnboardingCardStep } from "./useOnboardingCardStep";
 
 const verify = vi.fn(async () => true);
-vi.mock("@/hooks/useBYOKAccess", () => ({ useBYOKAccess: () => ({ allowed: true, ready: true, verify }) }));
 const toast = vi.fn();
 vi.mock("@/lib/toast", () => ({ showErrorToast: toast }));
 const cardStep: OnboardingCardStep = {
@@ -14,6 +13,7 @@ const cardStep: OnboardingCardStep = {
   available: false,
   required: false,
   requiresAdmin: false,
+  subscriptionNeedsRecovery: false,
   planActive: false,
   hasPaymentMethod: false,
   refetch: async () => undefined,
@@ -33,13 +33,28 @@ beforeEach(() => {
     requiresAdmin: false,
   });
 });
-function mount(saving = false, screen: FirstRunScreen = "tickets", initialWorkspace = false) {
+function mount(
+  saving = false,
+  screen: FirstRunScreen = "tickets",
+  initialWorkspace = false,
+  accessError: Error | null = null,
+) {
   const finish = vi.fn(async () => {});
   const saveAgent = vi.fn(async () => true);
   const goToScreen = vi.fn();
   const hook = renderHook(
     ({ saving }) =>
-      useOnboardingModelTransition({ saving, finish, saveAgent }, { screen, goToScreen }, "org", initialWorkspace),
+      useOnboardingModelTransition(
+        {
+          saving,
+          finish,
+          saveAgent,
+          modelAccess: { showConnectAgent: !accessError, ready: !accessError, error: accessError, verify },
+        },
+        { screen, goToScreen },
+        "org",
+        initialWorkspace,
+      ),
     { initialProps: { saving } },
   );
   return { ...hook, finish, saveAgent, goToScreen };
@@ -152,6 +167,17 @@ it.each(["agent", "complete"] as const)("stops waiting and shows a retry when bi
   expect(result.current.pending).toBe(false);
   expect(result.current.screen).toBe("complete");
   if (screen === "agent") await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("complete"));
+});
+
+it.each([
+  [{ required: true }, "card"],
+  [{ requiresAdmin: true }, "complete"],
+  [{ ready: false, failed: true }, "complete"],
+] as const)("honors billing state %j even when model access fails on the agent route", async (billing, screen) => {
+  Object.assign(cardStep, { available: true }, billing);
+  const { result, goToScreen } = mount(false, "agent", false, new Error("Model lookup failed"));
+  expect(result.current.screen).toBe(screen);
+  await waitFor(() => expect(goToScreen).toHaveBeenCalledWith(screen));
 });
 
 it("keeps waiting while the billing lookup runs", () => {
