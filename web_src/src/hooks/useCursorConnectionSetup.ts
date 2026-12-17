@@ -4,13 +4,13 @@ import type { MeCursorConnection } from "@/api-client";
 import { AccountContext } from "@/contexts/accountContextState";
 import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorReason } from "@/lib/errors";
-import { cursorConnectionKey, cursorStartOfflineError, useCursorConnection } from "./useCursorConnection";
+import { cursorConnectionKey, cursorOfflineError, useCursorConnection } from "./useCursorConnection";
 
 function localAttemptToCancel(change: ReturnType<typeof useCursorConnection>["change"]) {
   if (typeof change.variables !== "object") return;
   const { type, attemptId } = change.variables;
   if (type === "cancel") return attemptId;
-  if (change.error === cursorStartOfflineError) return;
+  if (change.error === cursorOfflineError) return;
   if (getApiErrorReason(change.error) === "CURSOR_ATTEMPT_ID_FUTURE") return;
   if (change.data && change.data.connection.attemptId !== attemptId) return;
   return attemptId;
@@ -35,12 +35,19 @@ export function useCursorConnectionSetup(
   open: boolean,
   cancelResumedSignIn = false,
   canOpenSignIn?: () => boolean,
+  isSetupUnmounted?: () => boolean,
 ) {
   const { currentUserId } = usePermissions();
   const queryClient = useQueryClient();
   const support = useContext(AccountContext)?.account?.support_session?.active;
   const enabled = open && !support;
-  const { query, change, refresh } = useCursorConnection(organizationId, currentUserId ?? "", enabled, canOpenSignIn);
+  const { query, change, refresh } = useCursorConnection(
+    organizationId,
+    currentUserId ?? "",
+    enabled,
+    canOpenSignIn,
+    isSetupUnmounted,
+  );
   const resumeScope = cancelResumedSignIn && enabled && currentUserId ? `${organizationId}:${currentUserId}` : "";
   const { pendingId, resumedId, opening } = useResumedCursorAttempt(resumeScope, query);
   const cancelling = useRef(false);

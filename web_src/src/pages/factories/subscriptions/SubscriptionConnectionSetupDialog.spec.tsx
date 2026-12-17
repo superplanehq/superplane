@@ -155,7 +155,61 @@ describe("Grok Build connection setup", () => {
     expect(meCancelCursorConnection).not.toHaveBeenCalled();
   });
 
-  it("does not open the sign-in tab after the parent removes the dialog", async () => {
+  it("lets the user close setup after an offline cancellation fails", async () => {
+    const client = new QueryClient();
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({
+      data: { connection: { status: "pending", available: true, attemptId: "existing" } },
+    } as never);
+    vi.mocked(meCancelCursorConnection).mockReset();
+    render(
+      <QueryClientProvider client={client}>
+        <DismissibleCursorSetup onConnected={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    const cancel = await screen.findByRole("button", { name: "Cancel sign-in" });
+    act(() => onlineManager.setOnline(false));
+    try {
+      await user.click(cancel);
+      await user.click(await screen.findByRole("button", { name: "Close without canceling" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(meCancelCursorConnection).not.toHaveBeenCalled();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
+  it("releases dismissal if the status read loses connectivity after a failed cancellation", async () => {
+    const client = new QueryClient();
+    const pending = { data: { connection: { status: "pending", available: true, attemptId: "existing" } } };
+    const statusRead = deferred();
+    vi.mocked(meDescribeCursorConnection)
+      .mockReset()
+      .mockResolvedValueOnce(pending as never);
+    vi.mocked(meDescribeCursorConnection).mockImplementation(async () => {
+      await statusRead.promise;
+      return pending as never;
+    });
+    vi.mocked(meCancelCursorConnection).mockReset().mockRejectedValueOnce(new Error("Connection lost"));
+    render(
+      <QueryClientProvider client={client}>
+        <DismissibleCursorSetup onConnected={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Cancel sign-in" }));
+    await waitFor(() => expect(meDescribeCursorConnection).toHaveBeenCalledTimes(2));
+    act(() => onlineManager.setOnline(false));
+    try {
+      await act(async () => statusRead.reject(new Error("Connection lost")));
+      await user.click(await screen.findByRole("button", { name: "Close without canceling" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
+  it.each([true, false])("cleans up after unmount only if Start owns the returned attempt (%s)", async (owned) => {
     const client = new QueryClient();
     const start = deferred();
     const openTab = vi.spyOn(window, "open").mockImplementation(() => null);
@@ -163,12 +217,22 @@ describe("Grok Build connection setup", () => {
     vi.mocked(meDescribeCursorConnection).mockResolvedValue({ data: { connection } } as never);
     vi.mocked(meStartCursorConnection)
       .mockReset()
-      .mockImplementation(async () => {
+      .mockImplementation(async (options) => {
         await start.promise;
         return {
-          data: { connection: { ...connection, status: "pending", loginUrl: "https://cursor.com/login" } },
+          data: {
+            connection: {
+              ...connection,
+              status: "pending",
+              loginUrl: "https://cursor.com/login",
+              attemptId: owned ? options?.body?.attemptId : "another-attempt",
+            },
+          },
         } as never;
       });
+    vi.mocked(meCancelCursorConnection)
+      .mockReset()
+      .mockResolvedValue({ data: { connection } } as never);
     const view = render(
       <QueryClientProvider client={client}>
         <DismissibleCursorSetup onConnected={vi.fn()} />
@@ -180,6 +244,13 @@ describe("Grok Build connection setup", () => {
     await act(async () => start.resolve());
     await waitFor(() => expect(client.isMutating()).toBe(0));
     expect(openTab).not.toHaveBeenCalled();
+    if (owned) {
+      await waitFor(() => expect(meCancelCursorConnection).toHaveBeenCalledTimes(1));
+      const attemptId = vi.mocked(meStartCursorConnection).mock.calls[0][0]?.body?.attemptId;
+      expect(vi.mocked(meCancelCursorConnection).mock.calls[0][0]?.body?.attemptId).toBe(attemptId);
+    } else {
+      expect(meCancelCursorConnection).not.toHaveBeenCalled();
+    }
   });
 
   it("closes after a failed cancellation if sign-in finished in the meantime", async () => {

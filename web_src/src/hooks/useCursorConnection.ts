@@ -27,6 +27,7 @@ export function newCursorAttemptId() {
 }
 
 export function cursorSignInErrorMessage(error: unknown, fallback: string) {
+  if (error === cursorOfflineError) return cursorOfflineError.message;
   switch (getApiErrorReason(error)) {
     case "CURSOR_ATTEMPT_ID_EXPIRED":
     case "CURSOR_ATTEMPT_ID_FUTURE":
@@ -39,7 +40,7 @@ export function cursorSignInErrorMessage(error: unknown, fallback: string) {
 
 type CursorChange = "disconnect" | { type: "start" | "cancel"; attemptId: string };
 
-export const cursorStartOfflineError = new Error("Cannot start Grok Build sign-in while offline.");
+export const cursorOfflineError = new Error("You are offline. Reconnect and try again.");
 
 function readConnection(response: { data?: { connection?: MeCursorConnection } }) {
   if (!response.data?.connection) throw new Error("Missing Grok Build connection status");
@@ -102,29 +103,29 @@ export function useCursorConnection(
   memberId: string,
   enabled = true,
   canOpenSignIn?: () => boolean,
+  isSetupUnmounted?: () => boolean,
 ) {
   const queryClient = useQueryClient();
   const queryKey = cursorConnectionKey(organizationId, memberId);
   const query = useCursorStatus(organizationId, memberId, enabled, "manage");
 
+  const writeConnection = async (action: CursorChange) => {
+    if (!onlineManager.isOnline()) throw cursorOfflineError;
+    const options = withOrganizationHeader({
+      organizationId,
+      signal: AbortSignal.timeout(15000),
+      throwOnError: true as const,
+    });
+    if (action === "disconnect") return { connection: readConnection(await meDisconnectCursorConnection(options)) };
+    const operation = action.type === "start" ? meStartCursorConnection : meCancelCursorConnection;
+    const response = await operation({ ...options, body: { attemptId: action.attemptId } });
+    return { connection: readConnection(response) };
+  };
   const change = useMutation({
     mutationKey: queryKey,
     // Connection changes must not run later when the browser reconnects.
     networkMode: "always",
-    mutationFn: async (action: CursorChange) => {
-      if (action !== "disconnect" && action.type === "start" && !onlineManager.isOnline()) {
-        throw cursorStartOfflineError;
-      }
-      const options = withOrganizationHeader({
-        organizationId,
-        signal: AbortSignal.timeout(15000),
-        throwOnError: true as const,
-      });
-      if (action === "disconnect") return { connection: readConnection(await meDisconnectCursorConnection(options)) };
-      const operation = action.type === "start" ? meStartCursorConnection : meCancelCursorConnection;
-      const response = await operation({ ...options, body: { attemptId: action.attemptId } });
-      return { connection: readConnection(response) };
-    },
+    mutationFn: writeConnection,
     retry: false,
     onSuccess: ({ connection }, action) => {
       if (
@@ -138,19 +139,43 @@ export function useCursorConnection(
       const loginUrl = cursorLoginUrl(connection.loginUrl);
       if (loginUrl) window.open(loginUrl, "_blank", "noopener,noreferrer");
     },
-    onSettled: async (result, error) => {
-      if (error === cursorStartOfflineError) return;
+    onSettled: async (result, error, action) => {
+      if (error === cursorOfflineError) return;
+      let connection = result?.connection;
+      if (
+        action !== "disconnect" &&
+        action.type === "start" &&
+        isSetupUnmounted?.() &&
+        (connection ? connection.status === "pending" && connection.attemptId === action.attemptId : true)
+      ) {
+        // Even if Start lost its response, Cancel targets only this attempt ID.
+        connection = (await writeConnection({ type: "cancel", attemptId: action.attemptId }).catch(() => undefined))
+          ?.connection;
+      }
       // A status request started before the write may still contain the old attempt.
       await queryClient.cancelQueries({ queryKey });
-      const connection = result?.connection;
       if (connection) {
         refreshModelsForConnection(queryClient, queryKey, connection);
         queryClient.setQueryData(queryKey, connection);
         void queryClient.invalidateQueries({ queryKey });
         return;
       }
-      // A missing response does not mean the write failed. Reconcile before another action.
-      await queryClient.invalidateQueries({ queryKey });
+      // Reconcile a lost response, but do not block dismissal on a paused status retry.
+      const reconciliation = queryClient.invalidateQueries({ queryKey });
+      if (!onlineManager.isOnline()) return;
+      let unsubscribe = () => {};
+      try {
+        await Promise.race([
+          reconciliation,
+          new Promise<void>((resolve) => {
+            unsubscribe = onlineManager.subscribe((online) => {
+              if (!online) resolve();
+            });
+          }),
+        ]);
+      } finally {
+        unsubscribe();
+      }
     },
   });
 

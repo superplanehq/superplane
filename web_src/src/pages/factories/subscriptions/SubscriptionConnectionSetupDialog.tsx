@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { useCursorConnectionSetup } from "@/hooks/useCursorConnectionSetup";
 import { CursorConnectionSetupContent } from "./CursorConnectionSetup";
 import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
@@ -22,7 +23,13 @@ function CursorSetup({ organizationId, factoryId, onOpenChange, onConnected }: S
   const mounted = useRef(false);
   const dismissing = useRef(false);
   const [dismissRequested, setDismissRequested] = useState(false);
-  const setup = useCursorConnectionSetup(organizationId, true, true, () => mounted.current && !dismissing.current);
+  const setup = useCursorConnectionSetup(
+    organizationId,
+    true,
+    true,
+    () => mounted.current && !dismissing.current,
+    () => !mounted.current,
+  );
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
@@ -69,6 +76,13 @@ function CursorSetup({ organizationId, factoryId, onOpenChange, onConnected }: S
           }}
           onCancel={requestDismissal}
         />
+        {setup.retryingCancellation && setup.change.isError && (
+          <div className="flex justify-end">
+            <Button variant="outline" onClick={() => onOpenChange(false)}>
+              Close without canceling
+            </Button>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );

@@ -134,9 +134,10 @@ var ErrCursorVariantUnavailable = newSubscriptionAdmissionErrorKind("Select an a
 
 // CursorChoice records the exact request separately from the provider result.
 type CursorChoice struct {
-	Model       string `json:"model"`
-	Variant     string `json:"variant,omitempty"`
-	VariantName string `json:"variantName,omitempty"`
+	Model              string `json:"model"`
+	Variant            string `json:"variant,omitempty"`
+	VariantName        string `json:"variantName,omitempty"`
+	UseProviderDefault bool   `json:"useProviderDefault,omitempty"`
 }
 
 func (selection CursorModelSelection) Choice(requested, variant string) (CursorChoice, error) {
@@ -387,7 +388,8 @@ func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options Fact
 				if err != nil {
 					return nil, err
 				}
-				choices[node.ID] = CursorChoice{Model: id}
+				previous.Model = id
+				choices[node.ID] = previous
 				continue
 			}
 		} else if model == "" {
