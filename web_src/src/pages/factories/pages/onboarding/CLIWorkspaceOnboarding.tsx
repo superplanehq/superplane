@@ -441,13 +441,9 @@ function SetupGitHub({
       onError("SuperPlane could not start GitHub App setup. Try again.");
     }
   };
-  const ready = Boolean(data?.providerConfigured && (!data.accountConnectionRequired || data.identity));
+  const { ready, available, canReturn, autoReturn } = githubAccessState(data, setup, managingAccess);
   useGitHubInstallationChecks(setup.organization_id, ready);
-  const names = (data?.repositories ?? []).flatMap((repo) => (repo.fullName ? [repo.fullName] : []));
   const requested = setup.repository;
-  const available = names.find((name) => name.toLowerCase() === requested?.toLowerCase());
-  const canReturn = !requested && (!setup.repository_access_required || (ready && names.length > 0));
-  const autoReturn = canReturn && !managingAccess;
   useEffect(() => {
     if (available) {
       void submit({ repository: available });
@@ -483,4 +479,17 @@ function SetupGitHub({
       onContinue={canReturn ? () => void submit({ continue_in_terminal: true }) : undefined}
     />
   );
+}
+
+function githubAccessState(
+  data: ReturnType<typeof useGitHubOnboarding>["data"],
+  setup: Setup,
+  managingAccess: boolean,
+) {
+  const ready = Boolean(data?.providerConfigured && (!data.accountConnectionRequired || data.identity));
+  const names = (data?.repositories ?? []).flatMap((repo) => (repo.fullName ? [repo.fullName] : []));
+  const requested = setup.repository;
+  const available = names.find((name) => name.toLowerCase() === requested?.toLowerCase());
+  const canReturn = !requested && (!setup.repository_access_required || (ready && names.length > 0));
+  return { ready, available, canReturn, autoReturn: canReturn && !managingAccess };
 }

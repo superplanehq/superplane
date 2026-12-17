@@ -35,23 +35,12 @@ export function CLIGitHub({
   onGrant: () => void;
   onContinue?: () => void;
 }) {
-  const label = provider === "bitbucket" ? "Bitbucket" : "GitHub";
-  const pending = (data.pendingRequests ?? []).flatMap((request) =>
-    request.accountLogin ? [request.accountLogin] : [],
-  );
-  const waiting =
-    provider === "github" &&
-    connected &&
-    (requested ? findOrganization(pending, ownerOfRepository(requested)) : pending.length > 0);
-  const connectLabel = provider === "github" && !data.providerConfigured ? "Create a GitHub App" : `Connect ${label}`;
-  const title = waiting ? "Waiting for approval" : requested ? `Connect ${requested}` : "Connect your repository";
-  const steps = [
-    { id: "connect", label: connectLabel },
-    { id: "access", label: "Repository access" },
-    { id: "terminal", label: "Continue in your terminal" },
-  ];
-  const identity = data.identity;
-  const accountKey = provider === "bitbucket" ? "providerUserId" : "userId";
+  const { label, pending, waiting, connectLabel, title, steps, accountKey } = describeCLIGitHub({
+    provider,
+    data,
+    requested,
+    connected,
+  });
   return (
     <FirstRunShell
       testId={waiting ? "cli-github-waiting" : "cli-github"}
@@ -67,37 +56,22 @@ export function CLIGitHub({
               SuperPlane organization · <strong>{organization}</strong>
             </p>
           )}
-          {waiting ? (
-            <p role="status">
-              A GitHub organization owner must approve access for {requested ?? pending.join(", ")}. SuperPlane checks
-              for approval automatically.
-            </p>
-          ) : (
-            <p>
-              {data.providerConfigured
-                ? `Give SuperPlane access to your ${label} repository.`
-                : "Create a GitHub App for this SuperPlane installation."}{" "}
-              {!requested && "Choose the repository in your terminal."}
-            </p>
-          )}
-          {connected && identity?.login && (
-            <FirstRunSignedInAsLine
-              login={identity.login}
-              activeKey={identity[accountKey] ?? ""}
-              identities={(data.identities ?? []).map((item) => ({
-                key: item[accountKey] ?? "",
-                login: item.login ?? "",
-              }))}
-              disabled={busy}
-              signedInPrefix={`${label} account `}
-              signedInSuffix=""
-              connectAnotherLabel={`Connect another ${label} account`}
-              testIds={{
-                signedInAs: `first-run-${provider}-signed-in-as`,
-                switchAccount: `first-run-switch-${provider}-account`,
-              }}
-              onSelectIdentity={onSwitch}
-              onConnectAnotherAccount={onConnect}
+          <CLIGitHubDescription
+            waiting={waiting}
+            requested={requested}
+            pending={pending}
+            label={label}
+            providerConfigured={data.providerConfigured}
+          />
+          {connected && (
+            <CLIGitHubIdentity
+              data={data}
+              provider={provider}
+              accountKey={accountKey}
+              label={label}
+              busy={busy}
+              onSwitch={onSwitch}
+              onConnect={onConnect}
             />
           )}
         </FirstRunHeading>
@@ -122,5 +96,109 @@ export function CLIGitHub({
         )}
       </div>
     </FirstRunShell>
+  );
+}
+
+function CLIGitHubDescription({
+  waiting,
+  requested,
+  pending,
+  label,
+  providerConfigured,
+}: {
+  waiting: boolean;
+  requested?: string;
+  pending: string[];
+  label: string;
+  providerConfigured?: boolean;
+}) {
+  if (waiting) {
+    return (
+      <p role="status">
+        A GitHub organization owner must approve access for {requested ?? pending.join(", ")}. SuperPlane checks for
+        approval automatically.
+      </p>
+    );
+  }
+  return (
+    <p>
+      {providerConfigured
+        ? `Give SuperPlane access to your ${label} repository.`
+        : "Create a GitHub App for this SuperPlane installation."}{" "}
+      {!requested && "Choose the repository in your terminal."}
+    </p>
+  );
+}
+
+function describeCLIGitHub({
+  provider,
+  data,
+  requested,
+  connected,
+}: {
+  provider: "github" | "bitbucket";
+  data: MeDescribeVcsProviderOnboardingResponse;
+  requested?: string;
+  connected: boolean;
+}) {
+  const label = provider === "bitbucket" ? "Bitbucket" : "GitHub";
+  const pending = (data.pendingRequests ?? []).flatMap((request) =>
+    request.accountLogin ? [request.accountLogin] : [],
+  );
+  const waiting =
+    provider === "github" &&
+    connected &&
+    (requested ? findOrganization(pending, ownerOfRepository(requested)) : pending.length > 0);
+  const connectLabel = provider === "github" && !data.providerConfigured ? "Create a GitHub App" : `Connect ${label}`;
+  const title = waiting ? "Waiting for approval" : requested ? `Connect ${requested}` : "Connect your repository";
+  const steps = [
+    { id: "connect", label: connectLabel },
+    { id: "access", label: "Repository access" },
+    { id: "terminal", label: "Continue in your terminal" },
+  ];
+  const accountKey = provider === "bitbucket" ? ("providerUserId" as const) : ("userId" as const);
+  return { label, pending, waiting, connectLabel, title, steps, accountKey };
+}
+
+function CLIGitHubIdentity({
+  data,
+  provider,
+  accountKey,
+  label,
+  busy,
+  onSwitch,
+  onConnect,
+}: {
+  data: MeDescribeVcsProviderOnboardingResponse;
+  provider: "github" | "bitbucket";
+  accountKey: "providerUserId" | "userId";
+  label: string;
+  busy: boolean;
+  onSwitch: (id: string) => void;
+  onConnect: () => void;
+}) {
+  const identity = data.identity;
+  if (!identity?.login) {
+    return null;
+  }
+  return (
+    <FirstRunSignedInAsLine
+      login={identity.login}
+      activeKey={identity[accountKey] ?? ""}
+      identities={(data.identities ?? []).map((item) => ({
+        key: item[accountKey] ?? "",
+        login: item.login ?? "",
+      }))}
+      disabled={busy}
+      signedInPrefix={`${label} account `}
+      signedInSuffix=""
+      connectAnotherLabel={`Connect another ${label} account`}
+      testIds={{
+        signedInAs: `first-run-${provider}-signed-in-as`,
+        switchAccount: `first-run-switch-${provider}-account`,
+      }}
+      onSelectIdentity={onSwitch}
+      onConnectAnotherAccount={onConnect}
+    />
   );
 }
