@@ -7,17 +7,19 @@ import type { FactoriesFactory, FactoriesWorkOrder } from "@/api-client";
 import { buildLinePhaseBoard, collectLineBacklogOrders } from "@/pages/factories/lib/linePhaseRuns";
 import type { WorkOrdersPage } from "@/pages/factories/lib/workOrderListPagination";
 
-const { factoriesDispatchWorkOrder, factoriesResumeHandOffWorkOrder } = vi.hoisted(() => ({
+const { factoriesDispatchWorkOrder, factoriesResumeHandOffWorkOrder, factoriesListWorkOrders } = vi.hoisted(() => ({
   factoriesDispatchWorkOrder: vi.fn(),
   factoriesResumeHandOffWorkOrder: vi.fn(),
+  factoriesListWorkOrders: vi.fn(),
 }));
 
 vi.mock("@/api-client", () => ({
   factoriesDispatchWorkOrder,
   factoriesResumeHandOffWorkOrder,
+  factoriesListWorkOrders,
 }));
 
-import { factoryQueryKeys, useDispatchWorkOrder } from "./useFactoryData";
+import { factoryQueryKeys, useDispatchWorkOrder, useFactoryWorkOrdersPage } from "./useFactoryData";
 
 const ORGANIZATION_ID = "org-1";
 const FACTORY_ID = "factory-1";
@@ -82,7 +84,13 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     // the board without any response, let alone a ListWorkOrders refetch.
     factoriesDispatchWorkOrder.mockReturnValue(new Promise(() => {}));
 
-    const queryClient = seedClient([draftOrder()]);
+    const checkScores = [{ key: "quality", score: 4, maxScore: 5 }];
+    const order = { ...draftOrder(), checkScores };
+    const queryClient = seedClient([order]);
+    const backlog = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"]);
+    queryClient.setQueryData(backlog, { pages: [{ orders: [order], hasNextPage: true }], pageParams: [undefined] });
+    const open = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"]);
+    queryClient.setQueryData(open, { pages: [{ orders: [], hasNextPage: false }], pageParams: [undefined] });
     const { result } = renderHook(() => useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID), {
       wrapper: createWrapper(queryClient),
     });
@@ -102,6 +110,11 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     const board = buildLinePhaseBoard(LINE, orders);
 
     expect(board[0]?.runs.map((run) => run.workOrderId)).toContain("wo-1");
+    expect(queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(backlog)?.pages[0]?.orders).toEqual([]);
+    expect(queryClient.getQueryState(backlog)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(open)?.pages[0]?.orders[0]?.checkScores).toEqual(
+      checkScores,
+    );
     expect(factoriesDispatchWorkOrder).toHaveBeenCalledTimes(1);
     expect(factoriesResumeHandOffWorkOrder).not.toHaveBeenCalled();
   });
@@ -125,6 +138,47 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     expect(board[0]?.runs.map((run) => run.workOrderId)).not.toContain("wo-1");
     expect(collectLineBacklogOrders(orders).map((order) => order.id)).toContain("wo-1");
     expect(orders).toEqual(original);
+  });
+
+  it("keeps a pending dispatch in its destination through board refreshes and rolls it back on failure", async () => {
+    const order = draftOrder();
+    const client = seedClient([order]);
+    let fail!: (error: Error) => void;
+    factoriesDispatchWorkOrder.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    factoriesListWorkOrders.mockImplementation(({ query }) =>
+      Promise.resolve({
+        data: {
+          orders: query.states.includes("STATE_DRAFT") ? [order] : [],
+          hasNextPage: false,
+        },
+      }),
+    );
+    const { result } = renderHook(
+      () => ({
+        dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
+        backlog: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"], 1),
+        open: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"], 1),
+      }),
+      { wrapper: createWrapper(client) },
+    );
+    await waitFor(() => expect(result.current.backlog.orders).toEqual([order]));
+    act(() => result.current.dispatch.mutate({ orderId: "wo-1", lineName: "hotfix" }));
+    await waitFor(() => expect(factoriesDispatchWorkOrder).toHaveBeenCalled());
+    const prefix = factoryQueryKeys.workOrdersPagePrefix(ORGANIZATION_ID, FACTORY_ID);
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: prefix });
+    });
+    const backlogKey = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_DRAFT"]);
+    expect(queryOrders(client, backlogKey)).toEqual([]);
+    expect(result.current.backlog.orders).toEqual([]);
+    expect(result.current.open.orders.map(({ id }) => id)).toEqual([order.id]);
+    act(() => fail(new Error("dispatch failed")));
+    await waitFor(() => expect(result.current.backlog.orders).toEqual([order]));
+    expect(result.current.open.orders).toEqual([]);
   });
 
   it("writes the server order into the cache once the dispatch resolves", async () => {
@@ -259,3 +313,7 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     },
   );
 });
+
+function queryOrders(client: QueryClient, key: readonly unknown[]) {
+  return client.getQueryData<InfiniteData<WorkOrdersPage>>(key)?.pages.flatMap((page) => page.orders);
+}

@@ -1,0 +1,134 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { createElement, type ReactNode } from "react";
+
+import type { FactoriesWorkOrderSummary } from "@/api-client";
+import { BOARD_BACKLOG_STATES } from "@/pages/factories/lib/workOrderListPagination";
+
+const { factoriesListWorkOrders } = vi.hoisted(() => ({ factoriesListWorkOrders: vi.fn() }));
+vi.mock("@/api-client", () => ({ factoriesListWorkOrders }));
+
+import { factoryQueryKeys, useFactoryWorkOrdersPage } from "./useFactoryData";
+import { applyWorkOrderToListCaches, removeWorkOrderFromListCaches } from "./workOrderListCache";
+
+function page(orders: FactoriesWorkOrderSummary[], hasNextPage = false) {
+  return { data: { orders, hasNextPage } };
+}
+
+function deferredPage<T = ReturnType<typeof page>>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}
+
+function mountBoard() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = factoryQueryKeys.workOrdersPage("org", "factory", BOARD_BACKLOG_STATES);
+  const { result } = renderHook(() => useFactoryWorkOrdersPage("org", "factory", BOARD_BACKLOG_STATES, 2), {
+    wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
+  });
+  return { client, key, result, refresh: () => client.invalidateQueries({ queryKey: key }) };
+}
+
+describe("board pagination reconciliation", () => {
+  beforeEach(() => {
+    factoriesListWorkOrders.mockReset();
+  });
+
+  it("refreshes the count after a second membership change during the recount", async () => {
+    const first = { id: "first" };
+    const initial = { data: { orders: [first, { id: "second" }, { id: "third" }], hasNextPage: true, totalCount: 4 } };
+    const stale = deferredPage<typeof initial>();
+    const repair = deferredPage<typeof initial>();
+    const recount = deferredPage<typeof initial>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(repair.promise)
+      .mockReturnValueOnce(recount.promise)
+      .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: false, totalCount: 1 } });
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    act(() => {
+      void refresh();
+      removeWorkOrderFromListCaches(client, "org", "factory", "unloaded");
+      stale.resolve(initial);
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", "second", { state: "STATE_OPEN" });
+      repair.resolve({ data: { ...initial.data, totalCount: 3 } });
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(4));
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", "third", { state: "STATE_OPEN" });
+      recount.resolve({ data: { ...initial.data, totalCount: 2 } });
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(1));
+    expect(result.current.orders).toEqual([first]);
+  });
+
+  it("recovers when a second move empties the replacement first page", async () => {
+    const first = page([{ id: "first" }], true);
+    const stale = deferredPage();
+    const restart = deferredPage();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(restart.promise)
+      .mockResolvedValueOnce(page([{ id: "remaining" }]));
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    act(() => {
+      void refresh();
+      applyWorkOrderToListCaches(client, "org", "factory", "first", { state: "STATE_OPEN" });
+      stale.resolve(first);
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", "replacement", { state: "STATE_OPEN" });
+      restart.resolve(page([{ id: "replacement" }], true));
+    });
+    await waitFor(() => expect(result.current.orders).toEqual([{ id: "remaining" }]));
+  });
+
+  it("does not restore an archived card when a delayed save arrives during Load more", async () => {
+    const task = { id: "task", state: "STATE_DRAFT" as const };
+    const tail = deferredPage();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(page([task, { id: "first" }], true))
+      .mockReturnValueOnce(tail.promise);
+    const { client, result } = mountBoard();
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    await act(async () => {
+      const loading = result.current.fetchNextPage();
+      removeWorkOrderFromListCaches(client, "org", "factory", task.id);
+      applyWorkOrderToListCaches(client, "org", "factory", task.id, task);
+      tail.resolve(page([{ id: "last" }]));
+      await loading;
+    });
+    await waitFor(() => expect(result.current.orders).toEqual([{ id: "first" }, { id: "last" }]));
+  });
+
+  it("keeps the live revision when a delayed save and a stale refresh both finish", async () => {
+    const newer = { id: "first", state: "STATE_DRAFT" as const, title: "Current", updatedAt: "2026-01-03T00:00:00Z" };
+    const refetch = deferredPage();
+    factoriesListWorkOrders.mockResolvedValueOnce(page([newer])).mockReturnValueOnce(refetch.promise);
+    const { client, key, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.orders).toEqual([newer]));
+    await act(async () => {
+      const refreshing = refresh();
+      applyWorkOrderToListCaches(client, "org", "factory", "first", {
+        ...newer,
+        title: "Delayed save",
+        updatedAt: "2026-01-02T00:00:00Z",
+      });
+      refetch.resolve(page([{ ...newer, title: "Old", updatedAt: "2026-01-01T00:00:00Z" }]));
+      await refreshing;
+    });
+    expect(client.getQueryData(key)).toMatchObject({ pages: [{ orders: [newer] }] });
+  });
+});
