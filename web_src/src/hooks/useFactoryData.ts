@@ -755,6 +755,7 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
       replaceActive?: boolean;
       model?: string;
       thinkingLevel?: string;
+      cursorVariant?: string;
     }) => {
       return guardSubscriptionAction(async () => {
         const current =
@@ -765,7 +766,7 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
             withOrganizationHeader({
               organizationId,
               path: { factoryId, orderId: input.orderId },
-              body: { model: input.model, thinkingLevel: input.thinkingLevel },
+              body: { model: input.model, thinkingLevel: input.thinkingLevel, cursorVariant: input.cursorVariant },
             }),
           );
           if (!response.data?.order) throw new Error("Could not start the pending handoff.");
@@ -781,6 +782,7 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
               replaceActive: input.replaceActive,
               model: input.model,
               thinkingLevel: input.thinkingLevel,
+              cursorVariant: input.cursorVariant,
             },
           }),
         );
