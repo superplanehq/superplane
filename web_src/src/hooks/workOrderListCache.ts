@@ -1,12 +1,14 @@
 import type { FactoriesWorkOrder, FactoriesWorkOrderState, FactoriesWorkOrderSummary } from "@/api-client";
-import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 
 import {
   factoryWorkOrdersPagePrefix,
   flattenWorkOrdersPages,
+  getWorkOrdersNextPageParam,
   workOrderMatchesPageQuery,
   workOrdersPageQueryFromKey,
   type WorkOrdersPage,
+  type WorkOrdersPageCursor,
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
 
@@ -204,7 +206,7 @@ export function pageKeysWithUnknownWorkOrderMembership(
   organizationId: string,
   factoryId: string,
   orderId: string,
-  described: FactoriesWorkOrder,
+  described?: FactoriesWorkOrder,
 ): ReadonlyArray<readonly unknown[]> {
   const keys: Array<readonly unknown[]> = [];
   for (const query of queryClient.getQueryCache().findAll({
@@ -218,6 +220,7 @@ export function pageKeysWithUnknownWorkOrderMembership(
       continue;
     }
     if (
+      described &&
       !describedOrderBelongsOnPage(
         described,
         workOrdersPageStatesFromKey(query.queryKey),
@@ -320,10 +323,155 @@ export function removeWorkOrderFromListCaches(
     }
 
     const next = withoutWorkOrderPages(current, orderId);
+    const before = getWorkOrdersNextPageParam(current.pages.at(-1));
+    const after = getWorkOrdersNextPageParam(next.pages.at(-1));
+    const interrupted =
+      query.state.fetchStatus !== "idle" &&
+      query.state.fetchMeta?.fetchMore?.direction === "forward" &&
+      before?.beforeId !== after?.beforeId;
+    if (interrupted) {
+      // Reverting the fetch would also revert websocket writes made since it started.
+      void query.cancel({ silent: true });
+      query.setState({ fetchStatus: "idle" });
+    }
     queryClient.setQueryData(query.queryKey, next);
     if (pagedListLostNextCursor(current, next)) {
-      void queryClient.invalidateQueries({ queryKey: query.queryKey });
+      void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
     }
+    if (interrupted) void resumeArchivePagination(query);
+  }
+}
+
+async function resumeArchivePagination(query: Query) {
+  while (query.isActive() && query.state.fetchStatus !== "idle") {
+    if (query.state.fetchMeta?.fetchMore?.direction === "forward") return;
+    // Another archive or reconnect can replace the refresh before it settles.
+    const ready = query.promise;
+    if (!ready) return;
+    await ready.catch(() => undefined);
+  }
+  const data = query.state.data as BoardPages | undefined;
+  if (query.isActive() && getWorkOrdersNextPageParam(data?.pages.at(-1))) {
+    await query
+      .fetch(undefined, { meta: { fetchMore: { direction: "forward" } }, cancelRefetch: false })
+      .catch(() => undefined); // The observer exposes a next-page error for retry.
+  }
+}
+
+type BoardPages = InfiniteData<WorkOrdersPage, WorkOrdersPageCursor | undefined>;
+type FetchBoardPage = (
+  cursor: WorkOrdersPageCursor | undefined,
+  signal: AbortSignal,
+  limit?: number,
+) => Promise<WorkOrdersPage>;
+type BoardFetchState = { signal: AbortSignal; ids: Set<string>; fetched?: BoardPages; pageCount: number };
+const archivesDuringFetch = new WeakMap<Query, BoardFetchState>();
+
+function archiveFetchState(query: Query, signal: AbortSignal) {
+  const previous = archivesDuringFetch.get(query);
+  if (previous?.signal === signal) return previous;
+  const data = query.state.data as BoardPages | undefined;
+  const pending: BoardFetchState = { signal, ids: new Set(), pageCount: data?.pages.length ?? 0 };
+  archivesDuringFetch.set(query, pending);
+  return pending;
+}
+
+async function refreshArchivedPageSuffix(
+  data: BoardPages,
+  firstStale: number,
+  nextPage: WorkOrdersPage | undefined,
+  signal: AbortSignal,
+  fetchPage: FetchBoardPage,
+) {
+  const pages = data.pages.slice(0, firstStale);
+  const pageParams = data.pageParams.slice(0, firstStale);
+  let count: number | undefined;
+  for (let i = firstStale; i < data.pages.length && !signal.aborted; i++) {
+    const cursor = nextPage ? data.pageParams[0] : getWorkOrdersNextPageParam(pages.at(-1));
+    if (i > 0 && !cursor) break;
+    const page = await fetchPage(cursor, signal);
+    count = page.totalCount;
+    pages.push(page);
+    pageParams.push(cursor);
+  }
+  return { data: { pages, pageParams }, count };
+}
+
+function appendToCurrentPages(query: Query, data: BoardPages): BoardPages {
+  // The next-page request captured the loaded pages before intervening writes.
+  const current = query.state.data as BoardPages;
+  return { pages: [...current.pages, ...data.pages], pageParams: [...current.pageParams, ...data.pageParams] };
+}
+
+// TanStack's options type describes one page, but the infinite-query persister
+// wraps the whole fetch. Reconcile before it commits the result to the cache.
+export async function reconcileWorkOrderPageFetch<T>(
+  fetch: () => T | Promise<T>,
+  query: Query,
+  signal: AbortSignal,
+  fetchPage: FetchBoardPage,
+): Promise<T> {
+  const pending = archiveFetchState(query, signal);
+  const forward = query.state.fetchMeta?.fetchMore?.direction === "forward";
+  const fetched = pending.fetched ?? ((await fetch()) as BoardPages);
+  pending.fetched = fetched;
+  const nextPage = forward && pending.pageCount > 0 ? fetched.pages[pending.pageCount] : undefined;
+  let data = nextPage ? { pages: [nextPage], pageParams: [fetched.pageParams.at(-1)] } : fetched;
+  let count: number | undefined;
+  let checked = 0;
+  while (!signal.aborted && checked < pending.ids.size) {
+    checked = pending.ids.size;
+    const firstStale = data.pages.findIndex((page) => page.orders.some(({ id }) => id && pending.ids.has(id)));
+    if (firstStale >= 0) {
+      ({ data, count } = await refreshArchivedPageSuffix(data, firstStale, nextPage, signal, fetchPage));
+    } else if (data.pages[0]?.totalCount !== undefined) {
+      // An unloaded archived task can affect the total even when no row is stale.
+      count = await refreshArchivedPageCount(data, Boolean(nextPage), signal, fetchPage);
+    }
+  }
+  if (nextPage) data = appendToCurrentPages(query, data);
+  if (count !== undefined) {
+    data = { ...data, pages: data.pages.map((page) => ({ ...page, totalCount: count })) };
+  }
+  pending.fetched = undefined;
+  return data as T;
+}
+
+async function refreshArchivedPageCount(
+  data: BoardPages,
+  forward: boolean,
+  signal: AbortSignal,
+  fetchPage: FetchBoardPage,
+) {
+  const [first, second] = data.pages;
+  if (!forward && first && !second && !first.hasNextPage) return first.orders.length;
+  return (await fetchPage(undefined, signal, 1)).totalCount;
+}
+
+export function updateWorkOrderListsAfterArchive(
+  queryClient: QueryClient,
+  organizationId: string,
+  factoryId: string,
+  orderId: string,
+  archiveContext?: { order: FactoriesWorkOrder; unknownMembershipKeys: ReadonlyArray<readonly unknown[]> },
+): void {
+  const pagesToRefresh = new Set([
+    ...(archiveContext?.unknownMembershipKeys ?? []),
+    ...pageKeysWithUnknownWorkOrderMembership(queryClient, organizationId, factoryId, orderId, archiveContext?.order),
+  ]);
+  for (const query of queryClient.getQueryCache().findAll({
+    queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
+  })) {
+    const pending = archivesDuringFetch.get(query);
+    if (query.state.fetchStatus !== "idle" && pending && !pending.signal.aborted) {
+      pending.ids.add(orderId);
+      pagesToRefresh.delete(query.queryKey);
+    }
+  }
+
+  removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, orderId);
+  for (const queryKey of pagesToRefresh) {
+    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
   }
 }
 

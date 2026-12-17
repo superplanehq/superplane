@@ -222,6 +222,7 @@ import {
   firstFactoryLineId,
   workOrderDetailPath,
   workOrderBoardLineIdFromSearch,
+  WORK_ORDER_LINE_SEARCH_PARAM,
   intakeIdFromSearch,
   intakeSettingsTabFromSearch,
   isIntakeSearchOpen,
@@ -494,7 +495,14 @@ export function LinesPage() {
   const [peekHint, setPeekHint] = useState<FactoriesWorkOrder | null>(null);
   const closePeek = () => {
     setPeekHint(null);
-    navigate(factoryHomePath(organizationId, routeSegment), { replace: true });
+    const lineId = selectedLineId !== firstFactoryLineId(factory) ? selectedLineId : undefined;
+    navigate(
+      {
+        pathname: factoryHomePath(organizationId, routeSegment),
+        search: lineId ? new URLSearchParams({ [WORK_ORDER_LINE_SEARCH_PARAM]: lineId }).toString() : "",
+      },
+      { replace: true },
+    );
   };
   // A refresh can remove the popup before the archive response arrives.
   const dismissArchivedPeek = useCurrentPopupDismiss(
