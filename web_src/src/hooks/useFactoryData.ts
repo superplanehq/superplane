@@ -71,6 +71,7 @@ import {
 import {
   applyWorkOrderToListCaches,
   cachedWorkOrderFromLists,
+  pageKeysWithUnknownWorkOrderMembership,
   removeWorkOrderFromListCaches,
 } from "./workOrderListCache";
 import { integrationKeys } from "./useIntegrations";
@@ -82,6 +83,7 @@ import {
   useQuery,
   useQueryClient,
   type InfiniteData,
+  type QueryFilters,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -983,7 +985,19 @@ export function useCloseWorkOrder(organizationId: string, factoryId: string) {
       }
       return response.data.order;
     },
-    onSuccess: (order, variables) => {
+    onMutate: ({ orderId, result }) => {
+      if (result !== "RESULT_ARCHIVED") return;
+      // Check membership before the websocket can remove the task from loaded pages.
+      const detail = queryClient.getQueryData<FactoriesWorkOrder>(
+        workOrderDetailKey(organizationId, factoryId, orderId),
+      );
+      const order = detail ?? cachedWorkOrderFromLists(queryClient, organizationId, factoryId, orderId);
+      return (
+        order &&
+        pageKeysWithUnknownWorkOrderMembership(queryClient, organizationId, factoryId, order.id ?? orderId, order)
+      );
+    },
+    onSuccess: (order, variables, unknownMembershipKeys) => {
       if (variables.result === "RESULT_ARCHIVED") {
         // Remember that both detail addresses are unavailable while the popup leaves its route.
         for (const id of new Set([variables.orderId, order.id, order.number])) {
@@ -992,13 +1006,29 @@ export function useCloseWorkOrder(organizationId: string, factoryId: string) {
           void queryClient.cancelQueries({ queryKey });
           queryClient.setQueryData(queryKey, null);
         }
-        removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, order.id ?? variables.orderId);
+        const orderId = order.id ?? variables.orderId;
+        const pendingPages: QueryFilters = {
+          queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
+          predicate: (query) => query.state.fetchStatus !== "idle",
+        };
+        const pagesToRefresh = new Set([
+          ...(unknownMembershipKeys ?? []),
+          ...queryClient
+            .getQueryCache()
+            .findAll(pendingPages)
+            .map((query) => query.queryKey),
+        ]);
+        // A request started before archive can overwrite the cache patch, even on its first page.
+        void queryClient.cancelQueries(pendingPages);
+        removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, orderId);
+        for (const queryKey of pagesToRefresh) {
+          void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+        }
         void queryClient.invalidateQueries({ queryKey: workOrdersKey(organizationId, factoryId), exact: true });
         void queryClient.invalidateQueries({
           queryKey: factoryQueryKeys.historicalWorkOrders(organizationId, factoryId),
           exact: true,
         });
-        void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
         return;
       }
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
