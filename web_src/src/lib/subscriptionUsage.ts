@@ -58,12 +58,11 @@ export function cursorUsageRows(usage: MeDescribeCursorUsageResponse) {
   const { planPeriodEnd: resetsAt, grokModelsUsedPercent, otherModelsUsedPercent, planUsedPercent } = usage;
   if (!resetsAt) return [];
 
-  if (grokModelsUsedPercent != null && otherModelsUsedPercent != null) {
-    return [
-      { key: "grok", label: "Grok Models", usedPercent: grokModelsUsedPercent, resetsAt },
-      { key: "other", label: "Other Models", usedPercent: otherModelsUsedPercent, resetsAt },
-    ];
-  }
+  const modelRows = [
+    { key: "grok", label: "Grok Models", usedPercent: grokModelsUsedPercent },
+    { key: "other", label: "Other Models", usedPercent: otherModelsUsedPercent },
+  ].flatMap(({ usedPercent, ...row }) => (usedPercent == null ? [] : [{ ...row, usedPercent, resetsAt }]));
+  if (modelRows.length) return modelRows;
 
   // Older snapshots and some plans only have an overall reading.
   if (planUsedPercent == null) return [];

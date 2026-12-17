@@ -49,7 +49,7 @@ export function CursorModelSelect({
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild disabled={disabled || !picker.options.length}>
+      <DropdownMenuTrigger asChild disabled={disabled || (!picker.options.length && !onReset)}>
         <Button
           type="button"
           variant="outline"

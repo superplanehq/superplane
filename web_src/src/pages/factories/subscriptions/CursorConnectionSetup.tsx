@@ -85,7 +85,7 @@ function CursorSignIn({
               Cancel sign-in
             </LoadingButton>
             {/* Keep the temporary URL out of onboarding session recordings. */}
-            {loginUrl && (
+            {loginUrl && connection?.available && (
               <Button
                 type="button"
                 className="ph-no-capture"

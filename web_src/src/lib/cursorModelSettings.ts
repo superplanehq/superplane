@@ -39,6 +39,7 @@ export function cursorModelSettings(variants: ConfigurationCursorVariant[] | und
     // Cursor adds maxMode to some context and speed combinations. Keep
     // it in the request ID, but do not treat it as a separate control.
     params.delete("maxMode");
+    params.sort();
     return { id, params };
   });
   const active = choices.find((choice) => choice.id === value)?.params;
