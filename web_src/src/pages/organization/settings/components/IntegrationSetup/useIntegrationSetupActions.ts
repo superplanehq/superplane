@@ -171,8 +171,8 @@ function submitStepBody(type: IntegrationSetupStepDefinitionType, state: Integra
 
 function useSubmitCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {
   return useCallback(async () => {
-    const integrationId = state.createdIntegration?.metadata?.id;
-    if (!integrationId || !progress.currentStep) {
+    const target = getSetupStepSubmissionTarget(state.createdIntegration);
+    if (!target || !progress.currentStep) {
       return;
     }
 
@@ -190,7 +190,7 @@ function useSubmitCurrentStepAction({ state, progress, mutations }: CurrentStepA
 
     try {
       const response = await mutations.submitStepMutation.mutateAsync({
-        integrationId,
+        ...target,
         ...submitStepBody(progress.currentStep.type!, state),
       });
       state.setCreatedIntegration(response.data?.integration || null);
@@ -199,6 +199,12 @@ function useSubmitCurrentStepAction({ state, progress, mutations }: CurrentStepA
       // Error is shown by inline alert.
     }
   }, [state, progress.currentStep, mutations.submitStepMutation]);
+}
+
+function getSetupStepSubmissionTarget(integration: IntegrationSetupState["createdIntegration"]) {
+  const integrationId = integration?.metadata?.id;
+  const expectedStepRevision = integration?.status?.setupState?.revision;
+  return integrationId && expectedStepRevision ? { integrationId, expectedStepRevision } : null;
 }
 
 function useRevertCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {

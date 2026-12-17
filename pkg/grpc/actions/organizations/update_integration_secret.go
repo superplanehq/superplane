@@ -15,7 +15,6 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -120,8 +119,7 @@ func updateIntegrationSecret(db *gorm.DB, registry *registry.Registry, org, id u
 			}
 		}
 		if setupStep != nil {
-			newState := datatypes.NewJSONType(models.SetupState{CurrentStep: setupStep, PreviousSteps: []core.SetupStep{}})
-			integration.SetupState = &newState
+			integration.SetSetupStep(setupStep, nil)
 		}
 		return tx.Save(integration).Error
 	})

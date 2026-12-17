@@ -46,7 +46,8 @@ export function useFirstRunGitHubEnterprise(args: {
   const described = useIntegration(args.organizationId, integrationId);
   const instance = described.data ?? connected.find((integration) => integration.metadata?.id === integrationId);
   const ready = instance?.status?.state === "ready";
-  const currentStep = instance?.status?.setupState?.currentStep;
+  const setupState = instance?.status?.setupState;
+  const currentStep = setupState?.currentStep;
   const currentStepName = currentStep?.name?.trim() ?? "";
   const integrationsBasePath = githubEnterpriseIntegrationsBasePath(args.organizationId, args.factoryKey);
 
@@ -72,10 +73,11 @@ export function useFirstRunGitHubEnterprise(args: {
   };
 
   const submitOwner = async (owner: string, returnTo: string) => {
-    if (!integrationId) return false;
+    if (!integrationId || currentStepName !== "selectOwner" || !setupState?.revision) return false;
     rememberIntegrationSetupReturn(args.organizationId, returnTo);
     const response = await nextSetupStep.mutateAsync({
       integrationId,
+      expectedStepRevision: setupState.revision,
       inputs: {
         githubLocation: GITHUB_LOCATION_ENTERPRISE_CLOUD,
         host: args.host?.trim() ?? "",

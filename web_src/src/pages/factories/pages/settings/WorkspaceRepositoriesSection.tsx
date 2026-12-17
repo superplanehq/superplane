@@ -502,19 +502,20 @@ export function RepositoryChoice({
   if (loading) {
     return <p className="text-[13px] text-muted-foreground">{AGENT_RESOURCES_COPY.crossRepoLoading}</p>;
   }
-  if (error) {
-    return <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p>;
-  }
   return (
     <div className="flex flex-col gap-6">
-      <RepositoryPicker
-        host={host}
-        repos={catalog}
-        selectedRepo={null}
-        onSelect={onSelect}
-        disabled={disabled}
-        listClassName="max-h-96 min-h-72"
-      />
+      {error ? (
+        <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p>
+      ) : (
+        <RepositoryPicker
+          host={host}
+          repos={catalog}
+          selectedRepo={null}
+          onSelect={onSelect}
+          disabled={disabled}
+          listClassName="max-h-96 min-h-72"
+        />
+      )}
       <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
     </div>
   );

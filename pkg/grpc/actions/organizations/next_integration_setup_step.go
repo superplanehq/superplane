@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -17,7 +16,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -30,6 +28,7 @@ func NextIntegrationSetupStep(
 	registry *registry.Registry,
 	baseURL, webhooksBaseURL,
 	orgID, id string,
+	expectedRevision string,
 	inputs *structpb.Struct,
 	capabilities []string,
 ) (*pb.NextIntegrationSetupStepResponse, error) {
@@ -44,7 +43,7 @@ func NextIntegrationSetupStep(
 	}
 
 	db := database.DB(ctx)
-	integration, err := models.FindIntegrationInTransaction(db, org, integrationID)
+	snapshot, err := models.FindIntegrationInTransaction(db, org, integrationID)
 	if err != nil {
 		logrus.WithError(err).Error("failed to find integration")
 
@@ -55,52 +54,43 @@ func NextIntegrationSetupStep(
 		return nil, grpcerrors.Internal(err, "failed to find integration")
 	}
 
-	if integration.SetupState == nil {
-		return nil, grpcerrors.InvalidArgument(nil, "current step is not set, cannot submit")
+	if expectedRevision == "" {
+		return nil, grpcerrors.InvalidArgument(nil, "a setup step revision is required. Reload and try again.")
+	}
+	if snapshot.SetupStepRevision() != expectedRevision {
+		return nil, setupStepChanged()
 	}
 
-	setupState := integration.SetupState.Data()
-	if setupState.CurrentStep == nil {
-		return nil, grpcerrors.InvalidArgument(nil, "current step is not set, cannot submit")
+	// Provider validation can make HTTP requests. Stage its changes before taking locks.
+	integration := *snapshot
+	integration.Properties = slices.Clone(snapshot.Properties)
+	secrets := &setupStepSecrets{reader: contexts.NewIntegrationSecretStorage(db, registry.Encryptor, snapshot)}
+	if err := submitStep(db, registry, &integration, secrets, baseURL, webhooksBaseURL, inputs, capabilities); err != nil {
+		return nil, setupSubmitError(err)
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
-		// Lock before the provider can write secrets, in the same order as Back.
-		var err error
-		integration, err = models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), org, integrationID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return grpcerrors.NotFound(err, "integration not found")
+		// Keep the same lock order as Back: integration first, then secrets.
+		current, err := models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), org, integrationID)
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && !reflect.DeepEqual(current, snapshot)) {
+			return setupStepChanged()
 		}
 		if err != nil {
 			return grpcerrors.Internal(err, "failed to find integration")
 		}
-		if integration.SetupState == nil || !reflect.DeepEqual(setupState, integration.SetupState.Data()) {
-			return grpcerrors.FailedPrecondition(nil, "the integration setup step changed. Reload and try again.")
-		}
-
-		if setupState.CurrentStep.Type == core.SetupStepTypeDone {
-			integration.SetupState = nil
-			integration.State = models.IntegrationStateReady
-			if err := tx.Save(integration).Error; err != nil {
-				return grpcerrors.Internal(err, "failed to clear integration setup state")
+		if len(secrets.creates) > 0 {
+			storage := contexts.NewIntegrationSecretStorage(tx, registry.Encryptor, &integration)
+			if err := storage.CreateMany(secrets.creates); err != nil {
+				return err
 			}
-			return nil
 		}
-
-		return submitStep(tx, registry, integration, baseURL, webhooksBaseURL, &setupState, inputs, capabilities)
+		return tx.Save(&integration).Error
 	})
 	if err != nil {
-		if _, _, ok := grpcerrors.HandlerStatus(err); ok {
-			return nil, err
-		}
-		if isGitHubEnterpriseClientError(err) {
-			return nil, err
-		}
-		logrus.WithError(err).Error("failed to submit integration setup step")
-		return nil, grpcerrors.Internal(err, "failed to submit integration setup step")
+		return nil, setupSubmitError(err)
 	}
 
-	proto, err := serializeIntegration(registry, integration, []models.CanvasNodeReference{})
+	proto, err := serializeIntegration(registry, &integration, []models.CanvasNodeReference{})
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to serialize integration")
 	}
@@ -108,6 +98,18 @@ func NextIntegrationSetupStep(
 	return &pb.NextIntegrationSetupStepResponse{
 		Integration: proto,
 	}, nil
+}
+
+func setupStepChanged() error {
+	return grpcerrors.FailedPrecondition(nil, "the integration setup step changed. Reload and try again.")
+}
+
+func setupSubmitError(err error) error {
+	if _, _, ok := grpcerrors.HandlerStatus(err); ok || isGitHubEnterpriseClientError(err) {
+		return err
+	}
+	logrus.WithError(err).Error("failed to submit integration setup step")
+	return grpcerrors.Internal(err, "failed to submit integration setup step")
 }
 
 func getStepInputs(inputs *structpb.Struct) map[string]any {
@@ -119,15 +121,22 @@ func getStepInputs(inputs *structpb.Struct) map[string]any {
 }
 
 func submitStep(
-	tx *gorm.DB,
+	db *gorm.DB,
 	registry *registry.Registry,
 	integration *models.Integration,
+	secrets core.IntegrationSecretStorage,
 	baseURL,
 	webhooksBaseURL string,
-	setupState *models.SetupState,
 	inputs *structpb.Struct,
 	capabilities []string,
 ) error {
+	setupState := integration.SetupState.Data()
+	if setupState.CurrentStep.Type == core.SetupStepTypeDone {
+		integration.SetupState = nil
+		integration.State = models.IntegrationStateReady
+		return nil
+	}
+
 	setupProvider, err := registry.GetSetupProvider(integration.AppName)
 	if err != nil {
 		return grpcerrors.Internal(err, "failed to get setup provider")
@@ -155,9 +164,9 @@ func submitStep(
 		WebhooksBaseURL: webhooksBaseURL,
 		IntegrationID:   integration.ID,
 		OrganizationID:  integration.OrganizationID.String(),
-		HTTP:            registry.HTTPContextInTransaction(tx),
+		HTTP:            registry.HTTPContextInTransaction(db),
 		Properties:      contexts.NewIntegrationPropertyStorage(integration),
-		Secrets:         contexts.NewIntegrationSecretStorage(tx, registry.Encryptor, integration),
+		Secrets:         secrets,
 		Capabilities:    capabilityCtx,
 		Configuration:   integration.Configuration.Data(),
 	})
@@ -166,32 +175,12 @@ func submitStep(
 		return err
 	}
 
-	//
-	// If no next step, clear the setup state and return.
-	//
-	if nextStep == nil {
-		now := time.Now()
-		integration.UpdatedAt = &now
-		integration.Capabilities = capabilityCtx.States()
-		integration.SetupState = nil
-		return tx.Save(integration).Error
-	}
-
-	//
-	// Calculate the next setup state
-	//
-	newState := models.SetupState{
-		CurrentStep:   nextStep,
-		PreviousSteps: []core.SetupStep{},
-	}
-
-	if len(setupState.PreviousSteps) > 0 {
-		newState.PreviousSteps = append(newState.PreviousSteps, setupState.PreviousSteps...)
-	}
-
-	newState.PreviousSteps = append(newState.PreviousSteps, *setupState.CurrentStep)
-	nextSetupState := datatypes.NewJSONType(newState)
-	integration.SetupState = &nextSetupState
 	integration.Capabilities = capabilityCtx.States()
-	return tx.Save(integration).Error
+	if nextStep == nil {
+		integration.SetupState = nil
+		return nil
+	}
+
+	integration.SetSetupStep(nextStep, append(slices.Clone(setupState.PreviousSteps), *setupState.CurrentStep))
+	return nil
 }

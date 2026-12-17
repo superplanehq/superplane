@@ -12,7 +12,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -78,11 +77,7 @@ func PreviousIntegrationSetupStep(ctx context.Context, registry *registry.Regist
 		// Current step becomes the step we just reverted to,
 		// and previous steps are all previous steps before it.
 		//
-		newState := models.SetupState{}
-		newState.CurrentStep = &stepToRevert
-		newState.PreviousSteps = setupState.PreviousSteps[:len(setupState.PreviousSteps)-1]
-		newStateWrapper := datatypes.NewJSONType(newState)
-		integration.SetupState = &newStateWrapper
+		integration.SetSetupStep(&stepToRevert, setupState.PreviousSteps[:len(setupState.PreviousSteps)-1])
 		integration.Capabilities = capabilityCtx.States()
 		return tx.Save(integration).Error
 	})

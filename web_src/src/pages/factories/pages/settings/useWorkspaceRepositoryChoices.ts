@@ -77,10 +77,13 @@ export function useWorkspaceRepositoryChoices(organizationId: string, factory: R
   const integration = useIntegration(organizationId, bitbucket ? "" : integrationId);
   const resources = useIntegrationResources(organizationId, integrationId, "repository");
   const githubOnboarding = useGitHubOnboarding(organizationId, { poll: false });
-  const integrationUnresolved = Boolean(!bitbucket && integrationId && !integration.data?.metadata?.integrationName);
+  const hasCatalogRepository = workspaceUsesCatalogRepository(factory);
+  const integrationUnresolved = Boolean(
+    !bitbucket && integrationId && hasCatalogRepository && !integration.data?.metadata?.integrationName,
+  );
   const isPublicGitHub =
     integration.data?.metadata?.integrationName === "github" && !githubHostFromIntegration(integration.data);
-  const usesCatalogRepository = isPublicGitHub && workspaceUsesCatalogRepository(factory);
+  const usesCatalogRepository = isPublicGitHub && hasCatalogRepository;
   const catalogRepositories = isPublicGitHub ? githubOnboarding.data?.repositories : undefined;
   const repositories = useMemo(() => {
     if (integrationUnresolved) return [];

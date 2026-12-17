@@ -98,7 +98,7 @@ func Test__PreviousIntegrationSetupStep(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, resp.Integration)
 
-		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, r.Organization.ID.String(), resp.Integration.Metadata.Id, nil, nil)
+		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, r.Organization.ID.String(), resp.Integration.Metadata.Id, resp.Integration.Status.SetupState.Revision, nil, nil)
 		require.NoError(t, err)
 		seedIntegrationSecret(t, r, uuid.MustParse(resp.Integration.Metadata.Id), "api_token", "secret-value")
 
