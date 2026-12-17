@@ -61,6 +61,13 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	require.Equal(t, personal.OtherModelsUsedPercent, member.OtherModelsUsedPercent)
 	require.True(t, end.Equal(member.PlanPeriodEnd.AsTime()))
 	require.NotNil(t, member.ObservedAt)
+	logins := NewCursorLogins()
+	status, err := logins.Describe(otherCtx)
+	require.NoError(t, err)
+	require.NotNil(t, status.Usage)
+	require.Equal(t, personal.GrokModelsUsedPercent, status.Usage.GrokModelsUsedPercent)
+	require.Equal(t, personal.OtherModelsUsedPercent, status.Usage.OtherModelsUsedPercent)
+	require.True(t, end.Equal(status.Usage.PlanPeriodEnd.AsTime()))
 
 	// A billing period can end before the member checks usage again.
 	require.NoError(t, db.Model(connection).UpdateColumn("plan_period_end", time.Now().Add(-time.Minute)).Error)
@@ -71,6 +78,9 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	require.Nil(t, expired.OtherModelsUsedPercent)
 	require.Nil(t, expired.PlanPeriodEnd)
 	require.Nil(t, expired.ObservedAt)
+	status, err = logins.Describe(otherCtx)
+	require.NoError(t, err)
+	require.Nil(t, status.Usage)
 
 	// A fresh total-only reading must replace both previous allowances.
 	service.readPlan = func(context.Context, string, string) (*cursor.PlanUsage, error) {
@@ -82,6 +92,12 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	require.Equal(t, new(0.0), overall.PlanUsedPercent)
 	require.Nil(t, overall.GrokModelsUsedPercent)
 	require.Nil(t, overall.OtherModelsUsedPercent)
+
+	// A connection updated by an older API can still have the previous account's usage.
+	require.NoError(t, db.Model(connection).UpdateColumn("usage_credential_version", []byte("previous")).Error)
+	status, err = logins.Describe(otherCtx)
+	require.NoError(t, err)
+	require.Nil(t, status.Usage)
 
 	// A delayed response for the old account must not populate a new connection.
 	service.readPlan = func(context.Context, string, string) (*cursor.PlanUsage, error) {

@@ -25,7 +25,7 @@ function readConnection(response: { data?: { connection?: MeCursorConnection } }
   return response.data.connection;
 }
 
-function cursorConnectionKey(organizationId: string, memberId: string) {
+export function cursorConnectionKey(organizationId: string, memberId: string) {
   return ["cursor-connection", organizationId, memberId] as const;
 }
 

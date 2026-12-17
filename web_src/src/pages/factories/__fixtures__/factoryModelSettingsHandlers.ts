@@ -28,7 +28,8 @@ function cursorConnectionRoute(fixture: FactoriesFixture): FactoriesRoute {
           attemptExpiresAt: new Date(Date.now() + 300_000).toISOString(),
         };
       }
-      return { json: { connection: fixture.cursorConnection } };
+      const usage = fixture.cursorConnection.status === "ready" ? fixture.cursorUsage : undefined;
+      return { json: { connection: { ...fixture.cursorConnection, usage } } };
     },
   };
 }

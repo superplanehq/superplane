@@ -25,20 +25,22 @@ var (
 // CursorConnection belongs to one organization member. Before using its
 // credential, call ActiveCursorMember and RequireCursorAdmission in a transaction.
 type CursorConnection struct {
-	ID                   uuid.UUID
-	OrganizationID       uuid.UUID
-	OwnerUserID          uuid.UUID
-	CredentialCiphertext []byte `json:"-"`
-	CredentialExpiresAt  *time.Time
-	AttemptID            *uuid.UUID
-	AttemptExpiresAt     *time.Time
-	LoginURL             string
-	CatalogObservedAt    *time.Time
-	CatalogRefreshID     *uuid.UUID
-	CatalogRefreshUntil  *time.Time
-	CatalogRetryAt       *time.Time
-	CreatedAt            time.Time
-	UpdatedAt            time.Time // The last heartbeat while a login attempt is pending.
+	ID                     uuid.UUID
+	OrganizationID         uuid.UUID
+	OwnerUserID            uuid.UUID
+	CredentialCiphertext   []byte `json:"-"`
+	CredentialExpiresAt    *time.Time
+	AttemptID              *uuid.UUID
+	AttemptExpiresAt       *time.Time
+	LoginURL               string
+	CatalogObservedAt      *time.Time
+	CatalogRefreshID       *uuid.UUID
+	CatalogRefreshUntil    *time.Time
+	CatalogRetryAt         *time.Time
+	CursorPlanSnapshot     `json:"-"`
+	UsageCredentialVersion []byte `json:"-"`
+	CreatedAt              time.Time
+	UpdatedAt              time.Time // The last heartbeat while a login attempt is pending.
 }
 
 func (c *CursorConnection) Pending(now time.Time) bool {

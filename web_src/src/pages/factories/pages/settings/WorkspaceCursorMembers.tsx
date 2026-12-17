@@ -16,6 +16,7 @@ export function WorkspaceCursorMembers({
     queryKey: ["factories", organizationId, factoryId, "cursor-usage"],
     // Other members can refresh their own plans while this page is closed.
     staleTime: 0,
+    refetchOnWindowFocus: false,
     gcTime: 0,
     queryFn: async ({ signal }) => {
       const response = await factoriesListFactoryCursorUsage(
