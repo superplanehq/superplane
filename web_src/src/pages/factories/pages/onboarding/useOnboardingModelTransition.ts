@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { allowsStartingCredits, isStartingCreditScreen } from "./firstRunScreens";
-import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { showErrorToast } from "@/lib/toast";
 import { useOnboardingCardStep, type OnboardingCardStep } from "./useOnboardingCardStep";
 import type { FirstRunScreen, OnboardingPageModel } from "./useFirstRunSetupFlow";
 
 export function useOnboardingModelTransition(
-  model: Pick<OnboardingPageModel, "saving" | "finish" | "saveAgent">,
+  model: Pick<OnboardingPageModel, "saving" | "finish" | "saveAgent" | "modelAccess">,
   navigation: { screen: FirstRunScreen; goToScreen: (next: FirstRunScreen) => void },
   organizationId: string,
   initialWorkspace = false,
 ) {
-  const access = useBYOKAccess(organizationId);
+  const access = model.modelAccess;
   const cardStep = useOnboardingCardStep(organizationId);
   const [ticketsSaved, setTicketsSaved] = useState(false);
   const [pending, setPending] = useState(false);
@@ -61,7 +60,7 @@ export function useOnboardingModelTransition(
     hasStartingCreditStep,
     openAgentOrContinue,
   ]);
-  const agentOffered = access.allowed;
+  const agentOffered = access.showConnectAgent;
   const screen = screenWithOnboardingAccess(navigation.screen, cardStep, agentOffered, hasStartingCreditStep);
   useEffect(() => {
     if (screen !== "card" && screen !== "credit-card") return;
