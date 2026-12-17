@@ -109,7 +109,9 @@ type ComputeUsageEventInput struct {
 // still persist. Org canvases are skipped. Each billed call gets its own
 // row, including retries of the same node execution.
 func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
-	in.Model = modelid.CatalogModelID(in.Model)
+	if in.Provider != UsageProviderCursor {
+		in.Model = modelid.CatalogModelID(in.Model)
+	}
 	if in.Provider == "" || in.Model == "" || in.NodeExecutionID == uuid.Nil || in.CanvasRunID == uuid.Nil {
 		return fmt.Errorf("workspace usage event requires provider, model, node execution, and canvas run")
 	}
@@ -568,7 +570,9 @@ type usageByMachineTypeRow struct {
 }
 
 func formatUsageModelName(provider, model string) string {
-	model = modelid.CatalogModelID(model)
+	if provider != UsageProviderCursor {
+		model = modelid.CatalogModelID(model)
+	}
 	if model == "" {
 		return ""
 	}

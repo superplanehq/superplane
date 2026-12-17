@@ -309,14 +309,14 @@ func Test__FactoryWorkOrder__RetryLineStep__KeepsCustomStageSiblingsRunning(t *t
 	require.NoError(t, first.SetColumnKey(db, stage.Key))
 	require.NoError(t, second.SetColumnKey(db, stage.Key))
 
-	var dispatch *models.FactoryWorkOrderLineDispatch
 	var runs []*models.FactoryLineStepResult
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		var dispatchErr error
-		dispatch, runs, dispatchErr = line.DispatchStage(tx, order)
-		return dispatchErr
+		_, runs, err = order.RetryLineStep(tx, line, 0)
+		return err
 	}))
-	require.Len(t, runs, 2)
+	require.Len(t, runs, 2, "first entry must publish both runs")
+	dispatch, err := order.FindActiveLineDispatch(db)
+	require.NoError(t, err)
 	require.NoError(t, runs[0].Execution.MarkFinished(db, models.CanvasRunResultPassed))
 
 	var later *models.FactoryLineStepResult
