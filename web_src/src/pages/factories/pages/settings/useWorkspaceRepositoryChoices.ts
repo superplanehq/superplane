@@ -77,28 +77,34 @@ export function useWorkspaceRepositoryChoices(organizationId: string, factory: R
   const integration = useIntegration(organizationId, bitbucket ? "" : integrationId);
   const resources = useIntegrationResources(organizationId, integrationId, "repository");
   const githubOnboarding = useGitHubOnboarding(organizationId, { poll: false });
+  const integrationUnresolved = Boolean(!bitbucket && integrationId && !integration.data?.metadata?.integrationName);
   const isPublicGitHub =
     integration.data?.metadata?.integrationName === "github" && !githubHostFromIntegration(integration.data);
   const usesCatalogRepository = isPublicGitHub && workspaceUsesCatalogRepository(factory);
   const catalogRepositories = isPublicGitHub ? githubOnboarding.data?.repositories : undefined;
   const repositories = useMemo(() => {
+    if (integrationUnresolved) return [];
     const names = usesCatalogRepository
       ? catalogRepositoryNames(catalogRepositories)
       : integrationRepositoryNames(resources.data);
     return sortedRepositoryNames(names);
-  }, [catalogRepositories, resources.data, usesCatalogRepository]);
-  const isLoading = repositoryListUnavailable(
-    usesCatalogRepository,
-    githubOnboarding.isPending,
-    resources.isLoading,
-    repositories.length,
-  );
-  const isError = repositoryListUnavailable(
-    usesCatalogRepository,
-    githubOnboarding.isError,
-    resources.isError,
-    repositories.length,
-  );
+  }, [catalogRepositories, integrationUnresolved, resources.data, usesCatalogRepository]);
+  const isLoading = integrationUnresolved
+    ? integration.isPending
+    : repositoryListUnavailable(
+        usesCatalogRepository,
+        githubOnboarding.isPending,
+        resources.isLoading,
+        repositories.length,
+      );
+  const isError = integrationUnresolved
+    ? !integration.isPending
+    : repositoryListUnavailable(
+        usesCatalogRepository,
+        githubOnboarding.isError,
+        resources.isError,
+        repositories.length,
+      );
 
   return {
     host,

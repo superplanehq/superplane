@@ -13,6 +13,7 @@ import {
 } from "../../__fixtures__/factoryPageResponses";
 import {
   CONNECTED_SETUP_INTEGRATIONS,
+  GITHUB_CONNECTION_ID,
   SETUP_ANSWERS,
   factoriesFixtureWithSetupAnswers,
 } from "../../__fixtures__/setupStoryFixtures";
@@ -162,6 +163,47 @@ describe("cross-repo context picker", () => {
     expect(await within(picker).findByRole("option", { name: "acme/web" })).toBeInTheDocument();
     expect(within(picker).queryByRole("option", { name: "public/catalog-repo" })).not.toBeInTheDocument();
   }, 15000);
+
+  it("waits for the GitHub connection and shows a lookup failure instead of its restricted repository list", async () => {
+    const user = userEvent.setup();
+    const previousFetch = client.getConfig().fetch;
+    let failLookup!: () => void;
+    const lookup = new Promise<Response>((resolve) => {
+      failLookup = () => resolve(Response.json({ message: "Integration lookup failed" }, { status: 500 }));
+    });
+    client.setConfig({
+      fetch: (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith(`/integrations/${GITHUB_CONNECTION_ID}`) && request.method === "GET") {
+          return lookup;
+        }
+        return globalThis.fetch(request);
+      },
+    });
+    try {
+      const fixture = factoriesFixtureWithSetupAnswers({ ...SETUP_ANSWERS.repository, appRepositoryId: "42" });
+      render(
+        <FactoriesHarness
+          pathSuffix={agentPath}
+          factoriesFixture={fixture}
+          orgIntegrations={CONNECTED_SETUP_INTEGRATIONS}
+          experimentalFeatures={agentPageFeatures}
+        />,
+      );
+
+      await user.click(await screen.findByTestId("agent-cross-repo-add"));
+      const picker = within(await screen.findByTestId("agent-cross-repo-picker"));
+      expect(await picker.findByText(AGENT_RESOURCES_COPY.crossRepoLoading)).toBeInTheDocument();
+      expect(picker.queryByRole("option")).not.toBeInTheDocument();
+
+      failLookup();
+      expect(await picker.findByText(AGENT_RESOURCES_COPY.crossRepoLoadError)).toBeInTheDocument();
+      expect(picker.queryByRole("option")).not.toBeInTheDocument();
+      expect(picker.queryByText("No repositories available.")).not.toBeInTheDocument();
+    } finally {
+      client.setConfig({ fetch: previousFetch });
+    }
+  }, 10000);
 
   it("lists the primary repository once, first, without a remove action", async () => {
     render(
