@@ -2,6 +2,7 @@ package organizations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func UpdateIntegrationSecret(
@@ -36,27 +38,29 @@ func UpdateIntegrationSecret(
 		return nil, grpcerrors.InvalidArgument(nil, "invalid integration ID")
 	}
 
-	integration, err := models.FindIntegration(org, id)
-	if err != nil {
-		return nil, err
-	}
-
-	secret, err := findSecret(integration, secretName)
-	if err != nil {
-		return nil, err
-	}
-
-	if !secret.Editable {
-		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("secret %s is not editable", secretName))
-	}
-
-	setupProvider, err := registry.GetSetupProvider(integration.AppName)
-	if err != nil {
-		return nil, err
-	}
-
-	logrus.WithField("integration_id", integration.ID).WithField("source", "user_update").Info("Integration operation may write secrets")
-	err = database.Conn().Transaction(func(tx *gorm.DB) error {
+	var integration *models.Integration
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// Workspace setup locks the integration before reading its secrets.
+		var err error
+		integration, err = models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), org, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return grpcerrors.NotFound(err, "integration not found")
+		}
+		if err != nil {
+			return err
+		}
+		secret, err := findSecret(tx, integration, secretName)
+		if err != nil {
+			return err
+		}
+		if !secret.Editable {
+			return grpcerrors.InvalidArgument(nil, fmt.Sprintf("secret %s is not editable", secretName))
+		}
+		setupProvider, err := registry.GetSetupProvider(integration.AppName)
+		if err != nil {
+			return err
+		}
+		logrus.WithField("integration_id", integration.ID).WithField("source", "user_update").Info("Integration operation may write secrets")
 		setupStep, err := setupProvider.OnSecretUpdate(core.SecretUpdateContext{
 			SecretName:   secretName,
 			Value:        value,
@@ -89,6 +93,9 @@ func UpdateIntegrationSecret(
 	})
 
 	if err != nil {
+		if _, _, ok := grpcerrors.HandlerStatus(err); ok {
+			return nil, err
+		}
 		logrus.WithError(err).Error("failed to update integration parameter")
 		return nil, grpcerrors.Internal(err, "failed to update integration secret")
 	}
@@ -103,8 +110,8 @@ func UpdateIntegrationSecret(
 	}, nil
 }
 
-func findSecret(integration *models.Integration, secretName string) (*models.IntegrationSecret, error) {
-	secrets, err := models.ListIntegrationSecrets(integration.ID)
+func findSecret(tx *gorm.DB, integration *models.Integration, secretName string) (*models.IntegrationSecret, error) {
+	secrets, err := models.ListIntegrationSecretsInTransaction(tx, integration.ID)
 	if err != nil {
 		return nil, err
 	}
