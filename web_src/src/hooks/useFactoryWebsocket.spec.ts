@@ -513,7 +513,7 @@ describe("useFactoryWebsocket", () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it("skips invalidation on the first open and refreshes the orders list on reconnect", () => {
+  it("refreshes the orders list on reconnect without refreshing it on first open", async () => {
     const { queryClient, invalidateSpy } = renderFactoryWebsocket();
     const historyKey = [...factoryQueryKeys.workOrders("org-1", "factory-1"), "including-archived"];
     queryClient.setQueryData(historyKey, []);
@@ -521,10 +521,7 @@ describe("useFactoryWebsocket", () => {
     const [, options] = lastCall();
     const onOpen = options.onOpen as () => void;
 
-    act(() => {
-      onOpen();
-    });
-    expect(invalidateSpy).not.toHaveBeenCalled();
+    await act(async () => onOpen());
     expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(false);
 
     act(() => {

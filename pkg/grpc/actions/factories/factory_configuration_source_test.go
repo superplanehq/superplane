@@ -10,10 +10,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -112,10 +115,12 @@ func TestFactoryConfigurationSourceControls(t *testing.T) {
 	db := database.DB(t.Context())
 	deps := testIntakeDependencies(f.r)
 	before := configurationRevisionCount(t, f.canvas)
+	expectSourceUpdate := watchConfigurationSourceUpdates(t, f.factory.ID)
 	taskConnection := f.factory.OnboardingConfigValue().VCSIntegrationID
 	enabled, err := ConfigureFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), req)
 	require.NoError(t, err)
 	require.Zero(t, github.requests)
+	expectSourceUpdate()
 	require.True(t, enabled.Source.Enabled)
 	require.Equal(t, "pending", enabled.Source.Status)
 	require.Equal(t, models.WebhookStatePending, enabled.Source.WebhookStatus)
@@ -142,14 +147,52 @@ func TestFactoryConfigurationSourceControls(t *testing.T) {
 	require.Error(t, err, "source changes still require GitHub access")
 	retried, err := SyncFactoryConfigurationNow(f.ctx, deps, f.r.Organization.ID.String(), &pb.SyncFactoryConfigurationNowRequest{FactoryId: req.FactoryId})
 	require.NoError(t, err)
+	expectSourceUpdate()
 	require.Equal(t, "pending", retried.Source.Status)
 	disabled, err := DisableFactoryConfigurationSource(f.ctx, deps, f.r.Organization.ID.String(), &pb.DisableFactoryConfigurationSourceRequest{FactoryId: req.FactoryId})
 	require.NoError(t, err)
+	expectSourceUpdate()
 	require.False(t, disabled.Source.Enabled)
 	require.Equal(t, "disabled", disabled.Source.Status)
 	require.Equal(t, "disabled", disabled.Source.WebhookStatus)
 	require.Greater(t, disabled.Source.Generation, enabled.Source.Generation)
 	require.Equal(t, before, configurationRevisionCount(t, f.canvas))
+}
+
+func watchConfigurationSourceUpdates(t *testing.T, factoryID uuid.UUID) func() {
+	t.Helper()
+	amqpURL, err := config.RabbitMQURL()
+	require.NoError(t, err)
+	conn, err := amqp.Dial(amqpURL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	channel, err := conn.Channel()
+	require.NoError(t, err)
+	require.NoError(t, channel.ExchangeDeclare(messages.CanvasExchange, "direct", true, false, false, false, nil))
+	queue, err := channel.QueueDeclare("", false, true, true, false, nil)
+	require.NoError(t, err)
+	require.NoError(t, channel.QueueBind(queue.Name, messages.FactoryWorkOrderUpdatedRoutingKey, messages.CanvasExchange, false, nil))
+	updates, err := channel.Consume(queue.Name, "", true, true, false, false, nil)
+	require.NoError(t, err)
+	return func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		for {
+			select {
+			case update, ok := <-updates:
+				require.True(t, ok, "configuration notification consumer closed")
+				var message pb.FactoryWorkOrderUpdatedMessage
+				require.NoError(t, proto.Unmarshal(update.Body, &message))
+				if message.FactoryId == factoryID.String() && message.Reason == "configuration_source" {
+					require.Empty(t, message.OrderId)
+					return
+				}
+			case <-ctx.Done():
+				t.Fatal("no configuration source notification")
+			}
+		}
+	}
 }
 
 func TestFactoryConfigurationSyncNowCreatesAndRetriesOneWebhook(t *testing.T) {
