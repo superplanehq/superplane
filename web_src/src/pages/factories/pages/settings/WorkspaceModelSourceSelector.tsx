@@ -38,6 +38,13 @@ function sourceOptions(settings: Settings) {
       visible: settings.subscription.claudeEnabled && settings.subscription.offered,
       disabled: !settings.subscription.offered && settings.source !== "claude-subscription",
     },
+    {
+      value: "cursor-subscription",
+      label: "Grok Build subscriptions",
+      description: "Use each task owner’s personal Grok Build subscription.",
+      visible: settings.subscription.cursorEnabled && settings.subscription.offered,
+      disabled: !settings.subscription.offered || settings.switcher.revokedCursorSetup,
+    },
   ].filter((option) => option.visible);
 }
 
@@ -51,7 +58,7 @@ export function WorkspaceModelSourceSelector({ settings }: { settings: Settings 
     <div
       role="group"
       aria-label="Model source"
-      className={cn("grid gap-3 sm:grid-cols-2", options.length === 3 && "lg:grid-cols-3")}
+      className={cn("grid gap-3 sm:grid-cols-2", options.length >= 3 && "lg:grid-cols-3")}
     >
       {options.map((option) => {
         const active = settings.source === option.value;
@@ -125,6 +132,7 @@ function SourceOptionCard({
         type="button"
         variant={active ? "outline" : "default"}
         size="sm"
+        className="h-auto min-h-7 whitespace-normal"
         aria-label={active ? undefined : `Select ${option.label}`}
         disabled={disabled}
         onClick={onChoose}
