@@ -116,6 +116,9 @@ function agent(options, resumed) {
             assert.equal(prompt.split("Project instructions").length, 2);
             await assert.rejects(options.local.fs.write("/fixture.txt", "edited"));
             await assert.rejects(options.local.fs.delete("/fixture.txt"));
+            for (const text of ["Checking ", credential.slice(0, 8), credential.slice(8)]) {
+              yield {type: "assistant", message: {content: [{type: "text", text}]}};
+            }
             return;
           }
           if (scenario === "stream-failed") {
@@ -339,8 +342,10 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
 
   reset();
   for (const scenario of ["planning", "rewind"]) {
-    const {exit, result} = await prompt(scenario === "planning" ? "first" : "follow up\nProject instructions", scenario);
+    const {exit, result, stdout} = await prompt(scenario === "planning" ? "first" : "follow up\nProject instructions", scenario);
     assert.equal(exit, 0, JSON.stringify(result));
+    const activity = stdout.trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(activity.filter((event) => event.type === "line").map((event) => event.text).join(""), "Checking [REDACTED]");
     const file = path.join(checkout, "published");
     assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {text: "Done [REDACTED]"});
     fs.unlinkSync(file);
