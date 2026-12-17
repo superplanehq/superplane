@@ -8,7 +8,8 @@ CREATE TABLE cli_workspace_onboardings (
     repository text NOT NULL DEFAULT '',
     status text NOT NULL CHECK (status IN ('pending', 'ready', 'cancelled')),
     expires_at timestamptz NOT NULL,
-    CHECK (status <> 'ready' OR (organization_id IS NOT NULL AND repository <> ''))
+    repository_host text NOT NULL DEFAULT '',
+    CHECK (status <> 'ready' OR organization_id IS NOT NULL)
 );
 CREATE INDEX cli_workspace_onboardings_expiry ON cli_workspace_onboardings (expires_at, id);
 CREATE INDEX cli_workspace_onboardings_session ON cli_workspace_onboardings (session_id);
