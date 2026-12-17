@@ -41,7 +41,22 @@ type setupDecision struct {
 	Cancel             bool   `json:"cancel"`
 }
 
+// cliOnboardingPolls throttles status polling per session and request.
+var cliOnboardingPolls = &cliPollLimiter{entries: map[string]*cliPollEntry{}}
+
 func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request) {
+	// Reject excess status polls before any database access. Cancellation and
+	// other methods are not throttled.
+	pollKey := ""
+	if r.Method == http.MethodGet && mux.Vars(r)["id"] != "" {
+		if hash, err := middleware.BearerCLISessionHash(r); err == nil {
+			pollKey = hash + ":" + mux.Vars(r)["id"]
+			if cliOnboardingPolls.throttle(pollKey, time.Now()) {
+				writeCLIError(w, cliError(http.StatusTooManyRequests, cliauth.SlowDown))
+				return
+			}
+		}
+	}
 	session, err := middleware.AuthenticateCLISession(r)
 	if middleware.IsCLISessionRejection(err) {
 		writeCLIError(w, cliError(http.StatusUnauthorized, "sign_in_required"))
@@ -96,6 +111,9 @@ func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request)
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
+	}
+	if pollKey != "" {
+		cliOnboardingPolls.pending(pollKey, time.Now())
 	}
 	writeCLIJSON(w, http.StatusOK, onboardingStatus(req))
 }
