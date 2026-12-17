@@ -171,11 +171,15 @@ describe("usage icons", () => {
 });
 
 describe("Grok Build usage", () => {
-  const readLivePlan = vi.fn();
+  const readLivePlan = vi.fn<() => Promise<Response>>();
   let saved = true;
   beforeEach(() => {
     state.cursorEnabled = true;
     saved = true;
+    readLivePlan.mockReset().mockImplementation(async () => {
+      saved = true;
+      return Response.json({ planUsedPercent: 20, planPeriodEnd: inHours(48) });
+    });
     client.setConfig({
       baseUrl: "http://localhost",
       fetch: async (input) => {
@@ -190,9 +194,7 @@ describe("Grok Build usage", () => {
           return Response.json({ connection: { status: "ready", usage: saved ? usage : undefined } });
         }
         if (pathname === "/api/v1/me/cursor-usage") {
-          readLivePlan();
-          saved = true;
-          return Response.json({ planUsedPercent: 20, planPeriodEnd: inHours(48) });
+          return readLivePlan();
         }
         throw new Error(`Unexpected request to ${pathname}`);
       },
@@ -237,6 +239,25 @@ describe("Grok Build usage", () => {
     await userEvent.click(panel.getByRole("button", { name: "Refresh usage" }));
     expect(await panel.findByRole("meter", { name: /Grok Models used/i })).toHaveAttribute("aria-valuenow", "25");
     expect(readLivePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [503, /could not refresh usage/i],
+    [200, /did not return plan usage/i],
+  ])("reports a refresh that returns status %s without a reading", async (status, message) => {
+    saved = false;
+    const response = Promise.withResolvers<Response>();
+    readLivePlan.mockReturnValueOnce(response.promise);
+    renderUsage();
+    await userEvent.click(await screen.findByRole("button", { name: "Grok Build usage" }));
+    const panel = within(screen.getByRole("dialog", { name: "Usage" }));
+    const refresh = panel.getByRole("button", { name: "Refresh usage" });
+    await userEvent.click(refresh);
+    expect(await panel.findByText("Refreshing usage…")).toBeVisible();
+    expect(refresh).toBeDisabled();
+    response.resolve(Response.json({}, { status }));
+    expect(await panel.findByText(message)).toBeVisible();
+    expect(refresh).toBeEnabled();
   });
 });
 

@@ -286,7 +286,11 @@ interface SubscriptionUsageIconsProps {
   claudeUsage?: FactoriesClaudeUsageWindow[];
   /** Saved Codex usage. Undefined hides the ChatGPT icon. */
   codexUsage?: { connections: MeCodexUsageConnection[]; loading?: boolean };
-  cursorUsage?: MeDescribeCursorUsageResponse & { loading?: boolean; refresh?: () => void };
+  cursorUsage?: MeDescribeCursorUsageResponse & {
+    loading?: boolean;
+    refresh?: () => void;
+    refreshNotice?: string;
+  };
 }
 
 /** The icons and panels, without data loading. */
@@ -347,9 +351,16 @@ function SidebarCursorPlan({ usage }: { usage: NonNullable<SubscriptionUsageIcon
     <>
       <CursorPlan usage={usage} />
       {(!usage.planPeriodEnd || expired || !cursorUsageRows(usage).length) && usage.refresh && (
-        <Button variant="outline" size="sm" disabled={usage.loading} onClick={usage.refresh}>
-          Refresh usage
-        </Button>
+        <>
+          {usage.loading || usage.refreshNotice ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              {usage.loading ? "Refreshing usage…" : usage.refreshNotice}
+            </p>
+          ) : null}
+          <Button variant="outline" size="sm" disabled={usage.loading} onClick={usage.refresh}>
+            Refresh usage
+          </Button>
+        </>
       )}
     </>
   );
@@ -364,7 +375,19 @@ function useSidebarCursorUsage(organizationId: string) {
   const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready");
   const usage = useCursorUsage(organizationId, currentUserId, visible ? status.data : undefined, false);
   if (!visible) return undefined;
-  return { ...status.data?.usage, loading: usage.isFetching, refresh: () => void usage.refetch() };
+  return {
+    ...status.data?.usage,
+    loading: usage.isFetching,
+    refresh: () => void usage.refetch(),
+    refreshNotice: cursorRefreshNotice(usage),
+  };
+}
+
+function cursorRefreshNotice(usage: ReturnType<typeof useCursorUsage>) {
+  if (usage.isError) return "SuperPlane could not refresh usage. Try again.";
+  if (usage.isSuccess && (!usage.data.planPeriodEnd || !cursorUsageRows(usage.data).length)) {
+    return "Grok Build did not return plan usage. Try again later.";
+  }
 }
 
 /**

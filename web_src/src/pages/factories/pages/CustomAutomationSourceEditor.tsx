@@ -71,9 +71,9 @@ export function CustomAutomationSourceEditor({
   );
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
-  const sourceProblem = (draft: AutomationDefinition["agent"]) =>
+  const sourceProblem = (draft: AutomationDefinition) =>
     automationSourceProblem(draft, configuredComponent, blockedProvider, cursor, claude);
-  const unavailableSource = definition && sourceProblem(definition.agent);
+  const unavailableSource = definition && sourceProblem(definition);
   const hosted = useAutomationHostedModels(model, unavailableSource ? undefined : agent);
 
   const save = () => {
@@ -147,7 +147,7 @@ export function CustomAutomationSourceEditor({
 function automationSaveProblem(
   model: ReturnType<typeof useCustomAutomationSourceDraft>,
   stage: CustomAutomationColumn,
-  sourceProblem: (draft: AutomationDefinition["agent"]) => string | undefined,
+  sourceProblem: (draft: AutomationDefinition) => string | undefined,
 ) {
   try {
     const current = model.definition ?? parseAutomationForCanvas(model.source, stage);
@@ -155,24 +155,32 @@ function automationSaveProblem(
     if (current.max_simultaneous_runs !== undefined && !validAutomationRunLimit(current.max_simultaneous_runs)) {
       return RUN_LIMIT_ERROR;
     }
-    return sourceProblem(current.agent);
+    return sourceProblem(current);
   } catch (error) {
     return getApiErrorMessage(error, "SuperPlane could not read this YAML.");
   }
 }
 
 function automationSourceProblem(
-  draft: AutomationDefinition["agent"],
+  definition: AutomationDefinition,
   component: string | undefined,
   blockedProvider: "claude" | "cursor" | undefined,
   cursor: React.ContextType<typeof CursorSubscriptionAccessContext>,
   claude: React.ContextType<typeof ClaudeSubscriptionAccessContext>,
 ) {
+  if (usesScriptRunner(definition)) return;
+  const draft = definition.agent;
   const needsCursor = draft?.harness === "cursor" || (!draft?.credentials && blockedProvider === "cursor");
   const needsClaude = usesClaudeCredentials(draft, blockedProvider === "claude");
   const access = needsCursor ? cursor : needsClaude ? claude : undefined;
   if (access && access.enabled !== true) return access.message ?? MODEL_SOURCE_UNAVAILABLE;
   return cursorAgentProblem(draft, component);
+}
+
+// Match resolveAutomationAgent: command-only definitions can run without a model source.
+function usesScriptRunner({ agent, steps }: AutomationDefinition) {
+  const inheritsScriptRunner = !agent?.harness || agent.harness === "superplane";
+  return inheritsScriptRunner && !agent?.credentials && !agent?.model && !steps.some((step) => step.prompt);
 }
 
 function cursorAgentProblem(agent: AutomationDefinition["agent"], component?: string) {

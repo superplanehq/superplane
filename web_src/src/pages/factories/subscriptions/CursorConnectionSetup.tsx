@@ -210,6 +210,7 @@ function CursorSetupCatalog({
       </p>
     );
   }
+  if (ready && startPending) return <p role="status">Waiting for Grok Build sign-in to finish…</p>;
   if (catalog.isPending || catalog.data.catalogStatus === "refreshing" || ready) {
     return <p role="status">Checking Grok Build models…</p>;
   }

@@ -176,26 +176,38 @@ it("explains why an unattended Grok Build trigger cannot use an ineligible works
   expect(screen.getByText(/default owner.*Grok Build/i)).toBeVisible();
 });
 
-it.each([true, false])("checks the Grok Build rotation without a default owner, eligible %s", async (eligible) => {
-  const user = userEvent.setup();
-  ownerSettings = {
-    ...subscriptionFactory.onboarding,
-    subscriptionProvider: "cursor",
-    codexAssignmentMode: "round_robin",
-    codexAssignmentMemberIds: [eligible ? "current" : "former"],
-  };
-  render(
-    <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-      <Editor factory={{ onboarding: ownerSettings }} />
-    </CursorSubscriptionAccessContext.Provider>,
-  );
-  await user.click(screen.getByRole("button", { name: "Add trigger" }));
-  await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
-  if (eligible) expect(screen.queryByText(/Runs without a task are disabled/i)).not.toBeInTheDocument();
-  else expect(screen.getByText(/Round robin.*Grok Build/i)).toBeVisible();
-});
+it.each([
+  { defaultOwner: undefined, eligible: true },
+  { defaultOwner: "current", eligible: true },
+  { defaultOwner: "current", eligible: false },
+])(
+  "checks unattended Grok Build runs with default owner $defaultOwner and eligible rotation $eligible",
+  async ({ defaultOwner, eligible }) => {
+    const user = userEvent.setup();
+    ownerSettings = {
+      ...subscriptionFactory.onboarding,
+      subscriptionProvider: "cursor",
+      codexAssignmentMode: "round_robin",
+      codexAssignmentMemberIds: [eligible ? "current" : "former"],
+      codexDefaultOwnerId: defaultOwner,
+    };
+    render(
+      <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+        <Editor factory={{ onboarding: ownerSettings }} />
+      </CursorSubscriptionAccessContext.Provider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Add trigger" }));
+    await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
+    if (!defaultOwner) expect(screen.getByText(/default owner.*Grok Build/i)).toBeVisible();
+    else if (eligible) expect(screen.queryByText(/Runs without a task are disabled/i)).not.toBeInTheDocument();
+    else expect(screen.getByText(/Round robin.*Grok Build/i)).toBeVisible();
+  },
+);
 
-it("saves and reopens a native Grok Build model without public action metadata", async () => {
+it.each([
+  { label: "Composer", model: "composer::native", variant: "effort-high" },
+  { label: "Auto", model: "auto-smart", variant: undefined },
+])("saves and reopens a native Grok Build model and selects $label", async ({ label, model, variant }) => {
   const user = userEvent.setup();
   const factory = { onboarding: { ...subscriptionFactory.onboarding, subscriptionProvider: "cursor" } };
   const view = render(
@@ -228,10 +240,33 @@ it("saves and reopens a native Grok Build model without public action metadata",
   );
   expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("Composer");
   await user.click(screen.getByTestId("field-model-hosted-model"));
-  await user.click(screen.getByRole("menuitem", { name: "Auto" }));
+  await user.click(screen.getByRole("menuitem", { name: label }));
   await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(automation?.settings?.agent?.model).toBe("auto-smart"));
-  expect(automation?.settings?.agent?.cursorVariant).toBeUndefined();
+  await waitFor(() => expect(updateAutomation).toHaveBeenCalledTimes(1));
+  expect(automation?.settings?.agent?.model).toBe(model);
+  expect(automation?.settings?.agent?.cursorVariant).toBe(variant);
+});
+
+it("saves command-only YAML with a thinking level in a Grok Build workspace", async () => {
+  automation = { settings: { agent: { component: "runnerCursor", credentialSource: "subscription" } } };
+  const source = [
+    "apiVersion: v2",
+    "kind: Automation",
+    "name: Check",
+    "agent: {thinking_level: high}",
+    "triggers: [{uses: manual}]",
+    "steps: [{name: Check, bash: make lint}]",
+  ].join("\n");
+  const save = vi.fn();
+  render(
+    <AutomationModalProviders>
+      <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+        <SourceEditor source={source} save={save} automationId="saved" />
+      </CursorSubscriptionAccessContext.Provider>
+    </AutomationModalProviders>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(save).toHaveBeenCalled();
 });
 
 for (const delayedSubscription of [false, true]) {

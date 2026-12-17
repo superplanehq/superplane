@@ -1,5 +1,5 @@
 import { Check, Search, ChevronDown } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
@@ -40,11 +40,38 @@ function focusCursorModelSearch(event: Event) {
   input.focus({ preventScroll: true });
 }
 
+function cursorMenuStep(event: KeyboardEvent<HTMLDivElement>) {
+  return event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey) ? -1 : 1;
+}
+
+function navigateCursorMenu(event: KeyboardEvent<HTMLDivElement>) {
+  if (!(event.target instanceof HTMLElement) || event.target.closest('[role="menu"]') !== event.currentTarget) return;
+  const selector =
+    '[data-cursor-model-search], :is([role="menuitem"], [role="menuitemcheckbox"]):not([aria-disabled="true"])';
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(selector));
+  const search = event.currentTarget.querySelector("[data-cursor-model-search]");
+  const index = items.indexOf(event.target);
+  if (!search || index < 0 || !["ArrowDown", "ArrowUp", "Tab"].includes(event.key)) return;
+  const step = cursorMenuStep(event);
+  const next = items[index + step];
+  if (event.key !== "Tab" && event.target !== search && next !== search) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const wrap = event.key === "Tab" ? items.at(step === 1 ? 0 : -1) : undefined;
+  (next ?? wrap)?.focus();
+}
+
 export function CursorModelListDropdownContent({
   searchOnEntry = true,
   ...props
 }: React.ComponentProps<typeof DropdownMenuContent> & { searchOnEntry?: boolean }) {
-  return <DropdownMenuContent {...props} onEntryFocus={searchOnEntry ? focusCursorModelSearch : undefined} />;
+  return (
+    <DropdownMenuContent
+      {...props}
+      onEntryFocus={searchOnEntry ? focusCursorModelSearch : undefined}
+      onKeyDownCapture={searchOnEntry ? navigateCursorMenu : props.onKeyDownCapture}
+    />
+  );
 }
 
 export function CursorModelSelect({
@@ -209,6 +236,7 @@ export function CursorModelMenu({ picker, layout = "submenu", inheritsStageDefau
           <DropdownMenuPortal>
             <DropdownMenuSubContent
               onEntryFocus={focusCursorModelSearch}
+              onKeyDownCapture={navigateCursorMenu}
               className="flex max-h-[min(26rem,var(--radix-dropdown-menu-content-available-height))] w-60 max-w-[calc(100vw-1rem)] flex-col rounded-xl"
             >
               {list}
@@ -222,7 +250,6 @@ export function CursorModelMenu({ picker, layout = "submenu", inheritsStageDefau
 
 function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
   const [query, setQuery] = useState("");
-  const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const needle = query.trim().toLowerCase();
   const matches = picker.options.filter(({ value, label, suffix }) =>
@@ -233,7 +260,6 @@ function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
       <div className="flex items-center gap-2 border-b px-2 py-1 text-muted-foreground">
         <Search className="size-3.5 shrink-0" aria-hidden />
         <Input
-          ref={search}
           data-cursor-model-search
           aria-label="Search models"
           placeholder="Search models"
@@ -243,20 +269,9 @@ function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
           onKeyDown={(event) => {
             if (event.key === "Escape") return;
             event.stopPropagation();
-            const first = results.current?.querySelector<HTMLElement>('[role="menuitem"]');
-            if (["ArrowDown", "ArrowUp", "Tab"].includes(event.key)) {
-              event.preventDefault();
-              const items = event.currentTarget
-                .closest('[role="menu"]')
-                ?.querySelectorAll<HTMLElement>(
-                  '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]',
-                );
-              const backwards = event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey);
-              (backwards ? items?.[items.length - 1] : (first ?? items?.[0]))?.focus();
-            }
             if (event.key === "Enter") {
               event.preventDefault();
-              first?.click();
+              results.current?.querySelector<HTMLElement>('[role="menuitem"]')?.click();
             }
           }}
         />
@@ -276,12 +291,6 @@ function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
                 <DropdownMenuItem
                   key={value}
                   className={itemClass}
-                  onKeyDown={(event) => {
-                    const first = results.current?.querySelector('[role="menuitem"]');
-                    if (event.key !== "Tab" && (event.key !== "ArrowUp" || event.currentTarget !== first)) return;
-                    event.preventDefault();
-                    search.current?.focus();
-                  }}
                   onSelect={(event) => {
                     if (layout === "submenu") event.preventDefault();
                     if (picker.id === value && !picker.variant.unavailable) {

@@ -327,7 +327,7 @@ export function cursorSourceCases(
           data: { catalogStatus: "ready", models: [{ model: { id: "composer" } }] },
         } as never);
         act(() => client.setQueryData(["cursor-connection", "org-1", "me"], { status: "ready", available: true }));
-        await waitFor(() => expect(organizationsListSelectableLlmModels).toHaveBeenCalled());
+        await screen.findByText("Waiting for Grok Build sign-in to finish…");
         expect(screen.getByRole("heading", { name: "Connect Grok Build" })).toBeVisible();
         vi.mocked(meCancelCursorConnection).mockRejectedValueOnce(new TypeError("Connection lost"));
         setCursorEnabled(false);

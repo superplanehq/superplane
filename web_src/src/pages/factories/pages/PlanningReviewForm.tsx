@@ -187,7 +187,7 @@ function AgentPanel({
   const setConfigurationField = (name: string, value: unknown, clearCursorVariant = false) => {
     const current = componentRef.current;
     const configuration = { ...current.configuration, [name]: value };
-    if (clearCursorVariant) delete configuration.cursorVariant;
+    if (clearCursorVariant && (current.configuration[name] || undefined) !== value) delete configuration.cursorVariant;
     const next = { ...current, configuration };
     componentRef.current = next;
     onChange(next);
