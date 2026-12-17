@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { allowsStartingCredits, isStartingCreditScreen } from "./firstRunScreens";
-import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { showErrorToast } from "@/lib/toast";
 import { useOnboardingCardStep, type OnboardingCardStep } from "./useOnboardingCardStep";
 import type { FirstRunScreen, OnboardingPageModel } from "./useFirstRunSetupFlow";
 
 export function useOnboardingModelTransition(
-  model: Pick<OnboardingPageModel, "saving" | "finish" | "saveAgent">,
+  model: Pick<OnboardingPageModel, "saving" | "finish" | "saveAgent" | "modelAccess">,
   navigation: { screen: FirstRunScreen; goToScreen: (next: FirstRunScreen) => void },
   organizationId: string,
   initialWorkspace = false,
 ) {
-  const access = useBYOKAccess(organizationId);
+  const access = model.modelAccess;
   const cardStep = useOnboardingCardStep(organizationId);
   const [ticketsSaved, setTicketsSaved] = useState(false);
   const [pending, setPending] = useState(false);
@@ -61,16 +60,17 @@ export function useOnboardingModelTransition(
     hasStartingCreditStep,
     openAgentOrContinue,
   ]);
-  const agentOffered = access.allowed;
-  const screen = screenWithOnboardingAccess(navigation.screen, cardStep, agentOffered, hasStartingCreditStep);
+  const agentOffered = access.showConnectAgent;
+  const screen = screenWithOnboardingAccess(navigation.screen, cardStep, access, hasStartingCreditStep);
+  const retryingBillingFromAgent = navigation.screen === "agent" && cardStep.failed;
   useEffect(() => {
     if (screen !== "card" && screen !== "credit-card") return;
     // A legacy card link can show the credit offer after payment setup is complete.
     if (cardStep.ready && (!hasStartingCreditStep || cardStep.required)) setCardStepShown(true);
   }, [screen, cardStep.ready, cardStep.required, hasStartingCreditStep]);
   useEffect(() => {
-    if (access.ready && screen !== navigation.screen) navigation.goToScreen(screen);
-  }, [access.ready, screen, navigation]);
+    if (!retryingBillingFromAgent && screen !== navigation.screen) navigation.goToScreen(screen);
+  }, [retryingBillingFromAgent, screen, navigation]);
   return {
     screen,
     pending: pending || (["agent", "complete"].includes(navigation.screen) && !cardStep.ready && !cardStep.failed),
@@ -98,24 +98,24 @@ export function useOnboardingModelTransition(
 function screenWithOnboardingAccess(
   screen: FirstRunScreen,
   cardStep: OnboardingCardStep,
-  agentOffered: boolean,
+  access: OnboardingPageModel["modelAccess"],
   hasStartingCreditStep: boolean,
 ): FirstRunScreen {
   if (isStartingCreditScreen(screen)) return cardStep.ready && !hasStartingCreditStep ? "host" : screen;
   if (screen === "card") return cardStep.ready && !cardStep.available ? "complete" : screen;
   if (screen !== "agent" && screen !== "complete") return screen;
-  return modelSetupScreen(screen, cardStep, agentOffered, hasStartingCreditStep);
+  return modelSetupScreen(screen, cardStep, access, hasStartingCreditStep);
 }
 
 function modelSetupScreen(
   screen: "agent" | "complete",
   cardStep: OnboardingCardStep,
-  agentOffered: boolean,
+  access: OnboardingPageModel["modelAccess"],
   hasStartingCreditStep: boolean,
 ): FirstRunScreen {
   if (cardStep.failed || cardStep.requiresAdmin) return "complete";
   if (cardStep.required && !hasStartingCreditStep) return "card";
   if (screen === "complete") return cardStep.required ? "credits" : "complete";
-  if (!agentOffered) return hasStartingCreditStep ? "credits" : "complete";
+  if (cardStep.ready && access.ready && !access.showConnectAgent) return hasStartingCreditStep ? "credits" : "complete";
   return screen;
 }

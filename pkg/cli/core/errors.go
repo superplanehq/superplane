@@ -15,6 +15,12 @@ const (
 	badRequestDetailSuffix = "BadRequest"
 )
 
+// ReportedError tells the CLI to exit without printing a second response.
+type ReportedError struct{ Err error }
+
+func (e *ReportedError) Error() string { return e.Err.Error() }
+func (e *ReportedError) Unwrap() error { return e.Err }
+
 var grpcCodePrefixes = map[codes.Code]string{
 	codes.InvalidArgument:  "invalid request",
 	codes.NotFound:         "not found",
@@ -29,6 +35,11 @@ var grpcCodePrefixes = map[codes.Code]string{
 func FormatCommandError(err error) error {
 	if err == nil {
 		return nil
+	}
+
+	var reported *ReportedError
+	if errors.As(err, &reported) {
+		return err
 	}
 
 	var apiErr *openapi_client.GenericOpenAPIError
