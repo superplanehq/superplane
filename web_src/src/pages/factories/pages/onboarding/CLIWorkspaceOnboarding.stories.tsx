@@ -161,6 +161,14 @@ export const BillingNeedsAdmin: Story = {
   },
 };
 
+export const BillingUnavailable: Story = {
+  parameters: {
+    msw: {
+      handlers: [...billingHandlers(() => ({ billingEnabled: false })), setupHandler(() => billingPending)],
+    },
+  },
+};
+
 export const Ready: Story = { parameters: { msw: { handlers: [setupHandler(() => ready)] } } };
 
 export const ConnectAgent: Story = {

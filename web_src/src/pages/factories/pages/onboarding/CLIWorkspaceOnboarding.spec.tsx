@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "bun:test";
@@ -25,7 +26,13 @@ const bitbucket = vi.hoisted(() => ({
   ],
   switchAccount: vi.fn(),
 }));
-const billing = vi.hoisted(() => ({ subscriptionStatus: undefined as string | undefined }));
+const billing = vi.hoisted(() => ({
+  subscriptionStatus: undefined as string | undefined,
+  configured: true,
+  canManage: true,
+  hasCard: true,
+  planCategory: "paid",
+}));
 vi.mock("@/hooks/useIntegrations", () => ({
   useConnectedIntegrations: () => ({
     data: ["other.ghe.com", "acme.ghe.com"].map((host) => ({
@@ -104,15 +111,16 @@ vi.mock("@/contexts/PermissionsProvider", () => ({
   PermissionsProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("@/contexts/usePermissions", () => ({
-  usePermissions: () => ({ canAct: () => true, isLoading: false }),
+  usePermissions: () => ({ canAct: () => billing.canManage, isLoading: false }),
 }));
 vi.mock("@/hooks/useOrganizationBilling", () => ({
   useOrganizationBilling: () => ({
     isSuccess: true,
     data: {
-      billingEnabled: true,
-      hasPaymentMethod: true,
-      planCategory: billing.subscriptionStatus ? "free" : "paid",
+      billingEnabled: billing.configured,
+      hasPaymentMethod: billing.hasCard,
+      requirePaymentMethod: true,
+      planCategory: billing.subscriptionStatus ? "free" : billing.planCategory,
       polarSubscriptionStatus: billing.subscriptionStatus,
       availablePlans: [{ key: "pay_as_you_go" }],
     },
@@ -122,7 +130,10 @@ vi.mock("@/hooks/useOrganizationBilling", () => ({
 vi.mock("@/contexts/useAccount", () => ({
   useAccount: () => ({ account: { email: "member@example.com" }, refreshAccount: async () => undefined }),
 }));
-vi.mock("./onboardingCardPlan", () => ({ resumeOnboardingPlan: async () => false }));
+vi.mock("./onboardingCardPlan", () => ({
+  createOnboardingCardSession: async () => ({ token: "test-session", origin: "https://sandbox.polar.sh" }),
+  resumeOnboardingPlan: async () => false,
+}));
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -133,7 +144,12 @@ afterEach(() => {
   github.switchAccount.mockClear();
   bitbucket.switchAccount.mockClear();
   billing.subscriptionStatus = undefined;
+  billing.configured = true;
+  billing.canManage = true;
+  billing.hasCard = true;
+  billing.planCategory = "paid";
   consumeIntegrationSetupReturn("engineering");
+  window.localStorage.clear();
   window.sessionStorage.clear();
   window.history.replaceState(null, "", "/");
 });
@@ -163,13 +179,16 @@ function start(state: Record<string, unknown>, search = "", firstError?: string)
       ...(calls.length === 1 ? state : { repository: body.repository ?? state.repository }),
     });
   }) as unknown as typeof fetch;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = () => (
-    <MemoryRouter initialEntries={[path + search]}>
-      <Routes>
-        <Route path="/cli/workspace-onboarding/:requestId" element={<CLIWorkspaceOnboarding />} />
-        <Route path="/engineering/organization/integrations/github/setup" element={<div>Enterprise setup</div>} />
-      </Routes>
-    </MemoryRouter>
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path + search]}>
+        <Routes>
+          <Route path="/cli/workspace-onboarding/:requestId" element={<CLIWorkspaceOnboarding />} />
+          <Route path="/engineering/organization/integrations/github/setup" element={<div>Enterprise setup</div>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
   );
   const { rerender } = render(page());
   return { calls, refresh: () => rerender(page()) };
@@ -271,6 +290,34 @@ it("rechecks billing after checkout without asking for a repository", async () =
   await screen.findByTestId("cli-setup-ready");
   expect(calls).toHaveLength(2);
   expect(screen.queryByTestId("cli-connect-github")).toBeNull();
+});
+
+it("shows starting credits before opening the card form for a new Pay-as-you-go organization", async () => {
+  billing.hasCard = false;
+  billing.planCategory = "none";
+  start({ repository: "acme/api", billing_required: true });
+
+  expect(await screen.findByRole("complementary", { name: "Credit balance preview" })).toBeVisible();
+  expect(screen.queryByTitle("Secure card setup")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Continue to card setup" }));
+  expect(await screen.findByTitle("Secure card setup")).toBeInTheDocument();
+  expect(screen.getByRole("complementary", { name: "Credit balance preview" })).toBeVisible();
+});
+
+it.each([
+  { obstacle: "a member needs an admin", configured: true, canManage: false, heading: "Billing setup required" },
+  { obstacle: "billing is unconfigured", configured: false, canManage: true, heading: "Billing setup is unavailable" },
+])("lets setup continue after billing is resolved when $obstacle", async ({ configured, canManage, heading }) => {
+  billing.configured = configured;
+  billing.canManage = canManage;
+  billing.hasCard = false;
+  const { calls } = start({ repository: "acme/api", billing_required: true });
+
+  await screen.findByRole("heading", { name: heading });
+  expect(screen.queryByTitle("Secure card setup")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Check billing" }));
+  await screen.findByTestId("cli-setup-ready");
+  expect(calls).toEqual([{}, { continue_in_terminal: true }]);
 });
 
 it.each(["subscription", "key"])("checks the %s connection before it returns to the terminal", async (kind) => {

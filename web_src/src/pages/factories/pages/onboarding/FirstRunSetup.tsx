@@ -231,13 +231,15 @@ export function FirstRunSetup({ model }: { model: OnboardingPageModel }) {
 
   if (creditDecision.show(flow.screen, isInitialWorkspace(factory), flow.cardStep)) {
     return (
-      <FirstRunStartingCreditHost
-        organizationId={organizationId}
-        flow={flow}
-        onChoose={creditDecision.accept}
-        resumeCard={flow.screen === "card" && creditDecision.resumeCard}
-        chrome={chromeFor("credits")}
-      />
+      <main>
+        <FirstRunStartingCreditHost
+          organizationId={organizationId}
+          flow={flow}
+          onChoose={creditDecision.accept}
+          resumeCard={flow.screen === "card" && creditDecision.resumeCard}
+          chrome={chromeFor("credits")}
+        />
+      </main>
     );
   }
 

@@ -6,20 +6,18 @@ import { linkedAccountConnectHref } from "@/lib/accountSettings";
 import { startPublicGitHubAppCreate } from "@/lib/githubAppManifest";
 import { cliWorkspaceSetupReturnPath } from "@/lib/integrationSetupReturn";
 import { useConsumeIntegrationSetupReturnOnArrival } from "@/hooks/useConsumeIntegrationSetupReturnOnArrival";
-import { organizationSettingsSectionPath } from "../../lib/factoryPagePaths";
-import { FirstRunCardScreenHost } from "./FirstRunCardScreenHost";
 import { useOrganization } from "@/hooks/useOrganizationData";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { FirstRunHeading, FirstRunShell } from "./first-run/FirstRunShell";
 import { sphereFor, repositorySphereFor } from "./first-run/firstRunSphereFor";
 import { CLIGitHub } from "./CLIGitHub";
+import { CLISetupBilling } from "./CLISetupBilling";
 import { CLIConnectAgent } from "./CLIConnectAgent";
 import { CLIBitbucketAccess, CLIEnterpriseAccess } from "./CLIRepositoryProviders";
 import { FirstRunGitHubEnterpriseHostScreen } from "./first-run/FirstRunGitHubEnterpriseHostScreen";
 import { FirstRunHostScreen } from "./first-run/FirstRunHostScreen";
 import { FEATURE_GITHUB_ENTERPRISE, hasOrganizationEnterpriseFeature } from "@/lib/license";
 import { useGitHubInstallationChecks, useGitHubOnboarding } from "./useGitHubOnboarding";
-import { useOnboardingCardStep } from "./useOnboardingCardStep";
 
 type Setup = {
   status: "pending" | "ready" | "cancelled" | "expired";
@@ -164,7 +162,8 @@ function WorkspaceSetup({ id }: { id: string }) {
         <CLISetupResult status={setup.status} repository={setup.repository} />
       ) : screen === "billing" ? (
         <PermissionsProvider organizationId={setup.organization_id}>
-          <SetupBilling
+          <CLISetupBilling
+            requestId={id}
             organizationId={setup.organization_id}
             repository={setup.repository}
             busy={busy}
@@ -340,73 +339,6 @@ function CLISetupResult({ status, repository }: Pick<Setup, "status" | "reposito
       testId={"cli-setup-" + status}
       title={status === "expired" ? "Setup link expired" : "Setup cancelled"}
       message="Run superplane workspace init again to start a new setup."
-    />
-  );
-}
-
-function SetupBilling({
-  organizationId,
-  repository,
-  onBusyChange,
-  busy,
-  finish,
-}: {
-  organizationId: string;
-  repository?: string;
-  onBusyChange: (busy: boolean) => void;
-  busy: boolean;
-  finish: () => Promise<void>;
-}) {
-  const cardStep = useOnboardingCardStep(organizationId);
-  if (cardStep.ready && cardStep.available && cardStep.subscriptionNeedsRecovery) {
-    return (
-      <FirstRunShell
-        testId="cli-setup-billing-recovery"
-        visual="preview"
-        sphere={repositorySphereFor(repository)}
-        chrome={{ stepIndex: 1, stepCount: 2 }}
-      >
-        <FirstRunHeading headline="Fix your subscription">
-          <p>Open billing settings in a new tab. Fix your subscription, then return here to check billing.</p>
-        </FirstRunHeading>
-        <div className="mt-5 flex flex-wrap gap-3">
-          <Button asChild>
-            <a href={organizationSettingsSectionPath(organizationId, "billing")} target="_blank" rel="noopener">
-              Open billing settings
-            </a>
-          </Button>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={async () => {
-              await finish();
-              void cardStep.refetch();
-            }}
-          >
-            Check billing
-          </Button>
-        </div>
-      </FirstRunShell>
-    );
-  }
-  if (cardStep.ready && !cardStep.available)
-    return (
-      <FirstRunShell testId="cli-setup-admin" visual="preview" sphere={repositorySphereFor(repository)}>
-        <FirstRunHeading headline="Billing setup required">
-          <p>Ask an organization admin to complete billing. Then check again.</p>
-        </FirstRunHeading>
-        <Button disabled={busy} onClick={() => void finish()}>
-          Check billing
-        </Button>
-      </FirstRunShell>
-    );
-  return (
-    <FirstRunCardScreenHost
-      sphere={repositorySphereFor(repository)}
-      onBusyChange={onBusyChange}
-      organizationId={organizationId}
-      flow={{ busy, cardStep, finishSetup: finish }}
-      chrome={{ stepIndex: 1, stepCount: 2 }}
     />
   );
 }

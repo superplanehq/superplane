@@ -30,7 +30,7 @@ export type OnboardingCardStep = {
  * New organizations start on Pay-as-you-go. Organizations with an active
  * plan and a saved card can skip payment setup.
  */
-export function useOnboardingCardStep(organizationId: string): OnboardingCardStep {
+export function useOnboardingCardStep(organizationId: string): OnboardingCardStep & { billingConfigured: boolean } {
   const billing = useOrganizationBilling(organizationId);
   const { data: currentBilling = {} } = billing;
   const { canAct, isLoading: permissionsLoading } = usePermissions();
@@ -38,12 +38,14 @@ export function useOnboardingCardStep(organizationId: string): OnboardingCardSte
     (plan) => plan.key === "pay_as_you_go" && !plan.perSeat && !plan.subscriptionRequired,
   );
   const canManageBilling = !permissionsLoading && canAct("org", "update");
-  const available = Boolean(currentBilling.billingEnabled) && canManageBilling;
+  const billingConfigured = currentBilling.billingEnabled === true;
+  const available = billingConfigured && canManageBilling;
   const planActive = currentBilling.planCategory === "paid";
   const billingRequired = Boolean(onboardingBillingError(billing.data));
   return {
     ready: billing.isSuccess && !permissionsLoading,
     failed: billing.isError && !billing.isFetching,
+    billingConfigured,
     available,
     required: available && billingRequired,
     requiresAdmin: !permissionsLoading && billingRequired && !canManageBilling,
