@@ -1,0 +1,244 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { createElement, type ReactNode } from "react";
+
+import type { FactoriesWorkOrderSummary } from "@/api-client";
+import { BOARD_BACKLOG_STATES } from "@/pages/factories/lib/workOrderListPagination";
+
+const { factoriesListWorkOrders } = vi.hoisted(() => ({ factoriesListWorkOrders: vi.fn() }));
+vi.mock("@/api-client", () => ({ factoriesListWorkOrders }));
+
+import { factoryQueryKeys, useFactoryWorkOrdersPage } from "./useFactoryData";
+import { applyWorkOrderToListCaches, removeWorkOrderFromListCaches } from "./workOrderListCache";
+
+function page(orders: FactoriesWorkOrderSummary[], hasNextPage = false) {
+  return { data: { orders, hasNextPage } };
+}
+
+function deferredPage<T = ReturnType<typeof page>>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}
+
+function mountBoard() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = factoryQueryKeys.workOrdersPage("org", "factory", BOARD_BACKLOG_STATES);
+  const { result } = renderHook(() => useFactoryWorkOrdersPage("org", "factory", BOARD_BACKLOG_STATES, 2), {
+    wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
+  });
+  return { client, key, result, refresh: () => client.invalidateQueries({ queryKey: key }) };
+}
+
+describe("board pagination reconciliation", () => {
+  beforeEach(() => {
+    factoriesListWorkOrders.mockReset();
+  });
+
+  it.each(["repair", "superseded", "busy"])("bounds a superseded count repair: %s", async (scenario) => {
+    const first = { id: "first" };
+    const initial = { data: { orders: [first, { id: "second" }, { id: "third" }], hasNextPage: true, totalCount: 5 } };
+    const stale = deferredPage<typeof initial>();
+    const repair = deferredPage<typeof initial>();
+    const recount = deferredPage<typeof initial>();
+    const followUpCount = deferredPage<typeof initial>();
+    const lastAttempt = deferredPage<typeof initial>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(repair.promise)
+      .mockReturnValueOnce(recount.promise)
+      .mockReturnValueOnce(followUpCount.promise)
+      .mockReturnValueOnce(lastAttempt.promise);
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(5));
+    act(() => {
+      void refresh();
+      removeWorkOrderFromListCaches(client, "org", "factory", "unloaded");
+      stale.resolve(initial);
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", "second", { state: "STATE_OPEN" });
+      repair.resolve({ data: { ...initial.data, totalCount: 4 } });
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(4));
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", "third", { state: "STATE_OPEN" });
+      recount.resolve({ data: { ...initial.data, totalCount: 3 } });
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(5));
+    if (scenario === "superseded") {
+      await act(async () => {
+        lastAttempt.resolve({ data: { orders: [first], hasNextPage: false, totalCount: 1 } });
+        await refresh();
+        followUpCount.resolve({ data: { ...initial.data, totalCount: 2 } });
+      });
+      await waitFor(() => expect(result.current.totalCount).toBe(1));
+      expect(factoriesListWorkOrders).toHaveBeenCalledTimes(6);
+      return;
+    }
+    const unloaded = { id: "unloaded-move", state: "STATE_DRAFT" as const };
+    client.setQueryData(factoryQueryKeys.workOrderDetail("org", "factory", unloaded.id), unloaded);
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", unloaded.id, { ...unloaded, state: "STATE_OPEN" });
+      followUpCount.resolve({ data: { ...initial.data, totalCount: 2 } });
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(6));
+    await act(async () => {
+      const outsideBacklog = { state: "STATE_OPEN" as const };
+      removeWorkOrderFromListCaches(client, "org", "factory", "unrelated", {
+        order: outsideBacklog,
+        unknownMembershipKeys: [],
+      });
+      if (scenario === "busy") removeWorkOrderFromListCaches(client, "org", "factory", "another-unloaded");
+      lastAttempt.resolve({ data: { orders: [first], hasNextPage: true, totalCount: 1 } });
+    });
+    expect(factoriesListWorkOrders).toHaveBeenCalledTimes(6);
+    if (scenario === "busy") return;
+    await waitFor(() => expect(result.current.totalCount).toBe(1));
+    expect(result.current.orders).toEqual([first]);
+    expect(factoriesListWorkOrders.mock.calls.slice(4).map(([input]) => input.query.limit)).toEqual([1, 1]);
+  });
+
+  it("derives a complete count from replayed rows without a count-only request", async () => {
+    const first = { id: "first", state: "STATE_DRAFT" as const };
+    const remaining = { ...first, id: "remaining" };
+    const full = { data: { orders: [first, remaining], hasNextPage: false, totalCount: 2 } };
+    const stale = deferredPage<typeof full>();
+    factoriesListWorkOrders.mockResolvedValueOnce(full).mockReturnValueOnce(stale.promise).mockResolvedValue(full);
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(2));
+    await act(async () => {
+      const refreshing = refresh();
+      applyWorkOrderToListCaches(client, "org", "factory", first.id, { ...first, state: "STATE_OPEN" });
+      stale.resolve(full);
+      await refreshing;
+    });
+    await waitFor(() => expect(result.current.orders).toEqual([remaining]));
+    expect(result.current.totalCount).toBe(1);
+    expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2);
+  });
+
+  it("recounts a server total when a known unloaded task leaves during refresh", async () => {
+    const unloaded = { id: "unloaded", state: "STATE_DRAFT" as const };
+    const first = { data: { orders: [{ id: "first" }], hasNextPage: true, totalCount: 3 } };
+    const stale = deferredPage<typeof first>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce({ data: { ...first.data, totalCount: 2 } });
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(3));
+    client.setQueryData(factoryQueryKeys.workOrderDetail("org", "factory", unloaded.id), unloaded);
+    await act(async () => {
+      const refreshing = refresh();
+      applyWorkOrderToListCaches(client, "org", "factory", unloaded.id, { ...unloaded, state: "STATE_OPEN" });
+      stale.resolve(first);
+      await refreshing;
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(2));
+    expect(result.current.orders).toEqual(first.data.orders);
+  });
+
+  it.each([false, true])("bounds cursor recovery when live moves continue=%s", async (continueMoving) => {
+    const first = page([{ id: "first" }], true);
+    const stale = deferredPage();
+    const restart = deferredPage();
+    const followUp = deferredPage();
+    const followUpRestart = deferredPage();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(restart.promise)
+      .mockReturnValueOnce(followUp.promise)
+      .mockReturnValueOnce(followUpRestart.promise)
+      .mockRejectedValueOnce(new Error("Could not reload tasks"))
+      .mockResolvedValue(page([{ id: "remaining" }]));
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    act(() => {
+      void refresh();
+      applyWorkOrderToListCaches(client, "org", "factory", "first", { state: "STATE_OPEN" });
+      stale.resolve(first);
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", "replacement", { state: "STATE_OPEN" });
+      restart.resolve(page([{ id: "replacement" }], true));
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(4));
+    if (!continueMoving) {
+      act(() => followUp.resolve(page([{ id: "remaining" }])));
+      await waitFor(() => expect(result.current.orders).toEqual([{ id: "remaining" }]));
+      return;
+    }
+    const query = client
+      .getQueryCache()
+      .find({ queryKey: factoryQueryKeys.workOrdersPage("org", "factory", BOARD_BACKLOG_STATES) });
+    await act(async () => {
+      applyWorkOrderToListCaches(client, "org", "factory", "third", { state: "STATE_OPEN" });
+      followUp.resolve(page([{ id: "third" }], true));
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(5));
+    await act(async () => {
+      applyWorkOrderToListCaches(client, "org", "factory", "fourth", { state: "STATE_OPEN" });
+      followUpRestart.resolve(page([{ id: "fourth" }], true));
+      await query?.promise;
+    });
+    expect(factoriesListWorkOrders).toHaveBeenCalledTimes(5);
+    await waitFor(() => expect(result.current.canRetryFromStart).toBe(true));
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.isFetchNextPageError).toBe(true));
+    expect(result.current.canRetryFromStart).toBe(true);
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.orders).toEqual([{ id: "remaining" }]));
+    expect(factoriesListWorkOrders.mock.calls[5]?.[0].query.beforeId).toBeUndefined();
+    expect(result.current.canRetryFromStart).toBe(false);
+    expect(result.current.isFetchNextPageError).toBe(false);
+  });
+
+  it("does not restore an archived card when a delayed save arrives during Load more", async () => {
+    const task = { id: "task", state: "STATE_DRAFT" as const };
+    const tail = deferredPage();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(page([task, { id: "first" }], true))
+      .mockReturnValueOnce(tail.promise);
+    const { client, result } = mountBoard();
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    await act(async () => {
+      const loading = result.current.fetchNextPage();
+      removeWorkOrderFromListCaches(client, "org", "factory", task.id);
+      applyWorkOrderToListCaches(client, "org", "factory", task.id, task);
+      tail.resolve(page([{ id: "last" }]));
+      await loading;
+    });
+    await waitFor(() => expect(result.current.orders).toEqual([{ id: "first" }, { id: "last" }]));
+  });
+
+  it("keeps the live revision when a delayed save and a stale refresh both finish", async () => {
+    const newer = { id: "first", state: "STATE_DRAFT" as const, title: "Current", updatedAt: "2026-01-03T00:00:00Z" };
+    const refetch = deferredPage();
+    factoriesListWorkOrders.mockResolvedValueOnce(page([newer])).mockReturnValueOnce(refetch.promise);
+    const { client, key, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.orders).toEqual([newer]));
+    await act(async () => {
+      const refreshing = refresh();
+      applyWorkOrderToListCaches(client, "org", "factory", "first", {
+        ...newer,
+        title: "Delayed save",
+        updatedAt: "2026-01-02T00:00:00Z",
+      });
+      refetch.resolve(page([{ ...newer, title: "Old", updatedAt: "2026-01-01T00:00:00Z" }]));
+      await refreshing;
+    });
+    expect(client.getQueryData(key)).toMatchObject({ pages: [{ orders: [newer] }] });
+  });
+});
