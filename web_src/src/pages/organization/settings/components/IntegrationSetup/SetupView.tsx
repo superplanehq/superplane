@@ -20,12 +20,12 @@ export function SetupView({ setup }: SetupViewProps) {
   const discardDisabled = getDiscardDisabled(mutations) || actions.isRefreshingStep;
   const canDiscard = getCanDiscard(setup);
 
-  if (queries.isAvailableIntegrationsLoading && !queries.isResumeDescribePaused) {
-    return <SetupLoading />;
-  }
-
   if (route.setupIntegrationId && !state.createdIntegration) {
     return <ResumeSetupStatus route={route} queries={queries} />;
+  }
+
+  if (queries.isAvailableIntegrationsLoading) {
+    return <SetupLoading />;
   }
 
   const setupHeader = (

@@ -82,8 +82,14 @@ describe("PreCreateIntegrationSetup", () => {
     expect(screen.getByText("The next step asks which account owns the app.")).toBeInTheDocument();
   });
 
-  it("offers to retry a failed resume instead of offering to create an integration", async () => {
+  it("offers recovery for a failed resume while the catalog is still loading", async () => {
     const user = userEvent.setup();
+    let finishCatalog!: () => void;
+    integrationsListIntegrations.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishCatalog = () => resolve({ data: { integrations: [] } });
+      }),
+    );
     organizationsDescribeIntegration.mockRejectedValueOnce(new Error("Could not load integration"));
     organizationsDescribeIntegration.mockResolvedValue({
       data: {
@@ -96,8 +102,10 @@ describe("PreCreateIntegrationSetup", () => {
     renderIntegrationSetup("?integrationId=connection");
 
     expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Back to Integrations" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Retry" }));
+    await act(async () => finishCatalog());
     expect(await screen.findByRole("button", { name: "Finish" })).toBeEnabled();
   });
 
@@ -133,8 +141,6 @@ describe("PreCreateIntegrationSetup", () => {
     { change: "configuration array order", keepOwner: false },
     { change: "instructions", keepOwner: false },
     { change: "field definition", keepOwner: false },
-    { change: "overlapping refreshes", keepOwner: true },
-    { change: "superseded refresh", keepOwner: true },
   ])("reconciles drafts when refreshing changes the $change", async ({ change, keepOwner }) => {
     const user = userEvent.setup();
     const capabilities: NonNullable<NonNullable<OrganizationsIntegration["status"]>["capabilities"]> = [
@@ -189,7 +195,7 @@ describe("PreCreateIntegrationSetup", () => {
     const refresh = new Promise<ReturnType<typeof describe>>((resolve) => (finishRefresh = resolve));
     organizationsDescribeIntegration.mockResolvedValueOnce(describe()).mockReturnValueOnce(refresh);
     organizationsNextIntegrationSetupStep.mockResolvedValue(describe("next"));
-    const { queryClient } = renderIntegrationSetup("?integrationId=connection");
+    renderIntegrationSetup("?integrationId=connection");
 
     const owner = await screen.findByTestId("string-field-owner");
     await user.type(owner, "acme");
@@ -197,23 +203,15 @@ describe("PreCreateIntegrationSetup", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.type(owner, "-dev");
     const fresh = describe("fresh", change === "capability order" ? [...capabilities].reverse() : capabilities);
-    const hasConcurrentDescribe = change === "overlapping refreshes" || change === "superseded refresh";
-    if (hasConcurrentDescribe) {
-      queryClient.setQueryData(resumeKey, fresh.data.integration);
-      await waitFor(() => expect(screen.getByTestId("string-field-token")).toHaveValue(""));
-      await user.type(screen.getByTestId("string-field-token"), "new-token");
-    }
-    await act(async () => finishRefresh(change === "superseded refresh" ? describe("superseded") : fresh));
+    await act(async () => finishRefresh(fresh));
     const next = await screen.findByRole("button", { name: "Next" });
     expect(screen.getByTestId("string-field-owner")).toHaveValue(keepOwner ? "acme-dev" : "");
-    if (!hasConcurrentDescribe) {
-      expect(screen.getByTestId("string-field-token")).toHaveValue("");
-      await user.click(next);
-      expect(organizationsNextIntegrationSetupStep).not.toHaveBeenCalled();
+    expect(screen.getByTestId("string-field-token")).toHaveValue("");
+    await user.click(next);
+    expect(organizationsNextIntegrationSetupStep).not.toHaveBeenCalled();
 
-      if (!keepOwner) await user.type(screen.getByTestId("string-field-owner"), "other");
-      await user.type(screen.getByTestId("string-field-token"), "new-token");
-    }
+    if (!keepOwner) await user.type(screen.getByTestId("string-field-owner"), "other");
+    await user.type(screen.getByTestId("string-field-token"), "new-token");
     await user.click(next);
 
     expect(organizationsNextIntegrationSetupStep).toHaveBeenCalledWith(
@@ -223,6 +221,50 @@ describe("PreCreateIntegrationSetup", () => {
           inputs: { owner: keepOwner ? "acme-dev" : "other", ownerType: "organization", token: "new-token" },
         }),
       }),
+    );
+  });
+
+  it.each(["before", "after"])("uses the conflict refresh when an older describe returns %s it", async (order) => {
+    const user = userEvent.setup();
+    const describe = (revision: string) => ({
+      data: {
+        integration: {
+          metadata: { id: "connection" },
+          status: { setupState: { revision, currentStep: { type: "DONE", label: `Step ${revision}` } } },
+        },
+      },
+    });
+    let finishBackground!: (response: ReturnType<typeof describe>) => void;
+    let finishRecovery!: (response: ReturnType<typeof describe>) => void;
+    organizationsDescribeIntegration
+      .mockResolvedValueOnce(describe("A"))
+      .mockReturnValueOnce(new Promise((resolve) => (finishBackground = resolve)))
+      .mockReturnValueOnce(new Promise((resolve) => (finishRecovery = resolve)))
+      .mockResolvedValue(describe("D"));
+    organizationsNextIntegrationSetupStep
+      .mockRejectedValueOnce({ details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }] })
+      .mockResolvedValue(describe("D"));
+    const { queryClient } = renderIntegrationSetup("?integrationId=connection");
+    const finish = await screen.findByRole("button", { name: "Finish" });
+    const background = queryClient.refetchQueries({ queryKey: resumeKey, exact: true });
+    await user.click(finish);
+    await waitFor(() => expect(organizationsDescribeIntegration).toHaveBeenCalledTimes(3));
+
+    const completeBackground = () =>
+      act(async () => {
+        finishBackground(describe("B"));
+        await background;
+      });
+    if (order === "before") await completeBackground();
+    await act(async () => finishRecovery(describe("C")));
+    if (order === "after") await completeBackground();
+
+    expect(await screen.findByRole("heading", { name: "Step C" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Finish" }));
+    await waitFor(() =>
+      expect(organizationsNextIntegrationSetupStep).toHaveBeenLastCalledWith(
+        expect.objectContaining({ body: expect.objectContaining({ expectedStepRevision: "C" }) }),
+      ),
     );
   });
 

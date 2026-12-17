@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   integrationsListIntegrations,
   organizationsListIntegrations,
@@ -108,11 +108,12 @@ export const useConnectedIntegrations = (
   });
 };
 
-export async function fetchIntegration(organizationId: string, integrationId: string) {
+export async function fetchIntegration(organizationId: string, integrationId: string, signal: AbortSignal) {
   const response = await organizationsDescribeIntegration(
     withOrganizationHeader({
       organizationId,
       path: { id: organizationId, integrationId },
+      signal,
       throwOnError: true,
     }),
   );
@@ -122,7 +123,7 @@ export async function fetchIntegration(organizationId: string, integrationId: st
 export const useIntegration = (organizationId: string, integrationId: string) => {
   return useQuery({
     queryKey: integrationKeys.integration(organizationId, integrationId),
-    queryFn: () => fetchIntegration(organizationId, integrationId),
+    queryFn: ({ signal }) => fetchIntegration(organizationId, integrationId, signal),
     staleTime: 2 * 60 * 1000, // 2 minutes
     gcTime: 5 * 60 * 1000, // 5 minutes
     enabled: !!organizationId && !!integrationId,
@@ -268,6 +269,21 @@ export const useCreateIntegration = (organizationId: string, _source: Integratio
   });
 };
 
+async function publishSetupStep(
+  queryClient: QueryClient,
+  organizationId: string,
+  integration: OrganizationsIntegration | undefined,
+) {
+  const integrationId = integration?.metadata?.id;
+  if (integrationId) {
+    const queryKey = integrationKeys.integration(organizationId, integrationId);
+    await queryClient.cancelQueries({ queryKey, exact: true });
+    queryClient.setQueryData(queryKey, integration);
+  }
+
+  void queryClient.invalidateQueries({ queryKey: integrationKeys.connected(organizationId) });
+}
+
 export const useNextIntegrationSetupStep = (organizationId: string) => {
   const queryClient = useQueryClient();
 
@@ -291,17 +307,7 @@ export const useNextIntegrationSetupStep = (organizationId: string) => {
         }),
       );
     },
-    onSuccess: (response) => {
-      const integration = response.data?.integration;
-      const integrationId = integration?.metadata?.id;
-      queryClient.invalidateQueries({
-        queryKey: integrationKeys.connected(organizationId),
-      });
-
-      if (integrationId) {
-        queryClient.setQueryData(integrationKeys.integration(organizationId, integrationId), integration);
-      }
-    },
+    onSuccess: (response) => publishSetupStep(queryClient, organizationId, response.data?.integration),
   });
 };
 
@@ -318,18 +324,7 @@ export const usePreviousIntegrationSetupStep = (organizationId: string) => {
         }),
       );
     },
-    onSuccess: (response) => {
-      const integration = response.data?.integration;
-      const integrationId = integration?.metadata?.id;
-
-      queryClient.invalidateQueries({
-        queryKey: integrationKeys.connected(organizationId),
-      });
-
-      if (integrationId) {
-        queryClient.setQueryData(integrationKeys.integration(organizationId, integrationId), integration);
-      }
-    },
+    onSuccess: (response) => publishSetupStep(queryClient, organizationId, response.data?.integration),
   });
 };
 

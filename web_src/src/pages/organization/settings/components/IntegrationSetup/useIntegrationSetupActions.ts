@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { isCancelledError, useQueryClient } from "@tanstack/react-query";
 import type {
   IntegrationSetupMutations,
   IntegrationSetupProgress,
@@ -11,12 +11,8 @@ import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
 import { showErrorToast, showInfoToast } from "@/lib/toast";
 import { fetchIntegration, integrationKeys } from "@/hooks/useIntegrations";
 import { getApiErrorReason } from "@/lib/errors";
-import { getGroupToggleState, getResumeDescribeStateKey } from "./lib";
-import type {
-  IntegrationSetupStepDefinition,
-  IntegrationSetupStepDefinitionType,
-  OrganizationsIntegration,
-} from "@/api-client";
+import { getGroupToggleState } from "./lib";
+import type { IntegrationSetupStepDefinition, IntegrationSetupStepDefinitionType } from "@/api-client";
 
 interface SetupActionsParams {
   organizationId: string;
@@ -174,6 +170,8 @@ function canSubmitStep(step: IntegrationSetupStepDefinition, selectedCapabilitie
   return true;
 }
 
+const missingSetupRevision = new Error("The setup step is unavailable. Reload the page and try again.");
+
 function useSubmitCurrentStepAction({
   organizationId,
   state,
@@ -196,27 +194,36 @@ function useSubmitCurrentStepAction({
     if (!isActive.current) return;
     setIsRefreshingStep(true);
     const queryKey = integrationKeys.integration(organizationId, integrationId);
-    const cachedBefore = queryClient.getQueryData<OrganizationsIntegration | null>(queryKey);
     try {
-      const integration = await fetchIntegration(organizationId, integrationId);
+      // Recovery must read again after any describe that started before the conflict.
+      await queryClient.cancelQueries({ queryKey, exact: true });
       if (!isActive.current) return;
-      const cachedAfter = queryClient.getQueryData<OrganizationsIntegration | null>(queryKey);
-      if (wasRefreshSuperseded(cachedBefore, cachedAfter, integration)) {
-        submitStepMutation.reset();
-        return;
-      }
-      if (!integration) throw new Error("Integration not found");
-      const { currentStep, revision } = integration.status?.setupState ?? {};
-      const stepType = currentStep?.type;
-      if (stepType && !revision) {
-        showErrorToast("The setup step is unavailable. Reload the page and try again.");
-        return;
-      }
+      const integration = await queryClient.fetchQuery({
+        queryKey,
+        staleTime: 0,
+        retry: false,
+        queryFn: async ({ signal }) => {
+          const described = await fetchIntegration(organizationId, integrationId, signal);
+          if (!described) throw new Error("Integration not found");
+          const setup = described.status?.setupState;
+          if (setup?.currentStep?.type && !setup.revision) throw missingSetupRevision;
+          return described;
+        },
+      });
+      if (!isActive.current) return;
       state.applyRefreshedIntegration(integration);
       submitStepMutation.reset();
-      if (stepType) showInfoToast("Review the current setup step before you continue.");
-    } catch {
-      if (isActive.current) showErrorToast("Could not load the current setup step. Try again.");
+      if (integration.status?.setupState?.currentStep?.type) {
+        showInfoToast("Review the current setup step before you continue.");
+      }
+    } catch (error) {
+      if (isActive.current && !isCancelledError(error)) {
+        showErrorToast(
+          error === missingSetupRevision
+            ? missingSetupRevision.message
+            : "Could not load the current setup step. Try again.",
+        );
+      }
     } finally {
       if (isActive.current) setIsRefreshingStep(false);
     }
@@ -246,16 +253,6 @@ function useSubmitCurrentStepAction({
     }
   };
   return { handleSubmitCurrentStep, isRefreshingStep };
-}
-
-function wasRefreshSuperseded(
-  before: OrganizationsIntegration | null | undefined,
-  after: OrganizationsIntegration | null | undefined,
-  refreshed: OrganizationsIntegration | null,
-) {
-  if (before === after) return false;
-  const latestKey = getResumeDescribeStateKey(after);
-  return latestKey !== getResumeDescribeStateKey(before) && latestKey !== getResumeDescribeStateKey(refreshed);
 }
 
 function useRevertCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {
