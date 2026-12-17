@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/licensing/licensingtest"
+	"github.com/superplanehq/superplane/pkg/networkpolicy"
 	"github.com/superplanehq/superplane/pkg/server"
 	"github.com/superplanehq/superplane/test/e2e/session"
 )
@@ -37,6 +38,11 @@ func NewTestContext(t *testing.M) *TestContext {
 func (s *TestContext) Start() {
 	os.Setenv("DB_NAME", "superplane_test")
 	os.Setenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq:5672/superplane_test")
+	// Tests seed their GitHub catalog. A local GitHub App must not replace these fixtures.
+	os.Setenv("START_VCS_PROVIDER_CATALOG_WORKER", "no")
+	// The webhook worker uses its own HTTP client and can outlive a test's GitHub stub.
+	blocked := networkpolicy.ResolveHTTPPolicyForSetting(false).BlockedHosts
+	os.Setenv("BLOCKED_HTTP_HOSTS", strings.Join(append(blocked, "api.github.com"), ","))
 	os.Setenv("START_PUBLIC_API", "yes")
 	os.Setenv("PUBLIC_API_BASE_PATH", "/api/v1")
 	os.Setenv("START_WEB_SERVER", "yes")
