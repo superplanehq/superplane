@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -135,12 +134,8 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 	}
 	response := &pb.ListFactoryOwnerEligibilityResponse{Subscription: provider != "", OwnershipChangeAllowed: true}
 	if provider == models.SubscriptionProviderCursor {
-		enabled, err := models.OrganizationHasExperimentalFeatures(db, orgID, features.FeatureCursor)
-		if err != nil {
+		if err := models.CheckCursorFeature(db, orgID); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to load owner eligibility")
-		}
-		if !enabled {
-			return nil, factoryErrorToStatus(models.ErrCursorFeatureDisabled, "failed to load owner eligibility")
 		}
 		if req.GetProspectiveSubscription() {
 			response.AffectedAutomations, err = cursorAffectedAutomations(db, factory)

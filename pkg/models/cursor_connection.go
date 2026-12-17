@@ -71,14 +71,19 @@ func RequireCursorAdmission(tx *gorm.DB, organizationID uuid.UUID) error {
 
 // CheckCursorFeature also supports read-only automation previews.
 func CheckCursorFeature(tx *gorm.DB, organizationID uuid.UUID) error {
-	organization, err := FindOrganizationByIDInTransaction(tx, organizationID.String())
+	enabled, err := CursorSubscriptionAvailable(tx, organizationID)
 	if err != nil {
 		return err
 	}
-	if !organization.HasExperimentalFeature(features.FeatureCursor) {
+	if !enabled {
 		return ErrCursorFeatureDisabled
 	}
 	return nil
+}
+
+// CursorSubscriptionAvailable allows access without opt-in when the installation has no hosted default.
+func CursorSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
+	return subscriptionAvailable(tx, organizationID, features.FeatureCursor)
 }
 
 // ActiveCursorMember locks account, organization, then membership to match

@@ -13,7 +13,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/me"
@@ -59,7 +58,7 @@ func (l *CursorLogins) Describe(ctx context.Context) (*pb.CursorConnection, erro
 			return err
 		}
 		var err error
-		enabled, err = models.OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureCursor)
+		enabled, err = models.CursorSubscriptionAvailable(tx, organizationID)
 		if err != nil {
 			return err
 		}
@@ -92,7 +91,7 @@ func (l *CursorLogins) cleanConnection(ctx context.Context, clean func(*models.C
 			return err
 		}
 		var err error
-		enabled, err = models.OrganizationHasExperimentalFeatures(tx, organizationID, features.FeatureCursor)
+		enabled, err = models.CursorSubscriptionAvailable(tx, organizationID)
 		if err != nil {
 			return err
 		}

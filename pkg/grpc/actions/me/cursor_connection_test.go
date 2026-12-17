@@ -149,6 +149,7 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	status, err := replica.Describe(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "ready", status.Status)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	status, err = replica.Describe(ctx)
 	require.NoError(t, err)
