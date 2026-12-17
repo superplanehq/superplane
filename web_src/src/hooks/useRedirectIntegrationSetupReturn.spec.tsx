@@ -7,6 +7,7 @@ import { useRedirectIntegrationSetupReturn } from "./useRedirectIntegrationSetup
 
 const ORGANIZATION_ID = "org-1";
 const SETUP_PATH = "/org-1/workspaces/APP/setup?step=vcs&pick=newest";
+const CLI_SETUP_PATH = "/cli/workspace-onboarding/89a01aa0-6884-4eaa-837b-34f8c6377b71";
 
 function SetupLanding() {
   const [searchParams] = useSearchParams();
@@ -34,6 +35,7 @@ function renderAt(path: string, routeOrganizationId = ORGANIZATION_ID) {
           />
           <Route path="/org-1/workspaces/APP/setup" element={<SetupLanding />} />
         </Route>
+        <Route path={CLI_SETUP_PATH} element={<div>CLI workspace setup</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -42,6 +44,16 @@ function renderAt(path: string, routeOrganizationId = ORGANIZATION_ID) {
 describe("useRedirectIntegrationSetupReturn", () => {
   afterEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  it("resumes the pending CLI setup after OpenRouter authorization", async () => {
+    rememberIntegrationSetupReturn(ORGANIZATION_ID, CLI_SETUP_PATH, "openrouter-1");
+
+    renderAt("/org-1/settings/integrations/openrouter-1");
+
+    expect(await screen.findByText("CLI workspace setup")).toBeInTheDocument();
+    expect(peekIntegrationSetupReturn(ORGANIZATION_ID)).toBeNull();
   });
 
   it("returns a GitHub provider callback to workspace setup before settings can redirect", async () => {

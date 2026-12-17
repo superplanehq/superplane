@@ -267,11 +267,11 @@ describe("useOnboardingSetupState", () => {
     expect(result.current.issuesChoice).toBe("vcs");
   });
 
-  it("marks the agent step ready when remaining credit is greater than zero", () => {
+  it("marks the agent step ready when the server offers hosted models", () => {
     const { result } = renderHook(() =>
       useOnboardingSetupState("Payments", {
         connected: new Set<IntegrationId>(),
-        remainingCreditCents: 5000,
+        hostedAvailable: true,
         simulateDiscovery: false,
       }),
     );
@@ -279,11 +279,10 @@ describe("useOnboardingSetupState", () => {
     expect(result.current.agentReady).toBe(true);
   });
 
-  it("marks the agent step ready when OpenAI is connected and credit is empty", () => {
+  it("marks the agent step ready when OpenAI is connected without hosted models", () => {
     const { result } = renderHook(() =>
       useOnboardingSetupState("Payments", {
         connected: new Set<IntegrationId>(["openai"]),
-        remainingCreditCents: 0,
         simulateDiscovery: false,
       }),
     );
@@ -296,7 +295,6 @@ describe("useOnboardingSetupState", () => {
     const { result } = renderHook(() =>
       useOnboardingSetupState("Payments", {
         connected,
-        remainingCreditCents: 0,
         simulateDiscovery: false,
       }),
     );
@@ -310,12 +308,11 @@ describe("useOnboardingSetupState", () => {
     expect(result.current.canFinish).toBe(true);
   });
 
-  it("lets setup finish when Anthropic is connected or remaining credit is greater than zero", () => {
+  it("lets setup finish when Anthropic is connected", () => {
     const connected = new Set<IntegrationId>(["github", "claude"]);
     const { result } = renderHook(() =>
       useOnboardingSetupState("Payments", {
         connected,
-        remainingCreditCents: 0,
         simulateDiscovery: false,
       }),
     );
