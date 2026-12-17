@@ -385,7 +385,7 @@ function useSidebarCursorUsage(organizationId: string) {
     if (!scope || currentAttempt?.loading) return;
     const started = { scope, loading: true };
     setAttempt(started);
-    const notice = cursorRefreshNotice(await usage.refetch());
+    const notice = cursorRefreshNotice(await usage.refetch({ cancelRefetch: false }));
     setAttempt((current) => (current === started ? { scope, loading: false, notice } : current));
   };
   if (!connection) return undefined;

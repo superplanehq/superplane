@@ -257,6 +257,25 @@ describe("Grok Build usage", () => {
     expect(readLivePlan).toHaveBeenCalledTimes(1);
   });
 
+  it("joins the account card's refresh when a previous response had no plan usage", async () => {
+    saved = false;
+    const accountResponse = deferredResponse();
+    readLivePlan.mockResolvedValueOnce(Response.json({})).mockReturnValue(accountResponse.promise);
+    renderUsage({ status: "ready" });
+    await screen.findByText("Plan usage unavailable.");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
+    await waitFor(() => expect(readLivePlan).toHaveBeenCalledTimes(2));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Grok Build usage" }));
+    const panel = within(screen.getByRole("dialog", { name: "Usage" }));
+    await userEvent.click(panel.getByRole("button", { name: "Refresh usage" }));
+    expect(await panel.findByText("Refreshing usage…")).toBeVisible();
+    expect(readLivePlan).toHaveBeenCalledTimes(2);
+
+    accountResponse.resolve(Response.json({}));
+    expect(await panel.findByText(/did not return plan usage/i)).toBeVisible();
+  });
+
   it.each([
     [503, /could not refresh usage/i],
     [200, /did not return plan usage/i],
