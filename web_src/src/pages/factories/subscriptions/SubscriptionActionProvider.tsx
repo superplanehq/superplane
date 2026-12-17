@@ -11,9 +11,15 @@ import {
 import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { SubscriptionConnectionSetupDialog } from "./SubscriptionConnectionSetupDialog";
 import { MODEL_SOURCE_UNAVAILABLE, subscriptionAgent, type SubscriptionProvider } from "@/lib/subscriptionAssignment";
+import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
 import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
-import { ClaudeSubscriptionAccessContext, SubscriptionActionContext } from "./subscriptionActionContext";
+import {
+  ClaudeSubscriptionAccessContext,
+  CursorSubscriptionAccessContext,
+  SubscriptionActionContext,
+  type SubscriptionAccess,
+} from "./subscriptionActionContext";
 
 type PendingConnection = {
   organizationId: string;
@@ -25,6 +31,7 @@ type PendingConnection = {
 
 export function SubscriptionActionProvider({ children }: { children: ReactNode }) {
   const layout = useOptionalFactoriesLayout();
+  const cursor = useCursorSubscriptionAccess(layout?.organizationId);
   const access = useClaudeSubscriptionAccess(layout?.organizationId);
   const [pending, setPending] = useState<PendingConnection | null>(null);
   const pendingRef = useRef(pending);
@@ -54,37 +61,41 @@ export function SubscriptionActionProvider({ children }: { children: ReactNode }
   }, []);
   useEffect(() => () => pendingRef.current?.resolve(undefined), []);
 
-  const blocked = pending?.provider === "claude" && access.enabled !== true;
+  const accessByProvider = { claude: access, cursor, codex: undefined };
+  const requiredAccess = pending ? accessByProvider[pending.provider] : undefined;
+  const blocked = requiredAccess && requiredAccess.enabled !== true;
   return (
     <ClaudeSubscriptionAccessContext.Provider value={access}>
-      <SubscriptionActionContext.Provider value={requestConnection}>
-        {children}
-        <Dialog
-          open={blocked || pending?.stage === "prompt"}
-          onOpenChange={(open) => {
-            if (!open) finish(false);
-          }}
-        >
-          <SubscriptionPrompt
-            provider={pending?.provider ?? "codex"}
-            accessBlock={blocked ? access : undefined}
-            onCancel={() => finish(false)}
-            onConnect={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
-          />
-        </Dialog>
-        {pending && !blocked ? (
-          <SubscriptionConnectionSetupDialog
-            provider={pending.provider}
-            organizationId={pending.organizationId}
-            factoryId={pending.factoryId}
-            open={pending.stage === "setup"}
+      <CursorSubscriptionAccessContext.Provider value={cursor}>
+        <SubscriptionActionContext.Provider value={requestConnection}>
+          {children}
+          <Dialog
+            open={blocked || pending?.stage === "prompt"}
             onOpenChange={(open) => {
               if (!open) finish(false);
             }}
-            onConnected={() => finish(true)}
-          />
-        ) : null}
-      </SubscriptionActionContext.Provider>
+          >
+            <SubscriptionPrompt
+              provider={pending?.provider ?? "codex"}
+              accessBlock={blocked ? requiredAccess : undefined}
+              onCancel={() => finish(false)}
+              onConnect={() => setPending((current) => (current ? { ...current, stage: "setup" } : null))}
+            />
+          </Dialog>
+          {pending && !blocked ? (
+            <SubscriptionConnectionSetupDialog
+              provider={pending.provider}
+              organizationId={pending.organizationId}
+              factoryId={pending.factoryId}
+              open={pending.stage === "setup"}
+              onOpenChange={(open) => {
+                if (!open) finish(false);
+              }}
+              onConnected={() => finish(true)}
+            />
+          ) : null}
+        </SubscriptionActionContext.Provider>
+      </CursorSubscriptionAccessContext.Provider>
     </ClaudeSubscriptionAccessContext.Provider>
   );
 }
@@ -96,7 +107,7 @@ function SubscriptionPrompt({
   onConnect,
 }: {
   provider: SubscriptionProvider;
-  accessBlock?: ReturnType<typeof useClaudeSubscriptionAccess>;
+  accessBlock?: SubscriptionAccess;
   onCancel: () => void;
   onConnect: () => void;
 }) {
@@ -106,9 +117,9 @@ function SubscriptionPrompt({
   const retry = accessBlock?.retry;
   return (
     <DialogContent className="sm:max-w-md">
-      <IntegrationIcon integrationName={provider === "claude" ? "claude" : "openai"} className="size-9" size={36} />
+      <IntegrationIcon integrationName={provider === "codex" ? "openai" : provider} className="size-9" size={36} />
       <DialogHeader>
-        <DialogTitle>{accessBlock ? "Claude subscription access" : `Connect ${name} to continue`}</DialogTitle>
+        <DialogTitle>{accessBlock ? `${name} subscription access` : `Connect ${name} to continue`}</DialogTitle>
         <DialogDescription>
           {accessMessage ??
             `This workspace uses ${name} subscriptions. Connect your ${name} account to take ownership of this task.`}

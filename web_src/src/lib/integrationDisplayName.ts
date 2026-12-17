@@ -9,7 +9,7 @@ const INTEGRATION_TYPE_DISPLAY_NAMES: Record<string, string> = {
   openrouter: "OpenRouter",
   claude: "Claude",
   logfire: "Logfire",
-  cursor: "Cursor",
+  cursor: "Grok Build",
   pagerduty: "PagerDuty",
   slack: "Slack",
   digitalocean: "DigitalOcean",
