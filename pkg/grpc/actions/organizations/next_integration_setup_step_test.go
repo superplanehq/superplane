@@ -17,7 +17,9 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func Test__NextIntegrationSetupStep(t *testing.T) {
@@ -104,10 +106,15 @@ func Test__NextIntegrationSetupStep(t *testing.T) {
 		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, submittedRevision, nil, nil)
 		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err), "retry must not confirm the Done step")
 		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, "", nil, nil)
-		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err), "a retry without a revision must not confirm the Done step")
+		missingRevision := status.Convert(err)
+		require.Equal(t, codes.FailedPrecondition, missingRevision.Code(), "a retry without a revision must not confirm the Done step")
+		require.Contains(t, missingRevision.Message(), "Reload the app or upgrade your API client")
+		require.Len(t, missingRevision.Details(), 1)
+		require.IsType(t, &errdetails.ErrorInfo{}, missingRevision.Details()[0])
+		require.Equal(t, "SETUP_STEP_REVISION_REQUIRED", missingRevision.Details()[0].(*errdetails.ErrorInfo).GetReason())
 		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, afterTwo.Integration.Status.SetupState.Revision, nil, nil)
 		require.NoError(t, err)
-		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, "", nil, nil)
+		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, afterTwo.Integration.Status.SetupState.Revision, nil, nil)
 		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err), "there is no step left to submit")
 		stored, err := models.FindIntegration(r.Organization.ID, uuid.MustParse(id))
 		require.NoError(t, err)

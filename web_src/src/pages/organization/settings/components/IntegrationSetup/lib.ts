@@ -82,11 +82,41 @@ export function canRevertSetupStep(integration: OrganizationsIntegration | null)
   return previousSteps.length > 0;
 }
 
-export function isSameInputStep(
-  current: IntegrationSetupStepDefinition | null,
-  refreshed: IntegrationSetupStepDefinition | null | undefined,
-): boolean {
-  return current?.type === "INPUTS" && refreshed?.type === "INPUTS" && current.name === refreshed.name;
+function inputStepContext(integration: OrganizationsIntegration) {
+  return JSON.stringify({
+    step: integration.status?.setupState?.currentStep,
+    previousSteps: integration.status?.setupState?.previousSteps,
+    properties: integration.status?.properties,
+    capabilities: integration.status?.capabilities,
+    configuration: integration.spec?.configuration,
+  });
+}
+
+function containsSensitiveInput(field: ConfigurationField): boolean {
+  const { object, list } = field.typeOptions ?? {};
+  return Boolean(
+    field.sensitive ||
+      object?.schema?.some(containsSensitiveInput) ||
+      list?.itemDefinition?.schema?.some(containsSensitiveInput),
+  );
+}
+
+export function reconcileStepInputs(
+  values: Record<string, unknown>,
+  current: OrganizationsIntegration | null,
+  refreshed: OrganizationsIntegration,
+): Record<string, unknown> {
+  const setup = refreshed.status?.setupState;
+  if (!current || setup?.currentStep?.type !== "INPUTS" || inputStepContext(current) !== inputStepContext(refreshed)) {
+    return {};
+  }
+  if (current.status?.setupState?.revision === setup.revision) return values;
+
+  const retained = { ...values };
+  for (const field of setup.currentStep.inputs ?? []) {
+    if (field.name && containsSensitiveInput(field)) delete retained[field.name];
+  }
+  return retained;
 }
 
 /** Used for grouped capability checkbox UI and for clearing/selecting groups in sync. */
@@ -111,10 +141,10 @@ export function getGroupToggleState(capabilityNames: string[], selected: Readonl
   return "some";
 }
 
-/** Key that bumps when resumed describe timestamps or setup step advances. */
+/** Key that changes when a resumed integration or its setup revision changes. */
 export function getResumeDescribeStateKey(describe: OrganizationsIntegration): string {
-  const setupStepName = describe.status?.setupState?.currentStep?.name ?? "";
-  return `${describe.metadata?.updatedAt ?? ""}:${setupStepName}`;
+  const { currentStep, revision } = describe.status?.setupState ?? {};
+  return JSON.stringify([describe.metadata?.updatedAt, currentStep?.name, revision]);
 }
 
 /**

@@ -42,6 +42,12 @@ func NextIntegrationSetupStep(
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(nil, "invalid integration ID")
 	}
+	if expectedRevision == "" {
+		return nil, grpcerrors.FailedPreconditionWithReason(
+			"A setup step revision is required. Reload the app or upgrade your API client.",
+			"SETUP_STEP_REVISION_REQUIRED",
+		)
+	}
 
 	db := database.DB(ctx)
 	snapshot, err := models.FindIntegrationInTransaction(db, org, integrationID)
@@ -56,7 +62,7 @@ func NextIntegrationSetupStep(
 	}
 
 	revision := snapshot.SetupStepRevision()
-	if revision == "" || revision != expectedRevision {
+	if revision != expectedRevision {
 		return nil, setupStepChanged()
 	}
 

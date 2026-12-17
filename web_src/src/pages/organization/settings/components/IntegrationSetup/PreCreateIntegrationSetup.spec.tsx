@@ -96,7 +96,11 @@ describe("PreCreateIntegrationSetup", () => {
     expect(await screen.findByRole("button", { name: "Finish" })).toBeEnabled();
   });
 
-  it("keeps edits made during a refresh of the same input step", async () => {
+  it.each([
+    { change: "revision", keepOwner: true },
+    { change: "instructions", keepOwner: false },
+    { change: "field definition", keepOwner: false },
+  ])("reconciles drafts when refreshing changes the $change", async ({ change, keepOwner }) => {
     const user = userEvent.setup();
     const describe = (revision?: string) => ({
       data: {
@@ -108,7 +112,16 @@ describe("PreCreateIntegrationSetup", () => {
               currentStep: {
                 name: "account",
                 type: "INPUTS",
-                inputs: [{ name: "owner", label: "Owner", type: "string" }],
+                instructions: revision && change === "instructions" ? "Use the new organization." : "Use Acme.",
+                inputs: [
+                  {
+                    name: "owner",
+                    label: "Owner",
+                    type: "string",
+                    required: Boolean(revision && change === "field definition"),
+                  },
+                  { name: "token", label: "Token", type: "string", sensitive: true, required: true },
+                ],
               },
             },
           },
@@ -123,14 +136,26 @@ describe("PreCreateIntegrationSetup", () => {
 
     const owner = await screen.findByTestId("string-field-owner");
     await user.type(owner, "acme");
+    await user.type(screen.getByTestId("string-field-token"), "old-token");
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.type(owner, "-dev");
     finishRefresh(describe("fresh"));
-    await user.click(await screen.findByRole("button", { name: "Next" }));
+    const next = await screen.findByRole("button", { name: "Next" });
+    expect(screen.getByTestId("string-field-token")).toHaveValue("");
+    expect(owner).toHaveValue(keepOwner ? "acme-dev" : "");
+    await user.click(next);
+    expect(organizationsNextIntegrationSetupStep).not.toHaveBeenCalled();
+
+    if (!keepOwner) await user.type(owner, "other");
+    await user.type(screen.getByTestId("string-field-token"), "new-token");
+    await user.click(next);
 
     expect(organizationsNextIntegrationSetupStep).toHaveBeenCalledWith(
       expect.objectContaining({
-        body: expect.objectContaining({ expectedStepRevision: "fresh", inputs: { owner: "acme-dev" } }),
+        body: expect.objectContaining({
+          expectedStepRevision: "fresh",
+          inputs: { owner: keepOwner ? "acme-dev" : "other", token: "new-token" },
+        }),
       }),
     );
   });

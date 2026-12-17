@@ -24,7 +24,7 @@ import {
   canRevertSetupStep,
   getCurrentSetupStep,
   getNextIntegrationName,
-  isSameInputStep,
+  reconcileStepInputs,
 } from "./lib";
 
 type IntegrationSetupRouteState = {
@@ -298,9 +298,7 @@ function useResumeIntegrationDescribe(
   useEffect(() => {
     applyResumeDescribeIfChanged(setupIntegrationId, resumeIntegrationDescribe, lastResumeDescribeKey, (describe) => {
       setters.setCreatedIntegration(describe);
-      if (!isSameInputStep(getCurrentSetupStep(createdIntegration), getCurrentSetupStep(describe))) {
-        setters.setStepInputs({});
-      }
+      setters.setStepInputs((values) => reconcileStepInputs(values, createdIntegration, describe));
       setters.hasEditedInstanceName.current = true;
       setters.setInstanceName(describe.metadata?.name || describe.metadata?.integrationName || "");
     });

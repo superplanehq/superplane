@@ -10,7 +10,7 @@ import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
 import { showErrorToast, showInfoToast } from "@/lib/toast";
 import { fetchIntegration } from "@/hooks/useIntegrations";
 import { getApiErrorReason } from "@/lib/errors";
-import { getGroupToggleState, isSameInputStep } from "./lib";
+import { getGroupToggleState, reconcileStepInputs } from "./lib";
 import type { IntegrationSetupStepDefinition, IntegrationSetupStepDefinitionType } from "@/api-client";
 
 interface SetupActionsParams {
@@ -212,7 +212,7 @@ function useSubmitCurrentStepAction({
         return;
       }
       state.setCreatedIntegration(integration);
-      if (!isSameInputStep(progress.currentStep, currentStep)) state.setStepInputs({});
+      state.setStepInputs((values) => reconcileStepInputs(values, state.createdIntegration, integration));
       submitStepMutation.reset();
       if (stepType) showInfoToast("Review the current setup step before you continue.");
     } catch {
