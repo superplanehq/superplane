@@ -24,6 +24,7 @@ type RunnerTaskContext struct {
 	snapshotID     string
 	snapshot       *core.RunnerTask
 	snapshotError  error
+	cursor         *CursorSubscriptionContext
 }
 
 func NewRunnerTaskContext(
@@ -50,6 +51,14 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 	if err := json.Unmarshal(payload, &spec); err != nil {
 		return fmt.Errorf("runner task payload must be valid JSON: %w", err)
 	}
+	if spec.CursorSubscription != (c.cursor != nil) || (spec.CursorSubscription && (spec.ExecutionMode != "host" || spec.DockerImage != "" || spec.ClaudeSubscription)) {
+		return models.ErrCursorRunIneligible
+	}
+	for _, entry := range spec.Environment {
+		if entry.Name == "SUPERPLANE_CURSOR_CREDENTIAL_SOCKET" || entry.Name == runnerapi.CursorSubscriptionProxyEnvironment {
+			return models.ErrCursorRunIneligible
+		}
+	}
 	if _, err := spec.LogSecrets(); err != nil {
 		return err
 	}
@@ -66,6 +75,14 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 		}
 		if err := fleet.RequireAdmission(tx); err != nil {
 			return err
+		}
+		if c.cursor != nil {
+			if err := fleet.RequireCursorSupport(); err != nil {
+				return err
+			}
+			if err := c.cursor.Reserve(tx, id, fleet.RunnerVersion); err != nil {
+				return err
+			}
 		}
 		if err := fleet.RequireComputeCredit(tx, c.organizationID); err != nil {
 			return err

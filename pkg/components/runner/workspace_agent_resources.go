@@ -87,6 +87,15 @@ func AttachWorkspaceAgentResources(
 	environment []TaskEnvironmentVariable,
 	files []TaskFile,
 ) ([]TaskEnvironmentVariable, []TaskFile) {
+	return attachWorkspaceAgentResources(ctx, environment, files, true)
+}
+
+// AttachWorkspaceCheckoutResources adds checkout files without sending workspace MCP credentials.
+func AttachWorkspaceCheckoutResources(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, files []TaskFile) ([]TaskEnvironmentVariable, []TaskFile) {
+	return attachWorkspaceAgentResources(ctx, environment, files, false)
+}
+
+func attachWorkspaceAgentResources(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, files []TaskFile, includeMCP bool) ([]TaskEnvironmentVariable, []TaskFile) {
 	logger := workspaceAgentResourcesLogger(ctx)
 	orgID, err := uuid.Parse(strings.TrimSpace(ctx.OrganizationID))
 	if err != nil {
@@ -120,11 +129,6 @@ func AttachWorkspaceAgentResources(
 		skillsEnabled = false
 	}
 
-	mcpServers, err := factory.ListEnabledMCPServers(db)
-	if err != nil {
-		logger.WithError(err).Warn("skip workspace MCP: list failed")
-		mcpServers = nil
-	}
 	var skills []models.FactoryAgentResource
 	if skillsEnabled {
 		skills, err = factory.ListEnabledSkills(db)
@@ -141,9 +145,6 @@ func AttachWorkspaceAgentResources(
 	}
 
 	disabled := disabledAgentResourceIDs(ctx.Configuration)
-	disabledTools := disabledAgentResourceTools(ctx.Configuration)
-	enabledTools := enabledAgentResourceTools(ctx.Configuration)
-	mcpServers = rejectDisabledAgentResources(mcpServers, disabled)
 	skills = rejectDisabledAgentResources(skills, disabled)
 	contextRepos = rejectDisabledAgentResources(contextRepos, disabled)
 	setupCommands = rejectDisabledSetupCommands(db, factory, setupCommands, disabled)
@@ -152,7 +153,16 @@ func AttachWorkspaceAgentResources(
 	}
 
 	var mcpNames []string
-	environment, files, mcpNames = attachWorkspaceMCPServers(ctx, db, mcpServers, disabledTools, enabledTools, environment, files)
+	if includeMCP {
+		mcpServers, err := factory.ListEnabledMCPServers(db)
+		if err != nil {
+			logger.WithError(err).Warn("skip workspace MCP: list failed")
+		} else {
+			mcpServers = rejectDisabledAgentResources(mcpServers, disabled)
+			environment, files, mcpNames = attachWorkspaceMCPServers(ctx, db, mcpServers,
+				disabledAgentResourceTools(ctx.Configuration), enabledAgentResourceTools(ctx.Configuration), environment, files)
+		}
+	}
 	files = appendWorkspaceSkillFiles(skills, files)
 	files = appendWorkspaceSetupFiles(setupCommands, files)
 	files = appendWorkspaceContextFiles(db, factory, contextRepos, files)
