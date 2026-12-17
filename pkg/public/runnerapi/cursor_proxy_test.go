@@ -190,9 +190,9 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.NotContains(t, catalog.Body.String(), jwt)
 	stream := openCursorTestStream(t, server, grant, id)
 	require.NotEqual(t, id, stream.upstream)
-	// Hold the work-order row across the first periodic recheck.
+	// Release the work-order row late in the first periodic recheck, but before it times out.
 	time.Sleep(650 * time.Millisecond)
-	require.NoError(t, <-holdOrder(700*time.Millisecond))
+	require.NoError(t, <-holdOrder(1100*time.Millisecond))
 	msg := func(id uuid.UUID, model string, seq byte) []byte {
 		field := func(n protowire.Number, b []byte) []byte {
 			return protowire.AppendBytes(protowire.AppendTag(nil, n, 2), b)
