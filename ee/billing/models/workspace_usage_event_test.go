@@ -1113,7 +1113,7 @@ func Test__ListWorkOrderRunUsage__IncludesAnalysisWithoutExecution(t *testing.T)
 	assert.Nil(t, rows[0].UserID)
 }
 
-func TestCursorUsageKeepsFundingOwnerAfterReassignment(t *testing.T) {
+func TestCursorUsageKeepsFundingOwnerAfterReassignmentAndCleanup(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, line := setupFactoryLine(t, r)
@@ -1142,6 +1142,14 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignment(t *testing.T) {
 		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: checkID, NodeID: "check",
 		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 30,
 	}))
+	history, err := models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{execution.LineDispatchID})
+	require.NoError(t, err)
+	record := history[execution.LineDispatchID][0]
+	require.True(t, record.UsageMeasured)
+	require.True(t, record.UsagePartial)
+	require.Equal(t, []string{"native/id"}, record.ExecutedModels)
+
+	require.NoError(t, db.Delete(&node).Error)
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
 	rows, total, err := billingmodels.ListWorkOrderRunUsage(db, billingmodels.UsageReportFilter{OrganizationID: r.Organization.ID, FactoryID: &factory.ID}, 50, 0)
 	require.NoError(t, err)
@@ -1183,21 +1191,17 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignment(t *testing.T) {
 	// The spending explorer attributes each event separately. The check
 	// belongs to the task creator, while the Cursor runner used this owner.
 	require.Equal(t, int64(90), report.Totals.DurationSeconds)
-	history, err := models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{execution.LineDispatchID})
-	require.NoError(t, err)
-	record := history[execution.LineDispatchID][0]
-	require.True(t, record.UsageMeasured)
-	require.True(t, record.UsagePartial)
-	require.Equal(t, []string{"native/id"}, record.ExecutedModels)
-
 	conflict := models.CanvasNodeExecution{
 		WorkflowID: node.WorkflowID, NodeID: node.NodeID, RunID: runID, State: models.CanvasNodeExecutionStateFinished,
 		Metadata: datatypes.NewJSONType(map[string]any{models.CursorFundingOwnerKey: r.User.String()}),
 	}
 	require.NoError(t, db.Omit("RootEventID", "EventID").Create(&conflict).Error)
-	usage.NodeExecutionID = conflict.ID
-	usage.IdempotencyKey = conflict.ID.String()
-	require.NoError(t, models.RecordUsage(db, usage))
+	// A runner can incur compute usage without reporting model usage.
+	require.NoError(t, models.RecordComputeUsage(db, models.ComputeUsageEventInput{
+		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: conflict.ID, NodeID: conflict.NodeID,
+		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 15,
+	}))
+	require.NoError(t, db.Delete(&conflict).Error)
 	filtered, total, err = billingmodels.ListWorkOrderRunUsage(db, filter, 1, 0)
 	require.NoError(t, err)
 	require.Zero(t, total)

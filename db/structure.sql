@@ -2854,6 +2854,7 @@ CREATE TABLE public.workspace_usage_events (
     duration_seconds bigint DEFAULT 0 NOT NULL,
     machine_type text DEFAULT ''::text NOT NULL,
     fleet_id text DEFAULT ''::text NOT NULL,
+    funding_member_id uuid,
     CONSTRAINT workspace_usage_events_compute_shape CHECK (((usage_kind <> 'compute'::text) OR ((machine_type <> ''::text) AND (duration_seconds >= 0)))),
     CONSTRAINT workspace_usage_events_usage_kind_known CHECK ((usage_kind = ANY (ARRAY['model'::text, 'compute'::text])))
 );
@@ -7984,7 +7985,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217153304	f
+20261217202215	f
 \.
 
 
@@ -8020,7 +8021,7 @@ SET row_security = off;
 --
 
 COPY public.data_migrations (version, dirty) FROM stdin;
-20261207161628	f
+20261217202237	f
 \.
 
 
