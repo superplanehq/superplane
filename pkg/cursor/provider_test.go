@@ -53,17 +53,36 @@ func TestProviderScopesExchangesAndNeverReplaysRPC(t *testing.T) {
 	require.EqualValues(t, 3, exchanges.Load())
 }
 
+func TestCursorProviderReportsOnlyActionableFailures(t *testing.T) {
+	for code, want := range map[int]error{http.StatusForbidden: ErrCatalogAccessDenied, http.StatusTooManyRequests: ErrRateLimited, http.StatusServiceUnavailable: errProvider} {
+		p := Provider{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("private provider message"))}, nil
+		})}
+		_, data, err := p.Selection(t.Context(), "fixture", "native", "")
+		require.ErrorIs(t, err, want)
+		require.Empty(t, data)
+	}
+}
+
 func TestSubscriptionCatalogReturnsOnlyTheSelectedNativeVariantFamily(t *testing.T) {
 	p := Provider{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, "https://api.cursor.com/v1/models", r.URL.String())
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"id":"other"},{"id":"allowed","variants":[{"params":[]},{"isDefault":true,"isMaxMode":true,"params":[{"id":"fast","value":"true"}]}]}]}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"id":"other","variants":[{"params":[{"id":"level","value":"fast"}]}]},{"id":"allowed","variants":[{"params":[{"id":"fast","value":"false"}]},{"isDefault":true,"isMaxMode":true,"params":[{"id":"fast","value":"true"}]}]}]}`))}, nil
 	})}
-	model, data, err := p.Selection(t.Context(), "fixture", "allowed")
+	model, data, err := p.Selection(t.Context(), "fixture", "allowed", "")
 	require.NoError(t, err)
 	require.Equal(t, Selection{ID: "allowed", MaxMode: true, Params: []Parameter{{ID: "fast", Value: "true"}}}, model)
 	require.NotContains(t, string(data), "other")
-	_, _, err = p.Selection(t.Context(), "fixture", "missing")
+	model, _, err = p.Selection(t.Context(), "fixture", "allowed", "fast=false")
+	require.NoError(t, err)
+	require.Equal(t, Selection{ID: "allowed", Params: []Parameter{{ID: "fast", Value: "false"}}}, model)
+	_, _, err = p.Selection(t.Context(), "fixture", "allowed", "fast=true")
 	require.Error(t, err)
+	_, _, err = p.Selection(t.Context(), "fixture", "missing", "")
+	require.ErrorIs(t, err, ErrSelectionUnavailable)
+	model, _, err = p.Selection(t.Context(), "fixture", "other", "")
+	require.NoError(t, err)
+	require.Equal(t, Selection{ID: "other"}, model)
 }
 
 func TestSubscriptionProviderRejectsRedirects(t *testing.T) {

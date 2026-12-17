@@ -47,6 +47,10 @@ service Me {
     option (google.api.http) = { post: "/api/v1/me/cursor-connection:refresh-models" body: "*" };
   }
 
+  rpc DescribeCursorUsage(DescribeCursorUsageRequest) returns (DescribeCursorUsageResponse) {
+    option (google.api.http) = { get: "/api/v1/me/cursor-usage" };
+  }
+
   rpc DescribeCodexConnection(DescribeCodexConnectionRequest) returns (DescribeCodexConnectionResponse) {
     option (google.api.http) = { get: "/api/v1/me/codex-connection" };
   }
@@ -660,4 +664,16 @@ message RefreshCursorModelsResponse {
   string status = 1;
   google.protobuf.Timestamp observed_at = 2;
   google.protobuf.Timestamp retry_at = 3;
+}
+
+message DescribeCursorUsageRequest {}
+
+// Personal plan usage from Cursor and guidance for this member's latest run.
+message DescribeCursorUsageResponse {
+  // Cursor reports the overall plan separately from individual model or spend limits.
+  // Both fields are absent when there is no current account reading.
+  optional double plan_used_percent = 1;
+  google.protobuf.Timestamp plan_period_end = 2;
+  // Only the latest run in this organization can supply recovery guidance.
+  string last_failure_reason = 3;
 }
