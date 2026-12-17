@@ -84,7 +84,11 @@ export function trimEmptyBoardTail<T>(data: InfiniteData<WorkOrdersPage, T>): In
   const { pages, pageParams } = data;
   const last = pages.at(-1);
   if (!last || last.orders.length > 0 || pages.length < 2) return data;
-  const retained = pages.slice(0, Math.max(1, pages.findLastIndex((page) => page.orders.length > 0) + 1));
+  let retainedCount = pages.length - 1;
+  while (retainedCount > 1 && pages[retainedCount - 1]!.orders.length === 0) {
+    retainedCount--;
+  }
+  const retained = pages.slice(0, retainedCount);
   retained[retained.length - 1] = { ...retained[retained.length - 1]!, hasNextPage: last.hasNextPage };
   return { pages: retained, pageParams: pageParams.slice(0, retained.length) };
 }
