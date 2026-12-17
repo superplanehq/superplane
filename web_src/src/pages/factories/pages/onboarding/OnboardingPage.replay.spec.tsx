@@ -43,6 +43,11 @@ function setupFixture() {
   fixture.intakesByFactoryId = { [PRIMARY_FACTORY_ID]: [] };
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: true } };
   fixture.byokConnectedProviders = ["anthropic"];
+  fixture.workspaceModelSources = {
+    showConnectAgent: true,
+    ready: [{ id: "anthropic" }],
+    connectable: [{ id: "custom" }],
+  };
   fixture.byokCandidatesByProvider = { anthropic: ["claude-sonnet-4-6"] };
   return fixture;
 }
