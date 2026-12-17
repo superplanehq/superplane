@@ -37,6 +37,8 @@ func NewTestContext(t *testing.M) *TestContext {
 func (s *TestContext) Start() {
 	os.Setenv("DB_NAME", "superplane_test")
 	os.Setenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq:5672/superplane_test")
+	// Tests seed their GitHub catalog. A local GitHub App must not replace these fixtures.
+	os.Setenv("START_VCS_PROVIDER_CATALOG_WORKER", "no")
 	os.Setenv("START_PUBLIC_API", "yes")
 	os.Setenv("PUBLIC_API_BASE_PATH", "/api/v1")
 	os.Setenv("START_WEB_SERVER", "yes")
@@ -133,7 +135,8 @@ func (s *TestContext) launchBrowser() {
 }
 
 func (s *TestContext) startAppServer() {
-	go server.Start()
+	// The webhook workers use their own HTTP client and can outlive a test's GitHub stub.
+	go server.Start("api.github.com")
 	s.baseURL = os.Getenv("BASE_URL")
 	// server.Start logs "SuperPlane is UP" before ListenAndServe. A fixed
 	// sleep races on CI: the first test then times out on /setup and, when

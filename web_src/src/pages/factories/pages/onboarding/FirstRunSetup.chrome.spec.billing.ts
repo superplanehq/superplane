@@ -3,10 +3,10 @@ import type { OrganizationsBillingPlanOption } from "@/api-client";
 
 export const defaultBillingState = {
   enabled: false,
-  byok: false,
   planActive: false,
   hasPaymentMethod: false,
   catalogKey: "",
+  lookup: "ready" as "ready" | "failed" | "retrying",
 };
 export const billingState: typeof defaultBillingState & { availablePlans?: OrganizationsBillingPlanOption[] } = {
   ...defaultBillingState,
@@ -23,5 +23,12 @@ const billingData = () => ({
 export const refetchBilling = vi.fn(async () => ({ data: billingData() }));
 vi.mock("@/hooks/useOrganizationBilling", () => ({
   organizationBillingQueryKey: (id: string) => ["organizations", id, "billing"],
-  useOrganizationBilling: () => ({ data: billingData(), isPending: false, isSuccess: true, refetch: refetchBilling }),
+  useOrganizationBilling: () => ({
+    data: billingState.lookup === "ready" ? billingData() : undefined,
+    isPending: billingState.lookup === "retrying",
+    isSuccess: billingState.lookup === "ready",
+    isError: billingState.lookup === "failed",
+    isFetching: billingState.lookup === "retrying",
+    refetch: refetchBilling,
+  }),
 }));
