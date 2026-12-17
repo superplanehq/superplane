@@ -44,20 +44,30 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	service := NewCursorUsage(r.Encryptor)
 	end := time.Now().Add(time.Hour).Truncate(time.Millisecond)
 	service.readPlan = func(context.Context, string, string) (*cursor.PlanUsage, error) {
-		return &cursor.PlanUsage{PercentUsed: 0, PeriodEnd: end}, nil
+		return &cursor.PlanUsage{GrokModelsUsedPercent: new(0.0), OtherModelsUsedPercent: new(42.5), PeriodEnd: end}, nil
 	}
-	_, err = service.Describe(otherCtx)
+	personal, err := service.Describe(otherCtx)
 	require.NoError(t, err)
+	require.Equal(t, new(0.0), personal.GrokModelsUsedPercent)
+	require.Equal(t, new(42.5), personal.OtherModelsUsedPercent)
 	plans := members()
 	require.Len(t, plans, 2)
 	require.Nil(t, plans[r.User.String()].PlanUsedPercent)
 	member := plans[other.ID.String()]
 	require.Equal(t, other.Name, member.DisplayName)
 	require.Equal(t, other.GetEmail(), member.Email)
-	require.NotNil(t, member.PlanUsedPercent)
-	require.Zero(t, *member.PlanUsedPercent)
+	require.Nil(t, member.PlanUsedPercent)
+	require.Equal(t, personal.GrokModelsUsedPercent, member.GrokModelsUsedPercent)
+	require.Equal(t, personal.OtherModelsUsedPercent, member.OtherModelsUsedPercent)
 	require.True(t, end.Equal(member.PlanPeriodEnd.AsTime()))
 	require.NotNil(t, member.ObservedAt)
+	logins := NewCursorLogins()
+	status, err := logins.Describe(otherCtx)
+	require.NoError(t, err)
+	require.NotNil(t, status.Usage)
+	require.Equal(t, personal.GrokModelsUsedPercent, status.Usage.GrokModelsUsedPercent)
+	require.Equal(t, personal.OtherModelsUsedPercent, status.Usage.OtherModelsUsedPercent)
+	require.True(t, end.Equal(status.Usage.PlanPeriodEnd.AsTime()))
 
 	// An older API instance can replace the credential without clearing usage.
 	current, err := models.FindCursorConnection(db, orgID, other.ID)
@@ -78,8 +88,30 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	expired := members()[other.ID.String()]
 	require.NotNil(t, expired)
 	require.Nil(t, expired.PlanUsedPercent)
+	require.Nil(t, expired.GrokModelsUsedPercent)
+	require.Nil(t, expired.OtherModelsUsedPercent)
 	require.Nil(t, expired.PlanPeriodEnd)
 	require.Nil(t, expired.ObservedAt)
+	status, err = logins.Describe(otherCtx)
+	require.NoError(t, err)
+	require.Nil(t, status.Usage)
+
+	// A fresh total-only reading must replace both previous allowances.
+	service.readPlan = func(context.Context, string, string) (*cursor.PlanUsage, error) {
+		return &cursor.PlanUsage{PercentUsed: new(0.0), PeriodEnd: end}, nil
+	}
+	_, err = service.Describe(otherCtx)
+	require.NoError(t, err)
+	overall := members()[other.ID.String()]
+	require.Equal(t, new(0.0), overall.PlanUsedPercent)
+	require.Nil(t, overall.GrokModelsUsedPercent)
+	require.Nil(t, overall.OtherModelsUsedPercent)
+
+	// A connection updated by an older API can still have the previous account's usage.
+	require.NoError(t, db.Model(connection).UpdateColumn("usage_credential_version", []byte("previous")).Error)
+	status, err = logins.Describe(otherCtx)
+	require.NoError(t, err)
+	require.Nil(t, status.Usage)
 
 	// A delayed response for the old account must not populate a new connection.
 	service.readPlan = func(context.Context, string, string) (*cursor.PlanUsage, error) {
@@ -89,7 +121,7 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, started)
 		require.NoError(t, login.CompleteLogin(db, []byte("another-account"), end, time.Now()))
-		return &cursor.PlanUsage{PercentUsed: 80, PeriodEnd: end}, nil
+		return &cursor.PlanUsage{PercentUsed: new(80.0), PeriodEnd: end}, nil
 	}
 	stale, err := service.Describe(otherCtx)
 	require.NoError(t, err)
@@ -124,7 +156,7 @@ func TestCursorUsageReadsOnlyTheCurrentMembersActivePlan(t *testing.T) {
 	service.readPlan = func(_ context.Context, _, key string) (*cursor.PlanUsage, error) {
 		calls++
 		require.Equal(t, cursorFixtureCredential+"-"+r.User.String(), key)
-		return &cursor.PlanUsage{PercentUsed: 0, PeriodEnd: end}, nil
+		return &cursor.PlanUsage{PercentUsed: new(0.0), PeriodEnd: end}, nil
 	}
 	usage, err := service.Describe(ctx)
 	require.NoError(t, err)

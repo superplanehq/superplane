@@ -73,8 +73,8 @@ const STORYBOOK_EXPERIMENTAL_FEATURES = [
   },
   {
     id: FEATURE_CURSOR,
-    label: "Cursor",
-    description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs",
+    label: "Grok Build",
+    description: "Allow members to run workspace tasks with their own Grok Build subscription",
     released: false,
   },
   {
@@ -90,7 +90,7 @@ const STORYBOOK_EXPERIMENTAL_FEATURES = [
   {
     id: "superplane_mcp_server",
     label: "MCP Server",
-    description: "Allow Cursor and other MCP clients to connect to workspaces in this organization",
+    description: "Allow Grok Build and other MCP clients to connect to workspaces in this organization",
     released: true,
   },
 ];
