@@ -24,6 +24,7 @@ type workspaceSetupRepository struct {
 	bitbucket              *configurationSourceRepositorySelection
 	enterprise             *models.Integration
 	enterpriseRepositoryID int64
+	enterpriseSecrets      []models.IntegrationSecret
 }
 
 func (c *workspaceSetupCaller) resolveRepository(ctx context.Context, db *gorm.DB, deps IntakeDependencies, host, name string) (*workspaceSetupRepository, error) {

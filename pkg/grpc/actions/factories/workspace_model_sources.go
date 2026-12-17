@@ -176,11 +176,11 @@ func (s *workspaceModelSources) selectSource(requested string) (workspaceModelSo
 // Web onboarding initializes the organization's model list when the member
 // opens the model picker. The CLI skips that picker. Fetch the same list for
 // the chosen key before taking any locks.
-func (s workspaceModelSource) initialCatalog(db *gorm.DB, deps IntakeDependencies) ([]string, error) {
+func (s workspaceModelSource) initialCatalog(ctx context.Context, db *gorm.DB, deps IntakeDependencies) ([]string, error) {
 	if !s.needsCatalog {
 		return nil, nil
 	}
-	ids, err := organizations.ListConnectedBYOKModelIDs(db, deps.Registry, s.key)
+	ids, err := organizations.ListConnectedBYOKModelIDs(ctx, db, deps.Registry, s.key)
 	if err != nil {
 		return nil, err
 	}

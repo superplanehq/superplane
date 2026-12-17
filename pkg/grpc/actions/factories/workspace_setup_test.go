@@ -1,9 +1,12 @@
 package factories
 
 import (
+	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/customllm"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
@@ -71,6 +75,64 @@ func sourceIDs(sources []*pb.WorkspaceModelSource) []string {
 		ids[i] = source.Id
 	}
 	return ids
+}
+
+func TestPreviewWorkspaceSetupCancelsTheProviderRequest(t *testing.T) {
+	r := support.Setup(t)
+	ctx, cancel := context.WithCancel(onboardingContext(r))
+	defer cancel()
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	support.AssignOpenSystemTrial(t, org)
+	template := seedWorkspaceSetupCatalog(t, r)
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationBYOK))
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationBYOKCustomProvider))
+	r.Registry.Integrations[customllm.IntegrationName] = &customllm.CustomLLM{}
+
+	started, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/models" {
+			http.NotFound(w, req)
+			return
+		}
+		close(started)
+		select {
+		case <-req.Context().Done():
+			close(canceled)
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	id := uuid.New()
+	key, err := r.Encryptor.Encrypt(t.Context(), []byte("test-key"), []byte(id.String()))
+	require.NoError(t, err)
+	integration := models.NewIntegration(id, org, customllm.IntegrationName, "Custom provider", map[string]any{
+		"apiKey": base64.StdEncoding.EncodeToString(key), "baseURL": server.URL, "apiType": customllm.APITypeOpenAICompatible,
+	})
+	integration.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(integration).Error)
+	result := make(chan error, 1)
+	go func() {
+		_, err := PreviewWorkspaceSetup(ctx, testIntakeDependencies(r), org.String(), &pb.WorkspaceSetupRequest{
+			Template: template.Handle, Repository: "config/workspaces", ModelSource: modelSourceCustom,
+		})
+		result <- err
+	}()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("preview finished before making the provider request: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("preview did not make the provider request")
+	}
+	cancel()
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider request did not receive cancellation")
+	}
+	require.Error(t, <-result)
 }
 
 func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {

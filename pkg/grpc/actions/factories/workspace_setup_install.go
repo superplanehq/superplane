@@ -1,10 +1,14 @@
 package factories
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -108,22 +112,65 @@ func (r *workspaceSetupRepository) bind(ctx context.Context, tx *gorm.DB, deps I
 		integration, _, err := bindConfigurationSourceRepository(ctx, tx, deps, org, r.bitbucket)
 		return integration, err
 	}
-	locked := tx.Clauses(clause.Locking{Strength: "SHARE"})
+	// Lock the connection against edits and new secret rows (which reference it).
+	locked := tx.Clauses(clause.Locking{Strength: "UPDATE"})
 	integration, err := models.FindIntegrationInTransaction(locked, org, r.enterprise.ID)
 	if err != nil {
 		return nil, workspaceSetupRepositoryError(err)
 	}
-	if integration.AppName != models.ProviderGitHub || integration.State != models.IntegrationStateReady || github.HostFromModel(integration) != github.HostFromModel(r.enterprise) {
-		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise connection changed. Review the workspace setup again.")
+	if !sameWorkspaceSetupEnterpriseConnection(r.enterprise, integration) {
+		return nil, workspaceSetupEnterpriseConnectionChanged()
 	}
-	client, err := newIntakeGitHubClient(deps, tx, integration)
+	secrets, err := models.ListIntegrationSecretsInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}).Order("id"), integration.ID)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.verifyEnterpriseRepository(ctx, client); err != nil {
-		return nil, err
+	if !slices.EqualFunc(r.enterpriseSecrets, secrets, func(a, b models.IntegrationSecret) bool {
+		return a.ID == b.ID && a.Name == b.Name && bytes.Equal(a.Value, b.Value)
+	}) {
+		return nil, workspaceSetupEnterpriseConnectionChanged()
 	}
 	return integration, nil
+}
+
+func sameWorkspaceSetupEnterpriseConnection(checked, current *models.Integration) bool {
+	return current.AppName == models.ProviderGitHub && current.State == models.IntegrationStateReady &&
+		checked.IsLegacy() == current.IsLegacy() &&
+		reflect.DeepEqual(checked.Properties, current.Properties) &&
+		reflect.DeepEqual(checked.Configuration.Data(), current.Configuration.Data()) &&
+		reflect.DeepEqual(checked.Metadata.Data(), current.Metadata.Data())
+}
+
+func workspaceSetupEnterpriseConnectionChanged() error {
+	return grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise connection changed. Review the workspace setup again.")
+}
+
+func (r *workspaceSetupRepository) checkEnterpriseAccess(ctx context.Context, db *gorm.DB, deps IntakeDependencies) error {
+	if r.enterprise == nil {
+		return nil
+	}
+	// Load the client and the credentials it uses from one database snapshot.
+	// End the transaction before making the network request.
+	var client *github.Client
+	err := db.Transaction(func(tx *gorm.DB) error {
+		integration, err := models.FindIntegrationInTransaction(tx, r.enterprise.OrganizationID, r.enterprise.ID)
+		if err != nil {
+			return workspaceSetupRepositoryError(err)
+		}
+		if !sameWorkspaceSetupEnterpriseConnection(r.enterprise, integration) {
+			return workspaceSetupEnterpriseConnectionChanged()
+		}
+		r.enterpriseSecrets, err = models.ListIntegrationSecretsInTransaction(tx.Order("id"), integration.ID)
+		if err != nil {
+			return err
+		}
+		client, err = newIntakeGitHubClient(deps, tx, integration)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	return r.verifyEnterpriseRepository(ctx, client)
 }
 
 func (r *workspaceSetupRepository) verifyEnterpriseRepository(ctx context.Context, client *github.Client) error {

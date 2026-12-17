@@ -38,24 +38,25 @@ function mount(
   screen: FirstRunScreen = "tickets",
   initialWorkspace = false,
   accessError: Error | null = null,
+  accessReady = !accessError,
 ) {
   const finish = vi.fn(async () => {});
   const saveAgent = vi.fn(async () => true);
   const goToScreen = vi.fn();
   const hook = renderHook(
-    ({ saving }) =>
+    ({ saving, modelsReady }) =>
       useOnboardingModelTransition(
         {
           saving,
           finish,
           saveAgent,
-          modelAccess: { showConnectAgent: !accessError, ready: !accessError, error: accessError, verify },
+          modelAccess: { showConnectAgent: modelsReady, ready: modelsReady, error: accessError, verify },
         },
         { screen, goToScreen },
         "org",
         initialWorkspace,
       ),
-    { initialProps: { saving } },
+    { initialProps: { saving, modelsReady: accessReady } },
   );
   return { ...hook, finish, saveAgent, goToScreen };
 }
@@ -79,7 +80,7 @@ it("waits for saved ticket state before completing setup", async () => {
   const { result, rerender, finish } = mount(true);
   await act(async () => result.current.afterTickets());
   expect(finish).not.toHaveBeenCalled();
-  rerender({ saving: false });
+  rerender({ saving: false, modelsReady: true });
   await waitFor(() => expect(finish).toHaveBeenCalledTimes(1));
 });
 
@@ -161,18 +162,30 @@ it.each(["agent", "complete"] as const)("resumes unpaid setup at payment setup i
   expect(finish).not.toHaveBeenCalled();
 });
 
-it.each(["agent", "complete"] as const)("stops waiting and shows a retry when billing fails on %s", async (screen) => {
+it("shows the billing retry without leaving a restored agent step", () => {
   Object.assign(cardStep, { ready: false, failed: true });
-  const { result, goToScreen } = mount(false, screen);
+  const { result, goToScreen, rerender, finish } = mount(false, "agent", true, null, false);
   expect(result.current.pending).toBe(false);
   expect(result.current.screen).toBe("complete");
-  if (screen === "agent") await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("complete"));
+  expect(goToScreen).not.toHaveBeenCalled();
+
+  Object.assign(cardStep, {
+    ready: true,
+    failed: false,
+    available: true,
+    required: true,
+    payAsYouGo: { key: "pay_as_you_go" },
+  });
+  rerender({ saving: false, modelsReady: true });
+  expect(result.current.hasStartingCreditStep).toBe(true);
+  expect(result.current.screen).toBe("agent");
+  expect(goToScreen).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
 });
 
 it.each([
   [{ required: true }, "card"],
   [{ requiresAdmin: true }, "complete"],
-  [{ ready: false, failed: true }, "complete"],
 ] as const)("honors billing state %j even when model access fails on the agent route", async (billing, screen) => {
   Object.assign(cardStep, { available: true }, billing);
   const { result, goToScreen } = mount(false, "agent", false, new Error("Model lookup failed"));
@@ -193,10 +206,10 @@ it.each(["credits", "credit-card", "credit-packs"] as const)(
     const { result, rerender } = mount(false, screen, true);
     expect(result.current.screen).toBe("host");
     Object.assign(cardStep, { available: false, planActive: false });
-    rerender({ saving: false });
+    rerender({ saving: false, modelsReady: true });
     expect(result.current.screen).toBe("host");
     Object.assign(cardStep, { available: true, planActive: true, activePlanKey: "pay_as_you_go" });
-    rerender({ saving: false });
+    rerender({ saving: false, modelsReady: true });
     expect(result.current.screen).toBe(screen);
   },
 );

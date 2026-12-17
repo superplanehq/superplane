@@ -395,10 +395,10 @@ function CompleteSetupScreen({
         <p>
           {flow.cardStep.failed
             ? "SuperPlane could not verify billing. Try again."
-            : flow.accessError
-              ? "SuperPlane could not verify model access. Try again."
-              : flow.cardStep.requiresAdmin
-                ? "Ask an organization admin to complete payment setup."
+            : flow.cardStep.requiresAdmin
+              ? "Ask an organization admin to complete payment setup."
+              : flow.accessError
+                ? "SuperPlane could not verify model access. Try again."
                 : "Continue with the models available to your organization."}
         </p>
       </FirstRunHeading>

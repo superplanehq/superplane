@@ -155,6 +155,31 @@ func TestInitDownloadsTemplateOutsideGit(t *testing.T) {
 	require.Equal(t, configurationManifest, string(manifest))
 }
 
+func TestInitConfirmsThePreviewedEnterpriseRepositoryID(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const repositoryID = "9007199254740993"
+	var confirmed bool
+	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/workspace-setups/check" {
+			writeSetupSources(w, `{"ready":[{"id":"hosted"}],"defaultSource":"hosted"}`)
+			return
+		}
+		created := r.URL.Path == "/api/v1/workspace-setups"
+		var body map[string]string
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if created {
+			require.Equal(t, repositoryID, body["enterpriseRepositoryId"])
+			confirmed = true
+		} else {
+			require.NotContains(t, body, "enterpriseRepositoryId")
+		}
+		writeInitFixture(t, w, created, "hosted", repositoryID)
+	})
+	root.SetArgs([]string{"init", "--repo", "https://acme.ghe.com/acme/widget", "--template", "@acme/audit"})
+	require.NoError(t, root.Execute())
+	require.True(t, confirmed)
+}
+
 func TestUnattendedInitRequiresAReadyModelSourceWithoutADefault(t *testing.T) {
 	for _, requested := range []string{"", "unconnected", "second"} {
 		t.Run("source="+requested, func(t *testing.T) {
@@ -411,13 +436,16 @@ func runInitReview(t *testing.T, finalKey string, existingManifest bool) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool, source string) {
+func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool, source string, enterpriseRepositoryID ...string) {
 	t.Helper()
 	files := []map[string]string{{"path": ".superplane/main.yml", "content": configurationManifest}}
 	result := map[string]any{
 		"sourceSha": "pinned", "repository": "acme/widget", "template": "@acme/audit",
 		"branch": "trunk", "manifestPath": ".superplane/main.yml", "files": files,
 		"workspaceName": "Audit", "organizationName": "acme", "modelSource": source,
+	}
+	if len(enterpriseRepositoryID) > 0 {
+		result["enterpriseRepositoryId"] = enterpriseRepositoryID[0]
 	}
 	if created {
 		result["workspaceKey"] = "AUDIT"

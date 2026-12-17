@@ -296,6 +296,10 @@ func previewWorkspaceSetup(ctx context.Context, api *openapi_client.APIClient, r
 	if result.GetModelSource() != request.GetModelSource() {
 		return workspaceSetupPreview{}, errors.New("the model source changed. Run superplane workspace init again")
 	}
+	host, _ := workspaceconfig.WorkspaceRepositoryHost(request.GetRepositoryHost())
+	if host != workspaceconfig.GitHubRepositoryHost && host != workspaceconfig.BitbucketRepositoryHost && result.GetEnterpriseRepositoryId() == "" {
+		return workspaceSetupPreview{}, errors.New("the workspace setup preview is missing its GitHub Enterprise repository ID")
+	}
 	files, err := validateSetupBundle(result)
 	if err != nil {
 		return workspaceSetupPreview{}, err
@@ -331,6 +335,9 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	}
 	request.SetSourceSha(preview.result.GetSourceSha())
 	request.SetWorkspaceName(preview.result.GetWorkspaceName())
+	if id := preview.result.GetEnterpriseRepositoryId(); id != "" {
+		request.SetEnterpriseRepositoryId(id)
+	}
 	created, response, err := ctx.API.FactoriesAPI.FactoriesCreateWorkspaceSetup(ctx.Context).Body(*request).Execute()
 	if err != nil {
 		return workspaceSetupError(response, err)
@@ -362,6 +369,7 @@ func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client
 	return preview.result.GetSourceSha() == result.GetSourceSha() &&
 		preview.result.GetModelSource() == result.GetModelSource() &&
 		strings.EqualFold(preview.result.GetRepository(), result.GetRepository()) &&
+		preview.result.GetEnterpriseRepositoryId() == result.GetEnterpriseRepositoryId() &&
 		preview.result.GetWorkspaceName() == result.GetWorkspaceName() &&
 		slices.EqualFunc(preview.files, files, func(a, b openapi_client.FactoriesFactoryConfigurationFile) bool {
 			return a.GetPath() == b.GetPath() && a.GetContent() == b.GetContent()

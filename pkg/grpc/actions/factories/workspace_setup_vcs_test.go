@@ -4,13 +4,19 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	github "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
+	workercontexts "github.com/superplanehq/superplane/pkg/workers/contexts"
+	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/contexts"
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
 	"google.golang.org/grpc/codes"
+	"gorm.io/gorm"
 )
 
 func TestWorkspaceSetupEnterpriseDiscoveryKeepsAvailableRepositories(t *testing.T) {
@@ -67,4 +73,29 @@ func TestWorkspaceSetupRejectsReplacedEnterpriseRepository(t *testing.T) {
 			require.Equal(t, tc.code, grpcerrors.Code(reviewed.verifyEnterpriseRepository(t.Context(), client)))
 		})
 	}
+}
+
+func TestWorkspaceSetupBindRejectsRotatedEnterpriseCredentials(t *testing.T) {
+	r := support.Setup(t)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	id := uuid.MustParse(createReadyGitHubEnterpriseIntegration(t, org, "acme.ghe.com"))
+	integration, err := models.FindIntegrationInTransaction(db, org, id)
+	require.NoError(t, err)
+	secrets := workercontexts.NewIntegrationSecretStorage(db, r.Encryptor, integration)
+	require.NoError(t, secrets.Create(core.IntegrationSecretDefinition{Name: github.GitHubAppPEM, Value: "original"}))
+	checked, err := models.ListIntegrationSecretsInTransaction(db, id)
+	require.NoError(t, err)
+	repository := workspaceSetupRepository{enterprise: integration, enterpriseSecrets: checked}
+	// Binding uses the completed remote check; the locked phase needs no GitHub client.
+	bind := func() error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			_, err := repository.bind(ctx, tx, IntakeDependencies{}, org)
+			return err
+		})
+	}
+	require.NoError(t, bind())
+	require.NoError(t, secrets.Update(github.GitHubAppPEM, "rotated"))
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(bind()))
 }

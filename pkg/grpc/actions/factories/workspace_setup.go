@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/blob"
@@ -27,7 +28,7 @@ func PreviewWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiz
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not preview the workspace setup.")
 	}
-	if _, err := plan.source.initialCatalog(database.DB(ctx), deps); err != nil {
+	if _, err := plan.source.initialCatalog(ctx, database.DB(ctx), deps); err != nil {
 		return nil, factoryErrorToStatus(err, "Could not preview the workspace setup.")
 	}
 	return plan.WorkspaceSetupResult, nil
@@ -44,8 +45,14 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := plan.source.initialCatalog(db, deps)
+	if plan.repository.enterprise != nil && req.GetEnterpriseRepositoryId() != plan.EnterpriseRepositoryId {
+		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise repository changed. Review the workspace setup again.")
+	}
+	catalog, err := plan.source.initialCatalog(ctx, db, deps)
 	if err != nil {
+		return nil, err
+	}
+	if err := plan.repository.checkEnterpriseAccess(ctx, db, deps); err != nil {
 		return nil, err
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -188,6 +195,12 @@ func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizati
 		Template:    template.Handle, SourceSha: template.SHA,
 		Repository: repository.name, Branch: branch, ManifestPath: workspaceSetupManifestPath,
 		Files: files, WorkspaceName: name, OrganizationName: caller.organization.Name,
+	}
+	if repository.enterprise != nil {
+		if repository.enterpriseRepositoryID <= 0 {
+			return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise connection did not return a repository ID.")
+		}
+		result.EnterpriseRepositoryId = strconv.FormatInt(repository.enterpriseRepositoryID, 10)
 	}
 	return &workspaceSetupPlan{WorkspaceSetupResult: result, repository: repository, source: source}, nil
 }
