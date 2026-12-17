@@ -13,15 +13,21 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
+type workspaceSetupPlan struct {
+	*pb.WorkspaceSetupResult
+	repository *workspaceSetupRepository
+	source     workspaceModelSource
+}
+
 func PreviewWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
-	caller, err := loadWorkspaceSetupCaller(ctx, database.DB(ctx), organizationID)
+	plan, err := planWorkspaceSetup(ctx, deps, organizationID, req)
 	if err != nil {
-		return nil, factoryErrorToStatus(err, "Could not load the workspace setup.")
+		return nil, factoryErrorToStatus(err, "Could not preview the workspace setup.")
 	}
-	plan, _, err := planWorkspaceSetup(ctx, deps, caller, req)
-	return plan, factoryErrorToStatus(err, "Could not preview the workspace setup.")
+	return plan.WorkspaceSetupResult, nil
 }
 
 func CreateWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
@@ -31,19 +37,26 @@ func CreateWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 
 func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
 	db := database.DB(ctx)
-	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
+	plan, err := planWorkspaceSetup(ctx, deps, organizationID, req)
 	if err != nil {
 		return nil, err
 	}
-	plan, repository, err := planWorkspaceSetup(ctx, deps, caller, req)
+	catalog, err := plan.source.initialCatalog(db, deps)
 	if err != nil {
-		return nil, err
-	}
-	if err := caller.requireCreate(ctx, db, deps); err != nil {
 		return nil, err
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := models.LockWorkspaceSetupAllocation(tx, caller.organization.ID.String()+"/factory-key"); err != nil {
+		if err := models.LockWorkspaceSetupAllocation(tx, organizationID+"/factory-key"); err != nil {
+			return err
+		}
+		// Keep membership, access policy and the selected connection stable
+		// through the write. Each read needs its own GORM statement.
+		locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+		caller, err := loadWorkspaceSetupCaller(ctx, locked, organizationID)
+		if err != nil {
+			return err
+		}
+		if err := caller.requireCreate(ctx, tx, deps); err != nil {
 			return err
 		}
 		template, err := models.ResolveWorkspaceTemplate(tx, plan.Template)
@@ -67,14 +80,33 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		if err := checkWorkspaceSetupBilling(tx, caller.organization); err != nil {
 			return err
 		}
-		factory, err := createWorkspaceSetupFactory(ctx, tx, deps, caller.organization.ID, repository, plan)
+		// An absent policy cannot be locked. Insert the initial list first,
+		// then validate whichever policy won the insert, including an empty
+		// list saved by an administrator. A failed check rolls back our insert.
+		if plan.source.needsCatalog {
+			if err := models.CreateOrganizationBYOKModelAllowlistIfAbsent(tx, caller.organization.ID, plan.ModelSource, catalog); err != nil {
+				return err
+			}
+		}
+		sources, err := caller.modelSources(ctx, locked, deps)
+		if err != nil {
+			return err
+		}
+		source, err := sources.selectSource(plan.ModelSource)
+		if err != nil {
+			return err
+		}
+		if source.key != nil && (source.needsCatalog || source.key.ID != plan.source.key.ID) {
+			return grpcerrors.FailedPrecondition(nil, "The provider connection changed. Review the workspace setup again.")
+		}
+		factory, err := createWorkspaceSetupFactory(ctx, tx, deps, caller, plan)
 		if err != nil {
 			return err
 		}
 		// A cancelled browser request can leave a provisional name even
 		// when repository access is available on the next terminal run.
 		if caller.organization.CLINamePending && caller.user.AccountID != nil {
-			owner, _, _ := strings.Cut(repository.FullName, "/")
+			owner, _, _ := strings.Cut(plan.Repository, "/")
 			if err := caller.organization.NameFromCLIRepository(tx, *caller.user.AccountID, owner); err != nil {
 				return err
 			}
@@ -88,53 +120,70 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 	if err != nil {
 		return nil, err
 	}
-	return plan, nil
+	return plan.WorkspaceSetupResult, nil
 }
 
-func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, caller *workspaceSetupCaller, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, *models.GrantedVCSProviderRepository, error) {
+func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.WorkspaceSetupRequest) (*workspaceSetupPlan, error) {
 	db := database.DB(ctx)
-	if err := caller.requireCreate(ctx, db, deps); err != nil {
-		return nil, nil, err
+	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
+	if err != nil {
+		return nil, err
 	}
-	if req.GetTemplate() == "" || !workspaceconfig.ValidCatalogRepository(req.GetRepository()) {
-		return nil, nil, grpcerrors.InvalidArgument(nil, "Provide the template and a GitHub repository in owner/name format.")
+	if err := caller.requireCreate(ctx, db, deps); err != nil {
+		return nil, err
+	}
+	host, valid := workspaceconfig.WorkspaceRepositoryHost(req.GetRepositoryHost())
+	if !valid || req.GetTemplate() == "" || !workspaceconfig.ValidWorkspaceRepository(host, req.GetRepository()) {
+		return nil, grpcerrors.InvalidArgument(nil, "Provide the template and a repository in owner/name format from a supported Git provider.")
 	}
 	template, err := models.ResolveWorkspaceTemplate(db, req.GetTemplate())
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil, grpcerrors.NotFound(err, "This workspace template is no longer registered.")
+		return nil, grpcerrors.NotFound(err, "This workspace template is no longer registered.")
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if req.GetSourceSha() != "" && req.GetSourceSha() != template.SHA {
-		return nil, nil, grpcerrors.FailedPrecondition(nil, "The template revision changed. Review the workspace setup again.")
+		return nil, grpcerrors.FailedPrecondition(nil, "The template revision changed. Review the workspace setup again.")
 	}
-	repository, err := findWorkspaceSetupRepository(ctx, db, caller.organization.ID, 0, req.GetRepository())
+	repository, err := caller.resolveRepository(ctx, db, deps, host, req.GetRepository())
 	if err != nil {
-		return nil, nil, workspaceSetupRepositoryError(err)
+		return nil, workspaceSetupRepositoryError(err)
 	}
-	branch, err := workspaceSetupDefaultBranch(ctx, db, deps, &repository.AccessibleVCSProviderRepository)
+	branch, err := repository.defaultBranch(ctx, db, deps)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	name, err := setupTemplateName(template)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	name, err = models.NextWorkspaceSetupName(db, caller.organization.ID, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	files, err := setupLocalBundle(template, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	plan := &pb.WorkspaceSetupResult{
-		Template: template.Handle, SourceSha: template.SHA,
-		Repository: repository.FullName, Branch: branch, ManifestPath: workspaceSetupManifestPath,
+	if err := checkWorkspaceSetupBilling(db, caller.organization); err != nil {
+		return nil, err
+	}
+	sources, err := caller.modelSources(ctx, db, deps)
+	if err != nil {
+		return nil, err
+	}
+	source, err := sources.selectSource(req.GetModelSource())
+	if err != nil {
+		return nil, err
+	}
+	result := &pb.WorkspaceSetupResult{
+		ModelSource: source.id,
+		Template:    template.Handle, SourceSha: template.SHA,
+		Repository: repository.name, Branch: branch, ManifestPath: workspaceSetupManifestPath,
 		Files: files, WorkspaceName: name, OrganizationName: caller.organization.Name,
 	}
-	return plan, repository, nil
+	return &workspaceSetupPlan{WorkspaceSetupResult: result, repository: repository, source: source}, nil
 }
 
 func setupWorkspaceURL(organization *models.Organization, factory *models.Factory) string {

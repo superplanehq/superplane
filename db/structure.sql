@@ -432,7 +432,8 @@ CREATE TABLE public.cli_workspace_onboardings (
     repository text DEFAULT ''::text NOT NULL,
     status text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    CONSTRAINT cli_workspace_onboardings_check CHECK (((status <> 'ready'::text) OR ((organization_id IS NOT NULL) AND (repository <> ''::text)))),
+    repository_host text DEFAULT ''::text NOT NULL,
+    CONSTRAINT cli_workspace_onboardings_check CHECK (((status <> 'ready'::text) OR (organization_id IS NOT NULL))),
     CONSTRAINT cli_workspace_onboardings_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'ready'::text, 'cancelled'::text])))
 );
 
@@ -7993,7 +7994,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261216191340	f
+20261216230043	f
 \.
 
 

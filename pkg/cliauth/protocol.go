@@ -77,6 +77,7 @@ type Onboarding struct {
 	Status         string    `json:"status"`
 	OrganizationID string    `json:"organization_id,omitempty"`
 	Repository     string    `json:"repository,omitempty"`
+	RepositoryHost string    `json:"repository_host,omitempty"`
 	ExpiresIn      int       `json:"expires_in,omitempty"`
 	Interval       int       `json:"interval,omitempty"`
 }

@@ -524,6 +524,12 @@ db.migrate.all:
 	$(MAKE) db.migrate DB_NAME=superplane_dev
 	$(MAKE) db.migrate DB_NAME=superplane_test
 
+# Put a stdlib Git checkout in .local/stdlib. The seed uses its HEAD offline.
+# Replaces the stdlib catalog in superplane_dev.
+.PHONY: db.seed.workspace.templates
+db.seed.workspace.templates: dev.test.is.running
+	@$(COMPOSE) exec -T app go run ./scripts/seed_workspace_templates.go
+
 # Local only. Writes this worktree's superplane_dev to
 # .local/superplane_dev.dump so a later restore can skip owner setup
 # and GitHub connection. Postgres in this stack is db:5432.

@@ -447,6 +447,7 @@ func TestCLIDeviceThrottledPollsNeverReachTheDatabase(t *testing.T) {
 
 func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing.T) {
 	r := support.Setup(t)
+	support.SetHostedDefaultModel(t, "")
 	server, _, otherCookie := setupTestServer(r, t)
 	t.Setenv(billingmodels.BillingEnabledEnv, "no")
 	account, err := models.CreateAccount("New member", support.RandomName("cli")+"@test.com")
@@ -504,6 +505,17 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, 303, []models.VCSProviderRepository{{RepositoryID: 404, FullName: "acme/api", DefaultBranch: "main"}}))
 	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(account.ID, models.ProviderGitHub, "606", "contributor", "", "")))
 	require.NoError(t, models.ReplaceVCSProviderRepositoryCollaborators(db, models.ProviderGitHub, 404, []models.VCSProviderRepositoryCollaborator{{ProviderUserID: 606, ProviderLogin: "contributor"}}))
+	rec := cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}"))
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var pending browserSetup
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pending))
+	require.Equal(t, "pending", pending.Status)
+	require.True(t, pending.ModelSources.GetBrowserSetupRequired())
+	require.NotEmpty(t, pending.ModelSources.Connectable)
+	require.Contains(t, cliAuthRequest(server, "GET", poll, "", token, nil).Body.String(), "pending")
+	key := models.NewIntegration(uuid.New(), org.ID, "openai", "agent", nil)
+	key.State = models.IntegrationStateReady
+	require.NoError(t, db.Create(key).Error)
 	for range 2 {
 		rec := cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}"))
 		require.Equal(t, 200, rec.Code, rec.Body.String())
@@ -528,6 +540,28 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	_, browser = start(body)
 	require.Equal(t, 204, cliAuthRequest(server, "DELETE", cliauth.SessionPath, "", token, nil).Code)
 	require.Equal(t, 401, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
+}
+
+func TestCLIWorkspaceSetupKeepsBitbucketRepositoryAcrossHandoff(t *testing.T) {
+	r := support.Setup(t)
+	server, account, cookie := setupTestServer(r, t)
+	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	input := cliauth.Onboarding{OrganizationID: r.Organization.ID.String(), RepositoryHost: "bitbucket.org", Repository: "my_team/app"}
+	body, err := json.Marshal(input)
+	require.NoError(t, err)
+	rec := cliAuthRequest(server, "POST", cliauth.OnboardingPath, "", token, body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var grant cliauth.Onboarding
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
+
+	path := cliauth.OnboardingAPIPath + grant.RequestID.String()
+	rec = cliAuthRequest(server, "POST", path, cookie, "", []byte("{}"))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var setup browserSetup
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &setup))
+	require.True(t, setup.RepositoryAccessRequired)
+	require.Equal(t, input.RepositoryHost, setup.RepositoryHost)
+	require.Equal(t, input.Repository, setup.Repository)
 }
 
 func TestCLIWorkspaceSetupRechecksMembershipAndSSOAfterRedirect(t *testing.T) {

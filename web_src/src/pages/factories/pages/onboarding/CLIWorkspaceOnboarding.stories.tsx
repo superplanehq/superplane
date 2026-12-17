@@ -8,6 +8,7 @@ import type {
   OrganizationsDescribeOrganizationBillingResponse,
 } from "@/api-client";
 import { CLIWorkspaceOnboarding } from "./CLIWorkspaceOnboarding";
+import { CONNECT_AGENT } from "../../__fixtures__/setupStoryFixtures";
 
 const requestUrl = "/account/cli/workspace-onboarding/:requestId";
 const pending = { organization_id: "acme", repository_access_required: false, billing_required: false };
@@ -74,30 +75,52 @@ export const Loading: Story = {
   parameters: { msw: { handlers: [http.post(requestUrl, () => delay("infinite"))] } },
 };
 
-export const ConnectGitHub: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        setupHandler(() => ({ ...pending, repository_access_required: true })),
-        githubHandler({ providerConfigured: true, accountConnectionRequired: true }),
-      ],
+function githubStory(data: MeDescribeVcsProviderOnboardingResponse, repository?: string): Story {
+  return {
+    parameters: {
+      msw: {
+        handlers: [
+          setupHandler(() => ({
+            ...pending,
+            repository,
+            repository_access_required: true,
+            repository_host: "github.com",
+          })),
+          http.get("/api/v1/organizations/acme", () =>
+            HttpResponse.json({ organization: { metadata: { name: "Acme" } } }),
+          ),
+          githubHandler(data),
+          http.post("/api/v1/me/vcs/github/installations:verify", () => HttpResponse.json({})),
+        ],
+      },
     },
-  },
+  };
+}
+const account = { providerConfigured: true, accountConnectionRequired: true };
+const connected = {
+  ...account,
+  identity: { userId: "1", login: "octocat" },
+  identities: [
+    { userId: "1", login: "octocat" },
+    { userId: "2", login: "engineering" },
+  ],
 };
-
-export const ChooseRepository: Story = {
+export const ConnectGitHub = githubStory(account);
+export const CreateApp = githubStory({ providerConfigured: false });
+export const GrantAccess = githubStory(connected, "acme/payments");
+export const LongRepository = githubStory(
+  connected,
+  "acme/payments-processing-infrastructure-integration-tests-and-benchmarks",
+);
+export const Waiting = githubStory({ ...connected, pendingRequests: [{ accountLogin: "acme" }] }, "acme/payments");
+export const GrantRepositories = githubStory(connected);
+export const ContinueInTerminal: Story = {
+  parameters: { msw: { handlers: [setupHandler(() => ({ ...pending, status: "ready" }))] } },
+};
+export const Failed: Story = {
   parameters: {
     msw: {
-      handlers: [
-        setupHandler(() => pending),
-        githubHandler({
-          providerConfigured: true,
-          accountConnectionRequired: true,
-          identity: { userId: "1", login: "dev" },
-          repositories: [{ fullName: "acme/api" }, { fullName: "acme/web" }],
-        }),
-        http.post("/api/v1/me/vcs/github/installations:verify", () => HttpResponse.json({})),
-      ],
+      handlers: [http.post(requestUrl, () => HttpResponse.json({ error: "setup_unavailable" }, { status: 409 }))],
     },
   },
 };
@@ -139,6 +162,30 @@ export const BillingNeedsAdmin: Story = {
 };
 
 export const Ready: Story = { parameters: { msw: { handlers: [setupHandler(() => ready)] } } };
+
+export const ConnectAgent: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        setupHandler(() => ({
+          ...pending,
+          repository: "acme/api",
+          model_sources: { browser_setup_required: true, connectable: CONNECT_AGENT.connectable },
+        })),
+        ...billingHandlers(() => savedCardBilling),
+        http.get("/api/v1/organizations/acme", () =>
+          HttpResponse.json({ organization: { metadata: { slug: "acme" } } }),
+        ),
+        http.get("/api/v1/organizations/acme/workspace-usage", () => HttpResponse.json({})),
+        http.get("/api/v1/organizations/acme/integrations", () => HttpResponse.json({ integrations: [] })),
+        http.get("/api/v1/integrations", () => HttpResponse.json({ integrations: [] })),
+        http.get("/api/v1/me/codex-connection", () =>
+          HttpResponse.json({ connection: { eligible: true, status: "disconnected" } }),
+        ),
+      ],
+    },
+  },
+};
 
 export const Cancelled: Story = {
   parameters: { msw: { handlers: [setupHandler(() => ({ ...pending, status: "cancelled" }))] } },

@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/actions/me"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 	"google.golang.org/grpc/codes"
@@ -27,14 +28,17 @@ const onboardingLifetime = 30 * time.Minute
 type browserSetup struct {
 	InstallURL string `json:"install_url,omitempty"`
 	cliauth.Onboarding
-	RepositoryAccessRequired bool `json:"repository_access_required"`
-	BillingRequired          bool `json:"billing_required"`
+	RepositoryAccessRequired bool                      `json:"repository_access_required"`
+	BillingRequired          bool                      `json:"billing_required"`
+	ModelSources             *pb.WorkspaceModelSources `json:"model_sources,omitempty"`
 }
 
 type setupDecision struct {
-	Install    bool   `json:"install"`
-	Repository string `json:"repository"`
-	Cancel     bool   `json:"cancel"`
+	ContinueInTerminal bool   `json:"continue_in_terminal"`
+	Install            bool   `json:"install"`
+	Repository         string `json:"repository"`
+	RepositoryHost     string `json:"repository_host"`
+	Cancel             bool   `json:"cancel"`
 }
 
 func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request) {
@@ -106,15 +110,23 @@ func onboardingStatus(req *models.CLIWorkspaceOnboarding) cliauth.Onboarding {
 		result.OrganizationID = req.OrganizationID.String()
 	}
 	result.Repository = req.Repository
+	result.RepositoryHost = req.RepositoryHost
 	return result
 }
 
 func (s *Server) startWorkspaceOnboarding(ctx context.Context, db *gorm.DB, session *middleware.CLIAccountSession, input cliauth.Onboarding) (cliauth.Onboarding, error) {
 	req := &models.CLIWorkspaceOnboarding{
 		ID: uuid.New(), AccountID: session.Account.ID, SessionID: session.Session.ID,
-		Repository: input.Repository, Status: "pending", ExpiresAt: time.Now().Add(onboardingLifetime),
+		Repository: input.Repository, RepositoryHost: input.RepositoryHost, Status: "pending", ExpiresAt: time.Now().Add(onboardingLifetime),
 	}
-	if req.Repository != "" && !workspaceconfig.ValidCatalogRepository(req.Repository) {
+	host, valid := workspaceconfig.WorkspaceRepositoryHost(req.RepositoryHost)
+	if !valid {
+		return cliauth.Onboarding{}, cliError(http.StatusBadRequest, "invalid_repository_host")
+	}
+	if req.RepositoryHost != "" {
+		req.RepositoryHost = host
+	}
+	if req.Repository != "" && !workspaceconfig.ValidWorkspaceRepository(host, req.Repository) {
 		return cliauth.Onboarding{}, cliError(http.StatusBadRequest, "invalid_repository")
 	}
 	if input.OrganizationID != "" {
@@ -221,11 +233,28 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *mo
 	if repository == "" {
 		repository = req.Repository
 	}
-	if !strings.EqualFold(req.Repository, repository) && req.Repository != "" || repository != "" && !workspaceconfig.ValidCatalogRepository(repository) {
+	if req.Repository != "" && !strings.EqualFold(req.Repository, repository) {
 		return cliError(http.StatusBadRequest, "invalid_repository")
 	}
+	host, _ := workspaceconfig.WorkspaceRepositoryHost(req.RepositoryHost)
+	if input.RepositoryHost != "" {
+		selectedHost, valid := workspaceconfig.WorkspaceRepositoryHost(input.RepositoryHost)
+		if !valid || (req.Repository != "" && selectedHost != host) {
+			return cliError(http.StatusBadRequest, "invalid_repository_host")
+		}
+		host, req.RepositoryHost = selectedHost, selectedHost
+	}
+	if repository != "" && !workspaceconfig.ValidWorkspaceRepository(host, repository) {
+		return cliError(http.StatusBadRequest, "invalid_repository")
+	}
+	// The first visit can choose a provider before checking a provider's access.
+	if req.RepositoryHost == "" && repository == "" && !input.ContinueInTerminal && !input.Install {
+		view.RepositoryAccessRequired = true
+		return nil
+	}
 	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("x-user-id", member.User.ID.String(), "x-organization-id", member.Organization.ID.String()))
-	check, err := factories.CheckWorkspaceSetup(ctx, tx, factories.IntakeDependencies{AuthService: s.authService}, req.OrganizationID.String(), repository)
+	deps := factories.IntakeDependencies{AuthService: s.authService, Registry: s.registry, Encryptor: s.encryptor}
+	check, err := factories.CheckWorkspaceSetup(ctx, tx, deps, req.OrganizationID.String(), repository, host)
 	if err != nil {
 		switch grpcerrors.Code(err) {
 		case codes.PermissionDenied:
@@ -239,8 +268,11 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *mo
 		return err
 	}
 	view.RepositoryAccessRequired = check.RepositoryAccessRequired
-	view.BillingRequired = check.BillingRequired
-	if input.Install && check.Repository == "" {
+	// Repository access can return a list to the terminal. Billing and agent
+	// setup start only after the user has selected a repository.
+	view.BillingRequired = check.Repository != "" && check.BillingRequired
+	view.ModelSources = check.ModelSources
+	if input.Install && host == workspaceconfig.GitHubRepositoryHost && check.Repository == "" {
 		install, err := me.StartGitHubInstallation(ctx, req.ID)
 		if err != nil {
 			return cliError(http.StatusConflict, "installation_unavailable")
@@ -248,6 +280,10 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *mo
 		view.InstallURL = install.Url
 	}
 	if check.Repository == "" {
+		// A repository-free request hands the verified list back to the terminal.
+		if input.ContinueInTerminal && !input.Install && repository == "" && !check.RepositoryAccessRequired {
+			req.Status = "ready"
+		}
 		return nil
 	}
 	req.Repository = check.Repository
@@ -255,7 +291,7 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *mo
 	if err := member.Organization.NameFromCLIRepository(tx, account.ID, owner); err != nil {
 		return err
 	}
-	if !check.BillingRequired {
+	if !check.BillingRequired && !check.ModelSources.BrowserSetupRequired {
 		req.Status = "ready"
 	}
 	return nil

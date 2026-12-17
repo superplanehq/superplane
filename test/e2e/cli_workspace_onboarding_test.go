@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/creack/pty"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -29,16 +31,31 @@ import (
 )
 
 func TestCLIWorkspaceOnboarding(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "yes")
 	s := &cliSetupSteps{t: t, session: ctx.NewSession(t), dir: t.TempDir()}
 	s.signInWithoutMemberships()
+	support.SetHostedDefaultModel(t, "")
 	s.connectRepository()
+	s.connectAgent()
 	s.confirmInTerminal()
-	out, err := s.cli("workspace", "init", "--repo", "acme/missing", "--template", "@acme/audit").CombinedOutput()
-	require.Error(t, err)
-	require.Contains(t, string(out), "superplane workspace init without flags")
+	out, err := s.cli("workspace", "init", "--repo", "acme/missing", "--template", "@acme/audit", "-o", "json").CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 1, exit.ExitCode())
+	var handoff struct {
+		NextAction struct {
+			URL string `json:"url"`
+		} `json:"next_action"`
+	}
+	require.NoError(t, json.Unmarshal(out, &handoff), string(out))
+	// The URL must remain usable after the unattended command exits.
+	path, ok := strings.CutPrefix(handoff.NextAction.URL, s.session.BaseURL)
+	require.True(t, ok, handoff.NextAction.URL)
+	s.session.Visit(path)
+	s.session.AssertVisible(q.TestID("cli-grant-access"))
 	s.applyEditedAutomation()
 
-	// With access and billing in place, init stays in the terminal.
+	// With access, billing, and an agent in place, init stays in the terminal.
 	s.start("workspace", "init")
 	s.wait("acme/api")
 	_, err = s.terminal.WriteString("\x03")
@@ -90,6 +107,13 @@ func (s *cliSetupSteps) wait(pattern string) string {
 		output.Write(buf[:n])
 		require.NoError(s.t, err, "waiting for %s: %s", pattern, output.String())
 	}
+}
+
+func (s *cliSetupSteps) waitInWizard(pattern string) string {
+	const leaveFullscreen = "\x1b[?1049l"
+	match := s.wait(regexp.QuoteMeta(leaveFullscreen) + "|" + pattern)
+	require.NotEqual(s.t, leaveFullscreen, match, "workspace init left fullscreen before %s", pattern)
+	return match
 }
 
 func (s *cliSetupSteps) signInWithoutMemberships() {
@@ -148,14 +172,16 @@ triggers:
 steps:
   - name: Check dependencies
     bash: echo clean
+  - name: Summarize results
+    prompt: Summarize the results of the dependency check.
 `,
 		},
 	}}))
-	t.Setenv("SUPERPLANE_BILLING_ENABLED", "yes")
 	s.start("workspace", "init")
 	path := s.wait("/cli/workspace-onboarding/[a-f0-9-]{36}")
 	s.session.Visit(path)
-	s.session.AssertVisible(q.TestID("first-run-connect-github"))
+	s.session.Click(q.Locator(`[data-testid="first-run-host-github"] button`))
+	s.session.AssertVisible(q.TestID("cli-connect-github"))
 	orgs, err := models.ListCLIOrganizations(db, s.session.Account.ID)
 	require.NoError(t, err)
 	require.Len(t, orgs, 1)
@@ -170,31 +196,46 @@ steps:
 	require.Equal(t, "cancelled", cancelled.Status)
 
 	s.start("workspace", "init", "--template", "@acme/audit")
-	s.wait("Select an organization number")
-	_, err = s.terminal.WriteString("1\r")
+	s.wait(regexp.QuoteMeta(orgs[0].Slug))
+	_, err = s.terminal.WriteString("\r")
 	require.NoError(t, err)
-	path = s.wait("/cli/workspace-onboarding/[a-f0-9-]{36}")
+	path = s.waitInWizard("/cli/workspace-onboarding/[a-f0-9-]{36}")
 	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(s.session.Account.ID, models.ProviderGitHub, "606", "member", "", "")))
 	s.session.Visit(path + "?githubConnected=1")
-	s.session.Click(q.TestID("first-run-github-use-acme"))
-	s.session.Click(q.Locator("[role=option]:has-text('acme/api')"))
-	s.session.Click(q.TestID("first-run-continue-to-tickets"))
+	s.session.Click(q.Locator(`[data-testid="first-run-host-github"] button`))
+	s.session.AssertVisible(q.TestID("cli-setup-ready"))
+}
+
+func (s *cliSetupSteps) connectAgent() {
+	db := database.DB(s.t.Context())
+	s.waitInWizard("acme/api")
+	_, err := s.terminal.WriteString("\r")
+	require.NoError(s.t, err)
+	path := s.waitInWizard("/cli/workspace-onboarding/[a-f0-9-]{36}")
+	s.session.Visit(path)
 	s.session.AssertVisible(q.TestID("first-run-card"))
-	support.AssignOpenSystemTrial(t, s.org)
+	support.AssignOpenSystemTrial(s.t, s.org)
 	s.session.Visit(path + "?card_setup=1")
+	s.session.AssertVisible(q.TestID("first-run-agent"))
+
+	// Simulate the runner completing the external ChatGPT sign-in.
+	member, err := models.FindActiveHumanUserByAccountAndOrganization(db, s.org, s.session.Account.ID)
+	require.NoError(s.t, err)
+	require.NoError(s.t, db.Create(&models.FactoryCodexConnection{
+		ID: uuid.New(), OrganizationID: s.org, OwnerUserID: member.ID,
+		Status: models.CodexConnectionStatusReady, CredentialVersion: 1, BundleCiphertext: []byte("test-bundle"),
+		AvailableModels: datatypes.JSONSlice[models.CodexModel]{{Model: "gpt-5", IsDefault: true}},
+	}).Error)
+	s.session.Click(q.TestID("first-run-finish-setup"))
 	s.session.AssertVisible(q.TestID("cli-setup-ready"))
 }
 
 func (s *cliSetupSteps) confirmInTerminal() {
 	db := database.DB(s.t.Context())
-	s.wait("Dependency review")
+	s.waitInWizard("Dependency review")
 	_, err := s.terminal.WriteString("\r")
 	require.NoError(s.t, err)
 	s.wait("Enter Create workspace")
-	orgs, err := models.ListCLIOrganizations(db, s.session.Account.ID)
-	require.NoError(s.t, err)
-	require.Len(s.t, orgs, 1)
-	require.Equal(s.t, "acme", orgs[0].Name)
 	factories, err := models.ListFactories(db, s.org)
 	require.NoError(s.t, err)
 	require.Empty(s.t, factories)
@@ -202,11 +243,16 @@ func (s *cliSetupSteps) confirmInTerminal() {
 	require.NoError(s.t, err)
 	s.wait("workspace plan")
 	require.NoError(s.t, s.command.Wait())
+	orgs, err := models.ListCLIOrganizations(db, s.session.Account.ID)
+	require.NoError(s.t, err)
+	require.Len(s.t, orgs, 1)
+	require.Equal(s.t, "acme", orgs[0].Name)
 	factories, err = models.ListFactories(db, s.org)
 	require.NoError(s.t, err)
 	require.Len(s.t, factories, 1)
 	s.workspace = factories[0]
 	require.True(s.t, s.workspace.IsAwaitingFirstApply())
+	require.Equal(s.t, models.SubscriptionProviderCodex, s.workspace.SubscriptionProvider())
 	lines, err := s.workspace.ListLines(db)
 	require.NoError(s.t, err)
 	require.Empty(s.t, lines)
@@ -228,7 +274,14 @@ func (s *cliSetupSteps) applyEditedAutomation() {
 	require.NoError(s.t, err)
 	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
 	require.NoError(s.t, err)
-	require.Contains(s.t, fmt.Sprint(live.Nodes), "echo edited")
+	for _, node := range live.Nodes {
+		if node.ComponentName() == "runnerCodex" {
+			require.Equal(s.t, map[string]any{"source": "subscription"}, node.Configuration["credentials"])
+			require.Contains(s.t, fmt.Sprint(node.Configuration["steps"]), "echo edited")
+			return
+		}
+	}
+	s.t.Fatal("The published automation has no Codex runner.")
 }
 
 type cliSetupGitHub struct{ http.RoundTripper }

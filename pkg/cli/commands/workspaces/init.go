@@ -14,16 +14,19 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
 
-var ErrInteractiveSetupRequired = errors.New("run superplane workspace init without flags in a terminal to complete setup")
+var ErrInteractiveSetupRequired = errors.New("run superplane context <organization> to select an organization. For a new account, run superplane workspace init without flags in a terminal")
 
 type SetupSession struct {
-	OrganizationID  string
-	billingRequired bool
-	Open            func(repository string) (string, error)
+	OrganizationID string
+	Organizations  []cliauth.Organization
+	Select         func(*core.CommandContext, string) error
+	Create         func(ctx context.Context, selection cliauth.Onboarding) (string, error)
+	Open           func(ctx context.Context, selection cliauth.Onboarding, show func(string)) (cliauth.Onboarding, error)
 }
 
 type InitOptions struct {
@@ -32,9 +35,11 @@ type InitOptions struct {
 }
 
 type initCommand struct {
-	options    InitOptions
-	template   string
-	repository string
+	options     InitOptions
+	template    string
+	repository  string
+	host        string
+	modelSource string
 }
 
 func newInitCommand(options InitOptions) *cobra.Command {
@@ -43,34 +48,54 @@ func newInitCommand(options InitOptions) *cobra.Command {
 		Use:   "init",
 		Short: "Create an empty workspace and download its template",
 		Long: `Create an empty workspace and download its template to .superplane/.
-Run superplane auth login first. Select an organization and a GitHub repository.
-If setup requires GitHub access or billing, complete those steps in the browser.
+Run superplane auth login first. Select an organization and a repository.
+If required, grant repository access, complete billing, or connect an agent in the browser.
+If SuperPlane offers multiple model sources, select one in the terminal.
 Review the template in the terminal before you create the workspace.
 
-Use --repo and --template together to skip the wizard and browser.
+Use superplane workspace repositories list and superplane workspace templates list
+to find values for --repo and --template. Supply both flags to skip the wizard.
+Use --model-source with a ready source ID to override the default.
+If multiple sources are ready without a default, supply --model-source.
+If your CLI sign-in requires browser setup, the command prints
+a setup URL and exits with status 1. Open the URL within 30 minutes.
+After setup, run the same command again.
 If the download fails after creation, a retry can create another workspace.`,
 		Args: cobra.NoArgs,
 	}
 	f := cmd.Flags()
 	f.StringVar(&c.template, "template", "", "registered template handle (@owner/name)")
-	f.StringVar(&c.repository, "repo", "", "GitHub repository (owner/name)")
+	f.StringVar(&c.repository, "repo", "", "repository (owner/name or HTTPS URL)")
+	f.StringVar(&c.host, "host", "", "repository host (default github.com)")
+	f.StringVar(&c.modelSource, "model-source", "", "ready model source ID")
 	core.Bind(cmd, c, options.BindOptions)
 	return cmd
 }
 
 func (c *initCommand) Execute(ctx core.CommandContext) error {
 	err := c.run(ctx)
-	if err != nil && ctx.Renderer.Format() == core.OutputFormatJSON {
-		if renderErr := ctx.Renderer.Render(map[string]string{"error": core.FormatCommandError(err).Error()}); renderErr != nil {
+	if err == nil {
+		return nil
+	}
+	var reported *core.ReportedError
+	if !errors.As(err, &reported) {
+		if ctx.Renderer.IsText() {
+			return err
+		}
+		err = core.FormatCommandError(err)
+		if renderErr := ctx.Renderer.Render(map[string]string{"error": err.Error()}); renderErr != nil {
 			return renderErr
 		}
+		reported = &core.ReportedError{Err: err}
 	}
-	return err
+	ctx.Cmd.SilenceUsage, ctx.Cmd.SilenceErrors = true, true
+	return reported
 }
 
 type workspaceSetupPreview struct {
-	result *openapi_client.FactoriesWorkspaceSetupResult
-	files  []openapi_client.FactoriesFactoryConfigurationFile
+	result         *openapi_client.FactoriesWorkspaceSetupResult
+	files          []openapi_client.FactoriesFactoryConfigurationFile
+	overwritePaths []string
 }
 
 func (c *initCommand) run(ctx core.CommandContext) error {
@@ -79,15 +104,26 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	}
 	request := openapi_client.NewFactoriesWorkspaceSetupRequest()
 	repository, template := strings.TrimSpace(c.repository), strings.TrimSpace(c.template)
+	host, valid := workspaceconfig.WorkspaceRepositoryHost(c.host)
+	if !valid {
+		return errors.New("use --host with github.com, bitbucket.org, or a GitHub Enterprise Cloud host")
+	}
 	if repository != "" {
-		repository = githubRepository(repository)
-		if repository == "" {
-			return fmt.Errorf("use --repo with a GitHub repository in owner/name format")
+		name, remoteHost := workspaceRepositoryReference(repository, host)
+		if name == "" || (c.host != "" && remoteHost != host) {
+			return errors.New("use --repo with owner/name or a repository URL that matches --host")
 		}
+		repository, host = name, remoteHost
 		request.SetRepository(repository)
+	}
+	if host != workspaceconfig.GitHubRepositoryHost || c.host != "" {
+		request.SetRepositoryHost(host)
 	}
 	if template != "" {
 		request.SetTemplate(template)
+	}
+	if source := strings.TrimSpace(c.modelSource); source != "" {
+		request.SetModelSource(source)
 	}
 	unattended := repository != "" && template != ""
 	if !unattended && !ctx.IsInteractive() {
@@ -109,10 +145,22 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 			return err
 		}
 	}
-	if err := session.prepare(ctx, request, unattended); err != nil {
-		return err
-	}
 	if unattended {
+		check, err := checkWorkspaceSetup(ctx, repository, request.GetRepositoryHost())
+		if err != nil {
+			return err
+		}
+		if check.browser != skipBrowser {
+			if session == nil {
+				return check.browser.requiredActionError()
+			}
+			return session.handoff(ctx, repository, template, request.GetRepositoryHost())
+		}
+		source, err := readyModelSource(check.sources, request.GetModelSource())
+		if err != nil {
+			return err
+		}
+		request.SetModelSource(source.GetId())
 		preview, err := previewWorkspaceSetup(ctx.Context, ctx.API, request)
 		if err != nil {
 			return err
@@ -120,7 +168,7 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		return finishWorkspaceSetup(ctx, request, preview)
 	}
 
-	preview, err := runWorkspaceInitWizard(ctx, request, session)
+	preview, err := runWorkspaceInitWizard(&ctx, request, session)
 	if err != nil || preview.result == nil {
 		return err
 	}
@@ -129,32 +177,106 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	return finishWorkspaceSetup(ctx, request, preview)
 }
 
-func (s *SetupSession) prepare(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, unattended bool) error {
-	if s == nil {
-		// API tokens already identify the organization and use the normal preview checks.
-		return nil
-	}
-	repository := request.GetRepository()
-	if s.OrganizationID != "" {
-		check, _, err := ctx.API.FactoriesAPI.FactoriesCheckWorkspaceSetup(ctx.Context).Repository(repository).Execute()
-		if err != nil {
-			return err
-		}
-		// Keep repository selection in the terminal when only billing is missing.
-		if !check.GetRepositoryAccessRequired() && (repository == "" || !check.GetBillingRequired()) {
-			s.billingRequired = check.GetBillingRequired()
-			return nil
-		}
-	}
-	if unattended {
+func (s *SetupSession) handoff(ctx core.CommandContext, repository, template, host string) error {
+	if s.OrganizationID == "" {
 		return ErrInteractiveSetupRequired
 	}
-	verified, err := s.Open(repository)
+	// Preview requires repository access. Check the handle before asking the user to grant it.
+	catalog, _, err := ctx.API.FactoriesAPI.FactoriesListWorkspaceTemplates(ctx.Context).Execute()
 	if err != nil {
 		return err
 	}
-	request.SetRepository(verified)
-	return nil
+	if !slices.ContainsFunc(catalog.GetTemplates(), func(item openapi_client.FactoriesWorkspaceTemplate) bool {
+		return strings.EqualFold(item.GetHandle(), template)
+	}) {
+		return errors.New("workspace template is not registered. Run superplane workspace templates list")
+	}
+	link, err := s.Create(ctx.Context, cliauth.Onboarding{OrganizationID: s.OrganizationID, Repository: repository, RepositoryHost: host})
+	if err != nil {
+		return err
+	}
+	if ctx.Renderer.IsText() {
+		err = ctx.Renderer.RenderText(func(out io.Writer) error {
+			_, err := fmt.Fprintf(out, "Complete workspace setup in your browser.\n\n%s\n\nAfter setup, run the same command again.\n", link)
+			return err
+		})
+	} else {
+		err = ctx.Renderer.Render(map[string]any{"status": "needs_user_action", "repository": repository, "next_action": map[string]string{"type": "open_url", "url": link}})
+	}
+	if err != nil {
+		return err
+	}
+	return &core.ReportedError{Err: errors.New("complete workspace setup in your browser")}
+}
+
+type workspaceBrowserStep int
+
+const (
+	skipBrowser workspaceBrowserStep = iota
+	grantRepositoryAccess
+	completeBilling
+	connectAgent
+)
+
+func (step workspaceBrowserStep) requiredActionError() error {
+	switch step {
+	case grantRepositoryAccess:
+		return errors.New("grant repository access to this organization in SuperPlane, then run superplane workspace init again")
+	case completeBilling:
+		return errors.New("ask your organization admin to complete billing setup in SuperPlane, then run superplane workspace init again")
+	case connectAgent:
+		return errors.New("connect an agent in SuperPlane, then run superplane workspace init again")
+	default:
+		return errors.New("workspace setup is incomplete")
+	}
+}
+
+type workspaceSetupRequirements struct {
+	browser workspaceBrowserStep
+	sources *openapi_client.FactoriesWorkspaceModelSources
+}
+
+func checkWorkspaceSetup(ctx core.CommandContext, repository, host string) (workspaceSetupRequirements, error) {
+	request := ctx.API.FactoriesAPI.FactoriesCheckWorkspaceSetup(ctx.Context).Repository(repository)
+	if host != "" {
+		request = request.RepositoryHost(host)
+	}
+	check, response, err := request.Execute()
+	if err != nil {
+		return workspaceSetupRequirements{}, workspaceSetupError(response, err)
+	}
+	// Select a repository in the terminal before opening billing or agent setup.
+	result := workspaceSetupRequirements{sources: check.ModelSources}
+	switch {
+	case check.GetRepositoryAccessRequired():
+		result.browser = grantRepositoryAccess
+	case repository != "" && check.GetBillingRequired():
+		result.browser = completeBilling
+	case repository != "" && check.ModelSources.GetBrowserSetupRequired():
+		result.browser = connectAgent
+	}
+	return result, nil
+}
+
+func readyModelSource(sources *openapi_client.FactoriesWorkspaceModelSources, requested string) (*openapi_client.FactoriesWorkspaceModelSource, error) {
+	ready := sources.GetReady()
+	if len(ready) == 0 {
+		return nil, errors.New("no model source is ready. Ask your organization administrator to connect an agent")
+	}
+	if requested == "" {
+		if len(ready) == 1 {
+			return &ready[0], nil
+		}
+		requested = sources.GetDefaultSource()
+	}
+	var ids []string
+	for i, source := range ready {
+		if source.GetId() == requested {
+			return &ready[i], nil
+		}
+		ids = append(ids, terminalText(source.GetId()))
+	}
+	return nil, fmt.Errorf("use --model-source with a ready source ID (%s)", strings.Join(ids, ", "))
 }
 
 func workspaceSetupError(response *http.Response, err error) error {
@@ -171,6 +293,9 @@ func previewWorkspaceSetup(ctx context.Context, api *openapi_client.APIClient, r
 	}
 	if result.GetSourceSha() == "" || result.GetWorkspaceName() == "" {
 		return workspaceSetupPreview{}, fmt.Errorf("workspace setup preview is missing its template revision or workspace name")
+	}
+	if result.GetModelSource() != request.GetModelSource() {
+		return workspaceSetupPreview{}, errors.New("the model source changed. Run superplane workspace init again")
 	}
 	files, err := validateSetupBundle(result)
 	if err != nil {
@@ -198,8 +323,14 @@ func validateSetupBundle(result *openapi_client.FactoriesWorkspaceSetupResult) (
 }
 
 func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, preview workspaceSetupPreview) error {
-	if err := checkWorkspaceSetupDestinations(preview.files); err != nil {
+	existingPaths, err := existingWorkspaceSetupFiles(preview.files)
+	if err != nil {
 		return err
+	}
+	for _, filename := range existingPaths {
+		if preview.conflictPolicy(filename) == rejectConfigurationConflicts {
+			return fmt.Errorf("check template destination: %s: %w", filename, os.ErrExist)
+		}
 	}
 	request.SetSourceSha(preview.result.GetSourceSha())
 	request.SetWorkspaceName(preview.result.GetWorkspaceName())
@@ -217,7 +348,7 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if !matchesWorkspaceSetup(preview, created, createdFiles) {
 		return createdWorkspaceError(created, fmt.Errorf("the created workspace does not match the preview"))
 	}
-	if err := writeConfigurationFiles(".", preview.files, rejectConfigurationConflicts); err != nil {
+	if err := writeConfigurationFiles(".", preview.files, preview.conflictPolicy); err != nil {
 		return createdWorkspaceError(created, fmt.Errorf("could not download the template: %w", err))
 	}
 	return renderWorkspaceSetup(ctx, created)
@@ -230,6 +361,7 @@ func createdWorkspaceError(result *openapi_client.FactoriesWorkspaceSetupResult,
 
 func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client.FactoriesWorkspaceSetupResult, files []openapi_client.FactoriesFactoryConfigurationFile) bool {
 	return preview.result.GetSourceSha() == result.GetSourceSha() &&
+		preview.result.GetModelSource() == result.GetModelSource() &&
 		strings.EqualFold(preview.result.GetRepository(), result.GetRepository()) &&
 		preview.result.GetWorkspaceName() == result.GetWorkspaceName() &&
 		slices.EqualFunc(preview.files, files, func(a, b openapi_client.FactoriesFactoryConfigurationFile) bool {
@@ -237,12 +369,20 @@ func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client
 		})
 }
 
-func checkWorkspaceSetupDestinations(files []openapi_client.FactoriesFactoryConfigurationFile) error {
+func (preview workspaceSetupPreview) conflictPolicy(filename string) configurationConflictPolicy {
+	if slices.Contains(preview.overwritePaths, filename) {
+		return replaceConfigurationFiles
+	}
+	return rejectConfigurationConflicts
+}
+
+func existingWorkspaceSetupFiles(files []openapi_client.FactoriesFactoryConfigurationFile) ([]string, error) {
 	directory, err := openConfigurationInputDirectory(".")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer directory.Close()
+	var existing []string
 	for _, file := range files {
 		filename := file.GetPath()
 		for parent := path.Dir(filename); parent != "."; parent = path.Dir(parent) {
@@ -251,17 +391,21 @@ func checkWorkspaceSetupDestinations(files []openapi_client.FactoriesFactoryConf
 				continue
 			}
 			if err != nil {
-				return fmt.Errorf("check %s: %w", filename, err)
+				return nil, fmt.Errorf("check %s: %w", filename, err)
 			}
 			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("unsafe template directory: %s must be a directory without symbolic links", parent)
+				return nil, fmt.Errorf("unsafe template directory: %s must be a directory without symbolic links", parent)
 			}
 		}
-		if _, err := checkConfigurationFile(directory, filename, filename, rejectConfigurationConflicts); err != nil {
-			return fmt.Errorf("check template destination: %w", err)
+		exists, err := checkConfigurationFile(directory, filename, filename, preserveConfigurationFiles)
+		if err != nil {
+			return nil, fmt.Errorf("check template destination: %w", err)
+		}
+		if exists {
+			existing = append(existing, filename)
 		}
 	}
-	return nil
+	return existing, nil
 }
 
 type workspaceSetupOutput struct {
@@ -295,21 +439,30 @@ func renderWorkspaceSetup(ctx core.CommandContext, result *openapi_client.Factor
 	})
 }
 
-func githubRepository(remote string) string {
+func workspaceRepositoryReference(remote, defaultHost string) (string, string) {
 	name := strings.TrimSpace(remote)
+	host := defaultHost
 	switch {
-	case strings.HasPrefix(name, "git@github.com:"):
-		name = strings.TrimPrefix(name, "git@github.com:")
+	case strings.HasPrefix(name, "git@"):
+		host, name, _ = strings.Cut(strings.TrimPrefix(name, "git@"), ":")
 	case strings.Contains(name, "://"):
 		u, err := url.Parse(name)
-		if err != nil || !strings.EqualFold(u.Hostname(), "github.com") {
-			return ""
+		if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "ssh") {
+			return "", ""
+		}
+		host = u.Host
+		if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "ssh" && u.Port() == "22") {
+			host = u.Hostname()
 		}
 		name = strings.TrimPrefix(u.Path, "/")
 	}
 	name = strings.TrimSuffix(strings.TrimSuffix(name, "/"), ".git")
-	if !workspaceconfig.ValidCatalogRepository(name) {
-		return ""
+	if host == "" {
+		return "", ""
 	}
-	return name
+	host, valid := workspaceconfig.WorkspaceRepositoryHost(host)
+	if !valid || !workspaceconfig.ValidWorkspaceRepository(host, name) {
+		return "", ""
+	}
+	return name, host
 }

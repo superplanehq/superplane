@@ -127,6 +127,10 @@ service Factories {
     option (google.api.http) = { get: "/api/v1/workspace-setups/check" };
   }
 
+  rpc ListWorkspaceModelSources(ListWorkspaceModelSourcesRequest) returns (WorkspaceModelSources) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/model-sources" };
+  }
+
   rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
     option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
   }
@@ -4273,6 +4277,7 @@ message ListWorkspaceSetupRepositoriesRequest {
   string search = 1;
   uint32 limit = 2;
   string cursor = 3;
+  string repository_host = 4;
 }
 message ListWorkspaceSetupRepositoriesResponse {
   repeated string repositories = 1;
@@ -4281,12 +4286,31 @@ message ListWorkspaceSetupRepositoriesResponse {
 
 message CheckWorkspaceSetupRequest {
   string repository = 1;
+  string repository_host = 2;
 }
 
 message CheckWorkspaceSetupResponse {
   bool repository_access_required = 1;
   bool billing_required = 2;
   string repository = 3;
+  WorkspaceModelSources model_sources = 4;
+}
+
+message ListWorkspaceModelSourcesRequest {}
+
+message WorkspaceModelSource {
+  string id = 1;
+  string display_name = 2;
+}
+
+message WorkspaceModelSources {
+  repeated WorkspaceModelSource ready = 1;
+  // Additional sources the signed-in member can connect in onboarding.
+  repeated WorkspaceModelSource connectable = 2;
+  // Empty when the caller must choose a source.
+  string default_source = 3;
+  bool browser_setup_required = 4;
+  bool show_connect_agent = 5;
 }
 
 message WorkspaceSetupRequest {
@@ -4294,6 +4318,8 @@ message WorkspaceSetupRequest {
   string repository = 2;
   string source_sha = 3;
   string workspace_name = 4;
+  string repository_host = 5;
+  string model_source = 6;
 }
 
 message WorkspaceSetupFile {
@@ -4313,4 +4339,5 @@ message WorkspaceSetupResult {
   string workspace_name = 9;
   string workspace_url = 10;
   string organization_name = 11;
+  string model_source = 12;
 }

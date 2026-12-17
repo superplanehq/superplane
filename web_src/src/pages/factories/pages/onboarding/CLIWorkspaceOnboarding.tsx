@@ -4,34 +4,53 @@ import { Button } from "@/components/ui/button";
 import { PermissionsProvider } from "@/contexts/PermissionsProvider";
 import { linkedAccountConnectHref } from "@/lib/accountSettings";
 import { startPublicGitHubAppCreate } from "@/lib/githubAppManifest";
+import { cliWorkspaceSetupReturnPath } from "@/lib/integrationSetupReturn";
+import { useConsumeIntegrationSetupReturnOnArrival } from "@/hooks/useConsumeIntegrationSetupReturnOnArrival";
 import { organizationSettingsSectionPath } from "../../lib/factoryPagePaths";
 import { FirstRunCardScreenHost } from "./FirstRunCardScreenHost";
-import { FirstRunConnectScreen } from "./first-run/FirstRunConnectScreen";
-import { FirstRunChooseScreen } from "./first-run/FirstRunChooseScreen";
+import { useOrganization } from "@/hooks/useOrganizationData";
+import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { FirstRunHeading, FirstRunShell } from "./first-run/FirstRunShell";
+import { sphereFor, repositorySphereFor } from "./first-run/firstRunSphereFor";
+import { CLIGitHub } from "./CLIGitHub";
+import { CLIConnectAgent } from "./CLIConnectAgent";
+import { CLIBitbucketAccess, CLIEnterpriseAccess } from "./CLIRepositoryProviders";
+import { FirstRunGitHubEnterpriseHostScreen } from "./first-run/FirstRunGitHubEnterpriseHostScreen";
+import { FirstRunHostScreen } from "./first-run/FirstRunHostScreen";
+import { FEATURE_GITHUB_ENTERPRISE, hasOrganizationEnterpriseFeature } from "@/lib/license";
 import { useGitHubInstallationChecks, useGitHubOnboarding } from "./useGitHubOnboarding";
 import { useOnboardingCardStep } from "./useOnboardingCardStep";
 
 type Setup = {
-  status: "pending" | "ready" | "cancelled";
+  status: "pending" | "ready" | "cancelled" | "expired";
   organization_id: string;
   repository?: string;
+  repository_host?: string;
   repository_access_required: boolean;
   billing_required: boolean;
+  model_sources?: {
+    browser_setup_required?: boolean;
+    connectable?: { id: string; display_name?: string }[];
+  };
   install_url?: string;
 };
-type Decision = { repository?: string; cancel?: boolean; install?: boolean };
+type Decision = {
+  continue_in_terminal?: boolean;
+  repository?: string;
+  repository_host?: string;
+  cancel?: boolean;
+  install?: boolean;
+};
 
 const errors: Record<string, string> = {
   request_unavailable: "Open the latest setup link with the account you used in the terminal.",
-  expired: "This link expired. Run superplane workspace init again.",
-  cancelled: "You cancelled setup. Run superplane workspace init again.",
   sign_in_required: "Sign in again with superplane auth login.",
   organization_unavailable: "You no longer have access to this organization.",
   organization_suspended: "This organization is suspended. Contact your organization admin.",
   sso_required: "Sign in with your organization’s SSO provider and run superplane auth login again.",
   permission_denied: "Ask your organization admin for permission to create and update workspaces.",
   installation_unavailable: "SuperPlane could not start GitHub App installation. Check the GitHub App settings.",
+  invalid_repository_host: "Select a supported Git provider.",
   account_name_required: "Add a name to your SuperPlane account and try again.",
   setup_unavailable: "Ask your organization admin to check workspace access.",
   select_organization: "Your memberships changed. Run superplane workspace init to select an organization.",
@@ -45,6 +64,8 @@ async function advance(id: string, decision: Decision): Promise<Setup> {
     body: JSON.stringify(decision),
   });
   const result = await response.json();
+  if (!response.ok && (result.error === "expired" || result.error === "cancelled"))
+    return { ...result, status: result.error };
   if (!response.ok) throw new Error(errors[result.error] ?? "SuperPlane could not check setup. Try again.");
   return result;
 }
@@ -54,8 +75,24 @@ export function CLIWorkspaceOnboarding() {
   return <WorkspaceSetup key={requestId} id={requestId} />;
 }
 
-function WorkspaceSetup({ id }: { id: string }) {
+type ProviderScreen = "providers" | "enterprise-host" | null;
+
+function setupScreen(setup: Setup | undefined, providerScreen: ProviderScreen, managingAccess: boolean) {
+  if (!setup) return null;
+  if (!setup.repository && !setup.repository_host) return providerScreen ?? "providers";
+  if (setup.repository_access_required) return providerScreen;
+  if (setup.billing_required) return managingAccess ? providerScreen : "billing";
+  // Repository-free access checks hand selection back to the terminal first.
+  if (setup.repository && setup.model_sources?.browser_setup_required) return "agent";
+  return providerScreen;
+}
+
+function useWorkspaceSetup(id: string) {
   const [setup, setSetup] = useState<Setup>();
+  const [providerScreen, setProviderScreen] = useState<ProviderScreen>(null);
+  const [managingAccess, setManagingAccess] = useState(
+    () => new URLSearchParams(window.location.search).get("grant") === "1",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = useCallback(
@@ -69,8 +106,10 @@ function WorkspaceSetup({ id }: { id: string }) {
           return;
         }
         setSetup(result);
-        if (decision.repository && result.repository_access_required)
-          setError("SuperPlane cannot access this repository. Check GitHub access and try again.");
+        if (decision.repository_host) setProviderScreen(null);
+        if (decision.continue_in_terminal) setManagingAccess(false);
+        if ((decision.repository || decision.continue_in_terminal) && result.repository_access_required)
+          setError("SuperPlane cannot access this repository. Check access with your Git provider and try again.");
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "SuperPlane could not check setup. Try again.");
       } finally {
@@ -83,47 +122,104 @@ function WorkspaceSetup({ id }: { id: string }) {
     void submit();
   }, [submit]);
 
-  if (setup?.status === "ready" || setup?.status === "cancelled") {
-    const ready = setup.status === "ready";
-    return (
-      <FirstRunShell testId={"cli-setup-" + setup.status} visual="preview">
-        <FirstRunHeading headline={ready ? "Return to your terminal" : "Setup cancelled"}>
-          <p>
-            {ready
-              ? `Continue setup for ${setup.repository} in the terminal. You can close this tab.`
-              : "Run superplane workspace init to start again."}
-          </p>
-        </FirstRunHeading>
-      </FirstRunShell>
-    );
-  }
-  const billing = setup?.repository && !setup.repository_access_required && setup.billing_required;
+  const screen = setupScreen(setup, providerScreen, managingAccess);
+  return { setup, screen, managingAccess, busy, error, submit, setError, setProviderScreen };
+}
+
+function WorkspaceSetup({ id }: { id: string }) {
+  const { setup, screen, managingAccess, busy, error, submit, setError, setProviderScreen } = useWorkspaceSetup(id);
+  const [billingBusy, setBillingBusy] = useState(false);
+  const continueInTerminal = useCallback(() => submit({ continue_in_terminal: true }), [submit]);
+  const pending = setup?.status === "pending";
+  const backToProviders = setup?.repository ? undefined : () => setProviderScreen("providers");
+  const host = setup?.repository_host || "github.com";
+  const enterprise = useOrganization(setup?.organization_id ?? "", host.endsWith(".ghe.com"));
+  // The provider can return directly to this page, bypassing the organization routes.
+  useConsumeIntegrationSetupReturnOnArrival(enterprise.data?.metadata?.slug);
   return (
-    <main className="min-h-dvh bg-background">
-      {error || !setup ? (
-        <FirstRunShell testId="cli-setup-status" visual="preview">
-          <FirstRunHeading headline={error ? "Workspace setup stopped" : "Checking workspace access"}>
-            {error && <p role="alert">{error}</p>}
-          </FirstRunHeading>
-          {error && (
-            <Button disabled={busy} onClick={() => void submit()}>
-              Try again
-            </Button>
-          )}
-        </FirstRunShell>
-      ) : billing ? (
+    <main>
+      {error ? (
+        <CLIStatus title="Workspace setup stopped" message={error} retry={() => void submit()} busy={busy} />
+      ) : !setup ? (
+        <CLIStatus title="Checking workspace access" />
+      ) : !pending ? (
+        <CLISetupResult status={setup.status} repository={setup.repository} />
+      ) : screen === "billing" ? (
         <PermissionsProvider organizationId={setup.organization_id}>
-          <SetupBilling organizationId={setup.organization_id} busy={busy} finish={() => submit()} />
+          <SetupBilling
+            organizationId={setup.organization_id}
+            repository={setup.repository}
+            busy={busy}
+            finish={continueInTerminal}
+            onBusyChange={setBillingBusy}
+          />
         </PermissionsProvider>
+      ) : screen === "agent" ? (
+        <PermissionsProvider organizationId={setup.organization_id}>
+          <CLIConnectAgent
+            organizationId={setup.organization_id}
+            repository={setup.repository}
+            connectable={setup.model_sources?.connectable}
+            busy={busy}
+            checkConnection={continueInTerminal}
+          />
+        </PermissionsProvider>
+      ) : screen === "providers" ? (
+        <CLIProviderPicker
+          organizationId={setup.organization_id}
+          host={setup.repository_host}
+          busy={busy}
+          onGitHub={() => void submit({ repository_host: "github.com" })}
+          onBitbucket={() => void submit({ repository_host: "bitbucket.org" })}
+          onEnterprise={() => setProviderScreen("enterprise-host")}
+        />
+      ) : screen === "enterprise-host" ? (
+        <FirstRunGitHubEnterpriseHostScreen
+          initialHost={host.endsWith(".ghe.com") ? host : ""}
+          connecting={busy}
+          chrome={{ stepIndex: 0, stepCount: 1, onBack: () => setProviderScreen("providers") }}
+          sphere={sphereFor("connect", null)}
+          onContinueHost={(name) => void submit({ repository_host: name })}
+          onContinueOrganization={() => undefined}
+        />
+      ) : host === "bitbucket.org" ? (
+        <CLIBitbucketAccess
+          organizationId={setup.organization_id}
+          repository={setup.repository}
+          accessRequired={setup.repository_access_required}
+          billing={setup.billing_required}
+          busy={busy}
+          manageAccess={managingAccess}
+          onBack={backToProviders}
+          onRepository={(repository) => void submit({ repository })}
+          onContinue={continueInTerminal}
+        />
+      ) : host !== "github.com" ? (
+        <CLIEnterpriseAccess
+          organizationId={enterprise.data?.metadata?.slug ?? (enterprise.isLoading ? "" : setup.organization_id)}
+          host={host}
+          accessRequired={setup.repository_access_required}
+          manageAccess={managingAccess}
+          onBack={backToProviders}
+          onContinue={continueInTerminal}
+          busy={busy}
+        />
       ) : (
-        <SetupGitHub setup={setup} busy={busy} submit={submit} onError={setError} />
+        <SetupGitHub
+          managingAccess={managingAccess}
+          setup={setup}
+          busy={busy}
+          submit={submit}
+          onError={setError}
+          onBack={backToProviders}
+        />
       )}
-      {setup && (
+      {pending && (
         <Button
           variant="outline"
           size="sm"
           className="fixed right-5 top-5 z-50"
-          disabled={busy}
+          disabled={busy || billingBusy}
           onClick={() => void submit({ cancel: true })}
         >
           Cancel setup
@@ -133,19 +229,124 @@ function WorkspaceSetup({ id }: { id: string }) {
   );
 }
 
+function CLIProviderPicker({
+  organizationId,
+  host,
+  busy,
+  onGitHub,
+  onBitbucket,
+  onEnterprise,
+}: {
+  organizationId: string;
+  host?: string;
+  busy: boolean;
+  onGitHub: () => void;
+  onBitbucket: () => void;
+  onEnterprise: () => void;
+}) {
+  const { data: organization, isLoading } = useOrganization(organizationId);
+  const billingEnabled = useBillingProductEnabled();
+  const licensed = hasOrganizationEnterpriseFeature(organization, FEATURE_GITHUB_ENTERPRISE);
+  return (
+    <FirstRunHostScreen
+      selectedHost={host === "bitbucket.org" ? "bitbucket" : host === "github.com" ? "github" : null}
+      githubEnterpriseSelected={host?.endsWith(".ghe.com")}
+      githubEnterpriseLicensed={licensed}
+      hideGitHubEnterprise={billingEnabled && !licensed}
+      loading={isLoading || busy}
+      chrome={{ stepIndex: 0, stepCount: 1 }}
+      sphere={sphereFor("connect", null)}
+      onChooseHost={(provider) => {
+        if (provider === "github") onGitHub();
+        if (provider === "bitbucket") onBitbucket();
+        if (provider === "github-enterprise") onEnterprise();
+      }}
+    />
+  );
+}
+
+function CLIStatus({
+  title,
+  message,
+  testId = "cli-setup-status",
+  retry,
+  busy,
+  repository,
+}: {
+  title: string;
+  message?: string;
+  testId?: string;
+  retry?: () => void;
+  busy?: boolean;
+  repository?: string;
+}) {
+  return (
+    <FirstRunShell
+      testId={testId}
+      visual="preview"
+      sphere={repository ? repositorySphereFor(repository) : sphereFor("connect", null)}
+    >
+      <FirstRunHeading headline={title}>
+        {message && (
+          <p role={retry ? "alert" : "status"} className="[overflow-wrap:anywhere]">
+            {message}
+          </p>
+        )}
+      </FirstRunHeading>
+      {retry && (
+        <Button className="mt-5" disabled={busy} onClick={retry}>
+          Try again
+        </Button>
+      )}
+    </FirstRunShell>
+  );
+}
+
+function CLISetupResult({ status, repository }: Pick<Setup, "status" | "repository">) {
+  if (status === "ready")
+    return (
+      <CLIStatus
+        testId="cli-setup-ready"
+        title="Setup complete"
+        repository={repository}
+        message={
+          repository
+            ? `SuperPlane can access ${repository}. Return to your terminal. If the command stopped, run it again.`
+            : "Return to your terminal to choose a repository."
+        }
+      />
+    );
+  return (
+    <CLIStatus
+      testId={"cli-setup-" + status}
+      title={status === "expired" ? "Setup link expired" : "Setup cancelled"}
+      message="Run superplane workspace init again to start a new setup."
+    />
+  );
+}
+
 function SetupBilling({
   organizationId,
+  repository,
+  onBusyChange,
   busy,
   finish,
 }: {
   organizationId: string;
+  repository?: string;
+  onBusyChange: (busy: boolean) => void;
   busy: boolean;
   finish: () => Promise<void>;
 }) {
   const cardStep = useOnboardingCardStep(organizationId);
   if (cardStep.ready && cardStep.available && cardStep.subscriptionNeedsRecovery) {
     return (
-      <FirstRunShell testId="cli-setup-billing-recovery" visual="preview" chrome={{ stepIndex: 1, stepCount: 2 }}>
+      <FirstRunShell
+        testId="cli-setup-billing-recovery"
+        visual="preview"
+        sphere={repositorySphereFor(repository)}
+        chrome={{ stepIndex: 1, stepCount: 2 }}
+      >
         <FirstRunHeading headline="Fix your subscription">
           <p>Open billing settings in a new tab. Fix your subscription, then return here to check billing.</p>
         </FirstRunHeading>
@@ -171,7 +372,7 @@ function SetupBilling({
   }
   if (cardStep.ready && !cardStep.available)
     return (
-      <FirstRunShell testId="cli-setup-admin" visual="preview">
+      <FirstRunShell testId="cli-setup-admin" visual="preview" sphere={repositorySphereFor(repository)}>
         <FirstRunHeading headline="Billing setup required">
           <p>Ask an organization admin to complete billing. Then check again.</p>
         </FirstRunHeading>
@@ -182,6 +383,8 @@ function SetupBilling({
     );
   return (
     <FirstRunCardScreenHost
+      sphere={repositorySphereFor(repository)}
+      onBusyChange={onBusyChange}
       organizationId={organizationId}
       flow={{ busy, cardStep, finishSetup: finish }}
       chrome={{ stepIndex: 1, stepCount: 2 }}
@@ -190,21 +393,25 @@ function SetupBilling({
 }
 
 function SetupGitHub({
+  managingAccess,
   setup,
   busy,
   submit,
   onError,
+  onBack,
 }: {
+  managingAccess: boolean;
   setup: Setup;
   busy: boolean;
   submit: (decision: Decision) => Promise<void>;
   onError: (message: string) => void;
+  onBack?: () => void;
 }) {
   const github = useGitHubOnboarding(setup.organization_id);
   const { data } = github;
-  const [selected, setSelected] = useState<string | null>(null);
+  const { data: organization } = useOrganization(setup.organization_id);
   const connect = async () => {
-    const path = window.location.pathname;
+    const path = cliWorkspaceSetupReturnPath(managingAccess);
     if (data?.providerConfigured) {
       window.location.assign(linkedAccountConnectHref("github", path));
       return;
@@ -220,60 +427,41 @@ function SetupGitHub({
   const names = (data?.repositories ?? []).flatMap((repo) => (repo.fullName ? [repo.fullName] : []));
   const requested = setup.repository;
   const available = names.find((name) => name.toLowerCase() === requested?.toLowerCase());
+  const canReturn = !requested && (!setup.repository_access_required || (ready && names.length > 0));
+  const autoReturn = canReturn && !managingAccess;
   useEffect(() => {
-    if (available) void submit({ repository: available });
-  }, [available, submit]);
-  const chrome = { stepIndex: 0, stepCount: setup.billing_required ? 2 : 1 };
+    if (available) {
+      void submit({ repository: available });
+      return;
+    }
+    if (autoReturn) void submit({ continue_in_terminal: true });
+  }, [available, autoReturn, submit]);
   if (github.isError)
     return (
-      <FirstRunShell testId="cli-github-error" visual="preview">
-        <FirstRunHeading headline="Could not load GitHub access">
-          <p>Check your GitHub connection.</p>
-        </FirstRunHeading>
-        <Button onClick={() => void github.refetch()}>Try again</Button>
-      </FirstRunShell>
-    );
-  if (!ready)
-    return (
-      <FirstRunConnectScreen
-        chrome={chrome}
-        loading={github.isPending}
-        createApp={!data?.providerConfigured}
-        onConnectGitHub={() => void connect()}
+      <CLIStatus
+        title="Could not load GitHub access"
+        message="Check your GitHub connection."
+        retry={() => void github.refetch()}
       />
     );
+  if (!data || github.isPending || available || autoReturn) return <CLIStatus title="Checking workspace access" />;
   return (
-    <>
-      {requested && (
-        <p className="fixed top-16 left-5 z-40 rounded-md bg-background p-2 text-sm" role="status">
-          Grant GitHub access to {requested}.
-        </p>
-      )}
-      <FirstRunChooseScreen
-        chrome={chrome}
-        repositories={requested ? [] : names}
-        selectedRepository={selected}
-        githubLogin={data?.identity?.login}
-        githubUserId={data?.identity?.userId}
-        githubIdentities={data?.identities}
-        saving={busy}
-        switchingGitHubAccount={github.selectIdentity?.isPending}
-        pendingOrganizations={data?.pendingRequests?.map((request) => request.accountLogin ?? "")}
-        synchronizing={data?.synchronizing}
-        onSelectRepository={setSelected}
-        onClearRepository={() => setSelected(null)}
-        onSelectGitHubIdentity={(userId) => {
-          setSelected(null);
-          github.selectIdentity.mutate(userId, {
-            onError: () => onError("SuperPlane could not switch GitHub accounts. Try again."),
-          });
-        }}
-        onConnectAnotherGitHubAccount={() => void connect()}
-        onGrantAccess={() => void submit({ install: true })}
-        onContinue={() => {
-          if (selected) void submit({ repository: selected });
-        }}
-      />
-    </>
+    <CLIGitHub
+      data={data}
+      requested={requested}
+      connected={ready}
+      organization={organization?.metadata?.name}
+      busy={busy || github.selectIdentity?.isPending}
+      billing={setup.billing_required}
+      onBack={onBack}
+      onConnect={connect}
+      onSwitch={(userId) =>
+        github.selectIdentity.mutate(userId, {
+          onError: () => onError("SuperPlane could not switch GitHub accounts. Try again."),
+        })
+      }
+      onGrant={() => void submit({ install: true })}
+      onContinue={canReturn ? () => void submit({ continue_in_terminal: true }) : undefined}
+    />
   );
 }

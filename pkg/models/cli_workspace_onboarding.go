@@ -14,6 +14,7 @@ type CLIWorkspaceOnboarding struct {
 	AccountID      uuid.UUID
 	OrganizationID *uuid.UUID
 	Repository     string
+	RepositoryHost string
 	Status         string
 	ExpiresAt      time.Time
 }
@@ -50,7 +51,7 @@ func LockCLIWorkspaceOnboarding(tx *gorm.DB, id, accountID uuid.UUID) (*CLIWorks
 
 func (r *CLIWorkspaceOnboarding) Save(tx *gorm.DB) error {
 	result := tx.Model(r).Where("status = 'pending' AND expires_at > clock_timestamp()").
-		Select("organization_id", "repository", "status").Updates(r)
+		Select("organization_id", "repository", "repository_host", "status").Updates(r)
 	if result.Error == nil && result.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
 	}

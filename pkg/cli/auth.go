@@ -11,17 +11,24 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
+	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/google/uuid"
 	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
+	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 )
 
 const hostedAuthURL = "https://app.superplane.com"
+
+var loginCodePattern = regexp.MustCompile(`^[A-Z0-9]{4}-[A-Z0-9]{4}$`)
 
 type cliAuthClient struct {
 	baseURL string
@@ -114,12 +121,116 @@ func newCLIAuthClient(rawURL string) (*cliAuthClient, error) {
 	}, nil
 }
 
-func openBrowser(cmd *cobra.Command, link string) {
-	go func() {
-		if err := browser.OpenURL(link); err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), "SuperPlane could not open the browser. Open the link to continue.")
+type loginApproval struct {
+	grant cliauth.TokenGrant
+	err   error
+}
+
+type loginPrompt struct {
+	ctx    context.Context
+	code   string
+	link   string
+	wait   func() (cliauth.TokenGrant, error)
+	result *loginApproval
+	opened bool
+	status string
+}
+
+type loginCodeCopied bool
+type loginBrowserFailed struct{}
+
+func copyLoginCode(ctx context.Context, code string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	write := func(name string, args ...string) bool {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Stdin = strings.NewReader(code)
+		return cmd.Run() == nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return write("pbcopy")
+	case "windows":
+		return write("clip.exe")
+	default:
+		if os.Getenv("WAYLAND_DISPLAY") != "" && write("wl-copy") {
+			return true
 		}
-	}()
+		return write("xclip", "-selection", "clipboard") || write("xsel", "--clipboard", "--input")
+	}
+}
+
+func (p *loginPrompt) Init() tea.Cmd {
+	return func() tea.Msg {
+		grant, err := p.wait()
+		return loginApproval{grant: grant, err: err}
+	}
+}
+
+func (p *loginPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case loginApproval:
+		p.result = &msg
+		return p, tea.Quit
+	case loginCodeCopied:
+		p.status = "Code copied. Paste it in your browser."
+		if !msg {
+			p.status = "Could not copy the code. Enter the code above in your browser."
+		}
+		return p, func() tea.Msg {
+			if err := browser.OpenURL(p.link); err != nil {
+				return loginBrowserFailed{}
+			}
+			return nil
+		}
+	case loginBrowserFailed:
+		p.opened = false
+		p.status = "Could not open the browser. Use the link above or press O to retry."
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "ctrl+c", "esc":
+			return p, tea.Quit
+		case "o", "O":
+			if p.opened {
+				return p, nil
+			}
+			p.opened = true
+			p.status = "Copying the code…"
+			return p, func() tea.Msg {
+				return loginCodeCopied(copyLoginCode(p.ctx, p.code))
+			}
+		}
+	}
+	return p, nil
+}
+
+func (p *loginPrompt) View() tea.View {
+	switch {
+	case p.result != nil:
+		return tea.NewView("")
+	case p.status != "":
+		return tea.NewView(p.status + "    Ctrl+C Cancel")
+	default:
+		return tea.NewView("Press O to copy the code and open your browser.    Ctrl+C Cancel")
+	}
+}
+
+func (p *loginPrompt) run(cmd *cobra.Command, noBrowser bool) (cliauth.TokenGrant, error) {
+	command := core.CommandContext{Cmd: cmd}
+	if noBrowser || !command.IsInteractive() {
+		fmt.Fprintln(cmd.OutOrStdout(), "Open the link above to approve sign-in.")
+		return p.wait()
+	}
+	// Keep the link and code in the terminal while the shortcut is active.
+	program := tea.NewProgram(p, tea.WithInput(cmd.InOrStdin()), tea.WithOutput(cmd.ErrOrStderr()))
+	if _, err := program.Run(); err != nil && !errors.Is(err, tea.ErrInterrupted) {
+		return cliauth.TokenGrant{}, err
+	}
+	if p.result == nil {
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		return cliauth.TokenGrant{}, errors.New("CLI sign-in cancelled")
+	}
+	return p.result.grant, p.result.err
 }
 
 func (client *cliAuthClient) cancelRequest(ctx context.Context, method, path, token string, body any) {
@@ -136,7 +247,7 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	if err := client.request(ctx, http.MethodPost, cliauth.DevicePath, "", nil, &device); err != nil {
 		return err
 	}
-	if device.RequestID == uuid.Nil || len(device.DeviceCode) != 43 || len(device.UserCode) != 9 ||
+	if device.RequestID == uuid.Nil || len(device.DeviceCode) != 43 || !loginCodePattern.MatchString(device.UserCode) ||
 		device.Interval < 1 || device.Interval > 60 || device.ExpiresIn < 1 || device.ExpiresIn > 3600 {
 		return fmt.Errorf("SuperPlane returned an invalid sign-in request")
 	}
@@ -150,15 +261,14 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 
 	link := client.baseURL + cliauth.AuthorizePath + device.RequestID.String()
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Open this link to sign in to SuperPlane:\n%s\n\nEnter this code in the browser:\n\n    %s\n\n", link, device.UserCode)
-	fmt.Fprintln(out, "Waiting for approval…")
-	if !noBrowser {
-		openBrowser(cmd, link)
-	}
+	fmt.Fprintf(out, "Sign in to SuperPlane\n%s\n\nEnter this code in your browser to approve sign-in.\n\n    %s\n\n", link, device.UserCode)
 
 	wait, cancel := context.WithTimeout(ctx, time.Duration(device.ExpiresIn)*time.Second)
 	defer cancel()
-	grant, err := client.waitForApproval(wait, proof, time.Duration(device.Interval)*time.Second)
+	prompt := loginPrompt{ctx: wait, link: link, code: device.UserCode, wait: func() (cliauth.TokenGrant, error) {
+		return client.waitForApproval(wait, proof, time.Duration(device.Interval)*time.Second)
+	}}
+	grant, err := prompt.run(cmd, noBrowser)
 	if err != nil {
 		return err
 	}
