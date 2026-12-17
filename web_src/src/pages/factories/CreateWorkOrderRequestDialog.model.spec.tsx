@@ -36,7 +36,7 @@ function renderDialog(selection: WorkOrderRefinementModelSelection = modelSelect
 describe("Request composer refinement model", () => {
   afterEach(cleanup);
 
-  it("inherits the Grok Build default until the user chooses another model", async () => {
+  it("inherits Grok Build settings until the user explicitly chooses a model", async () => {
     const user = userEvent.setup();
     const { onCreate } = renderDialog({
       provider: "cursor",
@@ -52,7 +52,7 @@ describe("Request composer refinement model", () => {
     await user.click(screen.getByRole("button", { name: /Model: Composer 2.5/ }));
     await user.click(screen.getByRole("menuitem", { name: "Composer 2.5" }));
     await user.click(create);
-    expect(onCreate.mock.calls[1][0].model).toBeUndefined();
+    expect(onCreate.mock.calls[1][0].model).toBe("composer-2.5");
     await user.click(screen.getByRole("button", { name: /Model: Composer 2.5/ }));
     await user.type(screen.getByRole("textbox", { name: "Search models" }), "other{Enter}");
     await user.click(create);
@@ -73,7 +73,7 @@ describe("Request composer refinement model", () => {
   });
 
   it.each([
-    ["Auto", undefined],
+    ["Auto", "auto-smart"],
     ["Auto (standard)", "auto"],
   ])("sends the model ID for %s", async (label, model) => {
     const user = userEvent.setup();

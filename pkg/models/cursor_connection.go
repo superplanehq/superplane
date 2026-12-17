@@ -137,7 +137,11 @@ func BeginCursorLoginWithAttemptID(tx *gorm.DB, organizationID, ownerID, attempt
 		if err != nil {
 			return err
 		}
-		hasConnection := connection.Pending(now) || connection.Status(now) == "ready"
+		pending := connection.Pending(now)
+		if pending && *connection.AttemptID == attempt {
+			return nil
+		}
+		hasConnection := pending || connection.Status(now) == "ready"
 		if attempt == uuid.Nil {
 			attempt = uuid.New()
 		}

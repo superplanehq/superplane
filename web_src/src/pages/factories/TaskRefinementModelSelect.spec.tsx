@@ -75,26 +75,29 @@ it("keeps Grok Build Auto modes and the automation default distinct when saving 
   expect(updateModel).toHaveBeenLastCalledWith({ orderId: "order-1", refinementModel: "" }, expect.anything());
 });
 
-it.each([false, true])("preserves refinement inheritance with an empty catalog: %s", async (empty) => {
-  cursor = true;
-  catalogEmpty = empty;
-  cursorOverride = empty ? "default" : "";
-  updateModel.mockReset();
-  const user = userEvent.setup();
-  render(
-    <FactoryTaskScope factoryId="factory-1" orderId="order-1">
-      <TaskRefinementModelSelect organizationId="org-1" canEdit />
-    </FactoryTaskScope>,
-  );
-  await user.click(screen.getByRole("button", { name: /^Model:/ }));
-  if (empty) {
-    await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
-    expect(updateModel).toHaveBeenCalledWith({ orderId: "order-1", refinementModel: "" }, expect.anything());
-  } else {
-    await user.click(screen.getByRole("menuitem", { name: "Grok 4.7" }));
-    expect(updateModel).not.toHaveBeenCalled();
-  }
-});
+it.each([false, true])(
+  "keeps explicit refinement choices separate from inheritance (empty catalog: %s)",
+  async (empty) => {
+    cursor = true;
+    catalogEmpty = empty;
+    cursorOverride = empty ? "default" : "";
+    updateModel.mockReset();
+    const user = userEvent.setup();
+    render(
+      <FactoryTaskScope factoryId="factory-1" orderId="order-1">
+        <TaskRefinementModelSelect organizationId="org-1" canEdit />
+      </FactoryTaskScope>,
+    );
+    await user.click(screen.getByRole("button", { name: /^Model:/ }));
+    if (empty) {
+      await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
+      expect(updateModel).toHaveBeenCalledWith({ orderId: "order-1", refinementModel: "" }, expect.anything());
+    } else {
+      await user.click(screen.getByRole("menuitem", { name: "Grok 4.7" }));
+      expect(updateModel).toHaveBeenCalledWith({ orderId: "order-1", refinementModel: "grok-4.7" }, expect.anything());
+    }
+  },
+);
 
 it("does not save the selected planning model again", async () => {
   updateModel.mockReset();

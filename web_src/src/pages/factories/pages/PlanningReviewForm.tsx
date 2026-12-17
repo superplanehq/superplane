@@ -184,12 +184,11 @@ function AgentPanel({
       )
     : undefined;
   const componentRef = useRef(component);
-  const setConfigurationField = (name: string, value: unknown) => {
+  const setConfigurationField = (name: string, value: unknown, clearCursorVariant = false) => {
     const current = componentRef.current;
-    const next = {
-      ...current,
-      configuration: { ...current.configuration, [name]: value },
-    };
+    const configuration = { ...current.configuration, [name]: value };
+    if (clearCursorVariant) delete configuration.cursorVariant;
+    const next = { ...current, configuration };
     componentRef.current = next;
     onChange(next);
   };
@@ -236,7 +235,7 @@ function AgentPanel({
           view !== "full" ? "h-8 w-full shadow-none" : appearance === "fields" ? FLAT_FIELD_CONTROL : undefined
         }
         value={(applyModelDefault ? byokModelDefault : undefined) ?? component.configuration.model}
-        onChange={(value) => setConfigurationField("model", value)}
+        onChange={(value) => setConfigurationField("model", value, modelOnly && modelProvider === "cursor")}
         onValuesChange={(patch) => {
           const configuration = { ...component.configuration, ...patch };
           if (!configuration.cursorVariant) delete configuration.cursorVariant;

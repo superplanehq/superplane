@@ -199,7 +199,12 @@ function useMobileTaskModel(
   const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, onDone);
   const dispatchDraft = lineName
     ? (model?: string, thinkingLevel?: string, cursorVariant?: string) =>
-        cardActions.onDispatch(orderId, { lineName, model, thinkingLevel, cursorVariant })
+        cardActions.onDispatch(orderId, {
+          lineName,
+          model,
+          thinkingLevel,
+          ...(cursorVariant === undefined ? {} : { cursorVariant }),
+        })
     : undefined;
 
   return {

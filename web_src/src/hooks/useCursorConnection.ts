@@ -102,6 +102,7 @@ export function useCursorConnection(organizationId: string, memberId: string, en
 
   const change = useMutation({
     mutationKey: queryKey,
+    onMutate: () => ({ organizationId, memberId }),
     mutationFn: async (action: CursorChange) => {
       const options = withOrganizationHeader({
         organizationId,

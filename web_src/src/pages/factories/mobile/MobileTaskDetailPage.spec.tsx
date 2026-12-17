@@ -305,6 +305,10 @@ describe("MobileTaskDetailPage back link", () => {
 
 const PLAN_LINE_NAME = "plan-and-implement";
 
+function expectDraftDispatch(model?: string, thinkingLevel?: string) {
+  expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, { lineName: PLAN_LINE_NAME, model, thinkingLevel });
+}
+
 function renderDraft(factory: FactoriesFactory = REFUND_FACTORY, search = `?lineId=${REFUND_LINE_PLAN_ID}`) {
   useWorkOrder.mockReturnValue({ data: DRAFT_WORK_ORDER, isLoading: false, isError: false });
   return renderTask(
@@ -395,11 +399,7 @@ describe("MobileTaskDetailPage model select", () => {
 
     await user.click(screen.getByRole("button", { name: "Start" }));
 
-    expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
-      lineName: PLAN_LINE_NAME,
-      model: undefined,
-      thinkingLevel: undefined,
-    });
+    expectDraftDispatch();
   });
 
   it("sends the chosen model and thinking level when Start runs", async () => {
@@ -412,21 +412,13 @@ describe("MobileTaskDetailPage model select", () => {
     await user.click(screen.getByRole("menuitem", { name: "claude-opus-4-6" }));
     await user.click(screen.getByRole("button", { name: "Start" }));
 
-    expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
-      lineName: PLAN_LINE_NAME,
-      model: "claude-opus-4-6",
-      thinkingLevel: "high",
-    });
+    expectDraftDispatch("claude-opus-4-6", "high");
     await user.click(screen.getByRole("button", { name: "Save defaults" }));
     expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/claude-opus-4-6.*High$/);
     await user.click(screen.getByTestId("split-run-draft-model"));
     await user.click(screen.getByRole("menuitem", { name: "Default (saved-model)" }));
     await user.click(screen.getByRole("button", { name: "Start" }));
-    expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, {
-      lineName: PLAN_LINE_NAME,
-      model: undefined,
-      thinkingLevel: "high",
-    });
+    expectDraftDispatch(undefined, "high");
   });
 
   it.each(["model", "thinking"])(
@@ -441,20 +433,12 @@ describe("MobileTaskDetailPage model select", () => {
         field === "model" ? /claude-opus-4-6.*Low \(Default\)/ : /saved-model.*Default.*High$/,
       );
       await user.click(screen.getByRole("button", { name: "Start" }));
-      expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, {
-        lineName: PLAN_LINE_NAME,
-        model: field === "model" ? "claude-opus-4-6" : undefined,
-        thinkingLevel: field === "thinking" ? "high" : undefined,
-      });
+      expectDraftDispatch(field === "model" ? "claude-opus-4-6" : undefined, field === "thinking" ? "high" : undefined);
       await user.click(screen.getByTestId("split-run-draft-model"));
       await user.click(screen.getByRole("menuitem", { name: "Use defaults" }));
       expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/saved-model.*Default.*Low \(Default\)/);
       await user.click(screen.getByRole("button", { name: "Start" }));
-      expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, {
-        lineName: PLAN_LINE_NAME,
-        model: undefined,
-        thinkingLevel: undefined,
-      });
+      expectDraftDispatch();
     },
   );
 
@@ -494,11 +478,7 @@ describe("MobileTaskDetailPage model select", () => {
     expect(screen.queryByTestId("split-run-draft-model")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Start" }));
 
-    expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
-      lineName: PLAN_LINE_NAME,
-      model: undefined,
-      thinkingLevel: undefined,
-    });
+    expectDraftDispatch();
   });
 
   it.each([
@@ -510,15 +490,21 @@ describe("MobileTaskDetailPage model select", () => {
     cursorAccess = access;
     const catalog = { catalogStatus: "ready", effectiveDefaultModelId: "composer", models: [{ id: "composer" }] };
     mockLineCatalog(hasDefault ? catalog : { models: [] });
-    renderDraft({ ...REFUND_FACTORY, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
+    const factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: false, confidence: false });
+    renderDraft({ ...factory, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
     await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toBeEnabled());
     expect(Boolean(screen.queryByTestId("split-run-draft-model"))).toBe(hasDefault);
     await user.click(screen.getByRole("button", { name: "Start" }));
-    expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
-      lineName: PLAN_LINE_NAME,
-      model: undefined,
-      thinkingLevel: undefined,
-    });
+    expectDraftDispatch();
+  });
+
+  it("keeps the regular planning controls for a line without Grok Build stages", async () => {
+    cursorAccess = false;
+    renderDraft({ ...REFUND_FACTORY, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
+    const picker = await screen.findByTestId("split-run-draft-model");
+    expect(picker).toHaveAccessibleName(/Thinking: High \(Default\)/);
+    await userEvent.click(picker);
+    expect(screen.getByRole("menuitem", { name: "claude-opus-4-6" })).toBeVisible();
   });
 
   it("keeps Start disabled when the Grok Build catalog is unavailable", async () => {

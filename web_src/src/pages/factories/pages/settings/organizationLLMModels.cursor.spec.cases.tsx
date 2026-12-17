@@ -297,6 +297,7 @@ export function cursorSourceCases(
           data: { connection: { status: attemptId ? "pending" : "disconnected", available: true, attemptId } },
         }) as never;
       let releaseStart = () => {};
+      const client = new QueryClient();
       const startGate = new Promise<void>((resolve) => {
         releaseStart = resolve;
       });
@@ -313,7 +314,6 @@ export function cursorSourceCases(
           attemptId = undefined;
           return response();
         });
-      const client = new QueryClient();
       const view = renderPage("AGENT_HARNESS_SUPERPLANE", false, client);
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { name: "Change model source" }));
@@ -323,6 +323,12 @@ export function cursorSourceCases(
       await waitFor(() => expect(attemptId).toBeDefined());
       const cancelCalls = action === "revocation" ? [attemptId, attemptId] : [attemptId];
       if (action === "revocation") {
+        vi.mocked(organizationsListSelectableLlmModels).mockResolvedValue({
+          data: { catalogStatus: "ready", models: [{ model: { id: "composer" } }] },
+        } as never);
+        act(() => client.setQueryData(["cursor-connection", "org-1", "me"], { status: "ready", available: true }));
+        await waitFor(() => expect(organizationsListSelectableLlmModels).toHaveBeenCalled());
+        expect(screen.getByRole("heading", { name: "Connect Grok Build" })).toBeVisible();
         vi.mocked(meCancelCursorConnection).mockRejectedValueOnce(new TypeError("Connection lost"));
         setCursorEnabled(false);
         view.rerender(modelsPage("AGENT_HARNESS_SUPERPLANE", false, client));

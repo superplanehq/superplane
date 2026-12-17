@@ -159,10 +159,15 @@ export function resolveDraftStartSelection(
   const showThinking = !cursor;
   const variant = cursor?.variant;
   const hasOnlyUnresolvedDefaults = Boolean(model.unresolved && (!showThinking || thinking.isThinkingUnresolved));
-  const display = showThinking ? ` · ${thinking.display}` : variant?.visible ? ` · ${variant.label}` : "";
+  const display = showThinking
+    ? ` · ${thinking.display}`
+    : selection.model && variant?.visible && !variant.unavailable
+      ? ` · ${variant.label}`
+      : "";
   const accessibleDisplay = showThinking ? ` · Thinking: ${thinking.display}` : display;
   return {
     cursor,
+    showCursorVariant: Boolean(selection.model),
     hasOnlyUnresolvedDefaults,
     showThinking,
     modelOptions: model.options,
@@ -183,7 +188,7 @@ function resolveDraftModel(
   catalog?: DraftStartThinkingCatalog,
 ) {
   const unresolved = selection.model === undefined ? defaultsStatus : undefined;
-  if (catalog?.catalogStatus) return resolveCursorModel(selection, defaults, catalog);
+  if (catalog?.catalogStatus) return resolveCursorModel(selection, catalog);
   const options = draftStartModelOptions(catalog?.models);
   const label = unresolved ?? draftStartModelLabels(selection.model ?? defaults.model ?? "", options);
   const defaultOption = { value: "", label: draftStartDefaultModelLabel(defaults, options) };
@@ -197,19 +202,14 @@ function resolveDraftModel(
   };
 }
 
-function resolveCursorModel(
-  selection: DraftStartSelection,
-  defaults: DraftStartSelection,
-  catalog: DraftStartThinkingCatalog,
-) {
+function resolveCursorModel(selection: DraftStartSelection, catalog: DraftStartThinkingCatalog) {
   const models = catalog.models ?? [];
   const defaultModel = catalog.effectiveDefaultModelId;
   const id = selection.model ?? defaultModel ?? "";
-  const cursor = cursorModelPicker(models, id, {
-    variant: selection.model ? selection.cursorVariant : id === defaults.model ? defaults.cursorVariant : undefined,
-  });
+  // The catalog confirms a shared model, but stages can still use different variants.
+  const cursor = cursorModelPicker(models, id, { variant: selection.model ? selection.cursorVariant : undefined });
   const label = id ? cursor.label : "Stage defaults";
-  const display = !id ? label : selection.model ? cursor.display : `${cursor.display} (Default)`;
+  const display = !id ? label : selection.model ? cursor.display : `${cursor.label} (Default)`;
   return {
     cursor,
     label,

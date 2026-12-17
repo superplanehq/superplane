@@ -51,6 +51,7 @@ export function CursorConnectionSetupContent({
         factoryId={factoryId}
         memberId={currentUserId}
         refresh={refresh}
+        startPending={change.isPending}
         onConnected={onConnected}
       />
     );
@@ -148,12 +149,14 @@ function CursorSetupCatalog({
   factoryId,
   memberId,
   refresh,
+  startPending,
   onConnected,
 }: {
   organizationId: string;
   factoryId: string;
   memberId: string;
   refresh: ReturnType<typeof useCursorConnection>["refresh"];
+  startPending: boolean;
   onConnected: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -191,11 +194,11 @@ function CursorSetupCatalog({
     Boolean(catalog.data.models?.length);
   const notified = useRef(false);
   useEffect(() => {
-    if (!ready || notified.current) return;
+    if (!ready || startPending || notified.current) return;
     notified.current = true;
     void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "owner-eligibility"] });
     onConnected();
-  }, [ready, queryClient, organizationId, factoryId, onConnected]);
+  }, [ready, startPending, queryClient, organizationId, factoryId, onConnected]);
 
   if (catalog.isError) {
     return (

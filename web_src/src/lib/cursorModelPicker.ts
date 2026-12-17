@@ -92,7 +92,7 @@ export function cursorModelPicker(models: FactoriesFactoryLlmModel[], requested:
   const { id, fields, fallback, variant, mergeAuto } = pickerSettings(models, requested, config);
   const options = modelOptions(models, id, variant, mergeAuto);
   const current = options.find((option) => option.value === id);
-  const suffix = current?.suffix;
+  const suffix = fallback.unavailable ? fallback.label : current?.suffix;
   const label = current?.label ?? (id ? `${id} (unavailable)` : "Select a model");
   return {
     id,

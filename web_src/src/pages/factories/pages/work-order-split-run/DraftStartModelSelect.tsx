@@ -99,7 +99,7 @@ export function DraftStartModelSelect({
           <DropdownMenuItem onSelect={retryDefaults}>Retry Implementation defaults</DropdownMenuItem>
         ) : null}
         {resolved.cursor ? (
-          <CursorModelMenu picker={resolved.cursor} onChange={onChange} />
+          <CursorModelMenu picker={resolved.cursor} inheritsStageDefaults={!model} onChange={onChange} />
         ) : (
           <DropdownMenuValueSub
             label="Model"

@@ -53,9 +53,7 @@ export function WorkOrderRefinementModelSelect({
       {cursor ? (
         <CursorModelMenuContent
           picker={cursor}
-          onChange={({ model: next }) => {
-            if (model || next !== selection.defaultModel) onChange(next);
-          }}
+          onChange={({ model: next }) => onChange(next)}
           onReset={canReset ? () => onChange("") : undefined}
         />
       ) : (

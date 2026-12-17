@@ -408,6 +408,31 @@ func TestCursorAttemptIDCannotStartAfterCancellationOrExpiry(t *testing.T) {
 	require.Empty(t, replay.GetStartedAttemptId())
 }
 
+func TestCursorStartReturnsMatchingPendingAttemptAfterIDExpires(t *testing.T) {
+	r := support.Setup(t)
+	ctx := meContext(r)
+	service := cursorFixture(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	now := time.Now()
+	id := cursorAttemptIDAt(now.Add(-10 * time.Minute))
+	deadline := now.Add(models.CursorAttemptLifetime).Truncate(time.Microsecond)
+	connection := &models.CursorConnection{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, OwnerUserID: r.User,
+		AttemptID: &id, AttemptExpiresAt: &deadline, LoginURL: "https://cursor.com/login?fixture=1", UpdatedAt: now,
+	}
+	require.NoError(t, database.DB(ctx).Create(connection).Error)
+
+	response, err := service.Start(ctx, r.Encryptor, id.String())
+	require.NoError(t, err)
+	require.Equal(t, id.String(), response.GetConnection().GetAttemptId())
+	require.Empty(t, response.GetStartedAttemptId())
+
+	_, err = service.Cancel(ctx, id.String())
+	require.NoError(t, err)
+	_, err = service.Start(ctx, r.Encryptor, id.String())
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+}
+
 func TestCursorCancellationReservationsAreBounded(t *testing.T) {
 	r := support.Setup(t)
 	ctx := meContext(r)

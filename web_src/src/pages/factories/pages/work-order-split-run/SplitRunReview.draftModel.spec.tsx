@@ -265,6 +265,63 @@ describe("SplitRunReview draft model select", () => {
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ model: "composer-b" }));
   });
 
+  it("can search and return to search using only the keyboard", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <DraftStartModelSelect
+        catalog={{
+          models: [
+            { id: "composer", name: "Composer" },
+            { id: "grok", name: "Grok" },
+          ],
+          catalogStatus: "ready",
+        }}
+        defaults={{ values: { model: "" }, isLoading: false, isError: false, retry: vi.fn() }}
+        onChange={onChange}
+      />,
+    );
+    screen.getByTestId("split-run-draft-model").focus();
+    await user.keyboard("{Enter}{ArrowRight}");
+    const search = await screen.findByRole("textbox", { name: "Search models" });
+    expect(search).toHaveFocus();
+    await user.keyboard("grok{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Grok" })).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(search).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onChange).toHaveBeenCalledWith({ model: "grok" });
+  });
+
+  it("shows an unavailable Smart Auto mode and does not infer a shared mode from Implementation", async () => {
+    const user = userEvent.setup();
+    const models = [
+      { id: "default", name: "Auto" },
+      { id: "auto-smart", name: "Auto", cursorVariants: [{ id: "optimize_for=balanced", isDefault: true }] },
+    ];
+    const props = {
+      catalog: { models, catalogStatus: "ready", effectiveDefaultModelId: "auto-smart" },
+      defaults: {
+        values: { model: "auto-smart", cursorVariant: "optimize_for=intelligence" },
+        isLoading: false,
+        isError: false,
+        retry: vi.fn(),
+      },
+      onChange: vi.fn(),
+    };
+    const view = render(<DraftStartModelSelect {...props} />);
+    const trigger = screen.getByTestId("split-run-draft-model");
+    expect(trigger).toHaveAccessibleName("Model: Auto (Default)");
+    await user.click(trigger);
+    await choose(user, "split-run-draft-model-list", "Auto Balance");
+    expect(props.onChange).toHaveBeenCalledWith({ model: "auto-smart", cursorVariant: undefined });
+    await user.keyboard("{Escape}");
+    view.rerender(<DraftStartModelSelect {...props} model="auto-smart" cursorVariant="optimize_for=intelligence" />);
+    expect(trigger).toHaveAccessibleName(/Unavailable variant/);
+    await user.click(trigger);
+    expect(screen.getByRole("menuitem", { name: /Optimize For.*Unavailable variant/ })).toBeVisible();
+  });
+
   it("offers only variants from the selected Grok Build model and clears the variant on model change", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

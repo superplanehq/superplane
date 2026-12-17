@@ -13,6 +13,7 @@ import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess
 import { useCodexUsage } from "@/hooks/useCodexUsage";
 import { useCursorStatus } from "@/hooks/useCursorConnection";
 import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
+import { useCursorUsage } from "@/hooks/useCursorUsage";
 import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
 import {
@@ -285,7 +286,7 @@ interface SubscriptionUsageIconsProps {
   claudeUsage?: FactoriesClaudeUsageWindow[];
   /** Saved Codex usage. Undefined hides the ChatGPT icon. */
   codexUsage?: { connections: MeCodexUsageConnection[]; loading?: boolean };
-  cursorUsage?: MeDescribeCursorUsageResponse & { loading?: boolean };
+  cursorUsage?: MeDescribeCursorUsageResponse & { loading?: boolean; refresh?: () => void };
 }
 
 /** The icons and panels, without data loading. */
@@ -333,10 +334,24 @@ export function SubscriptionUsageIcons({
           groups={cursorGroups(cursorUsage)}
           loading={cursorUsage.loading}
         >
-          {cursorUsage.planPeriodEnd ? <CursorPlan usage={cursorUsage} /> : null}
+          <SidebarCursorPlan usage={cursorUsage} />
         </UsageTrigger>
       ) : null}
     </div>
+  );
+}
+
+function SidebarCursorPlan({ usage }: { usage: NonNullable<SubscriptionUsageIconsProps["cursorUsage"]> }) {
+  const expired = useTimeHasPassed(usage.planPeriodEnd);
+  return (
+    <>
+      <CursorPlan usage={usage} />
+      {(!usage.planPeriodEnd || expired || !cursorUsageRows(usage).length) && usage.refresh && (
+        <Button variant="outline" size="sm" disabled={usage.loading} onClick={usage.refresh}>
+          Refresh usage
+        </Button>
+      )}
+    </>
   );
 }
 
@@ -347,8 +362,9 @@ function useSidebarCursorUsage(organizationId: string) {
   const enabled = access.enabled === true && !supportSession && Boolean(currentUserId);
   const status = useCursorStatus(organizationId, currentUserId, enabled, "navigation");
   const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready");
+  const usage = useCursorUsage(organizationId, currentUserId, visible ? status.data : undefined, false);
   if (!visible) return undefined;
-  return status.data?.usage ?? {};
+  return { ...status.data?.usage, loading: usage.isFetching, refresh: () => void usage.refetch() };
 }
 
 /**

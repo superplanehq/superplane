@@ -176,14 +176,13 @@ it("explains why an unattended Grok Build trigger cannot use an ineligible works
   expect(screen.getByText(/default owner.*Grok Build/i)).toBeVisible();
 });
 
-it.each([true, false])("checks the Grok Build rotation for workspace triggers, eligible %s", async (eligible) => {
+it.each([true, false])("checks the Grok Build rotation without a default owner, eligible %s", async (eligible) => {
   const user = userEvent.setup();
   ownerSettings = {
     ...subscriptionFactory.onboarding,
     subscriptionProvider: "cursor",
     codexAssignmentMode: "round_robin",
     codexAssignmentMemberIds: [eligible ? "current" : "former"],
-    codexDefaultOwnerId: eligible ? "former" : "current",
   };
   render(
     <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
@@ -232,7 +231,7 @@ it("saves and reopens a native Grok Build model without public action metadata",
   await user.click(screen.getByRole("menuitem", { name: "Auto" }));
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(automation?.settings?.agent?.model).toBe("auto-smart"));
-  expect(automation?.settings?.agent?.cursorVariant).toBe("effort-high");
+  expect(automation?.settings?.agent?.cursorVariant).toBeUndefined();
 });
 
 for (const delayedSubscription of [false, true]) {
@@ -311,11 +310,12 @@ it("changes a saved subscription model without applying workspace agent defaults
 });
 
 it.each([
-  { agent: "{harness: cursor, model: 'openai::native'}", yaml: false },
-  { agent: "{harness: cursor, model: 'openai::native'}", yaml: true },
-  { agent: "{model: 'openai::native', cursor_variant: effort=high}", yaml: false },
-])("blocks Grok Build agent settings on a Codex automation: $agent, YAML $yaml", async ({ agent, yaml }) => {
-  automation = { settings: { agent: { component: "runnerCodex", credentialSource: "subscription" } } };
+  { agent: "{harness: cursor, model: 'openai::native'}", yaml: false, component: "runnerCodex" },
+  { agent: "{harness: cursor, model: 'openai::native'}", yaml: true, component: "runnerCodex" },
+  { agent: "{model: 'openai::native', cursor_variant: effort=high}", yaml: false, component: "runnerCodex" },
+  { agent: "{thinking_level: high}", yaml: true, component: "runnerCursor" },
+])("blocks unsupported settings for $component: $agent, YAML $yaml", async ({ agent, yaml, component }) => {
+  automation = { settings: { agent: { component, credentialSource: "subscription" } } };
   const source = [
     "apiVersion: v2",
     "kind: Automation",
@@ -344,6 +344,8 @@ it.each([
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(save).not.toHaveBeenCalled();
   expect(screen.getByRole("alert")).toBeVisible();
+  if (component === "runnerCursor")
+    expect(screen.getByRole("alert")).toHaveTextContent(/does not support a thinking level/i);
   if (!yaml) await user.click(screen.getByRole("button", { name: "Edit YAML" }));
   expect(screen.getByRole("textbox", { name: "Automation YAML" })).toHaveValue(source);
 });

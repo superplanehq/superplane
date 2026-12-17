@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -19,7 +18,7 @@ import {
 } from "../pages/work-order-split-run/draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "../pages/work-order-split-run/DraftStartSelectionLabel";
-import { CursorModelMenu } from "@/ui/CursorModelMenu";
+import { CursorModelListDropdownContent, CursorModelMenu } from "@/ui/CursorModelMenu";
 
 const MENU_ITEM_CLASS = "cursor-pointer text-[13px]";
 
@@ -64,8 +63,9 @@ export function MobileDraftStartModelSelect({
           <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
+      <CursorModelListDropdownContent
         align="end"
+        searchOnEntry={Boolean(resolved.cursor)}
         side="bottom"
         collisionPadding={8}
         className="w-[min(18rem,var(--radix-dropdown-menu-content-available-width))] max-w-[calc(100vw-1rem)]"
@@ -74,7 +74,12 @@ export function MobileDraftStartModelSelect({
           <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
         ) : null}
         {resolved.cursor ? (
-          <CursorModelMenu picker={resolved.cursor} layout="mobile" onChange={onChange} />
+          <CursorModelMenu
+            picker={resolved.cursor}
+            layout="mobile"
+            inheritsStageDefaults={!model}
+            onChange={onChange}
+          />
         ) : (
           <>
             <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
@@ -116,7 +121,7 @@ export function MobileDraftStartModelSelect({
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
         ) : null}
-      </DropdownMenuContent>
+      </CursorModelListDropdownContent>
     </DropdownMenu>
   );
 }

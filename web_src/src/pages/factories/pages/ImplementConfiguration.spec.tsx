@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "bun:test";
 import type { SuperplaneComponentsNode } from "@/api-client";
+import { componentKeys } from "@/hooks/useComponentData";
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
 import { selectableLLMModelsQueryKey } from "@/hooks/useSelectableLLMModels";
 import { selectableLLMModelsFromResponse } from "@/lib/selectableLLMModels";
@@ -165,6 +166,29 @@ describe("ImplementConfiguration", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Skip setup commands" }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
     expect(onSave.mock.calls[1]![0].configuration.skipSetupCommands).toBe(false);
+  });
+
+  it("edits additional instructions on a Grok Build runner step", async () => {
+    const onSave = vi.fn();
+    const agent = { ...implementConfigGraph([]).specNodes![1], component: "runnerCursor" };
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    client.setQueryData([...componentKeys.detail("org", "runnerCodex"), false], {
+      configuration: [{ name: "additionalInstructions", label: "Additional instructions", type: "text" }],
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AgentRunnerSettings node={agent} organizationId="org" onSave={onSave} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const instructions = await screen.findByTestId("text-field-additionalinstructions");
+    fireEvent.change(instructions, { target: { value: "Run the unit tests before you finish." } });
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        configuration: expect.objectContaining({ additionalInstructions: "Run the unit tests before you finish." }),
+      }),
+    );
   });
 
   it.each([false, true])("accepts refreshed instructions unless locally edited: %s", async (hasLocalEdits) => {

@@ -282,7 +282,12 @@ describe("Grok Build account settings", () => {
         return connectionResponse(connection);
       });
       render(page({ throughRoute: true }));
-      fireEvent.click(await button("Disconnect Grok Build"));
+      const disconnect = await button("Disconnect Grok Build");
+      if (!enabled) {
+        expect(screen.queryByRole("button", { name: "Refresh usage" })).not.toBeInTheDocument();
+        expect(requests.mock.calls.some(([request]) => request.url.endsWith("/cursor-usage"))).toBe(false);
+      }
+      fireEvent.click(disconnect);
       expect((await button("Connect Grok Build")).hasAttribute("disabled")).toBe(!enabled);
       expect(writes()).toEqual(["DELETE /api/v1/me/cursor-connection"]);
     },

@@ -47,8 +47,9 @@ export function useWorkOrderRefinementModels(
     action.isLoading,
     pickerLoading(provider, models.isLoading, usage.isLoading),
   ].some(Boolean);
-  if (node && provider === "cursor") return cursorRefinementSelection(configuration, models, isLoading);
-  if ([!node, apps.isError, action.isError, models.isError].some(Boolean)) {
+  const hasError = [apps.isError, action.isError, models.isError].some(Boolean);
+  if (component === "runnerCursor") return cursorRefinementSelection(configuration, models, isLoading, hasError);
+  if ([!node, hasError].some(Boolean)) {
     return { defaultModel: current, options: [], isLoading };
   }
   const selection = refinementModelSelection(field, configuration, models.data ?? [], usage.data);
@@ -70,12 +71,15 @@ function cursorRefinementSelection(
   configuration: Record<string, unknown>,
   models: ReturnType<typeof useSelectableLLMModels>,
   isLoading: boolean,
+  hasError: boolean,
 ) {
-  const options = selectableLLMModelsForProvider(models.data ?? [], "cursor").map(({ model, cursorVariants }) => ({
-    value: model.id,
-    label: model.name,
-    cursorVariants,
-  }));
+  const options = selectableLLMModelsForProvider(hasError ? [] : (models.data ?? []), "cursor").map(
+    ({ model, cursorVariants }) => ({
+      value: model.id,
+      label: model.name,
+      cursorVariants,
+    }),
+  );
   const defaultModel =
     modelValue(configuration.requestedModel ?? configuration.model) || models.effectiveDefaultModelId || "";
   return {

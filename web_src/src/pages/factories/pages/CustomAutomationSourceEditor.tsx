@@ -176,6 +176,9 @@ function automationSourceProblem(
 }
 
 function cursorAgentProblem(agent: AutomationDefinition["agent"], component?: string) {
+  if (component === "runnerCursor" && agent?.thinking_level !== undefined) {
+    return "Grok Build does not support a thinking level. Select a variant.";
+  }
   if (agent?.harness !== "cursor" && agent?.cursor_variant === undefined) return;
   if (!component) return "SuperPlane could not confirm the configured agent.";
   if (component === "runnerCursor") return;

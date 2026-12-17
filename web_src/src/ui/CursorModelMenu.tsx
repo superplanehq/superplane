@@ -24,11 +24,28 @@ import { CURSOR_MODEL_GROUPS, type cursorModelPicker } from "@/lib/cursorModelPi
 type CursorMenuProps = {
   picker: ReturnType<typeof cursorModelPicker>;
   layout?: "submenu" | "mobile" | "field";
+  inheritsStageDefaults?: boolean;
   onChange: (next: { model: string; cursorVariant?: string }) => void;
 };
 
 const itemClass = "cursor-pointer text-[13px]";
 const labelClass = "text-xs font-normal text-muted-foreground";
+
+function focusCursorModelSearch(event: Event) {
+  const menu = event.currentTarget;
+  if (!(menu instanceof HTMLElement)) return;
+  const input = menu.querySelector<HTMLInputElement>("[data-cursor-model-search]");
+  if (!input) return;
+  event.preventDefault();
+  input.focus({ preventScroll: true });
+}
+
+export function CursorModelListDropdownContent({
+  searchOnEntry = true,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuContent> & { searchOnEntry?: boolean }) {
+  return <DropdownMenuContent {...props} onEntryFocus={searchOnEntry ? focusCursorModelSearch : undefined} />;
+}
 
 export function CursorModelSelect({
   picker,
@@ -74,7 +91,7 @@ export function CursorModelMenuContent({
   ...props
 }: Omit<CursorMenuProps, "layout"> & { testId?: string; onReset?: () => void }) {
   return (
-    <DropdownMenuContent
+    <CursorModelListDropdownContent
       align="start"
       className="flex max-h-[min(30rem,var(--radix-dropdown-menu-content-available-height))] w-[max(16rem,var(--radix-dropdown-menu-trigger-width))] max-w-[calc(100vw-1rem)] flex-col rounded-xl"
       data-testid={testId}
@@ -88,11 +105,11 @@ export function CursorModelMenuContent({
           </DropdownMenuItem>
         </>
       )}
-    </DropdownMenuContent>
+    </CursorModelListDropdownContent>
   );
 }
 
-export function CursorModelMenu({ picker, layout = "submenu", onChange }: CursorMenuProps) {
+export function CursorModelMenu({ picker, layout = "submenu", inheritsStageDefaults, onChange }: CursorMenuProps) {
   const settings = picker.variant.visible
     ? [{ key: "variant", label: "Variant", value: picker.variant.value, options: picker.variant.options }]
     : picker.fields;
@@ -100,6 +117,11 @@ export function CursorModelMenu({ picker, layout = "submenu", onChange }: Cursor
   return (
     <>
       {settings.map((field) => {
+        const displayedValue = inheritsStageDefaults
+          ? "Stage defaults"
+          : field.key === "autoModel" && picker.variant.unavailable
+            ? picker.variant.label
+            : undefined;
         const setVariant = (value: string) => {
           if (field.key === "autoModel" && (value === "default" || value === "auto-smart")) {
             onChange({ model: value });
@@ -108,7 +130,7 @@ export function CursorModelMenu({ picker, layout = "submenu", onChange }: Cursor
           onChange({ model: picker.id, cursorVariant: value || undefined });
         };
         const toggle = field.key === "fast" && field.options.find((option) => option.value !== field.value);
-        if (toggle && field.options.length === 2) {
+        if (!inheritsStageDefaults && toggle && field.options.length === 2) {
           const fast = new URLSearchParams(field.value).get("fast") === "true";
           return (
             <DropdownMenuItem
@@ -134,11 +156,16 @@ export function CursorModelMenu({ picker, layout = "submenu", onChange }: Cursor
         if (layout === "mobile") {
           return (
             <DropdownMenuGroup key={field.key} aria-label={field.label}>
-              <DropdownMenuLabel className={labelClass}>{field.label}</DropdownMenuLabel>
+              <DropdownMenuLabel className={labelClass}>
+                {field.label}
+                {displayedValue && `: ${displayedValue}`}
+              </DropdownMenuLabel>
               {field.options.map((option) => (
                 <DropdownMenuItem key={option.value} className={itemClass} onSelect={() => setVariant(option.value)}>
                   {option.label}
-                  {option.value === field.value && <Check className="ml-auto size-3.5" aria-hidden />}
+                  {!inheritsStageDefaults && option.value === field.value && (
+                    <Check className="ml-auto size-3.5" aria-hidden />
+                  )}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuGroup>
@@ -149,8 +176,9 @@ export function CursorModelMenu({ picker, layout = "submenu", onChange }: Cursor
             key={field.key}
             testId={field.key === "variant" && layout === "submenu" ? "split-run-draft-variant" : undefined}
             label={field.label}
+            displayedValue={displayedValue}
             options={field.options}
-            value={field.value}
+            value={inheritsStageDefaults ? undefined : field.value}
             onValueChange={setVariant}
           />
         );
@@ -179,7 +207,10 @@ export function CursorModelMenu({ picker, layout = "submenu", onChange }: Cursor
             <span className="ml-auto truncate text-muted-foreground">{picker.label}</span>
           </DropdownMenuSubTrigger>
           <DropdownMenuPortal>
-            <DropdownMenuSubContent className="flex max-h-[min(26rem,var(--radix-dropdown-menu-content-available-height))] w-60 max-w-[calc(100vw-1rem)] flex-col rounded-xl">
+            <DropdownMenuSubContent
+              onEntryFocus={focusCursorModelSearch}
+              className="flex max-h-[min(26rem,var(--radix-dropdown-menu-content-available-height))] w-60 max-w-[calc(100vw-1rem)] flex-col rounded-xl"
+            >
               {list}
             </DropdownMenuSubContent>
           </DropdownMenuPortal>
@@ -191,6 +222,7 @@ export function CursorModelMenu({ picker, layout = "submenu", onChange }: Cursor
 
 function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
   const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const needle = query.trim().toLowerCase();
   const matches = picker.options.filter(({ value, label, suffix }) =>
@@ -201,6 +233,8 @@ function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
       <div className="flex items-center gap-2 border-b px-2 py-1 text-muted-foreground">
         <Search className="size-3.5 shrink-0" aria-hidden />
         <Input
+          ref={search}
+          data-cursor-model-search
           aria-label="Search models"
           placeholder="Search models"
           className="h-7 border-0 bg-transparent! p-0 text-[13px] text-foreground"
@@ -210,8 +244,20 @@ function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
             if (event.key === "Escape") return;
             event.stopPropagation();
             const first = results.current?.querySelector<HTMLElement>('[role="menuitem"]');
-            if (event.key === "ArrowDown") first?.focus();
-            if (event.key === "Enter") first?.click();
+            if (["ArrowDown", "ArrowUp", "Tab"].includes(event.key)) {
+              event.preventDefault();
+              const items = event.currentTarget
+                .closest('[role="menu"]')
+                ?.querySelectorAll<HTMLElement>(
+                  '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]',
+                );
+              const backwards = event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey);
+              (backwards ? items?.[items.length - 1] : (first ?? items?.[0]))?.focus();
+            }
+            if (event.key === "Enter") {
+              event.preventDefault();
+              first?.click();
+            }
           }}
         />
       </div>
@@ -230,6 +276,12 @@ function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
                 <DropdownMenuItem
                   key={value}
                   className={itemClass}
+                  onKeyDown={(event) => {
+                    const first = results.current?.querySelector('[role="menuitem"]');
+                    if (event.key !== "Tab" && (event.key !== "ArrowUp" || event.currentTarget !== first)) return;
+                    event.preventDefault();
+                    search.current?.focus();
+                  }}
                   onSelect={(event) => {
                     if (layout === "submenu") event.preventDefault();
                     if (picker.id === value && !picker.variant.unavailable) {

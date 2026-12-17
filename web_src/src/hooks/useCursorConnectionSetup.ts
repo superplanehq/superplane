@@ -4,13 +4,25 @@ import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorReason } from "@/lib/errors";
 import { useCursorConnection } from "./useCursorConnection";
 
-function localAttemptToCancel(change: ReturnType<typeof useCursorConnection>["change"]) {
-  if (typeof change.variables !== "object") return;
-  const { type, attemptId } = change.variables;
+function localAttemptToCancel(
+  change: ReturnType<typeof useCursorConnection>["change"],
+  action: ReturnType<typeof useCursorConnection>["change"]["variables"],
+) {
+  if (typeof action !== "object") return;
+  const { type, attemptId } = action;
   if (type === "cancel") return attemptId;
   if (getApiErrorReason(change.error) === "CURSOR_ATTEMPT_ID_FUTURE") return;
   if (change.data && change.data.connection.attemptId !== attemptId) return;
   return attemptId;
+}
+
+function scopedCursorAction(
+  change: ReturnType<typeof useCursorConnection>["change"],
+  organizationId: string,
+  memberId?: string,
+) {
+  const { context, variables } = change;
+  return context && context.organizationId === organizationId && context.memberId === memberId ? variables : undefined;
 }
 
 function useResumedCursorAttempt(scope: string, query: ReturnType<typeof useCursorConnection>["query"]) {
@@ -35,9 +47,9 @@ export function useCursorConnectionSetup(organizationId: string, open: boolean, 
   const resumeScope = cancelResumedSignIn && enabled && currentUserId ? `${organizationId}:${currentUserId}` : "";
   const { pendingId, resumedId, opening } = useResumedCursorAttempt(resumeScope, query);
 
-  const action = change.variables;
+  const action = scopedCursorAction(change, organizationId, currentUserId);
   const retryingCancellation = typeof action === "object" && action.type === "cancel";
-  const attemptId = localAttemptToCancel(change) ?? resumedId;
+  const attemptId = localAttemptToCancel(change, action) ?? resumedId;
   const canCancelPendingAttempt = Boolean(attemptId && pendingId === attemptId);
   const cancelSetup = async () => {
     if (!enabled || !currentUserId) return true;

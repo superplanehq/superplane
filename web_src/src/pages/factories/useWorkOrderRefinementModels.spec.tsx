@@ -183,7 +183,13 @@ describe("Manual task refinement models", () => {
   it("keeps Grok Build as the refinement provider after a catalog error", () => {
     state.component = "runnerCursor";
     state.model = "composer";
-    modelQuery.mockReturnValue({ isError: true, isLoading: false });
+    modelQuery.mockReturnValue({
+      data: [
+        { source: { id: "subscription" }, provider: { id: "cursor" }, model: { id: "composer", name: "Composer" } },
+      ],
+      isError: true,
+      isLoading: false,
+    });
     const { result } = renderHook(() => useWorkOrderRefinementModels("org", "factory"));
     expect(result.current).toMatchObject({ provider: "cursor", defaultModel: "composer", options: [] });
   });

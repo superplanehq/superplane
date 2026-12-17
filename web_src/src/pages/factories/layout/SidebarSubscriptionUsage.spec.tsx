@@ -172,8 +172,10 @@ describe("usage icons", () => {
 
 describe("Grok Build usage", () => {
   const readLivePlan = vi.fn();
+  let saved = true;
   beforeEach(() => {
     state.cursorEnabled = true;
+    saved = true;
     client.setConfig({
       baseUrl: "http://localhost",
       fetch: async (input) => {
@@ -185,11 +187,12 @@ describe("Grok Build usage", () => {
             otherModelsUsedPercent: 0,
             planPeriodEnd: inHours(48),
           };
-          return Response.json({ connection: { status: "ready", usage } });
+          return Response.json({ connection: { status: "ready", usage: saved ? usage : undefined } });
         }
         if (pathname === "/api/v1/me/cursor-usage") {
           readLivePlan();
-          return Response.json({});
+          saved = true;
+          return Response.json({ planUsedPercent: 20, planPeriodEnd: inHours(48) });
         }
         throw new Error(`Unexpected request to ${pathname}`);
       },
@@ -223,6 +226,17 @@ describe("Grok Build usage", () => {
     rerender();
     expect(screen.queryByRole("button", { name: "Grok Build usage" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "ChatGPT usage" })).toBeVisible();
+  });
+
+  it("fetches live usage only after the member asks to refresh a missing snapshot", async () => {
+    saved = false;
+    renderUsage();
+    await userEvent.click(await screen.findByRole("button", { name: "Grok Build usage" }));
+    expect(readLivePlan).not.toHaveBeenCalled();
+    const panel = within(screen.getByRole("dialog", { name: "Usage" }));
+    await userEvent.click(panel.getByRole("button", { name: "Refresh usage" }));
+    expect(await panel.findByRole("meter", { name: /Grok Models used/i })).toHaveAttribute("aria-valuenow", "25");
+    expect(readLivePlan).toHaveBeenCalledTimes(1);
   });
 });
 
