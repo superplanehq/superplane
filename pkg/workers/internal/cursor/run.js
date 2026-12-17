@@ -36,9 +36,17 @@ function selectModel(models, id, variantID) {
   const entry = models.find((item) => item.id === id);
   if (!entry || !id) return undefined;
   if (variantID === "") return { id, params: [], maxMode: false };
-  const variant = entry.variants?.find((item) => variantID === undefined ? item.isDefault : variantKey(item) === variantID);
-  if (variantID && !variant) return undefined;
-  return { id, params: variant?.params ?? [], maxMode: variant?.isMaxMode === true };
+  const variant = variantID === undefined
+    ? entry.variants?.find((item) => item.isDefault) ?? entry.variants?.[0]
+    : entry.variants?.find((item) => variantKey(item) === variantID);
+  if (variant) return { id, params: variant.params ?? [], maxMode: variant.isMaxMode === true };
+  if (variantID !== undefined) return undefined;
+  const params = [];
+  for (const { id, values } of entry.parameters ?? []) {
+    if (!values?.length) return undefined;
+    params.push({ id, value: values[0].value });
+  }
+  return { id, params, maxMode: false };
 }
 
 function matchesModel(actual, selected) {

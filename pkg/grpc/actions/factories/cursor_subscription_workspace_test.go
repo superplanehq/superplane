@@ -14,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -248,6 +249,13 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 	require.Equal(t, pb.WorkOrderExecution_RESULT_CANCELLED, dispatch.StepExecutions[0].Result)
 	require.Nil(t, dispatch.StepExecutions[0].Run)
 	require.Empty(t, dispatch.StepExecutions[0].ExecutedModels)
+	// A node added while queued must be recorded on the same dispatch when it
+	// first runs. The existing node keeps its originally captured variant.
+	live := resetTestLiveVersion(t, app)
+	added := *findIntakeNode(live.Nodes, "agent")
+	added.ID = "second-agent"
+	live.Nodes = append(live.Nodes, added)
+	require.NoError(t, db.Model(live).UpdateColumn("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
 
 	claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, r.User)
 	require.NoError(t, err)
@@ -270,6 +278,22 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 		require.Equal(t, variant, built["cursorVariant"])
 	}
 	check(admitted[0])
+	if variant == "" {
+		history, err = DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: queued.ID.String()})
+		require.NoError(t, err)
+		choices := history.Order.LineDispatches[0].Steps[0].RequestedCursorChoices
+		require.Len(t, choices, 2)
+		require.Equal(t, "agent", choices[0].NodeId)
+		require.Empty(t, choices[0].VariantId)
+		require.Equal(t, "second-agent", choices[1].NodeId)
+		require.Equal(t, "chosen", choices[1].Model)
+		require.Equal(t, "thinking=high", choices[1].VariantId)
+		claim, started, err = models.ClaimCursorCatalogRefresh(db, orgID, r.User)
+		require.NoError(t, err)
+		require.True(t, started)
+		chosen.Variants[0].Default = false
+		require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{chosen}, nil))
+	}
 	require.NoError(t, admitted[0].Execution.MarkFinished(db, models.CanvasRunResultFailed))
 	var retry *models.FactoryLineStepResult
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
@@ -277,6 +301,97 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 		return err
 	}))
 	check(retry)
+	built, err := contexts.NewNodeConfigurationBuilder(db, app.ID).WithRunID(retry.Run.ID).WithNodeID(added.ID).Build(added.Configuration)
+	require.NoError(t, err)
+	require.Equal(t, "thinking=high", built["cursorVariant"])
+}
+
+func TestCursorLateStepRetainsStartVariantAndRecordsEachAttempt(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	const variant = "thinking=high"
+	chosen := cursor.Model{ID: "chosen", Default: true, Variants: []cursor.Variant{
+		{Name: "Low", Default: true, Params: []cursor.Parameter{{ID: "thinking", Value: "low"}}},
+		{Name: "High", Params: []cursor.Parameter{{ID: "thinking", Value: "high"}}},
+	}}
+	connectCursorForTest(t, db, orgID, r.User, chosen)
+	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
+	require.NoError(t, err)
+	first := createLineAppWithRunner(t, r, factory.ID, models.CursorRunnerComponent, "subscription", "")
+	later := createLineAppWithRunner(t, r, factory.ID, "noop", "", "")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: first.ID, Entrypoint: "start"},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: later.ID, Entrypoint: "start"},
+	})
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Dispatch with a variant", "", &r.User, []uuid.UUID{r.User}, nil)
+	require.NoError(t, err)
+	var dispatch *models.FactoryWorkOrderLineDispatch
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := order.TransitionOnDispatch(tx, &r.User); err != nil {
+			return err
+		}
+		dispatch, _, err = line.DispatchStageWithOptions(tx, order, 0, models.FactoryLineStartOptions{Model: chosen.ID, CursorVariant: variant})
+		return err
+	}))
+	live := resetTestLiveVersion(t, later)
+	node := *findIntakeNode(resetTestLiveVersion(t, first).Nodes, "agent")
+	publishNode := func(id string) {
+		t.Helper()
+		node.ID = id
+		live.Nodes[1] = node
+		require.NoError(t, db.Model(live).UpdateColumn("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+	}
+	publishNode("late-agent")
+	var original *models.FactoryLineStepResult
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		original, err = dispatch.EnqueueOrStartStep(tx, order, 1)
+		return err
+	}))
+	require.NotNil(t, original.Run)
+	require.Equal(t, variant, original.Run.FactoryContext.Data().CursorChoices[node.ID].Variant)
+
+	// A replacement node still uses the Start override. If the catalog
+	// no longer has that variant, preflight must leave the open run alone.
+	publishNode("replacement-agent")
+	refresh := func(model cursor.Model) {
+		t.Helper()
+		claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, r.User)
+		require.NoError(t, err)
+		require.True(t, started)
+		require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{model}, nil))
+	}
+	withoutHigh := chosen
+	withoutHigh.Variants = chosen.Variants[:1]
+	refresh(withoutHigh)
+	retry := func() error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			_, _, err := order.RetryLineStep(tx, line, 1)
+			return err
+		})
+	}
+	require.ErrorIs(t, retry(), models.ErrCursorVariantUnavailable)
+	var stored models.FactoryWorkOrderExecution
+	require.NoError(t, db.First(&stored, "id = ?", original.Execution.ID).Error)
+	require.Equal(t, models.FactoryWorkOrderExecutionStatusPending, stored.Status)
+	refresh(chosen)
+	require.NoError(t, retry())
+
+	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
+	require.NoError(t, err)
+	runs := history.Order.LineDispatches[0]
+	require.Len(t, runs.Steps[1].RequestedCursorChoices, 2)
+	require.Len(t, runs.StepExecutions, 3)
+	for i, id := range []string{"late-agent", "replacement-agent"} {
+		attempt := runs.StepExecutions[i+1]
+		choices := attempt.GetRequest().GetRequestedCursorChoices()
+		require.Len(t, choices, 1)
+		require.Equal(t, id, choices[0].NodeId)
+		require.Equal(t, variant, choices[0].VariantId)
+	}
 }
 
 func TestCursorPlanningRetainsQueuedModelWhenDraftChanges(t *testing.T) {

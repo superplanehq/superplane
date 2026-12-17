@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	CursorCatalogUnavailable     = "unavailable"
-	CursorCatalogRefreshRequired = "refresh_required"
-	CursorCatalogRefreshing      = "refreshing"
-	CursorCatalogRetryLater      = "retry_later"
-	CursorCatalogReady           = "ready"
+	CursorCatalogUnavailable          = "unavailable"
+	CursorCatalogRefreshRequired      = "refresh_required"
+	CursorCatalogOwnerRefreshRequired = "owner_refresh_required"
+	CursorCatalogRefreshing           = "refreshing"
+	CursorCatalogRetryLater           = "retry_later"
+	CursorCatalogReady                = "ready"
 )
 
 var ErrCursorCatalogRefreshRequired = newSubscriptionAdmissionError("Ask the task owner to refresh models in Settings → Subscriptions → Grok Build")
@@ -27,6 +28,7 @@ type CursorModelSelection struct {
 	Models         []SelectableLLMModel
 	DefaultModelID string
 	Status         string
+	OwnerID        uuid.UUID
 }
 
 type cursorCatalogSnapshot struct {
@@ -72,6 +74,7 @@ func SelectableCursorModels(tx *gorm.DB, orgID uuid.UUID, factory *Factory, call
 		return out, err
 	}
 	out.Status = snapshot.Status
+	out.OwnerID = ownerID
 	if out.Status != CursorCatalogReady {
 		return out, nil
 	}
@@ -325,18 +328,32 @@ func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLin
 		if err != nil {
 			return err
 		}
-		if len(choices) > 0 {
-			found = true
-			if step.CursorChoices == nil {
-				step.CursorChoices = choices
-				step.CursorVariantOverride = options.CursorVariant
-			}
+		if step.CursorChoices == nil {
+			step.CursorVariantOverride = options.CursorVariant
 		}
+		found = found || len(choices) > 0
+		step.captureNewCursorChoices(choices)
 	}
 	if !found && options.CursorVariant != "" {
 		return ErrCursorVariantUnavailable
 	}
 	return nil
+}
+
+// Keep choices for removed nodes in case a later retry restores them.
+func (step *FactoryLineStep) captureNewCursorChoices(choices map[string]CursorChoice) bool {
+	changed := false
+	for id, choice := range choices {
+		if _, saved := step.CursorChoices[id]; saved {
+			continue
+		}
+		if step.CursorChoices == nil {
+			step.CursorChoices = make(map[string]CursorChoice, len(choices))
+		}
+		step.CursorChoices[id] = choice
+		changed = true
+	}
+	return changed
 }
 
 func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options FactoryLineStartOptions, saved map[string]CursorChoice) (map[string]CursorChoice, error) {
