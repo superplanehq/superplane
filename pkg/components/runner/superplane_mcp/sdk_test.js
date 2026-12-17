@@ -92,6 +92,7 @@ test("all linked PR methods preserve selectors and concurrency inputs", async (t
         expected_head_sha: "head",
       },
     ],
+    ["reportReview", "review", { ...selected, expected_head_sha: "head", phase: "complete", findings: [] }],
     ["addComment", "comments", { ...selected, body: "Ready for review." }],
     ["close", "close", selected],
     [

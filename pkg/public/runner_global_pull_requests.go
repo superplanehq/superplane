@@ -114,6 +114,16 @@ type runnerReviewersRequest struct {
 	ExpectedHeadSHA string                   `json:"expected_head_sha"`
 }
 
+type runnerCodeReviewRequest struct {
+	runnerLinkedPullRequest
+	factoryactions.CodeReviewInput
+}
+
+func reportRunnerReview(ctx context.Context, task *taskOwnerTarget, target *factoryactions.AutomationPullRequest, input runnerCodeReviewRequest) (any, error) {
+	status, err := target.ReportReview(ctx, task.factory, task.order, task.canvasRunID, input.CodeReviewInput)
+	return map[string]string{"status": status}, err
+}
+
 type runnerCommentRequest struct {
 	runnerLinkedPullRequest
 	Body string `json:"body"`
@@ -143,6 +153,15 @@ func runnerGitHubPullRequestHandler[T interface{ linkedID() uuid.UUID }](s *Serv
 		if (err != nil && !errors.Is(err, io.EOF)) || (err == nil && !errors.Is(decoder.Decode(new(json.RawMessage)), io.EOF)) || len(r.URL.Query()) != 0 {
 			http.Error(w, "Invalid pull request tool input", http.StatusBadRequest)
 			return
+		}
+		if review, ok := any(&input).(*runnerCodeReviewRequest); ok && len(review.Findings) > 0 {
+			redact, allowed := s.pullRequestRedactor(w, r, scope)
+			if !allowed {
+				return
+			}
+			for i := range review.Findings {
+				review.Findings[i].Body = redact(review.Findings[i].Body)
+			}
 		}
 		if comment, ok := any(&input).(*runnerCommentRequest); ok {
 			redact, allowed := s.pullRequestRedactor(w, r, scope)

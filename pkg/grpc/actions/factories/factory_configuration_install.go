@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -64,10 +66,25 @@ func configurationManifestReference(stage, automation string) string {
 	return "__MANIFEST_AUTOMATION__" + stage + "/" + automation
 }
 
+func customReviewProducer(document *automationspec.Document) bool {
+	return document != nil && slices.Contains(document.GitHubPullRequestTools, "report_pull_request_review") &&
+		slices.ContainsFunc(document.Triggers, func(t automationspec.Trigger) bool { return t.Uses == automationspec.PullRequestUpdated })
+}
+
+func reviewSourceTrigger(template string) string {
+	switch template {
+	case prFeedbackDiscussionTemplateID:
+		return codeReviewTrigger
+	case reviewRequestTemplateID:
+		return reviewRequestTriggerNodeID
+	}
+	return ""
+}
+
 func configurationReviewReference(target *factoryConfigurationTarget, canvasID string) map[string]any {
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
-			if automation.canvas.ID.String() == canvasID && automation.templateID == "risk-score" {
+			if automation.canvas.ID.String() == canvasID && (automation.templateID == "risk-score" || automation.templateID == "") {
 				return map[string]any{"stage": stage.stage.ConfigurationID, "automation": automation.id}
 			}
 		}
@@ -83,10 +100,13 @@ func configurationReviewReference(target *factoryConfigurationTarget, canvasID s
 func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget) error {
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
-			if automation.templateID != reviewRequestTemplateID {
+			if reviewSourceTrigger(automation.templateID) == "" {
 				continue
 			}
-			trigger := findIntakeNode(automation.version.Nodes, reviewRequestTriggerNodeID)
+			trigger := findIntakeNode(automation.version.Nodes, reviewSourceTrigger(automation.templateID))
+			if trigger == nil && automation.templateID == prFeedbackDiscussionTemplateID {
+				continue
+			}
 			if trigger == nil {
 				return fmt.Errorf("Review request has no source trigger")
 			}
@@ -106,25 +126,30 @@ func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget) 
 }
 
 func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManifest, target *factoryConfigurationTarget) *pb.FactoryConfigurationDiagnostic {
-	type candidate struct{ stage, id, canvas string }
+	type candidate struct {
+		stage, id, canvas string
+		custom            bool
+	}
+	fixSources := map[string]bool{}
 	candidates := map[[2]string]candidate{}
 	for _, stage := range manifest.Stages {
 		for _, automation := range stage.Automations {
-			if automation.prepared == nil || automation.prepared.TemplateID != "risk-score" {
+			custom := stage.Key == models.CanvasColumnKeyVerify && customReviewProducer(automation.document)
+			if !custom && (automation.prepared == nil || automation.prepared.TemplateID != "risk-score") {
 				continue
 			}
 			canvas := configurationManifestReference(stage.Key, automation.ID)
 			if current := automation.current; current != nil {
 				canvas = current.canvas.ID.String()
 			}
-			candidates[[2]string{stage.ID, automation.ID}] = candidate{stage.ID, automation.ID, canvas}
+			candidates[[2]string{stage.ID, automation.ID}] = candidate{stage.ID, automation.ID, canvas, custom}
 		}
 	}
 	for i := range manifest.Stages {
 		stage := &manifest.Stages[i]
 		for j := range stage.Automations {
 			automation := &stage.Automations[j]
-			if automation.prepared == nil || automation.prepared.TemplateID != reviewRequestTemplateID {
+			if automation.prepared == nil || reviewSourceTrigger(automation.prepared.TemplateID) == "" || (automation.prepared.TemplateID == prFeedbackDiscussionTemplateID && !automation.dependencyPresent) {
 				continue
 			}
 			field := fmt.Sprintf("stages[%d].automations[%d].with.template.merge_confidence", i, j)
@@ -145,14 +170,24 @@ func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManif
 					return configurationDiagnostic(field, "Select a Merge confidence automation included in this manifest.")
 				}
 			} else {
-				if len(candidates) != 1 {
+				builtIns := 0
+				for _, c := range candidates {
+					if !c.custom {
+						selected = c
+						builtIns++
+					}
+				}
+				if builtIns != 1 {
 					return configurationDiagnostic(field, "Select a Merge confidence automation. Inference requires exactly one candidate.")
 				}
-				for _, candidate := range candidates {
-					selected = candidate
-				}
 			}
-			trigger := findIntakeNode(automation.prepared.Nodes, reviewRequestTriggerNodeID)
+			if automation.prepared.TemplateID == prFeedbackDiscussionTemplateID {
+				if !selected.custom || fixSources[selected.canvas] {
+					return configurationDiagnostic(field, "Choose one feedback automation per custom review source.")
+				}
+				fixSources[selected.canvas] = true
+			}
+			trigger := findIntakeNode(automation.prepared.Nodes, reviewSourceTrigger(automation.prepared.TemplateID))
 			if trigger == nil {
 				return configurationDiagnostic(field, "The Review request trigger is missing.")
 			}
@@ -173,11 +208,11 @@ func factoryConfigurationBindingChanged(current *factoryConfigurationAutomationT
 }
 
 func factoryConfigurationReviewSourceChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
-	if desired.prepared == nil || current.templateID != reviewRequestTemplateID {
+	if desired.prepared == nil || reviewSourceTrigger(current.templateID) == "" {
 		return false
 	}
-	previous := findIntakeNode(current.version.Nodes, reviewRequestTriggerNodeID)
-	requested := findIntakeNode(desired.prepared.Nodes, reviewRequestTriggerNodeID)
+	previous := findIntakeNode(current.version.Nodes, reviewSourceTrigger(current.templateID))
+	requested := findIntakeNode(desired.prepared.Nodes, reviewSourceTrigger(current.templateID))
 	return previous != nil && requested != nil && previous.Configuration["app"] != requested.Configuration["app"]
 }
 
