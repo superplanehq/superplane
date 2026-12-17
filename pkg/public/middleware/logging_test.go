@@ -91,6 +91,20 @@ func TestRequestLogAccountIdentity_UsesEffectiveAccount(t *testing.T) {
 	assert.Empty(t, adminID)
 }
 
+func TestLoggingMiddleware_RedactsInvitePageTokens(t *testing.T) {
+	for _, route := range []string{"invite", "invitations"} {
+		t.Run(route, func(t *testing.T) {
+			logger, buffer := newJSONLogger()
+			handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/"+route+"/invite-token", nil))
+			assert.NotContains(t, buffer.String(), "invite-token")
+			assert.Equal(t, "/"+route+"/[redacted]", decodeLogLine(t, buffer.String())["path"])
+		})
+	}
+}
+
 func TestLoggingMiddleware_KeepsIncomingRequestID(t *testing.T) {
 	logger, buffer := newJSONLogger()
 	handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

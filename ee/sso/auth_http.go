@@ -92,24 +92,75 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Email string `json:"email"`
+		Email       string `json:"email"`
+		Destination string `json:"destination"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
 	response := map[string]any{"ssoAvailable": false}
-	domain, ok := core.EmailDomain(body.Email)
-	if ok {
-		verified, err := models.FindVerifiedOrganizationDomain(database.DB(r.Context()), domain)
-		if err == nil {
-			conn, err := models.FindActiveSSOConnection(database.DB(r.Context()), verified.OrganizationID)
-			if err == nil {
-				response["ssoAvailable"] = true
-				response["startUrl"] = "/auth/sso/" + conn.ID.String() + "/start"
-				response["required"] = conn.Enforcement == models.SSOEnforcementRequired
-			}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body) == nil {
+		if conn := discoverConnection(r.Context(), body.Email, body.Destination); conn != nil {
+			response["ssoAvailable"] = true
+			response["startUrl"] = "/auth/sso/" + conn.ID.String() + "/start"
+			response["required"] = conn.Enforcement == models.SSOEnforcementRequired
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func discoverConnection(ctx context.Context, email, destination string) *models.SSOConnection {
+	organizationRef, allowed := discoveryOrganizationRef(destination)
+	domain, ok := core.EmailDomain(email)
+	if !allowed || !ok {
+		return nil
+	}
+
+	db := database.DB(ctx)
+	verified, err := models.FindVerifiedOrganizationDomain(db, domain)
+	if err != nil {
+		return nil
+	}
+	if organizationRef != "" {
+		org, err := models.FindOrganizationByIDOrSlug(db, organizationRef)
+		if err == nil && org.ID != verified.OrganizationID {
+			return nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+	}
+	conn, err := models.FindActiveSSOConnection(db, verified.OrganizationID)
+	if err != nil {
+		return nil
+	}
+	return conn
+}
+
+func discoveryOrganizationRef(destination string) (string, bool) {
+	if destination == "" {
+		return "", true
+	}
+	if !authentication.IsValidRedirectURL(destination) {
+		return "", false
+	}
+	parsed, err := url.Parse(destination)
+	if err != nil {
+		return "", false
+	}
+	segment, rest, _ := strings.Cut(strings.TrimPrefix(parsed.EscapedPath(), "/"), "/")
+	ref, err := url.PathUnescape(segment)
+	if err != nil {
+		return "", false
+	}
+	rest = strings.TrimRight(rest, "/")
+	if (strings.EqualFold(ref, "invite") || strings.EqualFold(ref, "invitations")) && rest != "" && !strings.Contains(rest, "/") {
+		// Invite links do not participate in discovery, even if the token is valid.
+		return "", false
+	}
+	// Exclude the CLI page and auth endpoints as well as reserved slugs.
+	if ref == "cli" || ref == "auth" || !validOrganizationPathSegment(ref) {
+		return "", true
+	}
+	return ref, true
 }
 
 func (s *Service) organizationStart(w http.ResponseWriter, r *http.Request) {
