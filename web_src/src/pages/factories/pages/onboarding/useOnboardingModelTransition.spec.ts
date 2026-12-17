@@ -5,7 +5,6 @@ import type { FirstRunScreen } from "./firstRunScreens";
 import type { OnboardingCardStep } from "./useOnboardingCardStep";
 
 const verify = vi.fn(async () => true);
-vi.mock("@/hooks/useBYOKAccess", () => ({ useBYOKAccess: () => ({ allowed: true, ready: true, verify }) }));
 const toast = vi.fn();
 vi.mock("@/lib/toast", () => ({ showErrorToast: toast }));
 const cardStep: OnboardingCardStep = {
@@ -14,6 +13,7 @@ const cardStep: OnboardingCardStep = {
   available: false,
   required: false,
   requiresAdmin: false,
+  subscriptionNeedsRecovery: false,
   planActive: false,
   hasPaymentMethod: false,
   refetch: async () => undefined,
@@ -39,7 +39,12 @@ function mount(saving = false, screen: FirstRunScreen = "tickets", initialWorksp
   const goToScreen = vi.fn();
   const hook = renderHook(
     ({ saving }) =>
-      useOnboardingModelTransition({ saving, finish, saveAgent }, { screen, goToScreen }, "org", initialWorkspace),
+      useOnboardingModelTransition(
+        { saving, finish, saveAgent, modelAccess: { showConnectAgent: true, ready: true, error: null, verify } },
+        { screen, goToScreen },
+        "org",
+        initialWorkspace,
+      ),
     { initialProps: { saving } },
   );
   return { ...hook, finish, saveAgent, goToScreen };
