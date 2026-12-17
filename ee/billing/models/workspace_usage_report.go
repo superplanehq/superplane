@@ -309,16 +309,22 @@ func workOrderRunUsageQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
 }
 
 func joinRunFundingMember(tx *gorm.DB, runs *gorm.DB, owner *uuid.UUID) *gorm.DB {
-	// Look up ownership across the full run, even when the report excludes its Cursor events.
+	// Match all selected run keys in one pass over the unfiltered ledger.
 	funding := tx.Model(&coremodels.WorkspaceUsageEvent{}).
-		Select(runFundingMember + " AS user_id").
+		Select("runs.organization_id, runs.work_order_id, runs.run_id, runs.work_order_execution_id, " + runFundingMember + " AS user_id").
+		Joins(`JOIN runs ON workspace_usage_events.organization_id = runs.organization_id
+			AND workspace_usage_events.work_order_id = runs.work_order_id
+			AND ` + workOrderRunUsageGroupKey + ` = runs.run_id
+			AND (workspace_usage_events.work_order_execution_id IS NULL) = (runs.work_order_execution_id IS NULL)`).
 		Joins(fundingExecutionJoin).
-		Where("workspace_usage_events.organization_id = runs.organization_id AND workspace_usage_events.work_order_id = runs.work_order_id").
-		Where(`workspace_usage_events.work_order_execution_id = runs.work_order_execution_id OR
-			(runs.work_order_execution_id IS NULL AND workspace_usage_events.work_order_execution_id IS NULL AND workspace_usage_events.canvas_run_id = runs.run_id)`)
-	query := tx.Table("(?) AS runs", runs).Joins("CROSS JOIN LATERAL (?) AS funding", funding)
+		Group("runs.organization_id, runs.work_order_id, runs.run_id, runs.work_order_execution_id")
+	query := tx.Table(`(WITH runs AS (?)
+		SELECT runs.*, funding.user_id FROM runs
+		JOIN (?) AS funding ON funding.organization_id = runs.organization_id
+			AND funding.work_order_id = runs.work_order_id AND funding.run_id = runs.run_id
+			AND funding.work_order_execution_id IS NOT DISTINCT FROM runs.work_order_execution_id) AS runs`, runs, funding)
 	if owner != nil {
-		query = query.Where("funding.user_id = ?", *owner)
+		query = query.Where("runs.user_id = ?", *owner)
 	}
 	return query
 }
@@ -326,8 +332,8 @@ func joinRunFundingMember(tx *gorm.DB, runs *gorm.DB, owner *uuid.UUID) *gorm.DB
 func workOrderRunUsageRowsQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
 	runs := workOrderRunUsageQuery(tx, filter).Select(workOrderRunUsageSelect)
 	return joinRunFundingMember(tx, runs, filter.TaskOwnerID).
-		Select("runs.*, funding.user_id, COALESCE(users.name, '') AS user_name, COALESCE(users.email, '') AS user_email").
-		Joins("LEFT JOIN users ON users.id = funding.user_id AND users.organization_id = runs.organization_id").
+		Select("runs.*, COALESCE(users.name, '') AS user_name, COALESCE(users.email, '') AS user_email").
+		Joins("LEFT JOIN users ON users.id = runs.user_id AND users.organization_id = runs.organization_id").
 		Order("runs.last_occurred_at DESC, runs.run_id DESC")
 }
 
