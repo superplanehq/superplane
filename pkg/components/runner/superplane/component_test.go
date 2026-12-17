@@ -52,8 +52,8 @@ func TestRunSuperPlaneDispatchesAdditionalInstructions(t *testing.T) {
 				WithConfigurationFields((&RunSuperPlane{}).Configuration()).Build(configuration)
 			require.NoError(t, err)
 			req := executeSuperPlaneWithConfig(t, resolved, core.DefaultHostedLLMModel{
-				Provider: models.UsageProviderAnthropic, Model: "claude-sonnet-4-6",
-			}, core.HostedLLMAccess{APIKey: "sk-hosted", AllowedModels: []string{"claude-sonnet-4-6"}})
+				Provider: models.UsageProviderOpenRouter, Model: "anthropic/claude-sonnet-4-6",
+			}, core.HostedLLMAccess{ManagementKey: "synthetic-management", AllowedModels: []string{"anthropic/claude-sonnet-4-6"}})
 			for _, path := range []string{"prompts/01-implementation.txt", "prompts/03-write-pr.txt", "prompts/04-plan-task.txt"} {
 				prompt := requireTaskFile(t, req.Files, path).Content
 				if strings.TrimSpace(instructions) == "" {
@@ -81,10 +81,37 @@ func TestRunSuperPlaneDispatchesAdditionalInstructions(t *testing.T) {
 	}
 }
 
-func TestRunSuperPlaneExecuteDispatchesClaude(t *testing.T) {
+func TestRunSuperPlaneExecuteRejectsSharedHostedCredentials(t *testing.T) {
+	for provider, model := range map[string]string{
+		models.UsageProviderAnthropic: "claude-sonnet-4-6",
+		models.UsageProviderOpenAI:    "gpt-5",
+	} {
+		t.Run(provider, func(t *testing.T) {
+			tasks := &contexts.RunnerTaskContext{}
+			err := (&RunSuperPlane{}).Execute(core.ExecutionContext{
+				RunnerTasks: tasks,
+				Configuration: map[string]any{
+					"machineType": testRunnerMachineType,
+					"steps":       []map[string]any{{"name": "Hello", "type": "prompt", "prompt": "hello"}},
+				},
+				HTTP: &contexts.HTTPContext{}, Secrets: &contexts.SecretsContext{}, Webhook: &contexts.NodeWebhookContext{},
+				HostedLLM: &contexts.HostedLLMContext{
+					Default: core.DefaultHostedLLMModel{Provider: provider, Model: model},
+					Access:  core.HostedLLMAccess{APIKey: "synthetic-shared-key", AllowedModels: []string{model}},
+				},
+				ExecutionState: &contexts.ExecutionStateContext{}, Requests: &contexts.RequestContext{},
+			})
+			require.ErrorContains(t, err, "does not support per-run credentials")
+			assert.Empty(t, tasks.CreatedID)
+		})
+	}
+}
+
+func TestRunSuperPlaneExecuteUsesNodeModelOverDefault(t *testing.T) {
 	title := promptWithSignedReference(t)
 	configuration := map[string]any{
 		"machineType": testRunnerMachineType,
+		"model":       "openrouter::anthropic/claude-sonnet-4-6",
 		"steps": []any{
 			map[string]any{"name": "Hello", "type": "prompt", "prompt": "Title: {{ root().data.pull_request.title }}"},
 		},
@@ -94,49 +121,7 @@ func TestRunSuperPlaneExecuteDispatchesClaude(t *testing.T) {
 		WithRootPayload(map[string]any{"data": map[string]any{"pull_request": map[string]any{"title": title}}}).
 		Build(configuration)
 	require.NoError(t, err)
-	httpContext, _, req := executeSuperPlaneRun(t, resolved, core.DefaultHostedLLMModel{
-		Provider: models.UsageProviderAnthropic,
-		Model:    "claude-sonnet-4-6",
-	}, core.HostedLLMAccess{
-		APIKey:        "sk-hosted",
-		AllowedModels: []string{"claude-sonnet-4-6"},
-	})
-	assert.Empty(t, httpContext.Requests)
-
-	assert.Equal(t, "sk-hosted", requireEnvironmentValue(t, req.Environment, envAnthropicAPIKey))
-	assert.True(t, hasTaskFile(req.Files, "run.js"))
-	assertPromptWithoutAttachmentDownloads(t, req, "Title: "+title)
-}
-
-func TestRunSuperPlaneExecuteDispatchesCodex(t *testing.T) {
-	prompt := promptWithSignedReference(t)
-	httpContext, _, req := executeSuperPlaneRun(t, map[string]any{
-		"machineType": testRunnerMachineType,
-		"steps": []map[string]any{
-			{"name": "Hello", "type": "prompt", "prompt": prompt},
-		},
-	}, core.DefaultHostedLLMModel{
-		Provider: models.UsageProviderOpenAI,
-		Model:    "gpt-5",
-	}, core.HostedLLMAccess{
-		APIKey:        "sk-openai",
-		AllowedModels: []string{"gpt-5"},
-	})
-	assert.Empty(t, httpContext.Requests)
-
-	assert.Equal(t, "sk-openai", requireEnvironmentValue(t, req.Environment, envOpenAIAPIKey))
-	assertPromptWithoutAttachmentDownloads(t, req, prompt)
-}
-
-func TestRunSuperPlaneExecuteUsesNodeModelOverDefault(t *testing.T) {
-	prompt := promptWithSignedReference(t)
-	req := executeSuperPlaneWithConfig(t, map[string]any{
-		"machineType": testRunnerMachineType,
-		"model":       "openrouter::anthropic/claude-sonnet-4-6",
-		"steps": []map[string]any{
-			{"name": "Hello", "type": "prompt", "prompt": prompt},
-		},
-	}, core.DefaultHostedLLMModel{
+	req := executeSuperPlaneWithConfig(t, resolved, core.DefaultHostedLLMModel{
 		Provider: models.UsageProviderAnthropic,
 		Model:    "claude-sonnet-4-6",
 	}, core.HostedLLMAccess{
@@ -150,7 +135,9 @@ func TestRunSuperPlaneExecuteUsesNodeModelOverDefault(t *testing.T) {
 	prepare := requireTaskFile(t, req.Files, "prepare.sh").Content
 	assert.Contains(t, prepare, "opencode CLI not found")
 	assert.NotContains(t, strings.Join(commandStrings(req.Commands), "\n"), " 128")
-	assertPromptWithoutAttachmentDownloads(t, req, prompt)
+	assert.Contains(t, requireTaskFile(t, req.Files, "prompts/01-hello.txt").Content, "Title: "+title)
+	assert.False(t, hasTaskFile(req.Files, "attachments/manifest.json"))
+	assert.NotContains(t, strings.Join(commandStrings(req.Commands), "\n"), "fetch_task_attachments.sh")
 }
 
 func promptWithSignedReference(t *testing.T) string {
@@ -159,13 +146,6 @@ func promptWithSignedReference(t *testing.T) string {
 	url, err := blob.FileAccessURL(uuid.New(), time.Hour, []byte("test-signing-key"))
 	require.NoError(t, err)
 	return "Reference: " + url
-}
-
-func assertPromptWithoutAttachmentDownloads(t *testing.T, req createTaskRequest, prompt string) {
-	t.Helper()
-	assert.Contains(t, requireTaskFile(t, req.Files, "prompts/01-hello.txt").Content, prompt)
-	assert.False(t, hasTaskFile(req.Files, "attachments/manifest.json"))
-	assert.NotContains(t, strings.Join(commandStrings(req.Commands), "\n"), "fetch_task_attachments.sh")
 }
 
 func TestRunSuperPlaneExecuteMintsOpenRouterChildKey(t *testing.T) {
@@ -237,6 +217,7 @@ func TestRunSuperPlaneExecuteFailsWhenOpenRouterManagementKeyIsMissing(t *testin
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, models.ErrHostedLLMProviderNoManagementKey)
+	assert.Empty(t, tasks.CreatedID)
 	assert.Empty(t, httpContext.Requests)
 }
 
@@ -270,6 +251,7 @@ func TestRunSuperPlaneExecuteFailsWhenOpenRouterCreateKeyErrors(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "mint OpenRouter runner key")
+	assert.Empty(t, tasks.CreatedID)
 	require.Len(t, httpContext.Requests, 1)
 	assert.Equal(t, "https://openrouter.ai/api/v1/keys", httpContext.Requests[0].URL.String())
 }
@@ -322,8 +304,7 @@ func TestBuildSuperPlaneTaskOpenRouterShipsPlanningMCP(t *testing.T) {
 			{Name: "Hello", Type: runner.AgentStepPrompt, Prompt: &prompt},
 		},
 	}
-	_, files, err := buildSuperPlaneTask(
-		models.UsageProviderOpenRouter,
+	_, files := buildSuperPlaneTask(
 		spec,
 		"anthropic/claude-sonnet-4-6",
 		"",
@@ -332,7 +313,6 @@ func TestBuildSuperPlaneTaskOpenRouterShipsPlanningMCP(t *testing.T) {
 		nil,
 		nil,
 	)
-	require.NoError(t, err)
 	assert.True(t, hasTaskFile(files, "agent_message.js"))
 	assert.False(t, hasTaskFile(files, "planning_session_mcp.js"))
 	assert.False(t, hasTaskFile(files, "mcp.json"))
@@ -345,15 +325,15 @@ func TestBuildSuperPlaneTaskOpenRouterShipsPlanningMCP(t *testing.T) {
 func TestRunSuperPlaneExecuteUsesNodeModelWhenDefaultIsMissing(t *testing.T) {
 	req := executeSuperPlaneWithConfig(t, map[string]any{
 		"machineType": testRunnerMachineType,
-		"model":       "anthropic::claude-sonnet-4-6",
+		"model":       "openrouter::anthropic/claude-sonnet-4-6",
 		"steps": []map[string]any{
 			{"name": "Hello", "type": "prompt", "prompt": "hello"},
 		},
 	}, core.DefaultHostedLLMModel{}, core.HostedLLMAccess{
-		APIKey:        "sk-hosted",
-		AllowedModels: []string{"claude-sonnet-4-6"},
+		ManagementKey: "synthetic-management",
+		AllowedModels: []string{"anthropic/claude-sonnet-4-6"},
 	})
-	assert.Equal(t, "sk-hosted", requireEnvironmentValue(t, req.Environment, envAnthropicAPIKey))
+	assert.Equal(t, "sk-or-v1-child", requireEnvironmentValue(t, req.Environment, envOpenRouterAPIKey))
 }
 
 func TestRunSuperPlaneDispatchesScriptsWithoutHostedAccess(t *testing.T) {
@@ -415,8 +395,8 @@ func TestRunSuperPlaneExecuteSoftBlocksWhenHostedCreditIsEmpty(t *testing.T) {
 		Webhook: &contexts.NodeWebhookContext{},
 		HostedLLM: &contexts.HostedLLMContext{
 			Default: core.DefaultHostedLLMModel{
-				Provider: models.UsageProviderAnthropic,
-				Model:    "claude-sonnet-4-6",
+				Provider: models.UsageProviderOpenRouter,
+				Model:    "anthropic/claude-sonnet-4-6",
 			},
 			CreditErr: billingmodels.ErrHostedCreditEmpty,
 			Access: core.HostedLLMAccess{
@@ -498,8 +478,8 @@ func executeSuperPlaneRun(
 func TestRunSuperPlaneExecuteAcceptsPersistedUsageSidecar(t *testing.T) {
 	req := executeSuperPlaneWithConfig(t, map[string]any{
 		"machineType":    testRunnerMachineType,
-		"hostedProvider": models.UsageProviderAnthropic,
-		"model":          "claude-sonnet-4-6",
+		"hostedProvider": models.UsageProviderOpenRouter,
+		"model":          "anthropic/claude-sonnet-4-6",
 		"credentials":    map[string]any{"source": "hosted"},
 		"steps": []map[string]any{
 			{"name": "Hello", "type": "prompt", "prompt": "hello"},
@@ -508,10 +488,10 @@ func TestRunSuperPlaneExecuteAcceptsPersistedUsageSidecar(t *testing.T) {
 		Provider: models.UsageProviderOpenAI,
 		Model:    "gpt-5",
 	}, core.HostedLLMAccess{
-		APIKey:        "sk-hosted",
-		AllowedModels: []string{"claude-sonnet-4-6"},
+		ManagementKey: "synthetic-management",
+		AllowedModels: []string{"anthropic/claude-sonnet-4-6"},
 	})
-	assert.Equal(t, "sk-hosted", requireEnvironmentValue(t, req.Environment, envAnthropicAPIKey))
+	assert.Equal(t, "sk-or-v1-child", requireEnvironmentValue(t, req.Environment, envOpenRouterAPIKey))
 }
 
 func requireEnvironmentValue(t *testing.T, environment []runner.TaskEnvironmentVariable, name string) string {
@@ -569,13 +549,13 @@ func TestRunSuperPlaneExecuteRejectsPrivateHostedBaseURL(t *testing.T) {
 		Webhook: &contexts.NodeWebhookContext{},
 		HostedLLM: &contexts.HostedLLMContext{
 			Default: core.DefaultHostedLLMModel{
-				Provider: models.UsageProviderAnthropic,
-				Model:    "claude-sonnet-4-6",
+				Provider: models.UsageProviderOpenRouter,
+				Model:    "anthropic/claude-sonnet-4-6",
 			},
 			Access: core.HostedLLMAccess{
 				APIKey:        "sk-hosted",
 				BaseURL:       "http://127.0.0.1/v1",
-				AllowedModels: []string{"claude-sonnet-4-6"},
+				AllowedModels: []string{"anthropic/claude-sonnet-4-6"},
 			},
 		},
 		ExecutionState: &contexts.ExecutionStateContext{KVs: map[string]string{}},
