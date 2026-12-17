@@ -61,7 +61,13 @@ export function cursorSourceCases(
       data: {
         members: [
           { userId: "me", displayName: "Current member", planUsedPercent: 0, planPeriodEnd },
-          { userId: "other", displayName: "Other member", planUsedPercent: 27.5, planPeriodEnd },
+          {
+            userId: "other",
+            displayName: "Other member",
+            grokModelsUsedPercent: 2,
+            otherModelsUsedPercent: 1,
+            planPeriodEnd,
+          },
           { userId: "new", displayName: "New member" },
           { userId: "expired", displayName: "Expired plan", planUsedPercent: 30, planPeriodEnd: expired },
         ],
@@ -69,7 +75,7 @@ export function cursorSourceCases(
     } as never);
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor", codexDefaultOwnerId: "me" });
     const other = await screen.findByRole("row", { name: /Other member/ });
-    expect(other).toHaveTextContent("72.5% remaining");
+    expect(other).toHaveTextContent(/Grok Models.*2% used.*Other Models.*1% used/);
     expect(screen.getByRole("row", { name: /Current member/ })).toHaveTextContent("100% remaining");
     expect(screen.getByRole("row", { name: /New member/ })).toHaveTextContent(/usage unavailable/i);
     expect(screen.getByRole("row", { name: /Expired plan/ })).toHaveTextContent(/usage unavailable/i);

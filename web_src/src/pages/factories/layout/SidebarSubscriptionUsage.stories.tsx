@@ -65,7 +65,7 @@ export const GrokBuild: Story = {
   args: {
     claudeUsage,
     codexUsage: { connections: codexConnections },
-    cursorUsage: { planUsedPercent: 25, planPeriodEnd: inHours(48) },
+    cursorUsage: { grokModelsUsedPercent: 2, otherModelsUsedPercent: 1, planPeriodEnd: inHours(48) },
   },
   play: async ({ canvasElement }) => {
     await userEvent.click(await within(canvasElement).findByRole("button", { name: "Grok Build usage" }));

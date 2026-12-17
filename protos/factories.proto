@@ -3974,6 +3974,8 @@ message CursorMemberUsage {
   google.protobuf.Timestamp observed_at = 4;
   optional double plan_used_percent = 5;
   google.protobuf.Timestamp plan_period_end = 6;
+  optional double grok_models_used_percent = 7;
+  optional double other_models_used_percent = 8;
 }
 
 message ListFactoryCodexUsageRequest {

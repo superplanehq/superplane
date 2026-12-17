@@ -171,15 +171,22 @@ describe("Grok Build account settings", () => {
     await waitFor(() => expect(queryClient.getQueryState(catalog)?.isInvalidated).toBe(true));
   });
 
-  it("shows the remaining plan and hides expired readings on refresh", async () => {
+  it("shows both model allowances and hides expired readings on refresh", async () => {
     let planPeriodEnd = new Date(Date.now() + 60_000).toISOString();
     requests.mockImplementation(async (request) => {
       if (!request.url.endsWith("/cursor-usage")) return connectionResponse(ready);
-      return Response.json({ planUsedPercent: 27.5, planPeriodEnd });
+      return Response.json({
+        planUsedPercent: 27.5,
+        grokModelsUsedPercent: 2,
+        otherModelsUsedPercent: 0,
+        planPeriodEnd,
+      });
     });
     render(page());
-    expect(await screen.findByRole("meter", { name: /plan remaining/i })).toHaveAttribute("aria-valuenow", "72.5");
-    expect(screen.getByText("72.5% remaining")).toBeVisible();
+    expect(await screen.findByRole("meter", { name: /Grok Models used/i })).toHaveAttribute("aria-valuenow", "2");
+    expect(screen.getByRole("meter", { name: /Other Models used/i })).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getAllByRole("meter")).toHaveLength(2);
+    expect(screen.getByRole("time")).toHaveAttribute("datetime", planPeriodEnd);
     planPeriodEnd = new Date(Date.now() - 60_000).toISOString();
     fireEvent.click(await button("Refresh usage"));
     expect(await screen.findByText(/plan usage unavailable/i)).toBeVisible();

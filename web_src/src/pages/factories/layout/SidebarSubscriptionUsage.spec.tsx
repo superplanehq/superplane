@@ -179,19 +179,27 @@ describe("Grok Build usage", () => {
         const { pathname } = new URL(new Request(input).url);
         if (pathname === "/api/v1/me/cursor-connection") return Response.json({ connection: { status: "ready" } });
         if (pathname === "/api/v1/me/cursor-usage")
-          return Response.json({ planUsedPercent: 25, planPeriodEnd: inHours(48) });
+          return Response.json({
+            planUsedPercent: 20,
+            grokModelsUsedPercent: 25,
+            otherModelsUsedPercent: 0,
+            planPeriodEnd: inHours(48),
+          });
         throw new Error(`Unexpected request to ${pathname}`);
       },
     });
   });
 
-  it("shows the remaining plan on the icon and links the panel to the member's settings", async () => {
+  it("shows both model allowances on the icon and links the panel to the member's settings", async () => {
     renderUsage();
     const trigger = await screen.findByRole("button", { name: "Grok Build usage" });
-    await waitFor(() => expect(trigger).toHaveAccessibleDescription("Plan 75% remaining"));
+    await waitFor(() =>
+      expect(trigger).toHaveAccessibleDescription(/Grok Models 75% remaining.*Other Models 100% remaining/),
+    );
     await userEvent.click(trigger);
     const panel = within(screen.getByRole("dialog", { name: "Usage" }));
-    expect(panel.getByRole("listitem")).toHaveTextContent(/75% remaining.*Resets in 2d/);
+    expect(panel.getByRole("meter", { name: /Grok Models used/i })).toHaveAttribute("aria-valuenow", "25");
+    expect(panel.getByRole("meter", { name: /Other Models used/i })).toHaveAttribute("aria-valuenow", "0");
     expect(panel.getByRole("link")).toHaveAttribute(
       "href",
       `/${FACTORIES_ORGANIZATION_ID}/workspaces/rf/settings/account/cursor`,

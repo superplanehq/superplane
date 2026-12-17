@@ -23,7 +23,7 @@ export function useCursorUsage(organizationId: string, memberId: string, connect
           throwOnError: true as const,
         }),
       );
-      if (response.data.planUsedPercent != null) {
+      if (response.data.planPeriodEnd) {
         // The sidebar can save a reading while Models is loading an older snapshot.
         const snapshots: QueryFilters = {
           queryKey: ["factories", organizationId],
