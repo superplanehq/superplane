@@ -517,7 +517,7 @@ describe("MobileTaskDetailPage model select", () => {
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   });
 
-  it("requires a valid Grok Build model for Start even when planning is off", async () => {
+  it("allows Start without a shared Grok Build model and dispatches a chosen model when planning is off", async () => {
     const user = userEvent.setup();
     const factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: false, confidence: false });
     mockLineCatalog({
@@ -527,7 +527,8 @@ describe("MobileTaskDetailPage model select", () => {
     renderDraft({ ...factory, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
     const selectModel = await screen.findByTestId("split-run-draft-model");
-    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+    // Without a shared model each stage uses its own saved settings resolved by the server.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toBeEnabled());
     await user.click(selectModel);
     await user.click(await screen.findByRole("menuitem", { name: "Composer" }));
     await user.click(screen.getByTestId("split-run-draft-model"));
