@@ -34,14 +34,13 @@ function renderAgentStep(args?: {
   function Harness() {
     const setup = useOnboardingSetupState("Payments", {
       connected: new Set(args?.connected ?? []),
-      remainingCreditCents: 0,
       simulateDiscovery: false,
     });
     return (
       <AgentStep
         organizationId={FACTORIES_ORGANIZATION_ID}
         setup={setup}
-        showCustomProvider={args?.showCustomProvider}
+        providers={args?.showCustomProvider ? ["customLlm"] : undefined}
         onRequestConnect={onRequestConnect}
         modelPicker={args?.modelPicker}
       />
