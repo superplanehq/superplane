@@ -1,7 +1,8 @@
 import type { FactoriesWorkOrderSummary } from "@/api-client";
-import type { InfiniteData } from "@tanstack/react-query";
+import type { InfiniteData, Query } from "@tanstack/react-query";
 import {
   getWorkOrdersNextPageParam,
+  needsBoardStart,
   type WorkOrdersPage,
   type WorkOrdersPageCursor,
 } from "@/pages/factories/lib/workOrderListPagination";
@@ -28,6 +29,32 @@ export type BoardRepair = {
   count?: number;
   recounted?: boolean;
 };
+
+export function appendBoardPages(query: Query, data: BoardPages): BoardPages {
+  // The next-page request captured the loaded pages before intervening writes.
+  const current = query.state.data as BoardPages;
+  return { pages: [...current.pages, ...data.pages], pageParams: [...current.pageParams, ...data.pageParams] };
+}
+
+export function refreshAfterBoardRepair(
+  query: Query,
+  repair: BoardRepair,
+  pending: BoardFetchState,
+  lostCursor: boolean,
+) {
+  const staleCount = repair.count !== undefined && repair.countRevision !== pending.membershipRevision;
+  if (!staleCount && !(lostCursor && getWorkOrdersNextPageParam(repair.data.pages.at(-1)))) return;
+
+  // Wait for the repaired pages to commit before starting a separate fetch.
+  void query.promise
+    ?.then(() => {
+      const data = query.state.data as BoardPages | undefined;
+      if (query.isActive() && query.state.fetchStatus === "idle" && data && (staleCount || needsBoardStart(data))) {
+        return query.fetch();
+      }
+    })
+    .catch(() => undefined);
+}
 
 export function repairBoard(
   repair: BoardRepair,

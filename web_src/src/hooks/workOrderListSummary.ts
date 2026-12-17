@@ -64,7 +64,7 @@ export function preserveNewerRows<T>(
   data: InfiniteData<WorkOrdersPage, T>,
   current: InfiniteData<WorkOrdersPage> | undefined,
 ): InfiniteData<WorkOrdersPage, T> {
-  if (!current) return data;
+  if (!current || data === current) return data;
   const live = new Map<string, FactoriesWorkOrderSummary>();
   for (const page of current.pages) {
     for (const row of page.orders) {
@@ -73,9 +73,17 @@ export function preserveNewerRows<T>(
   }
   return {
     ...data,
-    pages: data.pages.map((page) => ({
-      ...page,
-      orders: page.orders.map((row) => (row.id ? (newerSnapshot(row, live.get(row.id)) ?? row) : row)),
-    })),
+    pages: data.pages.map((page) => preserveNewerPage(page, live)),
   };
+}
+
+function preserveNewerPage(page: WorkOrdersPage, live: Map<string, FactoriesWorkOrderSummary>): WorkOrdersPage {
+  let orders: FactoriesWorkOrderSummary[] | undefined;
+  for (const [index, row] of page.orders.entries()) {
+    const newer = row.id && live.get(row.id);
+    if (!newer || !isNewerTimestamp(newer.updatedAt, row.updatedAt)) continue;
+    orders ??= page.orders.slice();
+    orders[index] = newer;
+  }
+  return orders ? { ...page, orders } : page;
 }

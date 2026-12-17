@@ -208,6 +208,27 @@ it("refreshes from the start when replay removes the only fetched row", async ()
   expect(getWorkOrdersNextPageParam(result.pages[0])).toEqual({ beforeId: "replacement" });
 });
 
+it("reuses retained and unchanged fetched pages when loading more", async () => {
+  const client = new QueryClient();
+  const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_OPEN"]);
+  const first = { orders: [{ id: "first" }], hasNextPage: true };
+  const next = { orders: [{ id: "last" }], hasNextPage: false };
+  client.setQueryData(key, { pages: [first], pageParams: [undefined] });
+  const query = client.getQueryCache().find({ queryKey: key })!;
+  query.setState({ fetchStatus: "fetching", fetchMeta: { fetchMore: { direction: "forward" } } });
+
+  const result = await reconcileWorkOrderPageFetch(
+    () => ({ pages: [first, next], pageParams: [undefined, { beforeId: "first" }] }),
+    query,
+    new AbortController().signal,
+    async () => {
+      throw new Error("Unexpected repair request");
+    },
+  );
+  expect(result.pages[0]).toBe(first);
+  expect(result.pages[1]).toBe(next);
+});
+
 describe("patchCachedWorkOrderPages", () => {
   it("updates a row that belongs on this page", () => {
     const next = patchCachedWorkOrderPages(

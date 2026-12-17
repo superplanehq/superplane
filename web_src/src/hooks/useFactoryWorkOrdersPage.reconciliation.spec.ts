@@ -16,9 +16,9 @@ function page(orders: FactoriesWorkOrderSummary[], hasNextPage = false) {
   return { data: { orders, hasNextPage } };
 }
 
-function deferredPage() {
-  let resolve!: (value: ReturnType<typeof page>) => void;
-  const promise = new Promise<ReturnType<typeof page>>((finish) => {
+function deferredPage<T = ReturnType<typeof page>>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((finish) => {
     resolve = finish;
   });
   return { promise, resolve };
@@ -36,6 +36,39 @@ function mountBoard() {
 describe("board pagination reconciliation", () => {
   beforeEach(() => {
     factoriesListWorkOrders.mockReset();
+  });
+
+  it("refreshes the count after a second membership change during the recount", async () => {
+    const first = { id: "first" };
+    const initial = { data: { orders: [first, { id: "second" }, { id: "third" }], hasNextPage: true, totalCount: 4 } };
+    const stale = deferredPage<typeof initial>();
+    const repair = deferredPage<typeof initial>();
+    const recount = deferredPage<typeof initial>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(repair.promise)
+      .mockReturnValueOnce(recount.promise)
+      .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: false, totalCount: 1 } });
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    act(() => {
+      void refresh();
+      removeWorkOrderFromListCaches(client, "org", "factory", "unloaded");
+      stale.resolve(initial);
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", "second", { state: "STATE_OPEN" });
+      repair.resolve({ data: { ...initial.data, totalCount: 3 } });
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(4));
+    act(() => {
+      applyWorkOrderToListCaches(client, "org", "factory", "third", { state: "STATE_OPEN" });
+      recount.resolve({ data: { ...initial.data, totalCount: 2 } });
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(1));
+    expect(result.current.orders).toEqual([first]);
   });
 
   it("recovers when a second move empties the replacement first page", async () => {

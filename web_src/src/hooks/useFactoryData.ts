@@ -76,7 +76,7 @@ import {
   reconcileWorkOrderPageFetch,
   updateWorkOrderListsAfterArchive,
 } from "./workOrderListCache";
-import { isNewerTimestamp } from "./workOrderListSummary";
+import { boardOptimisticMoves } from "./workOrderBoardOptimistic";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
 import {
@@ -280,6 +280,7 @@ export function useFactoryWorkOrdersPage(
   options?: FactoryWorkOrdersPageOptions,
 ) {
   const pageQuery = workOrdersPageQueryFromOptions(options);
+  const queryClient = useQueryClient();
   const fetchPage = async (pageParam: WorkOrdersPageCursor | undefined, signal: AbortSignal, limit = pageSize) => {
     const response = await factoriesListWorkOrders(
       withOrganizationHeader({
@@ -311,7 +312,13 @@ export function useFactoryWorkOrdersPage(
     queryKey: factoryQueryKeys.workOrdersPage(organizationId, factoryId, states, pageQuery),
     queryFn: ({ pageParam, signal }) => fetchPage(pageParam, signal),
     persister: (fetch, context, query) =>
-      reconcileWorkOrderPageFetch(() => fetch(context as PageContext), query, context.signal, fetchPage),
+      reconcileWorkOrderPageFetch(
+        () => fetch(context as PageContext),
+        query,
+        context.signal,
+        fetchPage,
+        () => boardOptimisticMoves(queryClient, organizationId, factoryId),
+      ),
     networkMode: "online", // This persister reconciles responses; it does not provide offline data.
     getNextPageParam: getWorkOrdersNextPageParam,
     initialPageParam: undefined as WorkOrdersPageCursor | undefined,
@@ -752,11 +759,10 @@ export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: s
       // Assignee saves bump updated_at on the server, so a ListWorkOrders
       // refetch would resort the backlog and jump the card. Patch in place
       // instead and keep the column order the user was looking at.
-      applyWorkOrderToListCaches(queryClient, organizationId, factoryId, variables.orderId, order);
-      queryClient.setQueryData<FactoriesWorkOrder | null>(
-        workOrderDetailKey(organizationId, factoryId, variables.orderId),
-        (current) => (current === null || isNewerTimestamp(current?.updatedAt, order.updatedAt) ? current : order),
-      );
+      const source = applyWorkOrderToListCaches(queryClient, organizationId, factoryId, variables.orderId, order);
+      const detailKey = workOrderDetailKey(organizationId, factoryId, variables.orderId);
+      if (source === "incoming") queryClient.setQueryData(detailKey, order);
+      if (source === "summary") void queryClient.invalidateQueries({ queryKey: detailKey, exact: true });
       void queryClient.invalidateQueries({
         queryKey: workOrderEventsKey(organizationId, factoryId, variables.orderId),
       });
@@ -832,19 +838,21 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
       // label); skip the patch when the factory detail isn't cached yet.
       // Dispatch still succeeds — the card just waits for the invalidated
       // list below to move it, same as before this change.
-      if (line && current) {
-        applyOptimisticWorkOrderToListCaches(
-          queryClient,
-          organizationId,
-          factoryId,
-          variables.orderId,
-          buildOptimisticDispatchedOrder(current, line, new Date().toISOString()),
-        );
-      }
+      const clearOptimisticMove =
+        line && current
+          ? applyOptimisticWorkOrderToListCaches(
+              queryClient,
+              organizationId,
+              factoryId,
+              variables.orderId,
+              buildOptimisticDispatchedOrder(current, line, new Date().toISOString()),
+            )
+          : undefined;
 
-      return { previousOrders, previousOrderPages };
+      return { previousOrders, previousOrderPages, clearOptimisticMove };
     },
     onError: (_error, _variables, context) => {
+      context?.clearOptimisticMove?.();
       if (context?.previousOrders) {
         queryClient.setQueryData(workOrdersKey(organizationId, factoryId), context.previousOrders);
       }
@@ -853,7 +861,8 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
       }
       void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
     },
-    onSuccess: (order, variables) => {
+    onSuccess: (order, variables, context) => {
+      context?.clearOptimisticMove?.();
       // Reconcile the optimistic placeholder with the real dispatch id,
       // execution id, and run refs, so the card doesn't flicker back to
       // Backlog before the invalidated queries below refetch.

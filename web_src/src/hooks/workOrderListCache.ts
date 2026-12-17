@@ -1,12 +1,15 @@
 import type { FactoriesWorkOrder, FactoriesWorkOrderState, FactoriesWorkOrderSummary } from "@/api-client";
 import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 import {
+  appendBoardPages,
+  refreshAfterBoardRepair,
   repairBoard,
   type BoardFetchState,
   type BoardPages,
   type BoardRepair,
   type FetchBoardPage,
 } from "./workOrderBoardRepair";
+import { boardOptimisticMoves, recordOptimisticBoardMove } from "./workOrderBoardOptimistic";
 
 import {
   factoryWorkOrdersPagePrefix,
@@ -21,7 +24,13 @@ import {
   type WorkOrdersPage,
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
-import { boardOrderIsNewer, newerSnapshot, patchedWorkOrder, preserveNewerRows } from "./workOrderListSummary";
+import {
+  boardOrderIsNewer,
+  isNewerTimestamp,
+  newerSnapshot,
+  patchedWorkOrder,
+  preserveNewerRows,
+} from "./workOrderListSummary";
 
 function workOrdersListKey(organizationId: string, factoryId: string) {
   return ["factories", organizationId, factoryId, "work-orders"] as const;
@@ -183,8 +192,8 @@ export function applyWorkOrderToListCaches(
   factoryId: string,
   orderId: string,
   described: FactoriesWorkOrder,
-): void {
-  syncWorkOrderListCaches(queryClient, workOrdersListKey(organizationId, factoryId), orderId, described);
+) {
+  return syncWorkOrderListCaches(queryClient, workOrdersListKey(organizationId, factoryId), orderId, described);
 }
 
 export function applyOptimisticWorkOrderToListCaches(
@@ -193,8 +202,16 @@ export function applyOptimisticWorkOrderToListCaches(
   factoryId: string,
   orderId: string,
   described: FactoriesWorkOrder,
-): void {
-  syncWorkOrderListCaches(queryClient, workOrdersListKey(organizationId, factoryId), orderId, described, true);
+) {
+  const source = syncWorkOrderListCaches(
+    queryClient,
+    workOrdersListKey(organizationId, factoryId),
+    orderId,
+    described,
+    true,
+  );
+  if (source === "incoming")
+    return recordOptimisticBoardMove(queryClient, organizationId, factoryId, orderId, described);
 }
 
 function syncWorkOrderListCaches(
@@ -228,6 +245,7 @@ function syncWorkOrderListCaches(
       void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
     }
   }
+  return order === described ? "incoming" : order === detail ? "detail" : "summary";
 }
 
 function newestBoardSnapshot(boards: Query[], orderId: string, newest: FactoriesWorkOrderSummary | undefined) {
@@ -311,6 +329,7 @@ export function removeWorkOrderFromListCaches(
   orderId: string,
   archiveContext?: ArchiveContext,
 ): void {
+  boardOptimisticMoves(queryClient, organizationId, factoryId)?.delete(orderId);
   queryClient.setQueryData<FactoriesWorkOrderSummary[]>(workOrdersListKey(organizationId, factoryId), (orders) => {
     if (!orders) {
       return orders;
@@ -387,12 +406,6 @@ function archiveFetchState(query: Query, signal: AbortSignal) {
   return pending;
 }
 
-function appendToCurrentPages(query: Query, data: BoardPages): BoardPages {
-  // The next-page request captured the loaded pages before intervening writes.
-  const current = query.state.data as BoardPages;
-  return { pages: [...current.pages, ...data.pages], pageParams: [...current.pageParams, ...data.pageParams] };
-}
-
 // TanStack's options type describes one page, but the infinite-query persister
 // wraps the whole fetch. Reconcile before it commits the result to the cache.
 export async function reconcileWorkOrderPageFetch<T>(
@@ -400,6 +413,7 @@ export async function reconcileWorkOrderPageFetch<T>(
   query: Query,
   signal: AbortSignal,
   fetchPage: FetchBoardPage,
+  getOptimisticMoves?: () => ReadonlyMap<string, FactoriesWorkOrderSummary> | undefined,
 ): Promise<T> {
   const pending = archiveFetchState(query, signal);
   const forward = query.state.fetchMeta?.fetchMore?.direction === "forward";
@@ -418,17 +432,13 @@ export async function reconcileWorkOrderPageFetch<T>(
       repair = await outstanding;
       continue;
     }
-    const combined = nextPage ? appendToCurrentPages(query, repair.data) : repair.data;
-    const replayed = replayBoardUpdates(
-      query,
-      preserveNewerRows(combined, query.state.data as BoardPages | undefined),
-      pending.updates,
-    )!;
+    const fresh = preserveNewerRows(repair.data, query.state.data as BoardPages | undefined);
+    const replayed = replayBoardUpdates(query, nextPage ? appendBoardPages(query, fresh) : fresh, pending.updates)!;
     const lostCursor = needsBoardStart(replayed);
     if (restarted || !lostCursor) {
-      if (lostCursor && getWorkOrdersNextPageParam(repair.data.pages.at(-1))) recoverBoardCursor(query);
+      refreshAfterBoardRepair(query, repair, pending, lostCursor);
       pending.fetched = undefined;
-      return withBoardTotal(replayed, repair.count) as T;
+      return replayOptimisticMoves(query, withBoardTotal(replayed, repair.count), pending, getOptimisticMoves?.()) as T;
     }
     // Restart when no retained page can supply a cursor.
     restarted = true;
@@ -440,16 +450,17 @@ export async function reconcileWorkOrderPageFetch<T>(
   return fetched as T;
 }
 
-function recoverBoardCursor(query: Query) {
-  // Wait for the cursorless result to commit before starting a separate fetch.
-  void query.promise
-    ?.then(() => {
-      const data = query.state.data as BoardPages | undefined;
-      if (query.isActive() && query.state.fetchStatus === "idle" && data && needsBoardStart(data)) {
-        return query.fetch();
-      }
-    })
-    .catch(() => undefined);
+function replayOptimisticMoves(
+  query: Query,
+  data: BoardPages,
+  pending: BoardFetchState,
+  moves?: ReadonlyMap<string, FactoriesWorkOrderSummary>,
+) {
+  for (const [id, order] of moves ?? []) {
+    if (pending.archives.has(id) || isNewerTimestamp(pending.updates.get(id)?.updatedAt, order.updatedAt)) continue;
+    data = replayBoardUpdates(query, data, [[id, order]])!;
+  }
+  return data;
 }
 
 function replayBoardUpdates(
