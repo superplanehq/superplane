@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isCancelledError, useQueryClient } from "@tanstack/react-query";
+import { isCancelledError, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type {
   IntegrationSetupMutations,
   IntegrationSetupProgress,
@@ -11,8 +11,12 @@ import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
 import { showErrorToast, showInfoToast } from "@/lib/toast";
 import { fetchIntegration, integrationKeys } from "@/hooks/useIntegrations";
 import { getApiErrorReason } from "@/lib/errors";
-import { getGroupToggleState } from "./lib";
-import type { IntegrationSetupStepDefinition, IntegrationSetupStepDefinitionType } from "@/api-client";
+import { getGroupToggleState, hasMissingSetupRevision } from "./lib";
+import type {
+  IntegrationSetupStepDefinition,
+  IntegrationSetupStepDefinitionType,
+  OrganizationsIntegration,
+} from "@/api-client";
 
 interface SetupActionsParams {
   organizationId: string;
@@ -170,7 +174,39 @@ function canSubmitStep(step: IntegrationSetupStepDefinition, selectedCapabilitie
   return true;
 }
 
-const missingSetupRevision = new Error("The setup step is unavailable. Reload the page and try again.");
+async function fetchRecoveryDescribe(
+  queryClient: QueryClient,
+  organizationId: string,
+  integrationId: string,
+  isActive: { current: boolean },
+) {
+  const queryKey = integrationKeys.integration(organizationId, integrationId);
+  // Recovery must read again after any describe that started before the conflict.
+  await queryClient.cancelQueries({ queryKey, exact: true });
+  if (!isActive.current) return;
+
+  let request = queryClient.fetchQuery({
+    queryKey,
+    staleTime: 0,
+    retry: false,
+    networkMode: "always",
+    queryFn: ({ signal }) => fetchIntegration(organizationId, integrationId, signal),
+  });
+  while (isActive.current) {
+    if (queryClient.getQueryState(queryKey)?.fetchStatus === "paused")
+      throw new Error("Integration describe is paused");
+    try {
+      return await request;
+    } catch (error) {
+      if (!isCancelledError(error)) throw error;
+      // An invalidation can replace this request with a later describe of the same integration.
+      const query = queryClient.getQueryCache().find<OrganizationsIntegration | null>({ queryKey, exact: true });
+      const replacement = query?.promise;
+      if (!replacement || replacement === request) return;
+      request = replacement;
+    }
+  }
+}
 
 function useSubmitCurrentStepAction({
   organizationId,
@@ -193,37 +229,21 @@ function useSubmitCurrentStepAction({
   const refreshStep = async (integrationId: string) => {
     if (!isActive.current) return;
     setIsRefreshingStep(true);
-    const queryKey = integrationKeys.integration(organizationId, integrationId);
     try {
-      // Recovery must read again after any describe that started before the conflict.
-      await queryClient.cancelQueries({ queryKey, exact: true });
-      if (!isActive.current) return;
-      const integration = await queryClient.fetchQuery({
-        queryKey,
-        staleTime: 0,
-        retry: false,
-        queryFn: async ({ signal }) => {
-          const described = await fetchIntegration(organizationId, integrationId, signal);
-          if (!described) throw new Error("Integration not found");
-          const setup = described.status?.setupState;
-          if (setup?.currentStep?.type && !setup.revision) throw missingSetupRevision;
-          return described;
-        },
-      });
-      if (!isActive.current) return;
+      const integration = await fetchRecoveryDescribe(queryClient, organizationId, integrationId, isActive);
+      if (!isActive.current || integration === undefined) return;
+      if (!integration) throw new Error("Integration not found");
+      if (hasMissingSetupRevision(integration)) {
+        showErrorToast("The setup step is unavailable. Reload the page and try again.");
+        return;
+      }
       state.applyRefreshedIntegration(integration);
       submitStepMutation.reset();
       if (integration.status?.setupState?.currentStep?.type) {
         showInfoToast("Review the current setup step before you continue.");
       }
-    } catch (error) {
-      if (isActive.current && !isCancelledError(error)) {
-        showErrorToast(
-          error === missingSetupRevision
-            ? missingSetupRevision.message
-            : "Could not load the current setup step. Try again.",
-        );
-      }
+    } catch {
+      if (isActive.current) showErrorToast("Could not load the current setup step. Try again.");
     } finally {
       if (isActive.current) setIsRefreshingStep(false);
     }

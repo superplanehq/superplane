@@ -58,6 +58,17 @@ function renderIntegrationSetup(search = "") {
 
 const resumeKey = integrationKeys.integration("org-123", "connection");
 
+function describeDoneStep(revision: string | undefined, label: string) {
+  return {
+    data: {
+      integration: {
+        metadata: { id: "connection" },
+        status: { setupState: { revision, currentStep: { type: "DONE", label } } },
+      },
+    },
+  };
+}
+
 describe("PreCreateIntegrationSetup", () => {
   beforeEach(() => {
     organizationsDescribeIntegration.mockReset();
@@ -365,23 +376,10 @@ describe("PreCreateIntegrationSetup", () => {
 
   it.each([undefined, "stale"])("refreshes revision %s without submitting the refreshed step", async (revision) => {
     const user = userEvent.setup();
-    const describe = (revision: string | undefined, label: string) => ({
-      data: {
-        integration: {
-          metadata: { id: "connection" },
-          status: {
-            setupState: {
-              revision,
-              currentStep: { type: "DONE", label },
-            },
-          },
-        },
-      },
-    });
     organizationsDescribeIntegration
-      .mockResolvedValueOnce(describe(revision, "Original step"))
-      .mockResolvedValue(describe("fresh", "Refreshed step"));
-    organizationsNextIntegrationSetupStep.mockResolvedValue(describe("next", "Next step"));
+      .mockResolvedValueOnce(describeDoneStep(revision, "Original step"))
+      .mockResolvedValue(describeDoneStep("fresh", "Refreshed step"));
+    organizationsNextIntegrationSetupStep.mockResolvedValue(describeDoneStep("next", "Next step"));
     if (revision) {
       organizationsNextIntegrationSetupStep.mockRejectedValueOnce({
         details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }],
@@ -393,6 +391,66 @@ describe("PreCreateIntegrationSetup", () => {
     await screen.findByRole("heading", { name: "Refreshed step" });
     expect(organizationsNextIntegrationSetupStep).toHaveBeenCalledTimes(revision ? 1 : 0);
 
+    await user.click(screen.getByRole("button", { name: "Finish" }));
+    await waitFor(() =>
+      expect(organizationsNextIntegrationSetupStep).toHaveBeenLastCalledWith(
+        expect.objectContaining({ body: expect.objectContaining({ expectedStepRevision: "fresh" }) }),
+      ),
+    );
+  });
+
+  it("keeps integration details available when recovery describes a step without a revision", async () => {
+    const user = userEvent.setup();
+    const refreshed = describeDoneStep(undefined, "Unusable step");
+    organizationsDescribeIntegration
+      .mockResolvedValueOnce(describeDoneStep("stale", "Original step"))
+      .mockResolvedValue(refreshed);
+    organizationsNextIntegrationSetupStep.mockRejectedValueOnce({
+      details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }],
+    });
+    const { queryClient } = renderIntegrationSetup("?integrationId=connection");
+
+    await user.click(await screen.findByRole("button", { name: "Finish" }));
+    expect(await screen.findByRole("button", { name: "Finish" })).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "Original step" })).toBeVisible();
+    expect(queryClient.getQueryState(resumeKey)).toMatchObject({ status: "success", data: refreshed.data.integration });
+  });
+
+  it("releases setup controls when a recovery request fails offline", async () => {
+    const user = userEvent.setup();
+    organizationsDescribeIntegration
+      .mockResolvedValueOnce(describeDoneStep(undefined, "Original step"))
+      .mockRejectedValue(new Error("Network unavailable"));
+    const { unmount } = renderIntegrationSetup("?integrationId=connection");
+    const finish = await screen.findByRole("button", { name: "Finish" });
+
+    onlineManager.setOnline(false);
+    try {
+      await user.click(finish);
+      await waitFor(() => expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled());
+      expect(screen.getByRole("button", { name: "Finish" })).toBeEnabled();
+    } finally {
+      unmount();
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it("submits the replacement revision after a live update cancels conflict recovery", async () => {
+    const user = userEvent.setup();
+    organizationsDescribeIntegration
+      .mockResolvedValueOnce(describeDoneStep("stale", "Original step"))
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValue(describeDoneStep("fresh", "Replacement step"));
+    organizationsNextIntegrationSetupStep
+      .mockRejectedValueOnce({ details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }] })
+      .mockResolvedValue(describeDoneStep("next", "Next step"));
+    const { queryClient } = renderIntegrationSetup("?integrationId=connection");
+
+    await user.click(await screen.findByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(organizationsDescribeIntegration).toHaveBeenCalledTimes(2));
+    await act(async () => queryClient.invalidateQueries({ queryKey: resumeKey, exact: true }));
+
+    expect(await screen.findByRole("heading", { name: "Replacement step" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Finish" }));
     await waitFor(() =>
       expect(organizationsNextIntegrationSetupStep).toHaveBeenLastCalledWith(

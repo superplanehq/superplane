@@ -77,6 +77,11 @@ export function getCurrentSetupStep(
   return integration?.status?.setupState?.currentStep ?? null;
 }
 
+export function hasMissingSetupRevision(integration: OrganizationsIntegration): boolean {
+  const setup = integration.status?.setupState;
+  return Boolean(setup?.currentStep?.type && !setup.revision);
+}
+
 export function canRevertSetupStep(integration: OrganizationsIntegration | null): boolean {
   const previousSteps = integration?.status?.setupState?.previousSteps ?? [];
   return previousSteps.length > 0;

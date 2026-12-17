@@ -24,6 +24,7 @@ import {
   canRevertSetupStep,
   getCurrentSetupStep,
   getNextIntegrationName,
+  hasMissingSetupRevision,
   reconcileStepInputs,
 } from "./lib";
 
@@ -167,10 +168,13 @@ function useIntegrationSetupLocalState({
     setDraft({ createdIntegration: integration, stepInputs: {} });
   }, []);
   const applyRefreshedIntegration = useCallback((integration: OrganizationsIntegration) => {
-    setDraft((current) => ({
-      createdIntegration: integration,
-      stepInputs: reconcileStepInputs(current.stepInputs, current.createdIntegration, integration),
-    }));
+    setDraft((current) => {
+      if (current.createdIntegration && hasMissingSetupRevision(integration)) return current;
+      return {
+        createdIntegration: integration,
+        stepInputs: reconcileStepInputs(current.stepInputs, current.createdIntegration, integration),
+      };
+    });
   }, []);
   const setStepInput = useCallback((fieldName: string, value: unknown) => {
     setDraft((current) => ({ ...current, stepInputs: { ...current.stepInputs, [fieldName]: value } }));
