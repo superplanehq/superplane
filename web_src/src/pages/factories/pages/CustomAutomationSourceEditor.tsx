@@ -1,4 +1,7 @@
-import { ClaudeSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
+import {
+  ClaudeSubscriptionAccessContext,
+  CursorSubscriptionAccessContext,
+} from "../subscriptions/subscriptionActionContext";
 import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
@@ -23,7 +26,7 @@ import {
   automationDefinitionTriggers,
   type AutomationDefinition,
 } from "../lib/customAutomationDefinition";
-import { hostedModelForYaml, type AutomationHostedModels } from "../lib/customAutomationHostedModels";
+import { automationModelForYaml, type AutomationHostedModels } from "../lib/customAutomationHostedModels";
 import { CustomAutomationSetupFooter, CustomAutomationSetupForm } from "./CustomAutomationSetupForm";
 import type { PlanningReviewDraft, PlanningReviewStep } from "./planningReviewMockup";
 
@@ -56,8 +59,9 @@ export function CustomAutomationSourceEditor({
   const membershipWarning = live.data?.settings?.triggers?.find(
     (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
   )?.orgMembershipWarning;
-  const access = useContext(ClaudeSubscriptionAccessContext);
-  const { agent, customProvider, ready, blockedAccess } = useCustomAutomationEditorAgent(
+  const claude = useContext(ClaudeSubscriptionAccessContext);
+  const cursor = useContext(CursorSubscriptionAccessContext);
+  const { agent, customProvider, ready, blockedProvider } = useCustomAutomationEditorAgent(
     organizationId,
     factory?.onboarding,
     automationId,
@@ -67,9 +71,13 @@ export function CustomAutomationSourceEditor({
   const [saveError, setSaveError] = useState("");
   const hosted = useAutomationHostedModels(model, agent);
 
-  const needsClaude = usesClaudeCredentials(definition?.agent, Boolean(blockedAccess));
-  if (needsClaude && access.message) return <p role="status">{access.message}</p>;
-  const unavailableSource = needsClaude && access.enabled === false ? MODEL_SOURCE_UNAVAILABLE : undefined;
+  const needsCursor =
+    definition?.agent?.harness === "cursor" || (!definition?.agent?.credentials && blockedProvider === "cursor");
+  const needsClaude = usesClaudeCredentials(definition?.agent, blockedProvider === "claude");
+  const access = needsCursor ? cursor : needsClaude ? claude : undefined;
+  if (access?.message) return <p role="status">{access.message}</p>;
+  const mismatchedCursor = ready && definition?.agent?.harness === "cursor" && agent?.component !== "runnerCursor";
+  const unavailableSource = automationSourceProblem(access?.enabled, mismatchedCursor);
 
   const save = () => {
     if (unavailableSource) return;
@@ -125,7 +133,7 @@ export function CustomAutomationSourceEditor({
       triggers={triggers.map((trigger) =>
         trigger.mode === "pr_opened" ? { ...trigger, orgMembershipWarning: membershipWarning } : trigger,
       )}
-      showModel={ready}
+      showModel={ready && !mismatchedCursor}
       organizationId={organizationId}
       factoryId={factoryId}
       factoryKey={routeSegment}
@@ -147,6 +155,11 @@ export function CustomAutomationSourceEditor({
   );
 }
 
+function automationSourceProblem(enabled: boolean | undefined, mismatchedCursor: boolean) {
+  if (enabled === false) return MODEL_SOURCE_UNAVAILABLE;
+  if (mismatchedCursor) return "Use the configured agent in the YAML or select Grok Build in workspace settings.";
+}
+
 function usesClaudeCredentials(agent: AutomationDefinition["agent"], inherited: boolean) {
   if (!agent?.credentials) return inherited;
   return agent.harness === "claude-code" && agent.credentials.source === "subscription";
@@ -166,7 +179,12 @@ function useAutomationHostedModels(
     enabled: !!agent?.component && !model.isYamlOpen,
   });
   const hosted = { models: hostedModels ?? [], savedKey: agent?.model };
-  const portableModel = hostedModelForYaml(definition?.agent?.model, hosted);
+  const portableModel = automationModelForYaml(
+    definition?.agent?.model,
+    agent?.component,
+    hosted,
+    definition?.agent?.harness,
+  );
   useEffect(() => {
     if (model.isYamlOpen || !hostedModels || !definition?.agent?.model || portableModel === definition.agent.model)
       return;
@@ -192,35 +210,44 @@ function settingsEdit(
   if (after.machineType !== before.machineType && typeof after.machineType === "string") {
     patch.fleet = after.machineType;
   }
-  const agent = { ...definition.agent };
-  let agentChanged = false;
   if (after.steps !== before.steps && Array.isArray(after.steps)) {
     patch.steps = automationDefinitionSteps(after.steps as PlanningReviewStep[]);
   }
+  const changes = agentEdits(before, after, next.components[0]?.component, hosted, definition.agent?.harness);
   if (
     after.executionTimeoutSeconds !== before.executionTimeoutSeconds &&
     typeof after.executionTimeoutSeconds === "number"
   ) {
     const timeout = automationTimeout(after.executionTimeoutSeconds);
     if (definition.timeout !== undefined || definition.agent?.timeout === undefined) patch.timeout = timeout;
-    if (definition.agent?.timeout !== undefined) {
-      agent.timeout = timeout;
-      agentChanged = true;
-    }
+    if (definition.agent?.timeout !== undefined) changes.timeout = timeout;
   }
+  if (Object.keys(changes).length) {
+    const agent = { ...definition.agent, ...changes };
+    patch.agent = Object.values(agent).some((value) => value !== undefined) ? agent : undefined;
+  }
+  return patch;
+}
+
+function agentEdits(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  component?: string,
+  hosted?: AutomationHostedModels,
+  harness?: string,
+): NonNullable<AutomationDefinition["agent"]> {
+  const agent: NonNullable<AutomationDefinition["agent"]> = {};
   if (after.skipSetupCommands !== before.skipSetupCommands) {
     agent.skip_setup_commands = after.skipSetupCommands === true;
-    agentChanged = true;
   }
   if (after.skipRepositoryCheckout !== before.skipRepositoryCheckout) {
     agent.skip_repository_checkout = after.skipRepositoryCheckout === true;
-    agentChanged = true;
   }
   if (after.model !== before.model) {
-    const model = hostedModelForYaml(after.model, hosted);
-    agent.model = model;
-    agentChanged = true;
+    agent.model = automationModelForYaml(after.model, component, hosted, harness);
   }
-  if (agentChanged) patch.agent = Object.values(agent).some((value) => value !== undefined) ? agent : undefined;
-  return patch;
+  if (after.cursorVariant !== before.cursorVariant) {
+    agent.cursor_variant = typeof after.cursorVariant === "string" ? after.cursorVariant : undefined;
+  }
+  return agent;
 }
