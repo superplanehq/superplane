@@ -2272,7 +2272,8 @@ CREATE TABLE public.sso_identity_sessions (
 CREATE TABLE public.sso_logout_replays (
     connection_id uuid NOT NULL,
     jti text NOT NULL,
-    expires_at timestamp with time zone NOT NULL
+    expires_at timestamp with time zone NOT NULL,
+    namespace text DEFAULT 'universal_logout'::text NOT NULL
 );
 
 
@@ -4048,7 +4049,7 @@ ALTER TABLE ONLY public.sso_identity_sessions
 --
 
 ALTER TABLE ONLY public.sso_logout_replays
-    ADD CONSTRAINT sso_logout_replays_pkey PRIMARY KEY (connection_id, jti);
+    ADD CONSTRAINT sso_logout_replays_pkey PRIMARY KEY (connection_id, namespace, jti);
 
 
 --
@@ -7978,7 +7979,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261216183215	f
+20261217123240	f
 \.
 
 
