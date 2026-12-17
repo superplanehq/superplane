@@ -147,6 +147,34 @@ func TestCustomAutomationPullRequestOpenedWebhook(t *testing.T) {
 			require.NoError(t, db.Model(&models.FactoryPullRequest{}).Where("factory_id = ?", factory.ID).Count(&associations).Error)
 			assert.EqualValues(t, 1, orders)
 			assert.EqualValues(t, 1, associations)
+
+			selected, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindContextRepo, "", true, models.FactoryAgentResourceConfig{
+				Repository: "acme/selected", Access: models.FactoryContextRepoAccessWrite, VCSProvider: provider,
+			})
+			require.NoError(t, err)
+			deliver("acme/selected", 44, false, true)
+			require.EqualValues(t, 4, countCanvasEvents(t, canvas.ID), "all includes newly eligible repositories")
+			metadata["repositories"] = []string{"ACME/Selected"}
+			require.NoError(t, db.Save(&node).Error)
+			deliver("acme/app", 45, false, true)
+			require.EqualValues(t, 4, countCanvasEvents(t, canvas.ID), "an unselected repository creates no root event")
+			deliver("acme/selected", 45, false, true)
+			require.EqualValues(t, 5, countCanvasEvents(t, canvas.ID))
+			var selectedEvent models.CanvasEvent
+			require.NoError(t, db.Where("workflow_id = ? AND dedup_key = ?", canvas.ID, "opened|"+provider+"|acme/selected|45").First(&selectedEvent).Error)
+			_, err = models.FindCanvasRunInTransaction(db, canvas.ID, selectedEvent.RunID)
+			require.NoError(t, err)
+			metadata["repositories"] = []string{"ACME/Selected", "acme/app"}
+			require.NoError(t, db.Save(&node).Error)
+			require.NoError(t, selected.Delete(db))
+			deliver("acme/selected", 46, false, true)
+			require.EqualValues(t, 5, countCanvasEvents(t, canvas.ID), "a removed selection is no longer eligible")
+			deliver("acme/app", 46, false, true)
+			require.EqualValues(t, 6, countCanvasEvents(t, canvas.ID), "remaining selections still match")
+			metadata["repositories"] = []string{"ACME/Selected"}
+			require.NoError(t, db.Save(&node).Error)
+			deliver("acme/app", 47, false, true)
+			require.EqualValues(t, 6, countCanvasEvents(t, canvas.ID), "no eligible selections must not fall back to all")
 		})
 	}
 }

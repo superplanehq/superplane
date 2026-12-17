@@ -9,11 +9,13 @@ export function AutomationModalProviders({
   queryClient,
   yamlManaged = false,
   vcsProvider,
+  appRepository,
 }: {
   children: ReactNode;
   queryClient?: QueryClient;
   yamlManaged?: boolean;
   vcsProvider?: string;
+  appRepository?: string;
 }) {
   const [client] = useState(() => queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
@@ -22,7 +24,7 @@ export function AutomationModalProviders({
         organizationId: "org",
         factoryId: "factory",
         factoryKey: "sp",
-        factory: vcsProvider ? { onboarding: { vcsProvider } } : null,
+        factory: vcsProvider || appRepository ? { onboarding: { vcsProvider, appRepository } } : null,
         configurationSource: { enabled: yamlManaged },
         factories: [],
         openCreateWorkOrder: vi.fn(),

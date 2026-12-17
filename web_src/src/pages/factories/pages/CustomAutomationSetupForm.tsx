@@ -5,7 +5,10 @@ import { useRef, useState, type ReactNode } from "react";
 import { reorderListItems } from "@/lib/reorderListItems";
 import { useListFieldDragReorder } from "@/ui/configurationFieldRenderer/useListFieldDragReorder";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { useFactoryAgentResources } from "@/hooks/useFactoryAgentResources";
 import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
+import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { prOpenedRepositoryError, prOpenedRepositoryChoices } from "../lib/prOpenedRepositories";
 
 import { type CustomAutomationColumn, type CustomAutomationTrigger } from "../lib/customAutomation";
 import { AutomationFlow } from "./customAutomationSetupFlow";
@@ -61,6 +64,12 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
     onDelete,
     onClose,
   } = props;
+  const onboarding = useOptionalFactoriesLayout()?.factory?.onboarding;
+  const selected = triggers.find((trigger) => trigger.mode === "pr_opened")?.repositories;
+  const contextRepos = useFactoryAgentResources(organizationId, factoryId, "KIND_CONTEXT_REPO", selected !== undefined);
+  const repositories = prOpenedRepositoryChoices(onboarding, contextRepos.data ?? []);
+  const repositoriesLoading = contextRepos.isLoading;
+  const repositoryError = prOpenedRepositoryError(selected, repositories, repositoriesLoading);
   const [selectedStep, setSelectedStep] = useState<number | null>(null);
   const component = draft.components[0];
   const steps = (component?.configuration.steps as PlanningReviewStep[] | undefined) ?? [];
@@ -124,6 +133,8 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
                 name={name}
                 icon={icon}
                 triggers={triggers}
+                repositories={repositories}
+                repositoriesLoading={repositoriesLoading}
                 onTriggersChange={onTriggersChange}
                 draft={draft}
                 organizationId={organizationId}
@@ -139,9 +150,10 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
         </div>
       </div>
       <CustomAutomationSetupFooter
-        error={error}
         saving={saving}
         deleting={deleting}
+        saveDisabled={Boolean(repositoryError)}
+        error={error || (activeStep ? repositoryError : "")}
         onSave={onSave}
         onDelete={onDelete}
         onClose={onClose}
@@ -202,6 +214,7 @@ export function CustomAutomationSetupFooter({
   error,
   saving,
   deleting,
+  saveDisabled,
   onSave,
   onDelete,
   onClose,
@@ -209,6 +222,7 @@ export function CustomAutomationSetupFooter({
   error: string;
   saving: boolean;
   deleting: boolean;
+  saveDisabled?: boolean;
   onSave: () => void;
   onDelete?: () => void;
   onClose: () => void;
@@ -267,7 +281,7 @@ export function CustomAutomationSetupFooter({
               type="button"
               loading={saving}
               loadingText="Saving…"
-              disabled={deleting}
+              disabled={deleting || saveDisabled}
               onClick={onSave}
               data-testid="custom-automation-save"
             >
