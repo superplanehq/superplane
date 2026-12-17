@@ -43,4 +43,11 @@ func TestLoadLocalStdlibCatalogReadsCommittedFiles(t *testing.T) {
 		{Path: "review/main.yml", Content: manifest},
 		{Path: "review/review.yml", Content: automation},
 	}, catalog[0].Bundle.Files)
+
+	// The remote can serve the missing blobs, but an offline seed must fail instead.
+	git("config", "uploadpack.allowFilter", "true")
+	partial := filepath.Join(t.TempDir(), "partial")
+	git("clone", "-q", "--no-local", "--no-checkout", "--filter=blob:none", checkout, partial)
+	_, _, err = LoadLocalStdlibCatalog(t.Context(), partial)
+	require.Error(t, err)
 }

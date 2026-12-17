@@ -109,6 +109,17 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	web, err := ListWorkspaceModelSources(ctx, deps, org.String())
 	require.NoError(t, err)
 	require.Equal(t, choices, web)
+	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) { return nil, nil },
+	})
+	_, err = PreviewWorkspaceSetup(ctx, deps, org.String(), request)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	require.ErrorContains(t, err, "provider returned no models")
+	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, nil
+		},
+	})
 	preview, err := PreviewWorkspaceSetup(ctx, deps, org.String(), request)
 	require.NoError(t, err)
 	require.Equal(t, request.ModelSource, preview.ModelSource)

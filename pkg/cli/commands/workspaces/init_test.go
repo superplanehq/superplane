@@ -269,8 +269,7 @@ func TestInitWizardStopsWithoutRepositoryAccess(t *testing.T) {
 func TestInitWizardReview(t *testing.T) {
 	t.Run("cancel", func(t *testing.T) { runInitReview(t, "\x03", false) })
 	t.Run("confirm", func(t *testing.T) { runInitReview(t, "\r", false) })
-	t.Run("keep existing files", func(t *testing.T) { runInitReview(t, "n", true) })
-	t.Run("overwrite existing files", func(t *testing.T) { runInitReview(t, "y", true) })
+	t.Run("keep existing files", func(t *testing.T) { runInitReview(t, "\x03", true) })
 }
 
 func runInitReview(t *testing.T, finalKey string, existingManifest bool) {
@@ -375,23 +374,16 @@ func runInitReview(t *testing.T, finalKey string, existingManifest bool) {
 	send("/audit")
 	waitFor("audit▏")
 	send("\r")
-	confirmAction := "Enter Create workspace"
 	if existingManifest {
-		confirmAction = "Y Overwrite and create workspace"
-	}
-	waitFor(confirmAction)
-	send("\x1b[D")
-	waitFor("templates · audit")
-	send("\t")
-	waitFor(confirmAction)
-	if finalKey == "n" {
-		send("\r")
+		waitFor("Move them or choose another template.")
+	} else {
+		waitFor("Enter Create workspace")
+		send("\x1b[D")
+		waitFor("templates · audit")
+		send("\t")
+		waitFor("Enter Create workspace")
 	}
 	send(finalKey)
-	if finalKey == "n" {
-		waitFor("templates · audit")
-		send("\x03")
-	}
 	waitFor("\x1b[?1049l")
 
 	select {
@@ -400,7 +392,7 @@ func runInitReview(t *testing.T, finalKey string, existingManifest bool) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("workspace init did not exit after review")
 	}
-	if finalKey == "\r" || finalKey == "y" {
+	if finalKey == "\r" {
 		require.Equal(t, 1, creates)
 		manifest, err := os.ReadFile(".superplane/main.yml")
 		require.NoError(t, err)

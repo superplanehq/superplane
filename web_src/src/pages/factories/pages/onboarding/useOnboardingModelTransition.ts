@@ -61,7 +61,10 @@ export function useOnboardingModelTransition(
     openAgentOrContinue,
   ]);
   const agentOffered = access.showConnectAgent;
-  const screen = screenWithOnboardingAccess(navigation.screen, cardStep, agentOffered, hasStartingCreditStep);
+  const checkingAgentAccess = navigation.screen === "agent" && !access.ready;
+  const screen = checkingAgentAccess
+    ? navigation.screen
+    : screenWithOnboardingAccess(navigation.screen, cardStep, agentOffered, hasStartingCreditStep);
   useEffect(() => {
     if (screen !== "card" && screen !== "credit-card") return;
     // A legacy card link can show the credit offer after payment setup is complete.

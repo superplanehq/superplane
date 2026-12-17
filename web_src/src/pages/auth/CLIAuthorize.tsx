@@ -179,6 +179,11 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           </p>
         )}
 
+        <p id="cli-access-scope" className="text-sm text-muted-foreground">
+          No organization is required to sign in. The CLI can use your account permissions in organizations you belong
+          to now or join later.
+        </p>
+
         <div className="flex gap-3 border-t border-border pt-4">
           <Button
             type="button"
@@ -189,7 +194,7 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           >
             Deny sign-in
           </Button>
-          <Button type="submit" className="h-11 flex-1 px-2" disabled={!canApprove}>
+          <Button type="submit" className="h-11 flex-1 px-2" disabled={!canApprove} aria-describedby="cli-access-scope">
             Approve sign-in
           </Button>
         </div>

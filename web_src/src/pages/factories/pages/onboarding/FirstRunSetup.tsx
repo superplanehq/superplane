@@ -311,6 +311,21 @@ export function FirstRunSetup({ model }: { model: OnboardingPageModel }) {
   );
 }
 
+function AgentAccessScreen({ access, chrome }: { access: OnboardingPageModel["modelAccess"]; chrome: FirstRunChrome }) {
+  return (
+    <FirstRunShell testId="first-run-agent-access" chrome={chrome} visual="preview">
+      <FirstRunHeading headline="Connect an agent">
+        {access.error ? (
+          <p role="alert">SuperPlane could not verify model access.</p>
+        ) : (
+          <p role="status">Checking model access…</p>
+        )}
+      </FirstRunHeading>
+      {access.error && <Button onClick={() => void access.verify().catch(() => undefined)}>Try again</Button>}
+    </FirstRunShell>
+  );
+}
+
 function AgentScreenHost({
   organizationId,
   flow,
@@ -324,6 +339,7 @@ function AgentScreenHost({
   chrome: FirstRunChrome;
   sphere?: FirstRunSphereProps;
 }) {
+  if (!model.modelAccess.ready) return <AgentAccessScreen access={model.modelAccess} chrome={chrome} />;
   return (
     <FirstRunAgentScreen
       organizationId={organizationId}

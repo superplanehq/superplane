@@ -528,7 +528,7 @@ db.migrate.all:
 # Replaces the stdlib catalog in superplane_dev.
 .PHONY: db.seed.workspace.templates
 db.seed.workspace.templates: dev.test.is.running
-	@$(COMPOSE) exec -T app go run ./scripts/seed_workspace_templates.go
+	@$(COMPOSE) exec -T -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/app/.local/stdlib app go run ./scripts/seed_workspace_templates.go
 
 # Local only. Writes this worktree's superplane_dev to
 # .local/superplane_dev.dump so a later restore can skip owner setup

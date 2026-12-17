@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -114,6 +115,21 @@ func (r *workspaceSetupRepository) bind(ctx context.Context, tx *gorm.DB, deps I
 	}
 	if integration.AppName != models.ProviderGitHub || integration.State != models.IntegrationStateReady || github.HostFromModel(integration) != github.HostFromModel(r.enterprise) {
 		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise connection changed. Review the workspace setup again.")
+	}
+	client, err := newIntakeGitHubClient(deps, tx, integration)
+	if err != nil {
+		return nil, err
+	}
+	repository, _, err := client.GetRepository(ctx, r.name)
+	if err != nil {
+		switch github.StatusCode(err) {
+		case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
+			return nil, grpcerrors.FailedPrecondition(err, "The GitHub Enterprise connection no longer has access to the repository. Review the workspace setup again.")
+		}
+		return nil, err
+	}
+	if !strings.EqualFold(repository.GetFullName(), r.name) {
+		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise repository changed. Review the workspace setup again.")
 	}
 	return integration, nil
 }

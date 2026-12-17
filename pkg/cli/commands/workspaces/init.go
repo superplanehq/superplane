@@ -93,9 +93,8 @@ func (c *initCommand) Execute(ctx core.CommandContext) error {
 }
 
 type workspaceSetupPreview struct {
-	result         *openapi_client.FactoriesWorkspaceSetupResult
-	files          []openapi_client.FactoriesFactoryConfigurationFile
-	overwritePaths []string
+	result *openapi_client.FactoriesWorkspaceSetupResult
+	files  []openapi_client.FactoriesFactoryConfigurationFile
 }
 
 func (c *initCommand) run(ctx core.CommandContext) error {
@@ -327,10 +326,8 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if err != nil {
 		return err
 	}
-	for _, filename := range existingPaths {
-		if preview.conflictPolicy(filename) == rejectConfigurationConflicts {
-			return fmt.Errorf("check template destination: %s: %w", filename, os.ErrExist)
-		}
+	if len(existingPaths) > 0 {
+		return fmt.Errorf("check template destination: %s: %w", existingPaths[0], os.ErrExist)
 	}
 	request.SetSourceSha(preview.result.GetSourceSha())
 	request.SetWorkspaceName(preview.result.GetWorkspaceName())
@@ -348,7 +345,9 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if !matchesWorkspaceSetup(preview, created, createdFiles) {
 		return createdWorkspaceError(created, fmt.Errorf("the created workspace does not match the preview"))
 	}
-	if err := writeConfigurationFiles(".", preview.files, preview.conflictPolicy); err != nil {
+	if err := writeConfigurationFiles(".", preview.files, func(string) configurationConflictPolicy {
+		return rejectConfigurationConflicts
+	}); err != nil {
 		return createdWorkspaceError(created, fmt.Errorf("could not download the template: %w", err))
 	}
 	return renderWorkspaceSetup(ctx, created)
@@ -367,13 +366,6 @@ func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client
 		slices.EqualFunc(preview.files, files, func(a, b openapi_client.FactoriesFactoryConfigurationFile) bool {
 			return a.GetPath() == b.GetPath() && a.GetContent() == b.GetContent()
 		})
-}
-
-func (preview workspaceSetupPreview) conflictPolicy(filename string) configurationConflictPolicy {
-	if slices.Contains(preview.overwritePaths, filename) {
-		return replaceConfigurationFiles
-	}
-	return rejectConfigurationConflicts
 }
 
 func existingWorkspaceSetupFiles(files []openapi_client.FactoriesFactoryConfigurationFile) ([]string, error) {

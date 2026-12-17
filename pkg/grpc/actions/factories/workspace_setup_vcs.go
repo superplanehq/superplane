@@ -121,11 +121,10 @@ func (c *workspaceSetupCaller) listExternalRepositories(ctx context.Context, db 
 		name = strings.ToLower(name)
 		return name <= cursor || !strings.Contains(name, search)
 	})
-	limit := int(req.GetLimit())
+	limit := int(min(req.GetLimit(), maxWorkspaceSetupRepositoryLimit))
 	if limit == 0 {
 		limit = defaultWorkspaceSetupRepositoryLimit
 	}
-	limit = min(limit, maxWorkspaceSetupRepositoryLimit)
 	result := &pb.ListWorkspaceSetupRepositoriesResponse{Repositories: names}
 	if len(names) > limit {
 		result.Repositories = names[:limit]

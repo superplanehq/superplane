@@ -45,12 +45,22 @@ type setupDecision struct {
 var cliOnboardingPolls = &cliPollLimiter{entries: map[string]*cliPollEntry{}}
 
 func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request) {
+	rawID := mux.Vars(r)["id"]
+	var id uuid.UUID
+	if rawID != "" {
+		var err error
+		id, err = uuid.Parse(rawID)
+		if err != nil {
+			writeCLIError(w, cliError(http.StatusNotFound, "request_unavailable"))
+			return
+		}
+	}
 	// Reject excess status polls before any database access. Cancellation and
 	// other methods are not throttled.
 	pollKey := ""
-	if r.Method == http.MethodGet && mux.Vars(r)["id"] != "" {
+	if r.Method == http.MethodGet && rawID != "" {
 		if hash, err := middleware.BearerCLISessionHash(r); err == nil {
-			pollKey = hash + ":" + mux.Vars(r)["id"]
+			pollKey = hash + ":" + id.String()
 			if cliOnboardingPolls.throttle(pollKey, time.Now()) {
 				writeCLIError(w, cliError(http.StatusTooManyRequests, cliauth.SlowDown))
 				return
@@ -80,7 +90,7 @@ func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request)
 		writeCLIJSON(w, http.StatusOK, grant)
 		return
 	}
-	if mux.Vars(r)["id"] == "" {
+	if rawID == "" {
 		organizations, err := models.ListCLIOrganizations(db, session.Account.ID)
 		if err != nil {
 			writeCLIError(w, err)
@@ -93,7 +103,6 @@ func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request)
 		writeCLIJSON(w, http.StatusOK, list)
 		return
 	}
-	id, _ := uuid.Parse(mux.Vars(r)["id"])
 	req, err := models.FindCLIWorkspaceOnboarding(db, id, session.Account.ID)
 	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && req.SessionID != session.Session.ID) {
 		writeCLIError(w, cliError(http.StatusNotFound, "request_unavailable"))
@@ -188,13 +197,21 @@ func (s *Server) browserWorkspaceSetup(w http.ResponseWriter, r *http.Request) {
 // Keep the device session locked through each change so revocation and
 // completion have an unambiguous order.
 func browserSetupRequest(tx *gorm.DB, account *models.Account, id uuid.UUID) (*models.CLIWorkspaceOnboarding, *models.CLIDeviceSession, error) {
-	req, err := models.LockCLIWorkspaceOnboarding(tx, id, account.ID)
+	req, err := models.FindCLIWorkspaceOnboarding(tx, id, account.ID)
 	if err != nil {
 		return nil, nil, err
 	}
 	session, err := models.LockCLIDeviceSession(tx, req.SessionID)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Session cleanup locks the parent before the cascading delete of the request.
+	req, err = models.LockCLIWorkspaceOnboarding(tx, id, account.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if req.SessionID != session.ID {
+		return nil, nil, gorm.ErrRecordNotFound
 	}
 	if !middleware.LiveCLISession(session, time.Now()) || session.AccountID == nil || *session.AccountID != account.ID || session.PasswordVersion != account.PasswordVersion() || account.IsBlocked() {
 		return nil, nil, cliError(http.StatusUnauthorized, "sign_in_required")

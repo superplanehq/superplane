@@ -484,7 +484,8 @@ func setWorkspaceInitChoices(picker *workspaceInitPicker, choices []workspaceIni
 
 func (m *workspaceInitWizard) showModelSources(sources *openapi_client.FactoriesWorkspaceModelSources) tea.Cmd {
 	ready := sources.GetReady()
-	if sources.GetShowConnectAgent() && len(ready) > 1 && m.requestedSource == "" {
+	source, err := readyModelSource(sources, m.requestedSource)
+	if len(ready) > 1 && m.requestedSource == "" && (sources.GetShowConnectAgent() || err != nil) {
 		choices := make([]workspaceInitChoice, 0, len(ready))
 		for _, source := range ready {
 			choices = append(choices, workspaceInitChoice{value: source.GetId(), title: source.GetDisplayName()})
@@ -495,7 +496,6 @@ func (m *workspaceInitWizard) showModelSources(sources *openapi_client.Factories
 		m.step = chooseModelSource
 		return nil
 	}
-	source, err := readyModelSource(sources, m.requestedSource)
 	if err != nil {
 		return m.fail(err)
 	}
@@ -561,8 +561,11 @@ func (m *workspaceInitWizard) updatePreview(message initPreviewMsg) tea.Cmd {
 		m.message = err.Error()
 		return nil
 	}
+	if len(existing) > 0 {
+		m.message = fmt.Sprintf("Template files already exist: %s. Move them or choose another template.", terminalText(strings.Join(existing, ", ")))
+		return nil
+	}
 	m.preview = message.preview
-	m.preview.overwritePaths = existing
 	m.step, m.scroll, m.message = reviewWorkspace, 0, ""
 	return nil
 }
@@ -623,18 +626,6 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 	if m.busy || (!m.loaded && m.step == chooseRepository) {
 		return nil
 	}
-	if m.step == reviewWorkspace && len(m.preview.overwritePaths) > 0 {
-		switch key.String() {
-		case "y":
-			m.confirmed = true
-			return tea.Quit
-		case "n":
-			m.step = chooseTemplate
-			return nil
-		case "enter":
-			return nil
-		}
-	}
 	switch key.String() {
 	case "esc", "left", "shift+tab":
 		if previous := m.previousStep(); previous != m.step {
@@ -687,8 +678,6 @@ func (m *workspaceInitWizard) handlePickerKey(key tea.KeyPressMsg) tea.Cmd {
 	case "g":
 		if m.step == chooseRepository && m.session != nil {
 			m.request.SetRepository("")
-			m.request.SetRepositoryHost("")
-			m.remotes = localWorkspaceRepositories(m.ctx.Context, "")
 			m.startSetup("", true)
 			return nil
 		}
@@ -988,10 +977,7 @@ func (m *workspaceInitWizard) renderReview(out *strings.Builder) {
 	}
 	fmt.Fprintf(out, "  Template        %s\n  Workspace       %s\n  Destination     ./.superplane/\n", terminalText(result.GetTemplate()), terminalText(result.GetWorkspaceName()))
 	out.WriteString("\n  Files\n")
-	files := slices.Clone(m.preview.overwritePaths)
-	if !slices.Contains(files, configurationManifestPath) {
-		files = append(files, configurationManifestPath)
-	}
+	files := []string{configurationManifestPath}
 	for _, file := range m.preview.files {
 		if !slices.Contains(files, file.GetPath()) {
 			files = append(files, file.GetPath())
@@ -999,18 +985,10 @@ func (m *workspaceInitWizard) renderReview(out *strings.Builder) {
 	}
 	end := min(len(files), m.scroll+m.listHeight())
 	for _, file := range files[m.scroll:end] {
-		label := terminalText(file)
-		if slices.Contains(m.preview.overwritePaths, file) {
-			label = "Overwrite  " + label
-		}
-		fmt.Fprintf(out, "    %s\n", label)
+		fmt.Fprintf(out, "    %s\n", terminalText(file))
 	}
 	if end < len(files) || m.scroll > 0 {
 		fmt.Fprintf(out, "    %d–%d of %d files · ↑↓ Scroll\n", m.scroll+1, end, len(files))
-	}
-	if len(m.preview.overwritePaths) > 0 {
-		out.WriteString("\n  Overwrite the marked files?\n\nY Overwrite and create workspace    N Choose another template    Esc Back    Ctrl+C Cancel\n")
-		return
 	}
 	out.WriteString("\n  You can edit these files before you apply them.\n\n← Back    Enter Create workspace    Esc Back    Ctrl+C Cancel\n")
 }

@@ -642,6 +642,10 @@ func TestCLIWorkspaceSetupKeepsBitbucketRepositoryAcrossHandoff(t *testing.T) {
 	var grant cliauth.Onboarding
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
 
+	poll := cliauth.OnboardingPath + "/"
+	require.Equal(t, http.StatusOK, pollSetup(server, poll+grant.RequestID.String(), token).Code)
+	requireCLICode(t, cliAuthRequest(server, "GET", poll+grant.RequestID.URN(), "", token, nil), http.StatusTooManyRequests, cliauth.SlowDown)
+
 	path := cliauth.OnboardingAPIPath + grant.RequestID.String()
 	rec = cliAuthRequest(server, "POST", path, cookie, "", []byte("{}"))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

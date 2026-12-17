@@ -27,6 +27,9 @@ func PreviewWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiz
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not preview the workspace setup.")
 	}
+	if _, err := plan.source.initialCatalog(database.DB(ctx), deps); err != nil {
+		return nil, factoryErrorToStatus(err, "Could not preview the workspace setup.")
+	}
 	return plan.WorkspaceSetupResult, nil
 }
 

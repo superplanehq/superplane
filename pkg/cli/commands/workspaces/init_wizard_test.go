@@ -58,6 +58,10 @@ func TestInitWizardModelSourceSelection(t *testing.T) {
 			name: "resume after connecting", selected: "new", label: "New connection", browser: true,
 			sources: `{"ready":[{"id":"new","displayName":"New connection"}],"showConnectAgent":true}`,
 		},
+		{
+			name: "choice required without a connect step", selected: "second", label: "Another provider", picker: true,
+			sources: `{"ready":[{"id":"first","displayName":"First provider"},{"id":"second","displayName":"Another provider"}]}`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -264,15 +268,14 @@ func TestInitWizardResetsRepositorySearchAfterGrant(t *testing.T) {
 	session.Select = func(*core.CommandContext, string) error { return nil }
 	session.Open = func(_ context.Context, selection cliauth.Onboarding, show func(string)) (cliauth.Onboarding, error) {
 		assert.Empty(t, selection.Repository)
-		assert.Empty(t, selection.RepositoryHost)
+		assert.Equal(t, "bitbucket.org", selection.RepositoryHost)
 		show("https://example.com/setup")
-		selection.RepositoryHost = "bitbucket.org"
 		return selection, nil
 	}
 	// Back from template selection, the repository picker still shows the earlier search.
 	wizard := &workspaceInitWizard{ctx: ctx, session: session, step: chooseRepository, send: func(msg tea.Msg) { updates <- msg }}
 	wizard.request.SetRepository("acme/widget")
-	wizard.request.SetRepositoryHost("github.com")
+	wizard.request.SetRepositoryHost("bitbucket.org")
 	wizard.pickers[chooseRepository] = workspaceInitPicker{remote: true, query: "widget"}
 	search := wizard.syncSearch()
 	require.NotNil(t, search)
