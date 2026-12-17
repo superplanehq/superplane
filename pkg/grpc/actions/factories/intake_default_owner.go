@@ -67,7 +67,7 @@ func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, cu
 	}
 	var connected bool
 	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.readOnly {
-		connected, err = models.HasReadySubscriptionConnection(tx, provider, factory.OrganizationID, id)
+		connected, err = factory.HasReadySubscriptionConnection(tx, provider, id)
 	} else {
 		connected, err = models.SubscriptionOwnerEligibleFor(tx, provider, factory.OrganizationID, factory.ID, id)
 	}
@@ -83,6 +83,9 @@ func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, cu
 // subscriptionDefaultOwnerRequired names the connection that a default task
 // owner must have.
 func subscriptionDefaultOwnerRequired(provider models.SubscriptionProvider) string {
+	if provider == models.SubscriptionProviderCursor {
+		return "Select a default task owner with Grok Build connected and an available model"
+	}
 	if provider == models.SubscriptionProviderClaude {
 		return "Select a default task owner with Claude connected"
 	}
