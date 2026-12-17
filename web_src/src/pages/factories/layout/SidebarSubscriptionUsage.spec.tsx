@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
+import { client } from "@/api-client/client.gen";
 import { TooltipProvider } from "@/ui/tooltip";
 import { FACTORIES_ORGANIZATION_ID } from "../__fixtures__/factoryPageResponses";
 import { PublicFactoriesSidebar } from "./FactoriesSidebar";
@@ -14,11 +15,18 @@ type Query<T> = { isSuccess: boolean; isError: boolean; isPending: boolean; data
 
 const state = vi.hoisted(() => ({
   claudeEnabled: true,
+  cursorEnabled: false,
+  supportSession: false,
   claude: undefined as unknown,
   codex: undefined as unknown,
   codexUsage: undefined as unknown,
 }));
 
+vi.mock("@/contexts/usePermissions", () => ({ usePermissions: () => ({ currentUserId: "member-1" }) }));
+vi.mock("@/hooks/useSupportSession", () => ({ useIsSupportSession: () => state.supportSession }));
+vi.mock("@/hooks/useCursorSubscriptionAccess", () => ({
+  useCursorSubscriptionAccess: () => ({ enabled: state.cursorEnabled }),
+}));
 vi.mock("@/hooks/useClaudeSubscriptionAccess", () => ({
   useClaudeSubscriptionAccess: () => ({ enabled: state.claudeEnabled }),
 }));
@@ -48,22 +56,32 @@ function codexConnection(id: string, label: string, limits: unknown[], status = 
   return { id, accountLabel: label, status, limits };
 }
 
+const originalConfig = client.getConfig();
+
 function renderUsage() {
-  return render(
-    <MemoryRouter>
-      <SidebarSubscriptionUsage organizationId={FACTORIES_ORGANIZATION_ID} factoryId="factory-1" factoryKey="RF" />
-    </MemoryRouter>,
+  const queryClient = new QueryClient();
+  const sidebar = () => (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <SidebarSubscriptionUsage organizationId={FACTORIES_ORGANIZATION_ID} factoryId="factory-1" factoryKey="RF" />
+      </MemoryRouter>
+    </QueryClientProvider>
   );
+  const view = render(sidebar());
+  return () => view.rerender(sidebar());
 }
 
 beforeEach(() => {
   state.claudeEnabled = true;
+  state.cursorEnabled = false;
+  state.supportSession = false;
   state.claude = loaded(undefined);
   state.codex = loaded(undefined);
   state.codexUsage = loaded([]);
 });
 
 afterEach(() => {
+  client.setConfig(originalConfig);
   vi.clearAllMocks();
 });
 
@@ -149,6 +167,47 @@ describe("usage icons", () => {
       expect.stringMatching(/Weekly 40% remaining.*5-hour 65% remaining/),
     );
     expect(screen.getByRole("button", { name: "ChatGPT usage" })).toHaveAccessibleDescription("Weekly 69% remaining");
+  });
+});
+
+describe("Grok Build usage", () => {
+  beforeEach(() => {
+    state.cursorEnabled = true;
+    client.setConfig({
+      baseUrl: "http://localhost",
+      fetch: async (input) => {
+        const { pathname } = new URL(new Request(input).url);
+        if (pathname === "/api/v1/me/cursor-connection") return Response.json({ connection: { status: "ready" } });
+        if (pathname === "/api/v1/me/cursor-usage")
+          return Response.json({ planUsedPercent: 25, planPeriodEnd: inHours(48) });
+        throw new Error(`Unexpected request to ${pathname}`);
+      },
+    });
+  });
+
+  it("shows the remaining plan on the icon and links the panel to the member's settings", async () => {
+    renderUsage();
+    const trigger = await screen.findByRole("button", { name: "Grok Build usage" });
+    await waitFor(() => expect(trigger).toHaveAccessibleDescription("Plan 75% remaining"));
+    await userEvent.click(trigger);
+    const panel = within(screen.getByRole("dialog", { name: "Usage" }));
+    expect(panel.getByRole("listitem")).toHaveTextContent(/75% remaining.*Resets in 2d/);
+    expect(panel.getByRole("link")).toHaveAttribute(
+      "href",
+      `/${FACTORIES_ORGANIZATION_ID}/workspaces/rf/settings/account/cursor`,
+    );
+  });
+
+  it.each(["disabled", "support session"])("hides a cached plan when access changes to %s", async (access) => {
+    state.codex = readyCodex;
+    const rerender = renderUsage();
+    const trigger = await screen.findByRole("button", { name: "Grok Build usage" });
+    await waitFor(() => expect(trigger).toHaveAccessibleDescription(/75% remaining/));
+    state.cursorEnabled = access !== "disabled";
+    state.supportSession = access === "support session";
+    rerender();
+    expect(screen.queryByRole("button", { name: "Grok Build usage" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "ChatGPT usage" })).toBeVisible();
   });
 });
 

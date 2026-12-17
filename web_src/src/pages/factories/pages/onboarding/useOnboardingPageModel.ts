@@ -146,6 +146,7 @@ function useSectionSaves(args: {
       args.updateOnboarding({
         agentHarness: plan.harness,
         codexSubscription: plan.credentialsSource === "subscription",
+        ...(plan.defaultOwnerId ? { defaultOwnerId: plan.defaultOwnerId } : {}),
         agentIntegrationId: plan.credentialsSource === "integration" ? integration?.id : "",
       }),
     );
@@ -384,7 +385,8 @@ function useOnboardingCredentialChoice(
 ) {
   const [saved, setAgentCredentialChoice] = useOnboardingModelSource(factoryId);
   const choice = saved ?? savedSubscriptionChoice(onboarding);
-  const agentCredentialChoice = subscriptionProviderForChoice(choice) && !noHostedDefault ? null : choice;
+  const provider = subscriptionProviderForChoice(choice);
+  const agentCredentialChoice = provider && provider !== "cursor" && !noHostedDefault ? null : choice;
   return { agentCredentialChoice, setAgentCredentialChoice };
 }
 
@@ -408,7 +410,7 @@ export function useOnboardingPageModel(args: {
   );
   const integrations = useOnboardingIntegrationSelections(args.organizationId, onboarding);
   const { connectedIntegrations, existingIntegrationNames } = useTrimmedIntegrationNames(args.organizationId);
-  const { agent, subscriptionReady, claudeSubscriptionReady, selectModel, onSelectionsChange } =
+  const { agent, cursor, subscriptionReady, claudeSubscriptionReady, selectModel, onSelectionsChange } =
     useOnboardingAgentPageState({
       organizationId: args.organizationId,
       factoryId: args.factoryId,
@@ -416,6 +418,7 @@ export function useOnboardingPageModel(args: {
       customProvider,
       agentCredentialChoice,
       subscriptionOffered: bringYourOwnKey.noHostedDefault,
+      savedOwnerId: onboarding?.subscriptionProvider === "cursor" ? onboarding.codexDefaultOwnerId : undefined,
       setSelections: integrations.setSelections,
       connectedIntegrations,
       agentIntegrationId: onboarding?.agentIntegrationId,
@@ -481,6 +484,7 @@ export function useOnboardingPageModel(args: {
     subscription: {
       offered: bringYourOwnKey.noHostedDefault,
       ready: subscriptionReady,
+      ...(cursor ? { cursor } : {}),
       connect: dialogs.connectSubscription,
       claude: bringYourOwnKey.noHostedDefault
         ? { ready: claudeSubscriptionReady, connect: dialogs.connectClaudeSubscription }
@@ -511,5 +515,6 @@ export function useOnboardingPageModel(args: {
 
 function savedSubscriptionChoice(onboarding: FactoriesFactory["onboarding"]): OnboardingAgentCredentialChoice | null {
   if (!onboarding?.codexSubscription) return null;
+  if (onboarding.subscriptionProvider === "cursor") return "cursor-subscription";
   return onboarding.subscriptionProvider === "claude" ? "claude-subscription" : "subscription";
 }

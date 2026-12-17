@@ -5,7 +5,8 @@ import type { FirstRunScreen } from "./firstRunScreens";
 import type { OnboardingCardStep } from "./useOnboardingCardStep";
 
 const verify = vi.fn(async () => true);
-vi.mock("@/hooks/useBYOKAccess", () => ({ useBYOKAccess: () => ({ allowed: true, ready: true, verify }) }));
+const access = { allowed: true, ready: true, isLoading: false, verify };
+vi.mock("@/hooks/useBYOKAccess", () => ({ useBYOKAccess: () => ({ ...access }) }));
 const toast = vi.fn();
 vi.mock("@/lib/toast", () => ({ showErrorToast: toast }));
 const cardStep: OnboardingCardStep = {
@@ -20,6 +21,7 @@ const cardStep: OnboardingCardStep = {
 };
 vi.mock("./useOnboardingCardStep", () => ({ useOnboardingCardStep: () => ({ ...cardStep }) }));
 beforeEach(() => {
+  Object.assign(access, { allowed: true, ready: true, isLoading: false });
   verify.mockReset().mockResolvedValue(true);
   toast.mockClear();
   Object.assign(cardStep, {
@@ -122,6 +124,82 @@ it("opens starting credits directly after intake when the first workspace uses h
   await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("credits"));
   expect(saveAgent).not.toHaveBeenCalled();
   expect(finish).not.toHaveBeenCalled();
+});
+
+function cursorSubscription(ready: boolean) {
+  return {
+    offered: false,
+    ready: false,
+    connect: vi.fn(),
+    claude: undefined,
+    cursor: {
+      factoryId: "factory",
+      ownerId: "owner",
+      setOwnerId: vi.fn(),
+      ready,
+      automations: undefined,
+    },
+  };
+}
+
+it("waits for model access before offering Grok Build without BYOK", async () => {
+  Object.assign(access, { allowed: false, ready: false, isLoading: true });
+  verify.mockResolvedValue(false);
+  const finish = vi.fn(async () => {});
+  const goToScreen = vi.fn();
+  const { result, rerender } = renderHook(() =>
+    useOnboardingModelTransition(
+      {
+        saving: false,
+        finish,
+        saveAgent: async () => true,
+        subscription: access.ready ? cursorSubscription(false) : undefined,
+      },
+      { screen: "tickets", goToScreen },
+      "org",
+    ),
+  );
+  await act(async () => result.current.afterTickets());
+  expect(result.current.pending).toBe(true);
+  Object.assign(access, { ready: true, isLoading: false });
+  rerender();
+  await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("agent"));
+  expect(finish).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("waits for the saved Grok Build owner after checkout, eligible %s", async (eligible) => {
+  Object.assign(cardStep, {
+    available: true,
+    planActive: true,
+    activePlanKey: "pay_as_you_go",
+    hasPaymentMethod: true,
+  });
+  const finish = vi.fn(async () => {});
+  const goToScreen = vi.fn();
+  const { result, rerender } = renderHook(
+    ({ loading }) => {
+      const model = {
+        saving: false,
+        finish,
+        saveAgent: async () => true,
+        agentCredentialChoice: "cursor-subscription" as const,
+        agentLoading: loading,
+        subscription: cursorSubscription(!loading && eligible),
+      };
+      return useOnboardingModelTransition(model, { screen: "complete", goToScreen }, "org", true);
+    },
+    { initialProps: { loading: true } },
+  );
+  expect(result.current.pending).toBe(true);
+  rerender({ loading: false });
+  expect(result.current.pending).toBe(false);
+  await act(async () => result.current.continueAfterModelAccess());
+  if (eligible) {
+    expect(finish).toHaveBeenCalledTimes(1);
+    return;
+  }
+  expect(finish).not.toHaveBeenCalled();
+  expect(goToScreen).toHaveBeenCalledWith("agent");
 });
 
 it("skips the card step for an organization that already has a paid plan", async () => {

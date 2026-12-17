@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
@@ -277,6 +278,28 @@ func TestCanvasPublisherAllowsUnrelatedEditsAfterCursorRollback(t *testing.T) {
 	publisher, err = NewCanvasPublisher(db, canvas, edited, published, canvasPublisherOptions(r))
 	require.NoError(t, err)
 	require.ErrorIs(t, publisher.Publish(t.Context()), models.ErrCursorFeatureDisabled)
+}
+
+func TestCanvasPublisherRejectsCursorNodeOutsideSubscriptionFactory(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	canvas, _ := support.CreateCanvas(t, orgID, r.User, []models.CanvasNode{
+		componentCanvasNode("other", "Other", "noop", map[string]any{}),
+	}, nil)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	agent := componentNode("agent", "Grok Build", models.CursorRunnerComponent, map[string]any{
+		"credentials": map[string]any{"source": models.UsageFundingSourceSubscription},
+	})
+	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add agent", []models.Node{agent}, nil)
+	require.NoError(t, err)
+	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	err = publisher.Publish(t.Context())
+	require.Error(t, err)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
 func Test__CanvasPublisher_Publish(t *testing.T) {

@@ -5,6 +5,7 @@ describe("integrationDisplayName", () => {
   it("prefers known canonical display names", () => {
     expect(getIntegrationTypeDisplayName(undefined, "github")).toBe("GitHub");
     expect(getIntegrationTypeDisplayName(undefined, "openrouter")).toBe("OpenRouter");
+    expect(getIntegrationTypeDisplayName("Cursor", "cursor")).toBe("Grok Build");
   });
 
   it("uses the label when it is already properly capitalized", () => {
