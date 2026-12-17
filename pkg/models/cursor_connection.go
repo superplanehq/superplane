@@ -25,20 +25,22 @@ var (
 // CursorConnection belongs to one organization member. Before using its
 // credential, call ActiveCursorMember and RequireCursorAdmission in a transaction.
 type CursorConnection struct {
-	ID                   uuid.UUID
-	OrganizationID       uuid.UUID
-	OwnerUserID          uuid.UUID
-	CredentialCiphertext []byte `json:"-"`
-	CredentialExpiresAt  *time.Time
-	AttemptID            *uuid.UUID
-	AttemptExpiresAt     *time.Time
-	LoginURL             string
-	CatalogObservedAt    *time.Time
-	CatalogRefreshID     *uuid.UUID
-	CatalogRefreshUntil  *time.Time
-	CatalogRetryAt       *time.Time
-	CreatedAt            time.Time
-	UpdatedAt            time.Time // The last heartbeat while a login attempt is pending.
+	ID                     uuid.UUID
+	OrganizationID         uuid.UUID
+	OwnerUserID            uuid.UUID
+	CredentialCiphertext   []byte `json:"-"`
+	CredentialExpiresAt    *time.Time
+	AttemptID              *uuid.UUID
+	AttemptExpiresAt       *time.Time
+	LoginURL               string
+	CatalogObservedAt      *time.Time
+	CatalogRefreshID       *uuid.UUID
+	CatalogRefreshUntil    *time.Time
+	CatalogRetryAt         *time.Time
+	CursorPlanSnapshot     `json:"-"`
+	UsageCredentialVersion []byte `json:"-"`
+	CreatedAt              time.Time
+	UpdatedAt              time.Time // The last heartbeat while a login attempt is pending.
 }
 
 func (c *CursorConnection) Pending(now time.Time) bool {
@@ -281,6 +283,7 @@ func cursorDisconnectUpdates(now time.Time) map[string]any {
 	return map[string]any{
 		"credential_ciphertext": nil, "credential_expires_at": nil, "attempt_id": nil, "attempt_expires_at": nil, "login_url": "", "updated_at": now,
 		"catalog_models": nil, "catalog_observed_at": nil, "catalog_refresh_id": nil, "catalog_retry_at": nil,
-		"plan_used_percent": nil, "plan_period_end": nil, "usage_observed_at": nil, "usage_credential_version": nil,
+		"plan_used_percent": nil, "grok_models_used_percent": nil, "other_models_used_percent": nil,
+		"plan_period_end": nil, "usage_observed_at": nil, "usage_credential_version": nil,
 	}
 }

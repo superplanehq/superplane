@@ -12,7 +12,7 @@ export function useFactoryOwnerEligibility(
   factoryId: string,
   orderId?: string,
   prospectiveSubscription = false,
-  /** The subscription of a planned switch: codex or claude. Used only with prospectiveSubscription. */
+  /** The subscription of a planned switch: codex, claude or cursor. Used only with prospectiveSubscription. */
   subscriptionProvider = "",
 ) {
   const { currentUserId } = usePermissions();

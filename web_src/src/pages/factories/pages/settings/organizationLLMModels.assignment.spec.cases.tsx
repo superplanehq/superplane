@@ -5,6 +5,33 @@ import { expect, it, vi } from "bun:test";
 import { factoriesListFactoryOwnerEligibility, factoriesListFactoryCodexUsage } from "@/api-client";
 import { modelsPage, renderPage } from "./organizationLLMModels.spec.render";
 
+export function mockCodexMemberUsage() {
+  vi.mocked(factoriesListFactoryCodexUsage)
+    .mockReset()
+    .mockResolvedValue({
+      data: {
+        members: [
+          {
+            userId: "other",
+            displayName: "Other member",
+            email: "other@example.com",
+            observedAt: new Date().toISOString(),
+            limits: [
+              {
+                limitId: "codex",
+                primary: {
+                  usedPercent: 25,
+                  windowDurationMins: "300",
+                  resetsAt: new Date(Date.now() + 3600000).toISOString(),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    } as never);
+}
+
 export function assignmentSettingsCases({
   saveAssignment,
   setCanUpdate,
