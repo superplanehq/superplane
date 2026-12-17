@@ -1949,8 +1949,7 @@ CREATE TABLE public.organizations (
     created_by_account_id uuid,
     suspended_at timestamp with time zone,
     suspended_by_account_id uuid,
-    suspension_reason text DEFAULT ''::text NOT NULL,
-    cli_name_pending boolean DEFAULT false NOT NULL
+    suspension_reason text DEFAULT ''::text NOT NULL
 );
 
 

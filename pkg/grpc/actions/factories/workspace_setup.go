@@ -66,11 +66,12 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		if err != nil {
 			return err
 		}
-		base, err := setupTemplateName(template)
+		drafts := tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		draft, err := models.FindInitialWorkspaceDraft(drafts, caller.organization, caller.user.AccountID)
 		if err != nil {
 			return err
 		}
-		name, err := models.NextWorkspaceSetupName(tx, caller.organization.ID, base)
+		name, err := workspaceSetupName(tx, caller.organization, template, draft)
 		if err != nil {
 			return err
 		}
@@ -99,15 +100,13 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		if source.key != nil && (source.needsCatalog || source.key.ID != plan.source.key.ID) {
 			return grpcerrors.FailedPrecondition(nil, "The provider connection changed. Review the workspace setup again.")
 		}
-		factory, err := createWorkspaceSetupFactory(ctx, tx, deps, caller, plan)
+		factory, err := configureWorkspaceSetupFactory(ctx, tx, deps, caller, plan, draft)
 		if err != nil {
 			return err
 		}
-		// A cancelled browser request can leave a provisional name even
-		// when repository access is available on the next terminal run.
-		if caller.organization.CLINamePending && caller.user.AccountID != nil {
+		if draft != nil {
 			owner, _, _ := strings.Cut(plan.Repository, "/")
-			if err := caller.organization.NameFromCLIRepository(tx, *caller.user.AccountID, owner); err != nil {
+			if err := caller.organization.NameFromInitialWorkspace(tx, draft, owner); err != nil {
 				return err
 			}
 			plan.OrganizationName = caller.organization.Name
@@ -154,11 +153,11 @@ func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizati
 	if err != nil {
 		return nil, err
 	}
-	name, err := setupTemplateName(template)
+	draft, err := models.FindInitialWorkspaceDraft(db, caller.organization, caller.user.AccountID)
 	if err != nil {
 		return nil, err
 	}
-	name, err = models.NextWorkspaceSetupName(db, caller.organization.ID, name)
+	name, err := workspaceSetupName(db, caller.organization, template, draft)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +183,14 @@ func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizati
 		Files: files, WorkspaceName: name, OrganizationName: caller.organization.Name,
 	}
 	return &workspaceSetupPlan{WorkspaceSetupResult: result, repository: repository, source: source}, nil
+}
+
+func workspaceSetupName(tx *gorm.DB, organization *models.Organization, template *models.WorkspaceTemplate, draft *models.Factory) (string, error) {
+	base, err := setupTemplateName(template)
+	if err != nil || draft != nil {
+		return base, err
+	}
+	return models.NextWorkspaceSetupName(tx, organization.ID, base)
 }
 
 func setupWorkspaceURL(organization *models.Organization, factory *models.Factory) string {

@@ -34,7 +34,6 @@ type Organization struct {
 	Slug                        string
 	Description                 string
 	CreatedByAccountID          *uuid.UUID
-	CLINamePending              bool
 	AllowedProviders            datatypes.JSONSlice[string]
 	EnabledExperimentalFeatures datatypes.JSONSlice[string]
 	UsageRetentionWindowDays    *int32
@@ -478,10 +477,8 @@ func (o *Organization) UpdateSettings(tx *gorm.DB) error {
 	now := time.Now()
 	o.UpdatedAt = &now
 	return tx.Model(o).
-		Updates(map[string]any{
-			"name": o.Name, "slug": o.Slug, "description": o.Description, "updated_at": now,
-			"cli_name_pending": gorm.Expr("cli_name_pending AND name = ? AND slug = ?", o.Name, o.Slug),
-		}).Error
+		Select("name", "slug", "description", "updated_at").
+		Updates(o).Error
 }
 
 func ListOrganizationsCreatedByAccount(tx *gorm.DB, accountID uuid.UUID) ([]Organization, error) {

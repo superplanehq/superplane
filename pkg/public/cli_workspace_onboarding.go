@@ -396,10 +396,6 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *mo
 		return nil
 	}
 	req.Repository = check.Repository
-	owner, _, _ := strings.Cut(check.Repository, "/")
-	if err := member.Organization.NameFromCLIRepository(tx, account.ID, owner); err != nil {
-		return err
-	}
 	if !check.BillingRequired && !check.ModelSources.BrowserSetupRequired {
 		req.Status = "ready"
 	}
@@ -436,15 +432,19 @@ func (s *Server) prepareCLIOrganization(ctx context.Context, account *models.Acc
 		if name == "" {
 			return cliError(http.StatusBadRequest, "account_name_required")
 		}
-		created, err = s.createInitialOrganization(tx, account, name)
+		created, _, err = s.createInitialOrganizationAndWorkspace(tx, account, name, id)
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(created).Update("cli_name_pending", true).Error; err != nil {
+		req.OrganizationID = &created.ID
+	case len(orgs) == 1:
+		draft, err := models.FindInitialWorkspaceDraft(tx, &orgs[0], &account.ID)
+		if err != nil {
 			return err
 		}
-		req.OrganizationID = &created.ID
-	case len(orgs) == 1 && orgs[0].CLINamePending && orgs[0].CreatedByAccountID != nil && *orgs[0].CreatedByAccountID == account.ID:
+		if draft == nil {
+			return cliError(http.StatusConflict, "select_organization")
+		}
 		req.OrganizationID = &orgs[0].ID
 	default:
 		return cliError(http.StatusConflict, "select_organization")

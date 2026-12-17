@@ -27,18 +27,6 @@ func ListCLIOrganizations(tx *gorm.DB, accountID uuid.UUID) ([]Organization, err
 	return organizations, err
 }
 
-func (o *Organization) NameFromCLIRepository(tx *gorm.DB, accountID uuid.UUID, owner string) error {
-	if !o.CLINamePending || o.CreatedByAccountID == nil || *o.CreatedByAccountID != accountID {
-		return nil
-	}
-	slug, err := GenerateUniqueOrganizationSlug(tx, owner, o.ID)
-	if err != nil {
-		return err
-	}
-	return tx.Model(o).Where("cli_name_pending AND created_by_account_id = ?", accountID).
-		Updates(map[string]any{"name": owner, "slug": slug, "cli_name_pending": false}).Error
-}
-
 func FindCLIWorkspaceOnboarding(tx *gorm.DB, id, accountID uuid.UUID) (*CLIWorkspaceOnboarding, error) {
 	var request CLIWorkspaceOnboarding
 	err := tx.First(&request, "id = ? AND account_id = ?", id, accountID).Error

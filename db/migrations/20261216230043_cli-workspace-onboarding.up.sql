@@ -1,5 +1,3 @@
-ALTER TABLE organizations ADD COLUMN cli_name_pending boolean NOT NULL DEFAULT false;
-
 CREATE TABLE cli_workspace_onboardings (
     id uuid PRIMARY KEY,
     session_id uuid NOT NULL REFERENCES cli_device_sessions(id) ON DELETE CASCADE,

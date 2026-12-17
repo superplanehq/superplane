@@ -273,6 +273,58 @@ func TestWorkspaceSetupCreatesTheFirstWorkspaceFromALinkedRepository(t *testing.
 	require.Contains(t, other.Files[0].Content, "name: "+other.WorkspaceName)
 }
 
+func TestWorkspaceSetupFinishesInitialDraft(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		profileEdit bool
+	}{
+		{name: "names the organization from the repository owner"},
+		{name: "preserves a custom organization slug", profileEdit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := support.Setup(t)
+			ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+			db := database.DB(ctx)
+			org := r.Organization
+			support.AssignOpenSystemTrial(t, org.ID)
+			template := seedWorkspaceSetupCatalog(t, r)
+			upsertHostedOnboardingProvider(t, db)
+			require.NoError(t, models.SetOrganizationCreatedByAccount(db, org.ID, r.Account.ID))
+			draft, err := models.CreateFactory(db, org.ID, "New workspace", "", "")
+			require.NoError(t, err)
+			require.NoError(t, draft.SetInitialOnboardingAttempt(db, uuid.New()))
+			if tc.profileEdit {
+				org.Slug = "custom-organization-slug"
+				require.NoError(t, org.UpdateSettings(db))
+			} else {
+				_, err := models.CreateOrganization("config", "")
+				require.NoError(t, err)
+			}
+
+			deps := testIntakeDependencies(r)
+			request := &pb.WorkspaceSetupRequest{Template: template.Handle, Repository: "config/workspaces"}
+			preview, err := PreviewWorkspaceSetup(ctx, deps, org.ID.String(), request)
+			require.NoError(t, err)
+			request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
+			result, err := CreateWorkspaceSetup(ctx, deps, org.ID.String(), request)
+			require.NoError(t, err)
+			require.Equal(t, draft.ID.String(), result.FactoryId)
+			workspaces, err := models.ListFactories(db, org.ID)
+			require.NoError(t, err)
+			require.Len(t, workspaces, 1)
+			require.Equal(t, preview.WorkspaceName, workspaces[0].Name)
+			require.True(t, workspaces[0].IsAwaitingFirstApply())
+			if tc.profileEdit {
+				require.Equal(t, org.Name, result.OrganizationName)
+				require.Contains(t, result.WorkspaceUrl, "/custom-organization-slug/workspaces/")
+			} else {
+				require.Equal(t, "config", result.OrganizationName)
+				require.Contains(t, result.WorkspaceUrl, "/config-2/workspaces/")
+			}
+		})
+	}
+}
+
 const setupEditableManifest = `apiVersion: v2
 kind: Factory
 name: Dependency review

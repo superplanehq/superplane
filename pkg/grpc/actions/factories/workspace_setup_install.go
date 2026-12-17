@@ -41,13 +41,13 @@ func checkWorkspaceSetupBilling(tx *gorm.DB, organization *models.Organization) 
 	return grpcerrors.FailedPrecondition(err, fmt.Sprintf("%s Open %s", message, billingURL))
 }
 
-func createWorkspaceSetupFactory(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, caller *workspaceSetupCaller, plan *workspaceSetupPlan) (*models.Factory, error) {
+func configureWorkspaceSetupFactory(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, caller *workspaceSetupCaller, plan *workspaceSetupPlan, draft *models.Factory) (*models.Factory, error) {
 	org, repository := caller.organization.ID, plan.repository
 	integration, err := repository.bind(ctx, tx, deps, org)
 	if err != nil {
 		return nil, err
 	}
-	factory, err := models.CreateFactory(tx, org, plan.WorkspaceName, "", "")
+	factory, err := allocateWorkspaceSetupFactory(tx, org, plan.WorkspaceName, draft)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +79,24 @@ func createWorkspaceSetupFactory(ctx context.Context, tx *gorm.DB, deps IntakeDe
 		}
 	}
 	return factory, nil
+}
+
+func allocateWorkspaceSetupFactory(tx *gorm.DB, org uuid.UUID, name string, draft *models.Factory) (*models.Factory, error) {
+	if draft == nil {
+		return models.CreateFactory(tx, org, name, "", "")
+	}
+	key := draft.Key
+	if key != models.GenerateFactoryKeyFromName(name) {
+		var err error
+		key, err = models.GenerateUniqueFactoryKey(tx, org, name)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := draft.Update(tx, &name, nil, &key); err != nil {
+		return nil, err
+	}
+	return draft, nil
 }
 
 func (r *workspaceSetupRepository) bind(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, org uuid.UUID) (*models.Integration, error) {
