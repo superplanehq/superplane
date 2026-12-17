@@ -264,7 +264,7 @@ func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWo
 				if step.StageKey != stage.Key {
 					continue
 				}
-				if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, dispatch.Model); err != nil {
+				if err := o.validateSubscriptionStep(tx, step, dispatch.Model); err != nil {
 					return err
 				}
 			}

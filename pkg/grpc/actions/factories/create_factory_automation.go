@@ -108,7 +108,7 @@ func CreateFactoryAutomation(
 		if buildErr != nil {
 			return nil, factoryErrorToStatus(buildErr, "failed to configure scheduled intake")
 		}
-		nodes, edges, err = doc.Parse(deps.Registry, orgID.String())
+		nodes, edges, err = doc.Parse(deps.automationRegistry(), orgID.String())
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to build scheduled intake")
 		}
@@ -116,7 +116,7 @@ func CreateFactoryAutomation(
 	}
 	response, err := canvases.CreateCanvas(
 		ctx,
-		deps.Registry,
+		deps.automationRegistry(),
 		deps.Encryptor,
 		deps.AuthService,
 		deps.WebhookBaseURL,
