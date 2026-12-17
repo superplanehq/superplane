@@ -17,9 +17,9 @@ const (
 )
 
 var (
-	ErrCursorFeatureDisabled  = newSubscriptionAdmissionError("Cursor is disabled for this organization")
-	ErrCursorMemberIneligible = errors.New("Cursor requires an active member with a usable account")
-	ErrCursorAttemptStale     = errors.New("Cursor sign-in attempt is no longer active")
+	ErrCursorFeatureDisabled  = newSubscriptionAdmissionError("Grok Build is disabled for this organization")
+	ErrCursorMemberIneligible = errors.New("Grok Build requires an active member with a usable account")
+	ErrCursorAttemptStale     = errors.New("Grok Build sign-in attempt is no longer active")
 )
 
 // CursorConnection belongs to one organization member. Before using its
@@ -66,7 +66,12 @@ func (c *CursorConnection) Status(now time.Time) string {
 // Cursor, and new runs. Cleanup and historical reads must not use this guard.
 // Call inside a transaction to serialize admission with feature changes.
 func RequireCursorAdmission(tx *gorm.DB, organizationID uuid.UUID) error {
-	organization, err := FindOrganizationByIDInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID.String())
+	return CheckCursorFeature(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID)
+}
+
+// CheckCursorFeature also supports read-only automation previews.
+func CheckCursorFeature(tx *gorm.DB, organizationID uuid.UUID) error {
+	organization, err := FindOrganizationByIDInTransaction(tx, organizationID.String())
 	if err != nil {
 		return err
 	}
@@ -140,7 +145,7 @@ func BeginCursorLogin(tx *gorm.DB, organizationID, ownerID uuid.UUID, now time.T
 func (c *CursorConnection) RecordLoginURL(tx *gorm.DB, loginURL string, now time.Time) error {
 	uri, err := url.Parse(loginURL)
 	if err != nil || len(loginURL) > 8192 || uri.Scheme != "https" || uri.Hostname() == "" || uri.User != nil {
-		return errors.New("Cursor returned an invalid sign-in URL")
+		return errors.New("Grok Build returned an invalid sign-in URL")
 	}
 	return c.withAdmission(tx, func(tx *gorm.DB) error {
 		return cursorWriteResult(c.liveAttempt(tx, now).Where("login_url = ''").Updates(map[string]any{"login_url": loginURL, "updated_at": cursorHeartbeatTime(now)}))
@@ -149,7 +154,7 @@ func (c *CursorConnection) RecordLoginURL(tx *gorm.DB, loginURL string, now time
 
 func (c *CursorConnection) CompleteLogin(tx *gorm.DB, ciphertext []byte, expiresAt, now time.Time) error {
 	if len(ciphertext) == 0 || !expiresAt.After(now) {
-		return errors.New("Cursor returned an unusable credential")
+		return errors.New("Grok Build returned an unusable credential")
 	}
 	return c.withAdmission(tx, func(tx *gorm.DB) error {
 		updates := cursorDisconnectUpdates(now)
@@ -271,5 +276,6 @@ func cursorDisconnectUpdates(now time.Time) map[string]any {
 	return map[string]any{
 		"credential_ciphertext": nil, "credential_expires_at": nil, "attempt_id": nil, "attempt_expires_at": nil, "login_url": "", "updated_at": now,
 		"catalog_models": nil, "catalog_observed_at": nil, "catalog_refresh_id": nil, "catalog_retry_at": nil,
+		"plan_used_percent": nil, "plan_period_end": nil, "usage_observed_at": nil, "usage_credential_version": nil,
 	}
 }

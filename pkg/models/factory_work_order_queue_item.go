@@ -33,6 +33,34 @@ func (i *FactoryWorkOrderQueueItem) Delete(tx *gorm.DB) error {
 	return tx.Delete(i).Error
 }
 
+// Keep an attempt without a run when a queued Cursor step is canceled. A retry
+// can reuse this dispatch, so its final status cannot represent the old attempt.
+func (l *FactoryWorkOrderLineDispatch) cancelQueuedSteps(tx *gorm.DB, start, end int) error {
+	var items []FactoryWorkOrderQueueItem
+	if err := tx.Clauses(clause.Returning{}).
+		Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end).
+		Delete(&items).Error; err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.StepIndex >= len(l.Steps) || len(l.Steps[item.StepIndex].CursorChoices) == 0 {
+			continue
+		}
+		now := time.Now()
+		attempt := FactoryWorkOrderExecution{
+			ID: uuid.New(), OrganizationID: item.OrganizationID, FactoryID: item.FactoryID,
+			WorkOrderID: item.WorkOrderID, LineID: item.LineID, LineDispatchID: l.ID,
+			StepIndex: item.StepIndex, StepName: item.StepName,
+			Status: FactoryWorkOrderExecutionStatusFinished, Result: CanvasRunResultCancelled,
+			CreatedAt: item.CreatedAt, UpdatedAt: now, FinishedAt: &now,
+		}
+		if err := tx.Create(&attempt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CancelQueuedFactoryDispatches removes waiting work before canvas deletion.
 // The caller must hold the admission locks for all factory lines.
 func (c *Canvas) CancelQueuedFactoryDispatches(tx *gorm.DB) error {
@@ -47,7 +75,7 @@ func (c *Canvas) CancelQueuedFactoryDispatches(tx *gorm.DB) error {
 		if err != nil {
 			return err
 		}
-		if err := tx.Where("line_dispatch_id = ?", id).Delete(&FactoryWorkOrderQueueItem{}).Error; err != nil {
+		if err := dispatch.cancelQueuedSteps(tx, 0, len(dispatch.Steps)); err != nil {
 			return err
 		}
 		if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
@@ -290,7 +318,7 @@ func (o *FactoryWorkOrder) dropQueuedLineWork(tx *gorm.DB) error {
 			return err
 		}
 
-		if err := items[i].Delete(tx); err != nil {
+		if err := dispatch.cancelQueuedSteps(tx, items[i].StepIndex, items[i].StepIndex+1); err != nil {
 			return err
 		}
 

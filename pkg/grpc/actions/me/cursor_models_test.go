@@ -96,7 +96,7 @@ func TestCursorCatalogRefreshSharesLeaseAndFencesDisconnect(t *testing.T) {
 				return nil, req.Context().Err()
 			}
 		}
-		return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model","displayName":"Cursor Model"},{"id":"gpt-shared"}]}`), nil
+		return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model","isDefault":true,"displayName":"Cursor Model"},{"id":"gpt-shared"}]}`), nil
 	})}
 	service := NewCursorCatalogs(client, r.Encryptor)
 	_, err = service.Refresh(cursorCatalogMemberContext(t.Context(), orgID, other.ID))
@@ -174,7 +174,7 @@ func TestCursorCatalogRefreshOutageTimeoutAndCancellationKeepSnapshot(t *testing
 		case "unauthorized":
 			return cursorCatalogResponse(http.StatusUnauthorized, "private-provider-error"), nil
 		default:
-			return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model"}]}`), nil
+			return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model","isDefault":true}]}`), nil
 		}
 	})}
 	service := NewCursorCatalogs(client, r.Encryptor)
