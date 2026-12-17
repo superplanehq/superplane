@@ -419,6 +419,53 @@ func TestOnPRReviewAddressAllBots(t *testing.T) {
 	}
 }
 
+func TestOnPRReviewAddressCodeReviewFindings(t *testing.T) {
+	trigger := &OnPRReview{}
+	const finding = `{"id":1,"body":"Nil check is missing.\n\n<!-- ocr-finding severity=high category=bug commit=abc -->"}`
+	const reply = `{"id":2,"in_reply_to_id":1,"body":"Resolved.\n\n<!-- ocr-finding severity=high category=bug commit=abc -->"}`
+	const note = `{"id":3,"body":"Looks fine. Quoting <!-- ocr-finding severity=high category=bug commit=abc --> is not a finding."}`
+	cases := []struct {
+		name     string
+		enabled  bool
+		login    string
+		comments string
+		want     []float64
+	}{
+		{name: "superplane findings start a run with findings only", enabled: true, login: "superplaneagent[bot]", comments: "[" + finding + "," + reply + "," + note + "]", want: []float64{1}},
+		{name: "superplane review without findings is ignored", enabled: true, login: "superplaneagent[bot]", comments: "[" + reply + "," + note + "]"},
+		{name: "superplane findings are ignored when disabled", login: "superplaneagent[bot]", comments: "[" + finding + "]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(
+				`{"action":"submitted","review":{"id":987,"body":"","user":{"login":%q,"type":"Bot"}},"pull_request":{"number":42},"repository":{"full_name":"testhq/hello"}}`,
+				tc.login,
+			))
+			events := &contexts.EventContext{}
+			code, _, err := trigger.HandleWebhook(reviewWebhookContext(
+				body,
+				signedHeaders(body, "test-secret", "pull_request_review"),
+				events,
+				reviewCommentsHTTPContext(tc.comments),
+				map[string]any{"repository": "hello", "contentFilter": "@superplaneagent", "ignoreBots": true, "addressCodeReviewFindings": tc.enabled},
+			))
+			assert.Equal(t, http.StatusOK, code)
+			require.NoError(t, err)
+			if tc.want == nil {
+				assert.Zero(t, events.Count())
+				return
+			}
+			require.Equal(t, 1, events.Count())
+			comments := events.Payloads[0].Data.(map[string]any)["review_comments"].([]any)
+			ids := make([]float64, 0, len(comments))
+			for _, comment := range comments {
+				ids = append(ids, comment.(map[string]any)["id"].(float64))
+			}
+			assert.Equal(t, tc.want, ids)
+		})
+	}
+}
+
 func reviewWebhookContext(
 	body []byte,
 	headers http.Header,

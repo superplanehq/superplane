@@ -164,11 +164,10 @@ func configurationAutomationSourceID(factoryID uuid.UUID, placement, id string) 
 	return uuid.NewSHA1(factoryID, []byte("factory-configuration\x00"+placement+"\x00"+id))
 }
 
-func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, source string, actor uuid.UUID) (func(), error) {
+func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, id uuid.UUID, source string, actor uuid.UUID) (func(), error) {
 	placement := configurationStagePlacement(stage)
 	document := desired.document
 	factory := target.factory
-	id := uuid.New()
 	artifact, notify, err := (CanvasAutomationBackend{Deps: deps}).apply(ctx, tx, automations.Placement{
 		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: placement,
 	}, actor, id, automations.Artifact{}, document, desired.resolvedInputs)

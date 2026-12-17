@@ -272,6 +272,23 @@ const githubTools = [
     method: { enum: ["merge", "squash", "rebase"] },
     expected_head_sha: expectedHead,
   }, ["method", "expected_head_sha"]),
+  linkedPullRequestTool("publish_merge_confidence", "merge-confidence", "Publish a merge confidence report for the reviewed head. Review request reads it like a Merge confidence result.", {
+    reviewed_commit: { type: "string", description: "The full head commit SHA that you reviewed." },
+    checks: {
+      type: "array", minItems: 1, maxItems: 10, items: {
+        type: "object", additionalProperties: false,
+        properties: {
+          id: { type: "string", pattern: "^[a-z][a-z0-9-]{0,39}$", description: "Start with a lowercase letter. Use up to 40 lowercase letters, digits, and dashes." },
+          label: { type: "string" },
+          score: { type: "integer", minimum: 1, maximum: 5 },
+          max_score: { const: 5 },
+          level: { enum: ["positive", "caution", "critical"] },
+          summary: { type: "string" },
+        },
+        required: ["id", "score", "level", "summary"],
+      },
+    },
+  }, ["reviewed_commit", "checks"]),
 ];
 
 module.exports = {

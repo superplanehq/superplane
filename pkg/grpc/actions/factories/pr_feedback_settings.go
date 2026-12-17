@@ -11,15 +11,16 @@ import (
 )
 
 type prFeedbackSettings struct {
-	Repository             string
-	Mention                string
-	IgnoreBots             bool
-	AddressAllBots         bool
-	AllowedBots            []string
-	CheckNames             []string
-	MaximumAttempts        int
-	RunnerIntegrationIDs   []string
-	RunnerIntegrationNames []string
+	Repository                string
+	Mention                   string
+	IgnoreBots                bool
+	AddressAllBots            bool
+	AddressCodeReviewFindings bool
+	AllowedBots               []string
+	CheckNames                []string
+	MaximumAttempts           int
+	RunnerIntegrationIDs      []string
+	RunnerIntegrationNames    []string
 }
 
 func defaultPRFeedbackSettings() prFeedbackSettings {
@@ -107,6 +108,9 @@ func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSp
 		settings.AddressAllBots = prFeedbackNodeBool(node, "addressAllBots", false)
 		settings.AllowedBots = prFeedbackNodeStringSlice(node, "allowedBots")
 		break
+	}
+	if review := findIntakeNode(spec.Nodes, graph.ReviewTriggerNodeID); review != nil && !graph.isChecks() {
+		settings.AddressCodeReviewFindings = prFeedbackNodeBool(review, "addressCodeReviewFindings", false)
 	}
 
 	if graph.isChecks() {

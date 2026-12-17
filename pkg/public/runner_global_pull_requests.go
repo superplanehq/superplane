@@ -151,6 +151,18 @@ func runnerGitHubPullRequestHandler[T interface{ linkedID() uuid.UUID }](s *Serv
 			}
 			comment.Body = redact(comment.Body)
 		}
+		if report, ok := any(&input).(*runnerPublishMergeConfidenceRequest); ok {
+			redact, allowed := s.pullRequestRedactor(w, r, scope)
+			if !allowed {
+				return
+			}
+			for i := range report.Checks {
+				// A redacted ID fails ID validation, so the error never echoes the protected value.
+				report.Checks[i].ID = redact(report.Checks[i].ID)
+				report.Checks[i].Label = redact(report.Checks[i].Label)
+				report.Checks[i].Summary = redact(report.Checks[i].Summary)
+			}
+		}
 		task, ok := s.runnerTaskTarget(w, r, scope)
 		if !ok {
 			return

@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 
 	"github.com/google/go-github/v84/github"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 )
+
+// codeReviewFindingMarker ends each inline finding of the factory code review.
+var codeReviewFindingMarker = regexp.MustCompile(`<!-- ocr-finding severity=[a-z]+ category=[a-z_-]+ commit=[0-9a-f]+ -->\s*$`)
 
 type OnPRReview struct{}
 
@@ -121,8 +125,10 @@ func (p *OnPRReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.W
 		return http.StatusOK, nil, nil
 	}
 
-	ignore, bypassFilter := prCommentAuthorDecision(config, eventType, data, connectedGitHubAppLogins(ctx.Integration, data))
-	if ignore {
+	appLogins := connectedGitHubAppLogins(ctx.Integration, data)
+	ignore, bypassFilter := prCommentAuthorDecision(config, eventType, data, appLogins)
+	findingsOnly := ignore && config.AddressCodeReviewFindings && isSuperPlaneGitHubAuthor(eventType, data, appLogins)
+	if ignore && !findingsOnly {
 		ctx.Logger.Info("Ignoring event - author is excluded")
 		return http.StatusOK, nil, nil
 	}
@@ -131,6 +137,14 @@ func (p *OnPRReview) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.W
 	if err != nil {
 		ctx.Logger.Errorf("Failed to load review comments: %v", err)
 		return code, nil, err
+	}
+	if findingsOnly {
+		comments = codeReviewFindings(comments)
+		if len(comments) == 0 {
+			ctx.Logger.Info("Ignoring event - SuperPlane review has no code review findings")
+			return http.StatusOK, nil, nil
+		}
+		bypassFilter = true
 	}
 
 	matched := bypassFilter
@@ -211,6 +225,18 @@ func loadSubmittedReviewComments(
 	}
 
 	return comments, http.StatusOK, nil
+}
+
+// codeReviewFindings keeps the inline findings that start a thread. Replies
+// in a SuperPlane review are status updates, not findings.
+func codeReviewFindings(comments []*github.PullRequestComment) []*github.PullRequestComment {
+	findings := make([]*github.PullRequestComment, 0, len(comments))
+	for _, comment := range comments {
+		if comment != nil && comment.InReplyTo == nil && codeReviewFindingMarker.MatchString(comment.GetBody()) {
+			findings = append(findings, comment)
+		}
+	}
+	return findings
 }
 
 func reviewFilterBodies(data map[string]any, comments []*github.PullRequestComment) []string {

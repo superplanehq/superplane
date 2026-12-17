@@ -3,6 +3,7 @@ package factories
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -87,6 +88,34 @@ func TestFactoryConfigurationResolvesDependenciesAcrossDeletionAndOverlappingIDs
 	require.NoError(t, err)
 	require.False(t, result.Changed)
 	require.Equal(t, before, configurationResourceCounts(t))
+}
+
+func TestFactoryConfigurationReviewRequestUsesPublishingAutomation(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "code-review", "Code review")
+	custom := bundle.Files[len(bundle.Files)-1]
+	custom.Content = "apiVersion: v2\nkind: Automation\nname: Code review\ntriggers:\n  - uses: manual\n    run_context: [task]\nsteps:\n  - name: Review\n    bash: git status\n"
+	review := configurationCatalogEntry(t, reviewRequestTemplateID)
+	var field string
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		review.With = map[string]any{"template": map[string]any{"merge_confidence": map[string]any{"stage": manifest.Stages[2].ID, "automation": "code-review"}}}
+		manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, review)
+		field = fmt.Sprintf("stages[2].automations[%d].with.template.merge_confidence", len(manifest.Stages[2].Automations)-1)
+	})
+
+	rejected := f.plan(t, bundle)
+	require.NotEmpty(t, rejected.Diagnostics, "a custom source must be able to publish merge confidence")
+	require.Equal(t, field, rejected.Diagnostics[0].Field, rejected.Diagnostics[0].Message)
+
+	custom.Content += "github_pull_request_tools: [publish_merge_confidence]\n"
+	applyConfigurationBundle(t, f, bundle)
+	assertConfigurationReviewSource(t, configurationCanvasByName(t, f, review.Name), configurationCanvasByName(t, f, "Code review"))
+	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{FactoryId: f.factory.ID.String(), LineId: f.line.ID.String()})
+	require.NoError(t, err)
+	plan := f.plan(t, exported.Bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes, "export keeps the custom source reference")
 }
 
 func TestFactoryConfigurationRejectsStalePreparationInputs(t *testing.T) {

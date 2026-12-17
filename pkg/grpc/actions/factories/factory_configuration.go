@@ -312,8 +312,10 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				continue
 			}
 			if current == nil {
+				id := uuid.New()
+				references[configurationManifestReference(stage.Key, automation.ID)] = id.String()
 				source := manifest.Sources[manifest.automationPath(automation.Uses)]
-				notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, live, automation, source, actor)
+				notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, live, automation, id, source, actor)
 				if err != nil {
 					return nil, nil, err
 				}
