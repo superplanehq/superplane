@@ -26,6 +26,23 @@ type ModelSourceBodyProps = {
 export function ModelSourceBody(props: ModelSourceBodyProps) {
   const { source, organizationId, factoryId, canUpdate } = props;
   const editorProps = { organizationId, factoryId, canUpdate };
+  if (source === "cursor-subscription") {
+    return (
+      <div className="space-y-5">
+        <p className="text-xs text-muted-foreground">
+          Each task owner can use the models available in their Grok Build account and this workspace. Only the owner
+          can refresh their models in Settings → Subscriptions → Grok Build.
+        </p>
+        <WorkspaceModelPolicyEditor
+          key={source}
+          {...editorProps}
+          provider="cursor"
+          fundingSource="subscription"
+          label="Grok Build subscription"
+        />
+      </div>
+    );
+  }
   if (source === "subscription" || source === "claude-subscription") {
     const claude = source === "claude-subscription";
     return (
