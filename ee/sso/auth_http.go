@@ -296,7 +296,7 @@ func (s *Service) backchannelLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	raw := r.Form.Get("logout_token")
-	subject, sessionID, err := s.adapter.VerifyLogoutToken(r.Context(), conn, raw)
+	token, err := s.adapter.VerifyLogoutToken(r.Context(), conn, raw)
 	if err != nil {
 		logging.AddRequestLogFields(r.Context(), map[string]any{
 			"action": "sso_backchannel_logout", "outcome": "failure", "sso_failure_reason": "token",
@@ -305,31 +305,41 @@ func (s *Service) backchannelLogout(w http.ResponseWriter, r *http.Request) {
 		writeBackchannelError(w)
 		return
 	}
-	identity, err := findLogoutIdentity(r.Context(), conn, subject, sessionID, s.now())
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	cutoff := s.now()
+	var identityMissing bool
+	err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, models.SSOLogoutReplayBackchannel, token.ID, token.ReplayRetainUntil)
+		if err != nil || !fresh {
+			return err
+		}
+		identity, err := findLogoutIdentity(tx, conn, token.Subject, token.SessionID, cutoff)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			identityMissing = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return identity.RevokeSessions(tx, cutoff)
+	})
+	if err != nil {
 		writeBackchannelError(w)
 		return
-	}
-	if identity != nil {
-		if err := identity.RevokeSessions(database.DB(r.Context()), s.now()); err != nil {
-			writeBackchannelError(w)
-			return
-		}
 	}
 	fields := map[string]any{
 		"action": "sso_backchannel_logout", "object": "sso_identity", "outcome": "success",
 		"sso_connection_id": conn.ID.String(), "organization_id": conn.OrganizationID.String(),
 	}
-	if identity == nil {
+	if identityMissing {
 		fields["sso_logout_identity_found"] = "false"
 	}
 	logging.AddRequestLogFields(r.Context(), fields)
 	w.WriteHeader(http.StatusOK)
 }
 
-func findLogoutIdentity(ctx context.Context, conn *models.SSOConnection, subject, sessionID string, now time.Time) (*models.SSOIdentity, error) {
+func findLogoutIdentity(tx *gorm.DB, conn *models.SSOConnection, subject, sessionID string, now time.Time) (*models.SSOIdentity, error) {
 	if subject != "" {
-		identity, err := models.FindSSOIdentityByIDPSubject(database.DB(ctx), conn.ID, subject)
+		identity, err := models.FindSSOIdentityByIDPSubject(tx, conn.ID, subject)
 		if err == nil || !errors.Is(err, gorm.ErrRecordNotFound) || sessionID == "" {
 			return identity, err
 		}
@@ -338,7 +348,7 @@ func findLogoutIdentity(ctx context.Context, conn *models.SSOConnection, subject
 		return nil, gorm.ErrRecordNotFound
 	}
 	session, err := models.FindUnrevokedSSOIdentitySession(
-		database.DB(ctx),
+		tx,
 		conn.ID,
 		sessionID,
 		now.Add(-authentication.AccountSessionMaxAge()),
@@ -346,7 +356,7 @@ func findLogoutIdentity(ctx context.Context, conn *models.SSOConnection, subject
 	if err != nil {
 		return nil, err
 	}
-	return models.FindSSOIdentityByID(database.DB(ctx), conn.ID, session.IdentityID)
+	return models.FindSSOIdentityByID(tx, conn.ID, session.IdentityID)
 }
 
 func (s *Service) connectionFromPath(w http.ResponseWriter, r *http.Request) (*models.SSOConnection, bool) {
