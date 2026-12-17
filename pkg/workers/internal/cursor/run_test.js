@@ -18,7 +18,7 @@ const scenario = process.argv[3];
 const planning = scenario === "planning" || scenario === "rewind";
 const task = scenario === "task";
 const noDefault = scenario === "no-default" || scenario === "parameters-only";
-const expected = noDefault ? { id: "native-model", params: [], maxMode: false } : scenario === "variant" ? custom : standard;
+const expected = noDefault || scenario === "saved-empty" ? { id: "native-model", params: [], maxMode: false } : scenario === "variant" ? custom : standard;
 if (planning) {
   process.env.SUPERPLANE_BASE_URL = "http://localhost";
   global.fetch = async (url, options) => {
@@ -163,6 +163,7 @@ function agent(options, resumed) {
   };
 }
 const variant = {
+  "saved-empty": "",
   variant: "effort=low&maxMode=true&style=a%2Bb+%26+c",
   removed: "effort=low&style=a%2Bb+%26+c",
   unsupported: "maxMode=true&thinking=missing",
@@ -313,6 +314,10 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     reset();
     assert.equal((await prompt("first", scenario)).exit, 0, scenario);
   }
+  reset();
+  assert.equal((await prompt("first", "no-default")).exit, 0);
+  fs.writeFileSync(path.join(checkout, "fixture.txt"), "first-shell");
+  assert.equal((await prompt("second", "saved-empty")).exit, 0);
   reset();
   assert.equal((await prompt("first", "unconfirmed")).result.model, undefined);
   reset();

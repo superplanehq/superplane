@@ -166,7 +166,7 @@ func (p *Provider) postRPC(ctx context.Context, path, version, token string, bod
 }
 
 // Select the same native variant as run.js and return only the lease model.
-func (p *Provider) Selection(ctx context.Context, key, model, variantID string) (Selection, []byte, error) {
+func (p *Provider) Selection(ctx context.Context, key, model string, variantID *string) (Selection, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	resp, err := p.request(ctx, http.MethodGet, Catalog, key, nil, nil)
@@ -190,15 +190,29 @@ func (p *Provider) Selection(ctx context.Context, key, model, variantID string) 
 			continue
 		}
 		selected := Selection{ID: model}
+		if variantID != nil && *variantID == "" {
+			// Embedded scripts from before explicit empty selection still use
+			// the default when no variant argument was passed.
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(rawItem, &entry); err != nil {
+				return Selection{}, nil, errProvider
+			}
+			delete(entry, "variants")
+			rawItem, err = json.Marshal(entry)
+			if err != nil {
+				return Selection{}, nil, err
+			}
+			item.Variants = nil
+		}
 		found := false
 		for _, v := range item.Variants {
-			if (variantID == "" && v.Default) || (variantID != "" && v.Key() == variantID) {
+			if (variantID == nil && v.Default) || (variantID != nil && v.Key() == *variantID) {
 				selected.Params, selected.MaxMode = v.Params, v.MaxMode
 				found = true
 				break
 			}
 		}
-		if variantID != "" && !found {
+		if variantID != nil && *variantID != "" && !found {
 			return Selection{}, nil, ErrSelectionUnavailable
 		}
 		catalog.Items = []json.RawMessage{rawItem}

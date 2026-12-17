@@ -25,9 +25,12 @@ global.fetch = async (url, { headers, method, body }) => {
 };
 
 async function createAgent({ model, local, tools, mcpServers }) {
+  const expected = { id: "native", params: [], maxMode: false };
+  assert.deepEqual(model, expected);
   return {
     model, agentId: "fixture",
-    async send() {
+    async send(_prompt, options) {
+      assert.deepEqual(options.model, expected);
       assert.ok(tools.includes("shell") && tools.includes("mcp") && !local.fs);
       execFileSync("git", ["switch", "-c", "feature"], { cwd: local.cwd });
       fs.writeFileSync(path.join(local.cwd, "proof.txt"), "proof-of-edit");
@@ -48,7 +51,9 @@ const load = Module._load;
 Module._load = function (id, ...args) {
   if (id !== "/opt/cursor-sdk/node_modules/@cursor/sdk") return load.call(this, id, ...args);
   return {
-    Cursor: { configure() {}, models: { list: async () => [{ id: "native" }] } },
+    Cursor: { configure() {}, models: { list: async () => [{ id: "native", variants: [
+      { isDefault: true, isMaxMode: true, params: [{ id: "thinking", value: "high" }] },
+    ] }] } },
     JsonlLocalAgentStore: class {},
     createAgentPlatform: async () => ({ createAgent }),
   };

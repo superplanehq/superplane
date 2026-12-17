@@ -26,7 +26,7 @@ type RunCursor struct{}
 type runSpec struct {
 	MachineType           string                        `mapstructure:"machineType"`
 	Model                 string                        `mapstructure:"model"`
-	Variant               string                        `mapstructure:"cursorVariant"`
+	Variant               *string                       `mapstructure:"cursorVariant"`
 	Steps                 []runner.AgentStep            `mapstructure:"steps"`
 	WorkingDirectory      string                        `mapstructure:"workingDirectory"`
 	EnvironmentFrom       []runner.EnvironmentFromEntry `mapstructure:"environmentFrom"`
@@ -128,7 +128,7 @@ func (spec runSpec) buildTask(ctx core.ExecutionContext, resolved runner.Resolve
 		Steps: spec.Steps, DispatchedSteps: dispatch.Steps, Attachments: dispatch.Attachments,
 		Usage: resolved.Usage, Setups: resolved.Setups, Model: spec.Model,
 		PromptCommand: func(prompt, model string) string {
-			return "SUPERPLANE_CURSOR_TASK_TOOLS=" + taskTools + " " + runner.PromptNodeCommand(prompt, model, spec.Variant)
+			return "SUPERPLANE_CURSOR_TASK_TOOLS=" + taskTools + " " + spec.withVariant(runner.PromptNodeCommand(prompt, model, ""))
 		},
 	})
 	if runner.HasPlanningSessionToken(environment) {
@@ -180,10 +180,18 @@ func (spec runSpec) planningFollowUp() runner.TaskCommand {
 	}
 	return runner.TaskCommand{
 		Name:    "Wait for the next message",
-		Command: runner.WrapAgentStepCommand(runner.WrapPromptCommandInWorkingDirectory(workdir, runner.FollowUpLoopCommand(spec.Model, spec.Variant))),
+		Command: runner.WrapAgentStepCommand(runner.WrapPromptCommandInWorkingDirectory(workdir, spec.withVariant(runner.FollowUpLoopCommand(spec.Model, "")))),
 		Kind:    runner.LiveLogKindPrompt,
 		Preview: "Wait for the next user message",
 	}
+}
+
+func (spec runSpec) withVariant(command string) string {
+	// A missing argument selects the provider default; an empty one selects no variant.
+	if spec.Variant == nil {
+		return command
+	}
+	return command + " " + runner.ShellSingleQuote(*spec.Variant)
 }
 
 func (*RunCursor) Hooks() []core.Hook {

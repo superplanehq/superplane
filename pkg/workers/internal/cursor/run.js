@@ -35,7 +35,8 @@ function variantKey(variant) {
 function selectModel(models, id, variantID) {
   const entry = models.find((item) => item.id === id);
   if (!entry || !id) return undefined;
-  const variant = entry.variants?.find((item) => variantID ? variantKey(item) === variantID : item.isDefault);
+  if (variantID === "") return { id, params: [], maxMode: false };
+  const variant = entry.variants?.find((item) => variantID === undefined ? item.isDefault : variantKey(item) === variantID);
   if (variantID && !variant) return undefined;
   return { id, params: variant?.params ?? [], maxMode: variant?.isMaxMode === true };
 }
@@ -172,7 +173,7 @@ function mergeUsage(file = resultFile) {
   fs.writeFileSync(file, JSON.stringify({...result, ...fields}));
 }
 
-async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID = "") {
+async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
   let run, agent, activity;
   let canceled = false;
   const cancel = () => {

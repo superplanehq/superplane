@@ -33,7 +33,7 @@ type FactoryCursorRunLease struct {
 	ConnectionID      uuid.UUID
 	CredentialVersion []byte
 	Model             string
-	Variant           string `gorm:"-"` // Read from the immutable execution configuration.
+	Variant           *string `gorm:"-"` // Read from the immutable execution configuration. Empty selects no variant.
 	RunnerVersion     string
 	AdmittedRunnerID  *uuid.UUID
 	GrantExpiresAt    *time.Time
@@ -60,7 +60,7 @@ func ResolveCursorRunLease(tx *gorm.DB, organizationID uuid.UUID, execution *Can
 	if err != nil {
 		return nil, err
 	}
-	lease.Variant = configurationStringValue(execution.Configuration.Data(), "cursorVariant")
+	lease.Variant = cursorExecutionVariant(execution)
 	lease.Model, err = lease.validateChoice(tx, organizationID, requested)
 	if err != nil {
 		return nil, err
@@ -80,7 +80,10 @@ func (a *FactoryCursorRunLease) validateChoice(tx *gorm.DB, orgID uuid.UUID, req
 	if err != nil {
 		return "", err
 	}
-	choice, err := selection.Choice(requested, a.Variant)
+	if a.Variant == nil || *a.Variant == "" {
+		return selection.resolve(requested)
+	}
+	choice, err := selection.Choice(requested, *a.Variant)
 	return choice.Model, err
 }
 
@@ -139,7 +142,7 @@ func (a *FactoryCursorRunLease) RequireDelivery(tx *gorm.DB, t *RunnerTask, runn
 	if _, err := cursorExecutionLease(tx, t.OrganizationID, execution, a); err != nil {
 		return err
 	}
-	a.Variant = configurationStringValue(execution.Configuration.Data(), "cursorVariant")
+	a.Variant = cursorExecutionVariant(execution)
 	if a.AdmittedRunnerID == nil {
 		if _, err := a.validateChoice(tx, t.OrganizationID, a.Model); err != nil {
 			if errors.Is(err, ErrCursorCatalogRefreshRequired) || errors.Is(err, ErrCursorModelChoiceRequired) {
@@ -149,6 +152,13 @@ func (a *FactoryCursorRunLease) RequireDelivery(tx *gorm.DB, t *RunnerTask, runn
 		}
 	}
 	return fleet.RequireCursorSupport()
+}
+
+func cursorExecutionVariant(execution *CanvasNodeExecution) *string {
+	if variant, ok := execution.Configuration.Data()["cursorVariant"].(string); ok {
+		return &variant
+	}
+	return nil
 }
 
 func cursorExecutionLease(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution, expected *FactoryCursorRunLease) (*FactoryCursorRunLease, error) {
