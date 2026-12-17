@@ -2,10 +2,9 @@ import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeat
 import { usePermissions } from "@/contexts/usePermissions";
 import { useAccount } from "@/contexts/useAccount";
 import { FEATURE_FACTORIES } from "@/lib/experimentalFeatures";
+import { Navigate, useLocation, useParams } from "react-router";
 
-import { WorkspaceLoadingProvider } from "../layout/workspaceLoading";
-import { FactoryWorkspaceLayoutSwitch, LineBoardRouteSwitch } from "../mobile/MobileShellSwitch";
-import { OnboardingGate } from "./onboarding/OnboardingGate";
+import { factoryHomePath, WORK_ORDER_LINE_SEARCH_PARAM } from "../lib/factoryPagePaths";
 import { PublicFactoryBoardPage } from "./PublicFactoryBoardPage";
 
 export function FactoryLineAccessGate() {
@@ -29,6 +28,8 @@ function SignedInPublicBoard() {
 
 function MemberLineGate() {
   const { canAct, isLoading } = usePermissions();
+  const { organizationId = "", factoryKey = "", lineId = "" } = useParams();
+  const { search, hash, state } = useLocation();
 
   if (isLoading) {
     return <div className="flex h-screen items-center justify-center" data-testid="factory-line-access-loading" />;
@@ -38,15 +39,15 @@ function MemberLineGate() {
     return <SignedInPublicBoard />;
   }
 
+  const params = new URLSearchParams(search);
+  params.set(WORK_ORDER_LINE_SEARCH_PARAM, lineId);
   return (
-    <WorkspaceLoadingProvider>
-      <RequireExperimentalFeature featureId={FEATURE_FACTORIES}>
-        <FactoryWorkspaceLayoutSwitch>
-          <OnboardingGate>
-            <LineBoardRouteSwitch />
-          </OnboardingGate>
-        </FactoryWorkspaceLayoutSwitch>
-      </RequireExperimentalFeature>
-    </WorkspaceLoadingProvider>
+    <RequireExperimentalFeature featureId={FEATURE_FACTORIES}>
+      <Navigate
+        to={{ pathname: factoryHomePath(organizationId, factoryKey), search: params.toString(), hash }}
+        state={state}
+        replace
+      />
+    </RequireExperimentalFeature>
   );
 }

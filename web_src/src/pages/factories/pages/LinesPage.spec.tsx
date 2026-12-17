@@ -885,7 +885,8 @@ describe("LinesPage board", () => {
   it("keeps the current line when a card opens from a second line", async () => {
     useFactoryWorkOrders.mockReturnValue({ data: REVIEW_CANDIDATE_WORK_ORDERS });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
+    const board = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}?lineId=${REFUND_LINE_HOTFIX_ID}`;
+    renderLinesBoard(board);
 
     await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
 
@@ -897,9 +898,7 @@ describe("LinesPage board", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}`,
-    );
+    expect(screen.getByTestId("lines-test-location").textContent).toBe(board);
   });
 
   it("does not reopen the popup when Back is pressed after Close", async () => {

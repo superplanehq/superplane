@@ -20,8 +20,11 @@ export async function expectArchiveAfterBoardRefresh() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const response = { request: new Request("http://localhost/tasks"), response: new Response() };
   let archived = false;
-  const closeResponse = Promise.withResolvers<{ data: { order: apiClient.FactoriesWorkOrder } } & typeof response>();
-  const close = vi.spyOn(apiClient, "factoriesCloseWorkOrder").mockReturnValue(closeResponse.promise);
+  let resolveClose!: (value: { data: { order: apiClient.FactoriesWorkOrder } } & typeof response) => void;
+  const closeResponse = new Promise<Parameters<typeof resolveClose>[0]>((resolve) => {
+    resolveClose = resolve;
+  });
+  const close = vi.spyOn(apiClient, "factoriesCloseWorkOrder").mockReturnValue(closeResponse);
   const list = vi.spyOn(apiClient, "factoriesListWorkOrders").mockImplementation(async ({ query }) => ({
     ...response,
     data: { orders: !archived && query?.states?.includes("STATE_DRAFT") ? [order] : [] },
@@ -59,7 +62,7 @@ export async function expectArchiveAfterBoardRefresh() {
     describe.mockClear();
 
     await act(async () => {
-      closeResponse.resolve({
+      resolveClose({
         ...response,
         data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } },
       });
