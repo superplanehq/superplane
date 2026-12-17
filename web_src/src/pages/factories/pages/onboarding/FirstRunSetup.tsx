@@ -75,11 +75,7 @@ function firstNameOf(name: string | undefined): string | undefined {
 }
 
 function modelSourceOffered(model: OnboardingPageModel): boolean {
-  const hasChoice =
-    model.bringYourOwnKey ||
-    Boolean(model.subscription.cursor) ||
-    model.agentCredentialChoice === "cursor-subscription";
-  return hasChoice && model.hostedModelsAvailable;
+  return model.bringYourOwnKey && model.hostedModelsAvailable;
 }
 
 function signOut() {

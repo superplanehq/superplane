@@ -142,27 +142,14 @@ function cursorSubscription(ready: boolean) {
   };
 }
 
-it("waits for model access before offering Grok Build without BYOK", async () => {
+it("waits to check model access before it opens the agent step", async () => {
   Object.assign(access, { allowed: false, ready: false, isLoading: true });
-  verify.mockResolvedValue(false);
-  const finish = vi.fn(async () => {});
-  const goToScreen = vi.fn();
-  const { result, rerender } = renderHook(() =>
-    useOnboardingModelTransition(
-      {
-        saving: false,
-        finish,
-        saveAgent: async () => true,
-        subscription: access.ready ? cursorSubscription(false) : undefined,
-      },
-      { screen: "tickets", goToScreen },
-      "org",
-    ),
-  );
+  const { result, rerender, finish, goToScreen } = mount();
   await act(async () => result.current.afterTickets());
   expect(result.current.pending).toBe(true);
-  Object.assign(access, { ready: true, isLoading: false });
-  rerender();
+  expect(verify).not.toHaveBeenCalled();
+  Object.assign(access, { allowed: true, ready: true, isLoading: false });
+  rerender({ saving: false });
   await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("agent"));
   expect(finish).not.toHaveBeenCalled();
 });
