@@ -1,0 +1,329 @@
+package factories
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cursor"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
+)
+
+func connectCursorForTest(t *testing.T, db *gorm.DB, orgID, ownerID uuid.UUID, catalog ...cursor.Model) {
+	t.Helper()
+	login, started, err := models.BeginCursorLogin(db, orgID, ownerID, time.Now())
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, login.CompleteLogin(db, []byte("fixture"), time.Now().Add(time.Hour), time.Now()))
+	claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, ownerID)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, claim.FinishCatalogRefresh(db, catalog, nil))
+}
+
+func TestCursorRoundRobinRequiresAnEligibleWorkspaceMember(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	other := support.CreateUser(t, r, orgID)
+	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "allowed", Default: true})
+	connectCursorForTest(t, db, orgID, other.ID, cursor.Model{ID: "excluded", Default: true})
+	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
+	_, err = UpdateFactoryLLMModels(ctx, orgID.String(), &pb.UpdateFactoryLLMModelsRequest{
+		FactoryId: factory.ID.String(), Provider: models.UsageProviderCursor, FundingSource: models.UsageFundingSourceSubscription,
+		InheritParent: proto.Bool(false), AllowedModels: []string{"allowed"},
+	})
+	require.NoError(t, err)
+
+	req := &pb.UpdateFactoryOnboardingRequest{
+		Id: factory.ID.String(), CodexAssignmentMode: proto.String(models.FactoryCodexAssignmentModeRoundRobin),
+		CodexAssignmentMemberIds: []string{other.ID.String()},
+	}
+	_, err = UpdateFactoryOnboarding(ctx, onboardingDeps(r), orgID.String(), req)
+	require.ErrorIs(t, err, errInvalidArgument, "a connection with no permitted model cannot fund the rotation")
+	req.CodexAssignmentMemberIds = append(req.CodexAssignmentMemberIds, r.User.String())
+	response, err := UpdateFactoryOnboarding(ctx, onboardingDeps(r), orgID.String(), req)
+	require.NoError(t, err)
+	require.Equal(t, req.GetCodexAssignmentMode(), response.Factory.Onboarding.CodexAssignmentMode)
+	require.Equal(t, req.CodexAssignmentMemberIds, response.Factory.Onboarding.CodexAssignmentMemberIds)
+	assignee, err := factory.NextSubscriptionAssignee(db, false)
+	require.NoError(t, err)
+	require.Equal(t, r.User, assignee)
+}
+
+func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	owner := support.CreateUser(t, r, orgID)
+	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	original := *app.LiveVersionID
+	other, err := models.CreateFactory(db, orgID, support.RandomName("other"), "", "")
+	require.NoError(t, err)
+	otherApp := createLineAppWithRunner(t, r, other.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "mine", Default: true})
+	connectCursorForTest(t, db, orgID, owner.ID, cursor.Model{ID: "theirs", Default: true}, cursor.Model{ID: "chosen", Variants: []cursor.Variant{{Name: "High", Params: []cursor.Parameter{{ID: "thinking", Value: "high"}}}}})
+	preview, err := ListFactoryOwnerEligibility(ctx, orgID.String(), &pb.ListFactoryOwnerEligibilityRequest{
+		FactoryId: factory.ID.String(), ProspectiveSubscription: true, ProspectiveSubscriptionProvider: "cursor",
+	})
+	require.NoError(t, err)
+	require.Contains(t, preview.AffectedAutomations, app.Name)
+	change := func(ownerID uuid.UUID, source string) error {
+		_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), source, "", "", "", ownerID.String())
+		return err
+	}
+	require.Error(t, change(uuid.New(), "cursor-subscription"))
+	require.Equal(t, original, resetTestLiveVersion(t, app).ID)
+	require.NoError(t, change(owner.ID, "cursor-subscription"))
+	live := resetTestLiveVersion(t, app)
+	require.NotEqual(t, original, live.ID)
+	require.Equal(t, models.CursorRunnerComponent, findIntakeNode(live.Nodes, "agent").ComponentName())
+	require.NoError(t, change(owner.ID, "cursor-subscription"))
+	require.Equal(t, live.ID, resetTestLiveVersion(t, app).ID)
+	require.Equal(t, *otherApp.LiveVersionID, resetTestLiveVersion(t, otherApp).ID)
+	factory, err = models.FindFactory(db, orgID, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, "cursor", string(factory.SubscriptionProvider()))
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"}})
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Run Cursor", "", &r.User, []uuid.UUID{owner.ID}, nil)
+	require.NoError(t, err)
+	choices, err := ListFactoryLineRunnerModels(ctx, orgID.String(), &pb.ListFactoryLineRunnerModelsRequest{FactoryId: factory.ID.String(), LineName: line.Name, OrderId: order.ID.String()})
+	require.NoError(t, err)
+	require.Equal(t, []string{"chosen", "theirs"}, codexLineModelIDs(choices.Models))
+	require.Equal(t, "theirs", choices.EffectiveDefaultModelId)
+	req := &pb.DispatchWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String(), LineName: line.Name, Model: "mine"}
+	_, err = DispatchWorkOrder(ctx, orgID.String(), req)
+	require.Error(t, err)
+	req.Model = "chosen"
+	req.ThinkingLevel = "high"
+	_, err = DispatchWorkOrder(ctx, orgID.String(), req)
+	require.Error(t, err)
+	req.ThinkingLevel = ""
+	req.CursorVariant = "thinking=low"
+	_, err = DispatchWorkOrder(ctx, orgID.String(), req)
+	require.Error(t, err)
+	require.Len(t, choices.Models[0].CursorVariants, 1)
+	req.CursorVariant = choices.Models[0].CursorVariants[0].Id
+	req.ThinkingLevel = "default"
+	// A caller can start another member's assigned task after disconnecting.
+	// Only the persisted owner funds the run and supplies its model catalog.
+	caller, err := models.FindCursorConnection(db, orgID, r.User)
+	require.NoError(t, err)
+	require.NoError(t, caller.Disconnect(db, time.Now()))
+	response, err := DispatchWorkOrder(ctx, orgID.String(), req)
+	require.NoError(t, err)
+	require.Len(t, response.Order.LineDispatches, 1)
+	step := response.Order.LineDispatches[0].Steps[0]
+	require.Equal(t, "cursor", step.Provider)
+	require.Equal(t, []string{"chosen"}, step.RequestedModels)
+	require.Equal(t, []string{"High"}, step.RequestedCursorVariants)
+	require.Empty(t, response.Order.LineDispatches[0].StepExecutions[0].ExecutedModels)
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
+	require.NoError(t, change(uuid.Nil, "hosted"))
+	require.Error(t, change(owner.ID, "cursor-subscription"))
+	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
+	require.NoError(t, err)
+	require.Equal(t, []string{"chosen"}, history.Order.LineDispatches[0].Steps[0].RequestedModels)
+}
+
+func TestCursorModelsForCustomStage(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "composer"})
+	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
+	require.NoError(t, err)
+	line, err := factory.CreateLine(db, "QA", nil)
+	require.NoError(t, err)
+	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	require.NoError(t, app.SetColumnKey(db, stage.Key))
+	choices, err := ListFactoryLineRunnerModels(ctx, orgID.String(), &pb.ListFactoryLineRunnerModelsRequest{
+		FactoryId: factory.ID.String(), LineName: line.Name,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "composer", choices.EffectiveDefaultModelId)
+	require.Equal(t, []string{"composer"}, codexLineModelIDs(choices.Models))
+}
+
+func TestCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	chosen := cursor.Model{ID: "chosen", Variants: []cursor.Variant{{Name: "High", Params: []cursor.Parameter{{ID: "thinking", Value: "high"}}}}}
+	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "old", Default: true}, chosen)
+	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
+	require.NoError(t, err)
+	factory, err = models.FindFactory(db, orgID, factory.ID)
+	require.NoError(t, err)
+	limit := 1
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start", MaxParallelism: &limit}})
+	require.NoError(t, err)
+	start := func(name string, opts models.FactoryLineStartOptions) (*models.FactoryWorkOrder, *models.FactoryLineStepResult) {
+		order, err := factory.CreateWorkOrder(db, name, "", &r.User, []uuid.UUID{r.User}, nil)
+		require.NoError(t, err)
+		var results []*models.FactoryLineStepResult
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			if err := order.TransitionOnDispatch(tx, &r.User); err != nil {
+				return err
+			}
+			_, results, err = line.DispatchStageWithOptions(tx, order, 0, opts)
+			return err
+		}))
+		require.Len(t, results, 1)
+		return order, results[0]
+	}
+	_, active := start("Active", models.FactoryLineStartOptions{})
+	owners, err := factory.TasklessCreationAssignees(db, active.Run.ID)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{r.User}, owners)
+	queued, result := start("Queued", models.FactoryLineStartOptions{Model: "chosen", CursorVariant: "thinking=high"})
+	require.NotNil(t, result.QueueItem)
+	require.Nil(t, result.Execution)
+	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: queued.ID.String()})
+	require.NoError(t, err)
+	require.Equal(t, []string{"chosen"}, history.Order.LineDispatches[0].Steps[0].RequestedModels)
+	require.Empty(t, history.Order.LineDispatches[0].StepExecutions)
+	// The first attempt must remain visible if a retry replaces the queue item.
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, _, err := queued.RetryLineStep(tx, line, 0)
+		return err
+	}))
+	history, err = DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: queued.ID.String()})
+	require.NoError(t, err)
+	dispatch := history.Order.LineDispatches[0]
+	require.NotNil(t, dispatch.QueueItem)
+	require.Len(t, dispatch.StepExecutions, 1)
+	require.Equal(t, pb.WorkOrderExecution_RESULT_CANCELLED, dispatch.StepExecutions[0].Result)
+	require.Nil(t, dispatch.StepExecutions[0].Run)
+	require.Empty(t, dispatch.StepExecutions[0].ExecutedModels)
+
+	claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, r.User)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{{ID: "new", Default: true}, chosen}, nil))
+	require.NoError(t, active.Execution.MarkFinished(db, models.CanvasRunResultPassed))
+	var admitted []*models.FactoryLineStepResult
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		admitted, err = models.AdmitQueuedForStep(tx, line.ID, app.ID, result.QueueItem.StageKey)
+		return err
+	}))
+	require.Len(t, admitted, 1)
+	check := func(result *models.FactoryLineStepResult) {
+		require.NotNil(t, result.Run)
+		cfg := findIntakeNode(resetTestLiveVersion(t, app).Nodes, "agent").Configuration
+		built, err := contexts.NewNodeConfigurationBuilder(db, app.ID).WithRunID(result.Run.ID).WithNodeID("agent").Build(cfg)
+		require.NoError(t, err)
+		require.Equal(t, "chosen", built["model"])
+		require.Equal(t, "thinking=high", built["cursorVariant"])
+	}
+	check(admitted[0])
+	require.NoError(t, admitted[0].Execution.MarkFinished(db, models.CanvasRunResultFailed))
+	var retry *models.FactoryLineStepResult
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		retry, _, err = queued.RetryLineStep(tx, line, 0)
+		return err
+	}))
+	check(retry)
+}
+
+func TestCursorPlanningRetainsQueuedModelWhenDraftChanges(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "default", Default: true}, cursor.Model{
+		ID: "chosen", Variants: []cursor.Variant{{Name: "High", Default: true, Params: []cursor.Parameter{{ID: "thinking", Value: "high"}}}},
+	})
+	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	_, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
+	require.NoError(t, err)
+	factory, err = models.FindFactory(db, orgID, factory.ID)
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Plan a change", "", &r.User, []uuid.UUID{r.User}, nil)
+	require.NoError(t, err)
+	require.Error(t, order.SetRefinementModel(db, "removed"))
+	require.NoError(t, order.SetRefinementModel(db, "chosen"))
+	run, err := models.CreateCanvasRunInTransaction(db, app.ID, "start", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	_, err = factory.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{CanvasID: app.ID, CanvasRunID: run.ID, WorkOrderID: order.ID, Repository: "acme/app"})
+	require.NoError(t, err)
+	runs, _, _, err := models.ListFactoryStageRuns(db, models.FactoryStageRunFilters{FactoryID: factory.ID, AutomationID: app.ID.String(), Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	placement := runs[0].FactoryContext.Data()
+	require.Equal(t, models.CanvasColumnKeyBacklog, placement.StageKey)
+	require.Equal(t, app.Name, placement.AutomationName)
+	require.NotEmpty(t, placement.Trigger)
+	require.NoError(t, order.SetRefinementModel(db, "default"))
+	cfg := findIntakeNode(resetTestLiveVersion(t, app).Nodes, "agent").Configuration
+	built, err := contexts.NewNodeConfigurationBuilder(db, app.ID).WithRunID(run.ID).WithNodeID("agent").Build(cfg)
+	require.NoError(t, err)
+	require.Equal(t, "chosen", built["model"])
+	require.Equal(t, "thinking=high", built["cursorVariant"])
+	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, history.Order.RefinementRuns, 1)
+	require.Equal(t, []string{"chosen"}, history.Order.RefinementRuns[0].Request.RequestedModels)
+	require.Equal(t, []string{"High"}, history.Order.RefinementRuns[0].Request.RequestedCursorVariants)
+	require.Empty(t, history.Order.RefinementRuns[0].ExecutedModels)
+}
+
+func TestCursorOnboardingKeepsSelectedOwnerWhenSetupResumes(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	orgID := r.Organization.ID
+	support.AssignOpenSystemTrial(t, orgID)
+	support.SetHostedDefaultModel(t, "sonnet")
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("new"), "", "")
+	require.NoError(t, err)
+	owner := support.CreateUser(t, r, orgID)
+	appID, lineID := createOnboardingResources(t, r, factory)
+	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	req := readyOnboardingRequest(factory.ID.String(), createReadyOnboardingIntegration(t, orgID, "github"), "", appID, lineID)
+	harness := pb.FactoryOnboarding_AGENT_HARNESS_CURSOR
+	req.AgentHarness = &harness
+	req.CodexSubscription = proto.Bool(true)
+	req.DefaultOwnerId = proto.String(owner.ID.String())
+	_, err = UpdateFactoryOnboarding(ctx, onboardingDeps(r), orgID.String(), req)
+	require.ErrorIs(t, err, models.ErrCursorSubscriptionOwner)
+	connectCursorForTest(t, db, orgID, owner.ID, cursor.Model{ID: "composer", Default: true})
+	_, err = UpdateFactoryOnboarding(ctx, onboardingDeps(r), orgID.String(), req)
+	require.NoError(t, err)
+	replacement := support.CreateUser(t, r, orgID)
+	connectCursorForTest(t, db, orgID, replacement.ID, cursor.Model{ID: "composer", Default: true})
+	_, err = UpdateFactoryOnboarding(ctx, onboardingDeps(r), orgID.String(), &pb.UpdateFactoryOnboardingRequest{
+		Id: factory.ID.String(), DefaultOwnerId: proto.String(replacement.ID.String()),
+	})
+	require.NoError(t, err)
+	completed, err := UpdateFactoryOnboarding(ctx, onboardingDeps(r), orgID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String(), Complete: proto.Bool(true)})
+	require.NoError(t, err)
+	require.Equal(t, "cursor", completed.Factory.Onboarding.SubscriptionProvider)
+	require.Equal(t, replacement.ID.String(), completed.Factory.Onboarding.CodexDefaultOwnerId)
+	require.Equal(t, models.CursorRunnerComponent, findIntakeNode(resetTestLiveVersion(t, app).Nodes, "agent").ComponentName())
+}
