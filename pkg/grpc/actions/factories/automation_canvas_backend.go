@@ -255,6 +255,13 @@ func (b CanvasAutomationBackend) compile(
 	}
 	for i := range nodes {
 		node := &nodes[i]
+		if node.ComponentName() == "github.onPullRequest" && placement.Stage == models.CanvasColumnKeyVerify && customReviewProducer(source) {
+			metadata, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+			if metadata["startMode"] == models.FactoryCustomAutomationPRUpdatedMode {
+				metadata["reportsReviews"] = true
+				node.Configuration["actions"] = append(prFeedbackTriggerActions(models.ProviderGitHub), "ready_for_review")
+			}
+		}
 		if !isFactoryAgentHarness(node.ComponentName()) {
 			continue
 		}

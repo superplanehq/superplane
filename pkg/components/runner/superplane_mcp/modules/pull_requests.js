@@ -255,6 +255,18 @@ function linkedPullRequestTool(name, route, description, properties = {}, requir
 const expectedHead = { type: "string", description: "The expected current head commit SHA." };
 const githubTools = [
   linkedPullRequestTool("list_pull_request_review_candidates", "review-candidates", "List eligible human reviewers and the current head SHA."),
+  linkedPullRequestTool("report_pull_request_review", "review", "Reserve a pull request revision or submit its complete review.", {
+    expected_head_sha: expectedHead,
+    phase: { enum: ["begin", "complete"] },
+    findings: { type: "array", items: {
+      type: "object", additionalProperties: false,
+      properties: {
+        severity: { enum: ["high", "critical"] },
+        category: { enum: ["bug", "security", "performance"] },
+        path: { type: "string" }, line: { type: "integer", minimum: 0 }, body: { type: "string" },
+      }, required: ["severity", "category", "path", "line", "body"],
+    } },
+  }, ["expected_head_sha", "phase"]),
   linkedPullRequestTool("ensure_pull_request_reviewers", "reviewers", "Request reviews from eligible users who have no pending request or current-head approval.", {
     reviewers: {
       type: "array", minItems: 1, items: {
