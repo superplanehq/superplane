@@ -215,7 +215,7 @@ function resolveCursorModel(
     label: unresolved ?? cursor.label,
     display: unresolved ?? cursor.display + source,
     unresolved,
-    canReset: models.some((entry) => entry.id === defaultModel),
+    canReset: true,
     options: [],
   };
 }
