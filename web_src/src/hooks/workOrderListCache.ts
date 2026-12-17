@@ -4,6 +4,7 @@ import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import {
   factoryWorkOrdersPagePrefix,
   flattenWorkOrdersPages,
+  getWorkOrdersNextPageParam,
   workOrderMatchesPageQuery,
   workOrdersPageQueryFromKey,
   type WorkOrdersPage,
@@ -324,6 +325,62 @@ export function removeWorkOrderFromListCaches(
     if (pagedListLostNextCursor(current, next)) {
       void queryClient.invalidateQueries({ queryKey: query.queryKey });
     }
+  }
+}
+
+export function updateWorkOrderListsAfterArchive(
+  queryClient: QueryClient,
+  organizationId: string,
+  factoryId: string,
+  orderId: string,
+  archiveContext?: { order: FactoriesWorkOrder; unknownMembershipKeys: ReadonlyArray<readonly unknown[]> },
+): void {
+  const previousOrder = archiveContext?.order;
+  const pagesToRefresh = new Set([
+    ...(archiveContext?.unknownMembershipKeys ?? []),
+    ...(previousOrder
+      ? pageKeysWithUnknownWorkOrderMembership(queryClient, organizationId, factoryId, orderId, previousOrder)
+      : []),
+  ]);
+  const nextPageRequests = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) })
+    .flatMap((query) => {
+      if (query.state.fetchStatus === "idle") return [];
+      const data = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
+      const mayContainOrder =
+        !previousOrder ||
+        orderIsOnLoadedPages(data?.pages ?? [], orderId) ||
+        describedOrderBelongsOnPage(
+          previousOrder,
+          workOrdersPageStatesFromKey(query.queryKey),
+          workOrdersPageQueryFromKey(query.queryKey),
+        );
+      if (!mayContainOrder) return [];
+
+      // A pre-archive response can overwrite the cache patch or use a removed cursor.
+      const loadingNextPage = query.state.fetchMeta?.fetchMore?.direction === "forward";
+      void query.cancel({ revert: true });
+      if (loadingNextPage) return [query];
+      pagesToRefresh.add(query.queryKey);
+      return [];
+    });
+
+  removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, orderId);
+  for (const queryKey of pagesToRefresh) {
+    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+  }
+  for (const query of nextPageRequests) {
+    // Wait if the count needs a refresh or removal exhausted the cached cursor.
+    const ready = query.state.fetchStatus === "idle" ? Promise.resolve() : query.promise;
+    void ready
+      ?.then(() => {
+        const data = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
+        if (query.isActive() && getWorkOrdersNextPageParam(data?.pages.at(-1))) {
+          return query.fetch(undefined, { meta: { fetchMore: { direction: "forward" } }, cancelRefetch: false });
+        }
+      })
+      .catch(() => {});
   }
 }
 
