@@ -110,6 +110,10 @@ func handledRequestFields(r *http.Request, status int, duration time.Duration) l
 
 // Public links and invitations carry credentials in the path, not just the query.
 func requestLogPath(r *http.Request) string {
+	root, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if rest != "" && (strings.EqualFold(root, "invite") || strings.EqualFold(root, "invitations")) {
+		return "/" + root + "/[redacted]"
+	}
 	for _, prefix := range []string{
 		"/api/v1/invitations/", "/api/v1/invite-links/",
 		"/api/v1/public/badges/", "/api/v1/public/artifacts/",
