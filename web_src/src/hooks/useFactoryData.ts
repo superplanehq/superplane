@@ -56,6 +56,7 @@ import {
   BOARD_DONE_STATES,
   BOARD_OPEN_PAGE_SIZE,
   BOARD_OPEN_STATES,
+  describedOrderBelongsOnPage,
   factoryWorkOrdersPageKey,
   factoryWorkOrdersPagePrefix,
   flattenWorkOrdersPages,
@@ -72,7 +73,6 @@ import {
 import {
   applyWorkOrderToListCaches,
   cachedWorkOrderFromLists,
-  describedOrderBelongsOnPage,
   pageKeysWithUnknownWorkOrderMembership,
   reconcileWorkOrderPageFetch,
   updateWorkOrderListsAfterArchive,
@@ -351,6 +351,7 @@ export function useFactoryWorkOrdersPage(
   return {
     ...visible,
     isLoading: query.isLoading,
+    isFetching: query.isFetching,
     isPlaceholderData: query.isPlaceholderData,
     ...workOrderBoardPaging(query),
   };
@@ -361,7 +362,8 @@ function workOrderBoardPaging(query: UseInfiniteQueryResult<InfiniteData<WorkOrd
   return {
     hasNextPage: query.hasNextPage,
     canRetryFromStart,
-    fetchNextPage: canRetryFromStart ? () => query.refetch({ cancelRefetch: false }) : query.fetchNextPage,
+    fetchNextPage: () =>
+      canRetryFromStart ? query.refetch({ cancelRefetch: false }) : query.fetchNextPage({ cancelRefetch: false }),
     isFetchingNextPage: canRetryFromStart ? query.isFetching : query.isFetchingNextPage,
     isFetchNextPageError: canRetryFromStart ? query.isRefetchError : query.isFetchNextPageError,
   };
@@ -370,6 +372,7 @@ function workOrderBoardPaging(query: UseInfiniteQueryResult<InfiniteData<WorkOrd
 export type FactoryBoardColumnPage = {
   hasNextPage: boolean;
   canRetryFromStart?: boolean;
+  isFetching: boolean;
   isFetchingNextPage: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
@@ -389,6 +392,7 @@ function boardColumnPage(page: ReturnType<typeof useFactoryWorkOrdersPage>): Fac
   return {
     hasNextPage: page.hasNextPage,
     canRetryFromStart: page.canRetryFromStart,
+    isFetching: page.isFetching,
     isFetchingNextPage: page.isFetchingNextPage,
     isFetchNextPageError: page.isFetchNextPageError,
     fetchNextPage: () => {

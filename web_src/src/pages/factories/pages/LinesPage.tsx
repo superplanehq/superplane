@@ -1051,7 +1051,7 @@ export function LinesPage() {
               open: {
                 hasMore: !isPlaceholderData && openPage.hasNextPage,
                 canRetryFromStart: !isPlaceholderData && openPage.canRetryFromStart,
-                isLoading: openPage.isFetchingNextPage,
+                isLoading: openPage.isFetching,
                 onLoadMore: openPage.fetchNextPage,
               },
               done: {

@@ -108,4 +108,34 @@ describe("dispatch overlays", () => {
       }),
     ).toEqual({ orders: [], totalCount: 0 });
   });
+
+  it("hides a paginated Done count requested before a newer confirmed task entered Done", () => {
+    const client = new QueryClient();
+    const { moves, observe } = pendingDispatch(client);
+    const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_CLOSED"]);
+    const rows = [{ id: "other" }];
+    observe(confirmed);
+    const beforeClose = nextBoardCountVersion();
+    client.setQueryData(key, {
+      pages: [{ orders: rows, hasNextPage: true, totalCount: 20 }],
+      countVersion: beforeClose,
+    });
+    const queryHash = client.getQueryCache().find({ queryKey: key })!.queryHash;
+    const done = { ...confirmed, state: "STATE_CLOSED" as const, updatedAt: "2026-01-04T00:00:00Z" };
+    const column = (version: number, totalCount: number) =>
+      overlayBoardMoves(rows, moves(), (order) => order.state === "STATE_CLOSED", {
+        queryHash,
+        version,
+        totalCount,
+        hasMore: true,
+      });
+
+    expect(column(beforeClose, 20)).toEqual({ orders: rows, totalCount: 20 });
+    observe(done);
+    expect(column(beforeClose, 20)).toEqual({ orders: [done, ...rows], totalCount: null });
+    const afterClose = nextBoardCountVersion();
+    const edited = { ...done, title: "Edited task", updatedAt: "2026-01-05T00:00:00Z" };
+    observe(edited);
+    expect(column(afterClose, 21)).toEqual({ orders: [edited, ...rows], totalCount: 21 });
+  });
 });

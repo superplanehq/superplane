@@ -42,6 +42,33 @@ describe("board pagination reconciliation", () => {
     factoriesListWorkOrders.mockReset();
   });
 
+  it("does not cancel an archive refresh to fetch a page with the old cursor", async () => {
+    const before = page([{ id: "archived" }], true);
+    const after = page([{ id: "remaining" }], true);
+    const refreshing = deferredPage();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(before)
+      .mockReturnValueOnce(refreshing.promise)
+      .mockResolvedValue(page([]));
+    const { client, result } = mountBoard();
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    act(() => updateWorkOrderListsAfterArchive(client, "org", "factory", "unloaded"));
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      const next = result.current.fetchNextPage();
+      refreshing.resolve(after);
+      await next;
+    });
+
+    expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(result.current.orders).toEqual(after.data.orders));
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    expect(factoriesListWorkOrders.mock.calls[2]?.[0].query.beforeId).toBe("remaining");
+  });
+
   it.each(["repair", "superseded", "busy"])("bounds a superseded count repair: %s", async (scenario) => {
     const first = { id: "first" };
     const initial = { data: { orders: [first, { id: "second" }, { id: "third" }], hasNextPage: true, totalCount: 5 } };

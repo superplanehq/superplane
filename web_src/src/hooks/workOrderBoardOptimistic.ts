@@ -1,5 +1,10 @@
 import type { FactoriesWorkOrderSummary } from "@/api-client";
-import { factoryWorkOrdersPagePrefix } from "@/pages/factories/lib/workOrderListPagination";
+import {
+  describedOrderBelongsOnPage,
+  factoryWorkOrdersPagePrefix,
+  workOrdersPageQueryFromKey,
+  workOrdersPageStatesFromKey,
+} from "@/pages/factories/lib/workOrderListPagination";
 import { skipToken, useQuery, type QueryClient } from "@tanstack/react-query";
 import { nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
 import { isNewerTimestamp } from "./workOrderListSummary";
@@ -11,6 +16,7 @@ export type OptimisticBoardMove = Move & {
   latest?: FactoriesWorkOrderSummary;
   confirmed?: FactoriesWorkOrderSummary;
   confirmedAtVersion?: number;
+  membershipVersions?: Map<string, number>;
 };
 
 function movesKey(organizationId: string, factoryId: string) {
@@ -76,7 +82,21 @@ export function observeOptimisticBoardMoves(
     const current = snapshots.get(move.order.id);
     if (!current) return move;
     if (move.confirmed) {
-      return isNewerTimestamp(current.updatedAt, move.confirmed.updatedAt) ? { ...move, confirmed: current } : move;
+      if (!isNewerTimestamp(current.updatedAt, move.confirmed.updatedAt)) return move;
+      const membershipVersions = new Map(move.membershipVersions);
+      for (const { queryKey, queryHash } of client.getQueryCache().findAll({
+        queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
+      })) {
+        const states = workOrdersPageStatesFromKey(queryKey);
+        const filters = workOrdersPageQueryFromKey(queryKey);
+        if (
+          describedOrderBelongsOnPage(current, states, filters) !==
+          describedOrderBelongsOnPage(move.confirmed, states, filters)
+        ) {
+          membershipVersions.set(queryHash, nextBoardCountVersion());
+        }
+      }
+      return { ...move, confirmed: current, membershipVersions };
     }
     const latest = move.latest ?? move.previous;
     if (isNewerTimestamp(latest.updatedAt, current.updatedAt)) return move;
@@ -121,13 +141,9 @@ export function overlayBoardMoves(
     if (typeof totalCount === "number" && countBasis) {
       if (i >= 0 || !hasUnloadedRows) {
         totalCount += Number(included) - Number(i >= 0);
-      } else if (included !== belongs(move.previous)) {
-        if (move.countVersions.get(countBasis.queryHash) === countBasis.version) {
-          totalCount += included ? 1 : -1;
-        } else if (move.confirmedAtVersion === undefined || countBasis.version <= move.confirmedAtVersion) {
-          // A request sent before confirmation can count either side of the move.
-          totalCount = null;
-        }
+      } else {
+        const delta = Number(included) - Number(belongs(move.previous));
+        totalCount = unloadedBoardTotal(move, countBasis, totalCount, delta);
       }
     }
     if (i < 0) {
@@ -138,6 +154,20 @@ export function overlayBoardMoves(
     }
   }
   return { orders: rows, totalCount: typeof totalCount === "number" ? Math.max(0, totalCount) : totalCount };
+}
+
+function unloadedBoardTotal(
+  move: OptimisticBoardMove,
+  { queryHash, version }: { queryHash: string; version: number },
+  total: number,
+  delta: number,
+) {
+  if (move.countVersions.get(queryHash) === version) return total + delta;
+  const membershipVersion = move.membershipVersions?.get(queryHash);
+  // A request sent before a membership change can count either side of it.
+  if (membershipVersion !== undefined && version <= membershipVersion) return null;
+  if (delta && (move.confirmedAtVersion === undefined || version <= move.confirmedAtVersion)) return null;
+  return total;
 }
 
 function pendingBoardOrder(move: OptimisticBoardMove, row?: FactoriesWorkOrderSummary) {

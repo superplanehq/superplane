@@ -171,6 +171,24 @@ export function workOrdersPageQueryFromKey(queryKey: readonly unknown[]): WorkOr
   });
 }
 
+export function workOrdersPageStatesFromKey(queryKey: readonly unknown[]): FactoriesWorkOrderState[] {
+  const joined = queryKey[4];
+  return typeof joined === "string" && joined ? (joined.split(",") as FactoriesWorkOrderState[]) : [];
+}
+
+export function describedOrderBelongsOnPage(
+  order: FactoriesWorkOrderSummary,
+  states: readonly FactoriesWorkOrderState[],
+  query: WorkOrdersPageQuery,
+): boolean {
+  return (
+    order.state !== undefined &&
+    states.includes(order.state) &&
+    (query.results.length === 0 || (order.result !== undefined && query.results.includes(order.result))) &&
+    workOrderMatchesPageQuery(order, query)
+  );
+}
+
 export function workOrderMatchesUser(
   order: Pick<FactoriesWorkOrderSummary, "assignees" | "createdBy">,
   userId: string,

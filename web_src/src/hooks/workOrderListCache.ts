@@ -14,14 +14,15 @@ import {
 import { observeOptimisticBoardMoves, removeOptimisticBoardMove } from "./workOrderBoardOptimistic";
 
 import {
+  describedOrderBelongsOnPage,
   factoryWorkOrdersPagePrefix,
   flattenWorkOrdersPages,
   getWorkOrdersNextPageParam,
   needsBoardStart,
   shiftPagesTotalCount,
   trimEmptyBoardTail,
-  workOrderMatchesPageQuery,
   workOrdersPageQueryFromKey,
+  workOrdersPageStatesFromKey,
   type WorkOrdersPage,
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
@@ -46,25 +47,6 @@ export function patchCachedWorkOrderList(
   return orders.map((order) => (order.id === orderId ? patchedWorkOrder(order, described) : order));
 }
 
-function pageIncludesState(states: readonly string[], state: FactoriesWorkOrderState | undefined): boolean {
-  return Boolean(state && states.includes(state));
-}
-
-function pageIncludesResults(results: readonly string[], result: FactoriesWorkOrder["result"]): boolean {
-  if (results.length === 0) {
-    return true;
-  }
-  return Boolean(result && results.includes(result));
-}
-
-export function workOrdersPageStatesFromKey(queryKey: readonly unknown[]): FactoriesWorkOrderState[] {
-  const joined = queryKey[4];
-  if (typeof joined !== "string" || joined.length === 0) {
-    return [];
-  }
-  return joined.split(",") as FactoriesWorkOrderState[];
-}
-
 function orderIsOnLoadedPages(pages: readonly WorkOrdersPage[] | undefined, orderId: string): boolean {
   return pages?.some((page) => pageContainsWorkOrder(page, orderId)) ?? false;
 }
@@ -74,18 +56,6 @@ function loadedWorkOrderPagesAreComplete(pages: readonly WorkOrdersPage[]): bool
   if (!last || last.hasNextPage) return false;
   const total = pages[0]?.totalCount;
   return total === undefined || total <= flattenWorkOrdersPages(pages).length;
-}
-
-export function describedOrderBelongsOnPage(
-  described: FactoriesWorkOrder,
-  states: readonly FactoriesWorkOrderState[],
-  query: WorkOrdersPageQuery,
-): boolean {
-  return (
-    pageIncludesState(states, described.state) &&
-    pageIncludesResults(query.results, described.result) &&
-    workOrderMatchesPageQuery(described, query)
-  );
 }
 
 export function patchCachedWorkOrderPages(
