@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
+import { client } from "@/api-client/client.gen";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { load } from "js-yaml";
@@ -8,8 +9,28 @@ import { AutomationModalProviders } from "./AutomationModalTestProviders";
 import { CustomAutomationSetupModal } from "./CustomAutomationSetupModal";
 import { hooks, resetModalHooks, savedAutomation, savedYaml } from "./customAutomationModalTestSupport";
 
-beforeEach(resetModalHooks);
-afterEach(() => vi.restoreAllMocks());
+const originalConfig = client.getConfig();
+const listRepositories = vi.fn();
+
+beforeEach(() => {
+  resetModalHooks();
+  listRepositories.mockReset();
+  listRepositories.mockImplementation(() => Response.json({ resources: [] }));
+  client.setConfig({
+    baseUrl: "http://localhost",
+    fetch: async (input) => {
+      const url = new URL(new Request(input).url);
+      if (url.pathname.endsWith("/agent-resources") && url.searchParams.get("kind") === "KIND_CONTEXT_REPO") {
+        return listRepositories();
+      }
+      throw new Error(`Unexpected API request: ${url.pathname}`);
+    },
+  });
+});
+afterEach(() => {
+  client.setConfig({ ...originalConfig, fetch: originalConfig.fetch });
+  vi.restoreAllMocks();
+});
 
 function mountAutomation(columnKey: CustomAutomationColumn = "verify", vcsProvider?: string, appRepository?: string) {
   const onClose = vi.fn();
@@ -24,10 +45,6 @@ function mountAutomation(columnKey: CustomAutomationColumn = "verify", vcsProvid
 }
 
 const membershipLabel = "Only authors with repository access";
-const contextRepositories = vi.fn();
-vi.mock("@/hooks/useFactoryAgentResources", () => ({
-  useFactoryAgentResources: () => ({ data: contextRepositories(), isLoading: false }),
-}));
 
 it("saves a subset, shows an unavailable repository, and clears the selection in all mode", async () => {
   let current = {
@@ -38,12 +55,16 @@ it("saves a subset, shows an unavailable repository, and clears the selection in
       "pull_request_opened\n    config: {include_drafts: true, only_org_members: true}",
     ),
   };
-  contextRepositories.mockReturnValue([
-    { repository: "acme/imports", enabled: true, access: "write" },
-    { repository: "acme/docs", enabled: true, access: "read" },
-    { repository: "acme/disabled", enabled: false, access: "write" },
-    { repository: "acme/bitbucket", enabled: true, access: "write", vcsProvider: "bitbucket" },
-  ]);
+  listRepositories.mockImplementationOnce(() =>
+    Response.json({
+      resources: [
+        { repository: "acme/imports", enabled: true, access: "write" },
+        { repository: "acme/docs", enabled: true, access: "read" },
+        { repository: "acme/disabled", enabled: false, access: "write" },
+        { repository: "acme/bitbucket", enabled: true, access: "write", vcsProvider: "bitbucket" },
+      ],
+    }),
+  );
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
     if (init?.method === "PUT")
       current = { ...current, ...JSON.parse(String(init.body)), revision: current.revision + 1 };
@@ -54,8 +75,9 @@ it("saves a subset, shows an unavailable repository, and clears the selection in
   await user.click(await screen.findByRole("combobox", { name: "Repositories" }));
   await user.click(screen.getByRole("option", { name: "Selected repositories" }));
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  const imports = await screen.findByRole("checkbox", { name: "acme/imports" });
   expect(screen.queryByRole("checkbox", { name: /acme\/(docs|disabled|bitbucket)/ })).not.toBeInTheDocument();
-  await user.click(screen.getByRole("checkbox", { name: "acme/imports" }));
+  await user.click(imports);
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(initial.onClose).toHaveBeenCalledTimes(1));
   expect(load(current.yaml)).toMatchObject({
@@ -63,7 +85,6 @@ it("saves a subset, shows an unavailable repository, and clears the selection in
   });
   initial.unmount();
 
-  contextRepositories.mockReturnValue([]);
   const reopened = mountAutomation("verify", "github", "acme/app");
   expect(await screen.findByRole("checkbox", { name: "acme/imports (Unavailable)" })).toBeChecked();
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
@@ -73,6 +94,30 @@ it("saves a subset, shows an unavailable repository, and clears the selection in
   await waitFor(() => expect(reopened.onClose).toHaveBeenCalledTimes(1));
   const definition = load(current.yaml) as { triggers: Array<{ config: unknown }> };
   expect(definition.triggers[0]?.config).toEqual({ include_drafts: true, only_org_members: true });
+});
+
+it("preserves saved repositories when a failed lookup succeeds on retry", async () => {
+  const yaml = savedYaml.replace(
+    "task_enters_stage",
+    "pull_request_opened\n    config: {repositories: [acme/imports]}",
+  );
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ ...savedAutomation, stage: "verify", yaml }),
+  );
+  listRepositories
+    .mockImplementationOnce(() => Response.json({ message: "Unavailable" }, { status: 503 }))
+    .mockImplementationOnce(() =>
+      Response.json({ resources: [{ repository: "acme/imports", enabled: true, access: "write" }] }),
+    );
+  mountAutomation("verify", "github", "acme/app");
+  const retry = await screen.findByRole("button", { name: "Retry repository lookup" });
+  expect(screen.getByRole("checkbox", { name: "acme/imports" })).toBeChecked();
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+  await userEvent.setup().click(retry);
+
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+  expect(screen.getByRole("checkbox", { name: "acme/imports" })).toBeChecked();
 });
 
 it.each([

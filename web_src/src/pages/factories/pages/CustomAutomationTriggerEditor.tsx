@@ -42,8 +42,8 @@ type TriggerEditorProps = {
   name: string;
   icon: string;
   triggers: CustomAutomationTrigger[];
-  repositories: string[];
-  repositoriesLoading: boolean;
+  repositories: string[] | undefined;
+  repositoryMessage: string;
   onTriggersChange: (triggers: CustomAutomationTrigger[]) => void;
   draft: PlanningReviewDraft;
   organizationId: string;
@@ -61,7 +61,7 @@ export function TriggerEditor({
   icon,
   triggers,
   repositories,
-  repositoriesLoading,
+  repositoryMessage,
   onTriggersChange,
   draft,
   organizationId,
@@ -120,7 +120,7 @@ export function TriggerEditor({
             onScheduleChange={(schedule) => updateTrigger(trigger.id, { ...trigger, schedule })}
             onWebhookChange={(webhookId) => updateTrigger(trigger.id, { ...trigger, webhookId })}
             repositories={repositories}
-            repositoriesLoading={repositoriesLoading}
+            repositoryMessage={repositoryMessage}
             onPROpenedChange={(patch) => updateTrigger(trigger.id, { ...trigger, ...patch })}
             onContextsChange={(runContext) => updateTrigger(trigger.id, { ...trigger, runContext })}
             organizationId={organizationId}
@@ -202,7 +202,7 @@ function TriggerCard({
   onScheduleChange,
   onWebhookChange,
   repositories,
-  repositoriesLoading,
+  repositoryMessage,
   onPROpenedChange,
   onContextsChange,
   organizationId,
@@ -217,8 +217,8 @@ function TriggerCard({
   onRemove: () => void;
   onScheduleChange: (schedule: CustomAutomationTrigger["schedule"]) => void;
   onWebhookChange: (webhookId: string) => void;
-  repositories: string[];
-  repositoriesLoading: boolean;
+  repositories: string[] | undefined;
+  repositoryMessage: string;
   onPROpenedChange: (patch: Partial<CustomAutomationTrigger>) => void;
   onContextsChange: (contexts: CustomAutomationRunContext[]) => void;
   organizationId: string;
@@ -271,7 +271,7 @@ function TriggerCard({
         <CustomAutomationPROpenedFields
           trigger={trigger}
           repositories={repositories}
-          repositoriesLoading={repositoriesLoading}
+          repositoryMessage={repositoryMessage}
           onChange={onPROpenedChange}
         />
       ) : null}

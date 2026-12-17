@@ -20,9 +20,9 @@ export function prOpenedRepositoryChoices(
   return [...names.values()];
 }
 
-export function prOpenedRepositoryError(selected: string[] | undefined, available: string[], loading: boolean) {
+export function prOpenedRepositoryError(selected: string[] | undefined, available: string[] | undefined) {
   if (!selected) return "";
-  if (loading) return "Loading workspace repositories…";
+  if (!available) return "Loading workspace repositories…";
   if (!selected.length) return "Select at least one workspace repository.";
   const eligible = new Set(available.map(canonicalRepository));
   if (selected.some((name) => !eligible.has(canonicalRepository(name)))) {

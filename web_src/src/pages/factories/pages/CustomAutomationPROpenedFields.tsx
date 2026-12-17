@@ -7,18 +7,18 @@ import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigu
 import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import type { CustomAutomationTrigger } from "../lib/customAutomation";
 
-import { canonicalRepository, prOpenedRepositoryError } from "../lib/prOpenedRepositories";
+import { canonicalRepository } from "../lib/prOpenedRepositories";
 
 export function CustomAutomationPROpenedFields({
   trigger,
   onChange,
   repositories,
-  repositoriesLoading,
+  repositoryMessage,
 }: {
   trigger: CustomAutomationTrigger;
   onChange: (patch: Partial<CustomAutomationTrigger>) => void;
-  repositories: string[];
-  repositoriesLoading: boolean;
+  repositories: string[] | undefined;
+  repositoryMessage: string;
 }) {
   const includeDraftsId = useId();
   const onlyOrgMembersId = useId();
@@ -27,10 +27,12 @@ export function CustomAutomationPROpenedFields({
   const provider = useOptionalFactoriesLayout()?.factory?.onboarding?.vcsProvider;
   const unsupported = Boolean(provider && provider !== "github");
   const selected = trigger.repositories;
-  const eligible = new Set(repositories.map(canonicalRepository));
-  const choices = [...repositories, ...(selected ?? []).filter((name) => !eligible.has(canonicalRepository(name)))];
+  const eligible = new Set(repositories?.map(canonicalRepository));
+  const choices = [
+    ...(repositories ?? []),
+    ...(selected ?? []).filter((name) => !eligible.has(canonicalRepository(name))),
+  ];
   const checked = new Set((selected ?? []).map(canonicalRepository));
-  const repositoryError = prOpenedRepositoryError(selected, repositories, repositoriesLoading);
 
   return (
     <FactoryConfigurationReadOnlyFields className="flex flex-col gap-3 border-t border-border px-4 py-4">
@@ -64,6 +66,7 @@ export function CustomAutomationPROpenedFields({
                     <Checkbox
                       id={id}
                       checked={checked.has(key)}
+                      disabled={repositories === undefined}
                       onChange={(event) =>
                         onChange({
                           repositories: event.target.checked
@@ -73,14 +76,14 @@ export function CustomAutomationPROpenedFields({
                       }
                     />
                     {name}
-                    {!repositoriesLoading && !eligible.has(key) ? " (Unavailable)" : ""}
+                    {repositories && !eligible.has(key) ? " (Unavailable)" : ""}
                   </Label>
                 );
               })}
             </div>
-            {repositoryError && (
+            {repositoryMessage && (
               <p className="text-sm text-muted-foreground" role="status">
-                {repositoryError}
+                {repositoryMessage}
               </p>
             )}
           </>
