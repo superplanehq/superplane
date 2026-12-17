@@ -47,6 +47,7 @@ export type WorkOrdersPage = {
   orders: FactoriesWorkOrderSummary[];
   hasNextPage: boolean;
   totalCount?: number;
+  emptyPageCursor?: WorkOrdersPageCursor;
 };
 
 export function uniqueWorkOrdersById<T extends { id?: string }>(orders: T[]): T[] {
@@ -76,10 +77,7 @@ export function getWorkOrdersNextPageParam(lastPage: WorkOrdersPage | undefined)
     return undefined;
   }
   const last = lastPage.orders.at(-1);
-  if (!last?.id) {
-    return undefined;
-  }
-  return { beforeId: last.id };
+  return last?.id ? { beforeId: last.id } : lastPage.emptyPageCursor;
 }
 
 export function workOrdersPageFromResponse(response: FactoriesListWorkOrdersResponse | undefined): WorkOrdersPage {
