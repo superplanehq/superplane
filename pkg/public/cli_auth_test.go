@@ -500,7 +500,7 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	poll, browser = start(body)
 	require.Equal(t, 400, cliAuthRequest(server, "POST", browser, cookie, "", []byte(`{"repository":"other/repo"}`)).Code)
 	require.Equal(t, 200, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
-	require.Contains(t, cliAuthRequest(server, "GET", poll, "", token, nil).Body.String(), "pending")
+	require.Contains(t, pollSetup(server, poll, token).Body.String(), "pending")
 	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{Provider: models.ProviderGitHub, InstallationID: 303, AccountLogin: "acme"}))
 	require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, 303, []models.VCSProviderRepository{{RepositoryID: 404, FullName: "acme/api", DefaultBranch: "main"}}))
 	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(account.ID, models.ProviderGitHub, "606", "contributor", "", "")))
@@ -512,7 +512,7 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	require.Equal(t, "pending", pending.Status)
 	require.True(t, pending.ModelSources.GetBrowserSetupRequired())
 	require.NotEmpty(t, pending.ModelSources.Connectable)
-	require.Contains(t, cliAuthRequest(server, "GET", poll, "", token, nil).Body.String(), "pending")
+	require.Contains(t, pollSetup(server, poll, token).Body.String(), "pending")
 	key := models.NewIntegration(uuid.New(), org.ID, "openai", "agent", nil)
 	key.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(key).Error)
@@ -520,7 +520,7 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 		rec := cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}"))
 		require.Equal(t, 200, rec.Code, rec.Body.String())
 		var ready cliauth.Onboarding
-		require.NoError(t, json.Unmarshal(cliAuthRequest(server, "GET", poll, "", token, nil).Body.Bytes(), &ready))
+		require.NoError(t, json.Unmarshal(pollSetup(server, poll, token).Body.Bytes(), &ready))
 		require.Equal(t, "ready", ready.Status)
 		require.Equal(t, "acme/api", ready.Repository)
 		require.Equal(t, org.ID.String(), ready.OrganizationID)
@@ -536,10 +536,19 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	require.Empty(t, factories)
 	require.NoError(t, db.Model(&models.CLIWorkspaceOnboarding{}).Where("account_id = ?", account.ID).Update("expires_at", time.Now().Add(-time.Minute)).Error)
 	require.Equal(t, 410, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
-	require.Contains(t, cliAuthRequest(server, "GET", poll, "", token, nil).Body.String(), "expired")
+	require.Contains(t, pollSetup(server, poll, token).Body.String(), "expired")
 	_, browser = start(body)
 	require.Equal(t, 204, cliAuthRequest(server, "DELETE", cliauth.SessionPath, "", token, nil).Code)
 	require.Equal(t, 401, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
+}
+
+// pollSetup issues a status poll with the in-memory throttle cleared, so tests
+// can poll back to back.
+func pollSetup(server *Server, path, token string) *httptest.ResponseRecorder {
+	cliOnboardingPolls.mu.Lock()
+	cliOnboardingPolls.entries = map[string]*cliPollEntry{}
+	cliOnboardingPolls.mu.Unlock()
+	return cliAuthRequest(server, "GET", path, "", token, nil)
 }
 
 func TestCLIWorkspaceSetupKeepsBitbucketRepositoryAcrossHandoff(t *testing.T) {
