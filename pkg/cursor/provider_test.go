@@ -58,7 +58,7 @@ func TestCursorProviderReportsOnlyActionableFailures(t *testing.T) {
 		p := Provider{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("private provider message"))}, nil
 		})}
-		_, data, err := p.Selection(t.Context(), "fixture", "native", "")
+		_, data, err := p.Selection(t.Context(), "fixture", "native", nil)
 		require.ErrorIs(t, err, want)
 		require.Empty(t, data)
 	}
@@ -69,18 +69,18 @@ func TestSubscriptionCatalogReturnsOnlyTheSelectedNativeVariantFamily(t *testing
 		require.Equal(t, "https://api.cursor.com/v1/models", r.URL.String())
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"id":"other","variants":[{"params":[{"id":"level","value":"fast"}]}]},{"id":"allowed","variants":[{"params":[{"id":"fast","value":"false"}]},{"isDefault":true,"isMaxMode":true,"params":[{"id":"fast","value":"true"}]}]}]}`))}, nil
 	})}
-	model, data, err := p.Selection(t.Context(), "fixture", "allowed", "")
+	model, data, err := p.Selection(t.Context(), "fixture", "allowed", nil)
 	require.NoError(t, err)
 	require.Equal(t, Selection{ID: "allowed", MaxMode: true, Params: []Parameter{{ID: "fast", Value: "true"}}}, model)
 	require.NotContains(t, string(data), "other")
-	model, _, err = p.Selection(t.Context(), "fixture", "allowed", "fast=false")
+	model, _, err = p.Selection(t.Context(), "fixture", "allowed", new("fast=false"))
 	require.NoError(t, err)
 	require.Equal(t, Selection{ID: "allowed", Params: []Parameter{{ID: "fast", Value: "false"}}}, model)
-	_, _, err = p.Selection(t.Context(), "fixture", "allowed", "fast=true")
+	_, _, err = p.Selection(t.Context(), "fixture", "allowed", new("fast=true"))
 	require.Error(t, err)
-	_, _, err = p.Selection(t.Context(), "fixture", "missing", "")
+	_, _, err = p.Selection(t.Context(), "fixture", "missing", nil)
 	require.ErrorIs(t, err, ErrSelectionUnavailable)
-	model, _, err = p.Selection(t.Context(), "fixture", "other", "")
+	model, _, err = p.Selection(t.Context(), "fixture", "other", nil)
 	require.NoError(t, err)
 	require.Equal(t, Selection{ID: "other"}, model)
 }

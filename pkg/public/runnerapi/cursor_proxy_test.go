@@ -51,7 +51,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 					return nil, r.Context().Err()
 				}
 			}
-			response.Body = io.NopCloser(strings.NewReader(`{"items":[{"id":"other"},{"id":"native-model"}]}`))
+			response.Body = io.NopCloser(strings.NewReader(`{"items":[{"id":"other"},{"id":"native-model","variants":[{"isDefault":true,"isMaxMode":true,"params":[{"id":"thinking","value":"high"}]}]}]}`))
 		case cursor.Stream:
 			b, _ := io.ReadAll(r.Body)
 			upstream, err := cursor.ParseStream(b)
@@ -93,6 +93,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	catalog := send(server, cursor.Catalog, grant, nil)
 	require.Equal(t, 200, catalog.Code)
 	require.NotContains(t, catalog.Body.String(), "other")
+	require.NotContains(t, catalog.Body.String(), "variants")
 	require.NotContains(t, catalog.Body.String(), jwt)
 	done := make(chan struct{})
 	go func() { defer close(done); send(server, cursor.Stream, grant, cursor.StreamBody(id)) }()
