@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/blob"
+	"github.com/superplanehq/superplane/pkg/core"
 )
 
 func TestEffectiveWorkingDirectoryPrefersStepThenNode(t *testing.T) {
@@ -380,6 +381,18 @@ func TestBuildAgentTaskFetchesSignedAttachments(t *testing.T) {
 	assert.Contains(t, promptFile, "sp_file=1")
 	assert.NotContains(t, promptFile, "get_artifact")
 	assert.Equal(t, "Implement", commands[3].Name)
+}
+
+func TestMintDispatchForRunSuppliesEmptyAttachmentMetadata(t *testing.T) {
+	t.Parallel()
+
+	prompt := "Review the changes."
+	steps := []AgentStep{{Name: "Review", Type: AgentStepPrompt, Prompt: &prompt}}
+	dispatch, err := MintDispatchForRun(core.ExecutionContext{}, 60, steps)
+
+	require.NoError(t, err)
+	// Nil would let the task builder infer attachments from prompt text.
+	assert.Equal(t, []TaskAttachment{}, dispatch.Attachments)
 }
 
 func TestResolveTaskAttachmentsUsesSuppliedMetadata(t *testing.T) {
