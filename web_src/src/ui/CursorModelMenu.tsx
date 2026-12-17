@@ -223,7 +223,7 @@ function CursorModelList({ picker, layout, onChange }: CursorMenuProps) {
                   onSelect={(event) => {
                     if (layout === "submenu") event.preventDefault();
                     if (picker.id === value && !picker.variant.unavailable) {
-                      if (layout === "field") onChange(picker.request);
+                      onChange(picker.request);
                       return;
                     }
                     onChange({ model: value });
