@@ -647,6 +647,8 @@ message CursorConnection {
   string login_url = 3;
   google.protobuf.Timestamp attempt_expires_at = 4;
   google.protobuf.Timestamp credential_expires_at = 5;
+  // The last saved reading for this account, if its billing period is still active.
+  DescribeCursorUsageResponse usage = 6;
 }
 
 message DescribeCursorConnectionRequest {}
@@ -670,10 +672,11 @@ message DescribeCursorUsageRequest {}
 
 // Personal plan usage from Cursor and guidance for this member's latest run.
 message DescribeCursorUsageResponse {
-  // Cursor reports the overall plan separately from individual model or spend limits.
-  // Both fields are absent when there is no current account reading.
+  // The overall percentage and model allowances share a billing period.
   optional double plan_used_percent = 1;
   google.protobuf.Timestamp plan_period_end = 2;
   // Only the latest run in this organization can supply recovery guidance.
   string last_failure_reason = 3;
+  optional double grok_models_used_percent = 4;
+  optional double other_models_used_percent = 5;
 }

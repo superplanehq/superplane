@@ -1,3 +1,5 @@
+import type { MeDescribeCursorUsageResponse } from "@/api-client";
+
 const FIVE_HOUR_MINUTES = 300;
 const WEEKLY_MINUTES = 10080;
 
@@ -50,4 +52,19 @@ export function subscriptionUsageVisible(
   connectionReady: boolean,
 ): boolean {
   return query.isSuccess && !query.isError && connectionReady;
+}
+
+export function cursorUsageRows(usage: MeDescribeCursorUsageResponse) {
+  const { planPeriodEnd: resetsAt, grokModelsUsedPercent, otherModelsUsedPercent, planUsedPercent } = usage;
+  if (!resetsAt) return [];
+
+  const modelRows = [
+    { key: "grok", label: "Grok Models", usedPercent: grokModelsUsedPercent },
+    { key: "other", label: "Other Models", usedPercent: otherModelsUsedPercent },
+  ].flatMap(({ usedPercent, ...row }) => (usedPercent == null ? [] : [{ ...row, usedPercent, resetsAt }]));
+  if (modelRows.length) return modelRows;
+
+  // Older snapshots and some plans only have an overall reading.
+  if (planUsedPercent == null) return [];
+  return [{ key: "plan", label: "Grok Build plan", usedPercent: planUsedPercent, resetsAt }];
 }
