@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -35,8 +36,9 @@ func TestDiscoverDestination(t *testing.T) {
 	conn := f.put(connectionInput(true))
 	conn.Status = models.SSOStatusActive
 	org := f.r.Organization
-	other, err := models.CreateOrganization("Other organization", "")
+	other, err := models.CreateOrganization("CLI", "")
 	require.NoError(t, err)
+	require.Equal(t, "cli", other.Slug)
 	f.setOwnerEmail("member@example.com")
 	_, err = models.CreateAccount("Nonmember", "nonmember@example.com")
 	require.NoError(t, err)
@@ -66,8 +68,9 @@ func TestDiscoverDestination(t *testing.T) {
 				{"matching ID with member", "member@example.com", "/" + org.ID.String(), true},
 				{"matching ID with nonmember", "nonmember@example.com", "/" + org.ID.String(), true},
 				{"matching ID with no account", "unknown@example.com", "/" + org.ID.String(), true},
-				{"different slug", "member@example.com", "/" + other.Slug + "/settings", false},
+				{"different organization named CLI", "member@example.com", "/cli/settings", false},
 				{"different ID", "unknown@example.com", "/" + other.ID.String(), false},
+				{"CLI authorization", "member@example.com", "/cli/authorize/" + uuid.NewString() + "?source=cli", true},
 				{"unknown organization", "unknown@example.com", "/unknown-organization/settings", true},
 				{"reserved route", "unknown@example.com", "/login/sso/" + org.Slug, true},
 				{"external destination", "member@example.com", "//example.com/" + org.Slug, false},

@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/superplanehq/superplane/ee/sso/core"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/logging"
@@ -156,8 +157,11 @@ func discoveryOrganizationRef(destination string) (string, bool) {
 		// Invite links do not participate in discovery, even if the token is valid.
 		return "", false
 	}
-	// Exclude the CLI page and auth endpoints as well as reserved slugs.
-	if ref == "cli" || ref == "auth" || !validOrganizationPathSegment(ref) {
+	requestID, cliAuthorization := strings.CutPrefix(strings.ToLower(strings.TrimRight(parsed.Path, "/")), cliauth.AuthorizePath)
+	if cliAuthorization && requestID != "" && !strings.Contains(requestID, "/") {
+		return "", true
+	}
+	if ref == "auth" || !validOrganizationPathSegment(ref) {
 		return "", true
 	}
 	return ref, true
