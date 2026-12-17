@@ -42,6 +42,8 @@ type TriggerEditorProps = {
   name: string;
   icon: string;
   triggers: CustomAutomationTrigger[];
+  repositories: string[];
+  repositoriesLoading: boolean;
   onTriggersChange: (triggers: CustomAutomationTrigger[]) => void;
   draft: PlanningReviewDraft;
   organizationId: string;
@@ -58,6 +60,8 @@ export function TriggerEditor({
   name,
   icon,
   triggers,
+  repositories,
+  repositoriesLoading,
   onTriggersChange,
   draft,
   organizationId,
@@ -115,8 +119,9 @@ export function TriggerEditor({
             }}
             onScheduleChange={(schedule) => updateTrigger(trigger.id, { ...trigger, schedule })}
             onWebhookChange={(webhookId) => updateTrigger(trigger.id, { ...trigger, webhookId })}
-            onIncludeDraftsChange={(includeDrafts) => updateTrigger(trigger.id, { ...trigger, includeDrafts })}
-            onOnlyOrgMembersChange={(onlyOrgMembers) => updateTrigger(trigger.id, { ...trigger, onlyOrgMembers })}
+            repositories={repositories}
+            repositoriesLoading={repositoriesLoading}
+            onPROpenedChange={(patch) => updateTrigger(trigger.id, { ...trigger, ...patch })}
             onContextsChange={(runContext) => updateTrigger(trigger.id, { ...trigger, runContext })}
             organizationId={organizationId}
             factoryId={factoryId}
@@ -196,8 +201,9 @@ function TriggerCard({
   onRemove,
   onScheduleChange,
   onWebhookChange,
-  onIncludeDraftsChange,
-  onOnlyOrgMembersChange,
+  repositories,
+  repositoriesLoading,
+  onPROpenedChange,
   onContextsChange,
   organizationId,
   factoryId,
@@ -211,8 +217,9 @@ function TriggerCard({
   onRemove: () => void;
   onScheduleChange: (schedule: CustomAutomationTrigger["schedule"]) => void;
   onWebhookChange: (webhookId: string) => void;
-  onIncludeDraftsChange: (includeDrafts: boolean) => void;
-  onOnlyOrgMembersChange: (onlyOrgMembers: boolean) => void;
+  repositories: string[];
+  repositoriesLoading: boolean;
+  onPROpenedChange: (patch: Partial<CustomAutomationTrigger>) => void;
   onContextsChange: (contexts: CustomAutomationRunContext[]) => void;
   organizationId: string;
   factoryId: string;
@@ -263,8 +270,9 @@ function TriggerCard({
       {trigger.mode === "pr_opened" ? (
         <CustomAutomationPROpenedFields
           trigger={trigger}
-          onIncludeDraftsChange={onIncludeDraftsChange}
-          onOnlyOrgMembersChange={onOnlyOrgMembersChange}
+          repositories={repositories}
+          repositoriesLoading={repositoriesLoading}
+          onChange={onPROpenedChange}
         />
       ) : null}
       {configurable && expanded ? (

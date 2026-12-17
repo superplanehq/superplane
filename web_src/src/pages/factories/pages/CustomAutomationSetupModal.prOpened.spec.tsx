@@ -11,11 +11,11 @@ import { hooks, resetModalHooks, savedAutomation, savedYaml } from "./customAuto
 beforeEach(resetModalHooks);
 afterEach(() => vi.restoreAllMocks());
 
-function mountAutomation(columnKey: CustomAutomationColumn = "verify", vcsProvider?: string) {
+function mountAutomation(columnKey: CustomAutomationColumn = "verify", vcsProvider?: string, appRepository?: string) {
   const onClose = vi.fn();
   const view = render(
     <MemoryRouter initialEntries={["/org/workspaces/sp?customAutomation=custom-1"]}>
-      <AutomationModalProviders vcsProvider={vcsProvider}>
+      <AutomationModalProviders vcsProvider={vcsProvider} appRepository={appRepository}>
         <CustomAutomationSetupModal automationId="custom-1" columnKey={columnKey} yamlEnabled onClose={onClose} />
       </AutomationModalProviders>
     </MemoryRouter>,
@@ -24,6 +24,56 @@ function mountAutomation(columnKey: CustomAutomationColumn = "verify", vcsProvid
 }
 
 const membershipLabel = "Only authors with repository access";
+const contextRepositories = vi.fn();
+vi.mock("@/hooks/useFactoryAgentResources", () => ({
+  useFactoryAgentResources: () => ({ data: contextRepositories(), isLoading: false }),
+}));
+
+it("saves a subset, shows an unavailable repository, and clears the selection in all mode", async () => {
+  let current = {
+    ...savedAutomation,
+    stage: "verify",
+    yaml: savedYaml.replace(
+      "task_enters_stage",
+      "pull_request_opened\n    config: {include_drafts: true, only_org_members: true}",
+    ),
+  };
+  contextRepositories.mockReturnValue([
+    { repository: "acme/imports", enabled: true, access: "write" },
+    { repository: "acme/docs", enabled: true, access: "read" },
+    { repository: "acme/disabled", enabled: false, access: "write" },
+    { repository: "acme/bitbucket", enabled: true, access: "write", vcsProvider: "bitbucket" },
+  ]);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    if (init?.method === "PUT")
+      current = { ...current, ...JSON.parse(String(init.body)), revision: current.revision + 1 };
+    return Response.json(current);
+  });
+  const user = userEvent.setup();
+  const initial = mountAutomation("verify", "github", "acme/app");
+  await user.click(await screen.findByRole("combobox", { name: "Repositories" }));
+  await user.click(screen.getByRole("option", { name: "Selected repositories" }));
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(screen.queryByRole("checkbox", { name: /acme\/(docs|disabled|bitbucket)/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("checkbox", { name: "acme/imports" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(initial.onClose).toHaveBeenCalledTimes(1));
+  expect(load(current.yaml)).toMatchObject({
+    triggers: [{ uses: "pull_request_opened", config: { repositories: ["acme/imports"] } }],
+  });
+  initial.unmount();
+
+  contextRepositories.mockReturnValue([]);
+  const reopened = mountAutomation("verify", "github", "acme/app");
+  expect(await screen.findByRole("checkbox", { name: "acme/imports (Unavailable)" })).toBeChecked();
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await user.click(screen.getByRole("combobox", { name: "Repositories" }));
+  await user.click(screen.getByRole("option", { name: "All workspace repositories" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(reopened.onClose).toHaveBeenCalledTimes(1));
+  const definition = load(current.yaml) as { triggers: Array<{ config: unknown }> };
+  expect(definition.triggers[0]?.config).toEqual({ include_drafts: true, only_org_members: true });
+});
 
 it.each([
   ["backlog", true],

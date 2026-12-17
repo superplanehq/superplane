@@ -188,10 +188,23 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
 function parsePullRequestOpenedConfig(value: unknown, path: string) {
   if (value === undefined) return undefined;
   const keys = ["include_drafts", "only_org_members"];
-  const config = mapping(value, `${path}.config`, keys);
+  const config = mapping(value, `${path}.config`, [...keys, "repositories"]);
   for (const key of keys) {
     if (config[key] !== undefined && typeof config[key] !== "boolean")
       problem(`${path}.config.${key}`, "Use true or false.");
+  }
+  if (config.repositories !== undefined) {
+    const field = `${path}.config.repositories`;
+    const seen = new Set<string>();
+    nonemptyList(config.repositories, field).forEach((repository, index) => {
+      const entry = `${field}[${index}]`;
+      if (typeof repository !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+        problem(entry, "Enter a full repository name, such as acme/app.");
+      }
+      const canonical = repository.toLowerCase();
+      if (seen.has(canonical)) problem(entry, "Select each repository once.");
+      seen.add(canonical);
+    });
   }
   return config as PROpenedConfig;
 }
@@ -456,7 +469,11 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
         : customAutomationSchedule(),
     ...(trigger.uses === "webhook" ? { webhookId: trigger.config.webhook_id } : {}),
     ...(trigger.uses === "pull_request_opened"
-      ? { includeDrafts: trigger.config?.include_drafts, onlyOrgMembers: trigger.config?.only_org_members }
+      ? {
+          includeDrafts: trigger.config?.include_drafts,
+          onlyOrgMembers: trigger.config?.only_org_members,
+          repositories: trigger.config?.repositories,
+        }
       : {}),
   };
 }
