@@ -68,7 +68,11 @@ import {
   type WorkOrdersPageCursor,
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
-import { applyWorkOrderToListCaches, cachedWorkOrderFromLists } from "./workOrderListCache";
+import {
+  applyWorkOrderToListCaches,
+  cachedWorkOrderFromLists,
+  removeWorkOrderFromListCaches,
+} from "./workOrderListCache";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
 import {
@@ -407,11 +411,12 @@ function invalidateWorkOrderLists(
 export function useWorkOrder(organizationId: string, factoryId: string, orderId: string) {
   return useQuery({
     queryKey: workOrderDetailKey(organizationId, factoryId, orderId),
-    queryFn: async (): Promise<FactoriesWorkOrder> => {
+    queryFn: async ({ signal }): Promise<FactoriesWorkOrder | null> => {
       const response = await factoriesDescribeWorkOrder(
         withOrganizationHeader({
           organizationId,
           path: { factoryId, orderId },
+          signal,
         }),
       );
       if (!response.data?.order) {
@@ -419,7 +424,8 @@ export function useWorkOrder(organizationId: string, factoryId: string, orderId:
       }
       return response.data.order;
     },
-    enabled: Boolean(organizationId && factoryId && orderId),
+    enabled: (query) => Boolean(organizationId && factoryId && orderId) && query.state.data !== null,
+    select: (order) => order ?? undefined,
     staleTime: 0,
   });
 }
@@ -979,7 +985,24 @@ export function useCloseWorkOrder(organizationId: string, factoryId: string) {
       }
       return response.data.order;
     },
-    onSuccess: (_data, variables) => {
+    onSuccess: (order, variables) => {
+      if (variables.result === "RESULT_ARCHIVED") {
+        // Remember that both detail addresses are unavailable while the popup leaves its route.
+        for (const id of new Set([variables.orderId, order.id, order.number])) {
+          if (!id) continue;
+          const queryKey = workOrderDetailKey(organizationId, factoryId, id);
+          void queryClient.cancelQueries({ queryKey });
+          queryClient.setQueryData(queryKey, null);
+        }
+        removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, order.id ?? variables.orderId);
+        void queryClient.invalidateQueries({ queryKey: workOrdersKey(organizationId, factoryId), exact: true });
+        void queryClient.invalidateQueries({
+          queryKey: factoryQueryKeys.historicalWorkOrders(organizationId, factoryId),
+          exact: true,
+        });
+        void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
+        return;
+      }
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
       void queryClient.invalidateQueries({
         queryKey: workOrderDetailKey(organizationId, factoryId, variables.orderId),

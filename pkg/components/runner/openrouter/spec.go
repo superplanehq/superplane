@@ -108,6 +108,7 @@ func BuildBrokerTask(spec RunOpenRouterSpec, usage string, setups []runner.Integ
 	return buildOpenRouterTask(spec, usage, setups, nil, nil, false)
 }
 
+// BuildDispatchedBrokerTask accepts a non-nil attachment list from dispatch, even when empty.
 func BuildDispatchedBrokerTask(spec RunOpenRouterSpec, usage string, setups []runner.IntegrationSetup, dispatched []runner.AgentStep, attachments []runner.TaskAttachment, inspectImages bool) OpenRouterTask {
 	return buildOpenRouterTask(spec, usage, setups, dispatched, attachments, inspectImages)
 }

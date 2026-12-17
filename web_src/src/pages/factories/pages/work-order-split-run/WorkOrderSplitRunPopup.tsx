@@ -91,6 +91,8 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
 
   const sourceOnly = popupSourceOnly(fixture.footer.kind, factoryQuery.isPending, refinementEnabled);
   const unified = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
+  const dismissCurrentPopup = useCurrentPopupDismiss(orderId, onClose);
+  const footerActions = useSplitRunFooterActions(organizationId, factoryId, orderId);
   return (
     <PopupShell
       testId="work-order-split-run"
@@ -111,6 +113,8 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
       ) : (
         <AnalysisWorkOrderPopup
           {...props}
+          onArchived={props.onArchived ?? dismissCurrentPopup}
+          footerActions={footerActions}
           titlePrefix={titlePrefix}
           popupData={popupData}
           planningFailure={planningFailure}
@@ -153,6 +157,8 @@ function AnalysisWorkOrderPopup({
   lineId,
   fixture,
   onClose,
+  onArchived,
+  footerActions,
   onDispatch,
   isDispatching = false,
   canDispatch = false,
@@ -166,15 +172,14 @@ function AnalysisWorkOrderPopup({
   fullPage,
   toggleFullPage,
 }: WorkOrderSplitRunPopupProps & {
+  footerActions: ReturnType<typeof useSplitRunFooterActions>;
   popupData: ReturnType<typeof useSplitRunPopupData>;
   titlePrefix?: string;
   planningFailure?: string;
   fullPage: boolean;
   toggleFullPage: () => void;
 }) {
-  const footerActions = useSplitRunFooterActions(organizationId, factoryId, orderId);
-  const dismissCurrentPopup = useCurrentPopupDismiss(orderId, onClose);
-  const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, dismissCurrentPopup);
+  const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, onArchived);
   const edits = useAnalysisPopupEdits({ organizationId, factoryId, orderId, canUpdate, fixture, popupData });
   const { selection, onChange } = useDraftStartSelection(`${factoryId}:${orderId}:${lineId ?? fixture.lineName}`);
   const { model: draftModel, thinkingLevel: draftThinking } = selection;
