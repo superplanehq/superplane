@@ -1,5 +1,5 @@
 -- Install this before the data backfill so old workers can keep writing usage.
-CREATE FUNCTION public.snapshot_cursor_usage_funding_member() RETURNS trigger
+CREATE OR REPLACE FUNCTION public.snapshot_cursor_usage_funding_member() RETURNS trigger
     LANGUAGE plpgsql
 AS $$
 BEGIN
@@ -14,7 +14,7 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER snapshot_cursor_usage_funding_member
+CREATE OR REPLACE TRIGGER snapshot_cursor_usage_funding_member
 BEFORE INSERT ON public.workspace_usage_events
 FOR EACH ROW
 WHEN (NEW.funding_member_id IS NULL AND (NEW.provider = 'cursor' OR NEW.usage_kind = 'compute'))

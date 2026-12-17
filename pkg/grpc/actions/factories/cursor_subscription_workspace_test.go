@@ -14,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -248,6 +249,13 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 	require.Equal(t, pb.WorkOrderExecution_RESULT_CANCELLED, dispatch.StepExecutions[0].Result)
 	require.Nil(t, dispatch.StepExecutions[0].Run)
 	require.Empty(t, dispatch.StepExecutions[0].ExecutedModels)
+	// A node added while queued must be recorded on the same dispatch when it
+	// first runs. The existing node keeps its originally captured variant.
+	live := resetTestLiveVersion(t, app)
+	added := *findIntakeNode(live.Nodes, "agent")
+	added.ID = "second-agent"
+	live.Nodes = append(live.Nodes, added)
+	require.NoError(t, db.Model(live).UpdateColumn("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
 
 	claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, r.User)
 	require.NoError(t, err)
@@ -270,6 +278,22 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 		require.Equal(t, variant, built["cursorVariant"])
 	}
 	check(admitted[0])
+	if variant == "" {
+		history, err = DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: queued.ID.String()})
+		require.NoError(t, err)
+		choices := history.Order.LineDispatches[0].Steps[0].RequestedCursorChoices
+		require.Len(t, choices, 2)
+		require.Equal(t, "agent", choices[0].NodeId)
+		require.Empty(t, choices[0].VariantId)
+		require.Equal(t, "second-agent", choices[1].NodeId)
+		require.Equal(t, "chosen", choices[1].Model)
+		require.Equal(t, "thinking=high", choices[1].VariantId)
+		claim, started, err = models.ClaimCursorCatalogRefresh(db, orgID, r.User)
+		require.NoError(t, err)
+		require.True(t, started)
+		chosen.Variants[0].Default = false
+		require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{chosen}, nil))
+	}
 	require.NoError(t, admitted[0].Execution.MarkFinished(db, models.CanvasRunResultFailed))
 	var retry *models.FactoryLineStepResult
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
@@ -277,6 +301,9 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 		return err
 	}))
 	check(retry)
+	built, err := contexts.NewNodeConfigurationBuilder(db, app.ID).WithRunID(retry.Run.ID).WithNodeID(added.ID).Build(added.Configuration)
+	require.NoError(t, err)
+	require.Equal(t, "thinking=high", built["cursorVariant"])
 }
 
 func TestCursorPlanningRetainsQueuedModelWhenDraftChanges(t *testing.T) {

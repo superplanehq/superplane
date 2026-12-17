@@ -67,7 +67,7 @@ func TestCursorProviderReportsOnlyActionableFailures(t *testing.T) {
 func TestSubscriptionCatalogReturnsOnlyTheSelectedNativeVariantFamily(t *testing.T) {
 	p := Provider{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, "https://api.cursor.com/v1/models", r.URL.String())
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"id":"other","variants":[{"params":[{"id":"level","value":"fast"}]}]},{"id":"allowed","variants":[{"params":[{"id":"fast","value":"false"}]},{"isDefault":true,"isMaxMode":true,"params":[{"id":"fast","value":"true"}]}]}]}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":[{"id":"other","variants":[{"params":[{"id":"level","value":"fast"}]}]},{"id":"legacy","parameters":[{"id":"level","values":[{"value":"fast"},{"value":"slow"}]}]},{"id":"allowed","variants":[{"params":[{"id":"fast","value":"false"}]},{"isDefault":true,"isMaxMode":true,"params":[{"id":"fast","value":"true"}]}]}]}`))}, nil
 	})}
 	model, data, err := p.Selection(t.Context(), "fixture", "allowed", nil)
 	require.NoError(t, err)
@@ -80,9 +80,15 @@ func TestSubscriptionCatalogReturnsOnlyTheSelectedNativeVariantFamily(t *testing
 	require.Error(t, err)
 	_, _, err = p.Selection(t.Context(), "fixture", "missing", nil)
 	require.ErrorIs(t, err, ErrSelectionUnavailable)
-	model, _, err = p.Selection(t.Context(), "fixture", "other", nil)
-	require.NoError(t, err)
-	require.Equal(t, Selection{ID: "other"}, model)
+	for _, id := range []string{"other", "legacy"} {
+		model, _, err = p.Selection(t.Context(), "fixture", id, nil)
+		require.NoError(t, err)
+		require.Equal(t, Selection{ID: id, Params: []Parameter{{ID: "level", Value: "fast"}}}, model)
+		model, data, err = p.Selection(t.Context(), "fixture", id, new(""))
+		require.NoError(t, err)
+		require.Equal(t, Selection{ID: id}, model)
+		require.JSONEq(t, fmt.Sprintf(`{"items":[{"id":%q}]}`, id), string(data))
+	}
 }
 
 func TestSubscriptionProviderRejectsRedirects(t *testing.T) {

@@ -507,6 +507,7 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 		node.Component = agent.component
 		node.Configuration["credentials"] = map[string]any{"source": runner.CredentialsSourceSubscription}
 		delete(node.Configuration, "model")
+		delete(node.Configuration, "cursorVariant")
 		if agent.component == models.CursorRunnerComponent {
 			delete(node.Configuration, runner.ThinkingLevelKey)
 			delete(node.Configuration, "hostedProvider")
@@ -866,7 +867,10 @@ func deriveFactoryAgent(nodes []models.Node) *factoryTemplateAgent {
 			}
 		}
 		if name == models.CursorRunnerComponent {
-			return &factoryTemplateAgent{component: name, credentialSource: runner.CredentialsSourceSubscription, model: configString(node.Configuration, "model")}
+			return &factoryTemplateAgent{
+				component: name, credentialSource: runner.CredentialsSourceSubscription,
+				model: configString(node.Configuration, "model"), cursorVariant: configString(node.Configuration, "cursorVariant"),
+			}
 		}
 		if !isWorkspaceAgentComponent(name) {
 			continue

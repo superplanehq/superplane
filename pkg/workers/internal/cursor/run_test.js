@@ -18,7 +18,9 @@ const scenario = process.argv[3];
 const planning = scenario === "planning" || scenario === "rewind";
 const task = scenario === "task";
 const noDefault = scenario === "no-default" || scenario === "parameters-only";
-const expected = noDefault || scenario === "saved-empty" ? { id: "native-model", params: [], maxMode: false } : scenario === "variant" ? custom : standard;
+const expected = scenario === "saved-empty" ? { id: "native-model", params: [], maxMode: false }
+  : scenario === "parameters-only" ? { id: "native-model", params: [{id: "effort", value: "high"}], maxMode: false }
+  : scenario === "variant" || noDefault ? custom : standard;
 if (planning) {
   process.env.SUPERPLANE_BASE_URL = "http://localhost";
   global.fetch = async (url, options) => {

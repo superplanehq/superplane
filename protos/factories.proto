@@ -2709,6 +2709,15 @@ message WorkOrderExecutionStep {
   string provider = 6;
   repeated string requested_models = 7;
   repeated string requested_cursor_variants = 8;
+  // Per-node selections, including selections with no variant.
+  repeated CursorModelRequest requested_cursor_choices = 9;
+
+  message CursorModelRequest {
+    string node_id = 1;
+    string model = 2;
+    string variant_id = 3;
+    string variant_name = 4;
+  }
 }
 
 message DescribeWorkOrderRequest {

@@ -162,6 +162,9 @@ func listSelectableCursorModels(ctx context.Context, db *gorm.DB, orgID uuid.UUI
 	if err != nil {
 		return nil, selectableModelReadError(err)
 	}
+	if selection.Status == models.CursorCatalogRefreshRequired && selection.OwnerID != callerID {
+		selection.Status = models.CursorCatalogOwnerRefreshRequired
+	}
 	serialized, err := serializeSelectableLLMModels(selection.Models)
 	if err != nil {
 		return nil, selectableModelReadError(err)
