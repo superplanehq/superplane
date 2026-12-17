@@ -57,6 +57,9 @@ func pollTask(ctx core.ActionHookContext, finishedEventType string) error {
 	}
 
 	if task.IsTerminal() {
+		if err := saveCursorResult(ctx.Metadata, task, finishedEventType); err != nil {
+			return err
+		}
 		err := processTaskStatus(ctx.ExecutionState, task, finishedEventType, organizationID, ctx.Logger, ctx.Usage, ctx.Configuration)
 		revokeOpenRouterChildKeyOrReschedule(ctx)
 		return err
@@ -241,6 +244,9 @@ func recordTerminalTaskUsage(ctx core.ExecutionContext, taskID, finishedEventTyp
 	}
 	if !task.IsTerminal() {
 		return scheduleTaskPollAfterCancel(ctx, taskID)
+	}
+	if err := saveCursorResult(ctx.Metadata, task, finishedEventType); err != nil {
+		return err
 	}
 	return processTaskStatus(
 		ctx.ExecutionState,
