@@ -159,6 +159,7 @@ func matchesBacklogIdentity(nodes []Node, requiredNodeIDs map[string]bool) bool 
 
 	analysisComponents := map[string]bool{
 		SuperPlaneRunnerComponent: true,
+		CursorRunnerComponent:     true,
 		"runnerClaudeCode":        true,
 		"runnerCodex":             true,
 		"runnerOpenRouter":        true,
