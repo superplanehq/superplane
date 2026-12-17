@@ -248,14 +248,10 @@ export function applyWorkOrderToListCaches(
   for (const query of queryClient.getQueryCache().findAll({
     queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
   })) {
-    queryClient.setQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey, (data) =>
-      patchCachedWorkOrderPages(
-        data,
-        orderId,
-        described,
-        workOrdersPageStatesFromKey(query.queryKey),
-        workOrdersPageQueryFromKey(query.queryKey),
-      ),
+  const pending = activeBoardFetch(query);
+    if (pending && !pending.ids.has(orderId)) pending.updates.set(orderId, described);
+    queryClient.setQueryData<BoardPages>(query.queryKey, (data) =>
+      replayBoardUpdates(query, data, [[orderId, described]]),
     );
   }
 }
@@ -317,6 +313,9 @@ export function removeWorkOrderFromListCaches(
   for (const query of queryClient.getQueryCache().findAll({
     queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
   })) {
+    const pending = activeBoardFetch(query);
+    pending?.ids.add(orderId);
+    pending?.updates.delete(orderId);
     const current = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
     if (!current || !current.pages.some((page) => pageContainsWorkOrder(page, orderId))) {
       continue;
@@ -334,6 +333,8 @@ export function removeWorkOrderFromListCaches(
       void query.cancel({ silent: true });
       query.setState({ fetchStatus: "idle" });
     }
+    // A manual success clears TanStack's pre-fetch rollback snapshot while
+    // keeping the fetch active. Leaving the board must not restore this task.
     queryClient.setQueryData(query.queryKey, next);
     if (pagedListLostNextCursor(current, next)) {
       void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
@@ -364,14 +365,25 @@ type FetchBoardPage = (
   signal: AbortSignal,
   limit?: number,
 ) => Promise<WorkOrdersPage>;
-type BoardFetchState = { signal: AbortSignal; ids: Set<string>; fetched?: BoardPages; pageCount: number };
+type BoardFetchState = {
+  signal: AbortSignal;
+  ids: Set<string>;
+  updates: Map<string, FactoriesWorkOrder>;
+  fetched?: BoardPages;
+  pageCount: number;
+};
 const archivesDuringFetch = new WeakMap<Query, BoardFetchState>();
+
+function activeBoardFetch(query: Query) {
+  const pending = archivesDuringFetch.get(query);
+  if (query.state.fetchStatus !== "idle" && pending && !pending.signal.aborted) return pending;
+}
 
 function archiveFetchState(query: Query, signal: AbortSignal) {
   const previous = archivesDuringFetch.get(query);
   if (previous?.signal === signal) return previous;
   const data = query.state.data as BoardPages | undefined;
-  const pending: BoardFetchState = { signal, ids: new Set(), pageCount: data?.pages.length ?? 0 };
+  const pending: BoardFetchState = { signal, ids: new Set(), updates: new Map(), pageCount: data?.pages.length ?? 0 };
   archivesDuringFetch.set(query, pending);
   return pending;
 }
@@ -434,7 +446,20 @@ export async function reconcileWorkOrderPageFetch<T>(
     data = { ...data, pages: data.pages.map((page) => ({ ...page, totalCount: count })) };
   }
   pending.fetched = undefined;
-  return data as T;
+  return replayBoardUpdates(query, data, pending.updates) as T;
+}
+
+function replayBoardUpdates(
+  query: Query,
+  data: BoardPages | undefined,
+  updates: Iterable<[string, FactoriesWorkOrder]>,
+) {
+  const states = workOrdersPageStatesFromKey(query.queryKey);
+  const filters = workOrdersPageQueryFromKey(query.queryKey);
+  for (const [id, order] of updates) {
+    data = patchCachedWorkOrderPages(data, id, order, states, filters) as BoardPages | undefined;
+  }
+  return data;
 }
 
 async function refreshArchivedPageCount(
@@ -462,11 +487,7 @@ export function updateWorkOrderListsAfterArchive(
   for (const query of queryClient.getQueryCache().findAll({
     queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
   })) {
-    const pending = archivesDuringFetch.get(query);
-    if (query.state.fetchStatus !== "idle" && pending && !pending.signal.aborted) {
-      pending.ids.add(orderId);
-      pagesToRefresh.delete(query.queryKey);
-    }
+    if (activeBoardFetch(query)) pagesToRefresh.delete(query.queryKey);
   }
 
   removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, orderId);

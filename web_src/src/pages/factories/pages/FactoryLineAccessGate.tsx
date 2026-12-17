@@ -50,8 +50,8 @@ function MemberLineGate() {
 function MemberLineRedirect() {
   const { organizationId = "", factoryKey, lineId = "" } = useParams();
   const { search, hash, state } = useLocation();
-  const { data: factories = [], isFetching, isLoading, isError, refetch } = useFactories(organizationId);
-  const resolution = resolveFactoryByKey(factories, factoryKey, isLoading || isFetching);
+  const { data: factories = [], isFetching, isLoading, isPaused, isError, refetch } = useFactories(organizationId);
+  const resolution = resolveFactoryByKey(factories, factoryKey, isLoading || isFetching || isPaused);
   if (resolution.status === "loading") return <FactoriesLayoutLoading />;
   const segment = factoryRouteSegment(resolution.factory);
   if (!segment) {

@@ -52,6 +52,17 @@ describe("FactoryLineAccessGate", () => {
     expect(await screen.findByText("/org/workspaces/new-k7m2xqab?column=done&lineId=second-line")).toBeInTheDocument();
   });
 
+  it("does not report a missing workspace while a retry waits for the network", () => {
+    mocks.useFactories.mockImplementation(function usePausedWorkspaceList() {
+      const [retrying, setRetrying] = useState(false);
+      return retrying ? { isPaused: true } : { isError: true, refetch: () => setRetrying(true) };
+    });
+    openLineLink(true, true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.queryByRole("link", { name: "Back to workspaces" })).not.toBeInTheDocument();
+  });
+
   it.each([false, true])("keeps the public board for viewers without task access (signed in: %s)", (signedIn) => {
     openLineLink(signedIn, false);
     expect(screen.getByText("Public board")).toBeInTheDocument();

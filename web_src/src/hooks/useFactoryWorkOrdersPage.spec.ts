@@ -22,7 +22,7 @@ import {
   useFactoryWorkOrders,
   useFactoryWorkOrdersPage,
 } from "./useFactoryData";
-import { applyWorkOrderToListCaches } from "./workOrderListCache";
+import { applyWorkOrderToListCaches, removeWorkOrderFromListCaches } from "./workOrderListCache";
 
 function createWrapper(queryClient: QueryClient) {
   return function Wrapper({ children }: { children: ReactNode }) {
@@ -291,7 +291,79 @@ describe("useCloseWorkOrder archive pagination", () => {
     ]);
   });
 
-  it("keeps the fresh prefix of a running background refetch", async () => {
+  it("keeps an archive and its new total when switching filters during a refetch", async () => {
+    const { client, wrapper, finish } = archiveScenario();
+    const other = { id: "other", title: "Other task" };
+    const stale = { data: { orders: [order, other], hasNextPage: false, totalCount: 2 } };
+    const refetch = deferred<typeof stale>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(stale)
+      .mockReturnValueOnce(refetch.promise)
+      .mockResolvedValueOnce(ordersPage([{ id: "filtered" }]))
+      .mockResolvedValueOnce({ data: { orders: [other], hasNextPage: false, totalCount: 1 } });
+    const { result, rerender } = renderHook(
+      ({ userId }: { userId?: string }) => ({
+        page: useFactoryWorkOrdersPage(organizationId, factoryId, BOARD_BACKLOG_STATES, 2, { userId }),
+        close: useCloseWorkOrder(organizationId, factoryId),
+      }),
+      { wrapper, initialProps: { userId: undefined } as { userId?: string } },
+    );
+    await waitFor(() => expect(result.current.page.totalCount).toBe(2));
+    act(() => {
+      void client.invalidateQueries({ queryKey: factoryQueryKeys.workOrdersPagePrefix(organizationId, factoryId) });
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      const archived = result.current.close.mutateAsync({ orderId: order.id, result: "RESULT_ARCHIVED" });
+      finish();
+      await archived;
+    });
+    rerender({ userId: "user-2" });
+    await waitFor(() => expect(result.current.page.orders).toEqual([{ id: "filtered" }]));
+    expect(factoriesListWorkOrders.mock.calls[1]?.[0].signal.aborted).toBe(true);
+    expect(
+      client.getQueryData(factoryQueryKeys.workOrdersPage(organizationId, factoryId, BOARD_BACKLOG_STATES)),
+    ).toEqual({
+      pageParams: [undefined],
+      pages: [{ orders: [other], hasNextPage: false, totalCount: 1 }],
+    });
+    rerender({ userId: undefined });
+    expect(result.current.page.orders).toEqual([other]);
+    expect(result.current.page.totalCount).toBe(1);
+    await act(async () => {
+      refetch.resolve(stale);
+    });
+    await waitFor(() => expect(result.current.page.orders).toEqual([other]));
+    expect(result.current.page.totalCount).toBe(1);
+  });
+
+  it("reconciles a stale refetch after the websocket removal path drops an unloaded task", async () => {
+    const { client, wrapper } = archiveScenario();
+    const current = { data: { orders: [{ id: "other" }], hasNextPage: false, totalCount: 1 } };
+    const stale = deferred<typeof current>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(current)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(current);
+    const { result } = renderHook(() => useFactoryWorkOrdersPage(organizationId, factoryId, BOARD_BACKLOG_STATES, 2), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(1));
+    const refresh = client.invalidateQueries({
+      queryKey: factoryQueryKeys.workOrdersPagePrefix(organizationId, factoryId),
+    });
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      removeWorkOrderFromListCaches(client, organizationId, factoryId, order.id);
+      stale.resolve({ data: { ...current.data, orders: [...current.data.orders, order], totalCount: 2 } });
+      await refresh;
+    });
+
+    expect(result.current.orders).toEqual(current.data.orders);
+    expect(result.current.totalCount).toBe(1);
+  });
+
+  it("keeps the prefix and its websocket update while repairing a stale refetch tail", async () => {
     const { client, wrapper, finish } = archiveScenario();
     const staleTail = deferred<{ data: { orders: { id: string }[]; hasNextPage: boolean; totalCount: number } }>();
     const first = { data: { orders: [{ id: "first" }], hasNextPage: true, totalCount: 3 } };
@@ -321,11 +393,19 @@ describe("useCloseWorkOrder archive pagination", () => {
       const archived = result.current.close.mutateAsync({ orderId: order.id, result: "RESULT_ARCHIVED" });
       finish();
       await archived;
+      applyWorkOrderToListCaches(client, organizationId, factoryId, "first", {
+        id: "first",
+        state: "STATE_DRAFT",
+        title: "Title from websocket",
+      });
       staleTail.resolve({ data: { orders: [order], hasNextPage: true, totalCount: 3 } });
     });
 
     await waitFor(() => expect(result.current.page.totalCount).toBe(2));
-    expect(result.current.page.orders).toEqual([{ id: "first" }, { id: "second" }]);
+    expect(result.current.page.orders).toEqual([
+      expect.objectContaining({ id: "first", title: "Title from websocket" }),
+      { id: "second" },
+    ]);
     expect(factoriesListWorkOrders.mock.calls.map(([input]) => input.query.beforeId)).toEqual([
       undefined,
       "first",
