@@ -84,9 +84,11 @@ describe("ImplementConfiguration", () => {
     await user.click(await screen.findByTestId("field-model-hosted-model"));
     expect(within(screen.getByRole("group", { name: "Grok Build Models" })).getByText("Grok 4.7")).toBeVisible();
     expect(within(screen.getByRole("group", { name: "Other Models" })).getByText("Claude Opus 5.5")).toBeVisible();
-    expect(screen.getAllByRole("menuitem", { name: /^Auto/ })).toHaveLength(1);
+    expect(screen.getByRole("menuitem", { name: "Classic Auto Cost" })).toBeVisible();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Auto Balance" }));
+    await user.click(screen.getByTestId("field-model-hosted-model"));
     await user.hover(screen.getByRole("menuitem", { name: /Optimize For/ }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Balance" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Cost" }));
     await user.keyboard("{Escape}");
     await user.click(screen.getByTestId("implement-settings-save"));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
@@ -94,11 +96,11 @@ describe("ImplementConfiguration", () => {
     expect(configuration).toMatchObject({
       model: "auto-smart",
       requestedModel: "auto-smart",
-      cursorVariant: "optimize_for=balanced",
+      cursorVariant: "optimize_for=cost",
     });
     view.unmount();
     renderSettings({ ...agent, configuration }, onSave, false, "implement", client);
-    expect(await screen.findByTestId("field-model-hosted-model")).toHaveTextContent("Auto Balance");
+    expect(await screen.findByTestId("field-model-hosted-model")).toHaveTextContent("Auto Cost");
   });
 
   it.each(["implement", "merge-confidence"] as const)(

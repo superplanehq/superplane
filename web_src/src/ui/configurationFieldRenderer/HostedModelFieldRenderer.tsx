@@ -233,17 +233,18 @@ function CursorModelField(
   },
 ) {
   const { models, current, allValues, onValuesChange, field, readOnly, triggerClassName } = props;
+  const modelOnly = props.modelOnly || !onValuesChange;
   const defaultModel = models.find(({ model }) => model.id === props.effectiveDefaultModelId);
   const selected = current ? models.find(({ model }) => model.id === current) : defaultModel;
   const saved = typeof allValues?.cursorVariant === "string" ? allValues.cursorVariant : "";
   const picker = cursorModelPicker(
     models.map(({ model, cursorVariants }) => ({ ...model, cursorVariants })),
     selected?.model.id ?? current,
-    { variant: saved, modelOnly: !onValuesChange },
+    { variant: saved, modelOnly },
   );
   const { variant } = picker;
   const commit = (model: string, cursorVariant?: string) => {
-    if (!onValuesChange || !field.name) return props.onChange(model || undefined);
+    if (modelOnly || !onValuesChange || !field.name) return props.onChange(model || undefined);
     onValuesChange({
       [field.name]: model || undefined,
       cursorVariant: cursorVariant || undefined,

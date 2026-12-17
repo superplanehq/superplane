@@ -139,7 +139,7 @@ describe("SplitRunReview draft model select", () => {
     expect(screen.getByTestId("split-run-draft-model")).toBeDisabled();
   });
 
-  it.each(["desktop", "mobile"])("groups and filters Grok Build models with one Auto choice on %s", async (surface) => {
+  it.each(["desktop", "mobile"])("keeps classic Auto and the smart Cost variant selectable on %s", async (surface) => {
     const user = userEvent.setup();
     const Component = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
     const models = [
@@ -159,7 +159,7 @@ describe("SplitRunReview draft model select", () => {
     ];
     const onChange = vi.fn();
     const props = {
-      catalog: { models, catalogStatus: "ready" },
+      catalog: { models, catalogStatus: "ready", effectiveDefaultModelId: "auto-smart" },
       defaults: { values: { model: "auto-smart" }, isLoading: false, isError: false, retry: vi.fn() },
       onChange,
     };
@@ -172,16 +172,21 @@ describe("SplitRunReview draft model select", () => {
     expect(cursor.getByRole("menuitem", { name: "Grok 4.7" })).toBeVisible();
     expect(cursor.getByRole("menuitem", { name: "Composer 2.5" })).toBeVisible();
     expect(other.getByRole("menuitem", { name: "Claude Opus 5.5" })).toBeVisible();
-    expect(screen.getAllByRole("menuitem", { name: /^(Default \()?Auto/ })).toHaveLength(1);
     expect(screen.getByRole("menuitem", { name: "Auto Balance" })).toBeVisible();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Classic Auto Cost" }));
+    expect(onChange).toHaveBeenLastCalledWith({ model: "default" });
+    if (surface === "mobile") await user.click(trigger);
     const search = screen.getByRole("textbox", { name: "Search models" });
     fireEvent.change(search, { target: { value: "opus" } });
     expect(screen.queryByRole("group", { name: "Grok Build Models" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Claude Opus 5.5" }));
     expect(onChange).toHaveBeenLastCalledWith({ model: "claude-opus-5-5", thinkingLevel: undefined });
 
-    view.rerender(<Component {...props} defaults={{ ...props.defaults, values: { model: "default" } }} />);
-    expect(trigger).toHaveAccessibleName(/Auto.*Cost/);
+    view.rerender(<Component {...props} model="auto-smart" cursorVariant="optimize_for=cost" />);
+    expect(trigger).toHaveAccessibleName("Model: Auto Cost");
+    if (surface === "mobile") await user.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Use default variant" }));
+    expect(onChange).toHaveBeenLastCalledWith({ model: "auto-smart" });
     if (surface === "desktop") await user.hover(screen.getByRole("menuitem", { name: /Optimize For/ }));
     else await user.click(trigger);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Intelligence" }));
@@ -203,7 +208,10 @@ describe("SplitRunReview draft model select", () => {
         onChange={onChange}
       />,
     );
-    await user.click(screen.getByTestId("split-run-draft-model"));
+    const trigger = screen.getByTestId("split-run-draft-model");
+    expect(trigger).toHaveAccessibleName("Model: Composer (Default)");
+    await user.click(trigger);
+    expect(screen.queryByRole("menuitem", { name: "Retry Implementation defaults" })).not.toBeInTheDocument();
     if (surface === "desktop") await choose(user, "split-run-draft-model-list", "Composer");
     else await user.click(screen.getByRole("menuitem", { name: "Composer" }));
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ model: "composer" }));
@@ -226,7 +234,7 @@ describe("SplitRunReview draft model select", () => {
     ];
     render(
       <Component
-        catalog={{ models, catalogStatus: "ready" }}
+        catalog={{ models, catalogStatus: "ready", effectiveDefaultModelId: "auto-smart" }}
         defaults={{ values: { model: "auto-smart" }, isLoading: false, isError: false, retry: vi.fn() }}
         onChange={onChange}
       />,
@@ -265,7 +273,7 @@ describe("SplitRunReview draft model select", () => {
       { id: "other", name: "Other model" },
     ];
     const props = {
-      catalog: { models, catalogStatus: "ready" },
+      catalog: { models, catalogStatus: "ready", effectiveDefaultModelId: "composer" },
       defaults: { values: { model: "composer" }, isLoading: false, isError: false, retry: vi.fn() },
       onChange,
     };

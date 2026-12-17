@@ -7,7 +7,7 @@ import { CursorModelSelect } from "@/ui/CursorModelMenu";
 import { SegmentedNav } from "@/ui/SegmentedNav";
 import type { ConfigurationField } from "../../api-client";
 import { useIntegrationResources } from "@/hooks/useIntegrations";
-import { cursorModelGroup, cursorModelPicker } from "@/lib/cursorModelPicker";
+import { cursorModelPicker } from "@/lib/cursorModelPicker";
 import { integrationListNotices, withoutIntegrationListNotices } from "@/lib/integrationListNotice";
 import { toTestId } from "@/lib/testID";
 import { type RefObject, useEffect, useMemo, useState } from "react";
@@ -347,8 +347,8 @@ function CursorCloudModelSelect({
   onChange: (value: string | undefined) => void;
 }) {
   // Launch Cloud Agent omits the model for Auto. Its resource list has no variants.
-  const models = [{ id: "auto" }, ...resources.filter(({ id }) => id && cursorModelGroup(id))];
-  const picker = cursorModelPicker(models, value || "auto");
+  const models = [{ id: "auto" }, ...resources.filter(({ id }) => id && id !== "auto")];
+  const picker = cursorModelPicker(models, value || "auto", { modelOnly: true });
   return <CursorModelSelect picker={picker} onChange={({ model }) => onChange(model === "auto" ? undefined : model)} />;
 }
 

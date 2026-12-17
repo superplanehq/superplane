@@ -33,8 +33,8 @@ export function WorkOrderRefinementModelSelect({
   const cursor = selection.provider === "cursor" ? cursorRefinementPicker(selection, model) : undefined;
   const label =
     cursor?.display ?? (selection.options.find((option) => option.value === model)?.label || model || "Default");
-  const canReset =
-    model && selection.options.some((option) => option.value === selection.defaultModel && !option.disabled);
+  const canReset = Boolean(cursor && model);
+  const canChoose = !selection.isLoading && (cursor?.options ?? selection.options).length > 0;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -44,7 +44,7 @@ export function WorkOrderRefinementModelSelect({
           size="sm"
           className="h-8 min-w-0 shrink gap-1 px-2 text-xs font-normal text-muted-foreground"
           aria-label={`Model: ${label}`}
-          disabled={disabled || selection.isLoading || (cursor?.options ?? selection.options).length === 0}
+          disabled={disabled || (!canChoose && !canReset)}
         >
           <span className="truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden />
@@ -53,7 +53,9 @@ export function WorkOrderRefinementModelSelect({
       {cursor ? (
         <CursorModelMenuContent
           picker={cursor}
-          onChange={({ model }) => onChange(model)}
+          onChange={({ model: next }) => {
+            if (model || next !== selection.defaultModel) onChange(next);
+          }}
           onReset={canReset ? () => onChange("") : undefined}
         />
       ) : (

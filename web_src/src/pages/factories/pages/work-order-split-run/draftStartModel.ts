@@ -183,7 +183,7 @@ function resolveDraftModel(
   catalog?: DraftStartThinkingCatalog,
 ) {
   const unresolved = selection.model === undefined ? defaultsStatus : undefined;
-  if (catalog?.catalogStatus) return resolveCursorModel(selection, defaults, unresolved, catalog);
+  if (catalog?.catalogStatus) return resolveCursorModel(selection, defaults, catalog);
   const options = draftStartModelOptions(catalog?.models);
   const label = unresolved ?? draftStartModelLabels(selection.model ?? defaults.model ?? "", options);
   const defaultOption = { value: "", label: draftStartDefaultModelLabel(defaults, options) };
@@ -200,21 +200,21 @@ function resolveDraftModel(
 function resolveCursorModel(
   selection: DraftStartSelection,
   defaults: DraftStartSelection,
-  unresolved: string | undefined,
   catalog: DraftStartThinkingCatalog,
 ) {
   const models = catalog.models ?? [];
-  const defaultModel = unresolved ? undefined : defaults.model || catalog.effectiveDefaultModelId;
+  const defaultModel = catalog.effectiveDefaultModelId;
   const id = selection.model ?? defaultModel ?? "";
   const cursor = cursorModelPicker(models, id, {
-    variant: selection.model ? selection.cursorVariant : defaults.cursorVariant,
+    variant: selection.model ? selection.cursorVariant : id === defaults.model ? defaults.cursorVariant : undefined,
   });
-  const source = !selection.model && defaultModel ? " (Default)" : "";
+  const label = id ? cursor.label : "Stage defaults";
+  const display = !id ? label : selection.model ? cursor.display : `${cursor.display} (Default)`;
   return {
     cursor,
-    label: unresolved ?? cursor.label,
-    display: unresolved ?? cursor.display + source,
-    unresolved,
+    label,
+    display,
+    unresolved: undefined,
     canReset: true,
     options: [],
   };

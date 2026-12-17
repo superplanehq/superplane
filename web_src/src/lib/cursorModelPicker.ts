@@ -11,20 +11,32 @@ export function cursorModelGroup(id: string) {
 
 type PickerOptions = { variant?: string; modelOnly?: boolean };
 
-function modelOptions(models: FactoriesFactoryLlmModel[], selected: string, variant?: string) {
+function modelOptions(
+  models: FactoriesFactoryLlmModel[],
+  selected: string,
+  variant: string | undefined,
+  mergeAuto: boolean,
+) {
   const hasSmart = models.some(({ id }) => id === "auto-smart");
-  const standardAutoLabel = hasSmart ? "Auto (standard)" : "Auto";
+  const autoLabels = new Map(
+    hasSmart
+      ? [
+          ["auto", "Auto (standard)"],
+          ["default", "Classic Auto"],
+        ]
+      : [],
+  );
   const names = new Map<string, number>();
   for (const { id, name } of models) {
     if (!id || !cursorModelGroup(id)) continue;
     names.set(name || id, (names.get(name || id) ?? 0) + 1);
   }
   return models.flatMap(({ id, name, cursorVariants }) => {
-    if (!id || (hasSmart && id === "default")) return [];
+    if (!id || (mergeAuto && id === "default")) return [];
     const group = cursorModelGroup(id);
     const value = (id === selected && variant) || cursorVariants?.find((entry) => entry.isDefault)?.id;
     const suffix = id === "default" ? "Cost" : cursorModelSuffix(value);
-    const display = group ? name || id : id === "auto" ? standardAutoLabel : "Auto";
+    const display = group ? name || id : (autoLabels.get(id) ?? "Auto");
     const label = group && (names.get(display) ?? 0) > 1 ? `${display} (${id})` : display;
     return [{ value: id, label, suffix, group }];
   });
@@ -53,41 +65,43 @@ function autoModeField(
 // the user picks another mode, and never alias a missing or excluded model.
 function resolveAuto(models: FactoriesFactoryLlmModel[], requested: string, { variant, modelOnly }: PickerOptions) {
   const smart = models.find((model) => model.id === "auto-smart");
-  const classic = models.some((model) => model.id === "default");
-  if (!smart || !classic || (requested !== "default" && requested !== "auto-smart")) return { id: requested, variant };
+  const mergeAuto =
+    !modelOnly &&
+    Boolean(smart) &&
+    models.some((model) => model.id === "default") &&
+    !smart?.cursorVariants?.some((entry) => entry.id === "optimize_for=cost");
+  if (!smart || !mergeAuto || (requested !== "default" && requested !== "auto-smart"))
+    return { id: requested, variant, mergeAuto };
 
-  const cost = "optimize_for=cost";
-  const variants = modelOnly ? undefined : smart.cursorVariants;
-  const canSetCost = variants?.some((entry) => entry.id === cost);
-  const mode = requested === "default" ? cost : variant;
-  const autoField = canSetCost ? undefined : autoModeField(requested, modelOnly ? undefined : variant, variants);
-  return { id: "auto-smart", variant: mode, autoField };
+  const mode = requested === "default" ? "optimize_for=cost" : variant;
+  const autoField = autoModeField(requested, variant, smart.cursorVariants);
+  return { id: "auto-smart", variant: mode, autoField, mergeAuto };
 }
 
 function pickerSettings(models: FactoriesFactoryLlmModel[], requested: string, config: PickerOptions) {
-  const { id, variant, autoField } = resolveAuto(models, requested, config);
+  const { id, variant, autoField, mergeAuto } = resolveAuto(models, requested, config);
   const selected = models.find((model) => model.id === id);
   const variants = config.modelOnly ? undefined : selected?.cursorVariants;
   const saved = config.modelOnly || (autoField && requested === "default") ? undefined : variant;
   const fields = autoField ? [autoField] : cursorModelSettings(variants, saved);
   const fallback = cursorVariantSelection(variants, saved);
-  return { id, fields, fallback, variant: fallback.unavailable ? undefined : variant };
+  return { id, fields, fallback, mergeAuto, variant: fallback.unavailable ? undefined : variant };
 }
 
 export function cursorModelPicker(models: FactoriesFactoryLlmModel[], requested: string, config: PickerOptions = {}) {
-  const { id, fields, fallback, variant } = pickerSettings(models, requested, config);
-  const options = modelOptions(models, id, variant);
+  const { id, fields, fallback, variant, mergeAuto } = pickerSettings(models, requested, config);
+  const options = modelOptions(models, id, variant, mergeAuto);
   const current = options.find((option) => option.value === id);
   const suffix = current?.suffix;
   const label = current?.label ?? (id ? `${id} (unavailable)` : "Select a model");
   return {
     id,
-    request: { model: requested, cursorVariant: config.variant || undefined },
+    request: { model: requested, cursorVariant: config.modelOnly ? undefined : config.variant || undefined },
     label,
     display: suffix ? `${label} ${suffix}` : label,
     suffix,
     options,
     fields: fields ?? [],
-    variant: { ...fallback, visible: !fields && fallback.visible },
+    variant: { ...fallback, visible: !fields?.length && fallback.visible },
   };
 }

@@ -47,10 +47,10 @@ export function useWorkOrderRefinementModels(
     action.isLoading,
     pickerLoading(provider, models.isLoading, usage.isLoading),
   ].some(Boolean);
+  if (node && provider === "cursor") return cursorRefinementSelection(configuration, models, isLoading);
   if ([!node, apps.isError, action.isError, models.isError].some(Boolean)) {
     return { defaultModel: current, options: [], isLoading };
   }
-  if (provider === "cursor") return cursorRefinementSelection(configuration, models, isLoading);
   const selection = refinementModelSelection(field, configuration, models.data ?? [], usage.data);
   return { ...selection, isLoading };
 }

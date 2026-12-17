@@ -70,6 +70,7 @@ export function DraftStartModelSelect({
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
     catalog,
   );
+  const retryDefaults = resolved.cursor ? undefined : retryMissingDefaults(defaults);
   const showName = appearance !== "icon";
   const savedThinking = defaults.values?.thinkingLevel;
 
@@ -94,8 +95,8 @@ export function DraftStartModelSelect({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="min-w-44 max-w-[calc(100vw-1rem)]">
-        {!defaults.values ? (
-          <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
+        {retryDefaults ? (
+          <DropdownMenuItem onSelect={retryDefaults}>Retry Implementation defaults</DropdownMenuItem>
         ) : null}
         {resolved.cursor ? (
           <CursorModelMenu picker={resolved.cursor} onChange={onChange} />
@@ -130,4 +131,8 @@ export function DraftStartModelSelect({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+function retryMissingDefaults(defaults: DraftStartDefaults) {
+  return defaults.values ? undefined : defaults.retry;
 }
