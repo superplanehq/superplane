@@ -1118,6 +1118,7 @@ func TestCursorCustomAutomationValidatesAndRestoresOwnerVariant(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, doc.Agent)
 	require.Equal(t, "fast=true", doc.Agent.CursorVariant)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 	_, err = service.Validate(ctx, placement, exported.YAML)
 	require.ErrorIs(t, err, models.ErrCursorFeatureDisabled)

@@ -142,6 +142,7 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	assert.Empty(t, list(request).Models)
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
 	assert.Empty(t, list(request).EffectiveDefaultModelId)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 	assert.Equal(t, "unavailable", list(request).CatalogStatus)
 	_, err = resolve("caller-only")

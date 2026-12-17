@@ -91,6 +91,7 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(foreign.ID, features.FeatureCursor))
 	_, err = factories.ListFactoryCursorUsage(ctx, foreign.ID.String(), req)
 	require.Error(t, err)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 	_, err = factories.ListFactoryCursorUsage(ctx, orgID.String(), req)
 	require.ErrorIs(t, err, models.ErrCursorFeatureDisabled)
@@ -117,6 +118,7 @@ func TestCursorUsageReadsOnlyTheCurrentMembersActivePlan(t *testing.T) {
 	require.Zero(t, *usage.PlanUsedPercent)
 	require.Equal(t, end.UTC(), usage.PlanPeriodEnd.AsTime())
 
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	usage, err = service.Describe(ctx)
 	require.NoError(t, err)
