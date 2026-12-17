@@ -180,6 +180,14 @@ describe("Manual task refinement models", () => {
     expect(result.current.options).toEqual([{ value: "native::model", label: "Composer" }]);
   });
 
+  it("keeps Grok Build as the refinement provider after a catalog error", () => {
+    state.component = "runnerCursor";
+    state.model = "composer";
+    modelQuery.mockReturnValue({ isError: true, isLoading: false });
+    const { result } = renderHook(() => useWorkOrderRefinementModels("org", "factory"));
+    expect(result.current).toMatchObject({ provider: "cursor", defaultModel: "composer", options: [] });
+  });
+
   it.each(["", "native-model-excluded"])(
     "retains the saved subscription default %s without offering an excluded choice",
     (savedModel) => {

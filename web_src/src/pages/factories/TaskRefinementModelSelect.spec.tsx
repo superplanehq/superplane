@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, expect, it, vi } from "bun:test";
 
@@ -8,12 +8,16 @@ import { PlanningFailureAlert } from "./pages/work-order-split-run/PlanningFailu
 
 const updateModel = vi.fn();
 let cursor = false;
+let cursorOverride: string;
+let catalogEmpty: boolean;
 beforeEach(() => {
   cursor = false;
+  cursorOverride = "default";
+  catalogEmpty = false;
 });
 
 vi.mock("@/hooks/useFactoryData", () => ({
-  useWorkOrder: () => ({ data: { state: "STATE_DRAFT", refinementModel: cursor ? "default" : "gpt-5.6-luna" } }),
+  useWorkOrder: () => ({ data: { state: "STATE_DRAFT", refinementModel: cursor ? cursorOverride : "gpt-5.6-luna" } }),
   useUpdateWorkOrder: () => ({ mutate: updateModel, isPending: false }),
 }));
 
@@ -23,12 +27,14 @@ vi.mock("./useWorkOrderRefinementModels", () => ({
       ? {
           provider: "cursor",
           defaultModel: "grok-4.7",
-          options: [
-            { value: "auto-smart", label: "Auto (auto-smart)" },
-            { value: "default", label: "Auto (default)" },
-            { value: "grok-4.7", label: "Grok 4.7" },
-            { value: "gpt-6", label: "GPT-6" },
-          ],
+          options: catalogEmpty
+            ? []
+            : [
+                { value: "auto-smart", label: "Auto (auto-smart)" },
+                { value: "default", label: "Auto (default)" },
+                { value: "grok-4.7", label: "Grok 4.7" },
+                { value: "gpt-6", label: "GPT-6" },
+              ],
         }
       : {
           defaultModel: "gpt-5.6-luna",
@@ -55,18 +61,39 @@ it("keeps Grok Build Auto modes and the automation default distinct when saving 
       <TaskRefinementModelSelect organizationId="org-1" canEdit />
     </FactoryTaskScope>,
   );
-  await user.click(screen.getByRole("button", { name: "Model: Auto Cost" }));
-  expect(screen.getAllByRole("menuitem", { name: /^Auto/ })).toHaveLength(1);
+  const trigger = screen.getByRole("button", { name: "Model: Classic Auto Cost" });
+  await user.click(trigger);
   expect(within(screen.getByRole("group", { name: "Grok Build Models" })).getByText("Grok 4.7")).toBeVisible();
   expect(within(screen.getByRole("group", { name: "Other Models" })).getByText("GPT-6")).toBeVisible();
-  await user.hover(screen.getByRole("menuitem", { name: /Optimize For/ }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Balance" }));
+  await user.click(screen.getByRole("menuitem", { name: "Auto" }));
   expect(updateModel).toHaveBeenLastCalledWith(
     { orderId: "order-1", refinementModel: "auto-smart" },
     expect.anything(),
   );
+  await user.click(trigger);
   await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
   expect(updateModel).toHaveBeenLastCalledWith({ orderId: "order-1", refinementModel: "" }, expect.anything());
+});
+
+it.each([false, true])("preserves refinement inheritance with an empty catalog: %s", async (empty) => {
+  cursor = true;
+  catalogEmpty = empty;
+  cursorOverride = empty ? "default" : "";
+  updateModel.mockReset();
+  const user = userEvent.setup();
+  render(
+    <FactoryTaskScope factoryId="factory-1" orderId="order-1">
+      <TaskRefinementModelSelect organizationId="org-1" canEdit />
+    </FactoryTaskScope>,
+  );
+  await user.click(screen.getByRole("button", { name: /^Model:/ }));
+  if (empty) {
+    await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
+    expect(updateModel).toHaveBeenCalledWith({ orderId: "order-1", refinementModel: "" }, expect.anything());
+  } else {
+    await user.click(screen.getByRole("menuitem", { name: "Grok 4.7" }));
+    expect(updateModel).not.toHaveBeenCalled();
+  }
 });
 
 it("does not save the selected planning model again", async () => {

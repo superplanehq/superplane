@@ -155,6 +155,17 @@ export function CursorModelMenu({ picker, layout = "submenu", onChange }: Cursor
           />
         );
       })}
+      {!picker.variant.visible && picker.variant.options.length > 1 && picker.request.cursorVariant && (
+        <DropdownMenuItem
+          className={itemClass}
+          onSelect={(event) => {
+            if (layout === "submenu") event.preventDefault();
+            onChange({ model: picker.request.model });
+          }}
+        >
+          Use default variant
+        </DropdownMenuItem>
+      )}
       {settings.length > 0 && <DropdownMenuSeparator />}
       {layout !== "submenu" ? (
         list

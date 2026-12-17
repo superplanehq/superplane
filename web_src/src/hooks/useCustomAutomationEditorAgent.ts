@@ -39,18 +39,21 @@ export function useCustomAutomationEditorAgent(
     () => (automationId ? saved : workspaceAgentFromOnboarding(onboarding, connections)),
     [automationId, saved, onboarding, connections],
   );
+  const configuredComponent = agent?.component;
   const blocked = useBlockedAgent(agent);
-  if (blocked) return { agent: undefined, customProvider: false, ready: false, ...blocked };
+  if (blocked) return { agent: undefined, configuredComponent, customProvider: false, ready: false, ...blocked };
   const needsProvider = agent?.component === "runnerOpenRouter" && agent.credentialSource === "integration";
   const connection = needsProvider
     ? connections?.find(({ metadata }) => metadata?.name === agent.credentialIntegrationName)
     : undefined;
   return {
     agent,
+    configuredComponent,
     customProvider: connection?.metadata?.integrationName === "customLlm",
     blockedAccess: undefined,
     blockedProvider: undefined,
-    ready: !!agent?.component && (!needsConnections || (!!connections && !isError)) && (!needsProvider || !!connection),
+    ready:
+      !!configuredComponent && (!needsConnections || (!!connections && !isError)) && (!needsProvider || !!connection),
   };
 }
 
@@ -58,10 +61,10 @@ function useBlockedAgent(agent?: FactoriesFactoryAppTemplateAgent) {
   const access = useContext(ClaudeSubscriptionAccessContext);
   const cursor = useContext(CursorSubscriptionAccessContext);
   if (usesClaudeSubscription(agent) && !access.enabled) {
-    return { blockedAccess: access, blockedProvider: "claude" };
+    return { blockedAccess: access, blockedProvider: "claude" as const };
   }
   if (agent?.component === "runnerCursor" && !cursor.enabled) {
-    return { blockedAccess: cursor, blockedProvider: "cursor" };
+    return { blockedAccess: cursor, blockedProvider: "cursor" as const };
   }
   return undefined;
 }

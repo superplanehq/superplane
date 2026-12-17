@@ -70,7 +70,7 @@ export function MobileDraftStartModelSelect({
         collisionPadding={8}
         className="w-[min(18rem,var(--radix-dropdown-menu-content-available-width))] max-w-[calc(100vw-1rem)]"
       >
-        {!defaults.values ? (
+        {!defaults.values && !resolved.cursor ? (
           <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
         ) : null}
         {resolved.cursor ? (

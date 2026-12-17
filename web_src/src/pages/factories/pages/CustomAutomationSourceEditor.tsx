@@ -3,6 +3,7 @@ import {
   CursorSubscriptionAccessContext,
 } from "../subscriptions/subscriptionActionContext";
 import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
+import { getApiErrorMessage } from "@/lib/errors";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -24,6 +25,7 @@ import {
   automationTimeout,
   automationDefinitionSteps,
   automationDefinitionTriggers,
+  parseAutomationForCanvas,
   type AutomationDefinition,
 } from "../lib/customAutomationDefinition";
 import { automationModelForYaml, type AutomationHostedModels } from "../lib/customAutomationHostedModels";
@@ -61,7 +63,7 @@ export function CustomAutomationSourceEditor({
   )?.orgMembershipWarning;
   const claude = useContext(ClaudeSubscriptionAccessContext);
   const cursor = useContext(CursorSubscriptionAccessContext);
-  const { agent, customProvider, ready, blockedProvider } = useCustomAutomationEditorAgent(
+  const { agent, configuredComponent, customProvider, ready, blockedProvider } = useCustomAutomationEditorAgent(
     organizationId,
     factory?.onboarding,
     automationId,
@@ -69,28 +71,15 @@ export function CustomAutomationSourceEditor({
   );
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
-  const hosted = useAutomationHostedModels(model, agent);
-
-  const needsCursor =
-    definition?.agent?.harness === "cursor" || (!definition?.agent?.credentials && blockedProvider === "cursor");
-  const needsClaude = usesClaudeCredentials(definition?.agent, blockedProvider === "claude");
-  const access = needsCursor ? cursor : needsClaude ? claude : undefined;
-  if (access?.message) return <p role="status">{access.message}</p>;
-  const mismatchedCursor = ready && definition?.agent?.harness === "cursor" && agent?.component !== "runnerCursor";
-  const unavailableSource = automationSourceProblem(access?.enabled, mismatchedCursor);
+  const sourceProblem = (draft: AutomationDefinition["agent"]) =>
+    automationSourceProblem(draft, configuredComponent, blockedProvider, cursor, claude);
+  const unavailableSource = definition && sourceProblem(definition.agent);
+  const hosted = useAutomationHostedModels(model, unavailableSource ? undefined : agent);
 
   const save = () => {
-    if (unavailableSource) return;
-    if (definition?.triggers.length === 0) {
-      setSaveError("Add at least one trigger.");
-      return;
-    }
-    if (definition?.max_simultaneous_runs !== undefined && !validAutomationRunLimit(definition.max_simultaneous_runs)) {
-      setSaveError(RUN_LIMIT_ERROR);
-      return;
-    }
-    setSaveError("");
-    onSave();
+    const problem = automationSaveProblem(model, stage, sourceProblem);
+    setSaveError(problem ?? "");
+    if (!problem) onSave();
   };
   const form = { saving, deleting, onSave: save, onDelete, onClose };
   if (model.isYamlOpen || !definition) {
@@ -133,7 +122,7 @@ export function CustomAutomationSourceEditor({
       triggers={triggers.map((trigger) =>
         trigger.mode === "pr_opened" ? { ...trigger, orgMembershipWarning: membershipWarning } : trigger,
       )}
-      showModel={ready && !mismatchedCursor}
+      showModel={ready && !unavailableSource}
       organizationId={organizationId}
       factoryId={factoryId}
       factoryKey={routeSegment}
@@ -155,9 +144,45 @@ export function CustomAutomationSourceEditor({
   );
 }
 
-function automationSourceProblem(enabled: boolean | undefined, mismatchedCursor: boolean) {
-  if (enabled === false) return MODEL_SOURCE_UNAVAILABLE;
-  if (mismatchedCursor) return "Use the configured agent in the YAML or select Grok Build in workspace settings.";
+function automationSaveProblem(
+  model: ReturnType<typeof useCustomAutomationSourceDraft>,
+  stage: CustomAutomationColumn,
+  sourceProblem: (draft: AutomationDefinition["agent"]) => string | undefined,
+) {
+  try {
+    const current = model.definition ?? parseAutomationForCanvas(model.source, stage);
+    if (current.triggers.length === 0) return "Add at least one trigger.";
+    if (current.max_simultaneous_runs !== undefined && !validAutomationRunLimit(current.max_simultaneous_runs)) {
+      return RUN_LIMIT_ERROR;
+    }
+    return sourceProblem(current.agent);
+  } catch (error) {
+    return getApiErrorMessage(error, "SuperPlane could not read this YAML.");
+  }
+}
+
+function automationSourceProblem(
+  draft: AutomationDefinition["agent"],
+  component: string | undefined,
+  blockedProvider: "claude" | "cursor" | undefined,
+  cursor: React.ContextType<typeof CursorSubscriptionAccessContext>,
+  claude: React.ContextType<typeof ClaudeSubscriptionAccessContext>,
+) {
+  const needsCursor = draft?.harness === "cursor" || (!draft?.credentials && blockedProvider === "cursor");
+  const needsClaude = usesClaudeCredentials(draft, blockedProvider === "claude");
+  const access = needsCursor ? cursor : needsClaude ? claude : undefined;
+  if (access && access.enabled !== true) return access.message ?? MODEL_SOURCE_UNAVAILABLE;
+  return cursorAgentProblem(draft, component);
+}
+
+function cursorAgentProblem(agent: AutomationDefinition["agent"], component?: string) {
+  if (agent?.harness !== "cursor" && agent?.cursor_variant === undefined) return;
+  if (!component) return "SuperPlane could not confirm the configured agent.";
+  if (component === "runnerCursor") return;
+  if (agent.harness === "cursor") {
+    return "Use the configured agent in the YAML or select Grok Build in workspace settings.";
+  }
+  return "Only Grok Build supports this variant. Remove cursor_variant from the YAML.";
 }
 
 function usesClaudeCredentials(agent: AutomationDefinition["agent"], inherited: boolean) {
@@ -186,10 +211,16 @@ function useAutomationHostedModels(
     definition?.agent?.harness,
   );
   useEffect(() => {
-    if (model.isYamlOpen || !hostedModels || !definition?.agent?.model || portableModel === definition.agent.model)
+    if (
+      !agent ||
+      model.isYamlOpen ||
+      !hostedModels ||
+      !definition?.agent?.model ||
+      portableModel === definition.agent.model
+    )
       return;
     model.editCanvas({ agent: { ...definition.agent, model: portableModel } });
-  }, [model, definition, hostedModels, portableModel]);
+  }, [agent, model, definition, hostedModels, portableModel]);
   return hosted;
 }
 

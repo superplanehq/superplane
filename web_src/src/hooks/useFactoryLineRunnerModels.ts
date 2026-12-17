@@ -50,6 +50,7 @@ export function useFactoryLineRunnerModels(
           organizationId: org,
           path: { factoryId: factory },
           query: { lineName: line, ...(orderId ? { orderId } : {}) },
+          throwOnError: true as const,
         }),
       );
       return { ...response.data, models: response.data?.models ?? [] };

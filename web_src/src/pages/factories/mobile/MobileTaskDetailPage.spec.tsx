@@ -125,6 +125,8 @@ beforeAll(() => {
 });
 
 const originalFetch = globalThis.fetch.bind(globalThis);
+let cursorAccess: boolean;
+let invalidCursorDefault: boolean;
 
 function mockLineCatalog(catalog: object) {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -137,6 +139,8 @@ function mockLineCatalog(catalog: object) {
 }
 
 beforeEach(() => {
+  cursorAccess = true;
+  invalidCursorDefault = false;
   mockLineCatalog({
     models: [
       { id: "claude-opus-4-6", name: "claude-opus-4-6" },
@@ -156,7 +160,9 @@ function renderTask(
     client.setQueryData(canvasKeys.detail("org-1", id), {
       spec: {
         nodes: [
-          { component: "runnerOpenRouter", configuration: { model: "openai/gpt-6.1-sol", thinkingLevel: "high" } },
+          invalidCursorDefault
+            ? { component: "runnerCursor", configuration: { model: "excluded" } }
+            : { component: "runnerOpenRouter", configuration: { model: "openai/gpt-6.1-sol", thinkingLevel: "high" } },
         ],
       },
     });
@@ -177,7 +183,7 @@ function renderTask(
                 openCreateWorkOrder: vi.fn(),
               }}
             >
-              <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+              <CursorSubscriptionAccessContext.Provider value={{ enabled: cursorAccess }}>
                 <TestLineSwitch />
                 <TestDefaultsSave />
                 <Routes>
@@ -495,8 +501,13 @@ describe("MobileTaskDetailPage model select", () => {
     });
   });
 
-  it.each([false, true])("ignores other agents at Start, Grok Build default available %s", async (hasDefault) => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, true],
+  ])("starts a script-only or Grok Build line: catalog %s, access %s", async (hasDefault, access) => {
     const user = userEvent.setup();
+    cursorAccess = access;
     const catalog = { catalogStatus: "ready", effectiveDefaultModelId: "composer", models: [{ id: "composer" }] };
     mockLineCatalog(hasDefault ? catalog : { models: [] });
     renderDraft({ ...REFUND_FACTORY, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
@@ -520,21 +531,23 @@ describe("MobileTaskDetailPage model select", () => {
   it("allows Start without a shared Grok Build model and dispatches a chosen model when planning is off", async () => {
     const user = userEvent.setup();
     const factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: false, confidence: false });
+    invalidCursorDefault = true;
     mockLineCatalog({
       catalogStatus: "ready",
       models: [{ id: "composer", name: "Composer", cursorVariants: [{ id: "effort-high", name: "High effort" }] }],
     });
     renderDraft({ ...factory, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
-    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
     const selectModel = await screen.findByTestId("split-run-draft-model");
-    // Without a shared model each stage uses its own saved settings resolved by the server.
-    await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toBeEnabled());
+    const start = screen.getByRole("button", { name: "Start" });
+    expect(start).toBeEnabled();
+    await user.click(start);
+    expect(onDispatch.mock.lastCall?.[1].model).toBeUndefined();
     await user.click(selectModel);
     await user.click(await screen.findByRole("menuitem", { name: "Composer" }));
     await user.click(screen.getByTestId("split-run-draft-model"));
     await user.click(screen.getByRole("menuitem", { name: "High effort" }));
     await user.click(screen.getByRole("button", { name: "Start" }));
-    expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
+    expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, {
       lineName: PLAN_LINE_NAME,
       model: "composer",
       cursorVariant: "effort-high",

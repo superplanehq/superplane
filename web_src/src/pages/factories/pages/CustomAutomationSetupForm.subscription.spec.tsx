@@ -77,6 +77,7 @@ vi.mock("@/hooks/useSelectableLLMModels", () => ({
                 model: { id, name: "Auto" },
                 key: `subscription::cursor::${id}`,
                 label: "Auto",
+                cursorVariants: id === "auto-smart" ? [{ id: "effort-high", name: "High effort" }] : [],
               })),
               {
                 source: { id: "subscription" },
@@ -207,9 +208,8 @@ it("saves and reopens a native Grok Build model without public action metadata",
   expect(screen.queryByRole("menuitem", { name: "gpt-5.4" })).not.toBeInTheDocument();
   await user.click(screen.getByRole("menuitem", { name: "Composer" }));
   await user.click(screen.getByTestId("field-model-hosted-model"));
-  await user.hover(screen.getByRole("menuitem", { name: /^Variant/ }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "High effort" }));
-  await user.keyboard("{Escape}{Escape}");
+  expect(screen.queryByRole("menuitem", { name: /^Variant/ })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "Add step" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Commands" }), { target: { value: "make lint" } });
   await user.click(screen.getByRole("button", { name: /Trigger Manual/ }));
@@ -218,10 +218,10 @@ it("saves and reopens a native Grok Build model without public action metadata",
   expect(automation?.settings?.agent).toEqual({
     component: "runnerCursor",
     model: "composer::native",
-    cursorVariant: "effort-high",
     credentialSource: "subscription",
   });
   view.unmount();
+  automation!.settings!.agent!.cursorVariant = "effort-high";
   render(
     <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
       <Editor factory={factory} editing />
@@ -229,11 +229,10 @@ it("saves and reopens a native Grok Build model without public action metadata",
   );
   expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("Composer");
   await user.click(screen.getByTestId("field-model-hosted-model"));
-  expect(screen.getByRole("menuitem", { name: /^Variant/ })).toHaveTextContent("High effort");
   await user.click(screen.getByRole("menuitem", { name: "Auto" }));
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(automation?.settings?.agent?.model).toBe("auto-smart"));
-  expect(automation?.settings?.agent?.cursorVariant).toBeUndefined();
+  expect(automation?.settings?.agent?.cursorVariant).toBe("effort-high");
 });
 
 for (const delayedSubscription of [false, true]) {
@@ -311,13 +310,17 @@ it("changes a saved subscription model without applying workspace agent defaults
   expect(createAutomation).not.toHaveBeenCalled();
 });
 
-it("preserves native YAML and blocks an explicit Grok Build harness on a Codex automation", async () => {
+it.each([
+  { agent: "{harness: cursor, model: 'openai::native'}", yaml: false },
+  { agent: "{harness: cursor, model: 'openai::native'}", yaml: true },
+  { agent: "{model: 'openai::native', cursor_variant: effort=high}", yaml: false },
+])("blocks Grok Build agent settings on a Codex automation: $agent, YAML $yaml", async ({ agent, yaml }) => {
   automation = { settings: { agent: { component: "runnerCodex", credentialSource: "subscription" } } };
   const source = [
     "apiVersion: v2",
     "kind: Automation",
     "name: Review",
-    "agent: {harness: cursor, model: 'openai::native'}",
+    `agent: ${agent}`,
     "triggers: [{uses: manual}]",
     "steps: [{name: Review, prompt: Review the changes.}]",
   ].join("\n");
@@ -326,14 +329,22 @@ it("preserves native YAML and blocks an explicit Grok Build harness on a Codex a
   render(
     <AutomationModalProviders>
       <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-        <SourceEditor source={source} save={save} automationId="saved" />
+        <SourceEditor
+          source={yaml ? source.replace(`agent: ${agent}\n`, "") : source}
+          save={save}
+          automationId="saved"
+        />
       </CursorSubscriptionAccessContext.Provider>
     </AutomationModalProviders>,
   );
+  if (yaml) {
+    await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Automation YAML" }), { target: { value: source } });
+  }
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(save).not.toHaveBeenCalled();
   expect(screen.getByRole("alert")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+  if (!yaml) await user.click(screen.getByRole("button", { name: "Edit YAML" }));
   expect(screen.getByRole("textbox", { name: "Automation YAML" })).toHaveValue(source);
 });
 

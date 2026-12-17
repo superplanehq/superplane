@@ -48,20 +48,20 @@ function implementationAppId(factory: FactoriesFactory | undefined, lineName?: s
 function savedAgentDefaults(canvas: CanvasesCanvas | undefined, cursor: boolean): DraftStartSelection | undefined {
   if (!canvas) return undefined;
   const agent = primaryAgentNode(canvas.spec, IMPLEMENT_AGENT_NODE_ID);
-  const configuration = agent?.configuration;
+  const configuration = agent?.configuration ?? {};
   if (agent?.component === "runnerCursor") {
-    const requested = configuration?.requestedModel ?? configuration?.model;
+    const requested = configuration.requestedModel ?? configuration.model;
     if (typeof requested !== "string" || !requested) return { model: "" };
     return {
       model: requested,
-      cursorVariant: typeof configuration?.cursorVariant === "string" ? configuration.cursorVariant : undefined,
+      cursorVariant: typeof configuration.cursorVariant === "string" ? configuration.cursorVariant : undefined,
     };
   }
   // The line can run Grok Build in another stage. Use its catalog default.
   if (cursor) return { model: "" };
   return {
-    model: typeof configuration?.model === "string" ? configuration.model : "auto",
-    thinkingLevel: typeof configuration?.thinkingLevel === "string" ? configuration.thinkingLevel : "",
+    model: typeof configuration.model === "string" ? configuration.model : "auto",
+    thinkingLevel: typeof configuration.thinkingLevel === "string" ? configuration.thinkingLevel : "",
   };
 }
 
@@ -108,7 +108,7 @@ export function useDraftStartModels({
   const { selection, onChange } = useDraftStartSelection(`${factoryId}:${orderId}:${lineId || lineName}:${cursor}`);
   const defaults = useDraftStartDefaults(organizationId, factoryId, lineName, lineId, cursor);
   const hasStart = hasDraftStart(footer);
-  const loadCatalog = shouldLoadCatalog(hasStart, planningEnabled, cursor, Boolean(block));
+  const loadCatalog = hasStart && (planningEnabled || cursor);
   const query = useFactoryLineRunnerModels(
     organizationId,
     factoryId,
@@ -117,11 +117,11 @@ export function useDraftStartModels({
     ownerIds?.length ? orderId : undefined,
   );
   const catalog = query.data;
-  const showPicker = shouldShowPicker(loadCatalog, cursor, catalog);
+  const showPicker = canShowPicker(loadCatalog, cursor, catalog?.catalogStatus, Boolean(block));
   const { currentUserId } = usePermissions();
   const issue =
     cursor && hasStart
-      ? (block?.message ?? cursorStartIssue(query, isOtherOwner(ownerIds, currentUserId), selection, defaults))
+      ? cursorStartIssue(query, isOtherOwner(ownerIds, currentUserId), selection, block?.message)
       : undefined;
   return {
     footer: withStartIssue(footer, issue),
@@ -134,13 +134,8 @@ export function useDraftStartModels({
   };
 }
 
-function shouldLoadCatalog(hasStart: boolean, planning: boolean, cursor: boolean, blocked: boolean) {
-  return hasStart && (planning || cursor) && !blocked;
-}
-
-function shouldShowPicker(enabled: boolean, cursor: boolean, catalog?: FactoryLineRunnerModels) {
-  // A script-only line has no Cursor catalog, even in a subscription workspace.
-  return enabled && (!cursor || Boolean(catalog?.catalogStatus));
+function canShowPicker(loadCatalog: boolean, cursor: boolean, status: string | undefined, blocked: boolean) {
+  return loadCatalog && (!cursor || (Boolean(status) && !blocked));
 }
 
 function hasDraftStart(footer: SplitRunFooter) {
@@ -167,32 +162,24 @@ function cursorStartIssue(
   query: { data?: FactoryLineRunnerModels; isError: boolean },
   otherOwner: boolean,
   selection: DraftStartSelection,
-  defaults: DraftStartDefaults,
+  accessIssue?: string,
 ) {
   if (query.isError) return "SuperPlane could not load Grok Build models. Reopen the task to try again.";
   const catalog = query.data;
   if (!catalog) return "Loading Grok Build models…";
   if (!catalog.catalogStatus) return undefined;
+  if (accessIssue) return accessIssue;
   if (catalog.catalogStatus !== "ready" || !catalog.models.length)
     return cursorCatalogMessage(catalog.catalogStatus, otherOwner);
-  return cursorSelectionIssue(catalog, selection, defaults);
+  return cursorSelectionIssue(catalog, selection);
 }
 
-function cursorSelectionIssue(
-  catalog: FactoryLineRunnerModels,
-  selection: DraftStartSelection,
-  defaults: DraftStartDefaults,
-) {
-  if (!selection.model && !defaults.values && !catalog.effectiveDefaultModelId) {
-    return draftStartDefaultsStatus(defaults);
-  }
-  const model = selection.model || defaults.values?.model || catalog.effectiveDefaultModelId;
-  // Without a shared model, each stage uses its own saved settings resolved by the server.
-  if (!model) return undefined;
-  const chosen = catalog.models.find((entry) => entry.id === model);
+function cursorSelectionIssue(catalog: FactoryLineRunnerModels, selection: DraftStartSelection) {
+  // The server resolves inherited settings separately for each stage.
+  if (!selection.model) return undefined;
+  const chosen = catalog.models.find((entry) => entry.id === selection.model);
   if (!chosen) return "This Grok Build model is unavailable. Select another model for this run.";
-  const variant = selection.model ? selection.cursorVariant : defaults.values?.cursorVariant;
-  if (cursorVariantSelection(chosen.cursorVariants, variant).unavailable) {
+  if (cursorVariantSelection(chosen.cursorVariants, selection.cursorVariant).unavailable) {
     return "This Grok Build variant is unavailable. Select a model or variant for this run.";
   }
   return undefined;
