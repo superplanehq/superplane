@@ -1,9 +1,4 @@
-import {
-  hasHostedDefaultModel,
-  newestClaudeModelInFamily,
-  pickHostedModel,
-  pickNewestModelMatching,
-} from "@/lib/hostedLLMModels";
+import { newestClaudeModelInFamily, pickHostedModel, pickNewestModelMatching } from "@/lib/hostedLLMModels";
 import { formatUsdCents } from "@/pages/factories/lib/workOrderUsage";
 
 import type { IntegrationId } from "./onboardingFixtures";
@@ -103,8 +98,8 @@ export function isAgentProviderConnected(connected: Set<IntegrationId>): boolean
   return AGENT_PROVIDER_IDS.some((id) => connected.has(id));
 }
 
-export function isAgentStepReady(connected: Set<IntegrationId>, remainingCreditCents: number): boolean {
-  return remainingCreditCents > 0 || isAgentProviderConnected(connected);
+export function isAgentStepReady(connected: Set<IntegrationId>, hostedAvailable: boolean): boolean {
+  return hostedAvailable || isAgentProviderConnected(connected);
 }
 
 export function resolveOnboardingAgent(args: {
@@ -112,8 +107,7 @@ export function resolveOnboardingAgent(args: {
   hostedModels: HostedModelsByProvider;
   /** Model ids returned by a connected custom provider. */
   customModels?: string[];
-  defaultHostedProvider?: string;
-  defaultHostedModel?: string;
+  hostedAvailable?: boolean;
   /** Require a connected provider key instead of falling back to hosted models. */
   preferOwnKey?: boolean;
   subscription?: { ready: boolean; provider?: SubscriptionProviderId };
@@ -126,8 +120,7 @@ export function resolveOnboardingAgent(args: {
     return connectedProviderPlan(args);
   }
 
-  const hosted = hostedSuperPlanePlan(args);
-  if (hosted) return hosted;
+  if (args.hostedAvailable) return hostedSuperPlanePlan();
 
   return connectedProviderPlan(args);
 }
@@ -145,12 +138,7 @@ function connectedProviderPlan(args: {
   return undefined;
 }
 
-function hostedSuperPlanePlan(args: {
-  defaultHostedProvider?: string;
-  defaultHostedModel?: string;
-}): OnboardingAgentPlan | undefined {
-  if (!hasHostedDefaultModel(args)) return undefined;
-
+export function hostedSuperPlanePlan(): OnboardingAgentPlan {
   return {
     component: "runnerSuperPlane",
     credentialsSource: "hosted",

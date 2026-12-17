@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { LoginLayout } from "./LoginLayout";
+import { AuthLoadingScreen } from "@/components/AuthLoadingScreen";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { LoadingButton } from "@/components/ui/loading-button";
@@ -337,6 +338,8 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const authError = searchParams.get("auth_error");
   const ssoErrorMessage = ssoAuthErrorMessage(authError);
   const isSignedInSsoError = Boolean(account && ssoErrorMessage);
+  const shouldRedirect = !accountLoading && Boolean(account) && !isSignedInSsoError;
+  const isLoading = configLoading || accountLoading || shouldRedirect;
 
   const handleRedirectAfterAuth = useCallback(
     async (response: Response, authRedirectURL?: string) => {
@@ -366,10 +369,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   }, []);
 
   useEffect(() => {
-    if (!accountLoading && account && !isSignedInSsoError) {
+    if (shouldRedirect) {
       window.location.href = safeRedirect || "/";
     }
-  }, [account, accountLoading, isSignedInSsoError, safeRedirect]);
+  }, [shouldRedirect, safeRedirect]);
 
   useEffect(() => {
     setIsSignupMode(mode === "signup");
@@ -469,9 +472,13 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const hasProviders = activeProviders.length > 0;
   const canSignup = authConfig.signupEnabled || Boolean(inviteToken);
 
-  useReportPageReady(!configLoading && !accountLoading, {
+  useReportPageReady(!isLoading, {
     failed: !!configError,
   });
+
+  if (isLoading) {
+    return <AuthLoadingScreen />;
+  }
 
   const canSignupWithPassword = authConfig.passwordLoginEnabled && canSignup;
   const canLoginWithPassword = authConfig.passwordLoginEnabled;
@@ -481,7 +488,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const canUseMagicCode = authConfig.magicCodeEnabled && (!isSignupMode || canSignup);
   const useMagicCodePrimary = canUseMagicCode && !showPasswordLogin;
   const isSignupDisabledReturn = authError === SIGNUP_DISABLED_AUTH_ERROR || emailSignupDisabled;
-  const showSignupUnavailable = !configLoading && ((!canSignup && isSignupMode) || isSignupDisabledReturn);
+  const showSignupUnavailable = (!canSignup && isSignupMode) || isSignupDisabledReturn;
   const hasConfiguredSignupWaitlist = hasSignupWaitlistConfig();
   const signupUnavailableReason = getSignupUnavailableReason(
     showSignupUnavailable,
@@ -497,8 +504,8 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     isSignupMode && canSignup && magicCodeStep === "email" && !canSignupWithPassword && !useMagicCodePrimary;
   const visibleFormError = formError ?? authErrorMessage;
   const showTermsDisclosure =
-    !configLoading && !configError && !showSignupWaitlist && !showSignupClosedNotice && isSignupMode && canSignup;
-  const showAuthMethods = !configLoading && !isSignupDisabledReturn && !isSignedInSsoError;
+    !configError && !showSignupWaitlist && !showSignupClosedNotice && isSignupMode && canSignup;
+  const showAuthMethods = !isSignupDisabledReturn && !isSignedInSsoError;
 
   const normalizedLoginEmail = (email: string) => email.trim().toLowerCase();
   const ssoBypassed = (email: string) => {
@@ -838,17 +845,15 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       subheading={getSubheading()}
       footer={showTermsDisclosure ? <SignUpTermsDisclosure /> : undefined}
     >
-      {configLoading && <p className="text-sm text-gray-500 dark:text-gray-400">Loading...</p>}
-
       {configError && (
         <div className="mb-4 rounded-md border border-red-300 bg-white px-3 py-1 text-sm text-red-500 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300">
           {configError}
         </div>
       )}
 
-      {!configLoading && showSignupWaitlist && <SignupWaitlist />}
-      {!configLoading && showSignupClosedNotice && <SignupClosedNotice />}
-      {!configLoading && isSignupDisabledReturn && (
+      {showSignupWaitlist && <SignupWaitlist />}
+      {showSignupClosedNotice && <SignupClosedNotice />}
+      {isSignupDisabledReturn && (
         <Button type="button" variant="outline" className="mt-4 w-full" onClick={() => submitSignOut(safeRedirect)}>
           Back to sign in
         </Button>

@@ -2,6 +2,7 @@ import type { OrganizationsBillingPlanOption } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { onboardingBillingError } from "./onboardingBilling";
 import { useOrganizationBilling } from "@/hooks/useOrganizationBilling";
+import { billingPaymentBlocked } from "../../lib/billingPlans";
 
 export type OnboardingCardStep = {
   /** The billing and permission lookups have answers. */
@@ -14,6 +15,7 @@ export type OnboardingCardStep = {
   required: boolean;
   /** An organization admin must finish billing before workspace setup. */
   requiresAdmin: boolean;
+  subscriptionNeedsRecovery: boolean;
   payAsYouGo?: OrganizationsBillingPlanOption;
   planActive: boolean;
   activePlanKey?: string;
@@ -45,6 +47,7 @@ export function useOnboardingCardStep(organizationId: string): OnboardingCardSte
     available,
     required: available && billingRequired,
     requiresAdmin: !permissionsLoading && billingRequired && !canManageBilling,
+    subscriptionNeedsRecovery: billingPaymentBlocked(currentBilling.polarSubscriptionStatus),
     payAsYouGo,
     planActive,
     activePlanKey: currentBilling.catalogKey,
