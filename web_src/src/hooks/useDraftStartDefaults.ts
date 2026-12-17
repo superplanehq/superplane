@@ -185,7 +185,8 @@ function cursorSelectionIssue(
 ) {
   if (!selection.model && !defaults.values) return draftStartDefaultsStatus(defaults);
   const model = selection.model || defaults.values?.model || catalog.effectiveDefaultModelId;
-  if (!model) return "Select a Grok Build model for this run.";
+  // Without a shared model, each stage uses its own saved settings resolved by the server.
+  if (!model) return undefined;
   const chosen = catalog.models.find((entry) => entry.id === model);
   if (!chosen) return "This Grok Build model is unavailable. Select another model for this run.";
   const variant = selection.model ? selection.cursorVariant : defaults.values?.cursorVariant;
