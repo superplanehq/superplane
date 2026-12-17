@@ -22,7 +22,7 @@ Each provider also owns the setup state machine:
 - `OnStepSubmit(ctx)` handles submitted inputs for the current step and returns the next step.
 - `OnStepRevert(ctx)` rolls back side effects from the last successfully submitted step.
 - `OnPropertyUpdate(ctx)` handles updates to editable user-visible properties.
-- `OnSecretUpdate(ctx)` handles updates to editable sensitive values.
+- `OnSecretUpdate(ctx)` validates a new editable secret value and stages it with `ctx.Secrets.Update`. The action saves the value after it locks and checks the integration.
 - `OnCapabilityUpdate(ctx)` handles requests for new capabilities after the integration already exists.
 
 Handlers receive storage and service contexts instead of loading state directly:
