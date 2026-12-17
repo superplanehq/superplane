@@ -59,6 +59,20 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	require.True(t, end.Equal(member.PlanPeriodEnd.AsTime()))
 	require.NotNil(t, member.ObservedAt)
 
+	// An older API instance can replace the credential without clearing usage.
+	current, err := models.FindCursorConnection(db, orgID, other.ID)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).UpdateColumn("credential_ciphertext", []byte("replacement")).Error)
+	usage, err := models.ListCursorMemberUsage(db, orgID)
+	require.NoError(t, err)
+	for _, plan := range usage {
+		require.Nil(t, plan.PlanUsedPercent)
+		require.Nil(t, plan.PlanPeriodEnd)
+		require.Nil(t, plan.UsageObservedAt)
+	}
+	require.Len(t, usage, 2)
+	require.NoError(t, db.Model(connection).UpdateColumn("credential_ciphertext", current.CredentialCiphertext).Error)
+
 	// A billing period can end before the member checks usage again.
 	require.NoError(t, db.Model(connection).UpdateColumn("plan_period_end", time.Now().Add(-time.Minute)).Error)
 	expired := members()[other.ID.String()]

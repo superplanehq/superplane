@@ -1152,7 +1152,12 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignment(t *testing.T) {
 	require.Positive(t, rows[0].CostMicros)
 	require.Equal(t, rows[0].CostMicros, rows[0].ComputeCostMicros())
 	require.Contains(t, rows[0].Models, "native/id")
-	report, err := billingmodels.SummarizeSpendingExplorer(db, billingmodels.UsageReportFilter{OrganizationID: r.Organization.ID, FactoryID: &factory.ID, TaskOwnerID: &owner.ID}, billingmodels.SpendingGroupByUser, "day")
+	filter := billingmodels.UsageReportFilter{OrganizationID: r.Organization.ID, FactoryID: &factory.ID, TaskOwnerID: &owner.ID}
+	filtered, total, err := billingmodels.ListWorkOrderRunUsage(db, filter, 1, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Equal(t, rows, filtered)
+	report, err := billingmodels.SummarizeSpendingExplorer(db, filter, billingmodels.SpendingGroupByUser, "day")
 	require.NoError(t, err)
 	require.Len(t, report.Breakdown, 1)
 	require.Equal(t, owner.ID.String(), report.Breakdown[0].ID)
@@ -1166,6 +1171,19 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignment(t *testing.T) {
 	require.True(t, record.UsageMeasured)
 	require.True(t, record.UsagePartial)
 	require.Equal(t, []string{"native/id"}, record.ExecutedModels)
+
+	conflict := models.CanvasNodeExecution{
+		WorkflowID: node.WorkflowID, NodeID: node.NodeID, RunID: runID, State: models.CanvasNodeExecutionStateFinished,
+		Metadata: datatypes.NewJSONType(map[string]any{models.CursorFundingOwnerKey: r.User.String()}),
+	}
+	require.NoError(t, db.Omit("RootEventID", "EventID").Create(&conflict).Error)
+	usage.NodeExecutionID = conflict.ID
+	usage.IdempotencyKey = conflict.ID.String()
+	require.NoError(t, models.RecordUsage(db, usage))
+	filtered, total, err = billingmodels.ListWorkOrderRunUsage(db, filter, 1, 0)
+	require.NoError(t, err)
+	require.Zero(t, total)
+	require.Empty(t, filtered)
 }
 
 func TestHistoricalCursorUsageKeepsModelAndComputeTogetherWithoutAnOwner(t *testing.T) {

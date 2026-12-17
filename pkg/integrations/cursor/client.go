@@ -285,7 +285,7 @@ func (c *Client) execRequest(method, URL string, body io.Reader, apiKey string) 
 		}
 
 		if res.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("Grok Build credentials are invalid or expired. %s", errorMessage)
+			return nil, fmt.Errorf("Cursor credentials are invalid or expired: %s", errorMessage)
 		}
 
 		return nil, fmt.Errorf("request failed (%d): %s", res.StatusCode, errorMessage)

@@ -185,6 +185,16 @@ func TestCursorModelsForCustomStage(t *testing.T) {
 }
 
 func TestCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T) {
+	t.Run("explicit variant", func(t *testing.T) {
+		checkCursorQueueAndRetryPreserveTheOriginalChoice(t, "thinking=high")
+	})
+	t.Run("no variant", func(t *testing.T) {
+		checkCursorQueueAndRetryPreserveTheOriginalChoice(t, "")
+	})
+}
+
+func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant string) {
+	t.Helper()
 	r, factory := resetTestFactory(t)
 	ctx := onboardingContext(r)
 	db := database.DB(ctx)
@@ -218,7 +228,7 @@ func TestCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T) {
 	owners, err := factory.TasklessCreationAssignees(db, active.Run.ID)
 	require.NoError(t, err)
 	require.Equal(t, []uuid.UUID{r.User}, owners)
-	queued, result := start("Queued", models.FactoryLineStartOptions{Model: "chosen", CursorVariant: "thinking=high"})
+	queued, result := start("Queued", models.FactoryLineStartOptions{Model: "chosen", CursorVariant: variant})
 	require.NotNil(t, result.QueueItem)
 	require.Nil(t, result.Execution)
 	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: queued.ID.String()})
@@ -242,6 +252,7 @@ func TestCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T) {
 	claim, started, err := models.ClaimCursorCatalogRefresh(db, orgID, r.User)
 	require.NoError(t, err)
 	require.True(t, started)
+	chosen.Variants[0].Default = true
 	require.NoError(t, claim.FinishCatalogRefresh(db, []cursor.Model{{ID: "new", Default: true}, chosen}, nil))
 	require.NoError(t, active.Execution.MarkFinished(db, models.CanvasRunResultPassed))
 	var admitted []*models.FactoryLineStepResult
@@ -256,7 +267,7 @@ func TestCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T) {
 		built, err := contexts.NewNodeConfigurationBuilder(db, app.ID).WithRunID(result.Run.ID).WithNodeID("agent").Build(cfg)
 		require.NoError(t, err)
 		require.Equal(t, "chosen", built["model"])
-		require.Equal(t, "thinking=high", built["cursorVariant"])
+		require.Equal(t, variant, built["cursorVariant"])
 	}
 	check(admitted[0])
 	require.NoError(t, admitted[0].Execution.MarkFinished(db, models.CanvasRunResultFailed))

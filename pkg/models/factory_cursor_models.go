@@ -365,6 +365,14 @@ func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options Fact
 		// strand the dispatch: saved choices win, new nodes resolve fresh.
 		if previous, ok := saved[node.ID]; ok {
 			model, variant = previous.Model, previous.Variant
+			if variant == "" {
+				id, err := catalog.resolve(model)
+				if err != nil {
+					return nil, err
+				}
+				choices[node.ID] = CursorChoice{Model: id}
+				continue
+			}
 		} else if model == "" {
 			var err error
 			model, err = RequestedAutomationModel(node.ComponentName(), node.Configuration)

@@ -42,7 +42,9 @@ func ListCursorMemberUsage(tx *gorm.DB, orgID uuid.UUID) ([]CursorMemberUsage, e
 	}
 	var members []CursorMemberUsage
 	err := readyCursorConnections(tx, orgID).
-		Select(`owner_user_id, users.name, users.email, plan_period_end, usage_observed_at,
+		Select(`owner_user_id, users.name, users.email,
+			CASE WHEN usage_credential_version = sha256(credential_ciphertext) THEN plan_period_end END AS plan_period_end,
+			CASE WHEN usage_credential_version = sha256(credential_ciphertext) THEN usage_observed_at END AS usage_observed_at,
 			CASE WHEN usage_credential_version = sha256(credential_ciphertext)
 				AND plan_period_end > statement_timestamp() THEN plan_used_percent END AS plan_used_percent`).
 		Order("owner_user_id").Scan(&members).Error

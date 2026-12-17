@@ -1,21 +1,21 @@
 ---
-title: "Grok Build"
+title: "Cursor"
 ---
 
-Run Grok Build agents in workflows and track usage
+Run Cursor agents in workflows and track usage
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
 ## Actions
 
 <CardGrid>
-  <LinkCard title="Get Daily Usage Data" href="#get-daily-usage-data" description="Fetches daily team usage metrics from the Grok Build Admin API." />
-  <LinkCard title="Launch Cloud Agent" href="#launch-cloud-agent" description="Launches a Grok Build Cloud Agent to perform coding tasks asynchronously." />
+  <LinkCard title="Get Daily Usage Data" href="#get-daily-usage-data" description="Fetches daily team usage metrics from the Cursor Admin API." />
+  <LinkCard title="Launch Cloud Agent" href="#launch-cloud-agent" description="Launches a Cursor Cloud Agent to perform coding tasks asynchronously." />
 </CardGrid>
 
 ## Instructions
 
-Get your API keys from the [Grok Build dashboard](https://cursor.com/dashboard). The Agents and Admin features can require separate keys.
+Get your API keys from the [Cursor dashboard](https://cursor.com/dashboard). The Agents and Admin features can require separate keys.
 
 <a id="get-daily-usage-data"></a>
 
@@ -23,17 +23,17 @@ Get your API keys from the [Grok Build dashboard](https://cursor.com/dashboard).
 
 **Component key:** `cursor.getDailyUsageData`
 
-The Get Daily Usage Data component fetches team usage metrics from the Grok Build Admin API.
+The Get Daily Usage Data component fetches team usage metrics from the Cursor Admin API.
 
 ### Use Cases
 
 - **Usage reporting**: Track team productivity and AI usage patterns
 - **Cost tracking**: Monitor usage-based requests and subscription consumption
-- **Analytics dashboards**: Build custom dashboards with Grok Build usage data
+- **Analytics dashboards**: Build custom dashboards with Cursor usage data
 
 ### How It Works
 
-1. Fetches usage data for the specified date range from the Grok Build Admin API
+1. Fetches usage data for the specified date range from the Cursor Admin API
 2. Returns detailed metrics per user including lines added/deleted, requests, and model usage
 
 ### Configuration
@@ -52,7 +52,7 @@ The output includes per-user daily metrics:
 
 ### Notes
 
-- Requires a valid Grok Build Admin API key configured in the integration
+- Requires a valid Cursor Admin API key configured in the integration
 - Only returns data for active users
 
 ### Example Output
@@ -98,7 +98,7 @@ The output includes per-user daily metrics:
 
 **Component key:** `cursor.launchAgent`
 
-The Launch Cloud Agent component starts a Grok Build agent and waits for it to finish.
+The Launch Cloud Agent component starts a Cursor Cloud Agent and waits for it to finish.
 
 ### Use Cases
 - **Automated code generation**: Generate code from natural language prompts
@@ -107,7 +107,7 @@ The Launch Cloud Agent component starts a Grok Build agent and waits for it to f
 - **Feature implementation**: Implement new features from specifications
 
 ### How It Works
-1. Launches a Grok Build Cloud Agent with the specified prompt and configuration
+1. Launches a Cursor Cloud Agent with the specified prompt and configuration
 2. Waits for the agent to complete (monitored via webhook and polling)
 3. On success, fetches the agent's conversation and artifacts, and emits the result together with the messages and artifact links
 

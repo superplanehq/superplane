@@ -302,14 +302,19 @@ const runFundingMember = `CASE
  END`
 
 func workOrderRunUsageQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
-	return spendingScopedQuery(tx, filter, true).
-		Where("workspace_usage_events.work_order_id IS NOT NULL")
+	owner := filter.TaskOwnerID
+	filter.TaskOwnerID = nil
+	runs := spendingScopedQuery(tx, filter, true).
+		Where("workspace_usage_events.work_order_id IS NOT NULL").
+		Group(workOrderRunUsageGroupKey + ", workspace_usage_events.organization_id, workspace_usage_events.work_order_execution_id, factory_work_orders.id")
+	if owner != nil {
+		runs = runs.Having(runFundingMember+" = ?", *owner)
+	}
+	return runs
 }
 
 func workOrderRunUsageRowsQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
-	runs := workOrderRunUsageQuery(tx, filter).
-		Select(workOrderRunUsageSelect).
-		Group(workOrderRunUsageGroupKey + ", workspace_usage_events.organization_id, workspace_usage_events.work_order_execution_id, factory_work_orders.id")
+	runs := workOrderRunUsageQuery(tx, filter).Select(workOrderRunUsageSelect)
 	return tx.Table("(?) AS runs", runs).
 		Select("runs.*, COALESCE(users.name, '') AS user_name, COALESCE(users.email, '') AS user_email").
 		Joins("LEFT JOIN users ON users.id = runs.user_id AND users.organization_id = runs.organization_id").
@@ -319,16 +324,12 @@ func workOrderRunUsageRowsQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB 
 // ListWorkOrderRunUsage returns paginated task-run spend from the ledger.
 // It does not write usage or change remaining hosted credit.
 func ListWorkOrderRunUsage(tx *gorm.DB, filter UsageReportFilter, limit, offset int) ([]WorkOrderRunUsage, int64, error) {
-	var totalRow struct {
-		Count int64
-	}
-	err := workOrderRunUsageQuery(tx, filter).
-		Select("COUNT(DISTINCT " + workOrderRunUsageGroupKey + ") AS count").
-		Scan(&totalRow).Error
+	var total int64
+	runs := workOrderRunUsageQuery(tx, filter).Select("1")
+	err := tx.Table("(?) AS runs", runs).Count(&total).Error
 	if err != nil {
 		return nil, 0, err
 	}
-	total := totalRow.Count
 
 	var rows []workOrderRunUsageScanRow
 	err = workOrderRunUsageRowsQuery(tx, filter).

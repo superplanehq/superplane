@@ -25,7 +25,7 @@ func (i *Cursor) Name() string {
 }
 
 func (i *Cursor) Label() string {
-	return "Grok Build"
+	return "Cursor"
 }
 
 func (i *Cursor) Icon() string {
@@ -33,11 +33,11 @@ func (i *Cursor) Icon() string {
 }
 
 func (i *Cursor) Description() string {
-	return "Run Grok Build agents in workflows and track usage"
+	return "Run Cursor agents in workflows and track usage"
 }
 
 func (i *Cursor) Instructions() string {
-	return "Get your API keys from the [Grok Build dashboard](https://cursor.com/dashboard). The Agents and Admin features can require separate keys."
+	return "Get your API keys from the [Cursor dashboard](https://cursor.com/dashboard). The Agents and Admin features can require separate keys."
 }
 
 func (i *Cursor) Configuration() []configuration.Field {
