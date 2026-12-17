@@ -173,6 +173,9 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 		for _, node := range []models.Node(version.Nodes) {
 			if node.ComponentName() == models.CursorRunnerComponent {
 				if selection == nil {
+					// The line override must be valid for every Grok Build step,
+					// even if a different runner appeared earlier in the plan.
+					clear(catalog.names)
 					catalog.cursorStatus = models.CursorCatalogUnavailable
 					if owners.cursor == uuid.Nil {
 						continue
@@ -205,6 +208,9 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 			}
 			if lineRunnerNodeUsesHostedFunding(node) {
 				catalog.usesHostedFunding = true
+			}
+			if catalog.cursorStatus != "" {
+				continue
 			}
 			ids, names, err := lineRunnerModelsForNode(tx, factory, node, owners)
 			if err != nil {
