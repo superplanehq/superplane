@@ -158,8 +158,8 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].binding", stagePath, j), current.exportedBinding, automation.Binding))
 				}
 				if factoryConfigurationReviewSourceChanged(current, automation) {
-					previous := findIntakeNode(current.version.Nodes, reviewRequestTriggerNodeID)
-					requested := findIntakeNode(automation.prepared.Nodes, reviewRequestTriggerNodeID)
+					previous := findIntakeNode(current.version.Nodes, reviewSourceTrigger(current.templateID))
+					requested := findIntakeNode(automation.prepared.Nodes, reviewSourceTrigger(current.templateID))
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].with.template.merge_confidence", stagePath, j), previous.Configuration["app"], requested.Configuration["app"]))
 				}
 				changes = append(changes, configurationSettingChanges(resource, fmt.Sprintf("%s.automations[%d].with", stagePath, j), current.settings, automation.With)...)
