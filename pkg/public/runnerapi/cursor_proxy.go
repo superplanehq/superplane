@@ -84,6 +84,12 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 			w.WriteHeader(cursorGrantStatus(err))
 			return
 		}
+		if path == cursor.TeamRepos {
+			// The SDK expects this RPC, but task grants do not authorize team repository metadata.
+			w.Header().Set("Content-Type", "application/proto")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		key, err := s.encryptor.Decrypt(ctx, connection.CredentialCiphertext, []byte(connection.ID.String()))
 		if err != nil || len(key) == 0 {
 			w.WriteHeader(http.StatusForbidden)
@@ -190,7 +196,7 @@ func validCursorRequest(r *http.Request, path string, body []byte) bool {
 		return kind == "application/connect+proto" && len(body) == 43
 	case cursor.Bidi:
 		return kind == "application/proto"
-	case cursor.Config:
+	case cursor.Config, cursor.TeamRepos:
 		return kind == "application/proto" && len(body) == 0
 	case cursor.Team:
 		return kind == "application/proto" && bytes.Equal(body, []byte{16, 1})

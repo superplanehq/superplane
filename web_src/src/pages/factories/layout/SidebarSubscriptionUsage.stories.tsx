@@ -61,6 +61,24 @@ export const TwoProviders: Story = {
   args: { claudeUsage, codexUsage: { connections: codexConnections } },
 };
 
+export const GrokBuild: Story = {
+  args: {
+    claudeUsage,
+    codexUsage: { connections: codexConnections },
+    cursorUsage: { grokModelsUsedPercent: 2, otherModelsUsedPercent: 1, planPeriodEnd: inHours(48) },
+  },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Grok Build usage" }));
+  },
+};
+
+export const GrokBuildPartialUsage: Story = {
+  args: {
+    cursorUsage: { planUsedPercent: 100, grokModelsUsedPercent: 20, planPeriodEnd: inHours(48) },
+  },
+  play: GrokBuild.play,
+};
+
 export const UsageUnavailable: Story = {
   args: { claudeUsage: [] },
   play: openClaudePanel,

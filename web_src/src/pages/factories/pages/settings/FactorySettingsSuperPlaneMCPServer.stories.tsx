@@ -42,7 +42,7 @@ function mcpClientUserAvatarUrl(userId?: string) {
 const CONFIGURED_MCP_CLIENTS: FactoriesFactoryMcpClient[] = [
   {
     id: "mcp-client-cursor-leonardo",
-    clientName: "Cursor",
+    clientName: "Grok Build",
     userId: STORYBOOK_ME_USER_ID,
     userName: STORYBOOK_ME_USER_NAME,
     userAvatarUrl: mcpClientUserAvatarUrl(STORYBOOK_ME_USER_ID),
@@ -82,7 +82,7 @@ const CONFIGURED_MCP_CLIENTS: FactoriesFactoryMcpClient[] = [
   },
   {
     id: "mcp-client-cursor-arnold",
-    clientName: "Cursor",
+    clientName: "Grok Build",
     userId: ARNOLD_USER.id,
     userName: ARNOLD_USER.name,
     userAvatarUrl: mcpClientUserAvatarUrl(ARNOLD_USER.id),
@@ -90,7 +90,7 @@ const CONFIGURED_MCP_CLIENTS: FactoriesFactoryMcpClient[] = [
   },
   {
     id: "mcp-client-cursor-jamie",
-    clientName: "Cursor",
+    clientName: "Grok Build",
     userId: OPERATOR_USER.id,
     userName: OPERATOR_USER.name,
     userAvatarUrl: mcpClientUserAvatarUrl(OPERATOR_USER.id),
