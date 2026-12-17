@@ -87,6 +87,7 @@ describe("onboarding session replay", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     analyticsWindow.SUPERPLANE_POSTHOG_KEY = "test-key";
     startRecording = vi.spyOn(posthog, "startSessionRecording").mockImplementation(() => {});
     stopRecording = vi.spyOn(posthog, "stopSessionRecording").mockImplementation(() => {});
@@ -98,6 +99,7 @@ describe("onboarding session replay", () => {
     stopRecording.mockRestore();
     delete analyticsWindow.SUPERPLANE_POSTHOG_KEY;
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it("records across steps, an integration dialog, and analysis until opening the board", async () => {
@@ -123,25 +125,30 @@ describe("onboarding session replay", () => {
     expect(startRecording).toHaveBeenCalledTimes(1);
     expect(stopRecording).not.toHaveBeenCalled();
     await user.click(screen.getByTestId("first-run-go-to-board"));
-    await waitFor(() => expect(screen.queryByTestId("workspace-setup")).not.toBeInTheDocument(), { timeout: 8000 });
-    expect(stopRecording).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(stopRecording).toHaveBeenCalledTimes(1), { timeout: 8000 });
+    expect(screen.queryByTestId("workspace-setup")).not.toBeInTheDocument();
   }, 15000);
 
   it("stops when completion skips the initial import and navigates away", async () => {
     const user = userEvent.setup();
     render(onboardingHarness());
-    await user.click(
-      await screen.findByRole("switch", { name: FIRST_RUN_COPY.tickets.importExisting }, { timeout: 8000 }),
+    const importSwitch = await screen.findByRole(
+      "switch",
+      { name: FIRST_RUN_COPY.tickets.importExisting, checked: true },
+      { timeout: 8000 },
     );
+    await waitFor(() => expect(importSwitch).toBeEnabled());
+    await user.click(importSwitch);
+    expect(importSwitch).not.toBeChecked();
     await user.click(screen.getByTestId("first-run-analyze-tickets"));
     await user.click(await screen.findByRole("button", { name: "Connect Anthropic" }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Model" })).toBeEnabled());
     const finishSetup = screen.getByTestId("first-run-finish-setup");
     await waitFor(() => expect(finishSetup).toBeEnabled());
     await user.click(finishSetup);
-    await waitFor(() => expect(screen.queryByTestId("workspace-setup")).not.toBeInTheDocument(), { timeout: 8000 });
+    await waitFor(() => expect(stopRecording).toHaveBeenCalledTimes(1), { timeout: 8000 });
     expect(startRecording).toHaveBeenCalledTimes(1);
-    expect(stopRecording).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("workspace-setup")).not.toBeInTheDocument();
     expect(screen.queryByTestId("first-run-analysis")).not.toBeInTheDocument();
   }, 15000);
 

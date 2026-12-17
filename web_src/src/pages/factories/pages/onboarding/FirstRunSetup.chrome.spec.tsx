@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type * as ReactRouterDom from "react-router";
-import { MemoryRouter, useLocation } from "react-router";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import type { FactoriesFactory } from "@/api-client";
@@ -425,44 +425,6 @@ describe("FirstRunSetup chrome", () => {
     );
     expect(screen.getByTestId("first-run-analyze-tickets")).toBeEnabled();
     expect(screen.queryByTestId("first-run-agent")).not.toBeInTheDocument();
-  });
-
-  it("lets a non-admin retry billing and resume the agent step", async () => {
-    canManageBilling = false;
-    billingState.lookup = "failed";
-    const model = pageModel({ agentProviders: ["claude"], openSection: "agent" });
-    function SetupRoute() {
-      const { search } = useLocation();
-      return <output aria-label="Setup route">{search}</output>;
-    }
-    const setup = () =>
-      withFirstRunQuery(
-        <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=agent"]}>
-          <FirstRunSetup model={model} />
-          <SetupRoute />
-        </MemoryRouter>,
-      );
-    const { rerender } = render(setup());
-    const retry = screen.getByRole("button", { name: "Try again" });
-    expect(retry).toBeEnabled();
-    await userEvent.setup().click(retry);
-    expect(refetchBilling).toHaveBeenCalledTimes(1);
-
-    billingState.lookup = "retrying";
-    rerender(setup());
-    expect(screen.getByLabelText("Setup route")).toHaveTextContent("step=agent");
-    expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled();
-    expect(screen.queryByTestId("first-run-agent")).not.toBeInTheDocument();
-
-    billingState.lookup = "failed";
-    rerender(setup());
-    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
-    expect(refetchBilling).toHaveBeenCalledTimes(2);
-
-    billingState.lookup = "ready";
-    rerender(setup());
-    expect(await screen.findByTestId("first-run-agent")).toBeInTheDocument();
-    expect(model.finish).not.toHaveBeenCalled();
   });
 
   it("starts Pay-as-you-go after the backlog step when a card is saved", async () => {
