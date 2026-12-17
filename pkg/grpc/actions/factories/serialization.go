@@ -1,6 +1,8 @@
 package factories
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -841,6 +843,12 @@ func serializeWorkOrderLineDispatch(
 		ThinkingLevel:   dispatch.ThinkingLevel,
 		CurrentStageKey: dispatch.CurrentStageKey,
 	}
+	for _, step := range dispatch.Steps {
+		if step.CursorVariantOverride != "" {
+			item.CursorVariant = step.CursorVariantOverride
+			break
+		}
+	}
 	if dispatch.FinishedAt != nil {
 		item.FinishedAt = timestamppb.New(*dispatch.FinishedAt)
 	}
@@ -922,6 +930,9 @@ func serializeWorkOrderExecution(execution models.FactoryWorkOrderExecutionRecor
 		CostCents:       execution.CostCents,
 		DurationSeconds: execution.DurationSeconds,
 		Models:          models,
+		ExecutedModels:  execution.ExecutedModels,
+		UsageMeasured:   execution.UsageMeasured,
+		UsagePartial:    execution.UsagePartial,
 	}
 	if execution.RunID != nil {
 		runRef := &pb.WorkOrderExecution_RunRef{
@@ -974,8 +985,22 @@ func serializeExecutionSteps(
 			AppId:       steps[i].AppID.String(),
 			ManualStart: steps[i].ManualStart || steps[i].StartMode == "manual",
 		}
+		setCursorRequest(result[i], steps[i].CursorChoices)
 	}
 	return result
+}
+
+func setCursorRequest(step *pb.WorkOrderExecutionStep, choices map[string]models.CursorChoice) {
+	for _, id := range slices.Sorted(maps.Keys(choices)) {
+		choice := choices[id]
+		step.Provider = models.UsageProviderCursor
+		if !slices.Contains(step.RequestedModels, choice.Model) {
+			step.RequestedModels = append(step.RequestedModels, choice.Model)
+		}
+		if choice.VariantName != "" && !slices.Contains(step.RequestedCursorVariants, choice.VariantName) {
+			step.RequestedCursorVariants = append(step.RequestedCursorVariants, choice.VariantName)
+		}
+	}
 }
 
 func serializeWorkOrderExecutionState(status, runState string) pb.WorkOrderExecution_State {
