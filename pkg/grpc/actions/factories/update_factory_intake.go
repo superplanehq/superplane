@@ -565,7 +565,7 @@ func intakeGraphUpdateMessage(settings *pb.FactoryIntake_Settings, binding *inta
 
 func intakePublisherOptions(deps IntakeDependencies, orgID uuid.UUID) changesets.CanvasPublisherOptions {
 	return changesets.CanvasPublisherOptions{
-		Registry:       deps.Registry,
+		Registry:       deps.automationRegistry(),
 		OrgID:          orgID,
 		Encryptor:      deps.Encryptor,
 		AuthService:    deps.AuthService,
