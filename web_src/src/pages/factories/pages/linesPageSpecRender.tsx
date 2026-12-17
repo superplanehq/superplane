@@ -39,15 +39,17 @@ export function LinesBoardSpecHarness({
   factory = REFUND_FACTORY,
   previewFlags = null,
   navigateTo,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   path?: string;
   openCreateWorkOrder?: () => void;
   factory?: FactoriesFactory;
   previewFlags?: FactoryPreviewFlags | null;
   navigateTo?: string;
+  queryClient?: QueryClient;
 }) {
   return (
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <TooltipProvider>
           <MemoryRouter initialEntries={[path]}>
