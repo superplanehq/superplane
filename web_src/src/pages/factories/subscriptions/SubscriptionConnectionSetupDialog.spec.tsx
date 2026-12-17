@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "bun:test";
@@ -122,6 +122,65 @@ describe("Grok Build connection setup", () => {
       expect(onConnected).not.toHaveBeenCalled();
     },
   );
+
+  it("dismisses offline without starting sign-in after reconnect", async () => {
+    const client = new QueryClient();
+    const connection = { status: "disconnected", available: true };
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({ data: { connection } } as never);
+    vi.mocked(meStartCursorConnection)
+      .mockReset()
+      .mockResolvedValue({ data: { connection } } as never);
+    vi.mocked(meCancelCursorConnection)
+      .mockReset()
+      .mockResolvedValue({ data: { connection } } as never);
+    render(
+      <QueryClientProvider client={client}>
+        <DismissibleCursorSetup onConnected={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    const signIn = await screen.findByRole("button", { name: "Sign in to Grok Build" });
+    act(() => onlineManager.setOnline(false));
+    try {
+      await user.click(signIn);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(Boolean(screen.queryByRole("dialog"))).toBe(false));
+    } finally {
+      await act(async () => {
+        onlineManager.setOnline(true);
+        await client.resumePausedMutations();
+      });
+    }
+    expect(meStartCursorConnection).not.toHaveBeenCalled();
+    expect(meCancelCursorConnection).not.toHaveBeenCalled();
+  });
+
+  it("does not open the sign-in tab after the parent removes the dialog", async () => {
+    const client = new QueryClient();
+    const start = deferred();
+    const openTab = vi.spyOn(window, "open").mockImplementation(() => null);
+    const connection = { status: "disconnected", available: true };
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({ data: { connection } } as never);
+    vi.mocked(meStartCursorConnection)
+      .mockReset()
+      .mockImplementation(async () => {
+        await start.promise;
+        return {
+          data: { connection: { ...connection, status: "pending", loginUrl: "https://cursor.com/login" } },
+        } as never;
+      });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <DismissibleCursorSetup onConnected={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
+    await waitFor(() => expect(meStartCursorConnection).toHaveBeenCalled());
+    view.rerender(<QueryClientProvider client={client}>{null}</QueryClientProvider>);
+    await act(async () => start.resolve());
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(openTab).not.toHaveBeenCalled();
+  });
 
   it("closes after a failed cancellation if sign-in finished in the meantime", async () => {
     const client = new QueryClient();

@@ -4,12 +4,13 @@ import type { MeCursorConnection } from "@/api-client";
 import { AccountContext } from "@/contexts/accountContextState";
 import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorReason } from "@/lib/errors";
-import { cursorConnectionKey, useCursorConnection } from "./useCursorConnection";
+import { cursorConnectionKey, cursorStartOfflineError, useCursorConnection } from "./useCursorConnection";
 
 function localAttemptToCancel(change: ReturnType<typeof useCursorConnection>["change"]) {
   if (typeof change.variables !== "object") return;
   const { type, attemptId } = change.variables;
   if (type === "cancel") return attemptId;
+  if (change.error === cursorStartOfflineError) return;
   if (getApiErrorReason(change.error) === "CURSOR_ATTEMPT_ID_FUTURE") return;
   if (change.data && change.data.connection.attemptId !== attemptId) return;
   return attemptId;

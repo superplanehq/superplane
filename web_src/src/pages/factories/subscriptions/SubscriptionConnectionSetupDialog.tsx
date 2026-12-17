@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useCursorConnectionSetup } from "@/hooks/useCursorConnectionSetup";
 import { CursorConnectionSetupContent } from "./CursorConnectionSetup";
@@ -19,9 +19,16 @@ export function SubscriptionConnectionSetupDialog({
 }
 
 function CursorSetup({ organizationId, factoryId, onOpenChange, onConnected }: SetupProps) {
+  const mounted = useRef(false);
   const dismissing = useRef(false);
   const [dismissRequested, setDismissRequested] = useState(false);
-  const setup = useCursorConnectionSetup(organizationId, true, true, () => !dismissing.current);
+  const setup = useCursorConnectionSetup(organizationId, true, true, () => mounted.current && !dismissing.current);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const busy = setup.change.isPending || (setup.opening && setup.query.isFetching);
   const requestDismissal = () => {
     if (dismissing.current) return;
