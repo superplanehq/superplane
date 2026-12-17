@@ -283,6 +283,8 @@ func (test slackIntakeTestHTTP) Do(req *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("Slack channel lookup is unavailable")
 		}
 		body = `{"ok":true,"channels":[{"id":"C42","is_member":true},{"id":"C43","is_member":true},{"id":"C44","is_member":true},{"id":"CUNJOINED","is_member":false}]}`
+	case "/api/reactions.add":
+		body = `{"ok":true}`
 	case "/api/chat.getPermalink":
 		body = fmt.Sprintf(`{"ok":true,"channel":%q,"permalink":"https://example.slack.com/archives/%s/p1700000000000001"}`, channel, channel)
 	case "/api/conversations.history":
