@@ -1281,6 +1281,8 @@ func TestLegacyCursorUsageRecoversFundingFromTheMatchingLease(t *testing.T) {
 	lease, err := models.FindCursorRunLease(db, task.ID)
 	require.NoError(t, err)
 	require.Nil(t, lease)
+	// An older worker can save its stale metadata after lease cleanup.
+	require.NoError(t, db.Model(&node).UpdateColumn("metadata", node.Metadata).Error)
 	require.Equal(t, &owner.ID, member(insertUsage(node)))
 }
 

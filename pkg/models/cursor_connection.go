@@ -14,31 +14,40 @@ import (
 const (
 	CursorAttemptLifetime  = 2 * time.Minute
 	cursorHeartbeatTimeout = 10 * time.Second
+	cursorAttemptIDMaxAge  = 5 * time.Minute
+	cursorAttemptIDMaxSkew = 2 * time.Minute
+	cursorAttemptIDLimit   = 32
 )
 
 var (
 	ErrCursorFeatureDisabled  = newSubscriptionAdmissionError("Grok Build is disabled for this organization")
 	ErrCursorMemberIneligible = errors.New("Grok Build requires an active member with a usable account")
 	ErrCursorAttemptStale     = errors.New("Grok Build sign-in attempt is no longer active")
+	ErrCursorAttemptIDExpired = errors.New("Grok Build sign-in attempt ID expired")
+	ErrCursorAttemptIDFuture  = errors.New("Grok Build sign-in attempt ID is too far in the future")
+	ErrCursorAttemptIDLimit   = errors.New("Too many recent Grok Build sign-in requests")
 )
 
 // CursorConnection belongs to one organization member. Before using its
 // credential, call ActiveCursorMember and RequireCursorAdmission in a transaction.
 type CursorConnection struct {
-	ID                   uuid.UUID
-	OrganizationID       uuid.UUID
-	OwnerUserID          uuid.UUID
-	CredentialCiphertext []byte `json:"-"`
-	CredentialExpiresAt  *time.Time
-	AttemptID            *uuid.UUID
-	AttemptExpiresAt     *time.Time
-	LoginURL             string
-	CatalogObservedAt    *time.Time
-	CatalogRefreshID     *uuid.UUID
-	CatalogRefreshUntil  *time.Time
-	CatalogRetryAt       *time.Time
-	CreatedAt            time.Time
-	UpdatedAt            time.Time // The last heartbeat while a login attempt is pending.
+	ID                     uuid.UUID
+	OrganizationID         uuid.UUID
+	OwnerUserID            uuid.UUID
+	CredentialCiphertext   []byte `json:"-"`
+	CredentialExpiresAt    *time.Time
+	AttemptID              *uuid.UUID
+	AttemptExpiresAt       *time.Time
+	LoginURL               string
+	CatalogObservedAt      *time.Time
+	CatalogRefreshID       *uuid.UUID
+	CatalogRefreshUntil    *time.Time
+	CatalogRetryAt         *time.Time
+	CursorPlanSnapshot     `json:"-"`
+	UsageCredentialVersion []byte     `json:"-"`
+	ModelUsageObservedAt   *time.Time `json:"-"`
+	CreatedAt              time.Time
+	UpdatedAt              time.Time // The last heartbeat while a login attempt is pending.
 }
 
 func (c *CursorConnection) Pending(now time.Time) bool {
@@ -110,6 +119,10 @@ func FindCursorConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID) (*Curs
 }
 
 func BeginCursorLogin(tx *gorm.DB, organizationID, ownerID uuid.UUID, now time.Time) (*CursorConnection, bool, error) {
+	return BeginCursorLoginWithAttemptID(tx, organizationID, ownerID, uuid.Nil, now)
+}
+
+func BeginCursorLoginWithAttemptID(tx *gorm.DB, organizationID, ownerID, attempt uuid.UUID, now time.Time) (*CursorConnection, bool, error) {
 	var connection *CursorConnection
 	started := false
 	err := tx.Transaction(func(tx *gorm.DB) error {
@@ -124,17 +137,25 @@ func BeginCursorLogin(tx *gorm.DB, organizationID, ownerID uuid.UUID, now time.T
 		if err != nil {
 			return err
 		}
+		hasConnection := connection.Pending(now) || connection.Status(now) == "ready"
+		if attempt == uuid.Nil {
+			attempt = uuid.New()
+		}
+		dbNow, expires, err := cursorAttemptIDExpiry(tx, attempt)
+		if err != nil || hasConnection {
+			return err
+		}
+		reserved, err := reserveCursorLoginAttemptID(tx, organizationID, ownerID, attempt, dbNow, expires)
+		if err != nil || !reserved {
+			return err
+		}
 		if connection == nil {
 			connection = &CursorConnection{ID: uuid.New(), OrganizationID: organizationID, OwnerUserID: ownerID, CreatedAt: now, UpdatedAt: now}
 			if err := tx.Create(connection).Error; err != nil {
 				return err
 			}
 		}
-		if connection.Pending(now) || connection.Status(now) == "ready" {
-			return nil
-		}
-		attempt := uuid.New()
-		deadline := now.Add(CursorAttemptLifetime)
+		deadline := now.Add(CursorAttemptLifetime).Truncate(time.Microsecond)
 		result := tx.Model(connection).Updates(map[string]any{"attempt_id": attempt, "attempt_expires_at": deadline, "login_url": "", "updated_at": now})
 		if err := cursorWriteResult(result); err != nil {
 			return err
@@ -145,6 +166,79 @@ func BeginCursorLogin(tx *gorm.DB, organizationID, ownerID uuid.UUID, now time.T
 		return nil
 	})
 	return connection, started, err
+}
+
+func cursorAttemptIDExpiry(tx *gorm.DB, attemptID uuid.UUID) (time.Time, *time.Time, error) {
+	var now time.Time
+	if err := tx.Raw("SELECT clock_timestamp()").Row().Scan(&now); err != nil {
+		return time.Time{}, nil, err
+	}
+	if attemptID.Version() == 4 {
+		// Legacy clients and replicas can retry these IDs without a time limit.
+		return now, nil, nil
+	}
+	if attemptID.Version() != 7 {
+		return time.Time{}, nil, ErrCursorAttemptStale
+	}
+	seconds, nanos := attemptID.Time().UnixTime()
+	issued := time.Unix(seconds, nanos)
+	expires := issued.Add(cursorAttemptIDMaxAge)
+	if !expires.After(now) {
+		return time.Time{}, nil, ErrCursorAttemptIDExpired
+	}
+	if issued.After(now.Add(cursorAttemptIDMaxSkew)) {
+		return time.Time{}, nil, ErrCursorAttemptIDFuture
+	}
+	return now, &expires, nil
+}
+
+// ReserveCursorLoginAttemptID makes a client ID single-use, even if Cancel arrives first.
+// Call with the membership locked by ActiveCursorMember to serialize the storage limit.
+func ReserveCursorLoginAttemptID(tx *gorm.DB, organizationID, ownerID, attemptID uuid.UUID) (bool, error) {
+	now, expires, err := cursorAttemptIDExpiry(tx, attemptID)
+	if err != nil {
+		return false, err
+	}
+	return reserveCursorLoginAttemptID(tx, organizationID, ownerID, attemptID, now, expires)
+}
+
+func reserveCursorLoginAttemptID(tx *gorm.DB, organizationID, ownerID, attemptID uuid.UUID, now time.Time, expires *time.Time) (bool, error) {
+	if err := tx.Exec(`DELETE FROM cursor_login_attempt_ids
+		WHERE organization_id = ? AND owner_user_id = ? AND expires_at <= ?`, organizationID, ownerID, now).Error; err != nil {
+		return false, err
+	}
+	var matching bool
+	table := "cursor_login_attempt_ids"
+	if expires == nil {
+		table = "cursor_legacy_login_attempt_ids"
+	}
+	if err := tx.Table(table).Where("organization_id = ? AND owner_user_id = ? AND attempt_id = ?", organizationID, ownerID, attemptID).
+		Select("true").Limit(1).Scan(&matching).Error; err != nil {
+		return false, err
+	}
+	if matching {
+		return false, nil
+	}
+	// The old API also keeps a temporary copy of legacy IDs in its own quota table.
+	var count int
+	if err := tx.Raw(`SELECT
+		(SELECT count(*) FROM cursor_login_attempt_ids WHERE organization_id = ? AND owner_user_id = ? AND expires_at > ?
+		 AND substring(attempt_id::text, 15, 1) <> '4')
+		+ (SELECT count(*) FROM cursor_legacy_login_attempt_ids WHERE organization_id = ? AND owner_user_id = ? AND reserved_at > ?)`,
+		organizationID, ownerID, now, organizationID, ownerID, now.Add(-cursorAttemptIDMaxAge)).Row().Scan(&count); err != nil {
+		return false, err
+	}
+	if count >= cursorAttemptIDLimit {
+		return false, ErrCursorAttemptIDLimit
+	}
+	if expires == nil {
+		result := tx.Exec(`INSERT INTO cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id, reserved_at)
+			VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, organizationID, ownerID, attemptID, now)
+		return result.RowsAffected == 1, result.Error
+	}
+	result := tx.Exec(`INSERT INTO cursor_login_attempt_ids (organization_id, owner_user_id, attempt_id, expires_at)
+		VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, organizationID, ownerID, attemptID, expires)
+	return result.RowsAffected == 1, result.Error
 }
 
 func (c *CursorConnection) RecordLoginURL(tx *gorm.DB, loginURL string, now time.Time) error {
@@ -252,7 +346,7 @@ func (c *CursorConnection) withAdmission(tx *gorm.DB, apply func(*gorm.DB) error
 
 func (c *CursorConnection) attemptQuery(tx *gorm.DB) *gorm.DB {
 	return tx.Model(&CursorConnection{}).
-		Where("id = ? AND organization_id = ? AND owner_user_id = ? AND attempt_id = ?", c.ID, c.OrganizationID, c.OwnerUserID, c.AttemptID)
+		Where("id = ? AND organization_id = ? AND owner_user_id = ? AND attempt_id = ? AND attempt_expires_at = ?", c.ID, c.OrganizationID, c.OwnerUserID, c.AttemptID, c.AttemptExpiresAt)
 }
 
 func (c *CursorConnection) liveAttempt(tx *gorm.DB, now time.Time) *gorm.DB {
@@ -281,6 +375,7 @@ func cursorDisconnectUpdates(now time.Time) map[string]any {
 	return map[string]any{
 		"credential_ciphertext": nil, "credential_expires_at": nil, "attempt_id": nil, "attempt_expires_at": nil, "login_url": "", "updated_at": now,
 		"catalog_models": nil, "catalog_observed_at": nil, "catalog_refresh_id": nil, "catalog_retry_at": nil,
-		"plan_used_percent": nil, "plan_period_end": nil, "usage_observed_at": nil, "usage_credential_version": nil,
+		"plan_used_percent": nil, "grok_models_used_percent": nil, "other_models_used_percent": nil, "model_usage_observed_at": nil,
+		"plan_period_end": nil, "usage_observed_at": nil, "usage_credential_version": nil,
 	}
 }
