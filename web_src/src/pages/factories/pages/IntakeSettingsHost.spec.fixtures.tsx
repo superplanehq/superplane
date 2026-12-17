@@ -14,6 +14,7 @@ import {
   useAvailableIntegrations,
   useCanvas,
   useComponents,
+  useConnectedIntegrations,
   useDescribeRun,
   useEventExecutions,
   useInfiniteCanvasRuns,
@@ -172,6 +173,7 @@ export function resetHostMocks() {
     useTriggers,
     useComponents,
     useAvailableIntegrations,
+    useConnectedIntegrations,
     useIntegrationResources,
     useDescribeRun,
     useEventExecutions,
@@ -188,6 +190,7 @@ export function resetIntakeSettingsHostMocks(mocks: {
   useTriggers: ReturnType<typeof vi.fn>;
   useComponents: ReturnType<typeof vi.fn>;
   useAvailableIntegrations: ReturnType<typeof vi.fn>;
+  useConnectedIntegrations: ReturnType<typeof vi.fn>;
   useIntegrationResources: ReturnType<typeof vi.fn>;
   useDescribeRun: ReturnType<typeof vi.fn>;
   useEventExecutions: ReturnType<typeof vi.fn>;
@@ -220,6 +223,7 @@ export function resetIntakeSettingsHostMocks(mocks: {
     data: [{ name: "jira", label: "Jira", hostedAppInstall: true }],
     isLoading: false,
   });
+  mocks.useConnectedIntegrations.mockReturnValue({ data: [], isLoading: false });
   mocks.useIntegrationResources.mockImplementation(integrationResourceResult);
   mocks.useDescribeRun.mockReturnValue({ data: undefined, isLoading: false, isFetched: true });
   mocks.useEventExecutions.mockReturnValue({ data: { executions: [] }, isLoading: false });
