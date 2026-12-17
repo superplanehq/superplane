@@ -180,6 +180,35 @@ func (selection CursorModelSelection) resolve(requested string) (string, error) 
 	return selection.DefaultModelID, nil
 }
 
+// EligibleCursorOwners checks all connected members against one workspace policy.
+func (f *Factory) EligibleCursorOwners(tx *gorm.DB) (map[uuid.UUID]bool, error) {
+	if err := CheckCursorFeature(tx, f.OrganizationID); err != nil {
+		return nil, err
+	}
+	policy, err := FindFactoryLLMModelAllowlist(tx, f.ID, UsageProviderCursor, UsageFundingSourceSubscription)
+	if err != nil {
+		return nil, err
+	}
+	query := readyCursorConnections(tx, f.OrganizationID).Where(cursorBoundCatalogSQL)
+	if policy.InheritsParent() {
+		query = query.Where("catalog_models->'models'->0 IS NOT NULL")
+	} else {
+		query = query.Where(`EXISTS (
+			SELECT 1 FROM jsonb_array_elements(NULLIF(catalog_models->'models', 'null'::jsonb)) AS model
+			WHERE model->>'id' IN ?
+		)`, []string(policy.AllowedModels))
+	}
+	var ids []uuid.UUID
+	if err := query.Pluck("cursor_connections.owner_user_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	eligible := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		eligible[id] = true
+	}
+	return eligible, nil
+}
+
 // ListEligibleCursorModels supplies the shared policy union, with no provider or credential access.
 func ListEligibleCursorModels(tx *gorm.DB, orgID uuid.UUID) ([]string, map[string]string, error) {
 	enabled, err := CursorSubscriptionAvailable(tx, orgID)

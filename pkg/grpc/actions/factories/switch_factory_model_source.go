@@ -235,14 +235,18 @@ func cursorAffectedAutomations(tx *gorm.DB, factory *models.Factory) ([]string, 
 	if err != nil {
 		return nil, err
 	}
+	versions, err := models.FindLiveCanvasVersions(tx, canvases)
+	if err != nil {
+		return nil, err
+	}
 	var names []string
 	for _, canvas := range canvases {
 		if canvas.LiveVersionID == nil {
 			continue
 		}
-		version, err := models.FindLiveCanvasVersionInTransaction(tx, canvas.ID)
-		if err != nil {
-			return nil, err
+		version := versions[canvas.ID]
+		if version == nil {
+			return nil, gorm.ErrRecordNotFound
 		}
 		if slices.ContainsFunc(version.Nodes, func(n models.Node) bool {
 			return isWorkspaceAgentComponent(n.ComponentName()) && !models.IsScriptOnlyRunner(n.ComponentName(), n.Configuration)

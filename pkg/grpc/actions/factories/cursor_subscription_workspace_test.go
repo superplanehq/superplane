@@ -47,6 +47,18 @@ func TestCursorRoundRobinRequiresAnEligibleWorkspaceMember(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	preview, err := ListFactoryOwnerEligibility(ctx, orgID.String(), &pb.ListFactoryOwnerEligibilityRequest{
+		FactoryId: factory.ID.String(), ProspectiveSubscription: true, ProspectiveSubscriptionProvider: "cursor",
+	})
+	require.NoError(t, err)
+	eligible := map[string]bool{}
+	for _, member := range preview.Members {
+		eligible[member.UserId] = member.Eligible
+	}
+	require.True(t, eligible[r.User.String()])
+	require.Contains(t, eligible, other.ID.String())
+	require.False(t, eligible[other.ID.String()])
+
 	req := &pb.UpdateFactoryOnboardingRequest{
 		Id: factory.ID.String(), CodexAssignmentMode: proto.String(models.FactoryCodexAssignmentModeRoundRobin),
 		CodexAssignmentMemberIds: []string{other.ID.String()},
