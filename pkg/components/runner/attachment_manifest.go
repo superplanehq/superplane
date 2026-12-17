@@ -62,6 +62,7 @@ func AttachmentManifestJSON(attachments []TaskAttachment) string {
 }
 
 func TaskAttachmentsFromDispatch(files []storedfiles.DispatchFile) []TaskAttachment {
+	// A non-nil empty list records that dispatch authorized no files.
 	attachments := make([]TaskAttachment, 0, len(files))
 	seen := map[string]struct{}{}
 	for _, file := range files {
@@ -83,7 +84,7 @@ func TaskAttachmentsFromDispatch(files []storedfiles.DispatchFile) []TaskAttachm
 }
 
 func ResolveTaskAttachments(input AgentTaskInput) []TaskAttachment {
-	if len(input.Attachments) > 0 {
+	if input.Attachments != nil {
 		return uniqueTaskAttachments(input.Attachments)
 	}
 	return CollectTaskAttachmentsFromSteps(AgentStepsForDispatch(input.Steps, input.DispatchedSteps))
