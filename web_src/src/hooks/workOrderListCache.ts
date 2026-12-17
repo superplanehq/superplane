@@ -1,9 +1,10 @@
 import type { FactoriesWorkOrder, FactoriesWorkOrderState, FactoriesWorkOrderSummary } from "@/api-client";
-import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 
 import {
   factoryWorkOrdersPagePrefix,
   flattenWorkOrdersPages,
+  getWorkOrdersNextPageParam,
   workOrderMatchesPageQuery,
   workOrdersPageQueryFromKey,
   type WorkOrdersPage,
@@ -324,6 +325,65 @@ export function removeWorkOrderFromListCaches(
     if (pagedListLostNextCursor(current, next)) {
       void queryClient.invalidateQueries({ queryKey: query.queryKey });
     }
+  }
+}
+
+const pendingArchivePagination = new WeakMap<Query, Promise<unknown> | undefined>();
+
+function resumeArchivePagination(query: Query, queryClient: QueryClient) {
+  // A later archive replaces the refresh, but inherits the request to load more.
+  const ready = (query.state.fetchStatus === "idle" ? undefined : query.promise) ?? Promise.resolve();
+  pendingArchivePagination.set(query, ready);
+  void ready
+    .then(() => {
+      if (pendingArchivePagination.get(query) !== ready) return;
+      pendingArchivePagination.delete(query);
+      const data = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
+      if (query.isActive() && getWorkOrdersNextPageParam(data?.pages.at(-1))) {
+        return query.fetch(undefined, { meta: { fetchMore: { direction: "forward" } }, cancelRefetch: false });
+      }
+    })
+    .catch(() => {
+      if (pendingArchivePagination.get(query) === ready) pendingArchivePagination.delete(query);
+    });
+}
+
+export function updateWorkOrderListsAfterArchive(
+  queryClient: QueryClient,
+  organizationId: string,
+  factoryId: string,
+  orderId: string,
+  archiveContext?: { order: FactoriesWorkOrder; unknownMembershipKeys: ReadonlyArray<readonly unknown[]> },
+): void {
+  const previousOrder = archiveContext?.order;
+  const pagesToRefresh = new Set([
+    ...(archiveContext?.unknownMembershipKeys ?? []),
+    ...(previousOrder
+      ? pageKeysWithUnknownWorkOrderMembership(queryClient, organizationId, factoryId, orderId, previousOrder)
+      : []),
+  ]);
+  const pages = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
+  for (const query of pages) {
+    if (query.state.fetchStatus === "idle") continue;
+    // Cached fields can be stale, so a filter mismatch cannot rule out an in-flight response.
+    if (query.state.fetchMeta?.fetchMore?.direction === "forward") {
+      pendingArchivePagination.set(query, undefined);
+      const data = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
+      if (!orderIsOnLoadedPages(data?.pages ?? [], orderId)) pagesToRefresh.add(query.queryKey);
+    } else {
+      pagesToRefresh.add(query.queryKey);
+    }
+    void query.cancel({ revert: true });
+  }
+
+  removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, orderId);
+  for (const queryKey of pagesToRefresh) {
+    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+  }
+  for (const query of pages) {
+    if (pendingArchivePagination.has(query)) resumeArchivePagination(query, queryClient);
   }
 }
 
