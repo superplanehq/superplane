@@ -50,6 +50,7 @@ type WorkspaceUsageEvent struct {
 	Model                string
 	UsageKind            string
 	FundingSource        string
+	FundingMemberID      *uuid.UUID
 	InputTokens          int64
 	OutputTokens         int64
 	CacheReadTokens      int64
@@ -109,7 +110,9 @@ type ComputeUsageEventInput struct {
 // still persist. Org canvases are skipped. Each billed call gets its own
 // row, including retries of the same node execution.
 func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
-	in.Model = modelid.CatalogModelID(in.Model)
+	if in.Provider != UsageProviderCursor {
+		in.Model = modelid.CatalogModelID(in.Model)
+	}
 	if in.Provider == "" || in.Model == "" || in.NodeExecutionID == uuid.Nil || in.CanvasRunID == uuid.Nil {
 		return fmt.Errorf("workspace usage event requires provider, model, node execution, and canvas run")
 	}
@@ -235,6 +238,13 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 }
 
 func persistUsageEvent(tx *gorm.DB, event WorkspaceUsageEvent, execution *FactoryWorkOrderExecution) error {
+	if event.Provider == UsageProviderCursor || event.UsageKind == UsageKindCompute {
+		member, err := cursorUsageFundingMember(tx, event)
+		if err != nil {
+			return fmt.Errorf("read Cursor funding member: %w", err)
+		}
+		event.FundingMemberID = member
+	}
 	err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "idempotency_key"}},
 		DoNothing: true,
@@ -247,6 +257,23 @@ func persistUsageEvent(tx *gorm.DB, event WorkspaceUsageEvent, execution *Factor
 		return execution.RollupUsage(tx)
 	}
 	return nil
+}
+
+// Snapshot the lease owner before retention deletes the node execution.
+func cursorUsageFundingMember(tx *gorm.DB, event WorkspaceUsageEvent) (*uuid.UUID, error) {
+	var owner struct{ MemberID *string }
+	err := tx.Model(&CanvasNodeExecution{}).
+		Select("metadata->>? AS member_id", CursorFundingOwnerKey).
+		Where("id = ? AND run_id = ?", event.NodeExecutionID, event.CanvasRunID).
+		Scan(&owner).Error
+	if err != nil || owner.MemberID == nil {
+		return nil, err
+	}
+	member, err := uuid.Parse(*owner.MemberID)
+	if err != nil || member == uuid.Nil {
+		return nil, nil
+	}
+	return &member, nil
 }
 
 func fundingSourceIsHosted(source string) bool {
@@ -568,7 +595,9 @@ type usageByMachineTypeRow struct {
 }
 
 func formatUsageModelName(provider, model string) string {
-	model = modelid.CatalogModelID(model)
+	if provider != UsageProviderCursor {
+		model = modelid.CatalogModelID(model)
+	}
 	if model == "" {
 		return ""
 	}

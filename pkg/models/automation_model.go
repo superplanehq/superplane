@@ -98,8 +98,8 @@ func ResolveAutomationModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, 
 		if subscription == "" || factoryID == nil || *factoryID == uuid.Nil || ownerID == uuid.Nil {
 			return AutomationModelRoute{}, unavailableAutomationModel(portable)
 		}
-		if portable == "" {
-			model, err := ResolveFactorySubscriptionModel(tx, subscription, orgID, *factoryID, ownerID, "")
+		if portable == "" || subscription == SubscriptionProviderCursor {
+			model, err := ResolveFactorySubscriptionModel(tx, subscription, orgID, *factoryID, ownerID, portable)
 			return AutomationModelRoute{Provider: provider, Model: model, FundingSource: UsageFundingSourceSubscription}, err
 		}
 		permitted, err := FactorySubscriptionModels(tx, subscription, orgID, *factoryID, ownerID)
