@@ -152,6 +152,8 @@ function CursorSetupCatalog({
       return result.data;
     },
     retry: 1,
+    staleTime: 0,
+    refetchOnMount: "always",
     refetchInterval: ({ state }) => {
       if (state.status !== "success") return false;
       // Sign-in can finish just before the server starts its initial catalog refresh.
