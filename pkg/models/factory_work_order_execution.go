@@ -291,7 +291,7 @@ func (e *FactoryWorkOrderExecution) RecordFinished(tx *gorm.DB, result string) e
 // information now lives on the parent FactoryWorkOrderLineDispatch instead
 // of being joined/serialized per execution.
 type FactoryWorkOrderExecutionRecord struct {
-	CursorChoices  map[string]CursorChoice `gorm:"-"`
+	CursorChoices  map[string]CursorChoice `gorm:"serializer:json"`
 	ExecutedModels []string                `gorm:"-"`
 	UsageMeasured  bool                    `gorm:"-"`
 	UsagePartial   bool                    `gorm:"-"`
@@ -321,7 +321,8 @@ func ListFactoryWorkOrderExecutionsByLineDispatchIDs(
 			c.id AS canvas_id,
 			COALESCE(c.name, '') AS canvas_name,
 			COALESCE(r.state, '') AS run_state,
-			COALESCE(r.result, '') AS run_result
+			COALESCE(r.result, '') AS run_result,
+			r.factory_context->'cursorChoices' AS cursor_choices
 		`).
 		Joins("LEFT JOIN workflow_runs r ON r.id = e.run_id").
 		Joins("LEFT JOIN workflows c ON c.id = r.workflow_id").

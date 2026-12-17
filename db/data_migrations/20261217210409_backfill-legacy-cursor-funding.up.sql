@@ -1,5 +1,6 @@
 -- Revisit usage written before the insert trigger, including rows skipped
 -- by the original backfill because only the lease recorded the member.
+-- If lease cleanup already removed that evidence, leave the member unknown.
 WITH known AS MATERIALIZED (
     SELECT usage.id, public.cursor_usage_funding_member(execution.id, execution.metadata) AS member_id
     FROM public.workspace_usage_events AS usage

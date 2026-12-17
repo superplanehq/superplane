@@ -351,13 +351,15 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 
 func (o *FactoryWorkOrder) validateSubscriptionStep(tx *gorm.DB, step FactoryLineStep, override string) error {
 	if len(step.CursorChoices) == 0 {
-		return o.ValidateSubscriptionCanvasModels(tx, step.AppID, override)
+		if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, override); err != nil || step.CursorVariantOverride == "" {
+			return err
+		}
 	}
 	version, err := FindLiveCanvasVersionInTransaction(tx, step.AppID)
 	if err != nil {
 		return err
 	}
-	_, err = o.cursorChoices(tx, version.Nodes, FactoryLineStartOptions{Model: override}, step.CursorChoices)
+	_, err = o.cursorChoices(tx, version.Nodes, FactoryLineStartOptions{Model: override, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
 	return err
 }
 

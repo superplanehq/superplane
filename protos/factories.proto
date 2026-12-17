@@ -2694,7 +2694,7 @@ message WorkOrderExecution {
   repeated string executed_models = 16;
   bool usage_measured = 17;
   bool usage_partial = 18;
-  // Refinement runs have no line step. Keep the original request on the run.
+  // The model request captured for this attempt, including refinement runs.
   WorkOrderExecutionStep request = 19;
 }
 

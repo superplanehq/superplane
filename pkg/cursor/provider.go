@@ -184,12 +184,7 @@ func (p *Provider) Selection(ctx context.Context, key, model string, variantID *
 	for _, rawItem := range catalog.Items {
 		var item struct {
 			Model
-			Parameters []struct {
-				ID     string `json:"id"`
-				Values []struct {
-					Value string `json:"value"`
-				} `json:"values"`
-			} `json:"parameters"`
+			Parameters json.RawMessage `json:"parameters"`
 		}
 		if json.Unmarshal(rawItem, &item) != nil {
 			return Selection{}, nil, errProvider
@@ -227,8 +222,17 @@ func (p *Provider) Selection(ctx context.Context, key, model string, variantID *
 		if variantID == nil && !found {
 			if len(item.Variants) > 0 {
 				selected.Params, selected.MaxMode = item.Variants[0].Params, item.Variants[0].MaxMode
-			} else {
-				for _, param := range item.Parameters {
+			} else if len(item.Parameters) > 0 {
+				var parameters []struct {
+					ID     string `json:"id"`
+					Values []struct {
+						Value string `json:"value"`
+					} `json:"values"`
+				}
+				if json.Unmarshal(item.Parameters, &parameters) != nil {
+					return Selection{}, nil, errProvider
+				}
+				for _, param := range parameters {
 					if len(param.Values) == 0 {
 						return Selection{}, nil, errProvider
 					}

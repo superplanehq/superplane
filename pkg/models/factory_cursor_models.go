@@ -328,13 +328,11 @@ func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLin
 		if err != nil {
 			return err
 		}
-		if len(choices) > 0 {
-			found = true
-			if step.CursorChoices == nil {
-				step.CursorVariantOverride = options.CursorVariant
-			}
-			step.captureNewCursorChoices(choices)
+		if step.CursorChoices == nil {
+			step.CursorVariantOverride = options.CursorVariant
 		}
+		found = found || len(choices) > 0
+		step.captureNewCursorChoices(choices)
 	}
 	if !found && options.CursorVariant != "" {
 		return ErrCursorVariantUnavailable

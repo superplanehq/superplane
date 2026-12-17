@@ -912,6 +912,10 @@ func serializeWorkOrderExecutions(
 		if execution.StepIndex >= 0 && execution.StepIndex < len(steps) {
 			item.StageKey = steps[execution.StepIndex].StageKey
 		}
+		if len(execution.CursorChoices) > 0 {
+			item.Request = &pb.WorkOrderExecutionStep{Name: item.Step, StepIndex: item.StepIndex, StageKey: item.StageKey, AppId: item.Run.GetAppId()}
+			setCursorRequest(item.Request, execution.CursorChoices)
+		}
 		result = append(result, item)
 	}
 	return result
