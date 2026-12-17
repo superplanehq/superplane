@@ -55,9 +55,8 @@ func NextIntegrationSetupStep(
 		return nil, grpcerrors.Internal(err, "failed to find integration")
 	}
 
-	// Older clients omit the revision. The transaction still checks their server snapshot.
 	revision := snapshot.SetupStepRevision()
-	if revision == "" || (expectedRevision != "" && revision != expectedRevision) {
+	if revision == "" || revision != expectedRevision {
 		return nil, setupStepChanged()
 	}
 

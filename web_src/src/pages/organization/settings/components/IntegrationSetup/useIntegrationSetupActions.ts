@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from "react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   IntegrationSetupMutations,
   IntegrationSetupProgress,
@@ -10,7 +10,7 @@ import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
 import { showErrorToast, showInfoToast } from "@/lib/toast";
 import { fetchIntegration } from "@/hooks/useIntegrations";
 import { getApiErrorReason } from "@/lib/errors";
-import { getGroupToggleState } from "./lib";
+import { getGroupToggleState, isSameInputStep } from "./lib";
 import type { IntegrationSetupStepDefinition, IntegrationSetupStepDefinitionType } from "@/api-client";
 
 interface SetupActionsParams {
@@ -188,28 +188,37 @@ function useSubmitCurrentStepAction({
   mutations,
 }: CurrentStepActionParams & { organizationId: string }) {
   const [isRefreshingStep, setIsRefreshingStep] = useState(false);
+  const isActive = useRef(false);
+  useEffect(() => {
+    isActive.current = true;
+    return () => {
+      isActive.current = false;
+    };
+  }, []);
   const { submitStepMutation } = mutations;
   const expectedStepRevision = state.createdIntegration?.status?.setupState?.revision;
 
   const refreshStep = async (integrationId: string) => {
+    if (!isActive.current) return;
     setIsRefreshingStep(true);
     try {
       const integration = await fetchIntegration(organizationId, integrationId);
+      if (!isActive.current) return;
       if (!integration) throw new Error("Integration not found");
-      const setup = integration.status?.setupState;
-      if (setup?.currentStep?.type && !setup.revision) {
+      const { currentStep, revision } = integration.status?.setupState ?? {};
+      const stepType = currentStep?.type;
+      if (stepType && !revision) {
         showErrorToast("The setup step is unavailable. Reload the page and try again.");
         return;
       }
       state.setCreatedIntegration(integration);
-      state.setStepInputs({});
-      state.setSelectedCapabilities(new Set(setup?.currentStep?.capabilities?.filter(Boolean) ?? []));
+      if (!isSameInputStep(progress.currentStep, currentStep)) state.setStepInputs({});
       submitStepMutation.reset();
-      if (setup?.currentStep?.type) showInfoToast("Review the current setup step before you continue.");
+      if (stepType) showInfoToast("Review the current setup step before you continue.");
     } catch {
-      showErrorToast("Could not load the current setup step. Try again.");
+      if (isActive.current) showErrorToast("Could not load the current setup step. Try again.");
     } finally {
-      setIsRefreshingStep(false);
+      if (isActive.current) setIsRefreshingStep(false);
     }
   };
 

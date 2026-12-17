@@ -11,17 +11,15 @@ const createMutate = vi.hoisted(() => vi.fn());
 const nextStepMutate = vi.hoisted(() => vi.fn());
 const openRedirectPrompt = vi.hoisted(() => vi.fn());
 const connected = vi.hoisted(() => ({ data: [] as Array<{ metadata?: { id?: string; name?: string } }> }));
-const described = vi.hoisted(
-  () =>
-    ({
-      data: null as {
-        status?: {
-          state?: string;
-          setupState?: { revision?: string; currentStep?: { name?: string; redirectPrompt?: { url?: string } } };
-        };
-      } | null,
-    }) satisfies { data: unknown },
-);
+const described = vi.hoisted(() => ({
+  data: null as {
+    status?: {
+      state?: string;
+      setupState?: { revision?: string; currentStep?: { name?: string; redirectPrompt?: { url?: string } } };
+    };
+  } | null,
+  refetch: vi.fn(),
+}));
 
 vi.mock("@/hooks/useIntegrations", () => ({
   useCreateIntegration: () => ({ mutateAsync: createMutate }),
@@ -60,7 +58,7 @@ function Harness({ integrationId, host }: { integrationId?: string; host?: strin
       <button type="button" onClick={() => void connect("acme.ghe.com", RETURN_TO)}>
         connect
       </button>
-      <button type="button" onClick={() => void submitOwner("acme", RETURN_TO)}>
+      <button type="button" onClick={() => void submitOwner("acme", RETURN_TO).catch(() => {})}>
         submit owner
       </button>
       <button type="button" onClick={() => resume(RETURN_TO)}>
@@ -90,6 +88,7 @@ describe("useFirstRunGitHubEnterprise", () => {
     openRedirectPrompt.mockReset();
     connected.data = [];
     described.data = null;
+    described.refetch.mockReset();
   });
 
   it("creates the connection and stays on onboarding", async () => {
@@ -144,6 +143,21 @@ describe("useFirstRunGitHubEnterprise", () => {
     expect(openRedirectPrompt).toHaveBeenCalledWith(CREATE_APP_STEP);
     expect(screen.queryByText(new RegExp(WORKSPACE_GITHUB_SETUP))).not.toBeInTheDocument();
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
+  });
+
+  it("reloads the integration without opening GitHub after a stale owner submission", async () => {
+    const user = userEvent.setup();
+    described.data = {
+      status: { setupState: { revision: "stale", currentStep: { name: "selectOwner" } } },
+    };
+    nextStepMutate.mockRejectedValue({ details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }] });
+    renderEnterprise("int-ghe");
+
+    await user.click(screen.getByRole("button", { name: "submit owner" }));
+
+    expect(described.refetch).toHaveBeenCalledTimes(1);
+    expect(nextStepMutate).toHaveBeenCalledTimes(1);
+    expect(openRedirectPrompt).not.toHaveBeenCalled();
   });
 
   it("keeps a pending owner step on onboarding", async () => {

@@ -502,9 +502,7 @@ export function RepositoryChoice({
       </p>
     );
   }
-  if (loading) {
-    return <p className="text-[13px] text-muted-foreground">{AGENT_RESOURCES_COPY.crossRepoLoading}</p>;
-  }
+  if (loading) return <p className="text-[13px] text-muted-foreground">{AGENT_RESOURCES_COPY.crossRepoLoading}</p>;
   return (
     <div className="flex flex-col gap-6">
       {error ? (
@@ -519,11 +517,12 @@ export function RepositoryChoice({
           listClassName="max-h-96 min-h-72"
         />
       )}
-      {error && !canGrantAccess ? (
+      {error && (
         <Button type="button" variant="outline" onClick={retryRepositories}>
           Retry repository list
         </Button>
-      ) : (
+      )}
+      {canGrantAccess && (
         <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
       )}
     </div>
