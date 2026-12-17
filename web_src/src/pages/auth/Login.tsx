@@ -476,10 +476,6 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     failed: !!configError,
   });
 
-  if (isLoading) {
-    return <AuthLoadingScreen />;
-  }
-
   const canSignupWithPassword = authConfig.passwordLoginEnabled && canSignup;
   const canLoginWithPassword = authConfig.passwordLoginEnabled;
   const redirectQuery = safeRedirect ? `?redirect=${encodeURIComponent(safeRedirect)}` : "";
@@ -838,6 +834,11 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     if (useMagicCodePrimary && magicCodeStep === "code") return `We sent a code to ${magicCodeEmail}`;
     return "Log in to continue";
   };
+
+  // Keep the loading return after all hooks so loading transitions preserve hook order.
+  if (isLoading) {
+    return <AuthLoadingScreen />;
+  }
 
   return (
     <LoginLayout
