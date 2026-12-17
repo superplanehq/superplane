@@ -385,8 +385,7 @@ function useOnboardingCredentialChoice(
 ) {
   const [saved, setAgentCredentialChoice] = useOnboardingModelSource(factoryId);
   const choice = saved ?? savedSubscriptionChoice(onboarding);
-  const provider = subscriptionProviderForChoice(choice);
-  const agentCredentialChoice = provider && provider !== "cursor" && !noHostedDefault ? null : choice;
+  const agentCredentialChoice = subscriptionProviderForChoice(choice) && !noHostedDefault ? null : choice;
   return { agentCredentialChoice, setAgentCredentialChoice };
 }
 

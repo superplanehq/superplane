@@ -35,19 +35,20 @@ export function useOnboardingAgentPageState(args: {
   agentIntegrationId: string | undefined;
 }) {
   const provider = subscriptionProviderForChoice(args.agentCredentialChoice);
-  const { cursor, loading } = useCursorOnboarding(
+  const cursorAccess = useCursorOnboarding(
     args.organizationId,
     args.factoryId,
     provider === "cursor",
     args.savedOwnerId,
   );
+  const cursor = args.subscriptionOffered ? cursorAccess.cursor : undefined;
   const codex = useFactoryCodexConnection(args.organizationId, args.factoryId, args.subscriptionOffered);
   const claude = useClaudeConnection(args.organizationId, args.subscriptionOffered);
   const subscriptionReady = onboardingSubscriptionReady(codex.query);
   const claudeSubscriptionReady = !claude.query.isError && claudeConnectionReady(claude.query.data);
   const subscription =
     provider === "cursor"
-      ? { provider, ready: cursor?.ready === true, loading, defaultOwnerId: cursor?.ownerId }
+      ? { provider, ready: cursor?.ready === true, loading: cursorAccess.loading, defaultOwnerId: cursor?.ownerId }
       : provider && args.subscriptionOffered
         ? {
             provider,
