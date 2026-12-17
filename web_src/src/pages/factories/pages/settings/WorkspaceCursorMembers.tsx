@@ -63,7 +63,7 @@ function useCursorDefaultOwner(
           Boolean(ownerUsage),
           rosterLoaded,
           Boolean(owner),
-          ownerEligibility?.eligible,
+          query.isFetching || eligibility.isFetching ? undefined : ownerEligibility?.eligible,
         )
       : undefined,
   };
@@ -72,9 +72,8 @@ function useCursorDefaultOwner(
 function useCursorMemberUsage(organizationId: string, factoryId: string) {
   return useQuery({
     queryKey: ["factories", organizationId, factoryId, "cursor-usage"],
-    // Other members can refresh their own plans while this page is closed.
+    // Refresh readiness on focus alongside owner eligibility.
     staleTime: 0,
-    refetchOnWindowFocus: false,
     gcTime: 0,
     queryFn: async ({ signal }) => {
       const response = await factoriesListFactoryCursorUsage(

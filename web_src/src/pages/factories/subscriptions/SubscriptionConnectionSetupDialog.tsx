@@ -22,7 +22,7 @@ function CursorSetup({ organizationId, factoryId, onOpenChange, onConnected }: S
   const setup = useCursorConnectionSetup(organizationId, true, true);
   const close = () => onOpenChange(false);
   const dismiss = async () => {
-    if (setup.opening || setup.change.isPending) return;
+    if (setup.opening) return;
     if (await setup.cancelSetup()) close();
   };
   return (

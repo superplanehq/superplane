@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { AccountContext } from "@/contexts/accountContextState";
 import { usePermissions } from "@/contexts/usePermissions";
 import { getApiErrorReason } from "@/lib/errors";
@@ -34,19 +34,22 @@ export function useCursorConnectionSetup(organizationId: string, open: boolean, 
   const { query, change, refresh } = useCursorConnection(organizationId, currentUserId ?? "", enabled);
   const resumeScope = cancelResumedSignIn && enabled && currentUserId ? `${organizationId}:${currentUserId}` : "";
   const { pendingId, resumedId, opening } = useResumedCursorAttempt(resumeScope, query);
+  const cancelling = useRef(false);
 
   const action = change.variables;
   const retryingCancellation = typeof action === "object" && action.type === "cancel";
   const attemptId = localAttemptToCancel(change) ?? resumedId;
   const canCancelPendingAttempt = Boolean(attemptId && pendingId === attemptId);
   const cancelSetup = async () => {
+    if (cancelling.current || change.isPending) return false;
     if (!enabled || !currentUserId) return true;
     // Send the ID even if Start failed before the status read could confirm it.
     // The server leaves any other pending attempt alone.
-    if (!attemptId) {
+    if (query.data?.status === "ready" || !attemptId) {
       change.reset();
       return true;
     }
+    cancelling.current = true;
     try {
       await change.mutateAsync({ type: "cancel", attemptId });
       change.reset();
@@ -54,6 +57,8 @@ export function useCursorConnectionSetup(organizationId: string, open: boolean, 
     } catch {
       // The sign-in form displays the mutation error and lets the user retry.
       return false;
+    } finally {
+      cancelling.current = false;
     }
   };
   return {

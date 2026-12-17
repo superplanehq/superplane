@@ -479,7 +479,7 @@ describe("Grok Build subscription setup dialog", () => {
     });
   }
 
-  it("keeps the dialog open during Start and cancels sign-in before dismissal", async () => {
+  it.each(["pending", "ready"])("dismisses after Start settles and cancels only a %s attempt", async (status) => {
     let attemptId: string | undefined;
     let finishStart = (_response: Response) => {};
     let finishCancel = (_response: Response) => {};
@@ -489,6 +489,7 @@ describe("Grok Build subscription setup dialog", () => {
     const cancelled = new Promise<Response>((resolve) => {
       finishCancel = resolve;
     });
+    let connection = disconnected;
     requests.mockImplementation(async (request) => {
       if (request.url.endsWith(":cancel")) {
         expect(await request.json()).toEqual({ attemptId });
@@ -498,7 +499,8 @@ describe("Grok Build subscription setup dialog", () => {
         ({ attemptId } = await request.json());
         return start;
       }
-      return connectionResponse(attemptId ? { ...pending, attemptId } : disconnected);
+      if (request.url.includes("selectable-llm-models")) return Response.json({ catalogStatus: "retry_later" });
+      return connectionResponse(connection);
     });
     const onOpenChange = vi.fn();
     const user = userEvent.setup();
@@ -509,13 +511,30 @@ describe("Grok Build subscription setup dialog", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(writes()).toEqual(["POST /api/v1/me/cursor-connection"]);
     vi.spyOn(window, "open").mockReturnValue(null);
-    finishStart(connectionResponse({ ...pending, attemptId }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel sign-in" })).toBeEnabled());
-    await user.click(screen.getByRole("button", { name: "Close" }));
+    connection = { ...pending, attemptId };
+    finishStart(connectionResponse(connection));
+    const cancelSignIn = await button("Cancel sign-in");
+    await waitFor(() => expect(cancelSignIn).toBeEnabled());
+    const close = screen.getByRole("button", { name: "Close" });
+    if (status === "ready") {
+      connection = ready;
+      refocus();
+      await button("Refresh models");
+      await user.click(close);
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(writes()).toEqual(["POST /api/v1/me/cursor-connection"]);
+      return;
+    }
+    act(() => {
+      fireEvent.click(close);
+      fireEvent.click(cancelSignIn);
+    });
     await waitFor(() => expect(writes()).toContain("POST /api/v1/me/cursor-connection:cancel"));
     expect(onOpenChange).not.toHaveBeenCalled();
     finishCancel(connectionResponse(disconnected));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(writes()).toEqual(["POST /api/v1/me/cursor-connection", "POST /api/v1/me/cursor-connection:cancel"]);
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
   });
 
   it("polls for a catalog even when an earlier setup used the polling budget", async () => {

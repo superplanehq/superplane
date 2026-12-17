@@ -1,5 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient } from "@tanstack/react-query";
+import { focusManager, QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "bun:test";
 import {
@@ -121,6 +121,45 @@ export function cursorSourceCases(
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor", codexDefaultOwnerId: "me" });
     expect(await screen.findByText(/this owner has no usable grok build models/i)).toBeVisible();
     expect(screen.queryByText(/does not have a ready grok build connection/i)).not.toBeInTheDocument();
+  });
+
+  it("refreshes the owner connection on focus after a disconnect in another session", async () => {
+    enableCursor();
+    let connected = true;
+    focusManager.setFocused(false);
+    vi.mocked(factoriesListFactoryCursorUsage).mockImplementation(
+      async () =>
+        ({
+          data: { members: connected ? [{ userId: "other", displayName: "Other member" }] : [] },
+        }) as never,
+    );
+    vi.mocked(factoriesListFactoryOwnerEligibility).mockImplementation(
+      async () =>
+        ({
+          data: { subscription: true, members: [{ userId: "other", eligible: connected }] },
+        }) as never,
+    );
+    const client = new QueryClient();
+    try {
+      renderPage("AGENT_HARNESS_CURSOR", true, client, {
+        subscriptionProvider: "cursor",
+        codexDefaultOwnerId: "other",
+      });
+      await screen.findByRole("row", { name: /Other member/ });
+      connected = false;
+      await client.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey[3] === "owner-eligibility",
+        refetchType: "none",
+      });
+      act(() => focusManager.setFocused(true));
+      expect(await screen.findByText(/this owner does not have a ready grok build connection/i)).toBeVisible();
+      expect(screen.queryByText(/this owner has no usable grok build models/i)).not.toBeInTheDocument();
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.mocked(factoriesListFactoryCursorUsage)
+        .mockReset()
+        .mockResolvedValue({ data: { members: [] } } as never);
+    }
   });
 
   it("checks the roster again before saying a default owner has left", async () => {
