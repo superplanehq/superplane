@@ -70,6 +70,27 @@ describe("FirstRunGitHubEnterpriseHostScreen", () => {
     expect(onResumeSetup).toHaveBeenCalled();
   });
 
+  it("waits for the owner step and offers a retry if loading fails", async () => {
+    const user = userEvent.setup();
+    const onContinueOrganization = vi.fn();
+    const retryOwnerStep = vi.fn();
+    const props = { phase: "organization" as const, onContinueHost: vi.fn(), onContinueOrganization };
+    const { rerender } = render(<FirstRunGitHubEnterpriseHostScreen {...props} ownerStepReady={false} />);
+
+    await user.type(screen.getByRole("textbox"), "acme{Enter}");
+    expect(screen.getByTestId("first-run-github-enterprise-create-app")).toBeDisabled();
+    expect(onContinueOrganization).not.toHaveBeenCalled();
+
+    rerender(<FirstRunGitHubEnterpriseHostScreen {...props} ownerStepReady={false} retryOwnerStep={retryOwnerStep} />);
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retryOwnerStep).toHaveBeenCalled();
+
+    rerender(<FirstRunGitHubEnterpriseHostScreen {...props} ownerStepReady />);
+    await user.click(screen.getByTestId("first-run-github-enterprise-create-app"));
+    expect(onContinueOrganization).toHaveBeenCalledWith("acme");
+  });
+
   it("shows a connection error so the user can retry", () => {
     render(
       <FirstRunGitHubEnterpriseHostScreen

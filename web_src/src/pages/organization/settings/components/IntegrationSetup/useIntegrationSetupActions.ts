@@ -1,5 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isCancelledError, useQueryClient } from "@tanstack/react-query";
 import type {
   IntegrationSetupMutations,
   IntegrationSetupProgress,
@@ -7,18 +8,21 @@ import type {
   IntegrationSetupState,
 } from "./useIntegrationSetupController";
 import { privateGitHubAppCreateConfiguration } from "@/lib/privateGitHubApp";
-import { showErrorToast } from "@/lib/toast";
+import { showErrorToast, showInfoToast } from "@/lib/toast";
+import { fetchIntegration, integrationKeys } from "@/hooks/useIntegrations";
+import { getApiErrorReason } from "@/lib/errors";
 import { getGroupToggleState } from "./lib";
-import type { IntegrationSetupStepDefinitionType } from "@/api-client";
+import type { IntegrationSetupStepDefinition, IntegrationSetupStepDefinitionType } from "@/api-client";
 
 interface SetupActionsParams {
+  organizationId: string;
   route: IntegrationSetupRoute;
   state: IntegrationSetupState;
   progress: IntegrationSetupProgress;
   mutations: IntegrationSetupMutations;
 }
 
-export function useIntegrationSetupActions({ route, state, progress, mutations }: SetupActionsParams) {
+export function useIntegrationSetupActions({ organizationId, route, state, progress, mutations }: SetupActionsParams) {
   const handleCreateIntegration = useCreateIntegrationHandler({ route, state, mutations });
   const capabilityToggles = useCapabilitySelectionActions({
     createMutation: mutations.createMutation,
@@ -26,8 +30,7 @@ export function useIntegrationSetupActions({ route, state, progress, mutations }
     revertStepMutation: mutations.revertStepMutation,
     setSelectedCapabilities: state.setSelectedCapabilities,
   });
-  const handleStepInputChange = useStepInputChange(state.setStepInputs);
-  const handleSubmitCurrentStep = useSubmitCurrentStepAction({ state, progress, mutations });
+  const submission = useSubmitCurrentStepAction({ organizationId, state, progress, mutations });
   const handleRevertCurrentStep = useRevertCurrentStepAction({ state, progress, mutations });
   const handleDiscardIntegration = useDiscardIntegrationAction({ route, state, mutations });
   const handleSetupStepBack = useSetupStepBackAction({
@@ -38,8 +41,7 @@ export function useIntegrationSetupActions({ route, state, progress, mutations }
 
   return {
     handleCreateIntegration,
-    handleStepInputChange,
-    handleSubmitCurrentStep,
+    ...submission,
     handleDiscardIntegration,
     handleSetupStepBack,
     ...capabilityToggles,
@@ -68,7 +70,6 @@ function useCreateIntegrationHandler({ route, state, mutations }: CreateIntegrat
         ...(configuration ? { configuration } : {}),
       });
       state.setCreatedIntegration(response.data?.integration || null);
-      state.setStepInputs({});
     } catch {
       // Error is shown by inline alert.
     }
@@ -138,15 +139,6 @@ function useCapabilitySelectionActions({
   };
 }
 
-function useStepInputChange(setStepInputs: Dispatch<SetStateAction<Record<string, unknown>>>) {
-  return useCallback(
-    (fieldName: string, value: unknown) => {
-      setStepInputs((currentValues) => ({ ...currentValues, [fieldName]: value }));
-    },
-    [setStepInputs],
-  );
-}
-
 interface CurrentStepActionParams {
   state: IntegrationSetupState;
   progress: IntegrationSetupProgress;
@@ -169,36 +161,98 @@ function submitStepBody(type: IntegrationSetupStepDefinitionType, state: Integra
   return {};
 }
 
-function useSubmitCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {
-  return useCallback(async () => {
-    const integrationId = state.createdIntegration?.metadata?.id;
-    if (!integrationId || !progress.currentStep) {
-      return;
-    }
+function canSubmitStep(step: IntegrationSetupStepDefinition, selectedCapabilities: Set<string>) {
+  if (step.type !== "DONE" && !step.name) return false;
+  if (step.type === "CAPABILITY_SELECTION" && step.capabilities?.length && selectedCapabilities.size === 0) {
+    showErrorToast("Select at least one capability");
+    return false;
+  }
+  return true;
+}
 
-    if (progress.currentStep.type !== "DONE" && !progress.currentStep.name) {
-      return;
-    }
+const missingSetupRevision = new Error("The setup step is unavailable. Reload the page and try again.");
 
-    if (progress.currentStep.type === "CAPABILITY_SELECTION") {
-      const offered = progress.currentStep.capabilities ?? [];
-      if (offered.length > 0 && state.selectedCapabilities.size === 0) {
-        showErrorToast("Select at least one capability");
-        return;
+function useSubmitCurrentStepAction({
+  organizationId,
+  state,
+  progress,
+  mutations,
+}: CurrentStepActionParams & { organizationId: string }) {
+  const queryClient = useQueryClient();
+  const [isRefreshingStep, setIsRefreshingStep] = useState(false);
+  const isActive = useRef(false);
+  useEffect(() => {
+    isActive.current = true;
+    return () => {
+      isActive.current = false;
+    };
+  }, []);
+  const { submitStepMutation } = mutations;
+  const expectedStepRevision = state.createdIntegration?.status?.setupState?.revision;
+
+  const refreshStep = async (integrationId: string) => {
+    if (!isActive.current) return;
+    setIsRefreshingStep(true);
+    const queryKey = integrationKeys.integration(organizationId, integrationId);
+    try {
+      // Recovery must read again after any describe that started before the conflict.
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      if (!isActive.current) return;
+      const integration = await queryClient.fetchQuery({
+        queryKey,
+        staleTime: 0,
+        retry: false,
+        queryFn: async ({ signal }) => {
+          const described = await fetchIntegration(organizationId, integrationId, signal);
+          if (!described) throw new Error("Integration not found");
+          const setup = described.status?.setupState;
+          if (setup?.currentStep?.type && !setup.revision) throw missingSetupRevision;
+          return described;
+        },
+      });
+      if (!isActive.current) return;
+      state.applyRefreshedIntegration(integration);
+      submitStepMutation.reset();
+      if (integration.status?.setupState?.currentStep?.type) {
+        showInfoToast("Review the current setup step before you continue.");
       }
+    } catch (error) {
+      if (isActive.current && !isCancelledError(error)) {
+        showErrorToast(
+          error === missingSetupRevision
+            ? missingSetupRevision.message
+            : "Could not load the current setup step. Try again.",
+        );
+      }
+    } finally {
+      if (isActive.current) setIsRefreshingStep(false);
     }
+  };
+
+  const handleSubmitCurrentStep = async () => {
+    const integrationId = state.createdIntegration?.metadata?.id;
+    if (!integrationId || !progress.currentStep || isRefreshingStep) {
+      return;
+    }
+    if (!expectedStepRevision || getApiErrorReason(submitStepMutation.error) === "SETUP_STEP_CHANGED") {
+      await refreshStep(integrationId);
+      return;
+    }
+
+    if (!canSubmitStep(progress.currentStep, state.selectedCapabilities)) return;
 
     try {
-      const response = await mutations.submitStepMutation.mutateAsync({
+      const response = await submitStepMutation.mutateAsync({
         integrationId,
+        expectedStepRevision,
         ...submitStepBody(progress.currentStep.type!, state),
       });
       state.setCreatedIntegration(response.data?.integration || null);
-      state.setStepInputs({});
-    } catch {
-      // Error is shown by inline alert.
+    } catch (error) {
+      if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") await refreshStep(integrationId);
     }
-  }, [state, progress.currentStep, mutations.submitStepMutation]);
+  };
+  return { handleSubmitCurrentStep, isRefreshingStep };
 }
 
 function useRevertCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {
@@ -215,7 +269,6 @@ function useRevertCurrentStepAction({ state, progress, mutations }: CurrentStepA
     try {
       const response = await mutations.revertStepMutation.mutateAsync({ integrationId });
       state.setCreatedIntegration(response.data?.integration || null);
-      state.setStepInputs({});
     } catch {
       // Error is shown by inline alert.
     }

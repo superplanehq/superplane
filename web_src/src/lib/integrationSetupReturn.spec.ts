@@ -120,6 +120,18 @@ describe("integration setup return", () => {
 
     rememberIntegrationSetupReturn("org-1", "https://example.com");
     expect(peekIntegrationSetupReturn("org-1")).toBeNull();
+
+    rememberIntegrationSetupReturn(
+      "org-1",
+      "/cli/workspace-onboarding/89a01aa0-6884-4eaa-837b-34f8c6377b71/../../login",
+    );
+    expect(peekIntegrationSetupReturn("org-1")).toBeNull();
+
+    rememberIntegrationSetupReturn(
+      "org-1",
+      "/cli/workspace-onboarding/89a01aa0-6884-4eaa-837b-34f8c6377b71?grant=1&redirect=/login",
+    );
+    expect(peekIntegrationSetupReturn("org-1")).toBeNull();
   });
 
   it("accepts the account onboarding route as an integration return", () => {

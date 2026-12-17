@@ -228,7 +228,7 @@ describe("integration mutations on /onboarding", () => {
       run: () =>
         expectOrganizationHeader(
           () => useNextIntegrationSetupStep(ORGANIZATION_ID),
-          { integrationId: INTEGRATION_ID },
+          { integrationId: INTEGRATION_ID, expectedStepRevision: "owner-step-revision" },
           organizationsNextIntegrationSetupStep,
         ),
     },

@@ -388,18 +388,8 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 	// membership on this request.
 	if ref := middleware.FindCLIOrganizationRef(r); ref != "" {
 		membership, err := middleware.ResolveCLIMembership(r.Context(), database.DB(r.Context()), accountSession.Account, accountSession.Session, ref, s.sso)
-		if startURL, ok := middleware.IsCLISSORequired(err); ok {
-			failure := cliError(http.StatusUnauthorized, "sso_required")
-			failure.body.StartURL = startURL
-			writeCLIError(w, failure)
-			return
-		}
-		if middleware.IsCLIOrganizationUnavailable(err) {
-			writeCLIError(w, cliError(http.StatusNotFound, "organization_unavailable"))
-			return
-		}
 		if err != nil {
-			writeCLIError(w, err)
+			writeCLIError(w, cliMembershipError(err))
 			return
 		}
 		session.UserID = &membership.User.ID
@@ -408,6 +398,18 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 		session.OrganizationSlug = membership.Organization.Slug
 	}
 	writeCLIJSON(w, http.StatusOK, session)
+}
+
+func cliMembershipError(err error) error {
+	if startURL, ok := middleware.IsCLISSORequired(err); ok {
+		failure := cliError(http.StatusUnauthorized, "sso_required")
+		failure.body.StartURL = startURL
+		return failure
+	}
+	if middleware.IsCLIOrganizationUnavailable(err) {
+		return cliError(http.StatusNotFound, "organization_unavailable")
+	}
+	return err
 }
 
 func describeCLIAccount(account *models.Account) cliauth.Session {
