@@ -136,6 +136,33 @@ describe("cross-repo context picker", () => {
     expect(within(picker).queryByRole("option", { name: /^acme\/api$/ })).not.toBeInTheDocument();
   }, 15000);
 
+  it("lists repositories from the Enterprise connection even when setup saved repository IDs", async () => {
+    const user = userEvent.setup();
+    const fixture = factoriesFixtureWithSetupAnswers({
+      ...SETUP_ANSWERS.repository,
+      vcsProvider: "github",
+      appRepositoryId: "42",
+      backlogRepositoryId: "42",
+    });
+    render(
+      <FactoriesHarness
+        pathSuffix={agentPath}
+        factoriesFixture={{ ...fixture, githubOnboarding: { repositories: [{ fullName: "public/catalog-repo" }] } }}
+        orgIntegrations={CONNECTED_SETUP_INTEGRATIONS.map((integration) =>
+          integration.metadata.integrationName === "github"
+            ? { ...integration, spec: { configuration: { host: "acme.ghe.com" } } }
+            : integration,
+        )}
+        experimentalFeatures={agentPageFeatures}
+      />,
+    );
+
+    await user.click(await screen.findByTestId("agent-cross-repo-add", {}, { timeout: 8000 }));
+    const picker = await screen.findByTestId("agent-cross-repo-picker");
+    expect(await within(picker).findByRole("option", { name: "acme/web" })).toBeInTheDocument();
+    expect(within(picker).queryByRole("option", { name: "public/catalog-repo" })).not.toBeInTheDocument();
+  }, 15000);
+
   it("lists the primary repository once, first, without a remove action", async () => {
     render(
       <FactoriesHarness

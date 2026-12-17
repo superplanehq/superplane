@@ -80,10 +80,11 @@ func updateIntegrationSecret(db *gorm.DB, registry *registry.Registry, org, id u
 	// Provider validation can make HTTP requests. Stage the value before taking locks.
 	update := &pendingSecretUpdate{name: secretName}
 	setupStep, err := setupProvider.OnSecretUpdate(core.SecretUpdateContext{
-		SecretName:   secretName,
-		Value:        value,
-		Logger:       logrus.WithField("integration_id", id),
-		HTTP:         registry.HTTPContext(),
+		SecretName: secretName,
+		Value:      value,
+		Logger:     logrus.WithField("integration_id", id),
+		// Use the database handle for fresh policy checks and an unpooled client.
+		HTTP:         registry.HTTPContextInTransaction(db),
 		Secrets:      update,
 		Properties:   contexts.NewIntegrationPropertyStorage(snapshot),
 		Capabilities: contexts.NewCapabilityContext(registry.AllCapabilities(snapshot.AppName), snapshot.Capabilities),
