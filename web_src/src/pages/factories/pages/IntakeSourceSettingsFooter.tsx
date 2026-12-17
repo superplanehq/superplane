@@ -70,10 +70,7 @@ export function IntakeSourceSettingsFooter({
   }
 
   const deleteControls = Boolean(onDelete);
-  const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
-  const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
-  const slackBindingMissing = sourceId === "slack-mentions" && (!draft.slackIntegrationId || !draft.slackChannelId);
-  const scopeMissing = linearScopeMissing || sentryProjectsMissing || slackBindingMissing;
+  const { linearScopeMissing, sentryProjectsMissing, scopeMissing } = intakeFooterScope(sourceId, draft);
   const footerError = intakeFooterError(saveError, deleteError, deleteOpen, linearScopeMissing, sentryProjectsMissing);
 
   return (
@@ -125,6 +122,17 @@ export function IntakeSourceSettingsFooter({
       ) : null}
     </>
   );
+}
+
+function intakeFooterScope(sourceId: LineIntakeSourceId, draft: IntakeSourceSettings) {
+  const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
+  const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
+  const slackBindingMissing = sourceId === "slack-mentions" && (!draft.slackIntegrationId || !draft.slackChannelId);
+  return {
+    linearScopeMissing,
+    sentryProjectsMissing,
+    scopeMissing: linearScopeMissing || sentryProjectsMissing || slackBindingMissing,
+  };
 }
 
 function intakeFooterError(
