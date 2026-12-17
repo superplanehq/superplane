@@ -133,8 +133,10 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 		}
 	}
 	response := &pb.ListFactoryOwnerEligibilityResponse{Subscription: provider != "", OwnershipChangeAllowed: true}
+	var cursorOwners map[uuid.UUID]bool
 	if provider == models.SubscriptionProviderCursor {
-		if err := models.CheckCursorFeature(db, orgID); err != nil {
+		cursorOwners, err = factory.EligibleCursorOwners(db)
+		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to load owner eligibility")
 		}
 		if req.GetProspectiveSubscription() {
@@ -164,14 +166,17 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 	}
 	for _, user := range users {
 		member := &pb.FactoryOwnerEligibility{UserId: user.ID.String(), Eligible: true}
-		if response.Subscription {
+		switch {
+		case provider == models.SubscriptionProviderCursor:
+			member.Eligible = cursorOwners[user.ID]
+		case response.Subscription:
 			member.Eligible, err = models.SubscriptionOwnerEligibleFor(db, provider, orgID, factory.ID, user.ID)
 			if err != nil {
 				return nil, factoryErrorToStatus(err, "failed to load owner eligibility")
 			}
-			if !member.Eligible {
-				member.Reason = subscriptionOwnerReason(provider)
-			}
+		}
+		if !member.Eligible {
+			member.Reason = subscriptionOwnerReason(provider)
 		}
 		response.Members = append(response.Members, member)
 	}
