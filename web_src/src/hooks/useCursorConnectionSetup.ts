@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MeCursorConnection } from "@/api-client";
 import { AccountContext } from "@/contexts/accountContextState";
@@ -35,18 +35,23 @@ export function useCursorConnectionSetup(
   open: boolean,
   cancelResumedSignIn = false,
   canOpenSignIn?: () => boolean,
-  isSetupUnmounted?: () => boolean,
 ) {
   const { currentUserId } = usePermissions();
   const queryClient = useQueryClient();
   const support = useContext(AccountContext)?.account?.support_session?.active;
   const enabled = open && !support;
+  const lifetime = useRef<AbortSignal>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller.signal;
+    return () => controller.abort();
+  }, []);
   const { query, change, refresh } = useCursorConnection(
     organizationId,
     currentUserId ?? "",
     enabled,
     canOpenSignIn,
-    isSetupUnmounted,
+    () => lifetime.current ?? undefined,
   );
   const resumeScope = cancelResumedSignIn && enabled && currentUserId ? `${organizationId}:${currentUserId}` : "";
   const { pendingId, resumedId, opening } = useResumedCursorAttempt(resumeScope, query);

@@ -53,6 +53,22 @@ $_$;
 
 
 --
+-- Name: keep_cursor_execution_funding_member(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.keep_cursor_execution_funding_member() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    NEW.metadata := jsonb_set(
+        CASE WHEN jsonb_typeof(NEW.metadata) = 'object' THEN NEW.metadata ELSE '{}'::jsonb END,
+        '{cursorFundingOwnerId}', OLD.metadata->'cursorFundingOwnerId');
+    RETURN NEW;
+END;
+$$;
+
+
+--
 -- Name: mirror_legacy_cursor_login_reservation(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -60,13 +76,14 @@ CREATE FUNCTION public.mirror_legacy_cursor_login_reservation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    INSERT INTO cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id, reserved_at)
+    NEW.legacy_reserved_at := clock_timestamp();
+    INSERT INTO public.cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id, reserved_at)
     VALUES (NEW.organization_id, NEW.owner_user_id, NEW.attempt_id, NEW.legacy_reserved_at)
     ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN
         RETURN NULL;
     END IF;
-    NEW.expires_at := '-infinity';
+    NEW.expires_at := NEW.legacy_reserved_at + interval '5 minutes';
     RETURN NEW;
 END;
 $$;
@@ -6384,6 +6401,13 @@ CREATE INDEX workspace_templates_repository_index ON public.workspace_templates 
 
 
 --
+-- Name: workflow_node_executions keep_cursor_execution_funding_member; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER keep_cursor_execution_funding_member BEFORE UPDATE OF metadata ON public.workflow_node_executions FOR EACH ROW WHEN ((((old.metadata ->> 'cursorFundingOwnerId'::text) ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'::text) AND ((old.metadata ->> 'cursorFundingOwnerId'::text) <> '00000000-0000-0000-0000-000000000000'::text) AND ((((new.metadata ->> 'cursorFundingOwnerId'::text) ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'::text) AND ((new.metadata ->> 'cursorFundingOwnerId'::text) <> '00000000-0000-0000-0000-000000000000'::text)) IS NOT TRUE))) EXECUTE FUNCTION public.keep_cursor_execution_funding_member();
+
+
+--
 -- Name: cursor_login_attempt_ids mirror_legacy_cursor_login_reservation; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -8211,7 +8235,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217215850	f
+20261217221219	f
 \.
 
 

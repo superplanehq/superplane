@@ -219,10 +219,11 @@ func reserveCursorLoginAttemptID(tx *gorm.DB, organizationID, ownerID, attemptID
 	if matching {
 		return false, nil
 	}
-	// Retain legacy IDs for replay protection, but count only recent legacy writes.
+	// The old API also keeps a temporary copy of legacy IDs in its own quota table.
 	var count int
 	if err := tx.Raw(`SELECT
-		(SELECT count(*) FROM cursor_login_attempt_ids WHERE organization_id = ? AND owner_user_id = ? AND expires_at > ?)
+		(SELECT count(*) FROM cursor_login_attempt_ids WHERE organization_id = ? AND owner_user_id = ? AND expires_at > ?
+		 AND substring(attempt_id::text, 15, 1) <> '4')
 		+ (SELECT count(*) FROM cursor_legacy_login_attempt_ids WHERE organization_id = ? AND owner_user_id = ? AND reserved_at > ?)`,
 		organizationID, ownerID, now, organizationID, ownerID, now.Add(-cursorAttemptIDMaxAge)).Row().Scan(&count); err != nil {
 		return false, err

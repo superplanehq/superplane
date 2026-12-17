@@ -339,24 +339,45 @@ export function cursorSourceCases(
     expect(screen.getByRole("status", { name: "SuperPlane is active" })).toBeVisible();
   });
 
-  it.each(["back", "close", "revocation", "lost response"])(
+  it.each(["back", "close", "revocation", "lost response", "unmount", "unmount during reconciliation"])(
     "cancels a Grok Build sign-in started by the switch on %s",
     async (action) => {
       enableCursor();
+      const openTab = vi
+        .spyOn(window, "open")
+        .mockImplementation(() => null)
+        .mockClear();
       let attemptId: string | undefined;
       const response = () =>
         ({
-          data: { connection: { status: attemptId ? "pending" : "disconnected", available: true, attemptId } },
+          data: {
+            connection: {
+              status: attemptId ? "pending" : "disconnected",
+              available: true,
+              attemptId,
+              loginUrl: attemptId ? "https://cursor.com/login" : undefined,
+            },
+          },
         }) as never;
       let releaseStart = () => {};
       const startGate = new Promise<void>((resolve) => {
         releaseStart = resolve;
       });
-      vi.mocked(meDescribeCursorConnection).mockImplementation(async () => response());
+      let reconciling = false;
+      vi.mocked(meDescribeCursorConnection).mockImplementation(async (options) => {
+        if (attemptId && action === "unmount during reconciliation") {
+          reconciling = true;
+          const signal = options?.signal;
+          await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+        }
+        return response();
+      });
       vi.mocked(meStartCursorConnection).mockImplementation(async (options) => {
         attemptId = options?.body?.attemptId;
-        if (action === "revocation") await startGate;
-        if (action === "lost response") throw new TypeError("Connection lost");
+        if (action === "revocation" || action === "unmount") await startGate;
+        if (action === "lost response" || action === "unmount during reconciliation") {
+          throw new TypeError("Connection lost");
+        }
         return response();
       });
       vi.mocked(meCancelCursorConnection)
@@ -382,6 +403,11 @@ export function cursorSourceCases(
           setCursorEnabled(true);
           view.rerender(modelsPage("AGENT_HARNESS_SUPERPLANE", false, client));
         });
+      } else if (action.startsWith("unmount")) {
+        if (action === "unmount during reconciliation") await waitFor(() => expect(reconciling).toBe(true));
+        view.unmount();
+        await act(async () => releaseStart());
+        expect(openTab).not.toHaveBeenCalled();
       } else {
         const cancel = await screen.findByRole("button", { name: "Cancel sign-in" });
         if (action === "back") await user.click(screen.getByRole("button", { name: "Back to owner selection" }));

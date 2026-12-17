@@ -310,8 +310,11 @@ func TestCursorLegacyClientStartAndCancelDuringRollout(t *testing.T) {
 
 	// Older replicas omit expires_at when reserving an attempt ID.
 	oldID := uuid.New()
-	require.NoError(t, db.Exec(`INSERT INTO cursor_login_attempt_ids (organization_id, owner_user_id, attempt_id)
+	require.NoError(t, db.Exec(`INSERT INTO cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id)
 		VALUES (?, ?, ?)`, r.Organization.ID, r.User, oldID).Error)
+	freshID := uuid.New()
+	require.NoError(t, db.Exec(`INSERT INTO cursor_login_attempt_ids (organization_id, owner_user_id, attempt_id)
+		VALUES (?, ?, ?)`, r.Organization.ID, r.User, freshID).Error)
 	// A replica from before the reservation table only writes the connection.
 	legacyAttemptID, deadline := uuid.New(), time.Now().Add(time.Minute).Truncate(time.Microsecond)
 	legacyConnection := models.CursorConnection{
@@ -321,10 +324,8 @@ func TestCursorLegacyClientStartAndCancelDuringRollout(t *testing.T) {
 	require.NoError(t, db.Create(&legacyConnection).Error)
 	require.NoError(t, legacyConnection.EndLogin(db, time.Now()))
 
-	_, err := service.Cancel(ctx, uuid.Must(uuid.NewV7()).String())
-	require.NoError(t, err)
 	// The preceding API deletes expired rows and counts everything left in its table.
-	for range 32 {
+	for range 30 {
 		require.EqualValues(t, 1, db.Exec(`INSERT INTO cursor_login_attempt_ids (organization_id, owner_user_id, attempt_id)
 			VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, r.Organization.ID, r.User, uuid.New()).RowsAffected)
 	}
@@ -332,12 +333,24 @@ func TestCursorLegacyClientStartAndCancelDuringRollout(t *testing.T) {
 		WHERE organization_id = ? AND owner_user_id = ? AND expires_at <= clock_timestamp()`, r.Organization.ID, r.User).Error)
 	var previousQuota int64
 	require.NoError(t, db.Table("cursor_login_attempt_ids").Where("organization_id = ? AND owner_user_id = ?", r.Organization.ID, r.User).Count(&previousQuota).Error)
-	require.EqualValues(t, 1, previousQuota)
+	require.EqualValues(t, 31, previousQuota)
+	_, err := service.Cancel(ctx, uuid.Must(uuid.NewV7()).String())
+	require.NoError(t, err, "the current API must count each legacy reservation only once")
+	_, err = service.Cancel(ctx, uuid.Must(uuid.NewV7()).String())
+	require.Equal(t, codes.ResourceExhausted, grpcerrors.Code(err))
+	require.NoError(t, db.Exec(`UPDATE cursor_login_attempt_ids SET expires_at = clock_timestamp() - interval '1 second'
+		WHERE organization_id = ? AND owner_user_id = ? AND substring(attempt_id::text, 15, 1) = '4'`, r.Organization.ID, r.User).Error)
+	require.NoError(t, db.Exec(`UPDATE cursor_legacy_login_attempt_ids SET reserved_at = clock_timestamp() - interval '6 minutes'
+		WHERE organization_id = ? AND owner_user_id = ? AND reserved_at IS NOT NULL`, r.Organization.ID, r.User).Error)
+	pruned := db.Exec(`DELETE FROM cursor_login_attempt_ids
+		WHERE organization_id = ? AND owner_user_id = ? AND expires_at <= clock_timestamp()`, r.Organization.ID, r.User)
+	require.NoError(t, pruned.Error)
+	require.EqualValues(t, 31, pruned.RowsAffected)
 	oldReplay := db.Exec(`INSERT INTO cursor_login_attempt_ids (organization_id, owner_user_id, attempt_id)
-		VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, r.Organization.ID, r.User, oldID)
+		VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, r.Organization.ID, r.User, freshID)
 	require.NoError(t, oldReplay.Error)
 	require.Zero(t, oldReplay.RowsAffected, "a previous replica cannot replay a pruned legacy ID")
-	for _, id := range []uuid.UUID{oldID, legacyAttemptID} {
+	for _, id := range []uuid.UUID{oldID, freshID, legacyAttemptID} {
 		replay, err := service.Start(ctx, r.Encryptor, id.String())
 		require.NoError(t, err)
 		require.Empty(t, replay.GetStartedAttemptId())

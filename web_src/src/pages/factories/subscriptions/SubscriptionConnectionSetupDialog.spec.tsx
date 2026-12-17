@@ -253,6 +253,42 @@ describe("Grok Build connection setup", () => {
     }
   });
 
+  it("keeps the confirmed attempt when unmount cleanup cannot reach the API", async () => {
+    const client = new QueryClient();
+    const start = deferred();
+    const queryKey = cursorConnectionKey("org", "me");
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({
+      data: { connection: { status: "disconnected", available: true } },
+    } as never);
+    vi.mocked(meStartCursorConnection)
+      .mockReset()
+      .mockImplementation(async (options) => {
+        await start.promise;
+        return {
+          data: { connection: { status: "pending", attemptId: options?.body?.attemptId, available: true } },
+        } as never;
+      });
+    vi.mocked(meCancelCursorConnection).mockClear();
+    const view = render(
+      <QueryClientProvider client={client}>
+        <DismissibleCursorSetup onConnected={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
+    await waitFor(() => expect(meStartCursorConnection).toHaveBeenCalled());
+    const attemptId = vi.mocked(meStartCursorConnection).mock.calls[0][0]?.body?.attemptId;
+    act(() => onlineManager.setOnline(false));
+    try {
+      view.unmount();
+      await act(async () => start.resolve());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(client.getQueryData(queryKey)).toMatchObject({ status: "pending", attemptId });
+      expect(meCancelCursorConnection).not.toHaveBeenCalled();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
   it("closes after a failed cancellation if sign-in finished in the meantime", async () => {
     const client = new QueryClient();
     const cancellation = deferred();
