@@ -248,7 +248,7 @@ describe("per-trigger run contexts", () => {
   it.each([
     undefined,
     { only_org_members: false },
-    { include_drafts: false, only_org_members: true },
+    { include_drafts: false, only_org_members: true, repositories: ["acme/app"] },
     { include_drafts: true },
   ])("preserves PR-opened configuration %j alongside PR updates", (config) => {
     const source = dump({

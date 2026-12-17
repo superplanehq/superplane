@@ -5,7 +5,10 @@ import { useRef, useState, type ReactNode } from "react";
 import { reorderListItems } from "@/lib/reorderListItems";
 import { useListFieldDragReorder } from "@/ui/configurationFieldRenderer/useListFieldDragReorder";
 import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { useFactoryAgentResources } from "@/hooks/useFactoryAgentResources";
 import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
+import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { prOpenedRepositoryError, prOpenedRepositoryChoices } from "../lib/prOpenedRepositories";
 
 import { type CustomAutomationColumn, type CustomAutomationTrigger } from "../lib/customAutomation";
 import { AutomationFlow } from "./customAutomationSetupFlow";
@@ -61,6 +64,14 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
     onDelete,
     onClose,
   } = props;
+  const onboarding = useOptionalFactoriesLayout()?.factory?.onboarding;
+  const selected = triggers.find((trigger) => trigger.mode === "pr_opened")?.repositories;
+  const contextRepos = useFactoryAgentResources(organizationId, factoryId, "KIND_CONTEXT_REPO", selected !== undefined);
+  const repositories = contextRepos.isSuccess ? prOpenedRepositoryChoices(onboarding, contextRepos.data) : undefined;
+  const repositoryLookupFailed = selected !== undefined && contextRepos.isError;
+  const repositoryError = repositoryLookupFailed
+    ? "SuperPlane could not load the workspace repositories."
+    : prOpenedRepositoryError(selected, repositories);
   const [selectedStep, setSelectedStep] = useState<number | null>(null);
   const component = draft.components[0];
   const steps = (component?.configuration.steps as PlanningReviewStep[] | undefined) ?? [];
@@ -124,6 +135,8 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
                 name={name}
                 icon={icon}
                 triggers={triggers}
+                repositories={repositories}
+                repositoryMessage={repositoryLookupFailed ? "" : repositoryError}
                 onTriggersChange={onTriggersChange}
                 draft={draft}
                 organizationId={organizationId}
@@ -139,9 +152,24 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
         </div>
       </div>
       <CustomAutomationSetupFooter
-        error={error}
         saving={saving}
         deleting={deleting}
+        saveDisabled={Boolean(repositoryError)}
+        error={repositoryLookupFailed ? repositoryError : error || (activeStep ? repositoryError : "")}
+        errorAction={
+          repositoryLookupFailed ? (
+            <LoadingButton
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={contextRepos.isFetching}
+              loadingText="Retrying…"
+              onClick={() => void contextRepos.refetch()}
+            >
+              Retry repository lookup
+            </LoadingButton>
+          ) : undefined
+        }
         onSave={onSave}
         onDelete={onDelete}
         onClose={onClose}
@@ -200,15 +228,19 @@ function useStepList(
 
 export function CustomAutomationSetupFooter({
   error,
+  errorAction,
   saving,
   deleting,
+  saveDisabled,
   onSave,
   onDelete,
   onClose,
 }: {
   error: string;
+  errorAction?: ReactNode;
   saving: boolean;
   deleting: boolean;
+  saveDisabled?: boolean;
   onSave: () => void;
   onDelete?: () => void;
   onClose: () => void;
@@ -222,7 +254,8 @@ export function CustomAutomationSetupFooter({
           role="alert"
         >
           <CircleAlert className="size-4 shrink-0" aria-hidden />
-          <p className="whitespace-pre-line">{error}</p>
+          <p className="flex-1 whitespace-pre-line">{error}</p>
+          {errorAction}
         </div>
       ) : null}
       <div className="flex w-full items-center justify-between gap-3">
@@ -267,7 +300,7 @@ export function CustomAutomationSetupFooter({
               type="button"
               loading={saving}
               loadingText="Saving…"
-              disabled={deleting}
+              disabled={deleting || saveDisabled}
               onClick={onSave}
               data-testid="custom-automation-save"
             >
