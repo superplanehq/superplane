@@ -2,6 +2,7 @@ package organizations
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -127,6 +128,30 @@ func Test__UpdateOrganization(t *testing.T) {
 		require.NotNil(t, response.Organization)
 		assert.Equal(t, shared.Name, response.Organization.Metadata.Name)
 		assert.NotEqual(t, shared.Slug, response.Organization.Metadata.Slug)
+	})
+
+	t.Run("name limit counts Unicode code points", func(t *testing.T) {
+		org, err := models.CreateOrganization(support.RandomName("org"), "")
+		require.NoError(t, err)
+
+		name := strings.Repeat("界🚀", 127) + "界"
+		_, err = UpdateOrganization(t.Context(), org.ID.String(), &protos.Organization{
+			Metadata: &protos.Organization_Metadata{Name: name},
+		})
+		require.NoError(t, err)
+
+		_, err = UpdateOrganization(t.Context(), org.ID.String(), &protos.Organization{
+			Metadata: &protos.Organization_Metadata{Name: name + "🚀"},
+		})
+		require.Error(t, err)
+		code, message, ok := grpcerrors.HandlerStatus(err)
+		assert.True(t, ok)
+		assert.Equal(t, codes.InvalidArgument, code)
+		assert.Equal(t, "Name must be 255 characters or fewer.", message)
+
+		stored, err := models.FindOrganizationByID(org.ID.String())
+		require.NoError(t, err)
+		assert.Equal(t, name, stored.Name)
 	})
 
 	t.Run("update slug to one already in use -> invalid argument", func(t *testing.T) {

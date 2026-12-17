@@ -14,12 +14,13 @@ import (
 
 func serializeFactory(factory *models.Factory) *pb.Factory {
 	serialized := &pb.Factory{
-		Id:          factory.ID.String(),
-		Name:        factory.Name,
-		Description: factory.Description,
-		Key:         factory.Key,
-		UrlId:       factory.URLID,
-		Onboarding:  serializeFactoryOnboarding(factory),
+		Id:                 factory.ID.String(),
+		Name:               factory.Name,
+		Description:        factory.Description,
+		Key:                factory.Key,
+		UrlId:              factory.URLID,
+		Onboarding:         serializeFactoryOnboarding(factory),
+		AwaitingFirstApply: factory.IsAwaitingFirstApply(),
 	}
 	if factory.HostedSpendBudgetCents != nil {
 		serialized.HostedSpendBudgetCents = factory.HostedSpendBudgetCents
@@ -145,6 +146,7 @@ func serializeFactoryOnboarding(factory *models.Factory) *pb.FactoryOnboarding {
 		CodexDefaultOwnerId:      config.CodexDefaultOwnerID,
 		CodexAssignmentMode:      config.CodexAssignmentMode,
 		CodexAssignmentMemberIds: config.CodexAssignmentMemberIDs,
+		SubscriptionProvider:     string(config.SubscriptionProvider()),
 	}
 
 	if factory.OnboardingCompletedAt != nil {
@@ -348,6 +350,8 @@ func serializeFactoryIntakeSource(source string) pb.FactoryIntake_Source {
 		return pb.FactoryIntake_SOURCE_LINEAR_ISSUES
 	case models.FactoryIntakeSourceWebhook:
 		return pb.FactoryIntake_SOURCE_WEBHOOK
+	case models.FactoryIntakeSourceSlackMentions:
+		return pb.FactoryIntake_SOURCE_SLACK_MENTIONS
 	default:
 		return pb.FactoryIntake_SOURCE_UNSPECIFIED
 	}
@@ -371,6 +375,8 @@ func parseFactoryIntakeSource(source pb.FactoryIntake_Source) (string, error) {
 		return models.FactoryIntakeSourceLinearIssues, nil
 	case pb.FactoryIntake_SOURCE_WEBHOOK:
 		return models.FactoryIntakeSourceWebhook, nil
+	case pb.FactoryIntake_SOURCE_SLACK_MENTIONS:
+		return models.FactoryIntakeSourceSlackMentions, nil
 	default:
 		return "", invalidArgument("intake source is required")
 	}

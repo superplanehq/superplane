@@ -11,89 +11,56 @@ import (
 	"github.com/google/go-github/v84/github"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/metadata"
 )
 
-const membershipPermissions = "Grant and accept GitHub App Members: Read access, or check the token's organization access."
+// PullRequestAccessCheck returns a skip reason unless the author or approver has triage access.
+type PullRequestAccessCheck func(repository, author, approver string) string
 
-// PullRequestMembershipCheck returns an actionable skip reason, or an empty string for an active member.
-type PullRequestMembershipCheck func(repository, ownerType, author string) string
-
-func NewPullRequestMembershipCheck(ctx context.Context, integration core.IntegrationContext, httpContext core.HTTPContext) PullRequestMembershipCheck {
-	return func(repository, ownerType, author string) string {
+func NewPullRequestAccessCheck(ctx context.Context, integration core.IntegrationContext, httpContext core.HTTPContext) PullRequestAccessCheck {
+	return func(repository, author, approver string) string {
 		if integration == nil || httpContext == nil {
 			return "GitHub credentials are unavailable. Check the GitHub connection."
 		}
-		client, err := common.NewClient(integration, httpContext)
-		if err != nil {
-			return "GitHub credentials are unavailable. Check the GitHub connection."
+		owner, name, _ := strings.Cut(repository, "/")
+		if !githubAccountLogin.MatchString(owner) || name == "" || strings.ContainsAny(name, "/%?#\\") {
+			return "The base repository is invalid. Check the workspace repositories."
+		}
+		if strings.TrimSpace(author) == "" {
+			return "The PR author has no valid GitHub login. Check the author in GitHub before redelivering the webhook."
 		}
 		lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return checkPullRequestMembership(lookup, client, repository, ownerType, author)
+		// Use intake's permission lookup, including its approver fallback and error handling.
+		result, err := (&metadata.GetRepositoryPermission{}).Call(core.ActionCallContext{
+			Context: lookup, Integration: integration, HTTP: httpContext,
+			Configuration: map[string]any{"repository": repository, "username": author, "fallbackUsername": approver},
+		})
+		if err != nil {
+			return repositoryAccessLookupFailure(err)
+		}
+		permission, _ := result.(*github.RepositoryPermissionLevel)
+		if common.RepositoryPermissionAllowsTriage(permission) {
+			return ""
+		}
+		return "The PR author or approver must have triage or higher repository access."
 	}
 }
 
 var githubAccountLogin = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
-func checkPullRequestMembership(ctx context.Context, client *common.Client, repository, ownerType, author string) string {
-	organization, name, _ := strings.Cut(repository, "/")
-	if !githubAccountLogin.MatchString(organization) || name == "" || strings.ContainsAny(name, "/%?#\\") {
-		return "The base repository is invalid. Check the workspace repositories."
-	}
-	if ownerType == "" {
-		repo, response, err := client.GetRepository(ctx, repository)
-		if err != nil {
-			return "Could not confirm the base repository owner. " + membershipLookupFailure(response, err)
-		}
-		owner := repo.GetOwner()
-		if !strings.EqualFold(owner.GetLogin(), organization) {
-			return "Could not confirm the base repository owner. Check the workspace repositories."
-		}
-		ownerType = owner.GetType()
-	}
-	switch ownerType {
-	case "User":
-		return "Personal GitHub repositories do not support this filter. Use a GitHub organization repository or turn off the filter."
-	case "Organization":
-	default:
-		return "Could not confirm the base repository owner. Check the GitHub connection."
-	}
-	if !githubAccountLogin.MatchString(author) {
-		return "The PR author has no valid GitHub login. Check the author in GitHub before redelivering the webhook."
-	}
-	membership, response, err := client.GetOrganizationMembership(ctx, organization, author)
-	if err != nil {
-		return membershipLookupFailure(response, err)
-	}
-	if strings.EqualFold(membership.GetUser().GetLogin(), author) && strings.EqualFold(membership.GetOrganization().GetLogin(), organization) {
-		switch membership.GetState() {
-		case "active":
-			return ""
-		case "pending":
-			return "The author's GitHub organization membership is pending. Ask the author to accept the invitation."
-		}
-	}
-	return "GitHub returned an invalid membership response. Check the GitHub connection before redelivering the webhook."
-}
-
-func membershipLookupFailure(response *github.Response, err error) string {
+func repositoryAccessLookupFailure(err error) string {
 	var rateLimit *github.RateLimitError
 	var abuseLimit *github.AbuseRateLimitError
-	if errors.As(err, &rateLimit) || errors.As(err, &abuseLimit) || (response != nil && response.StatusCode == http.StatusTooManyRequests) {
-		return "GitHub limited membership requests. Wait for the rate limit to reset, then redeliver the webhook."
+	if errors.As(err, &rateLimit) || errors.As(err, &abuseLimit) || common.StatusCode(err) == http.StatusTooManyRequests {
+		return "GitHub limited repository permission requests. Wait for the rate limit to reset, then redeliver the webhook."
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "The GitHub membership request timed out. Redeliver the webhook when GitHub is available."
+		return "The GitHub repository permission request timed out. Redeliver the webhook when GitHub is available."
 	}
-	status := common.StatusCode(err)
-	if response != nil {
-		status = response.StatusCode
+	switch common.StatusCode(err) {
+	case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
+		return "GitHub denied access to repository permissions. Check the GitHub connection and its repository access."
 	}
-	switch status {
-	case http.StatusNotFound:
-		return "GitHub did not confirm active organization membership. Check the author's membership and the connection's permissions. " + membershipPermissions
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return "GitHub denied access to organization membership. " + membershipPermissions
-	}
-	return "The GitHub membership request failed. Check the GitHub connection before redelivering the webhook."
+	return "The GitHub repository permission request failed. Check the GitHub connection before redelivering the webhook."
 }

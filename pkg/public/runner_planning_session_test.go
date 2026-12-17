@@ -11,8 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -40,6 +40,8 @@ import (
 	"gorm.io/gorm"
 )
 
+func safeTestPlanBody(body string) string { return body }
+
 func TestRunnerPlanningSessionDraftRouteIsRemoved(t *testing.T) {
 	r := support.Setup(t)
 	server, _, _, token := mustPlanningRunnerSession(t, r)
@@ -55,28 +57,33 @@ func TestRunnerPlanningSessionDraftRouteIsRemoved(t *testing.T) {
 
 func TestRunnerPlanningSessionSpecAndConfidence(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, factoryModel, token := mustPlanningRunnerSession(t, r)
 	db := database.DB(t.Context())
 	require.NotNil(t, session.DraftWorkOrderID)
 	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
 	require.NoError(t, err)
 
-	spec := httptest.NewRequest(http.MethodPost, "/api/v1/runner/planning-sessions/specs", bytes.NewReader([]byte(
-		`{"body":"# Retry refunds\n\n## Executive summary\n\nStop double charges.\n"}`,
-	)))
-	spec.Header.Set("Authorization", "Bearer "+token)
-	specRec := httptest.NewRecorder()
-	server.Router.ServeHTTP(specRec, spec)
+	const route = "/api/v1/runner/planning-sessions/specs"
+	body := `{"body":"\"# Retry refunds\\n\\nStop double charges. fixture-provider-\\u0063redential\""}`
+	specRec := runnerRequest(t, server, http.MethodPost, token, route, body)
+	require.Equal(t, http.StatusForbidden, specRec.Code, specRec.Body.String())
+	artifacts, err := order.ListArtifacts(db)
+	require.NoError(t, err)
+	require.Empty(t, artifacts)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
+	specRec = runnerRequest(t, server, http.MethodPost, token, route, body)
 	require.Equal(t, http.StatusOK, specRec.Code, specRec.Body.String())
 
 	assertLegacyPlanningScoreRejected(t, server, token, "/api/v1/runner/planning-sessions/clarity", "clarity")
 	assertLegacyPlanningScoreRejected(t, server, token, "/api/v1/runner/planning-sessions/confidence", "confidence")
 
-	artifacts, err := order.ListArtifacts(db)
+	artifacts, err = order.ListArtifacts(db)
 	require.NoError(t, err)
 	require.Len(t, artifacts, 1)
 	assert.Equal(t, models.PlanningSpecArtifactKey+":"+order.ID.String(), *artifacts[0].Key)
 	assert.Contains(t, string(artifacts[0].Data), "Stop double charges.")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-provider-credential")
 
 	checks, err := order.ListChecks(db)
 	require.NoError(t, err)
@@ -85,7 +92,9 @@ func TestRunnerPlanningSessionSpecAndConfidence(t *testing.T) {
 
 func TestRunnerPlanningSessionUpdateWritesScoresSpecAndSurvey(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, factoryModel, token := mustPlanningRunnerSession(t, r)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
 	db := database.DB(t.Context())
 	require.NotNil(t, session.DraftWorkOrderID)
 	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
@@ -572,8 +581,10 @@ func TestWriteRunnerPlanningErrorOmitsUnboundedPath(t *testing.T) {
 
 func TestRunnerPlanningSessionSpecWithoutDraftReturnsLookupFailed(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	transport := sentrytest.BindHub(t)
 	server, session, _, token := mustPlanningRunnerSession(t, r)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
 	db := database.DB(t.Context())
 	session.DraftWorkOrderID = nil
 	require.NoError(t, db.Model(session).Updates(map[string]any{
@@ -612,7 +623,9 @@ func assertLegacyPlanningScoreRejected(t *testing.T, server *Server, token strin
 
 func TestRunnerPlanningSessionSurvey(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, _, token := mustPlanningRunnerSession(t, r)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
 	db := database.DB(t.Context())
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/runner/planning-sessions/surveys", bytes.NewReader([]byte(
@@ -693,6 +706,15 @@ func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 	require.Len(t, messages, 1)
 	require.NotNil(t, messages[0].ActivityID)
 	assert.Equal(t, activityID, *messages[0].ActivityID)
+	require.NoError(t, session.End(db))
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/runner/planning-sessions/activities/"+activityID.String(), strings.NewReader(strings.Replace(body, `"sequence":4`, `"sequence":5`, 1)))
+	request.Header.Set("Authorization", "Bearer "+token)
+	denied := httptest.NewRecorder()
+	server.Router.ServeHTTP(denied, request)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	activities, err = models.ListPlanningSessionActivities(db, session.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), activities[0].LastSequence)
 }
 
 func TestRunnerPlanningSessionActivityPublishesBoardUpdate(t *testing.T) {
@@ -911,7 +933,7 @@ func TestRunnerPlanningSessionRejectsRunMismatch(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		server.Router.ServeHTTP(rec, req)
-		require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	}
 }
 
@@ -944,6 +966,47 @@ func TestRunnerPlanningWaitRestoresResultAfterConsumeCommitDrop(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &delivered))
 	assert.Equal(t, models.PlanningWaitKindMessage, delivered["status"])
 	assert.Equal(t, "Add refund retries.", delivered["text"])
+}
+
+func TestOpenPlanningWaitSurvivesAccessTokenExpiry(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server, session, _, planningToken := mustPlanningRunnerSession(t, r)
+	issued := mustPlanningGlobalRunnerToken(t, r, session, planningToken)
+	signer := jwt.NewSigner("test")
+	scope, err := runneraction.ParseRunnerToken(signer, issued)
+	require.NoError(t, err)
+	token, err := runneraction.MintRunnerToken(signer, *scope, 2*time.Second)
+	require.NoError(t, err)
+	claims, err := signer.ValidateAndGetClaims(token)
+	require.NoError(t, err)
+	expires := time.Unix(int64(claims["exp"].(float64)), 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/planning-sessions/wait?hold_seconds=10", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { server.Router.ServeHTTP(rec, req); close(done) }()
+	db := database.DB(t.Context())
+	requirePlanningWaitPending(t, db, session)
+	timer := time.NewTimer(time.Until(expires.Add(1100 * time.Millisecond)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		t.Fatal("planning wait did not start")
+	}
+	require.NoError(t, session.SendUserMessage(db, "Continue after token rotation", uuid.Nil))
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("planning wait did not deliver the next message")
+	}
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var delivered map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &delivered))
+	require.Equal(t, "Continue after token rotation", delivered["text"])
 }
 
 func TestConsumeResolvedWaitTreatsDoubleConsumeAsMiss(t *testing.T) {
@@ -1043,9 +1106,16 @@ func TestRunnerPlanningWaitLoadCanceledReturnsPending(t *testing.T) {
 	require.Equal(t, models.PlanningWaitResolved, session.WaitState)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
+	callback := "test:cancel-planning-authorization"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(query *gorm.DB) {
+		if query.Statement.Context.Done() == ctx.Done() {
+			cancel()
+		}
+	}))
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/planning-sessions/wait?hold_seconds=1", nil)
-	req = req.WithContext(&errAfterFirstCheckContext{Context: ctx})
+	req = req.WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	server.Router.ServeHTTP(rec, req)
@@ -1376,7 +1446,7 @@ func TestBeginPlanningWaitAndNotify_AutoStartsReadyOrder(t *testing.T) {
 					Complexity:    models.PlanningScoreValue{Score: 3, Summary: "One agent can finish this in one run."},
 					Verifiability: models.PlanningScoreValue{Score: 3, Summary: "Existing tests cover the change."},
 				},
-				Spec: "# Retry refunds\n\nStop double charges.\n",
+				Spec: "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestPlanBody,
 			}))
 
 			amqpURL, err := config.RabbitMQURL()
@@ -1454,7 +1524,7 @@ func TestBeginPlanningWaitAndNotify_SkipsAutoStartWithoutLine(t *testing.T) {
 			Complexity:    models.PlanningScoreValue{Score: 3, Summary: "One agent can finish this in one run."},
 			Verifiability: models.PlanningScoreValue{Score: 3, Summary: "Existing tests cover the change."},
 		},
-		Spec: "# Retry refunds\n\nStop double charges.\n",
+		Spec: "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestPlanBody,
 	}))
 
 	require.NoError(t, beginPlanningWaitAndNotify(db, session))
@@ -1484,7 +1554,7 @@ func TestBeginPlanningWaitAndNotify_FailedAutoStartDoesNotRetry(t *testing.T) {
 			Complexity:    models.PlanningScoreValue{Score: 3, Summary: "One agent can finish this in one run."},
 			Verifiability: models.PlanningScoreValue{Score: 3, Summary: "Existing tests cover the change."},
 		},
-		Spec: "# Retry refunds\n\nStop double charges.\n",
+		Spec: "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestPlanBody,
 	}))
 
 	require.NoError(t, beginPlanningWaitAndNotify(db, session))
@@ -1543,14 +1613,14 @@ func TestProposePlanningSpecAndNotify_PublishesOnceWhenPlanBecomesReady(t *testi
 	})
 	defer restore()
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n", safeTestPlanBody))
 	require.Len(t, published, 1)
 	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, published[0].EventType)
 	assert.Equal(t, orderID.String(), published[0].OrderID)
 	assert.Equal(t, factoryModel.ID.String(), published[0].FactoryID)
 	assert.Empty(t, published[0].ActorUserID)
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n", safeTestPlanBody))
 	require.Len(t, published, 1)
 
 	require.NoError(t, session.End(db))
@@ -1571,7 +1641,7 @@ func TestProposePlanningSpecAndNotify_PublishesAgainAfterResume(t *testing.T) {
 	})
 	defer restore()
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n", safeTestPlanBody))
 	require.Len(t, published, 1)
 
 	require.NoError(t, session.End(db))
@@ -1580,12 +1650,12 @@ func TestProposePlanningSpecAndNotify_PublishesAgainAfterResume(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, session.AttachAgentRun(db, run.ID, ""))
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n", safeTestPlanBody))
 	require.Len(t, published, 2)
 	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, published[1].EventType)
 	assert.Equal(t, session.DraftWorkOrderID.String(), published[1].OrderID)
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges a third time.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges a third time.\n", safeTestPlanBody))
 	require.Len(t, published, 2)
 }
 
@@ -1614,7 +1684,7 @@ func TestProposePlanningSpecAndNotify_PublishesWhenLegacySpecLacksRun(t *testing
 	})
 	defer restore()
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n", safeTestPlanBody))
 	require.Len(t, published, 1)
 	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, published[0].EventType)
 }
@@ -1637,7 +1707,7 @@ func TestProposePlanningSpecAndNotify_SilentWithoutTask(t *testing.T) {
 	})
 	defer restore()
 
-	err := proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n")
+	err := proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n", safeTestPlanBody)
 	require.Error(t, err)
 	assert.Empty(t, published)
 }
@@ -1658,18 +1728,6 @@ func requireCapturedException(t *testing.T, events []*sentry.Event) *sentry.Even
 	}
 	require.Fail(t, "expected a captured exception", "events=%d", len(events))
 	return nil
-}
-
-type errAfterFirstCheckContext struct {
-	context.Context
-	checks atomic.Int32
-}
-
-func (c *errAfterFirstCheckContext) Err() error {
-	if c.checks.Add(1) == 1 {
-		return nil
-	}
-	return c.Context.Err()
 }
 
 func requirePlanningWaitPending(t *testing.T, db *gorm.DB, session *models.FactoryPlanningSession) {

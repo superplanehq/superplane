@@ -8,9 +8,11 @@ import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/ui/switch";
 import React, { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { HostedLLMSettings } from "./HostedLLMSettings";
 import { InvitationSettingsSection } from "./InvitationSettingsSection";
 import { PastDueGraceSettingsSection } from "./PastDueGraceSettingsSection";
+import { WorkspaceTemplates } from "./WorkspaceTemplates";
 import { ResetBuiltInAutomation } from "./ResetBuiltInAutomation";
 
 type InstallationSettingsResponse = {
@@ -659,7 +661,14 @@ const patchInstallationSettings = async (
   return response.json();
 };
 
+function useInitialInstallationSettingsTab() {
+  const [params] = useSearchParams();
+  const tab = params.get("tab");
+  return tab === "templates" || tab === "email" ? tab : "automations";
+}
+
 const InstallationSettings: React.FC = () => {
+  const settingsTab = useInitialInstallationSettingsTab();
   const {
     settings,
     loading,
@@ -700,9 +709,10 @@ const InstallationSettings: React.FC = () => {
     <div>
       <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100">Installation Settings</h1>
 
-      <Tabs defaultValue="automations" className="mt-5">
+      <Tabs defaultValue={settingsTab} className="mt-5">
         <TabsList aria-label="Installation settings">
           <TabsTrigger value="automations">Automations</TabsTrigger>
+          <TabsTrigger value="templates">Workspace templates</TabsTrigger>
           <TabsTrigger value="email">Email</TabsTrigger>
           <TabsTrigger value="invitations">Invitations</TabsTrigger>
           <TabsTrigger value="hosted-llm">Hosted LLM</TabsTrigger>
@@ -762,6 +772,10 @@ const InstallationSettings: React.FC = () => {
 
           <TabsContent value="hosted-llm">
             <HostedLLMSettings />
+          </TabsContent>
+
+          <TabsContent value="templates">
+            <WorkspaceTemplates />
           </TabsContent>
 
           <TabsContent value="automations">

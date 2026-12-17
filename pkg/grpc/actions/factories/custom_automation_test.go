@@ -1048,6 +1048,26 @@ func TestCustomAutomationOmitsBaseWhenWorkspaceBranchIsEmpty(t *testing.T) {
 	assert.False(t, hasBase)
 }
 
+func TestCreateCustomAutomationRejectsOtherWorkspaceSubscription(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	subscription := true
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+
+	_, err := CreateFactoryCustomAutomation(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(),
+		Settings: &pb.FactoryCustomAutomation_Settings{
+			StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL,
+			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", CredentialSource: runner.CredentialsSourceSubscription},
+			Steps:     []*pb.FactoryCustomAutomation_Step{{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the changes."}},
+		},
+	})
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	require.ErrorContains(t, err, "matching subscription")
+}
+
 func TestCustomAutomationPreservesSubscriptionAgentOnUpdate(t *testing.T) {
 	for _, model := range []string{"", "gpt-5.4"} {
 		t.Run("model="+model, func(t *testing.T) {
@@ -1423,7 +1443,7 @@ func TestCustomAutomationWithoutTaskStartsFromTheColumn(t *testing.T) {
 	for _, tc := range []struct {
 		column string
 		mixed  bool
-	}{{"backlog", false}, {"verify", false}, {"verify", true}} {
+	}{{"backlog", false}, {"verify", false}, {"verify", true}, {"implement", false}} {
 		t.Run(fmt.Sprintf("%s/mixed=%t", tc.column, tc.mixed), func(t *testing.T) {
 			column := tc.column
 			triggers := []*pb.FactoryCustomAutomation_StartTrigger{{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL}}
@@ -1473,6 +1493,10 @@ func TestCustomAutomationWithoutTaskStartsFromTheColumn(t *testing.T) {
 			assert.Equal(t, canvas.ID, run.WorkflowID)
 			require.NotNil(t, run.FactoryContext)
 			assert.Equal(t, r.User.String(), run.FactoryContext.Data().InitiatorID)
+			assert.Empty(t, run.FactoryContext.Data().WorkOrderID)
+			if column == models.CanvasColumnKeyImplement {
+				assert.Equal(t, "phase-0", run.FactoryContext.Data().StageKey)
+			}
 			if tc.mixed {
 				return
 			}

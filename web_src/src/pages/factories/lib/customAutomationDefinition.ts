@@ -12,6 +12,7 @@ import {
   RUN_LIMIT_ERROR,
   customAutomationSchedule,
   pullRequestOpenedConfig,
+  supportsBoardManual,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
@@ -77,10 +78,9 @@ export function automationDefinitionYaml(definition: AutomationDefinition): stri
   return dump(definition, { schema: CORE_SCHEMA, lineWidth: -1, noRefs: true, quotingType: '"' });
 }
 
-export function parseAutomationForCanvas(source: string, stage: CustomAutomationColumn): AutomationDefinition {
-  let value: unknown;
+function loadAutomationYaml(source: string): unknown {
   try {
-    value = load(source, {
+    return load(source, {
       schema: CORE_SCHEMA,
       listener(event, state) {
         // Aliases return a value without a scalar, sequence, or mapping of their own.
@@ -95,7 +95,10 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
       cause: error,
     });
   }
-  const document = mapping(value, "Automation", [
+}
+
+export function parseAutomationForCanvas(source: string, stage: CustomAutomationColumn): AutomationDefinition {
+  const document = mapping(loadAutomationYaml(source), "Automation", [
     "apiVersion",
     "kind",
     "name",
@@ -164,10 +167,8 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
     case "webhook":
       return { ...parseWebhookTrigger(trigger.config, id, path), run_context };
     case "pull_request_opened":
-      if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       return { id, uses: trigger.uses, run_context, config: parsePullRequestOpenedConfig(trigger.config, path) };
     case "pull_request_updated":
-      if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       break;
     case "task_enters_stage":
       if (stage === "verify") problem(`${path}.uses`, "Use pull_request_updated in Verify.");
@@ -211,8 +212,8 @@ function parseTriggerContexts(
   const contexts = nonemptyList(value, path).map((context, index) => {
     if (context !== "task" && context !== "workspace") problem(`${path}[${index}]`, "Use task or workspace.");
     if (!supported.includes(context)) problem(`${path}[${index}]`, "This trigger does not support this run context.");
-    if (uses === "manual" && context === "workspace" && stage !== "backlog" && stage !== "verify") {
-      problem(`${path}[${index}]`, "Board launches require Backlog or Verify.");
+    if (uses === "manual" && context === "workspace" && !supportsBoardManual(stage)) {
+      problem(`${path}[${index}]`, "This stage requires a task for manual launches.");
     }
     return context;
   });
@@ -313,7 +314,9 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
   if (harness === undefined) problem("agent.harness", "Select a harness for explicit credentials.");
   if (harness === "superplane") problem("agent.credentials", "SuperPlane uses workspace credentials.");
   if (credentials.source === "subscription") {
-    if (harness !== "codex") problem("agent.credentials.source", "A ChatGPT subscription requires Codex.");
+    if (harness !== "codex" && harness !== "claude-code") {
+      problem("agent.credentials.source", "This harness does not support member subscriptions.");
+    }
     return { source: "subscription" };
   }
   if (credentials.source === "hosted") return { source: "hosted" };
@@ -444,7 +447,9 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
               ? "leave"
               : trigger.uses === "pull_request_opened"
                 ? "pr_opened"
-                : "automatic",
+                : trigger.uses === "pull_request_updated"
+                  ? "pr_updated"
+                  : "automatic",
     schedule:
       trigger.uses === "schedule"
         ? { cronExpression: trigger.config.cron, utcOffset: Number(trigger.config.timezone ?? "0") }
@@ -485,7 +490,10 @@ export function automationDefinitionTriggers(
     }
     if (mode === "manual") return { ...fields, uses: "manual" };
     if (mode === "leave") return { ...fields, uses: "task_leaves_stage" };
-    return { ...fields, uses: stage === "verify" ? "pull_request_updated" : "task_enters_stage" };
+    return {
+      ...fields,
+      uses: mode === "pr_updated" || stage === "verify" ? "pull_request_updated" : "task_enters_stage",
+    };
   });
 }
 

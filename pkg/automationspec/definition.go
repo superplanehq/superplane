@@ -179,9 +179,9 @@ func ReplaceName(source, name string) (string, error) {
 	return encodeYAML(document.root)
 }
 
-// ReplaceExplicitAgent updates a stored override after the factory switches providers.
-// A definition that inherits its agent keeps its exact authored source.
-func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
+// ReplaceExplicitAgent updates a stored agent selection without making inherited
+// choices explicit. If provided, keepThinkingLevel also applies to inherited agents.
+func ReplaceExplicitAgent(source string, agent *Agent, keepThinkingLevel func(string) bool) (string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(source), &root); err != nil {
 		return "", err
@@ -198,29 +198,27 @@ func ReplaceExplicitAgent(source string, agent *Agent) (string, error) {
 	if err := field.value.Decode(&previous); err != nil {
 		return "", err
 	}
-	if previous.Harness == "" && previous.Model == "" && previous.Credentials == nil {
-		return source, nil
-	}
-	next := *agent
-	next.AdditionalInstructions = previous.AdditionalInstructions
-	next.ThinkingLevel = previous.ThinkingLevel
-	next.Timeout = previous.Timeout
-	next.SkipRepositoryCheckout = previous.SkipRepositoryCheckout
-	next.SkipSetupCommands = previous.SkipSetupCommands
-	agent = &next
-	if previous.Harness == "" && previous.Credentials == nil {
+	next := previous
+	if previous.Harness != "" || previous.Credentials != nil {
+		next.Harness = agent.Harness
+		next.Credentials = agent.Credentials
+		next.Model = agent.Model
+	} else if previous.Model != "" {
 		// Keep a model-only selection independent of the workspace's source.
-		if agent.Model == "" && previous.SkipRepositoryCheckout == nil && previous.SkipSetupCommands == nil && previous.AdditionalInstructions == nil && previous.ThinkingLevel == "" && previous.Timeout == "" {
-			i := slices.Index(document.Content, field.key)
-			document.Content = slices.Delete(document.Content, i, i+2)
-			return encodeYAML(&root)
-		}
-		agent = &Agent{Model: agent.Model, AdditionalInstructions: previous.AdditionalInstructions, ThinkingLevel: previous.ThinkingLevel, Timeout: previous.Timeout, SkipRepositoryCheckout: previous.SkipRepositoryCheckout, SkipSetupCommands: previous.SkipSetupCommands}
+		next.Model = agent.Model
 	}
-	if reflect.DeepEqual(&previous, agent) {
+	if keepThinkingLevel != nil && !keepThinkingLevel(previous.ThinkingLevel) {
+		next.ThinkingLevel = ""
+	}
+	if reflect.DeepEqual(previous, next) {
 		return source, nil
 	}
-	if err := field.value.Encode(agent); err != nil {
+	if next == (Agent{}) {
+		i := slices.Index(document.Content, field.key)
+		document.Content = slices.Delete(document.Content, i, i+2)
+		return encodeYAML(&root)
+	}
+	if err := field.value.Encode(&next); err != nil {
 		return "", err
 	}
 	return encodeYAML(&root)
@@ -292,6 +290,16 @@ func ValidateDispatch(document *Document) error {
 	return nil
 }
 
+// SupportsBoardManual reports whether a stage allows manual launches without a task.
+func (stage Stage) SupportsBoardManual() bool {
+	switch stage {
+	case Backlog, Implement, Verify:
+		return true
+	default:
+		return strings.HasPrefix(string(stage), "custom-") && len(stage) > len("custom-")
+	}
+}
+
 func ValidateStage(document *Document, stage Stage) error {
 	switch stage {
 	case Backlog, Implement, Verify, Done:
@@ -302,14 +310,15 @@ func ValidateStage(document *Document, stage Stage) error {
 	}
 	for index, trigger := range document.Triggers {
 		triggerPath := itemPath("triggers", index)
-		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && stage != Backlog && stage != Verify {
-			return document.Diagnostic(triggerPath+".run_context", "Workspace manual launches require Backlog or Verify.")
+		if trigger.Uses == Manual && slices.Contains(trigger.ResolvedRunContext(), "workspace") && !stage.SupportsBoardManual() {
+			return document.Diagnostic(triggerPath+".run_context", "This stage requires a task for manual launches.")
 		}
-		if (trigger.Uses == PullRequestUpdated || trigger.Uses == PullRequestOpened) && stage != Verify {
-			return document.Diagnostic(triggerPath+".uses", "The "+string(trigger.Uses)+" trigger requires Verify.")
-		}
-		if strings.HasPrefix(string(stage), "custom-") && trigger.Uses != Manual && trigger.Uses != TaskEntersStage && trigger.Uses != Webhook && trigger.Uses != GitHubPullRequest {
-			return document.Diagnostic(triggerPath+".uses", "Custom stage automations support manual, task_enters_stage, webhook, and github_pull_request triggers.")
+		if strings.HasPrefix(string(stage), "custom-") {
+			switch trigger.Uses {
+			case Manual, TaskEntersStage, Webhook, GitHubPullRequest, PullRequestOpened, PullRequestUpdated:
+			default:
+				return document.Diagnostic(triggerPath+".uses", "Custom stage automations do not support this trigger.")
+			}
 		}
 		if trigger.Uses == TaskEntersStage && stage == Verify {
 			return document.Diagnostic(triggerPath+".uses", "Use pull_request_updated in Verify, or select Backlog, Implement, or Done.")

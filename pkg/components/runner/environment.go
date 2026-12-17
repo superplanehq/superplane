@@ -213,16 +213,23 @@ func ResolveEnvironment(
 			if err := appendImportedEnvironmentVariables(&resolved, seen, imported.Values); err != nil {
 				return ResolvedEnvironment{}, err
 			}
+			if imported.Refinement && !imported.CheckoutOnly {
+				for name := range imported.Values {
+					if name = strings.TrimSpace(name); name != "" {
+						secretNames = append(secretNames, name)
+					}
+				}
+			}
 
-			if usage := strings.TrimSpace(imported.Usage); usage != "" {
+			if usage := strings.TrimSpace(imported.Usage); usage != "" && !imported.Refinement {
 				usages = append(usages, usage)
 			}
-			if setup := strings.TrimSpace(imported.Setup); setup != "" {
+			if setup := strings.TrimSpace(imported.Setup); setup != "" && (!imported.Refinement || imported.CheckoutOnly) {
 				setupName := strings.TrimSpace(imported.SetupName)
 				if setupName == "" {
 					setupName = "Set up " + name
 				}
-				setups = append(setups, IntegrationSetup{Name: setupName, Script: setup})
+				setups = append(setups, IntegrationSetup{Name: setupName, Script: setup, CheckoutOnly: imported.CheckoutOnly})
 			}
 
 		case EnvironmentFromSourceSecret:
@@ -318,7 +325,7 @@ func appendImportedEnvironmentVariables(
 		if !environmentVariableNameRegex.MatchString(name) {
 			return fmt.Errorf("invalid environment variable name: %s", name)
 		}
-		if name == EnvSecretNames {
+		if name == EnvSecretNames || name == EnvSuperplaneRunnerAuthorization {
 			return fmt.Errorf("reserved environment variable name: %s", name)
 		}
 
@@ -347,6 +354,9 @@ func ValidateEnvironment(environment []EnvironmentVariable) error {
 
 		if !environmentVariableNameRegex.MatchString(name) {
 			return fmt.Errorf("invalid environment variable name: %s", variable.Name)
+		}
+		if name == EnvSuperplaneRunnerAuthorization {
+			return fmt.Errorf("reserved environment variable name: %s", name)
 		}
 
 		if _, ok := seen[name]; ok {
@@ -384,7 +394,7 @@ func resolveExplicitEnvironment(secrets core.SecretsContext, environment []Envir
 	resolved := make([]TaskEnvironmentVariable, 0, len(environment))
 	for _, variable := range environment {
 		name := strings.TrimSpace(variable.Name)
-		if name == EnvSecretNames {
+		if name == EnvSecretNames || name == EnvSuperplaneRunnerAuthorization {
 			return nil, fmt.Errorf("reserved environment variable name: %s", name)
 		}
 

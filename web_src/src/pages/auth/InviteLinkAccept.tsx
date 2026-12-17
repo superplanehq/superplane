@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/ui/alert";
 import { useAccount } from "@/contexts/useAccount";
 import { Button } from "@/components/ui/button";
+import { submitSignOut } from "@/lib/signOut";
 import { getApiErrorMessage, getResponseErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
@@ -103,8 +104,8 @@ export default function InviteLinkAccept() {
             <AlertDescription>
               <p>{errorMessage || "Ask an organization admin for a new invitation."}</p>
               {canSignOut && (
-                <Button asChild variant="outline" className="mt-4">
-                  <a href={`/logout?redirect=${encodeURIComponent(pathname)}`}>Sign out</a>
+                <Button type="button" variant="outline" className="mt-4" onClick={() => submitSignOut(pathname)}>
+                  Sign out
                 </Button>
               )}
             </AlertDescription>

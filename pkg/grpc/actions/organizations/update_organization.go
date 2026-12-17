@@ -3,7 +3,9 @@ package organizations
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -15,6 +17,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/gorm"
 )
+
+const organizationNameMaxLength = 255 // Matches organizations.name in the database.
 
 func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Organization) (*pb.UpdateOrganizationResponse, error) {
 	if pbOrganization == nil {
@@ -31,11 +35,16 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 		return nil, grpcerrors.NotFound(err, "organization not found")
 	}
 
+	name := pbOrganization.Metadata.Name
+	if utf8.RuneCountInString(name) > organizationNameMaxLength {
+		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("Name must be %d characters or fewer.", organizationNameMaxLength))
+	}
+
 	previousName := organization.Name
 	previousSlug := organization.Slug
 
-	if pbOrganization.Metadata.Name != "" {
-		organization.Name = pbOrganization.Metadata.Name
+	if name != "" {
+		organization.Name = name
 	}
 
 	if pbOrganization.Metadata.Description != "" {

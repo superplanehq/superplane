@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1308,26 +1309,11 @@ func (b *NodeConfigurationBuilder) workOrderMatchesCanvas(order *models.FactoryW
 }
 
 func (b *NodeConfigurationBuilder) resolveOrderSpec(order *models.FactoryWorkOrder) (string, error) {
-	artifact, err := order.FindArtifactByKey(b.tx, models.PlanningSpecArtifactKey+":"+order.ID.String())
-	if errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
-		return "", nil
-	}
+	body, err := order.PlanningSpecBody(b.tx)
 	if err != nil {
 		return "", fmt.Errorf("order() could not load the refinement spec: %w", err)
 	}
-	return planningSpecArtifactBody(artifact), nil
-}
-
-func planningSpecArtifactBody(artifact *models.FactoryWorkOrderArtifact) string {
-	if artifact == nil || artifact.Type != models.FactoryWorkOrderArtifactTypeMarkdown {
-		return ""
-	}
-	var data map[string]any
-	if err := json.Unmarshal(artifact.Data, &data); err != nil {
-		return ""
-	}
-	body, _ := data["body"].(string)
-	return strings.TrimSpace(body)
+	return body, nil
 }
 
 func attachOrderFiles(tx *gorm.DB, order *models.FactoryWorkOrder, payload map[string]any) error {
@@ -1422,8 +1408,8 @@ func assigneeExpressionPayload(assignee *models.FactoryWorkOrderAssignee) map[st
 
 func artifactExpressionPayload(artifact *models.FactoryWorkOrderArtifact) (map[string]any, error) {
 	data := map[string]any{}
-	if len(artifact.Data) > 0 {
-		if err := json.Unmarshal(artifact.Data, &data); err != nil {
+	if raw := artifact.ReadableData(); len(raw) > 0 {
+		if err := json.Unmarshal(raw, &data); err != nil {
 			return nil, fmt.Errorf("order() could not decode artifact data: %w", err)
 		}
 	}
@@ -2420,7 +2406,14 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	if err != nil {
 		return nil, err
 	}
-	if !isAgentModelRunner(node.ComponentName()) {
+	if node.ComponentName() == models.CursorRunnerComponent {
+		resolved["model"] = override
+		return resolved, nil
+	}
+	if !isAgentModelRunner(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), resolved) {
+		return resolved, nil
+	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
 		return resolved, nil
 	}
 	credentials, _ := resolved["credentials"].(map[string]any)
@@ -2444,7 +2437,7 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 		if err != nil {
 			return nil, err
 		}
-		ownerID, err := b.automationModelOwner(canvas, resolved)
+		ownerID, err := b.automationModelOwner(canvas, node.ComponentName(), resolved)
 		if err != nil {
 			return nil, err
 		}
@@ -2499,24 +2492,40 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	if !isAgentModelRunner(node.ComponentName()) {
 		return resolved, nil
 	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
+		return resolved, nil
+	}
 	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(b.tx, b.workflowID)
 	if err != nil {
 		return nil, err
 	}
 	if source == "subscription" {
-		if node.ComponentName() != "runnerCodex" || canvas.FactoryID == nil {
+		provider := models.SubscriptionProviderForRunner(node.ComponentName())
+		if provider == "" || canvas.FactoryID == nil {
 			return nil, models.ErrSubscriptionTaskAssociation
 		}
 		runID, err := b.executionRunID()
 		if err != nil {
 			return nil, err
 		}
-		ownerID, err := models.RequireSubscriptionRunOwner(b.tx, canvas.OrganizationID, *canvas.FactoryID, runID)
+		ownerID, err := models.RequireSubscriptionRunOwnerFor(b.tx, provider, canvas.OrganizationID, *canvas.FactoryID, runID)
 		if err != nil {
 			return nil, err
 		}
 		model, _ := resolved["model"].(string)
-		model, err = models.ResolveFactoryCodexSubscriptionModel(b.tx, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
+		if provider == models.SubscriptionProviderClaude {
+			model, catalogEntry, err := models.ResolveFactoryClaudeSubscriptionModel(b.tx, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
+			if err != nil {
+				return nil, err
+			}
+			thinking, _ := resolved[runner.ThinkingLevelKey].(string)
+			if err := validateClaudeSubscriptionThinking(thinking, catalogEntry); err != nil {
+				return nil, err
+			}
+			resolved["model"] = model
+			return resolved, nil
+		}
+		model, err = models.ResolveFactorySubscriptionModel(b.tx, provider, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
 		if err != nil {
 			return nil, err
 		}
@@ -2529,6 +2538,23 @@ func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string
 	}
 	resolved["model"] = model
 	return resolved, nil
+}
+
+func validateClaudeSubscriptionThinking(value string, catalogEntry *models.ClaudeModel) error {
+	level, err := runner.NormalizeClaudeThinkingLevel(value)
+	if err != nil || level == "" {
+		return err
+	}
+	if catalogEntry == nil || catalogEntry.SupportedEffortLevels == nil {
+		if level == runner.ThinkingLevelXHigh || level == runner.ThinkingLevelMax {
+			return fmt.Errorf("Claude Code has not reported %q effort for the task owner's model. Select Default", level)
+		}
+		return nil
+	}
+	if !slices.Contains(*catalogEntry.SupportedEffortLevels, level) {
+		return fmt.Errorf("Claude Code does not support %q effort for the task owner's model. Select an available effort or Default", level)
+	}
+	return nil
 }
 
 func isAgentModelRunner(component string) bool {
@@ -2692,7 +2718,8 @@ func (b *NodeConfigurationBuilder) nodeAcceptsDispatchModel(
 		if err != nil {
 			return false, err
 		}
-		ownerID, err := models.RequireSubscriptionRunOwner(b.tx, workflow.OrganizationID, *workflow.FactoryID, runID)
+		provider := models.SubscriptionProviderForRunner(node.ComponentName())
+		ownerID, err := models.RequireSubscriptionRunOwnerFor(b.tx, provider, workflow.OrganizationID, *workflow.FactoryID, runID)
 		if err != nil {
 			return false, err
 		}

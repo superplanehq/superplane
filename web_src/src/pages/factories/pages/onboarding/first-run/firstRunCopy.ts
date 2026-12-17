@@ -23,6 +23,7 @@ export const FIRST_RUN_COPY = {
   host: {
     headline: "Where is your code?",
     body: "Choose the Git host of your repository. SuperPlane opens pull requests there.",
+    loading: "Loading Git host options…",
     githubEnterpriseBadge: "Enterprise",
     githubEnterpriseRequiresLicense: "This option needs a SuperPlane Enterprise license.",
   },
@@ -203,6 +204,7 @@ export const FIRST_RUN_COPY = {
   agent: {
     headline: "Connect agent",
     subscriptionOrKeyBody: "Connect your ChatGPT subscription or a provider API key for agent runs.",
+    subscriptionsOrKeyBody: "Connect your ChatGPT or Claude subscription, or a provider API key, for agent runs.",
     modelSourceBody: "Choose the models that run your agents.",
     ownKeyBody: "Connect Anthropic, OpenAI, or OpenRouter. SuperPlane uses this key for agent runs.",
     ownKeyBodyWithCustom:

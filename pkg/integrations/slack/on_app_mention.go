@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -148,7 +149,7 @@ func (t *OnAppMention) validateChannel(ctx core.TriggerContext, config OnAppMent
 		return metadata.Channel, nil
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Slack client: %w", err)
 	}
@@ -156,6 +157,9 @@ func (t *OnAppMention) validateChannel(ctx core.TriggerContext, config OnAppMent
 	channelInfo, err = client.GetChannelInfo(config.Channel)
 	if err != nil {
 		return nil, fmt.Errorf("channel validation failed: %w", err)
+	}
+	if channelInfo == nil {
+		return nil, fmt.Errorf("Slack did not return the selected channel")
 	}
 
 	return &ChannelMetadata{
@@ -183,8 +187,11 @@ func (t *OnAppMention) OnIntegrationMessage(ctx core.IntegrationMessageContext) 
 		return fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
-	message := ctx.Message.(map[string]any)
-	channel := message["channel"].(string)
+	message, _ := ctx.Message.(map[string]any)
+	channel, _ := message["channel"].(string)
+	if channel == "" {
+		return nil
+	}
 
 	//
 	// If channel configuration is set and does not match the message channel, ignore the message.

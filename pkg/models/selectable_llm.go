@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	SelectableLLMSourceHostedName = "SuperPlane"
-	SelectableLLMSourceBYOKName   = "Your keys"
+	SelectableLLMSourceHostedName       = "SuperPlane"
+	SelectableLLMSourceBYOKName         = "Your keys"
+	SelectableLLMCursorSubscriptionName = "Cursor subscription"
 )
 
 var (
@@ -54,6 +55,8 @@ func SelectableLLMProviderName(provider string) string {
 		return "OpenRouter"
 	case UsageProviderCustom:
 		return "Custom"
+	case UsageProviderCursor:
+		return "Cursor"
 	default:
 		return strings.TrimSpace(provider)
 	}
@@ -92,6 +95,13 @@ func ParseSelectableLLMModelKey(value string) (SelectableLLMModel, error) {
 		}
 		return newSelectableLLMModel(source, UsageProviderCustom, model), nil
 	}
+	if source == UsageFundingSourceSubscription && strings.EqualFold(strings.TrimSpace(parts[1]), UsageProviderCursor) {
+		model := strings.TrimSpace(parts[2])
+		if model == "" {
+			return SelectableLLMModel{}, ErrSelectableLLMModelIncomplete
+		}
+		return newSelectableLLMModel(source, UsageProviderCursor, model), nil
+	}
 	parsed, err := NormalizeDefaultHostedLLMModel(parts[1], parts[2])
 	if err != nil {
 		return SelectableLLMModel{}, err
@@ -119,13 +129,18 @@ func ParseHostedLLMModelKey(value string) (DefaultHostedLLMModel, error) {
 }
 
 func newSelectableLLMModel(source, provider, model string) SelectableLLMModel {
-	return SelectableLLMModel{
+	selectable := SelectableLLMModel{
 		Source:   SelectableLLMNamedID{ID: source, Name: SelectableLLMSourceName(source)},
 		Provider: SelectableLLMNamedID{ID: provider, Name: SelectableLLMProviderName(provider)},
 		Model:    SelectableLLMNamedID{ID: model, Name: model},
 		Key:      FormatSelectableLLMModelKey(source, provider, model),
 		Label:    HostedLLMTechnicalName(provider, model),
 	}
+	if source == UsageFundingSourceSubscription && provider == UsageProviderCursor {
+		selectable.Source.Name = SelectableLLMCursorSubscriptionName
+		selectable.Label = model
+	}
+	return selectable
 }
 
 // ListSelectableLLMModels returns hosted plus BYOK selected models for a picker.

@@ -1,8 +1,9 @@
 import { usePermissions } from "@/contexts/usePermissions";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
-import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
+import { FEATURE_CURSOR, FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
 
 import {
   type FactorySettingsNavGroup,
@@ -22,14 +23,19 @@ const WORKSPACE_SUPERPLANE_MCP_SERVER_NAV_ITEM_ID = "workspace-superplane-mcp-se
 function visibleFactorySettingsNavGroups(
   groups: FactorySettingsNavGroup[],
   hasExperimentalFeature: (featureId: string) => boolean,
+  claudeAvailable: boolean,
 ): FactorySettingsNavGroup[] {
   const hiddenNavItemIds = new Set<string>();
+  if (!hasExperimentalFeature(FEATURE_CURSOR)) {
+    hiddenNavItemIds.add("account-cursor");
+  }
   if (!hasExperimentalFeature(FEATURE_SUPERPLANE_MCP_SERVER)) {
     hiddenNavItemIds.add(WORKSPACE_SUPERPLANE_MCP_SERVER_NAV_ITEM_ID);
   }
   if (!hasExperimentalFeature(FEATURE_MODEL_STATUS)) {
     hiddenNavItemIds.add("organization-model-status");
   }
+  if (!claudeAvailable) hiddenNavItemIds.add("account-claude-code");
   if (hiddenNavItemIds.size === 0) {
     return groups;
   }
@@ -50,10 +56,11 @@ export function useVisibleFactorySettingsNavGroups(organizationId: string): Fact
   const settingsNavGroups = useFactorySettingsNavGroups();
   const { hasPermission, isLoading: permissionsLoading } = usePermissions();
   const { has: hasExperimentalFeature } = useExperimentalFeature(organizationId);
+  const claude = useClaudeSubscriptionAccess(organizationId);
   const billingProductEnabled = useBillingProductEnabled();
   const fleetAccess = useOrganizationFleetAccess(organizationId);
   const permitted = filterFactorySettingsNavGroupsByPermission(settingsNavGroups, hasPermission, permissionsLoading);
-  const featureVisible = visibleFactorySettingsNavGroups(permitted, hasExperimentalFeature);
+  const featureVisible = visibleFactorySettingsNavGroups(permitted, hasExperimentalFeature, claude.enabled === true);
   const visible = fleetAccess.showNavigation
     ? featureVisible
     : featureVisible

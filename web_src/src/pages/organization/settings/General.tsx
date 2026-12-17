@@ -21,6 +21,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { settingsCardClassName } from "./settingsPageStyles";
 
 const SUBSCRIPTION_LIVE_REASON = "ORGANIZATION_SUBSCRIPTION_LIVE";
+const ORGANIZATION_NAME_MAX_LENGTH = 255;
 
 interface DeleteError {
   message: string;
@@ -52,9 +53,12 @@ export function General({ organization }: GeneralProps) {
   const deleteOrganizationMutation = useDeleteOrganization(organizationId || "");
   const canUpdateOrg = canAct("org", "update");
   const canDeleteOrg = canAct("org", "delete");
+  // Match the API's Unicode code point count.
+  const isNameTooLong = [...name].length > ORGANIZATION_NAME_MAX_LENGTH;
+  const canSave = canUpdateOrg && !isNameTooLong;
 
   const handleSave = async () => {
-    if (!canUpdateOrg) return;
+    if (!canSave) return;
     if (!organizationId) {
       console.error("Organization ID is missing");
       return;
@@ -91,10 +95,12 @@ export function General({ organization }: GeneralProps) {
         navigate(`${newPath}${location.search}`, { replace: true });
       }
     } catch (err) {
-      if (slugChanged) {
+      const fallback = "Failed to update organization";
+      const slugOnly = slugChanged && name === (organization.metadata?.name || "");
+      if (slugOnly) {
         setSlugError(getApiErrorMessage(err, "Failed to update organization slug"));
       }
-      setSaveMessage("Failed to update organization");
+      setSaveMessage(slugOnly ? fallback : getApiErrorMessage(err, fallback));
       setTimeout(() => setSaveMessage(null), 3000);
     }
   };
@@ -147,7 +153,7 @@ export function General({ organization }: GeneralProps) {
   return (
     <div className="space-y-6 pt-6 text-left">
       <Fieldset className={cn("space-y-6", settingsCardClassName)}>
-        <Field className="space-y-4">
+        <Field className="space-y-2">
           <Label
             htmlFor="organization-name-input"
             className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
@@ -158,10 +164,24 @@ export function General({ organization }: GeneralProps) {
             id="organization-name-input"
             type="text"
             value={name}
+            aria-invalid={isNameTooLong}
+            aria-describedby="organization-name-limit"
             onChange={(e) => setName(e.target.value)}
             className="max-w-sm"
             disabled={!canUpdateOrg}
           />
+          <p
+            id="organization-name-limit"
+            aria-live="polite"
+            className={cn(
+              "text-sm",
+              isNameTooLong ? "text-red-600 dark:text-red-400" : "text-gray-500 dark:text-gray-400",
+            )}
+          >
+            {isNameTooLong
+              ? `Name must be ${ORGANIZATION_NAME_MAX_LENGTH} characters or fewer.`
+              : `Maximum ${ORGANIZATION_NAME_MAX_LENGTH} characters.`}
+          </p>
         </Field>
 
         <Field className="space-y-2">
@@ -197,7 +217,7 @@ export function General({ organization }: GeneralProps) {
               <LoadingButton
                 type="button"
                 onClick={handleSave}
-                disabled={!canUpdateOrg}
+                disabled={!canSave}
                 loading={updateOrganizationMutation.isPending}
                 loadingText="Saving..."
                 className="max-w-48"

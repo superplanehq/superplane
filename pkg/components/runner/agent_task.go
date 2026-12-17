@@ -50,11 +50,15 @@ type TaskAttachment struct {
 
 func BuildAgentTask(input AgentTaskInput) (commands []TaskCommand, files []TaskFile) {
 	files = []TaskFile{
+		RunnerCredentialFile(),
 		LLMUsageTaskFile(),
 		TurnTelemetryTaskFile(),
 		ActivityStreamTaskFile(),
-		{Path: input.RunScriptName, Content: input.RunScript, Mode: "0644"},
 		{Path: "prepare.sh", Content: input.PrepareScript, Mode: "0644"},
+	}
+
+	if input.RunScriptName != "" {
+		files = append(files, TaskFile{Path: input.RunScriptName, Content: input.RunScript, Mode: "0644"})
 	}
 
 	setupCommands, setupFiles := BuildIntegrationSetupCommands(input.Setups)
@@ -130,10 +134,11 @@ func BuildIntegrationSetupCommands(setups []IntegrationSetup) (commands []TaskCo
 			Mode:    "0644",
 		})
 		commands = append(commands, TaskCommand{
-			Name:    name,
-			Command: WrapAgentStepCommand(fmt.Sprintf(`source "$SUPERPLANE_TASK_DIR/%s"`, path)),
-			Kind:    LiveLogKindSetup,
-			Preview: LiveLogText(name),
+			Name:         name,
+			Command:      WrapAgentStepCommand(fmt.Sprintf(`source "$SUPERPLANE_TASK_DIR/%s"`, path)),
+			Kind:         LiveLogKindSetup,
+			Preview:      LiveLogText(name),
+			CheckoutOnly: setup.CheckoutOnly,
 		})
 	}
 	return commands, files

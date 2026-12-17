@@ -48,11 +48,42 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		Commands:                runnermodels.CommandList(params.Commands),
 		SetupCommands:           params.SetupCommands,
 		Environment:             params.Environment,
+		ClaudeSubscription:      params.ClaudeSubscription,
+		CursorSubscription:      params.CursorSubscription,
 		Files:                   params.Files,
 		ExecutionMode:           mode,
 		DockerImage:             strings.TrimSpace(params.DockerImage),
 		ExecutionTimeoutSeconds: &timeout,
 		WebhookPayloadSizeLimit: limit,
+	}
+	if raw, ok := environmentValue(params.Environment, EnvSuperplaneRunnerAuthorization); ok {
+		var scope RunnerScope
+		if err := json.Unmarshal([]byte(raw), &scope); err != nil {
+			return "", fmt.Errorf("invalid runner authorization: %w", err)
+		}
+		if err := scope.complete(); err != nil {
+			return "", err
+		}
+		if params.CursorSubscription {
+			scope.IntegrationBindings = nil
+			switch scope.Flow {
+			case RunnerFlowMergeConfidence:
+				scope.Scopes = []RunnerToolScope{ScopeMergeChecksWrite}
+			case RunnerFlowTask:
+				scope.Scopes = []RunnerToolScope{ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}
+			default:
+				return "", fmt.Errorf("Cursor requires a task-bound run")
+			}
+		}
+		scope.RunnerTaskID = id
+		payload.IsolateRefinementEnv = scope.Flow == RunnerFlowPlanning
+		payload.Authorization, err = json.Marshal(scope)
+		if err != nil {
+			return "", err
+		}
+		for _, name := range []string{EnvSuperplaneRunnerAuthorization, EnvSuperplaneRunnerToken, EnvSuperplaneRunToken, EnvSuperplaneArtifactToken, "SUPERPLANE_RUNNER_TOKEN_FILE"} {
+			payload.Environment = withoutEnvironmentName(payload.Environment, name)
+		}
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

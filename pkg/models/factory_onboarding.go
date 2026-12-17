@@ -49,6 +49,7 @@ var factoryOnboardingRepositoryPattern = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
 // FactoryOnboardingConfig stores durable wizard choices and provisioned
 // resource IDs. Empty strings mean the field has not been saved yet.
 type FactoryOnboardingConfig struct {
+	AwaitingFirstApply         bool   `json:"awaiting_first_apply,omitempty"`
 	BacklogAutomationRemoved   bool   `json:"backlog_automation_removed,omitempty"`
 	InitialOnboardingAttemptID string `json:"initial_onboarding_attempt_id,omitempty"`
 	VCSIntegrationID           string `json:"vcs_integration_id,omitempty"`
@@ -58,18 +59,25 @@ type FactoryOnboardingConfig struct {
 	AppRepository      string `json:"app_repository,omitempty"`
 	AppRepositoryID    int64  `json:"app_repository_id,omitempty"`
 	// AppRepositoryExternalID is the Bitbucket repository UUID. GitHub leaves it empty.
-	AppRepositoryExternalID  string   `json:"app_repository_external_id,omitempty"`
-	BacklogRepository        string   `json:"backlog_repository,omitempty"`
-	BacklogRepositoryID      int64    `json:"backlog_repository_id,omitempty"`
-	DefaultBranch            string   `json:"default_branch,omitempty"`
-	IssuesSource             string   `json:"issues_source,omitempty"`
-	AgentHarness             string   `json:"agent_harness,omitempty"`
-	CodexDefaultOwnerID      string   `json:"codex_default_owner_id,omitempty"`
-	CodexSubscription        bool     `json:"codex_subscription,omitempty"`
-	CodexAssignmentMode      string   `json:"codex_assignment_mode,omitempty"`
-	CodexAssignmentMemberIDs []string `json:"codex_assignment_member_ids,omitempty"`
-	ProvisionedAppID         string   `json:"provisioned_app_id,omitempty"`
-	ProvisionedLineID        string   `json:"provisioned_line_id,omitempty"`
+	AppRepositoryExternalID string `json:"app_repository_external_id,omitempty"`
+	BacklogRepository       string `json:"backlog_repository,omitempty"`
+	BacklogRepositoryID     int64  `json:"backlog_repository_id,omitempty"`
+	DefaultBranch           string `json:"default_branch,omitempty"`
+	IssuesSource            string `json:"issues_source,omitempty"`
+	AgentHarness            string `json:"agent_harness,omitempty"`
+	CodexDefaultOwnerID     string `json:"codex_default_owner_id,omitempty"`
+	// CodexSubscription means that workspace agents run on member
+	// subscriptions. The name is older than Claude subscriptions. Use
+	// SubscriptionProvider to find the provider.
+	CodexSubscription bool `json:"codex_subscription,omitempty"`
+	// MemberSubscriptionProvider is "claude" when the member subscriptions are
+	// Claude subscriptions. It is empty for ChatGPT subscriptions, including
+	// every workspace saved before Claude subscriptions existed.
+	MemberSubscriptionProvider string   `json:"subscription_provider,omitempty"`
+	CodexAssignmentMode        string   `json:"codex_assignment_mode,omitempty"`
+	CodexAssignmentMemberIDs   []string `json:"codex_assignment_member_ids,omitempty"`
+	ProvisionedAppID           string   `json:"provisioned_app_id,omitempty"`
+	ProvisionedLineID          string   `json:"provisioned_line_id,omitempty"`
 }
 
 // FactoryOnboardingPatch carries optional field updates for a partial merge.
@@ -77,23 +85,26 @@ type FactoryOnboardingConfig struct {
 // (including clearing when the pointed string is empty, or when an enum is
 // cleared to the empty string).
 type FactoryOnboardingPatch struct {
-	VCSIntegrationID         *string
-	VCSProvider              *string
-	AgentIntegrationID       *string
-	AppRepository            *string
-	AppRepositoryID          *int64
-	AppRepositoryExternalID  *string
-	BacklogRepository        *string
-	BacklogRepositoryID      *int64
-	DefaultBranch            *string
-	IssuesSource             *string
-	AgentHarness             *string
-	CodexDefaultOwnerID      *string
-	CodexSubscription        *bool
-	CodexAssignmentMode      *string
-	CodexAssignmentMemberIDs *[]string
-	ProvisionedAppID         *string
-	ProvisionedLineID        *string
+	AwaitingFirstApply      *bool
+	VCSIntegrationID        *string
+	VCSProvider             *string
+	AgentIntegrationID      *string
+	AppRepository           *string
+	AppRepositoryID         *int64
+	AppRepositoryExternalID *string
+	BacklogRepository       *string
+	BacklogRepositoryID     *int64
+	DefaultBranch           *string
+	IssuesSource            *string
+	AgentHarness            *string
+	CodexDefaultOwnerID     *string
+	CodexSubscription       *bool
+	// MemberSubscriptionProvider sets or clears the subscription provider.
+	MemberSubscriptionProvider *string
+	CodexAssignmentMode        *string
+	CodexAssignmentMemberIDs   *[]string
+	ProvisionedAppID           *string
+	ProvisionedLineID          *string
 }
 
 func ValidateFactoryOnboardingIssuesSource(source string) error {
@@ -211,6 +222,10 @@ func (f *Factory) IsOnboardingComplete() bool {
 	return f.OnboardingCompletedAt != nil
 }
 
+func (f *Factory) IsAwaitingFirstApply() bool {
+	return f.OnboardingConfigValue().AwaitingFirstApply
+}
+
 func (c FactoryOnboardingConfig) ReadyForCompletion() error {
 	return validateFactoryOnboardingReady(c)
 }
@@ -228,6 +243,25 @@ func (f *Factory) IsPendingInitialOnboarding() bool {
 
 func (f *Factory) OnboardingConfigValue() FactoryOnboardingConfig {
 	return f.OnboardingConfig.Data()
+}
+
+// SubscriptionProvider names the member subscription that runs workspace
+// agents. It is empty when the workspace does not use member subscriptions.
+// Workspaces saved before Claude subscriptions stay on ChatGPT and Codex.
+func (c FactoryOnboardingConfig) SubscriptionProvider() SubscriptionProvider {
+	if !c.CodexSubscription {
+		return ""
+	}
+	if c.MemberSubscriptionProvider == string(SubscriptionProviderClaude) {
+		return SubscriptionProviderClaude
+	}
+	return SubscriptionProviderCodex
+}
+
+// SubscriptionProvider names the member subscription that runs this
+// workspace's agents, or is empty when the workspace does not use one.
+func (f *Factory) SubscriptionProvider() SubscriptionProvider {
+	return f.OnboardingConfigValue().SubscriptionProvider()
 }
 
 func (f *Factory) OnboardingConfigAfter(patch FactoryOnboardingPatch) (FactoryOnboardingConfig, error) {
@@ -272,11 +306,26 @@ func (f *Factory) SetBacklogAutomationRemoved(tx *gorm.DB, removed bool) error {
 // onboarding_completed_at. When already complete, the existing timestamp is
 // preserved (idempotent).
 func (f *Factory) CompleteOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) error {
+	if f.IsAwaitingFirstApply() {
+		return ErrFactoryOnboardingNotComplete
+	}
+	return f.completeOnboarding(tx, patch, true)
+}
+
+// Template workspaces may contain only script automations. A phase runner is
+// required by the interactive agent onboarding flow.
+func (f *Factory) CompleteTemplateOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) error {
+	awaiting := false
+	patch.AwaitingFirstApply = &awaiting
+	return f.completeOnboarding(tx, patch, false)
+}
+
+func (f *Factory) completeOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch, requirePhaseRunner bool) error {
 	merged, err := f.OnboardingConfigAfter(patch)
 	if err != nil {
 		return err
 	}
-	if err := validateFactoryOnboardingReady(merged); err != nil {
+	if err := validateFactoryOnboarding(merged, requirePhaseRunner); err != nil {
 		return err
 	}
 
@@ -291,6 +340,11 @@ func (f *Factory) CompleteOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch) 
 
 func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig, completedAt *time.Time) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
+		if config.SubscriptionProvider() == SubscriptionProviderClaude && f.SubscriptionProvider() != SubscriptionProviderClaude {
+			if err := RequireClaudeSubscriptionAccess(tx, f.OrganizationID); err != nil {
+				return err
+			}
+		}
 		saveRotation := config.CodexAssignmentMode != "" || len(config.CodexAssignmentMemberIDs) > 0 || len(f.OnboardingConfigValue().CodexAssignmentMemberIDs) > 0
 		now := time.Now()
 		updates := map[string]any{
@@ -325,6 +379,9 @@ func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig,
 
 func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch FactoryOnboardingPatch) (FactoryOnboardingConfig, error) {
 	next := current
+	if patch.AwaitingFirstApply != nil {
+		next.AwaitingFirstApply = *patch.AwaitingFirstApply
+	}
 
 	if patch.VCSIntegrationID != nil {
 		value := strings.TrimSpace(*patch.VCSIntegrationID)
@@ -412,6 +469,9 @@ func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch Factory
 			next.CodexAssignmentMemberIDs = append(next.CodexAssignmentMemberIDs, id.String())
 		}
 	}
+	if patch.MemberSubscriptionProvider != nil {
+		next.MemberSubscriptionProvider = strings.TrimSpace(*patch.MemberSubscriptionProvider)
+	}
 	if patch.ProvisionedAppID != nil {
 		value := strings.TrimSpace(*patch.ProvisionedAppID)
 		if err := validateOptionalUUID(value, ErrFactoryOnboardingInvalidAppID); err != nil {
@@ -431,6 +491,10 @@ func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch Factory
 }
 
 func validateFactoryOnboardingReady(config FactoryOnboardingConfig) error {
+	return validateFactoryOnboarding(config, true)
+}
+
+func validateFactoryOnboarding(config FactoryOnboardingConfig, requirePhaseRunner bool) error {
 	if strings.TrimSpace(config.AppRepository) == "" {
 		return ErrFactoryOnboardingAppRepositoryRequired
 	}
@@ -452,7 +516,7 @@ func validateFactoryOnboardingReady(config FactoryOnboardingConfig) error {
 	if err := ValidateFactoryOnboardingAgentHarness(config.AgentHarness); err != nil {
 		return err
 	}
-	if strings.TrimSpace(config.ProvisionedAppID) == "" {
+	if requirePhaseRunner && strings.TrimSpace(config.ProvisionedAppID) == "" {
 		return ErrFactoryOnboardingAppIDRequired
 	}
 	if err := validateOptionalUUID(config.ProvisionedAppID, ErrFactoryOnboardingInvalidAppID); err != nil {

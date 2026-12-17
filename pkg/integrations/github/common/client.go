@@ -13,6 +13,7 @@ import (
 	"github.com/google/go-github/v84/github"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/models"
 	"golang.org/x/oauth2"
 )
 
@@ -520,6 +521,19 @@ func (c *Client) GetRepositoryPermissionLevel(ctx context.Context, repository st
 	return permission, response, err
 }
 
+// RepositoryPermissionAllowsTriage excludes read-only access on public repositories.
+func RepositoryPermissionAllowsTriage(permission *github.RepositoryPermissionLevel) bool {
+	switch permission.GetPermission() {
+	case "triage", "write", "maintain", "admin":
+		return true
+	case "read":
+		// GitHub maps the triage role to the legacy read permission.
+		return permission.GetRoleName() == "triage"
+	default:
+		return false
+	}
+}
+
 func (c *Client) CancelWorkflowRun(repository string, workflowRunID int64) (*github.Response, error) {
 	owner, name := c.ownerAndName(repository)
 	return c.underlying.Actions.CancelWorkflowRunByID(context.Background(), owner, name, workflowRunID)
@@ -819,7 +833,7 @@ func NewClient(ctx core.IntegrationContext, httpCtx core.HTTPContext) (*Client, 
 	pem := ""
 	var repositoryIDs []int64
 	if metadata.HostedApp {
-		hosted, err := ResolveHostedAppBinding(ctx)
+		hosted, err := resolveHostedAppBinding(SetupDB(httpCtx), ctx, models.ListVCSProviderBindingRepositories)
 		if err != nil {
 			return nil, err
 		}
@@ -1014,3 +1028,6 @@ func FindSecret(ctx core.IntegrationContext, secretName string) (string, error) 
 
 	return "", fmt.Errorf("secret %s not found", secretName)
 }
+
+// GitHubClient shares the integration's authenticated transport with the workspace configuration loader.
+func (c *Client) GitHubClient() *github.Client { return c.underlying }

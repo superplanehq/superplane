@@ -170,9 +170,12 @@ describe("OrganizationMenuButton", () => {
       expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
     }
 
+    const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
     fireEvent.click(screen.getByRole("button", { name: "Sign Out" }));
+    const submitted = submit.mock.calls.length;
+    submit.mockRestore();
     expect(posthog.reset).toHaveBeenCalledTimes(1);
-    expect(window.location.pathname).toBe("/logout");
+    expect(submitted).toBe(1);
     expect(screen.queryByRole("button", { name: "Sign Out" })).not.toBeInTheDocument();
   });
 

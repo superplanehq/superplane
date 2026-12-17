@@ -488,7 +488,7 @@ func (w *NodeExecutor) executeActionNode(
 	if frozen := execution.FrozenComponentName(); frozen != "" {
 		componentName = frozen
 	}
-	action, err := w.registry.GetAction(componentName)
+	action, err := workerAction(w.registry, componentName)
 	if err != nil {
 		logger.Errorf("action %s not found: %v", componentName, err)
 		return fmt.Errorf("action %s not found: %w", componentName, err)
@@ -512,6 +512,7 @@ func (w *NodeExecutor) executeActionNode(
 		builder = builder.WithPreviousExecution(execution.PreviousExecutionID)
 	}
 
+	network := w.registry.HTTPContextInTransaction(tx)
 	ctx := core.ExecutionContext{
 		ID:             execution.ID,
 		RunID:          execution.RunID,
@@ -524,13 +525,14 @@ func (w *NodeExecutor) executeActionNode(
 		BaseURL:        w.baseURL,
 		Configuration:  execution.Configuration.Data(),
 		Data:           input,
-		HTTP:           w.registry.HTTPContextInTransaction(tx),
+		HTTP:           network,
+		DialTCP:        network.DialTCP,
 		Metadata:       contexts.NewExecutionMetadataContext(tx, execution),
 		NodeMetadata:   contexts.NewNodeMetadataContext(tx, node),
 		ExecutionState: contexts.NewExecutionStateContext(tx, execution, onNewEvents),
 		Requests:       contexts.NewExecutionRequestContext(tx, execution),
 		Auth:           contexts.NewAuthReader(tx, workflow.OrganizationID, w.authService, nil),
-		Secrets:        contexts.NewSecretsContext(tx, w.registry, workflow.OrganizationID, w.encryptor),
+		Secrets:        contexts.NewSecretsContext(tx, w.registry, workflow.OrganizationID, w.encryptor).WithRun(execution.RunID),
 		CanvasMemory: contexts.NewCanvasMemoryContext(tx, execution.WorkflowID).
 			WithChangeCallback(func() { onMemoryChanged(execution.WorkflowID) }),
 		Webhook:      contexts.NewNodeWebhookContext(context.Background(), tx, w.encryptor, node, w.webhookBaseURL),
@@ -555,8 +557,9 @@ func (w *NodeExecutor) executeActionNode(
 			w.encryptor,
 			workflow.OrganizationID,
 		),
-		CodexSubscription: contexts.NewCodexSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
-		Logger:            logger,
+		CodexSubscription:  contexts.NewCodexSubscriptionContext(tx, workflow, execution.RunID, w.encryptor),
+		ClaudeSubscription: contexts.NewClaudeSubscriptionContext(tx, workflow, execution.RunID),
+		Logger:             logger,
 	}
 	if node.AppInstallationID != nil {
 		instance, err := models.FindUnscopedIntegrationInTransaction(tx, *node.AppInstallationID)
@@ -610,14 +613,27 @@ func (w *NodeExecutor) executeActionNode(
 			}
 		}
 	}
-	executeErr := contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
+	var executeErr error
+	if componentName == models.CursorRunnerComponent {
+		executeErr = contexts.PrepareCursorSubscription(tx, &ctx, execution, contexts.NewRunnerTaskContext(tx, w.encryptor, workflow.OrganizationID))
+	}
 	if executeErr == nil {
-		executeErr = action.Execute(ctx)
+		executeErr = contexts.PrepareFactoryAgentContext(tx, &ctx, componentName)
+	}
+	if executeErr == nil {
+		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
+		if componentName == models.CursorRunnerComponent || (componentName == "runnerClaudeCode" && credentials["source"] == "subscription") {
+			// Roll back the lease and its task together if setup fails before
+			// recording the execution. The outer transaction records the failure.
+			executeErr = tx.Transaction(func(_ *gorm.DB) error { return action.Execute(ctx) })
+		} else {
+			executeErr = action.Execute(ctx)
+		}
 	}
 	if err := executeErr; err != nil {
 		var busy *models.CodexConnectionBusyError
 		if errors.As(err, &busy) {
-			// Keep the execution pending while ChatGPT sign-in holds the subscription.
+			// Keep the execution pending while sign-in holds the subscription.
 			return err
 		}
 		logger = withFactoryOrder(logger, tx, execution.RunID)

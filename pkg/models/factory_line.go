@@ -193,25 +193,36 @@ func customStageEntrypoint(canvas Canvas, spec LiveCanvasSpec) (string, error) {
 		}
 	}
 	entrypoint := ""
-	hasWebhook := false
+	hasWorkspaceTrigger := false
 	for _, node := range spec.Nodes {
-		if node.Ref.Trigger != nil && node.Ref.Trigger.Name == onWebhookTriggerName {
-			hasWebhook = true
-		}
-		if node.Ref.Trigger == nil || node.Ref.Trigger.Name != onRunTriggerName {
+		if node.Ref.Trigger == nil {
 			continue
 		}
-		if entrypoint != "" {
-			return "", &FactoryLineStageAutomationError{
-				AutomationName: canvas.Name,
-				Reason:         "must have one On Run trigger before this task can start.",
+		switch node.Ref.Trigger.Name {
+		case onWebhookTriggerName:
+			hasWorkspaceTrigger = true
+		case "start":
+			template, _ := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+			if template["startMode"] == "manual" {
+				hasWorkspaceTrigger = true
+			}
+		case onRunTriggerName:
+			if entrypoint != "" {
+				return "", &FactoryLineStageAutomationError{
+					AutomationName: canvas.Name,
+					Reason:         "must have one On Run trigger before this task can start.",
+				}
+			}
+			entrypoint = node.ID
+		default:
+			template, _ := node.Metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+			if template["startMode"] == FactoryCustomAutomationPROpenedMode || template["startMode"] == FactoryCustomAutomationPRUpdatedMode {
+				hasWorkspaceTrigger = true
 			}
 		}
-		entrypoint = node.ID
 	}
-	// A webhook-only stage automation adds no step. Tasks wait in the stage
-	// when auto advance is off, and a webhook run moves them.
-	if entrypoint == "" && !hasWebhook {
+	// Workspace triggers do not add steps to the task plan.
+	if entrypoint == "" && !hasWorkspaceTrigger {
 		return "", &FactoryLineStageAutomationError{
 			AutomationName: canvas.Name,
 			Reason:         "must have one On Run trigger before this task can start.",
