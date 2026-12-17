@@ -2019,12 +2019,21 @@ Choose **SSH key** or **Password**, then select the organization Secret and the 
 ### Configuration
 
 - **Host**, **Port** (default 22), **Username**: Connection details.
-- **Commands**: One or more commands to run, one per line (supports expressions). Each non-empty line becomes a command joined with &&. The output payload is based on the last command.
+- **Host key fingerprint**: Required OpenSSH `SHA256:` fingerprint of the SSH server's host key. This field does not support expressions.
+- **Commands**: One or more commands to run, one per line (supports expressions).
 - **Working directory**: Optional; Changes to this directory before running the command.
 - **Environment variables**: Optional list of key/value pairs available during command execution.
 - **Timeout (seconds)**: How long the command may run (default 60).
 - **Connection retry** (optional): Enable to retry connecting when the host is not reachable yet (e.g. server still booting). Set number of retries and interval between attempts.
 - **Execution retry** (optional): Enable to retry running the command when the exit status is not 0. Set number of retries and interval between attempts.
+
+### Verify the server identity
+
+Get the host key fingerprint from your server administrator through a trusted channel. If you administer the server, use `ssh-keygen -E sha256 -lf` on the active SSH host public key from a trusted console. Copy the complete `SHA256:` value into **Host key fingerprint** and save the node.
+
+SuperPlane checks the fingerprint before login for both password and SSH key authentication. If the fingerprint does not match, the run fails without a retry. Verify the fingerprint with the server administrator before you update the node.
+
+After an upgrade, existing runs and pending retries without a fingerprint fail before connecting. After an upgrade or host key rotation, confirm the current fingerprint, save it on the node, and start a new run. Pending retries keep the original run's settings.
 
 ### Destination restrictions
 

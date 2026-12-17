@@ -244,8 +244,6 @@ boundary. Name each suppressed rule and add a justification after `--`. The
 check rejects suppressions without both fields and records suppressions in the
 JSON report.
 
-One accepted exception requires operational care. The SSH component does not
-verify server host keys, so it is vulnerable to an on-path server impersonation.
 The development pprof server uses a dedicated HTTP server and is published on
 `127.0.0.1` only.
 
