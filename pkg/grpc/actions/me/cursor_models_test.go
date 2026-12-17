@@ -142,6 +142,7 @@ func TestCursorCatalogRefreshSharesLeaseAndFencesDisconnect(t *testing.T) {
 	_, err = replica.Refresh(ctx)
 	require.NoError(t, err)
 	read("cursor-model")
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 	read("")
 	_, err = replica.Refresh(ctx)

@@ -253,6 +253,7 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 	require.Equal(t, http.StatusOK, renew().Code)
 	_, queued := dispatch(t, "onWebhook", other.ID.String())
 	claim := start(t, queued)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureCursor))
 	require.Equal(t, http.StatusForbidden, claim().Code)
 	require.Equal(t, http.StatusOK, renew().Code)
