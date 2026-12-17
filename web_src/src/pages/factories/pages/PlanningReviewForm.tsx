@@ -201,6 +201,7 @@ function AgentPanel({
   const byokModelDefault = useByokRunnerModelDefault({
     enabled:
       applyModelDefault &&
+      modelProvider !== "cursor" &&
       credentials?.source !== "subscription" &&
       modelUsedField?.type === "hosted-model" &&
       modelProvider !== "" &&
@@ -238,6 +239,7 @@ function AgentPanel({
         onChange={(value) => setConfigurationField("model", value)}
         onValuesChange={(patch) => {
           const configuration = { ...component.configuration, ...patch };
+          if (!configuration.cursorVariant) delete configuration.cursorVariant;
           if (!patch.thinkingLevel) {
             delete configuration.thinkingLevel;
           }

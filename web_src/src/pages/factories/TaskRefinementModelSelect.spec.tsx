@@ -1,26 +1,42 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, expect, it, vi } from "bun:test";
+import { beforeAll, beforeEach, expect, it, vi } from "bun:test";
 
 import { FactoryTaskScope } from "./FactoryTaskScope";
 import { TaskRefinementModelSelect } from "./TaskRefinementModelSelect";
 import { PlanningFailureAlert } from "./pages/work-order-split-run/PlanningFailureAlert";
 
 const updateModel = vi.fn();
+let cursor = false;
+beforeEach(() => {
+  cursor = false;
+});
 
 vi.mock("@/hooks/useFactoryData", () => ({
-  useWorkOrder: () => ({ data: { state: "STATE_DRAFT", refinementModel: "gpt-5.6-luna" } }),
+  useWorkOrder: () => ({ data: { state: "STATE_DRAFT", refinementModel: cursor ? "default" : "gpt-5.6-luna" } }),
   useUpdateWorkOrder: () => ({ mutate: updateModel, isPending: false }),
 }));
 
 vi.mock("./useWorkOrderRefinementModels", () => ({
-  useWorkOrderRefinementModels: () => ({
-    defaultModel: "gpt-5.6-luna",
-    options: [
-      { value: "gpt-5.6-luna", label: "gpt-5.6-luna" },
-      { value: "gpt-6.1-sol", label: "gpt-6.1-sol" },
-    ],
-  }),
+  useWorkOrderRefinementModels: () =>
+    cursor
+      ? {
+          provider: "cursor",
+          defaultModel: "grok-4.7",
+          options: [
+            { value: "auto-smart", label: "Auto (auto-smart)" },
+            { value: "default", label: "Auto (default)" },
+            { value: "grok-4.7", label: "Grok 4.7" },
+            { value: "gpt-6", label: "GPT-6" },
+          ],
+        }
+      : {
+          defaultModel: "gpt-5.6-luna",
+          options: [
+            { value: "gpt-5.6-luna", label: "gpt-5.6-luna" },
+            { value: "gpt-6.1-sol", label: "gpt-6.1-sol" },
+          ],
+        },
 }));
 
 beforeAll(() => {
@@ -28,6 +44,29 @@ beforeAll(() => {
   Element.prototype.setPointerCapture ??= () => {};
   Element.prototype.releasePointerCapture ??= () => {};
   Element.prototype.scrollIntoView ??= () => {};
+});
+
+it("keeps Grok Build Auto modes and the automation default distinct when saving refinement", async () => {
+  cursor = true;
+  updateModel.mockReset();
+  const user = userEvent.setup();
+  render(
+    <FactoryTaskScope factoryId="factory-1" orderId="order-1">
+      <TaskRefinementModelSelect organizationId="org-1" canEdit />
+    </FactoryTaskScope>,
+  );
+  await user.click(screen.getByRole("button", { name: "Model: Auto Cost" }));
+  expect(screen.getAllByRole("menuitem", { name: /^Auto/ })).toHaveLength(1);
+  expect(within(screen.getByRole("group", { name: "Grok Build Models" })).getByText("Grok 4.7")).toBeVisible();
+  expect(within(screen.getByRole("group", { name: "Other Models" })).getByText("GPT-6")).toBeVisible();
+  await user.hover(screen.getByRole("menuitem", { name: /Optimize For/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Balance" }));
+  expect(updateModel).toHaveBeenLastCalledWith(
+    { orderId: "order-1", refinementModel: "auto-smart" },
+    expect.anything(),
+  );
+  await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
+  expect(updateModel).toHaveBeenLastCalledWith({ orderId: "order-1", refinementModel: "" }, expect.anything());
 });
 
 it("does not save the selected planning model again", async () => {
