@@ -15,11 +15,11 @@ func (c *LaunchAgent) Name() string { return "cursor.launchAgent" }
 func (c *LaunchAgent) Label() string { return "Launch Cloud Agent" }
 
 func (c *LaunchAgent) Description() string {
-	return "Launches a Cursor Cloud Agent to perform coding tasks asynchronously."
+	return "Launches a Grok Build Cloud Agent to perform coding tasks asynchronously."
 }
 
 func (c *LaunchAgent) Documentation() string {
-	return `The Launch Cloud Agent component triggers a Cursor AI coding agent and waits for it to complete.
+	return `The Launch Cloud Agent component starts a Grok Build agent and waits for it to finish.
 
 ## Use Cases
 - **Automated code generation**: Generate code from natural language prompts
@@ -28,7 +28,7 @@ func (c *LaunchAgent) Documentation() string {
 - **Feature implementation**: Implement new features from specifications
 
 ## How It Works
-1. Launches a Cursor Cloud Agent with the specified prompt and configuration
+1. Launches a Grok Build Cloud Agent with the specified prompt and configuration
 2. Waits for the agent to complete (monitored via webhook and polling)
 3. On success, fetches the agent's conversation and artifacts, and emits the result together with the messages and artifact links
 
@@ -89,7 +89,7 @@ func (c *LaunchAgent) Configuration() []configuration.Field {
 			VisibilityConditions: []configuration.VisibilityCondition{{Field: "sourceMode", Values: []string{"repository"}}},
 		},
 		{
-			Name: "useCursorBot", Label: "Act as Cursor Bot", Type: configuration.FieldTypeBool, Required: false, Default: true,
+			Name: "useCursorBot", Label: "Act as the Grok Build bot", Type: configuration.FieldTypeBool, Required: false, Default: true,
 		},
 	}
 }
@@ -134,7 +134,7 @@ func (c *LaunchAgent) Execute(ctx core.ExecutionContext) error {
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create cursor client: %w", err)
+		return fmt.Errorf("failed to create Grok Build client: %w", err)
 	}
 	if client.LaunchAgentKey == "" {
 		return fmt.Errorf("cloud agent API key is not configured")
@@ -184,7 +184,7 @@ func (c *LaunchAgent) Execute(ctx core.ExecutionContext) error {
 	// 4. Trigger External Job
 	result, err := client.LaunchAgent(payload)
 	if err != nil {
-		return fmt.Errorf("failed to launch cursor agent: %w", err)
+		return fmt.Errorf("failed to launch Grok Build agent: %w", err)
 	}
 
 	// 5. Initialize State

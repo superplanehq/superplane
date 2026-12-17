@@ -119,6 +119,19 @@ func FactorySubscriptionModels(tx *gorm.DB, provider SubscriptionProvider, organ
 
 // FactorySubscriptionModelCatalog returns the permitted native IDs and any catalog display names.
 func FactorySubscriptionModelCatalog(tx *gorm.DB, provider SubscriptionProvider, organizationID, factoryID, ownerID uuid.UUID) ([]string, map[string]string, error) {
+	if provider == SubscriptionProviderCursor {
+		selection, err := cursorOwnerModels(tx, organizationID, factoryID, ownerID)
+		if err != nil {
+			return nil, nil, err
+		}
+		ids := make([]string, 0, len(selection.Models))
+		names := make(map[string]string, len(selection.Models))
+		for _, model := range selection.Models {
+			ids = append(ids, model.Model.ID)
+			names[model.Model.ID] = model.Label
+		}
+		return ids, names, nil
+	}
 	if provider == SubscriptionProviderCodex {
 		ids, err := FactoryCodexSubscriptionModels(tx, organizationID, factoryID, ownerID)
 		return ids, nil, err
@@ -181,10 +194,25 @@ func LoadClaudeSubscriptionModelCatalog(tx *gorm.DB, organizationID, factoryID, 
 	return catalog, nil
 }
 
+func cursorOwnerModels(tx *gorm.DB, orgID, factoryID, ownerID uuid.UUID) (CursorModelSelection, error) {
+	factory, err := FindFactory(tx, orgID, factoryID)
+	if err != nil {
+		return CursorModelSelection{}, err
+	}
+	return SelectableCursorModels(tx, orgID, factory, ownerID, "")
+}
+
 // ResolveFactorySubscriptionModel resolves a native runner model against the owner's current subscription.
 func ResolveFactorySubscriptionModel(tx *gorm.DB, provider SubscriptionProvider, organizationID, factoryID, ownerID uuid.UUID, requested string) (string, error) {
 	if provider == SubscriptionProviderCodex {
 		return ResolveFactoryCodexSubscriptionModel(tx, organizationID, factoryID, ownerID, requested)
+	}
+	if provider == SubscriptionProviderCursor {
+		selection, err := cursorOwnerModels(tx, organizationID, factoryID, ownerID)
+		if err != nil {
+			return "", err
+		}
+		return selection.resolve(requested)
 	}
 	if provider != SubscriptionProviderClaude {
 		return "", ErrSubscriptionTaskAssociation
