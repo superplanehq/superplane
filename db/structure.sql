@@ -33,6 +33,62 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public;
 COMMENT ON EXTENSION "uuid-ossp" IS 'generate universally unique identifiers (UUIDs)';
 
 
+--
+-- Name: cursor_usage_funding_member(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.cursor_usage_funding_member(execution_id uuid, metadata jsonb) RETURNS uuid
+    LANGUAGE sql STABLE
+    AS $_$
+    SELECT COALESCE(
+        CASE WHEN $2->>'cursorFundingOwnerId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+             THEN NULLIF(($2->>'cursorFundingOwnerId')::uuid, '00000000-0000-0000-0000-000000000000') END,
+        (SELECT lease.owner_user_id
+         FROM public.factory_cursor_run_leases AS lease
+         WHERE lease.execution_id = $1
+           AND lease.task_id = CASE WHEN $2->>'runner_broker_task_id' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                                    THEN ($2->>'runner_broker_task_id')::uuid END)
+    );
+$_$;
+
+
+--
+-- Name: preserve_cursor_lease_funding_member(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.preserve_cursor_lease_funding_member() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $_$
+BEGIN
+    UPDATE public.workflow_node_executions
+    SET metadata = jsonb_set(metadata, '{cursorFundingOwnerId}', to_jsonb(OLD.owner_user_id))
+    WHERE id = OLD.execution_id
+      AND metadata->>'runner_broker_task_id' = OLD.task_id::text
+      AND ((metadata->>'cursorFundingOwnerId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+            AND metadata->>'cursorFundingOwnerId' <> '00000000-0000-0000-0000-000000000000') IS NOT TRUE);
+    RETURN OLD;
+END;
+$_$;
+
+
+--
+-- Name: snapshot_cursor_usage_funding_member(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.snapshot_cursor_usage_funding_member() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    SELECT public.cursor_usage_funding_member(execution.id, execution.metadata)
+    INTO NEW.funding_member_id
+    FROM public.workflow_node_executions AS execution
+    WHERE execution.id = NEW.node_execution_id
+      AND execution.run_id = NEW.canvas_run_id;
+    RETURN NEW;
+END;
+$$;
+
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -458,8 +514,13 @@ CREATE TABLE public.cursor_connections (
     catalog_refresh_id uuid,
     catalog_refresh_until timestamp with time zone,
     catalog_retry_at timestamp with time zone,
+    plan_used_percent double precision,
+    plan_period_end timestamp with time zone,
+    usage_observed_at timestamp with time zone,
+    usage_credential_version bytea,
     CONSTRAINT cursor_connections_attempt CHECK (((attempt_id IS NULL) = (attempt_expires_at IS NULL))),
-    CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL)))
+    CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL))),
+    CONSTRAINT cursor_connections_plan_used_percent_check CHECK (((plan_used_percent >= (0)::double precision) AND (plan_used_percent <= (100)::double precision)))
 );
 
 
@@ -2849,6 +2910,7 @@ CREATE TABLE public.workspace_usage_events (
     duration_seconds bigint DEFAULT 0 NOT NULL,
     machine_type text DEFAULT ''::text NOT NULL,
     fleet_id text DEFAULT ''::text NOT NULL,
+    funding_member_id uuid,
     CONSTRAINT workspace_usage_events_compute_shape CHECK (((usage_kind <> 'compute'::text) OR ((machine_type <> ''::text) AND (duration_seconds >= 0)))),
     CONSTRAINT workspace_usage_events_usage_kind_known CHECK ((usage_kind = ANY (ARRAY['model'::text, 'compute'::text])))
 );
@@ -6212,6 +6274,20 @@ CREATE INDEX workspace_templates_repository_index ON public.workspace_templates 
 
 
 --
+-- Name: factory_cursor_run_leases preserve_cursor_lease_funding_member; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER preserve_cursor_lease_funding_member BEFORE DELETE ON public.factory_cursor_run_leases FOR EACH ROW EXECUTE FUNCTION public.preserve_cursor_lease_funding_member();
+
+
+--
+-- Name: workspace_usage_events snapshot_cursor_usage_funding_member; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER snapshot_cursor_usage_funding_member BEFORE INSERT ON public.workspace_usage_events FOR EACH ROW WHEN (((new.funding_member_id IS NULL) AND ((new.provider = 'cursor'::text) OR (new.usage_kind = 'compute'::text)))) EXECUTE FUNCTION public.snapshot_cursor_usage_funding_member();
+
+
+--
 -- Name: account_linked_accounts account_linked_accounts_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7979,7 +8055,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217123240	f
+20261217210409	f
 \.
 
 
@@ -8015,7 +8091,7 @@ SET row_security = off;
 --
 
 COPY public.data_migrations (version, dirty) FROM stdin;
-20261207161628	f
+20261217210409	f
 \.
 
 
