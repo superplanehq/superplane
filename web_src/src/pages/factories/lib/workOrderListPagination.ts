@@ -4,6 +4,7 @@ import type {
   FactoriesWorkOrderState,
   FactoriesWorkOrderSummary,
 } from "@/api-client";
+import type { InfiniteData } from "@tanstack/react-query";
 
 import { belongsToLineBoard } from "./linePhaseRuns";
 import type { WorkOrderDisplayStatus } from "./workOrderProgress";
@@ -47,7 +48,6 @@ export type WorkOrdersPage = {
   orders: FactoriesWorkOrderSummary[];
   hasNextPage: boolean;
   totalCount?: number;
-  emptyPageCursor?: WorkOrdersPageCursor;
 };
 
 export function uniqueWorkOrdersById<T extends { id?: string }>(orders: T[]): T[] {
@@ -77,7 +77,32 @@ export function getWorkOrdersNextPageParam(lastPage: WorkOrdersPage | undefined)
     return undefined;
   }
   const last = lastPage.orders.at(-1);
-  return last?.id ? { beforeId: last.id } : lastPage.emptyPageCursor;
+  return last?.id ? { beforeId: last.id } : undefined;
+}
+
+export function trimEmptyBoardTail<T>(data: InfiniteData<WorkOrdersPage, T>): InfiniteData<WorkOrdersPage, T> {
+  const { pages, pageParams } = data;
+  const last = pages.at(-1);
+  if (!last || last.orders.length > 0 || pages.length < 2) return data;
+  const retained = pages.slice(0, Math.max(1, pages.findLastIndex((page) => page.orders.length > 0) + 1));
+  retained[retained.length - 1] = { ...retained[retained.length - 1]!, hasNextPage: last.hasNextPage };
+  return { pages: retained, pageParams: pageParams.slice(0, retained.length) };
+}
+
+export function needsBoardStart(data: InfiniteData<WorkOrdersPage>): boolean {
+  const last = data.pages.at(-1);
+  return Boolean(last?.hasNextPage && !getWorkOrdersNextPageParam(last));
+}
+
+export function withBoardTotal<T>(data: InfiniteData<WorkOrdersPage, T>, totalCount?: number) {
+  return totalCount === undefined ? data : { ...data, pages: data.pages.map((page) => ({ ...page, totalCount })) };
+}
+
+export function shiftPagesTotalCount(pages: WorkOrdersPage[], delta: number): WorkOrdersPage[] {
+  if (delta === 0) return pages;
+  return pages.map((page) =>
+    page.totalCount === undefined ? page : { ...page, totalCount: Math.max(0, page.totalCount + delta) },
+  );
 }
 
 export function workOrdersPageFromResponse(response: FactoriesListWorkOrdersResponse | undefined): WorkOrdersPage {

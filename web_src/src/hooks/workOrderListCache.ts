@@ -5,13 +5,17 @@ import {
   factoryWorkOrdersPagePrefix,
   flattenWorkOrdersPages,
   getWorkOrdersNextPageParam,
+  needsBoardStart,
+  shiftPagesTotalCount,
+  trimEmptyBoardTail,
+  withBoardTotal,
   workOrderMatchesPageQuery,
   workOrdersPageQueryFromKey,
   type WorkOrdersPage,
   type WorkOrdersPageCursor,
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
-import { patchedWorkOrder } from "./workOrderListSummary";
+import { boardOrderIsNewer, isNewerTimestamp, patchedWorkOrder } from "./workOrderListSummary";
 
 function workOrdersListKey(organizationId: string, factoryId: string) {
   return ["factories", organizationId, factoryId, "work-orders"] as const;
@@ -72,29 +76,6 @@ function describedOrderBelongsOnPage(
   );
 }
 
-function shiftPageTotalCount(page: WorkOrdersPage, delta: number): WorkOrdersPage {
-  if (page.totalCount === undefined || delta === 0) {
-    return page;
-  }
-  return { ...page, totalCount: Math.max(0, page.totalCount + delta) };
-}
-
-function shiftPagesTotalCount(pages: WorkOrdersPage[], delta: number): WorkOrdersPage[] {
-  if (delta === 0) {
-    return pages;
-  }
-  return pages.map((page) => shiftPageTotalCount(page, delta));
-}
-
-function isNewerTimestamp(current?: string, incoming?: string): boolean {
-  if (!current || !incoming) return false;
-  const difference = Date.parse(current) - Date.parse(incoming);
-  if (difference !== 0) return difference > 0;
-  // The API sends protobuf timestamps with up to nine fractional digits.
-  const fraction = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? "").padEnd(9, "0");
-  return fraction(current) > fraction(incoming);
-}
-
 export function patchCachedWorkOrderPages(
   data: InfiniteData<WorkOrdersPage> | undefined,
   orderId: string,
@@ -105,13 +86,7 @@ export function patchCachedWorkOrderPages(
   if (!data) {
     return data;
   }
-  if (
-    data.pages.some((page) =>
-      page.orders.some(({ id, updatedAt }) => id === orderId && isNewerTimestamp(updatedAt, described.updatedAt)),
-    )
-  ) {
-    return data;
-  }
+  if (boardOrderIsNewer(data, orderId, described.updatedAt)) return data;
 
   const belongs = describedOrderBelongsOnPage(described, states, query);
   const exists = orderIsOnLoadedPages(data.pages, orderId);
@@ -123,13 +98,7 @@ export function patchCachedWorkOrderPages(
     return {
       ...data,
       pages: shiftPagesTotalCount(
-        data.pages.map((page) => {
-          const orders = withoutWorkOrder(page.orders, orderId);
-          if (orders === page.orders) return page;
-          // A task that changed filters is still a valid server cursor.
-          const cursor = orders.length === 0 ? getWorkOrdersNextPageParam(page) : undefined;
-          return cursor ? { ...page, orders, emptyPageCursor: cursor } : { ...page, orders };
-        }),
+        data.pages.map((page) => ({ ...page, orders: withoutWorkOrder(page.orders, orderId) })),
         -1,
       ),
     };
@@ -209,25 +178,36 @@ export function applyWorkOrderToListCaches(
   orderId: string,
   described: FactoriesWorkOrder,
 ): void {
-  queryClient.setQueryData<FactoriesWorkOrderSummary[]>(workOrdersListKey(organizationId, factoryId), (orders) =>
+  const key = workOrdersListKey(organizationId, factoryId);
+  const boards = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
+  const listOrder = queryClient.getQueryData<FactoriesWorkOrderSummary[]>(key)?.find(({ id }) => id === orderId);
+  const detail = queryClient.getQueryData<FactoriesWorkOrder>([...key, orderId]);
+  if ([listOrder, detail].some((order) => isNewerTimestamp(order?.updatedAt, described.updatedAt))) return;
+  if (boards.some((board) => boardOrderIsNewer(board.state.data as BoardPages, orderId, described.updatedAt))) return;
+  queryClient.setQueryData<FactoriesWorkOrderSummary[]>(key, (orders) =>
     patchCachedWorkOrderList(orders, orderId, described),
   );
 
-  for (const query of queryClient.getQueryCache().findAll({
-    queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
-  })) {
-    const pending = activeBoardFetch(query);
-    if (
-      pending &&
-      !pending.archives.has(orderId) &&
-      !isNewerTimestamp(pending.updates.get(orderId)?.updatedAt, described.updatedAt)
-    ) {
-      pending.updates.set(orderId, described);
+  for (const query of boards) {
+    const current = query.state.data as BoardPages | undefined;
+    const next = replayBoardUpdates(query, current, [[orderId, described]]);
+    recordBoardUpdate(query, orderId, described);
+    if (!next || next === current) continue;
+    queryClient.setQueryData(query.queryKey, next);
+    if (needsBoardStart(next) && !activeBoardFetch(query)) {
+      void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
     }
-    queryClient.setQueryData<BoardPages>(query.queryKey, (data) =>
-      replayBoardUpdates(query, data, [[orderId, described]]),
-    );
   }
+}
+
+function recordBoardUpdate(query: Query, id: string, order: FactoriesWorkOrder) {
+  const pending = activeBoardFetch(query);
+  if (!pending || pending.archives.has(id)) return;
+  if (isNewerTimestamp(pending.updates.get(id)?.updatedAt, order.updatedAt)) return;
+  pending.updates.set(id, order);
+  pending.updateRevision++;
 }
 
 function withoutWorkOrder<T extends { id?: string }>(orders: T[], orderId: string): T[] {
@@ -244,32 +224,10 @@ function withoutWorkOrderPages(data: InfiniteData<WorkOrdersPage>, orderId: stri
     data.pages.map((page) => ({
       ...page,
       orders: withoutWorkOrder(page.orders, orderId),
-      ...(page.emptyPageCursor?.beforeId === orderId && { emptyPageCursor: undefined }),
     })),
     removed ? -1 : 0,
   );
-  const pageParams = data.pageParams.slice(0, pages.length);
-
-  while (pages.length > 1 && (pages[pages.length - 1]?.orders.length ?? 0) === 0) {
-    const dropped = pages.pop();
-    pageParams.pop();
-    const previous = pages[pages.length - 1];
-    if (!previous || !dropped) {
-      break;
-    }
-    pages[pages.length - 1] = { ...previous, hasNextPage: dropped.hasNextPage };
-  }
-
-  return { pages, pageParams };
-}
-
-function pagedListLostNextCursor(before: InfiniteData<WorkOrdersPage>, after: InfiniteData<WorkOrdersPage>): boolean {
-  const nextPageRemains = Boolean(after.pages.at(-1)?.hasNextPage);
-  return (
-    Boolean(getWorkOrdersNextPageParam(before.pages.at(-1))) &&
-    !getWorkOrdersNextPageParam(after.pages.at(-1)) &&
-    nextPageRemains
-  );
+  return trimEmptyBoardTail({ pages, pageParams: data.pageParams });
 }
 
 type ArchiveContext = { order: FactoriesWorkOrder; unknownMembershipKeys: ReadonlyArray<readonly unknown[]> };
@@ -287,7 +245,11 @@ function recordArchive(query: Query, orderId: string, loaded: boolean, context?:
       workOrdersPageStatesFromKey(query.queryKey),
       workOrdersPageQueryFromKey(query.queryKey),
     );
-  pending.archives.set(orderId, mayChangeCount);
+  const previous = pending.archives.get(orderId);
+  if (previous === undefined || (!previous && mayChangeCount)) {
+    pending.archives.set(orderId, mayChangeCount);
+    pending.archiveChecks.push(mayChangeCount);
+  }
   pending.updates.delete(orderId);
 }
 
@@ -311,7 +273,7 @@ export function removeWorkOrderFromListCaches(
     const current = queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(query.queryKey);
     const loaded = orderIsOnLoadedPages(current?.pages, orderId);
     recordArchive(query, orderId, loaded, archiveContext);
-    if (!current || (!loaded && !current.pages.some((page) => page.emptyPageCursor?.beforeId === orderId))) continue;
+    if (!current || !loaded) continue;
 
     const next = withoutWorkOrderPages(current, orderId);
     const before = getWorkOrdersNextPageParam(current.pages.at(-1));
@@ -328,7 +290,7 @@ export function removeWorkOrderFromListCaches(
     // A manual success clears TanStack's pre-fetch rollback snapshot while
     // keeping the fetch active. Leaving the board must not restore this task.
     queryClient.setQueryData(query.queryKey, next);
-    if (pagedListLostNextCursor(current, next)) {
+    if (needsBoardStart(next)) {
       void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
     }
     if (interrupted) void resumeArchivePagination(query);
@@ -360,7 +322,9 @@ type FetchBoardPage = (
 type BoardFetchState = {
   signal: AbortSignal;
   archives: Map<string, boolean>;
+  archiveChecks: boolean[];
   updates: Map<string, FactoriesWorkOrder>;
+  updateRevision: number;
   fetched?: BoardPages;
   pageCount: number;
 };
@@ -378,7 +342,9 @@ function archiveFetchState(query: Query, signal: AbortSignal) {
   const pending: BoardFetchState = {
     signal,
     archives: new Map(),
+    archiveChecks: [],
     updates: new Map(),
+    updateRevision: 0,
     pageCount: data?.pages.length ?? 0,
   };
   archivesDuringFetch.set(query, pending);
@@ -439,28 +405,64 @@ export async function reconcileWorkOrderPageFetch<T>(
   const forward = query.state.fetchMeta?.fetchMore?.direction === "forward";
   const fetched = pending.fetched ?? ((await fetch()) as BoardPages);
   pending.fetched = fetched;
-  const nextPage = forward && pending.pageCount > 0 ? fetched.pages[pending.pageCount] : undefined;
-  let data = nextPage ? { pages: [nextPage], pageParams: [fetched.pageParams.at(-1)] } : fetched;
-  let count: number | undefined;
-  let checked = 0;
-  while (!signal.aborted && checked < pending.archives.size) {
-    const mayChangeCount = [...pending.archives.values()].slice(checked).some(Boolean);
-    checked = pending.archives.size;
-    const firstStale = data.pages.findIndex((page) => page.orders.some(({ id }) => id && pending.archives.has(id)));
-    if (firstStale >= 0) {
-      ({ data, count } = await refreshArchivedPageSuffix(data, firstStale, nextPage, signal, fetchPage));
-    } else if (mayChangeCount) {
-      ({ data = data, count = count } = await refreshArchivedPageCount(data, Boolean(nextPage), signal, fetchPage));
+  let nextPage = forward && pending.pageCount > 0 ? fetched.pages[pending.pageCount] : undefined;
+  const data = nextPage ? { pages: [nextPage], pageParams: [fetched.pageParams.at(-1)] } : fetched;
+  let repair: BoardRepair = { data, checked: 0, countRevision: 0 };
+  let restarted = false;
+  while (!signal.aborted) {
+    if (repair.checked < pending.archiveChecks.length || countNeedsRefresh(repair, pending)) {
+      repair = await repairBoard(repair, pending, nextPage, fetchPage);
+      continue;
     }
+    const combined = nextPage ? appendToCurrentPages(query, repair.data) : repair.data;
+    const replayed = replayBoardUpdates(query, combined, pending.updates)!;
+    if (restarted || !needsBoardStart(replayed)) {
+      pending.fetched = undefined;
+      return withBoardTotal(replayed, repair.count) as T;
+    }
+    // Restart when no retained page can supply a cursor.
+    restarted = true;
+    nextPage = undefined;
+    const countRevision = pending.updateRevision;
+    const first = await fetchPage(undefined, signal);
+    repair = { ...repair, data: { pages: [first], pageParams: [undefined] }, count: first.totalCount, countRevision };
   }
-  if (nextPage) data = appendToCurrentPages(query, data);
-  data = replayBoardUpdates(query, data, pending.updates) as BoardPages;
-  if (count !== undefined) {
-    // The repaired server total already accounts for membership changes in stale rows.
-    data = { ...data, pages: data.pages.map((page) => ({ ...page, totalCount: count })) };
+  return fetched as T;
+}
+
+type BoardRepair = { data: BoardPages; checked: number; countRevision: number; count?: number };
+
+function countNeedsRefresh(repair: BoardRepair, pending: BoardFetchState) {
+  return repair.count !== undefined && repair.countRevision !== pending.updateRevision;
+}
+
+async function repairBoard(
+  repair: BoardRepair,
+  pending: BoardFetchState,
+  nextPage: WorkOrdersPage | undefined,
+  fetchPage: FetchBoardPage,
+): Promise<BoardRepair> {
+  const { data } = repair;
+  const checked = pending.archiveChecks.length;
+  const countRevision = pending.updateRevision;
+  if (repair.checked === checked) {
+    // An update that arrived after the request started may not be in its total.
+    return { ...repair, countRevision, count: (await fetchPage(undefined, pending.signal, 1)).totalCount };
   }
-  pending.fetched = undefined;
-  return data as T;
+  const stale = data.pages.findIndex((page) => page.orders.some(({ id }) => id && pending.archives.has(id)));
+  const mayChangeCount = pending.archiveChecks.slice(repair.checked).some(Boolean);
+  const result =
+    stale >= 0
+      ? await refreshArchivedPageSuffix(data, stale, nextPage, pending.signal, fetchPage)
+      : mayChangeCount
+        ? await refreshArchivedPageCount(data, Boolean(nextPage), pending.signal, fetchPage)
+        : {};
+  return {
+    ...repair,
+    ...result,
+    checked,
+    countRevision: result.count === undefined ? repair.countRevision : countRevision,
+  };
 }
 
 function replayBoardUpdates(
@@ -473,7 +475,7 @@ function replayBoardUpdates(
   for (const [id, order] of updates) {
     data = patchCachedWorkOrderPages(data, id, order, states, filters) as BoardPages | undefined;
   }
-  return data;
+  return data && trimEmptyBoardTail(data);
 }
 
 export function updateWorkOrderListsAfterArchive(

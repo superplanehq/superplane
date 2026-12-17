@@ -368,7 +368,8 @@ describe("useCloseWorkOrder archive pagination", () => {
       .mockResolvedValueOnce(second)
       .mockResolvedValueOnce(first)
       .mockReturnValueOnce(staleTail.promise)
-      .mockReturnValueOnce(repair.promise);
+      .mockReturnValueOnce(repair.promise)
+      .mockResolvedValueOnce({ data: { orders: [{ id: "first" }], hasNextPage: true, totalCount: 2 } });
     const { result } = renderHook(
       () => ({
         page: useFactoryWorkOrdersPage(organizationId, factoryId, BOARD_BACKLOG_STATES, 2),
@@ -398,7 +399,7 @@ describe("useCloseWorkOrder archive pagination", () => {
         title: "Title from websocket",
       });
       applyWorkOrderToListCaches(client, organizationId, factoryId, "moved", { id: "moved", state: "STATE_OPEN" });
-      repair.resolve({ data: { ...second.data, hasNextPage: false, totalCount: 2 } });
+      repair.resolve({ data: { ...second.data, hasNextPage: false, totalCount: 3 } });
     });
 
     await waitFor(() =>
@@ -414,6 +415,7 @@ describe("useCloseWorkOrder archive pagination", () => {
       undefined,
       "first",
       "first",
+      undefined,
     ]);
   });
 
@@ -477,20 +479,27 @@ describe("useCloseWorkOrder archive pagination", () => {
     ]);
   });
 
-  it("can load another page when a websocket update removes the only new card", async () => {
+  it("loads from the retained boundary when the only new card moves and its timestamp advances", async () => {
     const { client, wrapper } = archiveScenario();
     const next = deferred<{ data: { orders: { id: string }[]; hasNextPage: boolean } }>();
+    const first = { id: "first" };
     factoriesListWorkOrders
-      .mockResolvedValueOnce({ data: { orders: [{ id: "first" }], hasNextPage: true } })
+      .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true } })
       .mockReturnValueOnce(next.promise)
-      .mockResolvedValueOnce(ordersPage([{ id: "last" }]));
+      .mockImplementation(({ query }) =>
+        Promise.resolve(ordersPage([query.beforeId === "first" ? { id: "last" } : first])),
+      );
     const { result } = renderHook(() => useFactoryWorkOrdersPage(organizationId, factoryId, BOARD_BACKLOG_STATES, 1), {
       wrapper,
     });
     await waitFor(() => expect(result.current.hasNextPage).toBe(true));
     await act(async () => {
       const loading = result.current.fetchNextPage();
-      applyWorkOrderToListCaches(client, organizationId, factoryId, "moved", { id: "moved", state: "STATE_OPEN" });
+      applyWorkOrderToListCaches(client, organizationId, factoryId, "moved", {
+        id: "moved",
+        state: "STATE_OPEN",
+        updatedAt: "2026-02-01T00:00:00Z",
+      });
       next.resolve({ data: { orders: [{ id: "moved" }], hasNextPage: true } });
       await loading;
     });
@@ -502,7 +511,7 @@ describe("useCloseWorkOrder archive pagination", () => {
       await result.current.fetchNextPage();
     });
     await waitFor(() => expect(result.current.orders).toEqual([{ id: "first" }, { id: "last" }]));
-    expect(factoriesListWorkOrders.mock.calls[2]?.[0].query.beforeId).toBe("moved");
+    expect(factoriesListWorkOrders.mock.calls[2]?.[0].query.beforeId).toBe("first");
   });
 
   it("keeps a fetched card that is newer than a queued update that moved it out of the filter", async () => {

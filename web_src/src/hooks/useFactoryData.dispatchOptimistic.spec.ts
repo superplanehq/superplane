@@ -82,7 +82,11 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     // the board without any response, let alone a ListWorkOrders refetch.
     factoriesDispatchWorkOrder.mockReturnValue(new Promise(() => {}));
 
-    const queryClient = seedClient([draftOrder()]);
+    const checkScores = [{ key: "quality", score: 4, maxScore: 5 }];
+    const order = { ...draftOrder(), checkScores };
+    const queryClient = seedClient([order]);
+    const open = factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_OPEN"]);
+    queryClient.setQueryData(open, { pages: [{ orders: [], hasNextPage: false }], pageParams: [undefined] });
     const { result } = renderHook(() => useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID), {
       wrapper: createWrapper(queryClient),
     });
@@ -102,6 +106,9 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     const board = buildLinePhaseBoard(LINE, orders);
 
     expect(board[0]?.runs.map((run) => run.workOrderId)).toContain("wo-1");
+    expect(queryClient.getQueryData<InfiniteData<WorkOrdersPage>>(open)?.pages[0]?.orders[0]?.checkScores).toEqual(
+      checkScores,
+    );
     expect(factoriesDispatchWorkOrder).toHaveBeenCalledTimes(1);
     expect(factoriesResumeHandOffWorkOrder).not.toHaveBeenCalled();
   });
