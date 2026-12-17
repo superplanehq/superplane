@@ -75,7 +75,7 @@ function firstNameOf(name: string | undefined): string | undefined {
 }
 
 function modelSourceOffered(model: OnboardingPageModel): boolean {
-  return model.bringYourOwnKey && model.hostedModelsAvailable;
+  return model.agentProviders.length > 0 && model.hostedModelsAvailable;
 }
 
 function signOut() {
@@ -231,13 +231,15 @@ export function FirstRunSetup({ model }: { model: OnboardingPageModel }) {
 
   if (creditDecision.show(flow.screen, isInitialWorkspace(factory), flow.cardStep)) {
     return (
-      <FirstRunStartingCreditHost
-        organizationId={organizationId}
-        flow={flow}
-        onChoose={creditDecision.accept}
-        resumeCard={flow.screen === "card" && creditDecision.resumeCard}
-        chrome={chromeFor("credits")}
-      />
+      <main>
+        <FirstRunStartingCreditHost
+          organizationId={organizationId}
+          flow={flow}
+          onChoose={creditDecision.accept}
+          resumeCard={flow.screen === "card" && creditDecision.resumeCard}
+          chrome={chromeFor("credits")}
+        />
+      </main>
     );
   }
 
@@ -331,9 +333,8 @@ function AgentScreenHost({
       saving={flow.busy}
       loading={model.agentLoading}
       hostedAgentReady={model.hostedAgentReady}
-      providerKeysOffered={model.bringYourOwnKey}
+      providers={model.agentProviders}
       subscription={model.subscription}
-      showCustomProvider={model.customProvider}
       modelSource={{
         offered: modelSourceOffered(model),
         choice: flow.credentialChoice,
@@ -343,8 +344,7 @@ function AgentScreenHost({
       modelPicker={model.agentModelPicker}
       selectedProvider={model.agentProviderId}
       onContinue={() => {
-        if (model.bringYourOwnKey && model.hostedModelsAvailable && !flow.credentialChoice)
-          flow.selectCredentialChoice("hosted");
+        if (modelSourceOffered(model) && !flow.credentialChoice) flow.selectCredentialChoice("hosted");
         void flow.continueFromAgent();
       }}
     />
