@@ -2,7 +2,7 @@ import { LoadingButton } from "@/components/ui/loading-button";
 
 import { ConnectOptionRow, IntegrationChoiceIcon } from "../onboardingSteps";
 import { AgentStep, type OnboardingAgentModelPicker } from "../AgentStep";
-import { WIZARD_STEPS, type IntegrationId } from "../onboardingFixtures";
+import type { IntegrationId } from "../onboardingFixtures";
 import {
   agentFinishReady,
   isAgentProviderConnected,
@@ -17,15 +17,14 @@ import { FirstRunModelSourceChoice } from "./FirstRunModelSourceChoice";
 import type { FirstRunChrome } from "./firstRunTypes";
 import type { FirstRunSphereProps } from "./FirstRunSpherePane";
 
-const AGENT_STEP: { id: "agent"; label: string; purpose: string } = WIZARD_STEPS[3];
+type SubscriptionConnection = { ready: boolean; connect: () => void };
 
-/** ready and connect belong to the ChatGPT subscription for Codex. */
-export type OnboardingSubscriptionChoice = {
-  offered: boolean;
-  ready: boolean;
-  connect: () => void;
-  claude?: { ready: boolean; connect: () => void };
+type OnboardingSubscriptionChoice = {
+  codex?: SubscriptionConnection;
+  claude?: SubscriptionConnection;
 };
+
+type AgentSetup = Pick<OnboardingSetupApi, "connected" | "agentReady">;
 
 type AgentModelSource = {
   offered: boolean;
@@ -33,14 +32,28 @@ type AgentModelSource = {
   onSelect: (choice: OnboardingAgentCredentialChoice) => void;
 };
 
-function agentScreenBody(modelSource: AgentModelSource, customProvider: boolean): string {
-  if (modelSource.choice === "subscription") return "Connect your ChatGPT subscription to use Codex.";
-  if (modelSource.choice === "claude-subscription") return "Connect your Claude subscription to use Claude Code.";
-  if (modelSource.choice === "own-key") {
-    return customProvider ? FIRST_RUN_COPY.agent.ownKeyBodyWithCustom : FIRST_RUN_COPY.agent.ownKeyBody;
+function connectionInstructions(
+  subscription: OnboardingSubscriptionChoice,
+  providers: readonly AgentProviderId[],
+  modelSource: AgentModelSource,
+) {
+  if (subscription.codex && providers.length) {
+    return subscription.claude
+      ? FIRST_RUN_COPY.agent.subscriptionsOrKeyBody
+      : FIRST_RUN_COPY.agent.subscriptionOrKeyBody;
   }
-  if (modelSource.offered) return FIRST_RUN_COPY.agent.modelSourceBody;
-  return AGENT_STEP.purpose;
+  if (subscription.codex || subscription.claude) return "Connect a model source for agent runs.";
+  if (!providers.length) return "Ask your organization admin to connect an agent. Then check the connection.";
+  if (modelSource.offered && modelSource.choice !== "own-key") return FIRST_RUN_COPY.agent.modelSourceBody;
+  if (!providers.includes("claude") || !providers.includes("openai") || !providers.includes("openrouter")) {
+    return "Connect a provider API key for agent runs.";
+  }
+  return providers.includes("customLlm") ? FIRST_RUN_COPY.agent.ownKeyBodyWithCustom : FIRST_RUN_COPY.agent.ownKeyBody;
+}
+
+function continueLabel(checkConnection: boolean, modelSource: AgentModelSource) {
+  if (checkConnection) return "Check connection";
+  return modelSource.offered ? FIRST_RUN_COPY.tickets.continue : FIRST_RUN_COPY.finish.action;
 }
 
 function finishCredentialChoice(modelSource: AgentModelSource): OnboardingAgentCredentialChoice | null {
@@ -53,44 +66,44 @@ function AgentConnectionChoices({
   setup,
   saving,
   loading,
-  showCustomProvider,
+  providers,
   modelSource,
   subscription,
-  providerKeysOffered,
   showProviders,
   modelPicker,
   selectedProvider,
   onRequestConnect,
 }: {
   organizationId: string;
-  setup: OnboardingSetupApi;
+  setup: AgentSetup;
   saving: boolean;
   loading: boolean;
-  showCustomProvider: boolean;
+  providers: readonly AgentProviderId[];
   modelSource: AgentModelSource;
   subscription: OnboardingSubscriptionChoice;
-  providerKeysOffered: boolean;
   showProviders: boolean;
   modelPicker?: OnboardingAgentModelPicker;
   selectedProvider?: AgentProviderId;
   onRequestConnect: (id: IntegrationId) => void;
 }) {
-  if (subscription.offered) {
+  if (subscription.codex || subscription.claude) {
     const subscriptionSelected = Boolean(subscriptionProviderForChoice(modelSource.choice));
     return (
       <fieldset disabled={saving || loading} className="mx-0 min-w-0 border-0 p-0">
         <FirstRunPanel>
           <div className="grid gap-2">
-            <ConnectOptionRow
-              icon={<IntegrationChoiceIcon name="openai" />}
-              title="Codex subscription"
-              detail="Use your ChatGPT subscription for Codex agent runs."
-              connectLabel="Codex"
-              selected={modelSource.choice === "subscription"}
-              connected={subscription.ready}
-              onSelect={() => modelSource.onSelect("subscription")}
-              onConnect={subscription.connect}
-            />
+            {subscription.codex && (
+              <ConnectOptionRow
+                icon={<IntegrationChoiceIcon name="openai" />}
+                title="Codex subscription"
+                detail="Use your ChatGPT subscription for Codex agent runs."
+                connectLabel="Codex"
+                selected={modelSource.choice === "subscription"}
+                connected={subscription.codex.ready}
+                onSelect={() => modelSource.onSelect("subscription")}
+                onConnect={subscription.codex.connect}
+              />
+            )}
             {subscription.claude && (
               <ConnectOptionRow
                 icon={<IntegrationChoiceIcon name="claude" />}
@@ -107,7 +120,7 @@ function AgentConnectionChoices({
               organizationId={organizationId}
               setup={setup}
               showHostedCredit={false}
-              showCustomProvider={showCustomProvider}
+              providers={providers}
               modelPicker={subscriptionSelected ? undefined : modelPicker}
               selectedProvider={subscriptionSelected ? undefined : selectedProvider}
               onSelectProvider={() => modelSource.onSelect("own-key")}
@@ -125,7 +138,7 @@ function AgentConnectionChoices({
           <FirstRunModelSourceChoice
             disabled={saving || loading}
             modelSource={modelSource.choice}
-            providerKeysOffered={providerKeysOffered}
+            providerKeysOffered={providers.length > 0}
             onSelectModelSource={modelSource.onSelect}
           />
         </FirstRunPanel>
@@ -137,7 +150,7 @@ function AgentConnectionChoices({
               organizationId={organizationId}
               setup={setup}
               showHostedCredit={modelSource.choice !== "own-key"}
-              showCustomProvider={showCustomProvider}
+              providers={providers}
               modelPicker={modelPicker}
               selectedProvider={selectedProvider}
               onRequestConnect={onRequestConnect}
@@ -157,30 +170,32 @@ export function FirstRunAgentScreen({
   saving,
   loading,
   hostedAgentReady,
-  providerKeysOffered,
-  showCustomProvider,
+  providers,
   modelSource,
   subscription,
   modelPicker,
   selectedProvider,
   onRequestConnect,
   onContinue,
+  checkConnection = false,
+  notice,
 }: {
   organizationId: string;
-  setup: OnboardingSetupApi;
+  setup: AgentSetup;
   chrome: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   saving: boolean;
   loading: boolean;
   hostedAgentReady: boolean;
-  providerKeysOffered: boolean;
-  showCustomProvider: boolean;
+  providers: readonly AgentProviderId[];
   modelSource: AgentModelSource;
   subscription: OnboardingSubscriptionChoice;
   modelPicker?: OnboardingAgentModelPicker;
   selectedProvider?: AgentProviderId;
   onRequestConnect: (id: IntegrationId) => void;
   onContinue: () => void;
+  checkConnection?: boolean;
+  notice?: string;
 }) {
   const canFinish = agentFinishReady({
     modelSourceChoice: modelSource.offered,
@@ -188,11 +203,11 @@ export function FirstRunAgentScreen({
     providerConnected: isAgentProviderConnected(setup.connected),
     agentReady: setup.agentReady,
     hostedAgentReady,
-    subscriptionReady: subscription.ready,
+    subscriptionReady: subscription.codex?.ready,
     claudeSubscriptionReady: subscription.claude?.ready,
   });
   const showProviders =
-    providerKeysOffered &&
+    providers.length > 0 &&
     !subscriptionProviderForChoice(modelSource.choice) &&
     (!modelSource.offered || modelSource.choice === "own-key");
   return (
@@ -206,11 +221,7 @@ export function FirstRunAgentScreen({
     >
       <FirstRunHeading headline={FIRST_RUN_COPY.agent.headline}>
         <p className="text-[13px] text-muted-foreground">
-          {subscription.offered
-            ? subscription.claude
-              ? FIRST_RUN_COPY.agent.subscriptionsOrKeyBody
-              : FIRST_RUN_COPY.agent.subscriptionOrKeyBody
-            : agentScreenBody(modelSource, showCustomProvider)}
+          {connectionInstructions(subscription, providers, modelSource)}
         </p>
       </FirstRunHeading>
       <div className="mt-8 space-y-4">
@@ -224,10 +235,9 @@ export function FirstRunAgentScreen({
           setup={setup}
           saving={saving}
           loading={loading}
-          showCustomProvider={showCustomProvider}
+          providers={providers}
           modelSource={modelSource}
           subscription={subscription}
-          providerKeysOffered={providerKeysOffered}
           showProviders={showProviders}
           modelPicker={modelPicker}
           selectedProvider={selectedProvider}
@@ -237,14 +247,22 @@ export function FirstRunAgentScreen({
           <LoadingButton
             type="button"
             className="w-full"
-            disabled={!canFinish || loading || Boolean(showProviders && modelPicker && !modelPicker.value)}
+            disabled={
+              loading ||
+              (!checkConnection && (!canFinish || Boolean(showProviders && modelPicker && !modelPicker.value)))
+            }
             loading={saving}
             loadingText={FIRST_RUN_COPY.finish.saving}
             onClick={onContinue}
             data-testid="first-run-finish-setup"
           >
-            {modelSource.offered ? FIRST_RUN_COPY.tickets.continue : FIRST_RUN_COPY.finish.action}
+            {continueLabel(checkConnection, modelSource)}
           </LoadingButton>
+          {notice ? (
+            <p className="text-[13px] text-muted-foreground" role="status">
+              {notice}
+            </p>
+          ) : null}
         </div>
       </div>
     </FirstRunShell>

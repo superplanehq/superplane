@@ -52,6 +52,8 @@ type FactoryOnboardingConfig struct {
 	AwaitingFirstApply         bool   `json:"awaiting_first_apply,omitempty"`
 	BacklogAutomationRemoved   bool   `json:"backlog_automation_removed,omitempty"`
 	InitialOnboardingAttemptID string `json:"initial_onboarding_attempt_id,omitempty"`
+	InitialOrganizationName    string `json:"initial_organization_name,omitempty"`
+	InitialOrganizationSlug    string `json:"initial_organization_slug,omitempty"`
 	VCSIntegrationID           string `json:"vcs_integration_id,omitempty"`
 	// VCSProvider is the Git host. Empty means GitHub. Existing rows stay empty.
 	VCSProvider        string `json:"vcs_provider,omitempty"`
@@ -272,8 +274,14 @@ func (f *Factory) OnboardingConfigAfter(patch FactoryOnboardingPatch) (FactoryOn
 // workspace created during account onboarding. It is not part of the
 // user-editable onboarding patch.
 func (f *Factory) SetInitialOnboardingAttempt(tx *gorm.DB, attemptID uuid.UUID) error {
+	organization, err := FindOrganizationByIDInTransaction(tx, f.OrganizationID.String())
+	if err != nil {
+		return err
+	}
 	config := f.OnboardingConfigValue()
 	config.InitialOnboardingAttemptID = attemptID.String()
+	config.InitialOrganizationName = organization.Name
+	config.InitialOrganizationSlug = organization.Slug
 	return f.persistOnboarding(tx, config, f.OnboardingCompletedAt)
 }
 
