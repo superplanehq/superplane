@@ -1,4 +1,5 @@
 import type { FactoriesWorkOrderCheckScore, FactoriesWorkOrderSummary } from "@/api-client";
+import { Button } from "@/components/ui/button";
 import { useRevealAfterPending } from "@/hooks/useRevealAfterPending";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/ui/skeleton";
@@ -39,6 +40,7 @@ export function LineBoardColumnCardList({
   testId,
   onScroll,
   children,
+  onRetryFromStart,
   ref,
 }: {
   pending: boolean;
@@ -46,6 +48,7 @@ export function LineBoardColumnCardList({
   testId?: string;
   onScroll?: (element: HTMLElement) => void;
   children: ReactNode;
+  onRetryFromStart?: () => void;
   ref?: Ref<HTMLUListElement>;
 }) {
   const reveal = useRevealAfterPending(pending);
@@ -68,6 +71,13 @@ export function LineBoardColumnCardList({
             </li>
           ))
         : children}
+      {!pending && onRetryFromStart && (
+        <li className="flex justify-center p-2">
+          <Button type="button" variant="outline" size="sm" onClick={onRetryFromStart}>
+            Load more tasks
+          </Button>
+        </li>
+      )}
     </ul>
   );
 }

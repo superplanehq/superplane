@@ -60,6 +60,7 @@ import {
   factoryWorkOrdersPagePrefix,
   flattenWorkOrdersPages,
   getWorkOrdersNextPageParam,
+  needsBoardStart,
   normalizeWorkOrdersPageQuery,
   uniqueWorkOrdersById,
   WORK_ORDER_LIST_PAGE_SIZE,
@@ -71,8 +72,18 @@ import {
 import {
   applyWorkOrderToListCaches,
   cachedWorkOrderFromLists,
-  removeWorkOrderFromListCaches,
+  describedOrderBelongsOnPage,
+  pageKeysWithUnknownWorkOrderMembership,
+  reconcileWorkOrderPageFetch,
+  updateWorkOrderListsAfterArchive,
 } from "./workOrderListCache";
+import {
+  observeOptimisticBoardMoves,
+  overlayBoardMoves,
+  recordOptimisticBoardMove,
+  useBoardOptimisticMoves,
+} from "./workOrderBoardOptimistic";
+import { newerSnapshot } from "./workOrderListSummary";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
 import {
@@ -81,7 +92,9 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type UseInfiniteQueryResult,
   type InfiniteData,
+  type QueryFunctionContext,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -206,7 +219,9 @@ export function useFactoryWorkOrders(
   options?: { includeArchived?: boolean },
 ) {
   const includeArchived = options?.includeArchived === true;
-  return useQuery({
+  const queryClient = useQueryClient();
+  const moves = useBoardOptimisticMoves(organizationId, factoryId);
+  const query = useQuery({
     queryKey: includeArchived
       ? factoryQueryKeys.historicalWorkOrders(organizationId, factoryId)
       : workOrdersKey(organizationId, factoryId),
@@ -227,20 +242,18 @@ export function useFactoryWorkOrders(
         );
         const page = response.data?.orders ?? [];
         orders.push(...page);
-        if (!response.data?.hasNextPage || page.length === 0) {
-          return orders;
-        }
-        const nextId = page.at(-1)?.id;
-        if (!nextId) {
-          return orders;
-        }
-        beforeId = nextId;
+        beforeId = response.data?.hasNextPage ? page.at(-1)?.id : undefined;
+        if (!beforeId) break;
       }
+      if (!includeArchived) observeOptimisticBoardMoves(queryClient, organizationId, factoryId, orders);
+      return orders;
     },
     enabled: Boolean(organizationId && factoryId),
     // Live via websocket; remount must refetch instead of serving 5m global stale cache.
     staleTime: 0,
   });
+  if (includeArchived || !query.data || !moves?.length) return query;
+  return { ...query, data: overlayBoardMoves(query.data, moves).orders };
 }
 
 export type FactoryWorkOrdersPageOptions = Partial<WorkOrdersPageQuery> & {
@@ -275,26 +288,47 @@ export function useFactoryWorkOrdersPage(
   options?: FactoryWorkOrdersPageOptions,
 ) {
   const pageQuery = workOrdersPageQueryFromOptions(options);
-  const query = useInfiniteQuery({
+  const queryClient = useQueryClient();
+  const moves = useBoardOptimisticMoves(organizationId, factoryId);
+  const fetchPage = async (pageParam: WorkOrdersPageCursor | undefined, signal: AbortSignal, limit = pageSize) => {
+    const response = await factoriesListWorkOrders(
+      withOrganizationHeader({
+        organizationId,
+        path: { factoryId },
+        signal,
+        query: {
+          states: [...states],
+          limit,
+          ...(pageQuery.userId ? { userId: pageQuery.userId } : {}),
+          ...(pageQuery.unassigned ? { unassigned: true } : {}),
+          ...(pageQuery.results.length > 0 ? { results: [...pageQuery.results] } : {}),
+          ...(pageQuery.lineId ? { lineId: pageQuery.lineId } : {}),
+          ...(pageParam ? { beforeId: pageParam.beforeId } : {}),
+        },
+      }),
+    );
+    return workOrdersPageFromResponse(response.data);
+  };
+  type PageKey = ReturnType<typeof factoryWorkOrdersPageKey>;
+  type PageContext = QueryFunctionContext<PageKey, WorkOrdersPageCursor | undefined>;
+  const query = useInfiniteQuery<
+    WorkOrdersPage,
+    Error,
+    InfiniteData<WorkOrdersPage>,
+    PageKey,
+    WorkOrdersPageCursor | undefined
+  >({
     queryKey: factoryQueryKeys.workOrdersPage(organizationId, factoryId, states, pageQuery),
-    queryFn: async ({ pageParam }: { pageParam?: WorkOrdersPageCursor }) => {
-      const response = await factoriesListWorkOrders(
-        withOrganizationHeader({
-          organizationId,
-          path: { factoryId },
-          query: {
-            states: [...states],
-            limit: pageSize,
-            ...(pageQuery.userId ? { userId: pageQuery.userId } : {}),
-            ...(pageQuery.unassigned ? { unassigned: true } : {}),
-            ...(pageQuery.results.length > 0 ? { results: [...pageQuery.results] } : {}),
-            ...(pageQuery.lineId ? { lineId: pageQuery.lineId } : {}),
-            ...(pageParam ? { beforeId: pageParam.beforeId } : {}),
-          },
-        }),
-      );
-      return workOrdersPageFromResponse(response.data);
-    },
+    queryFn: ({ pageParam, signal }) => fetchPage(pageParam, signal),
+    persister: (fetch, context, query) =>
+      reconcileWorkOrderPageFetch(
+        () => fetch(context as PageContext),
+        query,
+        context.signal,
+        fetchPage,
+        (rows) => observeOptimisticBoardMoves(queryClient, organizationId, factoryId, rows),
+      ),
+    networkMode: "online", // This persister reconciles responses; it does not provide offline data.
     getNextPageParam: getWorkOrdersNextPageParam,
     initialPageParam: undefined as WorkOrdersPageCursor | undefined,
     enabled:
@@ -305,20 +339,34 @@ export function useFactoryWorkOrdersPage(
     placeholderData: keepPreviousData,
   });
 
+  const visible = overlayBoardMoves(
+    flattenWorkOrdersPages(query.data?.pages),
+    query.isPlaceholderData ? undefined : moves,
+    (order) => describedOrderBelongsOnPage(order, states, pageQuery),
+    { totalCount: query.data?.pages[0]?.totalCount, hasMore: query.data?.pages.at(-1)?.hasNextPage },
+  );
   return {
-    orders: flattenWorkOrdersPages(query.data?.pages),
+    ...visible,
     isLoading: query.isLoading,
     isPlaceholderData: query.isPlaceholderData,
-    hasNextPage: Boolean(query.hasNextPage),
-    fetchNextPage: query.fetchNextPage,
-    isFetchingNextPage: query.isFetchingNextPage,
+    ...workOrderBoardPaging(query),
+  };
+}
+
+function workOrderBoardPaging(query: UseInfiniteQueryResult<InfiniteData<WorkOrdersPage>>) {
+  const canRetryFromStart = Boolean(!query.isPlaceholderData && query.data && needsBoardStart(query.data));
+  return {
+    hasNextPage: query.hasNextPage,
+    canRetryFromStart,
+    fetchNextPage: canRetryFromStart ? () => query.refetch({ cancelRefetch: false }) : query.fetchNextPage,
+    isFetchingNextPage: canRetryFromStart ? query.isFetching : query.isFetchingNextPage,
     isFetchNextPageError: query.isFetchNextPageError,
-    totalCount: query.data?.pages[0]?.totalCount,
   };
 }
 
 export type FactoryBoardColumnPage = {
   hasNextPage: boolean;
+  canRetryFromStart?: boolean;
   isFetchingNextPage: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
@@ -337,6 +385,7 @@ export type FactoryBoardWorkOrders = {
 function boardColumnPage(page: ReturnType<typeof useFactoryWorkOrdersPage>): FactoryBoardColumnPage {
   return {
     hasNextPage: page.hasNextPage,
+    canRetryFromStart: page.canRetryFromStart,
     isFetchingNextPage: page.isFetchingNextPage,
     isFetchNextPageError: page.isFetchNextPageError,
     fetchNextPage: () => {
@@ -734,8 +783,10 @@ export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: s
       // Assignee saves bump updated_at on the server, so a ListWorkOrders
       // refetch would resort the backlog and jump the card. Patch in place
       // instead and keep the column order the user was looking at.
-      applyWorkOrderToListCaches(queryClient, organizationId, factoryId, variables.orderId, order);
-      queryClient.setQueryData(workOrderDetailKey(organizationId, factoryId, variables.orderId), order);
+      const source = applyWorkOrderToListCaches(queryClient, organizationId, factoryId, variables.orderId, order);
+      const detailKey = workOrderDetailKey(organizationId, factoryId, variables.orderId);
+      if (source === "incoming") queryClient.setQueryData(detailKey, order);
+      if (source === "summary") void queryClient.invalidateQueries({ queryKey: detailKey, exact: true });
       void queryClient.invalidateQueries({
         queryKey: workOrderEventsKey(organizationId, factoryId, variables.orderId),
       });
@@ -790,49 +841,30 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
         return response.data.order;
       });
     },
-    // Dispatch is synchronous on the server, but the UI would otherwise wait
-    // for the whole-factory ListWorkOrders refetch triggered by onSuccess
-    // before the card leaves Backlog. Patch the cache immediately instead, so
-    // the card is already on the line's first phase column when this
-    // function returns, and roll the patch back if the request fails.
-    onMutate: async (variables) => {
-      const ordersKey = workOrdersKey(organizationId, factoryId);
-      const pagePrefix = factoryWorkOrdersPagePrefix(organizationId, factoryId);
-      await queryClient.cancelQueries({ queryKey: ordersKey });
-      await queryClient.cancelQueries({ queryKey: pagePrefix });
-
-      const previousOrders = queryClient.getQueryData<FactoriesWorkOrder[]>(ordersKey);
-      const previousOrderPages = queryClient.getQueriesData<InfiniteData<WorkOrdersPage>>({ queryKey: pagePrefix });
+    // Move the visible card immediately without changing confirmed rows or cursors.
+    onMutate: (variables) => {
       const factory = queryClient.getQueryData<FactoriesFactory>(factoryDetailKey(organizationId, factoryId));
       const line = factory?.lines?.find((candidate) => candidate.name === variables.lineName);
-      const current = cachedWorkOrderFromLists(queryClient, organizationId, factoryId, variables.orderId);
+      const current = newerSnapshot(
+        cachedWorkOrderFromLists(queryClient, organizationId, factoryId, variables.orderId),
+        queryClient.getQueryData<FactoriesWorkOrder>(workOrderDetailKey(organizationId, factoryId, variables.orderId)),
+      );
 
-      // Placing the card needs the line's id (and its steps, for the phase
-      // label); skip the patch when the factory detail isn't cached yet.
-      // Dispatch still succeeds — the card just waits for the invalidated
-      // list below to move it, same as before this change.
-      if (line && current) {
-        applyWorkOrderToListCaches(
-          queryClient,
-          organizationId,
-          factoryId,
-          variables.orderId,
-          buildOptimisticDispatchedOrder(current, line, new Date().toISOString()),
-        );
-      }
+      const clearOptimisticMove =
+        line?.id && current
+          ? recordOptimisticBoardMove(queryClient, organizationId, factoryId, variables.orderId, {
+              previous: current,
+              order: buildOptimisticDispatchedOrder(current, line, new Date().toISOString()),
+            })
+          : undefined;
 
-      return { previousOrders, previousOrderPages };
+      return { clearOptimisticMove };
     },
     onError: (_error, _variables, context) => {
-      if (context?.previousOrders) {
-        queryClient.setQueryData(workOrdersKey(organizationId, factoryId), context.previousOrders);
-      }
-      for (const [queryKey, pages] of context?.previousOrderPages ?? []) {
-        queryClient.setQueryData(queryKey, pages);
-      }
-      void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
+      context?.clearOptimisticMove?.();
     },
-    onSuccess: (order, variables) => {
+    onSuccess: (order, variables, context) => {
+      context?.clearOptimisticMove?.();
       // Reconcile the optimistic placeholder with the real dispatch id,
       // execution id, and run refs, so the card doesn't flicker back to
       // Backlog before the invalidated queries below refetch.
@@ -983,7 +1015,26 @@ export function useCloseWorkOrder(organizationId: string, factoryId: string) {
       }
       return response.data.order;
     },
-    onSuccess: (order, variables) => {
+    onMutate: ({ orderId, result }) => {
+      if (result !== "RESULT_ARCHIVED") return;
+      // Check membership before the websocket can remove the task from loaded pages.
+      const detail = queryClient.getQueryData<FactoriesWorkOrder>(
+        workOrderDetailKey(organizationId, factoryId, orderId),
+      );
+      const order = detail ?? cachedWorkOrderFromLists(queryClient, organizationId, factoryId, orderId);
+      if (!order) return;
+      return {
+        order,
+        unknownMembershipKeys: pageKeysWithUnknownWorkOrderMembership(
+          queryClient,
+          organizationId,
+          factoryId,
+          order.id ?? orderId,
+          order,
+        ),
+      };
+    },
+    onSuccess: (order, variables, archiveContext) => {
       if (variables.result === "RESULT_ARCHIVED") {
         // Remember that both detail addresses are unavailable while the popup leaves its route.
         for (const id of new Set([variables.orderId, order.id, order.number])) {
@@ -992,13 +1043,18 @@ export function useCloseWorkOrder(organizationId: string, factoryId: string) {
           void queryClient.cancelQueries({ queryKey });
           queryClient.setQueryData(queryKey, null);
         }
-        removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, order.id ?? variables.orderId);
+        updateWorkOrderListsAfterArchive(
+          queryClient,
+          organizationId,
+          factoryId,
+          order.id ?? variables.orderId,
+          archiveContext,
+        );
         void queryClient.invalidateQueries({ queryKey: workOrdersKey(organizationId, factoryId), exact: true });
         void queryClient.invalidateQueries({
           queryKey: factoryQueryKeys.historicalWorkOrders(organizationId, factoryId),
           exact: true,
         });
-        void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
         return;
       }
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
