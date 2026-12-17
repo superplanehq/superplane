@@ -42,6 +42,10 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
+		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:openPullRequest"}: {
+			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryEditor},
+		},
 		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:apply"}: {
 			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
@@ -304,6 +308,24 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Action:             "read",
 			DomainType:         models.DomainTypeOrganization,
 			ResourcePathParams: []string{IDPathParam},
+		},
+		{Method: "GET", Pattern: "/api/v1/workspace-setups/repositories"}: {
+			Resource:                     "factories",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/workspace-templates"}: {
+			Resource:                     "factories",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/workspace-templates/resolve"}: {
+			Resource:                     "factories",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
 		{Method: "GET", Pattern: "/api/v1/factories"}: {
 			Resource:                     "factories",
@@ -857,6 +879,14 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Action:             "update",
 			DomainType:         models.DomainTypeOrganization,
 			ResourcePathParams: []string{CanvasIDPathParam},
+		},
+		{Method: "POST", Pattern: "/api/v1/workspace-setups:preview"}: {
+			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "POST", Pattern: "/api/v1/workspace-setups"}: {
+			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
 		{Method: "POST", Pattern: "/api/v1/factories"}: {
 			Resource:                     "factories",

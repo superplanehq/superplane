@@ -23,6 +23,7 @@ import (
 	tasks "github.com/superplanehq/superplane/pkg/cli/commands/tasks"
 	workspaces "github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
 const (
@@ -43,6 +44,9 @@ var RootCmd = &cobra.Command{
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		if !Verbose {
 			log.SetOutput(io.Discard)
+		}
+		if cmd.Parent() != nil && cmd.Parent().Name() == "auth" && cmd.Name() == "login" {
+			return nil
 		}
 		return ValidateEnvironmentContext()
 	},
@@ -86,9 +90,9 @@ func initConfig() {
 		// #nosec G304 -- the path is fixed beneath the current user's home directory.
 		file, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600)
 		if err != nil {
-			fmt.Println("Warning: could not ensure config file exists:", err)
+			fmt.Fprintln(os.Stderr, "Warning: could not ensure config file exists:", err)
 		} else if err := file.Close(); err != nil {
-			fmt.Println("Warning: could not close config file:", err)
+			fmt.Fprintln(os.Stderr, "Warning: could not close config file:", err)
 		}
 	}
 
@@ -97,14 +101,14 @@ func initConfig() {
 
 	if err := viper.ReadInConfig(); err == nil {
 		if Verbose {
-			fmt.Println("Using config file:", viper.ConfigFileUsed())
+			fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
 		}
 	}
 }
 
 func defaultBindOptions() core.BindOptions {
 	return core.BindOptions{
-		NewAPIClient:        DefaultClient,
+		NewAPIClient:        organizationClient,
 		DefaultOutputFormat: GetOutputFormat,
 		NewConfigContext: func() core.ConfigContext {
 			if context, ok := GetEnvironmentContext(); ok {
@@ -122,6 +126,30 @@ func defaultBindOptions() core.BindOptions {
 			return NewCurrentContext(context)
 		},
 	}
+}
+
+// identityBindOptions is for commands that can run without an organization.
+func identityBindOptions() core.BindOptions {
+	options := defaultBindOptions()
+	options.NewAPIClient = DefaultClient
+	return options
+}
+
+// organizationClient builds a client for commands that act on an organization.
+func organizationClient() *openapi_client.APIClient {
+	if err := requireOrganizationTarget(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		Exit(1)
+	}
+	return DefaultClient()
+}
+
+// localBindOptions is for commands that never call the API with the saved
+// credential, so an unreadable credential must not block them.
+func localBindOptions() core.BindOptions {
+	options := defaultBindOptions()
+	options.NewAPIClient = nil
+	return options
 }
 
 func GetAPIURL() string {
@@ -142,7 +170,12 @@ func GetAPIToken() string {
 	}
 
 	if currentContext, ok := GetCurrentContext(); ok {
-		return currentContext.APIToken
+		token, err := currentContext.loadCredential()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: could not load saved credentials: %v\n", err)
+			Exit(1)
+		}
+		return token
 	}
 
 	return ""

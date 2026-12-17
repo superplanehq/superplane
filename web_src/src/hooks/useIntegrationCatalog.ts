@@ -17,7 +17,6 @@ import { integrationDetailPath, integrationSetupPath, useIntegrationsBasePath } 
 import { getNextIntegrationName } from "@/pages/organization/settings/components/IntegrationSetup/lib";
 import { buildIntegrationCatalog, filterIntegrationCatalog, integrationNameSet } from "@/lib/integrationCatalog";
 import { startDirectJiraConnect } from "@/lib/startDirectJiraConnect";
-import { areRequiredCreateFieldsFilled } from "@/ui/IntegrationCreateDialog/configurationFields";
 import { useMe } from "@/hooks/useMe";
 
 export function useIntegrationCatalog(organizationId: string) {
@@ -26,9 +25,6 @@ export function useIntegrationCatalog(organizationId: string) {
   const integrationsBasePath = useIntegrationsBasePath(organizationId);
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const [selectedIntegration, setSelectedIntegration] = useState<IntegrationsIntegrationDefinition | null>(null);
-  const [integrationName, setIntegrationName] = useState("");
-  const [configuration, setConfiguration] = useState<Record<string, unknown>>({});
-  const [isModalOpen, setIsModalOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
   const canCreateIntegrations = canAct("integrations", "create");
   const canUpdateIntegrations = canAct("integrations", "update");
@@ -46,10 +42,6 @@ export function useIntegrationCatalog(organizationId: string) {
     () => filterIntegrationCatalog(integrationCatalog, filterQuery),
     [filterQuery, integrationCatalog],
   );
-  const canConnect =
-    Boolean(integrationName.trim()) &&
-    areRequiredCreateFieldsFilled(selectedIntegration?.configuration ?? [], configuration);
-
   useReportPageReady(!isLoading && !permissionsLoading);
 
   const actions = useIntegrationCatalogActions({
@@ -61,13 +53,7 @@ export function useIntegrationCatalog(organizationId: string) {
     currentUserId: me?.id,
     organizationIntegrations,
     integrationNames,
-    selectedIntegration,
     setSelectedIntegration,
-    integrationName,
-    setIntegrationName,
-    configuration,
-    setConfiguration,
-    setIsModalOpen,
     createIntegrationMutation,
   });
 
@@ -82,13 +68,10 @@ export function useIntegrationCatalog(organizationId: string) {
     integrationCatalog,
     filteredIntegrationCatalog,
     selectedIntegration,
-    selectedInstructions: selectedIntegration?.instructions?.trim() ?? "",
-    integrationName,
-    setIntegrationName,
-    canConnect,
-    configuration,
-    setConfiguration,
-    isModalOpen,
+    integrationNames,
+    defaultName: selectedIntegration
+      ? getNextIntegrationName(selectedIntegration.name || "integration", integrationNames)
+      : "",
     createIntegrationMutation,
     handlePrivateAppClick: (definition?: IntegrationsIntegrationDefinition) =>
       startCatalogPrivateGitHubApp({
@@ -114,13 +97,7 @@ function useIntegrationCatalogActions({
   currentUserId,
   organizationIntegrations,
   integrationNames,
-  selectedIntegration,
   setSelectedIntegration,
-  integrationName,
-  setIntegrationName,
-  configuration,
-  setConfiguration,
-  setIsModalOpen,
   createIntegrationMutation,
 }: {
   organizationId: string;
@@ -131,13 +108,7 @@ function useIntegrationCatalogActions({
   currentUserId?: string;
   organizationIntegrations: ReturnType<typeof useConnectedIntegrations>["data"];
   integrationNames: Set<string>;
-  selectedIntegration: IntegrationsIntegrationDefinition | null;
   setSelectedIntegration: (integration: IntegrationsIntegrationDefinition | null) => void;
-  integrationName: string;
-  setIntegrationName: (name: string) => void;
-  configuration: Record<string, unknown>;
-  setConfiguration: (configuration: Record<string, unknown>) => void;
-  setIsModalOpen: (open: boolean) => void;
   createIntegrationMutation: ReturnType<typeof useCreateIntegration>;
 }) {
   return {
@@ -179,31 +150,13 @@ function useIntegrationCatalogActions({
         return;
       }
       setSelectedIntegration(integration);
-      setIntegrationName(getNextIntegrationName(integration.name || "integration", integrationNames));
-      setConfiguration({});
-      setIsModalOpen(true);
     },
-    handleConnect: () =>
-      submitCatalogConnect({
-        canCreateIntegrations,
-        selectedIntegration,
-        integrationName,
-        configuration,
-        createIntegrationMutation,
-        integrationsBasePath,
-        navigate,
-        setIsModalOpen,
-        setSelectedIntegration,
-        setIntegrationName,
-        setConfiguration,
-      }),
     handleCloseModal: () => {
-      setIsModalOpen(false);
       setSelectedIntegration(null);
-      setIntegrationName("");
-      setConfiguration({});
       createIntegrationMutation.reset();
     },
+    openCreatedIntegration: (integrationId: string) =>
+      navigate(integrationDetailPath(integrationsBasePath, integrationId)),
     openInstance: (providerName: string | undefined, integrationId: string | undefined, inSetup: boolean) => {
       if (!canUpdateIntegrations) {
         return;
@@ -217,62 +170,6 @@ function useIntegrationCatalogActions({
       }
     },
   };
-}
-
-async function submitCatalogConnect({
-  canCreateIntegrations,
-  selectedIntegration,
-  integrationName,
-  configuration,
-  createIntegrationMutation,
-  integrationsBasePath,
-  navigate,
-  setIsModalOpen,
-  setSelectedIntegration,
-  setIntegrationName,
-  setConfiguration,
-}: {
-  canCreateIntegrations: boolean;
-  selectedIntegration: IntegrationsIntegrationDefinition | null;
-  integrationName: string;
-  configuration: Record<string, unknown>;
-  createIntegrationMutation: ReturnType<typeof useCreateIntegration>;
-  integrationsBasePath: string;
-  navigate: ReturnType<typeof useNavigate>;
-  setIsModalOpen: (open: boolean) => void;
-  setSelectedIntegration: (integration: IntegrationsIntegrationDefinition | null) => void;
-  setIntegrationName: (name: string) => void;
-  setConfiguration: (configuration: Record<string, unknown>) => void;
-}) {
-  if (!canCreateIntegrations || !selectedIntegration?.name) {
-    return;
-  }
-  if (!integrationName.trim()) {
-    showErrorToast("Integration name is required");
-    return;
-  }
-  if (!areRequiredCreateFieldsFilled(selectedIntegration.configuration ?? [], configuration)) {
-    showErrorToast("Enter every required field.");
-    return;
-  }
-
-  try {
-    const result = await createIntegrationMutation.mutateAsync({
-      integrationName: selectedIntegration.name,
-      name: integrationName,
-      configuration,
-    });
-    setIsModalOpen(false);
-    setSelectedIntegration(null);
-    setIntegrationName("");
-    setConfiguration({});
-    const createdId = result.data?.integration?.metadata?.id;
-    if (createdId) {
-      navigate(integrationDetailPath(integrationsBasePath, createdId));
-    }
-  } catch (error) {
-    showErrorToast(getApiErrorMessage(error, "Failed to create integration"));
-  }
 }
 
 function startCatalogHostedJiraConnect({

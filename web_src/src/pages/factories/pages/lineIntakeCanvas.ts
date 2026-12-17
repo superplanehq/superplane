@@ -66,6 +66,13 @@ const INTAKE_CANVAS_BY_SOURCE: Record<LineIntakeSourceId, IntakeCanvasSpec> = {
     createDescription: "{{ root().data.data.description }}",
     title: "Linear issue intake",
   },
+  "slack-mentions": {
+    triggerComponent: "slack.onAppMention",
+    triggerName: "On App Mention",
+    createTitle: "{{ previous().data.title }}",
+    createDescription: "{{ previous().data.description }}",
+    title: "Slack mention intake",
+  },
   webhook: {
     triggerComponent: "onWebhook",
     triggerName: "On Workspace Webhook",
@@ -105,6 +112,8 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
   const eventHasStackId = `${source.id}-event-has-stack`;
   const recommendedEventRequestId = `${source.id}-recommended-event-request`;
   const sentry = source.id === "sentry-exceptions";
+  const slack = source.id === "slack-mentions";
+  const mentionId = "prepare-slack-mention";
 
   const nodes: ComponentsNode[] = [
     {
@@ -114,6 +123,18 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
       component: spec.triggerComponent,
       position: { x: 160, y: 80 },
     },
+    ...(slack
+      ? ([
+          {
+            id: mentionId,
+            name: "Prepare Slack Mention",
+            type: "TYPE_ACTION",
+            component: "slack.prepareMention",
+            configuration: { mention: "{{ root().data }}" },
+            position: { x: 160, y: 260 },
+          },
+        ] satisfies ComponentsNode[])
+      : []),
     ...(sentry
       ? ([
           {
@@ -150,8 +171,9 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
       configuration: {
         title: spec.createTitle,
         description: spec.createDescription,
+        ...(slack ? { originUrl: "{{ previous().data.threadUrl }}" } : {}),
       },
-      position: { x: 160, y: sentry ? 1160 : 260 },
+      position: { x: 160, y: sentry ? 1160 : slack ? 440 : 260 },
     },
   ];
   const edges: ComponentsEdge[] = sentry
@@ -167,7 +189,12 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
         { channel: "success", sourceId: recommendedEventRequestId, targetId: createId },
         { channel: "failure", sourceId: recommendedEventRequestId, targetId: createId },
       ]
-    : [{ channel: "default", sourceId: triggerId, targetId: createId }];
+    : slack
+      ? [
+          { channel: "default", sourceId: triggerId, targetId: mentionId },
+          { channel: "default", sourceId: mentionId, targetId: createId },
+        ]
+      : [{ channel: "default", sourceId: triggerId, targetId: createId }];
 
   return {
     key: "intake",

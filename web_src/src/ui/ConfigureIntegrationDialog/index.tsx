@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ExternalLink, Loader2, Settings, TriangleAlert } from "lucide-react";
+import { Loader2, Settings, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { Input } from "@/components/ui/input";
@@ -72,33 +72,6 @@ export function ConfigureIntegrationDialog({
     }
   }, [integrationId, name, config, updateMutation, onClose]);
 
-  const handleBrowserAction = useCallback(() => {
-    const browserAction = integration?.status?.browserAction;
-    if (!browserAction) return;
-
-    const { url, method, formFields } = browserAction;
-    if (method?.toUpperCase() === "POST" && formFields) {
-      const form = document.createElement("form");
-      form.method = "POST";
-      form.action = url || "";
-      form.target = "_blank";
-      form.style.display = "none";
-      Object.entries(formFields).forEach(([key, value]) => {
-        const input = document.createElement("input");
-        input.type = "hidden";
-        input.name = key;
-        input.value = String(value);
-        form.appendChild(input);
-      });
-      document.body.appendChild(form);
-      form.submit();
-      document.body.removeChild(form);
-      return;
-    }
-
-    if (url) window.open(url, "_blank");
-  }, [integration?.status?.browserAction]);
-
   return (
     <Dialog open={!!integrationId} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-2xl max-h-[80vh] overflow-y-auto" showCloseButton={!updateMutation.isPending}>
@@ -146,7 +119,11 @@ export function ConfigureIntegrationDialog({
             )}
 
             {integration?.status?.browserAction && (
-              <IntegrationInstructions description={integration.status.browserAction.description} className="mb-6" />
+              <IntegrationInstructions
+                browserAction={integration.status.browserAction}
+                providerName={integration.metadata?.integrationName}
+                className="mb-6"
+              />
             )}
 
             <form
@@ -190,12 +167,6 @@ export function ConfigureIntegrationDialog({
               )}
 
               <DialogFooter className="gap-2 sm:justify-start pt-4">
-                {integration.status?.browserAction?.url ? (
-                  <Button type="button" onClick={handleBrowserAction} className="flex items-center gap-2">
-                    <ExternalLink className="h-4 w-4" />
-                    Continue setup
-                  </Button>
-                ) : null}
                 <LoadingButton
                   type="submit"
                   variant={integration.status?.browserAction?.url ? "outline" : "default"}

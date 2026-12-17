@@ -73,6 +73,11 @@ func (s *FactoryService) ExportFactoryConfiguration(ctx context.Context, req *pb
 	return actions.ExportFactoryConfiguration(ctx, organizationID, req)
 }
 
+func (s *FactoryService) OpenFactoryConfigurationPullRequest(ctx context.Context, req *pb.OpenFactoryConfigurationPullRequestRequest) (*pb.OpenFactoryConfigurationPullRequestResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.OpenFactoryConfigurationPullRequest(ctx, s.intakeDeps, organizationID, req)
+}
+
 func (s *FactoryService) PlanFactoryConfiguration(ctx context.Context, req *pb.PlanFactoryConfigurationRequest) (*pb.PlanFactoryConfigurationResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.PlanFactoryConfiguration(ctx, s.intakeDeps, organizationID, req)
@@ -81,6 +86,21 @@ func (s *FactoryService) PlanFactoryConfiguration(ctx context.Context, req *pb.P
 func (s *FactoryService) ApplyFactoryConfiguration(ctx context.Context, req *pb.ApplyFactoryConfigurationRequest) (*pb.ApplyFactoryConfigurationResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ApplyFactoryConfiguration(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) ListWorkspaceSetupRepositories(ctx context.Context, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListWorkspaceSetupRepositories(ctx, organizationID, req)
+}
+
+func (s *FactoryService) PreviewWorkspaceSetup(ctx context.Context, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.PreviewWorkspaceSetup(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) CreateWorkspaceSetup(ctx context.Context, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.CreateWorkspaceSetup(ctx, s.intakeDeps, organizationID, req)
 }
 
 func (s *FactoryService) CreateFactory(ctx context.Context, req *pb.CreateFactoryRequest) (*pb.CreateFactoryResponse, error) {
@@ -325,7 +345,11 @@ func (s *FactoryService) DescribeWorkOrder(ctx context.Context, req *pb.Describe
 
 func (s *FactoryService) ListWorkOrderEvents(ctx context.Context, req *pb.ListWorkOrderEventsRequest) (*pb.ListWorkOrderEventsResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.ListWorkOrderEvents(ctx, organizationID, req)
+	allowed, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_order_agent_content")
+	if err != nil {
+		return nil, err
+	}
+	return actions.ListWorkOrderEvents(ctx, organizationID, req, allowed)
 }
 
 func (s *FactoryService) UpdateWorkOrderAssignees(
@@ -379,7 +403,11 @@ func (s *FactoryService) AddWorkOrderComment(ctx context.Context, req *pb.AddWor
 
 func (s *FactoryService) ListWorkOrderArtifacts(ctx context.Context, req *pb.ListWorkOrderArtifactsRequest) (*pb.ListWorkOrderArtifactsResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.ListWorkOrderArtifacts(ctx, organizationID, req)
+	allowed, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_order_agent_content")
+	if err != nil {
+		return nil, err
+	}
+	return actions.ListWorkOrderArtifacts(ctx, organizationID, req, allowed)
 }
 
 func (s *FactoryService) CreateWorkOrderArtifact(ctx context.Context, req *pb.CreateWorkOrderArtifactRequest) (*pb.CreateWorkOrderArtifactResponse, error) {
@@ -389,7 +417,11 @@ func (s *FactoryService) CreateWorkOrderArtifact(ctx context.Context, req *pb.Cr
 
 func (s *FactoryService) RemoveWorkOrderArtifact(ctx context.Context, req *pb.RemoveWorkOrderArtifactRequest) (*pb.RemoveWorkOrderArtifactResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.RemoveWorkOrderArtifact(ctx, organizationID, req)
+	allowed, err := canReadOptionalFields(ctx, s.intakeDeps.AuthService, organizationID, "work_order_agent_content")
+	if err != nil {
+		return nil, err
+	}
+	return actions.RemoveWorkOrderArtifact(ctx, organizationID, req, allowed)
 }
 
 func (s *FactoryService) AddWorkOrderChecks(ctx context.Context, req *pb.AddWorkOrderChecksRequest) (*pb.AddWorkOrderChecksResponse, error) {
