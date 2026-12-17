@@ -171,20 +171,26 @@ describe("usage icons", () => {
 });
 
 describe("Grok Build usage", () => {
+  const readLivePlan = vi.fn();
   beforeEach(() => {
     state.cursorEnabled = true;
     client.setConfig({
       baseUrl: "http://localhost",
       fetch: async (input) => {
         const { pathname } = new URL(new Request(input).url);
-        if (pathname === "/api/v1/me/cursor-connection") return Response.json({ connection: { status: "ready" } });
-        if (pathname === "/api/v1/me/cursor-usage")
-          return Response.json({
+        if (pathname === "/api/v1/me/cursor-connection") {
+          const usage = {
             planUsedPercent: 20,
             grokModelsUsedPercent: 25,
             otherModelsUsedPercent: 0,
             planPeriodEnd: inHours(48),
-          });
+          };
+          return Response.json({ connection: { status: "ready", usage } });
+        }
+        if (pathname === "/api/v1/me/cursor-usage") {
+          readLivePlan();
+          return Response.json({});
+        }
         throw new Error(`Unexpected request to ${pathname}`);
       },
     });
@@ -197,6 +203,7 @@ describe("Grok Build usage", () => {
       expect(trigger).toHaveAccessibleDescription(/Grok Models 75% remaining.*Other Models 100% remaining/),
     );
     await userEvent.click(trigger);
+    expect(readLivePlan).not.toHaveBeenCalled();
     const panel = within(screen.getByRole("dialog", { name: "Usage" }));
     expect(panel.getByRole("meter", { name: /Grok Models used/i })).toHaveAttribute("aria-valuenow", "25");
     expect(panel.getByRole("meter", { name: /Other Models used/i })).toHaveAttribute("aria-valuenow", "0");

@@ -647,6 +647,8 @@ message CursorConnection {
   string login_url = 3;
   google.protobuf.Timestamp attempt_expires_at = 4;
   google.protobuf.Timestamp credential_expires_at = 5;
+  // The last saved reading for this account, if its billing period is still active.
+  DescribeCursorUsageResponse usage = 6;
 }
 
 message DescribeCursorConnectionRequest {}

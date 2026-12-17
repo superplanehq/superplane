@@ -13,7 +13,6 @@ import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess
 import { useCodexUsage } from "@/hooks/useCodexUsage";
 import { useCursorStatus } from "@/hooks/useCursorConnection";
 import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
-import { useCursorUsage } from "@/hooks/useCursorUsage";
 import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
 import {
@@ -348,9 +347,8 @@ function useSidebarCursorUsage(organizationId: string) {
   const enabled = access.enabled === true && !supportSession && Boolean(currentUserId);
   const status = useCursorStatus(organizationId, currentUserId, enabled, "navigation");
   const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready");
-  const usage = useCursorUsage(organizationId, currentUserId, visible ? status.data : undefined);
   if (!visible) return undefined;
-  return usage.isSuccess ? usage.data : { loading: usage.isPending };
+  return status.data?.usage ?? {};
 }
 
 /**

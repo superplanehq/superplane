@@ -1,6 +1,7 @@
 package models
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"time"
 
@@ -10,14 +11,27 @@ import (
 )
 
 type CursorMemberUsage struct {
-	OwnerUserID            uuid.UUID
-	Name                   string
-	Email                  string
+	OwnerUserID uuid.UUID
+	Name        string
+	Email       string
+	CursorPlanSnapshot
+}
+
+type CursorPlanSnapshot struct {
 	PlanUsedPercent        *float64
 	GrokModelsUsedPercent  *float64
 	OtherModelsUsedPercent *float64
 	PlanPeriodEnd          *time.Time
 	UsageObservedAt        *time.Time
+}
+
+// Older API instances can replace credentials without clearing a saved reading.
+func (c *CursorConnection) HasCurrentPlanUsage(now time.Time) bool {
+	if c.Status(now) != "ready" || c.PlanPeriodEnd == nil || !c.PlanPeriodEnd.After(now) || c.UsageObservedAt == nil {
+		return false
+	}
+	version := sha256.Sum256(c.CredentialCiphertext)
+	return bytes.Equal(c.UsageCredentialVersion, version[:])
 }
 
 // StorePlanUsage ignores responses for a replaced account and older requests
