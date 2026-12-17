@@ -67,7 +67,7 @@ describe("CLI browser approval", () => {
     renderApproval();
 
     expect(await approvalButton()).toBeDisabled();
-    expect(screen.queryByText(/organization memberships/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/organization memberships|every organization you belong to/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
   });
 

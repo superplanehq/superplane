@@ -179,11 +179,6 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           </p>
         )}
 
-        <p id="cli-access-notice" className="text-sm text-muted-foreground">
-          The CLI acts with your account&apos;s permissions in every organization you belong to now or join later, for
-          as long as this sign-in session is valid.
-        </p>
-
         <div className="flex gap-3 border-t border-border pt-4">
           <Button
             type="button"
@@ -194,12 +189,7 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           >
             Deny sign-in
           </Button>
-          <Button
-            type="submit"
-            className="h-11 flex-1 px-2"
-            disabled={!canApprove}
-            aria-describedby="cli-access-notice"
-          >
+          <Button type="submit" className="h-11 flex-1 px-2" disabled={!canApprove}>
             Approve sign-in
           </Button>
         </div>
