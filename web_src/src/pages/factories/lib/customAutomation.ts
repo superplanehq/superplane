@@ -489,6 +489,7 @@ function triggerToApi(trigger: CustomAutomationTrigger): FactoryCustomAutomation
           includeDrafts: trigger.includeDrafts,
           onlyOrgMembers: trigger.onlyOrgMembers,
           repositories: trigger.repositories,
+          allRepositories: !trigger.repositories?.length,
         }
       : {}),
   };

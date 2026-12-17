@@ -274,6 +274,22 @@ func UpdateFactoryCustomAutomation(
 		if err != nil {
 			return err
 		}
+		previousTriggers, err := decodeCustomAutomationTriggers(live.Nodes, live.Edges)
+		if err != nil {
+			return err
+		}
+		for i := range settings.Triggers {
+			trigger := &settings.Triggers[i]
+			if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED || len(trigger.Repositories) > 0 || req.GetSettings().GetTriggers()[trigger.Index].AllRepositories != nil {
+				continue
+			}
+			// Older clients omit repository selection when saving unrelated changes.
+			for _, previous := range previousTriggers {
+				if previous.mode == trigger.Mode {
+					trigger.Repositories = previous.repositories
+				}
+			}
+		}
 		// The legacy form cannot edit these YAML options, so keep their live values.
 		if agent := selectCustomAutomationAgent(live.Nodes); agent != nil {
 			// Older clients omit fleet selection. Preserve the saved fleet in that case.
@@ -765,8 +781,11 @@ func parseCustomAutomationTriggers(
 			return nil, 0, nil, invalidArgument("Only On PR opened can filter by GitHub organization membership.")
 		}
 		repositories := trigger.GetRepositories()
-		if len(repositories) > 0 && mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED {
+		if (len(repositories) > 0 || trigger.AllRepositories != nil) && mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED {
 			return nil, 0, nil, invalidArgument("Only On PR opened can select workspace repositories.")
+		}
+		if trigger.AllRepositories != nil && ((trigger.GetAllRepositories() && len(repositories) > 0) || (!trigger.GetAllRepositories() && len(repositories) == 0)) {
+			return nil, 0, nil, invalidArgument("Choose all workspace repositories or select at least one repository.")
 		}
 		if _, message := automationspec.InvalidPROpenedRepository(repositories); message != "" {
 			return nil, 0, nil, invalidArgument(message)
