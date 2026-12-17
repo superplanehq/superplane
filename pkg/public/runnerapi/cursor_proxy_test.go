@@ -118,7 +118,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		return data
 	}
 	appendMessage := func(token string, body []byte) int { return send(replica, cursor.Bidi, token, body).Code }
-	require.Equal(t, 403, appendMessage(grant, msg(id, "other", 0)))
+	require.Equal(t, http.StatusUnprocessableEntity, appendMessage(grant, msg(id, "other", 0)))
 	wait, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	require.Equal(t, 403, sendWithContext(wait, replica, cursor.Bidi, grant, msg(id, "", 1)).Code)
