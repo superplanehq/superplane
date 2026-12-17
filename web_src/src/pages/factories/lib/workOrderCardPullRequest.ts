@@ -18,6 +18,14 @@ const STATE_VERB: Record<FactoryPullRequestState, string> = {
   closed: "Closed",
 };
 
+function stateVerb(pullRequest: FactoriesFactoryPullRequest): string {
+  const state = pullRequestState(pullRequest.state);
+  if (state === "closed" && pullRequest.provider === "PROVIDER_BITBUCKET") {
+    return "Declined";
+  }
+  return STATE_VERB[state];
+}
+
 export interface WorkOrderCardPullRequest {
   pullRequest: FactoriesFactoryPullRequest;
   extraCount: number;
@@ -41,7 +49,7 @@ export function selectWorkOrderCardPullRequest(
 }
 
 export function workOrderCardPullRequestVisibleLabel(pullRequest: FactoriesFactoryPullRequest, extraCount = 0): string {
-  const verb = STATE_VERB[pullRequestState(pullRequest.state)];
+  const verb = stateVerb(pullRequest);
   const number = pullRequestLabel(pullRequest);
   const extra = extraCount > 0 ? ` +${extraCount}` : "";
   return `${verb} ${number}${extra}`;
@@ -115,7 +123,7 @@ export function visibleWorkOrderCardAttentionReasons(
 }
 
 export function workOrderCardPullRequestAriaLabel(pullRequest: FactoriesFactoryPullRequest, extraCount = 0): string {
-  const verb = STATE_VERB[pullRequestState(pullRequest.state)];
+  const verb = stateVerb(pullRequest);
   const number = pullRequestLabel(pullRequest);
   const extra = extraCount === 1 ? " 1 more pull request." : extraCount > 1 ? ` ${extraCount} more pull requests.` : "";
   return `${verb} pull request ${number}.${extra}`;
