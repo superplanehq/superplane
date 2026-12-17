@@ -73,12 +73,20 @@ export function SidebarUsageRings({
 }) {
   const weekly = windows.filter((window) => window.standardLabel === "Weekly");
   const fiveHour = windows.filter((window) => window.standardLabel === "5-hour");
+  const plan = windows.filter((window) => window.standardLabel === "Plan");
 
   return (
     <span id={descriptionId} className="pointer-events-none absolute inset-0">
       {weekly.length > 0 && <UsageRing radius={16} windows={weekly} label="Weekly" />}{" "}
       {fiveHour.length > 0 && <UsageRing radius={weekly.length > 0 ? 12 : 16} windows={fiveHour} label="5-hour" />}
-      {weekly.length === 0 && fiveHour.length === 0 && <UsageRing radius={16} fallbackStatus={fallbackStatus} />}
+      {weekly.length === 0 && fiveHour.length === 0 && (
+        <UsageRing
+          radius={16}
+          windows={plan}
+          label={plan.length ? "Plan" : undefined}
+          fallbackStatus={fallbackStatus}
+        />
+      )}
     </span>
   );
 }
