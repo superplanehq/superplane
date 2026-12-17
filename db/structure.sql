@@ -33,6 +33,26 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public;
 COMMENT ON EXTENSION "uuid-ossp" IS 'generate universally unique identifiers (UUIDs)';
 
 
+--
+-- Name: snapshot_cursor_usage_funding_member(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.snapshot_cursor_usage_funding_member() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $_$
+BEGIN
+    SELECT (execution.metadata->>'cursorFundingOwnerId')::uuid
+    INTO NEW.funding_member_id
+    FROM public.workflow_node_executions AS execution
+    WHERE execution.id = NEW.node_execution_id
+      AND execution.run_id = NEW.canvas_run_id
+      AND execution.metadata->>'cursorFundingOwnerId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+      AND execution.metadata->>'cursorFundingOwnerId' <> '00000000-0000-0000-0000-000000000000';
+    RETURN NEW;
+END;
+$_$;
+
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -6218,6 +6238,13 @@ CREATE INDEX workspace_templates_repository_index ON public.workspace_templates 
 
 
 --
+-- Name: workspace_usage_events snapshot_cursor_usage_funding_member; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER snapshot_cursor_usage_funding_member BEFORE INSERT ON public.workspace_usage_events FOR EACH ROW WHEN (((new.funding_member_id IS NULL) AND ((new.provider = 'cursor'::text) OR (new.usage_kind = 'compute'::text)))) EXECUTE FUNCTION public.snapshot_cursor_usage_funding_member();
+
+
+--
 -- Name: account_linked_accounts account_linked_accounts_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7985,7 +8012,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217202215	f
+20261217203256	f
 \.
 
 

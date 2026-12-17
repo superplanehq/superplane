@@ -1196,11 +1196,15 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignmentAndCleanup(t *testing.T) {
 		Metadata: datatypes.NewJSONType(map[string]any{models.CursorFundingOwnerKey: r.User.String()}),
 	}
 	require.NoError(t, db.Omit("RootEventID", "EventID").Create(&conflict).Error)
-	// A runner can incur compute usage without reporting model usage.
-	require.NoError(t, models.RecordComputeUsage(db, models.ComputeUsageEventInput{
-		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: conflict.ID, NodeID: conflict.NodeID,
-		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 15,
-	}))
+	// An old worker can write a compute-only event after the backfill without
+	// sending the funding member. The database must still preserve attribution.
+	require.NoError(t, db.Omit("FundingMemberID").Create(&models.WorkspaceUsageEvent{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: &factory.ID, WorkOrderID: &order.ID, WorkOrderExecutionID: &execution.ID,
+		CanvasRunID: runID, NodeExecutionID: conflict.ID, NodeID: conflict.NodeID,
+		Provider: models.UsageProviderRunner, UsageKind: models.UsageKindCompute, FundingSource: models.UsageFundingSourceHosted,
+		Model: "e1-large-amd64", MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 15,
+		IdempotencyKey: uuid.NewString(), OccurredAt: time.Now(),
+	}).Error)
 	require.NoError(t, db.Delete(&conflict).Error)
 	filtered, total, err = billingmodels.ListWorkOrderRunUsage(db, filter, 1, 0)
 	require.NoError(t, err)
