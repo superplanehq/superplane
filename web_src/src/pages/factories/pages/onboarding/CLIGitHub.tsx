@@ -148,7 +148,7 @@ function describeCLIGitHub({
   const waiting =
     provider === "github" &&
     connected &&
-    (requested ? findOrganization(pending, ownerOfRepository(requested)) : pending.length > 0);
+    (requested ? Boolean(findOrganization(pending, ownerOfRepository(requested))) : pending.length > 0);
   const connectLabel = provider === "github" && !data.providerConfigured ? "Create a GitHub App" : `Connect ${label}`;
   const title = waiting ? "Waiting for approval" : requested ? `Connect ${requested}` : "Connect your repository";
   const steps = [
