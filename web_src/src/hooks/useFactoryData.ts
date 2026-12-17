@@ -72,6 +72,7 @@ import {
   applyWorkOrderToListCaches,
   cachedWorkOrderFromLists,
   pageKeysWithUnknownWorkOrderMembership,
+  reconcileWorkOrderPageFetch,
   updateWorkOrderListsAfterArchive,
 } from "./workOrderListCache";
 import { integrationKeys } from "./useIntegrations";
@@ -83,6 +84,7 @@ import {
   useQuery,
   useQueryClient,
   type InfiniteData,
+  type QueryFunctionContext,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -276,26 +278,39 @@ export function useFactoryWorkOrdersPage(
   options?: FactoryWorkOrdersPageOptions,
 ) {
   const pageQuery = workOrdersPageQueryFromOptions(options);
-  const query = useInfiniteQuery({
+  const fetchPage = async (pageParam: WorkOrdersPageCursor | undefined, signal: AbortSignal, limit = pageSize) => {
+    const response = await factoriesListWorkOrders(
+      withOrganizationHeader({
+        organizationId,
+        path: { factoryId },
+        signal,
+        query: {
+          states: [...states],
+          limit,
+          ...(pageQuery.userId ? { userId: pageQuery.userId } : {}),
+          ...(pageQuery.unassigned ? { unassigned: true } : {}),
+          ...(pageQuery.results.length > 0 ? { results: [...pageQuery.results] } : {}),
+          ...(pageQuery.lineId ? { lineId: pageQuery.lineId } : {}),
+          ...(pageParam ? { beforeId: pageParam.beforeId } : {}),
+        },
+      }),
+    );
+    return workOrdersPageFromResponse(response.data);
+  };
+  type PageKey = ReturnType<typeof factoryWorkOrdersPageKey>;
+  type PageContext = QueryFunctionContext<PageKey, WorkOrdersPageCursor | undefined>;
+  const query = useInfiniteQuery<
+    WorkOrdersPage,
+    Error,
+    InfiniteData<WorkOrdersPage>,
+    PageKey,
+    WorkOrdersPageCursor | undefined
+  >({
     queryKey: factoryQueryKeys.workOrdersPage(organizationId, factoryId, states, pageQuery),
-    queryFn: async ({ pageParam }: { pageParam?: WorkOrdersPageCursor }) => {
-      const response = await factoriesListWorkOrders(
-        withOrganizationHeader({
-          organizationId,
-          path: { factoryId },
-          query: {
-            states: [...states],
-            limit: pageSize,
-            ...(pageQuery.userId ? { userId: pageQuery.userId } : {}),
-            ...(pageQuery.unassigned ? { unassigned: true } : {}),
-            ...(pageQuery.results.length > 0 ? { results: [...pageQuery.results] } : {}),
-            ...(pageQuery.lineId ? { lineId: pageQuery.lineId } : {}),
-            ...(pageParam ? { beforeId: pageParam.beforeId } : {}),
-          },
-        }),
-      );
-      return workOrdersPageFromResponse(response.data);
-    },
+    queryFn: ({ pageParam, signal }) => fetchPage(pageParam, signal),
+    persister: (fetch, context, query) =>
+      reconcileWorkOrderPageFetch(() => fetch(context as PageContext), query, context.signal, fetchPage),
+    networkMode: "online", // This persister reconciles responses; it does not provide offline data.
     getNextPageParam: getWorkOrdersNextPageParam,
     initialPageParam: undefined as WorkOrdersPageCursor | undefined,
     enabled:
