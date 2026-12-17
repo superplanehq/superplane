@@ -466,6 +466,17 @@ func TestParseOnlyOrgMembers(t *testing.T) {
 	}
 }
 
+func TestParsePROpenedRepositories(t *testing.T) {
+	for _, list := range []string{"[]", "[app]", "['']", "[acme/app, ACME/App]"} {
+		t.Run(list, func(t *testing.T) {
+			_, err := automationspec.Parse(definitionHeader + "triggers:\n  - uses: pull_request_opened\n    config:\n      repositories: " + list + "\n" + bashStep)
+			if err == nil {
+				t.Fatal("invalid repository selection reached the parsed document")
+			}
+		})
+	}
+}
+
 func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {
 	for _, test := range []struct {
 		name, triggers, path string
