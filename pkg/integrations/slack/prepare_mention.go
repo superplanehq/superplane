@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -99,6 +100,9 @@ func (*PrepareMention) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return err
 	}
+	if err := client.acknowledgeMention(mention.Channel, mention.TS); err != nil && ctx.Logger != nil {
+		ctx.Logger.WithError(err).Info("Slack intake could not acknowledge the mention")
+	}
 	threadTS := mention.ThreadTS
 	if threadTS == "" {
 		threadTS = mention.TS
@@ -152,6 +156,16 @@ func mentionDescription(parent, mention string) string {
 		return parent
 	}
 	return "Original message\n\n" + parent + "\n\nMention\n\n" + mention
+}
+
+func (c *Client) acknowledgeMention(channel, ts string) error {
+	body := map[string]string{"channel": channel, "timestamp": ts, "name": "eyes"}
+	err := c.api(http.MethodPost, "reactions.add", nil, body, nil)
+	var apiError *APIError
+	if errors.As(err, &apiError) && apiError.code == "already_reacted" {
+		return nil
+	}
+	return err
 }
 
 func (c *Client) threadParentText(channel, ts string) (string, error) {
