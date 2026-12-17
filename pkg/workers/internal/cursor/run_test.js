@@ -118,7 +118,17 @@ function agent(options, resumed) {
             await assert.rejects(options.local.fs.delete("/fixture.txt"));
             return;
           }
-          if (scenario === "stream-failed" || scenario === "provider-error") throw new Error(credential);
+          if (scenario === "stream-failed") {
+            for (const text of ["Checking", " the", " repository.\\n", "Reading", " files"]) {
+              yield { type: "assistant", message: {content: [{type: "text", text}]} };
+            }
+            yield {type: "tool_call", call_id: "read", name: "read", status: "running"};
+            for (const text of ["Using ", credential.slice(0, 8), credential.slice(8)]) {
+              yield { type: "assistant", message: {content: [{type: "text", text}]} };
+            }
+            throw new Error(credential);
+          }
+          if (scenario === "provider-error") throw new Error(credential);
           if (scenario !== "no-usage") yield { type: "usage", usage: { inputTokens: 3, outputTokens: 7, reasoningTokens: 2 } };
           if (scenario === "cancel") {
             const keepAlive = setInterval(() => {}, 1000);
@@ -198,14 +208,15 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
         SUPERPLANE_RUNNER_TOKEN_FILE: path.join(root, "tool-token")},
     });
     t.after(() => child.kill("SIGKILL"));
-    let output = "";
-    child.stdout.on("data", (chunk) => { output += chunk; });
-    child.stderr.on("data", (chunk) => { output += chunk; });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
     if (scenario === "cancel") child.once("message", () => child.kill("SIGTERM"));
     const [exit] = await once(child, "close");
     const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
-    assert.doesNotMatch(output + JSON.stringify(result), /fixture-cursor-proxy-token/);
-    return {exit, result};
+    assert.doesNotMatch(stdout + stderr + JSON.stringify(result), /fixture-cursor-proxy-token/);
+    return {exit, result, stdout};
   }
 
   function afterShell(output) {
@@ -252,10 +263,12 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   }
   const shell = spawn("bash", ["-c", "printf -- '-shell' >> fixture.txt"], {cwd: checkout});
   assert.equal((await once(shell, "exit"))[0], 0);
-  assert.deepEqual(await prompt("second", "ok"), {exit: 0, result: {
+  const {exit: secondExit, result: secondResult} = await prompt("second", "ok");
+  assert.equal(secondExit, 0);
+  assert.deepEqual(secondResult, {
     type: "result", model: "native-model", is_error: false, result: "Done [REDACTED]",
     usage: {input_tokens: 6, output_tokens: 10, reasoning_tokens: 4}, usage_partial: true,
-  }});
+  });
   assert.equal(fs.readFileSync(path.join(checkout, "fixture.txt"), "utf8"), "first-shell-second");
 
   assert.deepEqual(afterShell(fabricated), {
@@ -308,6 +321,7 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   assert.equal(failed.result.usage_partial, true);
   reset();
   const interrupted = await prompt("first", "stream-failed");
+  assert.equal(interrupted.stdout, "Checking the repository.\nReading files\nUsing [REDACTED]\n");
   assert.deepEqual(interrupted.result.usage, {input_tokens: 8});
   assert.equal(interrupted.result.usage_partial, true);
 
