@@ -40,7 +40,7 @@ export type WorkOrderSplitRunPopupProps = Omit<WorkOrderSplitRunBodyProps, "foot
   backlogCustomRunsStatus?: { isError: boolean; isFetching: boolean; retry: () => void };
   onClose?: () => void;
   fixed?: boolean;
-  onDispatch?: (model?: string, thinkingLevel?: string) => Promise<void>;
+  onDispatch?: (model?: string, thinkingLevel?: string, cursorVariant?: string) => Promise<void>;
   isDispatching?: boolean;
   canDispatch?: boolean;
   canUpdate?: boolean;

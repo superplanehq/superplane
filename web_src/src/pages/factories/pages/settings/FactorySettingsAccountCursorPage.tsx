@@ -1,14 +1,17 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import type { MeCursorConnection } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { usePermissions } from "@/contexts/usePermissions";
-import { useCursorConnection } from "@/hooks/useCursorConnection";
+import { cursorLoginUrl, useCursorConnection } from "@/hooks/useCursorConnection";
+import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
 import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { SUPPORT_SESSION_READ_ONLY_MESSAGE } from "@/lib/supportSession";
 
+import { ClaudeSubscriptionAccessNotice } from "../../subscriptions/ClaudeSubscriptionAccessNotice";
 import { CursorSignInDialog } from "./CursorSignInDialog";
+import { CursorUsageCard } from "./CursorUsageCard";
 import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettingsCard";
 import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
 
@@ -19,47 +22,77 @@ const statusLabels = new Map([
   ["reconnect_required", "Reconnect required"],
 ]);
 
-function cursorLoginUrl(value: string | undefined) {
-  if (!value || !URL.canParse(value)) return undefined;
-  const url = new URL(value);
-  return url.protocol === "https:" && !url.username && !url.password ? value : undefined;
+export function CursorAccountRoute() {
+  const { organizationId } = useFactorySettingsLayout();
+  const access = useCursorSubscriptionAccess(organizationId);
+  if (access.message) {
+    return (
+      <FactorySettingsPageFrame title="Grok Build">
+        <ClaudeSubscriptionAccessNotice {...access} />
+      </FactorySettingsPageFrame>
+    );
+  }
+  return <FactorySettingsAccountCursorPage enabled={access.enabled === true} />;
 }
 
-export function FactorySettingsAccountCursorPage() {
+export function FactorySettingsAccountCursorPage({ enabled = true }: { enabled?: boolean } = {}) {
   const { organizationId } = useFactorySettingsLayout();
   const { currentUserId, isLoading } = usePermissions();
   const supportSession = useIsSupportSession();
 
   return (
-    <FactorySettingsPageFrame title="Cursor">
-      <FactorySettingsCard
-        title="Your Cursor connection"
-        description="Manage your personal Cursor connection for this organization’s workspaces."
-      >
-        {supportSession ? (
+    <FactorySettingsPageFrame title="Grok Build">
+      {!supportSession && currentUserId && organizationId ? (
+        <CursorSettings
+          key={`${organizationId}:${currentUserId}`}
+          organizationId={organizationId}
+          memberId={currentUserId}
+          enabled={enabled}
+        />
+      ) : (
+        <CursorConnectionCard>
           <p role="status" className="text-sm text-muted-foreground">
-            {SUPPORT_SESSION_READ_ONLY_MESSAGE}
+            {supportSession
+              ? SUPPORT_SESSION_READ_ONLY_MESSAGE
+              : isLoading
+                ? "Loading Grok Build connection…"
+                : "Sign in as an organization member to manage your Grok Build connection."}
           </p>
-        ) : currentUserId && organizationId ? (
-          <CursorConnection
-            key={`${organizationId}:${currentUserId}`}
-            organizationId={organizationId}
-            memberId={currentUserId}
-          />
-        ) : (
-          <p role="status" className="text-sm text-muted-foreground">
-            {isLoading
-              ? "Loading Cursor connection…"
-              : "Sign in as an organization member to manage your Cursor connection."}
-          </p>
-        )}
-      </FactorySettingsCard>
+        </CursorConnectionCard>
+      )}
     </FactorySettingsPageFrame>
   );
 }
 
-function CursorConnection({ organizationId, memberId }: { organizationId: string; memberId: string }) {
-  const { query, change } = useCursorConnection(organizationId, memberId);
+function CursorConnectionCard({ children }: { children: ReactNode }) {
+  return (
+    <FactorySettingsCard
+      title="Your Grok Build connection"
+      description="Manage your personal Grok Build connection for this organization’s workspaces."
+    >
+      <div className="space-y-2">{children}</div>
+    </FactorySettingsCard>
+  );
+}
+
+function canStartSignIn(enabled: boolean, query: ReturnType<typeof useCursorConnection>["query"]) {
+  return enabled && query.data?.available === true && !query.isError;
+}
+
+function showConnectionUsage(connection?: MeCursorConnection): connection is MeCursorConnection {
+  return connection?.status === "ready" || connection?.status === "reconnect_required";
+}
+
+function CursorSettings({
+  organizationId,
+  memberId,
+  enabled,
+}: {
+  organizationId: string;
+  memberId: string;
+  enabled: boolean;
+}) {
+  const { query, change, refresh } = useCursorConnection(organizationId, memberId);
   const [viewedAttempt, setViewedAttempt] = useState<string | null>(null);
   const connection = query.data;
   const pending = connection?.status === "pending";
@@ -70,61 +103,113 @@ function CursorConnection({ organizationId, memberId }: { organizationId: string
   const start = () => {
     change.mutate("start", {
       onSuccess: (started) => {
-        if (started.status !== "pending") return;
-        setViewedAttempt(started.attemptExpiresAt ?? "");
-        const loginUrl = cursorLoginUrl(started.loginUrl);
-        if (loginUrl) window.open(loginUrl, "_blank", "noopener,noreferrer");
+        if (started.status === "pending") setViewedAttempt(started.attemptExpiresAt ?? "");
       },
     });
   };
 
   return (
-    <div className="space-y-2">
-      {query.isPending ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          Loading Cursor connection…
-        </p>
+    <>
+      <CursorConnectionCard>
+        {query.isPending ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading Grok Build connection…
+          </p>
+        ) : null}
+        {connection ? (
+          <CursorConnectionRow
+            connection={connection}
+            refresh={refresh}
+            busyAction={change.isPending ? change.variables : undefined}
+            canStart={canStartSignIn(enabled, query)}
+            onStart={start}
+            onView={() => setViewedAttempt(attempt)}
+            onDisconnect={() => {
+              refresh.reset();
+              change.mutate("disconnect");
+            }}
+          />
+        ) : null}
+        {pending ? (
+          <CursorSignInDialog
+            open={showSignIn}
+            available={enabled && connection.available === true}
+            loginUrl={cursorLoginUrl(connection.loginUrl)}
+            canceling={change.isPending}
+            error={error}
+            onClose={() => setViewedAttempt(null)}
+            onCancel={() => change.mutate("cancel", { onSuccess: () => setViewedAttempt(null) })}
+          />
+        ) : null}
+        <CursorConnectionErrors query={query} error={showSignIn ? undefined : error} />
+      </CursorConnectionCard>
+      {showConnectionUsage(connection) ? (
+        <CursorUsageCard organizationId={organizationId} memberId={memberId} connection={connection} />
       ) : null}
-      {connection ? (
-        <CursorConnectionRow
-          connection={connection}
-          busyAction={change.isPending ? change.variables : undefined}
-          canStart={connection.available === true && !query.isError}
-          onStart={start}
-          onView={() => setViewedAttempt(attempt)}
-          onDisconnect={() => change.mutate("disconnect")}
-        />
-      ) : null}
-      {pending ? (
-        <CursorSignInDialog
-          open={showSignIn}
-          loginUrl={cursorLoginUrl(connection?.loginUrl)}
-          canceling={change.isPending}
-          error={error}
-          onClose={() => setViewedAttempt(null)}
-          onCancel={() => change.mutate("cancel", { onSuccess: () => setViewedAttempt(null) })}
-        />
-      ) : null}
+    </>
+  );
+}
+
+function CursorConnectionErrors({
+  query,
+  error,
+}: {
+  query: ReturnType<typeof useCursorConnection>["query"];
+  error?: string;
+}) {
+  return (
+    <>
       {query.isError ? (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert" className="text-sm text-destructive">
-            SuperPlane could not load the Cursor connection.
+            SuperPlane could not load the Grok Build connection.
           </p>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
             Try again
           </Button>
         </div>
       ) : null}
-      {error && !showSignIn ? (
+      {error ? (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       ) : null}
-    </div>
+    </>
+  );
+}
+
+type ModelRefresh = ReturnType<typeof useCursorConnection>["refresh"];
+
+function CursorRefreshStatus({ refresh }: { refresh: ModelRefresh }) {
+  if (refresh.isError) {
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        SuperPlane could not refresh Grok Build models. Try again later.
+      </p>
+    );
+  }
+  if (!refresh.data) return null;
+  const { status, retryAt } = refresh.data;
+  if (status === "refreshed")
+    return (
+      <p role="status" className="text-sm">
+        Grok Build models updated.
+      </p>
+    );
+  const retry = retryAt ? new Date(retryAt).toLocaleString() : undefined;
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      {status === "refreshing"
+        ? "A refresh is in progress. Check the model list again shortly."
+        : retry
+          ? `Try again after ${retry}.`
+          : "Please try again later."}
+    </p>
   );
 }
 
 function CursorConnectionRow({
+  refresh,
   connection,
   busyAction,
   canStart,
@@ -133,6 +218,7 @@ function CursorConnectionRow({
   onDisconnect,
 }: {
   connection: MeCursorConnection;
+  refresh: ModelRefresh;
   busyAction?: ReturnType<typeof useCursorConnection>["change"]["variables"];
   canStart: boolean;
   onStart: () => void;
@@ -148,8 +234,12 @@ function CursorConnectionRow({
         <p role="status" className="text-[13px] font-medium">
           {statusLabels.get(status) ?? "Status unavailable"}
         </p>
-        {connection.available !== true ? (
-          <p className="mt-0.5 text-xs text-muted-foreground">New Cursor sign-ins are unavailable.</p>
+        {status === "ready" ? <CursorRefreshStatus refresh={refresh} /> : null}
+        {reconnect ? (
+          <p className="mt-0.5 text-xs text-muted-foreground">Reconnect Grok Build before you start another task.</p>
+        ) : null}
+        {!canStart ? (
+          <p className="mt-0.5 text-xs text-muted-foreground">New Grok Build sign-ins are unavailable.</p>
         ) : null}
       </div>
       <div className="flex flex-wrap gap-2">
@@ -166,7 +256,18 @@ function CursorConnectionRow({
             loading={busyAction === "start"}
             onClick={onStart}
           >
-            {reconnect ? "Reconnect Cursor" : "Connect Cursor"}
+            {reconnect ? "Reconnect Grok Build" : "Connect Grok Build"}
+          </LoadingButton>
+        ) : null}
+        {status === "ready" && canStart ? (
+          <LoadingButton
+            variant="outline"
+            size="sm"
+            disabled={Boolean(busyAction)}
+            loading={refresh.isPending}
+            onClick={() => refresh.mutate()}
+          >
+            Refresh models
           </LoadingButton>
         ) : null}
         {status === "ready" || reconnect ? (
@@ -177,7 +278,7 @@ function CursorConnectionRow({
             loading={busyAction === "disconnect"}
             onClick={onDisconnect}
           >
-            Disconnect Cursor
+            Disconnect Grok Build
           </LoadingButton>
         ) : null}
       </div>

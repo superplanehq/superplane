@@ -20,6 +20,7 @@ import {
   type OrgUserDisplay,
   type OrgUserDisplayLookup,
 } from "@/lib/orgUserDisplay";
+import { workspaceMCPClientDisplayName } from "@/lib/workspaceMCPClientConfig";
 
 import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../../lib/customAutomation";
 import { extractArtifactUrl, toArtifactDataRecord } from "../../lib/workOrderArtifact";
@@ -203,7 +204,7 @@ function splitRunSourceWithoutRun(order: FactoriesWorkOrder, resolveUser?: OrgUs
   if (mcpName) {
     return {
       kind: "mcp",
-      name: mcpName,
+      name: workspaceMCPClientDisplayName(mcpName),
       ...mcpSourceIcon(mcpName),
     };
   }
@@ -229,8 +230,8 @@ function sourceForOrigin(order: FactoriesWorkOrder, href: string): SplitRunSourc
 
 function mcpSourceIcon(name: string): { iconSrc: string; iconAlt: string } {
   const normalized = name.trim().toLowerCase();
-  if (matchesClientName(normalized, "cursor")) {
-    return { iconSrc: cursorIcon, iconAlt: "Cursor" };
+  if (matchesClientName(normalized, "cursor") || matchesClientName(normalized, "grok build")) {
+    return { iconSrc: cursorIcon, iconAlt: "Grok Build" };
   }
   if (matchesClientName(normalized, "claude")) {
     return { iconSrc: claudeIcon, iconAlt: "Claude" };
