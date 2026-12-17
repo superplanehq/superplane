@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	"google.golang.org/grpc/codes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -54,10 +55,9 @@ func NextIntegrationSetupStep(
 		return nil, grpcerrors.Internal(err, "failed to find integration")
 	}
 
-	if expectedRevision == "" {
-		return nil, grpcerrors.InvalidArgument(nil, "a setup step revision is required. Reload and try again.")
-	}
-	if snapshot.SetupStepRevision() != expectedRevision {
+	// Older clients omit the revision. The transaction still checks their server snapshot.
+	revision := snapshot.SetupStepRevision()
+	if revision == "" || (expectedRevision != "" && revision != expectedRevision) {
 		return nil, setupStepChanged()
 	}
 
@@ -101,11 +101,11 @@ func NextIntegrationSetupStep(
 }
 
 func setupStepChanged() error {
-	return grpcerrors.FailedPrecondition(nil, "the integration setup step changed. Reload and try again.")
+	return grpcerrors.FailedPreconditionWithReason("The integration setup step changed. Reload and try again.", "SETUP_STEP_CHANGED")
 }
 
 func setupSubmitError(err error) error {
-	if _, _, ok := grpcerrors.HandlerStatus(err); ok || isGitHubEnterpriseClientError(err) {
+	if _, _, ok := grpcerrors.HandlerStatus(err); ok || grpcerrors.Code(err) == codes.FailedPrecondition || isGitHubEnterpriseClientError(err) {
 		return err
 	}
 	logrus.WithError(err).Error("failed to submit integration setup step")

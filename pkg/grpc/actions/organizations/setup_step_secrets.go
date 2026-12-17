@@ -4,12 +4,13 @@ import (
 	"fmt"
 
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 )
 
 // Setup submissions can create secrets and read them back during validation.
 // Updates and deletes belong to secret edits and step reverts.
 type setupStepSecrets struct {
-	reader  core.IntegrationSecretStorageReader
+	reader  *contexts.IntegrationSecretStorage
 	creates []core.IntegrationSecretDefinition
 }
 
@@ -26,7 +27,16 @@ func (s *setupStepSecrets) Create(def core.IntegrationSecretDefinition) error {
 	if def.Name == "" {
 		return fmt.Errorf("secret name is required")
 	}
-	if _, err := s.Get(def.Name); err == nil {
+	for _, staged := range s.creates {
+		if staged.Name == def.Name {
+			return fmt.Errorf("secret %s already exists", def.Name)
+		}
+	}
+	exists, err := s.reader.Exists(def.Name)
+	if err != nil {
+		return err
+	}
+	if exists {
 		return fmt.Errorf("secret %s already exists", def.Name)
 	}
 	s.creates = append(s.creates, def)

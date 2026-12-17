@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Registry, orgID string, integrationID string, capabilities []*pb.Integration_CapabilityState) (*pb.UpdateIntegrationCapabilitiesResponse, error) {
@@ -31,28 +32,26 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 		return nil, grpcerrors.InvalidArgument(nil, "invalid integration ID")
 	}
 
-	integration, err := models.FindIntegration(org, id)
-	if err != nil {
+	var integration *models.Integration
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), org, id)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, grpcerrors.NotFound(err, "integration not found")
+			return grpcerrors.NotFound(err, "integration not found")
 		}
-
-		log.WithError(err).Error("failed to find integration")
-		return nil, grpcerrors.Internal(err, "failed to find integration")
-	}
-
-	changes := findChanges(integration.Capabilities, capabilities)
-	if len(changes) == 0 {
-		return nil, grpcerrors.InvalidArgument(nil, "no changes")
-	}
-
-	err = database.Conn().Transaction(func(tx *gorm.DB) error {
+		if err != nil {
+			return err
+		}
+		integration = current
+		changes := findChanges(integration.Capabilities, capabilities)
+		if len(changes) == 0 {
+			return grpcerrors.InvalidArgument(nil, "no changes")
+		}
 
 		//
 		// Handle the capability updates being requested.
 		// Database updates or integration implementation calls are needed.
 		//
-		err := handleCapabilityUpdates(tx, registry, integration, changes)
+		err = handleCapabilityUpdates(tx, registry, integration, changes)
 		if err != nil {
 			return err
 		}
@@ -67,6 +66,9 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 	})
 
 	if err != nil {
+		if _, _, ok := grpcerrors.HandlerStatus(err); ok {
+			return nil, err
+		}
 		log.WithError(err).Error("failed to update integration capabilities")
 		return nil, grpcerrors.Internal(err, "failed to update integration capabilities")
 	}

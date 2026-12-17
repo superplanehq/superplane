@@ -52,6 +52,14 @@ function workspaceUsesCatalogRepository(factory: RepositoryWorkspace | null | un
   return hasCatalogRepositoryId(onboarding?.appRepositoryId) || hasCatalogRepositoryId(onboarding?.backlogRepositoryId);
 }
 
+function canGrantRepositoryAccess(
+  bitbucket: boolean,
+  isPublicGitHub: boolean,
+  integration: ReturnType<typeof useIntegration>["data"],
+) {
+  return bitbucket || (isPublicGitHub && integration?.spec?.configuration?.privateApp !== true);
+}
+
 function catalogRepositoryNames(repositories: CatalogRepository[] | undefined): string[] {
   return (repositories ?? []).map((repository) => repository.fullName ?? "");
 }
@@ -64,11 +72,6 @@ function sortedRepositoryNames(names: string[]): string[] {
   return names
     .filter((repository): repository is string => Boolean(repository))
     .sort((left, right) => left.localeCompare(right));
-}
-
-function repositoryListUnavailable(usesCatalog: boolean, catalogFlag: boolean, resourceFlag: boolean, count: number) {
-  const pending = usesCatalog ? catalogFlag : resourceFlag;
-  return pending && count === 0;
 }
 
 /** Repositories the workspace can choose, the same list as workspace repository settings. */
@@ -92,22 +95,8 @@ export function useWorkspaceRepositoryChoices(organizationId: string, factory: R
       : integrationRepositoryNames(resources.data);
     return sortedRepositoryNames(names);
   }, [catalogRepositories, integrationUnresolved, resources.data, usesCatalogRepository]);
-  const isLoading = integrationUnresolved
-    ? integration.isPending
-    : repositoryListUnavailable(
-        usesCatalogRepository,
-        githubOnboarding.isPending,
-        resources.isLoading,
-        repositories.length,
-      );
-  const isError = integrationUnresolved
-    ? !integration.isPending
-    : repositoryListUnavailable(
-        usesCatalogRepository,
-        githubOnboarding.isError,
-        resources.isError,
-        repositories.length,
-      );
+  const repositoryQuery = integrationUnresolved ? integration : usesCatalogRepository ? githubOnboarding : resources;
+  const { isLoading, isError } = repositoryListStatus(integrationUnresolved, repositoryQuery, repositories.length);
 
   return {
     host,
@@ -118,5 +107,17 @@ export function useWorkspaceRepositoryChoices(organizationId: string, factory: R
     isError,
     catalogRepositories,
     usesCatalogRepository,
+    canGrantAccess: canGrantRepositoryAccess(bitbucket, isPublicGitHub, integration.data),
+    retryRepositories: () => void repositoryQuery.refetch(),
   };
+}
+
+function repositoryListStatus(
+  integrationUnresolved: boolean,
+  query: { isPending: boolean; isError: boolean; isFetching: boolean },
+  count: number,
+) {
+  if (count > 0) return { isLoading: false, isError: false };
+  const isError = integrationUnresolved ? !query.isPending : query.isError;
+  return { isLoading: query.isPending || (isError && query.isFetching), isError };
 }

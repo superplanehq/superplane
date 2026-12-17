@@ -90,7 +90,7 @@ func Test__NextIntegrationSetupStep(t *testing.T) {
 		require.NotNil(t, resp.Integration)
 
 		orgID, id := r.Organization.ID.String(), resp.Integration.Metadata.Id
-		afterOne, err := NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, resp.Integration.Status.SetupState.Revision, nil, nil)
+		afterOne, err := NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, "", nil, nil)
 		require.NoError(t, err)
 		require.NotNil(t, afterOne.Integration)
 		require.NotNil(t, afterOne.Integration.Status.SetupState)
@@ -104,10 +104,9 @@ func Test__NextIntegrationSetupStep(t *testing.T) {
 		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, submittedRevision, nil, nil)
 		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err), "retry must not confirm the Done step")
 		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, "", nil, nil)
-		require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err), "the revision cannot be omitted")
-
-		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, afterTwo.Integration.Status.SetupState.Revision, nil, nil)
-		require.NoError(t, err)
+		require.NoError(t, err, "older clients can confirm the Done step without a revision")
+		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, "", nil, nil)
+		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err), "there is no step left to submit")
 		stored, err := models.FindIntegration(r.Organization.ID, uuid.MustParse(id))
 		require.NoError(t, err)
 		assert.Nil(t, stored.SetupState)

@@ -169,6 +169,7 @@ describe("cross-repo context picker", () => {
     async (repositoryId) => {
       const user = userEvent.setup();
       const previousFetch = client.getConfig().fetch;
+      let recoverLookup = false;
       let failLookup!: () => void;
       const lookup = new Promise<Response>((resolve) => {
         failLookup = () => resolve(Response.json({ message: "Integration lookup failed" }, { status: 500 }));
@@ -176,7 +177,11 @@ describe("cross-repo context picker", () => {
       client.setConfig({
         fetch: (input, init) => {
           const request = new Request(input, init);
-          if (request.url.endsWith(`/integrations/${GITHUB_CONNECTION_ID}`) && request.method === "GET") {
+          if (
+            !recoverLookup &&
+            request.url.endsWith(`/integrations/${GITHUB_CONNECTION_ID}`) &&
+            request.method === "GET"
+          ) {
             return lookup;
           }
           return globalThis.fetch(request);
@@ -208,9 +213,14 @@ describe("cross-repo context picker", () => {
 
         failLookup();
         expect(await picker.findByText(AGENT_RESOURCES_COPY.crossRepoLoadError)).toBeInTheDocument();
-        expect(picker.getByRole("button", { name: AGENT_RESOURCES_COPY.crossRepoGrantGitHub })).toBeEnabled();
+        expect(
+          picker.queryByRole("button", { name: AGENT_RESOURCES_COPY.crossRepoGrantGitHub }),
+        ).not.toBeInTheDocument();
         expect(picker.queryByRole("option")).not.toBeInTheDocument();
         expect(picker.queryByText("No repositories available.")).not.toBeInTheDocument();
+        recoverLookup = true;
+        await user.click(picker.getByRole("button", { name: "Retry repository list" }));
+        expect(await picker.findByRole("textbox", { name: "Search repositories" })).toBeInTheDocument();
       } finally {
         client.setConfig({ fetch: previousFetch });
       }
