@@ -864,3 +864,59 @@ func TestEnqueueStaleVCSProviderRepositorySyncsQueuesOldestFirst(t *testing.T) {
 func int64Pointer(value int64) *int64 {
 	return &value
 }
+
+func TestListSetupRepositoryNamesPagesSearchesAndDeduplicates(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.Conn()
+
+	require.NoError(t, UpsertVCSProviderInstallation(db, &VCSProviderInstallation{Provider: ProviderGitHub, InstallationID: 101, AccountLogin: "acme"}))
+	require.NoError(t, ReplaceVCSProviderRepositories(db, ProviderGitHub, 101, []VCSProviderRepository{
+		{RepositoryID: 201, FullName: "acme/Alpha"},
+		{RepositoryID: 202, FullName: "acme/beta"},
+		{RepositoryID: 203, FullName: "acme/Gamma_1"},
+		{RepositoryID: 204, FullName: "acme/gammaX1"},
+		{RepositoryID: 205, FullName: "acme/hidden"},
+	}))
+	for _, id := range []int64{201, 202, 203, 204} {
+		require.NoError(t, ReplaceVCSProviderRepositoryCollaborators(db, ProviderGitHub, id, []VCSProviderRepositoryCollaborator{
+			{RepositoryID: id, ProviderUserID: 42, ProviderLogin: "octocat"},
+		}))
+	}
+	organization, err := CreateOrganization("Setup repositories "+uuid.NewString(), "")
+	require.NoError(t, err)
+	integration, err := FindOrCreateVCSProviderBinding(db, organization.ID, ProviderGitHub, 101, "acme")
+	require.NoError(t, err)
+	require.NoError(t, GrantVCSProviderBindingRepository(db, integration.ID, ProviderGitHub, 202))
+	require.NoError(t, GrantVCSProviderBindingRepository(db, integration.ID, ProviderGitHub, 203))
+
+	query := SetupRepositoryQuery{
+		OrganizationID: organization.ID, Provider: ProviderGitHub,
+		Catalog: SetupRepositoryCatalogAccessible, ProviderUserID: 42, Limit: 3,
+	}
+	first, cursor, err := ListSetupRepositoryNames(db, query)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/Alpha", "acme/beta", "acme/Gamma_1"}, first)
+	assert.Equal(t, "acme/gamma_1", cursor)
+
+	query.Cursor = cursor
+	second, cursor, err := ListSetupRepositoryNames(db, query)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/gammaX1"}, second)
+	assert.Empty(t, cursor)
+
+	query.Cursor, query.Search = "", "GAMMA_"
+	matches, cursor, err := ListSetupRepositoryNames(db, query)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/Gamma_1"}, matches)
+	assert.Empty(t, cursor)
+
+	query.Search = "missing"
+	matches, _, err = ListSetupRepositoryNames(db, query)
+	require.NoError(t, err)
+	assert.Empty(t, matches)
+
+	query.Search, query.Catalog = "", SetupRepositoryCatalogNone
+	granted, _, err := ListSetupRepositoryNames(db, query)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/beta", "acme/Gamma_1"}, granted)
+}

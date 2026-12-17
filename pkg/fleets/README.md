@@ -36,6 +36,17 @@ only within the selected scope. Automatic synchronization failures are logged
 and do not prevent Fleet Manager from starting. An explicit `sync-fleets`
 command still returns a failure status when synchronization fails.
 
+### Cursor subscription tasks
+
+Use an ephemeral installation runner with the approved runner version and
+`@cursor/sdk` 1.5.3. Run `check-cursor-sdk` in the image before you add
+`cursor_subscription_proxy_v1` to the fleet. The runner must also advertise
+task receipt and token rotation. Keep other fleets disabled for Cursor.
+
+The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
+It uses the existing encryption and JWT secrets. Do not put a member key on
+a runner. Allow streaming responses on `/runner/v1/cursor-subscription`.
+
 ## Download Fleet Manager
 
 Select a `fleet-manager/vX.Y.Z` release and download the archive for your
@@ -51,6 +62,29 @@ operating system and processor. [GitHub Releases](https://github.com/superplaneh
 Use `checksums.txt` from the same release to verify the archive. Extract it to
 get the `fleet-manager` executable. If you use the Docker provider directly on
 macOS, Fleet Manager needs a working local Docker CLI and daemon.
+
+## Install the Linux systemd service
+
+Extract the Linux archive for the manager host. From that directory, install
+the bundled binary and start Fleet Manager with your prepared configuration.
+The unit requires systemd 247 or later.
+
+```bash
+sudo ./install.sh --config /path/to/fleet-manager.yaml
+sudo systemctl status fleet-manager --no-pager
+```
+
+On first install, enter the API token at the hidden prompt. For an unattended
+install, add `--token-file /path/to/token`. The file must contain one token
+on one line. Add `--docker` for access to the local Docker socket.
+Before you use `--docker`, install the Docker CLI, start the Docker daemon,
+and make sure the `docker` group can access the socket.
+
+To upgrade, extract the new Linux archive and run `sudo ./install.sh` from
+that directory. The installer keeps the configuration in
+`/etc/superplane/fleet-manager.yaml` and the credentials in
+`/etc/superplane/fleet-manager.env`. Supply `--config` or `--token-file`
+to replace the corresponding input. The installer restarts the service.
 
 ## Configure Fleet Manager
 

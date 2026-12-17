@@ -21,6 +21,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { settingsCardClassName } from "./settingsPageStyles";
 
 const SUBSCRIPTION_LIVE_REASON = "ORGANIZATION_SUBSCRIPTION_LIVE";
+const ORGANIZATION_NAME_MAX_LENGTH = 255;
 
 interface DeleteError {
   message: string;
@@ -53,21 +54,12 @@ export function General({ organization }: GeneralProps) {
   const deleteOrganizationMutation = useDeleteOrganization(organizationId || "");
   const canUpdateOrg = canAct("org", "update");
   const canDeleteOrg = canAct("org", "delete");
+  const trimmedName = name.trim();
+  // Match the API's Unicode code point count.
+  const isNameTooLong = [...trimmedName].length > ORGANIZATION_NAME_MAX_LENGTH;
+  const canSave = canUpdateOrg && !isNameTooLong;
 
-  const handleSave = async () => {
-    if (!canUpdateOrg) return;
-    if (!organizationId) {
-      console.error("Organization ID is missing");
-      return;
-    }
-
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setSaveMessage(null);
-      setNameError("Name is required.");
-      return;
-    }
-
+  const saveSettings = async (organizationId: string) => {
     const trimmedSlug = slug.trim();
     const currentSlug = organization.metadata?.slug || "";
     const slugChanged = trimmedSlug !== currentSlug;
@@ -100,12 +92,25 @@ export function General({ organization }: GeneralProps) {
         navigate(`${newPath}${location.search}`, { replace: true });
       }
     } catch (err) {
-      if (slugChanged) {
+      const fallback = "Failed to update organization";
+      const slugOnly = slugChanged && trimmedName === (organization.metadata?.name || "");
+      if (slugOnly) {
         setSlugError(getApiErrorMessage(err, "Failed to update organization slug"));
       }
-      setSaveMessage("Failed to update organization");
+      setSaveMessage(slugOnly ? fallback : getApiErrorMessage(err, fallback));
       setTimeout(() => setSaveMessage(null), 3000);
     }
+  };
+
+  const handleSave = () => {
+    if (!canSave || !organizationId) return;
+    if (!trimmedName) {
+      setSaveMessage(null);
+      setNameError("Name is required.");
+      return;
+    }
+
+    void saveSettings(organizationId);
   };
 
   const handleDelete = async () => {
@@ -156,7 +161,7 @@ export function General({ organization }: GeneralProps) {
   return (
     <div className="space-y-6 pt-6 text-left">
       <Fieldset className={cn("space-y-6", settingsCardClassName)}>
-        <Field className="space-y-4">
+        <Field className="space-y-2">
           <Label
             htmlFor="organization-name-input"
             className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2"
@@ -173,12 +178,25 @@ export function General({ organization }: GeneralProps) {
             }}
             className="max-w-sm"
             disabled={!canUpdateOrg}
-            aria-invalid={!!nameError}
-            aria-describedby={nameError ? "organization-name-error" : undefined}
+            aria-invalid={!!nameError || isNameTooLong}
+            aria-describedby={nameError ? "organization-name-error" : "organization-name-limit"}
           />
-          {nameError && (
+          {nameError ? (
             <p id="organization-name-error" role="alert" className="text-sm text-red-600 dark:text-red-400">
               {nameError}
+            </p>
+          ) : (
+            <p
+              id="organization-name-limit"
+              aria-live="polite"
+              className={cn(
+                "text-sm",
+                isNameTooLong ? "text-red-600 dark:text-red-400" : "text-gray-500 dark:text-gray-400",
+              )}
+            >
+              {isNameTooLong
+                ? `Name must be ${ORGANIZATION_NAME_MAX_LENGTH} characters or fewer.`
+                : `Maximum ${ORGANIZATION_NAME_MAX_LENGTH} characters.`}
             </p>
           )}
         </Field>
@@ -216,7 +234,7 @@ export function General({ organization }: GeneralProps) {
               <LoadingButton
                 type="button"
                 onClick={handleSave}
-                disabled={!canUpdateOrg}
+                disabled={!canSave}
                 loading={updateOrganizationMutation.isPending}
                 loadingText="Saving..."
                 className="max-w-48"

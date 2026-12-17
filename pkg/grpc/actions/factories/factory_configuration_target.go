@@ -103,6 +103,9 @@ func loadFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	if err != nil {
 		return nil, err
 	}
+	if factory.IsAwaitingFirstApply() {
+		return loadFirstApplyConfigurationTarget(tx, factory, lines, lineRef)
+	}
 	lineID, err := resolveConfigurationLineID(factory, lines, lineRef)
 	if err != nil {
 		return nil, err
@@ -172,6 +175,12 @@ func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, li
 	lines, err := factory.ListLines(tx.Clauses(clause.Locking{Strength: "UPDATE"}))
 	if err != nil {
 		return nil, err
+	}
+	if factory.IsAwaitingFirstApply() {
+		if _, err := factory.ListContextRepos(tx.Clauses(clause.Locking{Strength: "UPDATE"})); err != nil {
+			return nil, err
+		}
+		return loadFirstApplyConfigurationTarget(tx, factory, lines, lineRef)
 	}
 	lineID, err := resolveConfigurationLineID(factory, lines, lineRef)
 	if err != nil {
