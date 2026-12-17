@@ -42,6 +42,7 @@ export const FIRST_RUN_COPY = {
     organizationLabel: "GitHub organization",
     organizationPlaceholder: "acme",
     organizationContinue: "Create GitHub App",
+    ownerStepLoadError: "Could not load the GitHub Enterprise setup step.",
     opening: "Opening GitHub…",
     finishHeadline: "Finish setting up the GitHub App",
     finishBody:
