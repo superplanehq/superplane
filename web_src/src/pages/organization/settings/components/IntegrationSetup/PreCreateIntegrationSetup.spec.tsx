@@ -2,6 +2,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { Toaster } from "sonner";
 import type * as SdkGen from "@/api-client/sdk.gen";
 import type { OrganizationsIntegration } from "@/api-client";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
@@ -32,16 +33,15 @@ vi.mock("@/api-client/sdk.gen", () => {
   };
 });
 
-function renderIntegrationSetup(search = "") {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  });
-
+function renderIntegrationSetup(
+  search = "",
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  }),
+) {
   const view = render(
     <QueryClientProvider client={queryClient}>
+      <Toaster />
       <MemoryRouter initialEntries={[`/org-123/settings/integrations/setup/github${search}`]}>
         <Link to="?integrationId=other">Switch integration</Link>
         <Routes>
@@ -411,9 +411,13 @@ describe("PreCreateIntegrationSetup", () => {
     const { queryClient } = renderIntegrationSetup("?integrationId=connection");
 
     await user.click(await screen.findByRole("button", { name: "Finish" }));
-    expect(await screen.findByRole("button", { name: "Finish" })).toBeEnabled();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(resumeKey)).toMatchObject({
+        status: "success",
+        data: refreshed.data.integration,
+      }),
+    );
     expect(screen.getByRole("heading", { name: "Original step" })).toBeVisible();
-    expect(queryClient.getQueryState(resumeKey)).toMatchObject({ status: "success", data: refreshed.data.integration });
   });
 
   it("releases setup controls when a recovery request fails offline", async () => {
@@ -457,5 +461,90 @@ describe("PreCreateIntegrationSetup", () => {
         expect.objectContaining({ body: expect.objectContaining({ expectedStepRevision: "fresh" }) }),
       ),
     );
+  });
+
+  it("releases setup controls if the replacement describe pauses before retrying", async () => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } });
+    let failReplacement!: (error: Error) => void;
+    organizationsDescribeIntegration
+      .mockResolvedValueOnce(describeDoneStep("stale", "Original step"))
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockReturnValueOnce(new Promise((_, reject) => (failReplacement = reject)));
+    organizationsNextIntegrationSetupStep.mockRejectedValueOnce({
+      details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }],
+    });
+    const { unmount } = renderIntegrationSetup("?integrationId=connection", queryClient);
+
+    try {
+      await user.click(await screen.findByRole("button", { name: "Finish" }));
+      await waitFor(() => expect(organizationsDescribeIntegration).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        void queryClient.invalidateQueries({ queryKey: resumeKey, exact: true });
+      });
+      await waitFor(() => expect(organizationsDescribeIntegration).toHaveBeenCalledTimes(3));
+      onlineManager.setOnline(false);
+      await act(async () => failReplacement(new Error("Network unavailable")));
+
+      await waitFor(() => expect(queryClient.getQueryState(resumeKey)?.fetchStatus).toBe("paused"));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled());
+      expect(screen.getByRole("button", { name: "Finish" })).toBeEnabled();
+    } finally {
+      unmount();
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it.each(["canceled", "empty"])("offers a retry and keeps cached details when recovery is %s", async (failure) => {
+    const user = userEvent.setup();
+    const original = describeDoneStep("stale", "Original step");
+    organizationsDescribeIntegration
+      .mockResolvedValueOnce(original)
+      .mockReturnValueOnce(failure === "empty" ? Promise.resolve({ data: {} }) : new Promise(() => {}))
+      .mockResolvedValue(describeDoneStep("fresh", "Refreshed step"));
+    organizationsNextIntegrationSetupStep.mockRejectedValueOnce({
+      details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }],
+    });
+    const { queryClient } = renderIntegrationSetup("?integrationId=connection");
+
+    await user.click(await screen.findByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(organizationsDescribeIntegration).toHaveBeenCalledTimes(2));
+    if (failure === "canceled") await act(() => queryClient.cancelQueries({ queryKey: resumeKey, exact: true }));
+
+    expect(await screen.findByText("Could not load the current setup step. Try again.")).toBeVisible();
+    expect(queryClient.getQueryState(resumeKey)).toMatchObject({ status: "success", data: original.data.integration });
+    await user.click(screen.getByRole("button", { name: "Finish" }));
+    expect(await screen.findByRole("heading", { name: "Refreshed step" })).toBeVisible();
+  });
+
+  it("loads a fresh step before resuming from details cached without a revision", async () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(resumeKey, describeDoneStep(undefined, "Unusable step").data.integration);
+    organizationsDescribeIntegration.mockResolvedValue(describeDoneStep("fresh", "Refreshed step"));
+    renderIntegrationSetup("?integrationId=connection", queryClient);
+
+    expect(await screen.findByRole("heading", { name: "Refreshed step" })).toBeVisible();
+  });
+
+  it("blocks actions on a stale step and keeps compatible inputs after a refresh", async () => {
+    const user = userEvent.setup();
+    const response = describeDoneStep("current", "Account");
+    Object.assign(response.data.integration.status.setupState, {
+      currentStep: { name: "account", type: "INPUTS", inputs: [{ name: "owner", type: "string" }] },
+      previousSteps: [{ name: "first" }],
+    });
+    organizationsDescribeIntegration.mockResolvedValue(response);
+    const { queryClient } = renderIntegrationSetup("?integrationId=connection");
+    await user.type(await screen.findByTestId("string-field-owner"), "acme");
+    expect(screen.getByRole("button", { name: "Previous" })).toBeEnabled();
+
+    queryClient.setQueryData(resumeKey, describeDoneStep(undefined, "Unusable step").data.integration);
+
+    const refresh = await screen.findByRole("button", { name: "Refresh step" });
+    expect(screen.queryByRole("button", { name: "Previous" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+    await user.click(refresh);
+    expect(await screen.findByTestId("string-field-owner")).toHaveValue("acme");
+    expect(screen.getByRole("button", { name: "Previous" })).toBeEnabled();
   });
 });

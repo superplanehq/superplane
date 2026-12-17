@@ -92,12 +92,17 @@ export function useIntegrationSetupRoute(organizationId: string) {
 function useIntegrationSetupQueries(organizationId: string, setupIntegrationId?: string) {
   const { data: availableIntegrations = [], isLoading: isAvailableIntegrationsLoading } = useAvailableIntegrations();
   const { data: connectedIntegrations = [] } = useConnectedIntegrations(organizationId);
-  const resumeQuery = useIntegration(organizationId, setupIntegrationId || "");
+  const resumeQuery = useIntegration(organizationId, setupIntegrationId || "", hasMissingSetupRevision);
+  const resumeDescribe = resumeQuery.data;
+  const awaitingFreshDescribe =
+    resumeDescribe &&
+    hasMissingSetupRevision(resumeDescribe) &&
+    !(resumeQuery.isSuccess && resumeQuery.isFetchedAfterMount);
 
   return {
     availableIntegrations,
     connectedIntegrations,
-    resumeIntegrationDescribe: resumeQuery.data,
+    resumeIntegrationDescribe: awaitingFreshDescribe ? undefined : resumeDescribe,
     isResumeDescribePending: resumeQuery.isPending,
     isResumeDescribeFetching: resumeQuery.isFetching,
     isResumeDescribePaused: resumeQuery.isPaused,
@@ -160,19 +165,23 @@ function useIntegrationSetupLocalState({
     hasEditedInstanceName.current = true;
     setInstanceName(value);
   }, []);
-  const [{ createdIntegration, stepInputs }, setDraft] = useState<{
+  const [{ createdIntegration, stepInputs, isSetupStepStale }, setDraft] = useState<{
     createdIntegration: OrganizationsIntegration | null;
     stepInputs: Record<string, unknown>;
-  }>({ createdIntegration: null, stepInputs: {} });
+    isSetupStepStale: boolean;
+  }>({ createdIntegration: null, stepInputs: {}, isSetupStepStale: false });
   const setCreatedIntegration = useCallback((integration: OrganizationsIntegration | null) => {
-    setDraft({ createdIntegration: integration, stepInputs: {} });
+    setDraft({ createdIntegration: integration, stepInputs: {}, isSetupStepStale: false });
   }, []);
   const applyRefreshedIntegration = useCallback((integration: OrganizationsIntegration) => {
     setDraft((current) => {
-      if (current.createdIntegration && hasMissingSetupRevision(integration)) return current;
+      if (current.createdIntegration && hasMissingSetupRevision(integration)) {
+        return { ...current, isSetupStepStale: true };
+      }
       return {
         createdIntegration: integration,
         stepInputs: reconcileStepInputs(current.stepInputs, current.createdIntegration, integration),
+        isSetupStepStale: false,
       };
     });
   }, []);
@@ -204,6 +213,7 @@ function useIntegrationSetupLocalState({
     createdIntegration,
     setCreatedIntegration,
     applyRefreshedIntegration,
+    isSetupStepStale,
     stepInputs,
     setStepInput,
     selectedCapabilities,

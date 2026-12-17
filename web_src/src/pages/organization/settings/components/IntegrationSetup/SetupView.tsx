@@ -60,6 +60,7 @@ export function SetupView({ setup }: SetupViewProps) {
       onStepInputChange={state.setStepInput}
       onSubmitCurrentStep={actions.handleSubmitCurrentStep}
       onSetupStepBack={() => void actions.handleSetupStepBack()}
+      refreshStep={state.isSetupStepStale ? actions.refreshStep : undefined}
     />
   );
 

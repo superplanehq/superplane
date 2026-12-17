@@ -192,18 +192,31 @@ async function fetchRecoveryDescribe(
     networkMode: "always",
     queryFn: ({ signal }) => fetchIntegration(organizationId, integrationId, signal),
   });
+  const cache = queryClient.getQueryCache();
+  const findQuery = () => cache.find<OrganizationsIntegration>({ queryKey, exact: true });
+  let activePromise = findQuery()?.promise;
   while (isActive.current) {
-    if (queryClient.getQueryState(queryKey)?.fetchStatus === "paused")
-      throw new Error("Integration describe is paused");
+    const query = findQuery();
+    let unsubscribe: (() => void) | undefined;
     try {
-      return await request;
+      const paused = new Promise<never>((_, reject) => {
+        const rejectIfPaused = () => {
+          if (query?.state.fetchStatus === "paused") reject(new Error("Integration describe is paused"));
+        };
+        unsubscribe = cache.subscribe((event) => {
+          if (event.type === "updated" && event.query === query) rejectIfPaused();
+        });
+        rejectIfPaused();
+      });
+      return await Promise.race([request, paused]);
     } catch (error) {
       if (!isCancelledError(error)) throw error;
       // An invalidation can replace this request with a later describe of the same integration.
-      const query = queryClient.getQueryCache().find<OrganizationsIntegration | null>({ queryKey, exact: true });
-      const replacement = query?.promise;
-      if (!replacement || replacement === request) return;
-      request = replacement;
+      const replacement = findQuery()?.promise;
+      if (!replacement || replacement === activePromise) throw error;
+      activePromise = request = replacement;
+    } finally {
+      unsubscribe?.();
     }
   }
 }
@@ -226,18 +239,15 @@ function useSubmitCurrentStepAction({
   const { submitStepMutation } = mutations;
   const expectedStepRevision = state.createdIntegration?.status?.setupState?.revision;
 
-  const refreshStep = async (integrationId: string) => {
-    if (!isActive.current) return;
+  const refreshStep = async () => {
+    const integrationId = state.createdIntegration?.metadata?.id;
+    if (!integrationId || !isActive.current) return;
     setIsRefreshingStep(true);
     try {
       const integration = await fetchRecoveryDescribe(queryClient, organizationId, integrationId, isActive);
-      if (!isActive.current || integration === undefined) return;
-      if (!integration) throw new Error("Integration not found");
-      if (hasMissingSetupRevision(integration)) {
-        showErrorToast("The setup step is unavailable. Reload the page and try again.");
-        return;
-      }
+      if (!isActive.current || !integration) return;
       state.applyRefreshedIntegration(integration);
+      if (hasMissingSetupRevision(integration)) throw new Error("Setup revision is missing");
       submitStepMutation.reset();
       if (integration.status?.setupState?.currentStep?.type) {
         showInfoToast("Review the current setup step before you continue.");
@@ -251,11 +261,11 @@ function useSubmitCurrentStepAction({
 
   const handleSubmitCurrentStep = async () => {
     const integrationId = state.createdIntegration?.metadata?.id;
-    if (!integrationId || !progress.currentStep || isRefreshingStep) {
+    if (!integrationId || !progress.currentStep || state.isSetupStepStale || isRefreshingStep) {
       return;
     }
     if (!expectedStepRevision || getApiErrorReason(submitStepMutation.error) === "SETUP_STEP_CHANGED") {
-      await refreshStep(integrationId);
+      await refreshStep();
       return;
     }
 
@@ -269,16 +279,16 @@ function useSubmitCurrentStepAction({
       });
       state.setCreatedIntegration(response.data?.integration || null);
     } catch (error) {
-      if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") await refreshStep(integrationId);
+      if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") await refreshStep();
     }
   };
-  return { handleSubmitCurrentStep, isRefreshingStep };
+  return { handleSubmitCurrentStep, isRefreshingStep, refreshStep };
 }
 
 function useRevertCurrentStepAction({ state, progress, mutations }: CurrentStepActionParams) {
   return useCallback(async () => {
     const integrationId = state.createdIntegration?.metadata?.id;
-    if (!integrationId || !progress.currentStep) {
+    if (!integrationId || !progress.currentStep || state.isSetupStepStale) {
       return;
     }
 

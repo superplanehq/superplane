@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { CancelledError, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   integrationsListIntegrations,
   organizationsListIntegrations,
@@ -117,14 +117,24 @@ export async function fetchIntegration(organizationId: string, integrationId: st
       throwOnError: true,
     }),
   );
-  return response.data?.integration ?? null;
+  const integration = response.data?.integration;
+  // An empty response must not replace a cached integration or mark it as failed.
+  if (!integration) throw new CancelledError({ revert: true });
+  return integration;
 }
 
-export const useIntegration = (organizationId: string, integrationId: string) => {
+export const useIntegration = (
+  organizationId: string,
+  integrationId: string,
+  refetchOnMountIf?: (integration: OrganizationsIntegration) => boolean,
+) => {
   return useQuery({
     queryKey: integrationKeys.integration(organizationId, integrationId),
     queryFn: ({ signal }) => fetchIntegration(organizationId, integrationId, signal),
     staleTime: 2 * 60 * 1000, // 2 minutes
+    refetchOnMount: refetchOnMountIf
+      ? ({ state }) => (state.data && refetchOnMountIf(state.data) ? "always" : true)
+      : undefined,
     gcTime: 5 * 60 * 1000, // 5 minutes
     enabled: !!organizationId && !!integrationId,
   });
