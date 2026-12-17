@@ -124,6 +124,7 @@ func BuildBrokerTask(spec RunCodexSpec, usage string, setups []runner.Integratio
 	return buildCodexTask(spec, usage, setups, nil, nil, false)
 }
 
+// BuildDispatchedBrokerTask accepts a non-nil attachment list from dispatch, even when empty.
 func BuildDispatchedBrokerTask(spec RunCodexSpec, usage string, setups []runner.IntegrationSetup, dispatched []runner.AgentStep, attachments []runner.TaskAttachment, inspectImages bool) CodexTask {
 	return buildCodexTask(spec, usage, setups, dispatched, attachments, inspectImages)
 }
