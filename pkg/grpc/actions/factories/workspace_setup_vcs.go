@@ -18,11 +18,12 @@ import (
 )
 
 type workspaceSetupRepository struct {
-	name       string
-	branch     string
-	github     *models.GrantedVCSProviderRepository
-	bitbucket  *configurationSourceRepositorySelection
-	enterprise *models.Integration
+	name                   string
+	branch                 string
+	github                 *models.GrantedVCSProviderRepository
+	bitbucket              *configurationSourceRepositorySelection
+	enterprise             *models.Integration
+	enterpriseRepositoryID int64
 }
 
 func (c *workspaceSetupCaller) resolveRepository(ctx context.Context, db *gorm.DB, deps IntakeDependencies, host, name string) (*workspaceSetupRepository, error) {
@@ -87,7 +88,10 @@ func (c *workspaceSetupCaller) resolveEnterpriseRepository(_ context.Context, db
 		}
 		for _, repository := range repositories {
 			if strings.EqualFold(name, repository.GetFullName()) {
-				return &workspaceSetupRepository{name: repository.GetFullName(), branch: repository.GetDefaultBranch(), enterprise: &integration}, nil
+				return &workspaceSetupRepository{
+					name: repository.GetFullName(), branch: repository.GetDefaultBranch(),
+					enterprise: &integration, enterpriseRepositoryID: repository.GetID(),
+				}, nil
 			}
 		}
 	}

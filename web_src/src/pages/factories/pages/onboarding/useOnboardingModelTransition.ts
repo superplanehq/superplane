@@ -61,18 +61,15 @@ export function useOnboardingModelTransition(
     openAgentOrContinue,
   ]);
   const agentOffered = access.showConnectAgent;
-  const checkingAgentAccess = navigation.screen === "agent" && !access.ready;
-  const screen = checkingAgentAccess
-    ? navigation.screen
-    : screenWithOnboardingAccess(navigation.screen, cardStep, agentOffered, hasStartingCreditStep);
+  const screen = screenWithOnboardingAccess(navigation.screen, cardStep, access, hasStartingCreditStep);
   useEffect(() => {
     if (screen !== "card" && screen !== "credit-card") return;
     // A legacy card link can show the credit offer after payment setup is complete.
     if (cardStep.ready && (!hasStartingCreditStep || cardStep.required)) setCardStepShown(true);
   }, [screen, cardStep.ready, cardStep.required, hasStartingCreditStep]);
   useEffect(() => {
-    if (access.ready && screen !== navigation.screen) navigation.goToScreen(screen);
-  }, [access.ready, screen, navigation]);
+    if (screen !== navigation.screen) navigation.goToScreen(screen);
+  }, [screen, navigation]);
   return {
     screen,
     pending: pending || (["agent", "complete"].includes(navigation.screen) && !cardStep.ready && !cardStep.failed),
@@ -100,24 +97,24 @@ export function useOnboardingModelTransition(
 function screenWithOnboardingAccess(
   screen: FirstRunScreen,
   cardStep: OnboardingCardStep,
-  agentOffered: boolean,
+  access: OnboardingPageModel["modelAccess"],
   hasStartingCreditStep: boolean,
 ): FirstRunScreen {
   if (isStartingCreditScreen(screen)) return cardStep.ready && !hasStartingCreditStep ? "host" : screen;
   if (screen === "card") return cardStep.ready && !cardStep.available ? "complete" : screen;
   if (screen !== "agent" && screen !== "complete") return screen;
-  return modelSetupScreen(screen, cardStep, agentOffered, hasStartingCreditStep);
+  return modelSetupScreen(screen, cardStep, access, hasStartingCreditStep);
 }
 
 function modelSetupScreen(
   screen: "agent" | "complete",
   cardStep: OnboardingCardStep,
-  agentOffered: boolean,
+  access: OnboardingPageModel["modelAccess"],
   hasStartingCreditStep: boolean,
 ): FirstRunScreen {
   if (cardStep.failed || cardStep.requiresAdmin) return "complete";
   if (cardStep.required && !hasStartingCreditStep) return "card";
   if (screen === "complete") return cardStep.required ? "credits" : "complete";
-  if (!agentOffered) return hasStartingCreditStep ? "credits" : "complete";
+  if (cardStep.ready && access.ready && !access.showConnectAgent) return hasStartingCreditStep ? "credits" : "complete";
   return screen;
 }

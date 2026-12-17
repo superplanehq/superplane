@@ -120,18 +120,25 @@ func (r *workspaceSetupRepository) bind(ctx context.Context, tx *gorm.DB, deps I
 	if err != nil {
 		return nil, err
 	}
+	if err := r.verifyEnterpriseRepository(ctx, client); err != nil {
+		return nil, err
+	}
+	return integration, nil
+}
+
+func (r *workspaceSetupRepository) verifyEnterpriseRepository(ctx context.Context, client *github.Client) error {
 	repository, _, err := client.GetRepository(ctx, r.name)
 	if err != nil {
 		switch github.StatusCode(err) {
 		case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
-			return nil, grpcerrors.FailedPrecondition(err, "The GitHub Enterprise connection no longer has access to the repository. Review the workspace setup again.")
+			return grpcerrors.FailedPrecondition(err, "The GitHub Enterprise connection no longer has access to the repository. Review the workspace setup again.")
 		}
-		return nil, err
+		return err
 	}
-	if !strings.EqualFold(repository.GetFullName(), r.name) {
-		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise repository changed. Review the workspace setup again.")
+	if r.enterpriseRepositoryID == 0 || repository.GetID() != r.enterpriseRepositoryID || !strings.EqualFold(repository.GetFullName(), r.name) {
+		return grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise repository changed. Review the workspace setup again.")
 	}
-	return integration, nil
+	return nil
 }
 
 func bindWorkspaceSetupRepository(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, org uuid.UUID, reviewed *models.GrantedVCSProviderRepository) (*models.Integration, error) {
