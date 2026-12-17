@@ -5,7 +5,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/core"
 )
 
-func NewCommand(options core.BindOptions) *cobra.Command {
+func NewCommand(options core.BindOptions, setup InitOptions) *cobra.Command {
 	root := &cobra.Command{
 		Use:     "workspace",
 		Short:   "Manage workspaces",
@@ -56,7 +56,8 @@ to pick from a list. Non-interactive with no args prints the active workspace id
 	}
 	core.Bind(activeCmd, &activeCommand{}, options)
 
-	root.AddCommand(newInitCommand(options))
+	root.AddCommand(newTemplatesCommand(options), newRepositoriesCommand(options))
+	root.AddCommand(newInitCommand(setup))
 	root.AddCommand(listCmd)
 	root.AddCommand(describeCmd)
 	root.AddCommand(activeCmd)
