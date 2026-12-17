@@ -253,6 +253,11 @@ func resetBuiltInAutomation(
 	if err != nil {
 		return false, err
 	}
+	if materialized.templateID == intakeTemplateID(models.FactoryIntakeSourceSlackMentions) {
+		if err := validateSlackIntakeSetup(tx, canvas.ID); err != nil {
+			return false, err
+		}
+	}
 	return true, nil
 }
 
