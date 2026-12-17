@@ -274,19 +274,16 @@ func UpdateFactoryCustomAutomation(
 		if err != nil {
 			return err
 		}
-		previousTriggers, err := decodeCustomAutomationTriggers(live.Nodes, live.Edges)
-		if err != nil {
-			return err
-		}
 		for i := range settings.Triggers {
 			trigger := &settings.Triggers[i]
 			if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED || len(trigger.Repositories) > 0 || req.GetSettings().GetTriggers()[trigger.Index].AllRepositories != nil {
 				continue
 			}
 			// Older clients omit repository selection when saving unrelated changes.
-			for _, previous := range previousTriggers {
-				if previous.mode == trigger.Mode {
-					trigger.Repositories = previous.repositories
+			for _, node := range live.Nodes {
+				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if node.Type == models.NodeTypeTrigger && template["startMode"] == models.FactoryCustomAutomationPROpenedMode && models.CanvasTriggerReachesAgentRunner(live.Nodes, live.Edges, node.ID) {
+					trigger.Repositories = metadataStrings(template, "repositories")
 				}
 			}
 		}

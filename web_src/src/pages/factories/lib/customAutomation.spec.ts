@@ -19,7 +19,7 @@ import { customAutomationIdFromSearch } from "./customAutomationPaths";
 describe("custom automation settings", () => {
   it.each([
     { repositories: undefined, allRepositories: true },
-    { repositories: [], allRepositories: true },
+    { repositories: [], allRepositories: false },
     { repositories: ["acme/app"], allRepositories: false },
   ])("sends explicit PR repository selection: %j", ({ repositories, allRepositories }) => {
     const trigger = { ...newCustomAutomationTrigger("pr_opened"), repositories };

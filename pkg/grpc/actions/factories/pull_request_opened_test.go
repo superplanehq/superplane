@@ -196,8 +196,13 @@ func TestCustomAutomationPullRequestOpenedPreservesOmittedRepositories(t *testin
 		Agent: &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
 		Triggers: []*pb.FactoryCustomAutomation_StartTrigger{{
 			StartMode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED, Repositories: []string{"acme/app"},
-		}, {StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL}},
-		Steps: []*pb.FactoryCustomAutomation_Step{{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "git status"}},
+		}, {StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL}, {
+			StartMode: pb.FactoryCustomAutomation_START_MODE_SCHEDULED,
+			Schedule:  &pb.FactoryCustomAutomation_Schedule{CronExpression: "0 9 * * *", UtcOffset: 0},
+		}},
+		SkipSetupCommands:      new(false),
+		SkipRepositoryCheckout: new(false),
+		Steps:                  []*pb.FactoryCustomAutomation_Step{{Name: "Inspect", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "git status"}},
 	}
 	created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), ColumnKey: models.CanvasColumnKeyVerify, Name: "PR opened", Settings: settings,
@@ -217,6 +222,16 @@ func TestCustomAutomationPullRequestOpenedPreservesOmittedRepositories(t *testin
 		{"omitted after all", `{}`, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId()))
+			require.NoError(t, err)
+			live, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
+			require.NoError(t, err)
+			for i := range live.Nodes {
+				if live.Nodes[i].ComponentName() == "schedule" {
+					live.Nodes[i].Configuration["timezone"] = "invalid offset"
+				}
+			}
+			require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
 			trigger := &pb.FactoryCustomAutomation_StartTrigger{}
 			require.NoError(t, protojson.Unmarshal([]byte(tc.trigger), trigger))
 			trigger.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
@@ -231,6 +246,7 @@ func TestCustomAutomationPullRequestOpenedPreservesOmittedRepositories(t *testin
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.want, updated.GetCustomAutomation().GetSettings().GetTriggers()[0].GetRepositories())
+			require.Equal(t, "0 9 * * *", updated.GetCustomAutomation().GetSettings().GetTriggers()[2].GetSchedule().GetCronExpression())
 		})
 	}
 }
