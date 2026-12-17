@@ -237,7 +237,6 @@ const workOrderRunUsageSelect = `
 	factory_work_orders.number AS work_order_number,
 	factory_work_orders.title AS title,
 	MAX(workspace_usage_events.occurred_at) AS last_occurred_at,
-	` + runFundingMember + ` AS user_id,
 	COALESCE(SUM(workspace_usage_events.total_tokens), 0) AS total_tokens,
 	COALESCE(SUM(workspace_usage_events.duration_seconds), 0) AS duration_seconds,
 	COALESCE(SUM(workspace_usage_events.cost_micros), 0) AS cost_micros,
@@ -297,27 +296,38 @@ const spendingUserID = `CASE
 const runFundingMember = `CASE
  WHEN COUNT(DISTINCT funding_event.owner_id) = 1 THEN MIN(funding_event.owner_id)::uuid
  WHEN BOOL_OR(funding_event.is_cursor OR funding_event.owner_id IS NOT NULL) THEN NULL
- ELSE (SELECT user_id FROM factory_work_order_assignees WHERE work_order_id = factory_work_orders.id
+  ELSE (SELECT user_id FROM factory_work_order_assignees WHERE work_order_id = runs.work_order_id
        ORDER BY created_at ASC, user_id ASC LIMIT 1)
  END`
 
 func workOrderRunUsageQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
-	owner := filter.TaskOwnerID
 	filter.TaskOwnerID = nil
-	runs := spendingScopedQuery(tx, filter, true).
+	return spendingScopedQuery(tx, filter, false).
+		Joins("JOIN factory_work_orders ON factory_work_orders.id = workspace_usage_events.work_order_id").
 		Where("workspace_usage_events.work_order_id IS NOT NULL").
 		Group(workOrderRunUsageGroupKey + ", workspace_usage_events.organization_id, workspace_usage_events.work_order_execution_id, factory_work_orders.id")
+}
+
+func joinRunFundingMember(tx *gorm.DB, runs *gorm.DB, owner *uuid.UUID) *gorm.DB {
+	// Look up ownership across the full run, even when the report excludes its Cursor events.
+	funding := tx.Model(&coremodels.WorkspaceUsageEvent{}).
+		Select(runFundingMember + " AS user_id").
+		Joins(fundingExecutionJoin).
+		Where("workspace_usage_events.organization_id = runs.organization_id AND workspace_usage_events.work_order_id = runs.work_order_id").
+		Where(`workspace_usage_events.work_order_execution_id = runs.work_order_execution_id OR
+			(runs.work_order_execution_id IS NULL AND workspace_usage_events.work_order_execution_id IS NULL AND workspace_usage_events.canvas_run_id = runs.run_id)`)
+	query := tx.Table("(?) AS runs", runs).Joins("CROSS JOIN LATERAL (?) AS funding", funding)
 	if owner != nil {
-		runs = runs.Having(runFundingMember+" = ?", *owner)
+		query = query.Where("funding.user_id = ?", *owner)
 	}
-	return runs
+	return query
 }
 
 func workOrderRunUsageRowsQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
 	runs := workOrderRunUsageQuery(tx, filter).Select(workOrderRunUsageSelect)
-	return tx.Table("(?) AS runs", runs).
-		Select("runs.*, COALESCE(users.name, '') AS user_name, COALESCE(users.email, '') AS user_email").
-		Joins("LEFT JOIN users ON users.id = runs.user_id AND users.organization_id = runs.organization_id").
+	return joinRunFundingMember(tx, runs, filter.TaskOwnerID).
+		Select("runs.*, funding.user_id, COALESCE(users.name, '') AS user_name, COALESCE(users.email, '') AS user_email").
+		Joins("LEFT JOIN users ON users.id = funding.user_id AND users.organization_id = runs.organization_id").
 		Order("runs.last_occurred_at DESC, runs.run_id DESC")
 }
 
@@ -325,14 +335,17 @@ func workOrderRunUsageRowsQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB 
 // It does not write usage or change remaining hosted credit.
 func ListWorkOrderRunUsage(tx *gorm.DB, filter UsageReportFilter, limit, offset int) ([]WorkOrderRunUsage, int64, error) {
 	var total int64
-	runs := workOrderRunUsageQuery(tx, filter).Select("1")
-	err := tx.Table("(?) AS runs", runs).Count(&total).Error
-	if err != nil {
+	runs := workOrderRunUsageQuery(tx, filter)
+	count := tx.Table("(?) AS runs", runs.Select("1"))
+	if filter.TaskOwnerID != nil {
+		count = joinRunFundingMember(tx, runs.Select(workOrderRunUsageSelect), filter.TaskOwnerID)
+	}
+	if err := count.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
 	var rows []workOrderRunUsageScanRow
-	err = workOrderRunUsageRowsQuery(tx, filter).
+	err := workOrderRunUsageRowsQuery(tx, filter).
 		Limit(limit).
 		Offset(offset).
 		Scan(&rows).Error

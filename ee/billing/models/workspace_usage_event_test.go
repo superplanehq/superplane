@@ -1137,8 +1137,9 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignment(t *testing.T) {
 		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: node.ID, NodeID: node.NodeID,
 		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 90,
 	}))
+	checkID := uuid.New()
 	require.NoError(t, models.RecordComputeUsage(db, models.ComputeUsageEventInput{
-		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: uuid.New(), NodeID: "check",
+		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: checkID, NodeID: "check",
 		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 30,
 	}))
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
@@ -1157,6 +1158,23 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	require.Equal(t, rows, filtered)
+	window := filter
+	window.Since = time.Now().Add(time.Hour).Truncate(time.Second)
+	require.NoError(t, db.Model(&models.WorkspaceUsageEvent{}).Where("node_execution_id = ?", checkID).
+		UpdateColumn("occurred_at", window.Since).Error)
+	filtered, total, err = billingmodels.ListWorkOrderRunUsage(db, window, 1, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, filtered, 1)
+	require.Equal(t, &owner.ID, filtered[0].UserID)
+	require.Equal(t, int64(30), filtered[0].DurationSeconds)
+	require.Zero(t, filtered[0].TotalTokens)
+	window.TaskOwnerID = &r.User
+	filtered, total, err = billingmodels.ListWorkOrderRunUsage(db, window, 1, 0)
+	require.NoError(t, err)
+	require.Zero(t, total)
+	require.Empty(t, filtered)
+
 	report, err := billingmodels.SummarizeSpendingExplorer(db, filter, billingmodels.SpendingGroupByUser, "day")
 	require.NoError(t, err)
 	require.Len(t, report.Breakdown, 1)

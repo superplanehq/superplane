@@ -262,6 +262,11 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NotContains(t, response.Body.String(), secondKey)
 
 	streamOrder, streamTask := newTaskWithTimeout(r.User, 14)
+	streamExecution, err := streamTask.FindExecution(db)
+	require.NoError(t, err)
+	streamConfig := streamExecution.Configuration.Data()
+	streamConfig["cursorVariant"] = " \t "
+	require.NoError(t, db.Model(streamExecution).UpdateColumn("configuration", datatypes.NewJSONType(streamConfig)).Error)
 	streamRunner, streamToken := start(streamTask)
 	// Shorten only the opening grant so a real renewal can extend it to the execution deadline.
 	openingExpiry := time.Now().Add(9 * time.Second)

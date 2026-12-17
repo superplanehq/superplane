@@ -57,6 +57,11 @@ The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
 It uses the existing encryption and JWT secrets. Do not put a member key on
 a runner. Allow streaming responses on `/runner/v1/cursor-subscription`.
 
+Update all runner API replicas before deploying workers that send an explicit
+empty model variant. An older runner API can reject these tasks when the model
+has a default variant. If the runner API and workers share a deployment, drain
+active Cursor tasks and pause Cursor dispatch until the update is complete.
+
 ## Download Fleet Manager
 
 Select a `fleet-manager/vX.Y.Z` release and download the archive for your

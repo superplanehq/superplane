@@ -191,7 +191,7 @@ func (spec runSpec) withVariant(command string) string {
 	if spec.Variant == nil {
 		return command
 	}
-	return command + " " + runner.ShellSingleQuote(*spec.Variant)
+	return command + " " + runner.ShellSingleQuote(strings.TrimSpace(*spec.Variant))
 }
 
 func (*RunCursor) Hooks() []core.Hook {
