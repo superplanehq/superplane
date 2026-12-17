@@ -287,3 +287,32 @@ func TestRequireAssistantFlowRejectsATaskRun(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Contains(t, response.Body.String(), "This run cannot use this tool")
 }
+
+func TestRunnerChatTextHidesTheRunnerToken(t *testing.T) {
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, order := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
+	require.NotEmpty(t, token)
+
+	posted := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/messages",
+		`{"text":"The token is `+token+`."}`)
+	require.Equal(t, http.StatusOK, posted.Code, posted.Body.String())
+	asked := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/ask",
+		`{"questions":[{"prompt":"Use `+token+`?","options":[{"label":"Yes `+token+`"}],"recommended_option":"Yes `+token+`"}]}`)
+	require.Equal(t, http.StatusOK, asked.Code, asked.Body.String())
+
+	db := database.DB(t.Context())
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	stored, err := chat.ListMessages(db, 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	for _, message := range stored {
+		assert.NotContains(t, message.Text, token)
+		assert.NotContains(t, string(message.Data), token)
+	}
+	assert.Contains(t, stored[0].Text+stored[1].Text, "[REDACTED]")
+}

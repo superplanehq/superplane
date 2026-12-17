@@ -19,6 +19,7 @@ import (
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -29,6 +30,27 @@ func (s *Server) taskChatDeps() factoryactions.IntakeDependencies {
 		Encryptor:      s.encryptor,
 		AuthService:    s.authService,
 		WebhookBaseURL: s.WebhooksBaseURL,
+	}
+}
+
+// taskChatRedactor removes the task credentials from agent chat text. When the
+// server cannot read the task payload, it still removes the runner token and
+// common credential forms. A chat reply must not fail on this check.
+func (s *Server) taskChatRedactor(r *http.Request, scope *runneraction.RunnerScope) func(string) string {
+	if redact := s.loadRunnerRedactor(r, scope); redact != nil {
+		return redact
+	}
+	return runneraction.NewOutputRedactor(api.TaskPayload{}, bearerToken(r.Header.Get("Authorization")))
+}
+
+func redactTaskChatQuestions(questions []models.TaskChatQuestionInput, redact func(string) string) {
+	for i := range questions {
+		question := &questions[i]
+		question.Prompt = redact(question.Prompt)
+		question.RecommendedOption = redact(question.RecommendedOption)
+		for j := range question.Options {
+			question.Options[j].Label = redact(question.Options[j].Label)
+		}
 	}
 }
 
@@ -128,6 +150,7 @@ func (s *Server) handleRunnerTaskChatAsk(w http.ResponseWriter, r *http.Request)
 	if err == nil {
 		name = canvas.Name
 	}
+	redactTaskChatQuestions(body.Questions, s.taskChatRedactor(r, scope))
 	message, err := factoryactions.AskTaskChatUser(db, order, scope.CanvasRunID, name, body.Questions)
 	if err != nil {
 		writeTaskChatActionError(w, err)
@@ -155,7 +178,8 @@ func (s *Server) handleRunnerTaskChatPost(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	message, err := factoryactions.PostTaskChatRunMessage(db, order, scope.CanvasRunID, body.Text)
+	text := s.taskChatRedactor(r, scope)(body.Text)
+	message, err := factoryactions.PostTaskChatRunMessage(db, order, scope.CanvasRunID, text)
 	if err != nil {
 		writeTaskChatActionError(w, err)
 		return
