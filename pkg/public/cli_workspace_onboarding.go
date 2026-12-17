@@ -432,20 +432,27 @@ func (s *Server) prepareCLIOrganization(ctx context.Context, account *models.Acc
 		if name == "" {
 			return cliError(http.StatusBadRequest, "account_name_required")
 		}
-		created, _, err = s.createInitialOrganizationAndWorkspace(tx, account, name, id)
+		created, err = s.createInitialOrganization(tx, account, name)
 		if err != nil {
+			return err
+		}
+		if err := created.SetCLIWorkspaceOnboarding(tx, id); err != nil {
 			return err
 		}
 		req.OrganizationID = &created.ID
 	case len(orgs) == 1:
-		draft, err := models.FindInitialWorkspaceDraft(tx, &orgs[0], &account.ID)
-		if err != nil {
-			return err
+		org := &orgs[0]
+		if !org.IsPendingCLIWorkspaceOnboarding(account.ID) {
+			// Existing web and CLI drafts can still resume through the original path.
+			draft, err := models.FindInitialWorkspaceDraft(tx, org, &account.ID)
+			if err != nil {
+				return err
+			}
+			if draft == nil {
+				return cliError(http.StatusConflict, "select_organization")
+			}
 		}
-		if draft == nil {
-			return cliError(http.StatusConflict, "select_organization")
-		}
-		req.OrganizationID = &orgs[0].ID
+		req.OrganizationID = &org.ID
 	default:
 		return cliError(http.StatusConflict, "select_organization")
 	}

@@ -273,13 +273,16 @@ func TestWorkspaceSetupCreatesTheFirstWorkspaceFromALinkedRepository(t *testing.
 	require.Contains(t, other.Files[0].Content, "name: "+other.WorkspaceName)
 }
 
-func TestWorkspaceSetupFinishesInitialDraft(t *testing.T) {
+func TestWorkspaceSetupFinishesInitialOnboarding(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
+		cli         bool
 		profileEdit bool
 	}{
-		{name: "names the organization from the repository owner"},
-		{name: "preserves a custom organization slug", profileEdit: true},
+		{name: "web draft takes the repository owner name"},
+		{name: "web draft preserves a custom slug", profileEdit: true},
+		{name: "provisional CLI organization takes the repository owner name", cli: true},
+		{name: "provisional CLI organization preserves a custom slug", cli: true, profileEdit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
@@ -290,9 +293,16 @@ func TestWorkspaceSetupFinishesInitialDraft(t *testing.T) {
 			template := seedWorkspaceSetupCatalog(t, r)
 			upsertHostedOnboardingProvider(t, db)
 			require.NoError(t, models.SetOrganizationCreatedByAccount(db, org.ID, r.Account.ID))
-			draft, err := models.CreateFactory(db, org.ID, "New workspace", "", "")
-			require.NoError(t, err)
-			require.NoError(t, draft.SetInitialOnboardingAttempt(db, uuid.New()))
+			var draftID uuid.UUID
+			attemptID := uuid.New()
+			if tc.cli {
+				require.NoError(t, org.SetCLIWorkspaceOnboarding(db, attemptID))
+			} else {
+				draft, err := models.CreateFactory(db, org.ID, "New workspace", "", "")
+				require.NoError(t, err)
+				require.NoError(t, draft.SetInitialOnboardingAttempt(db, attemptID))
+				draftID = draft.ID
+			}
 			if tc.profileEdit {
 				org.Slug = "custom-organization-slug"
 				require.NoError(t, org.UpdateSettings(db))
@@ -305,15 +315,27 @@ func TestWorkspaceSetupFinishesInitialDraft(t *testing.T) {
 			request := &pb.WorkspaceSetupRequest{Template: template.Handle, Repository: "config/workspaces"}
 			preview, err := PreviewWorkspaceSetup(ctx, deps, org.ID.String(), request)
 			require.NoError(t, err)
+			if tc.cli {
+				workspaces, err := models.ListFactories(db, org.ID)
+				require.NoError(t, err)
+				require.Empty(t, workspaces)
+			}
 			request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
 			result, err := CreateWorkspaceSetup(ctx, deps, org.ID.String(), request)
 			require.NoError(t, err)
-			require.Equal(t, draft.ID.String(), result.FactoryId)
 			workspaces, err := models.ListFactories(db, org.ID)
 			require.NoError(t, err)
 			require.Len(t, workspaces, 1)
+			require.Equal(t, result.FactoryId, workspaces[0].ID.String())
+			if !tc.cli {
+				require.Equal(t, draftID, workspaces[0].ID)
+			}
 			require.Equal(t, preview.WorkspaceName, workspaces[0].Name)
 			require.True(t, workspaces[0].IsAwaitingFirstApply())
+			require.True(t, workspaces[0].HasInitialOnboardingAttempt(attemptID))
+			updated, err := models.FindOrganizationByIDInTransaction(db, org.ID.String())
+			require.NoError(t, err)
+			require.False(t, updated.IsPendingCLIWorkspaceOnboarding(r.Account.ID))
 			if tc.profileEdit {
 				require.Equal(t, org.Name, result.OrganizationName)
 				require.Contains(t, result.WorkspaceUrl, "/custom-organization-slug/workspaces/")

@@ -104,13 +104,17 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		if err != nil {
 			return err
 		}
-		if draft != nil {
-			owner, _, _ := strings.Cut(plan.Repository, "/")
+		owner, _, _ := strings.Cut(plan.Repository, "/")
+		if caller.user.AccountID != nil && caller.organization.IsPendingCLIWorkspaceOnboarding(*caller.user.AccountID) {
+			if err := caller.organization.FinishCLIWorkspaceOnboarding(tx, factory, owner); err != nil {
+				return err
+			}
+		} else if draft != nil {
 			if err := caller.organization.NameFromInitialWorkspace(tx, draft, owner); err != nil {
 				return err
 			}
-			plan.OrganizationName = caller.organization.Name
 		}
+		plan.OrganizationName = caller.organization.Name
 		plan.FactoryId = factory.ID.String()
 		plan.WorkspaceKey = factory.Key
 		plan.WorkspaceUrl = setupWorkspaceURL(caller.organization, factory)

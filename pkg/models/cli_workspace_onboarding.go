@@ -19,6 +19,40 @@ type CLIWorkspaceOnboarding struct {
 	ExpiresAt      time.Time
 }
 
+// CLIOrganizationOnboarding lasts across cancelled and expired browser requests.
+type CLIOrganizationOnboarding struct {
+	AttemptID uuid.UUID `json:"attempt_id"`
+	Name      string    `json:"name"`
+	Slug      string    `json:"slug"`
+}
+
+func (o *Organization) IsPendingCLIWorkspaceOnboarding(accountID uuid.UUID) bool {
+	return o.CLIWorkspaceOnboarding != nil && o.CreatedByAccountID != nil && *o.CreatedByAccountID == accountID
+}
+
+func (o *Organization) SetCLIWorkspaceOnboarding(tx *gorm.DB, attemptID uuid.UUID) error {
+	o.CLIWorkspaceOnboarding = &CLIOrganizationOnboarding{AttemptID: attemptID, Name: o.Name, Slug: o.Slug}
+	return tx.Model(o).Select("cli_workspace_onboarding").UpdateColumns(o).Error
+}
+
+// FinishCLIWorkspaceOnboarding passes the pending first-run state to the confirmed workspace.
+func (o *Organization) FinishCLIWorkspaceOnboarding(tx *gorm.DB, workspace *Factory, owner string) error {
+	initial := o.CLIWorkspaceOnboarding
+	if err := o.nameFromInitialIdentity(tx, initial.Name, initial.Slug, owner); err != nil {
+		return err
+	}
+	if !workspace.IsInitialOnboarding() {
+		if err := workspace.SetInitialOnboardingAttempt(tx, initial.AttemptID); err != nil {
+			return err
+		}
+	}
+	if err := tx.Model(o).UpdateColumn("cli_workspace_onboarding", nil).Error; err != nil {
+		return err
+	}
+	o.CLIWorkspaceOnboarding = nil
+	return nil
+}
+
 func ListCLIOrganizations(tx *gorm.DB, accountID uuid.UUID) ([]Organization, error) {
 	var organizations []Organization
 	err := tx.Model(&Organization{}).Joins("JOIN users ON users.organization_id = organizations.id").

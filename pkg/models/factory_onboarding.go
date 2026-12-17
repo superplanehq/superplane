@@ -548,9 +548,8 @@ func CountFactoriesUsingVCSIntegration(tx *gorm.DB, organizationID, integrationI
 	return count, err
 }
 
-// OrganizationIDsPendingInitialOnboardingOnly returns organizations whose
-// only workspaces are unfinished first-run setup. Organizations that also
-// have a completed workspace are omitted.
+// OrganizationIDsPendingInitialOnboardingOnly returns organizations with
+// unfinished first-run setup and no completed workspace.
 func OrganizationIDsPendingInitialOnboardingOnly(tx *gorm.DB, organizationIDs []uuid.UUID) (map[uuid.UUID]struct{}, error) {
 	pending := make(map[uuid.UUID]struct{})
 	if len(organizationIDs) == 0 {
@@ -562,15 +561,18 @@ func OrganizationIDsPendingInitialOnboardingOnly(tx *gorm.DB, organizationIDs []
 		Where("organization_id IN ?", organizationIDs).
 		Where("onboarding_completed_at IS NOT NULL")
 
-	var ids []uuid.UUID
-	err := tx.Model(&Factory{}).
+	drafts := tx.Model(&Factory{}).
 		Select("organization_id").
 		Where("organization_id IN ?", organizationIDs).
 		Where("onboarding_completed_at IS NULL").
-		Where("NULLIF(onboarding_config->>'initial_onboarding_attempt_id', '') IS NOT NULL").
-		Where("organization_id NOT IN (?)", completed).
-		Distinct("organization_id").
-		Pluck("organization_id", &ids).
+		Where("NULLIF(onboarding_config->>'initial_onboarding_attempt_id', '') IS NOT NULL")
+
+	var ids []uuid.UUID
+	err := tx.Model(&Organization{}).
+		Where("id IN ?", organizationIDs).
+		Where("id NOT IN (?)", completed).
+		Where("(cli_workspace_onboarding IS NOT NULL OR id IN (?))", drafts).
+		Pluck("id", &ids).
 		Error
 	if err != nil {
 		return nil, err

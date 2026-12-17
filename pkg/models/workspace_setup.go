@@ -37,7 +37,11 @@ func FindInitialWorkspaceDraft(tx *gorm.DB, organization *Organization, accountI
 // created. Older drafts without a saved identity keep their current name.
 func (o *Organization) NameFromInitialWorkspace(tx *gorm.DB, draft *Factory, owner string) error {
 	initial := draft.OnboardingConfigValue()
-	if o.Name == owner || o.Name != initial.InitialOrganizationName || o.Slug != initial.InitialOrganizationSlug {
+	return o.nameFromInitialIdentity(tx, initial.InitialOrganizationName, initial.InitialOrganizationSlug, owner)
+}
+
+func (o *Organization) nameFromInitialIdentity(tx *gorm.DB, initialName, initialSlug, owner string) error {
+	if o.Name == owner || o.Name != initialName || o.Slug != initialSlug {
 		return nil
 	}
 	slug, err := GenerateUniqueOrganizationSlug(tx, owner, o.ID)

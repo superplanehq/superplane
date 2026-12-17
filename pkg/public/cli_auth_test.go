@@ -490,14 +490,33 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	require.Equal(t, account.Name, org.Name)
 	factories, err := models.ListFactories(db, org.ID)
 	require.NoError(t, err)
-	require.Len(t, factories, 1)
-	draft := factories[0]
-	require.True(t, draft.IsPendingInitialOnboarding())
+	require.Empty(t, factories)
+	organizationList := cliAuthRequest(server, "GET", "/organizations", cookie, "", nil)
+	require.Equal(t, 200, organizationList.Code, organizationList.Body.String())
+	var listed []struct {
+		ID                       uuid.UUID `json:"id"`
+		InitialOnboardingPending bool      `json:"initialOnboardingPending"`
+	}
+	require.NoError(t, json.Unmarshal(organizationList.Body.Bytes(), &listed))
+	require.Len(t, listed, 1)
+	require.Equal(t, org.ID, listed[0].ID)
+	require.True(t, listed[0].InitialOnboardingPending)
 	org.Description = "Team projects"
 	require.NoError(t, org.UpdateSettings(db))
 	require.Equal(t, 204, cliAuthRequest(server, "DELETE", poll, "", token, nil).Code)
 	require.Equal(t, 409, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
 	require.Contains(t, cliAuthRequest(server, "GET", cliauth.OrganizationsPath, "", token, nil).Body.String(), org.ID.String())
+	now := time.Now()
+	require.NoError(t, db.Model(&models.CLIWorkspaceOnboarding{}).Where("account_id = ?", account.ID).Update("expires_at", now.Add(-time.Minute)).Error)
+	_, err = models.DeleteExpiredCLIWorkspaceOnboardings(db, now, 100)
+	require.NoError(t, err)
+	require.Equal(t, 404, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
+	_, retry := start("{}")
+	retryResponse := cliAuthRequest(server, "POST", retry, cookie, "", []byte("{}"))
+	require.Equal(t, 200, retryResponse.Code, retryResponse.Body.String())
+	var retrySetup browserSetup
+	require.NoError(t, json.Unmarshal(retryResponse.Body.Bytes(), &retrySetup))
+	require.Equal(t, org.ID.String(), retrySetup.OrganizationID)
 	body := "{\"organization_id\":\"" + org.ID.String() + "\",\"repository\":\"acme/api\"}"
 	poll, browser = start(body)
 	require.Equal(t, 400, cliAuthRequest(server, "POST", browser, cookie, "", []byte(`{"repository":"other/repo"}`)).Code)
@@ -533,8 +552,7 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	require.Equal(t, org.Name, orgs[0].Name)
 	factories, err = models.ListFactories(db, org.ID)
 	require.NoError(t, err)
-	require.Len(t, factories, 1)
-	require.Equal(t, draft.ID, factories[0].ID)
+	require.Empty(t, factories)
 	require.NoError(t, db.Model(&models.CLIWorkspaceOnboarding{}).Where("account_id = ?", account.ID).Update("expires_at", time.Now().Add(-time.Minute)).Error)
 	require.Equal(t, 410, cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}")).Code)
 	require.Contains(t, pollSetup(server, poll, token).Body.String(), "expired")
