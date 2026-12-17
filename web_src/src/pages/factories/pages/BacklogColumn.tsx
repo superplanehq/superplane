@@ -298,6 +298,7 @@ function BacklogColumnOrderList({
     hasMore: paging?.hasMore,
     isLoading: paging?.isLoading,
     onLoadMore: paging?.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   return (

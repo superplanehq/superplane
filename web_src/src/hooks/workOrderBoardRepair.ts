@@ -8,7 +8,12 @@ import {
   type WorkOrdersPageCursor,
 } from "@/pages/factories/lib/workOrderListPagination";
 
-export type BoardPages = InfiniteData<WorkOrdersPage, WorkOrdersPageCursor | undefined> & { countVersion?: number };
+export type BoardPages = InfiniteData<WorkOrdersPage, WorkOrdersPageCursor | undefined> & {
+  countVersion?: number;
+  countFinishedVersion?: number;
+  countedBy?: string;
+  countedUpdates?: Record<string, boolean>;
+};
 export type FetchBoardPage = (
   cursor: WorkOrdersPageCursor | undefined,
   signal: AbortSignal,
@@ -42,9 +47,27 @@ export function nextBoardCountVersion(): number {
   return ++countVersion;
 }
 
+export function boardCountBasis(data: BoardPages | undefined, queryHash: string) {
+  return {
+    queryHash,
+    totalCount: data?.pages[0]?.totalCount,
+    hasMore: data?.pages.at(-1)?.hasNextPage,
+    version: data?.countVersion ?? 0,
+    finishedVersion: data?.countFinishedVersion,
+    countedBy: data?.countedBy,
+    countedUpdates: data?.countedUpdates,
+  };
+}
+
 export function withFreshBoardCount(data: BoardPages, page: WorkOrdersPage): BoardPages {
   if (page.totalCount === undefined) return data;
-  return { ...withBoardTotal(data, page.totalCount), countVersion: page.countVersion };
+  return {
+    ...withBoardTotal(data, page.totalCount),
+    countVersion: page.countVersion,
+    countFinishedVersion: page.countFinishedVersion,
+    countedBy: page.countedBy,
+    countedUpdates: undefined,
+  };
 }
 
 export function appendBoardPages(query: Query, data: BoardPages): BoardPages {

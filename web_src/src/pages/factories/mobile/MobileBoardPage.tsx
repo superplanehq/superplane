@@ -145,6 +145,7 @@ function columnPaging(page: FactoryBoardColumnPage, isPlaceholderData: boolean):
   return {
     hasMore: !isPlaceholderData && page.hasNextPage,
     canRetryFromStart: !isPlaceholderData && page.canRetryFromStart,
+    isFetching: page.isFetching,
     isLoading: page.isFetchingNextPage,
     hasPageError: page.isFetchNextPageError,
     onLoadMore: page.fetchNextPage,

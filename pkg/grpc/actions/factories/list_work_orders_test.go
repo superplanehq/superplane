@@ -114,6 +114,8 @@ func Test__ListWorkOrders_PagesByUpdatedAt(t *testing.T) {
 	require.Len(t, page.Orders, 2)
 	assert.True(t, page.HasNextPage)
 	assert.Equal(t, uint32(3), page.TotalCount)
+	require.NotNil(t, page.CountedBy)
+	assert.Greater(t, page.CountedBy.AsTime().UnixNano(), base.Add(2*time.Hour).UnixNano())
 	assert.Equal(t, third.ID.String(), page.Orders[0].GetId())
 	assert.Equal(t, second.ID.String(), page.Orders[1].GetId())
 

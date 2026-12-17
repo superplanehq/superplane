@@ -83,7 +83,7 @@ import {
   recordOptimisticBoardMove,
   useBoardOptimisticMoves,
 } from "./workOrderBoardOptimistic";
-import { nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
+import { boardCountBasis, nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
 import { newerSnapshot } from "./workOrderListSummary";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
@@ -310,7 +310,11 @@ export function useFactoryWorkOrdersPage(
         },
       }),
     );
-    return { ...workOrdersPageFromResponse(response.data), countVersion };
+    return {
+      ...workOrdersPageFromResponse(response.data),
+      countVersion,
+      countFinishedVersion: nextBoardCountVersion(),
+    };
   };
   type PageKey = ReturnType<typeof factoryWorkOrdersPageKey>;
   type PageContext = QueryFunctionContext<PageKey, WorkOrdersPageCursor | undefined>;
@@ -341,12 +345,7 @@ export function useFactoryWorkOrdersPage(
     flattenWorkOrdersPages(query.data?.pages),
     query.isPlaceholderData ? undefined : moves,
     (order) => describedOrderBelongsOnPage(order, states, pageQuery),
-    {
-      totalCount: query.data?.pages[0]?.totalCount,
-      hasMore: query.data?.pages.at(-1)?.hasNextPage,
-      queryHash: hashKey(queryKey),
-      version: query.data?.countVersion ?? 0,
-    },
+    boardCountBasis(query.data, hashKey(queryKey)),
   );
   return {
     ...visible,

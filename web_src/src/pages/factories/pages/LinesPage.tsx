@@ -1045,7 +1045,7 @@ export function LinesPage() {
               backlog: {
                 hasMore: !isPlaceholderData && backlogPage.hasNextPage,
                 canRetryFromStart: !isPlaceholderData && backlogPage.canRetryFromStart,
-                isLoading: backlogPage.isFetchingNextPage,
+                isLoading: backlogPage.isFetching,
                 onLoadMore: backlogPage.fetchNextPage,
               },
               open: {
@@ -1057,7 +1057,7 @@ export function LinesPage() {
               done: {
                 hasMore: !isPlaceholderData && donePage.hasNextPage,
                 canRetryFromStart: !isPlaceholderData && donePage.canRetryFromStart,
-                isLoading: donePage.isFetchingNextPage,
+                isLoading: donePage.isFetching,
                 onLoadMore: donePage.fetchNextPage,
               },
             }}
@@ -2809,6 +2809,7 @@ function VerifyColumn({
     hasMore: paging.hasMore,
     isLoading: paging.isLoading,
     onLoadMore: paging.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   return (
@@ -2942,6 +2943,7 @@ function DoneColumn({
     hasMore: paging.hasMore,
     isLoading: paging.isLoading,
     onLoadMore: paging.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   return (
@@ -3086,6 +3088,7 @@ function PhaseColumn({
     hasMore: paging.hasMore,
     isLoading: paging.isLoading,
     onLoadMore: paging.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   const visibleRuns = column.runs;

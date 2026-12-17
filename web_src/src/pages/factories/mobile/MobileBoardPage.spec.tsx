@@ -20,6 +20,7 @@ const idleBoardPage = (): {
   hasNextPage: boolean;
   canRetryFromStart?: boolean;
   isFetchingNextPage: boolean;
+  isFetching?: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => void;
   totalCount?: number | null;
@@ -447,21 +448,21 @@ describe("MobileBoardPage", () => {
     }
   });
 
-  it("shows a loading spinner only while the next page loads", () => {
+  it.each([false, true])("waits for a fetch and only shows the next-page spinner: %s", (isFetchingNextPage) => {
     const fetchNextPage = vi.fn();
     backlogPage.mockReturnValue({
+      ...idleBoardPage(),
       hasNextPage: true,
-      isFetchingNextPage: true,
+      isFetching: true,
+      isFetchingNextPage,
       isFetchNextPageError: false,
       fetchNextPage,
     });
     const view = renderBoard();
 
     const backlog = screen.getByTestId("mobile-board-column-backlog");
-    const spinner = within(backlog).getByRole("status", { name: "Loading more" });
-    const list = within(backlog).getByTestId("mobile-board-column-scroll-backlog");
-    expect(spinner.tagName).not.toBe("BUTTON");
-    expect(list.compareDocumentPosition(spinner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const spinner = within(backlog).queryByRole("status", { name: "Loading more" });
+    expect(Boolean(spinner)).toBe(isFetchingNextPage);
     expect(within(backlog).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
     expect(fetchNextPage).not.toHaveBeenCalled();
 

@@ -122,7 +122,12 @@ const createFactoryLineMutateAsync = vi.fn();
 const updateFactoryLineMutateAsync = vi.fn();
 const updateLineIsPending = vi.hoisted(() => ({ value: false }));
 const permissions = vi.hoisted(() => ({ canUpdateFactories: true }));
-const idleBoardPage = () => ({ hasNextPage: false, isFetchingNextPage: false, fetchNextPage: vi.fn() });
+const idleBoardPage = (): {
+  hasNextPage: boolean;
+  isFetching?: boolean;
+  isFetchingNextPage: boolean;
+  fetchNextPage: ReturnType<typeof vi.fn>;
+} => ({ hasNextPage: false, isFetchingNextPage: false, fetchNextPage: vi.fn() });
 const useFactoryWorkOrders = vi.fn(() => ({ data: [] as FactoriesWorkOrderSummary[] }));
 const useFactoryBoardWorkOrders = vi.fn((_organizationId?: string, _factoryId?: string, _options?: unknown) => ({
   workOrders: useFactoryWorkOrders().data ?? [],
@@ -3670,32 +3675,35 @@ describe("LinesPage Implement phase window", () => {
     expect(screen.getByTestId("lines-phase-run-exec-wo-kickoff-4")).toBeInTheDocument();
   });
 
-  it("starts an overflowing Implement column at the first page and loads more on scroll", async () => {
+  it("loads more in the Implement column after a scroll during a refresh", async () => {
     restoreHeights = stubElementHeights({ scrollHeight: 2000, clientHeight: 240 });
     const orders = Array.from({ length: 8 }, (_, index) =>
       dispatchDraftToImplement(kickoffDraft(index), new Date(Date.now() + index * 1000).toISOString()),
     );
     const fetchNextOpen = vi.fn();
     useFactoryWorkOrders.mockReturnValue({ data: orders });
-    useFactoryBoardWorkOrders.mockReturnValue({
+    const board = {
       workOrders: orders,
       isLoading: false,
       isPlaceholderData: false,
       backlog: idleBoardPage(),
-      open: { hasNextPage: true, isFetchingNextPage: false, fetchNextPage: fetchNextOpen },
+      open: { hasNextPage: true, isFetching: true, isFetchingNextPage: false, fetchNextPage: fetchNextOpen },
       done: idleBoardPage(),
-    });
-    renderLinesBoard();
+    };
+    useFactoryBoardWorkOrders.mockReturnValue(board);
+    const view = renderLinesBoard();
 
     expect(implementPhaseCards()).toHaveLength(8);
 
     const scroller = screen.getByTestId("lines-phase-column-scroll-0");
     scroller.scrollTop = 1760;
     fireEvent.scroll(scroller);
+    expect(fetchNextOpen).not.toHaveBeenCalled();
 
-    await waitFor(() => {
-      expect(fetchNextOpen).toHaveBeenCalled();
-    });
+    useFactoryBoardWorkOrders.mockReturnValue({ ...board, open: { ...board.open, isFetching: false } });
+    view.rerender(<LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} />);
+
+    await waitFor(() => expect(fetchNextOpen).toHaveBeenCalledTimes(1));
   });
 
   it("keeps Implement column scroll after a card opens and closes", async () => {

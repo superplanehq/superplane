@@ -38,21 +38,24 @@ describe("dispatch overlays", () => {
     const rows = [{ id: "remaining" }];
     const initial = nextBoardCountVersion();
     client.setQueryData(key, { pages: [{ orders: rows, hasNextPage: true, totalCount: 4 }], countVersion: initial });
+    const recount = nextBoardCountVersion();
+    const recountFinished = nextBoardCountVersion();
     const { moves, observe } = pendingDispatch(client);
     const queryHash = client.getQueryCache().find({ queryKey: key })!.queryHash;
-    const backlog = (version: number, totalCount: number) =>
+    const backlog = (version: number, totalCount: number, finishedVersion = version) =>
       overlayBoardMoves(rows, moves(), (order) => order.state === "STATE_DRAFT", {
         queryHash,
         version,
+        finishedVersion,
         totalCount,
         hasMore: true,
       });
 
     expect(backlog(initial, 4).totalCount).toBe(3);
-    const overlapping = nextBoardCountVersion();
+    expect(backlog(recount, 3, recountFinished).totalCount).toBe(2);
     observe(confirmed);
     expect(backlog(initial, 4).totalCount).toBe(3);
-    expect(backlog(overlapping, 4).totalCount).toBeNull();
+    expect(backlog(recount, 3, nextBoardCountVersion()).totalCount).toBeNull();
     expect(backlog(nextBoardCountVersion(), 3).totalCount).toBe(3);
   });
 
@@ -109,7 +112,7 @@ describe("dispatch overlays", () => {
     ).toEqual({ orders: [], totalCount: 0 });
   });
 
-  it("hides a paginated Done count requested before a newer confirmed task entered Done", () => {
+  it("adjusts a Done count known to predate a later move and hides an overlapping count", () => {
     const client = new QueryClient();
     const { moves, observe } = pendingDispatch(client);
     const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_CLOSED"]);
@@ -122,16 +125,18 @@ describe("dispatch overlays", () => {
     });
     const queryHash = client.getQueryCache().find({ queryKey: key })!.queryHash;
     const done = { ...confirmed, state: "STATE_CLOSED" as const, updatedAt: "2026-01-04T00:00:00Z" };
-    const column = (version: number, totalCount: number) =>
+    const column = (version: number, totalCount: number, countedBy?: string) =>
       overlayBoardMoves(rows, moves(), (order) => order.state === "STATE_CLOSED", {
         queryHash,
         version,
         totalCount,
         hasMore: true,
+        countedBy,
       });
 
     expect(column(beforeClose, 20)).toEqual({ orders: rows, totalCount: 20 });
     observe(done);
+    expect(column(beforeClose, 20, "2026-01-03T01:00:00Z")).toEqual({ orders: [done, ...rows], totalCount: 21 });
     expect(column(beforeClose, 20)).toEqual({ orders: [done, ...rows], totalCount: null });
     const afterClose = nextBoardCountVersion();
     const edited = { ...done, title: "Edited task", updatedAt: "2026-01-05T00:00:00Z" };

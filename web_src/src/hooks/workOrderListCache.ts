@@ -2,6 +2,7 @@ import type { FactoriesWorkOrder, FactoriesWorkOrderState, FactoriesWorkOrderSum
 import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 import {
   appendBoardPages,
+  boardCountBasis,
   isCompleteBoardFetch,
   refreshAfterBoardRepair,
   repairBoard,
@@ -11,7 +12,12 @@ import {
   type BoardRepair,
   type FetchBoardPage,
 } from "./workOrderBoardRepair";
-import { observeOptimisticBoardMoves, removeOptimisticBoardMove } from "./workOrderBoardOptimistic";
+import {
+  countAfterBoardPatch,
+  observeOptimisticBoardMoves,
+  removeOptimisticBoardMove,
+  type OptimisticBoardMove,
+} from "./workOrderBoardOptimistic";
 
 import {
   describedOrderBelongsOnPage,
@@ -21,6 +27,7 @@ import {
   needsBoardStart,
   shiftPagesTotalCount,
   trimEmptyBoardTail,
+  withBoardTotal,
   workOrdersPageQueryFromKey,
   workOrdersPageStatesFromKey,
   type WorkOrdersPage,
@@ -179,7 +186,9 @@ function syncWorkOrderListCaches(
   const listOrder = queryClient.getQueryData<FactoriesWorkOrderSummary[]>(key)?.find(({ id }) => id === orderId);
   const previous = newestBoardSnapshot(boards, orderId, newerSnapshot(detail, listOrder));
   const order = newerSnapshot(described, previous) ?? described;
-  observeOptimisticBoardMoves(queryClient, organizationId, factoryId, [order]);
+  const move = observeOptimisticBoardMoves(queryClient, organizationId, factoryId, [order])?.find(
+    ({ order }) => order.id === orderId,
+  );
   queryClient.setQueryData<FactoriesWorkOrderSummary[]>(key, (orders) =>
     patchCachedWorkOrderList(orders, orderId, order),
   );
@@ -187,7 +196,8 @@ function syncWorkOrderListCaches(
   for (const query of boards) {
     const current = query.state.data as BoardPages | undefined;
     recordBoardUpdate(query, current, orderId, order, previous);
-    const next = replayBoardUpdates(query, current, [[orderId, order]]);
+    const patched = replayBoardUpdates(query, current, [[orderId, order]]);
+    const next = reconcilePatchedBoardCount(query, current, patched, orderId, move);
     if (!next || next === current) continue;
     queryClient.setQueryData(query.queryKey, next);
     if (needsBoardStart(next) && !activeBoardFetch(query)) {
@@ -195,6 +205,30 @@ function syncWorkOrderListCaches(
     }
   }
   return order === described ? "incoming" : order === detail ? "detail" : "summary";
+}
+
+function reconcilePatchedBoardCount(
+  query: Query,
+  current: BoardPages | undefined,
+  next: BoardPages | undefined,
+  orderId: string,
+  move: OptimisticBoardMove | undefined,
+) {
+  if (!current || !next || next === current || !move?.confirmed) return next;
+  const loaded = orderIsOnLoadedPages(next.pages, orderId);
+  const total = countAfterBoardPatch(
+    move,
+    boardCountBasis(current, query.queryHash),
+    orderIsOnLoadedPages(current.pages, orderId),
+    loaded,
+    describedOrderBelongsOnPage(
+      move.previous,
+      workOrdersPageStatesFromKey(query.queryKey),
+      workOrdersPageQueryFromKey(query.queryKey),
+    ),
+  );
+  if (total === undefined) return next;
+  return { ...withBoardTotal(next, total), countedUpdates: { ...current.countedUpdates, [orderId]: loaded } };
 }
 
 function newestBoardSnapshot(boards: Query[], orderId: string, newest: FactoriesWorkOrderSummary | undefined) {
