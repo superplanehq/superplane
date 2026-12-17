@@ -87,7 +87,7 @@ func ResolveTaskAttachments(input AgentTaskInput) []TaskAttachment {
 	if input.Attachments != nil {
 		return uniqueTaskAttachments(input.Attachments)
 	}
-	return CollectTaskAttachmentsFromSteps(AgentStepsForDispatch(input.Steps, input.DispatchedSteps))
+	return hostedVideoAttachmentsFromSteps(AgentStepsForDispatch(input.Steps, input.DispatchedSteps))
 }
 
 func HasVideoAttachment(attachments []TaskAttachment) bool {
