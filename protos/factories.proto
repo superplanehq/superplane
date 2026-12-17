@@ -4320,7 +4320,7 @@ message WorkspaceSetupRequest {
   string workspace_name = 4;
   string repository_host = 5;
   string model_source = 6;
-  // Required when creating a GitHub Enterprise workspace. Copy from preview.
+  // Copy from preview to confirm the GitHub Enterprise repository on create.
   string enterprise_repository_id = 7;
 }
 

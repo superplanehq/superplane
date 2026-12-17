@@ -41,7 +41,7 @@ export function useOnboardingCardStep(organizationId: string): OnboardingCardSte
   const billingConfigured = currentBilling.billingEnabled === true;
   const available = billingConfigured && canManageBilling;
   const planActive = currentBilling.planCategory === "paid";
-  const billingRequired = Boolean(onboardingBillingError(billing.data));
+  const billingRequired = billing.isSuccess && Boolean(onboardingBillingError(billing.data));
   return {
     ready: billing.isSuccess && !permissionsLoading,
     failed: billing.isError && !billing.isFetching,

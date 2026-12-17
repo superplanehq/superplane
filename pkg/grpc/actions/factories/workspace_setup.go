@@ -45,7 +45,8 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 	if err != nil {
 		return nil, err
 	}
-	if plan.repository.enterprise != nil && req.GetEnterpriseRepositoryId() != plan.EnterpriseRepositoryId {
+	// Older CLI clients do not send the previewed repository ID.
+	if expected := req.GetEnterpriseRepositoryId(); expected != "" && expected != plan.EnterpriseRepositoryId {
 		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise repository changed. Review the workspace setup again.")
 	}
 	catalog, err := plan.source.initialCatalog(ctx, db, deps)

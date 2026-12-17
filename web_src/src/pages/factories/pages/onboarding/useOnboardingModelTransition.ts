@@ -62,15 +62,15 @@ export function useOnboardingModelTransition(
   ]);
   const agentOffered = access.showConnectAgent;
   const screen = screenWithOnboardingAccess(navigation.screen, cardStep, access, hasStartingCreditStep);
-  const retryingBillingFromAgent = navigation.screen === "agent" && cardStep.failed;
+  const waitingForAgentBilling = navigation.screen === "agent" && !cardStep.ready;
   useEffect(() => {
     if (screen !== "card" && screen !== "credit-card") return;
     // A legacy card link can show the credit offer after payment setup is complete.
     if (cardStep.ready && (!hasStartingCreditStep || cardStep.required)) setCardStepShown(true);
   }, [screen, cardStep.ready, cardStep.required, hasStartingCreditStep]);
   useEffect(() => {
-    if (!retryingBillingFromAgent && screen !== navigation.screen) navigation.goToScreen(screen);
-  }, [retryingBillingFromAgent, screen, navigation]);
+    if (!waitingForAgentBilling && screen !== navigation.screen) navigation.goToScreen(screen);
+  }, [waitingForAgentBilling, screen, navigation]);
   return {
     screen,
     pending: pending || (["agent", "complete"].includes(navigation.screen) && !cardStep.ready && !cardStep.failed),
