@@ -285,6 +285,9 @@ describe("SplitRunReview draft model select", () => {
     await user.keyboard("{Enter}{ArrowRight}");
     const search = await screen.findByRole("textbox", { name: "Search models" });
     expect(search).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(screen.getByRole("menuitem", { name: "Composer" })).toHaveFocus();
+    await user.click(search);
     await user.keyboard("grok{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "Grok" })).toHaveFocus();
     await user.keyboard("{ArrowUp}");

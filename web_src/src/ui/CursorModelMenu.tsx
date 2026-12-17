@@ -57,7 +57,7 @@ function navigateCursorMenu(event: KeyboardEvent<HTMLDivElement>) {
   if (event.key !== "Tab" && event.target !== search && next !== search) return;
   event.preventDefault();
   event.stopPropagation();
-  const wrap = event.key === "Tab" ? items.at(step === 1 ? 0 : -1) : undefined;
+  const wrap = event.key === "Tab" || event.key === "ArrowUp" ? items.at(step === 1 ? 0 : -1) : undefined;
   (next ?? wrap)?.focus();
 }
 

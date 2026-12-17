@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/ui/tooltip";
 import { FACTORIES_ORGANIZATION_ID } from "../__fixtures__/factoryPageResponses";
 import { PublicFactoriesSidebar } from "./FactoriesSidebar";
 import { subscriptionUsageVisible } from "@/lib/subscriptionUsage";
+import { CursorUsageCard } from "../pages/settings/CursorUsageCard";
 import { SidebarSubscriptionUsage } from "./SidebarSubscriptionUsage";
 
 type Query<T> = { isSuccess: boolean; isError: boolean; isPending: boolean; data: T };
@@ -58,12 +59,27 @@ function codexConnection(id: string, label: string, limits: unknown[], status = 
 
 const originalConfig = client.getConfig();
 
-function renderUsage() {
+function deferredResponse() {
+  let resolve!: (value: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function renderUsage(accountConnection?: Parameters<typeof CursorUsageCard>[0]["connection"]) {
   const queryClient = new QueryClient();
   const sidebar = () => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <SidebarSubscriptionUsage organizationId={FACTORIES_ORGANIZATION_ID} factoryId="factory-1" factoryKey="RF" />
+        {accountConnection && (
+          <CursorUsageCard
+            organizationId={FACTORIES_ORGANIZATION_ID}
+            memberId="member-1"
+            connection={accountConnection}
+          />
+        )}
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -244,19 +260,25 @@ describe("Grok Build usage", () => {
   it.each([
     [503, /could not refresh usage/i],
     [200, /did not return plan usage/i],
-  ])("reports a refresh that returns status %s without a reading", async (status, message) => {
+  ])("reports a refresh with status %s only after a sidebar click", async (status, message) => {
     saved = false;
-    const response = Promise.withResolvers<Response>();
-    readLivePlan.mockReturnValueOnce(response.promise);
-    renderUsage();
+    const accountResponse = deferredResponse();
+    const sidebarResponse = deferredResponse();
+    readLivePlan.mockReturnValueOnce(accountResponse.promise).mockReturnValueOnce(sidebarResponse.promise);
+    renderUsage({ status: "ready" });
     await userEvent.click(await screen.findByRole("button", { name: "Grok Build usage" }));
     const panel = within(screen.getByRole("dialog", { name: "Usage" }));
     const refresh = panel.getByRole("button", { name: "Refresh usage" });
+    expect(panel.queryByText("Refreshing usage…")).not.toBeInTheDocument();
+    await act(async () => accountResponse.resolve(Response.json({}, { status })));
+    await waitFor(() => expect(screen.queryByText("Loading Grok Build usage…")).not.toBeInTheDocument());
+    expect(panel.queryByText(message)).not.toBeInTheDocument();
     await userEvent.click(refresh);
     expect(await panel.findByText("Refreshing usage…")).toBeVisible();
     expect(refresh).toBeDisabled();
-    response.resolve(Response.json({}, { status }));
+    sidebarResponse.resolve(Response.json({}, { status }));
     expect(await panel.findByText(message)).toBeVisible();
+    expect(readLivePlan).toHaveBeenCalledTimes(2);
     expect(refresh).toBeEnabled();
   });
 });

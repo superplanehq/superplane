@@ -373,13 +373,27 @@ function useSidebarCursorUsage(organizationId: string) {
   const enabled = access.enabled === true && !supportSession && Boolean(currentUserId);
   const status = useCursorStatus(organizationId, currentUserId, enabled, "navigation");
   const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready");
-  const usage = useCursorUsage(organizationId, currentUserId, visible ? status.data : undefined, false);
-  if (!visible) return undefined;
+  const connection = visible ? status.data : undefined;
+  const usage = useCursorUsage(organizationId, currentUserId, connection, false);
+  const scope = connection
+    ? JSON.stringify([organizationId, currentUserId, connection.credentialRevision, connection.credentialExpiresAt])
+    : undefined;
+  const [attempt, setAttempt] = useState<{ scope: string; loading: boolean; notice?: string }>();
+  if (attempt && attempt.scope !== scope) setAttempt(undefined);
+  const currentAttempt = attempt?.scope === scope ? attempt : undefined;
+  const refresh = async () => {
+    if (!scope || currentAttempt?.loading) return;
+    const started = { scope, loading: true };
+    setAttempt(started);
+    const notice = cursorRefreshNotice(await usage.refetch());
+    setAttempt((current) => (current === started ? { scope, loading: false, notice } : current));
+  };
+  if (!connection) return undefined;
   return {
-    ...status.data?.usage,
-    loading: usage.isFetching,
-    refresh: () => void usage.refetch(),
-    refreshNotice: cursorRefreshNotice(usage),
+    ...connection.usage,
+    loading: currentAttempt?.loading,
+    refresh,
+    refreshNotice: currentAttempt?.notice,
   };
 }
 
