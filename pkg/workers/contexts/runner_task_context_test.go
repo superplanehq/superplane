@@ -39,6 +39,12 @@ func TestRunnerTaskContextAddsDefaultLogUploadPolicy(t *testing.T) {
 	require.NoError(t, err)
 
 	context := NewRunnerTaskContext(db, crypto.NewNoOpEncryptor(), resource.Organization.ID)
+	pausedFleet := models.RunnerFleet{
+		ID: uuid.New(), Slug: "runner-task-context-paused", ScopeType: models.RunnerFleetScopeInstallation,
+		Enabled: false, Spec: datatypes.NewJSONType(models.RunnerFleetSpec{}), RunnerVersion: models.DefaultRunnerVersion,
+	}
+	require.NoError(t, pausedFleet.Create(db))
+	require.ErrorIs(t, context.Create(taskID.String(), pausedFleet.Slug, payload), models.ErrRunnerFleetNotFound)
 	require.NoError(t, context.Create(taskID.String(), fleet.Slug, payload))
 
 	task, err := models.FindRunnerTask(db, taskID)
