@@ -2191,6 +2191,17 @@ CREATE TABLE public.sentry_webhook_receipts (
 
 
 --
+-- Name: slack_event_receipts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_event_receipts (
+    app_id text NOT NULL,
+    event_id text NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: sso_connections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4017,6 +4028,14 @@ ALTER TABLE ONLY public.sentry_app_install_grants
 
 ALTER TABLE ONLY public.sentry_webhook_receipts
     ADD CONSTRAINT sentry_webhook_receipts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: slack_event_receipts slack_event_receipts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_event_receipts
+    ADD CONSTRAINT slack_event_receipts_pkey PRIMARY KEY (app_id, event_id);
 
 
 --
@@ -5949,6 +5968,27 @@ CREATE INDEX runners_last_seen_idx ON public.runners USING btree (last_seen_at) 
 --
 
 CREATE INDEX scim_tokens_connection_active ON public.scim_tokens USING btree (connection_id) WHERE (revoked_at IS NULL);
+
+
+--
+-- Name: slack_event_receipts_received_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_event_receipts_received_at_idx ON public.slack_event_receipts USING btree (received_at);
+
+
+--
+-- Name: slack_oauth_installation_workspace_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX slack_oauth_installation_workspace_idx ON public.app_installations USING btree (((metadata ->> 'oauthAppId'::text)), ((metadata ->> 'team_id'::text))) WHERE (((app_name)::text = 'slack'::text) AND ((metadata ->> 'oauthAppId'::text) IS NOT NULL) AND ((metadata ->> 'team_id'::text) IS NOT NULL));
+
+
+--
+-- Name: slack_oauth_state_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_oauth_state_idx ON public.app_installations USING btree (((metadata ->> 'oauthStateHash'::text))) WHERE (((app_name)::text = 'slack'::text) AND (deleted_at IS NULL) AND ((metadata ->> 'oauthStateHash'::text) IS NOT NULL));
 
 
 --
@@ -7978,7 +8018,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261216183215	f
+20261216210911	f
 \.
 
 

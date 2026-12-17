@@ -46,6 +46,7 @@ import { OrganizationSsoLogin } from "./pages/auth/sso/OrganizationSsoLogin";
 import { OrganizationOnboardingRedirect } from "./pages/auth/OrganizationOnboardingRedirect";
 import OwnerSetup from "./pages/auth/OwnerSetup";
 import { RootOrganizationRedirect } from "./pages/auth/RootOrganizationRedirect";
+import { SlackInstall } from "./pages/auth/SlackInstall";
 import WelcomeRedirect from "./pages/auth/WelcomeRedirect";
 import { CanvasSettingsPage } from "./pages/canvas/settings";
 import {
@@ -318,6 +319,7 @@ function AppRouter() {
                 <Route path="organizations/:orgId" element={<OrganizationDetailAdmin />} />
               </Route>
               <Route path="" element={withAuthOnly(RootOrganizationRedirect)} />
+              <Route path="slack/install" element={withAuthOnly(SlackInstall)} />
               <Route path="invite/:token" element={withAuthOnly(InviteLinkAccept)} />
               <Route path="invitations/:token" element={withAuthOnly(InviteLinkAccept)} />
               {/* GitHub App owners who approve an install request may not have a SuperPlane session. */}

@@ -55,3 +55,23 @@ it("creates Slack intake only after selecting a connection and channel", async (
   );
   await waitFor(() => expect(onClose).toHaveBeenCalled());
 });
+
+it("selects the authorized Slack connection when the user returns from Slack", () => {
+  mocks.resources.mockReturnValue({
+    data: [{ id: "C42", name: "support" }],
+    isSuccess: true,
+    refetch: vi.fn(),
+  });
+  render(
+    <SlackIntakeSetupDialog
+      organizationId="org-1"
+      factoryId="factory-1"
+      initialIntegrationId="slack-1"
+      onClose={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByRole("combobox", { name: "Slack connection" })).toHaveTextContent("Support Slack");
+  expect(screen.getByRole("combobox", { name: "Slack channel" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Add intake" })).toBeDisabled();
+});

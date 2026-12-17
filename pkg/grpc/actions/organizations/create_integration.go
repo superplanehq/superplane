@@ -16,6 +16,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -74,6 +75,11 @@ func CreateIntegration(
 	})
 
 	configMap := configurationMap(appConfig)
+	if integrationName == "slack" {
+		if err := slack.ConfigureNewConnection(configMap); err != nil {
+			return nil, grpcerrors.FailedPrecondition(err, err.Error())
+		}
+	}
 	if github.PreferHostedInstall(orgID, integrationName, configMap) {
 		return nil, grpcerrors.FailedPrecondition(nil, "select a repository to connect the public GitHub App")
 	}
@@ -280,6 +286,12 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 		metadataMap = map[string]any{}
 	}
 
+	if instance.AppName == "slack" {
+		metadataMap = maps.Clone(metadataMap)
+		for _, key := range []string{"oauthActorId", "oauthStateHash", "oauthStateExpires", "oauthReturnPath"} {
+			delete(metadataMap, key)
+		}
+	}
 	metadata, err := structpb.NewStruct(metadataMap)
 	if err != nil {
 		return nil, err

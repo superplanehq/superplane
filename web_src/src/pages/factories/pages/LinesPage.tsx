@@ -93,6 +93,7 @@ import { IntakeWebhookFailureNotice } from "./IntakeWebhookFailureNotice";
 import { WebhookFailuresNotice } from "./WebhookFailuresNotice";
 import { useIntakeWebhookRetry } from "./useIntakeWebhookRetry";
 import { webhookSetupInProgress } from "@/lib/webhookSetup";
+import { slackOAuthError } from "@/lib/slackOAuth";
 import { SlackIntakeSetupDialog } from "./SlackIntakeSetupDialog";
 import { WebhookIntakeSetupDialog } from "./WebhookIntakeSetupDialog";
 import { NextStepsPanel, WorkspaceNextStepsHeaderBadge } from "./NextStepsPanel";
@@ -390,7 +391,7 @@ export function LinesPage() {
   const subscription = configuredWorkspaceSubscription(factory?.onboarding);
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
-  const { key: locationKey, search: boardSearch, state: locationState } = useLocation();
+  const { key: locationKey, pathname, search: boardSearch, state: locationState } = useLocation();
   const boardLineId = workOrderBoardLineIdFromSearch(boardSearch);
   // Navigating to the board URL can remount the editor and discard the stage draft.
   const [editorSearch, setEditorSearch] = useState<string | null>(null);
@@ -469,6 +470,20 @@ export function LinesPage() {
   const [addIntakeOpen, setAddIntakeOpen] = useState(false);
   const [scheduledIntakeOpen, setScheduledIntakeOpen] = useState(false);
   const [slackIntakeOpen, setSlackIntakeOpen] = useState(false);
+  const slackIntakeParams = new URLSearchParams(boardSearch);
+  const returnedToSlackIntake = slackIntakeParams.get("slackIntake") === "1";
+  const returnedSlackConnection = slackIntakeParams.get("slackIntegrationId") ?? "";
+  const slackConnectionError = slackOAuthError(boardSearch);
+  slackIntakeParams.delete("slackIntegrationId");
+  slackIntakeParams.delete("slackError");
+  slackIntakeParams.set("slackIntake", "1");
+  const slackIntakeReturnPath = `${pathname}?${slackIntakeParams}`;
+  const closeSlackIntake = () => {
+    setSlackIntakeOpen(false);
+    if (!returnedToSlackIntake) return;
+    slackIntakeParams.delete("slackIntake");
+    navigate({ pathname, search: slackIntakeParams.toString() }, { replace: true });
+  };
   const [webhookIntakeOpen, setWebhookIntakeOpen] = useState(false);
   const [ownerIntakeTemplate, setOwnerIntakeTemplate] = useState<AddIntakeTemplate>();
   const [addPRFeedbackOpen, setAddPRFeedbackOpen] = useState(false);
@@ -841,11 +856,14 @@ export function LinesPage() {
           }}
         />
       ) : null}
-      {slackIntakeOpen ? (
+      {canUpdate && (slackIntakeOpen || returnedToSlackIntake) ? (
         <SlackIntakeSetupDialog
           organizationId={organizationId}
           factoryId={factoryId}
-          onClose={() => setSlackIntakeOpen(false)}
+          returnPath={slackIntakeReturnPath}
+          initialIntegrationId={returnedSlackConnection}
+          connectionError={slackConnectionError}
+          onClose={closeSlackIntake}
         />
       ) : null}
       {webhookIntakeOpen ? (

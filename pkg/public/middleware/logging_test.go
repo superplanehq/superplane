@@ -270,6 +270,33 @@ func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
 	}
 }
 
+func TestLoggingMiddleware_RedactsSlackCallbackCredentials(t *testing.T) {
+	const credential = "dummy-slack-credential"
+	for _, endpoint := range []string{"/slack/oauth/callback", "/slack/events", "/slack/interactions"} {
+		t.Run(endpoint, func(t *testing.T) {
+			transport := bindMiddlewareSentryHub(t)
+			logger, _ := newJSONLogger()
+			path := "/api/v1" + endpoint
+			request := httptest.NewRequest(http.MethodPost, path, nil)
+			if endpoint == "/slack/oauth/callback" {
+				request = httptest.NewRequest(http.MethodGet, path+"?code="+credential, nil)
+			} else {
+				request.Header.Set("X-Slack-Signature", credential)
+			}
+			handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			handler.ServeHTTP(httptest.NewRecorder(), request)
+
+			events := transport.Events()
+			require.Len(t, events, 1)
+			payload, err := json.Marshal(events[0])
+			require.NoError(t, err)
+			assert.NotContains(t, string(payload), credential)
+		})
+	}
+}
+
 func bindMiddlewareSentryHub(t *testing.T) *memorySentryTransport {
 	t.Helper()
 	transport := &memorySentryTransport{}

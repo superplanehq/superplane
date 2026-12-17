@@ -254,7 +254,11 @@ func captureHTTPError(r *http.Request, status int) {
 func requestForSentry(r *http.Request) *http.Request {
 	path := r.URL.Path
 	switch {
-	case strings.HasSuffix(path, "/mcp-oauth/callback"):
+	case strings.HasSuffix(path, "/slack/events"), strings.HasSuffix(path, "/slack/interactions"):
+		clone := requestWithoutBody(r)
+		clone.Header.Del("X-Slack-Signature")
+		return clone
+	case strings.HasSuffix(path, "/mcp-oauth/callback"), strings.HasSuffix(path, "/slack/oauth/callback"):
 		// The callback query carries the authorization code.
 		clone := r.Clone(r.Context())
 		clone.URL.RawQuery = ""

@@ -24,7 +24,13 @@ type Client struct {
 }
 
 func NewClient(ctx context.Context, integration core.IntegrationContext, transport core.HTTPContext) (*Client, error) {
-	token, err := integration.GetConfig("botToken")
+	var token []byte
+	var err error
+	if OAuthMetadata(integration.GetMetadata()).OAuthAppID != "" {
+		token, err = oauthToken(integration)
+	} else {
+		token, err = integration.GetConfig("botToken")
+	}
 	if err != nil || len(token) == 0 {
 		return nil, fmt.Errorf("Slack bot token is unavailable")
 	}
@@ -44,7 +50,7 @@ func slackErrorStatus(code string) int {
 	switch code {
 	case "ratelimited":
 		return http.StatusTooManyRequests
-	case "not_authed", "invalid_auth", "token_revoked", "account_inactive":
+	case "not_authed", "invalid_auth", "token_revoked", "account_inactive", "already_uninstalled":
 		return http.StatusUnauthorized
 	case "missing_scope", "not_in_channel", "no_permission", "not_allowed_token_type", "cant_update_message", "cant_delete_message":
 		return http.StatusForbidden
