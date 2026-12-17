@@ -32,11 +32,19 @@ func RequestedWorkflowModel(tx *gorm.DB, canvas *models.Canvas, versionID uuid.U
 	if document.Agent == nil || document.Agent.Model == "" {
 		return "", nil
 	}
-	return models.PortableAutomationModelID(document.Agent.Model, "")
+	return portableAgentModel(document.Agent, models.SubscriptionProviderForRunner(component))
+}
+
+// Cursor matches catalog IDs exactly, including provider prefixes and punctuation.
+func portableAgentModel(agent *automationspec.Agent, inherited models.SubscriptionProvider) (string, error) {
+	if agent.Harness == automationspec.Cursor || (agent.Harness == "" && inherited == models.SubscriptionProviderCursor) {
+		return models.PortableAutomationModelID(agent.Model, models.UsageProviderCursor)
+	}
+	return models.PortableAutomationModelID(agent.Model, "")
 }
 
 // NormalizeModelSelection keeps public YAML independent of workspace funding.
-func NormalizeModelSelection(source string) (string, error) {
+func NormalizeModelSelection(source string, inherited models.SubscriptionProvider) (string, error) {
 	document, err := automationspec.Parse(source)
 	if err != nil {
 		return "", err
@@ -44,7 +52,7 @@ func NormalizeModelSelection(source string) (string, error) {
 	if document.Agent == nil || document.Agent.Model == "" {
 		return source, nil
 	}
-	portable, err := models.PortableAutomationModelID(document.Agent.Model, "")
+	portable, err := portableAgentModel(document.Agent, inherited)
 	if err != nil {
 		return "", document.Diagnostic("agent.model", err.Error())
 	}

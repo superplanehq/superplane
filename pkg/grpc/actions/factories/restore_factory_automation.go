@@ -36,11 +36,11 @@ func restoreFactoryAutomation(ctx context.Context, deps IntakeDependencies, fact
 		if err != nil {
 			return err
 		}
-		nodes, edges, err := doc.Parse(deps.Registry, factory.OrganizationID.String())
+		nodes, edges, err := doc.Parse(deps.automationRegistry(), factory.OrganizationID.String())
 		if err != nil {
 			return err
 		}
-		if _, err := canvases.CreateCanvasWithIDInTransaction(ctx, tx, id, deps.Registry, deps.Encryptor, deps.AuthService, deps.WebhookBaseURL,
+		if _, err := canvases.CreateCanvasWithIDInTransaction(ctx, tx, id, deps.automationRegistry(), deps.Encryptor, deps.AuthService, deps.WebhookBaseURL,
 			factory.OrganizationID, name, doc.Metadata.Description, &factory.ID, nodes, edges); err != nil {
 			return err
 		}
