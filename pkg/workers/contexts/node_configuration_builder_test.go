@@ -757,7 +757,11 @@ func Test_NodeConfigurationBuilder_OrderSpecReadsStoredArtifact(t *testing.T) {
 
 	spec, err := builder.ResolveExpression(`task().spec`)
 	require.NoError(t, err)
-	assert.Equal(t, "# Retry refunds\n\n## Executive summary\n\nStop double charges.", spec)
+	assert.Empty(t, spec)
+	artifacts, err := builder.ResolveExpression(`task().artifacts`)
+	require.NoError(t, err)
+	assert.NotContains(t, fmt.Sprint(artifacts), "Stop double charges.")
+	require.NoError(t, order.StorePlanningSpec(database.Conn(), "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n", r.User))
 
 	_, err = order.CreateArtifact(database.Conn(), models.FactoryWorkOrderArtifactParams{
 		Type: models.FactoryWorkOrderArtifactTypeMarkdown,

@@ -1328,26 +1328,11 @@ func (b *NodeConfigurationBuilder) workOrderMatchesCanvas(order *models.FactoryW
 }
 
 func (b *NodeConfigurationBuilder) resolveOrderSpec(order *models.FactoryWorkOrder) (string, error) {
-	artifact, err := order.FindPlanningSpecArtifact(b.tx)
-	if errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
-		return "", nil
-	}
+	body, err := order.PlanningSpecBody(b.tx)
 	if err != nil {
 		return "", fmt.Errorf("order() could not load the refinement spec: %w", err)
 	}
-	return planningSpecArtifactBody(artifact), nil
-}
-
-func planningSpecArtifactBody(artifact *models.FactoryWorkOrderArtifact) string {
-	if artifact == nil || artifact.Type != models.FactoryWorkOrderArtifactTypeMarkdown {
-		return ""
-	}
-	var data map[string]any
-	if err := json.Unmarshal(artifact.Data, &data); err != nil {
-		return ""
-	}
-	body, _ := data["body"].(string)
-	return strings.TrimSpace(body)
+	return body, nil
 }
 
 func attachOrderFiles(tx *gorm.DB, order *models.FactoryWorkOrder, payload map[string]any) error {
@@ -1442,8 +1427,8 @@ func assigneeExpressionPayload(assignee *models.FactoryWorkOrderAssignee) map[st
 
 func artifactExpressionPayload(artifact *models.FactoryWorkOrderArtifact) (map[string]any, error) {
 	data := map[string]any{}
-	if len(artifact.Data) > 0 {
-		if err := json.Unmarshal(artifact.Data, &data); err != nil {
+	if raw := artifact.ReadableData(); len(raw) > 0 {
+		if err := json.Unmarshal(raw, &data); err != nil {
 			return nil, fmt.Errorf("order() could not decode artifact data: %w", err)
 		}
 	}
@@ -2454,7 +2439,11 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	if err != nil {
 		return nil, err
 	}
-	if !isAgentModelRunner(node.ComponentName()) {
+	if node.ComponentName() == models.CursorRunnerComponent {
+		resolved["model"] = override
+		return resolved, nil
+	}
+	if !isAgentModelRunner(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), resolved) {
 		return resolved, nil
 	}
 	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {

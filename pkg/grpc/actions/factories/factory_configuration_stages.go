@@ -13,6 +13,9 @@ import (
 )
 
 func resolveFactoryConfigurationStages(target *factoryConfigurationTarget, manifest *factoryConfigurationManifest) *pb.FactoryConfigurationDiagnostic {
+	if target.factory.IsAwaitingFirstApply() {
+		return resolveFirstApplyConfigurationStages(target, manifest)
+	}
 	if len(manifest.Stages) > factoryLineStageMaxCount {
 		return configurationDiagnostic("stages", "A line cannot have more than 64 stages.")
 	}
@@ -90,12 +93,37 @@ func resolveFactoryConfigurationStages(target *factoryConfigurationTarget, manif
 		delete(removedKeys, resolved[i].Key)
 	}
 	for i := range manifest.Stages {
-		stage := &manifest.Stages[i].resolved.stage
+		entry := &manifest.Stages[i]
+		stage := &entry.resolved.stage
 		if removedKeys[stage.AgentDisplayKey] {
 			stage.AgentDisplayKey = ""
 		}
+		if entry.AgentDisplayStage != nil {
+			field := fmt.Sprintf("stages[%d].agent_display_stage", i)
+			if entry.Run == "" {
+				return configurationDiagnostic(field, "Only stages with a phase runner can set its display stage.")
+			}
+			key, ok := manifest.displayKey(*entry.AgentDisplayStage, stage.Key, false)
+			if !ok {
+				return configurationDiagnostic(field, "Use the ID of a display stage on this line.")
+			}
+			stage.AgentDisplayKey = key
+		}
 	}
 	return nil
+}
+
+func (manifest *factoryConfigurationManifest) displayKey(id, origin string, allowBacklog bool) (string, bool) {
+	if id == "" {
+		return "", true
+	}
+	for _, stage := range manifest.Stages {
+		if stage.ID == id {
+			key := stage.resolved.stage.Key
+			return displayOverride(origin, key), allowBacklog || key != "backlog" || key == origin
+		}
+	}
+	return "", false
 }
 
 func (manifest *factoryConfigurationManifest) resolvedStages() []models.FactoryLineStage {

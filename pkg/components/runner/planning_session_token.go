@@ -20,17 +20,17 @@ const (
 	EnvSuperplanePlanningClarity     = "SUPERPLANE_PLANNING_CLARITY"
 	EnvSuperplanePlanningConfidence  = "SUPERPLANE_PLANNING_CONFIDENCE"
 	EnvSuperplanePlanningReview      = "SUPERPLANE_PLANNING_REVIEW"
-	EnvSuperplaneAnalysisSpecFile    = "SUPERPLANE_ANALYSIS_SPEC_FILE"
-	EnvSuperplaneAnalysisScoreFile   = "SUPERPLANE_ANALYSIS_SCORE_FILE"
 	EnvSuperplaneBaseURL             = "SUPERPLANE_BASE_URL"
 	EnvSuperplaneRunToken            = "SUPERPLANE_RUN_TOKEN"
 )
 
 type PlanningSessionScope struct {
-	OrganizationID uuid.UUID
-	FactoryID      uuid.UUID
-	SessionID      uuid.UUID
-	CanvasRunID    uuid.UUID
+	OrganizationID  uuid.UUID
+	FactoryID       uuid.UUID
+	SessionID       uuid.UUID
+	CanvasRunID     uuid.UUID
+	RunnerTaskID    uuid.UUID
+	NodeExecutionID uuid.UUID
 }
 
 func MintPlanningSessionToken(signer *jwt.Signer, scope PlanningSessionScope, ttl time.Duration) (string, error) {

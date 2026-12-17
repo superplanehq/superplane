@@ -42,7 +42,11 @@ package_binary() {
   local target="$1"
   local binary="$2"
   cp "${binary}" "${WORK_DIR}/fleet-manager"
-  tar -C "${WORK_DIR}" -czf "${RELEASE_DIR}/fleet-manager-${target}.tar.gz" fleet-manager
+  local members=(fleet-manager)
+  if [[ ${target} == linux-* ]]; then
+    members+=(install.sh)
+  fi
+  tar -C "${WORK_DIR}" -czf "${RELEASE_DIR}/fleet-manager-${target}.tar.gz" "${members[@]}"
 }
 
 write_checksums() {
@@ -71,6 +75,7 @@ expect_rejection() {
   fi
 }
 
+cp "${SCRIPT_DIR}/install.sh" "${WORK_DIR}/install.sh"
 for target in "${TARGETS[@]}"; do
   package_binary "${target}" "${SBOM_INPUT}/fleet-manager-${target}"
 done

@@ -108,15 +108,6 @@ describe("splitRunFixtureForWorkOrder", () => {
     expect(fixture.tokensLabel).toBe("2.7k tokens");
     expect(fixture.lineStatus).toBe("running");
     expect(fixture.currentPhaseId).toMatch(/^implement-/);
-    const implement = fixture.phases.find((phase) => phase.name === "Implement");
-    expect(implement?.status).toBe("running");
-    expect(implement?.costCents).toBe("28");
-    expect(implement?.totalTokens).toBe("900");
-    expect(implement?.model).toBe("anthropic/claude-sonnet-4-6");
-    expect(implement?.componentName).toBe("Implementation");
-    expect(implement?.appId).toBe("app-refund-implementer");
-    expect(implement?.runId).toBe(RUNNING_WORK_ORDER.lineDispatches?.[0]?.stepExecutions?.[0]?.run?.id);
-    expect(implement?.stream.map((line) => line.componentName)).toEqual(["Implementation"]);
     expect(fixture.phases.map((phase) => [phase.id, phase.name, phase.status])).toEqual([
       ["ingest", "Ingest", "passed"],
       ["analyze", "Analyze", "passed"],
@@ -150,6 +141,20 @@ describe("splitRunFixtureForWorkOrder", () => {
       name: "Confidence score",
       score: 4,
     });
+  });
+
+  it("maps the running reconciliation Implement phase from the work-order execution", () => {
+    const fixture = splitRunFixtureForWorkOrder(RUNNING_WORK_ORDER);
+    const implement = fixture.phases.find((phase) => phase.name === "Implement");
+
+    expect(implement?.status).toBe("running");
+    expect(implement?.costCents).toBe("28");
+    expect(implement?.totalTokens).toBe("900");
+    expect(implement?.model).toBe("anthropic/claude-sonnet-4-6");
+    expect(implement?.componentName).toBe("Implementation");
+    expect(implement?.appId).toBe("app-refund-implementer");
+    expect(implement?.runId).toBe(RUNNING_WORK_ORDER.lineDispatches?.[0]?.stepExecutions?.[0]?.run?.id);
+    expect(implement?.stream.map((line) => line.componentName)).toEqual(["Implementation"]);
     expect(outputNames(implement)).toEqual(["feature/rf-103", "#503"]);
   });
 

@@ -114,7 +114,7 @@ var defaultRunTitleExpressions = map[string]string{
 	"semaphore.onPipelineDone":            "{{ root().data.pipeline.name }}",
 	"sendgrid.onEmailEvent":               "{{ root().data.email }}",
 	"sentry.onIssue":                      "{{ root().data.data.issue.title }}",
-	"slack.onAppMention":                  "{{ root().data.event.text }}",
+	"slack.onAppMention":                  `{{ root().data.text ?? root().data.event?.text ?? "Slack mention" }}`,
 	"teams.onMention":                     "{{ root().data.text }}",
 	"teams.onMessage":                     "{{ root().data.text }}",
 }

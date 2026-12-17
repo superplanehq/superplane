@@ -36,11 +36,7 @@ func (c *ContextsCommand) Execute(ctx core.CommandContext) error {
 		return err
 	}
 
-	org := selected.OrganizationID
-	if org == "" {
-		org = selected.Organization
-	}
-	selected, err = SwitchContext(selected.URL, org)
+	selected, err = saveCurrent(*selected)
 	if err != nil {
 		return err
 	}
@@ -65,7 +61,7 @@ func renderContextsOutput(ctx core.CommandContext, contexts []ConfigContext) err
 
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
 		for i, context := range contexts {
-			_, _ = fmt.Fprintf(stdout, "%d. %s (%s)\n", i+1, context.Organization, context.URL)
+			_, _ = fmt.Fprintf(stdout, "%d. %s (%s)\n", i+1, contextLabel(context), context.URL)
 		}
 		return nil
 	})
@@ -77,15 +73,46 @@ func renderContextOutput(ctx core.CommandContext, context ConfigContext) error {
 	}
 
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
-		_, _ = fmt.Fprintf(stdout, "Current context: %q (%s)\n", context.Organization, context.URL)
+		_, _ = fmt.Fprintf(stdout, "Current context: %s (%s)\n", contextLabel(context), context.URL)
 		return nil
 	})
 }
 
+func contextLabel(context ConfigContext) string {
+	organization := context.Organization
+	if organization == "" {
+		organization = context.OrganizationID
+	}
+	if organization == "" {
+		organization = context.OrganizationSlug
+	} else if context.OrganizationSlug != "" && context.OrganizationSlug != organization {
+		organization += " (" + context.OrganizationSlug + ")"
+	}
+	var label []string
+	if organization != "" {
+		label = append(label, organization)
+	}
+	if context.Email != "" {
+		label = append(label, context.Email)
+	}
+	credential := "API token"
+	if context.credentialType() == deviceCredential {
+		credential = "Browser sign-in"
+	}
+	return strings.Join(append(label, credential), " | ")
+}
+
 func contextToMap(context ConfigContext) map[string]any {
 	m := map[string]any{
-		"organization": context.Organization,
-		"url":          context.URL,
+		"organization":   context.Organization,
+		"url":            context.URL,
+		"credentialKind": context.credentialType(),
+	}
+	if context.Email != "" {
+		m["email"] = context.Email
+	}
+	if context.OrganizationSlug != "" {
+		m["organizationSlug"] = context.OrganizationSlug
 	}
 	if context.OrganizationID != "" {
 		m["organizationId"] = context.OrganizationID
@@ -106,7 +133,7 @@ func promptContextSelection(ctx core.CommandContext, contexts []ConfigContext) (
 			if hasCurrentContext && ContextSelector(context) == currentSelector {
 				currentPrefix = "*"
 			}
-			_, _ = fmt.Fprintf(stdout, "%s %d. %s (%s)\n", currentPrefix, i+1, context.Organization, context.URL)
+			_, _ = fmt.Fprintf(stdout, "%s %d. %s (%s)\n", currentPrefix, i+1, contextLabel(context), context.URL)
 		}
 		_, _ = fmt.Fprint(stdout, "Select a context number: ")
 		return nil
@@ -143,8 +170,8 @@ var contextsCmd = &cobra.Command{
 	Short: "List and switch CLI contexts",
 	Long: "Without arguments, lists available contexts and prompts for a selection. " +
 		"With BASE_URL and ORGANIZATION, switches directly. " +
-		"ORGANIZATION can be the organization name or ID. " +
-		"To switch by organization id or name across installations, use \"superplane context\".",
+		"ORGANIZATION can be the organization name, ID, or slug. " +
+		"To switch by organization across installations, use \"superplane context\".",
 	Args: cobra.MatchAll(
 		func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 || len(args) == 2 {
@@ -156,6 +183,6 @@ var contextsCmd = &cobra.Command{
 }
 
 func init() {
-	core.Bind(contextsCmd, &ContextsCommand{}, defaultBindOptions())
+	core.Bind(contextsCmd, &ContextsCommand{}, localBindOptions())
 	RootCmd.AddCommand(contextsCmd)
 }

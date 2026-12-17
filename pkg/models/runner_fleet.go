@@ -29,6 +29,8 @@ var (
 	ErrRunnerFleetNotFound         = errors.New("runner fleet not found")
 	ErrRunnerFleetIDConflict       = errors.New("runner fleet ID conflicts with an existing fleet")
 	ErrRunnerFleetIDReserved       = errors.New("runner fleet ID uses a prefix reserved for installation fleets")
+	ErrRunnerFleetInUse            = errors.New("fleet has active runners")
+	ErrRunnerFleetHasTasks         = errors.New("fleet has unfinished tasks")
 	ErrRunnerFleetDisabled         = errors.New("fleet is disabled")
 	ErrOrganizationRunnersDisabled = errors.New("self-hosted runners are unavailable for this organization")
 )
@@ -305,6 +307,43 @@ func FindOrganizationRunnerFleet(tx *gorm.DB, organizationID uuid.UUID, slug str
 		return nil, ErrRunnerFleetNotFound
 	}
 	return &fleet, err
+}
+
+// DeleteOrganizationFleet locks the fleet against new admissions until deletion commits.
+func (f *RunnerFleet) DeleteOrganizationFleet(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var current RunnerFleet
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND scope_type = ? AND scope_id = ?", f.ID, RunnerFleetScopeOrganization, f.ScopeID).
+			First(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrRunnerFleetNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		tasks, err := countFleetRecords(tx, &RunnerTask{}, current.ID, []string{
+			RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning,
+		})
+		if err != nil {
+			return err
+		}
+		if tasks > 0 {
+			return ErrRunnerFleetHasTasks
+		}
+
+		var runners int64
+		err = tx.Model(&Runner{}).Where("fleet_id = ? AND state <> ?", current.ID, RunnerStateTerminated).
+			Count(&runners).Error
+		if err != nil {
+			return err
+		}
+		if runners > 0 {
+			return ErrRunnerFleetInUse
+		}
+		return tx.Delete(&current).Error
+	})
 }
 
 // LockAdmission establishes organization -> fleet ordering. The locks last

@@ -41,24 +41,27 @@ type factoryConfigurationManifest struct {
 }
 
 type factoryConfigurationStage struct {
-	resolved    *factoryConfigurationStageTarget
-	retained    map[uuid.UUID]bool               `yaml:"-" json:"-"`
-	ID          string                           `yaml:"id"`
-	Key         string                           `yaml:"-" json:"-"`
-	Name        string                           `yaml:"name"`
-	Run         string                           `yaml:"run,omitempty"`
-	AutoAdvance *bool                            `yaml:"auto_advance,omitempty"`
-	Automations []factoryConfigurationAutomation `yaml:"automations"`
+	resolved          *factoryConfigurationStageTarget
+	retained          map[uuid.UUID]bool               `yaml:"-" json:"-"`
+	ID                string                           `yaml:"id" json:"id"`
+	Key               string                           `yaml:"-" json:"-"`
+	Name              string                           `yaml:"name" json:"name"`
+	Run               string                           `yaml:"run,omitempty" json:"run,omitempty"`
+	AutoAdvance       *bool                            `yaml:"auto_advance,omitempty" json:"auto_advance,omitempty"`
+	AgentDisplayStage *string                          `yaml:"agent_display_stage,omitempty" json:"agent_display_stage,omitempty"`
+	Automations       []factoryConfigurationAutomation `yaml:"automations" json:"automations"`
 }
 
 type factoryConfigurationAutomation struct {
 	placement           string                                `yaml:"-" json:"-"`
+	displayKey          *string                               `yaml:"-" json:"-"`
 	current             *factoryConfigurationAutomationTarget `yaml:"-" json:"-"`
-	ID                  string                                `yaml:"id"`
-	Name                string                                `yaml:"name,omitempty"`
-	Uses                string                                `yaml:"uses"`
-	Binding             *factoryConfigurationBinding          `yaml:"binding,omitempty"`
-	With                map[string]any                        `yaml:"with,omitempty"`
+	ID                  string                                `yaml:"id" json:"id"`
+	Name                string                                `yaml:"name,omitempty" json:"name,omitempty"`
+	Uses                string                                `yaml:"uses" json:"uses"`
+	DisplayStage        *string                               `yaml:"display_stage,omitempty" json:"display_stage,omitempty"`
+	Binding             *factoryConfigurationBinding          `yaml:"binding,omitempty" json:"binding,omitempty"`
+	With                map[string]any                        `yaml:"with,omitempty" json:"with,omitempty"`
 	integrationBindings map[string]runner.PublishedIntegrationBinding
 	document            *automationspec.Document
 	resolvedInputs      map[string]string
@@ -148,11 +151,11 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 	}
 	for i, stage := range root["stages"].Content {
 		stagePath := fmt.Sprintf("stages[%d]", i)
-		fields, diagnostic := configurationFields(stage, stagePath, []string{"id", "name", "run", "auto_advance", "automations"}, []string{"id", "name", "automations"})
+		fields, diagnostic := configurationFields(stage, stagePath, []string{"id", "name", "run", "auto_advance", "agent_display_stage", "automations"}, []string{"id", "name", "automations"})
 		if diagnostic != nil {
 			return nil, diagnostic
 		}
-		for _, field := range []string{"id", "name", "run"} {
+		for _, field := range []string{"id", "name", "run", "agent_display_stage"} {
 			if fields[field] != nil {
 				if diagnostic := configurationStringNode(fields[field], configurationField(stagePath, field)); diagnostic != nil {
 					return nil, diagnostic
@@ -167,11 +170,11 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 		}
 		for j, automation := range fields["automations"].Content {
 			automationPath := fmt.Sprintf("%s.automations[%d]", stagePath, j)
-			fields, diagnostic := configurationFields(automation, automationPath, []string{"id", "name", "uses", "binding", "with"}, []string{"id", "uses"})
+			fields, diagnostic := configurationFields(automation, automationPath, []string{"id", "name", "uses", "display_stage", "binding", "with"}, []string{"id", "uses"})
 			if diagnostic != nil {
 				return nil, diagnostic
 			}
-			for _, field := range []string{"id", "name", "uses"} {
+			for _, field := range []string{"id", "name", "uses", "display_stage"} {
 				if fields[field] == nil {
 					continue
 				}
@@ -428,6 +431,14 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 			}
 			automationNames[automation.Name] = true
 			current := automation.current
+			if automation.DisplayStage != nil {
+				allowBacklog := current != nil && current.metadata.intake != nil
+				key, ok := manifest.displayKey(*automation.DisplayStage, live.stage.Key, allowBacklog)
+				if !ok {
+					return configurationDiagnostic(automationPath+".display_stage", "Use the ID of a display stage on this line."), nil
+				}
+				automation.displayKey = &key
+			}
 			identity := "new:" + stage.Key + "." + automation.ID
 			if current != nil {
 				identity = current.canvas.ID.String()
@@ -449,7 +460,8 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 						}
 					}
 				}
-				if !models.ValidCanvasColumnKey(configurationStagePlacement(live)) {
+				firstPhaseRunner := target.factory.IsAwaitingFirstApply() && stage.Run == automation.ID
+				if !firstPhaseRunner && !models.ValidCanvasColumnKey(configurationStagePlacement(live)) {
 					return configurationDiagnostic(automationPath, "New automations cannot attach to this phase. Use a board stage."), nil
 				}
 				if !strings.HasPrefix(automation.Uses, "@superplane/") {
@@ -475,6 +487,9 @@ func validateFactoryConfigurationManifest(ctx context.Context, tx *gorm.DB, deps
 				})
 				if phaseRunner && live.runner != current {
 					return configurationDiagnostic(automationPath+".id", "Declare a phase runner in a phase that uses it."), nil
+				}
+				if phaseRunner && automation.DisplayStage != nil {
+					return configurationDiagnostic(automationPath+".display_stage", "Set the phase runner display stage on the stage that runs it."), nil
 				}
 				if current.placement != automation.placement && !models.ValidCanvasColumnKey(automation.placement) {
 					return configurationDiagnostic(automationPath, "Existing automations cannot move to this phase. Use a board stage."), nil

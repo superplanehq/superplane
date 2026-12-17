@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it, vi } from "bun:test";
 import { client } from "@/api-client/client.gen";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
@@ -60,7 +61,8 @@ describe("FactorySettingsLayout fleets", () => {
         }}
       />,
     );
-    expect(await screen.findByRole("button", { name: "Connect runner" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Change runner version" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Edit metadata" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Fleet actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Connect runner" })).toBeInTheDocument();
   });
 });

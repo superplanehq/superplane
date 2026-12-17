@@ -11,12 +11,17 @@ import (
 
 const RunnerTokenRotationCapability = "runner_token_rotation_v1"
 const RunnerTaskReceiptCapability = "runner_task_receipt_v1"
+const RefinementEnvironmentCapability = "refinement_environment_v2"
 const ClaudeSubscriptionProxyCapability = "claude_subscription_proxy_v1"
 const ClaudeSubscriptionProxyEnvironment = "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY"
 const ClaudeSubscriptionPath = "/runner/v1/claude-subscription"
+const CursorSubscriptionPath = "/runner/v1/cursor-subscription"
+const CursorSubscriptionProxyEnvironment = "SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY"
+const CursorSubscriptionCapability = "cursor_subscription_proxy_v1"
 
 type RunnerAccessToken struct {
 	Token                   string    `json:"token"`
+	CursorSubscriptionToken string    `json:"cursor_subscription_token,omitempty"`
 	ClaudeSubscriptionToken string    `json:"claude_subscription_token,omitempty"`
 	ExpiresAt               time.Time `json:"expires_at"`
 	ExecutionDeadline       time.Time `json:"execution_deadline"`
@@ -92,7 +97,9 @@ type TaskPayload struct {
 	Environment   []EnvironmentVariable `json:"environment,omitempty"`
 	// Authorization is server-authored scope metadata, never a bearer credential.
 	Authorization           json.RawMessage  `json:"authorization,omitempty"`
+	IsolateRefinementEnv    bool             `json:"isolate_refinement_env,omitempty"`
 	ClaudeSubscription      bool             `json:"claude_subscription,omitempty"`
+	CursorSubscription      bool             `json:"cursor_subscription,omitempty"`
 	CredentialDirectory     string           `json:"-"`
 	Files                   []TaskFile       `json:"files,omitempty"`
 	ExecutionMode           string           `json:"execution_mode"`

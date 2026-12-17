@@ -232,7 +232,7 @@ func planningReadyPlanArtifact(
 		}
 		return nil, false, err
 	}
-	return artifact, true, nil
+	return artifact, artifact.PublishedPlanBody() != "", nil
 }
 
 func planningSpecArtifactRunID(artifact *models.FactoryWorkOrderArtifact) (uuid.UUID, bool) {
