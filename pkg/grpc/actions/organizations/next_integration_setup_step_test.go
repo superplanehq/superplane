@@ -3,12 +3,14 @@ package organizations
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -16,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
+	"gorm.io/datatypes"
 )
 
 func Test__NextIntegrationSetupStep(t *testing.T) {
@@ -91,6 +94,48 @@ func Test__NextIntegrationSetupStep(t *testing.T) {
 		stored, err := models.FindIntegration(r.Organization.ID, uuid.MustParse(resp.Integration.Metadata.Id))
 		require.NoError(t, err)
 		assert.Nil(t, stored.SetupState)
+	})
+
+	t.Run("rejects a submission if a concurrent revert changes its step", func(t *testing.T) {
+		orgID := r.Organization.ID.String()
+		resp, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, orgID, "dummy", support.RandomName("installation"), nil)
+		require.NoError(t, err)
+		id := resp.Integration.Metadata.Id
+		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, nil, nil)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		db := database.DB(ctx)
+		revert := db.Begin()
+		require.NoError(t, revert.Error)
+		defer revert.Rollback()
+		integration, err := models.FindIntegrationInTransaction(revert, r.Organization.ID, uuid.MustParse(id))
+		require.NoError(t, err)
+		stepOne := integration.SetupState.Data().PreviousSteps[0]
+		state := datatypes.NewJSONType(models.SetupState{CurrentStep: &stepOne})
+		integration.SetupState = &state
+		require.NoError(t, revert.Save(integration).Error)
+		var pid int
+		require.NoError(t, revert.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+
+		submitted := make(chan error, 1)
+		go func() {
+			_, err := NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, orgID, id, nil, nil)
+			submitted <- err
+		}()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			err := db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", pid).Scan(&waiting).Error
+			return err == nil && waiting
+		}, 5*time.Second, 10*time.Millisecond, "submission must wait for the revert")
+		require.NoError(t, revert.Commit().Error)
+		require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(<-submitted))
+
+		stored, err := models.FindIntegrationInTransaction(db, r.Organization.ID, uuid.MustParse(id))
+		require.NoError(t, err)
+		require.NotNil(t, stored.SetupState)
+		assert.Equal(t, "step_one", stored.SetupState.Data().CurrentStep.Name)
 	})
 
 	t.Run("capability selection with invalid capability -> invalid argument", func(t *testing.T) {
