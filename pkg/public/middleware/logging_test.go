@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -186,6 +188,113 @@ func TestLoggingMiddleware_ServerErrorWithoutCauseKeepsStatusMessage(t *testing.
 	assert.Equal(t, "HTTP 502 /api/v1/webhooks/missing", events[0].Message)
 	assert.Empty(t, events[0].Exception)
 	assert.Equal(t, "502", events[0].Tags["status"])
+}
+
+func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
+	const integrationPath = "/api/v1/integrations/a2c704af-35d6-4074-b4d5-f10c5e1956fd"
+	const forgeHeader = "X-Forge-OAuth-System"
+	const dummyCredential = "dummy-callback-credential"
+	const secondCredential = "another-dummy-query-credential"
+	const harmlessQuery = "source=test&source=callback"
+	const panicValue = "callback handler panic"
+
+	paths := []string{
+		integrationPath + "/events",
+		integrationPath + "/cloud-build-events",
+		integrationPath + "/artifact-push-events",
+		integrationPath + "/artifact-analysis-events",
+		integrationPath + "/pubsub-events",
+		"/api/v1/bitbucket/forge/lifecycle",
+		"/api/v1/bitbucket/forge/events",
+		"/api/v1/bitbucket/forge/scheduled",
+		"/api/v1/bitbucket/forge/bootstrap",
+		"/api/v1/bitbucket/forge/uninstall",
+	}
+	for _, path := range paths {
+		for _, failure := range []string{"HTTP 500", "panic"} {
+			t.Run(strings.TrimPrefix(path, "/api/v1/")+"/"+failure, func(t *testing.T) {
+				transport := bindMiddlewareSentryHub(t)
+				logger, _ := newJSONLogger()
+				target := path + "?" + harmlessQuery
+				queryCredential := strings.HasPrefix(path, integrationPath+"/")
+				if queryCredential {
+					target += "&token=" + dummyCredential + "&token=" + secondCredential
+				}
+				request := httptest.NewRequest(http.MethodPost, target, nil)
+				if !queryCredential {
+					request.Header.Set(forgeHeader, dummyCredential)
+				}
+				originalQuery := request.URL.RawQuery
+				originalHeader := request.Header.Get(forgeHeader)
+				assertOriginal := func(r *http.Request) {
+					assert.Equal(t, originalQuery, r.URL.RawQuery)
+					assert.Equal(t, target, r.RequestURI)
+					assert.Equal(t, originalHeader, r.Header.Get(forgeHeader))
+				}
+				var handledRequest *http.Request
+				handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handledRequest = r
+					assertOriginal(r)
+					if failure == "panic" {
+						panic(panicValue)
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				recorder := httptest.NewRecorder()
+				if failure == "panic" {
+					require.PanicsWithValue(t, panicValue, func() { handler.ServeHTTP(recorder, request) })
+				} else {
+					handler.ServeHTTP(recorder, request)
+					require.Equal(t, http.StatusInternalServerError, recorder.Code)
+				}
+				assertOriginal(request)
+				require.NotNil(t, handledRequest)
+				assertOriginal(handledRequest)
+
+				events := transport.Events()
+				require.Len(t, events, 1)
+				event := events[0]
+				payload, err := json.Marshal(event)
+				require.NoError(t, err)
+				assert.False(t, bytes.Contains(payload, []byte(dummyCredential)), "Sentry event contains the callback credential")
+				assert.False(t, bytes.Contains(payload, []byte(secondCredential)), "Sentry event contains the second query credential")
+				assert.Equal(t, "500", event.Tags["status"])
+				require.NotNil(t, event.Request)
+				assert.Equal(t, "http://example.com"+path, event.Request.URL)
+				query, err := url.ParseQuery(event.Request.QueryString)
+				require.NoError(t, err)
+				assert.Equal(t, []string{"test", "callback"}, query["source"])
+				assert.NotContains(t, query, "token")
+			})
+		}
+	}
+}
+
+func TestLoggingMiddleware_RedactsSlackCallbackCredentials(t *testing.T) {
+	const credential = "dummy-slack-credential"
+	for _, endpoint := range []string{"/slack/oauth/callback", "/slack/events", "/slack/interactions"} {
+		t.Run(endpoint, func(t *testing.T) {
+			transport := bindMiddlewareSentryHub(t)
+			logger, _ := newJSONLogger()
+			path := "/api/v1" + endpoint
+			request := httptest.NewRequest(http.MethodPost, path, nil)
+			if endpoint == "/slack/oauth/callback" {
+				request = httptest.NewRequest(http.MethodGet, path+"?code="+credential, nil)
+			} else {
+				request.Header.Set("X-Slack-Signature", credential)
+			}
+			handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			handler.ServeHTTP(httptest.NewRecorder(), request)
+
+			events := transport.Events()
+			require.Len(t, events, 1)
+			payload, err := json.Marshal(events[0])
+			require.NoError(t, err)
+			assert.NotContains(t, string(payload), credential)
+		})
+	}
 }
 
 func bindMiddlewareSentryHub(t *testing.T) *memorySentryTransport {
