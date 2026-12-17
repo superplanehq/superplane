@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { onlineManager, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import {
   meCancelCursorConnection,
@@ -38,6 +38,8 @@ export function cursorSignInErrorMessage(error: unknown, fallback: string) {
 }
 
 type CursorChange = "disconnect" | { type: "start" | "cancel"; attemptId: string };
+
+export const cursorStartOfflineError = new Error("Cannot start Grok Build sign-in while offline.");
 
 function readConnection(response: { data?: { connection?: MeCursorConnection } }) {
   if (!response.data?.connection) throw new Error("Missing Grok Build connection status");
@@ -107,7 +109,12 @@ export function useCursorConnection(
 
   const change = useMutation({
     mutationKey: queryKey,
+    // Connection changes must not run later when the browser reconnects.
+    networkMode: "always",
     mutationFn: async (action: CursorChange) => {
+      if (action !== "disconnect" && action.type === "start" && !onlineManager.isOnline()) {
+        throw cursorStartOfflineError;
+      }
       const options = withOrganizationHeader({
         organizationId,
         signal: AbortSignal.timeout(15000),
@@ -131,7 +138,8 @@ export function useCursorConnection(
       const loginUrl = cursorLoginUrl(connection.loginUrl);
       if (loginUrl) window.open(loginUrl, "_blank", "noopener,noreferrer");
     },
-    onSettled: async (result) => {
+    onSettled: async (result, error) => {
+      if (error === cursorStartOfflineError) return;
       // A status request started before the write may still contain the old attempt.
       await queryClient.cancelQueries({ queryKey });
       const connection = result?.connection;
