@@ -81,6 +81,66 @@ func TestLogoutRedirectAndBackchannel(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, postLogout(f, conn.ID, "not-a-token").Code)
 }
 
+func TestDuplicateBackchannelLogoutKeepsNewerSignIn(t *testing.T) {
+	f, fake, conn := activeOIDCConnection(t)
+	current := time.Now().Truncate(time.Second)
+	f.service.Now = func() time.Time { return current }
+	f.service.adapter.Now = f.service.Now
+	signIn := func() enterprise.SSOAccessSession {
+		t.Helper()
+		response := f.callback(t, conn, fake, callbackOptions{})
+		require.Equal(t, http.StatusFound, response.Code)
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		for _, cookie := range response.Result().Cookies() {
+			request.AddCookie(cookie)
+		}
+		session, err := authentication.AccountSessionFromRequest(request, f.service.Signer)
+		require.NoError(t, err)
+		require.NotEmpty(t, session.SSO)
+		return enterprise.SSOAccessSession{AccountID: f.r.Account.ID, SSO: session.SSO}
+	}
+	checkAccess := func(session enterprise.SSOAccessSession, allowed bool) {
+		t.Helper()
+		required, err := f.service.CheckOrganizationAccess(f.ctx(), f.r.UserModel, session)
+		require.NoError(t, err)
+		require.Equal(t, allowed, required == nil)
+	}
+	cutoff := func() time.Time {
+		t.Helper()
+		identity, err := models.FindSSOIdentityByIDPSubject(database.DB(t.Context()), conn.ID, fake.subject)
+		require.NoError(t, err)
+		require.NotNil(t, identity.SessionsRevokedAt)
+		return *identity.SessionsRevokedAt
+	}
+	claims := jwtLib.MapClaims{
+		"sid":    nil,
+		"jti":    " notification-1 ",
+		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
+	}
+
+	original := signIn()
+	checkAccess(original, true)
+	current = current.Add(time.Second)
+	logout := signLogoutToken(t, fake, claims)
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logout).Code)
+	require.True(t, cutoff().Equal(current))
+	checkAccess(original, false)
+
+	current = current.Add(time.Second)
+	newer := signIn()
+	checkAccess(newer, true)
+	originalCutoff := cutoff()
+	current = current.Add(time.Second)
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, logout).Code)
+	require.True(t, cutoff().Equal(originalCutoff))
+	checkAccess(newer, true)
+
+	claims["jti"] = "notification-1" // Token IDs are opaque, including surrounding whitespace.
+	distinct := signLogoutToken(t, fake, claims)
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, distinct).Code)
+	checkAccess(newer, false)
+}
+
 // resolveCLIMembership authenticates the account session, then checks the
 // membership in the fixture organization and its SSO state.
 func resolveCLIMembership(f *flow, request *http.Request) error {
@@ -372,6 +432,35 @@ func TestBackchannelLogoutAcceptsATokenWithoutExpiry(t *testing.T) {
 	require.NotNil(t, identity.SessionsRevokedAt)
 }
 
+func TestBackchannelLogoutRequiresTokenID(t *testing.T) {
+	f, fake, conn := signedInOIDCConnection(t)
+	for _, tc := range []struct {
+		name string
+		id   any
+	}{{"missing", nil}, {"blank", " \t"}, {"non-string", 123}} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := signLogoutToken(t, fake, jwtLib.MapClaims{
+				"jti":    tc.id,
+				"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
+			})
+			require.Equal(t, http.StatusBadRequest, postLogout(f, conn.ID, token).Code)
+			requireNotRevoked(t, conn, fake.subject)
+		})
+	}
+}
+
+func TestBackchannelLogoutConsumesTokenForUnknownIdentity(t *testing.T) {
+	f, fake, conn := activeOIDCConnection(t)
+	token := signLogoutToken(t, fake, jwtLib.MapClaims{
+		"sid":    nil,
+		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
+	})
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, token).Code)
+	require.Equal(t, http.StatusFound, f.callback(t, conn, fake, callbackOptions{}).Code)
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, token).Code)
+	requireNotRevoked(t, conn, fake.subject)
+}
+
 func TestUnusedSSOIdentitySessionsAreRemoved(t *testing.T) {
 	f, fake, conn := activeOIDCConnection(t)
 	require.Equal(t, http.StatusFound, f.callback(t, conn, fake, callbackOptions{}).Code)
@@ -431,7 +520,7 @@ func signLogoutToken(t *testing.T, fake *fakeOIDC, extra jwtLib.MapClaims) strin
 	t.Helper()
 	claims := jwtLib.MapClaims{
 		"iss": fake.issuer, "sub": fake.subject, "aud": "client-1", "sid": "sid-1",
-		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
+		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "jti": uuid.NewString(),
 	}
 	for key, value := range extra {
 		if value == nil {
