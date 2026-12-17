@@ -279,20 +279,16 @@ func TestCanvasPublisherAllowsUnrelatedEditsAfterCursorRollback(t *testing.T) {
 	require.ErrorIs(t, publisher.Publish(t.Context()), models.ErrCursorFeatureDisabled)
 }
 
-func TestCanvasPublisherRejectsCursorNodeOutsideSubscriptionFactory(t *testing.T) {
+func TestCanvasPublisherRejectsCursorNodeWithoutFactory(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
-	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
-	canvas, _ := support.CreateCanvas(t, orgID, r.User, []models.CanvasNode{
-		componentCanvasNode("other", "Other", "noop", map[string]any{}),
-	}, nil)
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
 	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
 	require.NoError(t, err)
 	agent := componentNode("agent", "Grok Build", models.CursorRunnerComponent, map[string]any{
 		"credentials": map[string]any{"source": models.UsageFundingSourceSubscription},
 	})
-	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add agent", []models.Node{agent}, nil)
+	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add Grok Build", []models.Node{agent}, nil)
 	require.NoError(t, err)
 	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
 	require.NoError(t, err)
