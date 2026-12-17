@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -156,6 +157,7 @@ func (a *FactoryCursorRunLease) RequireDelivery(tx *gorm.DB, t *RunnerTask, runn
 
 func cursorExecutionVariant(execution *CanvasNodeExecution) *string {
 	if variant, ok := execution.Configuration.Data()["cursorVariant"].(string); ok {
+		variant = strings.TrimSpace(variant)
 		return &variant
 	}
 	return nil

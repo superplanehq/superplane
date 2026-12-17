@@ -86,7 +86,7 @@ func TestCursorImplementOpensPullRequest(t *testing.T) {
 	spec := runSpec{MachineType: "e1-large-amd64", Model: "native", Steps: steps}
 	decoder, err := runner.NewSpecDecoder(&spec)
 	require.NoError(t, err)
-	require.NoError(t, decoder.Decode(map[string]any{"cursorVariant": ""}))
+	require.NoError(t, decoder.Decode(map[string]any{"cursorVariant": " \t "}))
 	tasks := &contexts.RunnerTaskContext{}
 	_, err = runner.CreateTask(tasks, spec.buildTask(core.ExecutionContext{}, resolved, runner.MintedAgentDispatch{Steps: steps}))
 	require.NoError(t, err)
