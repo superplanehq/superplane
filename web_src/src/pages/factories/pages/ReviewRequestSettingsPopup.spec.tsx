@@ -229,7 +229,7 @@ describe("Review request production settings", () => {
 
   it("uses every reported check when a custom automation is the source", async () => {
     const user = userEvent.setup();
-    const settings = renderSettings({ customSource: true });
+    const settings = renderSettings({ customSource: true, savedReviewChecks: ["security"] });
     expect(await screen.findByTestId("review-request-checks-from-source")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Merge confidence checks" })).not.toBeInTheDocument();
     await user.click(screen.getByTestId("review-request-settings-save"));

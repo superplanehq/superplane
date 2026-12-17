@@ -109,7 +109,7 @@ func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSp
 		settings.AllowedBots = prFeedbackNodeStringSlice(node, "allowedBots")
 		break
 	}
-	if review := findIntakeNode(spec.Nodes, prFeedbackReviewTriggerNodeID); review != nil && !graph.isChecks() {
+	if review := findIntakeNode(spec.Nodes, graph.ReviewTriggerNodeID); review != nil && !graph.isChecks() {
 		settings.AddressCodeReviewFindings = prFeedbackNodeBool(review, "addressCodeReviewFindings", false)
 	}
 

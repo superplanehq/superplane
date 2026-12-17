@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
+	"regexp"
 
 	"github.com/google/go-github/v84/github"
 	"github.com/superplanehq/superplane/pkg/configuration"
@@ -14,7 +14,7 @@ import (
 )
 
 // codeReviewFindingMarker ends each inline finding of the factory code review.
-const codeReviewFindingMarker = "<!-- ocr-finding "
+var codeReviewFindingMarker = regexp.MustCompile(`<!-- ocr-finding severity=[a-z]+ category=[a-z_-]+ commit=[0-9a-f]+ -->\s*$`)
 
 type OnPRReview struct{}
 
@@ -232,7 +232,7 @@ func loadSubmittedReviewComments(
 func codeReviewFindings(comments []*github.PullRequestComment) []*github.PullRequestComment {
 	findings := make([]*github.PullRequestComment, 0, len(comments))
 	for _, comment := range comments {
-		if comment != nil && comment.InReplyTo == nil && strings.Contains(comment.GetBody(), codeReviewFindingMarker) {
+		if comment != nil && comment.InReplyTo == nil && codeReviewFindingMarker.MatchString(comment.GetBody()) {
 			findings = append(findings, comment)
 		}
 	}

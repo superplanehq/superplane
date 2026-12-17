@@ -157,6 +157,8 @@ func runnerGitHubPullRequestHandler[T interface{ linkedID() uuid.UUID }](s *Serv
 				return
 			}
 			for i := range report.Checks {
+				// A redacted ID fails ID validation, so the error never echoes the protected value.
+				report.Checks[i].ID = redact(report.Checks[i].ID)
 				report.Checks[i].Label = redact(report.Checks[i].Label)
 				report.Checks[i].Summary = redact(report.Checks[i].Summary)
 			}

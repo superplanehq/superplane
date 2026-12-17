@@ -68,7 +68,7 @@ func configurationManifestReference(stage, automation string) string {
 func configurationReviewReference(target *factoryConfigurationTarget, canvasID string) map[string]any {
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
-			if automation.canvas.ID.String() == canvasID && automation.templateID == "risk-score" {
+			if automation.canvas.ID.String() == canvasID {
 				return map[string]any{"stage": stage.stage.ConfigurationID, "automation": automation.id}
 			}
 		}

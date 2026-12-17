@@ -423,7 +423,7 @@ func TestOnPRReviewAddressCodeReviewFindings(t *testing.T) {
 	trigger := &OnPRReview{}
 	const finding = `{"id":1,"body":"Nil check is missing.\n\n<!-- ocr-finding severity=high category=bug commit=abc -->"}`
 	const reply = `{"id":2,"in_reply_to_id":1,"body":"Resolved.\n\n<!-- ocr-finding severity=high category=bug commit=abc -->"}`
-	const note = `{"id":3,"body":"Looks fine."}`
+	const note = `{"id":3,"body":"Looks fine. Quoting <!-- ocr-finding severity=high category=bug commit=abc --> is not a finding."}`
 	cases := []struct {
 		name     string
 		enabled  bool

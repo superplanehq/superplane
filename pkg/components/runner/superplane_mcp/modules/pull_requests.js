@@ -278,7 +278,7 @@ const githubTools = [
       type: "array", minItems: 1, maxItems: 10, items: {
         type: "object", additionalProperties: false,
         properties: {
-          id: { type: "string", description: "Lowercase letters, digits, and dashes." },
+          id: { type: "string", pattern: "^[a-z][a-z0-9-]{0,39}$", description: "Start with a lowercase letter. Use up to 40 lowercase letters, digits, and dashes." },
           label: { type: "string" },
           score: { type: "integer", minimum: 1, maximum: 5 },
           max_score: { const: 5 },
