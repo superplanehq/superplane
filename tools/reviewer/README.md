@@ -132,7 +132,7 @@ the actual execution path before it reports a defect.
 For a claim that depends on another file or function, discovery supplies
 a second location. The verifier must quote a line from that location.
 The runner checks the quote against the source it sent from the reviewed
-commit. It accepts a unique match within three lines of the location.
+commit. The second quote must match the specified line exactly.
 The model identifies which claims need this evidence. A matching quote
 alone cannot prove that the failure occurs.
 

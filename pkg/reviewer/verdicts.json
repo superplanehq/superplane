@@ -30,9 +30,6 @@
           "quote": {
             "type": "string"
           },
-          "support_quote": {
-            "type": "string"
-          },
           "reason": {
             "type": "string"
           },
@@ -54,6 +51,9 @@
               "open",
               "regression"
             ]
+          },
+          "support_quote": {
+            "type": "string"
           }
         },
         "required": [
@@ -63,10 +63,10 @@
           "prior",
           "fix_file",
           "quote",
-          "support_quote",
           "reason",
           "confidence",
-          "decision"
+          "decision",
+          "support_quote"
         ],
         "additionalProperties": false
       }

@@ -44,11 +44,9 @@ a hypothetical use or a guess about an external system. Verify the entire descri
 the stated impact. Reject trivial, pre-existing or unsupported claims.
 Consolidate symptoms across files. Keep the strongest supported claim and mark others duplicate.
 For a report or regression with related_file, copy the exact trimmed source line at
-or near related_line in that file into support_quote. Verify that it establishes the claimed path.
+related_line in that file into support_quote. Verify that it establishes the claimed path.
 If the claim needs a second location and the evidence is missing or incorrect, choose
 insufficient_context. For self-contained defects and check items leave support_quote empty.
-Before claiming a compile error, check the actual signature, types and language version.
-Before claiming loss of a guard or side effect, verify the old behavior in the supplied code.
 For candidate items use report, duplicate, reject, insufficient_context, or regression. Set prior to the matching history
 root even if names or locations changed, else empty. Never repeat an open issue. Only choose regression
 if edits demonstrably restore a resolved defect or supply materially new evidence after dismissal.

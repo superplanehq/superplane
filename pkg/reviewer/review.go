@@ -410,16 +410,13 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 			include(item.RelatedFile, item.RelatedLine)
 		}
 	}
-	// Keep small companion changes in view. History checks can need the
-	// entire remaining budget to find a fix outside the reported file.
-	if !crossFile {
-		budget = min(budget, 12000)
-	}
-	for _, name := range slices.Sorted(maps.Keys(r.files)) {
-		patch := r.files[name].patch
-		if patch != "" && patches[name] == "" && len(patch) <= budget {
-			patches[name] = patch
-			budget -= len(patch)
+	if crossFile {
+		for _, name := range slices.Sorted(maps.Keys(r.files)) {
+			patch := r.files[name].patch
+			if patch != "" && patches[name] == "" && len(patch) <= budget {
+				patches[name] = patch
+				budget -= len(patch)
+			}
 		}
 	}
 	for file, patch := range patches {
@@ -447,10 +444,8 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 		if i != v.Index {
 			return nil, errors.New("duplicate or invalid verification index")
 		}
-		if i < count && (v.Decision == "report" || v.Decision == "regression") {
-			if !r.supported(&items[i], v, shown) {
-				vv[i].Decision = "invalid_support"
-			}
+		if i < count && (v.Decision == "report" || v.Decision == "regression") && !r.supported(items[i], v, shown) {
+			vv[i].Decision = "invalid_support"
 		}
 		if v.Decision == "fixed" && patches[v.FixFile] == "" {
 			vv[i].Decision = "open"
@@ -459,32 +454,16 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 	return vv, nil
 }
 
-// Only accept a unique supporting quote in the verifier's source window.
-func (r *gitRepo) supported(item *candidate, v verdict, shown sourceLines) bool {
+func (r *gitRepo) supported(item candidate, v verdict, shown sourceLines) bool {
 	if item.RelatedFile == "" {
-		return item.RelatedLine == 0 && (v.SupportQuote == "" || v.SupportQuote == v.Quote)
+		return item.RelatedLine == 0 && v.SupportQuote == ""
 	}
-	f := r.files[item.RelatedFile]
+	loc := location{item.RelatedFile, item.RelatedLine}
+	f := r.files[loc.file]
 	quote := strings.TrimSpace(v.SupportQuote)
-	if f == nil || item.RelatedLine < 1 || item.RelatedLine > len(f.source) || quote == "" || quote == strings.TrimSpace(v.Quote) {
-		return false
-	}
-	found := 0
-	for n := max(1, item.RelatedLine-3); n <= min(len(f.source), item.RelatedLine+3); n++ {
-		text := shown[location{item.RelatedFile, n}]
-		if text != f.source[n-1] || strings.TrimSpace(text) != quote {
-			continue
-		}
-		if found != 0 {
-			return false
-		}
-		found = n
-	}
-	if found == 0 {
-		return false
-	}
-	item.RelatedLine = found
-	return true
+	return f != nil && loc.line > 0 && loc.line <= len(f.source) &&
+		quote != "" && quote != strings.TrimSpace(v.Quote) &&
+		shown[loc] == f.source[loc.line-1] && strings.TrimSpace(shown[loc]) == quote
 }
 
 // Keep the cited line in view when several files share the excerpt budget.

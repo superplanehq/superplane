@@ -209,7 +209,6 @@ func TestReviewContext(t *testing.T) {
 		}
 		require.Contains(t, string(task.Evidence), "graph-evidence")
 		require.Contains(t, string(task.Evidence), "ES2020")
-		require.Contains(t, string(task.Evidence), "export const answer=42")
 	}
 	f.review(head, "--input", input)
 	require.Empty(t, f.review(head, "--input", input))
@@ -442,6 +441,8 @@ func TestReviewRequiresEvidenceFromTheRelatedFile(t *testing.T) {
 	}
 	f.verdicts[0].SupportQuote = "render(value.name)"
 	f.candidates[0].RelatedLine = 1
+	require.Empty(t, f.review(head, "--dry-run"))
+	f.candidates[0].RelatedLine = 2
 	require.Len(t, f.review(head, "--dry-run"), 1)
 	require.Contains(t, string(f.tasks[len(f.tasks)-1].Evidence), "render(value.name)")
 }
