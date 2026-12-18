@@ -73,18 +73,16 @@ func (o *FactoryWorkOrder) capturePlanningCursorChoices(tx *gorm.DB, params Atta
 	if err != nil || snapshot.CursorChoices != nil || len(choices) == 0 {
 		return err
 	}
-	if run.FactoryContext == nil {
+	if snapshot.FactoryID == "" {
 		// A planning canvas without a stage still appears in workspace
 		// history when we save the requested model on its run.
 		canvas, err := FindCanvasInTransaction(tx, o.OrganizationID, params.CanvasID)
 		if err != nil {
 			return err
 		}
-		snapshot = FactoryRunContext{
-			FactoryID: o.FactoryID.String(), WorkOrderID: o.ID.String(),
-			StageKey: CanvasColumnKeyBacklog, StageName: "Backlog",
-			AutomationName: canvas.Name, Trigger: "Automatic",
-		}
+		snapshot.FactoryID, snapshot.WorkOrderID = o.FactoryID.String(), o.ID.String()
+		snapshot.StageKey, snapshot.StageName = CanvasColumnKeyBacklog, "Backlog"
+		snapshot.AutomationName, snapshot.Trigger = canvas.Name, "Automatic"
 	}
 	snapshot.CursorChoices = choices
 	return tx.Model(run).UpdateColumn("factory_context", factoryRunContext(snapshot)).Error
@@ -112,7 +110,7 @@ func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessio
 	if err != nil && !errors.Is(err, ErrFactoryPlanningSessionNotFound) {
 		return nil, err
 	}
-	if err := order.recordPlanningSessionRun(tx, params.CanvasRunID); err != nil {
+	if err := order.RecordRefinementRun(tx, params.CanvasRunID); err != nil {
 		return nil, err
 	}
 	override := ""
@@ -124,6 +122,9 @@ func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessio
 			return nil, err
 		}
 	} else if err := order.ValidateSubscriptionCanvasModels(tx, params.CanvasID, override); err != nil {
+		return nil, err
+	}
+	if err := markAnalysisSessionRuns(tx, f.OrganizationID, params.CanvasRunID); err != nil {
 		return nil, err
 	}
 	if existing != nil {

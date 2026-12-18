@@ -539,20 +539,19 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 	}
 
 	execution := &FactoryWorkOrderExecution{
-		ID:                     uuid.New(),
-		OrganizationID:         l.OrganizationID,
-		FactoryID:              l.FactoryID,
-		WorkOrderID:            order.ID,
-		LineID:                 l.LineID,
-		LineDispatchID:         l.ID,
-		StepIndex:              stepIndex,
-		StepName:               canvas.Name,
-		RunID:                  &run.ID,
-		Status:                 FactoryWorkOrderExecutionStatusPending,
-		Result:                 "",
-		RequestedCursorChoices: resolvedChoices,
-		CreatedAt:              now,
-		UpdatedAt:              now,
+		ID:             uuid.New(),
+		OrganizationID: l.OrganizationID,
+		FactoryID:      l.FactoryID,
+		WorkOrderID:    order.ID,
+		LineID:         l.LineID,
+		LineDispatchID: l.ID,
+		StepIndex:      stepIndex,
+		StepName:       canvas.Name,
+		RunID:          &run.ID,
+		Status:         FactoryWorkOrderExecutionStatusPending,
+		Result:         "",
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 
 	if err := tx.Clauses(clause.Returning{}).Create(execution).Error; err != nil {

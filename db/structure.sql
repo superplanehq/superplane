@@ -421,6 +421,24 @@ CREATE TABLE public.cli_device_sessions (
 
 
 --
+-- Name: cli_workspace_onboardings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cli_workspace_onboardings (
+    id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    organization_id uuid,
+    repository text DEFAULT ''::text NOT NULL,
+    status text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    repository_host text DEFAULT ''::text NOT NULL,
+    CONSTRAINT cli_workspace_onboardings_check CHECK (((status <> 'ready'::text) OR (organization_id IS NOT NULL))),
+    CONSTRAINT cli_workspace_onboardings_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'ready'::text, 'cancelled'::text])))
+);
+
+
+--
 -- Name: credit_packs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -458,13 +476,13 @@ CREATE TABLE public.cursor_connections (
     catalog_refresh_id uuid,
     catalog_refresh_until timestamp with time zone,
     catalog_retry_at timestamp with time zone,
+    grok_models_used_percent double precision,
+    other_models_used_percent double precision,
+    model_usage_observed_at timestamp with time zone,
     plan_used_percent double precision,
     plan_period_end timestamp with time zone,
     usage_observed_at timestamp with time zone,
     usage_credential_version bytea,
-    grok_models_used_percent double precision,
-    other_models_used_percent double precision,
-    model_usage_observed_at timestamp with time zone,
     CONSTRAINT cursor_connections_attempt CHECK (((attempt_id IS NULL) = (attempt_expires_at IS NULL))),
     CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL))),
     CONSTRAINT cursor_connections_grok_models_used_percent_check CHECK (((grok_models_used_percent >= (0)::double precision) AND (grok_models_used_percent <= (100)::double precision))),
@@ -1246,8 +1264,7 @@ CREATE TABLE public.factory_work_order_executions (
     cost_cents bigint DEFAULT 0 NOT NULL,
     line_dispatch_id uuid NOT NULL,
     duration_seconds bigint DEFAULT 0 NOT NULL,
-    failure_reason text,
-    requested_cursor_choices jsonb
+    failure_reason text
 );
 
 
@@ -1301,8 +1318,7 @@ CREATE TABLE public.factory_work_order_queue_items (
 CREATE TABLE public.factory_work_order_refinement_runs (
     run_id uuid NOT NULL,
     work_order_id uuid NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    planning_session boolean DEFAULT false NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -1955,7 +1971,8 @@ CREATE TABLE public.organizations (
     created_by_account_id uuid,
     suspended_at timestamp with time zone,
     suspended_by_account_id uuid,
-    suspension_reason text DEFAULT ''::text NOT NULL
+    suspension_reason text DEFAULT ''::text NOT NULL,
+    cli_workspace_onboarding jsonb
 );
 
 
@@ -2873,7 +2890,6 @@ CREATE TABLE public.workspace_usage_events (
     duration_seconds bigint DEFAULT 0 NOT NULL,
     machine_type text DEFAULT ''::text NOT NULL,
     fleet_id text DEFAULT ''::text NOT NULL,
-    funding_member_id uuid,
     CONSTRAINT workspace_usage_events_compute_shape CHECK (((usage_kind <> 'compute'::text) OR ((machine_type <> ''::text) AND (duration_seconds >= 0)))),
     CONSTRAINT workspace_usage_events_usage_kind_known CHECK ((usage_kind = ANY (ARRAY['model'::text, 'compute'::text])))
 );
@@ -3131,6 +3147,14 @@ ALTER TABLE ONLY public.cli_device_sessions
 
 ALTER TABLE ONLY public.cli_device_sessions
     ADD CONSTRAINT cli_device_sessions_token_hash_key UNIQUE (token_hash);
+
+
+--
+-- Name: cli_workspace_onboardings cli_workspace_onboardings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_workspace_onboardings
+    ADD CONSTRAINT cli_workspace_onboardings_pkey PRIMARY KEY (id);
 
 
 --
@@ -4415,6 +4439,34 @@ CREATE INDEX automations_as_code_factory_id_idx ON public.automations_as_code US
 --
 
 CREATE INDEX bitbucket_forge_installations_workspace_uuid_idx ON public.bitbucket_forge_installations USING btree (workspace_uuid);
+
+
+--
+-- Name: cli_workspace_onboardings_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cli_workspace_onboardings_account ON public.cli_workspace_onboardings USING btree (account_id);
+
+
+--
+-- Name: cli_workspace_onboardings_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cli_workspace_onboardings_expiry ON public.cli_workspace_onboardings USING btree (expires_at, id);
+
+
+--
+-- Name: cli_workspace_onboardings_organization; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cli_workspace_onboardings_organization ON public.cli_workspace_onboardings USING btree (organization_id);
+
+
+--
+-- Name: cli_workspace_onboardings_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cli_workspace_onboardings_session ON public.cli_workspace_onboardings USING btree (session_id);
 
 
 --
@@ -6420,6 +6472,30 @@ ALTER TABLE ONLY public.cli_device_sessions
 
 
 --
+-- Name: cli_workspace_onboardings cli_workspace_onboardings_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_workspace_onboardings
+    ADD CONSTRAINT cli_workspace_onboardings_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_workspace_onboardings cli_workspace_onboardings_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_workspace_onboardings
+    ADD CONSTRAINT cli_workspace_onboardings_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_workspace_onboardings cli_workspace_onboardings_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_workspace_onboardings
+    ADD CONSTRAINT cli_workspace_onboardings_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.cli_device_sessions(id) ON DELETE CASCADE;
+
+
+--
 -- Name: cursor_connections cursor_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8035,7 +8111,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261218084645	f
+20261218100548	f
 \.
 
 

@@ -736,7 +736,7 @@ func switchFactoryModelSource(
 	if integration != nil {
 		integrationName = integration.InstallationName
 		integrationID = integration.ID.String()
-		ids, err := organizations.ListConnectedBYOKModelIDs(tx, reg, integration)
+		ids, err := organizations.ListConnectedBYOKModelIDs(ctx, tx, reg, integration)
 		if err == nil {
 			if err := models.CreateOrganizationBYOKModelAllowlistIfAbsent(tx, factory.OrganizationID, source, datatypes.JSONSlice[string](ids)); err != nil {
 				return nil, "", err

@@ -10,8 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/pricebook"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -1113,7 +1115,7 @@ func Test__ListWorkOrderRunUsage__IncludesAnalysisWithoutExecution(t *testing.T)
 	assert.Nil(t, rows[0].UserID)
 }
 
-func TestCursorUsageKeepsFundingOwnerAfterReassignmentAndCleanup(t *testing.T) {
+func TestCursorUsageKeepsFundingOwnerAfterReassignment(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, line := setupFactoryLine(t, r)
@@ -1128,13 +1130,13 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignmentAndCleanup(t *testing.T) {
 	}
 	require.NoError(t, db.Omit("RootEventID", "EventID").Create(&node).Error)
 	usage := models.WorkspaceUsageEventInput{
-		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: node.ID, NodeID: node.NodeID, FundingMemberID: &owner.ID,
+		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: node.ID, NodeID: node.NodeID,
 		Provider: models.UsageProviderCursor, FundingSource: models.UsageFundingSourceSubscription, Model: "native/id", InputTokens: 42, IdempotencyKey: models.UsageIdempotencyKeyRunner,
 	}
 	require.NoError(t, models.RecordUsage(db, usage))
 	require.NoError(t, models.RecordUsage(db, usage))
 	require.NoError(t, models.RecordComputeUsage(db, models.ComputeUsageEventInput{
-		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: node.ID, NodeID: node.NodeID, FundingMemberID: &owner.ID,
+		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: node.ID, NodeID: node.NodeID,
 		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 90,
 	}))
 	checkID := uuid.New()
@@ -1149,7 +1151,6 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignmentAndCleanup(t *testing.T) {
 	require.True(t, record.UsagePartial)
 	require.Equal(t, []string{"native/id"}, record.ExecutedModels)
 
-	require.NoError(t, db.Delete(&node).Error)
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
 	rows, total, err := billingmodels.ListWorkOrderRunUsage(db, billingmodels.UsageReportFilter{OrganizationID: r.Organization.ID, FactoryID: &factory.ID}, 50, 0)
 	require.NoError(t, err)
@@ -1192,9 +1193,14 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignmentAndCleanup(t *testing.T) {
 	// belongs to the task creator, while the Cursor runner used this owner.
 	require.Equal(t, int64(90), report.Totals.DurationSeconds)
 	// A second funding member makes the run ambiguous.
+	second := models.CanvasNodeExecution{
+		WorkflowID: node.WorkflowID, NodeID: node.NodeID, RunID: runID, State: models.CanvasNodeExecutionStateFinished,
+		Metadata: datatypes.NewJSONType(map[string]any{models.CursorFundingOwnerKey: r.User.String()}),
+	}
+	require.NoError(t, db.Omit("RootEventID", "EventID").Create(&second).Error)
 	require.NoError(t, models.RecordComputeUsage(db, models.ComputeUsageEventInput{
-		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: uuid.New(), NodeID: node.NodeID,
-		FundingMemberID: &r.User, MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 15,
+		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: second.ID, NodeID: second.NodeID,
+		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 15,
 	}))
 	filtered, total, err = billingmodels.ListWorkOrderRunUsage(db, filter, 1, 0)
 	require.NoError(t, err)
@@ -1248,6 +1254,47 @@ func Test__ListWorkOrderRunUsage__NamesTheFirstAssigneeNotTheCreator(t *testing.
 	assert.Equal(t, assignee.Name, rows[0].UserName)
 	assert.Equal(t, assignee.GetEmail(), rows[0].UserEmail)
 	assert.NotEqual(t, r.UserModel.GetEmail(), rows[0].UserEmail)
+}
+
+func TestListWorkOrderRunUsageGrokBuildFundingFollowsExecutionMetadata(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, line := setupFactoryLine(t, r)
+	funder := support.CreateUser(t, r, r.Organization.ID)
+	order, err := factory.CreateWorkOrder(db, "Grok Build run", "", &r.User, []uuid.UUID{funder.ID}, nil)
+	require.NoError(t, err)
+	execution := dispatchExistingOrder(t, db, line, order)
+	runID := requireExecutionRunID(t, execution)
+	node := models.CanvasNodeExecution{
+		WorkflowID: line.Steps[0].AppID, NodeID: line.Steps[0].Entrypoint, RunID: runID,
+		State:    models.CanvasNodeExecutionStateFinished,
+		Metadata: datatypes.NewJSONType(map[string]any{models.CursorFundingOwnerKey: funder.ID.String()}),
+	}
+	require.NoError(t, db.Omit("RootEventID", "EventID").Create(&node).Error)
+	recorder := contexts.NewUsageContext(r.Organization.ID, &node)
+	require.NoError(t, recorder.RecordCompute(core.ComputeUsageRecord{MachineType: "e1-large-amd64", DurationSeconds: 90}))
+	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
+
+	filter := billingmodels.UsageReportFilter{OrganizationID: r.Organization.ID, FactoryID: &factory.ID}
+	rows, total, err := billingmodels.ListWorkOrderRunUsage(db, filter, 50, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, rows, 1)
+	assert.Equal(t, &funder.ID, rows[0].UserID)
+	assert.Equal(t, int64(90), rows[0].DurationSeconds)
+
+	run, err := models.FindUnscopedCanvasRun(db, runID)
+	require.NoError(t, err)
+	_, err = run.DeleteChain(db)
+	require.NoError(t, err)
+	rows, total, err = billingmodels.ListWorkOrderRunUsage(db, filter, 50, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, rows, 1)
+	assert.Nil(t, rows[0].UserID)
+	assert.Empty(t, rows[0].UserName)
+	assert.Empty(t, rows[0].UserEmail)
+	assert.Equal(t, int64(90), rows[0].DurationSeconds)
 }
 
 func Test__ListWorkOrderRunUsage__NamesTheEarliestAssignee(t *testing.T) {

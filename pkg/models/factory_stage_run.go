@@ -25,16 +25,17 @@ var ErrFactoryStageRunCursor = errors.New("invalid run cursor")
 
 // FactoryRunContext records the displayed placement at admission, not today's canvas placement.
 type FactoryRunContext struct {
-	CursorChoices  map[string]CursorChoice `json:"cursorChoices,omitempty"`
-	FactoryID      string                  `json:"factoryId"`
-	LineID         string                  `json:"lineId,omitempty"`
-	StageKey       string                  `json:"stageKey"`
-	StageName      string                  `json:"stageName"`
-	AutomationName string                  `json:"automationName"`
-	TemplateID     string                  `json:"templateId,omitempty"`
-	Trigger        string                  `json:"trigger"`
-	InitiatorID    string                  `json:"initiatorId,omitempty"`
-	InitiatorName  string                  `json:"initiatorName,omitempty"`
+	CursorChoices   map[string]CursorChoice `json:"cursorChoices,omitempty"`
+	PlanningSession bool                    `json:"planningSession,omitempty"`
+	FactoryID       string                  `json:"factoryId"`
+	LineID          string                  `json:"lineId,omitempty"`
+	StageKey        string                  `json:"stageKey"`
+	StageName       string                  `json:"stageName"`
+	AutomationName  string                  `json:"automationName"`
+	TemplateID      string                  `json:"templateId,omitempty"`
+	Trigger         string                  `json:"trigger"`
+	InitiatorID     string                  `json:"initiatorId,omitempty"`
+	InitiatorName   string                  `json:"initiatorName,omitempty"`
 	// CursorOwnerID captures the confirmed workspace owner for taskless
 	// triggers before concurrent changes or event input can affect the run.
 	CursorOwnerID string `json:"cursorOwnerId,omitempty"`

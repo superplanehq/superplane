@@ -61,11 +61,9 @@ type FactoryWorkOrderExecution struct {
 	// Only SuperPlane hosted credit failures set it; see
 	// WorkOrderExecutionFailureReasonFor.
 	FailureReason *string
-	// RequestedCursorChoices stores this attempt's request after run retention.
-	RequestedCursorChoices map[string]CursorChoice `gorm:"serializer:json;type:jsonb"`
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
-	FinishedAt             *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	FinishedAt    *time.Time
 }
 
 // WorkOrderExecutionFailureReasonFor maps a SuperPlane hosted credit error
@@ -324,7 +322,7 @@ func ListFactoryWorkOrderExecutionsByLineDispatchIDs(
 			COALESCE(c.name, '') AS canvas_name,
 			COALESCE(r.state, '') AS run_state,
 			COALESCE(r.result, '') AS run_result,
-			COALESCE(e.requested_cursor_choices, r.factory_context->'cursorChoices') AS cursor_choices
+			r.factory_context->'cursorChoices' AS cursor_choices
 		`).
 		Joins("LEFT JOIN workflow_runs r ON r.id = e.run_id").
 		Joins("LEFT JOIN workflows c ON c.id = r.workflow_id").

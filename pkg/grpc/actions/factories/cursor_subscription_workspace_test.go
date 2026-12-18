@@ -400,10 +400,6 @@ func TestCursorLateStepRetainsStartVariantAndRecordsEachAttempt(t *testing.T) {
 	require.Equal(t, models.FactoryWorkOrderExecutionStatusPending, stored.Status)
 	refresh(chosen)
 	require.NoError(t, retry())
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		_, err := original.Run.DeleteChain(tx)
-		return err
-	}))
 
 	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
 	require.NoError(t, err)
@@ -417,6 +413,18 @@ func TestCursorLateStepRetainsStartVariantAndRecordsEachAttempt(t *testing.T) {
 		require.Equal(t, id, choices[0].NodeId)
 		require.Equal(t, variant, choices[0].VariantId)
 	}
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := original.Run.DeleteChain(tx)
+		return err
+	}))
+	history, err = DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
+	require.NoError(t, err)
+	runs = history.Order.LineDispatches[0]
+	require.Len(t, runs.Steps[1].RequestedCursorChoices, 2)
+	require.Len(t, runs.StepExecutions, 3)
+	require.Empty(t, runs.StepExecutions[1].GetRequest().GetRequestedCursorChoices())
+	require.Len(t, runs.StepExecutions[2].GetRequest().GetRequestedCursorChoices(), 1)
 }
 
 func TestCursorPlanningRetainsQueuedModelWhenDraftChanges(t *testing.T) {

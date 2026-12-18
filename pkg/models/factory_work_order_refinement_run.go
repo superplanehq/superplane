@@ -13,10 +13,9 @@ import (
 // A planning session keeps only its current run. This table keeps every run,
 // so earlier runs stay in the task history after a new chat message.
 type FactoryWorkOrderRefinementRun struct {
-	RunID           uuid.UUID `gorm:"primaryKey"`
-	WorkOrderID     uuid.UUID
-	CreatedAt       time.Time
-	PlanningSession bool
+	RunID       uuid.UUID `gorm:"primaryKey"`
+	WorkOrderID uuid.UUID
+	CreatedAt   time.Time
 }
 
 func (FactoryWorkOrderRefinementRun) TableName() string {
@@ -30,15 +29,6 @@ func (o *FactoryWorkOrder) RecordRefinementRun(tx *gorm.DB, runID uuid.UUID) err
 		RunID:       runID,
 		WorkOrderID: o.ID,
 		CreatedAt:   time.Now(),
-	}).Error
-}
-
-func (o *FactoryWorkOrder) recordPlanningSessionRun(tx *gorm.DB, runID uuid.UUID) error {
-	return tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "run_id"}},
-		DoUpdates: clause.Assignments(map[string]any{"planning_session": true}),
-	}).Create(&FactoryWorkOrderRefinementRun{
-		RunID: runID, WorkOrderID: o.ID, CreatedAt: time.Now(), PlanningSession: true,
 	}).Error
 }
 

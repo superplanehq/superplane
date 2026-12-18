@@ -41,7 +41,7 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 			continue
 		}
 		if rewrite == nil {
-			resolved, err := onboardingAgentRewrite(tx, deps, factory, config)
+			resolved, err := onboardingAgentRewrite(ctx, tx, deps, factory, config)
 			if err != nil {
 				return err
 			}
@@ -63,7 +63,7 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 	return nil
 }
 
-func onboardingAgentRewrite(tx *gorm.DB, deps IntakeDependencies, factory *models.Factory, config models.FactoryOnboardingConfig) (workspaceAgentRewrite, error) {
+func onboardingAgentRewrite(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, factory *models.Factory, config models.FactoryOnboardingConfig) (workspaceAgentRewrite, error) {
 	switch config.SubscriptionProvider() {
 	case models.SubscriptionProviderCursor:
 		return workspaceAgentRewriteFor(modelSourceCursorSubscription, "", nil)
@@ -85,7 +85,7 @@ func onboardingAgentRewrite(tx *gorm.DB, deps IntakeDependencies, factory *model
 	}[integration.AppName]
 	var modelIDs []string
 	if provider == modelSourceCustom {
-		modelIDs, err = organizations.ListConnectedBYOKModelIDs(tx, deps.Registry, integration)
+		modelIDs, err = organizations.ListConnectedBYOKModelIDs(ctx, tx, deps.Registry, integration)
 		if err != nil {
 			return workspaceAgentRewrite{}, err
 		}
