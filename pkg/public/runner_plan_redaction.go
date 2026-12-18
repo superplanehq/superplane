@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
@@ -101,4 +102,58 @@ func redactPlanningSurvey(questions []models.PlanningSessionSurveyQuestion, reda
 			q.Options[j] = redact(q.Options[j])
 		}
 	}
+}
+
+func redactPlanningActivity(snapshot *models.PlanningSessionActivitySnapshot, redact func(string) string) {
+	snapshot.Provider = strings.TrimSpace(redact(snapshot.Provider))
+	for i := range snapshot.Items {
+		item := &snapshot.Items[i]
+		if item.Type != "content" && item.Type != "tool" && item.Type != "notice" {
+			item.Type = redact(item.Type)
+		}
+		if item.Type != "content" || (item.Kind != "reasoning" && item.Kind != "assistant") {
+			item.Kind = redact(item.Kind)
+		}
+		if !validPlanningActivityStatus(item.Status) {
+			item.Status = redact(item.Status)
+		}
+		item.Text = redact(item.Text)
+		item.Name = redact(item.Name)
+		item.Input = redact(item.Input)
+		item.Output = redact(item.Output)
+		item.Code = redact(item.Code)
+		item.Signal = redact(item.Signal)
+		item.OutputStreams = redactPlanningActivityStreams(item.OutputStreams, redact)
+	}
+}
+
+func redactPlanningActivityStreams(outputs []models.PlanningSessionActivityOutput, redact func(string) string) []models.PlanningSessionActivityOutput {
+	// Check adjacent fragments together before redacting individual fragments.
+	result := outputs[:0]
+	for len(outputs) > 0 {
+		stream := outputs[0].Stream
+		end := 1
+		for end < len(outputs) && outputs[end].Stream == stream {
+			end++
+		}
+		if stream != "stdout" && stream != "stderr" {
+			stream = redact(stream)
+		}
+		if end > 1 {
+			var joined strings.Builder
+			for _, output := range outputs[:end] {
+				joined.WriteString(output.Text)
+			}
+			if text := redact(joined.String()); text != joined.String() {
+				result = append(result, models.PlanningSessionActivityOutput{Stream: stream, Text: text})
+				outputs = outputs[end:]
+				continue
+			}
+		}
+		for _, output := range outputs[:end] {
+			result = append(result, models.PlanningSessionActivityOutput{Stream: stream, Text: redact(output.Text)})
+		}
+		outputs = outputs[end:]
+	}
+	return result
 }
