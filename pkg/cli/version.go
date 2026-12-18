@@ -70,6 +70,10 @@ func ShouldStartUpdateCheck(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
+	cmd, _, _ := RootCmd.Find(args)
+	if isWorkspaceValidation(cmd) {
+		return false
+	}
 
 	skipValue := false
 	for _, arg := range args {
