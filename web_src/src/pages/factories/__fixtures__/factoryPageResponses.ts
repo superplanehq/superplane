@@ -7,6 +7,7 @@ import type {
   OrganizationsPurchaseSeatsResponse,
   FactoriesFactory,
   FactoriesFactoryCodexConnection,
+  FactoriesWorkspaceModelSources,
   FactoriesCodexMemberUsage,
   FactoriesFactoryIntake,
   FactoriesFactoryIntakeRun,
@@ -389,6 +390,7 @@ export interface FactoriesFixture {
   workspaceModelPolicies?: Record<string, { inheritParent: boolean; configuredModels: string[] }>;
   workspaceModelPolicyError?: string;
   workspaceModelPolicyDelayMs?: { GET?: number; PUT?: number };
+  workspaceModelSources?: FactoriesWorkspaceModelSources;
   codexConnection?: FactoriesFactoryCodexConnection;
   cursorConnection?: MeCursorConnection;
   cursorConnectionReadError?: boolean;
