@@ -96,8 +96,15 @@ func cursorTransaction(db *gorm.DB, check func(*gorm.DB) error) error {
 		if delay > time.Second || (!errors.As(err, &busy) && !errors.Is(err, errCursorOutOfOrder)) {
 			return err
 		}
+		wait := delay
+		if deadline, ok := ctx.Deadline(); ok {
+			if remaining := time.Until(deadline); remaining > 0 && wait >= remaining {
+				// Leave time for another authorization attempt before the check expires.
+				wait = remaining - min(50*time.Millisecond, remaining/2)
+			}
+		}
 		select {
-		case <-time.After(delay):
+		case <-time.After(wait):
 		case <-ctx.Done():
 			return ctx.Err()
 		}
