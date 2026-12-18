@@ -19,7 +19,7 @@ import (
 // Matches mcpserver.LocalClientID and LocalClientName. This package cannot
 // import mcpserver because mcpserver already imports factory actions.
 const localMCPClientID = "superplane-local"
-const localMCPClientName = "Cursor"
+const localMCPClientName = mcp.CursorClientName
 
 func ListFactoryMCPClients(
 	ctx context.Context,

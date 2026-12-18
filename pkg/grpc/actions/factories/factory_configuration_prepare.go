@@ -200,9 +200,9 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 			return nil, err
 		}
 		if reads := factoryAutomationReads(tx, target.factory); reads != nil {
-			prepared.Nodes, prepared.Edges, err = document.ParseInTransactionWithIntegrations(deps.Registry, target.factory.OrganizationID.String(), tx, reads.integrationsByID)
+			prepared.Nodes, prepared.Edges, err = document.ParseInTransactionWithIntegrations(deps.automationRegistry(), target.factory.OrganizationID.String(), tx, reads.integrationsByID)
 		} else {
-			prepared.Nodes, prepared.Edges, err = document.ParseInTransaction(deps.Registry, target.factory.OrganizationID.String(), tx)
+			prepared.Nodes, prepared.Edges, err = document.ParseInTransaction(deps.automationRegistry(), target.factory.OrganizationID.String(), tx)
 		}
 		if err != nil {
 			return nil, configurationPreparationError("with", err.Error())

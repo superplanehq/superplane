@@ -48,6 +48,9 @@ func (e *CodexConnectionBusyError) Error() string {
 	if e != nil && e.Provider == SubscriptionProviderClaude {
 		name = "Claude"
 	}
+	if e != nil && e.Provider == SubscriptionProviderCursor {
+		name = cursorProviderName
+	}
 	if e == nil || e.TaskID == uuid.Nil {
 		return name + " subscription is in use by another task."
 	}
