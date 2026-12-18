@@ -1548,6 +1548,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  reportSubscriptionUsage,
+  thinkingArgs,
   allowedClaudeTools,
   claudeSubscriptionAuthFailure,
   claudeChildEnv,

@@ -337,6 +337,7 @@ func TestInstallationResetReviewRequestSetupCommands(t *testing.T) {
 				config := findYAMLNode(t, doc, reviewRequestAgentNodeID).Configuration
 				delete(config, "skipSetupCommands")
 				config["skipRepositoryCheckout"] = true
+				config["enableReviewer"] = true
 				if tc.saved != nil {
 					config["skipSetupCommands"] = tc.saved
 				}
@@ -350,6 +351,7 @@ func TestInstallationResetReviewRequestSetupCommands(t *testing.T) {
 			require.NotNil(t, agent)
 			require.Equal(t, tc.expected, agent.Configuration["skipSetupCommands"])
 			require.Equal(t, true, agent.Configuration["skipRepositoryCheckout"])
+			require.Equal(t, true, agent.Configuration["enableReviewer"])
 		})
 	}
 }
@@ -855,7 +857,8 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					checkNames := []string{"required-ci"}
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
-						CheckNames: checkNames, MaximumAttempts: 8, VCSProvider: provider,
+						FixSuperPlaneReviews: provider == models.ProviderGitHub && source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion,
+						CheckNames:           checkNames, MaximumAttempts: 8, VCSProvider: provider,
 						Agent: &intakeAgent{Component: models.SuperPlaneRunnerComponent},
 					}
 					doc := buildDiscussionPRFeedbackCanvas(request)
@@ -910,6 +913,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						assert.Equal(t, "@review", actual.Mention)
 						assert.False(t, actual.IgnoreBots)
 						assert.True(t, actual.AddressAllBots)
+						assert.Equal(t, provider == models.ProviderGitHub, actual.FixSuperPlaneReviews)
 						assert.Empty(t, actual.AllowedBots)
 						prompt := ""
 						runner := findIntakeNode(version.Nodes, prFeedbackRunnerNodeID)

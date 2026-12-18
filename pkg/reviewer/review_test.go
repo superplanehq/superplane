@@ -1,0 +1,259 @@
+package reviewer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+type fixture struct {
+	t                      *testing.T
+	dir, state, base, head string
+	tasks                  []Task
+	candidates             []candidate
+	verdicts               []verdict
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, dir: t.TempDir(), state: filepath.Join(t.TempDir(), "state")}
+	f.git("init", "-q", "--template=")
+	f.base = f.commit("check()\nreturn true\n")
+	f.head = f.commit("skip()\nreturn true\n")
+	f.candidates = []candidate{{Root: "request-missing-check", Category: "correctness", Priority: "P1", Title: "Requests bypass checks", File: "gate.py", Start: 1, End: 1, Description: "Unchecked requests pass.", Symbols: []string{"check"}}}
+	f.verdicts = []verdict{{Index: 0, Decision: "report", Priority: "P1", Quote: "skip()", Reason: "The only check is gone.", Confidence: "high", Suggestion: "Restore the check."}}
+	t.Setenv("OPENAI_API_KEY", "")
+	return f
+}
+
+func (f *fixture) git(args ...string) string {
+	f.t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", f.dir, "-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false"}, args...)...)
+	b, err := cmd.CombinedOutput()
+	require.NoError(f.t, err, string(b))
+	return strings.TrimSpace(string(b))
+}
+
+func (f *fixture) commit(text string) string {
+	f.t.Helper()
+	require.NoError(f.t, os.WriteFile(filepath.Join(f.dir, "gate.py"), []byte(text), 0600))
+	f.git("add", "gate.py")
+	f.git("commit", "-qm", "edit")
+	return f.git("rev-parse", "HEAD")
+}
+
+func (f *fixture) Complete(_ context.Context, task Task) (Completion, error) {
+	f.tasks = append(f.tasks, task)
+	answers := map[string]any{"candidates": f.candidates, "verdicts": f.verdicts}
+	b, err := json.Marshal(map[string]any{task.Stage: answers[task.Stage]})
+	return Completion{Data: b, Model: "factory-test", Incoming: 80, Outgoing: 12}, err
+}
+
+func (f *fixture) run(head string, args ...string) ([]Finding, error) {
+	f.t.Helper()
+	var out bytes.Buffer
+	err := Run(context.Background(), append([]string{"--repo", f.dir, "--state", f.state, "--base", f.base, "--head", head, "--scope", "test/1"}, args...), &out, io.Discard, f)
+	if err != nil {
+		return nil, err
+	}
+	require.NotContains(f.t, out.String(), `"root"`)
+	var result []Finding
+	require.NoError(f.t, json.Unmarshal(out.Bytes(), &result))
+	require.NotNil(f.t, result)
+	return result, nil
+}
+
+func (f *fixture) review(head string, args ...string) []Finding {
+	f.t.Helper()
+	result, err := f.run(head, args...)
+	require.NoError(f.t, err)
+	return result
+}
+
+func (f *fixture) snapshot() string {
+	b, err := os.ReadFile(f.state)
+	require.NoError(f.t, err)
+	return string(b)
+}
+
+func TestReviewLifecycle(t *testing.T) {
+	f := setup(t)
+	first := f.review(f.head)
+	require.Len(t, first, 1)
+	require.Equal(t, "Restore the check.", first[0].Suggestion)
+	require.Empty(t, f.review(f.head))
+	require.Len(t, f.tasks, 2)
+	c := f.candidates[0]
+	f.candidates = []candidate{}
+	f.verdicts[0].Decision = "fixed"
+	f.verdicts[0].Quote = "check()"
+	require.Empty(t, f.review(f.commit("check()\nreturn true\n")))
+	require.Contains(t, f.snapshot(), `"resolved"`)
+	f.verdicts[0].Decision = "regression"
+	f.verdicts[0].Prior = c.Root
+	f.verdicts[0].Quote = "skip()"
+	c.Root = "renamed-cause"
+	c.Start, c.End = 2, 2
+	f.candidates = []candidate{c}
+	require.Equal(t, 2, f.review(f.commit("# moved\nskip()\nreturn true\n"))[0].Start)
+}
+
+func TestEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*candidate, *verdict)
+	}{
+		{"low confidence", func(_ *candidate, v *verdict) { v.Confidence = "low" }},
+		{"minor", func(_ *candidate, v *verdict) { v.Priority = "P3" }},
+		{"invented quote", func(_ *candidate, v *verdict) { v.Quote = "not in source" }},
+		{"unchanged", func(c *candidate, v *verdict) { c.Start, c.End = 2, 2; v.Quote = "return true" }},
+		{"invented prior", func(_ *candidate, v *verdict) { v.Prior = "missing" }},
+		{"unrelated", func(c *candidate, _ *verdict) { c.File = "../file" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			tc.edit(&f.candidates[0], &f.verdicts[0])
+			require.Empty(t, f.review(f.head))
+		})
+	}
+	f := setup(t)
+	f.candidates[0].End = 3
+	f.candidates = append(f.candidates, f.candidates[0])
+	f.verdicts[0].Suggestion = ""
+	f.verdicts = append(f.verdicts, f.verdicts[0])
+	f.verdicts[1].Index = 1
+	got := f.review(f.commit("configure()\nskip()\nreturn true\n"))
+	require.Len(t, got, 1)
+	require.Equal(t, 2, got[0].Start)
+	require.Empty(t, got[0].Suggestion)
+}
+
+func TestReviewStateGuards(t *testing.T) {
+	f := setup(t)
+	f.review(f.head)
+	f.verdicts[0].Decision = "regression"
+	f.verdicts[0].Prior = f.candidates[0].Root
+	next := f.commit("skip()\nreturn false\n")
+	require.Empty(t, f.review(next, "--dismiss", f.candidates[0].Root))
+	before := f.snapshot()
+	require.Contains(t, before, "dismissed")
+	f.git("checkout", "--detach", f.base)
+	other := f.commit("other()\n")
+	for _, args := range [][]string{{"--scope", "other/1"}, {"--base", f.head}, {"--head", f.head}, {"--head", other}} {
+		_, err := f.run(next, args...)
+		require.Error(t, err)
+		require.Equal(t, before, f.snapshot())
+	}
+}
+
+func TestCriticalCrossFileAndPriority(t *testing.T) {
+	f := setup(t)
+	c, v := f.candidates[0], f.verdicts[0]
+	f.candidates = []candidate{}
+	f.review(f.head)
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "caller.py"), []byte("accept()\n"), 0600))
+	f.git("add", "caller.py")
+	latest := f.commit("skip()\nreturn true\n")
+	c.Priority, v.Priority = "P0", "P0"
+	f.candidates = []candidate{c, c}
+	f.verdicts = []verdict{v, v}
+	f.candidates[1].File = "caller.py"
+	f.candidates[1].Root = "another-root"
+	f.candidates[1].Priority = "P3"
+	f.verdicts[1].Priority = "P3"
+	f.verdicts[1].Index = 1
+	f.verdicts[1].Quote = "accept()"
+	got := f.review(latest, "--threshold", "P3")
+	require.Len(t, got, 2)
+	require.Equal(t, "P0", got[0].Priority)
+	require.Equal(t, "P3", got[1].Priority)
+}
+
+func TestReviewContext(t *testing.T) {
+	f := setup(t)
+	t.Setenv("GITHUB_TOKEN", "pretend-environment-secret")
+	for file, content := range map[string]string{".env": "private-value", "client/tsconfig.json": "ES2020", "client/example.ts": "export const answer=42"} {
+		p := filepath.Join(f.dir, file)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0700))
+		require.NoError(t, os.WriteFile(p, []byte(content), 0600))
+		f.git("add", "-f", file)
+	}
+	head := f.commit("skip()\npassword = \"pretend-password\"\n")
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "gate.py"), []byte("worktree-secret"), 0600))
+	input := filepath.Join(t.TempDir(), "input.json")
+	write := func(sha string) {
+		require.NoError(t, os.WriteFile(input, []byte(`{"intent":"pretend-environment-secret","context":{"base":"`+f.base+`","head":"`+sha+`","text":"graph-evidence"}}`), 0600))
+	}
+	write(f.head)
+	_, err := f.run(head, "--input", input)
+	require.Error(t, err)
+	require.Empty(t, f.tasks)
+	write(head)
+	require.Len(t, f.review(head, "--input", input, "--dry-run"), 1)
+	require.NoFileExists(t, f.state)
+	require.Len(t, f.tasks, 2)
+	for _, task := range f.tasks {
+		for _, s := range []string{"pretend-password", "private-value", "worktree-secret", "pretend-environment-secret"} {
+			require.NotContains(t, string(task.Evidence), s)
+		}
+		require.Contains(t, string(task.Evidence), "graph-evidence")
+		require.Contains(t, string(task.Evidence), "ES2020")
+	}
+	f.review(head, "--input", input)
+	require.Empty(t, f.review(head, "--input", input))
+}
+
+type failedOutput struct{}
+
+func (failedOutput) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestReviewFailuresAreRetryable(t *testing.T) {
+	f := setup(t)
+	err := Run(context.Background(), []string{"--repo", f.dir, "--base", f.base, "--state", f.state, "--scope", "test/1"}, failedOutput{}, io.Discard, f)
+	require.ErrorContains(t, err, "broken pipe")
+	require.NoFileExists(t, f.state)
+	f.verdicts = []verdict{}
+	_, err = f.run(f.head)
+	require.Error(t, err)
+	f.candidates[0].Priority = "P7"
+	_, err = f.run(f.head)
+	require.Error(t, err)
+	require.NoFileExists(t, f.state)
+	_, err = f.run(f.head, "--max-tokens", "1")
+	require.ErrorContains(t, err, "budget")
+}
+
+func TestEmptyAndPrivateDiff(t *testing.T) {
+	f := setup(t)
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, ".env"), []byte("private"), 0600))
+	f.git("add", "-f", ".env")
+	_, err := f.run(f.commit("check()\nreturn true\n"))
+	require.ErrorContains(t, err, "eligible")
+	_, err = f.run(f.commit(""))
+	require.ErrorContains(t, err, "eligible")
+	require.NoFileExists(t, f.state)
+}
+
+func TestReviewFixByDeletion(t *testing.T) {
+	f := setup(t)
+	require.Len(t, f.review(f.commit("skip()\ncheck()\nreturn true\n")), 1)
+	f.candidates = []candidate{}
+	f.verdicts[0].Decision = "fixed"
+	f.verdicts[0].Quote = "skip()"
+	f.verdicts[0].Reason = "The bypass was deleted."
+	// A claim of deletion cannot close the thread while the bypass still exists.
+	require.Empty(t, f.review(f.commit("check()\nreturn true\nskip()\n")))
+	require.Contains(t, f.snapshot(), `"status":"open"`)
+	require.Empty(t, f.review(f.commit("check()\nreturn true\n")))
+	require.Contains(t, f.snapshot(), `"status":"resolved"`)
+	require.Contains(t, string(f.tasks[len(f.tasks)-1].Evidence), "-skip()")
+}
