@@ -2382,7 +2382,7 @@ func (b *NodeConfigurationBuilder) applyLineDispatchOverrides(resolved map[strin
 	if err != nil || dispatch == nil {
 		return resolved, err
 	}
-	resolved, err = b.applyLineDispatchModel(resolved, dispatch)
+	resolved, err = b.applyModelOverride(resolved, dispatch.NonCursorModelOverride())
 	if err != nil {
 		return resolved, err
 	}
@@ -2425,13 +2425,6 @@ func (b *NodeConfigurationBuilder) applyRefinementModel(resolved map[string]any)
 		return resolved, nil
 	}
 	return b.applyModelOverride(resolved, *order.RefinementModel)
-}
-
-func (b *NodeConfigurationBuilder) applyLineDispatchModel(
-	resolved map[string]any,
-	dispatch *models.FactoryWorkOrderLineDispatch,
-) (map[string]any, error) {
-	return b.applyModelOverride(resolved, dispatch.Model)
 }
 
 func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, model string) (map[string]any, error) {
