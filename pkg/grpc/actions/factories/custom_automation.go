@@ -1697,11 +1697,13 @@ func checkoutEnvironmentVar(name, value string) map[string]any {
 	}
 }
 
+const verifyEventHeadEnv = "SUPERPLANE_PR_EVENT_HEAD"
+
 // The checkout follows the PR branch. The event head lets a queued review
 // skip if checkout picked up a newer revision already owned by another run.
 func setVerifyEventHead(configuration map[string]any) {
 	environment, _ := configuration["environment"].([]any)
-	configuration["environment"] = append(environment, checkoutEnvironmentVar("SUPERPLANE_PR_EVENT_HEAD", prFeedbackPRHeadSHAExpression()))
+	configuration["environment"] = append(environment, checkoutEnvironmentVar(verifyEventHeadEnv, prFeedbackPRHeadSHAExpression()))
 }
 
 func setCustomAutomationSteps(configuration map[string]any, steps []runner.AgentStep) {
