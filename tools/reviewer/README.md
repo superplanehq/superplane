@@ -116,3 +116,31 @@ later reviews. The command checks both IDs before sending the graph.
 
 Go callers can inject a `reviewer.Executor` into `reviewer.Run` for offline
 replay. Run the offline suite with `make test PKG_TEST_PACKAGES=./pkg/reviewer`.
+
+## Check how the reviewer uses evidence
+
+Discovery searches the reviewed commit for names in patched declarations.
+Verification searches again for identifiers from the proposed findings.
+Each search takes up to 12 identifiers and returns up to 12 short source
+excerpts. It reserves space for callers when many definitions match.
+This search can miss aliases, short names and implementations in other
+languages. It can also match an unrelated name. The verifier must check
+the actual execution path before it reports a defect.
+
+For a long quote, the reviewer also checks the lines immediately before
+and after the cited range. It accepts only a unique match in eligible
+changed lines. It uses the matched line for the review. Within a batch,
+the reviewer merges repeated descriptions at the same location and
+keeps the highest verified priority. Distinct issues can share a line.
+
+To evaluate a change, use the same base, head, model, effort and token
+budget for both versions. Start with separate state files. Replay later
+commits in order. Keep the expected findings outside the input. Check
+each extra finding against callers, guards and tests at the reviewed
+commit. Record failed commands separately from empty reviews. Repeat
+the comparison because model responses can vary.
+
+To extend source retrieval, add the language's file patterns in
+`gitRepo.references` and its declaration syntax in `changedSymbol`.
+Use an offline executor test with an unchanged consumer. Check both
+the defect and the case where a guard prevents the failure.
