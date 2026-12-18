@@ -18,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/canvases"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
@@ -65,6 +66,10 @@ func CommitCanvasStaging(
 			return grpcerrors.FailedPrecondition(nil, "stale staging cannot be committed")
 		}
 
+		if locked.FactoryID != nil {
+			// Existing nodes must still resolve after the workspace switches providers.
+			registry = contexts.FactoryActionRegistry(registry)
+		}
 		specOps := stagedSpecOperations(stagedFiles)
 		if len(specOps) == 0 {
 			return grpcerrors.FailedPrecondition(nil, "no staged changes to commit")
