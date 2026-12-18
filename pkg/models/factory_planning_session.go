@@ -169,6 +169,15 @@ func (s *FactoryPlanningSession) AttachAgentRun(tx *gorm.DB, runID uuid.UUID, mo
 	if err := s.guardOpen(); err != nil {
 		return err
 	}
+	if s.IsAnalysisSession() {
+		runs := []uuid.UUID{runID}
+		if s.CanvasRunID != nil && *s.CanvasRunID != runID {
+			runs = append(runs, *s.CanvasRunID)
+		}
+		if err := markAnalysisSessionRuns(tx, s.OrganizationID, runs...); err != nil {
+			return err
+		}
+	}
 	s.CanvasRunID = &runID
 	s.SelectableModelKey = strings.TrimSpace(modelKey)
 	s.clearWait()
@@ -227,6 +236,26 @@ func FindPlanningSessionByRun(tx *gorm.DB, canvasRunID uuid.UUID) (*FactoryPlann
 		return nil, err
 	}
 	return &session, nil
+}
+
+// IsAnalysisSessionRun checks the run and its ancestors for current or earlier planning sessions.
+func IsAnalysisSessionRun(tx *gorm.DB, orgID, runID uuid.UUID) (bool, error) {
+	var found bool
+	err := tx.Raw(`
+WITH RECURSIVE ancestry AS (
+ SELECT id, parent_run_id FROM workflow_runs WHERE id = ?
+ UNION
+ SELECT r.id, r.parent_run_id FROM workflow_runs r JOIN ancestry a ON r.id = a.parent_run_id
+)
+SELECT EXISTS (
+ SELECT 1 FROM factory_planning_sessions s JOIN ancestry a ON a.id = s.canvas_run_id
+ WHERE s.organization_id = ? AND s.kind = ?
+ UNION ALL
+ SELECT 1 FROM workflow_runs r JOIN ancestry a ON a.id = r.id
+ JOIN workflows w ON w.id = r.workflow_id
+ WHERE w.organization_id = ? AND r.factory_context->'planningSession' = 'true'::jsonb
+)`, runID, orgID, PlanningSessionKindWorkOrderAnalysis, orgID).Row().Scan(&found)
+	return found, err
 }
 
 // EndPlanningSessionForFinishedRun closes the planning session when the canvas
@@ -337,6 +366,11 @@ func (s *FactoryPlanningSession) hasActiveAnalysisRun(tx *gorm.DB) bool {
 }
 
 func (s *FactoryPlanningSession) DetachAgentRun(tx *gorm.DB) error {
+	if s.IsAnalysisSession() && s.CanvasRunID != nil {
+		if err := markAnalysisSessionRuns(tx, s.OrganizationID, *s.CanvasRunID); err != nil {
+			return err
+		}
+	}
 	s.CanvasRunID = nil
 	s.UpdatedAt = time.Now()
 	return tx.Model(s).Updates(map[string]any{
@@ -353,6 +387,13 @@ func (s *FactoryPlanningSession) EndIfStale(tx *gorm.DB, now time.Time) (bool, e
 		return false, nil
 	}
 	return true, s.End(tx)
+}
+
+func markAnalysisSessionRuns(tx *gorm.DB, orgID uuid.UUID, runIDs ...uuid.UUID) error {
+	return tx.Model(&CanvasRun{}).
+		Where("id IN ? AND workflow_id IN (SELECT id FROM workflows WHERE organization_id = ?)", runIDs, orgID).
+		Where("factory_context->'planningSession' IS DISTINCT FROM 'true'::jsonb").
+		UpdateColumn("factory_context", gorm.Expr(`COALESCE(factory_context, '{}'::jsonb) || '{"planningSession": true}'::jsonb`)).Error
 }
 
 func (s *FactoryPlanningSession) reload(tx *gorm.DB) error {

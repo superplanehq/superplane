@@ -56,6 +56,38 @@ type AttachAnalysisSessionParams struct {
 	WorkOrderID uuid.UUID
 }
 
+func (o *FactoryWorkOrder) capturePlanningCursorChoices(tx *gorm.DB, params AttachAnalysisSessionParams, override string) error {
+	run, err := FindCanvasRunInTransaction(tx, params.CanvasID, params.CanvasRunID)
+	if err != nil {
+		return err
+	}
+	version, err := FindCanvasVersionInTransaction(tx, params.CanvasID, run.VersionID)
+	if err != nil {
+		return err
+	}
+	var snapshot FactoryRunContext
+	if run.FactoryContext != nil {
+		snapshot = run.FactoryContext.Data()
+	}
+	choices, err := o.cursorChoices(tx, version.Nodes, FactoryLineStartOptions{Model: override}, snapshot.CursorChoices)
+	if err != nil || snapshot.CursorChoices != nil || len(choices) == 0 {
+		return err
+	}
+	if snapshot.FactoryID == "" {
+		// A planning canvas without a stage still appears in workspace
+		// history when we save the requested model on its run.
+		canvas, err := FindCanvasInTransaction(tx, o.OrganizationID, params.CanvasID)
+		if err != nil {
+			return err
+		}
+		snapshot.FactoryID, snapshot.WorkOrderID = o.FactoryID.String(), o.ID.String()
+		snapshot.StageKey, snapshot.StageName = CanvasColumnKeyBacklog, "Backlog"
+		snapshot.AutomationName, snapshot.Trigger = canvas.Name, "Automatic"
+	}
+	snapshot.CursorChoices = choices
+	return tx.Model(run).UpdateColumn("factory_context", factoryRunContext(snapshot)).Error
+}
+
 func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessionParams) (*FactoryPlanningSession, error) {
 	if params.CanvasID == uuid.Nil || params.CanvasRunID == uuid.Nil || params.WorkOrderID == uuid.Nil {
 		return nil, ErrFactoryPlanningSessionInvalid
@@ -85,7 +117,14 @@ func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessio
 	if order.RefinementModel != nil {
 		override = *order.RefinementModel
 	}
-	if err := order.ValidateSubscriptionCanvasModels(tx, params.CanvasID, override); err != nil {
+	if f.SubscriptionProvider() == SubscriptionProviderCursor {
+		if err := order.capturePlanningCursorChoices(tx, params, override); err != nil {
+			return nil, err
+		}
+	} else if err := order.ValidateSubscriptionCanvasModels(tx, params.CanvasID, override); err != nil {
+		return nil, err
+	}
+	if err := markAnalysisSessionRuns(tx, f.OrganizationID, params.CanvasRunID); err != nil {
 		return nil, err
 	}
 	if existing != nil {

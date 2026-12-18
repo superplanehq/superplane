@@ -4,6 +4,12 @@ package Superplane.Configuration;
 
 option go_package = "github.com/superplanehq/superplane/pkg/protos/configuration";
 
+message CursorVariant {
+  string id = 1;
+  string name = 2;
+  bool is_default = 3;
+}
+
 message Field {
   string name = 1;
   string type = 2;
