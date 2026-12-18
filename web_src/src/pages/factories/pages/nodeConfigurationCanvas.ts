@@ -33,7 +33,7 @@ export function applyNodeConfiguration(canvas: CanvasesCanvas, update: NodeConfi
       ...node,
       name: update.name,
       configuration: isAgentHarnessComponent(node.component)
-        ? updateRequestedAutomationModel(node.configuration, update.configuration, canvas)
+        ? updateRequestedAutomationModel(node.configuration, update.configuration, canvas, node.component)
         : update.configuration,
       integration: update.integration,
       concurrency: update.concurrency,
