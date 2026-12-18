@@ -1,6 +1,7 @@
 package factories
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -37,6 +38,30 @@ func TestCodeReviewProductionSource(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, validateAutomationCanvasPlacement(document, models.CanvasColumnKeyVerify))
 	require.True(t, customReviewProducer(document))
+}
+
+func TestFactoryPlanRejectsCodexSubscriptionReviewProducer(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "review", "Review pull request")
+	bundle.Files[len(bundle.Files)-1].Content = productionReviewSource(t)
+	subscription := true
+	require.NoError(t, f.factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+	plan := f.plan(t, bundle)
+	require.Len(t, plan.Diagnostics, 1)
+	require.Equal(t, "github_pull_request_tools", plan.Diagnostics[0].Field)
+	require.Contains(t, plan.Diagnostics[0].Message, "Codex subscription")
+}
+
+type reviewGitHubWithHeadChange struct {
+	factoryGitHubAPI
+	onFetch func()
+}
+
+func (client reviewGitHubWithHeadChange) GetPullRequest(ctx context.Context, repository string, number int) (*github.PullRequest, *github.Response, error) {
+	pr, response, err := client.factoryGitHubAPI.GetPullRequest(ctx, repository, number)
+	client.onFetch()
+	return pr, response, err
 }
 
 func TestCodeReviewAutomaticFix(t *testing.T) {
@@ -201,6 +226,29 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 	require.NotNil(t, reconciliation)
 	_, err = ProcessPullRequestChecksStartRequest(t.Context(), IntakeDependencies{}, reconciliation.ID)
 	require.ErrorContains(t, err, "will retry")
+	// GitHub returns the original revision, but a concurrent observer records
+	// a newer head before reconciliation can lock the PR and release the report.
+	previousClient := newFactoryGitHubAPI
+	t.Cleanup(func() { newFactoryGitHubAPI = previousClient })
+	newFactoryGitHubAPI = func(*gorm.DB, IntakeDependencies, *models.Factory) (factoryGitHubAPI, error) {
+		return reviewGitHubWithHeadChange{
+			factoryGitHubAPI: &fakeFactoryGitHub{pullRequest: reviewGitHubSnapshot("original")},
+			onFetch: func() {
+				observed := models.FactoryPullRequest{ID: pr.ID}
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					_, err := observed.ObserveRevision(tx, "fixed")
+					return err
+				}))
+			},
+		}, nil
+	}
+	require.NoError(t, db.Model(reconciliation).Update("run_at", time.Now()).Error)
+	_, err = ProcessPullRequestChecksStartRequest(t.Context(), IntakeDependencies{}, reconciliation.ID)
+	var staleReports int64
+	require.NoError(t, db.Model(&models.AppMessage{}).Where("canvas_id = ? AND source_run_id = ?", producer.ID, original).Count(&staleReports).Error)
+	require.Zero(t, staleReports, "reconciliation must not publish the superseded report")
+	require.ErrorContains(t, err, "will retry")
+
 	useGitHub(t, reviewGitHubSnapshot("fixed"))
 	require.NoError(t, db.Model(reconciliation).Update("run_at", time.Now()).Error)
 	_, err = ProcessPullRequestChecksStartRequest(t.Context(), IntakeDependencies{}, reconciliation.ID)

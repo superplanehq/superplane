@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -294,6 +295,7 @@ func FinishCodeReviewFeedback(tx *gorm.DB, run *models.CanvasRun) error {
 
 func reconcileCodeReviewFix(ctx context.Context, db *gorm.DB, deps IntakeDependencies, request *models.CanvasNodeRequest, factory *models.Factory, pr *models.FactoryPullRequest) error {
 	spec := request.Spec.Data().PullRequestChecksStart
+	revision := pr.CurrentRevisionID
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	client, err := newFactoryGitHubAPI(db, deps, factory)
@@ -307,14 +309,17 @@ func reconcileCodeReviewFix(ctx context.Context, db *gorm.DB, deps IntakeDepende
 	if live == nil || (live.GetState() == "open" && live.GetHead().GetSHA() == "") {
 		return errFactoryPullRequestMissing
 	}
-	if live.GetState() != "open" || live.GetDraft() {
-		return request.Complete(db)
-	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := pr.LockForUpdate(tx); err != nil {
 			return err
 		}
 		if pr.State != models.FactoryPullRequestStateOpen {
+			return request.Complete(tx)
+		}
+		if !reflect.DeepEqual(revision, pr.CurrentRevisionID) {
+			return errors.New("pull request revision changed during review reconciliation")
+		}
+		if live.GetState() != "open" || live.GetDraft() {
 			return request.Complete(tx)
 		}
 		review, err := models.FindCodeReview(tx, *spec.ReconcileReviewRunID, pr.ID)

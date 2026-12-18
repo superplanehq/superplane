@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -204,6 +205,9 @@ func (b CanvasAutomationBackend) compile(
 	agent, err := resolveAutomationAgent(tx, factory, source, live, callerID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if agent.component() == "runnerCodex" && agent.subscription() && slices.Contains(source.GitHubPullRequestTools, "report_pull_request_review") {
+		return nil, nil, source.Diagnostic("github_pull_request_tools", "Use a different credential source. A Codex subscription cannot report review findings.")
 	}
 	settings, err := automationCanvasSettings(placement.Stage, source, agent, resolvedInputs)
 	if err != nil {
