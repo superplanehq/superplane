@@ -13,6 +13,15 @@ interface UseRealtimeValidationOptions {
   validateOnMount?: boolean;
 }
 
+function shouldValidateFieldValue(field: ConfigurationField, value: unknown): boolean {
+  if (value === undefined || value === null || value === "") return false;
+  if (field.type !== "cron") return true;
+
+  // Skip cron validation while the input is still incomplete.
+  const cronValue = String(value).trim();
+  return cronValue.length >= 5 && cronValue.split(/\s+/).length >= 3;
+}
+
 function collectValidationErrors(fields: ConfigurationField[], values: Record<string, unknown>): ValidationError[] {
   const errors: ValidationError[] = [];
 
@@ -42,40 +51,20 @@ function collectValidationErrors(fields: ConfigurationField[], values: Record<st
         });
       }
 
-      // Run field-specific validation only if field has a value
-      if (value !== undefined && value !== null && value !== "") {
-        // Skip expensive validation for clearly invalid input to improve performance
-        let shouldValidate = true;
-
-        if (field.type === "cron") {
-          const cronValue = String(value).trim();
-          // Skip validation if it's clearly incomplete (less than minimum viable cron)
-          if (cronValue.length < 5 || cronValue.split(/\s+/).length < 3) {
-            shouldValidate = false;
-          }
-        }
-
-        if (shouldValidate) {
-          const fieldErrors = validateFieldForSubmission(field, value);
-          fieldErrors.forEach((message) => {
-            errors.push({
-              field: fullFieldName,
-              message,
-              type: "validation_rule",
-            });
+      if (shouldValidateFieldValue(field, value)) {
+        const fieldErrors = validateFieldForSubmission(field, value);
+        fieldErrors.forEach((message) => {
+          errors.push({
+            field: fullFieldName,
+            message,
+            type: "validation_rule",
           });
-        }
+        });
       }
 
       // Handle nested object validation
       if (field.type === "object" && field.typeOptions?.object?.schema && value) {
         validateNestedFields(field.typeOptions.object.schema, value as Record<string, unknown>, fullFieldName);
-      }
-
-      // Handle list validation (if list has item validation schema)
-      if (field.type === "list" && Array.isArray(value)) {
-        // For now, we'll skip list item validation since the API doesn't have itemSchema
-        // This can be extended in the future if itemSchema is added to the list type options
       }
     });
   };
