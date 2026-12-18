@@ -32,7 +32,6 @@ const (
 	ScopePullRequestsRead   RunnerToolScope = "pull_requests:read"
 	ScopePullRequestsWrite  RunnerToolScope = "pull_requests:write"
 	ScopeReviewCandidates   RunnerToolScope = "pull_requests:review_candidates"
-	ScopeReportReview       RunnerToolScope = "pull_requests:report_review"
 	ScopeEnsureReviewers    RunnerToolScope = "pull_requests:ensure_reviewers"
 	ScopeCommentPullRequest RunnerToolScope = "pull_requests:comment"
 	ScopeClosePullRequest   RunnerToolScope = "pull_requests:close"
@@ -69,7 +68,6 @@ var runnerTools = []RunnerTool{
 	{Name: "open_pull_request", Scope: ScopePullRequestsWrite},
 	{Name: "list_pull_requests", Scope: ScopePullRequestsRead},
 	{Name: "list_pull_request_review_candidates", Scope: ScopeReviewCandidates},
-	{Name: "report_pull_request_review", Scope: ScopeReportReview},
 	{Name: "ensure_pull_request_reviewers", Scope: ScopeEnsureReviewers},
 	{Name: "add_pull_request_comment", Scope: ScopeCommentPullRequest},
 	{Name: "close_pull_request", Scope: ScopeClosePullRequest},
@@ -80,7 +78,7 @@ var runnerTools = []RunnerTool{
 
 func IsGitHubPullRequestScope(scope RunnerToolScope) bool {
 	switch scope {
-	case ScopeReportReview, ScopeReviewCandidates, ScopeEnsureReviewers, ScopeCommentPullRequest, ScopeClosePullRequest, ScopeMergePullRequest:
+	case ScopeReviewCandidates, ScopeEnsureReviewers, ScopeCommentPullRequest, ScopeClosePullRequest, ScopeMergePullRequest:
 		return true
 	default:
 		return false

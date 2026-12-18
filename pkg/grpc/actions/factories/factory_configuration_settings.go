@@ -204,8 +204,6 @@ func factoryConfigurationTemplateFields(templateID string) map[string]string {
 		return map[string]string{"type": "type", "hour": "hour", "minute": "minute", "timezone": "timezone", "cron_expression": "cronExpression", "prompt": "prompt"}
 	case lineImplementationTemplateID:
 		return map[string]string{"draft_pull_requests": "draftPullRequests"}
-	case prFeedbackDiscussionTemplateID:
-		return map[string]string{"merge_confidence": "mergeConfidence"}
 	case "risk-score":
 		return map[string]string{"enabled_checks": "enabledChecks", "risk_rules": "riskRules", "publish_pr_check": "publishPRCheck", "publish_results": "publishResults", "results_body": "resultsBody", "results_comment": "resultsComment"}
 	case reviewRequestTemplateID:

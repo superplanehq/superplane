@@ -99,7 +99,7 @@ func PrepareOutputs(tx *gorm.DB, execution *models.CanvasNodeExecution) (payload
 	if assessment.ReviewedCommit == "" {
 		return payloadType, nil, fmt.Errorf("assessment has no reviewed commit")
 	}
-	assessment.TaskURL = TaskURL(workspace, order)
+	assessment.TaskURL = strings.TrimRight(baseURL(), "/") + order.URLPath(workspace.RouteSegment())
 	outputs = map[string]core.ExecutionOutput{}
 	for _, channel := range []string{"passed", "failed"} {
 		assessment.Passed = channel == "passed" && len(run.Errors) == 0
@@ -178,8 +178,4 @@ func baseURL() string {
 		port = "8000"
 	}
 	return fmt.Sprintf("http://localhost:%s", port)
-}
-
-func TaskURL(workspace *models.Factory, order *models.FactoryWorkOrder) string {
-	return strings.TrimRight(baseURL(), "/") + order.URLPath(workspace.RouteSegment())
 }

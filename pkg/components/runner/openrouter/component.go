@@ -166,13 +166,12 @@ func (c *RunOpenRouter) Execute(ctx core.ExecutionContext) error {
 	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
 	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
 	taskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
-		MachineType:       spec.MachineType,
-		IsolatedReviewFix: ctx.IsolatedReviewFix,
-		Commands:          task.Commands,
-		Files:             task.Files,
-		Environment:       environment,
-		ExecutionMode:     runner.ExecutionModeHost,
-		TimeoutSeconds:    spec.ExecutionTimeoutSeconds,
+		MachineType:    spec.MachineType,
+		Commands:       task.Commands,
+		Files:          task.Files,
+		Environment:    environment,
+		ExecutionMode:  runner.ExecutionModeHost,
+		TimeoutSeconds: spec.ExecutionTimeoutSeconds,
 	})
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)

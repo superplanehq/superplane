@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -206,9 +205,6 @@ func (b CanvasAutomationBackend) compile(
 	if err != nil {
 		return nil, nil, err
 	}
-	if agent.component() == "runnerCodex" && agent.subscription() && slices.Contains(source.GitHubPullRequestTools, "report_pull_request_review") {
-		return nil, nil, source.Diagnostic("github_pull_request_tools", "Use a different credential source. A Codex subscription cannot report review findings.")
-	}
 	settings, err := automationCanvasSettings(placement.Stage, source, agent, resolvedInputs)
 	if err != nil {
 		return nil, nil, err
@@ -257,18 +253,8 @@ func (b CanvasAutomationBackend) compile(
 	if err := checkAutomationCanvasNodes(source, nodes); err != nil {
 		return nil, nil, err
 	}
-	review := customReviewSource(factory, placement.Stage, source)
 	for i := range nodes {
 		node := &nodes[i]
-		if node.ComponentName() == "github.onPullRequest" {
-			metadata, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-			if metadata["startMode"] == models.FactoryCustomAutomationPRUpdatedMode || metadata["startMode"] == "automatic" {
-				metadata["reportsReviews"] = review
-				if review {
-					node.Configuration["actions"] = append(prFeedbackTriggerActions(models.ProviderGitHub), "ready_for_review")
-				}
-			}
-		}
 		if !isFactoryAgentHarness(node.ComponentName()) {
 			continue
 		}

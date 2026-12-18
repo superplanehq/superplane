@@ -55,7 +55,6 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		DockerImage:             strings.TrimSpace(params.DockerImage),
 		ExecutionTimeoutSeconds: &timeout,
 		WebhookPayloadSizeLimit: limit,
-		IsolateRefinementEnv:    params.IsolatedReviewFix,
 	}
 	if raw, ok := environmentValue(params.Environment, EnvSuperplaneRunnerAuthorization); ok {
 		var scope RunnerScope
@@ -77,7 +76,7 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 			}
 		}
 		scope.RunnerTaskID = id
-		payload.IsolateRefinementEnv = params.IsolatedReviewFix || scope.Flow == RunnerFlowPlanning
+		payload.IsolateRefinementEnv = scope.Flow == RunnerFlowPlanning
 		payload.Authorization, err = json.Marshal(scope)
 		if err != nil {
 			return "", err

@@ -121,9 +121,6 @@ func attachWorkspaceAgentResources(ctx core.ExecutionContext, environment []Task
 	// factory task. The runner inserts the command before the canvas steps
 	// when those steps do not already clone.
 	files = appendWorkspaceCheckoutFile(files)
-	if ctx.IsolatedReviewFix {
-		return environment, files
-	}
 
 	skillsEnabled, err := models.HasExperimentalFeature(orgID, features.FeatureWorkspaceSkills)
 	if err != nil {

@@ -80,7 +80,6 @@ var prFeedbackTriggerNodeIDs = []string{
 }
 
 type prFeedbackBuildRequest struct {
-	ReviewSource           string
 	Name                   string
 	Repository             string
 	Mention                string
@@ -213,7 +212,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 		request.Binding,
 	))
 
-	canvas := &yaml.Canvas{
+	return withPRFeedbackConcurrency(&yaml.Canvas{
 		APIVersion: yaml.APIVersion,
 		Kind:       yaml.KindCanvas,
 		Metadata: &yaml.CanvasMetadata{
@@ -224,11 +223,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Edges: append(append(commentFlow.edges, reviewFlow.edges...), replyFlow.edges...),
 			Nodes: append(append(commentFlow.nodes, reviewFlow.nodes...), replyFlow.nodes...),
 		},
-	}
-	if request.ReviewSource != "" {
-		addCodeReviewFeedback(canvas, request)
-	}
-	return withPRFeedbackConcurrency(canvas)
+	})
 }
 
 // buildBitbucketDiscussionPRFeedbackCanvas listens for pull request

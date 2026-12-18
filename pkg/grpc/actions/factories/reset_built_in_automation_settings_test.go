@@ -1484,20 +1484,3 @@ func TestResetMergeConfidencePreservesPublicationDestinations(t *testing.T) {
 		})
 	}
 }
-
-func TestResetPreservesCustomReviewSource(t *testing.T) {
-	f, producer := installReviewSource(t)
-	require.NoError(t, resetTestOrganization(t, f.r))
-	assertConfigurationReviewSource(t, configurationCanvasByName(t, f, "Consumer "+reviewRequestTemplateID), producer)
-	trigger, err := models.ReviewFeedbackTrigger(database.DB(t.Context()), f.factory.ID, producer.ID, codeReviewTrigger)
-	require.NoError(t, err)
-	require.NotNil(t, trigger)
-	require.Equal(t, configurationCanvasByName(t, f, "Consumer "+prFeedbackDiscussionTemplateID).ID, trigger.WorkflowID)
-	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
-		FactoryId: f.factory.Key, LineId: f.line.ID.String(),
-	})
-	require.NoError(t, err)
-	plan := f.plan(t, exported.Bundle)
-	require.Empty(t, plan.Diagnostics)
-	require.Empty(t, plan.Changes)
-}

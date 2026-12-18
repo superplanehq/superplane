@@ -578,25 +578,6 @@ func (w *NodeExecutor) executeActionNode(
 	}
 
 	ctx.Logger = logger
-	if (execution.NodeID == factoryactions.CodeReviewRunner || execution.NodeID == factoryactions.CodeReviewPrepare) && workflow.FactoryID != nil {
-		isolated, err := models.IsCodeReviewFixRun(tx, execution.RunID)
-		if err != nil {
-			return err
-		}
-		if isolated {
-			ctx.IsolatedReviewFix = execution.NodeID == factoryactions.CodeReviewRunner
-			ctx.Secrets = contexts.NewSecretsContext(tx, w.registry, workflow.OrganizationID, w.encryptor).WithIsolatedReviewFix()
-			if ctx.IsolatedReviewFix {
-				factory, err := models.FindFactory(tx, workflow.OrganizationID, *workflow.FactoryID)
-				if err != nil {
-					return err
-				}
-				if err := factoryactions.ConfigureIsolatedReviewFix(tx, factory, &ctx); err != nil {
-					return failNodeExecution(tx, ctx.ExecutionState, execution.RunID, err)
-				}
-			}
-		}
-	}
 	if err := billing.AssertOrganizationPaymentMethod(tx, workflow.OrganizationID); err != nil {
 		// Only a confirmed missing card fails the node. Temporary verification
 		// errors roll back the transaction, so the pending execution is retried.

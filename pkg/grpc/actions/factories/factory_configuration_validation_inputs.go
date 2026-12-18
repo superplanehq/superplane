@@ -26,7 +26,7 @@ func loadFactoryConfigurationValidationInputs(tx *gorm.DB, target *factoryConfig
 			if current == nil && !strings.HasPrefix(automation.Uses, "@superplane/") {
 				sourceIDs = append(sourceIDs, configurationAutomationSourceID(target.factory.ID, configurationStagePlacement(live), automation.ID))
 			}
-			if current != nil && (current.templateID != "" || !factoryConfigurationAutomationContentChanged(target.factory, current, automation, manifest)) {
+			if current != nil && (current.templateID != "" || !factoryConfigurationAutomationContentChanged(current, automation, manifest)) {
 				continue
 			}
 			for _, step := range manifest.Definitions[manifest.automationPath(automation.Uses)].Steps {

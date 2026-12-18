@@ -543,7 +543,6 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests", s.handleRunnerListPullRequests).Methods(http.MethodGet)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests", s.handleRunnerOpenPullRequest).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/review-candidates", runnerGitHubPullRequestHandler(s, runner.ScopeReviewCandidates, listRunnerReviewCandidates)).Methods(http.MethodPost)
-	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/review", runnerGitHubPullRequestHandler(s, runner.ScopeReportReview, reportRunnerReview)).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/reviewers", runnerGitHubPullRequestHandler(s, runner.ScopeEnsureReviewers, ensureRunnerReviewers)).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/comments", runnerGitHubPullRequestHandler(s, runner.ScopeCommentPullRequest, addRunnerPullRequestComment)).Methods(http.MethodPost)
 	s.Router.HandleFunc("/api/v1/runner/task/pull-requests/close", runnerGitHubPullRequestHandler(s, runner.ScopeClosePullRequest, closeRunnerPullRequest)).Methods(http.MethodPost)

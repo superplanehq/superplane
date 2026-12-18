@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 )
 
@@ -77,24 +76,19 @@ func factoryConfigurationStagesChanged(target *factoryConfigurationTarget, manif
 	return false
 }
 
-func factoryConfigurationAutomationChanged(factory *models.Factory, current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation, manifest *factoryConfigurationManifest) bool {
-	return current.canvas.Name != desired.Name || factoryConfigurationAutomationContentChanged(factory, current, desired, manifest)
+func factoryConfigurationAutomationChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation, manifest *factoryConfigurationManifest) bool {
+	return current.canvas.Name != desired.Name || factoryConfigurationAutomationContentChanged(current, desired, manifest)
 }
 
-func factoryConfigurationAutomationContentChanged(factory *models.Factory, current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation, manifest *factoryConfigurationManifest) bool {
+func factoryConfigurationAutomationContentChanged(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation, manifest *factoryConfigurationManifest) bool {
 	if current.placement != desired.placement {
 		return true
 	}
 	if current.templateID != "" {
-		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired) || factoryConfigurationReviewFixNeedsUpgrade(current, desired)
+		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired)
 	}
-	changed, err := factoryConfigurationCustomChanged(factory, current, manifest.Definitions[manifest.automationPath(desired.Uses)])
+	changed, err := factoryConfigurationCustomChanged(current, manifest.Definitions[manifest.automationPath(desired.Uses)])
 	return err != nil || changed || automationIntegrationBindingsChanged(current, desired.integrationBindings) || factoryConfigurationSuppliedInputsChanged(current, desired.With)
-}
-
-func factoryConfigurationReviewFixNeedsUpgrade(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
-	return current.templateID == prFeedbackDiscussionTemplateID && desired.dependencyPresent &&
-		findIntakeNode(current.version.Nodes, codeReviewTrigger) != nil && findIntakeNode(current.version.Nodes, codeReviewPublish) == nil
 }
 
 func factoryConfigurationSuppliedInputsChanged(current *factoryConfigurationAutomationTarget, supplied map[string]any) bool {
@@ -146,7 +140,7 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 					changes = append(changes, configurationChange("automations."+current.id, "display_stage", current.canvas.DisplayColumnKey, *automation.displayKey))
 				}
 			}
-			if seen[current.canvas.ID.String()] || !factoryConfigurationAutomationChanged(target.factory, current, automation, manifest) {
+			if seen[current.canvas.ID.String()] || !factoryConfigurationAutomationChanged(current, automation, manifest) {
 				continue
 			}
 			seen[current.canvas.ID.String()] = true
@@ -156,28 +150,22 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 			if current.canvas.Name != automation.Name {
 				changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].name", stagePath, j), current.canvas.Name, automation.Name))
 			}
-			if !factoryConfigurationAutomationContentChanged(target.factory, current, automation, manifest) {
+			if !factoryConfigurationAutomationContentChanged(current, automation, manifest) {
 				continue
 			}
 			if current.templateID != "" {
-				if factoryConfigurationReviewFixNeedsUpgrade(current, automation) {
-					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].review_fix", stagePath, j), "shared runner", "isolated runner"))
-				}
 				if factoryConfigurationBindingChanged(current, automation) {
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].binding", stagePath, j), current.exportedBinding, automation.Binding))
 				}
 				if factoryConfigurationReviewSourceChanged(current, automation) {
-					previous := findIntakeNode(current.version.Nodes, reviewSourceTrigger(current.templateID))
-					requested := findIntakeNode(automation.prepared.Nodes, reviewSourceTrigger(current.templateID))
+					previous := findIntakeNode(current.version.Nodes, reviewRequestTriggerNodeID)
+					requested := findIntakeNode(automation.prepared.Nodes, reviewRequestTriggerNodeID)
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].with.template.merge_confidence", stagePath, j), previous.Configuration["app"], requested.Configuration["app"]))
 				}
 				changes = append(changes, configurationSettingChanges(resource, fmt.Sprintf("%s.automations[%d].with", stagePath, j), current.settings, automation.With)...)
 				continue
 			}
 			filePath := manifest.automationPath(automation.Uses)
-			if factoryConfigurationReviewTriggerNeedsUpgrade(target.factory, current, automation.document) {
-				changes = append(changes, configurationChange(resource, filePath+":triggers", "missing review trigger settings", "review trigger settings"))
-			}
 			if automationIntegrationBindingsChanged(current, automation.integrationBindings) {
 				changes = append(changes, configurationChange(resource, filePath+":integrations", publishedAutomationIntegrationBindings(current), automation.integrationBindings))
 			}

@@ -178,13 +178,12 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 	}
 
 	taskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
-		MachineType:       spec.MachineType,
-		IsolatedReviewFix: ctx.IsolatedReviewFix,
-		Commands:          commands,
-		Files:             files,
-		Environment:       environment,
-		ExecutionMode:     runner.ExecutionModeHost,
-		TimeoutSeconds:    spec.ExecutionTimeoutSeconds,
+		MachineType:    spec.MachineType,
+		Commands:       commands,
+		Files:          files,
+		Environment:    environment,
+		ExecutionMode:  runner.ExecutionModeHost,
+		TimeoutSeconds: spec.ExecutionTimeoutSeconds,
 	})
 	if err != nil {
 		if runModel.IsSet() {

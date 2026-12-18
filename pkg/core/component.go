@@ -63,8 +63,6 @@ type ExecutionContext struct {
 	// RunnerEnvironment is prepared by the trusted owner, never decoded from component configuration.
 	RunnerEnvironment       map[string]string
 	RunnerEnvironmentRemove []string
-	// IsolatedReviewFix permits a read-only checkout and no workspace write credentials.
-	IsolatedReviewFix bool
 }
 
 // CodexSubscriptionLease is one run using a factory ChatGPT connection.

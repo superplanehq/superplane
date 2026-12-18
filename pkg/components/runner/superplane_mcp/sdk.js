@@ -71,7 +71,6 @@ class SuperPlane {
       open: (input) => call("open_pull_request", input),
       listReviewCandidates: (input) =>
         call("list_pull_request_review_candidates", input),
-      reportReview: (input) => call("report_pull_request_review", input),
       ensureReviewers: (input) => call("ensure_pull_request_reviewers", input),
       addComment: (input) => call("add_pull_request_comment", input),
       close: (input) => call("close_pull_request", input),

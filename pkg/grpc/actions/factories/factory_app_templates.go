@@ -1143,9 +1143,6 @@ func materializePRFeedbackDefaults(
 		TriggerSettings:        prFeedbackTriggerSettingsFromGraph(graph, savedSettings),
 	}
 
-	if source := findIntakeNode(version.Nodes, codeReviewTrigger); source != nil {
-		request.ReviewSource = configString(source.Configuration, "app")
-	}
 	templateID := prFeedbackDiscussionTemplateID
 	triggerID := prFeedbackCommentTriggerNodeID
 	defaults := buildDiscussionPRFeedbackCanvas(request)

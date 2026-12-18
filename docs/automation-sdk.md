@@ -79,7 +79,7 @@ and the task CLI. A method does not grant permission to use its operation.
 - A workspace run can find, create, and import tasks. It can attach to or move
   eligible tasks that wait in the automation's stage after stage work passes.
   Pass `task` when you attach or move a task from a workspace run.
-- Review candidates, review reports, reviewer requests, comments, PR closing, and PR merging
+- Review candidates, reviewer requests, comments, PR closing, and PR merging
   require explicit `github_pull_request_tools` grants in the published automation.
   These operations apply to linked GitHub PRs. SuperPlane checks active grants
   on every request.
@@ -120,27 +120,14 @@ names match the tool inputs, including `pull_request_id` and `expected_head_sha`
 | `pullRequests.list()`                                                             | Returns `{ pull_requests }` linked to the run's task. Each PR includes its linked `id`.                                                                                                   |
 | `pullRequests.open({ title, body, base, draft, directory })`                      | Requires title. Commits remaining changes with sign-off, pushes the branch, then opens or updates the PR. Directory defaults to `repo`. Returns the linked PR.                            |
 | `pullRequests.listReviewCandidates({ pull_request_id })`                          | Returns `{ candidates, head_sha, state }`. Candidates are eligible human reviewers.                                                                                                       |
-| `pullRequests.reportReview({ phase, expected_head_sha, findings })`               | Reserves a revision or reports its open findings in Verify. Requires the `report_pull_request_review` grant. |
 | `pullRequests.ensureReviewers({ pull_request_id, reviewers, expected_head_sha })` | Reviewers require `{ id, login }`. Requests missing reviews. Optional expected head protects the selection. Returns status, head SHA, requested reviewers, and already-covered reviewers. |
 | `pullRequests.addComment({ pull_request_id, body })`                              | Adds a conversation comment. Returns `{ id, url }`.                                                                                                                                       |
 | `pullRequests.close({ pull_request_id })`                                         | Closes without merging. Returns `{ state, changed }`.                                                                                                                                     |
 | `pullRequests.merge({ pull_request_id, method, expected_head_sha })`              | Requires expected head and method: `merge`, `squash`, or `rebase`. Existing Factory checks and GitHub rules apply. Returns `{ merged, sha }`.                                             |
 
-For the last six PR methods, omit `pull_request_id` only when the run identifies
+For the last five PR methods, omit `pull_request_id` only when the run identifies
 the PR or the task has exactly one linked GitHub PR. For multiple linked PRs,
 pass the ID returned by `pullRequests.list()`.
-
-Use `reportReview` in Verify with the `pull_request_updated` trigger.
-Send `phase: "begin"` and the checked-out SHA. Continue on `ready`, retry on
-`busy`, and stop on `stale` or `reported`. After a complete review, send
-`phase: "complete"` with the same SHA and all open findings. Use an empty
-array only for a clean review. Each finding needs `path`, `line`, `body`,
-`category` (bug, security, or performance), and `severity` (high or critical).
-
-Set `with.template.merge_confidence` on Review request and optionally on
-Address PR feedback to the review automation's stage and ID. The feedback
-automation can try one fix per human revision in the same repository.
-The next review scores the fix without requesting another automatic fix.
 
 Artifact file paths start at `SUPERPLANE_TASK_DIR`, including relative paths.
 File uploads support PNG, JPEG, WebP, WebM, and MP4, up to 100 MiB. Screenshots

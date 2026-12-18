@@ -33,9 +33,6 @@ func validateBuiltInResetSettings(doc *yaml.Canvas, registry *registry.Registry)
 }
 
 func validateBuiltInResetNode(node yaml.Node, registry *registry.Registry) error {
-	if node.ID == CodeReviewRunner && unsupportedReviewFixCredentials(node.Component, node.Configuration) {
-		return fmt.Errorf("select an API key or a different agent for automatic review fixes")
-	}
 	var fields []configuration.Field
 	var validator core.NodeConfigurationValidator
 	if node.Type == yaml.NodeTypeTrigger {

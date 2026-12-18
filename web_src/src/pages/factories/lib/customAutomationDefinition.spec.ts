@@ -386,7 +386,7 @@ describe("JavaScript steps", () => {
       'import superplane from "@superplane/sdk";\nawait superplane.pullRequests.addComment({body: `Review ${process.env.PR_NUMBER}`});\n';
     const source = dump({
       ...newAutomationDefinition("verify"),
-      github_pull_request_tools: ["add_pull_request_comment", "report_pull_request_review"],
+      github_pull_request_tools: ["add_pull_request_comment"],
       steps: [{ name: "Comment", javascript: script, secrets: ["TOKEN"] }],
     });
     const definition = parseAutomationForCanvas(source, "verify");

@@ -7,7 +7,6 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -65,24 +64,6 @@ func CreateFactoryPullRequestEvent(tx *gorm.DB, node *models.CanvasNode, payload
 	event, err := events.buildEvent(payloadType, payload)
 	if err != nil {
 		return nil, false, err
-	}
-	if key != "" && payloadType == "github.pullRequest" && node.ReportsCodeReviews() {
-		id, head, _ := strings.Cut(key, "|")
-		prID, err := uuid.Parse(id)
-		if err != nil {
-			return nil, false, err
-		}
-		data, _ := models.RootEventSourcePayload(event.Data.Data()).(map[string]any)
-		action, _ := data["action"].(string)
-		sender, _ := data["sender"].(map[string]any)
-		senderType, _ := sender["type"].(string)
-		created, err := node.AdmitCodeReview(tx, event, key, prID, models.PullRequestChecksStartRequest{
-			ReviewHead: head, ReviewAction: action, ReviewSender: senderType,
-		})
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, false, nil
-		}
-		return event, created, err
 	}
 	handled, created, err := mergeconfidence.CreateWebhookEvent(tx, node, event, payloadType, payload)
 	if !handled {

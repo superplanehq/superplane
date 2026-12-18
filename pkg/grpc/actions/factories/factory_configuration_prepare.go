@@ -174,10 +174,6 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	}
 	configurationPreparedRecordSettings(prepared, generated)
 	keepInstalled := current != nil && current.binding == binding && configurationPublicSectionsEqual(current.settings, generated)
-	if keepInstalled && templateID == prFeedbackDiscussionTemplateID {
-		// The default discussion graph does not include the optional review runner.
-		keepInstalled = !automation.dependencyPresent && findIntakeNode(current.version.Nodes, codeReviewTrigger) == nil
-	}
 	if keepInstalled {
 		prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(current.version, current.defaults, templateID, automation.With)
 		if err != nil {
@@ -696,18 +692,6 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 		feedback.RunnerIntegrationNames = prepared.RunnerIntegrationNames
 	}
 	request := prFeedbackBuildRequest{Name: name, Repository: feedback.Repository, Mention: feedback.Mention, IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots, CheckNames: feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts, RunnerIntegrationNames: feedback.RunnerIntegrationNames, Binding: configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues), Agent: agent, VCSProvider: factoryVCSProviderOrDefault(factory)}
-	if templateID == prFeedbackDiscussionTemplateID {
-		section, err := configurationSettingsSection(settings, "template")
-		if err != nil {
-			return nil, err
-		}
-		for key := range section {
-			if key != "merge_confidence" || request.VCSProvider != models.ProviderGitHub {
-				return nil, configurationPreparationError("with.template."+key, "Select a GitHub review source.")
-			}
-			request.ReviewSource = "__FACTORY_MERGE_CONFIDENCE__"
-		}
-	}
 	document := buildDiscussionPRFeedbackCanvas(request)
 	trigger := prFeedbackCommentTriggerNodeID
 	if templateID == prFeedbackChecksTemplateID {

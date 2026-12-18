@@ -97,7 +97,7 @@ func HasPlanningSessionToken(environment []TaskEnvironmentVariable) bool {
 }
 
 func AttachPlanningSessionEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, timeoutSeconds int) []TaskEnvironmentVariable {
-	if ctx.IsolatedReviewFix || ctx.RunID == uuid.Nil {
+	if ctx.RunID == uuid.Nil {
 		return environment
 	}
 	session, err := models.FindPlanningSessionByRun(database.DB(context.Background()), ctx.RunID)

@@ -650,21 +650,6 @@ CREATE TABLE public.factory_claude_run_leases (
 
 
 --
--- Name: factory_code_reviews; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.factory_code_reviews (
-    run_id uuid NOT NULL,
-    pull_request_id uuid NOT NULL,
-    head_sha text NOT NULL,
-    report jsonb,
-    fix_requested boolean DEFAULT false NOT NULL,
-    fix_run_id uuid,
-    fix_sha text
-);
-
-
---
 -- Name: factory_codex_connections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3252,14 +3237,6 @@ ALTER TABLE ONLY public.factory_claude_run_leases
 
 
 --
--- Name: factory_code_reviews factory_code_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.factory_code_reviews
-    ADD CONSTRAINT factory_code_reviews_pkey PRIMARY KEY (run_id);
-
-
---
 -- Name: factory_codex_connections factory_codex_connections_organization_owner_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4440,20 +4417,6 @@ CREATE INDEX factory_claude_connections_owner_idx ON public.factory_claude_conne
 --
 
 CREATE INDEX factory_claude_run_leases_connection_idx ON public.factory_claude_run_leases USING btree (connection_id);
-
-
---
--- Name: factory_code_reviews_one_fix; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX factory_code_reviews_one_fix ON public.factory_code_reviews USING btree (pull_request_id, head_sha) WHERE fix_requested;
-
-
---
--- Name: factory_code_reviews_pr; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX factory_code_reviews_pr ON public.factory_code_reviews USING btree (pull_request_id);
 
 
 --
@@ -6521,22 +6484,6 @@ ALTER TABLE ONLY public.factory_claude_run_leases
 
 
 --
--- Name: factory_code_reviews factory_code_reviews_pull_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.factory_code_reviews
-    ADD CONSTRAINT factory_code_reviews_pull_request_id_fkey FOREIGN KEY (pull_request_id) REFERENCES public.factory_pull_requests(id) ON DELETE CASCADE;
-
-
---
--- Name: factory_code_reviews factory_code_reviews_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.factory_code_reviews
-    ADD CONSTRAINT factory_code_reviews_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.workflow_runs(id) ON DELETE CASCADE;
-
-
---
 -- Name: factory_codex_connections factory_codex_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8032,7 +7979,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261217232556	f
+20261217123240	f
 \.
 
 

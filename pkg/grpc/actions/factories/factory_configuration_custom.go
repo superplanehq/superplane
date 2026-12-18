@@ -27,8 +27,8 @@ func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canv
 	var parseErr error
 	if authored != nil && authored.FactoryID == factory.ID {
 		document, public, parseErr = automationspec.ParseStored(authored.Source)
-		if parseErr == nil && (len(document.Inputs) > 0 || customReviewProducer(document)) {
-			// The graph cannot recover input templates or the review tool grant.
+		if parseErr == nil && len(document.Inputs) > 0 {
+			// A generated graph cannot recover templates from bound input values.
 			if authored.ArtifactRevision != version.ID.String() || validateAutomationCanvasPlacement(document, placement) != nil {
 				return "", unrepresentableAutomationCanvas()
 			}
@@ -76,7 +76,7 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 	if err != nil {
 		return nil, err
 	}
-	changed, err := factoryConfigurationCustomChanged(factory, current, document.Definition)
+	changed, err := factoryConfigurationCustomChanged(current, document.Definition)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func publishedCustomStepDirectories(nodes []models.Node) []publishedStepDirector
 	return overrides
 }
 
-func factoryConfigurationCustomChanged(factory *models.Factory, current *factoryConfigurationAutomationTarget, desired automationspec.Definition) (bool, error) {
+func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTarget, desired automationspec.Definition) (bool, error) {
 	if current == nil || len(current.stepDirectories) > 0 {
 		return true, nil
 	}
@@ -156,36 +156,19 @@ func factoryConfigurationCustomChanged(factory *models.Factory, current *factory
 	if err != nil {
 		return false, err
 	}
-	if factoryConfigurationReviewTriggerNeedsUpgrade(factory, current, previous) {
-		return true, nil
-	}
 	previous.Definition.Name = desired.Name
 	return !equalCanvasJSON(previous.Definition, desired), nil
-}
-
-func factoryConfigurationReviewTriggerNeedsUpgrade(factory *models.Factory, current *factoryConfigurationAutomationTarget, document *automationspec.Document) bool {
-	return customReviewSource(factory, current.placement, document) && !hasReviewTriggerSettings(current.version.Nodes)
-}
-
-func hasReviewTriggerSettings(nodes []models.Node) bool {
-	return slices.ContainsFunc(nodes, func(node models.Node) bool {
-		if node.ComponentName() != "github.onPullRequest" {
-			return false
-		}
-		metadata, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-		actions, _ := node.Configuration["actions"].([]any)
-		return metadata["reportsReviews"] == true && slices.Contains(actions, any("ready_for_review"))
-	})
 }
 
 func configurationAutomationSourceID(factoryID uuid.UUID, placement, id string) uuid.UUID {
 	return uuid.NewSHA1(factoryID, []byte("factory-configuration\x00"+placement+"\x00"+id))
 }
 
-func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, source string, actor, id uuid.UUID) (func(), error) {
+func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, source string, actor uuid.UUID) (func(), error) {
 	placement := configurationStagePlacement(stage)
 	document := desired.document
 	factory := target.factory
+	id := uuid.New()
 	artifact, notify, err := (CanvasAutomationBackend{Deps: deps}).apply(ctx, tx, automations.Placement{
 		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: placement,
 	}, actor, id, automations.Artifact{}, document, desired.resolvedInputs)
