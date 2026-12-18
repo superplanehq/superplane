@@ -10,9 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/pricebook"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -1135,6 +1138,47 @@ func Test__ListWorkOrderRunUsage__NamesTheFirstAssigneeNotTheCreator(t *testing.
 	assert.Equal(t, assignee.Name, rows[0].UserName)
 	assert.Equal(t, assignee.GetEmail(), rows[0].UserEmail)
 	assert.NotEqual(t, r.UserModel.GetEmail(), rows[0].UserEmail)
+}
+
+func TestListWorkOrderRunUsageGrokBuildFundingFollowsExecutionMetadata(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, line := setupFactoryLine(t, r)
+	funder := support.CreateUser(t, r, r.Organization.ID)
+	order, err := factory.CreateWorkOrder(db, "Grok Build run", "", &r.User, []uuid.UUID{funder.ID}, nil)
+	require.NoError(t, err)
+	execution := dispatchExistingOrder(t, db, line, order)
+	runID := requireExecutionRunID(t, execution)
+	node := models.CanvasNodeExecution{
+		WorkflowID: line.Steps[0].AppID, NodeID: line.Steps[0].Entrypoint, RunID: runID,
+		State:    models.CanvasNodeExecutionStateFinished,
+		Metadata: datatypes.NewJSONType(map[string]any{models.CursorFundingOwnerKey: funder.ID.String()}),
+	}
+	require.NoError(t, db.Omit("RootEventID", "EventID").Create(&node).Error)
+	recorder := contexts.NewUsageContext(r.Organization.ID, &node)
+	require.NoError(t, recorder.RecordCompute(core.ComputeUsageRecord{MachineType: "e1-large-amd64", DurationSeconds: 90}))
+	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
+
+	filter := billingmodels.UsageReportFilter{OrganizationID: r.Organization.ID, FactoryID: &factory.ID}
+	rows, total, err := billingmodels.ListWorkOrderRunUsage(db, filter, 50, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, rows, 1)
+	assert.Equal(t, &funder.ID, rows[0].UserID)
+	assert.Equal(t, int64(90), rows[0].DurationSeconds)
+
+	run, err := models.FindUnscopedCanvasRun(db, runID)
+	require.NoError(t, err)
+	_, err = run.DeleteChain(db)
+	require.NoError(t, err)
+	rows, total, err = billingmodels.ListWorkOrderRunUsage(db, filter, 50, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, rows, 1)
+	assert.Nil(t, rows[0].UserID)
+	assert.Empty(t, rows[0].UserName)
+	assert.Empty(t, rows[0].UserEmail)
+	assert.Equal(t, int64(90), rows[0].DurationSeconds)
 }
 
 func Test__ListWorkOrderRunUsage__NamesTheEarliestAssignee(t *testing.T) {
