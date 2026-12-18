@@ -278,7 +278,11 @@ func checkCursorQueueAndRetryPreserveTheOriginalChoice(t *testing.T, variant str
 		built, err := contexts.NewNodeConfigurationBuilder(db, app.ID).WithRunID(result.Run.ID).WithNodeID("agent").Build(cfg)
 		require.NoError(t, err)
 		require.Equal(t, "chosen", built["model"])
-		require.Equal(t, variant, built["cursorVariant"])
+		if variant == "" {
+			require.NotContains(t, built, "cursorVariant", "an implicit choice without a catalog default uses the provider fallback")
+		} else {
+			require.Equal(t, variant, built["cursorVariant"])
+		}
 	}
 	check(admitted[0])
 	if variant == "" {

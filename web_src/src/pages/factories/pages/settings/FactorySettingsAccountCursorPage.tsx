@@ -101,6 +101,7 @@ function CursorSettings({
   memberId: string;
   enabled: boolean;
 }) {
+  // Status also identifies personal sign-ins and credentials that can be cleaned up with access disabled.
   const { query, change, refresh, busyAction } = useCursorConnection(organizationId, memberId);
   const [viewedAttempt, setViewedAttempt] = useState<string | null>(null);
   const connection = query.data;
@@ -162,7 +163,7 @@ function CursorSettings({
         ) : null}
         <CursorConnectionErrors query={query} error={showSignIn ? undefined : error} />
       </CursorConnectionCard>
-      {showConnectionUsage(connection) ? (
+      {enabled && showConnectionUsage(connection) ? (
         <CursorUsageCard organizationId={organizationId} memberId={memberId} connection={connection} />
       ) : null}
     </>

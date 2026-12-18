@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/ui/tooltip";
 import { FACTORIES_ORGANIZATION_ID } from "../__fixtures__/factoryPageResponses";
 import { PublicFactoriesSidebar } from "./FactoriesSidebar";
 import { subscriptionUsageVisible } from "@/lib/subscriptionUsage";
+import { CursorUsageCard } from "../pages/settings/CursorUsageCard";
 import { SidebarSubscriptionUsage } from "./SidebarSubscriptionUsage";
 
 type Query<T> = { isSuccess: boolean; isError: boolean; isPending: boolean; data: T };
@@ -58,12 +59,27 @@ function codexConnection(id: string, label: string, limits: unknown[], status = 
 
 const originalConfig = client.getConfig();
 
-function renderUsage() {
+function deferredResponse() {
+  let resolve!: (value: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function renderUsage(accountConnection?: Parameters<typeof CursorUsageCard>[0]["connection"]) {
   const queryClient = new QueryClient();
   const sidebar = () => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <SidebarSubscriptionUsage organizationId={FACTORIES_ORGANIZATION_ID} factoryId="factory-1" factoryKey="RF" />
+        {accountConnection && (
+          <CursorUsageCard
+            organizationId={FACTORIES_ORGANIZATION_ID}
+            memberId="member-1"
+            connection={accountConnection}
+          />
+        )}
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -171,9 +187,15 @@ describe("usage icons", () => {
 });
 
 describe("Grok Build usage", () => {
-  const readLivePlan = vi.fn();
+  const readLivePlan = vi.fn<() => Promise<Response>>();
+  let saved = true;
   beforeEach(() => {
     state.cursorEnabled = true;
+    saved = true;
+    readLivePlan.mockReset().mockImplementation(async () => {
+      saved = true;
+      return Response.json({ planUsedPercent: 20, planPeriodEnd: inHours(48) });
+    });
     client.setConfig({
       baseUrl: "http://localhost",
       fetch: async (input) => {
@@ -185,11 +207,10 @@ describe("Grok Build usage", () => {
             otherModelsUsedPercent: 0,
             planPeriodEnd: inHours(48),
           };
-          return Response.json({ connection: { status: "ready", usage } });
+          return Response.json({ connection: { status: "ready", usage: saved ? usage : undefined } });
         }
         if (pathname === "/api/v1/me/cursor-usage") {
-          readLivePlan();
-          return Response.json({});
+          return readLivePlan();
         }
         throw new Error(`Unexpected request to ${pathname}`);
       },
@@ -223,6 +244,61 @@ describe("Grok Build usage", () => {
     rerender();
     expect(screen.queryByRole("button", { name: "Grok Build usage" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "ChatGPT usage" })).toBeVisible();
+  });
+
+  it("fetches live usage only after the member asks to refresh a missing snapshot", async () => {
+    saved = false;
+    renderUsage();
+    await userEvent.click(await screen.findByRole("button", { name: "Grok Build usage" }));
+    expect(readLivePlan).not.toHaveBeenCalled();
+    const panel = within(screen.getByRole("dialog", { name: "Usage" }));
+    await userEvent.click(panel.getByRole("button", { name: "Refresh usage" }));
+    expect(await panel.findByRole("meter", { name: /Grok Models used/i })).toHaveAttribute("aria-valuenow", "25");
+    expect(readLivePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it("joins the account card's refresh when a previous response had no plan usage", async () => {
+    saved = false;
+    const accountResponse = deferredResponse();
+    readLivePlan.mockResolvedValueOnce(Response.json({})).mockReturnValue(accountResponse.promise);
+    renderUsage({ status: "ready" });
+    await screen.findByText("Plan usage unavailable.");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
+    await waitFor(() => expect(readLivePlan).toHaveBeenCalledTimes(2));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Grok Build usage" }));
+    const panel = within(screen.getByRole("dialog", { name: "Usage" }));
+    await userEvent.click(panel.getByRole("button", { name: "Refresh usage" }));
+    expect(await panel.findByText("Refreshing usage…")).toBeVisible();
+    expect(readLivePlan).toHaveBeenCalledTimes(2);
+
+    accountResponse.resolve(Response.json({}));
+    expect(await panel.findByText(/did not return plan usage/i)).toBeVisible();
+  });
+
+  it.each([
+    [503, /could not refresh usage/i],
+    [200, /did not return plan usage/i],
+  ])("reports a refresh with status %s only after a sidebar click", async (status, message) => {
+    saved = false;
+    const accountResponse = deferredResponse();
+    const sidebarResponse = deferredResponse();
+    readLivePlan.mockReturnValueOnce(accountResponse.promise).mockReturnValueOnce(sidebarResponse.promise);
+    renderUsage({ status: "ready" });
+    await userEvent.click(await screen.findByRole("button", { name: "Grok Build usage" }));
+    const panel = within(screen.getByRole("dialog", { name: "Usage" }));
+    const refresh = panel.getByRole("button", { name: "Refresh usage" });
+    expect(panel.queryByText("Refreshing usage…")).not.toBeInTheDocument();
+    await act(async () => accountResponse.resolve(Response.json({}, { status })));
+    await waitFor(() => expect(screen.queryByText("Loading Grok Build usage…")).not.toBeInTheDocument());
+    expect(panel.queryByText(message)).not.toBeInTheDocument();
+    await userEvent.click(refresh);
+    expect(await panel.findByText("Refreshing usage…")).toBeVisible();
+    expect(refresh).toBeDisabled();
+    sidebarResponse.resolve(Response.json({}, { status }));
+    expect(await panel.findByText(message)).toBeVisible();
+    expect(readLivePlan).toHaveBeenCalledTimes(2);
+    expect(refresh).toBeEnabled();
   });
 });
 

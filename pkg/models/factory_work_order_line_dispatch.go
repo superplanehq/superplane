@@ -464,17 +464,6 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
-	// A runner first seen at admission can still use the provider's variant fallback.
-	for _, node := range liveVersion.Nodes {
-		choice, resolved := resolvedChoices[node.ID]
-		_, saved := step.CursorChoices[node.ID]
-		_, configured := node.Configuration["cursorVariant"]
-		if resolved && !saved && !configured && choice.Variant == "" {
-			choice.UseProviderDefault = true
-			resolvedChoices[node.ID] = choice
-		}
-	}
-
 	canvas, err := FindCanvasInTransaction(tx, l.OrganizationID, step.AppID)
 	if err != nil {
 		return nil, err

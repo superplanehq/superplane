@@ -5,6 +5,7 @@ import { useCanvas } from "@/hooks/useCanvasData";
 export type FactoryModelScope = {
   factoryId: string | undefined;
   waitingForCanvas: boolean;
+  canvasLookupFailed: boolean;
 };
 
 /** Use a known workspace id. Otherwise wait for the canvas route. */
@@ -16,7 +17,7 @@ export function preferredFactoryScope(
   if (factoryId === "") {
     return canvasScope;
   }
-  return { factoryId, waitingForCanvas: false };
+  return { factoryId, waitingForCanvas: false, canvasLookupFailed: false };
 }
 
 /** Factory that owns the open canvas, so model lists follow that factory allowlist. */
@@ -26,8 +27,10 @@ export function useCanvasFactoryScope(organizationId: string | undefined) {
     enabled: Boolean(organizationId && appId),
     staleTime: Infinity,
   });
+  const factoryId = canvasQuery.data?.metadata?.factoryId;
   return {
-    factoryId: canvasQuery.data?.metadata?.factoryId,
+    factoryId,
     waitingForCanvas: Boolean(appId) && canvasQuery.isPending,
+    canvasLookupFailed: Boolean(appId && !factoryId && canvasQuery.isError),
   };
 }

@@ -53,7 +53,10 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
   const retryCleanup = useRevokedCursorCleanup(cursor, revoked, switcher.clearRevokedCursorSetup);
   const closeDialog = async () => {
     if (switcher.saving || setup.busy) return;
-    if (dialog?.step === "connect" && !(await setup.cancelSetup())) return;
+    if (dialog?.step === "connect") {
+      if (await setup.cancelSetup()) switcher.setDialog((current) => (current === dialog ? null : current));
+      return;
+    }
     switcher.closeDialog();
   };
   return (
@@ -236,7 +239,8 @@ function renderSourceDialogHeader(settings: Settings, setup: ConnectionSetup) {
 function useWorkspaceSubscriptionSetup(settings: Settings, cursor: ReturnType<typeof useCursorConnectionSetup>) {
   const { currentUserId } = usePermissions();
   const queryClient = useQueryClient();
-  const dialog = settings.switcher.dialog;
+  const { switcher } = settings;
+  const { dialog } = switcher;
   const target = dialog?.step === "connect" ? dialog.source : undefined;
   const backToOwner = () => {
     if (target) settings.switcher.setDialog({ step: target });
@@ -262,7 +266,8 @@ function useWorkspaceSubscriptionSetup(settings: Settings, cursor: ReturnType<ty
   });
   if (target === "cursor-subscription") {
     const closeSetup = async () => {
-      if (await cursor.cancelSetup()) backToOwner();
+      if (await cursor.cancelSetup())
+        switcher.setDialog((current) => (current === dialog ? { step: target } : current));
     };
     return {
       name: "Grok Build",

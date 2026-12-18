@@ -42,6 +42,7 @@ type CursorChange = "disconnect" | { type: "start" | "cancel"; attemptId: string
 type SetupSignals = { lifetime?: AbortSignal; visible?: AbortSignal };
 type ChangeContext = SetupSignals & {
   previous?: MeCursorConnection;
+  signInSuppressed?: boolean;
   key: ReturnType<typeof cursorConnectionKey>;
   write: WriteConnection;
 };
@@ -123,7 +124,10 @@ const unresolvedStarts = new WeakMap<AbortSignal, { attemptId: string; cancel: (
 function retainCleanup(lifetime: AbortSignal, attemptId: string, cleanup: () => Promise<void>) {
   const previous = unresolvedStarts.get(lifetime);
   if (previous) lifetime.removeEventListener("abort", previous.cancel);
-  const cancel = () => void cleanup();
+  const cancel = () => {
+    unresolvedStarts.delete(lifetime);
+    void cleanup();
+  };
   unresolvedStarts.set(lifetime, { attemptId, cancel });
   lifetime.addEventListener("abort", cancel, { once: true });
 }
@@ -154,12 +158,25 @@ async function reconcileCursorChange(
   await client.cancelQueries({ queryKey });
   if (!connection) await waitForReconciliation(client.invalidateQueries({ queryKey }), lifetime);
   if (lifetime?.aborted) return cleanup?.run();
-  if (lifetime && cleanup && !connection) retainCleanup(lifetime, cleanup.attemptId, cleanup.run);
+  if (cleanup) retainPendingCleanup(client, queryKey, settled, cleanup);
   if (connection) {
     refreshModelsForConnection(client, queryKey, connection);
     client.setQueryData(queryKey, connection);
     void client.invalidateQueries({ queryKey });
   }
+}
+
+function retainPendingCleanup(
+  client: QueryClient,
+  key: ReturnType<typeof cursorConnectionKey>,
+  { connection, context }: SettledChange,
+  { attemptId, run }: { attemptId: string; run: () => Promise<void> },
+) {
+  if (!context?.lifetime || (connection && !context.signInSuppressed)) return;
+  retainCleanup(context.lifetime, attemptId, async () => {
+    const latest = client.getQueryData<MeCursorConnection>(key);
+    if (!connection || !latest || (latest.status === "pending" && latest.attemptId === attemptId)) await run();
+  });
 }
 
 function acknowledgeCancellation(
@@ -266,17 +283,12 @@ export function useCursorConnection(
     }),
     retry: false,
     onSuccess: ({ connection }, action, context) => {
-      if (
-        action === "disconnect" ||
-        action.type !== "start" ||
-        connection.status !== "pending" ||
-        !connection.available ||
-        (getSetupSignals && (!context?.visible || context.visible.aborted)) ||
-        canOpenSignIn?.() === false
-      )
-        return;
-      const loginUrl = cursorLoginUrl(connection.loginUrl);
+      if (action === "disconnect" || action.type !== "start" || connection.status !== "pending") return;
+      const visible = !getSetupSignals || (context?.visible && !context.visible.aborted);
+      const loginUrl =
+        connection.available && visible && canOpenSignIn?.() !== false && cursorLoginUrl(connection.loginUrl);
       if (loginUrl) window.open(loginUrl, "_blank", "noopener,noreferrer");
+      else if (context) context.signInSuppressed = true;
     },
     onSettled: (result, error, action, context) => {
       if (!context || error === cursorOfflineError) return;
