@@ -69,6 +69,14 @@ export function useFirstRunGitHubEnterprise(args: {
   );
   const integrationsBasePath = githubEnterpriseIntegrationsBasePath(args.organizationId, args.factoryKey);
 
+  const refreshOwnerStep = async (step = rejectedStep) => {
+    // A failed or canceled refetch can leave the cached step in the observer.
+    const result = await described.refetch({ throwOnError: true }).catch(() => undefined);
+    if (result?.isSuccess && step) {
+      setRejectedStep((current) => (current === step ? undefined : current));
+    }
+  };
+
   const connect = async (host: string, returnTo: string) => {
     writeOnboardingGithubEnterprise(args.factoryId, true, host);
     return connectPrivateGitHubApp({
@@ -107,8 +115,9 @@ export function useFirstRunGitHubEnterprise(args: {
       })
       .catch(async (error: unknown) => {
         if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") {
-          setRejectedStep({ integrationId, revision: ownerRevision });
-          await described.refetch();
+          const step = { integrationId, revision: ownerRevision };
+          setRejectedStep(step);
+          await refreshOwnerStep(step);
         }
         throw error;
       });
@@ -143,6 +152,6 @@ export function useFirstRunGitHubEnterprise(args: {
     ready,
     currentStepName,
     ownerStepReady: Boolean(ownerRevision),
-    retryOwnerStep: described.isFetching ? undefined : () => void described.refetch(),
+    retryOwnerStep: described.isFetching ? undefined : () => void refreshOwnerStep(),
   };
 }

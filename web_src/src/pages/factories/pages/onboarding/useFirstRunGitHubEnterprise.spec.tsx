@@ -54,7 +54,7 @@ function CurrentPath() {
 }
 
 function Harness({ integrationId, host }: { integrationId?: string; host?: string }) {
-  const { connect, submitOwner, resume, ownerStepReady } = useFirstRunGitHubEnterprise({
+  const { connect, submitOwner, resume, ownerStepReady, retryOwnerStep } = useFirstRunGitHubEnterprise({
     organizationId: "org-1",
     factoryId: "factory-1",
     factoryKey: "pay-k7m2xqab",
@@ -73,6 +73,11 @@ function Harness({ integrationId, host }: { integrationId?: string; host?: strin
       >
         submit owner
       </button>
+      {!ownerStepReady && retryOwnerStep && (
+        <button type="button" onClick={retryOwnerStep}>
+          Try again
+        </button>
+      )}
       <button type="button" onClick={() => resume(RETURN_TO)}>
         resume
       </button>
@@ -103,7 +108,7 @@ describe("useFirstRunGitHubEnterprise", () => {
     connected.data = [];
     described.data = null;
     described.error = null;
-    described.refetch.mockReset();
+    described.refetch.mockReset().mockResolvedValue({ isSuccess: false });
   });
 
   it("creates the connection and stays on onboarding", async () => {
@@ -174,6 +179,34 @@ describe("useFirstRunGitHubEnterprise", () => {
     expect(nextStepMutate).toHaveBeenCalledTimes(1);
     expect(openRedirectPrompt).not.toHaveBeenCalled();
   });
+
+  it.each(["automatic refresh", "Try again"])(
+    "enables submission when %s confirms the rejected revision is still current",
+    async (recovery) => {
+      const user = userEvent.setup();
+      described.data = {
+        status: { setupState: { revision: "current", currentStep: { name: "selectOwner" } } },
+      };
+      nextStepMutate.mockRejectedValueOnce({ details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }] });
+      if (recovery === "Try again") {
+        described.refetch.mockRejectedValueOnce(new EmptyIntegrationDescribeError());
+      }
+      described.refetch.mockResolvedValueOnce({ isSuccess: true, data: described.data });
+      renderEnterprise("int-ghe");
+
+      const submit = screen.getByRole("button", { name: "submit owner" });
+      await user.click(submit);
+      if (recovery === "Try again") {
+        expect(submit).toBeDisabled();
+        await user.click(screen.getByRole("button", { name: "Try again" }));
+      }
+      expect(submit).toBeEnabled();
+
+      await user.click(submit);
+      expect(nextStepMutate).toHaveBeenCalledTimes(2);
+      expect(nextStepMutate).toHaveBeenLastCalledWith(expect.objectContaining({ expectedStepRevision: "current" }));
+    },
+  );
 
   it("keeps a cached owner step usable after an empty describe until the server rejects its revision", async () => {
     const user = userEvent.setup();
