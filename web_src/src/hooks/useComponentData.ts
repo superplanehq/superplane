@@ -52,6 +52,7 @@ export const useComponent = (organizationId: string, componentName: string) => {
       );
       return response.data?.action;
     },
-    enabled: !!organizationId && !!componentName && (!isClaude || !isLoading),
+    // The factory worker owns Cursor. The public action registry has no entry for it.
+    enabled: !!organizationId && !!componentName && componentName !== "runnerCursor" && (!isClaude || !isLoading),
   });
 };
