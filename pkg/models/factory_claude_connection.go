@@ -599,7 +599,11 @@ func CheckClaudeSubscriptionAccess(tx *gorm.DB, organizationID uuid.UUID) error 
 
 // ClaudeSubscriptionAvailable applies the installation default without changing the organization flag.
 func ClaudeSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
-	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, features.FeatureClaudeCodeBYOS)
+	return subscriptionAvailable(tx, organizationID, features.FeatureClaudeCodeBYOS)
+}
+
+func subscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID, featureID string) (bool, error) {
+	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, featureID)
 	if err != nil || enabled {
 		return enabled, err
 	}

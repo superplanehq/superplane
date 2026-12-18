@@ -280,9 +280,6 @@ func dispatchWorkOrderOnLineTx(
 		if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, thinkingLevel); err != nil {
 			return err
 		}
-		if err := order.ValidateCursorLineSteps(tx, steps[firstStep:], model); err != nil {
-			return err
-		}
 		return requireSavedBranchForImplementation(tx, factory, order, steps, firstStep)
 	}
 	retryStep := replaceActive && startIndex > 0
