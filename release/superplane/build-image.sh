@@ -30,6 +30,8 @@ esac
 
 # shellcheck source=../lib/image-build-prerequisites.sh
 source "${REPO_ROOT}/release/lib/image-build-prerequisites.sh"
+# shellcheck source=../lib/image-build-cache.sh
+source "${REPO_ROOT}/release/lib/image-build-cache.sh"
 require_release_image_build_prerequisites
 
 if generated_release_build_inputs_missing; then
@@ -41,10 +43,12 @@ mkdir -p "$(dirname "${OUTPUT}")"
 test ! -e "${OUTPUT}"
 
 cd "${REPO_ROOT}"
+release_buildkit_cache_args superplane
 docker buildx build \
   --platform "linux/${ARCHITECTURE}" \
   --progress=plain \
   --provenance=mode=max \
+  "${buildkit_cache_from[@]}" "${buildkit_cache_to[@]}" \
   --build-arg "SUPERPLANE_VERSION=${VERSION}" \
   --build-arg "SOURCE_REVISION=${SOURCE_SHA}" \
   --target runner \

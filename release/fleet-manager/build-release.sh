@@ -28,6 +28,8 @@ fi
 
 # shellcheck source=../lib/image-build-prerequisites.sh
 source "${REPO_ROOT}/release/lib/image-build-prerequisites.sh"
+# shellcheck source=../lib/image-build-cache.sh
+source "${REPO_ROOT}/release/lib/image-build-cache.sh"
 require_docker_buildx
 
 rm -rf "${OUTPUT_DIR}"
@@ -35,6 +37,7 @@ mkdir -p "${STAGING_DIR}/sbom-input"
 trap 'rm -rf "${STAGING_DIR}"' EXIT
 
 cd "${REPO_ROOT}"
+release_buildkit_cache_args fleet-manager
 bash "${REPO_ROOT}/release/fleet-manager-chart/test-chart.sh"
 helm package "${REPO_ROOT}/release/fleet-manager-chart/helm" \
   --version "${VERSION#v}" \
@@ -71,6 +74,7 @@ for architecture in "${ARCHITECTURES[@]}"; do
     --platform "linux/${architecture}" \
     --progress=plain \
     --provenance=false \
+    "${buildkit_cache_from[@]}" \
     --build-arg "FLEET_MANAGER_VERSION=${VERSION}" \
     --build-arg "SOURCE_REVISION=${GIT_SHA}" \
     --target runtime \
@@ -97,6 +101,7 @@ for architecture in "${ARCHITECTURES[@]}"; do
   docker buildx build \
     --progress=plain \
     --provenance=false \
+    "${buildkit_cache_from[@]}" \
     --build-arg TARGETOS=darwin \
     --build-arg "TARGETARCH=${architecture}" \
     --build-arg "FLEET_MANAGER_VERSION=${VERSION}" \
@@ -131,6 +136,7 @@ docker buildx build \
   --platform linux/amd64,linux/arm64 \
   --progress=plain \
   --provenance=mode=max \
+  "${buildkit_cache_from[@]}" \
   --build-arg "FLEET_MANAGER_VERSION=${VERSION}" \
   --build-arg "SOURCE_REVISION=${GIT_SHA}" \
   --target runtime \
@@ -143,10 +149,12 @@ bash "${SCRIPT_DIR}/verify-oci-archive.sh" \
   "${VERSION}" \
   "${GIT_SHA}"
 
+# Export once. Both image targets use the same Linux build stage.
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   --progress=plain \
   --provenance=mode=max \
+  "${buildkit_cache_from[@]}" "${buildkit_cache_to[@]}" \
   --build-arg "FLEET_MANAGER_VERSION=${VERSION}" \
   --build-arg "SOURCE_REVISION=${GIT_SHA}" \
   --target docker \

@@ -10,6 +10,8 @@ global_job_config:
   env_vars:
     - name: DOCKER_BUILDKIT
       value: "1"
+    - name: RELEASE_PREPARE_CACHE
+      value: "1"
   prologue:
     commands:
       - checkout
@@ -30,6 +32,14 @@ blocks:
   - name: "Build CLI Assets"
     dependencies: ["Validate Release"]
     task:
+      prologue:
+        commands:
+          - bash scripts/ci_release_cache.sh restore
+      epilogue:
+        on_pass:
+          commands:
+            - bash scripts/ci_release_cache.sh store
+            - bash scripts/ci_cache_store_go.sh
       jobs:
         - name: "Prepare CLI binaries"
           parallelism: 4

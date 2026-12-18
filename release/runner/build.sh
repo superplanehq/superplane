@@ -67,9 +67,12 @@ ARCHITECTURES=(amd64 arm64)
 
 # shellcheck source=../lib/image-build-prerequisites.sh
 source "${REPO_ROOT}/release/lib/image-build-prerequisites.sh"
+# shellcheck source=../lib/image-build-cache.sh
+source "${REPO_ROOT}/release/lib/image-build-cache.sh"
 
 cd "${REPO_ROOT}"
 require_docker_buildx
+release_buildkit_cache_args runner
 
 rm -rf "${OUTPUT_DIR}"
 mkdir -p "${STAGING_DIR}"
@@ -87,6 +90,7 @@ for architecture in "${ARCHITECTURES[@]}"; do
       --platform "linux/${architecture}" \
       --progress=plain \
       --provenance=false \
+      "${buildkit_cache_from[@]}" \
       --build-arg "RUNNER_VERSION=${VERSION}" \
       --target artifact \
       --output "type=local,dest=${architecture_staging_dir}" \
@@ -97,6 +101,7 @@ for architecture in "${ARCHITECTURES[@]}"; do
       --platform "linux/${architecture}" \
       --progress=plain \
       --provenance=false \
+      "${buildkit_cache_from[@]}" \
       --build-arg "RUNNER_VERSION=${VERSION}" \
       --target runtime \
       --load \
@@ -165,6 +170,7 @@ docker buildx build \
   --platform linux/amd64,linux/arm64 \
   --progress=plain \
   --provenance=mode=max \
+  "${buildkit_cache_from[@]}" "${buildkit_cache_to[@]}" \
   --build-arg "RUNNER_VERSION=${VERSION}" \
   --build-arg "SOURCE_REVISION=${source_revision}" \
   --target local \

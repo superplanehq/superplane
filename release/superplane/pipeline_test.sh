@@ -3,8 +3,9 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ruby -ryaml -e '
+ruby -ryaml -r "${REPO_ROOT}/release/lib/prepare_cache_assertions" -e '
   prepare = YAML.safe_load(File.read(ARGV[0]))
+  assert_prepare_caches(prepare, "Build amd64 Image" => "superplane", "Build arm64 Image" => "superplane")
   blocks = prepare.fetch("blocks").to_h { |block| [block.fetch("name"), block] }
   expected_builds = ["Build amd64 Image", "Build arm64 Image", "Build Release Assets"]
   raise "candidate verification must depend on validation" unless blocks.fetch("Verify Release Candidate").fetch("dependencies") == ["Validate Release"]
