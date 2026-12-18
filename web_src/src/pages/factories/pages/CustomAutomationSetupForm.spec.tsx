@@ -182,20 +182,18 @@ it("keeps the saved automation's subscription when the workspace uses hosted mod
   automation = previous;
 });
 
-it("preserves authored schedules while adding a dual-context manual trigger and editing workspace settings", async () => {
+it("preserves authored schedules and an unchanged timeout while editing workspace settings", async () => {
   const source = `apiVersion: v2
 kind: Automation
 name: Daily build
 triggers:
-  - uses: schedule
-    config: { cron: "0 9 * * MON-FRI", timezone: "5.5" }
+  - { uses: schedule, config: { cron: "0 9 * * MON-FRI", timezone: "5.5" } }
   - uses: schedule
     id: weekend
     config: { cron: "0 10 * * SAT", timezone: "0" }
-steps:
-  - name: Inspect
-    prompt: Review the build.
+steps: [{name: Inspect, prompt: Review the build.}]
 agent:
+  timeout: 120m
   skip_setup_commands: true
   additional_instructions: Keep authored instructions.
   thinking_level: high
@@ -203,6 +201,10 @@ agent:
   const save = vi.fn();
   render(<SourceEditor source={source} save={save} />);
   const user = userEvent.setup();
+  const duration = screen.getByRole("spinbutton", { name: "Maximum run duration (minutes)" });
+  expect(duration).toHaveValue(120);
+  fireEvent.change(duration, { target: { value: "120.0" } });
+  fireEvent.blur(duration);
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Manual/ }));
   await user.click(screen.getByRole("checkbox", { name: "With no task" }));
@@ -219,6 +221,7 @@ agent:
         { uses: "manual", run_context: ["task", "workspace"] },
       ],
       agent: {
+        timeout: "120m",
         skip_setup_commands: false,
         skip_repository_checkout: true,
         additional_instructions: "Keep authored instructions.",
@@ -226,6 +229,7 @@ agent:
       },
     }),
   );
+  expect(save.mock.calls[0]?.[0]).not.toHaveProperty("timeout");
 });
 
 it("removes the sole Manual trigger, requires a replacement, and reopens the saved schedule without changing settings", async () => {
