@@ -251,10 +251,9 @@ func runInitReview(t *testing.T, finalKey string) {
 	send("/widget")
 	waitFor("▸ acme/widget")
 	send("\r")
-	waitFor("workspace template do you want to use?")
-	send("/audit")
-	waitFor("audit▏")
-	send("\r")
+	waitFor("@acme/unrelated")
+	// Wait for the review after submitting the search. The terminal can draw the query in pieces.
+	send("/audit\r")
 	waitFor("Enter Create workspace")
 	send("\x1b[D")
 	waitFor("templates · audit")

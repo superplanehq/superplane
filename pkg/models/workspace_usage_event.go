@@ -50,6 +50,7 @@ type WorkspaceUsageEvent struct {
 	Model                string
 	UsageKind            string
 	FundingSource        string
+	FundingMemberID      *uuid.UUID
 	InputTokens          int64
 	OutputTokens         int64
 	CacheReadTokens      int64
@@ -109,7 +110,9 @@ type ComputeUsageEventInput struct {
 // still persist. Org canvases are skipped. Each billed call gets its own
 // row, including retries of the same node execution.
 func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
-	in.Model = modelid.CatalogModelID(in.Model)
+	if in.Provider != UsageProviderCursor {
+		in.Model = modelid.CatalogModelID(in.Model)
+	}
 	if in.Provider == "" || in.Model == "" || in.NodeExecutionID == uuid.Nil || in.CanvasRunID == uuid.Nil {
 		return fmt.Errorf("workspace usage event requires provider, model, node execution, and canvas run")
 	}
@@ -235,6 +238,7 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 }
 
 func persistUsageEvent(tx *gorm.DB, event WorkspaceUsageEvent, execution *FactoryWorkOrderExecution) error {
+	// The insert trigger snapshots the funding member for both current and older workers.
 	err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "idempotency_key"}},
 		DoNothing: true,
@@ -568,7 +572,9 @@ type usageByMachineTypeRow struct {
 }
 
 func formatUsageModelName(provider, model string) string {
-	model = modelid.CatalogModelID(model)
+	if provider != UsageProviderCursor {
+		model = modelid.CatalogModelID(model)
+	}
 	if model == "" {
 		return ""
 	}
