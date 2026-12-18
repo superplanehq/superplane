@@ -206,68 +206,101 @@ describe("board pagination reconciliation", () => {
     expect(result.current.totalCount).toBe(1);
   });
 
-  it.each([0, 2])("recounts a partial assignee column after a task joins and %s requests fail", async (failures) => {
+  it.each([0, 2, 3])("recounts a partial assignee column after a task joins and %s requests fail", async (failures) => {
     const first = { id: "first", state: "STATE_OPEN" as const, assignees: [{ id: "alice" }] };
     const task = { ...first, id: "task" };
     factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } });
-    for (let i = 0; i < failures; i++) {
-      factoriesListWorkOrders.mockRejectedValueOnce(new Error("Temporary network failure"));
-    }
-    factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [task], hasNextPage: true, totalCount: 4 } });
+    for (let i = 0; i < failures; i++) factoriesListWorkOrders.mockResolvedValueOnce(page([first], true));
+    const recovered = { data: { orders: [task], hasNextPage: true, totalCount: 4 } };
+    if (failures < 3) factoriesListWorkOrders.mockResolvedValueOnce(recovered);
     const { client, result } = mountBoard(["STATE_OPEN"], undefined, "alice");
     await waitFor(() => expect(result.current.totalCount).toBe(3));
     applyWorkOrderToListCaches(client, "org", "factory", task.id, { ...task, assignees: [{ id: "bob" }] });
     act(() => applyWorkOrderToListCaches(client, "org", "factory", task.id, task));
+    if (failures === 3) {
+      await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(4), { timeout: 2000 });
+      // A fourth automatic request would run after the next backoff interval.
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+      expect(factoriesListWorkOrders).toHaveBeenCalledTimes(4);
+      expect(result.current.totalCount).toBeNull();
+      factoriesListWorkOrders.mockResolvedValueOnce(recovered);
+      act(() => applyWorkOrderToListCaches(client, "org", "factory", first.id, { ...first, title: "Updated" }));
+    }
     await waitFor(() => expect(result.current.totalCount).toBe(4), { timeout: 2000 });
-    expect(result.current.orders).toEqual([task, first]);
+    expect(result.current.orders.map(({ id }) => id)).toEqual([task.id, first.id]);
     expect(factoriesListWorkOrders.mock.calls.slice(1).map(([input]) => input.query.limit)).toEqual(
       Array(failures + 1).fill(1),
     );
   });
 
-  it("repairs an unknown archived row's total without reloading the column", async () => {
+  it.each(["idle", "pending", "interrupted"])("repairs an unknown archived row's total: %s", async (scenario) => {
     const first = { id: "first", state: "STATE_DRAFT" as const };
     const task = { ...first, id: "task" };
-    factoriesListWorkOrders
-      .mockResolvedValueOnce({ data: { orders: [task, first], hasNextPage: true, totalCount: 4 } })
-      .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } });
+    const loading = deferredPage<never>();
+    const pageError = new Error("Could not load more tasks");
+    factoriesListWorkOrders.mockResolvedValueOnce({
+      data: { orders: scenario === "interrupted" ? [first, task] : [task, first], hasNextPage: true, totalCount: 4 },
+    });
+    if (scenario === "pending") factoriesListWorkOrders.mockRejectedValueOnce(pageError);
+    if (scenario === "interrupted")
+      factoriesListWorkOrders.mockReturnValueOnce(loading.promise).mockRejectedValueOnce(pageError);
+    factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } });
     const { client, key, result } = mountBoard();
     await waitFor(() => expect(result.current.totalCount).toBe(4));
     act(() => client.setQueryData<BoardPages>(key, (data) => data && { ...data, countedUpdates: { task: null } }));
     await waitFor(() => expect(result.current.totalCount).toBeNull());
 
-    act(() => updateWorkOrderListsAfterArchive(client, "org", "factory", task.id));
+    act(() => {
+      if (scenario !== "idle") void result.current.fetchNextPage();
+      updateWorkOrderListsAfterArchive(client, "org", "factory", task.id);
+    });
 
     await waitFor(() => expect(result.current.totalCount).toBe(3));
     expect(result.current.orders).toEqual([first]);
-    expect(factoriesListWorkOrders.mock.calls.map(([input]) => input.query.limit)).toEqual([2, 1]);
+    expect(result.current.isFetchNextPageError).toBe(scenario !== "idle");
+    if (scenario === "interrupted") expect(factoriesListWorkOrders.mock.calls[2]?.[0].query.beforeId).toBe(first.id);
+    expect(factoriesListWorkOrders.mock.calls.at(-1)?.[0].query.limit).toBe(1);
   });
 
-  it("recovers the count when a live insertion races a terminal cursor page and the recount fails", async () => {
-    const first = { id: "first", state: "STATE_DRAFT" as const };
-    const task = { ...first, id: "task" };
-    const last = { ...first, id: "last" };
-    const terminal = { data: { orders: [last], hasNextPage: false, totalCount: 3 } };
-    const loading = deferredPage<typeof terminal>();
-    factoriesListWorkOrders
-      .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } })
-      .mockReturnValueOnce(loading.promise)
-      .mockRejectedValueOnce(new Error("Temporary network failure"))
-      .mockResolvedValueOnce({ data: { orders: [task], hasNextPage: true, totalCount: 4 } });
-    const { client, result } = mountBoard();
-    await waitFor(() => expect(result.current.totalCount).toBe(3));
-    await act(async () => {
-      const next = result.current.fetchNextPage();
-      applyWorkOrderToListCaches(client, "org", "factory", task.id, task);
-      loading.resolve(terminal);
-      await next;
-    });
+  it.each(["insert", "move", "archive"])(
+    "keeps the loaded page and hides a stale count after a failed %s recount",
+    async (kind) => {
+      const task = { id: "task", state: "STATE_DRAFT" as const };
+      const first = { ...task, id: "first" };
+      const last = { ...task, id: "last" };
+      const terminal = { data: { orders: [last], hasNextPage: false, totalCount: 4 } };
+      const loading = deferredPage<typeof terminal>();
+      const recount = deferredPage<typeof terminal>();
+      factoriesListWorkOrders
+        .mockResolvedValueOnce({
+          data: { orders: kind === "insert" ? [first] : [task, first], hasNextPage: true, totalCount: 4 },
+        })
+        .mockReturnValueOnce(loading.promise)
+        .mockRejectedValueOnce(new Error("Could not recount tasks"))
+        .mockReturnValueOnce(recount.promise);
+      const { client, result } = mountBoard();
+      await waitFor(() => expect(result.current.totalCount).toBe(4));
+      await act(async () => {
+        const next = result.current.fetchNextPage();
+        if (kind === "insert") applyWorkOrderToListCaches(client, "org", "factory", task.id, task);
+        else if (kind === "move")
+          applyWorkOrderToListCaches(client, "org", "factory", task.id, { state: "STATE_OPEN" });
+        else updateWorkOrderListsAfterArchive(client, "org", "factory", task.id);
+        loading.resolve(terminal);
+        await next;
+      });
+      await waitFor(() =>
+        expect(result.current.orders).toEqual(kind === "insert" ? [task, first, last] : [first, last]),
+      );
+      expect(result.current.totalCount).toBeNull();
+      expect(result.current.isFetchNextPageError).toBe(false);
+      expect(result.current.hasNextPage).toBe(false);
 
-    await waitFor(() => expect(result.current.totalCount).toBe(4));
-    expect(result.current.orders).toEqual([task, first, last]);
-    expect(result.current.hasNextPage).toBe(false);
-    expect(factoriesListWorkOrders.mock.calls.map(([input]) => input.query.limit)).toEqual([2, 2, 1, 1]);
-  });
+      const totalCount = kind === "insert" ? 5 : 3;
+      act(() => recount.resolve({ data: { orders: [first], hasNextPage: true, totalCount } }));
+      await waitFor(() => expect(result.current.totalCount).toBe(totalCount));
+    },
+  );
 
   it("keeps the partial Done total when the live cache removes a reopened task", async () => {
     const task = { id: "task", state: "STATE_DRAFT" as const };

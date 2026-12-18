@@ -222,7 +222,7 @@ function patchBoardQuery(
   client.setQueryData(query.queryKey, next);
   if (needsBoardStart(next) && !activeBoardFetch(query)) {
     void client.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
-  } else if (unknown) {
+  } else {
     scheduleBoardCountRepair(query, archivesDuringFetch.get(query));
   }
 }
@@ -361,30 +361,7 @@ export function removeWorkOrderFromListCaches(
     // A manual success clears TanStack's pre-fetch rollback snapshot while
     // keeping the fetch active. Leaving the board must not restore this task.
     queryClient.setQueryData(query.queryKey, next);
-    refreshAfterBoardArchive(
-      queryClient,
-      query,
-      next,
-      orderId,
-      interrupted ? undefined : archivesDuringFetch.get(query),
-    );
-    if (interrupted) void resumeArchivePagination(query);
-  }
-}
-
-async function resumeArchivePagination(query: Query) {
-  while (query.isActive() && query.state.fetchStatus !== "idle") {
-    if (query.state.fetchMeta?.fetchMore?.direction === "forward") return;
-    // Another archive or reconnect can replace the refresh before it settles.
-    const ready = query.promise;
-    if (!ready) return;
-    await ready.catch(() => undefined);
-  }
-  const data = query.state.data as BoardPages | undefined;
-  if (query.isActive() && getWorkOrdersNextPageParam(data?.pages.at(-1))) {
-    await query
-      .fetch(undefined, { meta: { fetchMore: { direction: "forward" } }, cancelRefetch: false })
-      .catch(() => undefined); // The observer exposes a next-page error for retry.
+    void refreshAfterBoardArchive(queryClient, query, next, interrupted, () => archivesDuringFetch.get(query));
   }
 }
 

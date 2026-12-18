@@ -6,7 +6,12 @@ import {
   workOrdersPageStatesFromKey,
 } from "@/pages/factories/lib/workOrderListPagination";
 import { skipToken, useQuery, type QueryClient } from "@tanstack/react-query";
-import { knownCountedMembership, nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
+import {
+  boardCountIsUnknown,
+  knownCountedMembership,
+  nextBoardCountVersion,
+  type BoardPages,
+} from "./workOrderBoardRepair";
 import { isNewerTimestamp } from "./workOrderListSummary";
 
 type Move = { previous: FactoriesWorkOrderSummary; order: FactoriesWorkOrderSummary };
@@ -145,6 +150,7 @@ type CountBasis = {
   countedRows?: string[];
   countedAllRows?: boolean;
   countedUpdates?: Record<string, boolean | null>;
+  countStale?: boolean;
 };
 
 export function overlayBoardMoves(
@@ -155,7 +161,7 @@ export function overlayBoardMoves(
 ) {
   let totalCount: number | null | undefined = countBasis?.totalCount;
   const hasUnloadedRows = Boolean(countBasis?.hasMore || (totalCount ?? 0) > rows.length);
-  if (Object.values(countBasis?.countedUpdates ?? {}).includes(null)) totalCount = null;
+  if (boardCountIsUnknown(countBasis)) totalCount = null;
   for (const move of moves ?? []) {
     const i = rows.findIndex(({ id }) => id === move.order.id);
     const overlay = pendingBoardOrder(move, rows[i]);
