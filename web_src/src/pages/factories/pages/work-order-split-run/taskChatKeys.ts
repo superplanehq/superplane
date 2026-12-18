@@ -1,10 +1,9 @@
-/** Cmd+Enter on a Mac, or Ctrl+Enter elsewhere, sends the message. */
+/** Enter sends the message, as in the planning composer. Shift+Enter adds a new line. */
 export function isSubmitShortcut(event: {
   key: string;
-  metaKey: boolean;
-  ctrlKey: boolean;
+  shiftKey?: boolean;
   nativeEvent?: { isComposing?: boolean };
 }): boolean {
   if (event.key !== "Enter" || event.nativeEvent?.isComposing) return false;
-  return event.metaKey || event.ctrlKey;
+  return !event.shiftKey;
 }

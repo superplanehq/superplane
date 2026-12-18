@@ -1,21 +1,33 @@
-import { useState } from "react";
+import { useRef, useState, type ClipboardEvent } from "react";
+import { ArrowUp } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { isSupportedImageFile, MAX_IMAGE_ATTACHMENTS } from "@/components/AgentSidebar/useImageAttachments";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
+import { Kbd } from "@/components/ui/kbd";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { useWorkOrderFileUpload, type UploadedWorkOrderFile } from "@/hooks/useWorkOrderFileUpload";
+import { showErrorToast } from "@/lib/toast";
+import { revokeWorkOrderFilePreviewUrl, WORK_ORDER_FILE_ACCEPT } from "@/lib/workOrderFiles";
 
+import { CreateWorkOrderRequestAttachButton } from "../../CreateWorkOrderRequestAttachButton";
+import { CreateWorkOrderRequestPreviewRow } from "../../CreateWorkOrderRequestAttachments";
 import { DictateButton } from "../../DictateButton";
+import {
+  mergeCreateWorkOrderRequestImages,
+  selectCreateWorkOrderRequestUploads,
+} from "../../lib/createWorkOrderRequestImages";
 import { useWorkOrderFieldDictation } from "../../useWorkOrderFieldDictation";
+import { ANALYSIS_PLANNING_COPY } from "./analysisPlanningCopy";
 import { isSubmitShortcut } from "./taskChatKeys";
 
-const dictateCopy = {
-  dictate: "Dictate",
-  stopDictation: "Stop dictation",
-  microphoneDenied: "Allow the microphone to dictate.",
-};
+const COMPOSER_CARD_CLASSNAME =
+  "h-auto overflow-visible rounded-xl border-border bg-background shadow-none has-[[data-slot=input-group-control]:focus]:ring-0";
 
+const ATTACHMENT_LIMIT_MESSAGE = `Attachments are limited to ${MAX_IMAGE_ATTACHMENTS} images, videos, or audio files.`;
+
+type SendInput = { text: string; fileIds: string[] };
+
+/** The task chat composer. It matches the planning composer: paste or attach files, dictate, and press Enter to send. */
 export function TaskChatComposer({
   organizationId,
   factoryId,
@@ -27,11 +39,10 @@ export function TaskChatComposer({
   factoryId: string;
   workOrderId: string;
   busy: boolean;
-  onSend: (input: { text: string; fileIds: string[] }, options: { onSuccess: () => void }) => void;
+  onSend: (input: SendInput, options: { onSuccess: () => void }) => void;
 }) {
   const [text, setText] = useState("");
-  const [files, setFiles] = useState<UploadedWorkOrderFile[]>([]);
-  const fileUpload = useWorkOrderFileUpload({ organizationId, factoryId, orderId: workOrderId });
+  const attachments = useTaskChatAttachments({ organizationId, factoryId, workOrderId, disabled: busy });
   const dictation = useWorkOrderFieldDictation({
     title: "",
     description: text,
@@ -40,89 +51,131 @@ export function TaskChatComposer({
     onTitleChange: () => undefined,
     onDescriptionChange: setText,
   });
-  const canSend = !busy && !fileUpload.isUploading && (text.trim() !== "" || files.length > 0);
-  const addFiles = async (list: FileList | null) => {
-    if (!list || list.length === 0) return;
-    const uploaded = await fileUpload.uploadFiles(Array.from(list));
-    setFiles((current) => [...current, ...uploaded]);
+  const canSend = !busy && !attachments.isUploading && (text.trim() !== "" || attachments.pending.length > 0);
+  const send = () => {
+    if (!canSend) return;
+    dictation.stop();
+    onSend(
+      { text: text.trim(), fileIds: attachments.pending.map((file) => file.id) },
+      {
+        onSuccess: () => {
+          setText("");
+          attachments.clear();
+        },
+      },
+    );
   };
 
   return (
     <form
-      className="flex flex-col gap-2 p-3"
+      className="shrink-0 px-3 pt-2 pb-3"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!canSend) return;
-        dictation.stop();
-        onSend(
-          { text: text.trim(), fileIds: files.map((file) => file.id) },
-          {
-            onSuccess: () => {
-              setText("");
-              setFiles([]);
-            },
-          },
-        );
+        send();
       }}
     >
-      <TaskChatFileList
-        files={files}
-        onRemove={(id) => setFiles((current) => current.filter((item) => item.id !== id))}
-      />
-      <div className="flex min-w-0 gap-2">
-        <Textarea
+      <Label htmlFor="task-chat-composer" className="sr-only">
+        {ANALYSIS_PLANNING_COPY.composerPlaceholder}
+      </Label>
+      <InputGroup className={COMPOSER_CARD_CLASSNAME} data-testid="task-chat-composer-card">
+        <InputGroupTextarea
+          id="task-chat-composer"
+          data-testid="task-chat-composer"
           value={text}
+          placeholder={ANALYSIS_PLANNING_COPY.composerPlaceholder}
+          disabled={busy}
           onChange={(event) => setText(event.target.value)}
           onFocus={dictation.rememberDescription}
+          onPaste={attachments.handlePaste}
           onKeyDown={(event) => {
             if (!isSubmitShortcut(event)) return;
             event.preventDefault();
-            event.currentTarget.form?.requestSubmit();
+            send();
           }}
-          placeholder="Message the assistant (⌘ Enter to send)"
-          disabled={busy}
+          className="max-h-48 min-h-[4.2rem] overflow-y-auto py-2 text-[13px]"
           rows={2}
-          aria-label="Message the assistant"
-          className="max-h-48 min-w-0 flex-1 resize-y overflow-y-auto"
         />
-        <div className="flex flex-col gap-2">
-          <DictateButton dictation={dictation} disabled={busy} copy={dictateCopy} />
-          <Button type="button" size="sm" variant="outline" disabled={busy || fileUpload.isUploading} asChild>
-            <Label>
-              {fileUpload.isUploading ? "Uploading" : "Attach"}
-              <Input
-                type="file"
-                className="sr-only"
-                accept="image/*,video/*,audio/*"
-                multiple
-                aria-label="Attach files"
-                onChange={(event) => {
-                  void addFiles(event.target.files);
-                  event.target.value = "";
-                }}
+        <InputGroupAddon
+          align="block-end"
+          className="flex-col items-stretch justify-start gap-2 overflow-visible pb-1.5"
+        >
+          <CreateWorkOrderRequestPreviewRow
+            images={attachments.previewImages}
+            files={attachments.pendingFiles}
+            onRemove={attachments.remove}
+          />
+          <div className="flex w-full items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <CreateWorkOrderRequestAttachButton
+                accept={WORK_ORDER_FILE_ACCEPT}
+                disabled={busy || attachments.isUploading}
+                onAttach={(files) => void attachments.attach(files)}
               />
-            </Label>
-          </Button>
-          <Button type="submit" disabled={!canSend}>
-            Send
-          </Button>
-        </div>
-      </div>
+              <DictateButton dictation={dictation} copy={ANALYSIS_PLANNING_COPY} disabled={busy} />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Kbd className="hidden sm:inline-flex">{ANALYSIS_PLANNING_COPY.sendShortcut}</Kbd>
+              <InputGroupButton
+                type="submit"
+                variant="default"
+                size="icon-sm"
+                className="rounded-full"
+                disabled={!canSend}
+                aria-label={ANALYSIS_PLANNING_COPY.send}
+                data-testid="task-chat-composer-send"
+              >
+                <ArrowUp className="size-4" aria-hidden />
+              </InputGroupButton>
+            </div>
+          </div>
+        </InputGroupAddon>
+      </InputGroup>
     </form>
   );
 }
 
-function TaskChatFileList({ files, onRemove }: { files: UploadedWorkOrderFile[]; onRemove: (id: string) => void }) {
-  if (files.length === 0) return null;
-  return (
-    <ul className="flex flex-wrap gap-2">
-      {files.map((file) => (
-        <li key={file.id}>
-          <Button type="button" size="sm" variant="outline" onClick={() => onRemove(file.id)}>
-            {file.filename} · Remove
-          </Button>
-        </li>
-      ))}
-    </ul>
-  );
+function useTaskChatAttachments({
+  organizationId,
+  factoryId,
+  workOrderId,
+  disabled,
+}: {
+  organizationId: string;
+  factoryId: string;
+  workOrderId: string;
+  disabled: boolean;
+}) {
+  const [pending, setPending] = useState<UploadedWorkOrderFile[]>([]);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const upload = useWorkOrderFileUpload({ organizationId, factoryId, orderId: workOrderId });
+
+  const attach = async (files: FileList | File[]) => {
+    if (disabled) return;
+    const visualCount = pendingRef.current.filter((file) => file.isImage || file.isVideo || file.isAudio).length;
+    const selected = selectCreateWorkOrderRequestUploads(files, visualCount);
+    if (selected.rejectedCount > 0) showErrorToast(ATTACHMENT_LIMIT_MESSAGE);
+    if (selected.accepted.length === 0) return;
+    const uploaded = await upload.uploadFiles(selected.accepted);
+    if (uploaded.length > 0) setPending((current) => [...current, ...uploaded]);
+  };
+
+  return {
+    pending,
+    isUploading: upload.isUploading,
+    pendingFiles: pending.filter((file) => !file.isImage && !file.isVideo && !file.isAudio),
+    previewImages: mergeCreateWorkOrderRequestImages([], pending),
+    attach,
+    remove: (id: string) => {
+      revokeWorkOrderFilePreviewUrl(id);
+      setPending((current) => current.filter((file) => file.id !== id));
+    },
+    clear: () => setPending([]),
+    handlePaste: (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      const images = Array.from(event.clipboardData?.files ?? []).filter(isSupportedImageFile);
+      if (images.length === 0) return;
+      if (event.clipboardData.getData("text/plain").length === 0) event.preventDefault();
+      void attach(images);
+    },
+  };
 }
