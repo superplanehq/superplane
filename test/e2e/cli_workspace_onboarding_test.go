@@ -122,7 +122,7 @@ func (s *cliSetupSteps) signInWithoutMemberships() {
 	require.NoError(s.t, err)
 	s.session.Account = account
 	s.session.Login()
-	build := exec.CommandContext(s.t.Context(), "go", "build", "-o", filepath.Join(s.dir, "superplane"), "../../cmd/cli")
+	build := exec.CommandContext(s.t.Context(), "go", "build", "-buildvcs=false", "-o", filepath.Join(s.dir, "superplane"), "../../cmd/cli")
 	out, err := build.CombinedOutput()
 	require.NoError(s.t, err, string(out))
 	s.start("auth", "login", "--url", s.session.BaseURL, "--no-browser")
