@@ -112,7 +112,7 @@ func (f *Factory) AttachAnalysisSession(tx *gorm.DB, params AttachAnalysisSessio
 	if err != nil && !errors.Is(err, ErrFactoryPlanningSessionNotFound) {
 		return nil, err
 	}
-	if err := order.RecordRefinementRun(tx, params.CanvasRunID); err != nil {
+	if err := order.recordPlanningSessionRun(tx, params.CanvasRunID); err != nil {
 		return nil, err
 	}
 	override := ""

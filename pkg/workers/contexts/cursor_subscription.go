@@ -13,8 +13,9 @@ import (
 )
 
 type CursorSubscriptionContext struct {
-	lease             models.FactoryCursorRunLease
-	planningSessionID uuid.UUID
+	lease              models.FactoryCursorRunLease
+	planningSessionID  uuid.UUID
+	planningDescendant bool
 }
 
 func (c *CursorSubscriptionContext) Reserve(tx *gorm.DB, taskID uuid.UUID, runnerVersion string, authorization json.RawMessage) error {
@@ -24,6 +25,9 @@ func (c *CursorSubscriptionContext) Reserve(tx *gorm.DB, taskID uuid.UUID, runne
 		return models.ErrCursorRunIneligible
 	}
 	if len(authorization) > 0 {
+		if c.planningDescendant {
+			return models.ErrCursorRunIneligible
+		}
 		var scope runner.RunnerScope
 		if err := json.Unmarshal(authorization, &scope); err != nil {
 			return err
@@ -65,6 +69,11 @@ func PrepareCursorSubscription(tx *gorm.DB, ctx *core.ExecutionContext, executio
 	}
 	if session != nil && session.IsAnalysisSession() {
 		subscription.planningSessionID = session.ID
+	} else {
+		subscription.planningDescendant, err = models.IsAnalysisSessionDescendant(tx, tasks.organizationID, lease.FactoryID, execution.RunID)
+		if err != nil {
+			return err
+		}
 	}
 	configuration := maps.Clone(execution.Configuration.Data())
 	configuration["model"] = lease.Model
@@ -75,6 +84,7 @@ func PrepareCursorSubscription(tx *gorm.DB, ctx *core.ExecutionContext, executio
 		return err
 	}
 	ctx.Configuration = configuration
+	ctx.RunnerPlanningDescendant = subscription.planningDescendant
 	tasks.cursor = subscription
 	ctx.RunnerTasks = tasks
 	return nil

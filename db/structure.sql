@@ -1301,7 +1301,8 @@ CREATE TABLE public.factory_work_order_executions (
     cost_cents bigint DEFAULT 0 NOT NULL,
     line_dispatch_id uuid NOT NULL,
     duration_seconds bigint DEFAULT 0 NOT NULL,
-    failure_reason text
+    failure_reason text,
+    requested_cursor_choices jsonb
 );
 
 
@@ -1355,7 +1356,8 @@ CREATE TABLE public.factory_work_order_queue_items (
 CREATE TABLE public.factory_work_order_refinement_runs (
     run_id uuid NOT NULL,
     work_order_id uuid NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    planning_session boolean DEFAULT false NOT NULL
 );
 
 
@@ -8078,7 +8080,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261218053510	f
+20261218072443	f
 \.
 
 
@@ -8114,7 +8116,7 @@ SET row_security = off;
 --
 
 COPY public.data_migrations (version, dirty) FROM stdin;
-20261218053625	f
+20261218072443	f
 \.
 
 

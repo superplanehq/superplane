@@ -95,14 +95,18 @@ func (*RunCursor) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return err
 	}
-	environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.Timeout)
-	if canUseTaskTools(ctx, environment) {
-		environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.Timeout, spec.IncludeVisualEvidence)
-		dispatch.Steps = runner.AppendVisualEvidenceProtocol(dispatch.Steps, runner.HasVisualEvidence(environment))
-		dispatch.Steps = runner.AppendPublishLinkProtocol(dispatch.Steps, runner.HasPublishLinks(environment))
+	// The session token belongs to the run attached to the session. Child
+	// runs inherit read-only access without credentials for task tools.
+	if !ctx.RunnerPlanningDescendant {
+		environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.Timeout)
+		if canUseTaskTools(ctx, environment) {
+			environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.Timeout, spec.IncludeVisualEvidence)
+			dispatch.Steps = runner.AppendVisualEvidenceProtocol(dispatch.Steps, runner.HasVisualEvidence(environment))
+			dispatch.Steps = runner.AppendPublishLinkProtocol(dispatch.Steps, runner.HasPublishLinks(environment))
+		}
+		resolved.Variables = runner.AttachRunnerEnv(ctx, environment, spec.Timeout)
 	}
 	dispatch.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatch.Steps)
-	resolved.Variables = runner.AttachRunnerEnv(ctx, environment, spec.Timeout)
 	id, err := runner.CreateTask(ctx.RunnerTasks, spec.buildTask(ctx, resolved, dispatch))
 	if err != nil {
 		return err
@@ -113,7 +117,7 @@ func (*RunCursor) Execute(ctx core.ExecutionContext) error {
 // Merge confidence supplies a separate, restricted runner environment.
 // Only ordinary tasks on the ephemeral runner can use the SDK shell.
 func canUseTaskTools(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable) bool {
-	return ctx.RunnerEnvironment == nil && !runner.HasPlanningSessionToken(environment)
+	return !ctx.RunnerPlanningDescendant && ctx.RunnerEnvironment == nil && !runner.HasPlanningSessionToken(environment)
 }
 
 func (spec runSpec) buildTask(ctx core.ExecutionContext, resolved runner.ResolvedEnvironment, dispatch runner.MintedAgentDispatch) runner.CreateTaskParams {
@@ -122,13 +126,17 @@ func (spec runSpec) buildTask(ctx core.ExecutionContext, resolved runner.Resolve
 	if canUseTaskTools(ctx, environment) {
 		taskTools = "yes"
 	}
+	promptEnvironment := "SUPERPLANE_CURSOR_TASK_TOOLS=" + taskTools + " "
+	if ctx.RunnerPlanningDescendant {
+		promptEnvironment += "SUPERPLANE_CURSOR_PLANNING_DESCENDANT=yes "
+	}
 	commands, files := runner.BuildAgentTask(runner.AgentTaskInput{
 		PrepareName: "Prepare Grok Build", PrepareScript: runner.NodePrepareScript("check-cursor-sdk", "Grok Build requires an approved runner image with the SDK", ""),
 		RunScriptName: "run.js", RunScript: runScript, WorkingDirectory: spec.WorkingDirectory,
 		Steps: spec.Steps, DispatchedSteps: dispatch.Steps, Attachments: dispatch.Attachments,
 		Usage: resolved.Usage, Setups: resolved.Setups, Model: spec.Model,
 		PromptCommand: func(prompt, model string) string {
-			return "SUPERPLANE_CURSOR_TASK_TOOLS=" + taskTools + " " + spec.withVariant(runner.PromptNodeCommand(prompt, model, ""))
+			return promptEnvironment + spec.withVariant(runner.PromptNodeCommand(prompt, model, ""))
 		},
 	})
 	if runner.HasPlanningSessionToken(environment) {

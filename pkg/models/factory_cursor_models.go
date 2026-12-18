@@ -312,7 +312,7 @@ func readyCursorConnections(tx *gorm.DB, orgID uuid.UUID) *gorm.DB {
 
 // snapshotCursorChoices freezes native model IDs and parameters before queueing.
 // A retry validates the original choices, even if the automation now has new defaults.
-func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLineStep, options FactoryLineStartOptions) error {
+func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLineStep, options FactoryLineStartOptions, subscriptions *lineDispatchSubscriptions) error {
 	ids := make([]uuid.UUID, 0, len(steps))
 	for _, step := range steps {
 		ids = append(ids, step.AppID)
@@ -324,7 +324,7 @@ func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLin
 	found := false
 	for i := range steps {
 		step := &steps[i]
-		choices, err := o.cursorChoices(tx, specs[step.AppID].Nodes, options, step.CursorChoices)
+		choices, err := subscriptions.cursorChoices(tx, o, specs[step.AppID].Nodes, options, step.CursorChoices)
 		if err != nil {
 			return err
 		}
@@ -357,8 +357,70 @@ func (step *FactoryLineStep) captureNewCursorChoices(choices map[string]CursorCh
 }
 
 func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options FactoryLineStartOptions, saved map[string]CursorChoice) (map[string]CursorChoice, error) {
+	var subscriptions lineDispatchSubscriptions
+	return subscriptions.cursorChoices(tx, o, nodes, options, saved)
+}
+
+// Share admission reads only within one dispatch transaction. A later stage,
+// retry, or queue admission must check the current owner and entitlement.
+type lineDispatchSubscriptions struct {
+	ownerChecked bool
+	cursorOwner  uuid.UUID
+	catalog      *CursorModelSelection
+}
+
+func (s *lineDispatchSubscriptions) requireExecutionOwner(tx *gorm.DB, order *FactoryWorkOrder) error {
+	if s.ownerChecked {
+		return nil
+	}
+	provider, err := order.SubscriptionProvider(tx)
+	if err != nil {
+		return err
+	}
+	if provider == SubscriptionProviderCursor {
+		if err := s.loadCursorOwner(tx, order); err != nil {
+			return err
+		}
+	}
+	if provider != "" && provider != SubscriptionProviderCursor {
+		if _, err := order.RequireSubscriptionOwnerFor(tx, provider, true); err != nil {
+			return err
+		}
+	}
+	s.ownerChecked = true
+	return nil
+}
+
+func (s *lineDispatchSubscriptions) loadCursorOwner(tx *gorm.DB, order *FactoryWorkOrder) error {
+	if s.cursorOwner != uuid.Nil {
+		return nil
+	}
+	owner, err := order.RequireSubscriptionOwnerFor(tx, SubscriptionProviderCursor, true)
+	if err != nil {
+		return err
+	}
+	s.cursorOwner = owner
+	return nil
+}
+
+func (s *lineDispatchSubscriptions) cursorCatalog(tx *gorm.DB, order *FactoryWorkOrder) (*CursorModelSelection, error) {
+	if s.catalog != nil {
+		return s.catalog, nil
+	}
+	if err := s.loadCursorOwner(tx, order); err != nil {
+		return nil, err
+	}
+	selection, err := cursorOwnerModels(tx, order.OrganizationID, order.FactoryID, s.cursorOwner)
+	if err != nil {
+		return nil, err
+	}
+	s.catalog = &selection
+	return s.catalog, nil
+}
+
+func (s *lineDispatchSubscriptions) cursorChoices(tx *gorm.DB, order *FactoryWorkOrder, nodes []Node, options FactoryLineStartOptions, saved map[string]CursorChoice) (map[string]CursorChoice, error) {
 	var choices map[string]CursorChoice
-	var catalog CursorModelSelection
+	var catalog *CursorModelSelection
 	for _, node := range nodes {
 		if node.ComponentName() != CursorRunnerComponent {
 			continue
@@ -367,11 +429,8 @@ func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options Fact
 			return nil, ErrCursorVariantUnavailable
 		}
 		if choices == nil {
-			owner, err := o.RequireSubscriptionOwnerFor(tx, SubscriptionProviderCursor, true)
-			if err != nil {
-				return nil, err
-			}
-			catalog, err = cursorOwnerModels(tx, o.OrganizationID, o.FactoryID, owner)
+			var err error
+			catalog, err = s.cursorCatalog(tx, order)
 			if err != nil {
 				return nil, err
 			}
