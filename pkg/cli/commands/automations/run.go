@@ -180,6 +180,7 @@ func (r *runResult) follow(ctx core.CommandContext, workspaceID, canvasID, works
 	seenTasks := map[string]bool{}
 	seenStates := map[runProgress]bool{}
 	failures := 0
+	retriedFinishedRun := false
 	for {
 		stage, response, err := workspaces.DescribeStageRun(ctx, workspaceID, r.RunID)
 		delay := time.Second
@@ -203,7 +204,12 @@ func (r *runResult) follow(ctx core.CommandContext, workspaceID, canvasID, works
 				return fmt.Errorf("run %s", r.Status)
 			}
 			if run.GetState() == "STATE_FINISHED" {
-				return fmt.Errorf("run finished with an unknown result")
+				// The API reads the status before the run details. Poll once for the final status and task outcome.
+				statusIsActive := slices.Contains([]string{"queued", "running", "cancelling"}, r.Status)
+				if retriedFinishedRun || !statusIsActive {
+					return fmt.Errorf("run finished with an unknown result")
+				}
+				retriedFinishedRun = true
 			}
 		}
 		select {

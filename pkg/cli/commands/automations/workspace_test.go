@@ -19,11 +19,13 @@ import (
 func TestWatchReportsTaskOutcomeAndDetachesWithoutCancelingRun(t *testing.T) {
 	const runID = "33333333-3333-3333-3333-333333333333"
 	for _, test := range []struct {
-		name, response, outcome, errorText string
-		cancel                             bool
+		name, response, nextResponse, runDetails, outcome, errorText string
+		cancel                                                       bool
 	}{
 		{name: "confirmed zero", response: `"status":"completed","taskOutcome":"no-task"`, outcome: "no-task"},
 		{name: "unconfirmed", response: `"status":"completed"`, outcome: "unknown"},
+		{name: "finished during poll", response: `"status":"running"`, nextResponse: `"status":"completed","taskOutcome":"no-task"`, runDetails: `,"state":"STATE_FINISHED","result":"RESULT_PASSED"`, outcome: "no-task"},
+		{name: "unknown result", response: `"status":"unknown"`, runDetails: `,"state":"STATE_FINISHED","result":"RESULT_UNKNOWN"`, outcome: "unknown", errorText: "run finished with an unknown result"},
 		{name: "cancelled remotely", response: `"status":"cancelled"`, outcome: "unknown", errorText: "run cancelled"},
 		{name: "denied", outcome: "unknown", errorText: "could not read run"},
 		{name: "detached", outcome: "unknown", cancel: true},
@@ -33,7 +35,10 @@ func TestWatchReportsTaskOutcomeAndDetachesWithoutCancelingRun(t *testing.T) {
 			defer cancel()
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
+				response := test.response
+				if requests.Add(1) > 1 {
+					response = test.nextResponse
+				}
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case r.Method != http.MethodGet || r.URL.Path != "/api/v1/factories/ws/stage-runs/"+runID:
@@ -41,10 +46,10 @@ func TestWatchReportsTaskOutcomeAndDetachesWithoutCancelingRun(t *testing.T) {
 					http.NotFound(w, r)
 				case test.cancel:
 					cancel()
-				case test.response == "":
+				case response == "":
 					w.WriteHeader(http.StatusForbidden)
 				default:
-					fmt.Fprintf(w, `{"run":{%s,"run":{"id":%q,"canvasId":"canvas"}}}`, test.response, runID)
+					fmt.Fprintf(w, `{"run":{%s,"run":{"id":%q,"canvasId":"canvas"%s}}}`, response, runID, test.runDetails)
 				}
 			}))
 			defer server.Close()
@@ -62,7 +67,11 @@ func TestWatchReportsTaskOutcomeAndDetachesWithoutCancelingRun(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, test.outcome, result.TaskOutcome)
-			require.EqualValues(t, 1, requests.Load())
+			wantRequests := 1
+			if test.nextResponse != "" {
+				wantRequests++
+			}
+			require.EqualValues(t, wantRequests, requests.Load())
 		})
 	}
 }
