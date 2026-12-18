@@ -46,9 +46,7 @@ export function PlanningSettingsConfiguration({
               className="rounded-lg border border-border bg-muted/50 px-4 py-3"
             >
               <p className="text-sm font-medium">Planning paused</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                New tasks do not start planning conversations. Existing conversations continue.
-              </p>
+              <p className="mt-1 text-xs text-muted-foreground">New tasks do not start Planning.</p>
             </div>
           ) : null}
           {agent?.isLoading ? (
@@ -84,7 +82,7 @@ export function PlanningSettingsConfiguration({
               draft={agentDraft}
               onChange={onAgentChange}
               disabled={saving}
-              description="Add requirements for new planning conversations. SuperPlane keeps the planning and scoring rules."
+              description="Add requirements for new Planning runs. SuperPlane keeps the planning and scoring rules."
               placeholder="For example: In our project, small features often touch both the UI and backend. That alone does not make them complex."
             />
           ) : null}
