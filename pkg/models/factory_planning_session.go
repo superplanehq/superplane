@@ -229,6 +229,25 @@ func FindPlanningSessionByRun(tx *gorm.DB, canvasRunID uuid.UUID) (*FactoryPlann
 	return &session, nil
 }
 
+// IsAnalysisSessionDescendant checks all ancestors, including ended sessions.
+func IsAnalysisSessionDescendant(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) (bool, error) {
+	var found bool
+	err := tx.Raw(`
+WITH RECURSIVE ancestors AS (
+ SELECT parent_run_id AS id FROM workflow_runs WHERE id = ? AND parent_run_id IS NOT NULL
+ UNION
+ SELECT r.parent_run_id FROM workflow_runs r JOIN ancestors a ON r.id = a.id WHERE r.parent_run_id IS NOT NULL
+)
+SELECT EXISTS (
+ SELECT 1 FROM factory_planning_sessions s JOIN ancestors a ON a.id = s.canvas_run_id
+ WHERE s.organization_id = ? AND s.factory_id = ? AND s.kind = ?
+ UNION ALL
+ SELECT 1 FROM factory_work_order_refinement_runs r JOIN ancestors a ON a.id = r.run_id
+ WHERE r.planning_session
+)`, runID, orgID, factoryID, PlanningSessionKindWorkOrderAnalysis).Row().Scan(&found)
+	return found, err
+}
+
 // EndPlanningSessionForFinishedRun closes the planning session when the canvas
 // run is finished. The follow-up loop keeps the run in progress while it
 // waits up to five minutes for the next user message. A finished run means the

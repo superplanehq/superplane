@@ -233,6 +233,71 @@ func TestCanvasPublisherRejectsClaudeSubscriptionDraftAfterFeatureIsDisabled(t *
 	require.Empty(t, nodes)
 }
 
+func TestCanvasPublisherAllowsUnrelatedEditsAfterCursorRollback(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	subscription, provider, owner := true, string(models.SubscriptionProviderCursor), r.User.String()
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &owner,
+	}))
+	configuration := map[string]any{
+		"machineType": "e1-large-amd64",
+		"credentials": map[string]any{"source": models.UsageFundingSourceSubscription},
+		"model":       "claude-opus-4.6",
+		"steps":       []any{map[string]any{"type": "prompt", "name": "Read", "prompt": "Read the input."}},
+	}
+	canvas, _ := support.CreateCanvas(t, orgID, r.User, []models.CanvasNode{
+		componentCanvasNode("agent", "Grok Build", models.CursorRunnerComponent, configuration),
+	}, nil)
+	canvas.FactoryID = &factory.ID
+	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
+	support.SetHostedDefaultModel(t, "hosted-model")
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
+
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	agent := componentNode("agent", "Grok Build", models.CursorRunnerComponent, configuration)
+	other := componentNode("other", "Other", "noop", map[string]any{})
+	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add unrelated node", []models.Node{agent, other}, nil)
+	require.NoError(t, err)
+	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	require.NoError(t, publisher.Publish(t.Context()))
+	published, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	require.Equal(t, draft.ID, published.ID)
+	require.Equal(t, configuration, findVersionNode(t, published.Nodes, agent.ID).Configuration)
+
+	agent.Configuration["cursorVariant"] = "fast=true"
+	edited, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Change variant", []models.Node{agent, other}, nil)
+	require.NoError(t, err)
+	publisher, err = NewCanvasPublisher(db, canvas, edited, published, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	require.ErrorIs(t, publisher.Publish(t.Context()), models.ErrCursorFeatureDisabled)
+}
+
+func TestCanvasPublisherRejectsCursorNodeWithoutFactory(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	agent := componentNode("agent", "Grok Build", models.CursorRunnerComponent, map[string]any{
+		"credentials": map[string]any{"source": models.UsageFundingSourceSubscription},
+	})
+	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add Grok Build", []models.Node{agent}, nil)
+	require.NoError(t, err)
+	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	err = publisher.Publish(t.Context())
+	require.Error(t, err)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+}
+
 func Test__CanvasPublisher_Publish(t *testing.T) {
 	t.Run("publishes mixed changes and promotes commit version to live", func(t *testing.T) {
 		r := support.Setup(t)
