@@ -3,12 +3,14 @@ package factories
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const maxWorkOrderListLimit = models.DefaultFactoryWorkOrderListLimit
@@ -63,6 +65,7 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 		}
 	}
 
+	countedBy := time.Now()
 	serialized, err := loadAndSerializeWorkOrders(ctx, factory, orders)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list work orders")
@@ -72,6 +75,7 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 		Orders:      serialized,
 		HasNextPage: hasNextPage,
 		TotalCount:  uint32(totalCount),
+		CountedBy:   timestamppb.New(countedBy),
 	}, nil
 }
 
