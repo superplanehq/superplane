@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
@@ -172,8 +172,11 @@ describe("usage icons", () => {
 
 describe("Grok Build usage", () => {
   const readLivePlan = vi.fn();
+  let connectedAccount: { credentialRevision: string; grokModelsUsedPercent: number };
+
   beforeEach(() => {
     state.cursorEnabled = true;
+    connectedAccount = { credentialRevision: "1", grokModelsUsedPercent: 25 };
     client.setConfig({
       baseUrl: "http://localhost",
       fetch: async (input) => {
@@ -181,11 +184,13 @@ describe("Grok Build usage", () => {
         if (pathname === "/api/v1/me/cursor-connection") {
           const usage = {
             planUsedPercent: 20,
-            grokModelsUsedPercent: 25,
+            grokModelsUsedPercent: connectedAccount.grokModelsUsedPercent,
             otherModelsUsedPercent: 0,
             planPeriodEnd: inHours(48),
           };
-          return Response.json({ connection: { status: "ready", usage } });
+          return Response.json({
+            connection: { status: "ready", credentialRevision: connectedAccount.credentialRevision, usage },
+          });
         }
         if (pathname === "/api/v1/me/cursor-usage") {
           readLivePlan();
@@ -194,6 +199,21 @@ describe("Grok Build usage", () => {
         throw new Error(`Unexpected request to ${pathname}`);
       },
     });
+  });
+
+  it("refreshes the balance on return after an account reconnects in another tab", async () => {
+    renderUsage();
+    const trigger = await screen.findByRole("button", { name: "Grok Build usage" });
+    await waitFor(() => expect(trigger).toHaveAccessibleDescription(/Grok Models 75% remaining/));
+
+    try {
+      act(() => focusManager.setFocused(false));
+      connectedAccount = { credentialRevision: "2", grokModelsUsedPercent: 60 };
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(trigger).toHaveAccessibleDescription(/Grok Models 40% remaining/));
+    } finally {
+      focusManager.setFocused(undefined);
+    }
   });
 
   it("shows both model allowances on the icon and links the panel to the member's settings", async () => {
