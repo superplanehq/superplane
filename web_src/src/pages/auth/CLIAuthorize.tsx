@@ -173,9 +173,8 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           />
         </div>
         <p id="cli-approval-permissions" className="text-sm text-muted-foreground">
-          The terminal can use this account&apos;s current and future organization memberships while the session remains
-          valid. Organization permissions and SSO still apply to each request. You do not need an organization to sign
-          in.
+          The CLI can use this account’s current and future organization memberships while the session is valid.
+          Organization permissions and SSO apply to each request.
         </p>
 
         {error && (
