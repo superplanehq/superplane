@@ -243,3 +243,55 @@ func TestInvitationPasswordSignupEmailSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestInvitationPreview(t *testing.T) {
+	handler, registry := setupAuthHandler(t, true)
+	router := mux.NewRouter()
+	handler.RegisterRoutes(router)
+	token := uuid.NewString()
+	hash := crypto.HashToken(token)
+	now := time.Now()
+	invitation := models.OrganizationInvitation{
+		OrganizationID: registry.Organization.ID,
+		Email:          "invited@example.com",
+		Role:           models.RoleOrgOperator,
+		InvitedBy:      registry.User,
+		TokenHash:      &hash,
+		State:          models.InvitationStatePending,
+		SentAt:         now,
+		ExpiresAt:      now.Add(time.Hour),
+	}
+	db := database.DB(t.Context())
+	require.NoError(t, invitation.Save(db))
+
+	preview := func(token string) *httptest.ResponseRecorder {
+		form := url.Values{"invite_token": {token}}
+		request := httptest.NewRequest(http.MethodPost, "/auth/invitation-preview", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+		return response
+	}
+
+	// The fixture uses an email address as the inviter's display name.
+	response := preview(token)
+	require.JSONEq(t, `{"organizationName":"`+registry.Organization.Name+`"}`, response.Body.String())
+
+	require.NoError(t, db.Model(&models.User{}).Where("id = ?", registry.User).Update("name", "Asha").Error)
+	response = preview(token)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.JSONEq(t, `{"inviterName":"Asha","organizationName":"`+registry.Organization.Name+`"}`, response.Body.String())
+
+	require.Equal(t, http.StatusNoContent, preview(uuid.NewString()).Code)
+	for _, state := range []string{models.InvitationStateCanceled, models.InvitationStateAccepted, models.InvitationStatePending} {
+		invitation.State = state
+		if state == models.InvitationStatePending {
+			invitation.ExpiresAt = now.Add(-time.Minute)
+		}
+		require.NoError(t, invitation.Save(db))
+		response = preview(token)
+		require.Equal(t, http.StatusNoContent, response.Code)
+		require.Empty(t, response.Body.String())
+	}
+}
