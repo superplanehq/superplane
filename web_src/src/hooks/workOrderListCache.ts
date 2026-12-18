@@ -1,5 +1,5 @@
 import type { FactoriesWorkOrder, FactoriesWorkOrderState, FactoriesWorkOrderSummary } from "@/api-client";
-import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, Query, QueryClient, QueryFunctionContext } from "@tanstack/react-query";
 import {
   appendBoardPages,
   applyCountedMembership,
@@ -378,11 +378,16 @@ function boardFetchForWrite(query: Query) {
   }
 }
 
-function archiveFetchState(query: Query, signal: AbortSignal, fetchPage: FetchBoardPage) {
+function archiveFetchState(
+  query: Query,
+  { client, signal }: Pick<QueryFunctionContext, "client" | "signal">,
+  fetchPage: FetchBoardPage,
+) {
   const previous = archivesDuringFetch.get(query);
   if (previous?.signal === signal) return previous;
   const data = query.state.data as BoardPages | undefined;
   const pending: BoardFetchState = {
+    cache: client.getQueryCache(),
     promise: query.promise,
     signal,
     fetchPage,
@@ -401,11 +406,11 @@ function archiveFetchState(query: Query, signal: AbortSignal, fetchPage: FetchBo
 export async function reconcileWorkOrderPageFetch<T>(
   fetch: () => T | Promise<T>,
   query: Query,
-  signal: AbortSignal,
+  context: Pick<QueryFunctionContext, "client" | "signal">,
   fetchPage: FetchBoardPage,
   observeRows?: (orders: Iterable<FactoriesWorkOrderSummary>) => void,
 ): Promise<T> {
-  const pending = archiveFetchState(query, signal, fetchPage);
+  const pending = archiveFetchState(query, context, fetchPage);
   const forward = query.state.fetchMeta?.fetchMore?.direction === "forward";
   const fetched = (pending.fetched ??= (await fetch()) as BoardPages);
   const nextPage = forward && pending.pageCount > 0 ? fetched.pages[pending.pageCount] : undefined;
@@ -416,7 +421,7 @@ export async function reconcileWorkOrderPageFetch<T>(
     countRevision: 0,
   };
   let restarted = false;
-  while (!signal.aborted) {
+  while (!pending.signal.aborted) {
     const outstanding = repairBoard(repair, pending, fetchPage);
     if (outstanding) {
       repair = await outstanding;
@@ -434,7 +439,7 @@ export async function reconcileWorkOrderPageFetch<T>(
     // Restart when no retained page can supply a cursor.
     restarted = true;
     const countRevision = pending.membershipRevision;
-    const first = await fetchPage(undefined, signal);
+    const first = await fetchPage(undefined, pending.signal);
     const dataFromStart = { pages: [first], pageParams: [undefined] };
     repair = { ...repair, data: dataFromStart, isCursorPage: false, countPage: first, countRevision };
   }

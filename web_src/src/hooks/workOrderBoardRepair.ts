@@ -1,5 +1,5 @@
 import type { FactoriesWorkOrderSummary } from "@/api-client";
-import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, Query, QueryCache, QueryClient } from "@tanstack/react-query";
 import {
   describedOrderBelongsOnPage,
   flattenWorkOrdersPages,
@@ -28,6 +28,7 @@ export type FetchBoardPage = (
   limit?: number,
 ) => Promise<WorkOrdersPage>;
 export type BoardFetchState = {
+  cache: QueryCache;
   promise: Promise<unknown> | undefined;
   signal: AbortSignal;
   fetchPage: FetchBoardPage;
@@ -259,14 +260,15 @@ export async function scheduleBoardCountRepair(
   requiredFor?: Promise<unknown>,
 ) {
   let completed = query.promise;
-  while (completed && query.isActive() && (requiredFor === completed || hasUnknownBoardCount(query))) {
-    await completed.catch(() => undefined);
+  while (completed && query.isActive() && (requiredFor || hasUnknownBoardCount(query))) {
+    const succeeded = await completed.then(
+      () => true,
+      () => false,
+    );
+    // A successful replacement can supply its own count. A failed one cannot.
+    if (succeeded && completed !== requiredFor) requiredFor = undefined;
     const pending = currentFetch();
-    if (
-      query.promise === completed &&
-      pending?.promise === completed &&
-      (requiredFor === completed || hasUnknownBoardCount(query))
-    ) {
+    if (query.promise === completed && pending?.promise === completed && (requiredFor || hasUnknownBoardCount(query))) {
       await updateBoardCount(query, completed, pending);
     }
     // A failed replacement fetch can leave the same total hidden.
@@ -277,10 +279,18 @@ export async function scheduleBoardCountRepair(
 
 async function updateBoardCount(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
   // A canceled page can still leave an ambiguous count when there is no cursor to resume.
-  const signal = pending.signal.aborted ? new AbortController().signal : pending.signal;
+  const controller = new AbortController();
+  const { signal } = controller;
   const canRepair = () =>
     !signal.aborted && query.isActive() && query.promise === completedFetch && query.state.fetchStatus === "idle";
   if (pending.checkingCount || !canRepair()) return;
+  const unsubscribe = pending.cache.subscribe((event) => {
+    if (event.query !== query) return;
+    // The fetch event fires before TanStack replaces the promise.
+    if (event.type === "removed" || (event.type === "updated" && event.action.type === "fetch") || !query.isActive()) {
+      controller.abort();
+    }
+  });
   pending.checkingCount = true;
   try {
     await fetchFreshBoardCount(pending, signal, canRepair, (page) => {
@@ -289,6 +299,7 @@ async function updateBoardCount(query: Query, completedFetch: Promise<unknown>, 
       if (data) query.setState({ data: withFreshBoardCount(data, page, !page.hasNextPage) });
     });
   } finally {
+    unsubscribe();
     pending.checkingCount = false;
   }
 }

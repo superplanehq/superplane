@@ -132,7 +132,7 @@ it("recounts when a duplicate archive gains count relevance during a repair", as
   const refetch = reconcileWorkOrderPageFetch(
     () => initial,
     query,
-    new AbortController().signal,
+    { client, signal: new AbortController().signal },
     () => {
       if (requested) return Promise.resolve({ ...page, totalCount: 1 });
       requested = true;
@@ -165,7 +165,7 @@ it.each([false, true])("bounds archive recounts with membership changes=%s", asy
   const refetch = reconcileWorkOrderPageFetch(
     () => initial,
     query,
-    new AbortController().signal,
+    { client, signal: new AbortController().signal },
     async () => {
       if (++requests === 1) {
         applyWorkOrderToListCaches(client, "org", "factory", "first", { state: "STATE_OPEN", title: "Edited title" });
@@ -196,7 +196,7 @@ it("refreshes from the start when replay removes the only fetched row", async ()
   const refetch = reconcileWorkOrderPageFetch(
     () => first,
     query,
-    new AbortController().signal,
+    { client, signal: new AbortController().signal },
     async (cursor) => {
       expect(cursor).toBeUndefined();
       return { orders: [{ id: "replacement" }], hasNextPage: true };
@@ -220,7 +220,7 @@ it("reuses retained and unchanged fetched pages when loading more", async () => 
   const result = await reconcileWorkOrderPageFetch(
     () => ({ pages: [first, next], pageParams: [undefined, { beforeId: "first" }] }),
     query,
-    new AbortController().signal,
+    { client, signal: new AbortController().signal },
     async () => {
       throw new Error("Unexpected repair request");
     },

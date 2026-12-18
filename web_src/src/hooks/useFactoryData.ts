@@ -326,7 +326,7 @@ export function useFactoryWorkOrdersPage(
       reconcileWorkOrderPageFetch(
         () => fetch(context as PageContext),
         query,
-        context.signal,
+        context,
         fetchPage,
         (rows) => observeOptimisticBoardMoves(queryClient, organizationId, factoryId, rows),
       ),
