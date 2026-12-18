@@ -92,13 +92,13 @@ func (f factory) Complete(ctx context.Context, task Task) (Completion, error) {
 		if f.route.Source == "subscription" {
 			names = append(names, "CODEX_HOME", "SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN", "CODEX_REFRESH_TOKEN_URL_OVERRIDE", "SUPERPLANE_BASE_URL")
 		} else {
-			names = append(names, "OPENAI_API_KEY")
+			names = append(names, "OPENAI_API_KEY", "OPENAI_BASE_URL")
 		}
 	case "claude-code":
 		if f.route.Source == "subscription" {
 			names = append(names, "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY")
 		} else {
-			names = append(names, "ANTHROPIC_API_KEY")
+			names = append(names, "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")
 		}
 	case "cursor":
 		names = append(names, "SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY")
@@ -106,10 +106,7 @@ func (f factory) Complete(ctx context.Context, task Task) (Completion, error) {
 		if f.route.Provider == "custom" {
 			names = append(names, "CUSTOM_LLM_API_KEY", "CUSTOM_LLM_BASE_URL", "CUSTOM_LLM_API_TYPE")
 		} else {
-			names = append(names, "OPENROUTER_API_KEY")
-			if f.route.Source == "hosted" {
-				names = append(names, "OPENROUTER_BASE_URL")
-			}
+			names = append(names, "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL")
 		}
 	default:
 		return result, errors.New("unsupported Factory review harness")

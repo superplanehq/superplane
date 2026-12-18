@@ -86,7 +86,7 @@ func TestReviewCLIs(t *testing.T) {
 	for _, tc := range []struct{ harness, source, key, check string }{
 		{"codex", "integration", "OPENAI_API_KEY", `
  assert.equal(env.CODEX_API_KEY,"selected");
- assert(!env.OPENAI_BASE_URL);
+ assert(args.includes('openai_base_url="https://proxy.example/v1"'));
  assert.equal(args[args.indexOf("--sandbox")+1],"read-only");
  assert(args.includes("features.shell_tool=false"));
  assert(args.includes("--ignore-user-config"));
@@ -94,12 +94,13 @@ func TestReviewCLIs(t *testing.T) {
  console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:15,cached_input_tokens:5,output_tokens:10}}));`},
 		{"codex", "subscription", "SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN", `
  assert(env.CODEX_HOME.endsWith("/codex-home"));
- assert(!env.CODEX_API_KEY && !env.OPENAI_API_KEY);
+ assert(!env.CODEX_API_KEY && !env.OPENAI_API_KEY && !env.OPENAI_BASE_URL);
  fs.writeFileSync(args[args.indexOf("--output-last-message")+1],result);
  console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:15,cached_input_tokens:5,output_tokens:10}}));`},
 		{"claude-code", "secret", "ANTHROPIC_API_KEY", `
  assert.equal(env.ANTHROPIC_API_KEY,"selected");
- assert(!env.ANTHROPIC_BASE_URL && !env.ANTHROPIC_AUTH_TOKEN && !env.CLAUDE_CODE_OAUTH_TOKEN);
+ assert.equal(env.ANTHROPIC_BASE_URL,"https://proxy.example");
+ assert(!env.ANTHROPIC_AUTH_TOKEN && !env.CLAUDE_CODE_OAUTH_TOKEN);
  assert.equal(args[args.indexOf("--tools")+1],"");
  assert(args.includes("--bare"));
  console.log(JSON.stringify({subtype:"success",result,usage:{input_tokens:10,cache_read_input_tokens:5,output_tokens:10}}));`},
@@ -112,9 +113,11 @@ func TestReviewCLIs(t *testing.T) {
 	} {
 		t.Run(tc.harness+"/"+tc.source, func(t *testing.T) {
 			dir, e := reviewTask(t, fmt.Sprintf(`{"harness":%q,"source":%q,"model":"chosen-model"}`, tc.harness, tc.source))
-			for _, name := range []string{"OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+			for _, name := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
 				t.Setenv(name, "unrelated")
 			}
+			t.Setenv("OPENAI_BASE_URL", "https://proxy.example/v1")
+			t.Setenv("ANTHROPIC_BASE_URL", "https://proxy.example")
 			t.Setenv(tc.key, "selected")
 			script := `#!/usr/bin/env node
  const fs=require("fs"),assert=require("assert"),args=process.argv.slice(2),env=process.env;

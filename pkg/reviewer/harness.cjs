@@ -31,6 +31,7 @@ function codex() {
     "-c", "features.view_image=false", "-c", "features.goals=false", "-c", "features.image_generation=false",
     "-c", "features.multi_agent=false", "-c", "features.apps=false", "-c", 'web_search="disabled"',
     "-c", "developer_instructions=" + JSON.stringify(instructions)];
+  if (env.OPENAI_BASE_URL) args.push("-c", "openai_base_url=" + JSON.stringify(env.OPENAI_BASE_URL));
   const events = cli("codex", [...args, "-"], env).trim().split("\n").map(line => JSON.parse(line));
   const turns = events.filter(e => e.type === "turn.completed");
   if (turns.length !== 1 || events.some(e => e.type === "turn.failed" ||
