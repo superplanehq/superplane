@@ -1,11 +1,9 @@
 import { Check, ChevronDown } from "lucide-react";
-import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -13,8 +11,6 @@ import {
 } from "@/ui/dropdownMenu";
 
 import {
-  draftStartDefaultModelLabel,
-  draftStartModelOptions,
   draftStartThinkingOptions,
   resolveDraftStartSelection,
   selectDraftStartModel,
@@ -22,6 +18,7 @@ import {
 } from "../pages/work-order-split-run/draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "../pages/work-order-split-run/DraftStartSelectionLabel";
+import { CursorModelListDropdownContent, CursorModelMenu } from "@/ui/CursorModelMenu";
 
 const MENU_ITEM_CLASS = "cursor-pointer text-[13px]";
 
@@ -29,6 +26,7 @@ export function MobileDraftStartModelSelect({
   catalog,
   model,
   thinkingLevel,
+  cursorVariant,
   defaults,
   onChange,
   disabled = false,
@@ -36,18 +34,15 @@ export function MobileDraftStartModelSelect({
   catalog?: FactoryLineRunnerModels;
   model?: string;
   thinkingLevel?: string;
+  cursorVariant?: string;
   defaults: DraftStartDefaults;
   onChange: (next: DraftStartSelection) => void;
   disabled?: boolean;
 }) {
-  const models = catalog?.models;
-  const modelOptions = useMemo(() => draftStartModelOptions(models), [models]);
-  const defaultModelLabel = draftStartDefaultModelLabel(defaults.values, modelOptions);
   const savedThinking = defaults.values?.thinkingLevel;
   const resolved = resolveDraftStartSelection(
-    { model, thinkingLevel },
+    { model, thinkingLevel, cursorVariant },
     defaults.values ?? {},
-    modelOptions,
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
     catalog,
   );
@@ -68,49 +63,65 @@ export function MobileDraftStartModelSelect({
           <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
+      <CursorModelListDropdownContent
         align="end"
+        searchOnEntry={Boolean(resolved.cursor)}
         side="bottom"
         collisionPadding={8}
         className="w-[min(18rem,var(--radix-dropdown-menu-content-available-width))] max-w-[calc(100vw-1rem)]"
       >
-        {!defaults.values ? (
+        {!defaults.values && !resolved.cursor ? (
           <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
         ) : null}
-        <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
-          Model — {resolved.modelLabel}
-        </DropdownMenuLabel>
-        <div className="max-h-52 overflow-y-auto" data-testid="mobile-task-model-list">
-          {[{ value: "", label: defaultModelLabel }, ...modelOptions].map((option) => (
-            <ChoiceItem
-              key={option.value}
-              label={option.label}
-              selected={option.value === (model ?? "")}
-              onSelect={() =>
-                onChange(selectDraftStartModel({ model: option.value || undefined, thinkingLevel }, catalog))
-              }
-            />
-          ))}
-        </div>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
-          Thinking — {resolved.thinkingLabel}
-        </DropdownMenuLabel>
-        {draftStartThinkingOptions(model, savedThinking, catalog).map((option) => (
-          <ChoiceItem
-            key={option.value}
-            label={option.label}
-            selected={option.value === resolved.thinkingOption}
-            onSelect={() => onChange({ model, thinkingLevel: option.value || undefined })}
+        {resolved.cursor ? (
+          <CursorModelMenu
+            picker={resolved.cursor}
+            layout="mobile"
+            inheritsStageDefaults={!model}
+            onChange={onChange}
           />
-        ))}
-        {resolved.hasOverrides ? (
+        ) : (
+          <>
+            <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
+              Model — {resolved.modelLabel}
+            </DropdownMenuLabel>
+            <div className="max-h-52 overflow-y-auto" data-testid="mobile-task-model-list">
+              {resolved.modelOptions.map((option) => (
+                <ChoiceItem
+                  key={option.value}
+                  label={option.label}
+                  selected={option.value === (model ?? "")}
+                  onSelect={() =>
+                    onChange(selectDraftStartModel({ model: option.value || undefined, thinkingLevel }, catalog))
+                  }
+                />
+              ))}
+            </div>
+          </>
+        )}
+        {resolved.showThinking && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
+              Thinking — {resolved.thinkingLabel}
+            </DropdownMenuLabel>
+            {draftStartThinkingOptions(model, savedThinking, catalog).map((option) => (
+              <ChoiceItem
+                key={option.value}
+                label={option.label}
+                selected={option.value === resolved.thinkingOption}
+                onSelect={() => onChange({ model, thinkingLevel: option.value || undefined })}
+              />
+            ))}
+          </>
+        )}
+        {resolved.canReset ? (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
           </>
         ) : null}
-      </DropdownMenuContent>
+      </CursorModelListDropdownContent>
     </DropdownMenu>
   );
 }

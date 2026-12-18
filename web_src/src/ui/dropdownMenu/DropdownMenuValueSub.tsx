@@ -21,7 +21,7 @@ export function DropdownMenuValueSub({
   disabled,
 }: {
   label: string;
-  value: string;
+  value?: string;
   displayedValue?: string;
   options: Array<{ value: string; label: string; testId?: string }>;
   onValueChange: (next: string) => void;
