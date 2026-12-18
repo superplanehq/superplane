@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -47,7 +48,7 @@ func ListBYOKLLMModels(
 		return &pb.ListBYOKLLMModelsResponse{Selected: serializeHostedLLMModels(selected)}, nil
 	}
 
-	candidates, err := listBYOKCandidateModels(tx, reg, integration)
+	candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration)
 	if err != nil {
 		return nil, classifyBYOKListError(err)
 	}
@@ -116,7 +117,7 @@ func UpdateBYOKLLMModels(
 	}, nil
 }
 
-func listBYOKCandidateModels(tx *gorm.DB, reg *registry.Registry, instance *models.Integration) ([]*pb.HostedLLMModel, error) {
+func listBYOKCandidateModels(ctx context.Context, tx *gorm.DB, reg *registry.Registry, instance *models.Integration) ([]*pb.HostedLLMModel, error) {
 	if reg == nil {
 		return nil, fmt.Errorf("integration registry is required")
 	}
@@ -139,11 +140,14 @@ func listBYOKCandidateModels(tx *gorm.DB, reg *registry.Registry, instance *mode
 			"integration_name": instance.AppName,
 			"resource_type":    "model",
 		}),
-		HTTP:        reg.HTTPContext(),
+		HTTP:        byokCatalogHTTP{HTTPContext: reg.HTTPContext(), ctx: ctx},
 		Integration: integrationCtx,
 		Parameters:  map[string]string{"type": "model"},
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 
@@ -170,13 +174,23 @@ func listBYOKCandidateModels(tx *gorm.DB, reg *registry.Registry, instance *mode
 	return out, nil
 }
 
+// Provider model clients build their own requests. Bind them to the RPC here.
+type byokCatalogHTTP struct {
+	core.HTTPContext
+	ctx context.Context
+}
+
+func (c byokCatalogHTTP) Do(req *http.Request) (*http.Response, error) {
+	return c.HTTPContext.Do(req.WithContext(c.ctx))
+}
+
 // ListConnectedBYOKModelIDs returns the model ids that the integration key can use.
-func ListConnectedBYOKModelIDs(tx *gorm.DB, reg *registry.Registry, integration *models.Integration) ([]string, error) {
+func ListConnectedBYOKModelIDs(ctx context.Context, tx *gorm.DB, reg *registry.Registry, integration *models.Integration) ([]string, error) {
 	if integration == nil {
 		return nil, grpcerrors.Internal(fmt.Errorf("integration is required"), "failed to list byok models")
 	}
 
-	candidates, err := listBYOKCandidateModels(tx, reg, integration)
+	candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration)
 	if err != nil {
 		return nil, classifyBYOKListError(err)
 	}
@@ -210,6 +224,8 @@ func ensureBYOKAccess(tx *gorm.DB, orgID uuid.UUID, provider, internalMessage st
 // bugs still surface as a 500 and page the on-call.
 func classifyBYOKListError(err error) error {
 	switch {
+	case err == context.Canceled || err == context.DeadlineExceeded:
+		return err
 	case core.IsProviderRateLimited(err):
 		return grpcerrors.ResourceExhausted(err, "The model provider rate limited the request. Try again shortly.")
 	case core.IsProviderAuthOrNetworkError(err):
