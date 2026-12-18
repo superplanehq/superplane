@@ -1,7 +1,8 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWorkOrder } from "@/hooks/useFactoryData";
 
 import type { ManualCustomAutomation } from "../../lib/customAutomation";
@@ -9,7 +10,6 @@ import type { IntentAnalysisChat } from "./WorkOrderIntentDocument";
 import { phasesWithRunArtifacts } from "./attachStreamArtifacts";
 import { AutomationsConsoleVariant } from "./redesign/AutomationsConsoleVariant";
 import { BacklogCustomRunCards } from "./BacklogCustomRunCards";
-import { ANALYSIS_PLANNING_COPY } from "./useAnalysisPlanningSession";
 import { useSplitRunStreamArtifacts } from "./useSplitRunStreamArtifacts";
 import { SPLIT_RUN_ANALYZING_NOTE } from "./splitRunFooter";
 import type { SplitRunFixture } from "./splitRunMocks";
@@ -20,6 +20,11 @@ import type { useSplitRunWorkOrderEdits } from "./useSplitRunWorkOrderEdits";
 import { WorkOrderSplitRunOverview } from "./WorkOrderSplitRunOverview";
 import { consoleColumnList } from "./redesign/consoleColumns";
 import { phasesWithoutTaskRuns, placedTaskRuns } from "./taskRuns/taskRuns";
+import { TaskChatPanel } from "./TaskChatPanel";
+import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { FEATURE_TASK_CHAT } from "@/lib/experimentalFeatures";
+import type { RenderConversation } from "./WorkOrderIntentRequest";
+import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
 import { TaskRunsProvider } from "./taskRuns/TaskRunsProvider";
 
@@ -41,7 +46,7 @@ type SplitRunPopupTabsProps = {
   sidebarNote?: ReactNode;
   analysis?: IntentAnalysisChat;
   sourceOnly?: boolean;
-  sessionLookupError?: string;
+  creditVerdict?: ComposerCreditVerdict;
   /** Decision note and actions for the console summary panel. */
   panelReview?: ReactNode;
   header: (views: ReactNode) => ReactNode;
@@ -62,6 +67,7 @@ function SplitRunPopupOverview({
   analysis,
   sourceOnly,
   automationRuns,
+  renderConversation,
 }: Pick<
   SplitRunPopupTabsProps,
   | "fixture"
@@ -76,7 +82,7 @@ function SplitRunPopupOverview({
   | "sidebarNote"
   | "analysis"
   | "sourceOnly"
-> & { files?: FilesFile[]; automationRuns?: ReactNode }) {
+> & { files?: FilesFile[]; automationRuns?: ReactNode; renderConversation?: RenderConversation }) {
   return (
     <WorkOrderSplitRunOverview
       title={edits.title}
@@ -105,6 +111,7 @@ function SplitRunPopupOverview({
       onDescriptionSave={sourceOnly ? edits.saveDescription : undefined}
       sidebarNote={sidebarNote}
       automationRuns={automationRuns}
+      renderConversation={renderConversation}
     />
   );
 }
@@ -151,7 +158,170 @@ function useConsoleFixture(
   }, [artifactIndex, fixture, taskRuns]);
 }
 
-function SplitRunPopupTabsContent({
+type PopupContentProps = SplitRunPopupTabsProps & {
+  consoleFixture: SplitRunFixture;
+  files?: FilesFile[];
+  historyErrorNote: ReactNode;
+};
+
+function SplitRunPopupTabsContent(props: SplitRunPopupTabsProps & { taskRuns: FactoriesFactoryStageRun[] }) {
+  const { fixture, organizationId, factoryId, orderId, sourceOnly = false, backlogCustomRunsStatus, taskRuns } = props;
+  const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
+  const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
+  const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
+  const contentProps: PopupContentProps = {
+    ...props,
+    sourceOnly,
+    consoleFixture,
+    files,
+    historyErrorNote: backlogHistoryErrorNote(backlogCustomRunsStatus),
+  };
+  if (!refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly })) {
+    return <RefinePopupContent {...contentProps} />;
+  }
+  return <RunPopupContent {...contentProps} />;
+}
+
+/** Refinement: one timeline with the task content and the chat, and the composer at the bottom. */
+function RefinePopupContent({
+  fixture,
+  edits,
+  popupData,
+  organizationId,
+  factoryId,
+  factoryKey,
+  orderId,
+  orderNumber,
+  canUpdate,
+  manualCustomAutomations,
+  footerActions,
+  resultFooter,
+  sidebarNote,
+  analysis,
+  sourceOnly,
+  creditVerdict,
+  header,
+  consoleFixture,
+  files,
+  historyErrorNote,
+}: PopupContentProps) {
+  const automationRuns = (
+    <BacklogCustomRunCards
+      fixture={consoleFixture}
+      organizationId={organizationId}
+      factoryId={factoryId}
+      factoryKey={factoryKey}
+      orderId={orderId}
+      orderNumber={orderNumber}
+      canUpdate={canUpdate}
+      footerActions={footerActions}
+      manualCustomAutomations={manualCustomAutomations}
+    />
+  );
+  const renderConversation: RenderConversation | undefined =
+    organizationId && factoryId && orderId
+      ? ({ leading, footer }) => (
+          <TaskChatPanel
+            key={orderId}
+            organizationId={organizationId}
+            factoryId={factoryId}
+            factoryKey={factoryKey}
+            workOrderId={orderId}
+            canUpdate={canUpdate}
+            creditVerdict={creditVerdict}
+            fill
+            leading={
+              <>
+                {leading}
+                <div className="px-5">{automationRuns}</div>
+              </>
+            }
+            footer={footer}
+          />
+        )
+      : undefined;
+  return (
+    <>
+      {header(null)}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {historyErrorNote}
+        <TaskRunsLoadError />
+        <SplitRunPopupOverview
+          fixture={fixture}
+          edits={edits}
+          popupData={popupData}
+          organizationId={organizationId}
+          factoryId={factoryId}
+          factoryKey={factoryKey}
+          orderId={orderId}
+          orderNumber={orderNumber}
+          files={files}
+          resultFooter={resultFooter}
+          sidebarNote={sidebarNote}
+          analysis={analysis}
+          sourceOnly={sourceOnly}
+          automationRuns={renderConversation ? undefined : automationRuns}
+          renderConversation={renderConversation}
+        />
+      </div>
+    </>
+  );
+}
+
+/** After refinement: a toggle switches between the task chat and the run summary. */
+function RunPopupContent({
+  organizationId,
+  factoryId,
+  factoryKey,
+  orderId,
+  canUpdate,
+  creditVerdict,
+  header,
+  historyErrorNote,
+  ...rest
+}: PopupContentProps) {
+  const [view, setView] = useState<TaskPopupView>("chat");
+  // After Backlog, only the task chat feature shows the chat.
+  const taskChat = useExperimentalFeature(organizationId);
+  const hasChat = Boolean(organizationId && factoryId && orderId) && taskChat.has(FEATURE_TASK_CHAT);
+  const showSummary = !hasChat || view === "summary";
+  return (
+    <>
+      {header(hasChat ? <TaskPopupViewToggle view={view} onChange={setView} /> : null)}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {historyErrorNote}
+        {hasChat ? (
+          <div className={showSummary ? "hidden" : "flex min-h-0 flex-1 flex-col"} data-testid="task-popup-chat-view">
+            <TaskChatSlot
+              organizationId={organizationId}
+              factoryId={factoryId}
+              factoryKey={factoryKey}
+              orderId={orderId}
+              canUpdate={canUpdate}
+              creditVerdict={creditVerdict}
+            />
+          </div>
+        ) : null}
+        <div
+          className={showSummary ? "min-h-0 flex-1 overflow-y-auto px-5 py-4" : "hidden"}
+          data-testid="task-popup-summary-view"
+        >
+          <TaskRunsLoadError />
+          <RunSummary
+            {...rest}
+            organizationId={organizationId}
+            factoryId={factoryId}
+            factoryKey={factoryKey}
+            orderId={orderId}
+            canUpdate={canUpdate}
+          />
+        </div>
+      </div>
+    </>
+  );
+}
+
+function RunSummary({
   fixture,
   edits,
   popupData,
@@ -163,118 +333,94 @@ function SplitRunPopupTabsContent({
   lineId,
   canUpdate,
   manualCustomAutomations,
-  backlogCustomRunsStatus,
   footerActions,
-  resultFooter,
-  sidebarNote,
-  analysis,
-  sourceOnly = false,
-  sessionLookupError,
   panelReview,
-  header,
-  taskRuns,
-}: SplitRunPopupTabsProps & { taskRuns: FactoriesFactoryStageRun[] }) {
-  const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
-  const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
-  const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
-  const showAutomations = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
-  const lookupErrorNote = sessionLookupErrorNote(sessionLookupError);
-  const historyErrorNote = backlogHistoryErrorNote(backlogCustomRunsStatus);
-  if (!showAutomations) {
-    return (
-      <>
-        {header(null)}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {lookupErrorNote}
-          {historyErrorNote}
-          <TaskRunsLoadError />
-          <SplitRunPopupOverview
-            fixture={fixture}
-            edits={edits}
-            popupData={popupData}
-            organizationId={organizationId}
-            factoryId={factoryId}
-            factoryKey={factoryKey}
-            orderId={orderId}
-            orderNumber={orderNumber}
-            files={files}
-            resultFooter={resultFooter}
-            sidebarNote={sidebarNote}
-            analysis={analysis}
-            sourceOnly={sourceOnly}
-            automationRuns={
-              <BacklogCustomRunCards
-                fixture={consoleFixture}
-                organizationId={organizationId}
-                factoryId={factoryId}
-                factoryKey={factoryKey}
-                orderId={orderId}
-                orderNumber={orderNumber}
-                canUpdate={canUpdate}
-                footerActions={footerActions}
-                manualCustomAutomations={manualCustomAutomations}
-              />
-            }
-          />
-        </div>
-      </>
-    );
-  }
-
+  consoleFixture,
+  files,
+}: Omit<PopupContentProps, "header" | "historyErrorNote">) {
   return (
-    <>
-      {header(null)}
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
-        {lookupErrorNote}
-        {historyErrorNote}
-        <TaskRunsLoadError />
-        <AutomationsConsoleVariant
-          fixture={consoleFixture}
-          organizationId={organizationId}
-          factoryId={factoryId}
-          orderId={orderId}
-          factoryKey={factoryKey}
-          orderNumber={orderNumber}
-          lineId={lineId}
-          taskDescription={edits.description}
-          canEditDescription={edits.canEditDescription}
-          descriptionBusy={edits.descriptionBusy}
-          onDescriptionSave={edits.saveDescription}
-          owner={edits.owner}
-          assigneeIds={edits.assigneeIds}
-          canEditOwner={edits.canEdit}
-          ownerBusy={edits.ownerBusy}
-          onOwnerSave={edits.saveOwner}
-          source={fixture.source}
-          files={files}
-          pullRequests={popupData.pullRequests}
-          artifacts={popupData.artifacts}
-          panelReview={panelReview}
-          canStopRun={Boolean(canUpdate && organizationId && factoryId && orderId)}
-          manualCustomAutomations={manualCustomAutomations}
-          actionBusy={footerActions.busy}
-          onStopRun={(run) => void footerActions.handleStopAutomation(run)}
-          onRerunStep={(phase) =>
-            void footerActions.handleStop("rerun-step", {
-              kind: "failed",
-              lineName: fixture.lineName,
-              stepIndex: phase.stepIndex,
-            })
-          }
-        />
-      </div>
-    </>
+    <AutomationsConsoleVariant
+      fixture={consoleFixture}
+      organizationId={organizationId}
+      factoryId={factoryId}
+      orderId={orderId}
+      factoryKey={factoryKey}
+      orderNumber={orderNumber}
+      lineId={lineId}
+      taskDescription={edits.description}
+      canEditDescription={edits.canEditDescription}
+      descriptionBusy={edits.descriptionBusy}
+      onDescriptionSave={edits.saveDescription}
+      owner={edits.owner}
+      assigneeIds={edits.assigneeIds}
+      canEditOwner={edits.canEdit}
+      ownerBusy={edits.ownerBusy}
+      onOwnerSave={edits.saveOwner}
+      source={fixture.source}
+      files={files}
+      pullRequests={popupData.pullRequests}
+      artifacts={popupData.artifacts}
+      panelReview={panelReview}
+      canStopRun={Boolean(canUpdate && organizationId && factoryId && orderId)}
+      manualCustomAutomations={manualCustomAutomations}
+      actionBusy={footerActions.busy}
+      onStopRun={(run) => void footerActions.handleStopAutomation(run)}
+      onRerunStep={(phase) =>
+        void footerActions.handleStop("rerun-step", {
+          kind: "failed",
+          lineName: fixture.lineName,
+          stepIndex: phase.stepIndex,
+        })
+      }
+    />
   );
 }
 
-function sessionLookupErrorNote(error?: string) {
-  if (!error) {
-    return null;
-  }
+function TaskChatSlot({
+  organizationId,
+  factoryId,
+  factoryKey,
+  orderId,
+  canUpdate,
+  creditVerdict,
+}: {
+  organizationId?: string;
+  factoryId?: string;
+  factoryKey?: string;
+  orderId?: string;
+  canUpdate: boolean;
+  creditVerdict?: ComposerCreditVerdict;
+}) {
+  if (!organizationId || !factoryId || !orderId) return null;
   return (
-    <p className="shrink-0 px-8 pt-4 text-[13px] text-destructive" role="alert">
-      {ANALYSIS_PLANNING_COPY.failedLoadRefinement}
-    </p>
+    <TaskChatPanel
+      key={orderId}
+      organizationId={organizationId}
+      factoryId={factoryId}
+      factoryKey={factoryKey}
+      workOrderId={orderId}
+      canUpdate={canUpdate}
+      creditVerdict={creditVerdict}
+      fill
+    />
+  );
+}
+
+type TaskPopupView = "chat" | "summary";
+
+/** After refinement the popup switches between the task chat and the run summary. */
+function TaskPopupViewToggle({ view, onChange }: { view: TaskPopupView; onChange: (view: TaskPopupView) => void }) {
+  return (
+    <Tabs value={view} onValueChange={(next) => onChange(next === "summary" ? "summary" : "chat")}>
+      <TabsList aria-label="Task view">
+        <TabsTrigger value="chat" data-testid="task-popup-view-chat">
+          Chat
+        </TabsTrigger>
+        <TabsTrigger value="summary" data-testid="task-popup-view-summary">
+          Summary
+        </TabsTrigger>
+      </TabsList>
+    </Tabs>
   );
 }
 
