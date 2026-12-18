@@ -106,23 +106,6 @@ func TestWorkspaceSetupEnterpriseDiscoveryKeepsAvailableRepositories(t *testing.
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func TestWorkspaceSetupEnterpriseLookupStopsAtAuthorizedMatch(t *testing.T) {
-	first := mocks.GitHubResponse(http.StatusOK, `[{"id":42,"full_name":"acme/api","default_branch":"main"}]`)
-	first.Header.Set("Link", `<https://api.acme.ghe.com/orgs/testhq/repos?page=2>; rel="next"`)
-	httpContext := &contexts.HTTPContext{Responses: []*http.Response{
-		first, mocks.GitHubResponse(http.StatusServiceUnavailable, `{"message":"Service unavailable"}`),
-	}}
-	setup := mocks.IntegrationContextForNewSetupFlow()
-	setup.CurrentProperties[github.PropertyHost] = "acme.ghe.com"
-	setup.CurrentProperties[github.PropertyOwnerType] = github.OwnerTypeOrganization
-	client, err := github.NewClient(setup, httpContext)
-	require.NoError(t, err)
-	repository, err := findEnterpriseRepository(t.Context(), client, "ACME/api")
-	require.NoError(t, err)
-	require.EqualValues(t, 42, repository.GetID())
-	require.Len(t, httpContext.Requests, 1)
-}
-
 func TestWorkspaceSetupEnterpriseRepositoryPageBoundsProviderCalls(t *testing.T) {
 	connection := models.Integration{ID: uuid.New()}
 	firstPage := func() *http.Response {
@@ -225,6 +208,8 @@ func TestWorkspaceSetupRejectsReplacedEnterpriseRepository(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setup := mocks.IntegrationContextForNewSetupFlow()
 			setup.CurrentProperties[github.PropertyHost] = "acme.ghe.com"
+			setup.CurrentProperties[github.PropertyOwner] = "acme"
+			setup.CurrentProperties[github.PropertyOwnerType] = github.OwnerTypeOrganization
 			client, err := github.NewClient(setup, &contexts.HTTPContext{Responses: []*http.Response{
 				mocks.GitHubResponse(http.StatusOK, tc.response),
 			}})

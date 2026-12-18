@@ -169,7 +169,7 @@ func (r *workspaceSetupRepository) checkBitbucketAccess(ctx context.Context, db 
 	}
 	repository, err := checkWorkspaceSetupBitbucketRepository(ctx, *installation, r.bitbucket.bitbucketAccount, source.Repository)
 	if err != nil {
-		return err
+		return bitbucketSetupAccessError(err)
 	}
 	if repository == nil {
 		return workspaceSetupRepositoryError(gorm.ErrRecordNotFound)
@@ -209,7 +209,7 @@ func (r *workspaceSetupRepository) checkEnterpriseAccess(ctx context.Context, db
 }
 
 func (r *workspaceSetupRepository) verifyEnterpriseRepository(ctx context.Context, client *github.Client) error {
-	repository, _, err := client.GetRepository(ctx, r.name)
+	repository, err := client.FindRepositoryInScope(ctx, r.name)
 	if err != nil {
 		switch github.StatusCode(err) {
 		case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
@@ -217,7 +217,10 @@ func (r *workspaceSetupRepository) verifyEnterpriseRepository(ctx context.Contex
 		}
 		return err
 	}
-	if r.enterpriseRepositoryID == 0 || repository.GetID() != r.enterpriseRepositoryID || !strings.EqualFold(repository.GetFullName(), r.name) {
+	if repository == nil {
+		return grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise connection no longer has access to the repository. Review the workspace setup again.")
+	}
+	if r.enterpriseRepositoryID == 0 || repository.GetID() != r.enterpriseRepositoryID {
 		return grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise repository changed. Review the workspace setup again.")
 	}
 	return nil

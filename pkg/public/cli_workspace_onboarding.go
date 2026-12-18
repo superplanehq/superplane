@@ -9,8 +9,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/me"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -181,12 +183,18 @@ func (s *Server) browserWorkspaceSetup(w http.ResponseWriter, r *http.Request) {
 		writeCLIError(w, cliError(http.StatusForbidden, "sign_in_required"))
 		return
 	}
+	browser, err := authentication.AccountSessionFromRequest(r, s.jwt)
+	if err != nil || browser.AccountID != account.ID.String() {
+		writeCLIError(w, cliError(http.StatusUnauthorized, "sign_in_required"))
+		return
+	}
 	var decision setupDecision
 	if r.Method == http.MethodPost && !readCLIJSON(w, r, &decision) {
 		return
 	}
 	id, _ := uuid.Parse(mux.Vars(r)["id"])
-	view, err := s.advanceWorkspaceSetup(r.Context(), account, id, r.Method, decision)
+	session := enterprise.SSOAccessSession{AccountID: account.ID, SSO: browser.SSO}
+	view, err := s.advanceWorkspaceSetup(r.Context(), account, session, id, r.Method, decision)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = cliError(http.StatusNotFound, "request_unavailable")
 	}
@@ -199,7 +207,6 @@ func (s *Server) browserWorkspaceSetup(w http.ResponseWriter, r *http.Request) {
 
 type browserSetupState struct {
 	account *models.Account
-	session *models.CLIDeviceSession
 	request *models.CLIWorkspaceOnboarding
 }
 
@@ -235,7 +242,7 @@ func lockBrowserSetup(tx *gorm.DB, account *models.Account, id uuid.UUID) (*brow
 	if req.Status == "cancelled" {
 		return nil, cliError(http.StatusConflict, "cancelled")
 	}
-	return &browserSetupState{account: current, session: session, request: req}, nil
+	return &browserSetupState{account: current, request: req}, nil
 }
 
 // providerCheckTimeout bounds repository provider calls, which run outside
@@ -254,7 +261,7 @@ type setupPlan struct {
 	checked        bool
 }
 
-func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Account, id uuid.UUID, method string, input setupDecision) (browserSetup, error) {
+func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Account, session enterprise.SSOAccessSession, id uuid.UUID, method string, input setupDecision) (browserSetup, error) {
 	var view browserSetup
 	db := database.DB(ctx)
 	var plan *setupPlan
@@ -268,7 +275,7 @@ func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Acco
 				return view, err
 			}
 		}
-		plan, err = s.planBrowserSetup(ctx, db, account, id, input)
+		plan, err = s.planBrowserSetup(ctx, db, account, session, id, input)
 		if err != nil {
 			return view, err
 		}
@@ -285,7 +292,7 @@ func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Acco
 		}
 		if input.Cancel {
 			req.Status = "cancelled"
-		} else if err := s.checkBrowserSetup(ctx, tx, state, input, plan, &view); err != nil {
+		} else if err := s.checkBrowserSetup(ctx, tx, session, state, input, plan, &view); err != nil {
 			return err
 		}
 		view.Onboarding = onboardingStatus(req)
@@ -339,7 +346,7 @@ func setupCheckContext(ctx context.Context, member *middleware.CLIMembership) co
 
 // planBrowserSetup reads the request in a short transaction, then calls the
 // repository provider with no locks held.
-func (s *Server) planBrowserSetup(ctx context.Context, db *gorm.DB, account *models.Account, id uuid.UUID, input setupDecision) (*setupPlan, error) {
+func (s *Server) planBrowserSetup(ctx context.Context, db *gorm.DB, account *models.Account, session enterprise.SSOAccessSession, id uuid.UUID, input setupDecision) (*setupPlan, error) {
 	plan := &setupPlan{}
 	var member *middleware.CLIMembership
 	var sel setupSelection
@@ -349,7 +356,7 @@ func (s *Server) planBrowserSetup(ctx context.Context, db *gorm.DB, account *mod
 			return err
 		}
 		req := state.request
-		m, err := middleware.ResolveCLIMembership(ctx, tx, state.account, state.session, req.OrganizationID.String(), s.sso)
+		m, err := middleware.ResolveAccountMembership(ctx, tx, session, req.OrganizationID.String(), s.sso)
 		if err != nil {
 			return cliMembershipError(err)
 		}
@@ -373,9 +380,9 @@ func (s *Server) planBrowserSetup(ctx context.Context, db *gorm.DB, account *mod
 	return plan, nil
 }
 
-func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, state *browserSetupState, input setupDecision, plan *setupPlan, view *browserSetup) error {
+func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, session enterprise.SSOAccessSession, state *browserSetupState, input setupDecision, plan *setupPlan, view *browserSetup) error {
 	req := state.request
-	member, err := middleware.ResolveCLIMembership(ctx, tx, state.account, state.session, req.OrganizationID.String(), s.sso)
+	member, err := middleware.ResolveAccountMembership(ctx, tx, session, req.OrganizationID.String(), s.sso)
 	if err != nil {
 		return cliMembershipError(err)
 	}

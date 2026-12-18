@@ -409,11 +409,12 @@ func requireCLICode(t *testing.T, rec *httptest.ResponseRecorder, status int, co
 
 type cliApprovalSSO struct {
 	enterprise.SSO
-	required bool
+	required      bool
+	requiredClaim string
 }
 
-func (policy *cliApprovalSSO) CheckOrganizationAccess(context.Context, *models.User, enterprise.SSOAccessSession) (*enterprise.SSORequired, error) {
-	if policy.required {
+func (policy *cliApprovalSSO) CheckOrganizationAccess(_ context.Context, _ *models.User, session enterprise.SSOAccessSession) (*enterprise.SSORequired, error) {
+	if policy.required || (policy.requiredClaim != "" && session.SSO != policy.requiredClaim) {
 		return &enterprise.SSORequired{StartURL: "/auth/sso/example/start"}, nil
 	}
 	return nil, nil
@@ -647,54 +648,81 @@ func pollSetup(server *Server, path, token string) *httptest.ResponseRecorder {
 	return cliAuthRequest(server, "GET", path, "", token, nil)
 }
 
-func TestCLIWorkspaceSetupKeepsBitbucketRepositoryAcrossHandoff(t *testing.T) {
+func TestCLIWorkspaceSetupOffersBitbucketReconnectAcrossHandoff(t *testing.T) {
 	r := support.Setup(t)
 	server, account, cookie := setupTestServer(r, t)
+	t.Setenv(config.EnvBitbucketForgeAppID, forgeTestAppID)
+	t.Setenv(config.EnvBitbucketForgeInstallURL, "https://bitbucket.example/install")
+	db := database.DB(t.Context())
+	identity := models.NewAccountLinkedAccount(account.ID, models.ProviderBitbucket, uuid.NewString(), "writer", "Writer", "")
+	require.NoError(t, models.SaveAccountLinkedAccount(db, identity))
+	now := time.Now()
+	require.NoError(t, db.Create(&models.BitbucketForgeInstallation{
+		InstallationID: uuid.NewString(), WorkspaceUUID: uuid.NewString(), WorkspaceSlug: "my_team",
+		SystemToken: []byte("expired"), TokenExpiresAt: now.Add(-time.Minute), LastDeliveryAt: now, InstalledAt: now,
+	}).Error)
+	bitbucketapp.SetSystemTokenSource(func(id string) (string, time.Time, error) {
+		return bitbucketapp.LoadSystemToken(t.Context(), db, r.Encryptor, id, time.Now())
+	})
+	t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
 	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
-	input := cliauth.Onboarding{OrganizationID: r.Organization.ID.String(), RepositoryHost: "bitbucket.org", Repository: "my_team/app"}
-	body, err := json.Marshal(input)
-	require.NoError(t, err)
-	rec := cliAuthRequest(server, "POST", cliauth.OnboardingPath, "", token, body)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var grant cliauth.Onboarding
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
+	for _, repository := range []string{"my_team/app", ""} {
+		input := cliauth.Onboarding{OrganizationID: r.Organization.ID.String(), RepositoryHost: "bitbucket.org", Repository: repository}
+		body, err := json.Marshal(input)
+		require.NoError(t, err)
+		rec := cliAuthRequest(server, "POST", cliauth.OnboardingPath, "", token, body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var grant cliauth.Onboarding
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
 
-	poll := cliauth.OnboardingPath + "/"
-	require.Equal(t, http.StatusOK, pollSetup(server, poll+grant.RequestID.String(), token).Code)
-	requireCLICode(t, cliAuthRequest(server, "GET", poll+grant.RequestID.URN(), "", token, nil), http.StatusTooManyRequests, cliauth.SlowDown)
+		poll := cliauth.OnboardingPath + "/"
+		require.Equal(t, http.StatusOK, pollSetup(server, poll+grant.RequestID.String(), token).Code)
+		requireCLICode(t, cliAuthRequest(server, "GET", poll+grant.RequestID.URN(), "", token, nil), http.StatusTooManyRequests, cliauth.SlowDown)
 
-	path := cliauth.OnboardingAPIPath + grant.RequestID.String()
-	rec = cliAuthRequest(server, "POST", path, cookie, "", []byte("{}"))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var setup browserSetup
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &setup))
-	require.True(t, setup.RepositoryAccessRequired)
-	require.Equal(t, input.RepositoryHost, setup.RepositoryHost)
-	require.Equal(t, input.Repository, setup.Repository)
+		path := cliauth.OnboardingAPIPath + grant.RequestID.String()
+		rec = cliAuthRequest(server, "POST", path, cookie, "", []byte("{}"))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var setup browserSetup
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &setup))
+		require.True(t, setup.RepositoryAccessRequired)
+		require.Equal(t, "pending", setup.Status)
+		require.Equal(t, input.RepositoryHost, setup.RepositoryHost)
+		require.Equal(t, input.Repository, setup.Repository)
+	}
 }
 
 func TestCLIWorkspaceSetupRechecksMembershipAndSSOAfterRedirect(t *testing.T) {
 	r := support.Setup(t)
 	server, account, cookie := setupTestServer(r, t)
-	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	now := time.Now()
+	connectionID := uuid.New()
+	ssoCookie := func(claim string) string {
+		token, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), now, time.Hour, map[string]string{authentication.SSOSessionClaim: claim})
+		require.NoError(t, err)
+		return token
+	}
+	policy := &cliApprovalSSO{requiredClaim: authentication.MergeSSOSession("", connectionID, now.Add(-time.Minute).Unix())}
+	server.sso = policy
+	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, ssoCookie(policy.requiredClaim)))
 	input, err := json.Marshal(cliauth.Onboarding{OrganizationID: r.Organization.ID.String()})
 	require.NoError(t, err)
 	rec := cliAuthRequest(server, http.MethodPost, cliauth.OnboardingPath, "", token, input)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var grant cliauth.Onboarding
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
-	resume := func() *httptest.ResponseRecorder {
-		return cliAuthRequest(server, http.MethodPost, cliauth.OnboardingAPIPath+grant.RequestID.String(), cookie, "", []byte("{}"))
+	resume := func(browserCookie string) *httptest.ResponseRecorder {
+		return cliAuthRequest(server, http.MethodPost, cliauth.OnboardingAPIPath+grant.RequestID.String(), browserCookie, "", []byte("{}"))
 	}
-	policy := &cliApprovalSSO{required: true}
-	server.sso = policy
-	requireCLICode(t, resume(), http.StatusUnauthorized, "sso_required")
-	policy.required = false
+	requireCLICode(t, resume(cookie), http.StatusUnauthorized, "sso_required")
+	policy.requiredClaim = authentication.MergeSSOSession("", connectionID, now.Unix())
+	freshBrowserCookie := ssoCookie(policy.requiredClaim)
+	resumed := resume(freshBrowserCookie)
+	require.Equal(t, http.StatusOK, resumed.Code, resumed.Body.String())
 	db := database.DB(t.Context())
 	member, err := models.FindActiveHumanUserByAccountAndOrganization(db, r.Organization.ID, account.ID)
 	require.NoError(t, err)
 	require.NoError(t, member.SoftDelete(db, time.Now(), ""))
-	requireCLICode(t, resume(), http.StatusNotFound, "organization_unavailable")
+	requireCLICode(t, resume(freshBrowserCookie), http.StatusNotFound, "organization_unavailable")
 	request, err := models.FindCLIWorkspaceOnboarding(db, grant.RequestID, account.ID)
 	require.NoError(t, err)
 	require.Equal(t, "pending", request.Status)
@@ -723,7 +751,7 @@ func TestCLIWorkspaceSetupRejectsStaleBrowserAccount(t *testing.T) {
 			// Simulate a change after browser authentication loaded the account.
 			current := *account
 			require.NoError(t, change.update(&current, db, time.Now()))
-			_, err = server.advanceWorkspaceSetup(t.Context(), account, id, http.MethodPost, setupDecision{})
+			_, err = server.advanceWorkspaceSetup(t.Context(), account, enterprise.SSOAccessSession{AccountID: account.ID}, id, http.MethodPost, setupDecision{})
 			var rejection *cliRequestError
 			require.ErrorAs(t, err, &rejection)
 			require.Equal(t, http.StatusUnauthorized, rejection.status)
@@ -806,11 +834,11 @@ func TestCLIWorkspaceSetupRechecksStateAfterSlowProvider(t *testing.T) {
 			changeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			if scenario.selection {
-				_, err := server.advanceWorkspaceSetup(changeCtx, account, id, http.MethodPost, setupDecision{RepositoryHost: "github.com"})
+				_, err := server.advanceWorkspaceSetup(changeCtx, account, enterprise.SSOAccessSession{AccountID: account.ID}, id, http.MethodPost, setupDecision{RepositoryHost: "github.com"})
 				require.NoError(t, err)
 				before.RepositoryHost = "github.com"
 			} else if scenario.cancel {
-				_, err := server.advanceWorkspaceSetup(changeCtx, account, id, http.MethodPost, setupDecision{Cancel: true})
+				_, err := server.advanceWorkspaceSetup(changeCtx, account, enterprise.SSOAccessSession{AccountID: account.ID}, id, http.MethodPost, setupDecision{Cancel: true})
 				require.NoError(t, err)
 				before.Status = "cancelled"
 			} else {

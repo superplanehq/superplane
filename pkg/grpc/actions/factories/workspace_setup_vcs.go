@@ -5,11 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
-	githubapi "github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/config"
@@ -87,7 +87,7 @@ func (c *workspaceSetupCaller) resolveEnterpriseRepository(ctx context.Context, 
 			lookupErr = errors.Join(lookupErr, err)
 			continue
 		}
-		repository, err := findEnterpriseRepository(ctx, client, name)
+		repository, err := client.FindRepositoryInScope(ctx, name)
 		if err != nil {
 			lookupErr = errors.Join(lookupErr, err)
 			continue
@@ -103,24 +103,6 @@ func (c *workspaceSetupCaller) resolveEnterpriseRepository(ctx context.Context, 
 		return nil, lookupErr
 	}
 	return nil, gorm.ErrRecordNotFound
-}
-
-func findEnterpriseRepository(ctx context.Context, client *github.Client, name string) (*githubapi.Repository, error) {
-	for page := 1; ; {
-		repositories, next, err := client.ListRepositoriesPage(ctx, page)
-		if err != nil {
-			return nil, err
-		}
-		for _, repository := range repositories {
-			if strings.EqualFold(name, repository.GetFullName()) {
-				return repository, nil
-			}
-		}
-		if next <= page {
-			return nil, nil
-		}
-		page = next
-	}
 }
 
 func (c *workspaceSetupCaller) enterpriseConnections(ctx context.Context, db *gorm.DB, deps IntakeDependencies, host string) ([]models.Integration, error) {
@@ -211,10 +193,12 @@ func (c *workspaceSetupCaller) listBitbucketRepositories(ctx context.Context, db
 		token, _, err := bitbucketapp.CurrentSystemToken(id)
 		if err != nil {
 			if cursor.Page != "" || cursor.Offset > 0 {
-				return nil, err
+				return nil, bitbucketSetupAccessError(err)
 			}
 			pages++
-			lookupErr = errors.Join(lookupErr, err)
+			if !bitbucketSetupNeedsReconnect(err) {
+				lookupErr = errors.Join(lookupErr, err)
+			}
 			continue
 		}
 		for {
@@ -222,9 +206,11 @@ func (c *workspaceSetupCaller) listBitbucketRepositories(ctx context.Context, db
 			names, next, err := directory.WritableRepositoryNamesPage(ctx, token, bitbucketWorkspaceRef(installation), account, cursor.Page)
 			if err != nil {
 				if cursor.Page != "" || cursor.Offset > 0 {
-					return nil, err
+					return nil, bitbucketSetupAccessError(err)
 				}
-				lookupErr = errors.Join(lookupErr, err)
+				if !bitbucketSetupNeedsReconnect(err) {
+					lookupErr = errors.Join(lookupErr, err)
+				}
 				break
 			}
 			readPage = true
@@ -274,6 +260,9 @@ func findWorkspaceSetupBitbucketRepository(ctx context.Context, db *gorm.DB, acc
 				return nil, err
 			}
 			repository, err := checkWorkspaceSetupBitbucketRepository(ctx, installation, account, name)
+			if bitbucketSetupNeedsReconnect(err) {
+				continue
+			}
 			if err != nil {
 				lookupErr = errors.Join(lookupErr, err)
 				continue
@@ -299,6 +288,18 @@ func checkWorkspaceSetupBitbucketRepository(ctx context.Context, installation mo
 		repository.InstallationID = installation.InstallationID
 	}
 	return repository, err
+}
+
+func bitbucketSetupNeedsReconnect(err error) bool {
+	var response *bitbucket.APIError
+	return errors.Is(err, bitbucketapp.ErrReconnect) || (errors.As(err, &response) && response.StatusCode == http.StatusUnauthorized)
+}
+
+func bitbucketSetupAccessError(err error) error {
+	if bitbucketSetupNeedsReconnect(err) {
+		return grpcerrors.FailedPrecondition(err, "Reconnect Bitbucket to check repository access.")
+	}
+	return err
 }
 
 func bitbucketWorkspaceRef(installation models.BitbucketForgeInstallation) string {
