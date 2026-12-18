@@ -95,9 +95,9 @@ func (*RunCursor) Execute(ctx core.ExecutionContext) error {
 	if err != nil {
 		return err
 	}
-	// The session token belongs to the run attached to the session. Child
-	// runs inherit read-only access without credentials for task tools.
-	if !ctx.RunnerPlanningDescendant {
+	// Only the run attached to the session receives its token. Other
+	// planning runs inherit read-only access.
+	if !ctx.RunnerPlanningReadOnly {
 		environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.Timeout)
 		if canUseTaskTools(ctx, environment) {
 			environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.Timeout, spec.IncludeVisualEvidence)
@@ -117,7 +117,7 @@ func (*RunCursor) Execute(ctx core.ExecutionContext) error {
 // Merge confidence supplies a separate, restricted runner environment.
 // Only ordinary tasks on the ephemeral runner can use the SDK shell.
 func canUseTaskTools(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable) bool {
-	return !ctx.RunnerPlanningDescendant && ctx.RunnerEnvironment == nil && !runner.HasPlanningSessionToken(environment)
+	return !ctx.RunnerPlanningReadOnly && ctx.RunnerEnvironment == nil && !runner.HasPlanningSessionToken(environment)
 }
 
 func (spec runSpec) buildTask(ctx core.ExecutionContext, resolved runner.ResolvedEnvironment, dispatch runner.MintedAgentDispatch) runner.CreateTaskParams {
@@ -127,8 +127,8 @@ func (spec runSpec) buildTask(ctx core.ExecutionContext, resolved runner.Resolve
 		taskTools = "yes"
 	}
 	promptEnvironment := "SUPERPLANE_CURSOR_TASK_TOOLS=" + taskTools + " "
-	if ctx.RunnerPlanningDescendant {
-		promptEnvironment += "SUPERPLANE_CURSOR_PLANNING_DESCENDANT=yes "
+	if ctx.RunnerPlanningReadOnly {
+		promptEnvironment += "SUPERPLANE_CURSOR_PLANNING_READ_ONLY=yes "
 	}
 	commands, files := runner.BuildAgentTask(runner.AgentTaskInput{
 		PrepareName: "Prepare Grok Build", PrepareScript: runner.NodePrepareScript("check-cursor-sdk", "Grok Build requires an approved runner image with the SDK", ""),
@@ -155,6 +155,7 @@ func (spec runSpec) buildTask(ctx core.ExecutionContext, resolved runner.Resolve
 	return runner.CreateTaskParams{
 		MachineType: spec.MachineType, Commands: commands, Files: files, Environment: environment,
 		ExecutionMode: runner.ExecutionModeHost, TimeoutSeconds: spec.Timeout, CursorSubscription: true,
+		IsolateRefinementEnv: ctx.RunnerPlanningReadOnly,
 	}
 }
 

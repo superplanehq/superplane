@@ -210,7 +210,7 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
       cwd: checkout, stdio: ["ignore", "pipe", "pipe", "ipc"],
       env: {...process.env, SUPERPLANE_TASK_DIR: task, SUPERPLANE_RESULT_FILE: resultFile,
         SUPERPLANE_CURSOR_TASK_TOOLS: ["task", "planning", "planning-descendant"].includes(scenario) ? "yes" : "no",
-        SUPERPLANE_CURSOR_PLANNING_DESCENDANT: scenario === "planning-descendant" ? "yes" : "no",
+        SUPERPLANE_CURSOR_PLANNING_READ_ONLY: scenario === "planning-descendant" ? "yes" : "no",
         SUPERPLANE_VISUAL_EVIDENCE: scenario === "task" ? "yes" : "",
         SUPERPLANE_REVIEW_REQUEST_THRESHOLD: "caution", GITHUB_TOKEN: "fixture-git", BITBUCKET_TOKEN: "fixture-bb",
         BASE: "main", DRAFT_PULL_REQUESTS: "true", UNRELATED_SECRET: "unused",

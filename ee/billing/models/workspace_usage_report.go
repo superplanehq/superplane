@@ -265,10 +265,11 @@ type workOrderRunUsageScanRow struct {
 	MachineTypes         string
 }
 
-// Older Cursor ledger rows lack a funding member. Their runner compute
-// still has a matching model event, even in a compute-only report.
+// An older Cursor ledger row can lack a funding member. Compute usage can
+// be identified by the saved component or by a matching model event.
 const cursorUsageJoin = `LEFT JOIN LATERAL (
-   SELECT workspace_usage_events.provider = '` + coremodels.UsageProviderCursor + `' OR (
+   SELECT workspace_usage_events.provider = '` + coremodels.UsageProviderCursor + `'
+     OR workspace_usage_events.unattributed_cursor_compute OR (
        workspace_usage_events.usage_kind = '` + coremodels.UsageKindCompute + `'
        AND workspace_usage_events.funding_member_id IS NULL
        AND EXISTS (

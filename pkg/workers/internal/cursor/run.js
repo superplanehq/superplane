@@ -225,7 +225,7 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
     }
     process.env.CURSOR_BACKEND_URL = url;
     const planning = process.env.SUPERPLANE_PLANNING_SESSION_KIND === "work_order_analysis";
-    const readOnly = planning || process.env.SUPERPLANE_CURSOR_PLANNING_DESCENDANT === "yes";
+    const readOnly = planning || process.env.SUPERPLANE_CURSOR_PLANNING_READ_ONLY === "yes";
     const taskTools = !readOnly && process.env.SUPERPLANE_CURSOR_TASK_TOOLS === "yes";
     if (taskTools && process.env.SUPERPLANE_VISUAL_EVIDENCE === "yes") {
       const evidence = path.join(taskDir, "evidence");

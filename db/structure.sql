@@ -53,6 +53,30 @@ $_$;
 
 
 --
+-- Name: is_cursor_usage_execution(uuid, uuid, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.is_cursor_usage_execution(run_id uuid, execution_id uuid, node_id text) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $_$
+    SELECT COALESCE((
+        SELECT CASE
+            WHEN NULLIF(btrim(execution.metadata->>'frozenComponent'), '') IS NOT NULL
+                THEN btrim(execution.metadata->>'frozenComponent') = 'runnerCursor'
+            ELSE version.nodes @> jsonb_build_array(jsonb_build_object(
+                'id', $3, 'type', 'component', 'ref', jsonb_build_object('component', jsonb_build_object('name', 'runnerCursor'))
+            ))
+        END
+        FROM public.workflow_runs AS run
+        JOIN public.workflow_versions AS version ON version.id = run.version_id AND version.workflow_id = run.workflow_id
+        LEFT JOIN public.workflow_node_executions AS execution
+          ON execution.id = $2 AND execution.run_id = run.id AND execution.node_id = $3
+        WHERE run.id = $1
+    ), false);
+$_$;
+
+
+--
 -- Name: keep_cursor_execution_funding_member(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -100,6 +124,10 @@ BEGIN
     FROM public.workflow_node_executions AS execution
     WHERE execution.id = NEW.node_execution_id
       AND execution.run_id = NEW.canvas_run_id;
+
+    IF NEW.usage_kind = 'compute' AND NEW.funding_member_id IS NULL THEN
+        NEW.unattributed_cursor_compute := public.is_cursor_usage_execution(NEW.canvas_run_id, NEW.node_execution_id, NEW.node_id);
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -2929,6 +2957,7 @@ CREATE TABLE public.workspace_usage_events (
     machine_type text DEFAULT ''::text NOT NULL,
     fleet_id text DEFAULT ''::text NOT NULL,
     funding_member_id uuid,
+    unattributed_cursor_compute boolean DEFAULT false NOT NULL,
     CONSTRAINT workspace_usage_events_compute_shape CHECK (((usage_kind <> 'compute'::text) OR ((machine_type <> ''::text) AND (duration_seconds >= 0)))),
     CONSTRAINT workspace_usage_events_usage_kind_known CHECK ((usage_kind = ANY (ARRAY['model'::text, 'compute'::text])))
 );
@@ -8080,7 +8109,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261218072443	f
+20261218080950	f
 \.
 
 
@@ -8116,7 +8145,7 @@ SET row_security = off;
 --
 
 COPY public.data_migrations (version, dirty) FROM stdin;
-20261218072443	f
+20261218080951	f
 \.
 
 

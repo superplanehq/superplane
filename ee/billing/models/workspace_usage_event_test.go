@@ -1286,6 +1286,68 @@ func TestLegacyCursorUsageRecoversFundingFromTheMatchingLease(t *testing.T) {
 	require.Equal(t, &owner.ID, member(insertUsage(node)))
 }
 
+func TestHistoricalCursorComputeWithoutFundingEvidenceStaysUnattributed(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, line := setupFactoryLine(t, r)
+	appID := line.Steps[0].AppID
+	owner := support.CreateUser(t, r, r.Organization.ID)
+	order, err := factory.CreateWorkOrder(db, "Historical compute", "", &r.User, []uuid.UUID{owner.ID}, nil)
+	require.NoError(t, err)
+	execution := dispatchExistingOrder(t, db, line, order)
+	runID := requireExecutionRunID(t, execution)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, appID)
+	require.NoError(t, err)
+	const nodeID = "agent"
+	live.Nodes = append(live.Nodes, models.Node{
+		ID: nodeID, Type: models.NodeTypeComponent,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.CursorRunnerComponent}},
+	})
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		version, err := models.CreateCommitVersionWithSpecInTransaction(tx, appID, r.User, "Add Grok Build", live.Nodes, live.Edges)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&models.CanvasRun{}).Where("id = ?", runID).UpdateColumn("version_id", version.ID).Error
+	}))
+	nodeExecutionID := uuid.New()
+	require.NoError(t, models.RecordComputeUsage(db, models.ComputeUsageEventInput{
+		OrganizationID: r.Organization.ID, CanvasRunID: runID, NodeExecutionID: nodeExecutionID, NodeID: nodeID,
+		MachineType: "e1-large-amd64", FleetID: "e1-large-amd64", DurationSeconds: 90,
+	}))
+	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
+	filter := billingmodels.UsageReportFilter{OrganizationID: r.Organization.ID, FactoryID: &factory.ID}
+	assertUnattributed := func() {
+		t.Helper()
+		rows, total, err := billingmodels.ListWorkOrderRunUsage(db, filter, 1, 0)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), total)
+		require.Len(t, rows, 1)
+		require.Nil(t, rows[0].UserID)
+		require.Equal(t, int64(90), rows[0].DurationSeconds)
+	}
+	assertUnattributed()
+
+	// Simulate compute recorded before the database captured the component.
+	require.NoError(t, db.Model(&models.WorkspaceUsageEvent{}).Where("node_execution_id = ?", nodeExecutionID).
+		UpdateColumn("unattributed_cursor_compute", false).Error)
+	backfill, err := os.ReadFile("../../../db/data_migrations/20261218080951_backfill-cursor-compute-attribution.up.sql")
+	require.NoError(t, err)
+	require.NoError(t, db.Exec(string(backfill)).Error)
+	run, err := models.FindUnscopedCanvasRun(db, runID)
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := run.DeleteChain(tx)
+		return err
+	}))
+	assertUnattributed()
+	filter.TaskOwnerID = &r.User
+	rows, total, err := billingmodels.ListWorkOrderRunUsage(db, filter, 1, 0)
+	require.NoError(t, err)
+	require.Zero(t, total)
+	require.Empty(t, rows)
+}
+
 func TestHistoricalCursorUsageKeepsModelAndComputeTogetherWithoutAnOwner(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

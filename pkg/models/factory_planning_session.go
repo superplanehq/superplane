@@ -229,22 +229,23 @@ func FindPlanningSessionByRun(tx *gorm.DB, canvasRunID uuid.UUID) (*FactoryPlann
 	return &session, nil
 }
 
-// IsAnalysisSessionDescendant checks all ancestors, including ended sessions.
-func IsAnalysisSessionDescendant(tx *gorm.DB, orgID, factoryID, runID uuid.UUID) (bool, error) {
+// IsAnalysisSessionRun checks the run and its ancestors for current or earlier planning sessions.
+func IsAnalysisSessionRun(tx *gorm.DB, orgID, runID uuid.UUID) (bool, error) {
 	var found bool
 	err := tx.Raw(`
-WITH RECURSIVE ancestors AS (
- SELECT parent_run_id AS id FROM workflow_runs WHERE id = ? AND parent_run_id IS NOT NULL
+WITH RECURSIVE ancestry AS (
+ SELECT id, parent_run_id FROM workflow_runs WHERE id = ?
  UNION
- SELECT r.parent_run_id FROM workflow_runs r JOIN ancestors a ON r.id = a.id WHERE r.parent_run_id IS NOT NULL
+ SELECT r.id, r.parent_run_id FROM workflow_runs r JOIN ancestry a ON r.id = a.parent_run_id
 )
 SELECT EXISTS (
- SELECT 1 FROM factory_planning_sessions s JOIN ancestors a ON a.id = s.canvas_run_id
- WHERE s.organization_id = ? AND s.factory_id = ? AND s.kind = ?
+ SELECT 1 FROM factory_planning_sessions s JOIN ancestry a ON a.id = s.canvas_run_id
+ WHERE s.organization_id = ? AND s.kind = ?
  UNION ALL
- SELECT 1 FROM factory_work_order_refinement_runs r JOIN ancestors a ON a.id = r.run_id
- WHERE r.planning_session
-)`, runID, orgID, factoryID, PlanningSessionKindWorkOrderAnalysis).Row().Scan(&found)
+ SELECT 1 FROM factory_work_order_refinement_runs r JOIN ancestry a ON a.id = r.run_id
+ JOIN factory_work_orders o ON o.id = r.work_order_id
+ WHERE o.organization_id = ? AND r.planning_session
+)`, runID, orgID, PlanningSessionKindWorkOrderAnalysis, orgID).Row().Scan(&found)
 	return found, err
 }
 

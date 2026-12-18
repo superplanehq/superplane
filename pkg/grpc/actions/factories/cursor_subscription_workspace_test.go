@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
@@ -471,6 +472,25 @@ func TestCursorPlanningDescendantsKeepRestrictedRunnerPermissions(t *testing.T) 
 		return run
 	}
 	root := newRun(nil)
+	integration, err := models.CreateIntegration(uuid.New(), orgID, models.ProviderGitHub, "test-github", nil)
+	require.NoError(t, err)
+	integration.State = models.IntegrationStateReady
+	setup := datatypes.NewJSONType(models.SetupState{})
+	integration.SetupState = &setup
+	integration.Properties = datatypes.JSONSlice[core.IntegrationPropertyDefinition]{
+		{Name: githubcommon.PropertyAuthMethod, Value: githubcommon.AuthMethodPAT},
+	}
+	require.NoError(t, db.Save(integration).Error)
+	require.NoError(t, contexts.NewIntegrationSecretStorage(db, r.Encryptor, integration).Create(core.IntegrationSecretDefinition{
+		Name: githubcommon.SecretPAT, Value: "fixture-github-token",
+	}))
+	resolveGitHubSecrets := func(runID uuid.UUID) (core.IntegrationSecrets, error) {
+		return contexts.NewSecretsContext(db, r.Registry, orgID, r.Encryptor).WithRun(runID).GetIntegrationSecrets(integration.InstallationName)
+	}
+	secrets, err := resolveGitHubSecrets(root.ID)
+	require.NoError(t, err)
+	require.Contains(t, secrets.Values, "GITHUB_TOKEN")
+
 	session, err := factory.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{CanvasID: app.ID, CanvasRunID: root.ID, WorkOrderID: order.ID})
 	require.NoError(t, err)
 	child := newRun(root)
@@ -499,18 +519,23 @@ func TestCursorPlanningDescendantsKeepRestrictedRunnerPermissions(t *testing.T) 
 		}))
 		var payload runnerapi.TaskPayload
 		require.NoError(t, json.Unmarshal(captured.Payload, &payload))
+		require.True(t, payload.IsolateRefinementEnv)
 		require.Empty(t, payload.Authorization)
 		require.True(t, slices.ContainsFunc(payload.Commands, func(command runnermodels.CommandSpec) bool {
 			return strings.Contains(command.Command, "SUPERPLANE_CURSOR_TASK_TOOLS=no") &&
-				strings.Contains(command.Command, "SUPERPLANE_CURSOR_PLANNING_DESCENDANT=yes")
+				strings.Contains(command.Command, "SUPERPLANE_CURSOR_PLANNING_READ_ONLY=yes")
 		}))
 	}
 	t.Run("child of attached planning run", func(t *testing.T) {
+		_, err := resolveGitHubSecrets(child.ID)
+		require.ErrorContains(t, err, "requires a GitHub App connection")
 		assertRestricted(t, child)
 	})
 	require.NoError(t, session.DetachAgentRun(db))
 	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
 	t.Run("grandchild after planning run detaches", func(t *testing.T) {
+		_, err := resolveGitHubSecrets(grandchild.ID)
+		require.ErrorContains(t, err, "requires a GitHub App connection")
 		assertRestricted(t, grandchild)
 	})
 }

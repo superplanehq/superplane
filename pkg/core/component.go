@@ -63,8 +63,8 @@ type ExecutionContext struct {
 	// RunnerEnvironment is prepared by the trusted owner, never decoded from component configuration.
 	RunnerEnvironment       map[string]string
 	RunnerEnvironmentRemove []string
-	// RunnerPlanningDescendant is set by the worker from persisted run ancestry.
-	RunnerPlanningDescendant bool
+	// RunnerPlanningReadOnly marks a planning run without its own session token.
+	RunnerPlanningReadOnly bool
 }
 
 // CodexSubscriptionLease is one run using a factory ChatGPT connection.
