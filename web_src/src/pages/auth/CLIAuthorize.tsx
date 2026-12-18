@@ -172,6 +172,10 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
             disabled={isPending}
           />
         </div>
+        <p id="cli-approval-permissions" className="text-sm text-muted-foreground">
+          The CLI can use this account’s current and future organization memberships while the session is valid.
+          Organization permissions and SSO apply to each request.
+        </p>
 
         {error && (
           <p role="alert" className="text-sm text-destructive">
@@ -189,7 +193,12 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           >
             Deny sign-in
           </Button>
-          <Button type="submit" className="h-11 flex-1 px-2" disabled={!canApprove}>
+          <Button
+            type="submit"
+            className="h-11 flex-1 px-2"
+            aria-describedby="cli-approval-permissions"
+            disabled={!canApprove}
+          >
             Approve sign-in
           </Button>
         </div>

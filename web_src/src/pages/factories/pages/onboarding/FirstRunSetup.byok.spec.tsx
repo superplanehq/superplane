@@ -22,15 +22,18 @@ vi.mock("@/pages/home/useInstallFactory", () => ({
 }));
 
 let connectionResponse: FactoriesFactoryCodexConnection | undefined;
+let modelSourceRequests: number;
 
 beforeEach(() => {
   connectionResponse = undefined;
+  modelSourceRequests = 0;
   installFactory.mockClear();
   client.setConfig({
     baseUrl: "http://localhost",
     fetch: async (request) => {
-      if (request instanceof Request && request.url.endsWith("/workspace-setups/model-sources") && connectionResponse) {
-        return Response.json({ showConnectAgent: true, ready: [{ id: "subscription" }] });
+      if (request instanceof Request && request.url.endsWith("/workspace-setups/model-sources")) {
+        modelSourceRequests++;
+        if (connectionResponse) return Response.json({ showConnectAgent: true, ready: [{ id: "subscription" }] });
       }
       if (
         request instanceof Request &&
@@ -45,6 +48,33 @@ beforeEach(() => {
   });
   Element.prototype.scrollIntoView ??= vi.fn();
   localStorage.clear();
+});
+
+it("verifies model access once when completing setup automatically with hosted models", async () => {
+  const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
+    organizationWorkspaceUsage: HOSTED_DEFAULT_USAGE_REPORT,
+  });
+  fixture.organizationBilling = { billingEnabled: false };
+  fixture.workspaceModelSources = { showConnectAgent: false, ready: [{ id: "hosted" }] };
+  render(
+    <FactoriesHarness
+      mode="app"
+      billingEnabled={false}
+      pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=issues`}
+      factoriesFixture={fixture}
+      orgIntegrations={CONNECTED_SETUP_INTEGRATIONS}
+      pageOverrides={{ onboarding: OnboardingPage }}
+    />,
+  );
+  const continueButton = await screen.findByTestId("first-run-analyze-tickets");
+  await waitFor(() => expect(modelSourceRequests).toBeGreaterThan(0));
+  const initialRequests = modelSourceRequests;
+  await userEvent.click(continueButton);
+  await waitFor(async () => {
+    const saved = await factoriesDescribeFactory({ path: { id: PRIMARY_FACTORY_ID } });
+    expect(saved.data?.factory?.onboarding?.completedAt).toBeTruthy();
+  });
+  expect(modelSourceRequests - initialRequests).toBe(1);
 });
 
 it("finishes with a provider key and model without a hosted default or BYOK flag", async () => {

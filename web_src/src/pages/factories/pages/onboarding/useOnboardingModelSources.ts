@@ -58,7 +58,7 @@ export function useOnboardingModelSources(organizationId: string) {
       showConnectAgent: query.data?.showConnectAgent === true,
       ready: query.isSuccess,
       error: query.error,
-      verify: async () => (await verify()).showConnectAgent === true,
+      verify,
     },
   };
 }

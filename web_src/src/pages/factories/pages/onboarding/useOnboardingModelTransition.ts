@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { FactoriesWorkspaceModelSources } from "@/api-client";
 import { allowsStartingCredits, isStartingCreditScreen } from "./firstRunScreens";
 import { showErrorToast } from "@/lib/toast";
 import { useOnboardingCardStep, type OnboardingCardStep } from "./useOnboardingCardStep";
@@ -19,21 +20,25 @@ export function useOnboardingModelTransition(
   // plan is active and the step is no longer required.
   const [cardStepShown, setCardStepShown] = useState(false);
   const hasStartingCreditStep = initialWorkspace && allowsStartingCredits(cardStep);
-  const openCreditsOrFinish = useCallback(async () => {
-    if (hasStartingCreditStep) {
-      navigation.goToScreen("credits");
-      return;
-    }
-    await model.finish();
-  }, [hasStartingCreditStep, model, navigation]);
+  const openCreditsOrFinish = useCallback(
+    async (verifiedSources?: FactoriesWorkspaceModelSources) => {
+      if (hasStartingCreditStep) {
+        navigation.goToScreen("credits");
+        return;
+      }
+      await model.finish(undefined, verifiedSources);
+    },
+    [hasStartingCreditStep, model, navigation],
+  );
   const openAgentOrContinue = useCallback(async () => {
     if (!cardStep.ready) return;
     try {
-      if (await access.verify()) {
+      const sources = await access.verify();
+      if (sources.showConnectAgent) {
         navigation.goToScreen("agent");
         return;
       }
-      await openCreditsOrFinish();
+      await openCreditsOrFinish(sources);
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "SuperPlane could not verify model access. Try again.");
     }

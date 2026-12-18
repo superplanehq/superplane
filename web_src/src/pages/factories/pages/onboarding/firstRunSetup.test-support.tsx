@@ -27,7 +27,7 @@ export function pageModel(overrides: Partial<OnboardingPageModel> = {}): Onboard
       showConnectAgent: Boolean(overrides.agentProviders?.length),
       ready: true,
       error: null,
-      verify: async () => Boolean(overrides.agentProviders?.length),
+      verify: async () => ({ showConnectAgent: Boolean(overrides.agentProviders?.length) }),
     },
     agentProviders: [],
     subscription: { codex: undefined, claude: undefined },

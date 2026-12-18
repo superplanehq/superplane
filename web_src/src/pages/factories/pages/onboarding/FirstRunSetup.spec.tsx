@@ -138,7 +138,7 @@ function pageModel(overrides: Partial<OnboardingPageModel> = {}): OnboardingPage
     setup: result.current,
     hostedAgentReady: true,
     hostedModelsAvailable: true,
-    modelAccess: { showConnectAgent: false, ready: true, error: null, verify: async () => false },
+    modelAccess: { showConnectAgent: false, ready: true, error: null, verify: async () => ({}) },
     agentProviders: [],
     subscription: { codex: undefined, claude: undefined },
     agentCredentialChoice: null,

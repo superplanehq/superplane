@@ -40,30 +40,9 @@ export function CLIBitbucketAccess({
   onContinue: () => void;
 }) {
   const [error, setError] = useState("");
-  // An installation attempt forces polling until a new workspace appears, the
-  // five-minute window ends, or the user closes the popup.
   const [attempt, setAttempt] = useState<{ knownSlugs: string[] } | null>(null);
   const popupRef = useRef<Window | null>(null);
   const bitbucket = useBitbucketOnboarding(organizationId, { attemptActive: attempt !== null });
-  const slugs = installedSlugs(bitbucket.data).join(",");
-  const refetchOnboarding = bitbucket.refetch;
-  useEffect(() => {
-    if (attempt && slugs.split(",").some((slug) => slug && !attempt.knownSlugs.includes(slug))) setAttempt(null);
-  }, [attempt, slugs]);
-  useEffect(() => {
-    if (!attempt) return;
-    const timeout = setTimeout(() => setAttempt(null), bitbucketInstallationAttemptMs);
-    const watch = setInterval(() => {
-      if (!popupRef.current?.closed) return;
-      popupRef.current = null;
-      setAttempt(null);
-      void refetchOnboarding();
-    }, 1_000);
-    return () => {
-      clearTimeout(timeout);
-      clearInterval(watch);
-    };
-  }, [attempt, refetchOnboarding]);
   const { data: organization } = useOrganization(organizationId);
   const { connected, available, canContinue, autoContinue } = bitbucketRepositoryAccess(
     bitbucket.data,
@@ -71,6 +50,28 @@ export function CLIBitbucketAccess({
     accessRequired,
     manageAccess,
   );
+  const slugs = installedSlugs(bitbucket.data).join(",");
+  const refetchOnboarding = bitbucket.refetch;
+  useEffect(() => {
+    if (!attempt) return;
+    const newWorkspace = slugs.split(",").some((slug) => slug && !attempt.knownSlugs.includes(slug));
+    if (available || (!repository && newWorkspace)) setAttempt(null);
+  }, [attempt, available, repository, slugs]);
+  useEffect(() => {
+    if (!attempt) return;
+    const timeout = setTimeout(() => setAttempt(null), bitbucketInstallationAttemptMs);
+    const watch = setInterval(() => {
+      if (!popupRef.current?.closed) return;
+      popupRef.current = null;
+      clearInterval(watch);
+      // The repository catalog can update after the installation window closes.
+      void refetchOnboarding();
+    }, 1_000);
+    return () => {
+      clearTimeout(timeout);
+      clearInterval(watch);
+    };
+  }, [attempt, refetchOnboarding]);
   const submittedRepository = useRef("");
   useEffect(() => {
     if (busy || bitbucket.isError) return;
