@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 
-from model import record
+from .model import record
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 PRIVATE = re.compile(r"(^|/)(\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|credentials.*|.*\.(?:pem|key|p12))$", re.I)
@@ -53,8 +53,8 @@ class Context:
         self.previous = self.commit(previous) if previous else self.base
         if previous and self.previous != self.head:
             ancestor = self.git("merge-base", self.previous, self.head).strip()
-            if ancestor == self.head:
-                raise ValueError("Stale revision. Refusing to move review state backward.")
+            if ancestor != self.previous:
+                raise ValueError("Stale or divergent revision. Use fresh state after rewriting history.")
         self.changed = {}
         self.paths = set()
         self.deleted = set()

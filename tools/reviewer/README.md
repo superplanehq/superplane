@@ -15,9 +15,9 @@ for the built-in adapter. Only send code that the provider may process.
 ```sh
 umask 077
 run=$(mktemp -d)
-mkdir "$run/app"
-cp tools/reviewer/context.py tools/reviewer/model.py tools/reviewer/review.py "$run/app/"
-python3 -I -m zipapp "$run/app" -m review:main -o "$run/review.pyz"
+mkdir -p "$run/app/reviewer"
+cp tools/reviewer/{__init__,context,model,review}.py "$run/app/reviewer/"
+python3 -I -m zipapp "$run/app" -m reviewer.review:main -o "$run/review.pyz"
 printf '%s\n' '{"intent":"Preserve the destination after login."}' > "$run/input.json"
 python3 -I "$run/review.pyz" --repo /path/to/repo --base origin/main --head HEAD \
   --input "$run/input.json" --state "$run/state.json" --scope 'owner/repo#123' \
@@ -42,7 +42,7 @@ cost when available. Keep all artifacts private.
   inspect the delta from the saved head. A repeat at the same head returns
   `[]`. Use `--dismiss ROOT` with a root from `issues` in the state file.
   Start fresh when you change the review policy or target branch.
-  A different merge base requires a new state file.
+  Use new state after a history rewrite or a change to the merge base.
 
 The reviewer checks proposed defects against source excerpts, changed
 lines and prior findings. It skips private paths, binary files, deleted
@@ -69,8 +69,9 @@ or to the saved head for an incremental review.
 The CLI checks both IDs before it sends the graph to either review stage.
 The caller must verify artifact provenance and filter sensitive paths.
 
-A Factory runner can call `review.run(argv, executor=execute)` with the
-trusted tool directory on the Python import path. The callable receives
+Start the runner with Python isolated mode (`-I`). Add only the trusted
+package parent to its import path. Use `from reviewer import review` and
+call `review.run(argv, executor=execute)`. The callable receives
 a `model.Task` with instructions, JSON evidence, output schema, output
 token limit and effort. Return a `model.Completion` with structured data,
 model name and token counts. Keep tools disabled. The runner owns provider

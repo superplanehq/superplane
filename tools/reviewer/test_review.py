@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from review import run
-from model import Client, OpenAI
+from tools.reviewer.review import run
+from tools.reviewer.model import Client, OpenAI
 
 
 class ReviewTest(unittest.TestCase):
@@ -108,6 +108,25 @@ class ReviewTest(unittest.TestCase):
             self.review(self.bad, [], [])
         self.assertEqual(json.loads(self.state.read_text())["head"], newer)
 
+    def test_abandoned_branch_cannot_overwrite_the_saved_head(self):
+        self.git("checkout", "-q", "--detach", self.base)
+        replacement = self.commit("check()\nreturn false\n")
+        self.review(replacement, [], [])
+        saved = self.state.read_bytes()
+        with self.assertRaisesRegex(ValueError, "revision"):
+            self.review(self.bad, [], [])
+        self.assertEqual(self.state.read_bytes(), saved)
+
+    def test_runner_imports_only_its_own_review_modules(self):
+        import sys
+
+        (self.repo / "reviewer").mkdir()
+        for name in ("model", "context", "reviewer/model", "reviewer/context"):
+            (self.repo / (name + ".py")).write_text("raise AssertionError('loaded PR code')")
+        package = Path(__file__).resolve().parents[1]
+        script = f"import sys; sys.path.extend([{str(self.repo)!r}, {str(package)!r}]); import reviewer.review"
+        subprocess.run([sys.executable, "-I", "-B", "-c", script], cwd=self.repo, check=True)
+
     def test_unrelated_edits_cannot_reopen_a_dismissal(self):
         self.review(self.bad, [self.candidate], [self.verdict])
         changed = self.commit("skip()\nreturn false\n")
@@ -152,7 +171,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual([item["priority"] for item in findings], ["P0", "P3"])
 
     def test_runner_can_supply_structured_results_without_an_api_key(self):
-        from model import Completion
+        from tools.reviewer.model import Completion
 
         def execute(task):
             result = {"candidates": [self.candidate], "verdicts": [self.verdict]}
@@ -163,7 +182,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual([item["title"] for item in findings], [self.candidate["title"]])
 
     def test_graph_must_match_the_reviewed_delta_before_either_stage(self):
-        from model import Completion
+        from tools.reviewer.model import Completion
 
         data = self.repo / "input.json"
         graph = dict(base=self.base, head=self.base, text="gate.py calls check")
@@ -186,7 +205,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(seen, [graph["text"], graph["text"]])
 
     def test_invalid_executor_output_cannot_advance_state(self):
-        from model import Completion
+        from tools.reviewer.model import Completion
 
         def execute(task):
             return Completion({"candidates": [dict(self.candidate, priority="P7")]}, "fake", 15, 5)

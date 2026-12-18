@@ -10,8 +10,8 @@ import sys
 import tempfile
 import time
 
-from context import Context
-from model import Client, DEFAULT_MODEL, PRIORITIES, record, redact
+from .context import Context
+from .model import Client, DEFAULT_MODEL, PRIORITIES, record, redact
 
 
 def batches(patches):
