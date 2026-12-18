@@ -1909,6 +1909,12 @@ function buildRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
     ...organizationSecretsRoutes(),
     ...factoryLinesRoutes(fixture),
     ...workOrderRoutes(fixture),
+    {
+      pattern: re("/api/v1/workspace-setups/model-sources"),
+      resolve: () => ({
+        json: fixture.workspaceModelSources ?? { ready: [{ id: "hosted" }], showConnectAgent: false },
+      }),
+    },
     organizationWorkspaceUsageRoute(fixture),
     organizationSpendingReportRoute(fixture),
     organizationCreditGrantsRoute(fixture),

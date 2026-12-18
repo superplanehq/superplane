@@ -163,8 +163,8 @@ function FirstRunVcsChoices({
   if (screen === "ghe-host") {
     const phase = githubEnterpriseHostPhase({
       integrationId: flow.githubEnterpriseIntegrationId,
-      ready: flow.githubEnterpriseReady,
-      currentStepName: flow.githubEnterpriseCurrentStepName,
+      ready: flow.githubEnterpriseApp.ready,
+      currentStepName: flow.githubEnterpriseApp.currentStepName,
       showHost: flow.showGitHubEnterpriseHost,
     });
     const hostChrome = phase === "organization" ? { ...chrome, onBack: flow.returnToGitHubEnterpriseHost } : chrome;
@@ -174,6 +174,8 @@ function FirstRunVcsChoices({
         connecting={flow.blockingAction === "opening-github"}
         phase={phase}
         connectError={flow.githubEnterpriseError}
+        ownerStepReady={flow.githubEnterpriseApp.ownerStepReady}
+        retryOwnerStep={flow.githubEnterpriseApp.retryOwnerStep}
         chrome={hostChrome}
         sphere={sphereFor("connect", setup.selectedRepo)}
         onContinueHost={(host) => void flow.connectGitHubEnterprise(host)}
