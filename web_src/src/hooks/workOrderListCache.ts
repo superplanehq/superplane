@@ -3,10 +3,12 @@ import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 import {
   appendBoardPages,
   applyCountedMembership,
+  archiveBoardRow,
   boardCountBasis,
   knownCountedMembership,
   markCountedMembership,
   reconciledBoardTotal,
+  refreshAfterBoardArchive,
   refreshAfterBoardRepair,
   repairBoard,
   scheduleBoardCountRepair,
@@ -297,15 +299,6 @@ function pageContainsWorkOrder(page: WorkOrdersPage, orderId: string): boolean {
   return page.orders.some((order) => order.id === orderId);
 }
 
-function withoutWorkOrderPages(query: Query, data: BoardPages, id: string): BoardPages {
-  const pages = data.pages.map((page) => ({ ...page, orders: withoutWorkOrder(page.orders, id) }));
-  const next = trimEmptyBoardTail({ ...data, pages });
-  const basis = boardCountBasis(data, query.queryHash);
-  if (basis.totalCount === undefined) return next;
-  const counted = knownCountedMembership(basis, id);
-  return applyCountedMembership(next, id, basis.totalCount, counted === null ? undefined : (counted ?? true), false);
-}
-
 type ArchiveContext = { order: FactoriesWorkOrder; unknownMembershipKeys: ReadonlyArray<readonly unknown[]> };
 
 function recordArchive(query: Query, orderId: string, loaded: boolean, context?: ArchiveContext) {
@@ -353,7 +346,7 @@ export function removeWorkOrderFromListCaches(
     recordArchive(query, orderId, loaded, archiveContext);
     if (!current || !loaded) continue;
 
-    const next = withoutWorkOrderPages(query, current, orderId);
+    const next = archiveBoardRow(query, current, orderId);
     const before = getWorkOrdersNextPageParam(current.pages.at(-1));
     const after = getWorkOrdersNextPageParam(next.pages.at(-1));
     const interrupted =
@@ -368,9 +361,13 @@ export function removeWorkOrderFromListCaches(
     // A manual success clears TanStack's pre-fetch rollback snapshot while
     // keeping the fetch active. Leaving the board must not restore this task.
     queryClient.setQueryData(query.queryKey, next);
-    if (needsBoardStart(next)) {
-      void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
-    }
+    refreshAfterBoardArchive(
+      queryClient,
+      query,
+      next,
+      orderId,
+      interrupted ? undefined : archivesDuringFetch.get(query),
+    );
     if (interrupted) void resumeArchivePagination(query);
   }
 }
@@ -433,21 +430,23 @@ export async function reconcileWorkOrderPageFetch<T>(
   const pending = archiveFetchState(query, signal, fetchPage);
   const forward = query.state.fetchMeta?.fetchMore?.direction === "forward";
   const fetched = (pending.fetched ??= (await fetch()) as BoardPages);
-  let nextPage = forward && pending.pageCount > 0 ? fetched.pages[pending.pageCount] : undefined;
+  const nextPage = forward && pending.pageCount > 0 ? fetched.pages[pending.pageCount] : undefined;
   let repair: BoardRepair = {
     data: nextPage ? { pages: [nextPage], pageParams: [fetched.pageParams.at(-1)] } : fetched,
+    isCursorPage: Boolean(nextPage),
     checked: 0,
     countRevision: 0,
   };
   let restarted = false;
   while (!signal.aborted) {
-    const outstanding = repairBoard(repair, pending, nextPage, fetchPage);
+    const outstanding = repairBoard(repair, pending, fetchPage);
     if (outstanding) {
       repair = await outstanding;
       continue;
     }
     const fresh = preserveNewerRows(repair.data, query.state.data as BoardPages | undefined);
-    const replayed = replayBoardUpdates(query, nextPage ? appendBoardPages(query, fresh) : fresh, pending.updates)!;
+    const data = repair.isCursorPage ? appendBoardPages(query, fresh) : fresh;
+    const replayed = replayBoardUpdates(query, data, pending.updates)!;
     if (restarted || !needsBoardStart(replayed)) {
       refreshAfterBoardRepair(query, repair, pending, replayed);
       pending.fetched = undefined;
@@ -456,10 +455,10 @@ export async function reconcileWorkOrderPageFetch<T>(
     }
     // Restart when no retained page can supply a cursor.
     restarted = true;
-    nextPage = undefined;
     const countRevision = pending.membershipRevision;
     const first = await fetchPage(undefined, signal);
-    repair = { ...repair, data: { pages: [first], pageParams: [undefined] }, countPage: first, countRevision };
+    const dataFromStart = { pages: [first], pageParams: [undefined] };
+    repair = { ...repair, data: dataFromStart, isCursorPage: false, countPage: first, countRevision };
   }
   return fetched as T;
 }

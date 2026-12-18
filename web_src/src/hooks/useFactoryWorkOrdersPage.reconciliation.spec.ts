@@ -11,6 +11,7 @@ vi.mock("@/api-client", () => ({ factoriesListWorkOrders }));
 
 import { factoryQueryKeys, useFactoryWorkOrdersPage } from "./useFactoryData";
 import { recordOptimisticBoardMove } from "./workOrderBoardOptimistic";
+import type { BoardPages } from "./workOrderBoardRepair";
 import {
   applyWorkOrderToListCaches,
   removeWorkOrderFromListCaches,
@@ -205,19 +206,67 @@ describe("board pagination reconciliation", () => {
     expect(result.current.totalCount).toBe(1);
   });
 
-  it.each([false, true])("recounts a partial assignee column after a task joins, with retry=%s", async (retry) => {
+  it.each([0, 2])("recounts a partial assignee column after a task joins and %s requests fail", async (failures) => {
     const first = { id: "first", state: "STATE_OPEN" as const, assignees: [{ id: "alice" }] };
     const task = { ...first, id: "task" };
     factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } });
-    if (retry) factoriesListWorkOrders.mockRejectedValueOnce(new Error("Temporary network failure"));
+    for (let i = 0; i < failures; i++) {
+      factoriesListWorkOrders.mockRejectedValueOnce(new Error("Temporary network failure"));
+    }
     factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [task], hasNextPage: true, totalCount: 4 } });
     const { client, result } = mountBoard(["STATE_OPEN"], undefined, "alice");
     await waitFor(() => expect(result.current.totalCount).toBe(3));
     applyWorkOrderToListCaches(client, "org", "factory", task.id, { ...task, assignees: [{ id: "bob" }] });
     act(() => applyWorkOrderToListCaches(client, "org", "factory", task.id, task));
-    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    await waitFor(() => expect(result.current.totalCount).toBe(4), { timeout: 2000 });
     expect(result.current.orders).toEqual([task, first]);
-    expect(factoriesListWorkOrders.mock.calls.map(([input]) => input.query.limit)).toEqual(retry ? [2, 1, 1] : [2, 1]);
+    expect(factoriesListWorkOrders.mock.calls.slice(1).map(([input]) => input.query.limit)).toEqual(
+      Array(failures + 1).fill(1),
+    );
+  });
+
+  it("repairs an unknown archived row's total without reloading the column", async () => {
+    const first = { id: "first", state: "STATE_DRAFT" as const };
+    const task = { ...first, id: "task" };
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [task, first], hasNextPage: true, totalCount: 4 } })
+      .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } });
+    const { client, key, result } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    act(() => client.setQueryData<BoardPages>(key, (data) => data && { ...data, countedUpdates: { task: null } }));
+    await waitFor(() => expect(result.current.totalCount).toBeNull());
+
+    act(() => updateWorkOrderListsAfterArchive(client, "org", "factory", task.id));
+
+    await waitFor(() => expect(result.current.totalCount).toBe(3));
+    expect(result.current.orders).toEqual([first]);
+    expect(factoriesListWorkOrders.mock.calls.map(([input]) => input.query.limit)).toEqual([2, 1]);
+  });
+
+  it("recovers the count when a live insertion races a terminal cursor page and the recount fails", async () => {
+    const first = { id: "first", state: "STATE_DRAFT" as const };
+    const task = { ...first, id: "task" };
+    const last = { ...first, id: "last" };
+    const terminal = { data: { orders: [last], hasNextPage: false, totalCount: 3 } };
+    const loading = deferredPage<typeof terminal>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } })
+      .mockReturnValueOnce(loading.promise)
+      .mockRejectedValueOnce(new Error("Temporary network failure"))
+      .mockResolvedValueOnce({ data: { orders: [task], hasNextPage: true, totalCount: 4 } });
+    const { client, result } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(3));
+    await act(async () => {
+      const next = result.current.fetchNextPage();
+      applyWorkOrderToListCaches(client, "org", "factory", task.id, task);
+      loading.resolve(terminal);
+      await next;
+    });
+
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    expect(result.current.orders).toEqual([task, first, last]);
+    expect(result.current.hasNextPage).toBe(false);
+    expect(factoriesListWorkOrders.mock.calls.map(([input]) => input.query.limit)).toEqual([2, 2, 1, 1]);
   });
 
   it("keeps the partial Done total when the live cache removes a reopened task", async () => {

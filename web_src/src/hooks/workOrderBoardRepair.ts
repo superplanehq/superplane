@@ -1,10 +1,11 @@
 import type { FactoriesWorkOrderSummary } from "@/api-client";
-import type { InfiniteData, Query } from "@tanstack/react-query";
+import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 import {
   describedOrderBelongsOnPage,
   flattenWorkOrdersPages,
   getWorkOrdersNextPageParam,
   needsBoardStart,
+  trimEmptyBoardTail,
   withBoardTotal,
   workOrdersPageQueryFromKey,
   workOrdersPageStatesFromKey,
@@ -38,6 +39,7 @@ export type BoardFetchState = {
 };
 export type BoardRepair = {
   data: BoardPages;
+  isCursorPage: boolean;
   checked: number;
   countRevision: number;
   countPage?: WorkOrdersPage;
@@ -47,6 +49,7 @@ export type BoardRepair = {
 const boardCursorRecovery = { fetchMore: undefined };
 const maxImmediateCountRequests = 2;
 const boardCountQuietPeriodMs = 300;
+const maxBoardCountRetryDelayMs = 30_000;
 let countVersion = 0;
 
 // Order count requests and dispatch confirmations without comparing client and server clocks.
@@ -108,11 +111,14 @@ export function withFreshBoardCount(data: BoardPages, page: WorkOrdersPage, coun
 }
 
 export function reconciledBoardTotal(query: Query, data: BoardPages, repair: BoardRepair, pending: BoardFetchState) {
-  const countPage = [repair.countPage, repair.data.pages.at(-1), repair.data.pages[0]].find(
-    (page) => page?.totalCount !== undefined,
-  );
+  const countPage = boardRepairCountPage(repair);
+  if (!countPage || boardCountNeedsRepair(repair, pending)) {
+    // Keep an ambiguous total hidden until a fresh count arrives.
+    const unknown = unknownBoardCountUpdates(query);
+    if (unknown.length) return { ...data, countedUpdates: { ...data.countedUpdates, ...Object.fromEntries(unknown) } };
+  }
   if (countPage?.totalCount === undefined) return data;
-  if (isCompleteBoardFetch(repair.data)) {
+  if (isCompleteBoardFetch(repair)) {
     const orders = flattenWorkOrdersPages(data.pages);
     return withFreshBoardCount(data, { ...countPage, orders, totalCount: orders.length }, true);
   }
@@ -136,6 +142,45 @@ export function reconciledBoardTotal(query: Query, data: BoardPages, repair: Boa
   };
 }
 
+function boardRepairCountPage(repair: BoardRepair) {
+  return [repair.countPage, repair.data.pages.at(-1), repair.data.pages[0]].find(
+    (page) => page?.totalCount !== undefined,
+  );
+}
+
+function unknownBoardCountUpdates(query: Query) {
+  return Object.entries((query.state.data as BoardPages | undefined)?.countedUpdates ?? {}).filter(
+    ([, counted]) => counted === null,
+  );
+}
+
+function boardCountNeedsRepair(repair: BoardRepair, pending: BoardFetchState) {
+  return !isCompleteBoardFetch(repair) && repair.countRevision !== pending.membershipRevision;
+}
+
+export function archiveBoardRow(query: Query, data: BoardPages, id: string): BoardPages {
+  const pages = data.pages.map((page) => ({ ...page, orders: page.orders.filter((order) => order.id !== id) }));
+  const next = trimEmptyBoardTail({ ...data, pages });
+  const basis = boardCountBasis(data, query.queryHash);
+  if (basis.totalCount === undefined) return next;
+  const counted = knownCountedMembership(basis, id);
+  return applyCountedMembership(next, id, basis.totalCount, counted === null ? undefined : (counted ?? true), false);
+}
+
+export function refreshAfterBoardArchive(
+  client: QueryClient,
+  query: Query,
+  data: BoardPages,
+  id: string,
+  pending?: BoardFetchState,
+) {
+  if (needsBoardStart(data)) {
+    void client.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
+  } else if (data.countedUpdates?.[id] === null) {
+    scheduleBoardCountRepair(query, pending);
+  }
+}
+
 export function appendBoardPages(query: Query, data: BoardPages): BoardPages {
   // The next-page request captured the loaded pages before intervening writes.
   const current = query.state.data as BoardPages;
@@ -152,10 +197,8 @@ export function refreshAfterBoardRepair(
   pending: BoardFetchState,
   replayed: BoardPages,
 ) {
-  const staleCount =
-    !isCompleteBoardFetch(repair.data) &&
-    repair.countPage?.totalCount !== undefined &&
-    repair.countRevision !== pending.membershipRevision;
+  const countPage = boardRepairCountPage(repair);
+  const staleCount = countPage ? boardCountNeedsRepair(repair, pending) : unknownBoardCountUpdates(query).length > 0;
   const recoverCursor =
     needsBoardStart(replayed) &&
     query.state.fetchMeta !== boardCursorRecovery &&
@@ -181,7 +224,9 @@ export function refreshAfterBoardRepair(
 export function scheduleBoardCountRepair(query: Query, pending?: BoardFetchState) {
   const completed = query.promise;
   if (!pending || !completed || query.state.fetchStatus !== "idle") return;
-  void completed.then(() => updateBoardCount(query, completed, pending)).catch(() => undefined);
+  void Promise.resolve()
+    .then(() => updateBoardCount(query, completed, pending))
+    .catch(() => undefined);
 }
 
 async function updateBoardCount(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
@@ -189,19 +234,26 @@ async function updateBoardCount(query: Query, completedFetch: Promise<unknown>, 
   pending.checkingCount = true;
   try {
     let attempts = 0;
-    let retried = false;
+    let retryDelay = 0;
     while (canRepairBoardCount(query, completedFetch, pending)) {
-      if (attempts++ >= maxImmediateCountRequests && !(await waitForBoardCountQuiet(query, completedFetch, pending))) {
+      if (retryDelay) {
+        await new Promise<void>((resolve) => setTimeout(resolve, retryDelay));
+        if (!canRepairBoardCount(query, completedFetch, pending)) return;
+      } else if (
+        attempts >= maxImmediateCountRequests &&
+        !(await waitForBoardCountQuiet(query, completedFetch, pending))
+      ) {
         return;
       }
+      attempts++;
       const revision = pending.membershipRevision;
       const page = await pending.fetchPage(undefined, pending.signal, 1).catch(() => undefined);
       if (!canRepairBoardCount(query, completedFetch, pending)) return;
       if (page?.totalCount === undefined) {
-        if (retried || !(await waitForBoardCountQuiet(query, completedFetch, pending))) return;
-        retried = true;
+        retryDelay = Math.min(retryDelay * 2 || boardCountQuietPeriodMs, maxBoardCountRetryDelayMs);
         continue;
       }
+      retryDelay = 0;
       // Coalesce writes during the request into one new count-only request.
       if (revision !== pending.membershipRevision) continue;
       const data = query.state.data as BoardPages | undefined;
@@ -234,27 +286,24 @@ function canRepairBoardCount(query: Query, completedFetch: Promise<unknown>, pen
 export function repairBoard(
   repair: BoardRepair,
   pending: BoardFetchState,
-  nextPage: WorkOrdersPage | undefined,
   fetchPage: FetchBoardPage,
 ): Promise<BoardRepair> | undefined {
-  if (repair.checked < pending.archiveChecks.length) return repairArchivedRows(repair, pending, nextPage, fetchPage);
+  if (repair.checked < pending.archiveChecks.length) return repairArchivedRows(repair, pending, fetchPage);
   const countRevision = pending.membershipRevision;
-  if (isCompleteBoardFetch(repair.data) || repair.recounted || repair.countRevision === countRevision) return;
-  if (repair.countPage?.totalCount === undefined && !repair.data.pages.some((page) => page.totalCount !== undefined))
-    return;
+  if (repair.recounted || !boardCountNeedsRepair(repair, pending) || !boardRepairCountPage(repair)) return;
   // Recount once so membership changes cannot keep this fetch pending.
-  return fetchPage(undefined, pending.signal, 1).then((countPage) => ({
-    ...repair,
-    countRevision,
-    countPage,
-    recounted: true,
-  }));
+  return fetchPage(undefined, pending.signal, 1)
+    .catch(() => undefined)
+    .then((countPage) => ({
+      ...repair,
+      ...(countPage?.totalCount !== undefined && { countRevision, countPage }),
+      recounted: true,
+    }));
 }
 
 async function repairArchivedRows(
   repair: BoardRepair,
   pending: BoardFetchState,
-  nextPage: WorkOrdersPage | undefined,
   fetchPage: FetchBoardPage,
 ): Promise<BoardRepair> {
   const { data } = repair;
@@ -264,8 +313,8 @@ async function repairArchivedRows(
   const mayChangeCount = pending.archiveChecks.slice(repair.checked).some(Boolean);
   const result =
     stale >= 0
-      ? await refreshArchivedPageSuffix(data, stale, nextPage, pending.signal, fetchPage)
-      : mayChangeCount
+      ? await refreshArchivedPageSuffix(data, stale, repair.isCursorPage, pending.signal, fetchPage)
+      : mayChangeCount && !isCompleteBoardFetch(repair)
         ? await refreshArchivedPageCount(data, pending.signal, fetchPage)
         : {};
   return {
@@ -279,7 +328,7 @@ async function repairArchivedRows(
 async function refreshArchivedPageSuffix(
   data: BoardPages,
   firstStale: number,
-  nextPage: WorkOrdersPage | undefined,
+  isCursorPage: boolean,
   signal: AbortSignal,
   fetchPage: FetchBoardPage,
 ) {
@@ -287,7 +336,7 @@ async function refreshArchivedPageSuffix(
   const pageParams = data.pageParams.slice(0, firstStale);
   let countPage: WorkOrdersPage | undefined;
   for (let i = firstStale; i < data.pages.length && !signal.aborted; i++) {
-    const cursor = nextPage ? data.pageParams[0] : getWorkOrdersNextPageParam(pages.at(-1));
+    const cursor = isCursorPage ? data.pageParams[0] : getWorkOrdersNextPageParam(pages.at(-1));
     if (i > 0 && !cursor) break;
     const page = await fetchPage(cursor, signal);
     countPage = page;
@@ -298,12 +347,14 @@ async function refreshArchivedPageSuffix(
 }
 
 async function refreshArchivedPageCount(data: BoardPages, signal: AbortSignal, fetchPage: FetchBoardPage) {
-  if (data.pages[0]?.totalCount === undefined || isCompleteBoardFetch(data)) return {};
+  if (data.pages[0]?.totalCount === undefined) return {};
   // An unloaded archived task can affect the total even when no row is stale.
   return { countPage: await fetchPage(undefined, signal, 1) };
 }
 
-export function isCompleteBoardFetch(data: BoardPages): boolean {
+function isCompleteBoardFetch({ data, isCursorPage }: BoardRepair): boolean {
   // Only a single response with no cursor can prove that all matching rows were loaded.
-  return data.pages.length === 1 && data.pages[0]?.hasNextPage === false && data.pageParams[0] === undefined;
+  return (
+    !isCursorPage && data.pages.length === 1 && data.pages[0]?.hasNextPage === false && data.pageParams[0] === undefined
+  );
 }
