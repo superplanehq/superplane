@@ -404,6 +404,9 @@ func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options Fact
 		if err != nil {
 			return nil, err
 		}
+		// Use the provider fallback for newly captured implicit choices only.
+		_, configured := node.Configuration["cursorVariant"]
+		choice.UseProviderDefault = choice.Variant == "" && !configured
 		choices[node.ID] = choice
 	}
 	return choices, nil

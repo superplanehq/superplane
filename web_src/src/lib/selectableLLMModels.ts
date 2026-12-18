@@ -9,8 +9,9 @@ const cursorSettings = "Settings → Subscriptions → Grok Build";
 
 export function cursorCatalogMessage(status: string | undefined, ownerOnly = false, owner = "task owner"): string {
   switch (status) {
+    case "owner_refresh_required":
     case "refresh_required":
-      return ownerOnly
+      return ownerOnly || status === "owner_refresh_required"
         ? `Only the ${owner} can refresh these models. Ask them to select Refresh models in ${cursorSettings}.`
         : `Select Refresh models in ${cursorSettings}.`;
     case "refreshing":

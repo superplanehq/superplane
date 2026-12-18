@@ -17,6 +17,7 @@ import { usersListUsers } from "@/api-client/sdk.gen";
 import { modelsPage, renderPage } from "./organizationLLMModels.spec.render";
 import { organizationKeys } from "@/hooks/useOrganizationData";
 import { cursorOfflineCleanupCases } from "./organizationLLMModels.cursorOffline.spec.cases";
+import { cursorRevokedCleanupCases } from "./organizationLLMModels.cursorRevoked.spec.cases";
 
 export function mockWorkspaceMembers() {
   vi.mocked(usersListUsers)
@@ -430,6 +431,7 @@ export function cursorSourceCases(
     },
   );
 
+  cursorRevokedCleanupCases(enableCursor, setCursorEnabled);
   cursorOfflineCleanupCases(enableCursor);
 
   it.each(["Back", "Escape"])("leaves another view's pending sign-in alone on %s", async (action) => {
