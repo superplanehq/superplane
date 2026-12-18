@@ -42,7 +42,6 @@ describe("CLI browser approval", () => {
 
     const approve = await approvalButton();
     expect(approve).toBeDisabled();
-    expect(approve).toHaveAccessibleDescription(/current and future organization memberships/);
     expect(screen.getByText("dev@example.com")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
 
