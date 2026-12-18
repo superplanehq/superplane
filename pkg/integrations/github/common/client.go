@@ -142,14 +142,14 @@ func (c *Client) ownerAndName(repository string) (owner, name string) {
 	return c.owner, repository
 }
 
-func (c *Client) listAppRepositories() ([]*github.Repository, error) {
+func (c *Client) listAppRepositories(ctx context.Context) ([]*github.Repository, error) {
 	var allRepos []*github.Repository
 	opts := &github.ListOptions{
 		PerPage: 100,
 	}
 
 	for {
-		repos, resp, err := c.underlying.Apps.ListRepos(context.Background(), opts)
+		repos, resp, err := c.underlying.Apps.ListRepos(ctx, opts)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
 		}
@@ -166,28 +166,33 @@ func (c *Client) listAppRepositories() ([]*github.Repository, error) {
 }
 
 func (c *Client) ListRepositories() ([]*github.Repository, error) {
+	return c.ListRepositoriesContext(context.Background())
+}
+
+// ListRepositoriesContext uses the caller's context for every repository page.
+func (c *Client) ListRepositoriesContext(ctx context.Context) ([]*github.Repository, error) {
 	switch c.authMethod {
 	case AuthMethodApp:
-		return c.listAppRepositories()
+		return c.listAppRepositories(ctx)
 	case AuthMethodPAT:
-		return c.listOwnerRepositories()
+		return c.listOwnerRepositories(ctx)
 	}
 
 	return nil, fmt.Errorf("invalid auth method: %s", c.authMethod)
 }
 
-func (c *Client) listOwnerRepositories() ([]*github.Repository, error) {
+func (c *Client) listOwnerRepositories(ctx context.Context) ([]*github.Repository, error) {
 	switch c.ownerType {
 	case OwnerTypeUser:
-		return c.listUserRepositories()
+		return c.listUserRepositories(ctx)
 	case OwnerTypeOrganization:
-		return c.listOrganizationRepositories()
+		return c.listOrganizationRepositories(ctx)
 	default:
 		return nil, fmt.Errorf("invalid owner type: %s", c.ownerType)
 	}
 }
 
-func (c *Client) listUserRepositories() ([]*github.Repository, error) {
+func (c *Client) listUserRepositories(ctx context.Context) ([]*github.Repository, error) {
 	var allRepos []*github.Repository
 	opts := &github.RepositoryListByAuthenticatedUserOptions{
 		Affiliation: "owner",
@@ -196,7 +201,7 @@ func (c *Client) listUserRepositories() ([]*github.Repository, error) {
 	}
 
 	for {
-		repos, resp, err := c.underlying.Repositories.ListByAuthenticatedUser(context.Background(), opts)
+		repos, resp, err := c.underlying.Repositories.ListByAuthenticatedUser(ctx, opts)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
 		}
@@ -211,7 +216,7 @@ func (c *Client) listUserRepositories() ([]*github.Repository, error) {
 	return allRepos, nil
 }
 
-func (c *Client) listOrganizationRepositories() ([]*github.Repository, error) {
+func (c *Client) listOrganizationRepositories(ctx context.Context) ([]*github.Repository, error) {
 	var allRepos []*github.Repository
 	opts := &github.RepositoryListByOrgOptions{
 		Sort:        "updated",
@@ -219,7 +224,7 @@ func (c *Client) listOrganizationRepositories() ([]*github.Repository, error) {
 	}
 
 	for {
-		repos, resp, err := c.underlying.Repositories.ListByOrg(context.Background(), c.owner, opts)
+		repos, resp, err := c.underlying.Repositories.ListByOrg(ctx, c.owner, opts)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
 		}
