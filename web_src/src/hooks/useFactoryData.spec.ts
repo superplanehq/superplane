@@ -9,6 +9,7 @@ const {
   factoriesCreateFactoryAutomation,
   factoriesDeleteFactoryAutomation,
   factoriesCreateWorkOrder,
+  factoriesListWorkOrders,
   factoriesSelectFactoryVcsProviderRepository,
   factoriesUpdateFactoryLine,
   organizationsListIntegrations,
@@ -16,6 +17,7 @@ const {
   factoriesCreateFactoryAutomation: vi.fn(),
   factoriesDeleteFactoryAutomation: vi.fn(),
   factoriesCreateWorkOrder: vi.fn(),
+  factoriesListWorkOrders: vi.fn(),
   factoriesSelectFactoryVcsProviderRepository: vi.fn(),
   factoriesUpdateFactoryLine: vi.fn(),
   organizationsListIntegrations: vi.fn(),
@@ -25,6 +27,7 @@ vi.mock("@/api-client", () => ({
   factoriesCreateFactoryAutomation,
   factoriesDeleteFactoryAutomation,
   factoriesCreateWorkOrder,
+  factoriesListWorkOrders,
   factoriesSelectFactoryVcsProviderRepository,
   factoriesUpdateFactoryLine,
   organizationsListIntegrations,
@@ -33,6 +36,7 @@ vi.mock("@/api-client", () => ({
 import {
   factoryQueryKeys,
   mergeFactoryBoardWorkOrders,
+  useFactoryBoardWorkOrders,
   useCreateFactoryAutomation,
   useDeleteFactoryAutomation,
   useCreateWorkOrder,
@@ -47,6 +51,59 @@ function createWrapper(queryClient: QueryClient) {
     return createElement(QueryClientProvider, { client: queryClient }, children);
   };
 }
+
+describe("useFactoryBoardWorkOrders", () => {
+  beforeEach(() => {
+    factoriesListWorkOrders.mockReset().mockResolvedValue({ data: { orders: [], hasNextPage: false } });
+  });
+
+  it("scopes only the Done page to the line and the selected close result", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHook(
+      () =>
+        useFactoryBoardWorkOrders("org-1", "factory-1", {
+          userId: "user-1",
+          done: { lineId: "line-1", results: ["RESULT_FAILED"] },
+        }),
+      { wrapper: createWrapper(queryClient) },
+    );
+
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
+    const queries = factoriesListWorkOrders.mock.calls.map(
+      (call) => call[0].query as { states?: string[]; lineId?: string; results?: string[] },
+    );
+    const closed = queries.find((query) => query.states?.[0] === "STATE_CLOSED");
+    const draft = queries.find((query) => query.states?.[0] === "STATE_DRAFT");
+    const open = queries.find((query) => query.states?.[0] === "STATE_OPEN");
+
+    expect(closed).toEqual(
+      expect.objectContaining({
+        states: ["STATE_CLOSED"],
+        results: ["RESULT_FAILED"],
+        lineId: "line-1",
+        userId: "user-1",
+      }),
+    );
+    expect(draft).toEqual(expect.objectContaining({ states: ["STATE_DRAFT"], userId: "user-1" }));
+    expect(draft?.lineId).toBeUndefined();
+    expect(draft?.results).toBeUndefined();
+    expect(open?.lineId).toBeUndefined();
+    expect(open?.results).toBeUndefined();
+  });
+
+  it("does not request Done while the line is unknown", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHook(() => useFactoryBoardWorkOrders("org-1", "factory-1", { done: { enabled: false } }), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2));
+    const queries = factoriesListWorkOrders.mock.calls.map((call) => call[0].query as { states?: string[] });
+    expect(queries.some((query) => query.states?.[0] === "STATE_CLOSED")).toBe(false);
+    expect(queries.some((query) => query.states?.[0] === "STATE_DRAFT")).toBe(true);
+    expect(queries.some((query) => query.states?.[0] === "STATE_OPEN")).toBe(true);
+  });
+});
 
 describe("useUpdateFactoryLine", () => {
   it("refreshes automation, feedback, and line data after a saved deletion without moves", async () => {

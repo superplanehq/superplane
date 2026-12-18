@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 
 	"github.com/google/uuid"
@@ -9,6 +10,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"gorm.io/gorm"
 )
 
 const maxWorkOrderListLimit = models.DefaultFactoryWorkOrderListLimit
@@ -42,28 +44,37 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 	}
 	filters.Limit = limit + 1
 
-	orders, err := factory.ListWorkOrders(db, filters)
+	// The board uses rows from this page as evidence of membership in its count.
+	var orders []models.FactoryWorkOrder
+	var hasNextPage bool
+	var totalCount int64
+	var dispatches map[uuid.UUID][]models.FactoryWorkOrderLineDispatchRecord
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		orders, err = factory.ListWorkOrders(tx, filters)
+		if err != nil {
+			return err
+		}
+		hasNextPage = len(orders) > limit
+		if hasNextPage {
+			orders = orders[:limit]
+		}
+		if req.GetBeforeId() == "" && !hasNextPage {
+			totalCount = int64(len(orders))
+		} else {
+			totalCount, err = factory.CountWorkOrders(tx, filters)
+			if err != nil {
+				return err
+			}
+		}
+		dispatches, err = models.ListWorkOrderLineDispatchesByWorkOrderIDs(tx, workOrderIDs(orders))
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list work orders")
 	}
 
-	hasNextPage := false
-	if len(orders) > limit {
-		hasNextPage = true
-		orders = orders[:limit]
-	}
-
-	var totalCount int64
-	if req.GetBeforeId() == "" && !hasNextPage {
-		totalCount = int64(len(orders))
-	} else {
-		totalCount, err = factory.CountWorkOrders(db, filters)
-		if err != nil {
-			return nil, factoryErrorToStatus(err, "failed to list work orders")
-		}
-	}
-
-	serialized, err := loadAndSerializeWorkOrders(ctx, factory, orders)
+	serialized, err := loadAndSerializeWorkOrders(ctx, factory, orders, dispatches)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list work orders")
 	}
