@@ -199,13 +199,16 @@ function AnalysisWorkOrderPopup({
   const edits = useAnalysisPopupEdits({ organizationId, factoryId, orderId, canUpdate, fixture, popupData });
   const factory = useFactory(organizationId ?? "", factoryId ?? "").data;
   const { sourceOnly, viewFixture: originalViewFixture } = analysisPopupView(fixture, factory);
-  const billingFooter = useWorkOrderStartFooter(
-    originalViewFixture.footer,
-    organizationId,
-    factoryId,
-    fixture.lineName,
-  );
-  const { selection, onChange, defaults, catalog, footer, showPicker, startThinking } = useDraftStartModels({
+  const {
+    selection,
+    onChange,
+    defaults,
+    catalog,
+    billingCatalog,
+    footer: draftFooter,
+    showPicker,
+    startThinking,
+  } = useDraftStartModels({
     organizationId,
     factoryId,
     factory,
@@ -214,8 +217,9 @@ function AnalysisWorkOrderPopup({
     lineName: fixture.lineName,
     ownerIds: fixture.assigneeIds,
     planningEnabled: factoryPlanningEnabled(factory),
-    footer: billingFooter,
+    footer: originalViewFixture.footer,
   });
+  const footer = useWorkOrderStartFooter(draftFooter, organizationId, factoryId, fixture.lineName, billingCatalog);
   const viewFixture = { ...originalViewFixture, footer };
   const startAllowed = canDispatch && !footer.actions.some((action) => action.kind === "start" && action.disabled);
   const draftStart = draftStartAction(

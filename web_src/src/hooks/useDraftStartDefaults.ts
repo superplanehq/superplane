@@ -105,13 +105,11 @@ export function useDraftStartModels({
   const defaults = useDraftStartDefaults(organizationId, factoryId, lineName, lineId);
   const hasStart = hasDraftStart(footer);
   const loadCatalog = hasStart && (planningEnabled || cursor);
-  const query = useFactoryLineRunnerModels(
-    organizationId,
-    factoryId,
-    lineName,
-    loadCatalog,
-    ownerIds?.length ? orderId : undefined,
-  );
+  const assignedOrderId = ownerIds?.length ? orderId : undefined;
+  const query = useFactoryLineRunnerModels(organizationId, factoryId, lineName, loadCatalog, {
+    orderId: assignedOrderId,
+    initialOwnerIds: ownerIds,
+  });
   const catalog = query.data;
   const showPicker = loadCatalog && canShowPicker(cursor, planningEnabled, catalog, Boolean(block));
   const issue =
@@ -125,8 +123,20 @@ export function useDraftStartModels({
     onChange,
     defaults,
     catalog,
+    billingCatalog: sharesDraftCatalogWithBilling(cursor, hasStart, planningEnabled, assignedOrderId)
+      ? query
+      : undefined,
     startThinking: showPicker ? effectiveDraftStartThinking(selection, savedThinking(defaults), catalog) : undefined,
   };
+}
+
+function sharesDraftCatalogWithBilling(
+  cursor: boolean,
+  hasStart: boolean,
+  planningEnabled: boolean,
+  assignedOrderId?: string,
+) {
+  return cursor && hasStart && !planningEnabled && Boolean(assignedOrderId);
 }
 
 function canShowPicker(
