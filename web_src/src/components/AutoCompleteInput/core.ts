@@ -1145,6 +1145,30 @@ function detectBracketKeyContext(left: string): BracketKeyContext | null {
   return { quote, partialKey };
 }
 
+const TAIL_STOP_CHARACTERS = new Set<string>([
+  "(",
+  ")",
+  ",",
+  ";",
+  ":",
+  "?",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "|",
+  "&",
+  "!",
+  "=",
+  "<",
+  ">",
+  "\n",
+  "\r",
+  "\t",
+  " ",
+]);
+
 function extractTailPathExpression(expr: string | undefined | null): string {
   if (!expr) return "";
   const s = expr.trim();
@@ -1159,29 +1183,6 @@ function extractTailPathExpression(expr: string | undefined | null): string {
     for (let j = idx - 1; j >= 0 && s[j] === "\\"; j--) bs++;
     return bs % 2 === 1;
   };
-
-  const isStopChar = (ch: string): boolean =>
-    ch === "(" ||
-    ch === ")" ||
-    ch === "," ||
-    ch === ";" ||
-    ch === ":" ||
-    ch === "?" ||
-    ch === "+" ||
-    ch === "-" ||
-    ch === "*" ||
-    ch === "/" ||
-    ch === "%" ||
-    ch === "|" ||
-    ch === "&" ||
-    ch === "!" ||
-    ch === "=" ||
-    ch === "<" ||
-    ch === ">" ||
-    ch === "\n" ||
-    ch === "\r" ||
-    ch === "\t" ||
-    ch === " ";
 
   for (; i >= 0; i--) {
     const ch = s[i];
@@ -1200,7 +1201,7 @@ function extractTailPathExpression(expr: string | undefined | null): string {
       continue;
     }
 
-    if (bracketDepth === 0 && isStopChar(ch)) {
+    if (bracketDepth === 0 && TAIL_STOP_CHARACTERS.has(ch)) {
       return s.slice(i + 1).trim();
     }
   }
@@ -1289,29 +1290,6 @@ function extractTailExpressionWithParens(expr: string): string {
     return bs % 2 === 1;
   };
 
-  const isStopChar = (ch: string): boolean =>
-    ch === "(" ||
-    ch === ")" ||
-    ch === "," ||
-    ch === ";" ||
-    ch === ":" ||
-    ch === "?" ||
-    ch === "+" ||
-    ch === "-" ||
-    ch === "*" ||
-    ch === "/" ||
-    ch === "%" ||
-    ch === "|" ||
-    ch === "&" ||
-    ch === "!" ||
-    ch === "=" ||
-    ch === "<" ||
-    ch === ">" ||
-    ch === "\n" ||
-    ch === "\r" ||
-    ch === "\t" ||
-    ch === " ";
-
   for (; i >= 0; i--) {
     const ch = s[i];
 
@@ -1342,7 +1320,7 @@ function extractTailExpressionWithParens(expr: string): string {
 
     if (bracketDepth > 0 || parenDepth > 0) continue;
 
-    if (isStopChar(ch)) {
+    if (TAIL_STOP_CHARACTERS.has(ch)) {
       return s.slice(i + 1).trim();
     }
   }
