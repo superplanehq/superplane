@@ -7,7 +7,6 @@ import (
 	runner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
-	"github.com/superplanehq/superplane/pkg/runners/api"
 	"gorm.io/gorm"
 )
 
@@ -18,7 +17,7 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 		return nil, ""
 	}
 	payload, err := encryption.ForDB(tx, s.encryptor).Decrypt(tx.Statement.Context, task.PayloadCiphertext, []byte(task.ID.String()))
-	var spec api.TaskPayload
+	var spec runner.StoredRunnerTaskPayload
 	if err != nil || json.Unmarshal(payload, &spec) != nil || spec.ID != task.ID.String() {
 		return withheldTaskCompletion(complete)
 	}
@@ -27,7 +26,7 @@ func (s *Server) redactTaskCompletion(tx *gorm.DB, task *models.RunnerTask, comp
 	if len(spec.Authorization) == 0 && !spec.ClaudeSubscription {
 		return complete.Result, complete.Error
 	}
-	redact := runner.NewOutputRedactor(spec)
+	redact := spec.OutputRedactor()
 	if redact == nil {
 		return withheldTaskCompletion(complete)
 	}
