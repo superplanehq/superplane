@@ -11,14 +11,30 @@ import {
   useCursorConnection,
 } from "./useCursorConnection";
 
-function localAttemptToCancel(change: ReturnType<typeof useCursorConnection>["change"]) {
-  if (typeof change.variables !== "object") return;
-  const { type, attemptId } = change.variables;
+function localAttemptToCancel(
+  change: ReturnType<typeof useCursorConnection>["change"],
+  action: ReturnType<typeof useCursorConnection>["change"]["variables"],
+) {
+  if (typeof action !== "object") return;
+  const { type, attemptId } = action;
   if (type === "cancel") return attemptId;
   if (change.error === cursorOfflineError) return;
   if (getApiErrorReason(change.error) === "CURSOR_ATTEMPT_ID_FUTURE") return;
   if (change.data && change.data.connection.attemptId !== attemptId) return;
   return attemptId;
+}
+
+function scopedCursorAction(
+  change: ReturnType<typeof useCursorConnection>["change"],
+  organizationId: string,
+  memberId: string,
+) {
+  const { context, variables } = change;
+  return context?.key[1] === organizationId && context.key[2] === memberId ? variables : undefined;
+}
+
+function isCursorCancellation(action: ReturnType<typeof scopedCursorAction>) {
+  return typeof action === "object" && action.type === "cancel";
 }
 
 function useSetupSignal(scope: string) {
@@ -75,14 +91,13 @@ export function useCursorConnectionSetup(
   const scope = JSON.stringify([organizationId, memberId]);
   const getSignals = useSetupSignals(scope, visible && !support);
   const { query, change, refresh } = useCursorConnection(organizationId, memberId, enabled, canOpenSignIn, getSignals);
-  const resumeScope = cancelResumedSignIn && enabled ? scope : "";
+  const resumeScope = cancelResumedSignIn && enabled && memberId ? scope : "";
   const { pendingId, resumedId, opening } = useResumedCursorAttempt(resumeScope, query);
   const abandonedId = useAbandonedAttempt(organizationId, memberId, pendingId);
   const cancelling = useRef(false);
 
-  const action = change.variables;
-  const retryingCancellation = typeof action === "object" && action.type === "cancel";
-  const attemptId = localAttemptToCancel(change) ?? resumedId ?? abandonedId;
+  const action = scopedCursorAction(change, organizationId, memberId);
+  const attemptId = localAttemptToCancel(change, action) ?? resumedId ?? abandonedId;
   const canCancelPendingAttempt = Boolean(attemptId && pendingId === attemptId);
   const isReady = () =>
     queryClient.getQueryData<MeCursorConnection>(cursorConnectionKey(organizationId, memberId))?.status === "ready";
@@ -119,7 +134,7 @@ export function useCursorConnectionSetup(
     refresh,
     cancelSetup,
     canCancelPendingAttempt,
-    retryingCancellation,
+    retryingCancellation: isCursorCancellation(action),
     opening,
   };
 }

@@ -28,6 +28,26 @@ describe("useSelectableLLMModels", () => {
     organizationsListSelectableLlmModels.mockReset();
   });
 
+  it("does not reuse the default owner's Cursor catalog for a task created by another member", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    organizationsListSelectableLlmModels
+      .mockResolvedValueOnce({ data: { effectiveDefaultModelId: "shared" } })
+      .mockResolvedValueOnce({ data: { effectiveDefaultModelId: "personal" } });
+    const { result, rerender } = renderHook(
+      (personalCursor: boolean) =>
+        useSelectableLLMModels("org", { factoryId: "factory", sources: ["subscription"], personalCursor }),
+      { wrapper: createWrapper(queryClient), initialProps: false },
+    );
+    await waitFor(() => expect(result.current.effectiveDefaultModelId).toBe("shared"));
+    rerender(true);
+    await waitFor(() => expect(result.current.effectiveDefaultModelId).toBe("personal"));
+    expect(organizationsListSelectableLlmModels).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: { factoryId: "factory", provider: "cursor", fundingSource: "subscription" },
+      }),
+    );
+  });
+
   it("maps the union list and filters by source", async () => {
     organizationsListSelectableLlmModels.mockResolvedValue({
       data: {

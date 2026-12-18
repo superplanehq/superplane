@@ -4,7 +4,12 @@ import { meDescribeCursorUsage, type MeCursorConnection } from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { cursorConnectionKey } from "./useCursorConnection";
 
-export function useCursorUsage(organizationId: string, memberId: string, connection?: MeCursorConnection) {
+export function useCursorUsage(
+  organizationId: string,
+  memberId: string,
+  connection?: MeCursorConnection,
+  enabled = true,
+) {
   return useQuery({
     queryKey: [
       "me",
@@ -16,7 +21,7 @@ export function useCursorUsage(organizationId: string, memberId: string, connect
       connection?.credentialRevision,
       connection?.available,
     ],
-    enabled: Boolean(organizationId && memberId && connection),
+    enabled: enabled && Boolean(organizationId && memberId && connection),
     queryFn: async ({ signal, client }) => {
       const response = await meDescribeCursorUsage(
         withOrganizationHeader({

@@ -5,6 +5,7 @@ LOCK TABLE cursor_login_attempt_ids, cursor_legacy_login_attempt_ids IN ACCESS E
 
 -- Keep replay history permanent. Count fresh UUIDv4 IDs in the quota table only,
 -- which is visible to both the one-table and two-table versions of the API.
+DROP TRIGGER IF EXISTS share_legacy_cursor_login_quota ON cursor_legacy_login_attempt_ids;
 ALTER TABLE cursor_login_attempt_ids DISABLE TRIGGER mirror_legacy_cursor_login_reservation;
 
 INSERT INTO cursor_legacy_login_attempt_ids (organization_id, owner_user_id, attempt_id)
@@ -46,7 +47,7 @@ ALTER TABLE cursor_login_attempt_ids ENABLE TRIGGER mirror_legacy_cursor_login_r
 
 -- The previous API writes to replay history directly. Move its quota entry into
 -- the shared table, bypassing the mirror for this nested insert only.
-CREATE FUNCTION public.share_legacy_cursor_login_quota() RETURNS trigger
+CREATE OR REPLACE FUNCTION public.share_legacy_cursor_login_quota() RETURNS trigger
     LANGUAGE plpgsql
 AS $$
 BEGIN
