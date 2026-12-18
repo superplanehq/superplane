@@ -1,3 +1,4 @@
+import type { OnboardingSubscriptionChoice } from "./first-run/FirstRunAgentScreen";
 import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import {
@@ -143,6 +144,7 @@ function useSectionSaves(args: {
       args.updateOnboarding({
         agentHarness: plan.harness,
         codexSubscription: plan.credentialsSource === "subscription",
+        ...(plan.defaultOwnerId ? { defaultOwnerId: plan.defaultOwnerId } : {}),
         agentIntegrationId: plan.credentialsSource === "integration" ? integration?.id : "",
       }),
     );
@@ -394,13 +396,14 @@ export function useOnboardingPageModel(args: {
   for (const id of AGENT_PROVIDER_IDS) {
     if (!sources.options.readyProviders.includes(id)) connected.delete(id);
   }
-  const { agent, selectModel, onSelectionsChange } = useOnboardingAgentPageState({
+  const { agent, cursor, selectModel, onSelectionsChange } = useOnboardingAgentPageState({
     organizationId: args.organizationId,
     factoryId: args.factoryId,
     connected,
     modelOptions: sources.options,
     agentCredentialChoice,
     loading: !sources.access.ready,
+    savedOwnerId: onboarding?.subscriptionProvider === "cursor" ? onboarding.codexDefaultOwnerId : undefined,
     setSelections: integrations.setSelections,
     connectedIntegrations,
     agentIntegrationId: onboarding?.agentIntegrationId,
@@ -457,13 +460,14 @@ export function useOnboardingPageModel(args: {
     existingIntegrationNames,
   });
 
+  const subscription: OnboardingSubscriptionChoice = { ...dialogs.subscription, cursor };
   return {
     setup,
     hostedAgentReady: isHostedAgentReady(agent.plan),
     modelAccess: sources.access,
     hostedModelsAvailable: sources.options.hosted,
     agentProviders: sources.options.providers,
-    subscription: dialogs.subscription,
+    subscription,
     agentCredentialChoice,
     setAgentCredentialChoice,
     agentLoading: agent.hostedModelsLoading,
@@ -489,5 +493,6 @@ export function useOnboardingPageModel(args: {
 
 function savedSubscriptionChoice(onboarding: FactoriesFactory["onboarding"]): OnboardingAgentCredentialChoice | null {
   if (!onboarding?.codexSubscription) return null;
+  if (onboarding.subscriptionProvider === "cursor") return "cursor-subscription";
   return onboarding.subscriptionProvider === "claude" ? "claude-subscription" : "subscription";
 }

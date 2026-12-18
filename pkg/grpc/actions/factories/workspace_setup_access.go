@@ -66,7 +66,7 @@ func CheckWorkspaceSetup(ctx context.Context, db *gorm.DB, deps IntakeDependenci
 		return nil, factoryErrorToStatus(err, "Could not check billing.")
 	}
 	if result.Repository != "" {
-		sources, err := caller.modelSources(ctx, db, deps)
+		sources, err := caller.modelSources(ctx, db, deps, workspaceModelOptions{})
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "Could not check model sources.")
 		}
