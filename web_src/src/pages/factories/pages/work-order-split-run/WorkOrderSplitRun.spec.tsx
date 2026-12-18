@@ -14,7 +14,7 @@ import { TooltipProvider } from "@/ui/tooltip";
 import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import { factoryLineRunnerModelsQueryKey } from "@/hooks/useFactoryLineRunnerModels";
-import type { FactoriesFactory } from "@/api-client";
+import type { FactoriesFactory, OrganizationsDescribeOrganizationBillingResponse } from "@/api-client";
 import { CursorSubscriptionAccessContext } from "../../subscriptions/subscriptionActionContext";
 
 import type { PlanningSessionPayload } from "../planningSessionView";
@@ -517,7 +517,13 @@ describe("WorkOrderSplitRunPopup", () => {
     },
   );
 
-  function renderGrokHandoff(column: "implement" | "verify") {
+  function renderGrokHandoff(
+    column: "implement" | "verify",
+    billing: OrganizationsDescribeOrganizationBillingResponse = {
+      hostedExecutionAllowed: true,
+      hostedCreditAvailable: false,
+    },
+  ) {
     factoryPlanning.current.enabled = false;
     factoryOnboarding.current = { codexSubscription: true, subscriptionProvider: "cursor" };
     factoryLines.current = REFUND_FACTORY_LINES;
@@ -559,10 +565,7 @@ describe("WorkOrderSplitRunPopup", () => {
       return originalFetch(input, init);
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    client.setQueryData(organizationBillingQueryKey(FACTORIES_ORGANIZATION_ID), {
-      hostedExecutionAllowed: true,
-      hostedCreditAvailable: false,
-    });
+    client.setQueryData(organizationBillingQueryKey(FACTORIES_ORGANIZATION_ID), billing);
     client.setQueryData(
       factoryQueryKeys.workOrderDetail(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, orderId),
       order,
@@ -588,9 +591,14 @@ describe("WorkOrderSplitRunPopup", () => {
     return { dispatch, requests };
   }
 
-  it("resumes a Verify handoff without a model when the board catalog is unavailable", async () => {
-    const { dispatch, requests } = renderGrokHandoff("verify");
+  it("resumes a Verify handoff without a model when billing is paused and the board catalog is unavailable", async () => {
+    const { dispatch, requests } = renderGrokHandoff("verify", {
+      hostedExecutionAllowed: false,
+      hostedCreditAvailable: false,
+      polarSubscriptionStatus: "paused",
+    });
     const start = await screen.findByRole("button", { name: "Start" });
+    expect(start).toBeEnabled();
     await userEvent.setup().click(start);
     await waitFor(() => expect(dispatch.current.isSuccess).toBe(true));
     expect(requests).toEqual([{}]);

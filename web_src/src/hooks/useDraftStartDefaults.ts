@@ -116,6 +116,8 @@ export function useDraftStartModels({
     initialOwnerIds: ownerIds,
   });
   const catalog = query.data;
+  // Keep funding unknown until the owner's catalog loads.
+  const startFunding = checkCursorCatalog ? { usesHostedFunding: catalog?.usesHostedFunding } : undefined;
   const showPicker = loadCatalog && canShowPicker(cursor, planningEnabled, catalog, Boolean(block));
   const issue = draftStartIssue(query, selection, {
     lineIssue: startLine.issue,
@@ -125,13 +127,12 @@ export function useDraftStartModels({
   });
   return {
     footer: withStartIssue(footer, issue),
-    startLineName: startLine.name,
     showPicker,
     selection: showPicker ? selection : {},
     onChange,
     defaults,
     catalog,
-    startFunding: draftStartFunding(verifyHandoff, checkCursorCatalog, catalog),
+    startBilling: { lineName: startLine.name, funding: startFunding, verifyHandoff },
     startThinking: showPicker ? effectiveDraftStartThinking(selection, savedThinking(defaults), catalog) : undefined,
   };
 }
@@ -149,13 +150,6 @@ function resolveDraftStartLine(
   const name = id ? factory?.lines?.find((line) => line.id === id)?.name : undefined;
   const issue = factory && !name ? "The workflow line for this handoff is unavailable." : undefined;
   return { id, name, issue };
-}
-
-function draftStartFunding(verifyHandoff: boolean, useOwnerCatalog: boolean, catalog?: FactoryLineRunnerModels) {
-  if (verifyHandoff) return { usesHostedFunding: false };
-  // While the owner's catalog loads, do not fall back to the caller's funding.
-  if (useOwnerCatalog) return { usesHostedFunding: catalog?.usesHostedFunding };
-  return undefined;
 }
 
 function canShowPicker(
