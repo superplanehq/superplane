@@ -454,6 +454,13 @@ func emitCustomAutomationStart(
 	start customAutomationStart,
 	automatic bool,
 ) (*models.CanvasEvent, error) {
+	if !automatic && models.IsCustomAutomationSharedVerifyTrigger(trigger.Metadata.Data()) {
+		event, created, err := contexts.NewEventContext(db, trigger, nil, nil).EmitManualPullRequestUpdate(start.payload, start.dedupKey)
+		if err != nil || !created {
+			return event, err
+		}
+		return linkCustomAutomationStart(db, canvas, event)
+	}
 	var created []models.CanvasEvent
 	events := contexts.NewEventContext(db, trigger, nil, func(events []models.CanvasEvent) {
 		created = append(created, events...)
@@ -473,7 +480,10 @@ func emitCustomAutomationStart(
 		}
 		return nil, grpcFailedPrecondition("SuperPlane could not start the automation.")
 	}
-	event := &created[0]
+	return linkCustomAutomationStart(db, canvas, &created[0])
+}
+
+func linkCustomAutomationStart(db *gorm.DB, canvas *models.Canvas, event *models.CanvasEvent) (*models.CanvasEvent, error) {
 	run, err := models.FindCanvasRunInTransaction(db, canvas.ID, event.RunID)
 	if err != nil {
 		return nil, err

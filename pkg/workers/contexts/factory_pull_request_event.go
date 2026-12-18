@@ -68,6 +68,8 @@ func CreateFactoryPullRequestEvent(tx *gorm.DB, node *models.CanvasNode, payload
 	handled, created, err := mergeconfidence.CreateWebhookEvent(tx, node, event, payloadType, payload)
 	if !handled {
 		switch {
+		case key != "" && models.IsCustomAutomationSharedVerifyTrigger(node.Metadata.Data()):
+			created, err = node.CreatePullRequestUpdateRootEvent(tx, event, key, true)
 		case key != "":
 			created, err = node.CreateDeduplicatedRootEvent(tx, event, key)
 		case (payloadType == "github.pullRequest" || payloadType == "bitbucket.pullRequest") && node.Type == models.NodeTypeTrigger && node.ComponentName() == strings.TrimSuffix(payloadType, ".pullRequest")+".onPullRequest":

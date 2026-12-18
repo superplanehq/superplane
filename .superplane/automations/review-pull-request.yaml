@@ -46,6 +46,10 @@ steps:
       cd repo
       git remote set-url --push origin disabled://read-only
       head="$(git rev-parse HEAD)"
+      if [ "$head" != "$SUPERPLANE_PR_EVENT_HEAD" ]; then
+        echo "Skip review. Checkout does not match the trigger revision."
+        exit 0
+      fi
       pr="$(gh api "repos/$REPO/pulls/$PR_NUMBER")"
       if ! jq -e --arg head "$head" '.state == "open" and .draft == false and .head.sha == $head' <<< "$pr" >/dev/null; then
         echo "Skip review. The checked-out revision is no longer ready for review."

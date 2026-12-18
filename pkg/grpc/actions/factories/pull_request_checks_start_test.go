@@ -556,6 +556,13 @@ func createMergeConfidenceStartupCanvas(t *testing.T, r *support.ResourceRegistr
 
 func emitChecksStartupWebhook(t *testing.T, node *models.CanvasNode, payload map[string]any) {
 	t.Helper()
+	emitTestGitHubPullRequestWebhook(t, node, payload, pulls.OnPullRequestConfiguration{
+		Repository: "acme/app", Actions: []string{"opened", "synchronize", "reopened", "ready_for_review"},
+	})
+}
+
+func emitTestGitHubPullRequestWebhook(t *testing.T, node *models.CanvasNode, payload map[string]any, configuration any) {
+	t.Helper()
 	body, err := json.Marshal(payload)
 	require.NoError(t, err)
 	mac := hmac.New(sha256.New, []byte("test-secret"))
@@ -568,7 +575,7 @@ func emitChecksStartupWebhook(t *testing.T, node *models.CanvasNode, payload map
 	code, _, err := (&pulls.OnPullRequest{}).HandleWebhook(core.WebhookRequestContext{
 		NodeID: node.NodeID, Factory: contexts.NewFactoryContext(database.DB(t.Context()), canvas, nil),
 		Body: body, Headers: headers, Logger: log.NewEntry(log.New()),
-		Configuration: pulls.OnPullRequestConfiguration{Repository: "acme/app", Actions: []string{"opened", "synchronize", "reopened", "ready_for_review"}},
+		Configuration: configuration,
 		Webhook:       &testcontexts.NodeWebhookContext{Secret: "test-secret"},
 		Events:        contexts.NewEventContext(database.DB(t.Context()), node, nil, nil),
 	})
