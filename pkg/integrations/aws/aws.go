@@ -37,6 +37,9 @@ const (
 	defaultSessionDurationSecs      = 3600
 	APIKeyHeaderName                = "X-Superplane-Secret"
 	EventBridgeConnectionSecretName = "eventbridge.connection.secret"
+
+	// EventBridge allows 1 MiB per entry, plus the delivered JSON envelope.
+	maxEventBridgeBodyBytes = 2 << 20
 )
 
 func init() {
@@ -706,17 +709,21 @@ func (a *AWS) handleEvent(ctx core.HTTPRequestContext) {
 		return
 	}
 
+	body, err := io.ReadAll(http.MaxBytesReader(ctx.Response, ctx.Request.Body, maxEventBridgeBodyBytes))
+	if err != nil {
+		if _, ok := err.(*http.MaxBytesError); ok {
+			ctx.Response.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		ctx.Response.Write([]byte("error reading request body: " + err.Error()))
+		return
+	}
+
 	subscriptions, err := ctx.Integration.ListSubscriptions()
 	if err != nil {
 		ctx.Response.WriteHeader(http.StatusInternalServerError)
 		ctx.Response.Write([]byte("error listing integration subscriptions: " + err.Error()))
-		return
-	}
-
-	body, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
-		ctx.Response.Write([]byte("error reading request body: " + err.Error()))
 		return
 	}
 
