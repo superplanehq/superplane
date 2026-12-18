@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import type { MeCursorConnection } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -101,8 +101,21 @@ function CursorSettings({
   memberId: string;
   enabled: boolean;
 }) {
-  // Status also identifies personal sign-ins and credentials that can be cleaned up with access disabled.
-  const { query, change, refresh, busyAction } = useCursorConnection(organizationId, memberId);
+  // A pending request can finish after the member leaves this account.
+  const signInAllowed = useRef(false);
+  useLayoutEffect(() => {
+    signInAllowed.current = enabled;
+    return () => {
+      signInAllowed.current = false;
+    };
+  }, [enabled]);
+  // Keep status available so members can disconnect after access is disabled.
+  const { query, change, refresh, busyAction } = useCursorConnection(
+    organizationId,
+    memberId,
+    true,
+    () => signInAllowed.current,
+  );
   const [viewedAttempt, setViewedAttempt] = useState<string | null>(null);
   const connection = query.data;
   const pending = connection?.status === "pending";
