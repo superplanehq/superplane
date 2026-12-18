@@ -22,6 +22,7 @@ import {
   splitRunAutomationRunHref,
   splitRunDescriptionMarkdown,
   splitRunIntentDocument,
+  splitRunIntentMarkdown,
   splitRunLinkedArtifacts,
   splitRunPanelArtifacts,
   splitRunPhaseAutomationHref,
@@ -175,6 +176,15 @@ describe("splitRunPopupModel", () => {
     ];
 
     expect(splitRunIntentDocument({ artifacts, description: "Webhook timeouts." }).title).toBe("New plan");
+    expect(
+      splitRunIntentMarkdown([
+        {
+          id: "art-spec-key",
+          type: "TYPE_MARKDOWN" as const,
+          data: { name: "plan.md", title: "plan.md", body: "Retry the webhook." },
+        },
+      ]),
+    ).toBe("Retry the webhook.");
     expect(splitRunIntentDocument({ artifacts, description: "Webhook timeouts." }).summary).toBe("New summary.");
     expect(splitRunLinkedArtifacts(artifacts)).toEqual([]);
     expect(
