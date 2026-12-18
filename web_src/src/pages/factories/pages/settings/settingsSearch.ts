@@ -79,8 +79,8 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "usage",
   ]),
 
-  // Subscriptions · Cursor
-  entry("account", "cursor", "Cursor", undefined, ["personal connection", "subscription", "sign-in"]),
+  // Subscriptions · Grok Build
+  entry("account", "cursor", "Grok Build", undefined, ["personal connection", "subscription", "sign-in"]),
 
   // Workspace · General
   entry("workspace", "general", "General", "factory-settings-general-form", ["name", "workspace key", "description"]),
@@ -114,6 +114,7 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
   entry("workspace", "superplane-mcp-server", "MCP Server", undefined, [
     "superplane mcp",
     "mcp client",
+    "grok build",
     "cursor",
     "claude code",
     "vscode",

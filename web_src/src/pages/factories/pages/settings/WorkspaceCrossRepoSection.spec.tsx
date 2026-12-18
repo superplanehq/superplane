@@ -13,6 +13,7 @@ import {
 } from "../../__fixtures__/factoryPageResponses";
 import {
   CONNECTED_SETUP_INTEGRATIONS,
+  GITHUB_CONNECTION_ID,
   SETUP_ANSWERS,
   factoriesFixtureWithSetupAnswers,
 } from "../../__fixtures__/setupStoryFixtures";
@@ -67,9 +68,9 @@ describe("cross-repo context picker", () => {
 
     await user.click(await screen.findByTestId("agent-cross-repo-add", {}, { timeout: 8000 }));
     expect(await screen.findByTestId("agent-cross-repo-picker", {}, { timeout: 8000 })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: AGENT_RESOURCES_COPY.crossRepoGrantGitHub })).toBeInTheDocument();
     expect(screen.getByText(AGENT_RESOURCES_COPY.crossRepoMissingHint)).toBeInTheDocument();
     expect(screen.getByText(AGENT_RESOURCES_COPY.crossRepoMissingQuestion)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: AGENT_RESOURCES_COPY.crossRepoGrantGitHub })).toBeInTheDocument();
   }, 10000);
 
   it("says no match only when a search filters everything out", async () => {
@@ -135,6 +136,134 @@ describe("cross-repo context picker", () => {
     expect(await within(picker).findByRole("option", { name: /^acme\/web$/ }, { timeout: 8000 })).toBeInTheDocument();
     expect(within(picker).queryByRole("option", { name: /^acme\/api$/ })).not.toBeInTheDocument();
   }, 15000);
+
+  it("lists repositories from the Enterprise connection even when setup saved repository IDs", async () => {
+    const user = userEvent.setup();
+    const fixture = factoriesFixtureWithSetupAnswers({
+      ...SETUP_ANSWERS.repository,
+      vcsProvider: "github",
+      appRepositoryId: "42",
+      backlogRepositoryId: "42",
+    });
+    render(
+      <FactoriesHarness
+        pathSuffix={agentPath}
+        factoriesFixture={{ ...fixture, githubOnboarding: { repositories: [{ fullName: "public/catalog-repo" }] } }}
+        orgIntegrations={CONNECTED_SETUP_INTEGRATIONS.map((integration) =>
+          integration.metadata.integrationName === "github"
+            ? { ...integration, spec: { configuration: { host: "acme.ghe.com" } } }
+            : integration,
+        )}
+        experimentalFeatures={agentPageFeatures}
+      />,
+    );
+
+    await user.click(await screen.findByTestId("agent-cross-repo-add", {}, { timeout: 8000 }));
+    const picker = await screen.findByTestId("agent-cross-repo-picker");
+    expect(await within(picker).findByRole("option", { name: "acme/web" })).toBeInTheDocument();
+    expect(within(picker).queryByRole("option", { name: "public/catalog-repo" })).not.toBeInTheDocument();
+    expect(
+      within(picker).queryByRole("button", { name: AGENT_RESOURCES_COPY.crossRepoGrantGitHub }),
+    ).not.toBeInTheDocument();
+  }, 15000);
+
+  it("retries a failed repository list when GitHub can also grant access", async () => {
+    const user = userEvent.setup();
+    const previousFetch = client.getConfig().fetch;
+    let failList = true;
+    client.setConfig({
+      fetch: (input, init) => {
+        const request = new Request(input, init);
+        if (failList && new URL(request.url).pathname.endsWith(`/integrations/${GITHUB_CONNECTION_ID}/resources`)) {
+          return Promise.resolve(Response.json({ message: "Repository list failed" }, { status: 500 }));
+        }
+        return globalThis.fetch(request);
+      },
+    });
+    try {
+      render(
+        <FactoriesHarness
+          pathSuffix={agentPath}
+          factoriesFixture={factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.vcs)}
+          orgIntegrations={CONNECTED_SETUP_INTEGRATIONS}
+          experimentalFeatures={agentPageFeatures}
+        />,
+      );
+      await user.click(await screen.findByTestId("agent-cross-repo-add"));
+      const picker = within(await screen.findByTestId("agent-cross-repo-picker"));
+      await picker.findByRole("button", { name: AGENT_RESOURCES_COPY.crossRepoGrantGitHub });
+      await picker.findByText(AGENT_RESOURCES_COPY.crossRepoLoadError);
+      failList = false;
+      await user.click(picker.getByRole("button", { name: "Retry repository list" }));
+      expect(await picker.findByRole("textbox", { name: "Search repositories" })).toBeInTheDocument();
+    } finally {
+      client.setConfig({ fetch: previousFetch });
+    }
+  });
+
+  it.each(["42", "0"])(
+    "handles a pending and failed GitHub lookup with repository ID %s",
+    async (repositoryId) => {
+      const user = userEvent.setup();
+      const previousFetch = client.getConfig().fetch;
+      let recoverLookup = false;
+      let failLookup!: () => void;
+      const lookup = new Promise<Response>((resolve) => {
+        failLookup = () => resolve(Response.json({ message: "Integration lookup failed" }, { status: 500 }));
+      });
+      client.setConfig({
+        fetch: (input, init) => {
+          const request = new Request(input, init);
+          if (
+            !recoverLookup &&
+            request.url.endsWith(`/integrations/${GITHUB_CONNECTION_ID}`) &&
+            request.method === "GET"
+          ) {
+            return lookup;
+          }
+          return globalThis.fetch(request);
+        },
+      });
+      try {
+        const fixture = factoriesFixtureWithSetupAnswers({
+          ...SETUP_ANSWERS.repository,
+          appRepositoryId: repositoryId,
+        });
+        render(
+          <FactoriesHarness
+            pathSuffix={agentPath}
+            factoriesFixture={fixture}
+            orgIntegrations={CONNECTED_SETUP_INTEGRATIONS}
+            experimentalFeatures={agentPageFeatures}
+          />,
+        );
+
+        await user.click(await screen.findByTestId("agent-cross-repo-add"));
+        const picker = within(await screen.findByTestId("agent-cross-repo-picker"));
+        if (repositoryId === "0") {
+          expect(await picker.findByRole("option", { name: "acme/web" })).toBeInTheDocument();
+          failLookup();
+          return;
+        }
+        expect(await picker.findByText(AGENT_RESOURCES_COPY.crossRepoLoading)).toBeInTheDocument();
+        expect(picker.queryByRole("option")).not.toBeInTheDocument();
+
+        failLookup();
+        expect(await picker.findByText(AGENT_RESOURCES_COPY.crossRepoLoadError)).toBeInTheDocument();
+        expect(
+          picker.queryByRole("button", { name: AGENT_RESOURCES_COPY.crossRepoGrantGitHub }),
+        ).not.toBeInTheDocument();
+        expect(picker.queryByRole("option")).not.toBeInTheDocument();
+        expect(picker.queryByText("No repositories available.")).not.toBeInTheDocument();
+        recoverLookup = true;
+        await user.click(picker.getByRole("button", { name: "Retry repository list" }));
+        expect(await picker.findByRole("textbox", { name: "Search repositories" })).toBeInTheDocument();
+      } finally {
+        client.setConfig({ fetch: previousFetch });
+      }
+    },
+    10000,
+  );
 
   it("lists the primary repository once, first, without a remove action", async () => {
     render(

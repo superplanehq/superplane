@@ -1,4 +1,4 @@
-import { useClaudeSubscriptionBlock } from "./subscriptions/subscriptionActionContext";
+import { useSubscriptionAccessBlock } from "./subscriptions/subscriptionActionContext";
 import { ClaudeSubscriptionAccessNotice } from "./subscriptions/ClaudeSubscriptionAccessNotice";
 import { Avatar } from "@/components/Avatar/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -40,7 +40,7 @@ interface WorkOrderAssigneePickerProps {
 export function WorkOrderAssigneePicker(props: WorkOrderAssigneePickerProps) {
   const layout = useOptionalFactoriesLayout();
   const subscription = configuredWorkspaceSubscription(layout?.factory?.onboarding);
-  const accessBlock = useClaudeSubscriptionBlock(subscription);
+  const accessBlock = useSubscriptionAccessBlock(subscription);
   const task = useFactoryTaskIdentity();
   const factoryId = props.factoryId ?? task.factoryId ?? layout?.factoryId;
   if (accessBlock)

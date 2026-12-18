@@ -261,6 +261,16 @@ func TestOnboardingSubscriptionRequiresEligibleConnection(t *testing.T) {
 					require.NoError(t, db.Model(&models.User{}).Where("id = ?", r.User).Update("type", models.UserTypeAPIKey).Error)
 				}
 			}
+			sources, err := ListWorkspaceModelSources(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String())
+			require.NoError(t, err)
+			require.NotContains(t, sourceIDs(sources.Ready), "subscription")
+			if state == "not-member" {
+				require.NotContains(t, sourceIDs(sources.Connectable), "subscription")
+				require.NotContains(t, sourceIDs(sources.Connectable), "cursor-subscription")
+			} else {
+				require.Contains(t, sourceIDs(sources.Connectable), "subscription")
+				require.Contains(t, sourceIDs(sources.Connectable), "cursor-subscription")
+			}
 			subscription := true
 			_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String(), CodexSubscription: &subscription})
 			require.Error(t, err)

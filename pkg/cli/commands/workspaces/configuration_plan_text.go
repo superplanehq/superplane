@@ -18,11 +18,12 @@ import (
 
 type configurationPlanText struct {
 	strings.Builder
-	color, diff bool
+	color, diff             bool
+	manifestPath, inputPath string
 }
 
-func configurationPlanColor(stdout io.Writer) bool {
-	file, ok := stdout.(*os.File)
+func terminalStylesEnabled(out io.Writer) bool {
+	file, ok := out.(*os.File)
 	return ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" &&
 		(isatty.IsTerminal(file.Fd()) || isatty.IsCygwinTerminal(file.Fd()))
 }
@@ -50,7 +51,11 @@ func (out *configurationPlanText) marker(action planAction) string {
 func (out *configurationPlanText) render(workspace string, preview configurationPreview, diagnostics []openapi_client.FactoriesFactoryConfigurationDiagnostic) {
 	fmt.Fprintf(out, "Workspace %s\n", safePlanText(workspace))
 	for _, diagnostic := range diagnostics {
-		fmt.Fprintf(out, "%s: %s: %s\n", safePlanText(diagnostic.GetPath()), safePlanText(diagnostic.GetField()), safePlanText(diagnostic.GetMessage()))
+		path := diagnostic.GetPath()
+		if path == out.manifestPath && out.inputPath != "" {
+			path = out.inputPath
+		}
+		fmt.Fprintf(out, "%s: %s: %s\n", safePlanText(path), safePlanText(diagnostic.GetField()), safePlanText(diagnostic.GetMessage()))
 	}
 
 	counts := map[planAction]int{}
