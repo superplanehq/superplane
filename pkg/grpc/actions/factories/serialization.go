@@ -61,33 +61,16 @@ func serializeFactoryPlanning(planning models.FactoryPlanning) *pb.FactoryPlanni
 	}
 }
 
-func factoryPlanningFromProto(planning *pb.FactoryPlanning) (models.FactoryPlanning, error) {
+func factoryPlanningFromProto(planning *pb.FactoryPlanning) models.FactoryPlanning {
 	if planning == nil {
-		return models.DefaultFactoryPlanning(), nil
-	}
-	lineID, err := optionalAutoStartLineID(planning.GetAutoStartLineId())
-	if err != nil {
-		return models.FactoryPlanning{}, err
+		return models.DefaultFactoryPlanning()
 	}
 	return models.FactoryPlanning{
-		Enabled:         planning.GetEnabled(),
-		Clarity:         planning.GetClarity(),
-		Confidence:      planning.GetConfidence(),
-		SetupCompleted:  planning.GetSetupCompleted(),
-		AutoStartLineID: lineID,
-	}, nil
-}
-
-func optionalAutoStartLineID(raw string) (*uuid.UUID, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, nil
+		Enabled:        planning.GetEnabled(),
+		Clarity:        planning.GetClarity(),
+		Confidence:     planning.GetConfidence(),
+		SetupCompleted: planning.GetSetupCompleted(),
 	}
-	parsed, err := uuid.Parse(trimmed)
-	if err != nil {
-		return nil, invalidArgument("auto_start_line_id must be a UUID")
-	}
-	return &parsed, nil
 }
 
 func serializeOptionalID(id *uuid.UUID) string {

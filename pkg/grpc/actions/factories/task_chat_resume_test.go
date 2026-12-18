@@ -90,7 +90,7 @@ func TestResumeQueuedTaskChatCardStartsTheAutomation(t *testing.T) {
 	assert.Equal(t, run.ID.String(), updated.RunID)
 }
 
-func TestResumeQueuedCardUsesTheBuildThatAlreadyStarted(t *testing.T) {
+func TestResumeQueuedCardWaitsForTheUnrelatedBuildThatAlreadyStarted(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
@@ -164,7 +164,7 @@ func TestResumeQueuedCardUsesTheBuildThatAlreadyStarted(t *testing.T) {
 	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).First(&stored).Error)
 	var updated taskChatCard
 	require.NoError(t, json.Unmarshal(stored.Data, &updated))
-	assert.Equal(t, models.TaskChatActionRunning, updated.State)
+	assert.Equal(t, models.TaskChatActionQueued, updated.State)
 	ids := []string{started.Run.ID.String()}
 	for _, execution := range before {
 		if execution.RunID != nil {

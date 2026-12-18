@@ -99,7 +99,7 @@ function baseVersion(input) {
   return value;
 }
 
-function uploadFile(file, title, key, base, client, posterFor) {
+function uploadFile(file, title, key, base, client, posterHeaders) {
   const headers = {
     "Content-Type": file.contentType,
     "Content-Length": String(file.sizeBytes),
@@ -107,9 +107,8 @@ function uploadFile(file, title, key, base, client, posterFor) {
   };
   if (title) headers["X-SuperPlane-Artifact-Title"] = encodeURIComponent(title);
   if (key) headers["X-SuperPlane-Artifact-Key"] = encodeURIComponent(key);
-  if (posterFor) headers["X-SuperPlane-Artifact-Poster-For"] = encodeURIComponent(posterFor);
   if (base != null) headers["X-SuperPlane-Artifact-Base-Version"] = String(base);
-  return client.upload("/api/v1/runner/task/artifacts", headers, fs.createReadStream(file.absolute));
+  return client.upload("/api/v1/runner/task/artifacts", { ...headers, ...posterHeaders }, fs.createReadStream(file.absolute));
 }
 
 function markdownLabel(value) {
@@ -132,22 +131,28 @@ async function uploadVideoWithPoster(file, poster, title, key, base, client) {
   }
   files.requireInspectedScreenshot(poster, poster.contentType, env);
 
-  const posterResult = await uploadFile(poster, title ? `${title} poster` : "Video poster", posterKey(key), undefined, client, key);
+  const posterTitle = title ? `${title} poster` : "Video poster";
+  const uploadedPoster = await uploadFile(poster, posterTitle, "", undefined, client,
+    key ? { "X-SuperPlane-Artifact-Stage-Poster": "true" } : undefined);
   let videoResult;
   try {
-    videoResult = await uploadFile(file, title, key, base, client);
+    videoResult = await uploadFile(file, title, key, base, client,
+      key ? { "X-SuperPlane-Artifact-Poster-ID": uploadedPoster.file_id } : undefined);
   } catch (error) {
-    recordArtifacts([posterResult], env, { partialReason: `Video upload failed: ${error.message}` });
+    if (!key) recordArtifacts([uploadedPoster], env, { partialReason: `Video upload failed: ${error.message}` });
     throw error;
   }
   const label = markdownLabel(title || file.filename);
+  const { poster: attachedPoster, ...video } = videoResult;
+  const posterResult = key ? attachedPoster : uploadedPoster;
+  if (!posterResult) throw new Error("The video upload did not attach the staged poster");
   const linkedPoster = {
     ...posterResult,
     video_file_id: videoResult.file_id,
     markdown: `[![${label}](${posterResult.public_url})](${videoResult.public_url})`,
   };
   const linkedVideo = {
-    ...videoResult,
+    ...video,
     poster_file_id: posterResult.file_id,
     markdown: `[Watch video: ${label}](${videoResult.public_url})`,
   };

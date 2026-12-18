@@ -142,18 +142,6 @@ func TestStopTaskChatSkipsBilling(t *testing.T) {
 	assert.NotContains(t, stopped.Body.String(), "payment method")
 }
 
-func TestRunnerTaskChatActivityReturnsNoContent(t *testing.T) {
-	r := support.Setup(t)
-	t.Setenv("JWT_SECRET", "test")
-	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
-	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
-	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, nil, 60))
-	require.NotEmpty(t, token)
-
-	response := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task-chat/activities/"+uuid.NewString(), `{}`)
-	assert.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
-}
-
 func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	r := support.Setup(t)
 	support.EnableTaskChat(t, r)

@@ -27,18 +27,22 @@ const { codexReplyFromLines } = require(process.argv[2]);
   const calls = [];
   const request = async (method, path, body) => { calls.push({ method, path, body }); };
   const env = { SUPERPLANE_TASK_CHAT_ID: "chat-1" };
-  const tool = (text) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__superplane_global__post_message", input: { text } }] } });
+  const tool = (text) => ({ type: "assistant", message: { content: [{ type: "tool_use", id: "call-1", name: "mcp__superplane_global__post_message", input: { text } }] } });
+  const toolResult = (is_error) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call-1", is_error }] } });
   const result = (text) => ({ type: "result", result: text });
-  const same = chatReplyFromClaudeLines([tool("Done."), result("Done.")]);
-  const different = chatReplyFromClaudeLines([tool("Working on it."), result("The build passed.")]);
+  const same = chatReplyFromClaudeLines([tool("Done."), toolResult(false), result("Done.")]);
+  const different = chatReplyFromClaudeLines([tool("Working on it."), toolResult(false), result("The build passed.")]);
+  const failed = chatReplyFromClaudeLines([tool("Done."), toolResult(true), result("Done.")]);
   const none = chatReplyFromClaudeLines([result("The build passed.")]);
   const posted = await postFinalChatReply({ env, text: none.finalText, lastPostedText: none.lastPostedText, request });
   const skipped = await postFinalChatReply({ env, text: same.finalText, lastPostedText: same.lastPostedText, request });
   const both = await postFinalChatReply({ env, text: different.finalText, lastPostedText: different.lastPostedText, request });
-  const codex = codexReplyFromLines([
-    { type: "item.completed", item: { id: "call-1", type: "mcp_tool_call", server: "superplane_global", tool: "post_message", arguments: { text: "Working on it." } } },
-  ], "The build passed.");
-  originalWrite(JSON.stringify({ same, different, none, posted, skipped, both, codex, calls }));
+  const item = { id: "call-1", type: "mcp_tool_call", server: "superplane_global", tool: "post_message" };
+  const codex = (status) => codexReplyFromLines([
+    { type: "item.started", item: { ...item, arguments: { text: "Done." } } },
+    { type: "item.completed", item: { ...item, status } },
+  ], "Done.");
+  originalWrite(JSON.stringify({ same, different, failed, none, posted, skipped, both, codex: codex("completed"), codexFailed: codex("failed"), calls }));
 })().catch((err) => { console.error(err); process.exit(1); });
 `, script, filepath.Join(filepath.Dir(script), "..", "codex", "run.js"))
 	out, err := cmd.CombinedOutput()
@@ -50,6 +54,9 @@ const { codexReplyFromLines } = require(process.argv[2]);
 		Different struct {
 			ShouldPost bool `json:"shouldPost"`
 		} `json:"different"`
+		Failed struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"failed"`
 		None struct {
 			ShouldPost bool `json:"shouldPost"`
 		} `json:"none"`
@@ -60,6 +67,9 @@ const { codexReplyFromLines } = require(process.argv[2]);
 			ShouldPost     bool   `json:"shouldPost"`
 			LastPostedText string `json:"lastPostedText"`
 		} `json:"codex"`
+		CodexFailed struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"codexFailed"`
 		Calls []struct {
 			Body struct {
 				Text string `json:"text"`
@@ -69,12 +79,14 @@ const { codexReplyFromLines } = require(process.argv[2]);
 	require.NoError(t, json.Unmarshal(out, &got))
 	assert.False(t, got.Same.ShouldPost)
 	assert.True(t, got.Different.ShouldPost)
+	assert.True(t, got.Failed.ShouldPost)
 	assert.True(t, got.None.ShouldPost)
 	assert.True(t, got.Posted)
 	assert.False(t, got.Skipped)
 	assert.True(t, got.Both)
-	assert.True(t, got.Codex.ShouldPost)
-	assert.Equal(t, "Working on it.", got.Codex.LastPostedText)
+	assert.False(t, got.Codex.ShouldPost)
+	assert.Equal(t, "Done.", got.Codex.LastPostedText)
+	assert.True(t, got.CodexFailed.ShouldPost)
 	require.Len(t, got.Calls, 2)
 	assert.Equal(t, "The build passed.", got.Calls[0].Body.Text)
 	assert.Equal(t, "The build passed.", got.Calls[1].Body.Text)

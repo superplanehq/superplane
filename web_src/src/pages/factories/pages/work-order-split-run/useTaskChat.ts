@@ -41,9 +41,9 @@ function useTaskChatMutations({
   store: (chat?: FactoriesTaskChat) => void;
 }) {
   const send = useMutation({
-    mutationFn: async (input: { text: string; fileIds?: string[] }) => {
+    mutationFn: async (input: { text?: string; fileIds?: string[]; retryRunId?: string }) => {
       const response = await factoriesSendTaskChatMessage(
-        withOrganizationHeader({ organizationId, path, body: { text: input.text, fileIds: input.fileIds } }),
+        withOrganizationHeader({ organizationId, path, body: input }),
       );
       return response.data?.chat;
     },

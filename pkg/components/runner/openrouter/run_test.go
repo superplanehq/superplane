@@ -25,11 +25,12 @@ const { openRouterReplyFromLines } = require(process.argv[1]);
 const writeSync = fs.writeSync.bind(fs);
 fs.writeSync = (fd, chunk, ...rest) => fd === 1 ? Buffer.byteLength(String(chunk)) : writeSync(fd, chunk, ...rest);
 const originalWrite = process.stdout.write.bind(process.stdout);
-const tool = (text) => ({ type: "tool_use", part: { tool: "superplane_global_post_message", state: { status: "completed", input: { text } } } });
+const tool = (text, status = "completed") => ({ type: "tool_use", part: { tool: "superplane_global_post_message", state: { status, input: { text } } } });
 const text = (value) => ({ type: "text", part: { text: value } });
 const same = openRouterReplyFromLines([tool("The build passed."), text("The build passed.")]);
 const different = openRouterReplyFromLines([tool("Working on it."), text("The build passed.")]);
-originalWrite(JSON.stringify({ same, different }));
+const failed = openRouterReplyFromLines([tool("The build passed.", "error"), text("The build passed.")]);
+originalWrite(JSON.stringify({ same, different, failed }));
 `, script)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
@@ -41,11 +42,15 @@ originalWrite(JSON.stringify({ same, different }));
 		Different struct {
 			ShouldPost bool `json:"shouldPost"`
 		} `json:"different"`
+		Failed struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"failed"`
 	}
 	require.NoError(t, json.Unmarshal(out, &got))
 	assert.Equal(t, "The build passed.", got.Same.LastPostedText)
 	assert.False(t, got.Same.ShouldPost)
 	assert.True(t, got.Different.ShouldPost)
+	assert.True(t, got.Failed.ShouldPost)
 }
 
 func TestOpenRouterModelIdPrefixesCatalogIds(t *testing.T) {

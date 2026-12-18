@@ -896,7 +896,7 @@ func TestServePublicArtifactAnswersHeadWithoutReadingObject(t *testing.T) {
 	assert.Empty(t, response.Body.String())
 }
 
-func TestGuardArtifactBaseVersionAllowsADerivedPoster(t *testing.T) {
+func TestGuardArtifactBaseVersionRequiresAVersionForStandalonePoster(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -920,15 +920,13 @@ func TestGuardArtifactBaseVersionAllowsADerivedPoster(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, _, err = guardArtifactBaseVersion(db, order, "clip", nil, runID, "")
+	_, _, err = guardArtifactBaseVersion(db, order, "clip", nil, runID)
 	assert.ErrorIs(t, err, models.ErrArtifactBaseVersionNeeded)
-	_, _, err = guardArtifactBaseVersion(db, order, "clip:poster", nil, runID, "")
+	_, _, err = guardArtifactBaseVersion(db, order, "clip:poster", nil, runID)
 	assert.ErrorIs(t, err, models.ErrArtifactBaseVersionNeeded)
-	_, _, err = guardArtifactBaseVersion(db, order, "clip:poster", nil, runID, "clip")
-	require.NoError(t, err)
 }
 
-func TestRunnerArtifactHTTPAllowsOnlyTheNamedVideoPoster(t *testing.T) {
+func TestRunnerArtifactHTTPReplacesVideoAndPosterTogether(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 	t.Setenv("BASE_URL", "http://files.test")
@@ -977,26 +975,55 @@ func TestRunnerArtifactHTTPAllowsOnlyTheNamedVideoPoster(t *testing.T) {
 	}, time.Minute)
 	require.NoError(t, err)
 	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
-	post := func(key, posterFor string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts", bytes.NewReader(png))
+	webm := append([]byte{0x1a, 0x45, 0xdf, 0xa3}, bytes.Repeat([]byte{0}, 16)...)
+	post := func(key, filename, contentType string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts", bytes.NewReader(body))
 		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Content-Type", "image/png")
-		request.Header.Set("Content-Disposition", `attachment; filename="poster.png"`)
+		request.Header.Set("Content-Type", contentType)
+		request.Header.Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 		request.Header.Set("X-SuperPlane-Artifact-Key", key)
-		if posterFor != "" {
-			request.Header.Set("X-SuperPlane-Artifact-Poster-For", posterFor)
+		for name, value := range headers {
+			request.Header.Set(name, value)
 		}
 		response := httptest.NewRecorder()
 		server.Router.ServeHTTP(response, request)
 		return response
 	}
 
-	first := post("notes:poster", "")
+	stage := func() string {
+		response := post("", "poster.png", "image/png", png, map[string]string{"X-SuperPlane-Artifact-Stage-Poster": "true"})
+		require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+		var staged runnerArtifactResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &staged))
+		require.NotEmpty(t, staged.FileID)
+		assert.Empty(t, staged.ArtifactID)
+		return staged.FileID
+	}
+	video := func(poster, base string) *httptest.ResponseRecorder {
+		return post("clip", "clip.webm", "video/webm", webm, map[string]string{
+			"X-SuperPlane-Artifact-Poster-ID": poster, "X-SuperPlane-Artifact-Base-Version": base,
+		})
+	}
+	firstPoster := stage()
+	first := video(firstPoster, "")
 	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
-	bare := post("notes:poster", "")
-	assert.Equal(t, http.StatusConflict, bare.Code, bare.Body.String())
-	named := post("clip:poster", "clip")
-	require.Equal(t, http.StatusCreated, named.Code, named.Body.String())
-	replaced := post("clip:poster", "clip")
-	assert.Equal(t, http.StatusOK, replaced.Code, replaced.Body.String())
+	standalone := post("clip:poster", "poster.png", "image/png", png, map[string]string{"X-SuperPlane-Artifact-Poster-For": "clip"})
+	assert.Equal(t, http.StatusConflict, standalone.Code, standalone.Body.String())
+	secondPoster := stage()
+	stale := video(secondPoster, "0")
+	require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
+	assertFileState := func(id, state string) {
+		file, err := models.FindFile(db, uuid.MustParse(id))
+		require.NoError(t, err)
+		assert.Equal(t, state, file.State)
+	}
+	assertFileState(firstPoster, models.FileStateReady)
+	assertFileState(secondPoster, models.FileStatePending)
+	updated := video(secondPoster, "1")
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	var result runnerArtifactResponse
+	require.NoError(t, json.Unmarshal(updated.Body.Bytes(), &result))
+	require.NotNil(t, result.Poster)
+	assert.Equal(t, secondPoster, result.Poster.FileID)
+	assertFileState(secondPoster, models.FileStateReady)
 }

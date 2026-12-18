@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 "use strict";
-const { readRunnerToken, hasRunnerCredentials } = require("./runner_credentials");
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -213,16 +212,14 @@ function createActivityStream(options = {}) {
   let startedAt = null;
   let completedAt = null;
   let status = "running";
-  let persistence;
   const pendingLines = new Map();
   let lineTimer;
 
   if (enabled) {
     env.SUPERPLANE_ACTIVITY_ID = activityId;
-    persistence = createSnapshotPersistence({ env, activityId, getSnapshot: snapshot, fetchImpl: options.fetch });
   }
 
-  function emit(record, persistImmediately = false) {
+  function emit(record) {
     if (!enabled) {
       return;
     }
@@ -237,7 +234,6 @@ function createActivityStream(options = {}) {
       provider,
       turn,
     }, env));
-    persistence.schedule(persistImmediately);
   }
 
   function queueLine(key, record) {
@@ -278,7 +274,7 @@ function createActivityStream(options = {}) {
       return;
     }
     startedAt = now();
-    emit({ type: "activity_start", started_at: startedAt }, true);
+    emit({ type: "activity_start", started_at: startedAt });
   }
 
   function ensureStarted() {
@@ -297,7 +293,7 @@ function createActivityStream(options = {}) {
     const item = { type: "content", id, kind, text: "", status: "running", started_at: startedAt, truncated: false };
     contents.set(id, item);
     items.push(item);
-    emit({ type: "content_start", id, channel: kind, started_at: item.started_at }, true);
+    emit({ type: "content_start", id, channel: kind, started_at: item.started_at });
   }
 
   function appendContent(kind, id, rawText) {
@@ -336,7 +332,7 @@ function createActivityStream(options = {}) {
     const providerEndedAt = Number(options.endedAt);
     const endedAt = Number.isFinite(providerEndedAt) ? providerEndedAt : now();
     item.duration_ms = Math.max(0, endedAt - item.started_at);
-    emit({ type: "content_end", id, channel: item.kind, duration_ms: item.duration_ms, truncated: item.truncated }, true);
+    emit({ type: "content_end", id, channel: item.kind, duration_ms: item.duration_ms, truncated: item.truncated });
   }
 
   function startTool(input) {
@@ -375,7 +371,6 @@ function createActivityStream(options = {}) {
         started_at: item.started_at,
         truncated: item.truncated,
       },
-      true,
     );
     return id;
   }
@@ -441,7 +436,6 @@ function createActivityStream(options = {}) {
         signal: item.signal,
         truncated: item.truncated,
       },
-      true,
     );
   }
 
@@ -452,7 +446,7 @@ function createActivityStream(options = {}) {
     ensureStarted();
     const text = redactSensitiveText(message, env);
     items.push({ type: "notice", id: `notice-${sequence + 1}`, code, text, created_at: now() });
-    emit({ type: "activity_notice", code, message: text }, true);
+    emit({ type: "activity_notice", code, message: text });
   }
 
   function end(nextStatus, details = {}) {
@@ -479,7 +473,6 @@ function createActivityStream(options = {}) {
         duration_ms: Math.max(0, completedAt - startedAt),
         message: details.message ? redactSensitiveText(details.message, env) : undefined,
       },
-      true,
     );
   }
 
@@ -531,10 +524,7 @@ function createActivityStream(options = {}) {
     notice,
     end,
     snapshot,
-    flush: () => {
-      flushLines();
-      return persistence ? persistence.flush() : Promise.resolve();
-    },
+    flush: flushLines,
   };
 }
 
@@ -583,85 +573,6 @@ function fitSnapshotToLimit(snapshot, maxBytes) {
     }
   }
   return compact;
-}
-
-function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) {
-  const baseURL = String(env.SUPERPLANE_BASE_URL || "").replace(/\/$/, "");
-  const request = fetchImpl || globalThis.fetch;
-  const enabled = Boolean(baseURL && (hasRunnerCredentials(env) || env.SUPERPLANE_RUN_TOKEN) && typeof request === "function");
-  let timer;
-  let dirty = false;
-  let pending = Promise.resolve();
-
-  async function persist() {
-    if (!enabled) {
-      return;
-    }
-    const response = await request(
-      `${baseURL}/api/v1/runner/task-chat/activities/${encodeURIComponent(activityId)}`,
-      {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${readRunnerToken(env, "SUPERPLANE_RUN_TOKEN")}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "ngrok-skip-browser-warning": "1",
-        },
-        body: JSON.stringify(getSnapshot()),
-        signal: AbortSignal.timeout(10000),
-      },
-    );
-    if (!response.ok && response.status !== 404) {
-      throw new Error(`activity snapshot request failed (${response.status})`);
-    }
-  }
-
-  function queue() {
-    if (!dirty) {
-      return;
-    }
-    dirty = false;
-    pending = pending.catch(() => undefined).then(persist).catch(() => {
-      dirty = true;
-    });
-  }
-
-  function schedule(immediate) {
-    if (!enabled) {
-      return;
-    }
-    dirty = true;
-    if (immediate) {
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      queue();
-      return;
-    }
-    if (!timer) {
-      timer = setTimeout(() => {
-        timer = undefined;
-        queue();
-      }, 1000);
-      timer.unref?.();
-    }
-  }
-
-  async function flush() {
-    if (timer) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    queue();
-    await pending;
-    if (dirty) {
-      queue();
-      await pending;
-    }
-  }
-
-  return { schedule, flush };
 }
 
 module.exports = {

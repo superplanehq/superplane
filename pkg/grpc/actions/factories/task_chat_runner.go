@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -136,6 +137,10 @@ func StartTaskChatAutomationFromRunner(
 	}
 	if replay {
 		effects = nil
+		card = &taskChatCard{}
+		if err := json.Unmarshal(message.Data, card); err != nil {
+			return nil, nil, err
+		}
 	}
 	return taskChatActionBody(card, message.ID.String()), effects, nil
 }

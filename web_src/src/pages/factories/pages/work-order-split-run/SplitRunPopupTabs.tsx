@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,7 @@ import type { RenderConversation } from "./WorkOrderIntentRequest";
 import type { ComposerCreditVerdict } from "./splitRunFooter";
 import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
 import { TaskRunsProvider } from "./taskRuns/TaskRunsProvider";
+import { useTaskRunsContext } from "./taskRuns/taskRunsContext";
 
 type SplitRunPopupTabsProps = {
   fixture: SplitRunFixture;
@@ -281,10 +282,21 @@ function RunPopupContent({
   ...rest
 }: PopupContentProps) {
   const [view, setView] = useState<TaskPopupView>("chat");
+  const [targetRunId, setTargetRunId] = useState<string>();
+  const summary = useRef<HTMLDivElement>(null);
+  const taskRuns = useTaskRunsContext()?.runs;
   // After Backlog, only the task chat feature shows the chat.
   const taskChat = useExperimentalFeature(organizationId);
   const hasChat = Boolean(organizationId && factoryId && orderId) && taskChat.has(FEATURE_TASK_CHAT);
   const showSummary = !hasChat || view === "summary";
+  useEffect(() => {
+    if (!showSummary || !targetRunId) return;
+    const frame = requestAnimationFrame(() => {
+      findRunPhase(summary.current, targetRunId)?.scrollIntoView({ block: "start", behavior: "smooth" });
+      setTargetRunId(undefined);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [showSummary, targetRunId]);
   return (
     <>
       {header(hasChat ? <TaskPopupViewToggle view={view} onChange={setView} /> : null)}
@@ -294,10 +306,10 @@ function RunPopupContent({
           <div className={showSummary ? "hidden" : "flex min-h-0 flex-1 flex-col"} data-testid="task-popup-chat-view">
             <TaskChatSlot
               onOpenRun={(runId) => {
-                const phase = findRunPhase(runId);
-                if (!phase) return false;
+                const known = taskRuns?.some((entry) => entry.run?.id === runId);
+                if (!known && !findRunPhase(summary.current, runId)) return false;
+                setTargetRunId(runId);
                 setView("summary");
-                requestAnimationFrame(() => phase.scrollIntoView({ block: "start", behavior: "smooth" }));
                 return true;
               }}
               organizationId={organizationId}
@@ -310,11 +322,13 @@ function RunPopupContent({
           </div>
         ) : null}
         <div
+          ref={summary}
           className={showSummary ? "min-h-0 flex-1 overflow-y-auto px-5 py-4" : "hidden"}
           data-testid="task-popup-summary-view"
         >
           <TaskRunsLoadError />
           <RunSummary
+            targetRunId={targetRunId}
             {...rest}
             organizationId={organizationId}
             factoryId={factoryId}
@@ -329,6 +343,7 @@ function RunPopupContent({
 }
 
 function RunSummary({
+  targetRunId,
   fixture,
   edits,
   popupData,
@@ -344,9 +359,10 @@ function RunSummary({
   panelReview,
   consoleFixture,
   files,
-}: Omit<PopupContentProps, "header" | "historyErrorNote">) {
+}: Omit<PopupContentProps, "header" | "historyErrorNote"> & { targetRunId?: string }) {
   return (
     <AutomationsConsoleVariant
+      targetRunId={targetRunId}
       fixture={consoleFixture}
       organizationId={organizationId}
       factoryId={factoryId}
@@ -419,8 +435,8 @@ function TaskChatSlot({
 type TaskPopupView = "chat" | "summary";
 
 /** The summary's phase log for a run. The summary stays mounted while the chat shows. */
-function findRunPhase(runId: string): Element | null {
-  return document.querySelector(`[data-testid="task-popup-summary-view"] [data-run-id="${CSS.escape(runId)}"]`);
+function findRunPhase(summary: HTMLDivElement | null, runId: string): Element | null | undefined {
+  return summary?.querySelector(`[data-run-id="${CSS.escape(runId)}"]`);
 }
 
 /** After refinement the popup switches between the task chat and the run summary. */

@@ -397,10 +397,11 @@ func TestMoveCancelsAQueuedChatStart(t *testing.T) {
 		_, placeErr := occupies.PlaceAutomation(tx, canvas.ID, &r.User)
 		return placeErr
 	}))
-	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, RunnerTaskChatStart{
+	input := RunnerTaskChatStart{
 		Automation: canvas.ID.String(), Instructions: "Wait for a slot", RequestID: "r-move",
 		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
-	})
+	}
+	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, input)
 	require.NoError(t, err)
 
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
@@ -419,6 +420,10 @@ func TestMoveCancelsAQueuedChatStart(t *testing.T) {
 	var card models.TaskChatMessage
 	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).First(&card).Error)
 	assert.Contains(t, string(card.Data), `"state": "cancelled"`)
+	replayed, effects, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, input)
+	require.NoError(t, err)
+	assert.Equal(t, models.TaskChatActionCancelled, replayed["status"])
+	assert.Nil(t, effects)
 	var notices int64
 	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND text = ?", chat.ID, "The queued action was cancelled.").Count(&notices).Error)
 	assert.Equal(t, int64(1), notices)

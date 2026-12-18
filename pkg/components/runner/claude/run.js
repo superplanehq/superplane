@@ -555,20 +555,6 @@ async function runPrompt(promptFile, model, thinking) {
   return exitCode;
 }
 
-function lastPostMessageText(event) {
-  const reply = loadTaskChatFinalReply();
-  const message = event && event.message;
-  const content = message && Array.isArray(message.content) ? message.content : [];
-  let last = "";
-  for (const block of content) {
-    if (!block || block.type !== "tool_use") {
-      continue;
-    }
-    last = reply.notePostMessage(last, block.name, block.input);
-  }
-  return last;
-}
-
 function commandExists(name) {
   const result = spawnSync("sh", ["-c", `command -v ${name}`], {
     encoding: "utf8",
@@ -640,6 +626,7 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
   let streamMessageId = "";
   let resultFailed = false;
   let lastPostedText = "";
+  const pendingPosts = new Map();
   let finalReply = "";
   let apiRetryCount = 0;
   let sawRateLimit = false;
@@ -712,10 +699,6 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
           break;
         }
         case "assistant": {
-          const posted = lastPostMessageText(event);
-          if (posted) {
-            lastPostedText = posted;
-          }
           const ended = endTextStream(inText, textBuf);
           inText = ended.inText;
           textBuf = ended.textBuf;
@@ -723,6 +706,12 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
             event.message && typeof event.message === "object"
               ? event.message
               : {};
+          const reply = loadTaskChatFinalReply();
+          for (const block of Array.isArray(message.content) ? message.content : []) {
+            if (block?.type === "tool_use" && block.id && reply.isPostMessageTool(block.name)) {
+              pendingPosts.set(block.id, reply.postMessageText(block.input));
+            }
+          }
           const messageId = String(message.id || event.uuid || "");
           telemetry.beginTurn(message.usage || event.usage, {
             messageId,
@@ -747,6 +736,13 @@ function createFormatter(promptFile, onSession, activityOverride, model) {
           break;
         }
         case "user": {
+          const content = event.message?.content;
+          for (const block of Array.isArray(content) ? content : []) {
+            if (block?.type !== "tool_result") continue;
+            const text = pendingPosts.get(block.tool_use_id);
+            pendingPosts.delete(block.tool_use_id);
+            if (text && !block.is_error) lastPostedText = text;
+          }
           const ended = endTextStream(inText, textBuf);
           inText = ended.inText;
           textBuf = ended.textBuf;

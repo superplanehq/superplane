@@ -127,7 +127,10 @@ func RecordTaskChatRunEvent(tx *gorm.DB, order *FactoryWorkOrder, run *CanvasRun
 func RecordFinishedTaskChatRun(tx *gorm.DB, runID uuid.UUID) (uuid.UUID, uuid.UUID, error) {
 	run, err := FindUnscopedCanvasRun(tx, runID)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, nil
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return uuid.Nil, uuid.Nil, nil
+		}
+		return uuid.Nil, uuid.Nil, err
 	}
 	execution, err := FindWorkOrderExecutionByRunID(tx, runID)
 	if err != nil {
@@ -174,6 +177,8 @@ func recordFinishedTaskChatRunWithoutExecution(tx *gorm.DB, run *CanvasRun) (uui
 			return uuid.Nil, uuid.Nil, err
 		}
 		return order.FactoryID, order.ID, nil
+	} else if !errors.Is(chatErr, ErrTaskChatNotFound) {
+		return uuid.Nil, uuid.Nil, chatErr
 	}
 	order, err := taskChatOrderForRun(tx, run)
 	if err != nil || order == nil {
@@ -246,6 +251,8 @@ func taskChatOrderForRun(tx *gorm.DB, run *CanvasRun) (*FactoryWorkOrder, error)
 			order := &FactoryWorkOrder{}
 			if err := tx.First(order, "id = ?", id).Error; err == nil {
 				return order, nil
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
 			}
 		}
 	}

@@ -118,8 +118,16 @@ func TestPlanningRunnerTokenOwnsTheDraftTask(t *testing.T) {
 	draft, err := factory.FindWorkOrder(db, *session.DraftWorkOrderID)
 	require.NoError(t, err)
 	assert.Contains(t, draft.AssigneeIDs(), owner.ID)
+	scope.Flow = runner.RunnerFlowPlanning
+	scope.PlanningSessionID = session.ID
+	scope.WorkOrderID = uuid.Nil
+	legacy, err := runner.MintRunnerToken(jwt.NewSigner("test"), *scope, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, suggestRunnerOwners(t, server, legacy, `{}`).Code)
+	assertAssignedOwner(t, assignRunnerOwner(t, server, legacy, `{"user":"planning-dev","reason":"Owns pkg/payments."}`), owner.ID)
 
 	require.NoError(t, db.Model(session).Update("state", models.PlanningSessionStateEnded).Error)
+	assert.Equal(t, http.StatusForbidden, suggestRunnerOwners(t, server, legacy, `{}`).Code)
 	assert.True(t, runner.HasRunnerToken(runner.AttachRunnerEnv(ctx, env, 60)))
 }
 

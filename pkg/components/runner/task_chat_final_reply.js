@@ -21,14 +21,6 @@ function shouldPostFinalReply(finalText, lastPostedText) {
   return text !== String(lastPostedText || "").trim();
 }
 
-function notePostMessage(lastPostedText, name, input) {
-  if (!isPostMessageTool(name)) {
-    return lastPostedText;
-  }
-  const text = postMessageText(input);
-  return text || lastPostedText;
-}
-
 // postFinalChatReply saves the assistant's last reply when that text was
 // not the last post_message of the turn.
 async function postFinalChatReply(options) {
@@ -61,7 +53,6 @@ async function postFinalChatReply(options) {
 
 module.exports = {
   isPostMessageTool,
-  notePostMessage,
   postFinalChatReply,
   postMessageText,
   shouldPostFinalReply,

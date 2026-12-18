@@ -77,7 +77,7 @@ test("add_artifact keeps only the latest file of a keyed artifact in the evidenc
 });
 
 test("add_artifact rejects a video key with no space for the poster key", async () => {
-  const value = taskFixture();
+  const value = taskFixture(async () => ({ file_id: "file-1", poster: { file_id: "poster-1" } }));
   call("get_artifact", { path: value.screenshot }, value.client);
   const input = { type: "file", path: value.video, posterPath: value.screenshot };
 
@@ -88,7 +88,9 @@ test("add_artifact rejects a video key with no space for the poster key", async 
   assert.equal(value.uploads.length, 0);
 
   await call("add_artifact", { ...input, key: "k".repeat(468) }, value.client);
-  assert.equal(value.uploads[0].headers["X-SuperPlane-Artifact-Key"], `${"k".repeat(468)}%3Aposter`);
+  assert.equal(value.uploads[0].headers["X-SuperPlane-Artifact-Stage-Poster"], "true");
+  assert.equal(value.uploads[1].headers["X-SuperPlane-Artifact-Poster-ID"], "file-1");
+  assert.equal(value.uploads[1].headers["X-SuperPlane-Artifact-Key"], "k".repeat(468));
 });
 
 test("report_visual_evidence_unavailable needs a preview and a Playwright attempt", () => {

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -94,18 +95,21 @@ func ParseTaskChatToken(signer *jwt.Signer, token string) (*TaskChatScope, error
 }
 
 // AttachTaskChatEnv gives an assistant run a wait token. Other runs are unchanged.
-func AttachTaskChatEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, timeoutSeconds int) []TaskEnvironmentVariable {
+func AttachTaskChatEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, timeoutSeconds int) ([]TaskEnvironmentVariable, error) {
 	if ctx.RunID == uuid.Nil {
-		return environment
+		return environment, nil
 	}
 	chat, err := models.FindTaskChatByRun(database.DB(context.Background()), ctx.RunID)
+	if errors.Is(err, models.ErrTaskChatNotFound) {
+		return environment, nil
+	}
 	if err != nil {
-		return environment
+		return nil, fmt.Errorf("find assistant task chat: %w", err)
 	}
 	baseURL := RunnerSuperplaneBaseURL(ctx.BaseURL)
 	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
 	if baseURL == "" || secret == "" || chat.CanvasRunID == nil {
-		return environment
+		return nil, errors.New("assistant task chat credentials are unavailable")
 	}
 	signer := jwt.NewSigner(secret)
 	ttl := time.Duration(timeoutSeconds) * time.Second
@@ -116,11 +120,11 @@ func AttachTaskChatEnv(ctx core.ExecutionContext, environment []TaskEnvironmentV
 		CanvasRunID:    *chat.CanvasRunID,
 	}, ttl)
 	if err != nil {
-		return environment
+		return nil, fmt.Errorf("mint assistant task chat token: %w", err)
 	}
 	return append(environment,
 		TaskEnvironmentVariable{Name: EnvSuperplaneTaskChatID, Value: chat.ID.String()},
 		TaskEnvironmentVariable{Name: EnvSuperplaneConversationToken, Value: token},
 		TaskEnvironmentVariable{Name: EnvSuperplaneConversationWait, Value: taskChatWaitPath},
-	)
+	), nil
 }

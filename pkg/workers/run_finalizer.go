@@ -3,6 +3,7 @@ package workers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -411,6 +412,8 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	}
 
 	var finalized bool
+	var chatFactoryID, chatOrderID uuid.UUID
+	var assistantFinished bool
 	var skippedAsFinished bool
 	var nextFactoryLineRuns []factoryLinePendingRun
 	var factoryOrderUpdates []factoryWorkOrderUpdate
@@ -444,6 +447,15 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 			factoryOrderUpdates = append(factoryOrderUpdates, *activityUpdate)
 		}
 		mergeabilityRefresh = activityMergeability
+		if _, err := models.FindTaskChatByRun(tx, runID); err == nil {
+			assistantFinished = true
+		} else if !errors.Is(err, models.ErrTaskChatNotFound) {
+			return err
+		}
+		chatFactoryID, chatOrderID, err = models.RecordFinishedTaskChatRun(tx, runID)
+		if err != nil {
+			return fmt.Errorf("record task chat run event: %w", err)
+		}
 		return nil
 	})
 
@@ -466,11 +478,13 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	}
 
 	logger.Info("Run finalized")
-	if factoryID, orderID, eventErr := models.RecordFinishedTaskChatRun(database.Conn(), runID); eventErr != nil {
-		w.logger.WithError(eventErr).Warnf("failed to record task chat run event for run %s", runID)
-	} else if factoryID != uuid.Nil && orderID != uuid.Nil {
-		if err := messages.PublishFactoryWorkOrderUpdated(factoryID.String(), orderID.String(), "task_chat"); err != nil {
-			w.logger.WithError(err).Warnf("failed to publish task chat update for order %s", orderID)
+	if chatFactoryID != uuid.Nil && chatOrderID != uuid.Nil {
+		reason := "task_chat"
+		if assistantFinished {
+			reason = "task_chat_assistant"
+		}
+		if err := messages.PublishFactoryWorkOrderUpdated(chatFactoryID.String(), chatOrderID.String(), reason); err != nil {
+			w.logger.WithError(err).Warnf("failed to publish task chat update for order %s", chatOrderID)
 		}
 	}
 	if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); resumeErr != nil {

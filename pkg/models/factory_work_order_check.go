@@ -190,7 +190,7 @@ func (o *FactoryWorkOrder) ReportAgentChecks(
 ) ([]FactoryWorkOrderCheck, error) {
 	checks := make([]FactoryWorkOrderCheck, 0, len(params))
 	err := db.Transaction(func(tx *gorm.DB) error {
-		planningScores := isPlanningScoreBatch(params) && planningAutomationRun(tx, params)
+		planningScores := isPlanningScoreBatch(params) && o.planningAutomationRun(tx, params)
 		for _, param := range params {
 			if planningScores {
 				param.Source = FactoryWorkOrderCheckSourceAutomation
@@ -303,35 +303,26 @@ func IsValidWorkOrderCheckFormat(format string) bool {
 	return false
 }
 
-func planningAutomationRun(tx *gorm.DB, params []FactoryWorkOrderCheckParams) bool {
-	var runID uuid.UUID
+func (o *FactoryWorkOrder) planningAutomationRun(tx *gorm.DB, params []FactoryWorkOrderCheckParams) bool {
+	if len(params) == 0 || params[0].Run == nil || params[0].Run.ID == uuid.Nil {
+		return false
+	}
+	runID := params[0].Run.ID
 	for _, param := range params {
-		if param.Run != nil && param.Run.ID != uuid.Nil {
-			runID = param.Run.ID
-			break
+		if param.Run == nil || param.Run.ID != runID {
+			return false
 		}
 	}
-	if runID == uuid.Nil {
+	order, err := FindRefinementWorkOrder(tx, runID)
+	if err != nil || order.ID != o.ID {
 		return false
 	}
 	run, err := FindUnscopedCanvasRun(tx, runID)
-	if err != nil {
+	if err != nil || run.NodeID != FactoryAppBacklogTriggerID {
 		return false
 	}
-	version, err := FindLiveCanvasVersionInTransaction(tx, run.WorkflowID)
-	if err != nil || version == nil {
-		return false
-	}
-	for _, node := range version.Nodes {
-		steps, _ := node.Configuration["steps"].([]any)
-		for _, step := range steps {
-			record, _ := step.(map[string]any)
-			if record["name"] == "Refine Task" {
-				return true
-			}
-		}
-	}
-	return false
+	version, err := FindCanvasVersionInTransaction(tx, run.WorkflowID, run.VersionID)
+	return err == nil && IsBacklogFactoryApp(version.Nodes, version.Edges)
 }
 
 func isPlanningScoreBatch(params []FactoryWorkOrderCheckParams) bool {

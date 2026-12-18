@@ -538,18 +538,15 @@ func TestReportAgentChecksSavesPlanningScoresOnlyForPlanning(t *testing.T) {
 	order, err := factory.CreateWorkOrder(db, "Scored", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
-		NodeID: "refine", Name: "Refine", Type: models.NodeTypeComponent,
+		NodeID: models.FactoryAppBacklogTriggerID, Name: "Backlog", Type: models.NodeTypeTrigger,
+		Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 1)),
 	}}, nil)
-	version, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, models.FactoryAppBacklogTriggerID, models.CanvasRunStateFinished, models.CanvasRunResultPassed)
 	require.NoError(t, err)
-	nodes := version.Nodes
-	require.NotEmpty(t, nodes)
-	nodes[0].Configuration = map[string]any{"steps": []any{map[string]any{"name": "Refine Task"}}}
-	require.NoError(t, db.Model(version).Update("nodes", datatypes.NewJSONSlice(nodes)).Error)
-	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "refine", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
-	require.NoError(t, err)
+	require.NoError(t, order.RecordRefinementRun(db, run.ID))
 	other, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
 		NodeID: "build", Name: "Build", Type: models.NodeTypeComponent,
+		Configuration: datatypes.NewJSONType(map[string]any{"steps": []any{map[string]any{"name": "Refine Task"}}}),
 	}}, nil)
 	otherRun, err := models.CreateCanvasRunInTransaction(db, other.ID, "build", models.CanvasRunStateFinished, models.CanvasRunResultPassed)
 	require.NoError(t, err)
@@ -561,6 +558,15 @@ func TestReportAgentChecksSavesPlanningScoresOnlyForPlanning(t *testing.T) {
 		score(models.PlanningClarityCheckKey, otherRun.ID),
 		score(models.PlanningComplexityCheckKey, otherRun.ID),
 		score(models.PlanningVerifiabilityCheckKey, otherRun.ID),
+	})
+	require.ErrorIs(t, err, models.ErrFactoryWorkOrderCheckOwned)
+
+	otherOrder, err := factory.CreateWorkOrder(db, "Different task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	_, err = otherOrder.ReportAgentChecks(db, []models.FactoryWorkOrderCheckParams{
+		score(models.PlanningClarityCheckKey, run.ID),
+		score(models.PlanningComplexityCheckKey, run.ID),
+		score(models.PlanningVerifiabilityCheckKey, run.ID),
 	})
 	require.ErrorIs(t, err, models.ErrFactoryWorkOrderCheckOwned)
 

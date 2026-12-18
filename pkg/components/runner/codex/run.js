@@ -1058,9 +1058,10 @@ function createCodexFormatter(telemetry, activityOverride) {
         parsed = {};
       }
     }
-    lastPostedText = reply.notePostMessage(lastPostedText, name, parsed);
     const id = itemID(item, true);
+    const postText = reply.isPostMessageTool(name) ? reply.postMessageText(parsed) : "";
     if (open.has(id)) {
+      if (postText) open.get(id).postText = postText;
       return id;
     }
     open.set(id, {
@@ -1068,6 +1069,7 @@ function createCodexFormatter(telemetry, activityOverride) {
       text: toolTextForItem(item),
       startedAt: Date.now(),
       emitted: false,
+      postText,
     });
     activity.startTool({
       id,
@@ -1122,6 +1124,9 @@ function createCodexFormatter(telemetry, activityOverride) {
       kind: normalizeCodexToolKind(item),
       startedAt: Date.now(),
     };
+    if (tracked.postText && item.status === "completed" && !item.error && !item.result?.isError && !toolFailed(item)) {
+      lastPostedText = tracked.postText;
+    }
     open.delete(id);
     const anonIndex = anonQueue.indexOf(id);
     if (anonIndex >= 0) {

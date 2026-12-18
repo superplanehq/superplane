@@ -142,9 +142,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS factory_work_order_artifact_versions_artifact_
 CREATE INDEX IF NOT EXISTS factory_work_order_artifact_versions_run_id_idx
     ON factory_work_order_artifact_versions (run_id) WHERE run_id IS NOT NULL;
 
-ALTER TABLE factories ADD COLUMN IF NOT EXISTS assistant jsonb;
-ALTER TABLE factories ADD COLUMN IF NOT EXISTS assistant_canvas_id uuid;
-
 DO $$
 BEGIN
     IF NOT EXISTS (

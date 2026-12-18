@@ -396,13 +396,6 @@ func (s *Server) handleRunnerTaskChatSearch(w http.ResponseWriter, r *http.Reque
 	_ = writeJSON(w, http.StatusOK, map[string]any{"messages": messages})
 }
 
-func (s *Server) handleRunnerTaskChatActivity(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticateRunner(w, r, runneraction.ScopeChatPost); !ok {
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func (s *Server) handleRunnerTaskChatWait(w http.ResponseWriter, r *http.Request) {
 	token := bearerToken(r.Header.Get("Authorization"))
 	scope, err := runneraction.ParseTaskChatToken(s.jwt, token)

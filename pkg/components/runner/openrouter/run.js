@@ -1396,7 +1396,8 @@ async function runPrompt(promptFile, model, helpers = {}) {
   if (!failed) {
     const reply = loadTaskChatFinalReply();
     await reply.postFinalChatReply({
-      text: typeof safePayload.result === "string" ? safePayload.result : "",
+      text: typeof payload.result === "string" ? payload.result : "",
+      postText: typeof safePayload.result === "string" ? safePayload.result : "",
       lastPostedText: formatter.lastPostedText(),
       env,
       writeError: writeStderr,
@@ -2320,7 +2321,9 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
         case "tool_use": {
           const reply = loadTaskChatFinalReply();
           const state = part.state && typeof part.state === "object" ? part.state : {};
-          lastPostedText = reply.notePostMessage(lastPostedText, part.tool || part.name, state.input || part.input);
+          if (state.status === "completed" && !state.error && reply.isPostMessageTool(part.tool || part.name)) {
+            lastPostedText = reply.postMessageText(state.input || part.input) || lastPostedText;
+          }
           if (!roundOpen) {
             beginRound(undefined, { hasTools: true });
           }

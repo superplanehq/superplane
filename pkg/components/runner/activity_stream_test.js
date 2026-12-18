@@ -292,7 +292,7 @@ test("does not emit activity records outside analysis sessions", () => {
   assert.deepEqual(records, []);
 });
 
-test("keeps persisted snapshots within the configured activity limit", () => {
+test("keeps snapshots within the configured activity limit", () => {
   const stream = createActivityStream({
     provider: "codex",
     activityId: "bounded-activity",

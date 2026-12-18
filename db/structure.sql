@@ -33,6 +33,47 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public;
 COMMENT ON EXTENSION "uuid-ossp" IS 'generate universally unique identifiers (UUIDs)';
 
 
+--
+-- Name: forward_legacy_planning_message_to_task_chat(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.forward_legacy_planning_message_to_task_chat() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    planning_session public.factory_planning_sessions%ROWTYPE;
+    target_chat_id uuid;
+BEGIN
+    IF NEW.role NOT IN ('user', 'agent', 'plan') THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT * INTO planning_session FROM public.factory_planning_sessions
+    WHERE id = NEW.session_id AND kind = 'work_order_analysis' AND draft_work_order_id IS NOT NULL;
+    IF NOT FOUND THEN
+        RETURN NEW;
+    END IF;
+
+    INSERT INTO public.task_chats (organization_id, factory_id, work_order_id, state, created_at, updated_at)
+    VALUES (planning_session.organization_id, planning_session.factory_id, planning_session.draft_work_order_id,
+        'idle', planning_session.created_at, planning_session.updated_at)
+    ON CONFLICT (work_order_id) DO NOTHING;
+
+    -- The regular chat writer also locks the chat before allocating a sequence.
+    SELECT id INTO target_chat_id FROM public.task_chats
+    WHERE work_order_id = planning_session.draft_work_order_id FOR UPDATE;
+
+    INSERT INTO public.task_chat_messages (chat_id, sequence, kind, author_user_id, text, data, delivered, source_message_id, created_at)
+    SELECT target_chat_id, COALESCE(MAX(sequence), 0) + 1, CASE NEW.role WHEN 'user' THEN 'user' ELSE 'assistant' END,
+        NEW.user_id, NEW.text, jsonb_build_object('source', 'planning_session', 'role', NEW.role), true, NEW.id, NEW.created_at
+    FROM public.task_chat_messages WHERE chat_id = target_chat_id
+    ON CONFLICT (chat_id, source_message_id) WHERE source_message_id IS NOT NULL AND data->>'source' = 'planning_session' DO NOTHING;
+
+    RETURN NEW;
+END;
+$$;
+
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -6442,6 +6483,13 @@ CREATE UNIQUE INDEX workflows_organization_id_name_active_key ON public.workflow
 --
 
 CREATE INDEX workspace_templates_repository_index ON public.workspace_templates USING btree (repository);
+
+
+--
+-- Name: factory_planning_session_messages forward_legacy_planning_message_to_task_chat; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER forward_legacy_planning_message_to_task_chat AFTER INSERT ON public.factory_planning_session_messages FOR EACH ROW EXECUTE FUNCTION public.forward_legacy_planning_message_to_task_chat();
 
 
 --

@@ -123,6 +123,12 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 	if err := order.TaskChatDiscussionAllowed(database.DB(ctx)); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send task chat message")
 	}
+	if req.GetRetryRunId() != "" {
+		if req.GetText() != "" || len(req.GetFileIds()) != 0 {
+			return nil, grpcerrors.InvalidArgument(nil, "Retry a run without a message or attachments.")
+		}
+		return retryTaskChatRun(ctx, deps, factoryModel, order, userID, req.GetRetryRunId())
+	}
 	text := strings.TrimSpace(req.GetText())
 	if text == "" && len(req.GetFileIds()) == 0 {
 		return nil, grpcerrors.InvalidArgument(nil, "Write a message or attach a file.")
@@ -170,6 +176,64 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to send task chat message")
+	}
+	return &pb.SendTaskChatMessageResponse{Chat: body}, nil
+}
+
+func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel *models.Factory, order *models.FactoryWorkOrder, actor uuid.UUID, rawRunID string) (*pb.SendTaskChatMessageResponse, error) {
+	runID, err := uuid.Parse(rawRunID)
+	if err != nil {
+		return nil, grpcerrors.InvalidArgument(err, "Invalid run.")
+	}
+	db := database.DB(ctx)
+	var chat *models.TaskChat
+	var effects *TaskChatEffects
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := authorizeTaskChatExecution(ctx, deps, tx, order, order.OrganizationID, actor, true); err != nil {
+			return err
+		}
+		if err := order.LockOpenTaskChatRuns(tx); err != nil {
+			return err
+		}
+		var err error
+		chat, err = models.EnsureTaskChat(tx, order)
+		if err != nil {
+			return err
+		}
+		run, err := taskChatRunOnOrder(tx, order, nil, runID)
+		if err != nil {
+			return err
+		}
+		if run.State != models.CanvasRunStateFinished || run.Result != models.CanvasRunResultFailed {
+			return grpcerrors.FailedPrecondition(nil, "Only failed runs can be retried.")
+		}
+		canvas, err := models.FindCanvasInTransaction(tx, order.OrganizationID, run.WorkflowID)
+		if err != nil {
+			return err
+		}
+		if canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID ||
+			(factoryModel.AssistantCanvasID != nil && *factoryModel.AssistantCanvasID == canvas.ID) {
+			return grpcerrors.FailedPrecondition(nil, "This automation can no longer run on the task.")
+		}
+		message, err := chat.AppendMessage(tx, models.TaskChatMessageInput{
+			Kind: models.TaskChatMessageUser, Text: "Run " + canvas.Name + " again.", AuthorUserID: &actor, Delivered: true,
+		})
+		if err != nil {
+			return err
+		}
+		requestID := "retry:" + message.ID.String()
+		_, effects, err = StartTaskChatAutomationFromRunner(ctx, deps, tx, factoryModel, order, RunnerTaskChatStart{
+			Automation: canvas.ID.String(), RequestID: requestID, OriginID: message.ID, Actor: actor, Intent: models.TaskChatActionIntentExplicit,
+		})
+		return err
+	})
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to retry task chat run")
+	}
+	PublishTaskChatEffects(factoryModel, order, effects)
+	body, err := taskChatResponse(db, factoryModel, order, chat, 0)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
 	return &pb.SendTaskChatMessageResponse{Chat: body}, nil
 }
@@ -543,6 +607,10 @@ func StopTaskChatAssistant(ctx context.Context, deps IntakeDependencies, organiz
 			}
 			stopped = &TaskChatEffects{Cancellations: []*models.RunCancellationResult{cancelled}}
 		}
+		if stopped == nil {
+			stopped = &TaskChatEffects{}
+		}
+		stopped.AssistantStopped = true
 		if err := tx.Model(chat).Updates(map[string]any{
 			"state":         models.TaskChatStateIdle,
 			"canvas_run_id": nil,
@@ -794,7 +862,13 @@ func PublishTaskChatEffects(factoryModel *models.Factory, order *models.FactoryW
 	if factoryModel == nil || order == nil {
 		return
 	}
+	reason := "task_chat"
 	if effects != nil {
+		if effects.AssistantStopped || (factoryModel.AssistantCanvasID != nil && slices.ContainsFunc(effects.Events, func(event models.CanvasEvent) bool {
+			return event.WorkflowID == *factoryModel.AssistantCanvasID
+		})) {
+			reason = "task_chat_assistant"
+		}
 		workersctx.PublishWorkOrderCreatedEvents(factoryModel.OrganizationID, effects.Events)
 		for _, stop := range effects.Cancellations {
 			if stop == nil || stop.Run == nil {
@@ -812,7 +886,7 @@ func PublishTaskChatEffects(factoryModel *models.Factory, order *models.FactoryW
 			_ = messages.NewCanvasRunMessage(run.WorkflowID.String(), run.ID.String()).PublishPending()
 		}
 	}
-	_ = messages.PublishFactoryWorkOrderUpdated(factoryModel.ID.String(), order.ID.String(), "task_chat")
+	_ = messages.PublishFactoryWorkOrderUpdated(factoryModel.ID.String(), order.ID.String(), reason)
 }
 
 func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, beforeSequence int64) (*pb.TaskChat, error) {

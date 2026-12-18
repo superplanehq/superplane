@@ -142,8 +142,16 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 		}
 	}
 	if node := root["assistant"]; node != nil {
-		if _, diagnostic := configurationFields(node, "assistant", []string{"agent", "model", "instructions", "confirm"}, nil); diagnostic != nil {
+		fields, diagnostic := configurationFields(node, "assistant", []string{"agent", "model", "instructions", "confirm"}, nil)
+		if diagnostic != nil {
 			return nil, diagnostic
+		}
+		for _, field := range []string{"agent", "model", "instructions", "confirm"} {
+			if value := fields[field]; value != nil {
+				if diagnostic := configurationStringNode(value, "assistant."+field); diagnostic != nil {
+					return nil, diagnostic
+				}
+			}
 		}
 	}
 	if root["stages"].Kind != yaml.SequenceNode || len(root["stages"].Content) == 0 {

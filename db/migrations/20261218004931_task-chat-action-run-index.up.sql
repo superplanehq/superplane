@@ -1,4 +1,4 @@
-CREATE INDEX IF NOT EXISTS idx_task_chat_messages_action_run
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_task_chat_messages_action_run
     ON public.task_chat_messages (((data->>'run_id')::uuid))
     WHERE kind = 'action'
       AND data->>'state' IN ('running', 'queued')

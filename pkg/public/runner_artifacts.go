@@ -37,17 +37,18 @@ const (
 )
 
 type runnerArtifactResponse struct {
-	ArtifactID  string `json:"artifact_id"`
-	Type        string `json:"type"`
-	Key         string `json:"key"`
-	URL         string `json:"url"`
-	FileID      string `json:"file_id"`
-	Filename    string `json:"filename"`
-	ContentType string `json:"content_type"`
-	SizeBytes   int64  `json:"size_bytes"`
-	PublicURL   string `json:"public_url"`
-	Markdown    string `json:"markdown"`
-	Title       string `json:"title"`
+	ArtifactID  string                  `json:"artifact_id"`
+	Type        string                  `json:"type"`
+	Key         string                  `json:"key"`
+	URL         string                  `json:"url"`
+	FileID      string                  `json:"file_id"`
+	Filename    string                  `json:"filename"`
+	ContentType string                  `json:"content_type"`
+	SizeBytes   int64                   `json:"size_bytes"`
+	PublicURL   string                  `json:"public_url"`
+	Markdown    string                  `json:"markdown"`
+	Title       string                  `json:"title"`
+	Poster      *runnerArtifactResponse `json:"poster,omitempty"`
 }
 
 type runnerArtifactContext struct {
@@ -147,14 +148,27 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	key := redact(decodeArtifactTitle(r.Header.Get("X-SuperPlane-Artifact-Key")))
-	posterFor := redact(decodeArtifactTitle(r.Header.Get("X-SuperPlane-Artifact-Poster-For")))
+	stagePoster := r.Header.Get("X-SuperPlane-Artifact-Stage-Poster") == "true"
+	var posterID uuid.UUID
+	if raw := r.Header.Get("X-SuperPlane-Artifact-Poster-ID"); raw != "" {
+		posterID, err = uuid.Parse(raw)
+		if err != nil || posterID == uuid.Nil || key == "" || !strings.HasPrefix(contentType, "video/") || stagePoster {
+			http.Error(w, "Invalid video poster", http.StatusBadRequest)
+			return
+		}
+	}
+	if stagePoster && (key != "" || !strings.HasPrefix(contentType, "image/")) {
+		http.Error(w, "A staged video poster must be an image without a key", http.StatusBadRequest)
+		return
+	}
 	baseVersion, baseOK := parseArtifactBaseVersion(r.Header.Get("X-SuperPlane-Artifact-Base-Version"))
 	if !baseOK {
 		http.Error(w, "base_version must be a non-negative integer", http.StatusBadRequest)
 		return
 	}
 	storedKey := scopedArtifactLinkKey(scope.WorkOrderID, key)
-	if len(storedKey) > models.MaxFactoryWorkOrderArtifactKeyBytes {
+	if len(storedKey) > models.MaxFactoryWorkOrderArtifactKeyBytes ||
+		(posterID != uuid.Nil && len(storedKey+":poster") > models.MaxFactoryWorkOrderArtifactKeyBytes) {
 		http.Error(w, "key is too long", http.StatusBadRequest)
 		return
 	}
@@ -194,10 +208,19 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		writeArtifactUploadError(w, err)
 		return
 	}
-	if upload.SizeBytes != r.ContentLength {
+	if upload.SizeBytes <= 0 || upload.SizeBytes != r.ContentLength {
 		cleanupRunnerArtifact(provider, file, logger)
 		logger.WithField("stored_size_bytes", upload.SizeBytes).Warn("rejected incomplete runner artifact upload")
 		http.Error(w, "Artifact body does not match Content-Length", http.StatusBadRequest)
+		return
+	}
+	if stagePoster {
+		if err := file.RecordStagedArtifactUpload(db, upload.SizeBytes, upload.Checksum); err != nil {
+			cleanupRunnerArtifact(provider, file, logger)
+			writeArtifactUploadError(w, err)
+			return
+		}
+		_ = writeJSON(w, http.StatusCreated, runnerArtifactResponse{FileID: file.ID.String()})
 		return
 	}
 
@@ -224,6 +247,8 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 	var created bool
 	var conflictArtifact *models.FactoryWorkOrderArtifact
 	var conflictVersion int64
+	var replacedPosterID uuid.UUID
+	var posterResponse *runnerArtifactResponse
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if _, lockErr := models.LockOrganization(tx, scope.OrganizationID); lockErr != nil {
 			return lockErr
@@ -231,7 +256,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		if lockErr := models.LockFactoryWorkOrder(tx, artifactContext.Order.ID); lockErr != nil {
 			return lockErr
 		}
-		found, version, checkErr := guardArtifactBaseVersion(tx, artifactContext.Order, storedKey, baseVersion, scope.CanvasRunID, posterFor)
+		found, version, checkErr := guardArtifactBaseVersion(tx, artifactContext.Order, storedKey, baseVersion, scope.CanvasRunID)
 		if checkErr != nil {
 			conflictArtifact = found
 			conflictVersion = version
@@ -244,6 +269,14 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		replacedFileID = previousID
 		if readyErr := file.MarkReadyReplacing(tx, upload.SizeBytes, upload.Checksum, replacedFileID); readyErr != nil {
 			return readyErr
+		}
+		if posterID != uuid.Nil {
+			var err error
+			posterResponse, replacedPosterID, err = attachStagedVideoPoster(tx, artifactContext, scope.CanvasRunID, posterID, storedKey+":poster", title+" poster", found != nil)
+			if err != nil {
+				return err
+			}
+			data["posterFileId"] = posterResponse.FileID
 		}
 		var upsertErr error
 		artifact, created, upsertErr = artifactContext.Order.UpsertArtifact(tx, models.FactoryWorkOrderArtifactParams{
@@ -266,6 +299,10 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 			http.Error(w, "Artifact key is already used", http.StatusBadRequest)
 			return
 		}
+		if errors.Is(err, models.ErrFileInvalid) {
+			http.Error(w, "Invalid staged video poster", http.StatusBadRequest)
+			return
+		}
 		if errors.Is(err, models.ErrFileQuotaExceeded) {
 			writeArtifactUploadError(w, err)
 			return
@@ -275,6 +312,9 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 	}
 	if !created && replacedFileID != uuid.Nil && replacedFileID != file.ID {
 		removeReplacedArtifactFile(r.Context(), provider, replacedFileID, logger)
+	}
+	if replacedPosterID != uuid.Nil && replacedPosterID != posterID {
+		removeReplacedArtifactFile(r.Context(), provider, replacedPosterID, logger)
 	}
 
 	reason := factory.EventTypeOrderArtifactUpdated
@@ -296,6 +336,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		PublicURL:   publicURL,
 		Markdown:    artifactMarkdown(title, file.ContentType, publicURL),
 		Title:       title,
+		Poster:      posterResponse,
 	}
 	logger.WithFields(log.Fields{
 		"content_type": contentType,
@@ -311,6 +352,49 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		log.WithError(err).Warn("failed to encode runner artifact response")
 	}
+}
+
+func attachStagedVideoPoster(tx *gorm.DB, target *runnerArtifactContext, runID, posterID uuid.UUID, key, title string, replacingVideo bool) (*runnerArtifactResponse, uuid.UUID, error) {
+	poster, err := models.FindFile(tx, posterID)
+	if errors.Is(err, models.ErrFileNotFound) {
+		return nil, uuid.Nil, models.ErrFileInvalid
+	}
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	if poster.State != models.FileStatePending || poster.Purpose != models.FilePurposeArtifact ||
+		poster.WorkOrderID == nil || *poster.WorkOrderID != target.Order.ID ||
+		!strings.HasPrefix(poster.ContentType, "image/") || poster.Checksum == nil {
+		return nil, uuid.Nil, models.ErrFileInvalid
+	}
+	previous, err := existingRunnerArtifactFileID(tx, target.Order, key)
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	if previous != uuid.Nil && !replacingVideo {
+		return nil, uuid.Nil, models.ErrFactoryWorkOrderArtifactInvalid
+	}
+	publicURL, err := storedfiles.ArtifactPublicURL(poster)
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	if err := poster.MarkReadyReplacing(tx, poster.SizeBytes, *poster.Checksum, previous); err != nil {
+		return nil, uuid.Nil, err
+	}
+	artifact, _, err := target.Order.UpsertArtifact(tx, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeFile, Key: key,
+		Data: map[string]any{"fileId": poster.ID.String(), "filename": poster.Filename, "contentType": poster.ContentType,
+			"sizeBytes": poster.SizeBytes, "title": title, "url": publicURL},
+		Automation: artifactAutomationRef(target), Run: &factory.RunRef{ID: runID},
+	})
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	return &runnerArtifactResponse{
+		ArtifactID: artifact.ID.String(), Type: models.FactoryWorkOrderArtifactTypeFile,
+		URL: publicURL, PublicURL: publicURL, FileID: poster.ID.String(),
+		Filename: poster.Filename, ContentType: poster.ContentType, SizeBytes: poster.SizeBytes, Title: title,
+	}, previous, nil
 }
 
 type runnerArtifactLinkRequest struct {
@@ -548,7 +632,7 @@ func parseArtifactBaseVersion(raw string) (*int64, bool) {
 	return &value, true
 }
 
-func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID, posterFor string) (*models.FactoryWorkOrderArtifact, int64, error) {
+func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID) (*models.FactoryWorkOrderArtifact, int64, error) {
 	if strings.TrimSpace(storedKey) == "" {
 		return nil, 0, nil
 	}
@@ -557,7 +641,7 @@ func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, store
 		if err != nil {
 			return nil, 0, err
 		}
-		if required && !derivedVideoPoster(storedKey, posterFor) {
+		if required {
 			found, version, err := order.CheckArtifactBaseVersion(tx, storedKey, nil)
 			if err != nil || found == nil {
 				return found, version, err
@@ -566,16 +650,6 @@ func guardArtifactBaseVersion(tx *gorm.DB, order *models.FactoryWorkOrder, store
 		}
 	}
 	return order.CheckArtifactBaseVersion(tx, storedKey, base)
-}
-
-// derivedVideoPoster is the poster for the video key named in this request.
-// A key that only ends in ":poster" still needs a base version.
-func derivedVideoPoster(storedKey, posterFor string) bool {
-	posterFor = strings.TrimSpace(posterFor)
-	if posterFor == "" {
-		return false
-	}
-	return storedKey == posterFor+":poster" || strings.HasSuffix(storedKey, ":"+posterFor+":poster")
 }
 
 func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey string, base *int64, runID uuid.UUID, params models.FactoryWorkOrderArtifactParams) (*models.FactoryWorkOrderArtifact, bool, *models.FactoryWorkOrderArtifact, int64, error) {
@@ -587,7 +661,7 @@ func upsertRunnerArtifact(db *gorm.DB, order *models.FactoryWorkOrder, storedKey
 		if err := models.LockFactoryWorkOrder(tx, order.ID); err != nil {
 			return err
 		}
-		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID, "")
+		found, current, checkErr := guardArtifactBaseVersion(tx, order, storedKey, base, runID)
 		if checkErr != nil {
 			conflict = found
 			version = current

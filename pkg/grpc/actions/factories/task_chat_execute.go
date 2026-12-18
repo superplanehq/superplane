@@ -38,9 +38,10 @@ type taskChatCard struct {
 }
 
 type TaskChatEffects struct {
-	Events        []models.CanvasEvent
-	Cancellations []*models.RunCancellationResult
-	Runs          []*models.CanvasRun
+	Events           []models.CanvasEvent
+	Cancellations    []*models.RunCancellationResult
+	Runs             []*models.CanvasRun
+	AssistantStopped bool
 }
 
 type taskChatStartInput struct {
@@ -228,6 +229,13 @@ func runTaskChatStart(
 ) (*taskChatStarted, error) {
 	if choice == "cancel" {
 		return nil, models.ErrTaskChatActionClosed
+	}
+	if canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID ||
+		(factoryModel.AssistantCanvasID != nil && *factoryModel.AssistantCanvasID == canvas.ID) {
+		return nil, models.ErrTaskChatRequestConflict
+	}
+	if reason := chatStartBlock(tx, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
+		return nil, grpcerrors.FailedPrecondition(nil, reason)
 	}
 	started := &taskChatStarted{}
 	if choice == "queue" {
@@ -454,13 +462,21 @@ func resolveTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, ref string
 		return nil, "", models.ErrTaskChatRequestConflict
 	}
 	var row models.FactoryConfigurationAutomation
-	err := tx.Where("factory_id = ? AND (manifest_id = ? OR canvas_id::text = ?)", factoryModel.ID, ref, ref).First(&row).Error
+	query := tx.Where("factory_id = ?", factoryModel.ID)
+	canvasID, idErr := uuid.Parse(ref)
+	if idErr == nil {
+		query = query.Where("canvas_id = ?", canvasID)
+	} else {
+		query = query.Where("manifest_id = ?", ref)
+	}
+	err := query.First(&row).Error
 	if err == nil {
 		canvas, findErr := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, row.CanvasID)
 		if findErr != nil {
 			return nil, "", findErr
 		}
-		if canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID {
+		if canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID ||
+			(factoryModel.AssistantCanvasID != nil && *factoryModel.AssistantCanvasID == canvas.ID) {
 			return nil, "", models.ErrTaskChatRequestConflict
 		}
 		return canvas, row.ManifestID, nil
@@ -468,8 +484,7 @@ func resolveTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, ref string
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, "", err
 	}
-	canvasID, parseErr := uuid.Parse(ref)
-	if parseErr != nil {
+	if idErr != nil {
 		return nil, "", models.ErrTaskChatRequestConflict
 	}
 	canvas, findErr := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, canvasID)
@@ -809,11 +824,11 @@ func failQueuedTaskChatCard(db *gorm.DB, messageID uuid.UUID) {
 	_ = saveTaskChatCard(db, &message, &card)
 }
 
-func runningTaskChatCanvasRun(tx *gorm.DB, orderID, canvasID uuid.UUID) (uuid.UUID, error) {
+func runningTaskChatCanvasRun(tx *gorm.DB, order *models.FactoryWorkOrder, canvasID uuid.UUID) (uuid.UUID, error) {
 	var executions []models.FactoryWorkOrderExecution
 	err := tx.Where(
 		"work_order_id = ? AND status IN ? AND run_id IS NOT NULL",
-		orderID,
+		order.ID,
 		[]string{models.FactoryWorkOrderExecutionStatusPending, models.FactoryWorkOrderExecutionStatusRunning},
 	).Find(&executions).Error
 	if err != nil {
@@ -831,26 +846,14 @@ func runningTaskChatCanvasRun(tx *gorm.DB, orderID, canvasID uuid.UUID) (uuid.UU
 			return run.ID, nil
 		}
 	}
-	return uuid.Nil, nil
-}
-
-func bindTaskChatCardRequest(tx *gorm.DB, chatID uuid.UUID, requestID string, messageID, runID uuid.UUID) error {
-	requestID = strings.TrimSpace(requestID)
-	if requestID == "" || runID == uuid.Nil {
-		return nil
-	}
-	var request models.TaskChatRunRequest
-	err := tx.Where("chat_id = ? AND request_id = ?", chatID, requestID).First(&request).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
-	}
+	runs, err := order.OpenCanvasRuns(tx, canvasID)
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
-	if request.RunID != nil || !requestOwnedByCard(&request, messageID) {
-		return nil
+	if len(runs) > 0 {
+		return runs[0].ID, nil
 	}
-	return request.BindRun(tx, runID, "accepted", nil)
+	return uuid.Nil, nil
 }
 
 func taskChatLockError(err error) bool {
@@ -939,20 +942,6 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 		if err != nil {
 			return err
 		}
-		if existing, findErr := runningTaskChatCanvasRun(tx, order.ID, canvas.ID); findErr != nil {
-			return findErr
-		} else if existing != uuid.Nil {
-			card.State = models.TaskChatActionRunning
-			card.RunID = existing.String()
-			if err := saveTaskChatCard(tx, &message, &card); err != nil {
-				return err
-			}
-			if err := bindTaskChatCardRequest(tx, chat.ID, card.RequestID, message.ID, existing); err != nil {
-				return err
-			}
-			waitingRun = existing.String()
-			return nil
-		}
 		origin, _ := uuid.Parse(card.OriginMessageID)
 		started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, chat, canvas, taskChatStartInput{
 			Automation:    card.Automation,
@@ -965,32 +954,28 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 			CardMessageID: message.ID,
 		}, uuid.Nil, "")
 		if errors.Is(err, models.ErrTaskChatAutomationActive) {
-			existing, findErr := runningTaskChatCanvasRun(tx, order.ID, canvas.ID)
+			existing, findErr := runningTaskChatCanvasRun(tx, order, canvas.ID)
 			if findErr != nil {
 				return findErr
 			}
 			if existing == uuid.Nil {
-				var queued models.FactoryWorkOrderQueueItem
-				findErr = tx.Where("work_order_id = ? AND app_id = ?", order.ID, canvas.ID).Order("created_at ASC").First(&queued).Error
-				if findErr != nil && !errors.Is(findErr, gorm.ErrRecordNotFound) {
-					return findErr
-				}
-				if findErr == nil {
-					card.State = models.TaskChatActionQueued
-					card.RunID = ""
-					if err := saveTaskChatCard(tx, &message, &card); err != nil {
-						return err
-					}
-					return markTaskChatRequestQueued(tx, chat, taskChatStartInput{RequestID: card.RequestID}, canvas.ID, &queued.ID)
-				}
-				return err
+				card.State = models.TaskChatActionProposed
+				card.RunID = ""
+				card.Choices = []string{"stop_and_start", "cancel"}
+				return saveTaskChatCard(tx, &message, &card)
 			}
-			card.State = models.TaskChatActionRunning
+			// This run blocks the request; it does not satisfy it.
+			if card.RequestID != "" {
+				request, err := findTaskChatRequest(tx, chat.ID, card.RequestID)
+				if err != nil {
+					return err
+				}
+				if request.RunID != nil && *request.RunID == existing && requestOwnedByCard(request, message.ID) {
+					card.State = models.TaskChatActionRunning
+				}
+			}
 			card.RunID = existing.String()
 			if err := saveTaskChatCard(tx, &message, &card); err != nil {
-				return err
-			}
-			if err := bindTaskChatCardRequest(tx, chat.ID, card.RequestID, message.ID, existing); err != nil {
 				return err
 			}
 			waitingRun = existing.String()

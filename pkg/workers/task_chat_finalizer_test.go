@@ -369,7 +369,7 @@ func TestFinalizerDoesNotWakeAStoppedTurn(t *testing.T) {
 	assert.Nil(t, chat.CanvasRunID)
 }
 
-func TestFinalizerKeepsTheCardWhenTheStepIsAlreadyQueued(t *testing.T) {
+func TestFinalizerDoesNotClaimAnUnrelatedQueuedStep(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
 	r := support.Setup(t)
@@ -391,6 +391,7 @@ func TestFinalizerKeepsTheCardWhenTheStepIsAlreadyQueued(t *testing.T) {
 	dispatch, err := order.LatestLineDispatch(db)
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&models.FactoryWorkOrderExecution{}).Where("line_dispatch_id = ?", dispatch.ID).Update("status", models.FactoryWorkOrderExecutionStatusFinished).Error)
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("workflow_id = ?", canvas.ID).Update("state", models.CanvasRunStateFinished).Error)
 	queued := models.FactoryWorkOrderQueueItem{
 		ID: uuid.New(), OrganizationID: factory.OrganizationID, FactoryID: factory.ID, WorkOrderID: order.ID,
 		LineID: dispatch.LineID, LineDispatchID: dispatch.ID, AppID: canvas.ID, StageKey: dispatch.CurrentStageKey,
@@ -432,10 +433,10 @@ func TestFinalizerKeepsTheCardWhenTheStepIsAlreadyQueued(t *testing.T) {
 	var request models.TaskChatRunRequest
 	require.NoError(t, db.Where("request_id = ?", "req-resume").First(&request).Error)
 	assert.Contains(t, string(request.Result), "Keep the helper")
-	assert.Contains(t, string(request.Result), queued.ID.String())
+	assert.NotContains(t, string(request.Result), queued.ID.String())
 	var stored models.TaskChatMessage
 	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).First(&stored).Error)
-	assert.Contains(t, string(stored.Data), `"state": "queued"`)
+	assert.Contains(t, string(stored.Data), `"state": "proposed"`)
 	var failed int64
 	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND text = ?", chat.ID, "The queued action did not start.").Count(&failed).Error)
 	assert.Zero(t, failed)

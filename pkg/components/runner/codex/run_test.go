@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -893,21 +892,13 @@ func TestCodexRunRedactsSubscriptionCredentialsAcrossRotation(t *testing.T) {
 					"access_token": "rotated-access-opaque-value", "refresh_token": "rotated-refresh-opaque-value",
 					"id_token": "rotated-identity-opaque-value", "account_id": "rotated-account-identifier",
 				}}
-				var mu sync.Mutex
-				var snapshots []string
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if strings.HasSuffix(r.URL.Path, "/credentials") {
 						_ = json.NewEncoder(w).Encode(map[string]any{"bundle": initial, "version": 1})
 						return
 					}
 					if strings.Contains(r.URL.Path, "/activities/") {
-						body, err := io.ReadAll(r.Body)
-						assert.NoError(t, err)
-						mu.Lock()
-						snapshots = append(snapshots, string(body))
-						mu.Unlock()
-						_ = json.NewEncoder(w).Encode(map[string]any{})
-						return
+						t.Error("activity must stay in the live log")
 					}
 					http.NotFound(w, r)
 				}))
@@ -989,19 +980,15 @@ const tool = (id, text) => emit({id, type: "command_execution", command: "cat " 
 				if failed && !removeAuth {
 					assert.Contains(t, payload["error"], "Reconnect your ChatGPT account.")
 				}
-				mu.Lock()
-				persisted := strings.Join(snapshots, "\n")
-				mu.Unlock()
 				if activityEnabled {
-					require.NotEmpty(t, persisted)
+					assert.Contains(t, string(output), `"type":"activity_start"`)
 					if !removeAuth {
-						assert.Contains(t, persisted, "Useful tool output")
-						assert.Contains(t, persisted, "Useful final answer")
+						assert.Contains(t, string(output), "Useful final answer")
 					}
 					_, err = os.Stat(messagePath)
 					assert.ErrorIs(t, err, os.ErrNotExist)
 				}
-				surfaces := string(restored) + string(output) + string(result) + persisted
+				surfaces := string(restored) + string(output) + string(result)
 				for _, bundle := range []map[string]any{initial, rotated} {
 					for _, secret := range bundle["tokens"].(map[string]any) {
 						assert.NotContains(t, surfaces, secret)
