@@ -33,7 +33,8 @@ export function WorkOrderPullRequestChip({
   const ariaLabel = workOrderCardPullRequestAriaLabel(pullRequest, extraCount);
   const title = pullRequest.title?.trim() || ariaLabel;
   const href = safeExternalUrl(pullRequest.url);
-  const className = cn(WORK_ORDER_CHIP_CLASSNAME, WORK_ORDER_CHIP_TONE[PR_CHIP_TONE[state]]);
+  const tone = state === "merged" && pullRequest.provider === "PROVIDER_BITBUCKET" ? "green" : PR_CHIP_TONE[state];
+  const className = cn(WORK_ORDER_CHIP_CLASSNAME, WORK_ORDER_CHIP_TONE[tone]);
   const body = <span className="truncate">{visible}</span>;
 
   return (
