@@ -144,6 +144,9 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	taskID := uuid.New()
 
 	environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.ExecutionTimeoutSeconds)
+	if ctx.IsolatedReviewFix && spec.Credentials.Source == runner.CredentialsSourceSubscription {
+		return fmt.Errorf("use an API key for Codex review fixes")
+	}
 	if runner.HasPlanningSessionToken(environment) && spec.Credentials.Source == runner.CredentialsSourceSubscription {
 		return fmt.Errorf("use an API key for Codex refinement; ChatGPT subscriptions cannot publish plans safely")
 	}
@@ -173,13 +176,14 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
 	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
 	createdTaskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
-		TaskID:         taskID.String(),
-		MachineType:    spec.MachineType,
-		Commands:       task.Commands,
-		Files:          task.Files,
-		Environment:    environment,
-		ExecutionMode:  runner.ExecutionModeHost,
-		TimeoutSeconds: spec.ExecutionTimeoutSeconds,
+		TaskID:            taskID.String(),
+		IsolatedReviewFix: ctx.IsolatedReviewFix,
+		MachineType:       spec.MachineType,
+		Commands:          task.Commands,
+		Files:             task.Files,
+		Environment:       environment,
+		ExecutionMode:     runner.ExecutionModeHost,
+		TimeoutSeconds:    spec.ExecutionTimeoutSeconds,
 	})
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)

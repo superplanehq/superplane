@@ -253,8 +253,18 @@ func (b CanvasAutomationBackend) compile(
 	if err := checkAutomationCanvasNodes(source, nodes); err != nil {
 		return nil, nil, err
 	}
+	review := customReviewSource(factory, placement.Stage, source)
 	for i := range nodes {
 		node := &nodes[i]
+		if node.ComponentName() == "github.onPullRequest" {
+			metadata, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+			if metadata["startMode"] == models.FactoryCustomAutomationPRUpdatedMode || metadata["startMode"] == "automatic" {
+				metadata["reportsReviews"] = review
+				if review {
+					node.Configuration["actions"] = append(prFeedbackTriggerActions(models.ProviderGitHub), "ready_for_review")
+				}
+			}
+		}
 		if !isFactoryAgentHarness(node.ComponentName()) {
 			continue
 		}

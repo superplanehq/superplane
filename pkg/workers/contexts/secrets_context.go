@@ -22,11 +22,17 @@ import (
  * resolving organization secret key values for component execution.
  */
 type SecretsContext struct {
-	tx             *gorm.DB
-	registry       *registry.Registry
-	encryptor      crypto.Encryptor
-	organizationID uuid.UUID
-	runID          uuid.UUID
+	tx                *gorm.DB
+	registry          *registry.Registry
+	encryptor         crypto.Encryptor
+	organizationID    uuid.UUID
+	runID             uuid.UUID
+	isolatedReviewFix bool
+}
+
+func (c *SecretsContext) WithIsolatedReviewFix() *SecretsContext {
+	c.isolatedReviewFix = true
+	return c
 }
 
 func (c *SecretsContext) WithRun(runID uuid.UUID) *SecretsContext {
@@ -137,9 +143,15 @@ func (c *SecretsContext) GetIntegrationSecrets(integrationName string) (core.Int
 		refinement = session != nil && session.IsAnalysisSession()
 		secretCtx.ReadOnlyRepositoryAccess = refinement && integration.AppName == models.ProviderGitHub
 	}
+	if c.isolatedReviewFix && integration.AppName == models.ProviderGitHub {
+		secretCtx.ReadOnlyRepositoryAccess = true
+	}
 
 	secrets, err := provider.ResolveSecrets(secretCtx)
 	secrets.Refinement = refinement
+	if c.isolatedReviewFix && integration.AppName == models.ProviderGitHub {
+		secrets.Refinement, secrets.CheckoutOnly = true, true
+	}
 	if refinement && (integration.AppName == models.ProviderGitHub || integration.AppName == models.ProviderBitbucket) {
 		secrets.CheckoutOnly = true
 	}

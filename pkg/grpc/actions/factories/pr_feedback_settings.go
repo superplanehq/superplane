@@ -289,6 +289,7 @@ func prFeedbackAgentSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCan
 		return nil
 	}
 	settings := map[string]*factoryAgentSettings{}
+	settings[CodeReviewRunner] = saved.agents[CodeReviewRunner]
 	if graph.isChecks() {
 		settings[prFeedbackRunnerNodeID] = saved.agents[graph.RunnerNodeID]
 		return settings

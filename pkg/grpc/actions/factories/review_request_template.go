@@ -1,9 +1,11 @@
 package factories
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -62,6 +64,18 @@ func resolveReviewRequestSource(db *gorm.DB, factory *models.Factory, canvas *mo
 		live, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, candidate)
 		if err != nil {
 			return "", err
+		}
+		if requested != "" && candidate.ColumnKey != nil && *candidate.ColumnKey == models.CanvasColumnKeyVerify && factoryVCSProviderOrDefault(factory) == models.ProviderGitHub {
+			authored, err := models.FindAutomationSourceByArtifact(db, factory.OrganizationID, requested)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return "", err
+			}
+			if err == nil && authored.FactoryID == factory.ID && authored.ArtifactRevision == live.ID.String() {
+				document, err := automationspec.Parse(authored.Source)
+				if err == nil && customReviewProducer(document) {
+					return requested, nil
+				}
+			}
 		}
 		template, ok := resolveFactoryTemplate(live.Nodes)
 		if !ok || template.id != "risk-score" || template.provider != models.ProviderGitHub {
