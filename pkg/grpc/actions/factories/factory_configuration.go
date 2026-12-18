@@ -29,6 +29,9 @@ func ExportFactoryConfiguration(ctx context.Context, organizationID string, req 
 		if err != nil {
 			return err
 		}
+		if err := setFactoryConfigurationReviewReferences(target, true); err != nil {
+			return err
+		}
 		manifest := exportFactoryConfigurationManifest(target)
 		var content bytes.Buffer
 		encoder := yaml.NewEncoder(&content)
@@ -291,7 +294,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) {
+				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) && !current.legacyReviewFix {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err

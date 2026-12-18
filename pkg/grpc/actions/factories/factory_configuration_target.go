@@ -78,6 +78,7 @@ type factoryConfigurationAutomationTarget struct {
 	sourceID        uuid.UUID
 	binding         factoryConfigurationBinding
 	exportedBinding *factoryConfigurationBinding
+	legacyReviewFix bool
 }
 
 func requireFactoryConfigurationAccess(tx *gorm.DB, orgID uuid.UUID) error {
@@ -454,7 +455,7 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 			stage.run = stage.runner.id
 		}
 	}
-	if err := exportFactoryConfigurationDependencies(target); err != nil {
+	if err := setFactoryConfigurationReviewReferences(target, false); err != nil {
 		return nil, err
 	}
 	return target, nil
@@ -477,6 +478,12 @@ func inspectConfigurationAutomation(tx *gorm.DB, factory *models.Factory, canvas
 			return nil, unsupportedConfigurationTarget(fmt.Sprintf("Automation %q uses an unsupported built-in template %q.", canvas.Name, template))
 		}
 		automation.templateID, automation.uses = template, alias
+		if template == prFeedbackDiscussionTemplateID {
+			if cleaned := withoutLegacyReviewFix(version); cleaned != version {
+				automation.legacyReviewFix = true
+				automation.version, version = cleaned, cleaned
+			}
+		}
 		automation.binding = configurationBuiltInDefaultBinding(factory, template)
 		selected := factoryConfigurationBindingFromGraph(version, template)
 		if selected.IntegrationID != "" {
@@ -524,6 +531,30 @@ func inspectConfigurationAutomation(tx *gorm.DB, factory *models.Factory, canvas
 	}
 
 	return automation, nil
+}
+
+// Inspect only the supported settings. Keep the live revision ID and record
+// separately that sync must republish this graph.
+func withoutLegacyReviewFix(version *models.CanvasVersion) *models.CanvasVersion {
+	trigger := findIntakeNode(version.Nodes, LegacyReviewFixTriggerID)
+	if trigger == nil || trigger.ComponentName() != "onBroadcast" {
+		return version
+	}
+	isLegacy := func(id string) bool {
+		switch id {
+		case LegacyReviewFixTriggerID, "claim-code-review", "fix-code-review", "prepare-code-review-fix", "publish-code-review-fix":
+			return true
+		}
+		return false
+	}
+	cleaned := *version
+	cleaned.Nodes = slices.DeleteFunc(slices.Clone(version.Nodes), func(node models.Node) bool {
+		return isLegacy(node.ID)
+	})
+	cleaned.Edges = slices.DeleteFunc(slices.Clone(version.Edges), func(edge models.Edge) bool {
+		return isLegacy(edge.SourceID) || isLegacy(edge.TargetID)
+	})
+	return &cleaned
 }
 
 func unsupportedConfigurationTarget(message string) error {

@@ -67,20 +67,15 @@ func configurationManifestReference(stage, automation string) string {
 func configurationReviewReference(target *factoryConfigurationTarget, canvasID string) map[string]any {
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
-			if automation.canvas.ID.String() == canvasID && automation.templateID == "risk-score" {
+			if automation.canvas.ID.String() == canvasID && automation.templateID == "risk-score" && supportsReviewRequestSource(automation.version.Nodes) {
 				return map[string]any{"stage": stage.stage.ConfigurationID, "automation": automation.id}
 			}
-		}
-	}
-	for _, owner := range target.ownership {
-		if owner.LineID == target.line.ID && owner.CanvasID.String() == canvasID {
-			return map[string]any{"stage": owner.StageKey, "automation": owner.ManifestID}
 		}
 	}
 	return nil
 }
 
-func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget) error {
+func setFactoryConfigurationReviewReferences(target *factoryConfigurationTarget, exporting bool) error {
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
 			if automation.templateID != reviewRequestTemplateID {
@@ -92,6 +87,10 @@ func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget) 
 			}
 			reference := configurationReviewReference(target, configString(trigger.Configuration, "app"))
 			if reference == nil {
+				// Plan and apply can repair an invalid source with valid YAML.
+				if exporting {
+					return unsupportedConfigurationTarget(fmt.Sprintf("Cannot export %q. Select a GitHub Merge confidence automation on this line.", automation.canvas.Name))
+				}
 				continue
 			}
 			section, _ := automation.settings["template"].(map[string]any)
@@ -110,7 +109,7 @@ func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManif
 	candidates := map[[2]string]candidate{}
 	for _, stage := range manifest.Stages {
 		for _, automation := range stage.Automations {
-			if automation.prepared == nil || automation.prepared.TemplateID != "risk-score" {
+			if automation.prepared == nil || automation.prepared.TemplateID != "risk-score" || !supportsReviewRequestSource(automation.prepared.Nodes) {
 				continue
 			}
 			canvas := configurationManifestReference(stage.Key, automation.ID)
