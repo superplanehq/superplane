@@ -41,6 +41,30 @@ const suggestionSortPriority = {
   memory: 4,
 } as const;
 
+const STOP_CHARS = new Set([
+  "(",
+  ")",
+  ",",
+  ";",
+  ":",
+  "?",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "|",
+  "&",
+  "!",
+  "=",
+  "<",
+  ">",
+  "\n",
+  "\r",
+  "\t",
+  " ",
+]);
+
 type IndexableValue = Record<string, unknown> | null | undefined;
 
 function getActiveStickyHeaderHeight(container: HTMLElement, item: HTMLElement) {
@@ -701,28 +725,7 @@ export const AutoCompleteInput = forwardRef<HTMLTextAreaElement, AutoCompleteInp
         return bs % 2 === 1;
       };
 
-      const isStopChar = (ch: string): boolean =>
-        ch === "(" ||
-        ch === ")" ||
-        ch === "," ||
-        ch === ";" ||
-        ch === ":" ||
-        ch === "?" ||
-        ch === "+" ||
-        ch === "-" ||
-        ch === "*" ||
-        ch === "/" ||
-        ch === "%" ||
-        ch === "|" ||
-        ch === "&" ||
-        ch === "!" ||
-        ch === "=" ||
-        ch === "<" ||
-        ch === ">" ||
-        ch === "\n" ||
-        ch === "\r" ||
-        ch === "\t" ||
-        ch === " ";
+      const isStopChar = (ch: string): boolean => STOP_CHARS.has(ch);
 
       for (; i >= 0; i--) {
         const ch = s[i];
