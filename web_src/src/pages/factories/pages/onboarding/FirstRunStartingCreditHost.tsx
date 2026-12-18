@@ -5,7 +5,7 @@ import {
   type OnboardingCreditPurchase,
 } from "./onboardingStepPath";
 import { useOnboardingEntryPath } from "./useOnboardingEntryPath";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Button } from "@/components/ui/button";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -22,20 +22,25 @@ export function FirstRunStartingCreditHost({
   organizationId,
   flow,
   onChoose,
+  onBusyChange,
   resumeCard = false,
   chrome,
 }: {
   organizationId: string;
-  flow: Pick<FirstRunSetupFlow, "screen" | "busy" | "cardStep" | "goToScreen" | "finishSetup">;
+  flow: Pick<FirstRunSetupFlow, "screen" | "busy" | "finishSetup"> & {
+    cardStep: OnboardingCardStep;
+    goToScreen?: FirstRunSetupFlow["goToScreen"];
+  };
   onChoose: () => void;
+  onBusyChange?: (busy: boolean) => void;
   resumeCard?: boolean;
   chrome: FirstRunChrome;
 }) {
   const { cardStep, goToScreen, screen } = flow;
   const location = useLocation();
   const entryPath = useOnboardingEntryPath();
-  const selected = readOnboardingCreditPurchase(location.search);
-  const panel = useInlineCardPanel(chrome, resumeCard || screen === "credit-card", selected);
+  const selected = goToScreen ? readOnboardingCreditPurchase(location.search) : undefined;
+  const panel = useInlineCardPanel(chrome, resumeCard || screen === "credit-card", selected, onBusyChange);
   const { account } = useAccount();
   const checkout = useCreateHostedCreditCheckout(organizationId);
   if (!cardStep.ready) return <CreditLoading cardStep={cardStep} chrome={chrome} />;
@@ -43,7 +48,7 @@ export function FirstRunStartingCreditHost({
     cardStep,
     account?.available_signup_credit_cents,
   );
-  const canChoosePack = canChooseCreditPack(cardStep);
+  const canChoosePack = goToScreen != null && canChooseCreditPack(cardStep);
   const continueWithoutPurchase = () => {
     onChoose();
     if (cardStep.required) panel.open();
@@ -70,7 +75,7 @@ export function FirstRunStartingCreditHost({
           try {
             await openCheckout(purchase);
           } catch {
-            goToScreen("credit-packs", purchase);
+            goToScreen?.("credit-packs", purchase);
           }
         },
       }}
@@ -118,10 +123,22 @@ export function FirstRunStartingCreditHost({
 
 // History state restores the panel and the reviewed amount on refresh while
 // the address continues to identify the credit screen.
-function useInlineCardPanel(chrome: FirstRunChrome, resume: boolean, selected?: OnboardingCreditPurchase) {
+function useInlineCardPanel(
+  chrome: FirstRunChrome,
+  resume: boolean,
+  selected?: OnboardingCreditPurchase,
+  onBusyChange?: (busy: boolean) => void,
+) {
   const { pathname, search, hash, state } = useLocation();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
+  const updateBusy = useCallback(
+    (pending: boolean) => {
+      setBusy(pending);
+      onBusyChange?.(pending);
+    },
+    [onBusyChange],
+  );
   const panel: { purchase?: OnboardingCreditPurchase } | false =
     state?.startingCreditCard ?? (resume && { purchase: selected });
   function setPanel(next: typeof panel) {
@@ -137,7 +154,7 @@ function useInlineCardPanel(chrome: FirstRunChrome, resume: boolean, selected?: 
   return {
     active: Boolean(panel),
     purchase: panel ? panel.purchase : undefined,
-    setBusy,
+    setBusy: updateBusy,
     open: (purchase?: OnboardingCreditPurchase) => setPanel({ purchase }),
     chrome: panel
       ? {

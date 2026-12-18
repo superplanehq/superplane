@@ -172,17 +172,17 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
             disabled={isPending}
           />
         </div>
-        <p id="cli-approval-permissions" className="text-sm text-muted-foreground">
-          The terminal can use this account&apos;s current and future organization memberships while the session remains
-          valid. Organization permissions and SSO still apply to each request. You do not need an organization to sign
-          in.
-        </p>
 
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
           </p>
         )}
+
+        <p id="cli-access-scope" className="text-sm text-muted-foreground">
+          No organization is required to sign in. The CLI can use your account permissions in organizations you belong
+          to now or join later.
+        </p>
 
         <div className="flex gap-3 border-t border-border pt-4">
           <Button
@@ -194,12 +194,7 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           >
             Deny sign-in
           </Button>
-          <Button
-            type="submit"
-            className="h-11 flex-1 px-2"
-            aria-describedby="cli-approval-permissions"
-            disabled={!canApprove}
-          >
+          <Button type="submit" className="h-11 flex-1 px-2" disabled={!canApprove} aria-describedby="cli-access-scope">
             Approve sign-in
           </Button>
         </div>
