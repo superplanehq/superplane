@@ -92,9 +92,7 @@ func subscriptionDefaultOwnerRequired(provider models.SubscriptionProvider) stri
 	return "Select a default task owner with Codex connected"
 }
 
-// Explicit source confirmation replaces every intake default owner. The actor
-// remains the audit author even when another member supplies the subscription.
-func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, ownerID, authorID uuid.UUID) ([]uuid.UUID, error) {
+func subscriptionIntakeSources(tx *gorm.DB, factory *models.Factory) (map[uuid.UUID]string, error) {
 	intakes, err := factory.ListIntakes(tx)
 	if err != nil {
 		return nil, err
@@ -102,6 +100,16 @@ func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, owner
 	sources := map[uuid.UUID]string{}
 	for _, intake := range intakes {
 		sources[intake.CanvasID] = intake.Source
+	}
+	return sources, nil
+}
+
+// Explicit source confirmation replaces every intake default owner. The actor
+// remains the audit author even when another member supplies the subscription.
+func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, ownerID, authorID uuid.UUID) ([]uuid.UUID, error) {
+	sources, err := subscriptionIntakeSources(tx, factory)
+	if err != nil {
+		return nil, err
 	}
 	canvases, err := factory.ListCanvases(tx)
 	if err != nil {
