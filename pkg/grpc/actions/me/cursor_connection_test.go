@@ -339,8 +339,6 @@ func TestCursorOperationsRequireAHumanMember(t *testing.T) {
 				}()
 			}
 			ctx := metadata.NewIncomingContext(t.Context(), md)
-			_, usageErr := NewCursorUsage(r.Encryptor).Describe(ctx)
-			require.Error(t, usageErr)
 			for _, operation := range []func(context.Context) (*pb.CursorConnection, error){service.Describe, service.Cancel, service.Disconnect, func(ctx context.Context) (*pb.CursorConnection, error) { return service.Start(ctx, r.Encryptor) }} {
 				_, err := operation(ctx)
 				require.Error(t, err)

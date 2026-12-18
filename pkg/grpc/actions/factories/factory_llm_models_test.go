@@ -129,7 +129,6 @@ func TestFactoryCursorPolicyKeepsProviderScopesAndDisappearingModelsSeparate(t *
 	require.NoError(t, err)
 	_, err = update("cursor", "unknown")
 	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
-	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 	response = list("cursor")
 	assert.Empty(t, response.Parent)

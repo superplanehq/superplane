@@ -30,7 +30,8 @@ const (
 	spendingFundingSourceSubscriptionLabel = "ChatGPT subscription"
 
 	// spendingFundingSourceCursorSubscription is a report group key, not a stored funding source.
-	spendingFundingSourceCursorSubscription = "cursor_subscription"
+	spendingFundingSourceCursorSubscription      = "cursor_subscription"
+	spendingFundingSourceCursorSubscriptionLabel = "Cursor subscription"
 
 	// Blank or unknown funding_source values count as bring your own key.
 	// Subscription stays in its own group so it is not hosted spend or an API key.
@@ -338,7 +339,7 @@ func listSpendingUserCatalog(tx *gorm.DB, filter UsageReportFilter) ([]SpendingC
 	var rows []row
 	err := spendingScopedQuery(tx, filter, true).
 		Select("users.id AS id, users.name AS name").
-		Joins("JOIN users ON users.id = "+spendingUserID).
+		Joins("JOIN users ON users.id = factory_work_orders.created_by_id").
 		Where("users.organization_id = ?", filter.OrganizationID).
 		Group("users.id, users.name").
 		Order("users.name ASC").
@@ -372,11 +373,7 @@ func listSpendingModelCatalog(tx *gorm.DB, filter UsageReportFilter) ([]Spending
 	out := make([]SpendingCatalogItem, 0, len(rows))
 	for _, row := range rows {
 		id := row.Provider + "/" + row.Model
-		label := row.Model
-		if row.Provider != coremodels.UsageProviderCursor {
-			label = SpendingModelDisplayName(row.Model, versionedIDs)
-		}
-		out = append(out, SpendingCatalogItem{ID: id, Label: label})
+		out = append(out, SpendingCatalogItem{ID: id, Label: SpendingModelDisplayName(row.Model, versionedIDs)})
 	}
 	return out, nil
 }
@@ -401,7 +398,7 @@ func spendingVersionedModelIDs(tx *gorm.DB, orgID uuid.UUID, rows []spendingMode
 	}
 	ids = append(ids, candidates...)
 	for _, row := range rows {
-		if row.Provider != coremodels.UsageProviderCursor && coremodels.ModelHasVersion(row.Model) {
+		if coremodels.ModelHasVersion(row.Model) {
 			ids = append(ids, row.Model)
 		}
 	}
@@ -457,8 +454,7 @@ func listSpendingMachineCatalog(tx *gorm.DB, filter UsageReportFilter) ([]Spendi
 func spendingGroupExpressions(groupBy string) (idExpr string, groupExpr string) {
 	switch groupBy {
 	case SpendingGroupByUser:
-		user := "COALESCE((" + spendingUserID + ")::text, '')"
-		return user, user
+		return "COALESCE(factory_work_orders.created_by_id::text, '')", "COALESCE(factory_work_orders.created_by_id::text, '')"
 	case SpendingGroupByModel:
 		return "workspace_usage_events.provider || '/' || workspace_usage_events.model", "workspace_usage_events.provider, workspace_usage_events.model"
 	case SpendingGroupByMachine:
@@ -612,7 +608,7 @@ func spendingLabelMap(catalogs SpendingCatalogs, groupBy string) map[string]stri
 			coremodels.UsageFundingSourceHosted:       spendingFundingSourceHostedLabel,
 			coremodels.UsageFundingSourceBYOK:         spendingFundingSourceBYOKLabel,
 			coremodels.UsageFundingSourceSubscription: spendingFundingSourceSubscriptionLabel,
-			spendingFundingSourceCursorSubscription:   coremodels.SelectableLLMCursorSubscriptionName,
+			spendingFundingSourceCursorSubscription:   spendingFundingSourceCursorSubscriptionLabel,
 		}
 	}
 	items := catalogs.Workspaces
@@ -640,11 +636,8 @@ func SpendingBreakdownLabel(id string, catalogs SpendingCatalogs, groupBy string
 	if label, ok := spendingLabelMap(catalogs, groupBy)[id]; ok {
 		return label
 	}
-	if provider, model, ok := strings.Cut(id, "/"); groupBy == SpendingGroupByModel && ok {
-		if provider == coremodels.UsageProviderCursor {
-			return model
-		}
-		return pricebook.CatalogModelID(model)
+	if groupBy == SpendingGroupByModel && strings.Contains(id, "/") {
+		return pricebook.CatalogModelID(strings.SplitN(id, "/", 2)[1])
 	}
 	return id
 }

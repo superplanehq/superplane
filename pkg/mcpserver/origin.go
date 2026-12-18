@@ -4,8 +4,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-
-	"github.com/superplanehq/superplane/pkg/mcp"
 )
 
 const (
@@ -19,7 +17,7 @@ const (
 	PathAuthorizationServerMCP = PathAuthorizationServer + PathMCP
 
 	LocalClientID   = "superplane-local"
-	LocalClientName = mcp.CursorClientName
+	LocalClientName = "Cursor"
 	ServerName      = "SuperPlane"
 	ServerVersion   = "1.0.0"
 

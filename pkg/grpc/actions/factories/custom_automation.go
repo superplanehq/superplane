@@ -122,13 +122,13 @@ func CreateFactoryCustomAutomation(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create custom automation")
 	}
-	nodes, edges, err := doc.Parse(deps.automationRegistry(), orgID.String())
+	nodes, edges, err := doc.Parse(deps.Registry, orgID.String())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to build custom automation")
 	}
 	created, err := canvases.CreateCanvas(
 		ctx,
-		deps.automationRegistry(),
+		deps.Registry,
 		deps.Encryptor,
 		deps.AuthService,
 		deps.WebhookBaseURL,
@@ -311,7 +311,7 @@ func UpdateFactoryCustomAutomation(
 			return err
 		}
 		preserveCustomRunnerQueues(live, doc, settings.keepExistingRunLimits)
-		nodes, edges, err := doc.ParseInTransaction(deps.automationRegistry(), orgID.String(), tx)
+		nodes, edges, err := doc.ParseInTransaction(deps.Registry, orgID.String(), tx)
 		if err != nil {
 			return err
 		}
@@ -488,9 +488,6 @@ func customAutomationSettingsForSave(
 		return nil, invalidArgument("Select an available model for this agent.")
 	}
 	agent.RequestedModel = &requested
-	if agent.CursorVariant != "" && (agent.Component != models.CursorRunnerComponent || requested == "") {
-		return nil, invalidArgument("Select a Grok Build model for this variant.")
-	}
 	if requested == "" || (agent.Component != models.SuperPlaneRunnerComponent && !agent.subscription()) {
 		return settings, nil
 	}
@@ -787,29 +784,24 @@ func parseCustomAutomationSchedule(
 
 func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.FactoryAppTemplateAgent, steps []runner.AgentStep) (*intakeAgent, error) {
 	if input == nil || strings.TrimSpace(input.GetComponent()) == "" {
-		if input.GetCursorVariant() != "" {
-			return nil, invalidArgument("Select a Grok Build model for this variant.")
-		}
 		if !runner.HasPromptSteps(steps) {
 			return &intakeAgent{Component: models.SuperPlaneRunnerComponent}, nil
 		}
 		return resolveIntakeAgent(tx, factory), nil
 	}
 	agent := &intakeAgent{
-		Component:     strings.TrimSpace(input.GetComponent()),
-		CursorVariant: input.GetCursorVariant(),
-		Model:         strings.TrimSpace(input.GetModel()),
+		Component: strings.TrimSpace(input.GetComponent()),
+		Model:     strings.TrimSpace(input.GetModel()),
 	}
 	source := strings.TrimSpace(input.GetCredentialSource())
 	integrationName := strings.TrimSpace(input.GetCredentialIntegrationName())
-	if agent.Component == models.CursorRunnerComponent && (source != runner.CredentialsSourceSubscription || integrationName != "") {
-		return nil, invalidArgument("Use a member subscription for Grok Build.")
-	}
 	switch source {
 	case "", runner.CredentialsSourceSecret, runner.CredentialsSourceIntegration, runner.CredentialsSourceHosted:
 	case runner.CredentialsSourceSubscription:
-		if models.SubscriptionProviderForRunner(agent.Component) == "" {
-			return nil, invalidArgument("A subscription uses Codex, Claude Code, or Grok Build.")
+		// The task owner's ChatGPT subscription runs Codex. The task owner's
+		// Claude subscription runs Claude Code.
+		if agent.Component != "runnerCodex" && agent.Component != "runnerClaudeCode" {
+			return nil, invalidArgument("A subscription uses Codex (ChatGPT) or Claude Code (Claude)")
 		}
 	default:
 		return nil, invalidArgument("agent credential source is not supported")
@@ -2155,9 +2147,8 @@ func readCustomAutomationVersion(
 	settings := &pb.FactoryCustomAutomation_Settings{
 		FleetId: configString(agent.Configuration, "machineType"),
 		Agent: &pb.FactoryAppTemplateAgent{
-			Component:     agent.ComponentName(),
-			CursorVariant: configString(agent.Configuration, "cursorVariant"),
-			Model:         configString(agent.Configuration, "model"),
+			Component: agent.ComponentName(),
+			Model:     configString(agent.Configuration, "model"),
 		},
 		Steps:                   steps,
 		Icon:                    icon,

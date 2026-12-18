@@ -36,9 +36,8 @@ import (
 const planningAgentNodeID = "planner-agent-no-issue"
 
 const (
-	modelSourceCursorSubscription = "cursor-subscription"
-	modelSourceHosted             = "hosted"
-	modelSourceSubscription       = "subscription"
+	modelSourceHosted       = "hosted"
+	modelSourceSubscription = "subscription"
 	// modelSourceClaudeSubscription runs Claude Code on Claude subscriptions.
 	modelSourceClaudeSubscription = "claude-subscription"
 	modelSourceAnthropic          = "anthropic"
@@ -60,8 +59,6 @@ type workspaceAgentRewrite struct {
 
 func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string) (workspaceAgentRewrite, error) {
 	switch strings.TrimSpace(source) {
-	case modelSourceCursorSubscription:
-		return workspaceAgentRewrite{Component: models.CursorRunnerComponent, CredentialsSource: runner.CredentialsSourceSubscription, Harness: models.FactoryOnboardingAgentHarnessCursor}, nil
 	case modelSourceSubscription:
 		return workspaceAgentRewrite{Component: "runnerCodex", CredentialsSource: "subscription", Harness: models.FactoryOnboardingAgentHarnessCodex}, nil
 	case modelSourceClaudeSubscription:
@@ -135,8 +132,6 @@ func claudeSubscriptionAgentRewrite() workspaceAgentRewrite {
 // source, or is empty for sources that use an API key or hosted models.
 func modelSourceSubscriptionProvider(source string) models.SubscriptionProvider {
 	switch strings.TrimSpace(source) {
-	case modelSourceCursorSubscription:
-		return models.SubscriptionProviderCursor
 	case modelSourceSubscription:
 		return models.SubscriptionProviderCodex
 	case modelSourceClaudeSubscription:
@@ -147,13 +142,15 @@ func modelSourceSubscriptionProvider(source string) models.SubscriptionProvider 
 }
 
 func isWorkspaceAgentComponent(name string) bool {
-	return models.IsAgentRunnerComponent(name)
+	switch name {
+	case models.SuperPlaneRunnerComponent, "runnerClaudeCode", "runnerCodex", "runnerOpenRouter":
+		return true
+	default:
+		return false
+	}
 }
 
 func keepWorkspaceThinkingLevel(previousComponent, previousSource string, rewrite workspaceAgentRewrite, level string) bool {
-	if rewrite.Component == models.CursorRunnerComponent {
-		return false
-	}
 	if previousComponent == "runnerClaudeCode" && previousSource == runner.CredentialsSourceSubscription {
 		switch strings.ToLower(strings.TrimSpace(level)) {
 		case runner.ThinkingLevelXHigh, runner.ThinkingLevelMax:
@@ -189,9 +186,6 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 	if node.Configuration == nil {
 		node.Configuration = map[string]any{}
 	}
-	if rewrite.Component != models.CursorRunnerComponent {
-		delete(node.Configuration, "cursorVariant")
-	}
 	if rewrite.Component == models.SuperPlaneRunnerComponent {
 		delete(node.Configuration, "credentials")
 		delete(node.Configuration, "model")
@@ -206,10 +200,7 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 		delete(node.Configuration, "llmProvider")
 	}
 	if rewrite.CredentialsSource == "subscription" {
-		if rewrite.Component == models.CursorRunnerComponent {
-			delete(node.Configuration, "hostedProvider")
-			delete(node.Configuration, "maxTurns")
-		}
+		// A ChatGPT subscription leaves the model to the owner's catalog.
 		node.Configuration["credentials"] = map[string]any{"source": "subscription"}
 		node.Configuration["model"] = rewrite.Model
 		if node.ID == planningAgentNodeID && rewrite.PlanningModel != "" {
@@ -228,34 +219,6 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 		node.Configuration["model"] = rewrite.PlanningModel
 	}
 	return true
-}
-
-func cursorAffectedAutomations(tx *gorm.DB, factory *models.Factory) ([]string, error) {
-	canvases, err := factory.ListCanvases(tx)
-	if err != nil {
-		return nil, err
-	}
-	versions, err := models.FindLiveCanvasVersions(tx, canvases)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, canvas := range canvases {
-		if canvas.LiveVersionID == nil {
-			continue
-		}
-		version := versions[canvas.ID]
-		if version == nil {
-			return nil, gorm.ErrRecordNotFound
-		}
-		if slices.ContainsFunc(version.Nodes, func(n models.Node) bool {
-			return isWorkspaceAgentComponent(n.ComponentName()) && !models.IsScriptOnlyRunner(n.ComponentName(), n.Configuration)
-		}) {
-			names = append(names, canvas.Name)
-		}
-	}
-	slices.Sort(names)
-	return names, nil
 }
 
 func rewriteFactoryCanvases(
@@ -303,7 +266,8 @@ func rewriteCanvasAgents(
 		if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
 			continue
 		}
-		if !preserveWorkspaceModel(*node, live.Nodes, rewrite) {
+		_, marked := node.Configuration[models.AutomationRequestedModelKey]
+		if !marked && models.FactoryAppTemplateID(live.Nodes) == "" {
 			node.Configuration = maps.Clone(node.Configuration)
 			if node.Ref.Component != nil {
 				component := *node.Ref.Component
@@ -708,9 +672,6 @@ func switchFactoryModelSource(
 			return nil, "", factoryErrorToStatus(invalidArgument("The default task owner is unavailable. "+subscriptionDefaultOwnerRequired(provider)+"."), "failed to switch model source")
 		}
 	}
-	if provider == models.SubscriptionProviderCursor && provider == factory.SubscriptionProvider() && factory.OnboardingConfigValue().CodexDefaultOwnerID == defaultOwnerID {
-		return nil, "", nil
-	}
 	var integration *models.Integration
 	if source != modelSourceHosted && !subscription {
 		if err := models.RequireOrganizationBYOKAccess(tx, factory.OrganizationID, source); err != nil {
@@ -812,27 +773,10 @@ func switchFactoryModelSource(
 	return changed, integrationID, nil
 }
 
-func preserveWorkspaceModel(node models.Node, nodes []models.Node, rewrite workspaceAgentRewrite) bool {
-	// A legacy Cursor canvas can store an explicit model without requestedModel.
-	// Changing the funding member must revalidate that choice on the new account.
-	if node.ComponentName() == models.CursorRunnerComponent && rewrite.Component == models.CursorRunnerComponent {
-		return true
-	}
-	_, marked := node.Configuration[models.AutomationRequestedModelKey]
-	return marked || models.FactoryAppTemplateID(nodes) != ""
-}
-
 func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, rewrite workspaceAgentRewrite) error {
 	canvases, err := factory.ListCanvases(tx)
 	if err != nil {
 		return err
-	}
-	var cursorModels models.CursorModelSelection
-	if rewrite.Component == models.CursorRunnerComponent {
-		cursorModels, err = models.SelectableCursorModels(tx, factory.OrganizationID, factory, ownerID, "")
-		if err != nil {
-			return err
-		}
 	}
 	var incompatible []string
 	for _, canvas := range canvases {
@@ -845,25 +789,15 @@ func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, own
 		}
 		seen := map[string]bool{}
 		for _, node := range version.Nodes {
-			if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+			if !isWorkspaceAgentComponent(node.ComponentName()) {
 				continue
 			}
-			if !preserveWorkspaceModel(node, version.Nodes, rewrite) {
+			if _, marked := node.Configuration[models.AutomationRequestedModelKey]; !marked && models.FactoryAppTemplateID(version.Nodes) == "" {
 				continue
 			}
 			requested, err := requestedWorkspaceAutomationModel(tx, &canvas, version, node)
 			if err != nil {
 				return err
-			}
-			if rewrite.Component == models.CursorRunnerComponent {
-				variant := configString(node.Configuration, "cursorVariant")
-				if requested == "" && variant == "" {
-					continue
-				}
-				if _, err := cursorModels.Choice(requested, variant); err != nil {
-					incompatible = append(incompatible, fmt.Sprintf("%s (%s): %s", canvas.Name, requested, err))
-				}
-				continue
 			}
 			if requested == "" || seen[requested] {
 				continue

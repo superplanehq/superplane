@@ -266,7 +266,7 @@ func applyPRFeedbackSettings(
 			nodes,
 			slices.Clone(liveVersion.Edges),
 			changesets.CanvasPublisherOptions{
-				Registry:       deps.automationRegistry(),
+				Registry:       deps.Registry,
 				OrgID:          canvas.OrganizationID,
 				Encryptor:      deps.Encryptor,
 				AuthService:    deps.AuthService,

@@ -25,7 +25,6 @@ type MeService struct {
 	installationChecks *me.VCSProviderInstallationChecks
 	cursorLogins       *me.CursorLogins
 	cursorCatalogs     *me.CursorCatalogs
-	cursorUsage        *me.CursorUsage
 }
 
 func NewMeService(authService authorization.Authorization, encryptor crypto.Encryptor) *MeService {
@@ -35,16 +34,11 @@ func NewMeService(authService authorization.Authorization, encryptor crypto.Encr
 		installationChecks: me.NewVCSProviderInstallationChecks(vcsProviderInstallationCheckInterval),
 		cursorLogins:       me.NewCursorLogins(),
 		cursorCatalogs:     me.NewCursorCatalogs(nil, encryptor),
-		cursorUsage:        me.NewCursorUsage(encryptor),
 	}
 }
 
 func (s *MeService) RefreshCursorModels(ctx context.Context, req *pb.RefreshCursorModelsRequest) (*pb.RefreshCursorModelsResponse, error) {
 	return s.cursorCatalogs.Refresh(ctx)
-}
-
-func (s *MeService) DescribeCursorUsage(ctx context.Context, req *pb.DescribeCursorUsageRequest) (*pb.DescribeCursorUsageResponse, error) {
-	return s.cursorUsage.Describe(ctx)
 }
 
 func (s *MeService) DescribeCursorConnection(ctx context.Context, req *pb.DescribeCursorConnectionRequest) (*pb.DescribeCursorConnectionResponse, error) {

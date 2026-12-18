@@ -213,7 +213,7 @@ func proposedConfiguration(target *factoryConfigurationTarget, config *pb.Factor
 			stages[i].ConfigurationID = "stage-" + uuid.NewSHA1(target.line.ID, []byte(config.Stages[i].Key)).String()
 		}
 	}
-	manifest, diagnostic := parseFactoryConfigurationBundleForProvider(bundle, target.factory.SubscriptionProvider())
+	manifest, diagnostic := parseFactoryConfigurationBundle(bundle)
 	if diagnostic != nil {
 		return invalidArgument(diagnostic.Message)
 	}

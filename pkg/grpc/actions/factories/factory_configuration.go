@@ -70,7 +70,7 @@ func PlanFactoryConfiguration(ctx context.Context, deps IntakeDependencies, orga
 		}
 		target.reads.readOnly = true
 		tx = withFactoryAutomationReadInputs(tx, target.reads)
-		manifest, diagnostic := parseFactoryConfigurationBundleForProvider(req.GetBundle(), target.factory.SubscriptionProvider())
+		manifest, diagnostic := parseFactoryConfigurationBundle(req.GetBundle())
 		if diagnostic == nil {
 			diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, target)
 			if err != nil {
@@ -155,7 +155,7 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 
 func (application factoryConfigurationApplication) validatedManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*factoryConfigurationManifest, error) {
 	tx = withFactoryAutomationReadInputs(tx, application.target.reads)
-	manifest, diagnostic := parseFactoryConfigurationBundleForProvider(application.bundle, application.target.factory.SubscriptionProvider())
+	manifest, diagnostic := parseFactoryConfigurationBundle(application.bundle)
 	if diagnostic == nil {
 		var err error
 		diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, application.target)

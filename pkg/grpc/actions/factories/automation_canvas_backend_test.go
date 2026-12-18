@@ -11,7 +11,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
@@ -1205,88 +1204,6 @@ func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
 	agent = intakeAgentFromCanvasNodes(live.Nodes)
 	require.True(t, agent.subscription())
 	require.Empty(t, agent.Model)
-}
-
-func TestCanvasAutomationPreservesNativeCursorModel(t *testing.T) {
-	r := support.Setup(t)
-	ctx := onboardingContext(r)
-	db := database.DB(ctx)
-	seedAutomationTestFleets(t, "e1-large-amd64")
-	factory := seedHandOffFactory(t, r, db)
-	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
-	const model = "claude-opus-4.6"
-	connectCursorForTest(t, db, orgID, r.User, cursor.Model{
-		ID: model, Variants: []cursor.Variant{{Name: "Fast", Params: []cursor.Parameter{{ID: "fast", Value: "true"}}}},
-	})
-	vcsID := createReadyOnboardingIntegration(t, orgID, "github")
-	subscription, provider, owner := true, string(models.SubscriptionProviderCursor), r.User.String()
-	harness := models.FactoryOnboardingAgentHarnessCursor
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
-		VCSIntegrationID: &vcsID, AgentHarness: &harness, CodexSubscription: &subscription,
-		MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &owner,
-	}))
-	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
-	placement := automations.Placement{OrganizationID: orgID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}
-	for _, tc := range []struct {
-		name  string
-		agent automationspec.Agent
-	}{
-		{"inherited harness", automationspec.Agent{Model: model}},
-		{"explicit harness", automationspec.Agent{Harness: automationspec.Cursor, Model: model, CursorVariant: "fast=true"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source, err := automationspec.Encode(automationspec.Definition{
-				Name:     "Inspect with " + tc.name,
-				Agent:    &tc.agent,
-				Triggers: []automationspec.Trigger{{Uses: automationspec.Manual}},
-				Steps:    []automationspec.Step{{Name: "Inspect", Prompt: "Inspect the task."}},
-			})
-			require.NoError(t, err)
-			created, err := service.Create(ctx, placement, r.User, source)
-			require.NoError(t, err)
-			saved, err := service.Read(ctx, orgID, created.ID)
-			require.NoError(t, err)
-			doc, err := automationspec.Parse(saved.YAML)
-			require.NoError(t, err)
-			require.NotNil(t, doc.Agent)
-			require.Equal(t, model, doc.Agent.Model)
-			require.Equal(t, tc.agent.CursorVariant, doc.Agent.CursorVariant)
-			_, err = service.Update(ctx, orgID, created.ID, r.User, saved.YAML, &saved.Revision)
-			require.NoError(t, err)
-		})
-	}
-}
-
-func TestCanvasAutomationPreservesNativeCursorModelInConfiguration(t *testing.T) {
-	f := newConfigurationLifecycleFixture(t)
-	db := database.DB(t.Context())
-	orgID := f.r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
-	const model = "anthropic/claude-opus-4.6"
-	connectCursorForTest(t, db, orgID, f.r.User, cursor.Model{ID: model, Default: true})
-	_, _, err := SwitchFactoryModelSourceInTransaction(f.ctx, f.r.Registry, orgID.String(), f.factory.ID.String(), modelSourceCursorSubscription, "", "", "", f.r.User.String())
-	require.NoError(t, err)
-	bundle := f.export(t)
-	addConfigurationLifecycleAutomation(t, bundle, "cursor-audit", "Cursor audit")
-	bundle.Files[1].Content += "agent: {model: " + model + "}\n"
-	plan := f.plan(t, bundle)
-	require.Empty(t, plan.Diagnostics)
-	_, err = f.apply(bundle, plan.BaseStateToken)
-	require.NoError(t, err)
-
-	exported, err := ExportFactoryConfiguration(f.ctx, orgID.String(), &pb.ExportFactoryConfigurationRequest{
-		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
-	})
-	require.NoError(t, err)
-	require.Len(t, exported.Bundle.Files, 2)
-	doc, err := automationspec.Parse(exported.Bundle.Files[1].Content)
-	require.NoError(t, err)
-	require.NotNil(t, doc.Agent)
-	require.Equal(t, model, doc.Agent.Model)
-	plan = f.plan(t, exported.Bundle)
-	require.Empty(t, plan.Diagnostics)
-	require.Empty(t, plan.Changes)
 }
 
 func TestCanvasAutomationResolvesAllowedDefaultModel(t *testing.T) {

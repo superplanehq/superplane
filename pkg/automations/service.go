@@ -97,8 +97,7 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 		if err != nil {
 			return err
 		}
-		factory, err := models.FindFactory(tx, organizationID, record.FactoryID)
-		if err != nil {
+		if _, err := models.FindFactory(tx, organizationID, record.FactoryID); err != nil {
 			return factoryError(err)
 		}
 		placement, err := s.artifactPlacement(tx, record, legacy)
@@ -137,7 +136,7 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 				}
 			}
 		}
-		record.Source, err = NormalizeModelSelection(record.Source, factory.SubscriptionProvider())
+		record.Source, err = NormalizeModelSelection(record.Source)
 		if err != nil {
 			return err
 		}
@@ -182,7 +181,7 @@ func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error
 		if err := requireFeatures(tx, organizationID); err != nil {
 			return nil, err
 		}
-		record, legacy, _, err := s.lockExisting(ctx, tx, organizationID, id)
+		record, legacy, err := s.lockExisting(ctx, tx, organizationID, id)
 		if err != nil {
 			return nil, err
 		}
@@ -211,10 +210,9 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 		if err != nil {
 			return nil, err
 		}
-		var factory *models.Factory
 		if updating {
 			var legacy *LegacyAutomation
-			record, legacy, factory, err = s.lockExisting(ctx, tx, record.OrganizationID, record.ID)
+			record, legacy, err = s.lockExisting(ctx, tx, record.OrganizationID, record.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -230,7 +228,7 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 					return nil, err
 				}
 			}
-		} else if factory, err = models.LockAutomationFactory(tx, record.OrganizationID, record.FactoryID); err != nil {
+		} else if _, err := models.LockAutomationFactory(tx, record.OrganizationID, record.FactoryID); err != nil {
 			return nil, factoryError(err)
 		}
 
@@ -243,7 +241,7 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 		}
 
 		record.Name = strings.TrimSpace(doc.Name)
-		record.Source, err = NormalizeModelSelection(source, factory.SubscriptionProvider())
+		record.Source, err = NormalizeModelSelection(source)
 		if err != nil {
 			return nil, err
 		}
@@ -309,19 +307,17 @@ func checkAutomationReferences(tx *gorm.DB, placement Placement, doc *automation
 	return nil
 }
 
-func (s Service) lockExisting(ctx context.Context, tx *gorm.DB, organizationID, id uuid.UUID) (*models.AutomationSource, *LegacyAutomation, *models.Factory, error) {
+func (s Service) lockExisting(ctx context.Context, tx *gorm.DB, organizationID, id uuid.UUID) (*models.AutomationSource, *LegacyAutomation, error) {
 	record, _, err := s.find(ctx, tx, organizationID, id)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	factory, err := models.LockAutomationFactory(tx, organizationID, record.FactoryID)
-	if err != nil {
-		return nil, nil, nil, factoryError(err)
+	if _, err := models.LockAutomationFactory(tx, organizationID, record.FactoryID); err != nil {
+		return nil, nil, factoryError(err)
 	}
 	// Re-read after obtaining the lock. A competing save can adopt a legacy
 	// automation or publish a new revision while this transaction waits.
-	record, legacy, err := s.find(ctx, tx, organizationID, id)
-	return record, legacy, factory, err
+	return s.find(ctx, tx, organizationID, id)
 }
 
 func (s Service) find(ctx context.Context, tx *gorm.DB, organizationID, id uuid.UUID) (*models.AutomationSource, *LegacyAutomation, error) {

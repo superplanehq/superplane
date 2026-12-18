@@ -7,7 +7,6 @@ import (
 
 const (
 	CodexClientName    = "Codex"
-	CursorClientName   = "Grok Build"
 	OpenCodeClientName = "OpenCode"
 )
 

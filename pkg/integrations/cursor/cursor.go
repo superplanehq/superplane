@@ -33,11 +33,11 @@ func (i *Cursor) Icon() string {
 }
 
 func (i *Cursor) Description() string {
-	return "Run Cursor agents in workflows and track usage"
+	return "Build workflows with Cursor AI Agents and track usage"
 }
 
 func (i *Cursor) Instructions() string {
-	return "Get your API keys from the [Cursor dashboard](https://cursor.com/dashboard). The Agents and Admin features can require separate keys."
+	return "To get your API keys, visit the [Cursor Dashboard](https://cursor.com/dashboard). You may need separate keys for Agents and Admin features."
 }
 
 func (i *Cursor) Configuration() []configuration.Field {

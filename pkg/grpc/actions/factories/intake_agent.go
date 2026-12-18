@@ -46,7 +46,6 @@ var intakeAgentSpecs = []intakeAgentSpec{
 
 // intakeAgent is the runner a generated analysis node uses.
 type intakeAgent struct {
-	CursorVariant  string
 	Component      string
 	Credentials    map[string]any
 	Model          string
@@ -96,9 +95,6 @@ func defaultIntakeAgentModel(component string) string {
 }
 
 func (a *intakeAgent) checkSubscriptionFeature(tx *gorm.DB, factory *models.Factory) error {
-	if a.subscription() && a.Component == models.CursorRunnerComponent {
-		return models.CheckCursorFeature(tx, factory.OrganizationID)
-	}
 	if a.subscription() && models.SubscriptionProviderForRunner(a.Component) == models.SubscriptionProviderClaude {
 		return models.CheckClaudeSubscriptionAccess(tx, factory.OrganizationID)
 	}
@@ -393,9 +389,6 @@ func intakeAgentFromIntegration(integration *models.Integration) *intakeAgent {
 func (a *intakeAgent) applyLLMProvider(configuration map[string]any) {
 	if a == nil || configuration == nil {
 		return
-	}
-	if a.CursorVariant != "" {
-		configuration["cursorVariant"] = a.CursorVariant
 	}
 	if a.RequestedModel != nil {
 		configuration[models.AutomationRequestedModelKey] = *a.RequestedModel
