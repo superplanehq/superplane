@@ -72,7 +72,7 @@ export function applyPlanningReviewComponentToNode(
   return {
     ...node,
     name: component.title,
-    configuration: updateRequestedAutomationModel(node.configuration, component.configuration, canvas),
+    configuration: updateRequestedAutomationModel(node.configuration, component.configuration, canvas, node.component),
     concurrency: key ? { max, key } : { max },
   };
 }
