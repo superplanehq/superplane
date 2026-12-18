@@ -68,7 +68,8 @@ func verificationTriggers(tx *gorm.DB, provider, repository string, workspaceRep
 			OR (handler.id IS NULL AND EXISTS (
 				SELECT 1 FROM workflow_nodes template_node
 				WHERE template_node.workflow_id = workflows.id AND template_node.deleted_at IS NULL
-				  AND template_node.metadata -> 'factoryTemplate' ->> 'id' = ?
+				  AND (template_node.metadata -> 'factoryTemplate' ->> 'id' = ?
+				   OR template_node.metadata -> 'factoryTemplate' ->> 'reportsReviews' = 'true')
 			))
 		)`, FactoryPRFeedbackHandlerSubjectGitHubPullRequest, FactoryPRFeedbackHandlerSourcePullRequestChecks, "risk-score").
 		Find(&rows).Error
@@ -86,7 +87,10 @@ func verificationTriggers(tx *gorm.DB, provider, repository string, workspaceRep
 			continue
 		}
 		if !row.ChecksHandler && FactoryAppTemplateID(row.LiveNodes) != "risk-score" {
-			continue
+			template, _ := row.Metadata.Data()[FactoryAppTemplateMetadataKey].(map[string]any)
+			if provider != FactoryPullRequestProviderGitHub || template["reportsReviews"] != true {
+				continue
+			}
 		}
 		if livePullRequestTriggerID(row.LiveNodes, provider, repository, workspaceRepository) == row.NodeID {
 			nodes = append(nodes, row.CanvasNode)
@@ -100,6 +104,11 @@ func verificationTriggers(tx *gorm.DB, provider, repository string, workspaceRep
 func livePullRequestTriggerID(nodes []Node, provider, repository string, workspaceRepository bool) string {
 	for _, candidate := range nodes {
 		if candidate.Type != NodeTypeTrigger || candidate.ComponentName() != provider+".onPullRequest" {
+			continue
+		}
+		// A manual Verify trigger can use the same component and repository.
+		template, _ := candidate.Metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+		if template["id"] == FactoryAppTemplateCustomAutomationID && template["reportsReviews"] != true {
 			continue
 		}
 		configured, _ := candidate.Configuration["repository"].(string)
