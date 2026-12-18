@@ -25,10 +25,8 @@ func ListFactoryCursorUsage(ctx context.Context, organizationID string, req *pb.
 	response := &pb.ListFactoryCursorUsageResponse{}
 	for _, usage := range members {
 		member := &pb.CursorMemberUsage{UserId: usage.OwnerUserID.String(), DisplayName: usage.Name, Email: usage.Email}
-		if usage.PlanPeriodEnd != nil && usage.UsageObservedAt != nil {
+		if usage.PlanUsedPercent != nil && usage.PlanPeriodEnd != nil && usage.UsageObservedAt != nil {
 			member.PlanUsedPercent = usage.PlanUsedPercent
-			member.GrokModelsUsedPercent = usage.GrokModelsUsedPercent
-			member.OtherModelsUsedPercent = usage.OtherModelsUsedPercent
 			member.PlanPeriodEnd = timestamppb.New(*usage.PlanPeriodEnd)
 			member.ObservedAt = timestamppb.New(*usage.UsageObservedAt)
 		}

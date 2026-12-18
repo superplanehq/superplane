@@ -49,9 +49,7 @@ func TestPlanUsageUsesMemberAccessTokenAndStaysPrivate(t *testing.T) {
 	// The next read must exchange the key again after a rejected token.
 	usage, err := p.PlanUsage(t.Context(), "version", "fixture-key")
 	require.NoError(t, err)
-	require.Equal(t, new(27.5), usage.PercentUsed)
-	require.Equal(t, new(85.0), usage.GrokModelsUsedPercent)
-	require.Equal(t, new(0.0), usage.OtherModelsUsedPercent)
+	require.Equal(t, 27.5, usage.PercentUsed)
 	require.True(t, end.Equal(usage.PeriodEnd))
 
 	require.Empty(t, Method(usageRPC))
@@ -77,34 +75,14 @@ func TestPlanUsageRequiresAnExplicitCurrentPercentage(t *testing.T) {
 	}
 	usage, err := report(t, 200, valid)
 	require.NoError(t, err)
-	require.Equal(t, new(0.0), usage.PercentUsed)
-	require.Nil(t, usage.GrokModelsUsedPercent)
-	require.Nil(t, usage.OtherModelsUsedPercent)
-
-	usage, err = report(t, 200, `{`+period+`,"planUsage":{"autoPercentUsed":2,"apiPercentUsed":1}}`)
-	require.NoError(t, err)
-	require.Nil(t, usage.PercentUsed)
-	require.Equal(t, new(2.0), usage.GrokModelsUsedPercent)
-	require.Equal(t, new(1.0), usage.OtherModelsUsedPercent)
-
-	usage, err = report(t, 200, `{`+period+`,"planUsage":{"autoPercentUsed":0}}`)
-	require.NoError(t, err)
-	require.Nil(t, usage.PercentUsed)
-	require.Equal(t, new(0.0), usage.GrokModelsUsedPercent)
-	require.Nil(t, usage.OtherModelsUsedPercent)
-
-	usage, err = report(t, 200, `{`+period+`,"planUsage":{"totalPercentUsed":18,"autoPercentUsed":-1,"apiPercentUsed":101}}`)
-	require.NoError(t, err)
-	require.Equal(t, new(18.0), usage.PercentUsed)
-	require.Nil(t, usage.GrokModelsUsedPercent)
-	require.Nil(t, usage.OtherModelsUsedPercent)
+	require.Zero(t, usage.PercentUsed)
 
 	for name, body := range map[string]string{
 		"disabled":           `{` + period + `,"enabled":false,` + zero + `}`,
 		"expired":            fmt.Sprintf(`{"billingCycleStart":%d,"billingCycleEnd":%d,%s}`, start-1000, start, zero),
 		"future":             fmt.Sprintf(`{"billingCycleStart":%d,"billingCycleEnd":%d,%s}`, end, end+1000, zero),
 		"invalid end":        fmt.Sprintf(`{"billingCycleStart":%d,"billingCycleEnd":%d,%s}`, start, now.UnixNano(), zero),
-		"missing percentage": `{` + period + `,"spendLimitUsage":{"overallUsed":5}}`,
+		"missing total":      `{` + period + `,"planUsage":{"autoPercentUsed":0},"spendLimitUsage":{"overallUsed":5}}`,
 		"invalid percentage": `{` + period + `,"planUsage":{"totalPercentUsed":101}}`,
 		"too large":          valid + strings.Repeat(" ", 1<<20),
 	} {

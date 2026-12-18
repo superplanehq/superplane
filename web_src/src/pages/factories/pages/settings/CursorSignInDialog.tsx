@@ -12,7 +12,6 @@ import { LoadingButton } from "@/components/ui/loading-button";
 
 export function CursorSignInDialog({
   open,
-  available,
   loginUrl,
   canceling,
   error,
@@ -20,20 +19,20 @@ export function CursorSignInDialog({
   onCancel,
 }: {
   open: boolean;
-  available: boolean;
   loginUrl?: string;
   canceling: boolean;
   error?: string;
   onClose: () => void;
-  onCancel?: () => void;
+  onCancel: () => void;
 }) {
   return (
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>Sign in to Grok Build</DialogTitle>
+          <DialogTitle>Sign in to Cursor</DialogTitle>
           <DialogDescription>
-            {signInInstructions(available, loginUrl)} Closing this view does not cancel sign-in.
+            {loginUrl ? "Sign in to Cursor in a new tab. Then return here." : "Wait for the Cursor sign-in link."}{" "}
+            Closing this view does not cancel sign-in.
           </DialogDescription>
         </DialogHeader>
         {error ? (
@@ -45,15 +44,13 @@ export function CursorSignInDialog({
           <DialogClose asChild>
             <Button variant="outline">Close</Button>
           </DialogClose>
-          {onCancel && (
-            <LoadingButton variant="outline" loading={canceling} onClick={onCancel}>
-              Cancel sign-in
-            </LoadingButton>
-          )}
-          {available && loginUrl ? (
+          <LoadingButton variant="outline" loading={canceling} onClick={onCancel}>
+            Cancel sign-in
+          </LoadingButton>
+          {loginUrl ? (
             <Button asChild>
               <a href={loginUrl} target="_blank" rel="noopener noreferrer">
-                Open Grok Build
+                Open Cursor
               </a>
             </Button>
           ) : null}
@@ -61,10 +58,4 @@ export function CursorSignInDialog({
       </DialogContent>
     </Dialog>
   );
-}
-
-function signInInstructions(available: boolean, loginUrl?: string) {
-  if (!available) return "Grok Build sign-in is unavailable.";
-  if (!loginUrl) return "Wait for the Grok Build sign-in link.";
-  return "Sign in to Grok Build in a new tab. Then return here.";
 }

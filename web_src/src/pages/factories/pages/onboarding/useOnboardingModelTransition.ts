@@ -6,18 +6,15 @@ import { useOnboardingCardStep, type OnboardingCardStep } from "./useOnboardingC
 import type { FirstRunScreen, OnboardingPageModel } from "./useFirstRunSetupFlow";
 
 export function useOnboardingModelTransition(
-  model: Pick<OnboardingPageModel, "saving" | "finish" | "saveAgent"> &
-    Partial<Pick<OnboardingPageModel, "subscription" | "agentCredentialChoice" | "agentLoading">>,
+  model: Pick<OnboardingPageModel, "saving" | "finish" | "saveAgent">,
   navigation: { screen: FirstRunScreen; goToScreen: (next: FirstRunScreen) => void },
   organizationId: string,
   initialWorkspace = false,
 ) {
   const access = useBYOKAccess(organizationId);
-  const cursorSelected = model.agentCredentialChoice === "cursor-subscription";
   const cardStep = useOnboardingCardStep(organizationId);
   const [ticketsSaved, setTicketsSaved] = useState(false);
   const [pending, setPending] = useState(false);
-  const checkingModelAccess = access.isLoading;
   // The step count stays stable after the card step was shown, even once the
   // plan is active and the step is no longer required.
   const [cardStepShown, setCardStepShown] = useState(false);
@@ -42,7 +39,7 @@ export function useOnboardingModelTransition(
     }
   }, [access, navigation, openCreditsOrFinish, cardStep.ready]);
   useEffect(() => {
-    if (!ticketsSaved || model.saving || !cardStep.ready || checkingModelAccess) return;
+    if (!ticketsSaved || model.saving || !cardStep.ready) return;
     setTicketsSaved(false);
     if (cardStep.required && !hasStartingCreditStep) {
       navigation.goToScreen("card");
@@ -56,7 +53,6 @@ export function useOnboardingModelTransition(
     void openAgentOrContinue().finally(() => setPending(false));
   }, [
     ticketsSaved,
-    checkingModelAccess,
     model.saving,
     cardStep.ready,
     cardStep.required,
@@ -65,11 +61,8 @@ export function useOnboardingModelTransition(
     hasStartingCreditStep,
     openAgentOrContinue,
   ]);
-  const agentOffered = access.allowed || checkingModelAccess;
+  const agentOffered = access.allowed;
   const screen = screenWithOnboardingAccess(navigation.screen, cardStep, agentOffered, hasStartingCreditStep);
-  const checkingCursorOwner = cursorSelected && model.agentLoading === true;
-  const completingSetup = screen === "complete" || screen === "card" || isStartingCreditScreen(screen);
-  const checkingAccess = waitingForAccess(navigation.screen, ticketsSaved, cardStep, checkingModelAccess);
   useEffect(() => {
     if (screen !== "card" && screen !== "credit-card") return;
     // A legacy card link can show the credit offer after payment setup is complete.
@@ -80,7 +73,7 @@ export function useOnboardingModelTransition(
   }, [access.ready, screen, navigation]);
   return {
     screen,
-    pending: pending || (completingSetup && checkingCursorOwner) || checkingAccess,
+    pending: pending || (["agent", "complete"].includes(navigation.screen) && !cardStep.ready && !cardStep.failed),
     skipAgentScreen: !agentOffered,
     hasCardStep: cardStep.required || cardStepShown,
     hasStartingCreditStep,
@@ -95,28 +88,11 @@ export function useOnboardingModelTransition(
     },
     // On initial Pay-as-you-go setup the agent step precedes billing.
     continueAfterModelAccess: async () => {
-      if (!cardStep.ready || checkingCursorOwner) return;
-      // A checkout redirect can resume before the saved subscription is available.
-      // An unresolved owner must never authorize a switch to hosted models.
-      if (cursorSelected && !model.subscription?.cursor?.ready) {
-        navigation.goToScreen("agent");
-        return;
-      }
+      if (!cardStep.ready) return;
       if (hasStartingCreditStep) return model.finish();
       await openAgentOrContinue();
     },
   };
-}
-
-function waitingForAccess(
-  screen: FirstRunScreen,
-  ticketsSaved: boolean,
-  cardStep: OnboardingCardStep,
-  checkingModelAccess: boolean,
-) {
-  if (ticketsSaved && checkingModelAccess) return true;
-  if (screen !== "agent" && screen !== "complete") return false;
-  return !cardStep.failed && (!cardStep.ready || checkingModelAccess);
 }
 
 function screenWithOnboardingAccess(

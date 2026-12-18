@@ -97,16 +97,16 @@ describe("workOrderCardSource", () => {
     });
   });
 
-  it("shows Grok Build on cards created by a legacy MCP client", () => {
+  it("returns the Cursor logo for a Cursor MCP card", () => {
     expect(
       workOrderCardSource({
         ...baseOrder,
         mcpClient: { id: "superplane-local", name: "Cursor" },
       }),
     ).toEqual({
-      name: "Grok Build",
+      name: "Cursor",
       iconSrc: cursorIcon,
-      iconAlt: "Grok Build",
+      iconAlt: "Cursor",
     });
   });
 
@@ -173,7 +173,7 @@ describe("workOrderListSource", () => {
     });
   });
 
-  it("keeps the saved MCP filter ID when the product name changes", () => {
+  it("uses the MCP client name for a handed-off task", () => {
     expect(
       workOrderListSource({
         ...baseOrder,
@@ -181,7 +181,7 @@ describe("workOrderListSource", () => {
       }),
     ).toEqual({
       id: "mcp:Cursor",
-      label: "Grok Build",
+      label: "Cursor",
     });
   });
 });

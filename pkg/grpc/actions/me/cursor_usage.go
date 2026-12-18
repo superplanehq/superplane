@@ -54,9 +54,7 @@ func (s *CursorUsage) Describe(ctx context.Context) (*pb.DescribeCursorUsageResp
 		return nil, cursorConnectionError(err)
 	}
 	if plan := s.currentPlan(ctx, orgID, memberID); plan != nil {
-		response.PlanUsedPercent = plan.PercentUsed
-		response.GrokModelsUsedPercent = plan.GrokModelsUsedPercent
-		response.OtherModelsUsedPercent = plan.OtherModelsUsedPercent
+		response.PlanUsedPercent = &plan.PercentUsed
 		response.PlanPeriodEnd = timestamppb.New(plan.PeriodEnd)
 	}
 	return response, nil

@@ -11,10 +11,8 @@ import (
 const maxPlanUsageBytes = 64 << 10
 
 type PlanUsage struct {
-	PercentUsed            *float64
-	GrokModelsUsedPercent  *float64
-	OtherModelsUsedPercent *float64
-	PeriodEnd              time.Time
+	PercentUsed float64
+	PeriodEnd   time.Time
 }
 
 // PlanUsage reads the member's account directly. Keep this path out of the
@@ -46,22 +44,14 @@ func readPlanUsage(body io.Reader) (*PlanUsage, error) {
 		Enabled           *bool
 		BillingCycleStart json.Number
 		BillingCycleEnd   json.Number
-		PlanUsage         struct {
-			TotalPercentUsed *float64
-			AutoPercentUsed  *float64
-			APIPercentUsed   *float64
-		}
+		PlanUsage         struct{ TotalPercentUsed *float64 }
 	}
 	if json.Unmarshal(raw, &report) != nil || (report.Enabled != nil && !*report.Enabled) {
 		return nil, errProvider
 	}
-	// Cursor calls the Grok Models and Other Models allowances Auto and API.
-	plan := &PlanUsage{
-		PercentUsed:            validPercent(report.PlanUsage.TotalPercentUsed),
-		GrokModelsUsedPercent:  validPercent(report.PlanUsage.AutoPercentUsed),
-		OtherModelsUsedPercent: validPercent(report.PlanUsage.APIPercentUsed),
-	}
-	if plan.PercentUsed == nil && plan.GrokModelsUsedPercent == nil && plan.OtherModelsUsedPercent == nil {
+	// Spend limits and model-specific percentages do not describe the whole plan.
+	percent := report.PlanUsage.TotalPercentUsed
+	if percent == nil || *percent < 0 || *percent > 100 {
 		return nil, errProvider
 	}
 	start, startErr := report.BillingCycleStart.Int64()
@@ -74,13 +64,5 @@ func readPlanUsage(body io.Reader) (*PlanUsage, error) {
 	if periodEnd.Year() > 9999 {
 		return nil, errProvider
 	}
-	plan.PeriodEnd = periodEnd
-	return plan, nil
-}
-
-func validPercent(percent *float64) *float64 {
-	if percent == nil || *percent < 0 || *percent > 100 {
-		return nil
-	}
-	return percent
+	return &PlanUsage{PercentUsed: *percent, PeriodEnd: periodEnd}, nil
 }

@@ -2,17 +2,12 @@ const MCP_PATH = "/mcp";
 
 export type WorkspaceMCPClientTool = "cursor" | "claudeCode" | "vscode" | "codex" | "opencode";
 
-/** Keep the original client name in saved filters and connection records. */
-export function workspaceMCPClientDisplayName(name: string): string {
-  return name.trim().toLowerCase() === "cursor" ? "Grok Build" : name;
-}
-
 /** Streamable HTTP URL for the SuperPlane workspace MCP server. */
 export function workspaceMCPServerURL(origin: string): string {
   return `${origin.replace(/\/+$/, "")}${MCP_PATH}`;
 }
 
-/** Grok Build mcp.json snippet for the SuperPlane workspace MCP URL. */
+/** Cursor mcp.json snippet for the SuperPlane workspace MCP URL. */
 export function workspaceMCPCursorConfig(origin: string): string {
   return JSON.stringify(
     {

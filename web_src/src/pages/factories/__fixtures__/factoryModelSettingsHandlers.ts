@@ -6,50 +6,26 @@ import type { FactoriesRoute } from "./handlers";
 const pattern = (suffix: string) => new RegExp(`^/api/v1/factories/([^/]+)/${suffix}$`);
 const cursorSignInUrl = "https://example.com/cursor-sign-in";
 
-function cursorSignInRequest(
-  fixture: FactoriesFixture,
-  connection: NonNullable<FactoriesFixture["cursorConnection"]>,
-  action: string | undefined,
-  attemptId: unknown,
-) {
-  const { available, status } = connection;
-  if (action === ":cancel") {
-    if (status !== "pending" || (attemptId && attemptId !== connection.attemptId)) return;
-    fixture.cursorConnection = fixture.cursorConnectionBeforeSignIn ?? { available, status: "disconnected" };
-    fixture.cursorConnectionBeforeSignIn = undefined;
-    return;
-  }
-  if (!available || status === "pending" || status === "ready") return;
-  fixture.cursorConnectionBeforeSignIn = status === "reconnect_required" ? connection : undefined;
-  fixture.cursorConnection = {
-    ...connection,
-    status: "pending",
-    attemptId: typeof attemptId === "string" ? attemptId : crypto.randomUUID(),
-    loginUrl: cursorSignInUrl,
-    attemptExpiresAt: new Date(Date.now() + 300_000).toISOString(),
-  };
-}
-
 function cursorConnectionRoute(fixture: FactoriesFixture): FactoriesRoute {
   return {
-    pattern: /^\/api\/v1\/me\/cursor-connection(:cancel|:refresh-models)?$/,
-    resolve: (match, method, body) => {
+    pattern: /^\/api\/v1\/me\/cursor-connection(:cancel)?$/,
+    resolve: (match, method) => {
       fixture.cursorConnection ??= { available: false, status: "disconnected" };
-      const connection = fixture.cursorConnection;
-      if (method === "POST" && match[1] === ":refresh-models") {
-        return { json: { status: "refreshed", observedAt: new Date().toISOString() } };
-      }
+      const { available } = fixture.cursorConnection;
       if (method === "GET" && fixture.cursorConnectionReadError) {
-        return { status: 503, json: { message: "Could not load the Grok Build connection." } };
+        return { status: 503, json: { message: "Could not load the Cursor connection." } };
       }
-      if (method === "DELETE") {
-        fixture.cursorConnectionBeforeSignIn = undefined;
-        fixture.cursorConnection = { available: connection.available, status: "disconnected" };
-      } else if (method === "POST") {
-        cursorSignInRequest(fixture, connection, match[1], body?.attemptId);
+      if (method === "DELETE" || (method === "POST" && match[1])) {
+        fixture.cursorConnection = { available, status: "disconnected" };
+      } else if (method === "POST" && available) {
+        fixture.cursorConnection = {
+          available,
+          status: "pending",
+          loginUrl: cursorSignInUrl,
+          attemptExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+        };
       }
-      const usage = fixture.cursorConnection.status === "ready" ? fixture.cursorUsage : undefined;
-      return { json: { connection: { ...fixture.cursorConnection, usage } } };
+      return { json: { connection: fixture.cursorConnection } };
     },
   };
 }
@@ -60,7 +36,6 @@ function stringIds(value: unknown): string[] {
 }
 
 function catalogIds(fixture: FactoriesFixture, provider: string, source: string) {
-  if (source === "subscription" && provider === "cursor") return fixture.workspaceCursorCatalogIds ?? [];
   if (source === "subscription") return fixture.codexConnection?.availableModels ?? [];
   if (source === "byok" && fixture.byokCandidatesByProvider?.[provider])
     return fixture.byokCandidatesByProvider[provider];
@@ -108,43 +83,23 @@ function personalConnectionRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
   return [
     {
       pattern: pattern("owner-eligibility"),
-      resolve: (match, _method, _body, url) => {
-        const factory = fixture.factories.find((entry) => entry.id === match[1]);
-        const provider =
-          url.searchParams.get("prospectiveSubscriptionProvider") ?? factory?.onboarding?.subscriptionProvider;
-        if (provider === "cursor") {
-          return {
-            json: {
-              subscription: true,
-              ownershipChangeAllowed: true,
-              members: [
-                { userId: STORYBOOK_ME_USER_ID, eligible: fixture.cursorConnection?.status === "ready" },
-                ...(fixture.cursorMembers ?? [])
-                  .filter((member) => member.userId !== STORYBOOK_ME_USER_ID)
-                  .map(({ userId }) => ({ userId, eligible: true })),
-              ],
-              affectedAutomations: (fixture.appsByFactoryId[match[1]] ?? []).map((app) => app.name),
-            },
-          };
-        }
-        return {
-          json: {
-            subscription: true,
-            ownershipChangeAllowed: true,
-            members: [
-              ...new Set([
-                ...ORGANIZATION_USERS.map((user) => user.id),
-                ...(fixture.codexMembers ?? []).flatMap((member) => (member.userId ? [member.userId] : [])),
-              ]),
-            ].map((userId) => ({
-              userId,
-              eligible:
-                (userId === STORYBOOK_ME_USER_ID && fixture.codexConnection?.status === "ready") ||
-                (fixture.codexMembers ?? []).some((member) => member.userId === userId),
-            })),
-          },
-        };
-      },
+      resolve: () => ({
+        json: {
+          subscription: true,
+          ownershipChangeAllowed: true,
+          members: [
+            ...new Set([
+              ...ORGANIZATION_USERS.map((user) => user.id),
+              ...(fixture.codexMembers ?? []).flatMap((member) => (member.userId ? [member.userId] : [])),
+            ]),
+          ].map((userId) => ({
+            userId,
+            eligible:
+              (userId === STORYBOOK_ME_USER_ID && fixture.codexConnection?.status === "ready") ||
+              (fixture.codexMembers ?? []).some((member) => member.userId === userId),
+          })),
+        },
+      }),
     },
     {
       pattern: /\/api\/v1\/me\/claude-connection$/,
@@ -176,16 +131,9 @@ function personalConnectionRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
 }
 
 function harnessForSource(source: string) {
-  if (source === "cursor-subscription") return "AGENT_HARNESS_CURSOR" as const;
   if (source === "hosted") return "AGENT_HARNESS_SUPERPLANE" as const;
   if (source === "openai" || source === "subscription") return "AGENT_HARNESS_CODEX" as const;
   return "AGENT_HARNESS_CLAUDE_CODE" as const;
-}
-
-function subscriptionProvider(source: string) {
-  if (source === "cursor-subscription") return "cursor";
-  if (source === "claude-subscription") return "claude";
-  return undefined;
 }
 
 function modelSourceRoute(fixture: FactoriesFixture): FactoriesRoute {
@@ -195,16 +143,12 @@ function modelSourceRoute(fixture: FactoriesFixture): FactoriesRoute {
       const factory = fixture.factories.find((entry) => entry.id === match[1]);
       if (!factory) return { status: 404, json: {} };
       const source = String(body?.source ?? "hosted");
-      const subscription =
-        source === "subscription" || source === "claude-subscription" || source === "cursor-subscription";
-      const ownKey = source !== "hosted" && !subscription;
+      const ownKey = source !== "hosted" && source !== "subscription";
       factory.onboarding = {
         ...factory.onboarding,
-        codexSubscription: subscription,
-        subscriptionProvider: subscriptionProvider(source),
-        codexDefaultOwnerId: subscription
-          ? String(body?.defaultOwnerId ?? "")
-          : factory.onboarding?.codexDefaultOwnerId,
+        codexSubscription: source === "subscription",
+        codexDefaultOwnerId:
+          source === "subscription" ? String(body?.defaultOwnerId ?? "") : factory.onboarding?.codexDefaultOwnerId,
         agentHarness: harnessForSource(source),
         agentIntegrationId: ownKey ? `int-${source}` : undefined,
       };
@@ -217,10 +161,6 @@ function modelSourceRoute(fixture: FactoriesFixture): FactoriesRoute {
 export function factoryModelSettingsRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
   return [
     {
-      pattern: pattern("cursor-usage"),
-      resolve: () => ({ json: { members: fixture.cursorMembers ?? [] } }),
-    },
-    {
       pattern: pattern("codex-usage"),
       resolve: () =>
         fixture.codexMembersError
@@ -230,10 +170,6 @@ export function factoryModelSettingsRoutes(fixture: FactoriesFixture): Factories
     workspaceModelPolicyRoute(fixture),
     ...personalConnectionRoutes(fixture),
     cursorConnectionRoute(fixture),
-    {
-      pattern: /^\/api\/v1\/me\/cursor-usage$/,
-      resolve: () => ({ json: fixture.cursorUsage ?? {} }),
-    },
     modelSourceRoute(fixture),
   ];
 }

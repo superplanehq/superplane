@@ -25,9 +25,9 @@ describe("searchFactorySettings", () => {
     expect(results[0]?.section).toBe("integrations");
   });
 
-  it.each(["Grok Build", "Cursor"])("ranks Grok Build account settings first for a %s query", (query) => {
-    const [firstResult] = searchFactorySettings(index, query);
-    expect(firstResult).toMatchObject({ title: "Grok Build", scope: "account", section: "cursor" });
+  it("ranks Cursor account settings first for a Cursor query", () => {
+    const [firstResult] = searchFactorySettings(index, "Cursor");
+    expect(firstResult).toMatchObject({ title: "Cursor", scope: "account", section: "cursor" });
   });
 
   it("lists the provider pages under Subscriptions", () => {

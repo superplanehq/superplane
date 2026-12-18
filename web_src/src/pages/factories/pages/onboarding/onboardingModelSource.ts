@@ -9,13 +9,7 @@ function storageKey(factoryId: string): string {
 }
 
 function isModelSource(value: string | null): value is OnboardingAgentCredentialChoice {
-  return (
-    value === "own-key" ||
-    value === "hosted" ||
-    value === "subscription" ||
-    value === "claude-subscription" ||
-    value === "cursor-subscription"
-  );
+  return value === "own-key" || value === "hosted" || value === "subscription" || value === "claude-subscription";
 }
 
 export function readOnboardingModelSource(factoryId: string): OnboardingAgentCredentialChoice | null {

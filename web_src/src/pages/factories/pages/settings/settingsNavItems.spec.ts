@@ -73,7 +73,7 @@ describe("FACTORY_SETTINGS_NAV_GROUPS", () => {
       "Notifications",
       "Codex",
       "Claude Code",
-      "Grok Build",
+      "Cursor",
       "General",
       "Models",
       "MCP Server",
