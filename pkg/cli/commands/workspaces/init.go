@@ -126,6 +126,7 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	}
 	unattended := repository != "" && template != ""
 	var session *SetupSession
+	var pendingLink string
 	if c.options.Resolve != nil {
 		var err error
 		session, err = c.options.Resolve(&ctx, unattended)
@@ -134,14 +135,16 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		}
 	}
 	if session != nil {
-		selection := cliauth.Onboarding{Repository: repository, RepositoryHost: request.GetRepositoryHost()}
 		if session.Resume != nil && (unattended || session.OrganizationID == "") {
-			link, err := session.Resume(&ctx, selection)
+			selection := cliauth.Onboarding{Repository: repository, RepositoryHost: request.GetRepositoryHost()}
+			var err error
+			pendingLink, err = session.Resume(&ctx, selection)
 			if err != nil {
 				return err
 			}
-			if link != "" {
-				return renderWorkspaceHandoff(ctx, repository, link)
+			// With a selected organization, check live prerequisites before reusing the link.
+			if pendingLink != "" && session.OrganizationID == "" {
+				return renderWorkspaceHandoff(ctx, repository, pendingLink)
 			}
 		}
 		if session.OrganizationID == "" && (unattended || !ctx.IsInteractive()) {
@@ -171,6 +174,9 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		if check.browser != skipBrowser {
 			if session == nil {
 				return check.browser.requiredActionError()
+			}
+			if pendingLink != "" {
+				return renderWorkspaceHandoff(ctx, repository, pendingLink)
 			}
 			return session.handoff(ctx, repository, template, request.GetRepositoryHost())
 		}

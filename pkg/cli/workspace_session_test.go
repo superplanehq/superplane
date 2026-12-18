@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,16 +207,16 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			t.Chdir(t.TempDir())
 			org, id := uuid.New(), uuid.New()
 			opened := recordBrowserLaunch(t)
-			checks, requests, creates := 0, 0, 0
+			var prerequisitesReady atomic.Bool
+			requests, creates := 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case cliauth.SessionPath:
 					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: &org, Email: "user@example.com"})
 				case "/api/v1/workspace-setups/check":
-					checks++
 					assert.Equal(t, "acme/project", r.URL.Query().Get("repository"))
-					if checks > 2 {
+					if prerequisitesReady.Load() {
 						_, _ = w.Write([]byte(`{"modelSources":{"ready":[{"id":"only"}]}}`))
 						return
 					}
@@ -225,7 +226,7 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(map[string]bool{field: true})
 				case cliauth.OnboardingPath + "/" + id.String():
-					_ = json.NewEncoder(w).Encode(cliauth.Onboarding{RequestID: id, Status: "ready", OrganizationID: org.String(), Repository: "acme/project"})
+					_ = json.NewEncoder(w).Encode(cliauth.Onboarding{RequestID: id, Status: "pending", OrganizationID: org.String(), Repository: "acme/project"})
 				case cliauth.OnboardingPath:
 					requests++
 					assert.Equal(t, http.MethodPost, r.Method)
@@ -263,15 +264,20 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(output.String()), &failure))
 			require.Contains(t, failure["error"], "not registered")
 			require.Zero(t, requests)
-			output.Reset()
-			require.Error(t, run("@acme/audit"))
-			require.JSONEq(t, `{"status":"needs_user_action","repository":"acme/project","next_action":{"type":"open_url","url":"`+server.URL+cliauth.OnboardingPage+id.String()+`"}}`, output.String())
+			for range 2 {
+				output.Reset()
+				require.ErrorContains(t, run("@acme/audit"), "complete workspace setup in your browser")
+				require.JSONEq(t, `{"status":"needs_user_action","repository":"acme/project","next_action":{"type":"open_url","url":"`+server.URL+cliauth.OnboardingPage+id.String()+`"}}`, output.String())
+			}
+			require.Equal(t, 1, requests)
 			require.NoDirExists(t, ".superplane")
 			require.NoFileExists(t, opened)
 			require.Zero(t, creates)
+
+			// An administrator fixed the prerequisite outside the browser setup request.
+			prerequisitesReady.Store(true)
 			output.Reset()
 			require.NoError(t, run("@acme/audit"))
-			require.Equal(t, 3, checks)
 			require.Equal(t, 1, requests)
 			require.Equal(t, 1, creates)
 			require.FileExists(t, ".superplane/main.yml")
