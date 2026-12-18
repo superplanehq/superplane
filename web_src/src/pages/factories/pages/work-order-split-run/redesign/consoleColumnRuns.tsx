@@ -15,11 +15,13 @@ import { STAGE_CARD, STAGE_TITLE } from "./stageBoardTone";
 export function ColumnRunList({
   automations,
   taskRuns,
+  targetRunId,
   collapsed,
   renderCard,
 }: {
   automations: ConsoleAutomation[];
   taskRuns: FactoriesFactoryStageRun[];
+  targetRunId?: string;
   collapsed: boolean;
   renderCard: (automation: ConsoleAutomation) => ReactNode;
 }) {
@@ -31,7 +33,11 @@ export function ColumnRunList({
   );
   if (!collapsed) return list;
   return (
-    <BacklogRunsSummary lead={earliestRun(automations, taskRuns)} total={automations.length + taskRuns.length}>
+    <BacklogRunsSummary
+      lead={earliestRun(automations, taskRuns)}
+      total={automations.length + taskRuns.length}
+      reveal={Boolean(targetRunId && taskRuns.some((entry) => entry.run?.id === targetRunId))}
+    >
       {list}
     </BacklogRunsSummary>
   );

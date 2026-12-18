@@ -22,6 +22,7 @@ import {
 } from "../__fixtures__/factoryPageResponses";
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { MobileTaskDetailPage } from "./MobileTaskDetailPage";
+import { taskPageFetch } from "./mobileTaskPageFetch";
 
 const useWorkOrder = vi.fn((): { data: FactoriesWorkOrder | undefined; isLoading: boolean; isError: boolean } => ({
   data: undefined,
@@ -47,12 +48,6 @@ const {
   sendPlanningMessage: vi.fn(),
   answerPlanningSurvey: vi.fn(),
   liveCanvas: { current: undefined as unknown },
-}));
-
-vi.mock("../pages/planningSessionClient", () => ({
-  findPlanningSessionByWorkOrder: (...args: unknown[]) => findPlanningSession(...args),
-  sendPlanningSessionMessage: (...args: unknown[]) => sendPlanningMessage(...args),
-  answerPlanningSessionSurvey: (...args: unknown[]) => answerPlanningSurvey(...args),
 }));
 
 vi.mock("../pages/usePlanningSessionLiveRun", () => ({
@@ -125,18 +120,7 @@ beforeAll(() => {
 const originalFetch = globalThis.fetch.bind(globalThis);
 
 beforeEach(() => {
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    if (new URL(request.url).pathname.endsWith("/line-runner-models")) {
-      return Response.json({
-        models: [
-          { id: "claude-opus-4-6", name: "claude-opus-4-6" },
-          { id: "long-model", name: "Anthropic Claude Opus 4.6 with extended context" },
-        ],
-      });
-    }
-    return originalFetch(input, init);
-  });
+  vi.stubGlobal("fetch", taskPageFetch(originalFetch));
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -383,15 +367,13 @@ describe("MobileTaskDetailPage model select", () => {
   it.each([true, false])("offers and starts with the execution owner's models when assigned=%s", async (assigned) => {
     const order = { ...DRAFT_WORK_ORDER, assignees: assigned ? [{ id: "owner", name: "Task Owner" }] : [] };
     useWorkOrder.mockReturnValue({ data: order, isLoading: false, isError: false });
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      const url = new URL(request.url);
-      if (url.pathname.endsWith("/line-runner-models")) {
+    vi.stubGlobal(
+      "fetch",
+      taskPageFetch(originalFetch, (url) => {
         const model = url.searchParams.get("orderId") === order.id ? "owner-model" : "caller-model";
-        return Response.json({ models: [{ id: model, name: model }] });
-      }
-      return originalFetch(input, init);
-    });
+        return { models: [{ id: model, name: model }] };
+      }),
+    );
     const user = userEvent.setup();
     renderTask(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`);
     await user.click(screen.getByTestId("split-run-draft-model"));

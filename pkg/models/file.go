@@ -453,6 +453,12 @@ func (f *File) MarkReady(tx *gorm.DB, sizeBytes int64, checksum string) error {
 	return f.MarkReadyReplacing(tx, sizeBytes, checksum, uuid.Nil)
 }
 
+// RecordStagedArtifactUpload keeps uploaded bytes pending until attachment.
+func (f *File) RecordStagedArtifactUpload(tx *gorm.DB, sizeBytes int64, checksum string) error {
+	return tx.Model(f).Where("state = ? AND purpose = ?", FileStatePending, FilePurposeArtifact).
+		Updates(map[string]any{"size_bytes": sizeBytes, "checksum": checksum}).Error
+}
+
 func (f *File) MarkReadyReplacing(tx *gorm.DB, sizeBytes int64, checksum string, replacesFileID uuid.UUID) error {
 	if sizeBytes <= 0 {
 		return fmt.Errorf("%w: size must be greater than zero", ErrFileInvalid)
