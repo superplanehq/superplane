@@ -236,7 +236,7 @@ function PlanningAssessmentHeading({ analyzing, questionsPending }: { analyzing:
   );
 }
 
-function PlanningCreditNotice({ verdict }: { verdict: ComposerCreditVerdict }) {
+export function PlanningCreditNotice({ verdict }: { verdict: ComposerCreditVerdict }) {
   return (
     <div className="flex min-w-0 flex-1 items-start gap-2" data-testid="split-run-intent-verdict" data-tone="blocked">
       <ReadinessDot tone="blocked" className="mt-1.5" />
