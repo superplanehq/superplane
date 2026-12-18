@@ -265,7 +265,7 @@ func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWo
 				if step.StageKey != stage.Key {
 					continue
 				}
-				if err := subscriptions.validateStep(tx, o, step, dispatch.Model); err != nil {
+				if err := subscriptions.validateStep(tx, o, step, dispatch); err != nil {
 					return err
 				}
 			}
