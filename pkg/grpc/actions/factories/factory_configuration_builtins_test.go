@@ -443,6 +443,8 @@ func TestFactoryConfigurationRemovesLegacyReviewFixTrigger(t *testing.T) {
 
 	canvas := configurationCanvasByName(t, f, name)
 	live := resetTestLiveVersion(t, canvas)
+	fixer := *findIntakeNode(live.Nodes, prFeedbackRunnerNodeID)
+	fixer.ID, fixer.Name = "fix-code-review", "Address review findings"
 	live.Nodes = append(live.Nodes, models.Node{
 		ID: "on-code-review", Name: "On review findings", Type: models.NodeTypeTrigger,
 		Ref: models.NodeRef{Trigger: &models.TriggerRef{Name: "onBroadcast"}},
@@ -450,8 +452,18 @@ func TestFactoryConfigurationRemovesLegacyReviewFixTrigger(t *testing.T) {
 			"app": f.canvas.ID.String(), "enabled": true,
 			"filter": `message.payload.type == "code-review.fix-requested"`,
 		},
-	})
-	require.NoError(t, database.DB(t.Context()).Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+	}, models.Node{
+		ID: "claim-code-review", Name: "Claim review findings", Type: models.NodeTypeComponent,
+		Ref: models.NodeRef{Component: &models.ComponentRef{Name: prFeedbackActivityComponent}},
+	}, fixer)
+	live.Edges = append(live.Edges,
+		models.Edge{SourceID: "on-code-review", TargetID: "claim-code-review", Channel: "default"},
+		models.Edge{SourceID: "claim-code-review", TargetID: "fix-code-review", Channel: "default"},
+	)
+	require.NoError(t, database.DB(t.Context()).Model(live).Updates(map[string]any{
+		"nodes": datatypes.NewJSONSlice(live.Nodes), "edges": datatypes.NewJSONSlice(live.Edges),
+	}).Error)
+	require.Equal(t, bundle.Files[0].Content, f.export(t).Files[0].Content)
 
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
@@ -461,6 +473,7 @@ func TestFactoryConfigurationRemovesLegacyReviewFixTrigger(t *testing.T) {
 	require.True(t, result.Changed)
 	live = resetTestLiveVersion(t, canvas)
 	require.Nil(t, findIntakeNode(live.Nodes, "on-code-review"))
+	require.Nil(t, findIntakeNode(live.Nodes, "fix-code-review"))
 	require.NotNil(t, findIntakeNode(live.Nodes, prFeedbackCommentTriggerNodeID))
 	require.Empty(t, f.plan(t, bundle).Changes)
 }

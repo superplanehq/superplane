@@ -85,18 +85,10 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 		return true
 	}
 	if current.templateID != "" {
-		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired) || hasLegacyReviewFix(current)
+		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired) || current.legacyReviewFix
 	}
 	changed, err := factoryConfigurationCustomChanged(current, manifest.Definitions[manifest.automationPath(desired.Uses)])
 	return err != nil || changed || automationIntegrationBindingsChanged(current, desired.integrationBindings) || factoryConfigurationSuppliedInputsChanged(current, desired.With)
-}
-
-func hasLegacyReviewFix(current *factoryConfigurationAutomationTarget) bool {
-	if current == nil || current.templateID != prFeedbackDiscussionTemplateID {
-		return false
-	}
-	trigger := findIntakeNode(current.version.Nodes, LegacyReviewFixTriggerID)
-	return trigger != nil && trigger.ComponentName() == "onBroadcast"
 }
 
 func factoryConfigurationSuppliedInputsChanged(current *factoryConfigurationAutomationTarget, supplied map[string]any) bool {
@@ -162,7 +154,7 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				continue
 			}
 			if current.templateID != "" {
-				if hasLegacyReviewFix(current) {
+				if current.legacyReviewFix {
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].review_fix", stagePath, j), "automatic", nil))
 				}
 				if factoryConfigurationBindingChanged(current, automation) {
