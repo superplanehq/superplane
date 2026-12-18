@@ -224,6 +224,32 @@ describe("TaskChatTranscript", () => {
     expect(screen.getByRole("link", { name: "Open the run" }).getAttribute("href")).toBe("/runs/canvas-1/run-1");
   });
 
+  it("opens a run inside the task when the task can show it", async () => {
+    const user = userEvent.setup();
+    const onOpenRun = vi.fn();
+    render(
+      <TaskChatTranscript
+        chat={chat([
+          {
+            id: "r1",
+            kind: "run_event",
+            text: "Implement finished",
+            dataJson: JSON.stringify({ state: "finished", run_id: "run-1", canvas_id: "canvas-1" }),
+          },
+        ])}
+        canUpdate
+        runHref={(runId, canvasId) => `/runs/${canvasId}/${runId}`}
+        onOpenRun={onOpenRun}
+        {...handlers}
+      />,
+    );
+
+    await user.click(screen.getByText("Implement finished"));
+    expect(screen.queryByRole("link", { name: "Open the run" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open the run" }));
+    expect(onOpenRun).toHaveBeenCalledWith("run-1");
+  });
+
   it("shows a run once, with its latest state and the starter from its start", () => {
     const event = (id: string, state: string, createdAt: string, data: Record<string, unknown> = {}) => ({
       id,

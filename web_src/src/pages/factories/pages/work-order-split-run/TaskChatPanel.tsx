@@ -23,6 +23,8 @@ type TaskChatPanelProps = {
   leading?: ReactNode;
   /** Controls shown above the composer, for example the start action. */
   footer?: ReactNode;
+  /** Opens a run inside the task, for example in the summary. */
+  onOpenRun?: (runId: string) => void;
   /** Height rule for the panel. A stacked page keeps a minimum height. A popup fills its slot. */
   fill?: boolean;
 };
@@ -37,6 +39,7 @@ export function TaskChatPanel({
   leading,
   footer,
   fill = false,
+  onOpenRun,
 }: TaskChatPanelProps) {
   const chat = useTaskChat({ organizationId, factoryId, workOrderId });
   const { resolveUser } = useOrgUserLookup(organizationId);
@@ -79,6 +82,7 @@ export function TaskChatPanel({
             onReject={(messageId) => chat.reject(messageId)}
             onStop={(messageId) => stopRunningAction(chat, messageId)}
             onStopAssistant={() => chat.stop()}
+            onOpenRun={onOpenRun}
             runHref={
               factoryKey
                 ? (runId, canvasId) => getWorkOrderRunHref(organizationId, factoryKey, canvasId, runId)

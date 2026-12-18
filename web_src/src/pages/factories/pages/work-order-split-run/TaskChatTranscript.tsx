@@ -32,6 +32,8 @@ type TaskChatTranscriptProps = {
   onStop?: (messageId: string) => void;
   onStopAssistant?: () => void;
   runHref?: (runId: string, canvasId: string) => string | null;
+  /** Opens a run inside the task. When set, it replaces the run link. */
+  onOpenRun?: (runId: string) => void;
   /** Finds a person's name and avatar for the messages they wrote. */
   resolveUser?: OrgUserDisplayLookup;
   /** Streams the assistant activity while it works. */
@@ -48,6 +50,7 @@ export function TaskChatTranscript({
   onStop,
   onStopAssistant,
   runHref,
+  onOpenRun,
   resolveUser,
   organizationId,
 }: TaskChatTranscriptProps) {
@@ -88,6 +91,7 @@ export function TaskChatTranscript({
             onReject={onReject}
             onStop={onStop}
             runHref={runHref}
+            onOpenRun={onOpenRun}
           />
         ))}
         <TaskChatRunning
@@ -216,6 +220,7 @@ function TranscriptItem({
   onReject,
   onStop,
   runHref,
+  onOpenRun,
 }: {
   item: TaskChatTranscriptItem;
   canAct: boolean;
@@ -226,9 +231,18 @@ function TranscriptItem({
   onReject: (messageId: string) => void;
   onStop?: (messageId: string) => void;
   runHref?: (runId: string, canvasId: string) => string | null;
+  onOpenRun?: (runId: string) => void;
 }) {
   if (item.kind === "run-event") {
-    return <TaskChatRunEvent message={item.message} start={item.start} active={item.active} runHref={runHref} />;
+    return (
+      <TaskChatRunEvent
+        message={item.message}
+        start={item.start}
+        active={item.active}
+        runHref={runHref}
+        onOpenRun={onOpenRun}
+      />
+    );
   }
   return (
     <MessageRow

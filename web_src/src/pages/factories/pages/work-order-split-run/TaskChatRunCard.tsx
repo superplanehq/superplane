@@ -19,17 +19,19 @@ export function TaskChatRunEvent({
   start = message,
   active,
   runHref,
+  onOpenRun,
 }: {
   message: FactoriesTaskChatMessage;
   start?: FactoriesTaskChatMessage;
   active: boolean;
   runHref?: RunHref;
+  onOpenRun?: (runId: string) => void;
 }) {
   const card = taskChatRunCard(message);
   if (!card) return null;
   const startCard = taskChatRunCard(start) ?? card;
-  const href = card.runId && card.canvasId && runHref ? runHref(card.runId, card.canvasId) : null;
-  const hasDetails = card.checks.length > 0 || card.artifacts.length > 0 || Boolean(href);
+  const { openRun, href } = runTarget(card, runHref, onOpenRun);
+  const hasDetails = card.checks.length > 0 || card.artifacts.length > 0 || Boolean(href) || Boolean(openRun);
   const meta = [starterLabel(startCard.startedBy), taskChatShortTime(start.createdAt)].filter(Boolean).join(" · ");
   const line = (
     <span className="flex min-w-0 items-start gap-2">
@@ -42,11 +44,7 @@ export function TaskChatRunEvent({
             · {meta}
           </span>
         ) : null}
-        {card.failed && card.failureReason ? (
-          <span className="mt-0.5 block text-red-700 dark:text-red-400" data-testid="task-chat-run-failure">
-            {card.failureReason}
-          </span>
-        ) : null}
+        <RunFailure card={card} />
       </span>
       {hasDetails ? (
         <ChevronRight
@@ -67,7 +65,7 @@ export function TaskChatRunEvent({
         {hasDetails ? (
           <details className="group">
             <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">{line}</summary>
-            <RunDetails card={card} href={href} />
+            <RunDetails card={card} href={href} onOpenRun={openRun} />
           </details>
         ) : (
           line
@@ -75,6 +73,22 @@ export function TaskChatRunEvent({
       </div>
       <span className="h-px w-3 shrink-0 bg-border" aria-hidden />
     </div>
+  );
+}
+
+/** Where "Open the run" goes: inside the task when it can show runs, else the run page. */
+function runTarget(card: TaskChatRunCard, runHref?: RunHref, onOpenRun?: (runId: string) => void) {
+  if (!card.runId) return { openRun: undefined, href: null };
+  if (onOpenRun) return { openRun: () => onOpenRun(card.runId), href: null };
+  return { openRun: undefined, href: card.canvasId && runHref ? runHref(card.runId, card.canvasId) : null };
+}
+
+function RunFailure({ card }: { card: TaskChatRunCard }) {
+  if (!card.failed || !card.failureReason) return null;
+  return (
+    <span className="mt-0.5 block text-red-700 dark:text-red-400" data-testid="task-chat-run-failure">
+      {card.failureReason}
+    </span>
   );
 }
 
@@ -87,7 +101,7 @@ function RunEventIcon({ card, active }: { card: TaskChatRunCard; active: boolean
   return <Play className={cn(base, "text-muted-foreground")} aria-hidden />;
 }
 
-function RunDetails({ card, href }: { card: TaskChatRunCard; href: string | null }) {
+function RunDetails({ card, href, onOpenRun }: { card: TaskChatRunCard; href: string | null; onOpenRun?: () => void }) {
   return (
     <div className="mt-2 space-y-2 border-t pt-2 pl-5.5 text-foreground">
       {card.checks.length > 0 ? (
@@ -110,7 +124,11 @@ function RunDetails({ card, href }: { card: TaskChatRunCard; href: string | null
           ))}
         </ul>
       ) : null}
-      {href ? (
+      {onOpenRun ? (
+        <button type="button" className="underline" onClick={onOpenRun}>
+          Open the run
+        </button>
+      ) : href ? (
         <a href={href} className="underline">
           Open the run
         </a>
