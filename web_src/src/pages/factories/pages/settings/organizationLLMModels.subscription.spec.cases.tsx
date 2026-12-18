@@ -66,59 +66,7 @@ export function subscriptionModelSourceSwitchCases({
     expect(await screen.findByText("Other member")).toBeInTheDocument();
   });
 
-  it("waits for access before showing the active Claude model source", async () => {
-    setClaudeAccess(false, true);
-    const args = ["AGENT_HARNESS_CLAUDE_CODE", true, new QueryClient(), { subscriptionProvider: "claude" }] as const;
-    const view = renderPage(...args);
-    expect(screen.queryAllByText("Model source unavailable")).toHaveLength(0);
-    setClaudeAccess(true);
-    view.rerender(modelsPage(...args));
-    expect(await screen.findByRole("status", { name: "Claude subscriptions is active" })).toBeVisible();
-  });
-
-  it("keeps a revoked Claude switch dialog closed after access returns", async () => {
-    const args = ["AGENT_HARNESS_SUPERPLANE", false, new QueryClient()] as const;
-    const view = renderPage(...args);
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Change model source" }));
-    await user.click(screen.getByRole("button", { name: "Select Claude subscriptions" }));
-    expect(await screen.findByRole("dialog", { name: "Switch to Claude Code" })).toBeVisible();
-    setClaudeAccess(false);
-    view.rerender(modelsPage(...args));
-    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
-    setClaudeAccess(true);
-    view.rerender(modelsPage(...args));
-    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
-  });
-
-  it("retries failed Claude access checks without closing the switch dialog", async () => {
-    setClaudeAccess(false);
-    const usage = vi.mocked(organizationsDescribeOrganizationWorkspaceUsage);
-    usage.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue({ data: { selfHosted: true } } as never);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    renderPage("AGENT_HARNESS_SUPERPLANE", false, client);
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Change model source" }));
-    const chooser = within(screen.getByRole("dialog", { name: "Change model source" }));
-    expect(chooser.getByRole("button", { name: "Select ChatGPT subscriptions" })).toBeEnabled();
-    await user.click(await chooser.findByRole("button", { name: "Try again" }));
-    await user.click(await chooser.findByRole("button", { name: "Select Claude subscriptions" }));
-
-    const switchDialog = within(screen.getByRole("dialog", { name: "Switch to Claude Code" }));
-    await user.click(await switchDialog.findByRole("combobox", { name: "Default task owner (required)" }));
-    await user.click(await screen.findByRole("option", { name: "Other member" }));
-    usage.mockRejectedValueOnce(new Error("Unavailable"));
-    await act(async () => client.invalidateQueries({ queryKey: ["organizations", "org-1", "workspace-usage"] }));
-    const retry = await within(screen.getByRole("dialog", { name: "Switch to Claude Code" })).findByRole("button", {
-      name: "Try again",
-    });
-    expect(switchDialog.getByRole("button", { name: "Switch to Claude Code" })).toBeDisabled();
-    await user.click(retry);
-    await waitFor(() => expect(switchDialog.getByRole("button", { name: "Switch to Claude Code" })).toBeEnabled());
-    expect(switchDialog.getByRole("combobox", { name: "Default task owner (required)" })).toHaveTextContent(
-      "Other member",
-    );
-  });
+  claudeAccessCases(setClaudeAccess);
 
   it("lets an admin leave a disabled Claude subscription without loading its usage", async () => {
     setClaudeAccess(false);
@@ -206,6 +154,62 @@ export function subscriptionModelSourceSwitchCases({
     await user.click(screen.getByRole("button", { name: "Switch to SuperPlane" }));
     expect(switchSource).toHaveBeenCalledWith({ source: "hosted", apiKey: undefined });
     expect(await screen.findByRole("status", { name: "SuperPlane is active" })).toBeInTheDocument();
+  });
+}
+
+function claudeAccessCases(setClaudeAccess: (enabled: boolean, loading?: boolean) => void) {
+  it("waits for access before showing the active Claude model source", async () => {
+    setClaudeAccess(false, true);
+    const args = ["AGENT_HARNESS_CLAUDE_CODE", true, new QueryClient(), { subscriptionProvider: "claude" }] as const;
+    const view = renderPage(...args);
+    expect(screen.queryAllByText("Model source unavailable")).toHaveLength(0);
+    setClaudeAccess(true);
+    view.rerender(modelsPage(...args));
+    expect(await screen.findByRole("status", { name: "Claude subscriptions is active" })).toBeVisible();
+  });
+
+  it("keeps a revoked Claude switch dialog closed after access returns", async () => {
+    const args = ["AGENT_HARNESS_SUPERPLANE", false, new QueryClient()] as const;
+    const view = renderPage(...args);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Change model source" }));
+    await user.click(screen.getByRole("button", { name: "Select Claude subscriptions" }));
+    expect(await screen.findByRole("dialog", { name: "Switch to Claude Code" })).toBeVisible();
+    setClaudeAccess(false);
+    view.rerender(modelsPage(...args));
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+    setClaudeAccess(true);
+    view.rerender(modelsPage(...args));
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+  });
+
+  it("retries failed Claude access checks without closing the switch dialog", async () => {
+    setClaudeAccess(false);
+    const usage = vi.mocked(organizationsDescribeOrganizationWorkspaceUsage);
+    usage.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue({ data: { selfHosted: true } } as never);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage("AGENT_HARNESS_SUPERPLANE", false, client);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Change model source" }));
+    const chooser = within(screen.getByRole("dialog", { name: "Change model source" }));
+    expect(chooser.getByRole("button", { name: "Select ChatGPT subscriptions" })).toBeEnabled();
+    await user.click(await chooser.findByRole("button", { name: "Try again" }));
+    await user.click(await chooser.findByRole("button", { name: "Select Claude subscriptions" }));
+
+    const switchDialog = within(screen.getByRole("dialog", { name: "Switch to Claude Code" }));
+    await user.click(await switchDialog.findByRole("combobox", { name: "Default task owner (required)" }));
+    await user.click(await screen.findByRole("option", { name: "Other member" }));
+    usage.mockRejectedValueOnce(new Error("Unavailable"));
+    await act(async () => client.invalidateQueries({ queryKey: ["organizations", "org-1", "workspace-usage"] }));
+    const retry = await within(screen.getByRole("dialog", { name: "Switch to Claude Code" })).findByRole("button", {
+      name: "Try again",
+    });
+    expect(switchDialog.getByRole("button", { name: "Switch to Claude Code" })).toBeDisabled();
+    await user.click(retry);
+    await waitFor(() => expect(switchDialog.getByRole("button", { name: "Switch to Claude Code" })).toBeEnabled());
+    expect(switchDialog.getByRole("combobox", { name: "Default task owner (required)" })).toHaveTextContent(
+      "Other member",
+    );
   });
 }
 
