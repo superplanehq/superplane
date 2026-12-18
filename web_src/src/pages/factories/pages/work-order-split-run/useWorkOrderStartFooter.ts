@@ -3,7 +3,7 @@ import type {
   OrganizationsDescribeOrganizationBillingResponse,
 } from "@/api-client";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
-import { useFactoryLineRunnerModels, type FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
+import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import { useFactoryUsage } from "@/hooks/useFactoryUsage";
 import { useOrganizationBilling } from "@/hooks/useOrganizationBilling";
 
@@ -17,15 +17,13 @@ export function useWorkOrderStartFooter(
   organizationId?: string,
   factoryId?: string,
   lineName?: string,
-  draftCatalog?: { data?: FactoryLineRunnerModels },
 ) {
   const billingEnabled = useBillingProductEnabled();
   const checkStart = billingEnabled && footer.actions.some((action) => action.kind === "start");
   const billing = useOrganizationBilling(checkStart ? organizationId : undefined);
   const usage = useFactoryUsage(checkStart ? (organizationId ?? "") : "", checkStart ? (factoryId ?? "") : "");
-  const lineCatalog = useFactoryLineRunnerModels(organizationId, factoryId, lineName, checkStart && !draftCatalog);
-  const catalog = draftCatalog ?? lineCatalog;
-  const block = checkStart ? runStartBlock(billing.data, usage.data, catalog.data?.usesHostedFunding) : undefined;
+  const runnerModels = useFactoryLineRunnerModels(organizationId, factoryId, lineName, checkStart);
+  const block = checkStart ? runStartBlock(billing.data, usage.data, runnerModels.data?.usesHostedFunding) : undefined;
   if (!block) {
     return footer;
   }

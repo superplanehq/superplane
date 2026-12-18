@@ -179,8 +179,12 @@ func (l *FactoryLine) DispatchStageFromWithModel(
 }
 
 func (l *FactoryLine) DispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOrder, startIndex int, options FactoryLineStartOptions) (*FactoryWorkOrderLineDispatch, []*FactoryLineStepResult, error) {
+	return l.dispatchStageWithOptions(tx, order, startIndex, options, &lineDispatchSubscriptions{})
+}
+
+func (l *FactoryLine) dispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOrder, startIndex int, options FactoryLineStartOptions, subscriptions *lineDispatchSubscriptions) (*FactoryWorkOrderLineDispatch, []*FactoryLineStepResult, error) {
 	model, thinkingLevel := options.Model, options.ThinkingLevel
-	if err := order.RequireExecutionOwner(tx, true); err != nil {
+	if err := subscriptions.requireExecutionOwner(tx, order); err != nil {
 		return nil, nil, err
 	}
 	steps, err := l.ExecutionPlan(tx)
@@ -198,14 +202,14 @@ func (l *FactoryLine) DispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOr
 	for first > 0 && steps[first].StageKey != "" && steps[first-1].StageKey == steps[first].StageKey {
 		first--
 	}
-	if err := order.snapshotCursorChoices(tx, steps[first:], options); err != nil {
+	if err := order.snapshotCursorChoices(tx, steps[first:], options, subscriptions); err != nil {
 		return nil, nil, err
 	}
 	for _, step := range steps[first:] {
 		if len(step.CursorChoices) > 0 {
 			continue
 		}
-		if err := order.ValidateSubscriptionCanvasModels(tx, step.AppID, model); err != nil {
+		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, model); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -238,7 +242,7 @@ func (l *FactoryLine) DispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOr
 	if err := tx.Clauses(clause.Returning{}).Create(dispatch).Error; err != nil {
 		return nil, nil, err
 	}
-	results, err := dispatch.startInitialStage(tx, order, startIndex)
+	results, err := dispatch.startInitialStage(tx, order, startIndex, subscriptions)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -250,13 +254,17 @@ func (l *FactoryWorkOrderLineDispatch) StartStage(
 	order *FactoryWorkOrder,
 	stepIndex int,
 ) ([]*FactoryLineStepResult, error) {
+	return l.startStage(tx, order, stepIndex, &lineDispatchSubscriptions{})
+}
+
+func (l *FactoryWorkOrderLineDispatch) startStage(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, subscriptions *lineDispatchSubscriptions) ([]*FactoryLineStepResult, error) {
 	steps := []FactoryLineStep(l.Steps)
 	if stepIndex < 0 || stepIndex >= len(steps) {
 		return nil, ErrFactoryLineStepOutOfRange
 	}
 	stageKey := steps[stepIndex].StageKey
 	if stageKey == "" {
-		result, err := l.EnqueueOrStartStep(tx, order, stepIndex)
+		result, err := l.enqueueOrStartStep(tx, order, stepIndex, subscriptions)
 		if err != nil {
 			return nil, err
 		}
@@ -268,7 +276,7 @@ func (l *FactoryWorkOrderLineDispatch) StartStage(
 		if steps[index].StartMode == "manual" {
 			continue
 		}
-		result, err := l.EnqueueOrStartStep(tx, order, index)
+		result, err := l.enqueueOrStartStep(tx, order, index, subscriptions)
 		if err != nil {
 			return nil, err
 		}
@@ -357,6 +365,10 @@ func (l *FactoryLine) RecordPassedStageWithoutRun(
 // work). It takes the line's admission lock, so concurrent decisions for
 // the same line cannot both see the last free slot.
 func (l *FactoryWorkOrderLineDispatch) EnqueueOrStartStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int) (*FactoryLineStepResult, error) {
+	return l.enqueueOrStartStep(tx, order, stepIndex, &lineDispatchSubscriptions{})
+}
+
+func (l *FactoryWorkOrderLineDispatch) enqueueOrStartStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, subscriptions *lineDispatchSubscriptions) (*FactoryLineStepResult, error) {
 	steps := []FactoryLineStep(l.Steps)
 	if stepIndex < 0 || stepIndex >= len(steps) {
 		return nil, fmt.Errorf("step index %d out of range", stepIndex)
@@ -384,7 +396,7 @@ func (l *FactoryWorkOrderLineDispatch) EnqueueOrStartStep(tx *gorm.DB, order *Fa
 		return l.enqueueStep(tx, order, stepIndex)
 	}
 
-	return l.StartStep(tx, order, stepIndex)
+	return l.startStep(tx, order, stepIndex, subscriptions)
 }
 
 // enqueueStep parks the dispatch in the step's queue and records the
@@ -428,17 +440,21 @@ func (l *FactoryWorkOrderLineDispatch) enqueueStep(tx *gorm.DB, order *FactoryWo
 // snapshot — not the line's live steps — so a line edited mid-traversal
 // can't change what runs next for an in-flight dispatch.
 func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int) (*FactoryLineStepResult, error) {
+	return l.startStep(tx, order, stepIndex, &lineDispatchSubscriptions{})
+}
+
+func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWorkOrder, stepIndex int, subscriptions *lineDispatchSubscriptions) (*FactoryLineStepResult, error) {
 	steps := []FactoryLineStep(l.Steps)
 	if stepIndex < 0 || stepIndex >= len(steps) {
 		return nil, fmt.Errorf("step index %d out of range", stepIndex)
 	}
 
 	step := steps[stepIndex]
-	if err := order.RequireExecutionOwner(tx, true); err != nil {
+	if err := subscriptions.requireExecutionOwner(tx, order); err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
 	if len(step.CursorChoices) == 0 {
-		if err := order.ValidateSubscriptionCanvasModels(tx, step.AppID, l.Model); err != nil {
+		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, l.Model); err != nil {
 			return l.rejectStepAdmission(tx, order, stepIndex, err)
 		}
 	}
@@ -460,7 +476,7 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err != nil {
 		return nil, err
 	}
-	resolvedChoices, err := order.cursorChoices(tx, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
+	resolvedChoices, err := subscriptions.cursorChoices(tx, order, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
 	if err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
@@ -523,19 +539,20 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	}
 
 	execution := &FactoryWorkOrderExecution{
-		ID:             uuid.New(),
-		OrganizationID: l.OrganizationID,
-		FactoryID:      l.FactoryID,
-		WorkOrderID:    order.ID,
-		LineID:         l.LineID,
-		LineDispatchID: l.ID,
-		StepIndex:      stepIndex,
-		StepName:       canvas.Name,
-		RunID:          &run.ID,
-		Status:         FactoryWorkOrderExecutionStatusPending,
-		Result:         "",
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:                     uuid.New(),
+		OrganizationID:         l.OrganizationID,
+		FactoryID:              l.FactoryID,
+		WorkOrderID:            order.ID,
+		LineID:                 l.LineID,
+		LineDispatchID:         l.ID,
+		StepIndex:              stepIndex,
+		StepName:               canvas.Name,
+		RunID:                  &run.ID,
+		Status:                 FactoryWorkOrderExecutionStatusPending,
+		Result:                 "",
+		RequestedCursorChoices: resolvedChoices,
+		CreatedAt:              now,
+		UpdatedAt:              now,
 	}
 
 	if err := tx.Clauses(clause.Returning{}).Create(execution).Error; err != nil {
@@ -736,6 +753,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		options = startOptions[0]
 	}
 	target := pickDispatchForStepRetry(onLine, stepIndex)
+	var subscriptions lineDispatchSubscriptions
 	if target == nil {
 		steps, err := line.ExecutionPlan(tx)
 		if err != nil {
@@ -750,7 +768,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 			}
 		}
 		for _, step := range steps[stepIndex:] {
-			if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, options.Model); err != nil {
+			if err := subscriptions.validateCanvasModels(tx, o, step.AppID, options.Model); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -759,7 +777,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 			return nil, nil, err
 		}
 
-		_, results, err := line.DispatchStageWithOptions(tx, o, stepIndex, options)
+		_, results, err := line.dispatchStageWithOptions(tx, o, stepIndex, options, &subscriptions)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -791,7 +809,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		}
 	}
 	for _, step := range target.Steps[startIndex:] {
-		if err := o.validateSubscriptionStep(tx, step, target.Model); err != nil {
+		if err := subscriptions.validateStep(tx, o, step, target.Model); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -828,7 +846,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		return nil, nil, err
 	}
 	if parallelStage && enteringStage {
-		results, startErr := target.StartStage(tx, o, startIndex)
+		results, startErr := target.startStage(tx, o, startIndex, &subscriptions)
 		if startErr != nil {
 			return nil, nil, startErr
 		}
@@ -838,7 +856,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		return results[0], append(started, lineStepExecutionResults(results...)...), nil
 	}
 
-	result, err := target.EnqueueOrStartStep(tx, o, stepIndex)
+	result, err := target.enqueueOrStartStep(tx, o, stepIndex, &subscriptions)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1022,10 +1040,11 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 		if step.StartMode != "manual" && !step.ManualStart {
 			return nil, errors.New("this stage automation does not use manual start")
 		}
-		if err := o.RequireExecutionOwner(tx, true); err != nil {
+		var subscriptions lineDispatchSubscriptions
+		if err := subscriptions.requireExecutionOwner(tx, o); err != nil {
 			return nil, err
 		}
-		if err := o.validateSubscriptionStep(tx, step, locked.Model); err != nil {
+		if err := subscriptions.validateStep(tx, o, step, locked.Model); err != nil {
 			return nil, err
 		}
 		var queued int64
@@ -1046,7 +1065,7 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 		if err := locked.Reactivate(tx); err != nil {
 			return nil, err
 		}
-		return locked.EnqueueOrStartStep(tx, o, index)
+		return locked.enqueueOrStartStep(tx, o, index, &subscriptions)
 	}
 	return nil, errors.New("this automation is not required in the current dispatch")
 }
@@ -1384,15 +1403,16 @@ func (l *FactoryWorkOrderLineDispatch) startInitialStage(
 	tx *gorm.DB,
 	order *FactoryWorkOrder,
 	fallbackStepIndex int,
+	subscriptions *lineDispatchSubscriptions,
 ) ([]*FactoryLineStepResult, error) {
 	stage, ok := l.StageByKey(l.CurrentStageKey)
 	if !ok {
-		return l.StartStage(tx, order, fallbackStepIndex)
+		return l.startStage(tx, order, fallbackStepIndex, subscriptions)
 	}
 
 	for {
 		if stepIndex, found := l.FirstStepIndexForStage(stage.Key); found {
-			return l.StartStage(tx, order, stepIndex)
+			return l.startStage(tx, order, stepIndex, subscriptions)
 		}
 		if !stage.AutoAdvanceEnabled() {
 			return nil, l.Finish(tx, CanvasRunResultPassed)

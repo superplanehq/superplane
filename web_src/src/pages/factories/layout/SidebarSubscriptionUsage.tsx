@@ -346,7 +346,8 @@ function useSidebarCursorUsage(organizationId: string) {
   const supportSession = useIsSupportSession();
   const enabled = access.enabled === true && !supportSession && Boolean(currentUserId);
   const status = useCursorStatus(organizationId, currentUserId, enabled, "navigation");
-  const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready");
+  const expired = useTimeHasPassed(status.data?.credentialExpiresAt);
+  const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready" && !expired);
   if (!visible) return undefined;
   return status.data?.usage ?? {};
 }

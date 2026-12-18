@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { canonicalSourceFilterId } from "./workOrderCardSource";
 import {
   EMPTY_WORK_ORDER_FILTERS,
   WORK_ORDER_FILTER_LABELS,
@@ -146,7 +145,7 @@ function readPersistedFilters(key: string): WorkOrderFilters {
       statuses: sanitizeStatuses(parsed.statuses),
       labels: sanitizeLabels(parsed.labels),
       lineIds: sanitizeIds(parsed.lineIds),
-      sourceIds: [...new Set(sanitizeIds(parsed.sourceIds).map(canonicalSourceFilterId))],
+      sourceIds: sanitizeIds(parsed.sourceIds),
       assigneeIds: sanitizeIds(parsed.assigneeIds),
     };
   } catch {

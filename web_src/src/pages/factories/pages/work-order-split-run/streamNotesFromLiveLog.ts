@@ -1,5 +1,4 @@
 import type { AgentActivity, AgentActivityItem, AgentActivityStatus } from "@/lib/agentActivity";
-import { AGENT_HARNESS_COMPONENTS } from "@/lib/agentRunnerSteps";
 import { isHiddenAgentLiveLogText } from "@/lib/agentRunTelemetry";
 import { agentToolDisplayText, isCommandKind } from "@/lib/agentToolLabels";
 import { formatMinutesSecondsDuration } from "@/lib/duration";
@@ -12,7 +11,10 @@ const HIDDEN_KINDS = new Set(["setup"]);
 const TOOL_LINE = /^-> \[([^\]]+)\]/;
 
 export const RUNNER_COMPONENTS = new Set([
-  ...AGENT_HARNESS_COMPONENTS,
+  "runnerSuperPlane",
+  "runnerClaudeCode",
+  "runnerCodex",
+  "runnerOpenRouter",
   "runnerBash",
   "runner",
   "runnerJS",

@@ -76,6 +76,7 @@ func (WorkspaceUsageEvent) TableName() string {
 // WorkspaceUsageEventInput is the call-site payload before factory scope is resolved.
 type WorkspaceUsageEventInput struct {
 	OrganizationID   uuid.UUID
+	FundingMemberID  *uuid.UUID
 	CanvasRunID      uuid.UUID
 	NodeExecutionID  uuid.UUID
 	NodeID           string
@@ -95,6 +96,7 @@ type WorkspaceUsageEventInput struct {
 // ComputeUsageEventInput is the call-site payload for one runner-fleet task.
 type ComputeUsageEventInput struct {
 	OrganizationID  uuid.UUID
+	FundingMemberID *uuid.UUID
 	CanvasRunID     uuid.UUID
 	NodeExecutionID uuid.UUID
 	NodeID          string
@@ -160,6 +162,7 @@ func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
 		Model:                in.Model,
 		UsageKind:            UsageKindModel,
 		FundingSource:        fundingSource,
+		FundingMemberID:      in.FundingMemberID,
 		InputTokens:          in.InputTokens,
 		OutputTokens:         in.OutputTokens,
 		CacheReadTokens:      in.CacheReadTokens,
@@ -222,6 +225,7 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 		Model:                machineType,
 		UsageKind:            UsageKindCompute,
 		FundingSource:        UsageFundingSourceHosted,
+		FundingMemberID:      in.FundingMemberID,
 		DurationSeconds:      in.DurationSeconds,
 		MachineType:          machineType,
 		FleetID:              fleetID,
@@ -238,7 +242,6 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 }
 
 func persistUsageEvent(tx *gorm.DB, event WorkspaceUsageEvent, execution *FactoryWorkOrderExecution) error {
-	// The insert trigger snapshots the funding member for both current and older workers.
 	err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "idempotency_key"}},
 		DoNothing: true,

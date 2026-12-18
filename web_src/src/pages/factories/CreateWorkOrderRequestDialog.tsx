@@ -161,7 +161,7 @@ export function CreateWorkOrderRequestDialog({
                 selection={modelSelection}
                 model={model}
                 disabled={form.busy}
-                onChange={(model) => setSelectedModel(model || undefined)}
+                onChange={setSelectedModel}
               />
             ) : null
           }
@@ -183,10 +183,6 @@ function useRefinementModelChoice(
     }
   }, [open]);
   const model = selectedModel ?? selection?.defaultModel ?? "";
-  // An explicit native ID remains intentional if the catalog or default changes.
-  // Send it for server-side validation instead of quietly starting on another model.
-  if (selection?.provider === "cursor")
-    return { model: selectedModel ?? "", modelOverride: selectedModel, setSelectedModel };
   const modelOverride =
     selection &&
     !selection.isLoading &&

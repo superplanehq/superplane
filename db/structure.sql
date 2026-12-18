@@ -33,78 +33,6 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public;
 COMMENT ON EXTENSION "uuid-ossp" IS 'generate universally unique identifiers (UUIDs)';
 
 
---
--- Name: cursor_usage_funding_member(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.cursor_usage_funding_member(execution_id uuid, metadata jsonb) RETURNS uuid
-    LANGUAGE sql STABLE
-    AS $_$
-    SELECT COALESCE(
-        CASE WHEN $2->>'cursorFundingOwnerId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-             THEN NULLIF(($2->>'cursorFundingOwnerId')::uuid, '00000000-0000-0000-0000-000000000000') END,
-        (SELECT lease.owner_user_id
-         FROM public.factory_cursor_run_leases AS lease
-         WHERE lease.execution_id = $1
-           AND lease.task_id = CASE WHEN $2->>'runner_broker_task_id' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-                                    THEN ($2->>'runner_broker_task_id')::uuid END)
-    );
-$_$;
-
-
---
--- Name: keep_cursor_execution_funding_member(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.keep_cursor_execution_funding_member() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    NEW.metadata := jsonb_set(
-        CASE WHEN jsonb_typeof(NEW.metadata) = 'object' THEN NEW.metadata ELSE '{}'::jsonb END,
-        '{cursorFundingOwnerId}', OLD.metadata->'cursorFundingOwnerId');
-    RETURN NEW;
-END;
-$$;
-
-
---
--- Name: preserve_cursor_lease_funding_member(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.preserve_cursor_lease_funding_member() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $_$
-BEGIN
-    UPDATE public.workflow_node_executions
-    SET metadata = jsonb_set(metadata, '{cursorFundingOwnerId}', to_jsonb(OLD.owner_user_id))
-    WHERE id = OLD.execution_id
-      AND metadata->>'runner_broker_task_id' = OLD.task_id::text
-      AND ((metadata->>'cursorFundingOwnerId' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-            AND metadata->>'cursorFundingOwnerId' <> '00000000-0000-0000-0000-000000000000') IS NOT TRUE);
-    RETURN OLD;
-END;
-$_$;
-
-
---
--- Name: snapshot_cursor_usage_funding_member(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.snapshot_cursor_usage_funding_member() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    SELECT public.cursor_usage_funding_member(execution.id, execution.metadata)
-    INTO NEW.funding_member_id
-    FROM public.workflow_node_executions AS execution
-    WHERE execution.id = NEW.node_execution_id
-      AND execution.run_id = NEW.canvas_run_id;
-    RETURN NEW;
-END;
-$$;
-
-
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -1318,7 +1246,8 @@ CREATE TABLE public.factory_work_order_executions (
     cost_cents bigint DEFAULT 0 NOT NULL,
     line_dispatch_id uuid NOT NULL,
     duration_seconds bigint DEFAULT 0 NOT NULL,
-    failure_reason text
+    failure_reason text,
+    requested_cursor_choices jsonb
 );
 
 
@@ -1372,7 +1301,8 @@ CREATE TABLE public.factory_work_order_queue_items (
 CREATE TABLE public.factory_work_order_refinement_runs (
     run_id uuid NOT NULL,
     work_order_id uuid NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    planning_session boolean DEFAULT false NOT NULL
 );
 
 
@@ -6322,27 +6252,6 @@ CREATE INDEX workspace_templates_repository_index ON public.workspace_templates 
 
 
 --
--- Name: workflow_node_executions keep_cursor_execution_funding_member; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER keep_cursor_execution_funding_member BEFORE UPDATE OF metadata ON public.workflow_node_executions FOR EACH ROW WHEN ((((old.metadata ->> 'cursorFundingOwnerId'::text) ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'::text) AND ((old.metadata ->> 'cursorFundingOwnerId'::text) <> '00000000-0000-0000-0000-000000000000'::text) AND ((((new.metadata ->> 'cursorFundingOwnerId'::text) ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'::text) AND ((new.metadata ->> 'cursorFundingOwnerId'::text) <> '00000000-0000-0000-0000-000000000000'::text)) IS NOT TRUE))) EXECUTE FUNCTION public.keep_cursor_execution_funding_member();
-
-
---
--- Name: factory_cursor_run_leases preserve_cursor_lease_funding_member; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER preserve_cursor_lease_funding_member BEFORE DELETE ON public.factory_cursor_run_leases FOR EACH ROW EXECUTE FUNCTION public.preserve_cursor_lease_funding_member();
-
-
---
--- Name: workspace_usage_events snapshot_cursor_usage_funding_member; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER snapshot_cursor_usage_funding_member BEFORE INSERT ON public.workspace_usage_events FOR EACH ROW WHEN (((new.funding_member_id IS NULL) AND ((new.provider = 'cursor'::text) OR (new.usage_kind = 'compute'::text)))) EXECUTE FUNCTION public.snapshot_cursor_usage_funding_member();
-
-
---
 -- Name: account_linked_accounts account_linked_accounts_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8126,7 +8035,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261218053711	f
+20261218084645	f
 \.
 
 
@@ -8162,7 +8071,7 @@ SET row_security = off;
 --
 
 COPY public.data_migrations (version, dirty) FROM stdin;
-20261218053625	f
+20261207161628	f
 \.
 
 

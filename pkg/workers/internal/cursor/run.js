@@ -225,7 +225,8 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
     }
     process.env.CURSOR_BACKEND_URL = url;
     const planning = process.env.SUPERPLANE_PLANNING_SESSION_KIND === "work_order_analysis";
-    const taskTools = !planning && process.env.SUPERPLANE_CURSOR_TASK_TOOLS === "yes";
+    const readOnly = planning || process.env.SUPERPLANE_CURSOR_PLANNING_READ_ONLY === "yes";
+    const taskTools = !readOnly && process.env.SUPERPLANE_CURSOR_TASK_TOOLS === "yes";
     if (taskTools && process.env.SUPERPLANE_VISUAL_EVIDENCE === "yes") {
       const evidence = path.join(taskDir, "evidence");
       fs.mkdirSync(evidence, { recursive: true, mode: 0o700 });
@@ -256,12 +257,12 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
     if (!taskTools) {
       local.fs = checkoutFS(cwd, sdk);
       local.reportedWorkspacePath = "/";
-      if (planning) local.fs.write = local.fs.delete = async (name) => { throw new sdk.WriteFailedError(name); };
+      if (readOnly) local.fs.write = local.fs.delete = async (name) => { throw new sdk.WriteFailedError(name); };
     }
     const options = {
-      apiKey, model, mode: planning ? "plan" : "agent",
+      apiKey, model, mode: readOnly ? "plan" : "agent",
       local,
-      tools: planning ? ["read", "grep", "glob", "ls", "mcp"] : ["read", "edit", "grep", "glob", "ls", "delete", "mcp"],
+      tools: readOnly ? ["read", "grep", "glob", "ls", "mcp"] : ["read", "edit", "grep", "glob", "ls", "delete", "mcp"],
       mcpServers: scopedMCP(taskTools),
     };
     if (taskTools) options.tools.push("shell");

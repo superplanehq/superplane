@@ -60,7 +60,7 @@ export const useOrganization = (organizationId: string, enabled = true, refreshI
   });
 };
 
-export const organizationUsersOptions = (organizationId: string, includeRoles = false, enabled = true) =>
+const organizationUsersOptions = (organizationId: string, includeRoles = false, enabled = true) =>
   queryOptions({
     queryKey: includeRoles
       ? [...organizationKeys.users(organizationId), includeRoles]

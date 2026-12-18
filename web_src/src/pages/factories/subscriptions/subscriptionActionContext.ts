@@ -6,28 +6,21 @@ import {
 } from "@/lib/subscriptionAssignment";
 import { createContext, useContext } from "react";
 import { getApiErrorReason } from "@/lib/errors";
+import type { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 
-export type SubscriptionAccess = { enabled?: boolean; message?: string; retry?: () => void };
-
-export const ClaudeSubscriptionAccessContext = createContext<SubscriptionAccess>({
-  enabled: false,
-});
-
-export const CursorSubscriptionAccessContext = createContext<SubscriptionAccess>({
+export const ClaudeSubscriptionAccessContext = createContext<ReturnType<typeof useClaudeSubscriptionAccess>>({
   enabled: false,
 });
 
 export function useWorkspaceSubscription(onboarding?: FactoriesFactoryOnboarding): SubscriptionProvider | undefined {
+  const { enabled: claudeEnabled } = useContext(ClaudeSubscriptionAccessContext);
   const provider = configuredWorkspaceSubscription(onboarding);
-  const block = useSubscriptionAccessBlock(provider);
-  return block ? undefined : provider;
+  return provider === "claude" && !claudeEnabled ? undefined : provider;
 }
 
-export function useSubscriptionAccessBlock(provider?: SubscriptionProvider) {
-  const claude = useContext(ClaudeSubscriptionAccessContext);
-  const cursor = useContext(CursorSubscriptionAccessContext);
-  const access = provider === "cursor" ? cursor : claude;
-  if (!provider || provider === "codex" || access.enabled === true) return undefined;
+export function useClaudeSubscriptionBlock(provider?: SubscriptionProvider) {
+  const access = useContext(ClaudeSubscriptionAccessContext);
+  if (provider !== "claude" || access.enabled === true) return undefined;
   if (access.enabled === false) return { message: MODEL_SOURCE_UNAVAILABLE };
   return { message: access.message, retry: access.retry };
 }
@@ -53,12 +46,6 @@ export const SubscriptionActionContext = createContext<
   | null
 >(null);
 
-const connectionReasons = new Map<string, SubscriptionProvider>([
-  ["CODEX_CONNECTION_REQUIRED", "codex"],
-  ["CLAUDE_CONNECTION_REQUIRED", "claude"],
-  ["CURSOR_CONNECTION_REQUIRED", "cursor"],
-]);
-
 /** Let the server validate ownership restrictions before offering a connection. */
 export function useSubscriptionActionGuard(organizationId: string, factoryId: string) {
   const connect = useContext(SubscriptionActionContext);
@@ -66,8 +53,9 @@ export function useSubscriptionActionGuard(organizationId: string, factoryId: st
     try {
       return await action();
     } catch (error) {
-      const provider = connectionReasons.get(getApiErrorReason(error) ?? "");
-      if (!connect || !provider) throw error;
+      const reason = getApiErrorReason(error);
+      if (!connect || (reason !== "CODEX_CONNECTION_REQUIRED" && reason !== "CLAUDE_CONNECTION_REQUIRED")) throw error;
+      const provider = reason === "CLAUDE_CONNECTION_REQUIRED" ? "claude" : "codex";
       const connected = await connect(organizationId, factoryId, provider);
       if (connected === undefined) throw error;
       if (!connected) throw new SubscriptionActionCancelled();

@@ -39,18 +39,14 @@ export function invalidateSubscriptionState(
   provider?: SubscriptionProvider,
 ) {
   void invalidateWorkspaceModelQueries(queryClient, organizationId, factoryId);
-  if (!provider || provider === "codex") {
+  if (provider !== "claude") {
     void queryClient.invalidateQueries({ queryKey: ["factory-codex-connection", organizationId] });
     void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "codex-usage"] });
     void queryClient.invalidateQueries({ queryKey: ["me", organizationId] });
   }
-  if (!provider || provider === "claude") {
+  if (provider !== "codex") {
     void queryClient.invalidateQueries({ queryKey: ["claude-connection", organizationId] });
     void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "claude-usage"] });
-  }
-  if (!provider || provider === "cursor") {
-    void queryClient.invalidateQueries({ queryKey: ["cursor-connection", organizationId] });
-    void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "cursor-usage"] });
   }
 }
 

@@ -1,4 +1,5 @@
 import { ChevronDown } from "lucide-react";
+import { useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -14,6 +15,8 @@ import { DropdownMenuValueSub } from "@/ui/dropdownMenu/DropdownMenuValueSub";
 import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 
 import {
+  draftStartDefaultModelLabel,
+  draftStartModelOptions,
   draftStartThinkingOptions,
   resolveDraftStartSelection,
   selectDraftStartModel,
@@ -21,7 +24,6 @@ import {
 } from "./draftStartModel";
 import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
 import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
-import { CursorModelMenu } from "@/ui/CursorModelMenu";
 
 type Appearance = "icon" | "labeled" | "ghost";
 
@@ -49,7 +51,6 @@ export function DraftStartModelSelect({
   catalog,
   model,
   thinkingLevel,
-  cursorVariant,
   defaults,
   onChange,
   disabled = false,
@@ -58,20 +59,22 @@ export function DraftStartModelSelect({
   catalog?: FactoryLineRunnerModels;
   model?: string;
   thinkingLevel?: string;
-  cursorVariant?: string;
   defaults: DraftStartDefaults;
   onChange: (next: DraftStartSelection) => void;
   disabled?: boolean;
   appearance?: Appearance;
 }) {
+  const models = catalog?.models;
+  const modelOptions = useMemo(() => draftStartModelOptions(models), [models]);
   const resolved = resolveDraftStartSelection(
-    { model, thinkingLevel, cursorVariant },
+    { model, thinkingLevel },
     defaults.values ?? {},
+    modelOptions,
     defaults.values ? undefined : draftStartDefaultsStatus(defaults),
     catalog,
   );
-  const retryDefaults = resolved.cursor ? undefined : retryMissingDefaults(defaults);
   const showName = appearance !== "icon";
+  const defaultModelLabel = draftStartDefaultModelLabel(defaults.values, modelOptions);
   const savedThinking = defaults.values?.thinkingLevel;
 
   return (
@@ -95,34 +98,28 @@ export function DraftStartModelSelect({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="min-w-44 max-w-[calc(100vw-1rem)]">
-        {retryDefaults ? (
-          <DropdownMenuItem onSelect={retryDefaults}>Retry Implementation defaults</DropdownMenuItem>
+        {!defaults.values ? (
+          <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
         ) : null}
-        {resolved.cursor ? (
-          <CursorModelMenu picker={resolved.cursor} inheritsStageDefaults={!model} onChange={onChange} />
-        ) : (
-          <DropdownMenuValueSub
-            label="Model"
-            testId="split-run-draft-model-list"
-            value={model ?? ""}
-            displayedValue={resolved.modelLabel}
-            options={resolved.modelOptions}
-            onValueChange={(nextModel) =>
-              onChange(selectDraftStartModel({ model: nextModel || undefined, thinkingLevel }, catalog))
-            }
-          />
-        )}
-        {resolved.showThinking && (
-          <DropdownMenuValueSub
-            label="Thinking"
-            testId="split-run-draft-thinking"
-            value={resolved.thinkingOption}
-            displayedValue={resolved.thinkingLabel}
-            options={draftStartThinkingOptions(model, savedThinking, catalog)}
-            onValueChange={(nextThinking) => onChange({ model, thinkingLevel: nextThinking || undefined })}
-          />
-        )}
-        {resolved.canReset ? (
+        <DropdownMenuValueSub
+          label="Model"
+          testId="split-run-draft-model-list"
+          value={model ?? ""}
+          displayedValue={resolved.modelLabel}
+          options={[{ value: "", label: defaultModelLabel }, ...modelOptions]}
+          onValueChange={(nextModel) =>
+            onChange(selectDraftStartModel({ model: nextModel || undefined, thinkingLevel }, catalog))
+          }
+        />
+        <DropdownMenuValueSub
+          label="Thinking"
+          testId="split-run-draft-thinking"
+          value={resolved.thinkingOption}
+          displayedValue={resolved.thinkingLabel}
+          options={draftStartThinkingOptions(model, savedThinking, catalog)}
+          onValueChange={(nextThinking) => onChange({ model, thinkingLevel: nextThinking || undefined })}
+        />
+        {resolved.hasOverrides ? (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
@@ -131,8 +128,4 @@ export function DraftStartModelSelect({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-function retryMissingDefaults(defaults: DraftStartDefaults) {
-  return defaults.values ? undefined : defaults.retry;
 }

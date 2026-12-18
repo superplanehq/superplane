@@ -35,9 +35,9 @@ export function useFactoryLineRunnerModels(
   factoryId: string | undefined,
   lineName: string | undefined,
   enabled = true,
-  { orderId, initialOwnerIds }: { orderId?: string; initialOwnerIds?: string[] } = {},
+  orderId?: string,
 ) {
-  const context = useTaskModelCatalogContext(organizationId, factoryId, orderId, initialOwnerIds);
+  const context = useTaskModelCatalogContext(organizationId, factoryId, orderId);
   const org = organizationId ?? "";
   const factory = factoryId ?? "";
   const line = lineName?.trim() ?? "";
@@ -50,7 +50,6 @@ export function useFactoryLineRunnerModels(
           organizationId: org,
           path: { factoryId: factory },
           query: { lineName: line, ...(orderId ? { orderId } : {}) },
-          throwOnError: true as const,
         }),
       );
       return { ...response.data, models: response.data?.models ?? [] };

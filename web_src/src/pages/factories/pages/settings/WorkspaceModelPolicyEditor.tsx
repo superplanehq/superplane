@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { LoadingButton } from "@/components/ui/loading-button";
-import { cursorModelGroup } from "@/lib/cursorModelPicker";
 import { ModelAllowlistEditor } from "@/pages/organization/settings/ModelAllowlistEditor";
 
 import { ORGANIZATION_LLM_MODELS_COPY as COPY } from "./organizationLLMModelsCopy";
@@ -17,7 +16,6 @@ type PolicyEditorProps = WorkspaceModelPolicyScope & { label: string; canUpdate:
 export function WorkspaceModelPolicyEditor(props: PolicyEditorProps) {
   const editor = useWorkspaceModelPolicy(props);
   const inheritanceId = useId();
-  const cursor = props.provider === "cursor";
   if (editor.query.isLoading)
     return (
       <p role="status" className="text-[13px] text-muted-foreground">
@@ -48,10 +46,7 @@ export function WorkspaceModelPolicyEditor(props: PolicyEditorProps) {
       </div>
       <ModelAllowlistEditor
         modelIds={editor.modelIds}
-        modelLabels={
-          cursor ? { ...editor.labels, default: "Auto Cost", "auto-smart": "Auto (configurable)" } : editor.labels
-        }
-        groupBy={cursor ? cursorModelGroup : undefined}
+        modelLabels={editor.labels}
         unavailableModels={editor.configuredIds.filter((id) => !editor.availableIds.includes(id))}
         unavailableLabel={
           props.fundingSource === "subscription"

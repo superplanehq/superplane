@@ -3,11 +3,9 @@ import { AutoCompleteSelect, type AutoCompleteOption } from "@/components/AutoCo
 import { AutoCompleteInput } from "@/components/AutoCompleteInput/AutoCompleteInput";
 import { MultiCombobox, MultiComboboxLabel } from "@/components/MultiCombobox/multi-combobox";
 import { Select, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { CursorModelSelect } from "@/ui/CursorModelMenu";
 import { SegmentedNav } from "@/ui/SegmentedNav";
 import type { ConfigurationField } from "../../api-client";
 import { useIntegrationResources } from "@/hooks/useIntegrations";
-import { cursorModelPicker } from "@/lib/cursorModelPicker";
 import { integrationListNotices, withoutIntegrationListNotices } from "@/lib/integrationListNotice";
 import { toTestId } from "@/lib/testID";
 import { type RefObject, useEffect, useMemo, useState } from "react";
@@ -18,7 +16,6 @@ interface IntegrationResourceFieldRendererProps {
   onChange: (value: string | string[] | undefined) => void;
   allValues?: Record<string, unknown>;
   organizationId?: string;
-  integrationName?: string;
   integrationId?: string;
   allowExpressions?: boolean;
   autocompleteExampleObj?: Record<string, unknown> | null;
@@ -46,19 +43,12 @@ function isExpressionValue(value: string | string[] | undefined): boolean {
   return /\{\{[\s\S]*?\}\}/.test(trimmed);
 }
 
-function usesCursorModelPicker(integration: string | undefined, field: ConfigurationField) {
-  const resource = field.typeOptions?.resource;
-  // Auto clears the saved ID. A togglable or name-based field has a different value contract.
-  return integration === "cursor" && resource?.type === "model" && !resource.useNameAsValue && !field.togglable;
-}
-
 export const IntegrationResourceFieldRenderer = ({
   field,
   value,
   onChange,
   allValues,
   organizationId,
-  integrationName,
   integrationId,
   allowExpressions = false,
   autocompleteExampleObj = null,
@@ -217,8 +207,6 @@ export const IntegrationResourceFieldRenderer = ({
 
     const picker = resourcesUnavailable ? (
       disabledPicker
-    ) : hasResources && usesCursorModelPicker(integrationName, field) ? (
-      <CursorCloudModelSelect resources={resources} value={selectedValue} onChange={onChange} />
     ) : hasResources ? (
       <AutoCompleteSelect
         options={options}
@@ -336,21 +324,6 @@ export const IntegrationResourceFieldRenderer = ({
     </div>
   );
 };
-
-function CursorCloudModelSelect({
-  resources,
-  value,
-  onChange,
-}: {
-  resources: Array<{ id?: string; name?: string }>;
-  value: string;
-  onChange: (value: string | undefined) => void;
-}) {
-  // Launch Cloud Agent omits the model for Auto. Its resource list has no variants.
-  const models = [{ id: "auto" }, ...resources.filter(({ id }) => id && id !== "auto")];
-  const picker = cursorModelPicker(models, value || "auto", { modelOnly: true });
-  return <CursorModelSelect picker={picker} onChange={({ model }) => onChange(model === "auto" ? undefined : model)} />;
-}
 
 function ListNotices({ notices }: { notices: Array<{ id?: string; name?: string }> }) {
   const visible = notices.filter((notice) => notice.name?.trim());

@@ -38,14 +38,12 @@ function Preview({
   mobile = false,
   loading = false,
   failed = false,
-  cursor = false,
   initialSelection = {},
   appearance = "labeled",
 }: {
   mobile?: boolean;
   loading?: boolean;
   failed?: boolean;
-  cursor?: boolean;
   initialSelection?: DraftStartSelection;
   appearance?: "labeled" | "ghost" | "icon";
 }) {
@@ -62,19 +60,7 @@ function Preview({
     ...selection,
     onChange,
     defaults,
-    catalog: cursor
-      ? {
-          catalogStatus: "ready",
-          effectiveDefaultModelId: "auto-smart",
-          models: [
-            { id: "default" },
-            {
-              id: "auto-smart",
-              cursorVariants: [{ id: "optimize_for=balanced", isDefault: true }, { id: "optimize_for=cost" }],
-            },
-          ],
-        }
-      : catalog,
+    catalog,
   };
   return (
     <div className="p-6">
@@ -112,4 +98,3 @@ export const MobileOverrides: Story = {
 };
 export const RefineStrip: Story = { decorators, render: () => <Preview appearance="ghost" /> };
 export const Icon: Story = { decorators, render: () => <Preview appearance="icon" /> };
-export const GrokBuild: Story = { decorators, render: () => <Preview cursor failed mobile /> };

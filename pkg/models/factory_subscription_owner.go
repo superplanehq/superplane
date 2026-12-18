@@ -349,9 +349,9 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	return ownerID, nil
 }
 
-func (o *FactoryWorkOrder) validateSubscriptionStep(tx *gorm.DB, step FactoryLineStep, override string) error {
+func (s *lineDispatchSubscriptions) validateStep(tx *gorm.DB, o *FactoryWorkOrder, step FactoryLineStep, override string) error {
 	if len(step.CursorChoices) == 0 {
-		if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, override); err != nil || step.CursorVariantOverride == "" {
+		if err := s.validateCanvasModels(tx, o, step.AppID, override); err != nil || step.CursorVariantOverride == "" {
 			return err
 		}
 	}
@@ -359,18 +359,23 @@ func (o *FactoryWorkOrder) validateSubscriptionStep(tx *gorm.DB, step FactoryLin
 	if err != nil {
 		return err
 	}
-	_, err = o.cursorChoices(tx, version.Nodes, FactoryLineStartOptions{Model: override, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
+	_, err = s.cursorChoices(tx, o, version.Nodes, FactoryLineStartOptions{Model: override, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
 	return err
 }
 
 // ValidateSubscriptionCanvasModels validates effective choices before admission.
 // Historical dispatch snapshots remain unchanged when a catalog changes.
 func (o *FactoryWorkOrder) ValidateSubscriptionCanvasModels(tx *gorm.DB, canvasID uuid.UUID, override string) error {
-	provider, err := o.SubscriptionProvider(tx)
+	var subscriptions lineDispatchSubscriptions
+	return subscriptions.validateCanvasModels(tx, o, canvasID, override)
+}
+
+func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *FactoryWorkOrder, canvasID uuid.UUID, override string) error {
+	provider, err := s.workspaceProvider(tx, o)
 	if err != nil || provider == "" {
 		return err
 	}
-	ownerID, err := o.RequireSubscriptionOwnerFor(tx, provider, true)
+	ownerID, err := s.requireOwnerFor(tx, o, provider)
 	if err != nil {
 		return err
 	}
@@ -391,6 +396,16 @@ func (o *FactoryWorkOrder) ValidateSubscriptionCanvasModels(tx *gorm.DB, canvasI
 		}
 		// Expressions resolve later. Dispatch checks the resolved value.
 		if strings.Contains(model, "{{") {
+			continue
+		}
+		if nodeProvider == SubscriptionProviderCursor {
+			catalog, err := s.cursorCatalog(tx, o)
+			if err != nil {
+				return err
+			}
+			if _, err := catalog.resolve(model); err != nil {
+				return err
+			}
 			continue
 		}
 		if nodeProvider != provider {

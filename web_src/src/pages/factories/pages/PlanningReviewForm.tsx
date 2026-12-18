@@ -184,11 +184,12 @@ function AgentPanel({
       )
     : undefined;
   const componentRef = useRef(component);
-  const setConfigurationField = (name: string, value: unknown, clearCursorVariant = false) => {
+  const setConfigurationField = (name: string, value: unknown) => {
     const current = componentRef.current;
-    const configuration = { ...current.configuration, [name]: value };
-    if (clearCursorVariant && (current.configuration[name] || undefined) !== value) delete configuration.cursorVariant;
-    const next = { ...current, configuration };
+    const next = {
+      ...current,
+      configuration: { ...current.configuration, [name]: value },
+    };
     componentRef.current = next;
     onChange(next);
   };
@@ -200,7 +201,6 @@ function AgentPanel({
   const byokModelDefault = useByokRunnerModelDefault({
     enabled:
       applyModelDefault &&
-      modelProvider !== "cursor" &&
       credentials?.source !== "subscription" &&
       modelUsedField?.type === "hosted-model" &&
       modelProvider !== "" &&
@@ -235,10 +235,9 @@ function AgentPanel({
           view !== "full" ? "h-8 w-full shadow-none" : appearance === "fields" ? FLAT_FIELD_CONTROL : undefined
         }
         value={(applyModelDefault ? byokModelDefault : undefined) ?? component.configuration.model}
-        onChange={(value) => setConfigurationField("model", value, modelOnly && modelProvider === "cursor")}
+        onChange={(value) => setConfigurationField("model", value)}
         onValuesChange={(patch) => {
           const configuration = { ...component.configuration, ...patch };
-          if (!configuration.cursorVariant) delete configuration.cursorVariant;
           if (!patch.thinkingLevel) {
             delete configuration.thinkingLevel;
           }

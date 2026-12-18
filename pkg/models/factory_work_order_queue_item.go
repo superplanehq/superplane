@@ -36,29 +36,42 @@ func (i *FactoryWorkOrderQueueItem) Delete(tx *gorm.DB) error {
 // Keep an attempt without a run when a queued Cursor step is canceled. A retry
 // can reuse this dispatch, so its final status cannot represent the old attempt.
 func (l *FactoryWorkOrderLineDispatch) cancelQueuedSteps(tx *gorm.DB, start, end int) error {
-	var items []FactoryWorkOrderQueueItem
-	if err := tx.Clauses(clause.Returning{}).
-		Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end).
-		Delete(&items).Error; err != nil {
+	items, err := deleteQueuedItems(tx.Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end))
+	if err != nil {
 		return err
 	}
+	return recordCancelledQueueAttempts(tx, l.cancelledQueueAttempts(items))
+}
+
+func deleteQueuedItems(query *gorm.DB) ([]FactoryWorkOrderQueueItem, error) {
+	var items []FactoryWorkOrderQueueItem
+	err := query.Clauses(clause.Returning{}).Delete(&items).Error
+	return items, err
+}
+
+func (l *FactoryWorkOrderLineDispatch) cancelledQueueAttempts(items []FactoryWorkOrderQueueItem) []FactoryWorkOrderExecution {
+	var attempts []FactoryWorkOrderExecution
+	now := time.Now()
 	for _, item := range items {
-		if item.StepIndex >= len(l.Steps) || len(l.Steps[item.StepIndex].CursorChoices) == 0 {
+		if item.StepIndex < 0 || item.StepIndex >= len(l.Steps) || len(l.Steps[item.StepIndex].CursorChoices) == 0 {
 			continue
 		}
-		now := time.Now()
-		attempt := FactoryWorkOrderExecution{
+		attempts = append(attempts, FactoryWorkOrderExecution{
 			ID: uuid.New(), OrganizationID: item.OrganizationID, FactoryID: item.FactoryID,
 			WorkOrderID: item.WorkOrderID, LineID: item.LineID, LineDispatchID: l.ID,
 			StepIndex: item.StepIndex, StepName: item.StepName,
 			Status: FactoryWorkOrderExecutionStatusFinished, Result: CanvasRunResultCancelled,
 			CreatedAt: item.CreatedAt, UpdatedAt: now, FinishedAt: &now,
-		}
-		if err := tx.Create(&attempt).Error; err != nil {
-			return err
-		}
+		})
 	}
-	return nil
+	return attempts
+}
+
+func recordCancelledQueueAttempts(tx *gorm.DB, attempts []FactoryWorkOrderExecution) error {
+	if len(attempts) == 0 {
+		return nil
+	}
+	return tx.CreateInBatches(&attempts, 500).Error
 }
 
 // CancelQueuedFactoryDispatches removes waiting work before canvas deletion.
@@ -70,19 +83,22 @@ func (c *Canvas) CancelQueuedFactoryDispatches(tx *gorm.DB) error {
 		Distinct().Order("line_dispatch_id").Pluck("line_dispatch_id", &dispatchIDs).Error; err != nil {
 		return err
 	}
+	var attempts []FactoryWorkOrderExecution
 	for _, id := range dispatchIDs {
 		dispatch, err := LockWorkOrderLineDispatch(tx, id)
 		if err != nil {
 			return err
 		}
-		if err := dispatch.cancelQueuedSteps(tx, 0, len(dispatch.Steps)); err != nil {
+		items, err := deleteQueuedItems(tx.Where("line_dispatch_id = ?", id))
+		if err != nil {
 			return err
 		}
+		attempts = append(attempts, dispatch.cancelledQueueAttempts(items)...)
 		if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
 			return err
 		}
 	}
-	return nil
+	return recordCancelledQueueAttempts(tx, attempts)
 }
 
 // FactoryWorkOrderQueueItemRecord is a queue item joined with its 1-based
@@ -305,29 +321,30 @@ func (o *FactoryWorkOrder) dropQueuedLineWork(tx *gorm.DB) error {
 		}
 	}
 
-	// Re-read under the locks: an item seen above may have been admitted
-	// (and its row deleted) before the lock was acquired.
-	var items []FactoryWorkOrderQueueItem
-	if err := tx.Where("work_order_id = ?", o.ID).Find(&items).Error; err != nil {
+	// Only record cancellations for items still queued under the locks.
+	items, err := deleteQueuedItems(tx.Where("work_order_id = ?", o.ID))
+	if err != nil {
 		return err
 	}
 
-	for i := range items {
-		dispatch, err := FindWorkOrderLineDispatch(tx, items[i].LineDispatchID)
+	itemsByDispatch := make(map[uuid.UUID][]FactoryWorkOrderQueueItem)
+	for _, item := range items {
+		itemsByDispatch[item.LineDispatchID] = append(itemsByDispatch[item.LineDispatchID], item)
+	}
+	var attempts []FactoryWorkOrderExecution
+	for id, items := range itemsByDispatch {
+		dispatch, err := FindWorkOrderLineDispatch(tx, id)
 		if err != nil {
 			return err
 		}
 
-		if err := dispatch.cancelQueuedSteps(tx, items[i].StepIndex, items[i].StepIndex+1); err != nil {
-			return err
-		}
-
+		attempts = append(attempts, dispatch.cancelledQueueAttempts(items)...)
 		if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	return recordCancelledQueueAttempts(tx, attempts)
 }
 
 // AdmitQueuedForStep admits queued dispatches of (lineID, appID) in

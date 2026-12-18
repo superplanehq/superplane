@@ -11,7 +11,6 @@ import { formatRelativeTime, formatTimestampInUserTimezone } from "@/lib/timezon
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import {
   type WorkspaceMCPClientTool,
-  workspaceMCPClientDisplayName,
   workspaceMCPClientSnippet,
   workspaceMCPServerURL,
 } from "@/lib/workspaceMCPClientConfig";
@@ -222,7 +221,7 @@ function filterMcpClients(clients: FactoriesFactoryMcpClient[], query: string): 
 }
 
 function mcpClientSearchText(client: FactoriesFactoryMcpClient): string {
-  return [mcpClientUserName(client), client.userEmail?.trim(), mcpClientDisplayName(client), client.clientName]
+  return [mcpClientUserName(client), client.userEmail?.trim(), mcpClientDisplayName(client)]
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
@@ -403,7 +402,7 @@ function SuperPlaneMCPClientRow({
 
 function mcpClientDisplayName(client?: FactoriesFactoryMcpClient) {
   const name = client?.clientName?.trim();
-  return name ? workspaceMCPClientDisplayName(name) : SUPERPLANE_MCP_SERVER_COPY.unnamedClient;
+  return name || SUPERPLANE_MCP_SERVER_COPY.unnamedClient;
 }
 
 function mcpClientUserName(client: FactoriesFactoryMcpClient) {

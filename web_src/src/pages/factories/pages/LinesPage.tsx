@@ -1573,10 +1573,7 @@ function LineBoardSplitRunPopup({
   canDispatch: boolean;
   canUpdate: boolean;
   isDispatching: boolean;
-  onDispatch: (
-    orderId: string,
-    input: { lineName: string; model?: string; thinkingLevel?: string; cursorVariant?: string },
-  ) => Promise<void>;
+  onDispatch: (orderId: string, input: { lineName: string; model?: string; thinkingLevel?: string }) => Promise<void>;
   analysisRuns: BacklogAnalysisRun[];
   isAnalyzing: boolean;
   factoryApps: Array<{ id?: string; name?: string; columnKey?: string; templateId?: string }>;
@@ -1630,8 +1627,7 @@ function LineBoardSplitRunPopup({
         isDispatching={isDispatching}
         onDispatch={
           resolvedLineName
-            ? (model, thinkingLevel, cursorVariant) =>
-                onDispatch(peekOrderId, { lineName: resolvedLineName, model, thinkingLevel, cursorVariant })
+            ? (model, thinkingLevel) => onDispatch(peekOrderId, { lineName: resolvedLineName, model, thinkingLevel })
             : undefined
         }
         onClose={onClose}

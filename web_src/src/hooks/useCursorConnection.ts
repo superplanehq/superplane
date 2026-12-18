@@ -192,6 +192,7 @@ export function useCursorStatus(
     },
     retry: 1,
     staleTime: mode === "navigation" ? 60000 : 0,
+    refetchOnWindowFocus: "always",
     refetchInterval: ({ state }) =>
       mode === "manage" && state.status !== "error" && state.data?.status === "pending" ? 2000 : false,
   });
