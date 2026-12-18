@@ -24,9 +24,22 @@ func NewUsageContext(organizationID uuid.UUID, execution *models.CanvasNodeExecu
 	}
 }
 
+func (c *UsageContext) fundingMember() *uuid.UUID {
+	value, _ := c.execution.Metadata.Data()[models.CursorFundingOwnerKey].(string)
+	if value == "" {
+		return nil
+	}
+	member, err := uuid.Parse(value)
+	if err != nil || member == uuid.Nil {
+		return nil
+	}
+	return &member
+}
+
 func (c *UsageContext) Record(record core.UsageRecord) error {
 	return models.RecordUsage(database.Conn(), models.WorkspaceUsageEventInput{
 		OrganizationID:   c.organizationID,
+		FundingMemberID:  c.fundingMember(),
 		CanvasRunID:      c.execution.RunID,
 		NodeExecutionID:  c.execution.ID,
 		NodeID:           c.execution.NodeID,
@@ -47,6 +60,7 @@ func (c *UsageContext) Record(record core.UsageRecord) error {
 func (c *UsageContext) RecordCompute(record core.ComputeUsageRecord) error {
 	return models.RecordComputeUsage(database.Conn(), models.ComputeUsageEventInput{
 		OrganizationID:  c.organizationID,
+		FundingMemberID: c.fundingMember(),
 		CanvasRunID:     c.execution.RunID,
 		NodeExecutionID: c.execution.ID,
 		NodeID:          c.execution.NodeID,

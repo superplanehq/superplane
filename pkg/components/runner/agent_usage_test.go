@@ -12,6 +12,22 @@ import (
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
+func TestCursorFailureReasonFollowsTaskState(t *testing.T) {
+	for _, tc := range []struct{ state, reason, want string }{
+		{"lost", "", "cursor_retry"},
+		{"failed", "cursor_quota", "cursor_quota"},
+		{"canceled", "cursor_retry", ""},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			meta := &contexts.MetadataContext{}
+			task := &core.RunnerTask{State: tc.state, Result: json.RawMessage(`{"failure_reason":"` + tc.reason + `"}`)}
+			require.NoError(t, saveCursorResult(meta, task, "runnerCursor.finished"))
+			result := meta.Get().(map[string]any)[models.CursorResultKey].(models.CursorExecutionResult)
+			require.Equal(t, tc.want, result.FailureReason)
+		})
+	}
+}
+
 func TestParseRunnerLLMUsageFromClaudeCodeResult(t *testing.T) {
 	t.Parallel()
 
@@ -204,6 +220,20 @@ func TestRecordRunnerLLMUsageFromCursorFinishedEvent(t *testing.T) {
 	assert.Equal(t, int64(5), record.ReasoningTokens)
 	assert.Equal(t, int64(165), record.TotalTokens)
 	assert.Equal(t, models.UsageIdempotencyKeyRunner, record.IdempotencyKey)
+}
+
+func TestCursorMeteringUsesConfirmedModelAndAvailableCounters(t *testing.T) {
+	t.Parallel()
+	cfg := map[string]any{"model": "requested"}
+	_, ok := ParseRunnerLLMUsage(models.UsageProviderCursor, cfg, json.RawMessage(`{"is_error":true}`))
+	require.False(t, ok)
+	zero, ok := ParseRunnerLLMUsage(models.UsageProviderCursor, cfg, json.RawMessage(`{"usage":{"input_tokens":0}}`))
+	require.True(t, ok)
+	require.Equal(t, "unknown", zero.Model)
+	partial, ok := ParseRunnerLLMUsage(models.UsageProviderCursor, cfg, json.RawMessage(`{"model":"cursor/native:version","usage":{"input_tokens":6,"cache_creation_input_tokens":7},"usage_partial":true}`))
+	require.True(t, ok)
+	require.Equal(t, "cursor/native:version", partial.Model)
+	require.Equal(t, int64(13), partial.TotalTokens)
 }
 
 func TestRecordRunnerLLMUsageFromCustomProvider(t *testing.T) {
