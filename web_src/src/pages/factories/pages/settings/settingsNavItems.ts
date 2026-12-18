@@ -160,7 +160,7 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         Icon: CursorSettingsIcon,
         scope: "account",
         section: "cursor",
-        keywords: ["cursor", "personal connection", "subscription", "sign-in"],
+        keywords: ["personal connection", "subscription", "sign-in"],
       },
     ],
   },

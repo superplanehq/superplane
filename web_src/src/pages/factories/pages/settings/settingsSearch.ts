@@ -80,7 +80,7 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
   ]),
 
   // Subscriptions · Grok Build
-  entry("account", "cursor", "Grok Build", undefined, ["cursor", "personal connection", "subscription", "sign-in"]),
+  entry("account", "cursor", "Grok Build", undefined, ["personal connection", "subscription", "sign-in"]),
 
   // Workspace · General
   entry("workspace", "general", "General", "factory-settings-general-form", ["name", "workspace key", "description"]),
