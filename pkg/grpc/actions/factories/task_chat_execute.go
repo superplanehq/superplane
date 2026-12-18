@@ -75,65 +75,23 @@ func prepareTaskChatStart(
 	if len(input.Instructions) > models.TaskChatInstructionLimit {
 		return nil, nil, grpcerrors.InvalidArgument(nil, "The instructions are too long.")
 	}
-	canvasID := input.CanvasID
-	if input.ManifestID != "" {
-		var row models.FactoryConfigurationAutomation
-		if err := tx.Where("factory_id = ? AND manifest_id = ?", factoryModel.ID, input.ManifestID).First(&row).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, nil, grpcerrors.InvalidArgument(err, "Automation manifest ID not found.")
-			}
-			return nil, nil, err
-		}
-		canvasID = row.CanvasID
-	}
-	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation, canvasID)
+	canvas, manifestID, replay, err := prepareTaskChatStartRequest(tx, factoryModel, order, chat, input)
 	if err != nil {
 		return nil, nil, err
 	}
-	if strings.TrimSpace(input.RequestID) != "" {
-		revision, revisionText, err := models.NormalizeTaskChatRevision(tx, order, input.Revision)
-		if err != nil {
-			return nil, nil, err
+	if replay != nil {
+		var stored taskChatCard
+		if len(replay.Result) > 0 {
+			_ = json.Unmarshal(replay.Result, &stored)
 		}
-		reference := input.Automation
-		if input.ManifestID != "" {
-			reference = input.ManifestID
-		} else if reference == "" {
-			reference = canvas.ID.String()
+		if stored.State == "" && replay.RunID != nil {
+			stored.State = models.TaskChatActionRunning
+			stored.RunID = replay.RunID.String()
 		}
-		hash := func(ref string) string {
-			return models.TaskChatRunRequestHash(ref, input.Instructions, revisionText, input.Intent)
+		if stored.State == "" {
+			stored.State = replay.Status
 		}
-		request, created, err := chat.BeginRunRequest(tx, models.TaskChatRunRequestInput{
-			RequestID:       input.RequestID,
-			PayloadHash:     hash("canvas\x00" + canvas.ID.String()),
-			AutomationID:    reference,
-			CanvasID:        &canvas.ID,
-			Instructions:    input.Instructions,
-			Revision:        revision,
-			ActingUserID:    &input.Actor,
-			OriginMessageID: &input.OriginID,
-			MatchesLegacyHash: func(ref, stored string) bool {
-				return stored == hash(ref) || stored == hash("manifest\x00"+ref)
-			},
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		if !created {
-			var stored taskChatCard
-			if len(request.Result) > 0 {
-				_ = json.Unmarshal(request.Result, &stored)
-			}
-			if stored.State == "" && request.RunID != nil {
-				stored.State = models.TaskChatActionRunning
-				stored.RunID = request.RunID.String()
-			}
-			if stored.State == "" {
-				stored.State = request.Status
-			}
-			return &stored, nil, nil
-		}
+		return &stored, nil, nil
 	}
 	if reason := chatStartBlock(tx, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
 		return nil, nil, grpcerrors.FailedPrecondition(nil, reason)
@@ -225,6 +183,88 @@ func prepareTaskChatStart(
 		card.RunID = started.runID.String()
 	}
 	return &card, &started.effects, nil
+}
+
+func prepareTaskChatStartRequest(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, input taskChatStartInput) (*models.Canvas, string, *models.TaskChatRunRequest, error) {
+	if strings.TrimSpace(input.RequestID) == "" {
+		canvas, manifestID, err := resolveTaskChatStartInput(tx, factoryModel, input)
+		return canvas, manifestID, nil, err
+	}
+	revisionText, err := models.TaskChatRevisionText(input.Revision)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	hash := func(ref string) string {
+		return models.TaskChatRunRequestHash(ref, input.Instructions, revisionText, input.Intent)
+	}
+	ref, selector := strings.TrimSpace(input.Automation), "automation"
+	if input.ManifestID != "" {
+		ref, selector = input.ManifestID, "manifest"
+	} else if input.CanvasID != uuid.Nil {
+		ref, selector = input.CanvasID.String(), "canvas"
+	}
+	selectorHash := hash(selector + "\x00" + ref)
+	stored, err := findTaskChatRequest(tx, chat.ID, input.RequestID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, "", nil, err
+	}
+	if err == nil && stored.CanvasID != nil && stored.AutomationID == ref &&
+		stored.OriginMessageID != nil && *stored.OriginMessageID == input.OriginID {
+		_, exactHash, _ := strings.Cut(stored.PayloadHash, ":")
+		// Older hashes identify either a selector or the canvas alone. Do not
+		// infer a manifest selector from a hash that only identifies the canvas.
+		legacyHash := selectorHash
+		if selector == "automation" {
+			legacyHash = hash(ref)
+		}
+		if exactHash == selectorHash || stored.PayloadHash == legacyHash {
+			return nil, "", stored, nil
+		}
+	}
+	canvas, manifestID, err := resolveTaskChatStartInput(tx, factoryModel, input)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	revision, _, err := models.NormalizeTaskChatRevision(tx, order, input.Revision)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	request, created, err := chat.BeginRunRequest(tx, models.TaskChatRunRequestInput{
+		RequestID: input.RequestID,
+		// Keep the selector hash for exact replays and the canvas hash for aliases.
+		PayloadHash:     hash("canvas\x00"+canvas.ID.String()) + ":" + selectorHash,
+		AutomationID:    ref,
+		CanvasID:        &canvas.ID,
+		Instructions:    input.Instructions,
+		Revision:        revision,
+		ActingUserID:    &input.Actor,
+		OriginMessageID: &input.OriginID,
+		MatchesLegacyHash: func(ref, stored string) bool {
+			return stored == hash(ref) || stored == hash("manifest\x00"+ref)
+		},
+	})
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if !created {
+		return nil, "", request, nil
+	}
+	return canvas, manifestID, nil, nil
+}
+
+func resolveTaskChatStartInput(tx *gorm.DB, factoryModel *models.Factory, input taskChatStartInput) (*models.Canvas, string, error) {
+	canvasID := input.CanvasID
+	if input.ManifestID != "" {
+		var row models.FactoryConfigurationAutomation
+		if err := tx.Where("factory_id = ? AND manifest_id = ?", factoryModel.ID, input.ManifestID).First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, "", grpcerrors.InvalidArgument(err, "Automation manifest ID not found.")
+			}
+			return nil, "", err
+		}
+		canvasID = row.CanvasID
+	}
+	return resolveTaskChatCanvas(tx, factoryModel, input.Automation, canvasID)
 }
 
 type taskChatStarted struct {

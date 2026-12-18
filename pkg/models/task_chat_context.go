@@ -77,7 +77,7 @@ func NormalizeTaskChatRevision(tx *gorm.DB, order *FactoryWorkOrder, raw datatyp
 	if err != nil {
 		return nil, "", err
 	}
-	text, err := taskChatRevisionText(encoded)
+	text, err := TaskChatRevisionText(encoded)
 	return encoded, text, err
 }
 
@@ -93,7 +93,7 @@ func TaskChatDispatchInstructions(tx *gorm.DB, runID uuid.UUID) (string, error) 
 		return "", err
 	}
 	if request != nil {
-		revisionText, revisionErr := taskChatRevisionText(request.Revision)
+		revisionText, revisionErr := TaskChatRevisionText(request.Revision)
 		if revisionErr != nil {
 			return "", revisionErr
 		}
@@ -227,7 +227,8 @@ func parseTaskChatRevision(raw datatypes.JSON) (taskChatRevision, error) {
 	return revision, nil
 }
 
-func taskChatRevisionText(raw datatypes.JSON) (string, error) {
+// TaskChatRevisionText normalizes revision text without looking up the pull request.
+func TaskChatRevisionText(raw datatypes.JSON) (string, error) {
 	revision, err := parseTaskChatRevision(raw)
 	if err != nil || (revision.PullRequest == "" && revision.Branch == "") {
 		return "", err

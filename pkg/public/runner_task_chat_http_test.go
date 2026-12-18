@@ -206,6 +206,19 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 	conflict := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
 		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"automation","canvas_id":"`+legacyCanvas.ID.String()+`"}`)
 	assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+
+	manifestStart := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"manifest_id","manifest_id":"` + legacyCanvas.ID.String() + `"}`
+	before := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", manifestStart)
+	require.Equal(t, http.StatusOK, before.Code, before.Body.String())
+	require.NoError(t, db.Delete(&binding).Error)
+	after := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", manifestStart)
+	require.Equal(t, http.StatusOK, after.Code, after.Body.String())
+	assert.JSONEq(t, before.Body.String(), after.Body.String())
+
+	// The legacy selector now resolves to the unbound canvas. It is not an exact replay.
+	alternate := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
+		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"manifest_id","automation":"`+legacyCanvas.ID.String()+`"}`)
+	assert.Equal(t, http.StatusConflict, alternate.Code, alternate.Body.String())
 }
 
 func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {

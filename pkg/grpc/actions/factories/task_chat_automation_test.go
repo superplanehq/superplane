@@ -1,14 +1,17 @@
 package factories
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	eebilling "github.com/superplanehq/superplane/ee/billing"
 	"github.com/superplanehq/superplane/ee/billing/polar"
@@ -614,6 +617,41 @@ func TestStartTaskChatAutomationReusesOneRequestID(t *testing.T) {
 	}
 
 	first, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
+	require.NoError(t, err)
+	chat, err := models.FindTaskChatByWorkOrder(db, order.ID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	locked := db.WithContext(ctx).Begin()
+	require.NoError(t, locked.Error)
+	defer locked.Rollback()
+	require.NoError(t, chat.LockForUpdate(locked))
+	var backendPID int
+	require.NoError(t, locked.Raw("SELECT pg_backend_pid()").Scan(&backendPID).Error)
+	newTurn := input
+	newTurn.OriginID = uuid.New()
+	done := make(chan error, 1)
+	go func() {
+		done <- db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			_, _, err := StartTaskChatAutomationFromRunner(ctx, IntakeDependencies{AuthService: r.AuthService}, tx, factory, order, newTurn)
+			return err
+		})
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", backendPID).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 3*time.Second, 10*time.Millisecond)
+	var lockedRequest models.TaskChatRunRequest
+	lockErr := locked.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+		Where("chat_id = ? AND request_id = ?", chat.ID, input.RequestID).Take(&lockedRequest).Error
+	require.NoError(t, locked.Rollback().Error)
+	require.NoError(t, <-done)
+	require.NoError(t, lockErr, "a runner waiting for the chat must not hold the request row")
+
+	// The newer turn can reset a proposal, but the selector replay must stay in that turn.
+	input.OriginID = newTurn.OriginID
+	first, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
 	require.NoError(t, err)
 	input.Automation, input.CanvasID = "", canvas.ID
 	second, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)

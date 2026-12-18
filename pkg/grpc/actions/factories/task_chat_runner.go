@@ -117,6 +117,12 @@ func StartTaskChatAutomationFromRunner(
 	if err != nil {
 		return nil, nil, err
 	}
+	// Confirmation and queued resume lock the chat before the request row.
+	if strings.TrimSpace(input.RequestID) != "" {
+		if err := chat.LockForUpdate(tx); err != nil {
+			return nil, nil, err
+		}
+	}
 	card, effects, err := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
 		Automation:   input.Automation,
 		ManifestID:   input.ManifestID,

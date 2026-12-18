@@ -156,7 +156,10 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 }
 
 func (input TaskChatRunRequestInput) matchesPayload(stored *TaskChatRunRequest) bool {
-	return input.PayloadHash == stored.PayloadHash ||
+	// The first hash identifies the resolved canvas payload across selectors.
+	incomingHash, _, _ := strings.Cut(input.PayloadHash, ":")
+	storedHash, _, _ := strings.Cut(stored.PayloadHash, ":")
+	return incomingHash == storedHash ||
 		(input.MatchesLegacyHash != nil && input.CanvasID != nil && stored.CanvasID != nil &&
 			*input.CanvasID == *stored.CanvasID && input.MatchesLegacyHash(stored.AutomationID, stored.PayloadHash))
 }
