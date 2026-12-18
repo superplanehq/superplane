@@ -135,9 +135,10 @@ export async function fetchRecoveryDescribe(
   isActive?: { current: boolean },
 ) {
   const queryKey = integrationKeys.integration(organizationId, integrationId);
+  const isInactive = () => isActive?.current === false;
   // Recovery must read again after any describe that started before the conflict.
   await queryClient.cancelQueries({ queryKey, exact: true });
-  if (isActive?.current === false) return;
+  if (isInactive()) return;
 
   let request = queryClient.fetchQuery({
     queryKey,
@@ -149,7 +150,7 @@ export async function fetchRecoveryDescribe(
   const cache = queryClient.getQueryCache();
   const findQuery = () => cache.find<OrganizationsIntegration>({ queryKey, exact: true });
   let activePromise = findQuery()?.promise;
-  while (isActive?.current !== false) {
+  while (!isInactive()) {
     const query = findQuery();
     let unsubscribe: (() => void) | undefined;
     try {
