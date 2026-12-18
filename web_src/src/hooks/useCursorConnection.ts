@@ -54,7 +54,6 @@ export type CursorSetupSession = {
 type SetupSignals = { session?: CursorSetupSession; visible?: AbortSignal };
 type ChangeContext = SetupSignals & {
   previous?: MeCursorConnection;
-  signInSuppressed?: boolean;
   key: ReturnType<typeof cursorConnectionKey>;
   write: WriteConnection;
 };
@@ -107,6 +106,7 @@ function pendingStart(client: QueryClient, { action, connection, context }: Sett
   if (connection && (connection.status !== "pending" || connection.attemptId !== attemptId)) return;
   const { key, write, previous } = context;
   const cancel = async () => {
+    if (client.getQueryData<MeCursorConnection>(key)?.status === "ready") return;
     try {
       await write({ type: "cancel", attemptId });
       clearAbandonedAttempt(client, key, attemptId);
@@ -141,8 +141,10 @@ async function reconcileCursorChange(client: QueryClient, settled: SettledChange
   await client.cancelQueries({ queryKey });
   if (!connection) await waitForReconciliation(client.invalidateQueries({ queryKey }), session?.signal);
   if (session?.signal.aborted) return pending?.cancel();
-  // Keep cleanup local to this setup until the API confirms cancellation.
-  if (pending && session && (!connection || context.signInSuppressed)) session.pending = pending;
+  // The setup still owns the attempt after the sign-in tab opens.
+  if (pending && session && client.getQueryData<MeCursorConnection>(queryKey)?.status !== "ready") {
+    session.pending = pending;
+  }
   if (connection) {
     refreshModelsForConnection(client, queryKey, connection);
     client.setQueryData(queryKey, connection);
@@ -239,7 +241,6 @@ export function useCursorConnection(
       const loginUrl =
         connection.available && visible && canOpenSignIn?.() !== false && cursorLoginUrl(connection.loginUrl);
       if (loginUrl) window.open(loginUrl, "_blank", "noopener,noreferrer");
-      else if (context) context.signInSuppressed = true;
     },
     onSettled: (result, error, action, context) => {
       if (!context || cursorStartRejected(error)) return;
