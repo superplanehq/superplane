@@ -11,12 +11,23 @@ export type SsoDiscoveryResult =
 
 export type EmailFirstSsoDecision = { kind: "continue" } | { kind: "prompt"; startUrl: string; required: boolean };
 
-export async function discoverSso(email: string): Promise<SsoDiscoveryResult> {
+function isInviteDestination(path: string): boolean {
+  const match = /^\/([^/]+)\/[^/]+\/*$/.exec(path);
+  if (!match) return false;
+  try {
+    const route = decodeURIComponent(match[1]).toLowerCase();
+    return route === "invite" || route === "invitations";
+  } catch {
+    return false;
+  }
+}
+
+export async function discoverSso(email: string, destination?: string): Promise<SsoDiscoveryResult> {
   try {
     const response = await fetch("/auth/sso/discover", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, destination }),
     });
     if (!response.ok) {
       return { status: "error" };
@@ -35,11 +46,17 @@ export async function resolveEmailFirstSso(input: {
   email: string;
   signup: boolean;
   ssoEnabled: boolean;
+  redirect?: string;
 }): Promise<EmailFirstSsoDecision> {
   if (input.signup || !input.ssoEnabled) {
     return { kind: "continue" };
   }
-  const discovery = await discoverSso(input.email);
+  const destination = input.redirect ? new URL(input.redirect, window.location.origin).pathname : undefined;
+  // Neither invite route participates in automatic discovery. Keep the token out of the request.
+  if (destination && isInviteDestination(destination)) {
+    return { kind: "continue" };
+  }
+  const discovery = await discoverSso(input.email, destination);
   if (discovery.status !== "available") {
     return { kind: "continue" };
   }

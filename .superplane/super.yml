@@ -124,7 +124,11 @@ stages:
               - security
               - correctness
               - reversibility
-            publish_pr_check: true
+            publish_pr_check: false
+            publish_results: false
+      - id: review-pull-request
+        name: Review pull request
+        uses: automations/review-pull-request.yaml
       - id: review-request
         name: Review request
         uses: '@superplane/review-request'

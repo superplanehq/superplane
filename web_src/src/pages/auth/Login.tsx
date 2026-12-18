@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { LoginLayout } from "./LoginLayout";
 import { AuthLoadingScreen } from "@/components/AuthLoadingScreen";
@@ -326,7 +326,11 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   const { account, loading: accountLoading } = useAccount();
 
   const redirectParam = searchParams.get("redirect");
-  const safeRedirect = useMemo(() => getSafeRedirectPath(redirectParam), [redirectParam]);
+  const safeRedirect = useMemo(() => {
+    const path = getSafeRedirectPath(redirectParam);
+    // Browsers strip tabs and newlines and treat backslashes as path separators.
+    return path && !/[\\\t\r\n]/.test(path) ? path : null;
+  }, [redirectParam]);
 
   const inviteToken = useMemo(() => {
     const path = safeRedirect?.split(/[?#]/)[0];
@@ -508,24 +512,25 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     const normalized = normalizedLoginEmail(email);
     return normalized !== "" && skippedSsoEmail.current === normalized;
   };
-  const clearOrganizationSsoChoice = () => {
+  const clearOrganizationSsoChoice = useCallback(() => {
     ssoDiscoveryVersion.current += 1;
     setSsoPrompt(null);
     skippedSsoEmail.current = "";
-  };
-  const rememberSsoBypass = (email: string) => {
-    skippedSsoEmail.current = normalizedLoginEmail(email);
-  };
+  }, []);
+  useLayoutEffect(() => {
+    clearOrganizationSsoChoice();
+  }, [clearOrganizationSsoChoice, redirectTarget, mode, isSignupMode, useMagicCodePrimary]);
 
-  const ssoPromptBeforeMagicCode = async (signup: boolean) => {
-    if (ssoBypassed(magicCodeEmail)) {
+  const promptForOrganizationSso = async (email: string, signup: boolean, resume: () => void) => {
+    if (ssoBypassed(email)) {
       return false;
     }
     const version = ssoDiscoveryVersion.current;
     const decision = await resolveEmailFirstSso({
-      email: magicCodeEmail,
+      email: email.trim(),
       signup,
       ssoEnabled: authConfig.ssoEnabled,
+      redirect: redirectTarget,
     });
     if (version !== ssoDiscoveryVersion.current) {
       setSubmitLoading(false);
@@ -537,13 +542,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     setSsoPrompt({
       startUrl: decision.startUrl,
       required: decision.required,
-      email: magicCodeEmail,
+      email: email.trim(),
       resume: () => {
-        rememberSsoBypass(magicCodeEmail);
-        void requestMagicCode(signup).catch(() => {
-          setFormError("Network error occurred");
-          setSubmitLoading(false);
-        });
+        skippedSsoEmail.current = normalizedLoginEmail(email);
+        resume();
       },
     });
     setSubmitLoading(false);
@@ -551,10 +553,6 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   };
 
   const requestMagicCode = async (signup: boolean) => {
-    if (await ssoPromptBeforeMagicCode(signup)) {
-      return;
-    }
-
     const response = await fetch("/auth/magic-code/request", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -598,6 +596,9 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     setSubmitLoading(true);
 
     try {
+      if (await promptForOrganizationSso(magicCodeEmail, isSignupMode, () => void handleMagicCodeRequest(e))) {
+        return;
+      }
       await requestMagicCode(isSignupMode);
     } catch {
       clearSignupPreference(isSignupMode);
@@ -677,36 +678,6 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     setFormError(null);
   };
 
-  const promptForOrganizationSso = async (event: React.FormEvent) => {
-    if (ssoBypassed(loginEmail)) {
-      return false;
-    }
-    const version = ssoDiscoveryVersion.current;
-    const decision = await resolveEmailFirstSso({
-      email: loginEmail.trim(),
-      signup: false,
-      ssoEnabled: authConfig.ssoEnabled,
-    });
-    if (version !== ssoDiscoveryVersion.current) {
-      setSubmitLoading(false);
-      return true;
-    }
-    if (decision.kind !== "prompt") {
-      return false;
-    }
-    setSsoPrompt({
-      startUrl: decision.startUrl,
-      required: decision.required,
-      email: loginEmail.trim(),
-      resume: () => {
-        rememberSsoBypass(loginEmail);
-        void handleLoginSubmit(event);
-      },
-    });
-    setSubmitLoading(false);
-    return true;
-  };
-
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -719,7 +690,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     setSubmitLoading(true);
 
     try {
-      if (await promptForOrganizationSso(e)) {
+      if (await promptForOrganizationSso(loginEmail, false, () => void handleLoginSubmit(e))) {
         return;
       }
 

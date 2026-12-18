@@ -382,7 +382,7 @@ func parentSelectableLLMModels(tx *gorm.DB, orgID uuid.UUID, provider, fundingSo
 			}
 			return nil, err
 		}
-		if !row.OffersHostedModels() {
+		if !row.CanRunHosted() {
 			return nil, nil
 		}
 		selection, err := FindOrganizationHostedModelAllowlist(tx, orgID, provider)
