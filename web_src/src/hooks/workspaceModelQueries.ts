@@ -49,3 +49,20 @@ export function invalidateSubscriptionState(
     void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "claude-usage"] });
   }
 }
+
+/** A member can use one Cursor catalog across the organization's workspaces. */
+export function invalidateCursorModels(queryClient: QueryClient, organizationId: string) {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey: [scope, organization, resource, query, provider] }) => {
+      if (organization !== organizationId) return false;
+      if (scope === "organizations") return resource === "selectable-llm-models";
+      if (scope !== "factories") return false;
+      return (
+        query === "owner-eligibility" ||
+        query === "cursor-usage" ||
+        query === "line-runner-models" ||
+        (query === "llm-models" && provider === "cursor")
+      );
+    },
+  });
+}
