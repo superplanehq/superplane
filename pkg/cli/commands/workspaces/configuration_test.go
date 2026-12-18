@@ -754,7 +754,7 @@ func TestValidateConfigurationReportsLocalFileDiagnostics(t *testing.T) {
 			root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient {
 				t.Fatal("offline validation constructed an API client")
 				return nil
-			}})
+			}}, InitOptions{})
 			var stdout bytes.Buffer
 			root.SetOut(&stdout)
 			root.SilenceUsage, root.SilenceErrors = true, true
