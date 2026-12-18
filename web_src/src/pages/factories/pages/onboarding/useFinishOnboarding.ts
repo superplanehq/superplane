@@ -205,6 +205,7 @@ export async function provisionWorkspace(args: {
     issuesSource: apiIssuesSource(args.issuesChoice),
     agentHarness: args.agentPlan.harness,
     codexSubscription: args.agentPlan.credentialsSource === "subscription",
+    ...(args.agentPlan.defaultOwnerId ? { defaultOwnerId: args.agentPlan.defaultOwnerId } : {}),
   });
   const updated = await args.updateOnboarding({ defaultBranch });
   const provisionBranch = branchFromOnboardingUpdate(updated) || defaultBranch;
@@ -314,9 +315,12 @@ async function verifyOnboardingPlan(
 ) {
   try {
     const sources = verifiedSources ?? (await verifyModelSources());
-    const bypassAnalysis = !sources.showConnectAgent;
+    const cursorSelected = savedPlan?.component === "runnerCursor";
+    const bypassAnalysis = !cursorSelected && !sources.showConnectAgent;
     const plan = bypassAnalysis ? hostedSuperPlanePlan() : savedPlan;
-    if (plan && !sources.ready?.some((source) => source.id === modelSourceId(plan))) {
+    // Grok Build owner eligibility is checked when the onboarding choice is saved.
+    const available = cursorSelected ? sources.connectable : sources.ready;
+    if (plan && !available?.some((source) => source.id === modelSourceId(plan))) {
       throw new Error("This model source is no longer available. Check the connection and try again.");
     }
     return { plan, bypassAnalysis };

@@ -5,7 +5,7 @@ Storybook fixture for the **Files** tab and Console markdown panel.
 ## Chips
 
 - Node: [Analyze PR](node:analyze-pr) · [On Pull Request](node:on-pull-request) · [Post Assessment](node:post-assessment)
-- Integration: [GitHub](integration:github) · [Cursor](integration:cursor) · [Slack](integration:slack)
+- Integration: [GitHub](integration:github) · [Grok Build](integration:cursor) · [Slack](integration:slack)
 
 ## GitHub alerts
 
@@ -44,7 +44,7 @@ sections show a count on the parent.
 > Scores pull requests for maintainability and posts a self-updating comment.
 
 > [!SECTION:setup] Prerequisites
-> Connect `[GitHub](integration:github)` and `[Cursor](integration:cursor)` before the first run.
+> Connect `[GitHub](integration:github)` and `[Grok Build](integration:cursor)` before the first run.
 
 > [!SECTION:runbook] Score a pull request · on-call
 > Trigger from a PR event, wait for analysis, then review the posted comment.
@@ -62,7 +62,7 @@ sections show a count on the parent.
 > 2. Promote with the deploy node on the canvas.
 
 > [!SECTION:troubleshoot] Analysis stuck
-> Re-run `[Analyze PR](node:analyze-pr)` if the Cursor job times out.
+> Re-run `[Analyze PR](node:analyze-pr)` if the Grok Build job times out.
 
 > [!SECTION:agent] Agent notes
 > Prefer `node:` chips when linking canvas steps. Keep standing instructions short.
