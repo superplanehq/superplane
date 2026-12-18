@@ -1,6 +1,7 @@
 import { newestClaudeModelInFamily, pickHostedModel, pickNewestModelMatching } from "@/lib/hostedLLMModels";
 import { formatUsdCents } from "@/pages/factories/lib/workOrderUsage";
 
+import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import type { IntegrationId } from "./onboardingFixtures";
 
 export const AGENT_PROVIDER_IDS = ["claude", "openai", "openrouter", "customLlm"] as const;
@@ -9,11 +10,16 @@ export type AgentProviderId = (typeof AGENT_PROVIDER_IDS)[number];
 
 export type HostedLLMProviderId = "anthropic" | "openai" | "openrouter";
 
-export type OnboardingAgentHarness = "AGENT_HARNESS_CLAUDE_CODE" | "AGENT_HARNESS_CODEX" | "AGENT_HARNESS_SUPERPLANE";
+export type OnboardingAgentHarness =
+  | "AGENT_HARNESS_CURSOR"
+  | "AGENT_HARNESS_CLAUDE_CODE"
+  | "AGENT_HARNESS_CODEX"
+  | "AGENT_HARNESS_SUPERPLANE";
 
 export type OnboardingAgentPlan = {
   providerId?: AgentProviderId;
-  component: "runnerClaudeCode" | "runnerCodex" | "runnerOpenRouter" | "runnerSuperPlane";
+  defaultOwnerId?: string;
+  component: "runnerCursor" | "runnerClaudeCode" | "runnerCodex" | "runnerOpenRouter" | "runnerSuperPlane";
   credentialsSource: "integration" | "hosted" | "subscription";
   integrationName?: AgentProviderId;
   harness: OnboardingAgentHarness;
@@ -110,11 +116,11 @@ export function resolveOnboardingAgent(args: {
   hostedAvailable?: boolean;
   /** Require a connected provider key instead of falling back to hosted models. */
   preferOwnKey?: boolean;
-  subscription?: { ready: boolean; provider?: SubscriptionProviderId };
+  subscription?: { ready: boolean; provider?: SubscriptionProvider; defaultOwnerId?: string };
 }): OnboardingAgentPlan | undefined {
   if (args.subscription) {
     if (!args.subscription.ready) return undefined;
-    return subscriptionPlan(args.subscription.provider ?? "codex");
+    return subscriptionPlan(args.subscription.provider ?? "codex", args.subscription.defaultOwnerId);
   }
   if (args.preferOwnKey) {
     return connectedProviderPlan(args);
@@ -158,20 +164,35 @@ export function isHostedAgentReady(plan: OnboardingAgentPlan | undefined): boole
 }
 
 /** "subscription" is a ChatGPT subscription for Codex. It keeps its older name. */
-export type OnboardingAgentCredentialChoice = "own-key" | "hosted" | "subscription" | "claude-subscription";
-
-export type SubscriptionProviderId = "codex" | "claude";
+export type OnboardingAgentCredentialChoice =
+  | "own-key"
+  | "hosted"
+  | "subscription"
+  | "claude-subscription"
+  | "cursor-subscription";
 
 export function subscriptionProviderForChoice(
   choice: OnboardingAgentCredentialChoice | null | undefined,
-): SubscriptionProviderId | undefined {
+): SubscriptionProvider | undefined {
+  if (choice === "cursor-subscription") return "cursor";
   if (choice === "subscription") return "codex";
   if (choice === "claude-subscription") return "claude";
   return undefined;
 }
 
 /** Subscription runs resolve the default model from the task owner's catalog. */
-function subscriptionPlan(provider: SubscriptionProviderId): OnboardingAgentPlan {
+function subscriptionPlan(provider: SubscriptionProvider, defaultOwnerId?: string): OnboardingAgentPlan | undefined {
+  if (provider === "cursor") {
+    if (!defaultOwnerId) return undefined;
+    return {
+      component: "runnerCursor",
+      credentialsSource: "subscription",
+      harness: "AGENT_HARNESS_CURSOR",
+      defaultOwnerId,
+      model: "",
+      planningModel: "",
+    };
+  }
   const agent = AGENT_PROVIDER_SPECS[provider === "claude" ? "claude" : "openai"];
   return {
     component: agent.component,
@@ -194,9 +215,11 @@ export function agentFinishReady(args: {
   hostedAgentReady: boolean;
   subscriptionReady?: boolean;
   claudeSubscriptionReady?: boolean;
+  cursorSubscriptionReady?: boolean;
 }): boolean {
   if (args.modelSourceChoice && !args.credentialChoice) return false;
   if (args.credentialChoice === "subscription") return args.subscriptionReady === true;
+  if (args.credentialChoice === "cursor-subscription") return args.cursorSubscriptionReady === true;
   if (args.credentialChoice === "claude-subscription") return args.claudeSubscriptionReady === true;
   if (args.credentialChoice === "own-key") return args.providerConnected;
   return args.agentReady || args.hostedAgentReady;

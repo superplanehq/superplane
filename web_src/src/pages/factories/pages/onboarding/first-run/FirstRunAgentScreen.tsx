@@ -1,3 +1,7 @@
+import { getFactoryDefinition, ONBOARDING_LINE_APPS, onboardingEventAppsFor } from "@/pages/home/factories";
+import { SubscriptionPreview } from "../../../subscriptions/SubscriptionPreview";
+import { IntakeDefaultOwnerField } from "../../IntakeDefaultOwnerField";
+import { CursorSettingsIcon } from "../../settings/settingsServiceIcons";
 import { LoadingButton } from "@/components/ui/loading-button";
 
 import { ConnectOptionRow, IntegrationChoiceIcon } from "../onboardingSteps";
@@ -19,12 +23,19 @@ import type { FirstRunSphereProps } from "./FirstRunSpherePane";
 
 type SubscriptionConnection = { ready: boolean; connect: () => void };
 
-type OnboardingSubscriptionChoice = {
+export type OnboardingSubscriptionChoice = {
   codex?: SubscriptionConnection;
   claude?: SubscriptionConnection;
+  cursor?: {
+    factoryId: string;
+    ownerId: string;
+    setOwnerId: (id: string) => void;
+    ready: boolean;
+    automations?: string[];
+  };
 };
 
-type AgentSetup = Pick<OnboardingSetupApi, "connected" | "agentReady">;
+type AgentSetup = Pick<OnboardingSetupApi, "connected" | "agentReady"> & Partial<Pick<OnboardingSetupApi, "vcsHost">>;
 
 type AgentModelSource = {
   offered: boolean;
@@ -37,6 +48,7 @@ function connectionInstructions(
   providers: readonly AgentProviderId[],
   modelSource: AgentModelSource,
 ) {
+  if (subscription.cursor) return FIRST_RUN_COPY.agent.modelSourceBody;
   if (subscription.codex && providers.length) {
     return subscription.claude
       ? FIRST_RUN_COPY.agent.subscriptionsOrKeyBody
@@ -53,12 +65,61 @@ function connectionInstructions(
 
 function continueLabel(checkConnection: boolean, modelSource: AgentModelSource) {
   if (checkConnection) return "Check connection";
+  if (modelSource.choice === "cursor-subscription") return "Confirm Grok Build and continue";
   return modelSource.offered ? FIRST_RUN_COPY.tickets.continue : FIRST_RUN_COPY.finish.action;
 }
 
 function finishCredentialChoice(modelSource: AgentModelSource): OnboardingAgentCredentialChoice | null {
   if (modelSource.offered && !modelSource.choice) return "hosted";
   return modelSource.choice;
+}
+
+function CursorOnboardingChoice({
+  organizationId,
+  cursor,
+  modelSource,
+  vcsProvider,
+}: {
+  organizationId: string;
+  cursor: NonNullable<OnboardingSubscriptionChoice["cursor"]>;
+  modelSource: AgentModelSource;
+  vcsProvider?: string;
+}) {
+  const selected = modelSource.choice === "cursor-subscription";
+  const templates = [
+    ...ONBOARDING_LINE_APPS.map((app) => app.factoryId),
+    ...onboardingEventAppsFor(vcsProvider).filter((id) => id === "risk-score"),
+  ];
+  const names = new Set([
+    ...(cursor.automations ?? []),
+    ...templates.map((id) => getFactoryDefinition(id, vcsProvider).title),
+  ]);
+  return (
+    <>
+      <ConnectOptionRow
+        icon={<CursorSettingsIcon className="size-5" />}
+        title="Grok Build subscription"
+        detail="Use each task owner’s personal Grok Build subscription."
+        selected={selected}
+        onSelect={() => modelSource.onSelect("cursor-subscription")}
+      />
+      {selected && (
+        <div className="space-y-4 rounded-md border border-border p-4">
+          <IntakeDefaultOwnerField
+            organizationId={organizationId}
+            factoryId={cursor.factoryId}
+            required
+            prospectiveSubscription
+            subscriptionProvider="cursor"
+            value={cursor.ownerId}
+            onChange={cursor.setOwnerId}
+            description="Select a member with Grok Build connected. New intake tasks use this member’s subscription."
+          />
+          <SubscriptionPreview automations={[...names]} />
+        </div>
+      )}
+    </>
+  );
 }
 
 function AgentConnectionChoices({
@@ -86,7 +147,15 @@ function AgentConnectionChoices({
   selectedProvider?: AgentProviderId;
   onRequestConnect: (id: IntegrationId) => void;
 }) {
-  if (subscription.codex || subscription.claude) {
+  const cursorChoice = subscription.cursor && (
+    <CursorOnboardingChoice
+      organizationId={organizationId}
+      cursor={subscription.cursor}
+      modelSource={modelSource}
+      vcsProvider={setup.vcsHost ?? undefined}
+    />
+  );
+  if (subscription.codex || subscription.claude || subscription.cursor) {
     const subscriptionSelected = Boolean(subscriptionProviderForChoice(modelSource.choice));
     return (
       <fieldset disabled={saving || loading} className="mx-0 min-w-0 border-0 p-0">
@@ -116,6 +185,7 @@ function AgentConnectionChoices({
                 onConnect={subscription.claude.connect}
               />
             )}
+            {cursorChoice}
             <AgentStep
               organizationId={organizationId}
               setup={setup}
@@ -162,6 +232,14 @@ function AgentConnectionChoices({
   );
 }
 
+function showProviderConnections(providers: readonly AgentProviderId[], modelSource: AgentModelSource) {
+  return (
+    providers.length > 0 &&
+    !subscriptionProviderForChoice(modelSource.choice) &&
+    (!modelSource.offered || modelSource.choice === "own-key")
+  );
+}
+
 export function FirstRunAgentScreen({
   organizationId,
   setup,
@@ -205,11 +283,9 @@ export function FirstRunAgentScreen({
     hostedAgentReady,
     subscriptionReady: subscription.codex?.ready,
     claudeSubscriptionReady: subscription.claude?.ready,
+    cursorSubscriptionReady: subscription.cursor?.ready,
   });
-  const showProviders =
-    providers.length > 0 &&
-    !subscriptionProviderForChoice(modelSource.choice) &&
-    (!modelSource.offered || modelSource.choice === "own-key");
+  const showProviders = showProviderConnections(providers, modelSource);
   return (
     <FirstRunShell
       testId="first-run-agent"
@@ -246,7 +322,7 @@ export function FirstRunAgentScreen({
         <div className="space-y-3">
           <LoadingButton
             type="button"
-            className="w-full"
+            className="w-full whitespace-normal"
             disabled={
               loading ||
               (!checkConnection && (!canFinish || Boolean(showProviders && modelPicker && !modelPicker.value)))
