@@ -2538,6 +2538,9 @@ message WorkOrderSummary {
   PendingHandOff pending_handoff = 24;
   // True when the task chat has an open question.
   bool task_chat_open_question = 25;
+  // True when the task chat assistant works on its turn. Set only when the
+  // organization has the task chat feature.
+  bool task_chat_assistant_working = 26;
 }
 
 // WorkOrderCheckScore is the board-card view of a check.

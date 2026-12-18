@@ -165,6 +165,35 @@ func TestOpenTaskChatQuestionFeedsTheBoard(t *testing.T) {
 	assert.True(t, open[order.ID])
 }
 
+func TestWorkingTaskChatFeedsTheBoard(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Working", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	working := func() bool {
+		t.Helper()
+		ids, err := models.WorkOrderIDsWithWorkingTaskChat(db, []uuid.UUID{order.ID})
+		require.NoError(t, err)
+		return ids[order.ID]
+	}
+	assert.False(t, working(), "an idle chat does not work")
+
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{NodeID: "assistant", Type: models.NodeTypeComponent}}, nil)
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, "assistant", models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Updates(map[string]any{
+		"state": models.TaskChatStateRunning, "canvas_id": canvas.ID, "canvas_run_id": run.ID, "wait_state": models.TaskChatWaitIdle,
+	}).Error)
+	assert.True(t, working())
+
+	require.NoError(t, db.Model(chat).Update("wait_state", models.TaskChatWaitPending).Error)
+	assert.False(t, working(), "a chat that waits for the user does not work")
+}
+
 func TestReleaseStaleRunningTaskChatsKeepsALiveRun(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

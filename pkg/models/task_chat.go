@@ -524,6 +524,27 @@ func WorkOrderIDsWithOpenTaskChatQuestions(tx *gorm.DB, ids []uuid.UUID) (map[uu
 	return open, nil
 }
 
+// WorkOrderIDsWithWorkingTaskChat returns the tasks whose chat assistant
+// works on its turn. A pending wait means the turn ended and the assistant
+// waits for the user, so it does not count. It reads all tasks in one query.
+func WorkOrderIDsWithWorkingTaskChat(tx *gorm.DB, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	working := map[uuid.UUID]bool{}
+	if len(ids) == 0 {
+		return working, nil
+	}
+	var orderIDs []uuid.UUID
+	err := tx.Table("task_chats").
+		Where("work_order_id IN ? AND state = ? AND canvas_run_id IS NOT NULL AND wait_state <> ?", ids, TaskChatStateRunning, TaskChatWaitPending).
+		Pluck("work_order_id", &orderIDs).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range orderIDs {
+		working[id] = true
+	}
+	return working, nil
+}
+
 func FindTaskChat(tx *gorm.DB, id uuid.UUID) (*TaskChat, error) {
 	var chat TaskChat
 	err := tx.Where("id = ?", id).First(&chat).Error
