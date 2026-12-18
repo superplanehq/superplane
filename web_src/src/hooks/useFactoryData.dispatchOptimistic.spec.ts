@@ -368,49 +368,6 @@ describe("useDispatchWorkOrder optimistic cache patch", () => {
     },
   );
 
-  it("keeps the partial Done total when the live cache removes a reopened task", async () => {
-    const order = draftOrder();
-    const client = seedClient([order]);
-    const now = Date.now();
-    const confirmed: FactoriesWorkOrder = {
-      ...order,
-      state: "STATE_OPEN",
-      updatedAt: new Date(now - 2000).toISOString(),
-      lineDispatches: [{ id: "dispatched", line: { id: LINE.id } }],
-    };
-    const done = { ...confirmed, state: "STATE_CLOSED" as const, updatedAt: new Date(now - 1000).toISOString() };
-    const reopened = { ...confirmed, updatedAt: new Date(now).toISOString() };
-    const other = { id: "other", state: "STATE_CLOSED" as const };
-    factoriesDispatchWorkOrder.mockReturnValue(new Promise(() => {}));
-    factoriesListWorkOrders
-      .mockResolvedValueOnce({ data: { orders: [other], hasNextPage: true, totalCount: 4 } })
-      .mockResolvedValueOnce({ data: { orders: [done, other], hasNextPage: true, totalCount: 5 } });
-    const { result, rerender } = renderHook(
-      ({ enabled }) => ({
-        dispatch: useDispatchWorkOrder(ORGANIZATION_ID, FACTORY_ID),
-        done: useFactoryWorkOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_CLOSED"], 2, { enabled }),
-      }),
-      { initialProps: { enabled: false }, wrapper: createWrapper(client) },
-    );
-    act(() => result.current.dispatch.mutate({ orderId: order.id!, lineName: LINE.name }));
-    await waitFor(() => expect(factoriesDispatchWorkOrder).toHaveBeenCalledTimes(1));
-    act(() => applyWorkOrderToListCaches(client, ORGANIZATION_ID, FACTORY_ID, order.id!, confirmed));
-    rerender({ enabled: true });
-    await waitFor(() => expect(result.current.done.totalCount).toBe(4));
-    act(() => applyWorkOrderToListCaches(client, ORGANIZATION_ID, FACTORY_ID, order.id!, done));
-    await waitFor(() => expect(result.current.done.orders.map(({ id }) => id)).toEqual([order.id, other.id]));
-    await act(async () => {
-      await client.invalidateQueries({
-        queryKey: factoryQueryKeys.workOrdersPage(ORGANIZATION_ID, FACTORY_ID, ["STATE_CLOSED"]),
-      });
-    });
-    await waitFor(() => expect(result.current.done.totalCount).toBe(5));
-    act(() => applyWorkOrderToListCaches(client, ORGANIZATION_ID, FACTORY_ID, order.id!, reopened));
-    await waitFor(() => expect(result.current.done.orders).toEqual([other]));
-    expect(result.current.done.totalCount).toBe(4);
-    expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2);
-  });
-
   it("does not clear another pending dispatch when an archived dispatch fails", async () => {
     const orders = ["a", "b", "c"].map((id) => ({ ...draftOrder(), id }));
     const client = seedClient(orders);

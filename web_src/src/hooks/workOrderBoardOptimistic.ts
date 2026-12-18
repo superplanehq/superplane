@@ -6,7 +6,7 @@ import {
   workOrdersPageStatesFromKey,
 } from "@/pages/factories/lib/workOrderListPagination";
 import { skipToken, useQuery, type QueryClient } from "@tanstack/react-query";
-import { nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
+import { knownCountedMembership, nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
 import { isNewerTimestamp } from "./workOrderListSummary";
 
 type Move = { previous: FactoriesWorkOrderSummary; order: FactoriesWorkOrderSummary };
@@ -154,11 +154,12 @@ export function overlayBoardMoves(
   countBasis?: CountBasis,
 ) {
   let totalCount: number | null | undefined = countBasis?.totalCount;
-  const hasUnloadedRows = countBasis?.hasMore || (totalCount !== undefined && totalCount > rows.length);
-  if (countBasis?.countedUpdates && Object.values(countBasis.countedUpdates).includes(null)) totalCount = null;
+  const hasUnloadedRows = Boolean(countBasis?.hasMore || (totalCount ?? 0) > rows.length);
+  if (Object.values(countBasis?.countedUpdates ?? {}).includes(null)) totalCount = null;
   for (const move of moves ?? []) {
     const i = rows.findIndex(({ id }) => id === move.order.id);
-    const order = pendingBoardOrder(move, rows[i]);
+    const overlay = pendingBoardOrder(move, rows[i]);
+    const order = overlay ?? rows[i];
     if (!order) continue;
     const included = belongs(order);
     totalCount = overlayMoveCount(totalCount, move, countBasis, {
@@ -167,14 +168,22 @@ export function overlayBoardMoves(
       included,
       belongs,
     });
-    if (i < 0) {
-      if (included) rows = [order, ...rows];
-    } else {
-      rows = rows.slice();
-      rows.splice(i, 1, ...(included ? [order] : []));
-    }
+    rows = applyBoardOverlay(rows, i, overlay, included);
   }
   return { orders: rows, totalCount: typeof totalCount === "number" ? Math.max(0, totalCount) : totalCount };
+}
+
+function applyBoardOverlay(
+  rows: FactoriesWorkOrderSummary[],
+  index: number,
+  overlay: FactoriesWorkOrderSummary | undefined,
+  included: boolean,
+) {
+  if (index < 0) return overlay && included ? [overlay, ...rows] : rows;
+  if (included && !overlay) return rows;
+  const next = rows.slice();
+  next.splice(index, 1, ...(included && overlay ? [overlay] : []));
+  return next;
 }
 
 function overlayMoveCount(
@@ -199,6 +208,7 @@ function overlayMoveCount(
     initiallyIncluded: belongs(move.previous),
     loaded,
     hasUnloadedRows,
+    observed: !move.confirmed || belongs(move.confirmed) === included,
   });
   return counted === undefined ? null : total + Number(included) - Number(counted);
 }
@@ -211,16 +221,13 @@ export function countedBoardMembership(
     initiallyIncluded,
     loaded,
     hasUnloadedRows,
-  }: { included: boolean; initiallyIncluded: boolean; loaded: boolean; hasUnloadedRows: boolean },
+    observed = true,
+  }: { included: boolean; initiallyIncluded: boolean; loaded: boolean; hasUnloadedRows: boolean; observed?: boolean },
 ) {
-  const id = move.order.id;
-  const patched = id && basis.countedUpdates?.[id];
-  if (typeof patched === "boolean") return patched;
-  if (patched === null) return;
-  if (id && basis.countedRows?.includes(id)) return true;
-  if (basis.countedAllRows) return false;
+  const known = knownCountedMembership(basis, move.order.id);
+  if (known !== undefined) return known ?? undefined;
   if (!basis.version && (loaded || !hasUnloadedRows)) return loaded;
-  return countedMembershipFromOrdering(move, basis, included, initiallyIncluded);
+  return countedMembershipFromOrdering(move, basis, included, initiallyIncluded, observed);
 }
 
 function countedMembershipFromOrdering(
@@ -228,10 +235,12 @@ function countedMembershipFromOrdering(
   basis: CountBasis,
   included: boolean,
   initiallyIncluded: boolean,
+  observed: boolean,
 ) {
   const { queryHash, version, finishedVersion = version } = basis;
   if (move.countVersions.get(queryHash) === version || finishedVersion < move.startedAtVersion)
     return initiallyIncluded;
+  if (!observed) return;
   // Observation is an upper bound on a server change, never a lower bound.
   const membershipVersion = move.membershipVersions?.get(queryHash);
   if (membershipVersion !== undefined) return version > membershipVersion ? included : undefined;

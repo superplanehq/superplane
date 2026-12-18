@@ -3,13 +3,14 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { createElement, type ReactNode } from "react";
 
-import type { FactoriesWorkOrderSummary } from "@/api-client";
+import type { FactoriesWorkOrderState, FactoriesWorkOrderSummary } from "@/api-client";
 import { BOARD_BACKLOG_STATES } from "@/pages/factories/lib/workOrderListPagination";
 
 const { factoriesListWorkOrders } = vi.hoisted(() => ({ factoriesListWorkOrders: vi.fn() }));
 vi.mock("@/api-client", () => ({ factoriesListWorkOrders }));
 
 import { factoryQueryKeys, useFactoryWorkOrdersPage } from "./useFactoryData";
+import { recordOptimisticBoardMove } from "./workOrderBoardOptimistic";
 import {
   applyWorkOrderToListCaches,
   removeWorkOrderFromListCaches,
@@ -28,10 +29,12 @@ function deferredPage<T = ReturnType<typeof page>>() {
   return { promise, resolve };
 }
 
-function mountBoard() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const key = factoryQueryKeys.workOrdersPage("org", "factory", BOARD_BACKLOG_STATES);
-  const { result } = renderHook(() => useFactoryWorkOrdersPage("org", "factory", BOARD_BACKLOG_STATES, 2), {
+function mountBoard(
+  states: readonly FactoriesWorkOrderState[] = BOARD_BACKLOG_STATES,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
+  const key = factoryQueryKeys.workOrdersPage("org", "factory", states);
+  const { result } = renderHook(() => useFactoryWorkOrdersPage("org", "factory", states, 2), {
     wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
   });
   return { client, key, result, refresh: () => client.invalidateQueries({ queryKey: key }) };
@@ -154,6 +157,112 @@ describe("board pagination reconciliation", () => {
     await waitFor(() => expect(result.current.orders).toEqual([remaining]));
     expect(result.current.totalCount).toBe(1);
     expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2);
+  });
+
+  it("repairs an ambiguous source total without refreshing loaded pages, even after the move clears", async () => {
+    const task = { id: "task", state: "STATE_DRAFT" as const };
+    const dispatched = { ...task, state: "STATE_OPEN" as const, lineDispatches: [{ id: "dispatch" }] };
+    const keep = { ...task, id: "keep" };
+    const tail = { ...task, id: "tail" };
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [task, keep], hasNextPage: true, totalCount: 4 } })
+      .mockResolvedValueOnce({ data: { orders: [tail], hasNextPage: true, totalCount: 3 } })
+      .mockResolvedValueOnce({ data: { orders: [keep], hasNextPage: true, totalCount: 3 } });
+    const { client, result } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    const move = recordOptimisticBoardMove(client, "org", "factory", task.id, { previous: task, order: dispatched });
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    act(() => {
+      move.confirm(dispatched);
+      applyWorkOrderToListCaches(client, "org", "factory", task.id, dispatched);
+      removeWorkOrderFromListCaches(client, "org", "factory", task.id, {
+        order: dispatched,
+        unknownMembershipKeys: [],
+      });
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(3));
+    expect(result.current.orders).toEqual([keep, tail]);
+    expect(factoriesListWorkOrders.mock.calls.slice(2).map(([input]) => input.query.limit)).toEqual([1]);
+  });
+
+  it("does not count a task twice when an ordinary live update inserted it before dispatch", async () => {
+    const task = { id: "task", state: "STATE_DRAFT" as const };
+    factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [], hasNextPage: false, totalCount: 0 } });
+    const { client, result } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(0));
+    act(() => applyWorkOrderToListCaches(client, "org", "factory", task.id, task));
+    await waitFor(() => expect(result.current.totalCount).toBe(1));
+    act(() => {
+      recordOptimisticBoardMove(client, "org", "factory", task.id, {
+        previous: task,
+        order: { ...task, lineDispatches: [{ line: { id: "line" } }] },
+      });
+    });
+    await waitFor(() => expect(result.current.orders[0]?.lineDispatches).toHaveLength(1));
+    expect(result.current.totalCount).toBe(1);
+  });
+
+  it("keeps the partial Done total when the live cache removes a reopened task", async () => {
+    const task = { id: "task", state: "STATE_DRAFT" as const };
+    const confirmed = { ...task, state: "STATE_OPEN" as const, updatedAt: "2026-01-01T00:00:00Z" };
+    const done = { ...confirmed, state: "STATE_CLOSED" as const, updatedAt: "2026-01-02T00:00:00Z" };
+    const reopened = { ...confirmed, updatedAt: "2026-01-03T00:00:00Z" };
+    const other = { ...done, id: "other" };
+    factoriesListWorkOrders
+      .mockResolvedValueOnce({ data: { orders: [other], hasNextPage: true, totalCount: 4 } })
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ data: { orders: [done, other], hasNextPage: true, totalCount: 5 } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    recordOptimisticBoardMove(client, "org", "factory", task.id, { previous: task, order: confirmed }).confirm(
+      confirmed,
+    );
+    const { result, refresh } = mountBoard(["STATE_CLOSED"], client);
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    act(() => applyWorkOrderToListCaches(client, "org", "factory", task.id, done));
+    await waitFor(() => expect(factoriesListWorkOrders.mock.calls[1]?.[0].query.limit).toBe(1));
+    await act(async () => {
+      await refresh();
+    });
+    await waitFor(() => expect(result.current.totalCount).toBe(5));
+    act(() => applyWorkOrderToListCaches(client, "org", "factory", task.id, reopened));
+    await waitFor(() => expect(result.current.orders).toEqual([other]));
+    expect(result.current.totalCount).toBe(4);
+    expect(factoriesListWorkOrders.mock.calls.map(([input]) => input.query.limit)).toEqual([2, 1, 2]);
+  });
+
+  it("subtracts a replayed departure from the raw count even after the dispatch overlay clears", async () => {
+    const task = { id: "task", state: "STATE_DRAFT" as const, updatedAt: "2026-01-01T00:00:00Z" };
+    const other = { ...task, id: "other" };
+    const first = { data: { orders: [task, other], hasNextPage: true, totalCount: 4 } };
+    const refreshing = deferredPage<typeof first>();
+    const recounting = deferredPage<typeof first>();
+    factoriesListWorkOrders
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(refreshing.promise)
+      .mockReturnValueOnce(recounting.promise)
+      .mockImplementation(() => new Promise(() => {}));
+    const { client, result, refresh } = mountBoard();
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    const latest = { ...task, state: "STATE_OPEN" as const, updatedAt: "2026-01-02T00:00:00Z" };
+    const move = recordOptimisticBoardMove(client, "org", "factory", task.id, { previous: task, order: latest });
+    act(() => {
+      void refresh();
+      const unrelated = { ...task, id: "unloaded" };
+      client.setQueryData(factoryQueryKeys.workOrderDetail("org", "factory", unrelated.id), unrelated);
+      applyWorkOrderToListCaches(client, "org", "factory", unrelated.id, { ...unrelated, state: "STATE_OPEN" });
+      refreshing.resolve(first);
+    });
+    await waitFor(() => expect(factoriesListWorkOrders.mock.calls[2]?.[0].query.limit).toBe(1));
+    await act(async () => {
+      move.confirm(latest);
+      applyWorkOrderToListCaches(client, "org", "factory", task.id, latest);
+      move.clear();
+      recounting.resolve({ data: { ...first.data, orders: [task], totalCount: 3 } });
+    });
+    await waitFor(() => expect(result.current.orders).toEqual([other]));
+    await waitFor(() => expect(result.current.totalCount).toBe(2));
   });
 
   it("keeps the latest server total when a terminal cursor page overlaps earlier rows", async () => {

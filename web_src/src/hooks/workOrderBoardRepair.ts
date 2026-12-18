@@ -1,12 +1,17 @@
 import type { FactoriesWorkOrderSummary } from "@/api-client";
 import type { InfiniteData, Query } from "@tanstack/react-query";
 import {
+  describedOrderBelongsOnPage,
+  flattenWorkOrdersPages,
   getWorkOrdersNextPageParam,
   needsBoardStart,
   withBoardTotal,
+  workOrdersPageQueryFromKey,
+  workOrdersPageStatesFromKey,
   type WorkOrdersPage,
   type WorkOrdersPageCursor,
 } from "@/pages/factories/lib/workOrderListPagination";
+import { isNewerTimestamp } from "./workOrderListSummary";
 
 export type BoardPages = InfiniteData<WorkOrdersPage, WorkOrdersPageCursor | undefined> & {
   countVersion?: number;
@@ -22,6 +27,7 @@ export type FetchBoardPage = (
 ) => Promise<WorkOrdersPage>;
 export type BoardFetchState = {
   signal: AbortSignal;
+  fetchPage: FetchBoardPage;
   archives: Map<string, boolean>;
   archiveChecks: boolean[];
   updates: Map<string, FactoriesWorkOrderSummary>;
@@ -61,6 +67,34 @@ export function boardCountBasis(data: BoardPages | undefined, queryHash: string)
   };
 }
 
+export function knownCountedMembership(
+  {
+    countedUpdates,
+    countedRows,
+    countedAllRows,
+  }: Pick<BoardPages, "countedUpdates" | "countedRows" | "countedAllRows">,
+  id?: string,
+) {
+  if (id && countedUpdates && Object.prototype.hasOwnProperty.call(countedUpdates, id)) return countedUpdates[id];
+  if (id && countedRows?.includes(id)) return true;
+  if (countedAllRows) return false;
+}
+
+export function markCountedMembership(data: BoardPages, id: string, included: boolean | null): BoardPages {
+  return { ...data, countedUpdates: { ...data.countedUpdates, [id]: included } };
+}
+
+export function applyCountedMembership(
+  data: BoardPages,
+  id: string,
+  total: number,
+  counted: boolean | undefined,
+  included: boolean,
+) {
+  const adjusted = Math.max(0, total + Number(included) - Number(counted ?? included));
+  return markCountedMembership(withBoardTotal(data, adjusted), id, counted === undefined ? null : included);
+}
+
 export function withFreshBoardCount(data: BoardPages, page: WorkOrdersPage, countedAllRows = false): BoardPages {
   if (page.totalCount === undefined) return data;
   return {
@@ -70,6 +104,35 @@ export function withFreshBoardCount(data: BoardPages, page: WorkOrdersPage, coun
     countedRows: page.orders.flatMap(({ id }) => (id ? [id] : [])),
     countedAllRows,
     countedUpdates: undefined,
+  };
+}
+
+export function reconciledBoardTotal(query: Query, data: BoardPages, repair: BoardRepair, pending: BoardFetchState) {
+  const countPage = [repair.countPage, repair.data.pages.at(-1), repair.data.pages[0]].find(
+    (page) => page?.totalCount !== undefined,
+  );
+  if (countPage?.totalCount === undefined) return data;
+  if (isCompleteBoardFetch(repair.data)) {
+    const orders = flattenWorkOrdersPages(data.pages);
+    return withFreshBoardCount(data, { ...countPage, orders, totalCount: orders.length }, true);
+  }
+
+  const counted = withFreshBoardCount(data, countPage, countPage.totalCount === countPage.orders.length);
+  const states = workOrdersPageStatesFromKey(query.queryKey);
+  const filters = workOrdersPageQueryFromKey(query.queryKey);
+  const rows = new Set(flattenWorkOrdersPages(data.pages).map(({ id }) => id));
+  const removed = new Set<string>();
+  // A row in the same snapshot as the total was counted, even if replay removes it.
+  for (const { id, updatedAt } of countPage.orders) {
+    const update = id && pending.updates.get(id);
+    if (!id || !update || rows.has(id) || !isNewerTimestamp(update.updatedAt, updatedAt)) continue;
+    if (describedOrderBelongsOnPage(update, states, filters)) continue;
+    removed.add(id);
+  }
+  if (removed.size === 0) return counted;
+  return {
+    ...withBoardTotal(counted, Math.max(0, countPage.totalCount - removed.size)),
+    countedUpdates: Object.fromEntries(Array.from(removed, (id) => [id, false])),
   };
 }
 
@@ -88,7 +151,6 @@ export function refreshAfterBoardRepair(
   repair: BoardRepair,
   pending: BoardFetchState,
   replayed: BoardPages,
-  fetchPage: FetchBoardPage,
 ) {
   const staleCount =
     !isCompleteBoardFetch(repair.data) &&
@@ -110,18 +172,20 @@ export function refreshAfterBoardRepair(
       if (recoverCursor && needsBoardStart(data)) {
         await query.fetch(undefined, { meta: boardCursorRecovery });
       } else if (staleCount) {
-        await updateBoardCount(query, completedFetch, pending, fetchPage);
+        await updateBoardCount(query, completedFetch, pending);
       }
     })
     .catch(() => undefined);
 }
 
-async function updateBoardCount(
-  query: Query,
-  completedFetch: Promise<unknown>,
-  pending: BoardFetchState,
-  fetchPage: FetchBoardPage,
-) {
+export function scheduleBoardCountRepair(query: Query, pending?: BoardFetchState) {
+  const completed = query.promise;
+  if (!pending || !completed || query.state.fetchStatus !== "idle") return;
+  void completed.then(() => updateBoardCount(query, completed, pending)).catch(() => undefined);
+}
+
+async function updateBoardCount(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
+  if (pending.checkingCount || !canRepairBoardCount(query, completedFetch, pending)) return;
   pending.checkingCount = true;
   try {
     let attempts = 0;
@@ -130,12 +194,14 @@ async function updateBoardCount(
         return;
       }
       const revision = pending.membershipRevision;
-      const page = await fetchPage(undefined, pending.signal, 1);
+      const page = await pending.fetchPage(undefined, pending.signal, 1);
       if (!canRepairBoardCount(query, completedFetch, pending)) return;
       // Coalesce writes during the request into one new count-only request.
       if (revision !== pending.membershipRevision) continue;
       const data = query.state.data as BoardPages | undefined;
-      if (data && page.totalCount !== undefined) query.setData(withFreshBoardCount(data, page), { manual: true });
+      if (data && page.totalCount !== undefined) {
+        query.setData(withFreshBoardCount(data, page, !page.hasNextPage), { manual: true });
+      }
       return;
     }
   } finally {

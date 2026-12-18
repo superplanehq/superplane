@@ -48,6 +48,7 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 	var orders []models.FactoryWorkOrder
 	var hasNextPage bool
 	var totalCount int64
+	var dispatches map[uuid.UUID][]models.FactoryWorkOrderLineDispatchRecord
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var err error
 		orders, err = factory.ListWorkOrders(tx, filters)
@@ -60,16 +61,20 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 		}
 		if req.GetBeforeId() == "" && !hasNextPage {
 			totalCount = int64(len(orders))
-			return nil
+		} else {
+			totalCount, err = factory.CountWorkOrders(tx, filters)
+			if err != nil {
+				return err
+			}
 		}
-		totalCount, err = factory.CountWorkOrders(tx, filters)
+		dispatches, err = models.ListWorkOrderLineDispatchesByWorkOrderIDs(tx, workOrderIDs(orders))
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list work orders")
 	}
 
-	serialized, err := loadAndSerializeWorkOrders(ctx, factory, orders)
+	serialized, err := loadAndSerializeWorkOrders(ctx, factory, orders, dispatches)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list work orders")
 	}
