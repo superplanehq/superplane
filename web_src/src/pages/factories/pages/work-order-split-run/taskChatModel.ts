@@ -32,7 +32,11 @@ export type TaskChatQuestionCard = {
 
 export type TaskChatTranscriptItem =
   | { kind: "message"; message: FactoriesTaskChatMessage }
-  | { kind: "run-event"; message: FactoriesTaskChatMessage; active: boolean };
+  /**
+   * One entry per run. `message` is the run's latest event, so the entry
+   * updates in place. `start` is its first event, which names the starter.
+   */
+  | { kind: "run-event"; message: FactoriesTaskChatMessage; start: FactoriesTaskChatMessage; active: boolean };
 
 const finishedRunStates = new Set(["finished", "failed", "cancelled"]);
 
@@ -146,18 +150,21 @@ export function groupTaskChatMessages(messages: FactoriesTaskChatMessage[]): Tas
   const items: TaskChatTranscriptItem[] = [];
   const answeredPairs = answeredQuestionTexts(messages);
   messages = replyBeforeQuestion(messages);
-  const lastEventByRun = new Map<string, string>();
+  const lastEventByRun = new Map<string, FactoriesTaskChatMessage>();
   for (const message of messages) {
     const runID = runEventID(message);
-    if (runID && message.id) lastEventByRun.set(runID, message.id);
+    if (runID) lastEventByRun.set(runID, message);
   }
+  const shownRuns = new Set<string>();
   for (const message of messages) {
     if (isAssistantRunEvent(message)) continue;
     if (mirrorsAnsweredQuestion(message, answeredPairs)) continue;
     if (message.kind === "run_event") {
       const runID = runEventID(message);
-      const latest = !runID || lastEventByRun.get(runID) === message.id;
-      items.push({ kind: "run-event", message, active: latest && !isFinishedRunEvent(message) });
+      if (runID && shownRuns.has(runID)) continue;
+      if (runID) shownRuns.add(runID);
+      const latest = (runID && lastEventByRun.get(runID)) || message;
+      items.push({ kind: "run-event", message: latest, start: message, active: !isFinishedRunEvent(latest) });
       continue;
     }
     items.push({ kind: "message", message });

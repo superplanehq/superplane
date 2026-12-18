@@ -28,7 +28,7 @@ describe("groupTaskChatMessages", () => {
     ]);
   });
 
-  it("keeps the start and the finish of one run, and only the latest event is active", () => {
+  it("shows one entry per run at its start, with the latest state", () => {
     const items = groupTaskChatMessages([
       { id: "s", kind: "run_event", text: "started", dataJson: JSON.stringify({ state: "started", run_id: "run-a" }) },
       { id: "u", kind: "user", text: "What happened?" },
@@ -39,8 +39,8 @@ describe("groupTaskChatMessages", () => {
         dataJson: JSON.stringify({ state: "finished", result: "failed", run_id: "run-a" }),
       },
     ]);
-    expect(items.map((item) => item.message.id)).toEqual(["s", "u", "f"]);
-    expect(items[0]?.kind === "run-event" ? items[0].active : true).toBe(false);
+    expect(items.map((item) => item.message.id)).toEqual(["f", "u"]);
+    expect(items[0]?.kind === "run-event" ? [items[0].start.id, items[0].active] : null).toEqual(["s", false]);
   });
 
   it("shows the reply that explains a question before the question", () => {

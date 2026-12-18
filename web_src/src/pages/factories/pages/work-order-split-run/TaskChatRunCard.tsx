@@ -9,30 +9,42 @@ import { taskChatRunCard, type TaskChatRunCard, type TaskChatRunStarter } from "
 type RunHref = (runId: string, canvasId: string) => string | null;
 
 /** One run event as a compact line in the timeline: what happened, who started it, and when. */
+/**
+ * One run as a compact line in the timeline: its latest state, who started
+ * it, and when. A failed run shows why. The entry updates in place as the
+ * run moves on.
+ */
 export function TaskChatRunEvent({
   message,
+  start = message,
   active,
   runHref,
 }: {
   message: FactoriesTaskChatMessage;
+  start?: FactoriesTaskChatMessage;
   active: boolean;
   runHref?: RunHref;
 }) {
   const card = taskChatRunCard(message);
   if (!card) return null;
+  const startCard = taskChatRunCard(start) ?? card;
   const href = card.runId && card.canvasId && runHref ? runHref(card.runId, card.canvasId) : null;
-  const hasDetails =
-    active || Boolean(card.failureReason) || card.checks.length > 0 || card.artifacts.length > 0 || Boolean(href);
-  const meta = [runStarterLabel(card), taskChatShortTime(message.createdAt)].filter(Boolean).join(" · ");
+  const hasDetails = card.checks.length > 0 || card.artifacts.length > 0 || Boolean(href);
+  const meta = [starterLabel(startCard.startedBy), taskChatShortTime(start.createdAt)].filter(Boolean).join(" · ");
   const line = (
     <span className="flex min-w-0 items-start gap-2">
       <RunEventIcon card={card} active={active} />
       <span className="min-w-0 flex-1">
         <span className="font-medium text-foreground">{runEventTitle(message, card)}</span>
         {meta ? (
-          <span className="text-muted-foreground" title={taskChatFullTime(message.createdAt)}>
+          <span className="text-muted-foreground" title={taskChatFullTime(start.createdAt)}>
             {" "}
             · {meta}
+          </span>
+        ) : null}
+        {card.failed && card.failureReason ? (
+          <span className="mt-0.5 block text-red-700 dark:text-red-400" data-testid="task-chat-run-failure">
+            {card.failureReason}
           </span>
         ) : null}
       </span>
@@ -53,9 +65,9 @@ export function TaskChatRunEvent({
       <span className="h-px w-3 shrink-0 bg-border" aria-hidden />
       <div className="min-w-0 flex-1 rounded-md bg-muted/60 px-2.5 py-1.5">
         {hasDetails ? (
-          <details className="group" open={active}>
+          <details className="group">
             <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">{line}</summary>
-            <RunDetails card={card} active={active} href={href} />
+            <RunDetails card={card} href={href} />
           </details>
         ) : (
           line
@@ -75,21 +87,9 @@ function RunEventIcon({ card, active }: { card: TaskChatRunCard; active: boolean
   return <Play className={cn(base, "text-muted-foreground")} aria-hidden />;
 }
 
-function RunDetails({ card, active, href }: { card: TaskChatRunCard; active: boolean; href: string | null }) {
-  const activity = card.activity.length > 0 ? card.activity : ["The run is in progress."];
+function RunDetails({ card, href }: { card: TaskChatRunCard; href: string | null }) {
   return (
     <div className="mt-2 space-y-2 border-t pt-2 pl-5.5 text-foreground">
-      {active ? (
-        <div>
-          <p className="text-muted-foreground">Live activity</p>
-          <ul className="mt-1 space-y-1">
-            {activity.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {card.failureReason ? <p>Log: {card.failureReason}</p> : null}
       {card.checks.length > 0 ? (
         <ul aria-label="Checks">
           {card.checks.map((check) => (
@@ -135,12 +135,6 @@ function runEventTitle(message: FactoriesTaskChatMessage, card: TaskChatRunCard)
     default:
       return `${name} started${where}`;
   }
-}
-
-/** Says who started the run. Only start events name the starter. */
-function runStarterLabel(card: TaskChatRunCard): string {
-  if (card.state !== "started" && card.state !== "running") return "";
-  return starterLabel(card.startedBy);
 }
 
 function starterLabel(starter: TaskChatRunStarter): string {

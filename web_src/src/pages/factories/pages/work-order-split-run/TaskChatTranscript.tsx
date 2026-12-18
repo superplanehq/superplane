@@ -228,7 +228,7 @@ function TranscriptItem({
   runHref?: (runId: string, canvasId: string) => string | null;
 }) {
   if (item.kind === "run-event") {
-    return <TaskChatRunEvent message={item.message} active={item.active} runHref={runHref} />;
+    return <TaskChatRunEvent message={item.message} start={item.start} active={item.active} runHref={runHref} />;
   }
   return (
     <MessageRow

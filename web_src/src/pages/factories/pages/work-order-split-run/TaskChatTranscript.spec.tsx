@@ -190,7 +190,7 @@ describe("TaskChatTranscript", () => {
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
   });
 
-  it("expands a finished run to the log, checks, artifact version, and run link", async () => {
+  it("shows why a run failed and expands to checks, artifact version, and run link", async () => {
     const user = userEvent.setup();
     render(
       <TaskChatTranscript
@@ -216,38 +216,44 @@ describe("TaskChatTranscript", () => {
       />,
     );
 
-    expect(screen.queryByText("Log: The build did not pass.")).not.toBeVisible();
+    expect(screen.getByTestId("task-chat-run-failure")).toHaveTextContent("The build did not pass.");
+    expect(screen.queryByText("Build (error)")).not.toBeVisible();
     await user.click(screen.getByText("Implement failed"));
-    expect(screen.getByText("Log: The build did not pass.")).toBeTruthy();
     expect(screen.getByText("Build (error)")).toBeTruthy();
     expect(screen.getByText("plan version 2")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open the run" }).getAttribute("href")).toBe("/runs/canvas-1/run-1");
   });
 
-  it("shows live activity while a run is active", () => {
+  it("shows a run once, with its latest state and the starter from its start", () => {
+    const event = (id: string, state: string, createdAt: string, data: Record<string, unknown> = {}) => ({
+      id,
+      kind: "run_event",
+      text: `Implement ${state}`,
+      createdAt,
+      dataJson: JSON.stringify({ state, run_id: "run-1", automation_name: "Implement", ...data }),
+    });
     render(
       <TaskChatTranscript
         chat={chat([
-          {
-            id: "r1",
-            kind: "run_event",
-            text: "Implement started",
-            dataJson: JSON.stringify({
-              state: "started",
-              run_id: "run-1",
-              automation_name: "Implement",
-              activity: ["Implement is in progress."],
-            }),
-          },
+          event("r1", "started", "2026-01-02T16:07:00Z", { started_by: "user", started_by_name: "Ana" }),
+          { id: "u1", kind: "user", text: "How is it going?" },
+          event("r2", "failed", "2026-01-02T16:20:00Z", {
+            result: "failed",
+            duration_seconds: 780,
+            failure_reason: "The runner disconnected.",
+          }),
         ])}
         canUpdate
         {...handlers}
       />,
     );
 
-    expect(screen.getByText("Implement started")).toBeTruthy();
-    expect(screen.getByText("Live activity")).toBeTruthy();
-    expect(screen.getByText("Implement is in progress.")).toBeTruthy();
+    const lines = screen.getAllByTestId("task-chat-run-event");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveTextContent("Implement failed after 13m 0s");
+    expect(lines[0]).toHaveTextContent("by Ana");
+    expect(lines[0]).toHaveTextContent("The runner disconnected.");
+    expect(screen.queryByText("The run is in progress.")).toBeNull();
   });
 
   it("names who started a run and when", () => {
