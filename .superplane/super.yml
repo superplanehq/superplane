@@ -102,6 +102,9 @@ stages:
       - id: deploy-to-preview
         name: Deploy to Preview
         uses: automations/deploy-to-preview.yaml
+      - id: fix-ocr-findings
+        name: Fix OCR findings
+        uses: automations/fix-ocr-findings.yaml
       - id: fix-pull-request-checks
         name: Fix pull request checks
         uses: '@superplane/pr-checks'
