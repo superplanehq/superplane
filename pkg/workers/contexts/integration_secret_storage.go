@@ -82,6 +82,14 @@ func (s *IntegrationSecretStorage) Get(name string) (string, error) {
 	return string(decryptedValue), nil
 }
 
+func (s *IntegrationSecretStorage) Exists(name string) (bool, error) {
+	if err := s.loadSecrets(); err != nil {
+		return false, err
+	}
+	_, err := s.findSecret(name)
+	return err == nil, nil
+}
+
 func (s *IntegrationSecretStorage) Delete(name string) error {
 	err := s.loadSecrets()
 	if err != nil {
@@ -114,13 +122,11 @@ func (s *IntegrationSecretStorage) Create(def core.IntegrationSecretDefinition) 
 		return fmt.Errorf("secret name is required")
 	}
 
-	err := s.loadSecrets()
+	exists, err := s.Exists(def.Name)
 	if err != nil {
 		return err
 	}
-
-	_, err = s.Get(def.Name)
-	if err == nil {
+	if exists {
 		return fmt.Errorf("secret %s already exists", def.Name)
 	}
 

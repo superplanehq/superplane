@@ -238,23 +238,31 @@ func onboardingSubscriptionOwner(ctx context.Context, tx *gorm.DB, factory *mode
 		}
 		return callerID.String(), nil
 	}
-	connection, err := models.FindCodexConnection(tx, factory.OrganizationID, callerID)
-	if errors.Is(err, models.ErrCodexConnectionNotFound) {
-		return "", errCodexConnectionRequired
-	}
-	if err != nil {
+	if err := requireOnboardingCodexConnection(tx, factory.OrganizationID, callerID); err != nil {
 		return "", err
-	}
-	if len(connection.AvailableSubscriptionModels()) == 0 {
-		return "", errCodexConnectionRequired
-	}
-	if err := connection.AttachLoginLease(tx); err != nil {
-		return "", err
-	}
-	if connection.Reserved() {
-		return "", &models.CodexConnectionBusyError{}
 	}
 	return callerID.String(), nil
+}
+
+func requireOnboardingCodexConnection(tx *gorm.DB, organizationID, callerID uuid.UUID) error {
+	connection, err := models.FindCodexConnection(tx, organizationID, callerID)
+	if errors.Is(err, models.ErrCodexConnectionNotFound) {
+		return errCodexConnectionRequired
+	}
+	if err != nil {
+		return err
+	}
+	if len(connection.AvailableSubscriptionModels()) == 0 {
+		return errCodexConnectionRequired
+	}
+	lease, err := models.FindCodexLoginLease(tx, connection.ID)
+	if err != nil {
+		return err
+	}
+	if lease != nil {
+		return &models.CodexConnectionBusyError{}
+	}
+	return nil
 }
 
 func ensureOnboardingDiscussionHandler(
