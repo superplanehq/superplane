@@ -3,12 +3,14 @@ package workers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/renderedtext/go-tackle"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
@@ -36,10 +38,12 @@ const (
 )
 
 type RunFinalizer struct {
-	logger      *log.Entry
-	registry    *registry.Registry
-	encryptor   crypto.Encryptor
-	rabbitMQURL string
+	logger         *log.Entry
+	registry       *registry.Registry
+	encryptor      crypto.Encryptor
+	authService    authorization.Authorization
+	webhookBaseURL string
+	rabbitMQURL    string
 }
 
 func NewRunFinalizer(rabbitMQURL string, registry *registry.Registry) *RunFinalizer {
@@ -55,10 +59,27 @@ func (w *RunFinalizer) WithEncryptor(encryptor crypto.Encryptor) *RunFinalizer {
 	return w
 }
 
+// WithAuthService lets the finalizer check the permission of the user who
+// confirmed a queued task chat card. The check still runs. It does not use
+// the gRPC request context.
+func (w *RunFinalizer) WithAuthService(authService authorization.Authorization) *RunFinalizer {
+	w.authService = authService
+	return w
+}
+
+// WithWebhookBaseURL lets the finalizer create the assistant canvas with
+// the same webhook address the node executor uses.
+func (w *RunFinalizer) WithWebhookBaseURL(webhookBaseURL string) *RunFinalizer {
+	w.webhookBaseURL = webhookBaseURL
+	return w
+}
+
 func (w *RunFinalizer) factoryIntakeDeps() factoryactions.IntakeDependencies {
 	return factoryactions.IntakeDependencies{
-		Registry:  w.registry,
-		Encryptor: w.encryptor,
+		Registry:       w.registry,
+		Encryptor:      w.encryptor,
+		AuthService:    w.authService,
+		WebhookBaseURL: w.webhookBaseURL,
 	}
 }
 
@@ -99,8 +120,29 @@ func (w *RunFinalizer) Start(ctx context.Context) {
 				w.sweepCancellingRuns()
 			}()
 			wg.Wait()
+			w.sweepTaskChatFollowUps()
 
 			telemetry.RecordRunFinalizerTickDuration(context.Background(), time.Since(tickStart))
+		}
+	}
+}
+
+func (w *RunFinalizer) sweepTaskChatFollowUps() {
+	db := database.Conn()
+	if err := models.FinishTaskChatCardsForFinishedRuns(db); err != nil {
+		w.logger.WithError(err).Warn("failed to finish task chat cards")
+	}
+	if err := factoryactions.RetryIdleTaskChatWakes(context.Background(), w.factoryIntakeDeps(), db); err != nil {
+		w.logger.WithError(err).Warn("failed to wake idle task chats")
+	}
+	runs, err := models.FinishedRunsWithQueuedTaskChatCards(db, startedRunsSweepLimit)
+	if err != nil {
+		w.logger.WithError(err).Warn("failed to list queued task chat cards")
+		return
+	}
+	for _, runID := range runs {
+		if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), db, runID); resumeErr != nil {
+			w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
 		}
 	}
 }
@@ -370,6 +412,8 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	}
 
 	var finalized bool
+	var chatFactoryID, chatOrderID uuid.UUID
+	var assistantFinished bool
 	var skippedAsFinished bool
 	var nextFactoryLineRuns []factoryLinePendingRun
 	var factoryOrderUpdates []factoryWorkOrderUpdate
@@ -403,6 +447,15 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 			factoryOrderUpdates = append(factoryOrderUpdates, *activityUpdate)
 		}
 		mergeabilityRefresh = activityMergeability
+		if _, err := models.FindTaskChatByRun(tx, runID); err == nil {
+			assistantFinished = true
+		} else if !errors.Is(err, models.ErrTaskChatNotFound) {
+			return err
+		}
+		chatFactoryID, chatOrderID, err = models.RecordFinishedTaskChatRun(tx, runID)
+		if err != nil {
+			return fmt.Errorf("record task chat run event: %w", err)
+		}
 		return nil
 	})
 
@@ -425,6 +478,23 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	}
 
 	logger.Info("Run finalized")
+	if chatFactoryID != uuid.Nil && chatOrderID != uuid.Nil {
+		reason := "task_chat"
+		if assistantFinished {
+			reason = "task_chat_assistant"
+		}
+		if err := messages.PublishFactoryWorkOrderUpdated(chatFactoryID.String(), chatOrderID.String(), reason); err != nil {
+			w.logger.WithError(err).Warnf("failed to publish task chat update for order %s", chatOrderID)
+		}
+	}
+	if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); resumeErr != nil {
+		w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
+	}
+	if events, factoryModel, order, wakeErr := factoryactions.WakeTaskChatForFinishedRun(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); wakeErr != nil {
+		w.logger.WithError(wakeErr).Warnf("failed to wake the task assistant for run %s", runID)
+	} else {
+		factoryactions.PublishTaskChatEffects(factoryModel, order, &factoryactions.TaskChatEffects{Events: events})
+	}
 
 	if err := messages.NewCanvasRunMessage(workflowID.String(), runID.String()).Publish(); err != nil {
 		w.logger.WithError(err).Warnf("Failed to publish run state message for run %s", runID)
