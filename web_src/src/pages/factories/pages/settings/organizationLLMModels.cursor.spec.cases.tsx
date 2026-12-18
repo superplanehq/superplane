@@ -111,6 +111,26 @@ export function cursorSourceCases(
     expect(await screen.findByText("This owner is no longer a member. Select a different owner.")).toBeVisible();
   });
 
+  it("reuses a recent roster and checks membership when the owner status is refreshed", async () => {
+    enableCursor();
+    const client = new QueryClient();
+    client.setQueryData(organizationKeys.users("org-1"), {
+      users: [{ metadata: { id: "other" }, spec: { displayName: "Other member" } }],
+    });
+    vi.mocked(usersListUsers).mockResolvedValue({ data: { users: [] } } as never);
+    renderPage("AGENT_HARNESS_CURSOR", true, client, {
+      subscriptionProvider: "cursor",
+      codexDefaultOwnerId: "other",
+    });
+
+    expect(await screen.findByText("Other member")).toBeVisible();
+    expect(usersListUsers).not.toHaveBeenCalled();
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Refresh owner status" }));
+    expect(await screen.findByText("This owner is no longer a member. Select a different owner.")).toBeVisible();
+    expect(usersListUsers).toHaveBeenCalledTimes(1);
+  });
+
   it("warns when the connected default owner has no usable models", async () => {
     enableCursor();
     vi.mocked(factoriesListFactoryCursorUsage).mockResolvedValueOnce({
@@ -194,8 +214,8 @@ export function cursorSourceCases(
       subscriptionProvider: "cursor",
       codexDefaultOwnerId: "new-owner",
     });
-    await waitFor(() => expect(usersListUsers).toHaveBeenCalled());
-    expect(screen.getByText("This owner does not have a ready Grok Build connection.")).toBeVisible();
+    expect(await screen.findByText("This owner does not have a ready Grok Build connection.")).toBeVisible();
+    await waitFor(() => expect(usersListUsers).toHaveBeenCalledTimes(1));
     expect(screen.queryByText(/This owner is no longer a member/)).not.toBeInTheDocument();
     releaseRoster();
     expect(await screen.findByText("New owner")).toBeVisible();

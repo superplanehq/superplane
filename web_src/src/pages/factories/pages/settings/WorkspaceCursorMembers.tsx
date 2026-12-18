@@ -26,21 +26,18 @@ function defaultOwnerStatus(
 
 function useCursorOwnerRoster(organizationId: string, missingOwnerId: string | undefined) {
   const { canAct } = usePermissions();
-  const canReadMembers = canAct("members", "read");
-  const roster = organizationUsersOptions(organizationId);
+  const enabled = Boolean(organizationId && missingOwnerId && canAct("members", "read"));
   const users = useQuery({
-    ...roster,
-    // Enter a fresh query when this owner first goes missing from usage.
-    queryKey: [...roster.queryKey, "cursor-default-owner", missingOwnerId ?? ""],
-    enabled: canReadMembers && Boolean(missingOwnerId),
-    staleTime: 30_000,
-    gcTime: 0,
-    refetchOnWindowFocus: true,
-    refetchOnReconnect: true,
+    ...organizationUsersOptions(organizationId, false, enabled),
+    // Confirm an absent owner before reporting that they have left.
+    staleTime: ({ state }) =>
+      state.data?.users?.some((member) => member.metadata?.id === missingOwnerId) ? 30_000 : 0,
   });
   return {
-    owner: users.data?.users?.find((member) => member.metadata?.id === missingOwnerId),
-    rosterLoaded: canReadMembers && users.isFetchedAfterMount && users.isSuccess,
+    owner: enabled ? users.data?.users?.find((member) => member.metadata?.id === missingOwnerId) : undefined,
+    rosterLoaded: enabled && users.isSuccess && users.fetchStatus === "idle",
+    refreshing: enabled && users.isFetching,
+    refresh: () => (enabled ? users.refetch({ cancelRefetch: false }) : undefined),
   };
 }
 
@@ -62,22 +59,19 @@ function useCursorDefaultOwner(
   const ownerEligibility = eligibility.isSuccess
     ? eligibility.data.members?.find((member) => member.userId === defaultOwnerId)
     : undefined;
-  const { owner, rosterLoaded } = useCursorOwnerRoster(
-    organizationId,
-    query.isSuccess && !ownerUsage ? defaultOwnerId : undefined,
-  );
+  const roster = useCursorOwnerRoster(organizationId, query.isSuccess && !ownerUsage ? defaultOwnerId : undefined);
   const refreshing = query.isFetching || eligibility.isFetching;
   return {
-    ownerName: cursorDefaultOwnerName(owner, ownerUsage),
-    refreshing,
-    refresh: () => Promise.all([query.refetch(), eligibility.refetch()]),
+    ownerName: cursorDefaultOwnerName(roster.owner, ownerUsage),
+    refreshing: refreshing || roster.refreshing,
+    refresh: () => Promise.all([query.refetch(), eligibility.refetch(), roster.refresh()]),
     ownerStatus:
       query.isSuccess && !refreshing
         ? defaultOwnerStatus(
             defaultOwnerId,
             Boolean(ownerUsage),
-            rosterLoaded,
-            Boolean(owner),
+            roster.rosterLoaded,
+            Boolean(roster.owner),
             ownerEligibility?.eligible,
           )
         : undefined,
