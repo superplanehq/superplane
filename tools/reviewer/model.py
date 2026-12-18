@@ -17,11 +17,11 @@ NUMBER = {"type": "integer"}
 PRIORITY = {**TEXT, "enum": PRIORITIES}
 CANDIDATE = {
     "root": TEXT, "priority": PRIORITY, "title": TEXT, "file": TEXT,
-    "start_line": NUMBER, "end_line": NUMBER, "description": TEXT, "suggestion": TEXT,
+    "start_line": NUMBER, "end_line": NUMBER, "description": TEXT,
     "symbols": {"type": "array", "items": TEXT},
 }
 VERDICT = {
-    "index": NUMBER, "priority": PRIORITY, "prior": TEXT, "quote": TEXT, "reason": TEXT,
+    "index": NUMBER, "priority": PRIORITY, "suggestion": TEXT, "prior": TEXT, "quote": TEXT, "reason": TEXT,
     "confidence": {**TEXT, "enum": ["high", "low"]},
     "decision": {**TEXT, "enum": ["report", "reject", "duplicate", "fixed", "open", "regression"]},
 }
@@ -43,7 +43,7 @@ For each root cause give a stable lowercase kebab-case root naming component and
 independent of file, line or wording. Reuse history roots. Do not repeat known open issues.
 Cite a short head range starting on a changed line. For a removal cite the adjacent surviving line.
 Only a newly evidenced P0 can cite unchanged code within the PR. Give a short title, a concise
-description of at most two sentences with a reachable trigger and concrete consequence, and a minimal suggestion or empty string.
+description of at most two sentences with a reachable trigger and concrete consequence, and no proposed fix.
 List up to three distinctive code identifiers in symbols for checking callers and guards."""
 VERIFY = BOUNDARY + """Independently try to disprove each claim using the supplied source.
 Return exactly one verdict per zero-based item index. Check reachability, existing guards,
@@ -58,7 +58,10 @@ For check items use fixed only when the new code demonstrably removes the failur
 Never infer that a callee lacks a safeguard from missing context. Reject if its behavior is unknown.
 Use a short reason stating decisive evidence. Set prior to the empty string when history is empty. For report and regression copy the exact trimmed
 changed head line that proves the defect within the cited range as quote (no number). For fixed quote an exact changed line
-that proves the fix. Leave quote empty when no evidence exists."""
+that proves the fix. Leave quote empty when no evidence exists.
+For suggestion, describe the behavior a safe fix must preserve in one sentence. Do not write code.
+Follow the affected value through validation to the final consumer. Reject remedies that only
+change the check, revert a fix or weaken an invariant. Leave suggestion empty if unsure."""
 
 
 def record(**event):

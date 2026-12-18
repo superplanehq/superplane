@@ -22,10 +22,11 @@ class ReviewTest(unittest.TestCase):
                      "--base", self.base, "--scope", "test/1"]
         self.candidate = dict(root="request-missing-check", priority="P1",
                               title="Requests bypass checks", file="gate.py", start_line=1,
-                              end_line=1, description="Unchecked requests pass.", suggestion="Call check().",
+                              end_line=1, description="Unchecked requests pass.",
                               symbols=["check"])
         self.verdict = dict(index=0, decision="report", priority="P1", quote="skip()",
-                            prior="", reason="The only check is gone.", confidence="high")
+                            prior="", reason="The only check is gone.", confidence="high",
+                            suggestion="Restore the check.")
 
     def git(self, *args):
         return subprocess.check_output(["git", "-C", self.repo, *args], text=True).strip()
@@ -68,6 +69,11 @@ class ReviewTest(unittest.TestCase):
         verdicts = [dict(v, index=i) for i, v in enumerate(decisions)]
         self.assertEqual(len(self.review(self.bad, candidates, verdicts)), 1)
 
+    def test_only_the_verifier_can_supply_a_remedy(self):
+        verdict = dict(self.verdict, suggestion="")
+        findings = self.review(self.bad, [self.candidate], [verdict])
+        self.assertEqual(findings[0]["suggestion"], "")
+
     def test_untrusted_input_cannot_supply_config_or_worktree_contents(self):
         (self.repo / "gate.py").write_text("local-secret")
         (self.repo / ".env").write_text("PRIVATE_VALUE")
@@ -86,6 +92,14 @@ class ReviewTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.review(self.bad, [self.candidate], [])
         self.assertFalse(self.state.exists())
+
+    def test_retargeted_pr_cannot_reuse_a_previous_comparison(self):
+        later = self.commit("skip()\nreturn false\n")
+        self.review(later, [], [], "--base", self.bad)
+        saved = self.state.read_bytes()
+        with self.assertRaisesRegex(ValueError, "merge base"):
+            self.review(later, [], [])
+        self.assertEqual(self.state.read_bytes(), saved)
 
     def test_late_worker_cannot_undo_newer_decisions(self):
         newer = self.commit("check()\nreturn false\n")
@@ -168,6 +182,7 @@ class ReviewTest(unittest.TestCase):
         graph["head"] = self.bad
         data.write_text(json.dumps({"context": graph}))
         self.assertEqual(len(run(args, executor=execute)), 1)
+        self.assertEqual(run(args, executor=execute), [])
         self.assertEqual(seen, [graph["text"], graph["text"]])
 
     def test_invalid_executor_output_cannot_advance_state(self):

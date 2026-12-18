@@ -90,12 +90,18 @@ def decide(context, issues, candidates, checks, verdicts, threshold):
         if root in fresh and fresh[root]["priority"] <= verdict["priority"]:
             continue
         fresh[root] = dict(item, root=root, priority=verdict["priority"], status="open",
-                           start_line=line, end_line=line)
+                           start_line=line, end_line=line, suggestion=verdict["suggestion"])
     issues.update(fresh)
     return [output(item) for item in fresh.values()]
 
 
 def review(context, issues, args, client):
+    graph = args.graph
+    if graph is not None and (
+        not isinstance(graph, dict) or graph.get("base") != context.previous or graph.get("head") != context.head
+        or not isinstance(graph.get("text"), str) or not 0 < len(graph["text"]) <= 48000
+    ):
+        raise ValueError("Expected review context for this comparison with up to 48000 characters")
     context.collect({item["file"] for item in issues.values()})
     for item in issues.values():
         if item["status"] == "open" and item["file"] in context.deleted:
@@ -182,16 +188,12 @@ def execute(args, executor):
             raise ValueError("Unknown dismissal ID")
         issues[root]["status"] = "dismissed"
     context = Context(args.repo, args.base, args.head, state["head"])
-    graph = args.graph
-    if graph is not None and (
-        not isinstance(graph, dict) or graph.get("base") != context.previous or graph.get("head") != context.head
-        or not isinstance(graph.get("text"), str) or not 0 < len(graph["text"]) <= 48000
-    ):
-        raise ValueError("Expected review context for this comparison with up to 48000 characters")
+    if state["head"] and state.get("base") != context.base:
+        raise ValueError("The merge base changed. Use a fresh review state.")
     client = Client(args.model, args.max_tokens, args.effort, executor)
     findings = [] if context.head == state["head"] else review(context, issues, args, client)
     if args.state and not args.dry_run:
-        save(args.state, dict(state, head=context.head, issues=list(issues.values())))
+        save(args.state, dict(state, base=context.base, head=context.head, issues=list(issues.values())))
     return sorted(findings, key=lambda f: (f["priority"], f["file"], f["start_line"]))
 
 
