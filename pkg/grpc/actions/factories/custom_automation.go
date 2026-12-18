@@ -274,6 +274,23 @@ func UpdateFactoryCustomAutomation(
 		if err != nil {
 			return err
 		}
+		for i := range settings.Triggers {
+			trigger := &settings.Triggers[i]
+			if trigger.Mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED || len(trigger.Repositories) > 0 || req.GetSettings().GetTriggers()[trigger.Index].AllRepositories != nil {
+				continue
+			}
+			// Older clients omit repository selection when saving unrelated changes.
+			for _, node := range live.Nodes {
+				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if node.Type != models.NodeTypeTrigger || template["startMode"] != models.FactoryCustomAutomationPROpenedMode || !models.CanvasTriggerReachesAgentRunner(live.Nodes, live.Edges, node.ID) {
+					continue
+				}
+				trigger.Repositories, err = savedPROpenedRepositories(template)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		// The legacy form cannot edit these YAML options, so keep their live values.
 		if agent := selectCustomAutomationAgent(live.Nodes); agent != nil {
 			// Older clients omit fleet selection. Preserve the saved fleet in that case.
@@ -362,6 +379,7 @@ type customAutomationTrigger struct {
 	RunContext        []string
 	IncludeDrafts     *bool
 	OnlyOrgMembers    *bool
+	Repositories      []string
 	GitHubPullRequest *automationspec.TriggerConfig
 }
 
@@ -467,6 +485,11 @@ func customAutomationSettingsForSave(
 	if err != nil {
 		return nil, err
 	}
+	for _, trigger := range settings.Triggers {
+		if _, err := validatePROpenedWorkspaceRepositories(tx, factory, trigger.Repositories); err != nil {
+			return nil, err
+		}
+	}
 	if err := validateCustomAutomationFleet(tx, factory.OrganizationID, settings.FleetID); err != nil {
 		return nil, err
 	}
@@ -512,6 +535,56 @@ func validateCustomAutomationFleet(tx *gorm.DB, organizationID uuid.UUID, fleetI
 		return grpcerrors.InvalidArgument(err, "Select an enabled fleet available to this organization.")
 	}
 	return err
+}
+
+func savedPROpenedRepositories(template map[string]any) ([]string, error) {
+	raw, present := template["repositories"]
+	if !present {
+		return nil, nil
+	}
+	invalidSelection := invalidArgument("The saved repository selection is invalid. Choose all workspace repositories or select at least one repository.")
+	var repositories []string
+	switch values := raw.(type) {
+	case []string:
+		repositories = values
+	case []any:
+		repositories = make([]string, 0, len(values))
+		for _, value := range values {
+			name, ok := value.(string)
+			if !ok {
+				return nil, invalidSelection
+			}
+			repositories = append(repositories, name)
+		}
+	}
+	if len(repositories) == 0 {
+		return nil, invalidSelection
+	}
+	if index, _ := automationspec.InvalidPROpenedRepository(repositories); index >= 0 {
+		return nil, invalidSelection
+	}
+	return repositories, nil
+}
+
+// Return the index of an unavailable entry so YAML saves can point to it.
+func validatePROpenedWorkspaceRepositories(tx *gorm.DB, factory *models.Factory, selected []string) (int, error) {
+	if len(selected) == 0 {
+		return -1, nil
+	}
+	repositories, err := factory.WorkspaceRepositories(tx)
+	if err != nil {
+		return -1, err
+	}
+	eligible := make(map[string]bool, len(repositories))
+	for _, repository := range repositories {
+		eligible[models.CanonicalContextRepo(repository)] = true
+	}
+	for i, repository := range selected {
+		if !eligible[models.CanonicalContextRepo(repository)] {
+			return i, invalidArgument(fmt.Sprintf("Repository %q is not available in this workspace.", repository))
+		}
+	}
+	return -1, nil
 }
 
 func parseCustomAutomationSettings(
@@ -740,7 +813,17 @@ func parseCustomAutomationTriggers(
 		if trigger.OnlyOrgMembers != nil && mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED {
 			return nil, 0, nil, invalidArgument("Only On PR opened can filter by GitHub organization membership.")
 		}
-		triggers = append(triggers, customAutomationTrigger{Index: index, Mode: mode, Schedule: schedule, WebhookID: webhookID, RunContext: contexts, IncludeDrafts: trigger.IncludeDrafts, OnlyOrgMembers: trigger.OnlyOrgMembers})
+		repositories := trigger.GetRepositories()
+		if (len(repositories) > 0 || trigger.AllRepositories != nil) && mode != pb.FactoryCustomAutomation_START_MODE_PR_OPENED {
+			return nil, 0, nil, invalidArgument("Only On PR opened can select workspace repositories.")
+		}
+		if trigger.AllRepositories != nil && ((trigger.GetAllRepositories() && len(repositories) > 0) || (!trigger.GetAllRepositories() && len(repositories) == 0)) {
+			return nil, 0, nil, invalidArgument("Choose all workspace repositories or select at least one repository.")
+		}
+		if _, message := automationspec.InvalidPROpenedRepository(repositories); message != "" {
+			return nil, 0, nil, invalidArgument(message)
+		}
+		triggers = append(triggers, customAutomationTrigger{Index: index, Mode: mode, Schedule: schedule, WebhookID: webhookID, RunContext: contexts, IncludeDrafts: trigger.IncludeDrafts, OnlyOrgMembers: trigger.OnlyOrgMembers, Repositories: repositories})
 	}
 	if manualCount > 1 || automaticCount > 1 || leaveCount > 1 || openedCount > 1 || updatedCount > 1 {
 		return nil, 0, nil, invalidArgument("Choose each event trigger once.")
@@ -1411,6 +1494,9 @@ func buildPullRequestOpenedBranch(tx *gorm.DB, factory *models.Factory, settings
 			if opened.OnlyOrgMembers != nil {
 				template["onlyOrgMembers"] = *opened.OnlyOrgMembers
 			}
+			if len(opened.Repositories) > 0 {
+				template["repositories"] = opened.Repositories
+			}
 		}),
 		Position: yaml.Position{X: 120, Y: y},
 	}
@@ -1934,6 +2020,7 @@ type decodedCustomAutomationTrigger struct {
 	RunContext        []string
 	includeDrafts     *bool
 	onlyOrgMembers    *bool
+	repositories      []string
 	githubPullRequest *automationspec.TriggerConfig
 }
 
@@ -1957,6 +2044,7 @@ func decodeCustomAutomationTriggers(nodes []models.Node, edges []models.Edge) ([
 			decoded = append(decoded, decodedCustomAutomationTrigger{
 				index: configInt(template, "triggerIndex"), mode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED,
 				RunContext: []string{"workspace"}, includeDrafts: includeDrafts, onlyOrgMembers: onlyOrgMembers,
+				repositories: metadataStrings(template, "repositories"),
 			})
 			continue
 		}
@@ -2187,7 +2275,7 @@ func readCustomAutomationVersion(
 		scheduled := 0
 		for _, trigger := range triggers {
 			settings.Triggers = append(settings.Triggers, &pb.FactoryCustomAutomation_StartTrigger{
-				StartMode: trigger.mode, Schedule: trigger.schedule, WebhookId: trigger.webhookID, RunContext: trigger.RunContext, IncludeDrafts: trigger.includeDrafts, OnlyOrgMembers: trigger.onlyOrgMembers,
+				StartMode: trigger.mode, Schedule: trigger.schedule, WebhookId: trigger.webhookID, RunContext: trigger.RunContext, IncludeDrafts: trigger.includeDrafts, OnlyOrgMembers: trigger.onlyOrgMembers, Repositories: trigger.repositories,
 			})
 			switch trigger.mode {
 			case pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
@@ -2218,7 +2306,7 @@ func readCustomAutomationVersion(
 	if len(settings.Triggers) == 0 {
 		settings.Triggers = []*pb.FactoryCustomAutomation_StartTrigger{{
 			StartMode: triggers[0].mode, Schedule: triggers[0].schedule,
-			WebhookId: triggers[0].webhookID, RunContext: triggers[0].RunContext, IncludeDrafts: triggers[0].includeDrafts, OnlyOrgMembers: triggers[0].onlyOrgMembers,
+			WebhookId: triggers[0].webhookID, RunContext: triggers[0].RunContext, IncludeDrafts: triggers[0].includeDrafts, OnlyOrgMembers: triggers[0].onlyOrgMembers, Repositories: triggers[0].repositories,
 		}}
 	}
 	if credentials, ok := agent.Configuration["credentials"].(map[string]any); ok {
