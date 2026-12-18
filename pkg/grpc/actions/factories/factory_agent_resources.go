@@ -134,6 +134,8 @@ func UpdateFactoryAgentResource(
 		enabled = &value
 	}
 	var config *models.FactoryAgentResourceConfig
+	mcpURLChanged := false
+	mcpAuthChanged := false
 	if resource.Kind == models.FactoryAgentResourceKindSkill {
 		if req.Markdown != nil {
 			merged := resource.Config.Data()
@@ -165,9 +167,10 @@ func UpdateFactoryAgentResource(
 			config = &merged
 		}
 	} else if req.Url != nil || req.Auth != nil || len(req.GetHeaders()) > 0 || req.GetReplaceDisabledTools() {
-		merged := resource.Config.Data()
+		previous := resource.Config.Data()
+		merged := previous
 		if req.Url != nil {
-			merged.URL = req.GetUrl()
+			merged.URL = strings.TrimSpace(req.GetUrl())
 		}
 		if req.Auth != nil {
 			merged.Auth = protoAuthToModel(req.GetAuth())
@@ -175,9 +178,14 @@ func UpdateFactoryAgentResource(
 		if len(req.GetHeaders()) > 0 || (req.Auth != nil && req.GetAuth() == pb.FactoryAgentResource_AUTH_OAUTH) {
 			merged.Headers = protoHeadersToModel(req.GetHeaders())
 		}
+		mcpURLChanged = models.CanonicalMCPServerURL(previous.URL) != models.CanonicalMCPServerURL(merged.URL)
+		mcpAuthChanged = previous.MCPAuth() != merged.MCPAuth()
 		if req.GetReplaceDisabledTools() {
 			merged.DisabledTools = models.NormalizeDisabledTools(req.GetDisabledTools())
 			merged.ToolsDefaultApplied = true
+		} else if mcpURLChanged {
+			merged.DisabledTools = nil
+			merged.ToolsDefaultApplied = false
 		}
 		if err := validateMCPURL(merged.URL); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to update agent resource")
@@ -205,6 +213,11 @@ func UpdateFactoryAgentResource(
 	revocation.run(ctx, deps)
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo {
 		refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
+	}
+	if resource.Kind == models.FactoryAgentResourceKindMCPServer &&
+		(mcpURLChanged || mcpAuthChanged) &&
+		resource.Config.Data().MCPAuth() == models.FactoryAgentResourceAuthHeaders {
+		applyDefaultMCPWriteTools(ctx, deps, db, resource)
 	}
 	return &pb.UpdateFactoryAgentResourceResponse{Resource: serializeFactoryAgentResource(resource)}, nil
 }

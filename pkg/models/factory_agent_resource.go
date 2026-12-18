@@ -268,6 +268,7 @@ func (c FactoryAgentResourceConfig) NormalizedSkill() FactoryAgentResourceConfig
 }
 
 func (c FactoryAgentResourceConfig) NormalizedMCP() FactoryAgentResourceConfig {
+	c.URL = strings.TrimSpace(c.URL)
 	c.DisabledTools = NormalizeDisabledTools(c.DisabledTools)
 	return c
 }

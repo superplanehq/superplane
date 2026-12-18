@@ -114,6 +114,22 @@ function headerErrorForDraft(auth: FactoryAgentResourceAuth, headers: HeaderDraf
   return "";
 }
 
+function willDisconnectOAuthOnUrlChange(
+  resource: FactoriesFactoryAgentResource | undefined,
+  url: string,
+  auth: FactoryAgentResourceAuth,
+): boolean {
+  if (!resource || resource.auth !== "AUTH_OAUTH" || resource.oauthStatus !== "OAUTH_STATUS_CONNECTED") {
+    return false;
+  }
+  if (auth !== "AUTH_OAUTH") {
+    return false;
+  }
+  const nextUrl = url.trim();
+  const currentUrl = resource.url?.trim() ?? "";
+  return Boolean(nextUrl) && nextUrl !== currentUrl;
+}
+
 export function AgentResourceConnectionDialog({
   open,
   organizationId,
@@ -188,6 +204,9 @@ export function AgentResourceConnectionDialog({
     }
   };
 
+  const urlWarning =
+    !urlError && willDisconnectOAuthOnUrlChange(resource, url, auth) ? AGENT_RESOURCES_COPY.urlChangeReconnectNote : "";
+
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && !isSaving && onClose()}>
       <DialogContent data-testid="agent-resource-connection-dialog">
@@ -203,9 +222,13 @@ export function AgentResourceConnectionDialog({
           headers={headers}
           nameError={nameError}
           urlError={urlError}
+          urlWarning={urlWarning}
           headerError={headerError}
           onNameChange={setName}
-          onUrlChange={setUrl}
+          onUrlChange={(value) => {
+            setUrl(value);
+            setUrlError("");
+          }}
           onAuthChange={(value) => {
             const nextAuth: FactoryAgentResourceAuth = value === "AUTH_OAUTH" ? "AUTH_OAUTH" : "AUTH_HEADERS";
             setAuth(nextAuth);
@@ -241,6 +264,7 @@ function ConnectionDialogFields({
   headers,
   nameError,
   urlError,
+  urlWarning,
   headerError,
   onNameChange,
   onUrlChange,
@@ -254,6 +278,7 @@ function ConnectionDialogFields({
   headers: HeaderDraft[];
   nameError: string;
   urlError: string;
+  urlWarning: string;
   headerError: string;
   onNameChange: (value: string) => void;
   onUrlChange: (value: string) => void;
@@ -286,6 +311,14 @@ function ConnectionDialogFields({
           autoComplete="off"
         />
         <p className="text-[12px] text-muted-foreground">{AGENT_RESOURCES_COPY.urlHelper}</p>
+        {urlWarning ? (
+          <p
+            className="text-[12px] text-amber-700 dark:text-amber-400"
+            data-testid="agent-resource-url-reconnect-warning"
+          >
+            {urlWarning}
+          </p>
+        ) : null}
         {urlError ? <p className="text-[12px] text-destructive">{urlError}</p> : null}
       </div>
       <div className="flex flex-col gap-1.5">

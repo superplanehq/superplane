@@ -275,95 +275,97 @@ describe("FactorySettingsMCPPage", () => {
     expect(within(screen.getByTestId("mcp-connection-settings")).getByText("—")).toBeInTheDocument();
   }, 10000);
 
-  it("opens edit from the configure page", async () => {
+  it("edits and saves a new URL for a header MCP server", async () => {
     const user = userEvent.setup();
-    render(
-      <FactoriesHarness
-        pathSuffix={`${mcpConfigurePath}/${HEADER_MCP_RESOURCE.id}`}
-        factoriesFixture={{
-          ...defaultFactoriesFixture,
-          agentResourcesByFactoryId: { [PRIMARY_FACTORY_ID]: [HEADER_MCP_RESOURCE] },
-        }}
-        experimentalFeatures={agentPageFeatures}
-      />,
-    );
+    await renderMCPConnection(HEADER_MCP_RESOURCE);
 
-    await user.click(await screen.findByText("Edit", {}, { timeout: 8000 }));
+    await user.click(screen.getByRole("button", { name: "Edit" }));
     expect(await screen.findByTestId("agent-resource-connection-dialog")).toBeInTheDocument();
     expect(screen.getByTestId("agent-resource-auth")).toHaveTextContent("Header");
+    expect(screen.queryByTestId("agent-resource-url-reconnect-warning")).not.toBeInTheDocument();
+
+    const urlInput = screen.getByTestId("agent-resource-url");
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://docs.internal.example.com/mcp");
+    await user.click(screen.getByTestId("agent-resource-save"));
+
+    expect(await screen.findByTestId("mcp-connection-settings")).toHaveTextContent(
+      "https://docs.internal.example.com/mcp",
+    );
+    expect(screen.queryByTestId("agent-resource-connection-dialog")).not.toBeInTheDocument();
   }, 10000);
 
-  it("opens Sign in when a catalog OAuth server is edited", async () => {
+  it("edits and saves a new URL for a catalog OAuth server", async () => {
     const user = userEvent.setup();
-    const sentryResource = {
+    await renderMCPConnection({
       ...OAUTH_NOT_CONNECTED_RESOURCE,
       id: "resource-sentry",
       name: "sentry",
       url: "https://mcp.sentry.dev/mcp",
-    };
-    render(
-      <FactoriesHarness
-        pathSuffix={`${mcpConfigurePath}/${sentryResource.id}`}
-        factoriesFixture={{
-          ...defaultFactoriesFixture,
-          agentResourcesByFactoryId: { [PRIMARY_FACTORY_ID]: [sentryResource] },
-        }}
-        experimentalFeatures={agentPageFeatures}
-      />,
-    );
+    });
 
-    await user.click(await screen.findByText("Edit", {}, { timeout: 8000 }));
-    expect(await screen.findByTestId("mcp-catalog-setup-dialog")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(await screen.findByTestId("agent-resource-connection-dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("mcp-catalog-setup-dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("agent-resource-name")).toHaveValue("sentry");
+    expect(screen.getByTestId("agent-resource-url")).toHaveValue("https://mcp.sentry.dev/mcp");
+    expect(screen.getByTestId("agent-resource-auth")).toHaveTextContent("Sign-in");
+    expect(screen.queryByTestId("agent-resource-url-reconnect-warning")).not.toBeInTheDocument();
+
+    const urlInput = screen.getByTestId("agent-resource-url");
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://sentry.internal.example.com/mcp");
+    expect(screen.queryByTestId("agent-resource-url-reconnect-warning")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("agent-resource-save"));
+
+    expect(await screen.findByTestId("mcp-connection-settings")).toHaveTextContent(
+      "https://sentry.internal.example.com/mcp",
+    );
     expect(screen.queryByTestId("agent-resource-connection-dialog")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-resource-name")).not.toBeInTheDocument();
-    expect(screen.getByTestId("mcp-catalog-setup-sign-in")).toHaveTextContent("Sign in");
   }, 10000);
 
-  it("opens Sign in when a connected catalog OAuth server is edited", async () => {
+  it("warns and disconnects when changing the URL of a connected catalog OAuth server", async () => {
     const user = userEvent.setup();
-    const sentryResource = {
+    await renderMCPConnection({
       ...OAUTH_CONNECTED_RESOURCE,
       id: "resource-sentry-connected",
       name: "sentry",
       url: "https://mcp.sentry.dev/mcp",
-    };
-    render(
-      <FactoriesHarness
-        pathSuffix={`${mcpConfigurePath}/${sentryResource.id}`}
-        factoriesFixture={{
-          ...defaultFactoriesFixture,
-          agentResourcesByFactoryId: { [PRIMARY_FACTORY_ID]: [sentryResource] },
-        }}
-        experimentalFeatures={agentPageFeatures}
-      />,
+    });
+
+    expect(await screen.findByTestId("mcp-connection-tools", {}, { timeout: 8000 })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(await screen.findByTestId("agent-resource-connection-dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("mcp-catalog-setup-dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-resource-url-reconnect-warning")).not.toBeInTheDocument();
+
+    const urlInput = screen.getByTestId("agent-resource-url");
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://sentry.company.example.com/mcp");
+    expect(screen.getByTestId("agent-resource-url-reconnect-warning")).toHaveTextContent(
+      "Saving a new URL disconnects this server. Sign in again after you save.",
     );
 
-    await user.click(await screen.findByText("Edit", {}, { timeout: 8000 }));
-    expect(await screen.findByTestId("mcp-catalog-setup-dialog")).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-resource-connection-dialog")).not.toBeInTheDocument();
-    expect(screen.getByTestId("mcp-catalog-setup-sign-in")).toHaveTextContent("Sign in");
+    await user.click(screen.getByTestId("agent-resource-save"));
+    expect(await screen.findByTestId("mcp-connection-settings")).toHaveTextContent(
+      "https://sentry.company.example.com/mcp",
+    );
+    expect(screen.getByTestId("workspace-page-header-subtitle")).toHaveTextContent(
+      "Not connected · https://sentry.company.example.com/mcp",
+    );
+    expect(screen.queryByTestId("mcp-connection-tools")).not.toBeInTheDocument();
   }, 10000);
 
   it("opens the form when a header server uses a catalog OAuth URL", async () => {
     const user = userEvent.setup();
-    const customSentry = {
+    await renderMCPConnection({
       ...HEADER_MCP_RESOURCE,
       id: "resource-custom-sentry",
       name: "custom-sentry",
       url: "https://mcp.sentry.dev/mcp",
-    };
-    render(
-      <FactoriesHarness
-        pathSuffix={`${mcpConfigurePath}/${customSentry.id}`}
-        factoriesFixture={{
-          ...defaultFactoriesFixture,
-          agentResourcesByFactoryId: { [PRIMARY_FACTORY_ID]: [customSentry] },
-        }}
-        experimentalFeatures={agentPageFeatures}
-      />,
-    );
+    });
 
-    await user.click(await screen.findByText("Edit", {}, { timeout: 8000 }));
+    await user.click(screen.getByRole("button", { name: "Edit" }));
     expect(await screen.findByTestId("agent-resource-connection-dialog")).toBeInTheDocument();
     expect(screen.queryByTestId("mcp-catalog-setup-dialog")).not.toBeInTheDocument();
     expect(screen.getByTestId("agent-resource-name")).toHaveValue("custom-sentry");
@@ -372,18 +374,9 @@ describe("FactorySettingsMCPPage", () => {
 
   it("keeps header auth when editing a header connection", async () => {
     const user = userEvent.setup();
-    render(
-      <FactoriesHarness
-        pathSuffix={`${mcpConfigurePath}/${HEADER_MCP_RESOURCE.id}`}
-        factoriesFixture={{
-          ...defaultFactoriesFixture,
-          agentResourcesByFactoryId: { [PRIMARY_FACTORY_ID]: [HEADER_MCP_RESOURCE] },
-        }}
-        experimentalFeatures={agentPageFeatures}
-      />,
-    );
+    await renderMCPConnection(HEADER_MCP_RESOURCE);
 
-    await user.click(await screen.findByText("Edit", {}, { timeout: 8000 }));
+    await user.click(screen.getByRole("button", { name: "Edit" }));
     expect(await screen.findByTestId("agent-resource-connection-dialog")).toBeInTheDocument();
     expect(screen.getByTestId("agent-resource-auth")).toHaveTextContent("Header");
   }, 10000);
