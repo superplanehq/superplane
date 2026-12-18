@@ -194,35 +194,45 @@ func (s *Server) browserWorkspaceSetup(w http.ResponseWriter, r *http.Request) {
 	writeCLIJSON(w, http.StatusOK, view)
 }
 
-// Keep the device session locked through each change so revocation and
+type browserSetupState struct {
+	account *models.Account
+	session *models.CLIDeviceSession
+	request *models.CLIWorkspaceOnboarding
+}
+
+// Keep the account and device session locked through each change so revocation and
 // completion have an unambiguous order.
-func browserSetupRequest(tx *gorm.DB, account *models.Account, id uuid.UUID) (*models.CLIWorkspaceOnboarding, *models.CLIDeviceSession, error) {
-	req, err := models.FindCLIWorkspaceOnboarding(tx, id, account.ID)
+func lockBrowserSetup(tx *gorm.DB, account *models.Account, id uuid.UUID) (*browserSetupState, error) {
+	current, err := lockCurrentCLIAccount(tx, account)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	req, err := models.FindCLIWorkspaceOnboarding(tx, id, current.ID)
+	if err != nil {
+		return nil, err
 	}
 	session, err := models.LockCLIDeviceSession(tx, req.SessionID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// Session cleanup locks the parent before the cascading delete of the request.
-	req, err = models.LockCLIWorkspaceOnboarding(tx, id, account.ID)
+	req, err = models.LockCLIWorkspaceOnboarding(tx, id, current.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if req.SessionID != session.ID {
-		return nil, nil, gorm.ErrRecordNotFound
+		return nil, gorm.ErrRecordNotFound
 	}
-	if !middleware.LiveCLISession(session, time.Now()) || session.AccountID == nil || *session.AccountID != account.ID || session.PasswordVersion != account.PasswordVersion() || account.IsBlocked() {
-		return nil, nil, cliError(http.StatusUnauthorized, "sign_in_required")
+	if !middleware.LiveCLISession(session, time.Now()) || session.AccountID == nil || *session.AccountID != current.ID || session.PasswordVersion != current.PasswordVersion() {
+		return nil, cliError(http.StatusUnauthorized, "sign_in_required")
 	}
 	if !time.Now().Before(req.ExpiresAt) {
-		return nil, nil, cliError(http.StatusGone, "expired")
+		return nil, cliError(http.StatusGone, "expired")
 	}
 	if req.Status == "cancelled" {
-		return nil, nil, cliError(http.StatusConflict, "cancelled")
+		return nil, cliError(http.StatusConflict, "cancelled")
 	}
-	return req, session, nil
+	return &browserSetupState{account: current, session: session, request: req}, nil
 }
 
 // providerCheckTimeout bounds repository provider calls, which run outside
@@ -261,17 +271,18 @@ func (s *Server) advanceWorkspaceSetup(ctx context.Context, account *models.Acco
 		}
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
-		req, session, err := browserSetupRequest(tx, account, id)
+		state, err := lockBrowserSetup(tx, account, id)
 		if err != nil {
 			return err
 		}
+		req := state.request
 		view.Onboarding = onboardingStatus(req)
 		if method == http.MethodGet || req.Status == "ready" {
 			return nil
 		}
 		if input.Cancel {
 			req.Status = "cancelled"
-		} else if err := s.checkBrowserSetup(ctx, tx, account, session, req, input, plan, &view); err != nil {
+		} else if err := s.checkBrowserSetup(ctx, tx, state, input, plan, &view); err != nil {
 			return err
 		}
 		view.Onboarding = onboardingStatus(req)
@@ -330,11 +341,12 @@ func (s *Server) planBrowserSetup(ctx context.Context, db *gorm.DB, account *mod
 	var member *middleware.CLIMembership
 	var sel setupSelection
 	err := db.Transaction(func(tx *gorm.DB) error {
-		req, session, err := browserSetupRequest(tx, account, id)
-		if err != nil || req.Status == "ready" {
+		state, err := lockBrowserSetup(tx, account, id)
+		if err != nil || state.request.Status == "ready" {
 			return err
 		}
-		m, err := middleware.ResolveCLIMembership(ctx, tx, account, session, req.OrganizationID.String(), s.sso)
+		req := state.request
+		m, err := middleware.ResolveCLIMembership(ctx, tx, state.account, state.session, req.OrganizationID.String(), s.sso)
 		if err != nil {
 			return cliMembershipError(err)
 		}
@@ -358,8 +370,9 @@ func (s *Server) planBrowserSetup(ctx context.Context, db *gorm.DB, account *mod
 	return plan, nil
 }
 
-func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, account *models.Account, session *models.CLIDeviceSession, req *models.CLIWorkspaceOnboarding, input setupDecision, plan *setupPlan, view *browserSetup) error {
-	member, err := middleware.ResolveCLIMembership(ctx, tx, account, session, req.OrganizationID.String(), s.sso)
+func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, state *browserSetupState, input setupDecision, plan *setupPlan, view *browserSetup) error {
+	req := state.request
+	member, err := middleware.ResolveCLIMembership(ctx, tx, state.account, state.session, req.OrganizationID.String(), s.sso)
 	if err != nil {
 		return cliMembershipError(err)
 	}
@@ -427,29 +440,30 @@ func (s *Server) prepareCLIOrganization(ctx context.Context, account *models.Acc
 		return err
 	}
 	defer tx.Rollback()
-	req, _, err := browserSetupRequest(tx, account, id)
-	if err != nil || req.OrganizationID != nil {
+	state, err := lockBrowserSetup(tx, account, id)
+	if err != nil || state.request.OrganizationID != nil {
 		return err
 	}
-	orgs, err := models.ListCLIOrganizations(tx, account.ID)
+	req, current := state.request, state.account
+	orgs, err := models.ListCLIOrganizations(tx, current.ID)
 	if err != nil {
 		return err
 	}
 	var created *models.Organization
 	switch {
 	case len(orgs) == 0:
-		limits, err := s.describeOrganizationCreationStatus(tx, account.ID.String())
+		limits, err := s.describeOrganizationCreationStatus(tx, current.ID.String())
 		if err != nil {
 			return err
 		}
 		if !limits.Allowed {
 			return cliError(http.StatusTooManyRequests, "organization_limit")
 		}
-		name := initialOrganizationName(account, "")
+		name := initialOrganizationName(current, "")
 		if name == "" {
 			return cliError(http.StatusBadRequest, "account_name_required")
 		}
-		created, err = s.createInitialOrganization(tx, account, name)
+		created, err = s.createInitialOrganization(tx, current, name)
 		if err != nil {
 			return err
 		}
@@ -459,9 +473,9 @@ func (s *Server) prepareCLIOrganization(ctx context.Context, account *models.Acc
 		req.OrganizationID = &created.ID
 	case len(orgs) == 1:
 		org := &orgs[0]
-		if !org.IsPendingCLIWorkspaceOnboarding(account.ID) {
+		if !org.IsPendingCLIWorkspaceOnboarding(current.ID) {
 			// Existing web and CLI drafts can still resume through the original path.
-			draft, err := models.FindInitialWorkspaceDraft(tx, org, &account.ID)
+			draft, err := models.FindInitialWorkspaceDraft(tx, org, &current.ID)
 			if err != nil {
 				return err
 			}
@@ -480,7 +494,7 @@ func (s *Server) prepareCLIOrganization(ctx context.Context, account *models.Acc
 		return err
 	}
 	if created != nil {
-		recordOrganizationCreated(created, account, "cli_onboarding")
+		recordOrganizationCreated(created, current, "cli_onboarding")
 	}
 	return nil
 }

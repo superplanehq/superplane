@@ -15,10 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/cliauth"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
+	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/gorm"
@@ -681,4 +684,135 @@ func TestCLIWorkspaceSetupRechecksMembershipAndSSOAfterRedirect(t *testing.T) {
 	request, err := models.FindCLIWorkspaceOnboarding(db, grant.RequestID, account.ID)
 	require.NoError(t, err)
 	require.Equal(t, "pending", request.Status)
+}
+
+func TestCLIWorkspaceSetupRejectsStaleBrowserAccount(t *testing.T) {
+	for _, change := range []struct {
+		name   string
+		update func(*models.Account, *gorm.DB, time.Time) error
+	}{
+		{"blocked", (*models.Account).Block},
+		{"password changed", (*models.Account).MarkPasswordChangedInTransaction},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			r := support.Setup(t)
+			server, _, _ := setupTestServer(r, t)
+			account, err := models.CreateAccount("New member", support.RandomName("cli")+"@test.com")
+			require.NoError(t, err)
+			cookie, err := authentication.GenerateAccountToken(server.jwt, account.ID.String(), time.Now(), time.Hour)
+			require.NoError(t, err)
+			token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+			id := startWorkspaceSetupForTest(t, server, token, "")
+			db := database.DB(t.Context())
+			before, err := models.FindCLIWorkspaceOnboarding(db, id, account.ID)
+			require.NoError(t, err)
+			// Simulate a change after browser authentication loaded the account.
+			current := *account
+			require.NoError(t, change.update(&current, db, time.Now()))
+			_, err = server.advanceWorkspaceSetup(t.Context(), account, id, http.MethodPost, setupDecision{})
+			var rejection *cliRequestError
+			require.ErrorAs(t, err, &rejection)
+			require.Equal(t, http.StatusUnauthorized, rejection.status)
+			require.Equal(t, "sign_in_required", rejection.body.Code)
+			after, err := models.FindCLIWorkspaceOnboarding(db, id, account.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			orgs, err := models.ListOrganizationsCreatedByAccount(db, account.ID)
+			require.NoError(t, err)
+			require.Empty(t, orgs)
+		})
+	}
+}
+
+func TestCLIWorkspaceSetupRechecksStateAfterSlowProvider(t *testing.T) {
+	for _, scenario := range []struct {
+		name, code string
+		status     int
+		cancel     bool
+	}{
+		{"cancel setup", "cancelled", http.StatusConflict, true},
+		{"rotate password", "sign_in_required", http.StatusUnauthorized, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			r := support.Setup(t)
+			server, account, cookie := setupTestServer(r, t)
+			token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+			id := startWorkspaceSetupForTest(t, server, token, r.Organization.ID.String())
+			db := database.DB(t.Context())
+			before, err := models.FindCLIWorkspaceOnboarding(db, id, account.ID)
+			require.NoError(t, err)
+
+			t.Setenv(config.EnvBitbucketForgeAppID, forgeTestAppID)
+			t.Setenv(config.EnvBitbucketForgeInstallURL, "https://bitbucket.example/install")
+			linked := models.NewAccountLinkedAccount(account.ID, models.ProviderBitbucket, uuid.NewString(), "writer", "Writer", "")
+			require.NoError(t, models.SaveAccountLinkedAccount(db, linked))
+			now := time.Now()
+			installation := models.BitbucketForgeInstallation{
+				InstallationID: uuid.NewString(), WorkspaceUUID: uuid.NewString(), WorkspaceSlug: "acme",
+				SystemToken: []byte("test"), TokenExpiresAt: now.Add(time.Hour), LastDeliveryAt: now, InstalledAt: now,
+			}
+			require.NoError(t, db.Create(&installation).Error)
+			bitbucketapp.SetSystemTokenSource(func(string) (string, time.Time, error) {
+				return "test-token", installation.TokenExpiresAt, nil
+			})
+			t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
+			started := make(chan struct{}, 1)
+			release, finish := context.WithCancel(t.Context())
+			defer finish()
+			directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == "/workspaces/acme/permissions/repositories" {
+					started <- struct{}{}
+					<-release.Done()
+				}
+				_, _ = w.Write([]byte(`{"values":[]}`))
+			}))
+			t.Cleanup(directory.Close)
+			t.Cleanup(bitbucket.UseDirectory(bitbucket.Directory{BaseURL: directory.URL, HTTP: directory.Client()}))
+
+			result := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				path := cliauth.OnboardingAPIPath + id.String()
+				result <- cliAuthRequest(server, http.MethodPost, path, cookie, "", []byte(`{"repository":"acme/api","repository_host":"bitbucket.org"}`))
+			}()
+			select {
+			case <-started:
+			case rec := <-result:
+				t.Fatalf("setup finished before calling Bitbucket: %d %s", rec.Code, rec.Body.String())
+			case <-time.After(5 * time.Second):
+				t.Fatal("setup did not call Bitbucket")
+			}
+
+			changeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if scenario.cancel {
+				_, err := server.advanceWorkspaceSetup(changeCtx, account, id, http.MethodPost, setupDecision{Cancel: true})
+				require.NoError(t, err)
+				before.Status = "cancelled"
+			} else {
+				current := *account
+				require.NoError(t, current.MarkPasswordChangedInTransaction(db.WithContext(changeCtx), time.Now()))
+			}
+			finish()
+			select {
+			case rec := <-result:
+				requireCLICode(t, rec, scenario.status, scenario.code)
+			case <-time.After(5 * time.Second):
+				t.Fatal("setup did not finish after Bitbucket returned")
+			}
+			after, err := models.FindCLIWorkspaceOnboarding(db, id, account.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
+func startWorkspaceSetupForTest(t *testing.T, server *Server, token, org string) uuid.UUID {
+	t.Helper()
+	body, err := json.Marshal(cliauth.Onboarding{OrganizationID: org})
+	require.NoError(t, err)
+	rec := cliAuthRequest(server, http.MethodPost, cliauth.OnboardingPath, "", token, body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var grant cliauth.Onboarding
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
+	return grant.RequestID
 }

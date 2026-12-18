@@ -290,15 +290,8 @@ func loadCLIApprovalView(db *gorm.DB, account *models.Account, id uuid.UUID) (*c
 	}, nil
 }
 
-// decideCLIDevice returns a separate code rejection so that the request can
-// record a failed attempt and still return the correct HTTP error after commit.
-func (s *Server) decideCLIDevice(r *http.Request, tx *gorm.DB, account *models.Account, id uuid.UUID, decision cliApprovalDecision) (*cliRequestError, error) {
-	if decision.AccountID != account.ID {
-		return nil, cliError(http.StatusConflict, "account_changed")
-	}
-	if decision.Decision != "approve" && decision.Decision != "deny" {
-		return nil, cliError(http.StatusBadRequest, "invalid_decision")
-	}
+// Lock the account before the device session for browser requests that use both.
+func lockCurrentCLIAccount(tx *gorm.DB, account *models.Account) (*models.Account, error) {
 	current, err := models.LockAccount(tx, account.ID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, cliError(http.StatusUnauthorized, "sign_in_required")
@@ -308,6 +301,22 @@ func (s *Server) decideCLIDevice(r *http.Request, tx *gorm.DB, account *models.A
 	}
 	if current.IsBlocked() || current.PasswordVersion() != account.PasswordVersion() {
 		return nil, cliError(http.StatusUnauthorized, "sign_in_required")
+	}
+	return current, nil
+}
+
+// decideCLIDevice returns a separate code rejection so that the request can
+// record a failed attempt and still return the correct HTTP error after commit.
+func (s *Server) decideCLIDevice(r *http.Request, tx *gorm.DB, account *models.Account, id uuid.UUID, decision cliApprovalDecision) (*cliRequestError, error) {
+	if decision.AccountID != account.ID {
+		return nil, cliError(http.StatusConflict, "account_changed")
+	}
+	if decision.Decision != "approve" && decision.Decision != "deny" {
+		return nil, cliError(http.StatusBadRequest, "invalid_decision")
+	}
+	current, err := lockCurrentCLIAccount(tx, account)
+	if err != nil {
+		return nil, err
 	}
 
 	session, err := models.LockCLIDeviceSession(tx, id)
