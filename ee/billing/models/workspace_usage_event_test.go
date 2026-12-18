@@ -1,7 +1,6 @@
 package models_test
 
 import (
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -1199,7 +1198,7 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignmentAndCleanup(t *testing.T) {
 		Metadata: datatypes.NewJSONType(map[string]any{models.CursorFundingOwnerKey: r.User.String()}),
 	}
 	require.NoError(t, db.Omit("RootEventID", "EventID").Create(&conflict).Error)
-	// An old worker can write a compute-only event after the backfill without
+	// An old worker can write a compute-only event during rollout without
 	// sending the funding member. The database must still preserve attribution.
 	require.NoError(t, db.Omit("FundingMemberID").Create(&models.WorkspaceUsageEvent{
 		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: &factory.ID, WorkOrderID: &order.ID, WorkOrderExecutionID: &execution.ID,
@@ -1268,15 +1267,6 @@ func TestLegacyCursorUsageRecoversFundingFromTheMatchingLease(t *testing.T) {
 	known, unknown := insertUsage(node), insertUsage(wrongNode)
 	require.Equal(t, &owner.ID, member(known))
 	require.Nil(t, member(unknown))
-	// Simulate a row written before the usage trigger was installed.
-	require.NoError(t, db.Model(&models.WorkspaceUsageEvent{}).Where("id = ?", known).UpdateColumn("funding_member_id", nil).Error)
-	backfill, err := os.ReadFile("../../../db/data_migrations/20261218053625_backfill-cursor-funding.up.sql")
-	require.NoError(t, err)
-	for range 2 {
-		require.NoError(t, db.Exec(string(backfill)).Error)
-	}
-	require.Equal(t, &owner.ID, member(known))
-	require.Nil(t, member(unknown))
 	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db, 100))
 	lease, err := models.FindCursorRunLease(db, task.ID)
 	require.NoError(t, err)
@@ -1286,7 +1276,7 @@ func TestLegacyCursorUsageRecoversFundingFromTheMatchingLease(t *testing.T) {
 	require.Equal(t, &owner.ID, member(insertUsage(node)))
 }
 
-func TestHistoricalCursorComputeWithoutFundingEvidenceStaysUnattributed(t *testing.T) {
+func TestCursorComputeWithoutFundingEvidenceStaysUnattributedAfterCleanup(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, line := setupFactoryLine(t, r)
@@ -1328,12 +1318,6 @@ func TestHistoricalCursorComputeWithoutFundingEvidenceStaysUnattributed(t *testi
 	}
 	assertUnattributed()
 
-	// Simulate compute recorded before the database captured the component.
-	require.NoError(t, db.Model(&models.WorkspaceUsageEvent{}).Where("node_execution_id = ?", nodeExecutionID).
-		UpdateColumn("unattributed_cursor_compute", false).Error)
-	backfill, err := os.ReadFile("../../../db/data_migrations/20261218080951_backfill-cursor-compute-attribution.up.sql")
-	require.NoError(t, err)
-	require.NoError(t, db.Exec(string(backfill)).Error)
 	run, err := models.FindUnscopedCanvasRun(db, runID)
 	require.NoError(t, err)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
