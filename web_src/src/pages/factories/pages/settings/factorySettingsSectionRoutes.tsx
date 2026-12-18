@@ -2,7 +2,7 @@ import { Navigate, Route } from "react-router";
 
 import { RequireAnyPermission, RequirePermission } from "@/components/PermissionGate";
 import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
-import { FEATURE_CURSOR, FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
+import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
 import {
   FactorySettingsAccountNotificationsPage,
   FactorySettingsAccountProfilePage,
@@ -47,7 +47,7 @@ import { BillingProductSettingsRoute } from "@/pages/factories/pages/settings/Bi
 import { LegacyAgentResourcesRedirect } from "@/pages/factories/pages/settings/LegacyAgentResourcesRedirect";
 import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/MobileSettingsIndexPage";
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
-import { FactorySettingsAccountCursorPage } from "./FactorySettingsAccountCursorPage";
+import { CursorAccountRoute } from "./FactorySettingsAccountCursorPage";
 import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
 import { ClaudeAccountRoute } from "./FactorySettingsAccountClaudePage";
 import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
@@ -90,15 +90,7 @@ export const factorySettingsSectionRoutes = [
     element={<FactorySettingsAccountCodexUsagePage />}
   />,
   <Route key="factory-settings-account-claude-code" path="account/claude-code" element={<ClaudeAccountRoute />} />,
-  <Route
-    key="factory-settings-account-cursor"
-    path="account/cursor"
-    element={
-      <RequireExperimentalFeature featureId={FEATURE_CURSOR}>
-        <FactorySettingsAccountCursorPage />
-      </RequireExperimentalFeature>
-    }
-  />,
+  <Route key="factory-settings-account-cursor" path="account/cursor" element={<CursorAccountRoute />} />,
   <Route key="factory-settings-index" index element={<FactorySettingsIndexRoute />} />,
   <Route
     key="factory-settings-account-general"
