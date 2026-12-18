@@ -38,14 +38,38 @@ command still returns a failure status when synchronization fails.
 
 ### Cursor subscription tasks
 
-Use an ephemeral installation runner with the approved runner version and
-`@cursor/sdk` 1.5.3. Run `check-cursor-sdk` in the image before you add
-`cursor_subscription_proxy_v1` to the fleet. The runner must also advertise
-task receipt and token rotation. Keep other fleets disabled for Cursor.
+Use an ephemeral installation fleet for Cursor subscription tasks.
+
+1. Run the **Prepare Runner Release** promotion on `main` with
+   `RELEASE_VERSION=v0.6.0`.
+2. Build the [AWS](../../release/runner/packer/aws/README.md),
+   [Azure](../../release/runner/packer/azure/README.md), and
+   [GCP](../../release/runner/packer/gce/README.md) images from the release
+   source commit. These builds run `check-cursor-sdk` as the runner user.
+3. Set the fleet's `runnerVersion` to `v0.6.0` and update its image reference.
+   For Docker, use `ghcr.io/superplanehq/runner:v0.6.0`.
+4. Verify that `check-cursor-sdk` passes as the runner user on the selected
+   image. Then add `cursor_subscription_proxy_v1` to the fleet's
+   `spec.capabilities`. The runner must also advertise task receipt and
+   token rotation.
 
 The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
 It uses the existing encryption and JWT secrets. Do not put a member key on
 a runner. Allow streaming responses on `/runner/v1/cursor-subscription`.
+
+Update all runner API replicas before deploying workers that send an explicit
+empty model variant. An older runner API can reject these tasks when the model
+has a default variant. If the runner API and workers share a deployment, drain
+active Cursor tasks and pause Cursor dispatch until the update is complete.
+
+Apply all pending schema migrations, then all pending data migrations, before
+you deploy the API. Run the backfill before retention removes the execution
+records. It uses the funding member in execution metadata or the owner from
+a matching runner task lease. If both are missing, the backfill cannot
+identify the original funding member.
+
+Before rollback, restore the previous model sources and owners. Keep the
+schema and migration files in the rollback release.
 
 ## Download Fleet Manager
 
