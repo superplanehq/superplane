@@ -214,6 +214,24 @@ class ReviewTest(unittest.TestCase):
             run(self.args + ["--head", self.bad], executor=execute)
         self.assertFalse(self.state.exists())
 
+    def test_empty_file_is_incomplete_instead_of_a_clean_review(self):
+        empty = self.commit("")
+        with self.assertRaisesRegex(ValueError, "eligible"):
+            self.review(empty, [], [])
+        self.assertFalse(self.state.exists())
+
+    def test_failed_cli_output_does_not_lose_findings_on_retry(self):
+        from tools.reviewer.review import main
+
+        answers = {"candidates": [self.candidate], "verdicts": [self.verdict]}
+        with patch.object(Client, "ask", side_effect=lambda name, _: {name: answers[name]}), \
+                patch("sys.argv", ["review", *self.args]), patch("sys.stdout") as output:
+            output.write.side_effect = BrokenPipeError
+            with self.assertRaises(SystemExit) as failure:
+                main()
+        self.assertNotEqual(failure.exception.code, 0)
+        self.assertEqual(len(self.review(self.bad, [self.candidate], [self.verdict])), 1)
+
     def test_only_private_files_cannot_be_counted_as_a_clean_review(self):
         (self.repo / ".env").write_text("NOT_FOR_REVIEW=abc")
         self.git("add", "-f", ".env")

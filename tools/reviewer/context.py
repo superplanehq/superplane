@@ -104,6 +104,9 @@ class Context:
                 skipped += 1
                 continue
             length = len(self.sources(path))
+            if not length:
+                skipped += 1
+                continue
             edits = ranges(self.diff(self.previous, "-U0", "--", path), length)
             self.changed[path] = edits
             if path in self.paths:

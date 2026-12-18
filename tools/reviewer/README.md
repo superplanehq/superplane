@@ -45,8 +45,8 @@ cost when available. Keep all artifacts private.
   Use new state after a history rewrite or a change to the merge base.
 
 The reviewer checks proposed defects against source excerpts, changed
-lines and prior findings. It skips private paths, binary files, deleted
-files and nonregular files. Coverage of removals and large changes is
+lines and prior findings. It skips private paths, binary files, empty files,
+deleted files and nonregular files. Coverage of removals and large changes is
 limited. Redaction is best effort. Exclude sensitive material from all inputs.
 Treat model output as untrusted text. Never apply suggestions automatically.
 

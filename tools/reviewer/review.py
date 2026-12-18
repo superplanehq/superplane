@@ -145,7 +145,7 @@ def save(path, state):
     os.replace(file.name, path)
 
 
-def run(argv, *, executor=None):
+def run(argv, *, executor=None, emit=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
     parser.add_argument("--base", required=True)
@@ -168,15 +168,15 @@ def run(argv, *, executor=None):
     if not args.state:
         if args.dismiss:
             parser.error("Dismissing a finding requires state")
-        return execute(args, executor)
+        return execute(args, executor, emit)
     if not args.scope:
         parser.error("State requires --scope")
     with open(str(args.state) + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return execute(args, executor)
+        return execute(args, executor, emit)
 
 
-def execute(args, executor):
+def execute(args, executor, emit):
     state = {"version": 1, "scope": args.scope, "head": None, "issues": []}
     if args.state and args.state.exists():
         state = json.loads(args.state.read_text())
@@ -192,20 +192,26 @@ def execute(args, executor):
         raise ValueError("The merge base changed. Use a fresh review state.")
     client = Client(args.model, args.max_tokens, args.effort, executor)
     findings = [] if context.head == state["head"] else review(context, issues, args, client)
+    findings.sort(key=lambda f: (f["priority"], f["file"], f["start_line"]))
+    if emit:
+        emit(findings)
     if args.state and not args.dry_run:
         save(args.state, dict(state, base=context.base, head=context.head, issues=list(issues.values())))
-    return sorted(findings, key=lambda f: (f["priority"], f["file"], f["start_line"]))
+    return findings
 
 
 def main():
     started = time.monotonic()
+
+    def emit(findings):
+        record(elapsed=round(time.monotonic() - started, 3))
+        print(json.dumps(findings, indent=2), flush=True)
+
     try:
-        print(json.dumps(run(sys.argv[1:]), indent=2))
+        run(sys.argv[1:], emit=emit)
     except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError, TimeoutError) as error:
         record(error=redact(str(error)) if type(error) is ValueError else type(error).__name__)
         sys.exit(1)
-    finally:
-        record(elapsed=round(time.monotonic() - started, 3))
 
 
 if __name__ == "__main__":
