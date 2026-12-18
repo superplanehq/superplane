@@ -354,12 +354,14 @@ func (c *IntegrationContext) Persist() error {
 	}
 
 	return c.tx.Transaction(func(inner *gorm.DB) error {
+		var assignedName *string
 		if name, ok := github.GeneratedOwnerInstallationName(c.integration); ok {
 			if err := c.integration.AssignUniqueInstallationName(inner, name); err != nil {
 				return err
 			}
+			assignedName = &c.integration.InstallationName
 		}
-		return inner.Save(c.integration).Error
+		return c.integration.PersistCallbackBeforeRedirect(inner, assignedName)
 	})
 }
 
