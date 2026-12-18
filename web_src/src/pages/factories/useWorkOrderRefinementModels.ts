@@ -17,7 +17,7 @@ import { useColumnCanvasAgentEditor } from "./pages/useColumnCanvasAgentEditor";
 import { planningReviewModelUsedField } from "./pages/planningReviewRunnerFields";
 import type { WorkOrderRefinementModelSelection } from "./WorkOrderRefinementModelSelect";
 import type { ConfigurationField } from "@/api-client";
-import type { SelectableLLMModel } from "@/lib/selectableLLMModels";
+import type { SelectableLLMModel, SelectableLLMSourceID } from "@/lib/selectableLLMModels";
 
 export function useWorkOrderRefinementModels(
   organizationId: string,
@@ -32,12 +32,11 @@ export function useWorkOrderRefinementModels(
   const action = useComponent(organizationId, component);
   const field = planningReviewModelUsedField(component, action.data?.configuration);
   const provider = field?.typeOptions?.hostedModel?.provider ?? "";
-  const hosted = provider === HOSTED_MODEL_ALL_PROVIDERS;
   const configuration = refinementConfiguration(node);
   const models = useSelectableLLMModels(organizationId, {
     factoryId,
     orderId,
-    sources: [refinementCatalogSource(configuration, hosted)],
+    ...refinementCatalogOptions(provider, configuration, orderId),
     enabled: Boolean(node && provider),
   });
   const usage = useOrganizationWorkspaceUsage(organizationId);
@@ -48,11 +47,48 @@ export function useWorkOrderRefinementModels(
     action.isLoading,
     pickerLoading(provider, models.isLoading, usage.isLoading),
   ].some(Boolean);
-  if ([!node, apps.isError, action.isError, models.isError].some(Boolean)) {
+  const hasError = [apps.isError, action.isError, models.isError].some(Boolean);
+  if (component === "runnerCursor") return cursorRefinementSelection(configuration, models, isLoading, hasError);
+  if ([!node, hasError].some(Boolean)) {
     return { defaultModel: current, options: [], isLoading };
   }
   const selection = refinementModelSelection(field, configuration, models.data ?? [], usage.data);
   return { ...selection, isLoading };
+}
+
+function refinementCatalogOptions(
+  provider: string,
+  configuration: Record<string, unknown>,
+  orderId?: string,
+): { sources: SelectableLLMSourceID[]; personalCursor?: boolean } {
+  if (provider === "cursor") {
+    return { sources: [SELECTABLE_LLM_SOURCE_SUBSCRIPTION], ...(!orderId ? { personalCursor: true } : {}) };
+  }
+  return { sources: [refinementCatalogSource(configuration, provider === HOSTED_MODEL_ALL_PROVIDERS)] };
+}
+
+function cursorRefinementSelection(
+  configuration: Record<string, unknown>,
+  models: ReturnType<typeof useSelectableLLMModels>,
+  isLoading: boolean,
+  hasError: boolean,
+) {
+  const options = selectableLLMModelsForProvider(hasError ? [] : (models.data ?? []), "cursor").map(
+    ({ model, cursorVariants }) => ({
+      value: model.id,
+      label: model.name,
+      cursorVariants,
+    }),
+  );
+  const defaultModel =
+    modelValue(configuration.requestedModel ?? configuration.model) || models.effectiveDefaultModelId || "";
+  return {
+    defaultModel,
+    options,
+    isLoading,
+    provider: "cursor",
+    cursorVariant: modelValue(configuration.cursorVariant),
+  };
 }
 
 function refinementNode<T extends { id?: string }>(node: T | undefined): T | undefined {
