@@ -1,4 +1,4 @@
--- Databases that already applied v2 must build the guarded expression separately.
+-- Build the guarded index if the previous migration could not reuse v2.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_task_chat_messages_action_run_v3
     ON public.task_chat_messages ((CASE
         WHEN data->>'run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'

@@ -206,6 +206,12 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 	alias := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
 		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"automation","canvas_id":"`+legacyCanvas.ID.String()+`"}`)
 	assert.Equal(t, http.StatusOK, alias.Code, alias.Body.String())
+	// A legacy direct-canvas request must not replay as a manifest bound to a different canvas.
+	canvasHash := models.TaskChatRunRequestHash("canvas\x00"+legacyCanvas.ID.String(), "", "", models.TaskChatActionIntentInferred)
+	require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("chat_id = ? AND request_id = ?", chat.ID, "canvas_id").Update("payload_hash", canvasHash).Error)
+	ambiguous := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
+		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"canvas_id","manifest_id":"`+legacyCanvas.ID.String()+`"}`)
+	assert.Equal(t, http.StatusConflict, ambiguous.Code, ambiguous.Body.String())
 
 	manifestStart := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"manifest_id","manifest_id":"` + legacyCanvas.ID.String() + `"}`
 	before := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", manifestStart)
@@ -220,15 +226,21 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"manifest_id","automation":"`+legacyCanvas.ID.String()+`"}`)
 	assert.Equal(t, http.StatusConflict, alternate.Code, alternate.Body.String())
 
-	binding.ManifestID = "plan-changes"
-	require.NoError(t, binding.Save(db))
-	for _, selector := range []string{"automation", "manifest_id"} {
-		body := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"old-` + selector + `","` + selector + `":"plan-changes"}`
+	for _, tc := range []struct{ selector, ref string }{
+		{"automation", "plan-changes"},
+		{"manifest_id", "plan-changes"},
+		{"manifest_id", legacyCanvas.ID.String()},
+	} {
+		binding.ManifestID = tc.ref
+		binding.CanvasID = manifestCanvas.ID
+		require.NoError(t, binding.Save(db))
+		requestID := "old-" + tc.selector + "-" + tc.ref
+		body := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"` + requestID + `","` + tc.selector + `":"` + tc.ref + `"}`
 		original := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
 		require.Equal(t, http.StatusOK, original.Code, original.Body.String())
 		// The old writer stored the reference but hashed only its resolved canvas.
 		hash := models.TaskChatRunRequestHash("canvas\x00"+manifestCanvas.ID.String(), "", "", models.TaskChatActionIntentInferred)
-		require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("chat_id = ? AND request_id = ?", chat.ID, "old-"+selector).Update("payload_hash", hash).Error)
+		require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("chat_id = ? AND request_id = ?", chat.ID, requestID).Update("payload_hash", hash).Error)
 		require.NoError(t, db.Delete(&binding).Error)
 		binding.CanvasID = legacyCanvas.ID
 		require.NoError(t, binding.Save(db))
@@ -241,8 +253,6 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 		removed := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
 		assert.Equal(t, http.StatusOK, removed.Code, removed.Body.String())
 		assert.JSONEq(t, original.Body.String(), removed.Body.String())
-		binding.CanvasID = manifestCanvas.ID
-		require.NoError(t, binding.Save(db))
 	}
 }
 

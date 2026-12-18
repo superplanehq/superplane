@@ -223,11 +223,12 @@ func (input taskChatStartInput) matchesExactReplay(stored *models.TaskChatRunReq
 	if selector == "automation" {
 		legacyHash = hash(ref)
 	}
-	// A non-UUID reference unambiguously identified a manifest, even when
-	// the old writer only hashed the canvas.
-	_, uuidErr := uuid.Parse(ref)
+	// A canvas-only hash lost the selector. A UUID different from the stored
+	// canvas could not have selected that canvas directly.
+	refID, uuidErr := uuid.Parse(ref)
+	legacyManifest := uuidErr != nil || (selector == "manifest" && refID != *stored.CanvasID)
 	return exactHash == selectorHash || stored.PayloadHash == legacyHash ||
-		(uuidErr != nil && stored.PayloadHash == hash("canvas\x00"+stored.CanvasID.String()))
+		(legacyManifest && stored.PayloadHash == hash("canvas\x00"+stored.CanvasID.String()))
 }
 
 func prepareTaskChatStartRequest(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, input taskChatStartInput) (*models.Canvas, string, *models.TaskChatRunRequest, error) {
