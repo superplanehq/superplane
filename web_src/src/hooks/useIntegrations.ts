@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { isCancelledError, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   integrationsListIntegrations,
   organizationsListIntegrations,
@@ -126,6 +126,53 @@ export async function fetchIntegration(organizationId: string, integrationId: st
   const integration = response.data?.integration;
   if (!integration) throw new EmptyIntegrationDescribeError();
   return integration;
+}
+
+export async function fetchRecoveryDescribe(
+  queryClient: QueryClient,
+  organizationId: string,
+  integrationId: string,
+  isActive?: { current: boolean },
+) {
+  const queryKey = integrationKeys.integration(organizationId, integrationId);
+  // Recovery must read again after any describe that started before the conflict.
+  await queryClient.cancelQueries({ queryKey, exact: true });
+  if (isActive?.current === false) return;
+
+  let request = queryClient.fetchQuery({
+    queryKey,
+    staleTime: 0,
+    retry: false,
+    networkMode: "always",
+    queryFn: ({ signal }) => fetchIntegration(organizationId, integrationId, signal),
+  });
+  const cache = queryClient.getQueryCache();
+  const findQuery = () => cache.find<OrganizationsIntegration>({ queryKey, exact: true });
+  let activePromise = findQuery()?.promise;
+  while (isActive?.current !== false) {
+    const query = findQuery();
+    let unsubscribe: (() => void) | undefined;
+    try {
+      const paused = new Promise<never>((_, reject) => {
+        const rejectIfPaused = () => {
+          if (query?.state.fetchStatus === "paused") reject(new Error("Integration describe is paused"));
+        };
+        unsubscribe = cache.subscribe((event) => {
+          if (event.type === "updated" && event.query === query) rejectIfPaused();
+        });
+        rejectIfPaused();
+      });
+      return await Promise.race([request, paused]);
+    } catch (error) {
+      if (!isCancelledError(error)) throw error;
+      // An invalidation can replace this request with a later describe of the same integration.
+      const replacement = findQuery()?.promise;
+      if (!replacement || replacement === activePromise) throw error;
+      activePromise = request = replacement;
+    } finally {
+      unsubscribe?.();
+    }
+  }
 }
 
 export const useIntegration = (

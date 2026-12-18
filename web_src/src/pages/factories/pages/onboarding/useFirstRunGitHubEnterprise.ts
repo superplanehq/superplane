@@ -1,5 +1,6 @@
 import {
   EmptyIntegrationDescribeError,
+  fetchRecoveryDescribe,
   useConnectedIntegrations,
   useCreateIntegration,
   useIntegration,
@@ -9,6 +10,7 @@ import { rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
 import { getApiErrorReason } from "@/lib/errors";
 import { openRedirectPrompt } from "@/lib/integrations";
 import { connectPrivateGitHubApp, githubPrivateAppSetupPath } from "@/lib/privateGitHubApp";
+import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 
@@ -22,12 +24,16 @@ function githubEnterpriseIntegrationsBasePath(organizationId: string, factoryKey
   return factorySettingsSectionPath(organizationId, factoryKey, "organization", "integrations");
 }
 
-function getOwnerStepRevision(described: ReturnType<typeof useIntegration>, rejectedRevision?: string) {
+type RejectedOwnerStep = { integrationId: string; revision: string };
+
+function getOwnerStepRevision(described: ReturnType<typeof useIntegration>, rejectedStep?: RejectedOwnerStep) {
   if (described.isFetching || (described.isError && !(described.error instanceof EmptyIntegrationDescribeError))) {
     return undefined;
   }
   const setup = described.data?.status?.setupState;
-  return setup?.currentStep?.name === "selectOwner" && setup.revision !== rejectedRevision ? setup.revision : undefined;
+  return setup?.currentStep?.name === "selectOwner" && setup.revision !== rejectedStep?.revision
+    ? setup.revision
+    : undefined;
 }
 
 export function useFirstRunGitHubEnterprise(args: {
@@ -39,6 +45,7 @@ export function useFirstRunGitHubEnterprise(args: {
   onCreated?: (integrationId: string) => Promise<void> | void;
 }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const createIntegration = useCreateIntegration(args.organizationId, "install_wizard");
   const nextSetupStep = useNextIntegrationSetupStep(args.organizationId);
   const connectedQuery = useConnectedIntegrations(args.organizationId, { enabled: Boolean(args.organizationId) });
@@ -53,26 +60,23 @@ export function useFirstRunGitHubEnterprise(args: {
     [connected],
   );
   const integrationId = args.integrationId?.trim() ?? "";
-  const [rejectedStep, setRejectedStep] = useState<{ integrationId: string; revision: string }>();
+  const [rejectedStep, setRejectedStep] = useState<RejectedOwnerStep>();
   const described = useIntegration(args.organizationId, integrationId);
-  const instance =
-    described.data === undefined
-      ? connected.find((integration) => integration.metadata?.id === integrationId)
-      : described.data;
+  const instance = described.data ?? connected.find((integration) => integration.metadata?.id === integrationId);
   const ready = instance?.status?.state === "ready";
   const setupState = instance?.status?.setupState;
   const currentStep = setupState?.currentStep;
   const currentStepName = currentStep?.name?.trim() ?? "";
-  const ownerRevision = getOwnerStepRevision(
-    described,
-    rejectedStep?.integrationId === integrationId ? rejectedStep.revision : undefined,
-  );
+  const currentRejection = rejectedStep?.integrationId === integrationId ? rejectedStep : undefined;
+  const ownerRevision = getOwnerStepRevision(described, currentRejection);
   const integrationsBasePath = githubEnterpriseIntegrationsBasePath(args.organizationId, args.factoryKey);
 
-  const refreshOwnerStep = async (step = rejectedStep) => {
-    // A failed or canceled refetch can leave the cached step in the observer.
-    const result = await described.refetch({ throwOnError: true }).catch(() => undefined);
-    if (result?.isSuccess && step) {
+  const refreshOwnerStep = async (step = currentRejection) => {
+    if (!integrationId) return;
+    const integration = await fetchRecoveryDescribe(queryClient, args.organizationId, integrationId).catch(
+      () => undefined,
+    );
+    if (integration && step) {
       setRejectedStep((current) => (current === step ? undefined : current));
     }
   };
