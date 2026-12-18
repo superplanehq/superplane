@@ -217,6 +217,7 @@ func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
 		{"invitation", http.MethodPost, "/api/v1/invitations/" + credential + "/accept", "/api/v1/invitations/[redacted]/accept", "http://example.com/invitations/" + credential},
 		{"invite link", http.MethodPost, "/api/v1/invite-links/" + credential + "/accept", "/api/v1/invite-links/[redacted]/accept", "http://example.com/invite/" + credential},
 		{"account from invitation page", http.MethodGet, "/account", "/account", "http://example.com/invitations/" + credential},
+		{"auth config from invitation login", http.MethodGet, "/auth/config", "/auth/config", "http://example.com/login?redirect=%2Finvitations%2F" + credential},
 		{"badge", http.MethodGet, "/api/v1/public/badges/" + credential + ".svg", "/api/v1/public/badges/[redacted]", ""},
 		{"artifact", http.MethodGet, "/api/v1/public/artifacts/" + credential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", ""},
 	}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -263,21 +262,13 @@ func requestForSentry(r *http.Request) *http.Request {
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
-	redactReferer := redactPath || isMCPCallback
-	for _, value := range r.Header.Values("Referer") {
-		if referer, err := url.Parse(value); err == nil && redactPathCredentials(referer.Path) != referer.Path {
-			redactReferer = true
-			break
-		}
-	}
-	if !redactReferer && !isIntegrationCallback && !isForge {
+	if !redactPath && !isMCPCallback && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
 		return r
 	}
 
 	clone := r.Clone(r.Context())
-	if redactReferer {
-		clone.Header.Del("Referer")
-	}
+	// Referrer URLs can contain credentials in paths and redirect parameters.
+	clone.Header.Del("Referer")
 	if redactPath {
 		clone.URL.Path = redactedPath
 		clone.URL.RawPath = ""
