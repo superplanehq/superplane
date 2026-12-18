@@ -25,9 +25,15 @@ describe("searchFactorySettings", () => {
     expect(results[0]?.section).toBe("integrations");
   });
 
-  it("ranks Cursor account settings first for a Cursor query", () => {
-    const [firstResult] = searchFactorySettings(index, "Cursor");
-    expect(firstResult).toMatchObject({ title: "Cursor", scope: "account", section: "cursor" });
+  it("ranks Grok Build account settings first for a Grok Build query", () => {
+    const [firstResult] = searchFactorySettings(index, "Grok Build");
+    expect(firstResult).toMatchObject({ title: "Grok Build", scope: "account", section: "cursor" });
+  });
+
+  it("finds the Cursor integration for a Cursor query", () => {
+    const results = searchFactorySettings(index, "Cursor");
+    expect(results[0]).toMatchObject({ title: "Cursor", scope: "organization", section: "integrations" });
+    expect(results.map((result) => result.title)).not.toContain("Grok Build");
   });
 
   it("lists the provider pages under Subscriptions", () => {
