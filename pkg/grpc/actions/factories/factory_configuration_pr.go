@@ -112,9 +112,6 @@ func (p *configurationProposal) load(ctx context.Context, client *gh.Client) (*p
 		}
 		return bundle, false, nil
 	}
-	if err := setFactoryConfigurationReviewReferences(p.target, true); err != nil {
-		return nil, false, err
-	}
 	export := exportFactoryConfigurationManifest(p.target)
 	content, err := yaml.Marshal(export)
 	if err != nil {

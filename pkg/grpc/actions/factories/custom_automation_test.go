@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,17 +15,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/components/runner"
-	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/configuration/expressionvalidation"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
-	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
-	testconsumer "github.com/superplanehq/superplane/test/consumer"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
@@ -926,135 +922,6 @@ func TestVerifyCustomAutomationRunsOncePerWorkspaceRepositoryPullRequest(t *test
 	assert.ElementsMatch(t, []string{"acme/app", "acme/web", "acme/app"}, startedRepositories(), "an automation saved for one repository must not check out another repository's pull request")
 }
 
-func TestVerifyPullRequestUpdateSharesActiveRunWithManualStart(t *testing.T) {
-	r := support.Setup(t)
-	db := database.DB(t.Context())
-	ctx, deps := onboardingContext(r), onboardingDeps(r)
-	factory := seedHandOffFactory(t, r, db)
-	integration := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integration}))
-	app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "review", "start-review")
-	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry}})
-	require.NoError(t, err)
-	pr := openHandOffPullRequest("acme/app", 42, "feat/review")
-	pr.Head.SHA = github.Ptr("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-	useGitHub(t, pr)
-	for _, automaticFirst := range []bool{true, false} {
-		name := fmt.Sprintf("Review changes %t", automaticFirst)
-		created, err := CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
-			FactoryId: factory.ID.String(), Name: name, ColumnKey: "verify",
-			Settings: &pb.FactoryCustomAutomation_Settings{
-				Triggers: []*pb.FactoryCustomAutomation_StartTrigger{
-					{StartMode: pb.FactoryCustomAutomation_START_MODE_PR_UPDATED},
-					{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL},
-				},
-				Agent: &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
-				Steps: []*pb.FactoryCustomAutomation_Step{{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test"}},
-			},
-		})
-		require.NoError(t, err)
-		canvasID := uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId())
-		order, err := factory.CreateWorkOrder(db, name, "# Plan", &r.User, nil, nil)
-		require.NoError(t, err)
-		require.NoError(t, order.TransitionOnDispatch(db, &r.User))
-		now := time.Now()
-		require.NoError(t, db.Create(&models.FactoryWorkOrderLineDispatch{
-			ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, WorkOrderID: order.ID,
-			LineID: line.ID, LineName: line.Name, Steps: line.Steps, Stages: line.Stages,
-			State: models.FactoryWorkOrderLineDispatchStateFinished, Result: models.CanvasRunResultPassed,
-			CurrentStageKey: models.CanvasColumnKeyVerify, CreatedAt: now, UpdatedAt: now, FinishedAt: &now,
-		}).Error)
-		linked, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{URL: pr.GetHTMLURL()})
-		require.NoError(t, err)
-		trigger, err := models.FindCanvasNode(db, canvasID, customAutomationTriggerID)
-		require.NoError(t, err)
-		require.Contains(t, trigger.Configuration.Data()["actions"], "ready_for_review")
-		payload, err := pullRequestChecksEventData(linked, order, pr)
-		require.NoError(t, err)
-		native := payload["pull_request"].(map[string]any)
-		payload["action"], native["draft"] = "opened", true
-		emitTestGitHubPullRequestWebhook(t, trigger, payload, trigger.Configuration.Data())
-		require.Zero(t, countCanvasEvents(t, canvasID))
-		payload["action"], native["draft"] = "ready_for_review", false
-		request := &pb.RunFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: canvasID.String(), WorkOrderId: order.ID.String()}
-		pr.Draft = github.Ptr(true)
-		_, err = RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), request)
-		require.ErrorContains(t, err, "ready for review")
-		require.NoError(t, StartAutomaticCustomAutomations(ctx, deps, factory, order))
-		require.Zero(t, countCanvasEvents(t, canvasID))
-		pr.Draft = github.Ptr(false)
-		manual := func() *pb.RunFactoryCustomAutomationResponse {
-			t.Helper()
-			started, err := RunFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), request)
-			require.NoError(t, err)
-			return started
-		}
-		var first string
-		if !automaticFirst {
-			first = manual().GetRunId()
-		}
-		emitTestGitHubPullRequestWebhook(t, trigger, payload, trigger.Configuration.Data())
-		var event models.CanvasEvent
-		require.NoError(t, db.Where("workflow_id = ?", canvasID).First(&event).Error)
-		if automaticFirst {
-			first = event.RunID.String()
-		}
-		require.Equal(t, first, event.RunID.String())
-		amqpURL, err := config.RabbitMQURL()
-		require.NoError(t, err)
-		consumer := testconsumer.NewForExchange(amqpURL, messages.EventsExchange, messages.EventCreatedRoutingKey)
-		consumer.Start()
-		t.Cleanup(consumer.Stop)
-		resumed := manual()
-		require.Equal(t, first, resumed.GetRunId())
-		require.Equal(t, event.ID.String(), resumed.GetEventId())
-		require.False(t, consumer.HasReceivedMessage(), "reusing a run must not publish another creation event")
-		require.EqualValues(t, 1, countCanvasEvents(t, canvasID))
-		require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", first).Updates(map[string]any{
-			"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultFailed,
-		}).Error)
-		require.NotEqual(t, first, manual().GetRunId(), "a failed review can be retried")
-		require.True(t, consumer.HasReceivedMessage(), "a new retry must publish a creation event")
-		consumer.Stop()
-		pr.Number = github.Ptr(43)
-		pr.ID = github.Ptr(int64(1043))
-		pr.HTMLURL = github.Ptr("https://github.com/acme/app/pull/43")
-	}
-}
-
-func TestImportLegacyGitHubVerifyDefaults(t *testing.T) {
-	r := support.Setup(t)
-	db := database.DB(t.Context())
-	factory := seedHandOffFactory(t, r, db)
-	integration := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integration}))
-	created, err := CreateFactoryCustomAutomation(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
-		FactoryId: factory.ID.String(), Name: "Verify changes", ColumnKey: "verify",
-		Settings: &pb.FactoryCustomAutomation_Settings{
-			StartMode: pb.FactoryCustomAutomation_START_MODE_AUTOMATIC,
-			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode"},
-			Steps:     []*pb.FactoryCustomAutomation_Step{{Name: "Test", Type: pb.FactoryCustomAutomation_Step_TYPE_BASH, Command: "make test"}},
-		},
-	})
-	require.NoError(t, err)
-	canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId()))
-	require.NoError(t, err)
-	version := resetTestLiveVersion(t, canvas)
-	trigger := findIntakeNode(version.Nodes, customAutomationTriggerID)
-	trigger.Configuration["actions"] = []any{"opened", "reopened", "synchronize"}
-	agent := selectCustomAutomationAgent(version.Nodes)
-	entries := agent.Configuration["environment"].([]any)
-	agent.Configuration["environment"] = slices.DeleteFunc(entries, func(value any) bool {
-		return value.(map[string]any)["name"] == "SUPERPLANE_PR_EVENT_HEAD"
-	})
-	source, err := importAutomationCanvas(db, factory, canvas, version)
-	require.NoError(t, err)
-	require.Contains(t, source, "uses: pull_request_updated")
-	trigger.Configuration["actions"] = []any{"synchronize"}
-	_, err = importAutomationCanvas(db, factory, canvas, version)
-	require.ErrorIs(t, err, errUnrepresentableAutomation)
-}
-
 func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {
 	for _, provider := range []string{models.ProviderGitHub, models.ProviderBitbucket} {
 		t.Run(provider, func(t *testing.T) {
@@ -1098,11 +965,7 @@ func TestCustomAutomationGraphUsesProviderAndFocusedSettings(t *testing.T) {
 			agent := doc.Spec.Nodes[1]
 
 			assert.Equal(t, prFeedbackTriggerComponent(provider), trigger.Component)
-			if provider == models.ProviderGitHub {
-				assert.ElementsMatch(t, []any{"opened", "reopened", "synchronize", "ready_for_review"}, trigger.Configuration["actions"])
-			} else {
-				assert.Equal(t, prFeedbackTriggerActions(provider), trigger.Configuration["actions"])
-			}
+			assert.Equal(t, prFeedbackTriggerActions(provider), trigger.Configuration["actions"])
 			assert.Equal(t, integrationID, trigger.Integration.ID)
 			template := trigger.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 			assert.Equal(t, models.FactoryAppTemplateCustomAutomationID, template["id"])

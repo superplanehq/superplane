@@ -173,7 +173,7 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 		return nil, err
 	}
 	configurationPreparedRecordSettings(prepared, generated)
-	keepInstalled := current != nil && current.binding == binding && configurationPublicSectionsEqual(current.settings, generated) && !current.legacyReviewFix
+	keepInstalled := current != nil && current.binding == binding && configurationPublicSectionsEqual(current.settings, generated)
 	if keepInstalled {
 		prepared.Nodes, prepared.Edges, err = copyFactoryConfigurationBuiltIn(current.version, current.defaults, templateID, automation.With)
 		if err != nil {

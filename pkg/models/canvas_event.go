@@ -78,16 +78,6 @@ func (e *CanvasEvent) BeforeCreate(tx *gorm.DB) error {
 // API starts idempotent without coupling deduplication to run state.
 // When reused, event receives the existing event and its run reference.
 func (n *CanvasNode) CreateDeduplicatedRootEvent(tx *gorm.DB, event *CanvasEvent, key string) (bool, error) {
-	return n.createRootEvent(tx, event, key, false, true)
-}
-
-// CreatePullRequestUpdateRootEvent shares admission between automatic and manual
-// starts. Manual runs can retry once the prior run ends.
-func (n *CanvasNode) CreatePullRequestUpdateRootEvent(tx *gorm.DB, event *CanvasEvent, key string, automatic bool) (bool, error) {
-	return n.createRootEvent(tx, event, key, true, automatic)
-}
-
-func (n *CanvasNode) createRootEvent(tx *gorm.DB, event *CanvasEvent, key string, shareActiveRuns, automatic bool) (bool, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return true, tx.Create(event).Error
@@ -102,17 +92,9 @@ func (n *CanvasNode) createRootEvent(tx *gorm.DB, event *CanvasEvent, key string
 		}
 
 		var existing CanvasEvent
-		query := inner.Model(&CanvasEvent{}).Select("workflow_events.*").
-			Where("workflow_events.workflow_id = ? AND workflow_events.node_id = ? AND workflow_events.dedup_key = ?", n.WorkflowID, n.NodeID, key)
-		if shareActiveRuns {
-			query = query.Joins("JOIN workflow_runs ON workflow_runs.id = workflow_events.run_id")
-			if automatic {
-				query = query.Where("(workflow_events.data ->> 'type' <> 'factory.customAutomation' OR workflow_runs.state <> ?)", CanvasRunStateFinished)
-			} else {
-				query = query.Where("workflow_runs.state <> ?", CanvasRunStateFinished)
-			}
-		}
-		err := query.Order("workflow_events.created_at DESC, workflow_events.id DESC").First(&existing).Error
+		err := inner.
+			Where("workflow_id = ? AND node_id = ? AND dedup_key = ?", n.WorkflowID, n.NodeID, key).
+			Order("created_at DESC, id DESC").First(&existing).Error
 		if err == nil {
 			*event = existing
 			return nil

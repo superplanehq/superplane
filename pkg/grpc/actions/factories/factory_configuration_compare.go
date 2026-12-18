@@ -85,7 +85,7 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 		return true
 	}
 	if current.templateID != "" {
-		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired) || current.legacyReviewFix
+		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired)
 	}
 	changed, err := factoryConfigurationCustomChanged(current, manifest.Definitions[manifest.automationPath(desired.Uses)])
 	return err != nil || changed || automationIntegrationBindingsChanged(current, desired.integrationBindings) || factoryConfigurationSuppliedInputsChanged(current, desired.With)
@@ -154,9 +154,6 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				continue
 			}
 			if current.templateID != "" {
-				if current.legacyReviewFix {
-					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].review_fix", stagePath, j), "automatic", nil))
-				}
 				if factoryConfigurationBindingChanged(current, automation) {
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].binding", stagePath, j), current.exportedBinding, automation.Binding))
 				}
@@ -169,9 +166,6 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				continue
 			}
 			filePath := manifest.automationPath(automation.Uses)
-			if factoryConfigurationNeedsVerifyDefaults(current) {
-				changes = append(changes, configurationChange(resource, filePath+":verify_defaults", "legacy", "current"))
-			}
 			if automationIntegrationBindingsChanged(current, automation.integrationBindings) {
 				changes = append(changes, configurationChange(resource, filePath+":integrations", publishedAutomationIntegrationBindings(current), automation.integrationBindings))
 			}

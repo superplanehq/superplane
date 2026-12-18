@@ -73,9 +73,6 @@ Do not post a separate visual evidence comment.`
 	prFeedbackConcurrencyKey = "pr-{{ " + prFeedbackPRNumberSource + " }}"
 )
 
-// LegacyReviewFixTriggerID identifies the retired automatic fixer branch.
-const LegacyReviewFixTriggerID = "on-code-review"
-
 var prFeedbackTriggerNodeIDs = []string{
 	prFeedbackCommentTriggerNodeID,
 	prFeedbackReviewTriggerNodeID,

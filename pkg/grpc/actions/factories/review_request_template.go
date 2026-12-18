@@ -63,7 +63,8 @@ func resolveReviewRequestSource(db *gorm.DB, factory *models.Factory, canvas *mo
 		if err != nil {
 			return "", err
 		}
-		if !supportsReviewRequestSource(live.Nodes) {
+		template, ok := resolveFactoryTemplate(live.Nodes)
+		if !ok || template.id != "risk-score" || template.provider != models.ProviderGitHub {
 			continue
 		}
 		if source != "" {
@@ -78,11 +79,6 @@ func resolveReviewRequestSource(db *gorm.DB, factory *models.Factory, canvas *mo
 		return "", invalidArgument("The Merge confidence app must belong to this workspace.")
 	}
 	return "", invalidArgument("Add Merge confidence to this workspace before you add Review request.")
-}
-
-func supportsReviewRequestSource(nodes []models.Node) bool {
-	template, ok := resolveFactoryTemplate(nodes)
-	return ok && template.id == "risk-score" && template.provider == models.ProviderGitHub
 }
 
 // configureReviewRequestFindings applies the findings settings saved on the

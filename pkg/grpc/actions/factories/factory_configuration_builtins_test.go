@@ -426,58 +426,6 @@ func TestFactoryConfigurationRejectsLossyStoredTimeout(t *testing.T) {
 	}
 }
 
-func TestFactoryConfigurationRemovesLegacyReviewFixTrigger(t *testing.T) {
-	f := newConfigurationFixture(t)
-	bundle := f.export(t)
-	var manifest factoryConfigurationManifest
-	require.NoError(t, goyaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
-	const name = "Address PR feedback"
-	manifest.Stages[2].Automations = append(manifest.Stages[2].Automations, factoryConfigurationAutomation{
-		ID: "address-pr-feedback", Name: name, Uses: "@superplane/pr-discussion",
-	})
-	content, err := goyaml.Marshal(manifest)
-	require.NoError(t, err)
-	bundle.Files[0].Content = string(content)
-	applyConfigurationBundle(t, f, bundle)
-	bundle = f.export(t)
-
-	canvas := configurationCanvasByName(t, f, name)
-	live := resetTestLiveVersion(t, canvas)
-	fixer := *findIntakeNode(live.Nodes, prFeedbackRunnerNodeID)
-	fixer.ID, fixer.Name = "fix-code-review", "Address review findings"
-	live.Nodes = append(live.Nodes, models.Node{
-		ID: "on-code-review", Name: "On review findings", Type: models.NodeTypeTrigger,
-		Ref: models.NodeRef{Trigger: &models.TriggerRef{Name: "onBroadcast"}},
-		Configuration: map[string]any{
-			"app": f.canvas.ID.String(), "enabled": true,
-			"filter": `message.payload.type == "code-review.fix-requested"`,
-		},
-	}, models.Node{
-		ID: "claim-code-review", Name: "Claim review findings", Type: models.NodeTypeComponent,
-		Ref: models.NodeRef{Component: &models.ComponentRef{Name: prFeedbackActivityComponent}},
-	}, fixer)
-	live.Edges = append(live.Edges,
-		models.Edge{SourceID: "on-code-review", TargetID: "claim-code-review", Channel: "default"},
-		models.Edge{SourceID: "claim-code-review", TargetID: "fix-code-review", Channel: "default"},
-	)
-	require.NoError(t, database.DB(t.Context()).Model(live).Updates(map[string]any{
-		"nodes": datatypes.NewJSONSlice(live.Nodes), "edges": datatypes.NewJSONSlice(live.Edges),
-	}).Error)
-	require.Equal(t, bundle.Files[0].Content, f.export(t).Files[0].Content)
-
-	plan := f.plan(t, bundle)
-	require.Empty(t, plan.Diagnostics)
-	require.NotEmpty(t, plan.Changes, "identical YAML must retire the legacy trigger")
-	result, err := f.apply(bundle, plan.BaseStateToken)
-	require.NoError(t, err)
-	require.True(t, result.Changed)
-	live = resetTestLiveVersion(t, canvas)
-	require.Nil(t, findIntakeNode(live.Nodes, "on-code-review"))
-	require.Nil(t, findIntakeNode(live.Nodes, "fix-code-review"))
-	require.NotNil(t, findIntakeNode(live.Nodes, prFeedbackCommentTriggerNodeID))
-	require.Empty(t, f.plan(t, bundle).Changes)
-}
-
 func TestFactoryConfigurationLogicalAgentUpdatesEveryDiscussionBranch(t *testing.T) {
 	f := newConfigurationFixture(t)
 	seedAutomationTestFleets(t, "discussion-runners")

@@ -89,34 +89,6 @@ func TestFactoryConfigurationResolvesDependenciesAcrossDeletionAndOverlappingIDs
 	require.Equal(t, before, configurationResourceCounts(t))
 }
 
-func TestFactoryConfigurationExportRejectsIneligibleReviewSource(t *testing.T) {
-	f := configurationCatalogFixture(t)
-	bundle := f.export(t)
-	review := configurationCatalogEntry(t, reviewRequestTemplateID)
-	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
-		stage := &manifest.Stages[2]
-		stage.Automations = append(stage.Automations, review, factoryConfigurationAutomation{
-			ID: "confidence", Name: "Confidence", Uses: "@superplane/merge-confidence",
-		})
-	})
-	applyConfigurationBundle(t, f, bundle)
-	consumer := configurationCanvasByName(t, f, review.Name)
-	live := resetTestLiveVersion(t, consumer)
-	trigger := findIntakeNode(live.Nodes, reviewRequestTriggerNodeID)
-	require.NotNil(t, trigger)
-	// An owned canvas that cannot produce a Merge confidence result.
-	trigger.Configuration["app"] = f.canvas.ID.String()
-	require.NoError(t, database.DB(t.Context()).Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
-
-	_, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
-		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
-	})
-	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
-	require.Contains(t, grpcerrors.StatusMessage(err), "Select a GitHub Merge confidence automation")
-	applyConfigurationBundle(t, f, bundle)
-	assertConfigurationReviewSource(t, consumer, configurationCanvasByName(t, f, "Confidence"))
-}
-
 func TestFactoryConfigurationRejectsStalePreparationInputs(t *testing.T) {
 	for _, input := range []string{"integration", "resources", "workspace defaults", "workspace repositories", "Datadog site", "PagerDuty authentication"} {
 		t.Run(input, func(t *testing.T) {

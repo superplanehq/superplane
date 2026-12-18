@@ -310,7 +310,7 @@ func equalAutomationExecutionGraph(live *models.CanvasVersion, expected *yaml.Ca
 			liveIDByGeneratedID[node.ID] = candidate.ID
 		}
 		existing, ok := nodes[candidate.ID]
-		if !ok || !equalCanvasJSON(existing, withLegacyVerifyDefaults(existing, executionNode(candidate))) {
+		if !ok || !equalCanvasJSON(existing, executionNode(candidate)) {
 			return false
 		}
 	}
@@ -329,29 +329,6 @@ func equalAutomationExecutionGraph(live *models.CanvasVersion, expected *yaml.Ca
 		edges[key]--
 	}
 	return true
-}
-
-// Older generated Verify graphs omitted these defaults. Keep exact comparison
-// for edited action lists and environment values.
-func withLegacyVerifyDefaults(existing, expected models.Node) models.Node {
-	if expected.ComponentName() == "github.onPullRequest" {
-		old := prFeedbackTriggerActions(models.ProviderGitHub)
-		if equalCanvasJSON(existing.Configuration["actions"], old) &&
-			equalCanvasJSON(expected.Configuration["actions"], append(old, "ready_for_review")) {
-			expected.Configuration["actions"] = old
-		}
-	}
-	if isFactoryAgentHarness(expected.ComponentName()) && !hasVerifyEventHead(existing.Configuration) {
-		generated, _ := expected.Configuration["environment"].([]any)
-		defaultEntry := checkoutEnvironmentVar(verifyEventHeadEnv, prFeedbackPRHeadSHAExpression())
-		for i, entry := range generated {
-			if equalCanvasJSON(entry, defaultEntry) {
-				expected.Configuration["environment"] = slices.Delete(slices.Clone(generated), i, i+1)
-				break
-			}
-		}
-	}
-	return expected
 }
 
 func generatedTriggerKey(node models.Node) string {

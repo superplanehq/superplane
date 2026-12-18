@@ -76,7 +76,11 @@ func RunFactoryCustomAutomation(
 	if len(events) == 0 {
 		return nil, factoryErrorToStatus(errors.New("custom automation did not create a run"), "failed to run custom automation")
 	}
-	publishCustomAutomationStarts(events)
+	for _, event := range events {
+		if err := messages.PublishCanvasEventCreatedMessage(event); err != nil {
+			log.WithError(err).Warnf("custom automation: failed to publish event %s", event.ID)
+		}
+	}
 	return &pb.RunFactoryCustomAutomationResponse{
 		RunId:   events[0].RunID.String(),
 		EventId: events[0].ID.String(),
@@ -121,7 +125,11 @@ func StartAutomaticCustomAutomations(
 		if err != nil {
 			return err
 		}
-		publishCustomAutomationStarts(events)
+		for _, event := range events {
+			if err := messages.PublishCanvasEventCreatedMessage(event); err != nil {
+				log.WithError(err).Warnf("custom automation: failed to publish event %s", event.ID)
+			}
+		}
 	}
 	return nil
 }
@@ -292,21 +300,6 @@ func scheduledCustomAutomationTriggerID(version *models.CanvasVersion) string {
 	return ""
 }
 
-type customAutomationRunStart struct {
-	*models.CanvasEvent
-	created bool
-}
-
-func publishCustomAutomationStarts(starts []customAutomationRunStart) {
-	for _, start := range starts {
-		if start.created {
-			if err := messages.PublishCanvasEventCreatedMessage(start.CanvasEvent); err != nil {
-				log.WithError(err).Warnf("custom automation: failed to publish event %s", start.ID)
-			}
-		}
-	}
-}
-
 func startCustomAutomation(
 	ctx context.Context,
 	db *gorm.DB,
@@ -315,7 +308,7 @@ func startCustomAutomation(
 	canvas *models.Canvas,
 	order *models.FactoryWorkOrder,
 	automatic bool,
-) ([]customAutomationRunStart, error) {
+) ([]*models.CanvasEvent, error) {
 	column := ""
 	if canvas.ColumnKey != nil {
 		column = *canvas.ColumnKey
@@ -328,14 +321,14 @@ func startCustomAutomation(
 		if err != nil || event == nil {
 			return nil, err
 		}
-		return []customAutomationRunStart{{event, true}}, nil
+		return []*models.CanvasEvent{event}, nil
 	}
 	if column == models.CanvasColumnKeyImplement || column == models.CanvasColumnKeyDone {
 		event, err := contexts.StartTaskColumnCustomAutomation(db, factory, canvas, order, automatic)
 		if err != nil || event == nil {
 			return nil, err
 		}
-		return []customAutomationRunStart{{event, true}}, nil
+		return []*models.CanvasEvent{event}, nil
 	}
 	if err := requireWorkOrderInVerify(db, order); err != nil {
 		return nil, err
@@ -385,31 +378,23 @@ func startCustomAutomation(
 	// request before the first event is saved, so a failed GitHub request
 	// does not leave runs that a retry starts again.
 	starts := make([]customAutomationStart, 0, len(openPullRequests))
-	ignoreDrafts := trigger.Configuration.Data()["ignoreDrafts"] == true
 	for i := range openPullRequests {
 		payload, revision, payloadType, err := customAutomationPullRequestPayload(ctx, db, deps, factory, order, &openPullRequests[i])
 		if err != nil {
 			return nil, err
 		}
-		pr, _ := payload["pull_request"].(map[string]any)
-		if ignoreDrafts && pr["draft"] == true {
-			continue
-		}
 		starts = append(starts, customAutomationStart{
 			dedupKey: openPullRequests[i].ID.String() + "|" + revision, payloadType: payloadType, payload: payload,
 		})
 	}
-	if len(starts) == 0 && !automatic {
-		return nil, grpcFailedPrecondition("Mark a pull request ready for review before you start this automation.")
-	}
-	events := make([]customAutomationRunStart, 0, len(starts))
+	events := make([]*models.CanvasEvent, 0, len(starts))
 	err = db.Transaction(func(tx *gorm.DB) error {
 		for _, start := range starts {
 			event, err := emitCustomAutomationStart(tx, canvas, trigger, start, automatic)
 			if err != nil {
 				return err
 			}
-			if event.CanvasEvent != nil {
+			if event != nil {
 				events = append(events, event)
 			}
 		}
@@ -468,14 +453,7 @@ func emitCustomAutomationStart(
 	trigger *models.CanvasNode,
 	start customAutomationStart,
 	automatic bool,
-) (customAutomationRunStart, error) {
-	if !automatic && models.IsCustomAutomationSharedVerifyTrigger(trigger.Metadata.Data()) {
-		event, created, err := contexts.NewEventContext(db, trigger, nil, nil).EmitManualPullRequestUpdate(start.payload, start.dedupKey)
-		if err != nil || !created {
-			return customAutomationRunStart{CanvasEvent: event}, err
-		}
-		return linkCustomAutomationStart(db, canvas, event)
-	}
+) (*models.CanvasEvent, error) {
 	var created []models.CanvasEvent
 	events := contexts.NewEventContext(db, trigger, nil, func(events []models.CanvasEvent) {
 		created = append(created, events...)
@@ -487,26 +465,23 @@ func emitCustomAutomationStart(
 		err = events.Emit("factory.customAutomation", start.payload)
 	}
 	if err != nil {
-		return customAutomationRunStart{}, err
+		return nil, err
 	}
 	if len(created) == 0 {
 		if automatic {
-			return customAutomationRunStart{}, nil
+			return nil, nil
 		}
-		return customAutomationRunStart{}, grpcFailedPrecondition("SuperPlane could not start the automation.")
+		return nil, grpcFailedPrecondition("SuperPlane could not start the automation.")
 	}
-	return linkCustomAutomationStart(db, canvas, &created[0])
-}
-
-func linkCustomAutomationStart(db *gorm.DB, canvas *models.Canvas, event *models.CanvasEvent) (customAutomationRunStart, error) {
+	event := &created[0]
 	run, err := models.FindCanvasRunInTransaction(db, canvas.ID, event.RunID)
 	if err != nil {
-		return customAutomationRunStart{}, err
+		return nil, err
 	}
 	if err := models.MaybeLinkCustomAutomationRun(db, canvas, event, run); err != nil {
-		return customAutomationRunStart{}, err
+		return nil, err
 	}
-	return customAutomationRunStart{event, true}, nil
+	return event, nil
 }
 
 func customAutomationPullRequestPayload(

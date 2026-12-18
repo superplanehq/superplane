@@ -494,37 +494,6 @@ func Test__NodeExecutor_HostedCreditFailureOutsideFactoryStep(t *testing.T) {
 	assert.Equal(t, models.SuperPlaneRunnerNoCreditMessage, updatedExecution.ResultMessage)
 }
 
-func TestNodeExecutorRejectsQueuedLegacyReviewFix(t *testing.T) {
-	r := support.Setup(t)
-	defer r.Close()
-	step := dispatchFactoryExecutionForUsageTest(t, r)
-	componentName := "legacy_review_fix_test"
-	r.Registry.Actions[componentName] = impl.NewDummyAction(impl.DummyActionOptions{
-		Name: componentName,
-		ExecuteFunc: func(ctx core.ExecutionContext) error {
-			t.Error("the legacy action must not dispatch")
-			return ctx.ExecutionState.Pass()
-		},
-	})
-	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
-		{NodeID: "on-code-review", Type: models.NodeTypeTrigger},
-		{
-			NodeID: "fix-code-review",
-			Type:   models.NodeTypeComponent,
-			Ref:    datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: componentName}}),
-		},
-	}, nil)
-	require.NoError(t, database.DB(t.Context()).Model(canvas).Update("factory_id", step.FactoryID).Error)
-	root := support.EmitCanvasEventForNode(t, canvas.ID, "on-code-review", "default", nil)
-	execution := support.CreateCanvasNodeExecution(t, canvas.ID, "fix-code-review", root.ID, root.ID)
-
-	require.NoError(t, newTestNodeExecutor(t, r).LockAndProcessNodeExecution(execution.ID))
-	saved, err := models.FindNodeExecution(canvas.ID, execution.ID)
-	require.NoError(t, err)
-	require.Equal(t, models.CanvasNodeExecutionResultFailed, saved.Result)
-	require.Contains(t, saved.ResultMessage, "Legacy automatic code review fixes")
-}
-
 func TestNodeExecutorWaitsForCodexSubscriptionReservation(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()

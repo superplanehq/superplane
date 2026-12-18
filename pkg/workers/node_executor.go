@@ -480,18 +480,6 @@ func (w *NodeExecutor) executeActionNode(
 		return fmt.Errorf("failed to start execution: %w", err)
 	}
 
-	// Queued executions can outlive the published graph that created them.
-	if workflow.FactoryID != nil && slices.Contains([]string{"fix-code-review", "prepare-code-review-fix", "publish-code-review-fix"}, execution.NodeID) {
-		root, err := models.FindCanvasEventInTransaction(tx, execution.RootEventID)
-		if err != nil {
-			return err
-		}
-		if root.NodeID == factoryactions.LegacyReviewFixTriggerID {
-			state := contexts.NewExecutionStateContext(tx, execution, onNewEvents)
-			return state.Fail(models.CanvasNodeExecutionResultReasonError, "Legacy automatic code review fixes are no longer supported.")
-		}
-	}
-
 	ref := node.Ref.Data()
 	componentName := ""
 	if ref.Component != nil {
