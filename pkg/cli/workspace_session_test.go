@@ -113,18 +113,13 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 				t.Skip("uses the desktop browser launcher on Linux and macOS")
 			}
 
-			options := identityBindOptions()
-			cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
-			cmd.SilenceUsage, cmd.SilenceErrors = true, true
-			cmd.SetArgs([]string{"init", "--repo", "acme/project", "--template", "@acme/audit"})
-			require.ErrorIs(t, cmd.ExecuteContext(t.Context()), workspaces.ErrInteractiveSetupRequired)
-
 			master, terminal, err := pty.Open()
 			require.NoError(t, err)
 			defer master.Close()
 			defer terminal.Close()
 			require.NoError(t, pty.Setsize(terminal, &pty.Winsize{Rows: 24, Cols: 120}))
-			cmd = workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
+			options := identityBindOptions()
+			cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
 			cmd.SetIn(terminal)
 			cmd.SetErr(terminal)
 			cmd.SetArgs([]string{"init"})
@@ -194,6 +189,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			saved, _ := GetCurrentContext()
 			require.Equal(t, before.CredentialID, saved.CredentialID)
 			require.Equal(t, org.String(), saved.OrganizationID)
+			require.Nil(t, saved.PendingWorkspaceSetup)
 		})
 	}
 }
@@ -228,6 +224,8 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 						return
 					}
 					_ = json.NewEncoder(w).Encode(map[string]bool{field: true})
+				case cliauth.OnboardingPath + "/" + id.String():
+					_ = json.NewEncoder(w).Encode(cliauth.Onboarding{RequestID: id, Status: "ready", OrganizationID: org.String(), Repository: "acme/project"})
 				case cliauth.OnboardingPath:
 					requests++
 					assert.Equal(t, http.MethodPost, r.Method)
@@ -277,6 +275,153 @@ func TestUnattendedWorkspaceSetupRetry(t *testing.T) {
 			require.Equal(t, 1, requests)
 			require.Equal(t, 1, creates)
 			require.FileExists(t, ".superplane/main.yml")
+		})
+	}
+}
+
+func TestUnattendedFirstWorkspaceSetup(t *testing.T) {
+	for _, scenario := range []string{"text", "json", "cancelled", "expired", "rate limited", "different repository", "different host", "concurrent organization"} {
+		t.Run(scenario, func(t *testing.T) {
+			setupViper(t)
+			previousConfigFile := cfgFile
+			t.Cleanup(func() { cfgFile = previousConfigFile })
+			cfgFile = viper.ConfigFileUsed()
+			t.Setenv(EnvURL, "")
+			t.Setenv(EnvToken, "")
+			t.Chdir(t.TempDir())
+			org, other, id, retryID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+			status := "pending"
+			requests, polls := 0, 0
+			repository, host := "acme/project", ""
+			if scenario == "different host" {
+				repository, host = "", "acme.ghe.com"
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case cliauth.OrganizationsPath:
+					memberships := []cliauth.Organization{}
+					if status == "cancelled" || status == "expired" {
+						memberships = append(memberships, cliauth.Organization{ID: org.String(), PendingWorkspaceSetup: true})
+					}
+					_ = json.NewEncoder(w).Encode(memberships)
+				case cliauth.SessionPath:
+					var orgID *uuid.UUID
+					if header := r.Header.Get(organizationHeader); header != "" {
+						selected := uuid.MustParse(header)
+						orgID = &selected
+					}
+					if orgID != nil && scenario == "concurrent organization" {
+						current, _ := GetCurrentContext()
+						current.OrganizationID = other.String()
+						assert.NoError(t, updateCLIIdentity(r.Context(), current))
+					}
+					_ = json.NewEncoder(w).Encode(cliauth.Session{OrganizationID: orgID, Email: "user@example.com"})
+				case cliauth.OnboardingPath:
+					requests++
+					var input cliauth.Onboarding
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&input))
+					assert.Empty(t, input.OrganizationID)
+					assert.Equal(t, repository, input.Repository)
+					assert.Equal(t, host, input.RepositoryHost)
+					requestID := id
+					if requests > 1 {
+						requestID = retryID
+					}
+					_ = json.NewEncoder(w).Encode(cliauth.Onboarding{RequestID: requestID, Interval: 1, ExpiresIn: 60})
+				case cliauth.OnboardingPath + "/" + id.String():
+					polls++
+					if status == "rate limited" {
+						w.WriteHeader(http.StatusTooManyRequests)
+						_ = json.NewEncoder(w).Encode(cliauth.Error{Code: cliauth.SlowDown})
+						return
+					}
+					result := cliauth.Onboarding{RequestID: id, Status: status, Repository: "acme/project"}
+					if status == "ready" {
+						result.OrganizationID = org.String()
+					}
+					_ = json.NewEncoder(w).Encode(result)
+				case "/api/v1/workspace-setups/check":
+					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
+					_, _ = w.Write([]byte(`{"modelSources":{"ready":[{"id":"only"}]}}`))
+				case "/api/v1/workspace-setups:preview":
+					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
+					http.Error(w, "preview reached", http.StatusBadRequest)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			saveDeviceContextForTest(t, ConfigContext{URL: server.URL, Email: "user@example.com"})
+			opened := recordBrowserLaunch(t)
+			run := func() (string, error) {
+				var output strings.Builder
+				options := identityBindOptions()
+				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
+				cmd.PersistentFlags().StringP("output", "o", "", "Output format")
+				cmd.SetOut(&output)
+				cmd.SetErr(&output)
+				args := []string{"init"}
+				if repository != "" {
+					args = append(args, "--repo", repository, "--template", "@acme/audit")
+				}
+				if host != "" {
+					args = append(args, "--host", host)
+				}
+				if scenario != "text" {
+					args = append(args, "-o", "json")
+				}
+				cmd.SetArgs(args)
+				err := cmd.ExecuteContext(t.Context())
+				return output.String(), err
+			}
+			link := server.URL + cliauth.OnboardingPage
+			output, err := run()
+			require.ErrorContains(t, err, "complete workspace setup in your browser")
+			require.Contains(t, output, link+id.String())
+			if scenario != "text" && scenario != "different host" {
+				require.JSONEq(t, `{"status":"needs_user_action","repository":"acme/project","next_action":{"type":"open_url","url":"`+link+id.String()+`"}}`, output)
+			}
+			require.NoFileExists(t, opened)
+			if scenario == "rate limited" || scenario == "different repository" || scenario == "different host" {
+				status = "rate limited"
+			}
+			if scenario == "different repository" || scenario == "different host" {
+				if scenario == "different repository" {
+					repository = "acme/other"
+				} else {
+					host = "bitbucket.org"
+				}
+				output, err = run()
+				require.Error(t, err)
+				require.Contains(t, output, link+retryID.String())
+				require.NotContains(t, output, link+id.String())
+				require.Zero(t, polls)
+				return
+			}
+			output, err = run()
+			require.Error(t, err)
+			require.Contains(t, output, link+id.String())
+			require.Equal(t, 1, requests)
+
+			status = "ready"
+			if scenario == "cancelled" || scenario == "expired" {
+				status = scenario
+				output, err = run()
+				require.Error(t, err)
+				require.Contains(t, output, link+retryID.String())
+				require.Equal(t, 2, requests)
+				return
+			}
+			_, err = run()
+			require.Error(t, err)
+			if scenario == "concurrent organization" {
+				require.ErrorContains(t, err, "organization selection changed")
+				require.Equal(t, other.String(), deviceOrganizationID())
+				return
+			}
+			require.Equal(t, org.String(), deviceOrganizationID())
+			require.Equal(t, 1, requests)
 		})
 	}
 }

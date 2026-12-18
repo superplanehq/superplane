@@ -15,10 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/billing"
+	"github.com/superplanehq/superplane/pkg/bitbucketapp"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/integrations/customllm"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -163,6 +166,7 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 
 	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationBYOK))
+	stubProviderModels(r.Registry, "openai", []string{"gpt-5"})
 	choices := check()
 	require.True(t, choices.ShowConnectAgent)
 	require.Equal(t, "hosted", choices.DefaultSource)
@@ -174,30 +178,36 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
 		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) { return nil, nil },
 	})
+	empty := check()
+	require.Equal(t, []string{"hosted"}, sourceIDs(empty.Ready))
+	require.Equal(t, []string{"openai"}, sourceIDs(empty.Unavailable))
 	_, err = PreviewWorkspaceSetup(ctx, deps, org.String(), request)
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
-	require.ErrorContains(t, err, "provider returned no models")
+
 	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
 		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) {
-			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, nil
+			return nil, fmt.Errorf("provider temporarily unavailable")
 		},
 	})
+	require.Equal(t, []string{"openai"}, sourceIDs(check().Unavailable))
+	stubProviderModels(r.Registry, "openai", []string{"text-embedding-3-large"})
+	require.Equal(t, []string{"openai"}, sourceIDs(check().Unavailable))
+	stubProviderModels(r.Registry, "openai", []string{"gpt-5"})
 	preview, err := PreviewWorkspaceSetup(ctx, deps, org.String(), request)
 	require.NoError(t, err)
 	require.Equal(t, request.ModelSource, preview.ModelSource)
 	request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
 
-	// Disconnect the key after creation has checked access but before it
-	// saves the catalog. A second check must prevent a fallback to hosted.
+	// Rotate the key while creation discovers its catalog. Do not save a
+	// catalog from the old key or fall back to the hosted source.
 	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
 		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) {
-			err := db.Model(&models.Integration{}).Where("id = ?", key).Update("state", models.IntegrationStatePending).Error
+			err := db.Model(&models.Integration{}).Where("id = ?", key).Update("configuration", `{"apiKey":"rotated"}`).Error
 			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, err
 		},
 	})
 	_, err = CreateWorkspaceSetup(ctx, deps, org.String(), request)
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
-	require.Equal(t, []string{"hosted"}, sourceIDs(check().Ready))
 	saved, err := models.OrganizationBYOKModelAllowlistExists(db, org, models.UsageProviderOpenAI)
 	require.NoError(t, err)
 	require.False(t, saved)
@@ -206,7 +216,7 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	require.Empty(t, workspaces)
 
 	// An eligible provider key must remain available when the organization blocks every hosted provider.
-	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", key).Update("state", models.IntegrationStateReady).Error)
+	stubProviderModels(r.Registry, "openai", []string{"gpt-5"})
 	for _, provider := range models.KnownHostedLLMProviders() {
 		_, err := models.UpsertOrganizationHostedModelAllowlist(db, org, provider, []string{})
 		require.NoError(t, err)
@@ -215,6 +225,28 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	_, err = models.UpsertOrganizationBYOKModelAllowlist(db, org, models.UsageProviderOpenAI, []string{})
 	require.NoError(t, err)
 	require.Empty(t, check().Ready)
+	_, err = models.UpsertOrganizationBYOKModelAllowlist(db, org, models.UsageProviderOpenAI, []string{"gpt-5", "gpt-5-mini"})
+	require.NoError(t, err)
+	alternate := createReadyOnboardingIntegration(t, org, "openai")
+	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(_ string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			if ctx.Integration.ID().String() == key {
+				return nil, fmt.Errorf("the first key is unavailable")
+			}
+			return []core.IntegrationResource{{Type: "model", ID: "gpt-5-mini"}, {Type: "model", ID: "gpt-4o"}}, nil
+		},
+	})
+	require.Equal(t, []string{"openai"}, sourceIDs(check().Ready))
+	result, err := CreateWorkspaceSetup(ctx, deps, org.String(), request)
+	require.NoError(t, err)
+	workspace, err := models.FindFactory(db, org, uuid.MustParse(result.FactoryId))
+	require.NoError(t, err)
+	require.Equal(t, alternate, workspace.OnboardingConfigValue().AgentIntegrationID)
+	require.Equal(t, "gpt-5-mini", resolveIntakeAgent(db, workspace).model())
+	policy, err := models.FindOrganizationBYOKModelAllowlist(db, org, models.UsageProviderOpenAI)
+	require.NoError(t, err)
+	require.EqualValues(t, []string{"gpt-5", "gpt-5-mini"}, []string(policy.AllowedModels))
+
 }
 
 func TestWorkspaceSetupUsesTheMembersSubscription(t *testing.T) {
@@ -353,11 +385,14 @@ func TestWorkspaceSetupFinishesInitialOnboarding(t *testing.T) {
 		name        string
 		cli         bool
 		profileEdit bool
+		maintainer  bool
 	}{
 		{name: "web draft takes the repository owner name"},
 		{name: "web draft preserves a custom slug", profileEdit: true},
 		{name: "provisional CLI organization takes the repository owner name", cli: true},
 		{name: "provisional CLI organization preserves a custom slug", cli: true, profileEdit: true},
+		{name: "maintainer can finish without renaming a CLI organization", cli: true, maintainer: true},
+		{name: "maintainer can finish without renaming a web draft", maintainer: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)
@@ -378,6 +413,16 @@ func TestWorkspaceSetupFinishesInitialOnboarding(t *testing.T) {
 				require.NoError(t, draft.SetInitialOnboardingAttempt(db, attemptID))
 				draftID = draft.ID
 			}
+			if !tc.cli {
+				require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureClaudeCodeBYOS))
+				draft, err := models.FindFactory(db, org.ID, draftID)
+				require.NoError(t, err)
+				enabled, oldKey, oldProvider := true, uuid.NewString(), string(models.SubscriptionProviderClaude)
+				owner := r.User.String()
+				require.NoError(t, draft.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+					AgentIntegrationID: &oldKey, CodexSubscription: &enabled, CodexDefaultOwnerID: &owner, MemberSubscriptionProvider: &oldProvider,
+				}))
+			}
 			if tc.profileEdit {
 				org.Slug = "custom-organization-slug"
 				require.NoError(t, org.UpdateSettings(db))
@@ -396,6 +441,10 @@ func TestWorkspaceSetupFinishesInitialOnboarding(t *testing.T) {
 				require.Empty(t, workspaces)
 			}
 			request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
+			if tc.maintainer {
+				require.NoError(t, r.AuthService.RemoveRole(r.User.String(), models.RoleOrgAdmin, org.ID.String(), models.DomainTypeOrganization))
+				require.NoError(t, r.AuthService.AssignRole(r.User.String(), models.RoleOrgMaintainer, org.ID.String(), models.DomainTypeOrganization))
+			}
 			result, err := CreateWorkspaceSetup(ctx, deps, org.ID.String(), request)
 			require.NoError(t, err)
 			workspaces, err := models.ListFactories(db, org.ID)
@@ -407,11 +456,18 @@ func TestWorkspaceSetupFinishesInitialOnboarding(t *testing.T) {
 			}
 			require.Equal(t, preview.WorkspaceName, workspaces[0].Name)
 			require.True(t, workspaces[0].IsAwaitingFirstApply())
+			config := workspaces[0].OnboardingConfigValue()
+			require.Empty(t, config.AgentIntegrationID)
+			require.Empty(t, config.SubscriptionProvider())
+			require.Empty(t, config.CodexDefaultOwnerID)
 			require.True(t, workspaces[0].HasInitialOnboardingAttempt(attemptID))
 			updated, err := models.FindOrganizationByIDInTransaction(db, org.ID.String())
 			require.NoError(t, err)
 			require.False(t, updated.IsPendingCLIWorkspaceOnboarding(r.Account.ID))
-			if tc.profileEdit {
+			if tc.maintainer {
+				require.Equal(t, org.Name, result.OrganizationName)
+				require.Contains(t, result.WorkspaceUrl, "/"+org.Slug+"/workspaces/")
+			} else if tc.profileEdit {
 				require.Equal(t, org.Name, result.OrganizationName)
 				require.Contains(t, result.WorkspaceUrl, "/custom-organization-slug/workspaces/")
 			} else {
@@ -434,6 +490,35 @@ stages:
     name: Done
     automations: []
 `
+
+func TestWorkspaceSetupHonorsTheDraftHostedModelPolicy(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	org := r.Organization.ID
+	support.AssignOpenSystemTrial(t, org)
+	template := seedWorkspaceSetupCatalog(t, r)
+	upsertHostedOnboardingProvider(t, db)
+	require.NoError(t, models.SetOrganizationCreatedByAccount(db, org, r.Account.ID))
+	draft, err := models.CreateFactory(db, org, "New workspace", "", "")
+	require.NoError(t, err)
+	require.NoError(t, draft.SetInitialOnboardingAttempt(db, uuid.New()))
+	inherit := false
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, org, draft.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted, []string{}, &inherit)
+	require.NoError(t, err)
+
+	deps := testIntakeDependencies(r)
+	check, err := CheckWorkspaceSetup(ctx, db, deps, org.String(), "config/workspaces", "")
+	require.NoError(t, err)
+	require.Empty(t, check.GetModelSources().GetReady())
+	_, err = CreateWorkspaceSetup(ctx, deps, org.String(), &pb.WorkspaceSetupRequest{
+		Template: template.Handle, Repository: "config/workspaces", ModelSource: modelSourceHosted,
+	})
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	stored, err := models.FindFactory(db, org, draft.ID)
+	require.NoError(t, err)
+	require.False(t, stored.IsAwaitingFirstApply())
+}
 
 func TestWorkspaceSetupFirstApplyUsesFilesEditedAfterDownload(t *testing.T) {
 	r := support.Setup(t)
@@ -541,11 +626,29 @@ func TestWorkspaceSetupBindsTheSelectedBitbucketRepository(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "trunk", preview.Branch)
 	request.SourceSha, request.WorkspaceName = preview.SourceSha, preview.WorkspaceName
+	require.Equal(t, source.RepositoryExternalID, preview.BitbucketRepositoryId)
+	request.BitbucketRepositoryId = uuid.NewString()
+	_, err = CreateWorkspaceSetup(f.ctx, deps, org.String(), request)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	request.BitbucketRepositoryId = preview.BitbucketRepositoryId
 
 	granted.Store(false)
 	_, err = CreateWorkspaceSetup(f.ctx, deps, org.String(), request)
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	granted.Store(true)
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureOrganizationBYOK))
+	createReadyOnboardingIntegration(t, org, "openai")
+	deps.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			granted.Store(false)
+			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, nil
+		},
+	})
+	request.ModelSource = "openai"
+	_, err = CreateWorkspaceSetup(f.ctx, deps, org.String(), request)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	granted.Store(true)
+	stubProviderModels(deps.Registry, "openai", []string{"gpt-5"})
 	created, err := CreateWorkspaceSetup(f.ctx, deps, org.String(), request)
 	require.NoError(t, err)
 	workspace, err := models.FindFactory(db, org, uuid.MustParse(created.FactoryId))
@@ -556,6 +659,76 @@ func TestWorkspaceSetupBindsTheSelectedBitbucketRepository(t *testing.T) {
 	require.Equal(t, source.IntegrationID.String(), config.VCSIntegrationID)
 }
 
+func TestWorkspaceSetupBitbucketSearchContinuesAcrossEmptyPagesAndInstallations(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	t.Setenv(config.EnvBitbucketForgeAppID, "ari:cloud:ecosystem::app/pagination-test")
+	t.Setenv(config.EnvBitbucketForgeInstallURL, "https://bitbucket.example/install")
+	account := uuid.NewString()
+	require.NoError(t, models.SaveAccountLinkedAccount(db, models.NewAccountLinkedAccount(r.Account.ID, models.ProviderBitbucket, account, "writer", "Writer", "")))
+	now := time.Now()
+	for i, name := range []string{"large", "other"} {
+		require.NoError(t, db.Create(&models.BitbucketForgeInstallation{
+			InstallationID: name, WorkspaceUUID: uuid.NewString(), WorkspaceSlug: name,
+			SystemToken: []byte("token"), TokenExpiresAt: now.Add(time.Hour), LastDeliveryAt: now, InstalledAt: now.Add(time.Duration(i) * time.Second),
+		}).Error)
+	}
+	bitbucketapp.SetSystemTokenSource(func(id string) (string, time.Time, error) {
+		return id, now.Add(time.Hour), nil
+	})
+	t.Cleanup(func() { bitbucketapp.SetSystemTokenSource(nil) })
+
+	calls := 0
+	fail := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls++
+		switch req.URL.Path {
+		case "/workspaces/large/permissions", "/workspaces/other/permissions":
+			_, _ = fmt.Fprint(w, `{"values":[]}`)
+		case "/workspaces/large/permissions/repositories":
+			if !strings.Contains(req.URL.Query().Get("q"), account) {
+				t.Error("provider request did not filter permissions to the linked account")
+			}
+			page := 1
+			_, _ = fmt.Sscanf(req.URL.Query().Get("page"), "%d", &page)
+			if fail && page == 6 {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if page < 8 {
+				_, _ = fmt.Fprintf(w, `{"values":[],"next":"/workspaces/large/permissions/repositories?page=%d"}`, page+1)
+			} else {
+				_, _ = fmt.Fprintf(w, `{"values":[{"permission":"read","repository":{"full_name":"large/api","uuid":%q}}]}`, uuid.NewString())
+			}
+		case "/workspaces/other/permissions/repositories":
+			_, _ = fmt.Fprintf(w, `{"values":[{"permission":"write","repository":{"full_name":"other/api","uuid":%q}}]}`, uuid.NewString())
+		default:
+			t.Errorf("unexpected provider request %s", req.URL)
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	defer bitbucket.UseDirectory(bitbucket.Directory{BaseURL: server.URL, HTTP: server.Client()})()
+	request := &pb.ListWorkspaceSetupRepositoriesRequest{RepositoryHost: "bitbucket.org", Search: "API"}
+	list := func() (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+		return ListWorkspaceSetupRepositories(ctx, testIntakeDependencies(r), r.Organization.ID.String(), request)
+	}
+	first, err := list()
+	require.NoError(t, err)
+	require.Empty(t, first.Repositories)
+	require.NotEmpty(t, first.NextCursor)
+	require.LessOrEqual(t, calls, 10)
+	request.Cursor = first.NextCursor
+	fail = true
+	_, err = list()
+	require.Error(t, err)
+	fail = false
+	second, err := list()
+	require.NoError(t, err)
+	require.Equal(t, []string{"other/api"}, second.Repositories)
+	require.Empty(t, second.NextCursor)
+}
 func seedWorkspaceSetupCatalog(t *testing.T, r *support.ResourceRegistry) models.WorkspaceTemplate {
 	t.Helper()
 	saveInstallationGitHubApp(t)

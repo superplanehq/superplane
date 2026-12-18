@@ -9,11 +9,25 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/spf13/viper"
 	"github.com/superplanehq/superplane/pkg/cli/commands/workspaces"
 	"github.com/superplanehq/superplane/pkg/cli/core"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
+
+type pendingWorkspaceSetup struct {
+	ID             string `json:"id" yaml:"id"`
+	Repository     string `json:"repository,omitempty" yaml:"repository,omitempty"`
+	RepositoryHost string `json:"repositoryHost,omitempty" yaml:"repositoryHost,omitempty"`
+}
+
+func (p *pendingWorkspaceSetup) requestID() string {
+	if p == nil {
+		return ""
+	}
+	return p.ID
+}
 
 func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*workspaces.SetupSession, error) {
 	if _, environment := GetEnvironmentContext(); environment {
@@ -35,15 +49,119 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 	if err != nil {
 		return nil, err
 	}
-	session.Select = func(command *core.CommandContext, org string) error {
-		return useWorkspaceOrganization(command, current, org)
+	selectOrganization := func(command *core.CommandContext, org string) error {
+		identity, err := describeCLISession(command.Context, client, token, org)
+		if err != nil {
+			return err
+		}
+		if identity.OrganizationID == nil || identity.OrganizationID.String() != org || identity.Email == "" {
+			return errors.New("SuperPlane returned an invalid organization")
+		}
+		err = saveWorkspaceContext(command.Context, &current, func(saved *ConfigContext) {
+			if saved.OrganizationID != org {
+				saved.App, saved.Canvas = nil, nil
+				saved.Workspace, saved.Factory = nil, nil
+			}
+			saved.OrganizationID, saved.Organization, saved.OrganizationSlug = org, identity.Organization, identity.OrganizationSlug
+			saved.Email, saved.PendingWorkspaceSetup = identity.Email, nil
+		})
+		if err != nil {
+			return err
+		}
+		command.Config = NewCurrentContext(current)
+		command.API = DefaultClient()
+		session.OrganizationID = org
+		return nil
 	}
+	start := func(ctx context.Context, selection cliauth.Onboarding) (cliauth.Onboarding, string, error) {
+		grant, link, err := client.createWorkspaceSetup(ctx, token, selection)
+		if err != nil {
+			return grant, "", err
+		}
+		err = saveWorkspaceContext(ctx, &current, func(saved *ConfigContext) {
+			saved.PendingWorkspaceSetup = &pendingWorkspaceSetup{
+				ID: grant.RequestID.String(), Repository: selection.Repository, RepositoryHost: selection.RepositoryHost,
+			}
+		})
+		if err != nil {
+			client.cancelRequest(ctx, http.MethodDelete, cliauth.OnboardingPath+"/"+grant.RequestID.String(), token, nil)
+		}
+		return grant, link, err
+	}
+	clearPending := func(ctx context.Context) error {
+		return saveWorkspaceContext(ctx, &current, func(saved *ConfigContext) {
+			saved.PendingWorkspaceSetup = nil
+		})
+	}
+	session.Select = selectOrganization
 	session.Create = func(ctx context.Context, selection cliauth.Onboarding) (string, error) {
-		_, link, err := client.createWorkspaceSetup(ctx, token, selection)
+		_, link, err := start(ctx, selection)
 		return link, err
 	}
 	session.Open = func(ctx context.Context, selection cliauth.Onboarding, show func(string)) (cliauth.Onboarding, error) {
-		return client.awaitWorkspaceSetup(ctx, token, selection, show)
+		grant, link, err := start(ctx, selection)
+		if err != nil {
+			return grant, err
+		}
+		result, err := client.awaitWorkspaceSetup(ctx, token, selection, grant, link, show)
+		if err != nil {
+			// Polling is finished and the server cancellation was attempted.
+			// Discard the link locally so an immediate retry can start setup.
+			return result, errors.Join(err, clearPending(context.WithoutCancel(ctx)))
+		}
+		return result, nil
+	}
+	session.Resume = func(command *core.CommandContext, selection cliauth.Onboarding) (string, error) {
+		pending := current.PendingWorkspaceSetup
+		id, err := uuid.Parse(pending.requestID())
+		if err != nil {
+			return "", nil
+		}
+		if selection.RepositoryHost != "" {
+			requestedHost, _ := workspaceconfig.WorkspaceRepositoryHost(selection.RepositoryHost)
+			storedHost, valid := workspaceconfig.WorkspaceRepositoryHost(pending.RepositoryHost)
+			if !valid || storedHost != requestedHost {
+				return "", nil
+			}
+		}
+		if !matchesWorkspaceSelection(selection, cliauth.Onboarding{Repository: pending.Repository, RepositoryHost: pending.RepositoryHost}) {
+			return "", nil
+		}
+		selection.OrganizationID = session.OrganizationID
+		var result cliauth.Onboarding
+		err = client.request(command.Context, http.MethodGet, cliauth.OnboardingPath+"/"+id.String(), token, nil, &result)
+		var failure *cliAuthError
+		if errors.As(err, &failure) {
+			switch failure.code {
+			case "request_unavailable":
+				result.Status, err = "expired", nil
+			case cliauth.SlowDown:
+				return client.baseURL + cliauth.OnboardingPage + id.String(), nil
+			}
+		}
+		if err != nil {
+			return "", err
+		}
+		switch result.Status {
+		case "expired", "cancelled":
+			return "", clearPending(command.Context)
+		case "pending", "ready":
+			if result.RequestID != id {
+				return "", errors.New("SuperPlane returned an invalid setup request")
+			}
+			if !matchesWorkspaceSelection(selection, result) {
+				return "", nil
+			}
+			if result.Status == "pending" {
+				return client.baseURL + cliauth.OnboardingPage + id.String(), nil
+			}
+			if result.OrganizationID == "" {
+				return "", errors.New("SuperPlane returned an invalid organization")
+			}
+			return "", selectOrganization(command, result.OrganizationID)
+		default:
+			return "", errors.New("SuperPlane returned an invalid setup status")
+		}
 	}
 	return session, nil
 }
@@ -62,14 +180,9 @@ func (client *cliAuthClient) workspaceOrganization(ctx *core.CommandContext, tok
 		if !errors.As(err, &failure) || failure.code != "organization_unavailable" {
 			return nil, err
 		}
-	}
-	if unattended {
-		if selected == "" {
-			if _, err := describeCLISession(ctx.Context, client, token, ""); err != nil {
-				return nil, err
-			}
+		if unattended {
+			return nil, workspaces.ErrInteractiveSetupRequired
 		}
-		return nil, workspaces.ErrInteractiveSetupRequired
 	}
 	var organizations []cliauth.Organization
 	if err := client.request(ctx.Context, http.MethodGet, cliauth.OrganizationsPath, token, nil, &organizations); err != nil {
@@ -78,21 +191,30 @@ func (client *cliAuthClient) workspaceOrganization(ctx *core.CommandContext, tok
 	return &workspaces.SetupSession{Organizations: organizations}, nil
 }
 
-func useWorkspaceOrganization(ctx *core.CommandContext, current ConfigContext, org string) error {
-	active, ok := GetCurrentContext()
-	if !ok || ContextSelector(active) != ContextSelector(current) {
-		return fmt.Errorf("the current CLI context changed. Run superplane workspace init again")
+// Compare the saved selection under the same file lock as the update. A device
+// credential keeps the same context selector when its organization changes.
+func saveWorkspaceContext(ctx context.Context, current *ConfigContext, update func(*ConfigContext)) error {
+	selector := ContextSelector(*current)
+	var saved ConfigContext
+	err := updateAuthConfig(ctx, func(config *viper.Viper) error {
+		if normalizeContextSelector(config.GetString(ConfigKeyCurrentContext)) == selector {
+			contexts := readContexts(config)
+			for i := range contexts {
+				item := &contexts[i]
+				if ContextSelector(*item) == selector && item.OrganizationID == current.OrganizationID && item.PendingWorkspaceSetup.requestID() == current.PendingWorkspaceSetup.requestID() {
+					update(item)
+					saved = *item
+					config.Set(ConfigKeyContexts, contexts)
+					return nil
+				}
+			}
+		}
+		return errors.New("the CLI organization selection changed. Run superplane workspace init again")
+	})
+	if err == nil {
+		*current = saved
 	}
-	selected, handled, err := selectDeviceOrganization(ctx.Context, org, current.URL)
-	if err != nil {
-		return err
-	}
-	if !handled || selected.OrganizationID != org {
-		return fmt.Errorf("SuperPlane could not select the organization")
-	}
-	ctx.Config = NewCurrentContext(*selected)
-	ctx.API = DefaultClient()
-	return nil
+	return err
 }
 
 func (client *cliAuthClient) createWorkspaceSetup(ctx context.Context, token string, input cliauth.Onboarding) (cliauth.Onboarding, string, error) {
@@ -106,12 +228,8 @@ func (client *cliAuthClient) createWorkspaceSetup(ctx context.Context, token str
 	return grant, client.baseURL + cliauth.OnboardingPage + grant.RequestID.String(), nil
 }
 
-func (client *cliAuthClient) awaitWorkspaceSetup(ctx context.Context, token string, selection cliauth.Onboarding, show func(string)) (cliauth.Onboarding, error) {
+func (client *cliAuthClient) awaitWorkspaceSetup(ctx context.Context, token string, selection, grant cliauth.Onboarding, link string, show func(string)) (cliauth.Onboarding, error) {
 	var result cliauth.Onboarding
-	grant, link, err := client.createWorkspaceSetup(ctx, token, selection)
-	if err != nil {
-		return result, err
-	}
 	path := cliauth.OnboardingPath + "/" + grant.RequestID.String()
 	completed := false
 	defer func() {
@@ -123,7 +241,7 @@ func (client *cliAuthClient) awaitWorkspaceSetup(ctx context.Context, token stri
 	wait, cancel := context.WithTimeout(ctx, time.Duration(grant.ExpiresIn)*time.Second)
 	defer cancel()
 	show(link)
-	err = pollBrowser(wait, time.Duration(grant.Interval)*time.Second, func() error {
+	err := pollBrowser(wait, time.Duration(grant.Interval)*time.Second, func() error {
 		if err := client.request(wait, http.MethodGet, path, token, nil, &result); err != nil {
 			return err
 		}
@@ -149,13 +267,17 @@ func (client *cliAuthClient) awaitWorkspaceSetup(ctx context.Context, token stri
 	if err != nil {
 		return result, err
 	}
-	requestedHost, _ := workspaceconfig.WorkspaceRepositoryHost(selection.RepositoryHost)
-	actualHost, validHost := workspaceconfig.WorkspaceRepositoryHost(result.RepositoryHost)
-	if result.RequestID != grant.RequestID || result.OrganizationID == "" || !validHost ||
-		(selection.OrganizationID != "" && selection.OrganizationID != result.OrganizationID) ||
-		(selection.Repository != "" && (!strings.EqualFold(selection.Repository, result.Repository) || requestedHost != actualHost)) {
+	if result.RequestID != grant.RequestID || result.OrganizationID == "" || !matchesWorkspaceSelection(selection, result) {
 		return result, errors.New("SuperPlane returned a different workspace selection")
 	}
 	completed = true
 	return result, nil
+}
+
+func matchesWorkspaceSelection(selection, result cliauth.Onboarding) bool {
+	requestedHost, _ := workspaceconfig.WorkspaceRepositoryHost(selection.RepositoryHost)
+	actualHost, validHost := workspaceconfig.WorkspaceRepositoryHost(result.RepositoryHost)
+	return validHost &&
+		(selection.OrganizationID == "" || selection.OrganizationID == result.OrganizationID) &&
+		(selection.Repository == "" || (strings.EqualFold(selection.Repository, result.Repository) && requestedHost == actualHost))
 }

@@ -370,6 +370,19 @@ it("tells the member when no model source is ready after Check connection", asyn
   expect(screen.queryByTestId("cli-setup-ready")).toBeNull();
 });
 
+it("opens integration settings and checks again after a provider is repaired", async () => {
+  const { calls } = start({
+    repository: "acme/api",
+    model_sources: { browser_setup_required: true, unavailable: [{ id: "openai", display_name: "OpenAI" }] },
+  });
+  const link = await screen.findByRole("link", { name: "Open integration settings" });
+  expect(link).toHaveAttribute("href", "/engineering/organization/integrations");
+  expect(link).toHaveAttribute("target", "_blank");
+  await userEvent.click(screen.getByRole("button", { name: "Check connection" }));
+  await screen.findByTestId("cli-setup-ready");
+  expect(calls).toEqual([{}, { continue_in_terminal: true }]);
+});
+
 it("continues to billing when a grant link already has a selected repository", async () => {
   const { calls } = start({ repository: "acme/api", billing_required: true }, "?grant=1");
   await waitFor(() => expect(calls).toHaveLength(1));

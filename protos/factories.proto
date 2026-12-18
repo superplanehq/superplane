@@ -1424,6 +1424,8 @@ message FactoryOnboarding {
   // codex (ChatGPT) or claude (Claude) when codex_subscription is true.
   // Empty otherwise.
   string subscription_provider = 20;
+  // The organization identity was edited before transfer from CLI setup.
+  bool preserve_organization_identity = 21;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
@@ -4311,6 +4313,8 @@ message WorkspaceModelSources {
   string default_source = 3;
   bool browser_setup_required = 4;
   bool show_connect_agent = 5;
+  // Connected providers that did not return a usable model.
+  repeated WorkspaceModelSource unavailable = 6;
 }
 
 message WorkspaceSetupRequest {
@@ -4322,6 +4326,8 @@ message WorkspaceSetupRequest {
   string model_source = 6;
   // Copy from preview to confirm the GitHub Enterprise repository on create.
   string enterprise_repository_id = 7;
+  // Copy from preview to confirm the Bitbucket repository on create.
+  string bitbucket_repository_id = 8;
 }
 
 message WorkspaceSetupFile {
@@ -4344,4 +4350,6 @@ message WorkspaceSetupResult {
   string model_source = 12;
   // The GitHub Enterprise repository ID as a decimal string.
   string enterprise_repository_id = 13;
+  // The Bitbucket repository UUID.
+  string bitbucket_repository_id = 14;
 }

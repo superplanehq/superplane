@@ -82,6 +82,8 @@ func configureBitbucketSource(t *testing.T, f configurationFixture, expiredFirst
 			_, _ = w.Write([]byte(`{"values":[]}`))
 		case "/workspaces/config_team/permissions", "/workspaces/{" + workspaceID + "}/permissions":
 			_, _ = w.Write([]byte(`{"values":[]}`))
+		case "/repositories/config_team/manifests":
+			_, _ = w.Write([]byte(`{"uuid":"{` + repository + `}","full_name":"config_team/manifests","mainbranch":{"name":"trunk"}}`))
 		case "/repositories/config_team":
 			if unavailable.Load() {
 				http.Error(w, "temporary failure", http.StatusServiceUnavailable)

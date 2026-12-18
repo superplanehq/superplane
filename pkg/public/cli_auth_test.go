@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -18,12 +19,14 @@ import (
 	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"github.com/superplanehq/superplane/test/support/impl"
 	"gorm.io/gorm"
 )
 
@@ -487,6 +490,9 @@ func TestBrowserOnboardingResumesOrganizationCreatedByCLI(t *testing.T) {
 	require.Empty(t, workspaces)
 
 	policy.required = false
+	initialName, initialSlug := org.Name, org.Slug
+	org.Name, org.Slug = "Edited CLI organization", "edited-cli-organization"
+	require.NoError(t, org.UpdateSettings(db))
 	resume := cliAuthRequest(server, http.MethodPost, "/account/onboarding", cookie, "", body)
 	require.Equal(t, http.StatusOK, resume.Code, resume.Body.String())
 	var result initialWorkspaceResponse
@@ -498,6 +504,9 @@ func TestBrowserOnboardingResumesOrganizationCreatedByCLI(t *testing.T) {
 	require.Len(t, workspaces, 1)
 	require.Equal(t, workspaces[0].Key, result.WorkspaceKey)
 	require.True(t, workspaces[0].IsPendingInitialOnboarding())
+	require.Equal(t, initialName, workspaces[0].OnboardingConfigValue().InitialOrganizationName)
+	require.Equal(t, initialSlug, workspaces[0].OnboardingConfigValue().InitialOrganizationSlug)
+	require.True(t, workspaces[0].OnboardingConfigValue().PreserveOrganizationIdentity)
 	require.NoError(t, db.Model(&workspaces[0]).Update("onboarding_completed_at", time.Now()).Error)
 	retry := cliAuthRequest(server, http.MethodPost, "/account/onboarding", cookie, "", body)
 	require.Equal(t, http.StatusOK, retry.Code, retry.Body.String())
@@ -600,6 +609,11 @@ func TestCLIWorkspaceOnboardingBindsSessionAndReusesFirstOrganization(t *testing
 	key := models.NewIntegration(uuid.New(), org.ID, "openai", "agent", nil)
 	key.State = models.IntegrationStateReady
 	require.NoError(t, db.Create(key).Error)
+	server.registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) {
+			return []core.IntegrationResource{{Type: "model", ID: "gpt-5"}}, nil
+		},
+	})
 	for range 2 {
 		rec := cliAuthRequest(server, "POST", browser, cookie, "", []byte("{}"))
 		require.Equal(t, 200, rec.Code, rec.Body.String())
@@ -729,9 +743,11 @@ func TestCLIWorkspaceSetupRechecksStateAfterSlowProvider(t *testing.T) {
 		name, code string
 		status     int
 		cancel     bool
+		selection  bool
 	}{
-		{"cancel setup", "cancelled", http.StatusConflict, true},
-		{"rotate password", "sign_in_required", http.StatusUnauthorized, false},
+		{"cancel setup", "cancelled", http.StatusConflict, true, false},
+		{"rotate password", "sign_in_required", http.StatusUnauthorized, false, false},
+		{"newer repository host", "request_changed", http.StatusConflict, false, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			r := support.Setup(t)
@@ -759,7 +775,12 @@ func TestCLIWorkspaceSetupRechecksStateAfterSlowProvider(t *testing.T) {
 			started := make(chan struct{}, 1)
 			release, finish := context.WithCancel(t.Context())
 			defer finish()
+			repositoryID := uuid.NewString()
 			directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == "/repositories/acme/api" {
+					_, _ = fmt.Fprintf(w, `{"uuid":%q,"full_name":"acme/api","mainbranch":{"name":"main"}}`, repositoryID)
+					return
+				}
 				if req.URL.Path == "/workspaces/acme/permissions/repositories" {
 					started <- struct{}{}
 					<-release.Done()
@@ -784,7 +805,11 @@ func TestCLIWorkspaceSetupRechecksStateAfterSlowProvider(t *testing.T) {
 
 			changeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			if scenario.cancel {
+			if scenario.selection {
+				_, err := server.advanceWorkspaceSetup(changeCtx, account, id, http.MethodPost, setupDecision{RepositoryHost: "github.com"})
+				require.NoError(t, err)
+				before.RepositoryHost = "github.com"
+			} else if scenario.cancel {
 				_, err := server.advanceWorkspaceSetup(changeCtx, account, id, http.MethodPost, setupDecision{Cancel: true})
 				require.NoError(t, err)
 				before.Status = "cancelled"

@@ -403,22 +403,23 @@ func parentSelectableLLMModels(tx *gorm.DB, orgID uuid.UUID, provider, fundingSo
 }
 
 func FindReadyBYOKIntegration(tx *gorm.DB, orgID uuid.UUID, provider string) (*Integration, error) {
+	integrations, err := ListReadyBYOKIntegrations(tx.Limit(1), orgID, provider)
+	if err != nil || len(integrations) == 0 {
+		return nil, err
+	}
+	return &integrations[0], nil
+}
+
+func ListReadyBYOKIntegrations(tx *gorm.DB, orgID uuid.UUID, provider string) ([]Integration, error) {
 	appName, err := BYOKIntegrationAppName(provider)
 	if err != nil {
 		return nil, err
 	}
-
 	var integrations []Integration
 	err = tx.Where("organization_id = ? AND app_name = ? AND state = ?", orgID, appName, IntegrationStateReady).
-		Order("created_at ASC").
+		Order("created_at ASC, id ASC").
 		Find(&integrations).Error
-	if err != nil {
-		return nil, err
-	}
-	if len(integrations) == 0 {
-		return nil, nil
-	}
-	return &integrations[0], nil
+	return integrations, err
 }
 
 func normalizeLLMFundingSource(source string) (string, error) {

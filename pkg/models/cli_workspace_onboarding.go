@@ -86,6 +86,22 @@ func (r *CLIWorkspaceOnboarding) Save(tx *gorm.DB) error {
 	return result.Error
 }
 
+// ReserveDecision marks the request before the browser checks providers
+// outside the transaction. A later decision invalidates the earlier check.
+func (r *CLIWorkspaceOnboarding) ReserveDecision(tx *gorm.DB) (string, error) {
+	if err := r.Save(tx); err != nil {
+		return "", err
+	}
+	return r.DecisionRevision(tx)
+}
+
+func (r *CLIWorkspaceOnboarding) DecisionRevision(tx *gorm.DB) (string, error) {
+	// PostgreSQL changes xmin whenever a transaction writes this row.
+	var revision string
+	err := tx.Model(r).Select("xmin::text").Where("id = ?", r.ID).Scan(&revision).Error
+	return revision, err
+}
+
 func DeleteExpiredCLIWorkspaceOnboardings(tx *gorm.DB, now time.Time, limit int) (int64, error) {
 	expired := tx.Model(&CLIWorkspaceOnboarding{}).Select("id").Where("expires_at <= ?", now).Order("expires_at, id").Limit(limit)
 	result := tx.Where("id IN (?)", expired).Delete(&CLIWorkspaceOnboarding{})

@@ -17,12 +17,13 @@ import (
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
 
-var ErrInteractiveSetupRequired = errors.New("run superplane context <organization> to select an organization. For a new account, run superplane workspace init without flags in a terminal")
+var ErrInteractiveSetupRequired = errors.New("run superplane context <organization> to select an organization")
 
 type SetupSession struct {
 	OrganizationID string
 	Organizations  []cliauth.Organization
 	Select         func(*core.CommandContext, string) error
+	Resume         func(*core.CommandContext, cliauth.Onboarding) (string, error)
 	Create         func(ctx context.Context, selection cliauth.Onboarding) (string, error)
 	Open           func(ctx context.Context, selection cliauth.Onboarding, show func(string)) (cliauth.Onboarding, error)
 }
@@ -124,6 +125,33 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		request.SetModelSource(source)
 	}
 	unattended := repository != "" && template != ""
+	var session *SetupSession
+	if c.options.Resolve != nil {
+		var err error
+		session, err = c.options.Resolve(&ctx, unattended)
+		if err != nil {
+			return err
+		}
+	}
+	if session != nil {
+		selection := cliauth.Onboarding{Repository: repository, RepositoryHost: request.GetRepositoryHost()}
+		if session.Resume != nil && (unattended || session.OrganizationID == "") {
+			link, err := session.Resume(&ctx, selection)
+			if err != nil {
+				return err
+			}
+			if link != "" {
+				return renderWorkspaceHandoff(ctx, repository, link)
+			}
+		}
+		if session.OrganizationID == "" && (unattended || !ctx.IsInteractive()) {
+			memberships := session.Organizations
+			if len(memberships) > 1 || (len(memberships) == 1 && !memberships[0].PendingWorkspaceSetup) {
+				return ErrInteractiveSetupRequired
+			}
+			return session.handoff(ctx, repository, template, request.GetRepositoryHost())
+		}
+	}
 	if !unattended && !ctx.IsInteractive() {
 		var missing []string
 		if repository == "" {
@@ -135,14 +163,6 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 		return fmt.Errorf("supply %s for unattended workspace setup", strings.Join(missing, " and "))
 	}
 
-	var session *SetupSession
-	if c.options.Resolve != nil {
-		var err error
-		session, err = c.options.Resolve(&ctx, unattended)
-		if err != nil {
-			return err
-		}
-	}
 	if unattended {
 		check, err := checkWorkspaceSetup(ctx, repository, request.GetRepositoryHost())
 		if err != nil {
@@ -176,23 +196,27 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 }
 
 func (s *SetupSession) handoff(ctx core.CommandContext, repository, template, host string) error {
-	if s.OrganizationID == "" {
-		return ErrInteractiveSetupRequired
-	}
-	// Preview requires repository access. Check the handle before asking the user to grant it.
-	catalog, _, err := ctx.API.FactoriesAPI.FactoriesListWorkspaceTemplates(ctx.Context).Execute()
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(catalog.GetTemplates(), func(item openapi_client.FactoriesWorkspaceTemplate) bool {
-		return strings.EqualFold(item.GetHandle(), template)
-	}) {
-		return errors.New("workspace template is not registered. Run superplane workspace templates list")
+	if s.OrganizationID != "" {
+		// Preview requires repository access. Check the handle before asking the user to grant it.
+		catalog, _, err := ctx.API.FactoriesAPI.FactoriesListWorkspaceTemplates(ctx.Context).Execute()
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(catalog.GetTemplates(), func(item openapi_client.FactoriesWorkspaceTemplate) bool {
+			return strings.EqualFold(item.GetHandle(), template)
+		}) {
+			return errors.New("workspace template is not registered. Run superplane workspace templates list")
+		}
 	}
 	link, err := s.Create(ctx.Context, cliauth.Onboarding{OrganizationID: s.OrganizationID, Repository: repository, RepositoryHost: host})
 	if err != nil {
 		return err
 	}
+	return renderWorkspaceHandoff(ctx, repository, link)
+}
+
+func renderWorkspaceHandoff(ctx core.CommandContext, repository, link string) error {
+	var err error
 	if ctx.Renderer.IsText() {
 		err = ctx.Renderer.RenderText(func(out io.Writer) error {
 			_, err := fmt.Fprintf(out, "Complete workspace setup in your browser.\n\n%s\n\nAfter setup, run the same command again.\n", link)
@@ -299,6 +323,9 @@ func previewWorkspaceSetup(ctx context.Context, api *openapi_client.APIClient, r
 	if host != workspaceconfig.GitHubRepositoryHost && host != workspaceconfig.BitbucketRepositoryHost && result.GetEnterpriseRepositoryId() == "" {
 		return workspaceSetupPreview{}, errors.New("the workspace setup preview is missing its GitHub Enterprise repository ID")
 	}
+	if host == workspaceconfig.BitbucketRepositoryHost && result.GetBitbucketRepositoryId() == "" {
+		return workspaceSetupPreview{}, errors.New("the workspace setup preview is missing its Bitbucket repository ID")
+	}
 	files, err := validateSetupBundle(result)
 	if err != nil {
 		return workspaceSetupPreview{}, err
@@ -338,6 +365,9 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if id := preview.result.GetEnterpriseRepositoryId(); id != "" {
 		request.SetEnterpriseRepositoryId(id)
 	}
+	if id := preview.result.GetBitbucketRepositoryId(); id != "" {
+		request.SetBitbucketRepositoryId(id)
+	}
 	created, response, err := ctx.API.FactoriesAPI.FactoriesCreateWorkspaceSetup(ctx.Context).Body(*request).Execute()
 	if err != nil {
 		return workspaceSetupError(response, err)
@@ -368,6 +398,7 @@ func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client
 		preview.result.GetModelSource() == result.GetModelSource() &&
 		strings.EqualFold(preview.result.GetRepository(), result.GetRepository()) &&
 		preview.result.GetEnterpriseRepositoryId() == result.GetEnterpriseRepositoryId() &&
+		preview.result.GetBitbucketRepositoryId() == result.GetBitbucketRepositoryId() &&
 		preview.result.GetWorkspaceName() == result.GetWorkspaceName() &&
 		slices.EqualFunc(preview.files, files, func(a, b openapi_client.FactoriesFactoryConfigurationFile) bool {
 			return a.GetPath() == b.GetPath() && a.GetContent() == b.GetContent()

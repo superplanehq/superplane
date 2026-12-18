@@ -126,12 +126,16 @@ func (r *workspaceSetupRepository) bind(ctx context.Context, tx *gorm.DB, deps I
 	if err != nil {
 		return nil, workspaceSetupCredentialLockError(err)
 	}
-	if !slices.EqualFunc(r.enterpriseSecrets, secrets, func(a, b models.IntegrationSecret) bool {
-		return a.ID == b.ID && a.Name == b.Name && bytes.Equal(a.Value, b.Value)
-	}) {
+	if !sameWorkspaceSetupSecrets(r.enterpriseSecrets, secrets) {
 		return nil, workspaceSetupEnterpriseConnectionChanged()
 	}
 	return integration, nil
+}
+
+func sameWorkspaceSetupSecrets(checked, current []models.IntegrationSecret) bool {
+	return slices.EqualFunc(checked, current, func(a, b models.IntegrationSecret) bool {
+		return a.ID == b.ID && a.Name == b.Name && bytes.Equal(a.Value, b.Value)
+	})
 }
 
 func workspaceSetupCredentialLockError(err error) error {
@@ -152,6 +156,28 @@ func sameWorkspaceSetupEnterpriseConnection(checked, current *models.Integration
 
 func workspaceSetupEnterpriseConnectionChanged() error {
 	return grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise connection changed. Review the workspace setup again.")
+}
+
+func (r *workspaceSetupRepository) checkBitbucketAccess(ctx context.Context, db *gorm.DB) error {
+	if r.bitbucket == nil {
+		return nil
+	}
+	source := r.bitbucket.source
+	installation, err := models.FindBitbucketForgeInstallation(db, source.InstallationExternalID)
+	if err != nil {
+		return workspaceSetupRepositoryError(err)
+	}
+	repository, err := checkWorkspaceSetupBitbucketRepository(ctx, *installation, r.bitbucket.bitbucketAccount, source.Repository)
+	if err != nil {
+		return err
+	}
+	if repository == nil {
+		return workspaceSetupRepositoryError(gorm.ErrRecordNotFound)
+	}
+	if repository.UUID != source.RepositoryExternalID {
+		return grpcerrors.FailedPrecondition(nil, "The Bitbucket repository changed. Review the workspace setup again.")
+	}
+	return nil
 }
 
 func (r *workspaceSetupRepository) checkEnterpriseAccess(ctx context.Context, db *gorm.DB, deps IntakeDependencies) error {

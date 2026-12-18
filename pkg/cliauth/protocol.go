@@ -67,9 +67,10 @@ const (
 )
 
 type Organization struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Slug string `json:"slug"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Slug                  string `json:"slug"`
+	PendingWorkspaceSetup bool   `json:"pending_workspace_setup,omitempty"`
 }
 
 type Onboarding struct {

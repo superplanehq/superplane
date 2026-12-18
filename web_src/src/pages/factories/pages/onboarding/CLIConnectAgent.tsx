@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { organizationIntegrationsPath } from "@/lib/integrationSettingsPaths";
 import type { FactoriesWorkspaceModelSource } from "@/api-client";
 import { useOrganization } from "@/hooks/useOrganizationData";
 import { useIntegrationConnectDialog } from "@/pages/home/useIntegrationConnectDialog";
@@ -17,6 +19,7 @@ export function CLIConnectAgent({
   organizationId: requestOrganizationId,
   repository,
   connectable,
+  unavailable,
   busy,
   checkConnection,
   notice,
@@ -24,6 +27,7 @@ export function CLIConnectAgent({
   organizationId: string;
   repository?: string;
   connectable?: FactoriesWorkspaceModelSource[];
+  unavailable?: FactoriesWorkspaceModelSource[];
   busy: boolean;
   checkConnection: () => void;
   notice?: string;
@@ -71,6 +75,18 @@ export function CLIConnectAgent({
         notice={notice}
         onContinue={checkConnection}
       />
+      {organizationId && unavailable?.length ? (
+        <div className="mx-auto max-w-xl space-y-2 px-6 pb-6">
+          <p className="text-sm text-content-subtle">
+            Check the credentials and model access in integration settings. Then return here to check the connection.
+          </p>
+          <Button asChild variant="outline">
+            <a href={organizationIntegrationsPath(organizationId)} target="_blank" rel="noreferrer">
+              Open integration settings
+            </a>
+          </Button>
+        </div>
+      ) : null}
       {dialogs.integrationDialogs}
     </>
   );

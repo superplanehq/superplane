@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/openrouter"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -48,7 +49,7 @@ func ListBYOKLLMModels(
 		return &pb.ListBYOKLLMModelsResponse{Selected: serializeHostedLLMModels(selected)}, nil
 	}
 
-	candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration)
+	candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration, "model")
 	if err != nil {
 		return nil, classifyBYOKListError(err)
 	}
@@ -117,7 +118,7 @@ func UpdateBYOKLLMModels(
 	}, nil
 }
 
-func listBYOKCandidateModels(ctx context.Context, tx *gorm.DB, reg *registry.Registry, instance *models.Integration) ([]*pb.HostedLLMModel, error) {
+func listBYOKCandidateModels(ctx context.Context, tx *gorm.DB, reg *registry.Registry, instance *models.Integration, resource string) ([]*pb.HostedLLMModel, error) {
 	if reg == nil {
 		return nil, fmt.Errorf("integration registry is required")
 	}
@@ -134,7 +135,7 @@ func listBYOKCandidateModels(ctx context.Context, tx *gorm.DB, reg *registry.Reg
 		reg,
 		nil,
 	)
-	resources, err := integration.ListResources("model", core.ListResourcesContext{
+	resources, err := integration.ListResources(resource, core.ListResourcesContext{
 		Logger: log.WithFields(log.Fields{
 			"integration_id":   instance.ID.String(),
 			"integration_name": instance.AppName,
@@ -186,11 +187,25 @@ func (c byokCatalogHTTP) Do(req *http.Request) (*http.Response, error) {
 
 // ListConnectedBYOKModelIDs returns the model ids that the integration key can use.
 func ListConnectedBYOKModelIDs(ctx context.Context, tx *gorm.DB, reg *registry.Registry, integration *models.Integration) ([]string, error) {
+	return listConnectedBYOKModelIDs(ctx, tx, reg, integration, "model")
+}
+
+// ListConnectedBYOKAgentModelIDs uses provider-level agent capability and access
+// filters where the provider exposes them.
+func ListConnectedBYOKAgentModelIDs(ctx context.Context, tx *gorm.DB, reg *registry.Registry, integration *models.Integration) ([]string, error) {
+	resource := "model"
+	if integration != nil && integration.AppName == models.UsageProviderOpenRouter {
+		resource = openrouter.ResourceTypeAgentModel
+	}
+	return listConnectedBYOKModelIDs(ctx, tx, reg, integration, resource)
+}
+
+func listConnectedBYOKModelIDs(ctx context.Context, tx *gorm.DB, reg *registry.Registry, integration *models.Integration, resource string) ([]string, error) {
 	if integration == nil {
 		return nil, grpcerrors.Internal(fmt.Errorf("integration is required"), "failed to list byok models")
 	}
 
-	candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration)
+	candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration, resource)
 	if err != nil {
 		return nil, classifyBYOKListError(err)
 	}

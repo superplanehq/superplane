@@ -323,6 +323,10 @@ func (m *workspaceInitWizard) fetchRepositories(generation int, search, cursor s
 			return message
 		}
 		for _, name := range lookups {
+			if index := slices.IndexFunc(repositories.GetRepositories(), func(candidate string) bool { return strings.EqualFold(candidate, name) }); index >= 0 {
+				message.pinned = append(message.pinned, repositories.GetRepositories()[index])
+				continue
+			}
 			found, _, err := request.Search(name).Limit(workspaceInitLookupLimit).Execute()
 			if err != nil {
 				continue

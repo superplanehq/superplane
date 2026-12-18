@@ -82,7 +82,11 @@ func TestInitWizardModelSourceSelection(t *testing.T) {
 					var body map[string]string
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 					assert.Equal(t, test.selected, body["modelSource"])
-					writeInitFixture(t, w, false, test.selected)
+					var identity map[string]string
+					if test.host == "bitbucket.org" {
+						identity = map[string]string{"bitbucketRepositoryId": "9813fa53-d314-4ef8-a3d0-822e84e113da"}
+					}
+					writeInitFixture(t, w, false, test.selected, identity)
 				default:
 					http.NotFound(w, r)
 				}

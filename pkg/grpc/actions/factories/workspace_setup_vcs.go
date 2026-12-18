@@ -2,11 +2,14 @@ package factories
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
 	"strings"
 
+	githubapi "github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/bitbucketapp"
 	"github.com/superplanehq/superplane/pkg/config"
@@ -42,7 +45,7 @@ func (c *workspaceSetupCaller) resolveRepository(ctx context.Context, db *gorm.D
 		if err != nil {
 			return nil, err
 		}
-		repo, err := findVisibleBitbucketRepository(ctx, db, account, name)
+		repo, err := findWorkspaceSetupBitbucketRepository(ctx, db, account, name)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +76,7 @@ func (c *workspaceSetupCaller) bitbucketAccount(db *gorm.DB) (string, error) {
 }
 
 func (c *workspaceSetupCaller) resolveEnterpriseRepository(ctx context.Context, db *gorm.DB, deps IntakeDependencies, host, name string) (*workspaceSetupRepository, error) {
-	connections, err := c.enterpriseConnections(db, host)
+	connections, err := c.enterpriseConnections(ctx, db, deps, host)
 	if err != nil {
 		return nil, err
 	}
@@ -84,18 +87,16 @@ func (c *workspaceSetupCaller) resolveEnterpriseRepository(ctx context.Context, 
 			lookupErr = errors.Join(lookupErr, err)
 			continue
 		}
-		repositories, err := client.ListRepositoriesContext(ctx)
+		repository, err := findEnterpriseRepository(ctx, client, name)
 		if err != nil {
 			lookupErr = errors.Join(lookupErr, err)
 			continue
 		}
-		for _, repository := range repositories {
-			if strings.EqualFold(name, repository.GetFullName()) {
-				return &workspaceSetupRepository{
-					name: repository.GetFullName(), branch: repository.GetDefaultBranch(),
-					enterprise: &integration, enterpriseRepositoryID: repository.GetID(),
-				}, nil
-			}
+		if repository != nil {
+			return &workspaceSetupRepository{
+				name: repository.GetFullName(), branch: repository.GetDefaultBranch(),
+				enterprise: &integration, enterpriseRepositoryID: repository.GetID(),
+			}, nil
 		}
 	}
 	if lookupErr != nil {
@@ -104,7 +105,28 @@ func (c *workspaceSetupCaller) resolveEnterpriseRepository(ctx context.Context, 
 	return nil, gorm.ErrRecordNotFound
 }
 
-func (c *workspaceSetupCaller) enterpriseConnections(db *gorm.DB, host string) ([]models.Integration, error) {
+func findEnterpriseRepository(ctx context.Context, client *github.Client, name string) (*githubapi.Repository, error) {
+	for page := 1; ; {
+		repositories, next, err := client.ListRepositoriesPage(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		for _, repository := range repositories {
+			if strings.EqualFold(name, repository.GetFullName()) {
+				return repository, nil
+			}
+		}
+		if next <= page {
+			return nil, nil
+		}
+		page = next
+	}
+}
+
+func (c *workspaceSetupCaller) enterpriseConnections(ctx context.Context, db *gorm.DB, deps IntakeDependencies, host string) ([]models.Integration, error) {
+	if err := c.requireEnterpriseRepositoryAccess(ctx, deps, host); err != nil {
+		return nil, err
+	}
 	connections, err := models.ListIntegrations(db, c.organization.ID)
 	if err != nil {
 		return nil, err
@@ -118,7 +140,7 @@ func (c *workspaceSetupCaller) enterpriseConnections(db *gorm.DB, host string) (
 
 func (c *workspaceSetupCaller) listExternalRepositories(ctx context.Context, db *gorm.DB, deps IntakeDependencies, host string, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
 	if host != workspaceconfig.BitbucketRepositoryHost {
-		connections, err := c.enterpriseConnections(db, host)
+		connections, err := c.enterpriseConnections(ctx, db, deps, host)
 		if err != nil {
 			return nil, err
 		}
@@ -126,24 +148,7 @@ func (c *workspaceSetupCaller) listExternalRepositories(ctx context.Context, db 
 			return newIntakeGitHubClient(deps, db, integration)
 		})
 	}
-	names, err := c.bitbucketRepositoryNames(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	search, cursor := strings.ToLower(strings.TrimSpace(req.GetSearch())), strings.ToLower(req.GetCursor())
-	slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
-	names = slices.CompactFunc(names, strings.EqualFold)
-	names = slices.DeleteFunc(names, func(name string) bool {
-		name = strings.ToLower(name)
-		return name <= cursor || !strings.Contains(name, search)
-	})
-	limit := externalRepositoryPageLimit(req)
-	result := &pb.ListWorkspaceSetupRepositoriesResponse{Repositories: names}
-	if len(names) > limit {
-		result.Repositories = names[:limit]
-		result.NextCursor = names[limit-1]
-	}
-	return result, nil
+	return c.listBitbucketRepositories(ctx, db, req)
 }
 
 func externalRepositoryPageLimit(req *pb.ListWorkspaceSetupRepositoriesRequest) int {
@@ -153,36 +158,154 @@ func externalRepositoryPageLimit(req *pb.ListWorkspaceSetupRepositoriesRequest) 
 	return int(min(req.GetLimit(), maxWorkspaceSetupRepositoryLimit))
 }
 
-func (c *workspaceSetupCaller) bitbucketRepositoryNames(ctx context.Context, db *gorm.DB) ([]string, error) {
+const maxBitbucketRepositoryPagesPerRequest = 5
+
+type bitbucketRepositoryCursor struct {
+	Installation string `json:"installation"`
+	Page         string `json:"page,omitempty"`
+	Offset       int    `json:"offset,omitempty"`
+}
+
+func (c bitbucketRepositoryCursor) encode() string {
+	payload, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(payload)
+}
+
+func (c *workspaceSetupCaller) listBitbucketRepositories(ctx context.Context, db *gorm.DB, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+	result := &pb.ListWorkspaceSetupRepositoriesResponse{}
 	account, err := c.bitbucketAccount(db)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
+		return result, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	installations, err := models.ListActiveBitbucketForgeInstallations(db)
-	if err != nil {
-		return nil, err
-	}
-	refs := make([]bitbucket.InstallationRef, 0, len(installations))
-	for _, installation := range installations {
-		refs = append(refs, bitbucket.InstallationRef{ID: installation.InstallationID, WorkspaceUUID: installation.WorkspaceUUID, WorkspaceSlug: installation.WorkspaceSlug})
-	}
-	catalog, err := bitbucket.CurrentDirectory().CatalogVisibleTo(ctx, account, refs, func(id string) (string, error) {
-		token, _, err := bitbucketapp.CurrentSystemToken(id)
-		return token, err
-	})
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(catalog.Repositories))
-	for _, repository := range catalog.Repositories {
-		if workspaceconfig.ValidWorkspaceRepository(workspaceconfig.BitbucketRepositoryHost, repository.FullName) {
-			names = append(names, repository.FullName)
+	var cursor bitbucketRepositoryCursor
+	if req.GetCursor() != "" {
+		payload, err := base64.RawURLEncoding.DecodeString(req.GetCursor())
+		if err != nil || json.Unmarshal(payload, &cursor) != nil || cursor.Installation == "" || cursor.Offset < 0 {
+			return nil, grpcerrors.InvalidArgument(nil, "Use a cursor from the previous repository page.")
 		}
 	}
-	return names, nil
+	installations, err := models.ListBitbucketForgeInstallationRefs(db, cursor.Installation, "", maxBitbucketRepositoryPagesPerRequest+1)
+	if err != nil {
+		return nil, err
+	}
+	if cursor.Installation != "" && (len(installations) == 0 || installations[0].InstallationID != cursor.Installation) {
+		return nil, grpcerrors.InvalidArgument(nil, "The Bitbucket installation changed. Restart the repository search.")
+	}
+	directory := bitbucket.CurrentDirectory()
+	search := strings.ToLower(strings.TrimSpace(req.GetSearch()))
+	limit := externalRepositoryPageLimit(req)
+	seen := make(map[string]bool, limit)
+	pages := 0
+	readPage := false
+	var lookupErr error
+	for _, installation := range installations {
+		id := installation.InstallationID
+		cursor.Installation = id
+		if pages == maxBitbucketRepositoryPagesPerRequest || len(result.Repositories) == limit {
+			result.NextCursor = cursor.encode()
+			return result, nil
+		}
+		token, _, err := bitbucketapp.CurrentSystemToken(id)
+		if err != nil {
+			if cursor.Page != "" || cursor.Offset > 0 {
+				return nil, err
+			}
+			pages++
+			lookupErr = errors.Join(lookupErr, err)
+			continue
+		}
+		for {
+			pages++
+			names, next, err := directory.WritableRepositoryNamesPage(ctx, token, bitbucketWorkspaceRef(installation), account, cursor.Page)
+			if err != nil {
+				if cursor.Page != "" || cursor.Offset > 0 {
+					return nil, err
+				}
+				lookupErr = errors.Join(lookupErr, err)
+				break
+			}
+			readPage = true
+			for offset, name := range names {
+				key := strings.ToLower(name)
+				if offset < cursor.Offset || seen[key] || !strings.Contains(key, search) || !workspaceconfig.ValidWorkspaceRepository(workspaceconfig.BitbucketRepositoryHost, name) {
+					continue
+				}
+				if len(result.Repositories) == limit {
+					cursor.Offset = offset
+					result.NextCursor = cursor.encode()
+					return result, nil
+				}
+				seen[key] = true
+				result.Repositories = append(result.Repositories, name)
+			}
+			cursor.Page, cursor.Offset = next, 0
+			if next == "" {
+				break
+			}
+			if pages == maxBitbucketRepositoryPagesPerRequest || len(result.Repositories) == limit {
+				result.NextCursor = cursor.encode()
+				return result, nil
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !readPage && lookupErr != nil {
+		return nil, lookupErr
+	}
+	return result, nil
+}
+
+func findWorkspaceSetupBitbucketRepository(ctx context.Context, db *gorm.DB, account, name string) (*bitbucket.VisibleRepository, error) {
+	workspace, _, _ := strings.Cut(name, "/")
+	var lookupErr error
+	var from string
+	for {
+		installations, err := models.ListBitbucketForgeInstallationRefs(db, from, workspace, maxBitbucketRepositoryPagesPerRequest+1)
+		if err != nil {
+			return nil, err
+		}
+		for _, installation := range installations[:min(len(installations), maxBitbucketRepositoryPagesPerRequest)] {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			repository, err := checkWorkspaceSetupBitbucketRepository(ctx, installation, account, name)
+			if err != nil {
+				lookupErr = errors.Join(lookupErr, err)
+				continue
+			}
+			if repository != nil {
+				return repository, nil
+			}
+		}
+		if len(installations) <= maxBitbucketRepositoryPagesPerRequest {
+			return nil, lookupErr
+		}
+		from = installations[maxBitbucketRepositoryPagesPerRequest].InstallationID
+	}
+}
+
+func checkWorkspaceSetupBitbucketRepository(ctx context.Context, installation models.BitbucketForgeInstallation, account, name string) (*bitbucket.VisibleRepository, error) {
+	token, _, err := bitbucketapp.CurrentSystemToken(installation.InstallationID)
+	if err != nil {
+		return nil, err
+	}
+	repository, err := bitbucket.CurrentDirectory().FindWritableRepository(ctx, token, bitbucketWorkspaceRef(installation), account, name)
+	if repository != nil {
+		repository.InstallationID = installation.InstallationID
+	}
+	return repository, err
+}
+
+func bitbucketWorkspaceRef(installation models.BitbucketForgeInstallation) string {
+	if installation.WorkspaceSlug != "" {
+		return installation.WorkspaceSlug
+	}
+	return installation.WorkspaceUUID
 }
 
 const maxEnterpriseRepositoryPagesPerRequest = 5
@@ -232,14 +355,16 @@ func listEnterpriseRepositoryPage(ctx context.Context, connections []models.Inte
 			page, offset = 1, 0
 		}
 		if pages == maxEnterpriseRepositoryPagesPerRequest || len(result.Repositories) == limit {
-			if !readPage {
-				break
-			}
+
 			result.NextCursor = enterpriseRepositoryCursor(integration.ID, page, offset)
 			return result, nil
 		}
 		client, err := clientFor(integration)
 		if err != nil {
+			pages++
+			if page > 1 || offset > 0 || search != "" {
+				return nil, err
+			}
 			lookupErr = errors.Join(lookupErr, err)
 			continue
 		}
@@ -247,6 +372,9 @@ func listEnterpriseRepositoryPage(ctx context.Context, connections []models.Inte
 			pages++
 			repositories, next, err := client.ListRepositoriesPage(ctx, page)
 			if err != nil {
+				if page > 1 || offset > 0 || search != "" {
+					return nil, err
+				}
 				lookupErr = errors.Join(lookupErr, err)
 				break
 			}

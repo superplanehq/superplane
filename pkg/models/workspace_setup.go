@@ -41,7 +41,7 @@ func (o *Organization) NameFromInitialWorkspace(tx *gorm.DB, draft *Factory, own
 }
 
 func (o *Organization) nameFromInitialIdentity(tx *gorm.DB, initialName, initialSlug, owner string) error {
-	if o.Name == owner || o.Name != initialName || o.Slug != initialSlug {
+	if owner == "" || o.Name == owner || o.Name != initialName || o.Slug != initialSlug {
 		return nil
 	}
 	slug, err := GenerateUniqueOrganizationSlug(tx, owner, o.ID)

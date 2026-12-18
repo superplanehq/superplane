@@ -174,7 +174,7 @@ func TestInitConfirmsThePreviewedEnterpriseRepositoryID(t *testing.T) {
 		} else {
 			require.NotContains(t, body, "enterpriseRepositoryId")
 		}
-		writeInitFixture(t, w, created, "hosted", repositoryID)
+		writeInitFixture(t, w, created, "hosted", map[string]string{"enterpriseRepositoryId": repositoryID})
 	})
 	root.SetArgs([]string{"init", "--repo", "https://acme.ghe.com/acme/widget", "--template", "@acme/audit"})
 	require.NoError(t, root.Execute())
@@ -519,7 +519,7 @@ func runInitReview(t *testing.T, finalKey, beforeCreate, duringCreate, wantFile,
 	}
 }
 
-func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool, source string, enterpriseRepositoryID ...string) {
+func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool, source string, repositoryIdentity ...map[string]string) {
 	t.Helper()
 	files := []map[string]string{{"path": ".superplane/main.yml", "content": configurationManifest}}
 	result := map[string]any{
@@ -527,8 +527,10 @@ func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool, source 
 		"branch": "trunk", "manifestPath": ".superplane/main.yml", "files": files,
 		"workspaceName": "Audit", "organizationName": "acme", "modelSource": source,
 	}
-	if len(enterpriseRepositoryID) > 0 {
-		result["enterpriseRepositoryId"] = enterpriseRepositoryID[0]
+	for _, identity := range repositoryIdentity {
+		for field, id := range identity {
+			result[field] = id
+		}
 	}
 	if created {
 		result["workspaceKey"] = "AUDIT"

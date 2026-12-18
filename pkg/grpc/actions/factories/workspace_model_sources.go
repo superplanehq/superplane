@@ -3,15 +3,20 @@ package factories
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Only the server needs the integration and subscription owner IDs.
@@ -21,6 +26,9 @@ type workspaceModelSource struct {
 	harness      string
 	key          *models.Integration
 	needsCatalog bool
+	catalog      []string
+	model        string
+	secrets      []models.IntegrationSecret
 }
 
 type workspaceModelSources struct {
@@ -43,6 +51,20 @@ func ListWorkspaceModelSources(ctx context.Context, deps IntakeDependencies, org
 }
 
 func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*workspaceModelSources, error) {
+	draft, err := models.FindInitialWorkspaceDraft(tx, c.organization, c.user.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	return c.modelSourcesFor(ctx, tx, deps, workspaceModelOptions{draft: draft})
+}
+
+type workspaceModelOptions struct {
+	draft     *models.Factory
+	requested string
+	checked   *workspaceModelSource
+}
+
+func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
 	sources := &workspaceModelSources{view: &pb.WorkspaceModelSources{}, ready: make(map[string]workspaceModelSource)}
 	hosted, err := models.GetInstallationDefaultHostedLLMModel(tx)
 	if err != nil {
@@ -52,14 +74,14 @@ func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, de
 	// the organization's model policy excludes all hosted models.
 	switch {
 	case hosted.IsSet():
-		err = sources.addHosted(tx, c)
+		err = sources.addHosted(tx, c, options.draft)
 	case c.user.IsHuman():
-		err = sources.addSubscriptions(tx, c)
+		err = sources.addSubscriptions(tx, c, options.draft)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := sources.addProviderKeys(ctx, tx, deps, c); err != nil {
+	if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
 		return nil, err
 	}
 	view := sources.view
@@ -81,8 +103,12 @@ func (s *workspaceModelSources) offer(source workspaceModelSource, ready bool) {
 	s.ready[source.id] = source
 }
 
-func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCaller) error {
-	_, err := models.ResolveRunnableHostedLLMModel(tx, caller.organization.ID, nil)
+func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
+	var draftID *uuid.UUID
+	if draft != nil {
+		draftID = &draft.ID
+	}
+	_, err := models.ResolveRunnableHostedLLMModel(tx, caller.organization.ID, draftID)
 	if errors.Is(err, models.ErrSuperPlaneRunnerNoModel) || errors.Is(err, models.ErrSuperPlaneRunnerModelNotAllowed) {
 		return nil
 	}
@@ -94,23 +120,42 @@ func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCal
 	return nil
 }
 
-func (s *workspaceModelSources) addSubscriptions(tx *gorm.DB, caller *workspaceSetupCaller) error {
+func (s *workspaceModelSources) addSubscriptions(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
 	org, member := caller.organization.ID, caller.user.ID
 	err := requireOnboardingCodexConnection(tx, org, member)
 	var busy *models.CodexConnectionBusyError
 	if err != nil && !errors.Is(err, errCodexConnectionRequired) && !errors.As(err, &busy) {
 		return err
 	}
-	s.offer(workspaceModelSource{id: modelSourceSubscription, name: "Codex subscription", harness: models.FactoryOnboardingAgentHarnessCodex}, err == nil)
+	codexReady := err == nil
+	if codexReady && draft != nil {
+		ids, err := models.FactorySubscriptionModels(tx, models.SubscriptionProviderCodex, org, draft.ID, member)
+		if err != nil {
+			return err
+		}
+		codexReady = len(ids) > 0
+	}
+	s.offer(workspaceModelSource{id: modelSourceSubscription, name: "Codex subscription", harness: models.FactoryOnboardingAgentHarnessCodex}, codexReady)
 	ready, err := models.HasReadyClaudeConnection(tx, org, member, time.Now())
 	if err != nil {
 		return err
+	}
+	if ready {
+		var draftID uuid.UUID
+		if draft != nil {
+			draftID = draft.ID
+		}
+		ids, err := models.FactorySubscriptionModels(tx, models.SubscriptionProviderClaude, org, draftID, member)
+		if err != nil {
+			return err
+		}
+		ready = len(ids) > 0
 	}
 	s.offer(workspaceModelSource{id: modelSourceClaudeSubscription, name: "Claude Code subscription", harness: models.FactoryOnboardingAgentHarnessClaudeCode}, ready)
 	return nil
 }
 
-func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, caller *workspaceSetupCaller) error {
+func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, caller *workspaceSetupCaller, options workspaceModelOptions) error {
 	org := caller.organization.ID
 	allowed, err := models.OrganizationBYOKAccess(tx, org, "")
 	if err != nil || !allowed {
@@ -131,12 +176,16 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 	if err != nil {
 		return err
 	}
+	var candidates []workspaceModelCandidate
 	for _, source := range []workspaceModelSource{
 		{id: modelSourceAnthropic, name: "Anthropic", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
 		{id: modelSourceOpenAI, name: "OpenAI", harness: models.FactoryOnboardingAgentHarnessCodex},
 		{id: modelSourceOpenRouter, name: "OpenRouter", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
 		{id: modelSourceCustom, name: "Custom provider", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
 	} {
+		if options.requested != "" && options.requested != source.id {
+			continue
+		}
 		if source.id == modelSourceCustom && !custom {
 			continue
 		}
@@ -144,16 +193,120 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		if saved && len(ids) == 0 {
 			continue
 		}
-		source.key, err = models.FindReadyBYOKIntegration(tx, org, source.id)
+		source.needsCatalog = !saved
+		candidate := workspaceModelCandidate{source: source, permitted: ids, restricted: saved}
+		if err := candidate.applyDraftPolicy(tx, options.draft); err != nil {
+			return err
+		}
+		if candidate.restricted && len(candidate.permitted) == 0 {
+			continue
+		}
+		if options.checked != nil {
+			candidate.source.key = options.checked.key
+			candidate.source.catalog = options.checked.catalog
+			if candidate.source.key != nil {
+				candidate.useCatalog()
+				s.offerProvider(candidate.source)
+			}
+			continue
+		}
+		keys, err := models.ListReadyBYOKIntegrations(tx, org, source.id)
 		if err != nil {
 			return err
 		}
-		source.needsCatalog = !saved && source.key != nil
-		if canConnect || source.key != nil {
-			s.offer(source, source.key != nil)
+		if len(keys) == 0 {
+			if canConnect {
+				s.offer(source, false)
+			}
+			continue
+		}
+		candidate.keys = keys
+		candidates = append(candidates, candidate)
+	}
+	// Independent providers share the request budget. No provider runs under
+	// the creation transaction, which receives the checked catalog instead.
+	group, check := errgroup.WithContext(ctx)
+	for i := range candidates {
+		group.Go(func() error { return candidates[i].checkConnections(check, tx, deps) })
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	for _, candidate := range candidates {
+		s.offerProvider(candidate.source)
+	}
+
+	return nil
+}
+
+type workspaceModelCandidate struct {
+	source     workspaceModelSource
+	keys       []models.Integration
+	permitted  []string
+	restricted bool
+}
+
+func (c *workspaceModelCandidate) applyDraftPolicy(tx *gorm.DB, draft *models.Factory) error {
+	if draft == nil {
+		return nil
+	}
+	policy, err := models.FindFactoryLLMModelAllowlist(tx, draft.ID, c.source.id, models.UsageFundingSourceBYOK)
+	if err != nil || policy.InheritsParent() {
+		return err
+	}
+	if c.restricted {
+		c.permitted = models.IntersectModelIDs(c.permitted, policy.AllowedModels)
+	} else {
+		c.permitted = policy.AllowedModels
+		c.restricted = true
+	}
+	return nil
+}
+
+func (c *workspaceModelCandidate) useCatalog() {
+	permitted := c.source.catalog
+	if c.restricted {
+		permitted = models.IntersectModelIDs(c.permitted, permitted)
+	}
+	if len(permitted) == 0 {
+		return
+	}
+	model, _ := agentModelsForSource(c.source.id, permitted)
+	if !slices.Contains(permitted, model) {
+		model = uniqueSortedModelIDs(permitted)[0]
+	}
+	c.source.model = model
+}
+
+func (c *workspaceModelCandidate) checkConnections(ctx context.Context, db *gorm.DB, deps IntakeDependencies) error {
+	budget, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	for i := range c.keys {
+		if budget.Err() != nil {
+			return ctx.Err()
+		}
+		c.source.key = &c.keys[i]
+		c.source.catalog = nil
+		if err := c.source.loadCatalog(budget, db, deps, len(c.keys) > 1); err != nil {
+			if budget.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		c.useCatalog()
+		if c.source.model != "" {
+			return nil
 		}
 	}
 	return nil
+}
+
+func (s *workspaceModelSources) offerProvider(source workspaceModelSource) {
+	if source.model == "" {
+		s.view.Unavailable = append(s.view.Unavailable, &pb.WorkspaceModelSource{Id: source.id, DisplayName: source.name})
+		return
+	}
+	s.offer(source, true)
 }
 
 func (s *workspaceModelSources) selectSource(requested string) (workspaceModelSource, error) {
@@ -164,6 +317,9 @@ func (s *workspaceModelSources) selectSource(requested string) (workspaceModelSo
 	if source, ok := s.ready[id]; ok {
 		return source, nil
 	}
+	if slices.ContainsFunc(s.view.Unavailable, func(option *pb.WorkspaceModelSource) bool { return option.Id == id }) {
+		return workspaceModelSource{}, grpcerrors.FailedPrecondition(nil, "The selected provider has no available agent models. Check the connection and model access.")
+	}
 	if s.view.BrowserSetupRequired {
 		return workspaceModelSource{}, grpcerrors.FailedPrecondition(nil, "Connect an agent before you create a workspace.")
 	}
@@ -173,25 +329,92 @@ func (s *workspaceModelSources) selectSource(requested string) (workspaceModelSo
 	return workspaceModelSource{}, grpcerrors.FailedPrecondition(nil, "The selected model source is unavailable. Review the workspace setup again.")
 }
 
-// Web onboarding initializes the organization's model list when the member
-// opens the model picker. The CLI skips that picker. Fetch the same list for
-// the chosen key before taking any locks.
-func (s workspaceModelSource) initialCatalog(ctx context.Context, db *gorm.DB, deps IntakeDependencies) ([]string, error) {
-	if !s.needsCatalog {
-		return nil, nil
-	}
-	ids, err := organizations.ListConnectedBYOKModelIDs(ctx, db, deps.Registry, s.key)
+// Read the credential snapshot before the provider call. Creation verifies
+// the same connection and secrets under lock before saving its catalog.
+func (s *workspaceModelSource) loadCatalog(ctx context.Context, db *gorm.DB, deps IntakeDependencies, hasAlternatives bool) error {
+	var err error
+	s.secrets, err = models.ListIntegrationSecretsInTransaction(db.Session(&gorm.Session{}).Order("id"), s.key.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(ids) == 0 {
-		return nil, grpcerrors.FailedPrecondition(nil, "The selected provider returned no models. Check the API key and try again.")
+	check := ctx
+	if hasAlternatives {
+		var cancel context.CancelFunc
+		check, cancel = context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
 	}
-	return ids, nil
+	ids, err := organizations.ListConnectedBYOKAgentModelIDs(check, db, deps.Registry, s.key)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return nil
+	}
+	s.catalog = slices.DeleteFunc(ids, func(id string) bool { return !isWorkspaceAgentModel(s.id, id) })
+	return nil
+}
+
+func isWorkspaceAgentModel(source, id string) bool {
+	switch source {
+	case modelSourceAnthropic:
+		return models.IsClaudeNativeModelID(id)
+	case modelSourceOpenAI:
+		// The Models API also lists speech, image, and embedding models.
+		if slices.ContainsFunc([]string{"audio", "realtime", "transcribe", "search", "image", "deep-research"}, func(kind string) bool {
+			return strings.Contains(id, kind)
+		}) {
+			return false
+		}
+		return slices.ContainsFunc([]string{"gpt-", "o1", "o3", "o4"}, func(prefix string) bool {
+			return strings.HasPrefix(id, prefix)
+		})
+	default:
+		// OpenRouter filters for tool support. Custom providers define their own IDs.
+		return true
+	}
+}
+
+func (s workspaceModelSource) verifyCatalogCredentials(tx *gorm.DB) error {
+	if s.key == nil {
+		return nil
+	}
+	// The update lock also excludes insertion of new secret rows.
+	key, err := models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}), s.key.OrganizationID, s.key.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return workspaceModelConnectionChanged()
+	}
+	if err != nil {
+		return err
+	}
+	if key.State != models.IntegrationStateReady || key.AppName != s.key.AppName ||
+		!reflect.DeepEqual(key.UpdatedAt, s.key.UpdatedAt) ||
+		!reflect.DeepEqual(key.Configuration.Data(), s.key.Configuration.Data()) ||
+		!reflect.DeepEqual(key.Metadata.Data(), s.key.Metadata.Data()) ||
+		!reflect.DeepEqual(key.Properties, s.key.Properties) {
+		return workspaceModelConnectionChanged()
+	}
+	secrets, err := models.ListIntegrationSecretsInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"}).Order("id"), key.ID)
+	if err != nil {
+		return err
+	}
+	if !sameWorkspaceSetupSecrets(s.secrets, secrets) {
+		return workspaceModelConnectionChanged()
+	}
+	return nil
+}
+
+func workspaceModelConnectionChanged() error {
+	return grpcerrors.FailedPrecondition(nil, "The provider connection changed. Review the workspace setup again.")
 }
 
 func (s workspaceModelSource) settings(member *models.User) models.FactoryOnboardingPatch {
-	patch := models.FactoryOnboardingPatch{AgentHarness: &s.harness}
+	empty, disabled := "", false
+	noMembers := []string{}
+	patch := models.FactoryOnboardingPatch{
+		AgentHarness: &s.harness, AgentIntegrationID: &empty, InitialAgentModel: &s.model,
+		CodexSubscription: &disabled, CodexDefaultOwnerID: &empty,
+		MemberSubscriptionProvider: &empty, CodexAssignmentMode: &empty, CodexAssignmentMemberIDs: &noMembers,
+	}
 	if s.key != nil {
 		id := s.key.ID.String()
 		patch.AgentIntegrationID = &id

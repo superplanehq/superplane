@@ -49,15 +49,17 @@ var factoryOnboardingRepositoryPattern = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
 // FactoryOnboardingConfig stores durable wizard choices and provisioned
 // resource IDs. Empty strings mean the field has not been saved yet.
 type FactoryOnboardingConfig struct {
-	AwaitingFirstApply         bool   `json:"awaiting_first_apply,omitempty"`
-	BacklogAutomationRemoved   bool   `json:"backlog_automation_removed,omitempty"`
-	InitialOnboardingAttemptID string `json:"initial_onboarding_attempt_id,omitempty"`
-	InitialOrganizationName    string `json:"initial_organization_name,omitempty"`
-	InitialOrganizationSlug    string `json:"initial_organization_slug,omitempty"`
-	VCSIntegrationID           string `json:"vcs_integration_id,omitempty"`
+	AwaitingFirstApply           bool   `json:"awaiting_first_apply,omitempty"`
+	BacklogAutomationRemoved     bool   `json:"backlog_automation_removed,omitempty"`
+	InitialOnboardingAttemptID   string `json:"initial_onboarding_attempt_id,omitempty"`
+	InitialOrganizationName      string `json:"initial_organization_name,omitempty"`
+	InitialOrganizationSlug      string `json:"initial_organization_slug,omitempty"`
+	PreserveOrganizationIdentity bool   `json:"preserve_organization_identity,omitempty"`
+	VCSIntegrationID             string `json:"vcs_integration_id,omitempty"`
 	// VCSProvider is the Git host. Empty means GitHub. Existing rows stay empty.
 	VCSProvider        string `json:"vcs_provider,omitempty"`
 	AgentIntegrationID string `json:"agent_integration_id,omitempty"`
+	InitialAgentModel  string `json:"initial_agent_model,omitempty"`
 	AppRepository      string `json:"app_repository,omitempty"`
 	AppRepositoryID    int64  `json:"app_repository_id,omitempty"`
 	// AppRepositoryExternalID is the Bitbucket repository UUID. GitHub leaves it empty.
@@ -91,6 +93,7 @@ type FactoryOnboardingPatch struct {
 	VCSIntegrationID        *string
 	VCSProvider             *string
 	AgentIntegrationID      *string
+	InitialAgentModel       *string
 	AppRepository           *string
 	AppRepositoryID         *int64
 	AppRepositoryExternalID *string
@@ -282,6 +285,10 @@ func (f *Factory) SetInitialOnboardingAttempt(tx *gorm.DB, attemptID uuid.UUID) 
 	config.InitialOnboardingAttemptID = attemptID.String()
 	config.InitialOrganizationName = organization.Name
 	config.InitialOrganizationSlug = organization.Slug
+	if initial := organization.CLIWorkspaceOnboarding; initial != nil {
+		config.InitialOrganizationName, config.InitialOrganizationSlug = initial.Name, initial.Slug
+		config.PreserveOrganizationIdentity = organization.Name != initial.Name || organization.Slug != initial.Slug
+	}
 	return f.persistOnboarding(tx, config, f.OnboardingCompletedAt)
 }
 
@@ -410,7 +417,13 @@ func mergeFactoryOnboardingConfig(current FactoryOnboardingConfig, patch Factory
 		if err := validateOptionalUUID(value, ErrFactoryOnboardingInvalidIntegrationID); err != nil {
 			return FactoryOnboardingConfig{}, err
 		}
+		if next.AgentIntegrationID != value {
+			next.InitialAgentModel = ""
+		}
 		next.AgentIntegrationID = value
+	}
+	if patch.InitialAgentModel != nil {
+		next.InitialAgentModel = *patch.InitialAgentModel
 	}
 	if patch.AppRepository != nil {
 		value := strings.TrimSpace(*patch.AppRepository)

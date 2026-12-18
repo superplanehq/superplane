@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -23,6 +24,27 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+func TestWorkspaceSetupEnterpriseCatalogRequiresIntegrationRead(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	org := r.Organization.ID.String()
+	require.NoError(t, r.AuthService.RemoveRole(r.User.String(), models.RoleOrgAdmin, org, models.DomainTypeOrganization))
+	require.NoError(t, r.AuthService.AssignRole(r.User.String(), models.RoleOrgOperator, org, models.DomainTypeOrganization))
+	deps := testIntakeDependencies(r)
+	list := func(host string) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
+		return ListWorkspaceSetupRepositories(ctx, deps, org, &pb.ListWorkspaceSetupRepositoriesRequest{RepositoryHost: host})
+	}
+	_, err := list("acme.ghe.com")
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	require.ErrorContains(t, err, "Integration read permission")
+	_, err = list("github.com")
+	require.NoError(t, err)
+	require.NoError(t, r.AuthService.AssignRole(r.User.String(), models.RoleOrgMaintainer, org, models.DomainTypeOrganization))
+	result, err := list("acme.ghe.com")
+	require.NoError(t, err)
+	require.Empty(t, result.Repositories)
+}
 
 func TestWorkspaceSetupEnterpriseDiscoveryKeepsAvailableRepositories(t *testing.T) {
 	deadline := time.Now().Add(time.Minute)
@@ -84,6 +106,23 @@ func TestWorkspaceSetupEnterpriseDiscoveryKeepsAvailableRepositories(t *testing.
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestWorkspaceSetupEnterpriseLookupStopsAtAuthorizedMatch(t *testing.T) {
+	first := mocks.GitHubResponse(http.StatusOK, `[{"id":42,"full_name":"acme/api","default_branch":"main"}]`)
+	first.Header.Set("Link", `<https://api.acme.ghe.com/orgs/testhq/repos?page=2>; rel="next"`)
+	httpContext := &contexts.HTTPContext{Responses: []*http.Response{
+		first, mocks.GitHubResponse(http.StatusServiceUnavailable, `{"message":"Service unavailable"}`),
+	}}
+	setup := mocks.IntegrationContextForNewSetupFlow()
+	setup.CurrentProperties[github.PropertyHost] = "acme.ghe.com"
+	setup.CurrentProperties[github.PropertyOwnerType] = github.OwnerTypeOrganization
+	client, err := github.NewClient(setup, httpContext)
+	require.NoError(t, err)
+	repository, err := findEnterpriseRepository(t.Context(), client, "ACME/api")
+	require.NoError(t, err)
+	require.EqualValues(t, 42, repository.GetID())
+	require.Len(t, httpContext.Requests, 1)
+}
+
 func TestWorkspaceSetupEnterpriseRepositoryPageBoundsProviderCalls(t *testing.T) {
 	connection := models.Integration{ID: uuid.New()}
 	firstPage := func() *http.Response {
@@ -129,13 +168,14 @@ func TestWorkspaceSetupEnterpriseRepositoryPageBoundsProviderCalls(t *testing.T)
 
 func TestWorkspaceSetupEnterpriseRepositorySearchRetriesAfterProviderError(t *testing.T) {
 	httpContext := &contexts.HTTPContext{}
-	for page := 1; page <= 5; page++ {
+	for page := 1; page <= 6; page++ {
 		response := mocks.GitHubResponse(http.StatusOK, `[{"full_name":"acme/other"}]`)
 		response.Header.Set("Link", fmt.Sprintf(`<https://api.acme.ghe.com/orgs/testhq/repos?page=%d>; rel="next"`, page+1))
 		httpContext.Responses = append(httpContext.Responses, response)
 	}
 	httpContext.Responses = append(httpContext.Responses,
 		mocks.GitHubResponse(http.StatusServiceUnavailable, `{"message":"Service unavailable"}`),
+		httpContextResponseForContinuation(t),
 		mocks.GitHubResponse(http.StatusOK, `[{"full_name":"acme/api"}]`),
 	)
 	setup := mocks.IntegrationContextForNewSetupFlow()
@@ -162,9 +202,16 @@ func TestWorkspaceSetupEnterpriseRepositorySearchRetriesAfterProviderError(t *te
 	require.NoError(t, err)
 	require.Equal(t, []string{"acme/api"}, result.GetRepositories())
 	require.Empty(t, result.GetNextCursor())
-	require.Len(t, httpContext.Requests, 7)
-	require.Equal(t, "6", httpContext.Requests[5].URL.Query().Get("page"))
-	require.Equal(t, "6", httpContext.Requests[6].URL.Query().Get("page"))
+	require.Len(t, httpContext.Requests, 9)
+	require.Equal(t, "7", httpContext.Requests[6].URL.Query().Get("page"))
+	require.Equal(t, "6", httpContext.Requests[7].URL.Query().Get("page"))
+}
+
+func httpContextResponseForContinuation(t *testing.T) *http.Response {
+	t.Helper()
+	response := mocks.GitHubResponse(http.StatusOK, `[]`)
+	response.Header.Set("Link", `<https://api.acme.ghe.com/orgs/testhq/repos?page=7>; rel="next"`)
+	return response
 }
 
 func TestWorkspaceSetupRejectsReplacedEnterpriseRepository(t *testing.T) {

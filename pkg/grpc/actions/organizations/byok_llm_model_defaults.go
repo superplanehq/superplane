@@ -56,7 +56,7 @@ func enableAllConnectedBYOKModelsByDefault(ctx context.Context, tx *gorm.DB, reg
 			continue
 		}
 
-		candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration)
+		candidates, err := listBYOKCandidateModels(ctx, tx, reg, integration, "model")
 		if err != nil {
 			logger.WithError(err).Warn("list byok candidate models")
 			continue

@@ -28,9 +28,6 @@ func PreviewWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiz
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not preview the workspace setup.")
 	}
-	if _, err := plan.source.initialCatalog(ctx, database.DB(ctx), deps); err != nil {
-		return nil, factoryErrorToStatus(err, "Could not preview the workspace setup.")
-	}
 	return plan.WorkspaceSetupResult, nil
 }
 
@@ -48,11 +45,13 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 	if req.GetEnterpriseRepositoryId() != plan.GetEnterpriseRepositoryId() {
 		return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise repository changed. Review the workspace setup again.")
 	}
-	catalog, err := plan.source.initialCatalog(ctx, db, deps)
-	if err != nil {
-		return nil, err
+	if req.GetBitbucketRepositoryId() != plan.GetBitbucketRepositoryId() {
+		return nil, grpcerrors.FailedPrecondition(nil, "The Bitbucket repository changed. Review the workspace setup again.")
 	}
 	if err := plan.repository.checkEnterpriseAccess(ctx, db, deps); err != nil {
+		return nil, err
+	}
+	if err := plan.repository.checkBitbucketAccess(ctx, db); err != nil {
 		return nil, err
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -68,6 +67,12 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		}
 		if err := caller.requireCreate(ctx, tx, deps); err != nil {
 			return err
+		}
+		if plan.repository.enterprise != nil {
+			host, _ := workspaceconfig.WorkspaceRepositoryHost(req.GetRepositoryHost())
+			if err := caller.requireEnterpriseRepositoryAccess(ctx, deps, host); err != nil {
+				return err
+			}
 		}
 		template, err := models.ResolveWorkspaceTemplate(tx, plan.Template)
 		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && template.SHA != plan.SourceSha) {
@@ -94,12 +99,15 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		// An absent policy cannot be locked. Insert the initial list first,
 		// then validate whichever policy won the insert, including an empty
 		// list saved by an administrator. A failed check rolls back our insert.
+		if err := plan.source.verifyCatalogCredentials(tx); err != nil {
+			return err
+		}
 		if plan.source.needsCatalog {
-			if err := models.CreateOrganizationBYOKModelAllowlistIfAbsent(tx, caller.organization.ID, plan.ModelSource, catalog); err != nil {
+			if err := models.CreateOrganizationBYOKModelAllowlistIfAbsent(tx, caller.organization.ID, plan.ModelSource, plan.source.catalog); err != nil {
 				return err
 			}
 		}
-		sources, err := caller.modelSources(ctx, locked, deps)
+		sources, err := caller.modelSourcesFor(ctx, locked, deps, workspaceModelOptions{draft: draft, requested: plan.ModelSource, checked: &plan.source})
 		if err != nil {
 			return err
 		}
@@ -110,12 +118,23 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		if source.key != nil && (source.needsCatalog || source.key.ID != plan.source.key.ID) {
 			return grpcerrors.FailedPrecondition(nil, "The provider connection changed. Review the workspace setup again.")
 		}
+		plan.source = source
 		factory, err := configureWorkspaceSetupFactory(ctx, tx, deps, caller, plan, draft)
 		if err != nil {
 			return err
 		}
-		owner, _, _ := strings.Cut(plan.Repository, "/")
-		if caller.user.AccountID != nil && caller.organization.IsPendingCLIWorkspaceOnboarding(*caller.user.AccountID) {
+		pendingCLI := caller.user.AccountID != nil && caller.organization.IsPendingCLIWorkspaceOnboarding(*caller.user.AccountID)
+		var owner string
+		if pendingCLI || draft != nil {
+			canRename, err := deps.AuthService.CheckOrganizationPermission(ctx, caller.user.ID.String(), organizationID, "org", "update")
+			if err != nil {
+				return err
+			}
+			if canRename {
+				owner, _, _ = strings.Cut(plan.Repository, "/")
+			}
+		}
+		if pendingCLI {
 			if err := caller.organization.FinishCLIWorkspaceOnboarding(tx, factory, owner); err != nil {
 				return err
 			}
@@ -182,7 +201,7 @@ func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizati
 	if err := checkWorkspaceSetupBilling(db, caller.organization); err != nil {
 		return nil, err
 	}
-	sources, err := caller.modelSources(ctx, db, deps)
+	sources, err := caller.modelSourcesFor(ctx, db, deps, workspaceModelOptions{draft: draft, requested: strings.TrimSpace(req.GetModelSource())})
 	if err != nil {
 		return nil, err
 	}
@@ -201,6 +220,9 @@ func planWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organizati
 			return nil, grpcerrors.FailedPrecondition(nil, "The GitHub Enterprise connection did not return a repository ID.")
 		}
 		result.EnterpriseRepositoryId = strconv.FormatInt(repository.enterpriseRepositoryID, 10)
+	}
+	if repository.bitbucket != nil {
+		result.BitbucketRepositoryId = repository.bitbucket.source.RepositoryExternalID
 	}
 	return &workspaceSetupPlan{WorkspaceSetupResult: result, repository: repository, source: source}, nil
 }

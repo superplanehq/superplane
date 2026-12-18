@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 import { Button } from "@/components/ui/button";
 import { PermissionsProvider } from "@/contexts/PermissionsProvider";
@@ -29,6 +29,7 @@ type Setup = {
   model_sources?: {
     browser_setup_required?: boolean;
     connectable?: { id: string; display_name?: string }[];
+    unavailable?: { id: string; display_name?: string }[];
   };
   install_url?: string;
 };
@@ -48,6 +49,7 @@ const errors: Record<string, string> = {
   sso_required: "Sign in with your organization’s SSO provider and run superplane auth login again.",
   permission_denied: "Ask your organization admin for permission to create and update workspaces.",
   installation_unavailable: "SuperPlane could not start GitHub App installation. Check the GitHub App settings.",
+  request_changed: "The repository selection changed. Check the current selection and try again.",
   invalid_repository_host: "Select a supported Git provider.",
   account_name_required: "Add a name to your SuperPlane account and try again.",
   setup_unavailable: "Ask your organization admin to check workspace access.",
@@ -105,12 +107,15 @@ function useWorkspaceSetup(id: string) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [agentNotice, setAgentNotice] = useState("");
+  const latestDecision = useRef(0);
   const submit = useCallback(
     async (decision: Decision = {}) => {
+      const revision = ++latestDecision.current;
       setBusy(true);
       setError("");
       try {
         const result = await advance(id, decision);
+        if (revision !== latestDecision.current) return;
         if (result.install_url) {
           window.location.assign(result.install_url);
           return;
@@ -126,9 +131,10 @@ function useWorkspaceSetup(id: string) {
         if ((decision.repository || decision.continue_in_terminal) && result.repository_access_required)
           setError("SuperPlane cannot access this repository. Check access with your Git provider and try again.");
       } catch (cause) {
+        if (revision !== latestDecision.current) return;
         setError(cause instanceof Error ? cause.message : "SuperPlane could not check setup. Try again.");
       } finally {
-        setBusy(false);
+        if (revision === latestDecision.current) setBusy(false);
       }
     },
     [id],
@@ -177,6 +183,7 @@ function WorkspaceSetup({ id }: { id: string }) {
             organizationId={setup.organization_id}
             repository={setup.repository}
             connectable={setup.model_sources?.connectable}
+            unavailable={setup.model_sources?.unavailable}
             busy={busy}
             checkConnection={continueInTerminal}
             notice={agentNotice}

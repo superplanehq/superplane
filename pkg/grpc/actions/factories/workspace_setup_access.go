@@ -35,11 +35,7 @@ func CheckWorkspaceSetup(ctx context.Context, db *gorm.DB, deps IntakeDependenci
 		return nil, grpcerrors.InvalidArgument(nil, "Select a supported Git provider.")
 	}
 
-	sources, err := caller.modelSources(ctx, db, deps)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "Could not check model sources.")
-	}
-	result := &pb.CheckWorkspaceSetupResponse{ModelSources: sources.view}
+	result := &pb.CheckWorkspaceSetupResponse{}
 	if repository != "" {
 		if !workspaceconfig.ValidWorkspaceRepository(host, repository) {
 			return nil, grpcerrors.InvalidArgument(nil, "Provide a repository in owner/name format.")
@@ -68,6 +64,13 @@ func CheckWorkspaceSetup(ctx context.Context, db *gorm.DB, deps IntakeDependenci
 	}
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not check billing.")
+	}
+	if result.Repository != "" {
+		sources, err := caller.modelSources(ctx, db, deps)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "Could not check model sources.")
+		}
+		result.ModelSources = sources.view
 	}
 	return result, nil
 }
@@ -114,6 +117,33 @@ func (c *workspaceSetupCaller) requireCreate(ctx context.Context, db *gorm.DB, d
 		return grpcerrors.PermissionDenied(nil, "Workspace creation permission is required.")
 	}
 	return requireFactoryConfigurationAccess(db, org)
+}
+
+// RecheckWorkspaceSetupPermissions checks the current permissions before a
+// browser request saves a selection that it verified outside the transaction.
+func RecheckWorkspaceSetupPermissions(ctx context.Context, db *gorm.DB, deps IntakeDependencies, organizationID, host string) error {
+	caller, err := loadWorkspaceSetupCaller(ctx, db, organizationID)
+	if err != nil {
+		return err
+	}
+	if err := caller.requireCreate(ctx, db, deps); err != nil {
+		return err
+	}
+	return caller.requireEnterpriseRepositoryAccess(ctx, deps, host)
+}
+
+func (c *workspaceSetupCaller) requireEnterpriseRepositoryAccess(ctx context.Context, deps IntakeDependencies, host string) error {
+	if host == workspaceconfig.GitHubRepositoryHost || host == workspaceconfig.BitbucketRepositoryHost {
+		return nil
+	}
+	allowed, err := deps.AuthService.CheckOrganizationPermission(ctx, c.user.ID.String(), c.organization.ID.String(), "integrations", "read")
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return grpcerrors.PermissionDenied(nil, "Integration read permission is required for GitHub Enterprise repositories.")
+	}
+	return nil
 }
 
 const (

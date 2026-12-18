@@ -98,7 +98,10 @@ func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request)
 		}
 		list := make([]cliauth.Organization, 0, len(organizations))
 		for _, org := range organizations {
-			list = append(list, cliauth.Organization{ID: org.ID.String(), Name: org.Name, Slug: org.Slug})
+			list = append(list, cliauth.Organization{
+				ID: org.ID.String(), Name: org.Name, Slug: org.Slug,
+				PendingWorkspaceSetup: org.IsPendingCLIWorkspaceOnboarding(session.Account.ID),
+			})
 		}
 		writeCLIJSON(w, http.StatusOK, list)
 		return
@@ -245,7 +248,7 @@ type setupPlan struct {
 	organizationID string
 	repository     string
 	host           string
-	repoHost       string
+	revision       string
 	check          *pb.CheckWorkspaceSetupResponse
 	err            error
 	checked        bool
@@ -356,8 +359,8 @@ func (s *Server) planBrowserSetup(ctx context.Context, db *gorm.DB, account *mod
 		}
 		member = m
 		plan.organizationID, plan.repository, plan.host = req.OrganizationID.String(), sel.repository, sel.host
-		plan.repoHost = req.RepositoryHost
-		return nil
+		plan.revision, err = req.ReserveDecision(tx)
+		return err
 	})
 	if err != nil || member == nil {
 		return plan, err
@@ -376,6 +379,15 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, state *brow
 	if err != nil {
 		return cliMembershipError(err)
 	}
+	if plan != nil && plan.checked {
+		revision, err := req.DecisionRevision(tx)
+		if err != nil {
+			return err
+		}
+		if revision != plan.revision {
+			return cliError(http.StatusConflict, "request_changed")
+		}
+	}
 	sel, err := resolveSetupSelection(req, input)
 	if err != nil {
 		return err
@@ -393,7 +405,12 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, state *brow
 		return cliError(http.StatusConflict, "request_changed")
 	}
 	ctx = setupCheckContext(ctx, member)
-	check, err := plan.check, plan.err
+	deps := factories.IntakeDependencies{AuthService: s.authService, Registry: s.registry, Encryptor: s.encryptor}
+	err = plan.err
+	if err == nil {
+		err = factories.RecheckWorkspaceSetupPermissions(ctx, tx, deps, req.OrganizationID.String(), host)
+	}
+	check := plan.check
 	if err != nil {
 		switch grpcerrors.Code(err) {
 		case codes.PermissionDenied:
@@ -426,7 +443,7 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, state *brow
 		return nil
 	}
 	req.Repository = check.Repository
-	if !check.BillingRequired && !check.ModelSources.BrowserSetupRequired {
+	if !check.BillingRequired && !check.GetModelSources().GetBrowserSetupRequired() {
 		req.Status = "ready"
 	}
 	return nil
