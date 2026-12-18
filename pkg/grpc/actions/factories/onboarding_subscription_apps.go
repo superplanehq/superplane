@@ -3,6 +3,7 @@ package factories
 import (
 	"context"
 
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
@@ -46,6 +47,12 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 			}
 			if config.SubscriptionProvider() != "" {
 				resolved.ModelOwnerID = versionOwnerID(ctx)
+				if config.SubscriptionProvider() == models.SubscriptionProviderCursor {
+					resolved.ModelOwnerID, err = uuid.Parse(config.CodexDefaultOwnerID)
+					if err != nil {
+						return models.ErrSubscriptionOwnerRequired
+					}
+				}
 			}
 			rewrite = &resolved
 		}
@@ -58,6 +65,8 @@ func synchronizeOnboardingSubscriptionApps(ctx context.Context, tx *gorm.DB, dep
 
 func onboardingAgentRewrite(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, factory *models.Factory, config models.FactoryOnboardingConfig) (workspaceAgentRewrite, error) {
 	switch config.SubscriptionProvider() {
+	case models.SubscriptionProviderCursor:
+		return workspaceAgentRewriteFor(modelSourceCursorSubscription, "", nil)
 	case models.SubscriptionProviderClaude:
 		return claudeSubscriptionAgentRewrite(), nil
 	case models.SubscriptionProviderCodex:
