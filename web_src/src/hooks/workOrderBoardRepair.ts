@@ -11,8 +11,9 @@ import {
 export type BoardPages = InfiniteData<WorkOrdersPage, WorkOrdersPageCursor | undefined> & {
   countVersion?: number;
   countFinishedVersion?: number;
-  countedBy?: string;
-  countedUpdates?: Record<string, boolean>;
+  countedRows?: string[];
+  countedAllRows?: boolean;
+  countedUpdates?: Record<string, boolean | null>;
 };
 export type FetchBoardPage = (
   cursor: WorkOrdersPageCursor | undefined,
@@ -54,18 +55,20 @@ export function boardCountBasis(data: BoardPages | undefined, queryHash: string)
     hasMore: data?.pages.at(-1)?.hasNextPage,
     version: data?.countVersion ?? 0,
     finishedVersion: data?.countFinishedVersion,
-    countedBy: data?.countedBy,
+    countedRows: data?.countedRows,
+    countedAllRows: data?.countedAllRows,
     countedUpdates: data?.countedUpdates,
   };
 }
 
-export function withFreshBoardCount(data: BoardPages, page: WorkOrdersPage): BoardPages {
+export function withFreshBoardCount(data: BoardPages, page: WorkOrdersPage, countedAllRows = false): BoardPages {
   if (page.totalCount === undefined) return data;
   return {
     ...withBoardTotal(data, page.totalCount),
     countVersion: page.countVersion,
     countFinishedVersion: page.countFinishedVersion,
-    countedBy: page.countedBy,
+    countedRows: page.orders.flatMap(({ id }) => (id ? [id] : [])),
+    countedAllRows,
     countedUpdates: undefined,
   };
 }

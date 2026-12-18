@@ -2,15 +2,15 @@ package factories
 
 import (
 	"context"
+	"database/sql"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
-	"google.golang.org/protobuf/types/known/timestamppb"
+	"gorm.io/gorm"
 )
 
 const maxWorkOrderListLimit = models.DefaultFactoryWorkOrderListLimit
@@ -44,28 +44,31 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 	}
 	filters.Limit = limit + 1
 
-	orders, err := factory.ListWorkOrders(db, filters)
+	// The board uses rows from this page as evidence of membership in its count.
+	var orders []models.FactoryWorkOrder
+	var hasNextPage bool
+	var totalCount int64
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		orders, err = factory.ListWorkOrders(tx, filters)
+		if err != nil {
+			return err
+		}
+		hasNextPage = len(orders) > limit
+		if hasNextPage {
+			orders = orders[:limit]
+		}
+		if req.GetBeforeId() == "" && !hasNextPage {
+			totalCount = int64(len(orders))
+			return nil
+		}
+		totalCount, err = factory.CountWorkOrders(tx, filters)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list work orders")
 	}
 
-	hasNextPage := false
-	if len(orders) > limit {
-		hasNextPage = true
-		orders = orders[:limit]
-	}
-
-	var totalCount int64
-	if req.GetBeforeId() == "" && !hasNextPage {
-		totalCount = int64(len(orders))
-	} else {
-		totalCount, err = factory.CountWorkOrders(db, filters)
-		if err != nil {
-			return nil, factoryErrorToStatus(err, "failed to list work orders")
-		}
-	}
-
-	countedBy := time.Now()
 	serialized, err := loadAndSerializeWorkOrders(ctx, factory, orders)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list work orders")
@@ -75,7 +78,6 @@ func ListWorkOrders(ctx context.Context, organizationID string, req *pb.ListWork
 		Orders:      serialized,
 		HasNextPage: hasNextPage,
 		TotalCount:  uint32(totalCount),
-		CountedBy:   timestamppb.New(countedBy),
 	}, nil
 }
 

@@ -108,11 +108,12 @@ describe("dispatch overlays", () => {
         queryHash: "open",
         version: 1,
         totalCount: 1,
+        countedRows: [previous.id],
       }),
     ).toEqual({ orders: [], totalCount: 0 });
   });
 
-  it("adjusts a Done count known to predate a later move and hides an overlapping count", () => {
+  it("hides an overlapping Done count even when the writer's timestamp is ahead", () => {
     const client = new QueryClient();
     const { moves, observe } = pendingDispatch(client);
     const key = factoryWorkOrdersPageKey("org", "factory", ["STATE_CLOSED"]);
@@ -125,18 +126,20 @@ describe("dispatch overlays", () => {
     });
     const queryHash = client.getQueryCache().find({ queryKey: key })!.queryHash;
     const done = { ...confirmed, state: "STATE_CLOSED" as const, updatedAt: "2026-01-04T00:00:00Z" };
-    const column = (version: number, totalCount: number, countedBy?: string) =>
-      overlayBoardMoves(rows, moves(), (order) => order.state === "STATE_CLOSED", {
+    const column = (version: number, totalCount: number) => {
+      const basis = {
         queryHash,
         version,
         totalCount,
         hasMore: true,
-        countedBy,
-      });
+        // An older server may still send this timestamp; it cannot establish membership.
+        countedBy: "2026-01-03T01:00:00Z",
+      };
+      return overlayBoardMoves(rows, moves(), (order) => order.state === "STATE_CLOSED", basis);
+    };
 
     expect(column(beforeClose, 20)).toEqual({ orders: rows, totalCount: 20 });
     observe(done);
-    expect(column(beforeClose, 20, "2026-01-03T01:00:00Z")).toEqual({ orders: [done, ...rows], totalCount: 21 });
     expect(column(beforeClose, 20)).toEqual({ orders: [done, ...rows], totalCount: null });
     const afterClose = nextBoardCountVersion();
     const edited = { ...done, title: "Edited task", updatedAt: "2026-01-05T00:00:00Z" };

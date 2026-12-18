@@ -35,7 +35,7 @@ export function useAutoLoadMoreOnScroll({
 
   const loadMoreIfNeeded = useCallback(
     (element: HTMLElement | null) => {
-      if (!element || !hasMore || !onLoadMore || requestedRef.current) return;
+      if (!element || !hasMore || !onLoadMore) return;
 
       const remainingScroll = element.scrollHeight - element.scrollTop - element.clientHeight;
       if (remainingScroll > AUTO_LOAD_SCROLL_THRESHOLD_PX) return;
@@ -44,6 +44,7 @@ export function useAutoLoadMoreOnScroll({
         if (resumeAfterLoading) deferredScroll.current = element;
         return;
       }
+      if (requestedRef.current) return;
       requestedRef.current = true;
       onLoadMore();
       if (isLoading !== undefined) {

@@ -856,7 +856,7 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
         queryClient.getQueryData<FactoriesWorkOrder>(workOrderDetailKey(organizationId, factoryId, variables.orderId)),
       );
 
-      const clearOptimisticMove =
+      const optimisticMove =
         line?.id && current
           ? recordOptimisticBoardMove(queryClient, organizationId, factoryId, variables.orderId, {
               previous: current,
@@ -864,17 +864,18 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
             })
           : undefined;
 
-      return { clearOptimisticMove };
+      return { optimisticMove };
     },
     onError: (_error, _variables, context) => {
-      context?.clearOptimisticMove?.();
+      context?.optimisticMove?.clear();
     },
     onSuccess: (order, variables, context) => {
-      context?.clearOptimisticMove?.();
+      context?.optimisticMove?.confirm(order);
       // Reconcile the optimistic placeholder with the real dispatch id,
       // execution id, and run refs, so the card doesn't flicker back to
       // Backlog before the invalidated queries below refetch.
       applyWorkOrderToListCaches(queryClient, organizationId, factoryId, variables.orderId, order);
+      context?.optimisticMove?.clear();
       queryClient.setQueryData(workOrderDetailKey(organizationId, factoryId, variables.orderId), order);
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
       void queryClient.invalidateQueries({

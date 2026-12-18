@@ -10,7 +10,6 @@ import { nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
 import { isNewerTimestamp } from "./workOrderListSummary";
 
 type Move = { previous: FactoriesWorkOrderSummary; order: FactoriesWorkOrderSummary };
-type MembershipChange = { version: number; updatedAt?: string; wasMember: boolean };
 export type OptimisticBoardMove = Move & {
   token: symbol;
   startedAtVersion: number;
@@ -18,7 +17,7 @@ export type OptimisticBoardMove = Move & {
   latest?: FactoriesWorkOrderSummary;
   confirmed?: FactoriesWorkOrderSummary;
   confirmedAtVersion?: number;
-  membershipChanges?: Map<string, MembershipChange[]>;
+  membershipVersions?: Map<string, number>;
 };
 
 function movesKey(organizationId: string, factoryId: string) {
@@ -67,7 +66,18 @@ export function recordOptimisticBoardMove(
     ...(moves ?? []).filter(({ order }) => order.id !== id),
     { ...move, token, countVersions, startedAtVersion: nextBoardCountVersion() },
   ]);
-  return () => removeOptimisticBoardMove(client, organizationId, factoryId, id, token);
+  return {
+    clear: () => removeOptimisticBoardMove(client, organizationId, factoryId, id, token),
+    confirm: (order: FactoriesWorkOrderSummary) => {
+      client.setQueryData<OptimisticBoardMove[]>(key, (moves) =>
+        moves?.map((move) =>
+          move.token === token && !move.confirmed
+            ? { ...move, confirmed: order, confirmedAtVersion: nextBoardCountVersion() }
+            : move,
+        ),
+      );
+    },
+  };
 }
 
 export function observeOptimisticBoardMoves(
@@ -85,7 +95,7 @@ export function observeOptimisticBoardMoves(
     if (!current) return move;
     if (move.confirmed) {
       if (!isNewerTimestamp(current.updatedAt, move.confirmed.updatedAt)) return move;
-      const membershipChanges = new Map(move.membershipChanges);
+      const membershipVersions = new Map(move.membershipVersions);
       for (const { queryKey, queryHash } of client.getQueryCache().findAll({
         queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId),
       })) {
@@ -93,11 +103,10 @@ export function observeOptimisticBoardMoves(
         const filters = workOrdersPageQueryFromKey(queryKey);
         const wasMember = describedOrderBelongsOnPage(move.confirmed, states, filters);
         if (describedOrderBelongsOnPage(current, states, filters) !== wasMember) {
-          const change = { version: nextBoardCountVersion(), updatedAt: current.updatedAt, wasMember };
-          membershipChanges.set(queryHash, [...(membershipChanges.get(queryHash) ?? []), change]);
+          membershipVersions.set(queryHash, nextBoardCountVersion());
         }
       }
-      return { ...move, confirmed: current, membershipChanges };
+      return { ...move, confirmed: current, membershipVersions };
     }
     const latest = move.latest ?? move.previous;
     if (isNewerTimestamp(latest.updatedAt, current.updatedAt)) return move;
@@ -133,8 +142,9 @@ type CountBasis = {
   queryHash: string;
   version: number;
   finishedVersion?: number;
-  countedBy?: string;
-  countedUpdates?: Record<string, boolean>;
+  countedRows?: string[];
+  countedAllRows?: boolean;
+  countedUpdates?: Record<string, boolean | null>;
 };
 
 export function overlayBoardMoves(
@@ -145,6 +155,7 @@ export function overlayBoardMoves(
 ) {
   let totalCount: number | null | undefined = countBasis?.totalCount;
   const hasUnloadedRows = countBasis?.hasMore || (totalCount !== undefined && totalCount > rows.length);
+  if (countBasis?.countedUpdates && Object.values(countBasis.countedUpdates).includes(null)) totalCount = null;
   for (const move of moves ?? []) {
     const i = rows.findIndex(({ id }) => id === move.order.id);
     const order = pendingBoardOrder(move, rows[i]);
@@ -183,48 +194,48 @@ function overlayMoveCount(
   },
 ) {
   if (typeof total !== "number" || !basis) return total;
-  if (loaded || !hasUnloadedRows) return total + Number(included) - Number(loaded);
-  const counted = countedBoardMembership(move, basis, included, belongs(move.previous));
+  const counted = countedBoardMembership(move, basis, {
+    included,
+    initiallyIncluded: belongs(move.previous),
+    loaded,
+    hasUnloadedRows,
+  });
   return counted === undefined ? null : total + Number(included) - Number(counted);
 }
 
-function countedBoardMembership(
+export function countedBoardMembership(
   move: OptimisticBoardMove,
-  { queryHash, version, finishedVersion = version, countedBy, countedUpdates }: CountBasis,
+  basis: CountBasis,
+  {
+    included,
+    initiallyIncluded,
+    loaded,
+    hasUnloadedRows,
+  }: { included: boolean; initiallyIncluded: boolean; loaded: boolean; hasUnloadedRows: boolean },
+) {
+  const id = move.order.id;
+  const patched = id && basis.countedUpdates?.[id];
+  if (typeof patched === "boolean") return patched;
+  if (patched === null) return;
+  if (id && basis.countedRows?.includes(id)) return true;
+  if (basis.countedAllRows) return false;
+  if (!basis.version && (loaded || !hasUnloadedRows)) return loaded;
+  return countedMembershipFromOrdering(move, basis, included, initiallyIncluded);
+}
+
+function countedMembershipFromOrdering(
+  move: OptimisticBoardMove,
+  basis: CountBasis,
   included: boolean,
   initiallyIncluded: boolean,
 ) {
-  const id = move.order.id;
-  if (id && countedUpdates && Object.prototype.hasOwnProperty.call(countedUpdates, id)) return countedUpdates[id];
+  const { queryHash, version, finishedVersion = version } = basis;
   if (move.countVersions.get(queryHash) === version || finishedVersion < move.startedAtVersion)
     return initiallyIncluded;
-
-  // For a later server move, compare server timestamps to prove that the count predates it.
-  let member = included;
-  const changes = move.membershipChanges?.get(queryHash) ?? [];
-  for (let i = changes.length - 1; i >= 0; i--) {
-    const change = changes[i]!;
-    if (version > change.version) return member;
-    if (!isNewerTimestamp(change.updatedAt, countedBy)) return;
-    member = change.wasMember;
-  }
-  if (member === initiallyIncluded || (move.confirmedAtVersion !== undefined && version > move.confirmedAtVersion)) {
-    return member;
-  }
-}
-
-export function countAfterBoardPatch(
-  move: OptimisticBoardMove,
-  countBasis: CountBasis,
-  wasLoaded: boolean,
-  isLoaded: boolean,
-  initiallyIncluded: boolean,
-) {
-  if (countBasis.totalCount === undefined || wasLoaded === isLoaded) return;
-  const counted = countedBoardMembership(move, countBasis, isLoaded, initiallyIncluded);
-  // When a loaded row leaves, the existing cache patch counts the removal.
-  if (counted === undefined && !wasLoaded) return;
-  return Math.max(0, countBasis.totalCount + Number(isLoaded) - Number(counted ?? wasLoaded));
+  // Observation is an upper bound on a server change, never a lower bound.
+  const membershipVersion = move.membershipVersions?.get(queryHash);
+  if (membershipVersion !== undefined) return version > membershipVersion ? included : undefined;
+  if (included === initiallyIncluded || version > (move.confirmedAtVersion ?? Infinity)) return included;
 }
 
 function pendingBoardOrder(move: OptimisticBoardMove, row?: FactoriesWorkOrderSummary) {

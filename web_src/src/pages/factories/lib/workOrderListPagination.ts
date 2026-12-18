@@ -50,7 +50,6 @@ export type WorkOrdersPage = {
   totalCount?: number;
   countVersion?: number;
   countFinishedVersion?: number;
-  countedBy?: string;
 };
 
 export function uniqueWorkOrdersById<T extends { id?: string }>(orders: T[]): T[] {
@@ -117,7 +116,6 @@ export function workOrdersPageFromResponse(response: FactoriesListWorkOrdersResp
     orders: response?.orders ?? [],
     hasNextPage: Boolean(response?.hasNextPage),
     totalCount: response?.totalCount,
-    countedBy: response?.countedBy,
   };
 }
 

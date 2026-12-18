@@ -13,7 +13,7 @@ import {
   type FetchBoardPage,
 } from "./workOrderBoardRepair";
 import {
-  countAfterBoardPatch,
+  countedBoardMembership,
   observeOptimisticBoardMoves,
   removeOptimisticBoardMove,
   type OptimisticBoardMove,
@@ -214,21 +214,24 @@ function reconcilePatchedBoardCount(
   orderId: string,
   move: OptimisticBoardMove | undefined,
 ) {
-  if (!current || !next || next === current || !move?.confirmed) return next;
-  const loaded = orderIsOnLoadedPages(next.pages, orderId);
-  const total = countAfterBoardPatch(
-    move,
-    boardCountBasis(current, query.queryHash),
-    orderIsOnLoadedPages(current.pages, orderId),
-    loaded,
-    describedOrderBelongsOnPage(
-      move.previous,
-      workOrdersPageStatesFromKey(query.queryKey),
-      workOrdersPageQueryFromKey(query.queryKey),
-    ),
-  );
-  if (total === undefined) return next;
-  return { ...withBoardTotal(next, total), countedUpdates: { ...current.countedUpdates, [orderId]: loaded } };
+  if (!current || !next || !move?.confirmed) return next;
+  const basis = boardCountBasis(current, query.queryHash);
+  if (basis.totalCount === undefined) return next;
+  const states = workOrdersPageStatesFromKey(query.queryKey);
+  const filters = workOrdersPageQueryFromKey(query.queryKey);
+  const included = describedOrderBelongsOnPage(move.confirmed, states, filters);
+  const counted = countedBoardMembership(move, basis, {
+    included,
+    initiallyIncluded: describedOrderBelongsOnPage(move.previous, states, filters),
+    loaded: orderIsOnLoadedPages(current.pages, orderId),
+    hasUnloadedRows: !loadedWorkOrderPagesAreComplete(current.pages),
+  });
+  if (counted === included && next === current) return next;
+  const total = Math.max(0, basis.totalCount + Number(included) - Number(counted ?? included));
+  return {
+    ...withBoardTotal(next, total),
+    countedUpdates: { ...current.countedUpdates, [orderId]: counted === undefined ? null : included },
+  };
 }
 
 function newestBoardSnapshot(boards: Query[], orderId: string, newest: FactoriesWorkOrderSummary | undefined) {
@@ -445,7 +448,8 @@ function reconciledBoardTotal(data: BoardPages, repair: BoardRepair) {
   );
   if (!countPage) return data;
   if (isCompleteBoardFetch(repair.data)) {
-    return withFreshBoardCount(data, { ...countPage, totalCount: flattenWorkOrdersPages(data.pages).length });
+    const orders = flattenWorkOrdersPages(data.pages);
+    return withFreshBoardCount(data, { ...countPage, orders, totalCount: orders.length }, true);
   }
   // A terminal cursor page can omit tasks whose position changed between requests.
   return withFreshBoardCount(data, countPage);
