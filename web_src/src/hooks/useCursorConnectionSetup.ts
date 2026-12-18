@@ -79,7 +79,12 @@ function useAbandonedAttempt(organizationId: string, memberId: string, pendingId
   return pendingId === data ? pendingId : undefined;
 }
 
-function useResumedCursorAttempt(scope: string, query: ReturnType<typeof useCursorConnection>["query"]) {
+function useResumedCursorAttempt(
+  setupScope: string,
+  query: ReturnType<typeof useCursorConnection>["query"],
+  canResumeSignIn: boolean,
+) {
+  const scope = canResumeSignIn ? setupScope : "";
   const [resumed, setResumed] = useState<{ scope: string; attemptId?: string }>();
   const pendingId = query.data?.status === "pending" ? query.data.attemptId : undefined;
   // Capture the first status for this setup, even when it has no pending attempt.
@@ -113,8 +118,8 @@ export function useCursorConnectionSetup(
     const { session } = getSignals();
     if (connected && session) session.pending = undefined;
   }, [connected, getSignals]);
-  const resumeScope = cancelResumedSignIn && enabled && memberId ? scope : "";
-  const { pendingId, resumedId, opening } = useResumedCursorAttempt(resumeScope, query);
+  const canResumeSignIn = cancelResumedSignIn && enabled && Boolean(memberId);
+  const { pendingId, resumedId, opening } = useResumedCursorAttempt(scope, query, canResumeSignIn);
   const abandonedId = useAbandonedAttempt(organizationId, memberId, pendingId);
   const cancelling = useRef(false);
 
