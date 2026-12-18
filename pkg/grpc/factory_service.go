@@ -6,6 +6,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/database"
 	actions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -90,7 +91,17 @@ func (s *FactoryService) ApplyFactoryConfiguration(ctx context.Context, req *pb.
 
 func (s *FactoryService) ListWorkspaceSetupRepositories(ctx context.Context, req *pb.ListWorkspaceSetupRepositoriesRequest) (*pb.ListWorkspaceSetupRepositoriesResponse, error) {
 	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
-	return actions.ListWorkspaceSetupRepositories(ctx, organizationID, req)
+	return actions.ListWorkspaceSetupRepositories(ctx, s.intakeDeps, organizationID, req)
+}
+
+func (s *FactoryService) ListWorkspaceModelSources(ctx context.Context, _ *pb.ListWorkspaceModelSourcesRequest) (*pb.WorkspaceModelSources, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListWorkspaceModelSources(ctx, s.intakeDeps, organizationID)
+}
+
+func (s *FactoryService) CheckWorkspaceSetup(ctx context.Context, req *pb.CheckWorkspaceSetupRequest) (*pb.CheckWorkspaceSetupResponse, error) {
+	organizationID, _ := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.CheckWorkspaceSetup(ctx, database.DB(ctx), s.intakeDeps, organizationID, req.GetRepository(), req.GetRepositoryHost())
 }
 
 func (s *FactoryService) PreviewWorkspaceSetup(ctx context.Context, req *pb.WorkspaceSetupRequest) (*pb.WorkspaceSetupResult, error) {
@@ -146,6 +157,11 @@ func (s *FactoryService) ListFactoryClaudeUsage(ctx context.Context, req *pb.Lis
 func (s *FactoryService) ListFactoryCodexUsage(ctx context.Context, req *pb.ListFactoryCodexUsageRequest) (*pb.ListFactoryCodexUsageResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.ListFactoryCodexUsage(ctx, organizationID, req)
+}
+
+func (s *FactoryService) ListFactoryCursorUsage(ctx context.Context, req *pb.ListFactoryCursorUsageRequest) (*pb.ListFactoryCursorUsageResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListFactoryCursorUsage(ctx, organizationID, req)
 }
 
 func (s *FactoryService) DescribeFactoryCodexConnection(ctx context.Context, req *pb.DescribeFactoryCodexConnectionRequest) (*pb.DescribeFactoryCodexConnectionResponse, error) {

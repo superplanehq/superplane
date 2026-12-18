@@ -25,15 +25,20 @@ var ErrFactoryStageRunCursor = errors.New("invalid run cursor")
 
 // FactoryRunContext records the displayed placement at admission, not today's canvas placement.
 type FactoryRunContext struct {
-	FactoryID      string `json:"factoryId"`
-	LineID         string `json:"lineId,omitempty"`
-	StageKey       string `json:"stageKey"`
-	StageName      string `json:"stageName"`
-	AutomationName string `json:"automationName"`
-	TemplateID     string `json:"templateId,omitempty"`
-	Trigger        string `json:"trigger"`
-	InitiatorID    string `json:"initiatorId,omitempty"`
-	InitiatorName  string `json:"initiatorName,omitempty"`
+	CursorChoices   map[string]CursorChoice `json:"cursorChoices,omitempty"`
+	PlanningSession bool                    `json:"planningSession,omitempty"`
+	FactoryID       string                  `json:"factoryId"`
+	LineID          string                  `json:"lineId,omitempty"`
+	StageKey        string                  `json:"stageKey"`
+	StageName       string                  `json:"stageName"`
+	AutomationName  string                  `json:"automationName"`
+	TemplateID      string                  `json:"templateId,omitempty"`
+	Trigger         string                  `json:"trigger"`
+	InitiatorID     string                  `json:"initiatorId,omitempty"`
+	InitiatorName   string                  `json:"initiatorName,omitempty"`
+	// CursorOwnerID captures the confirmed workspace owner for taskless
+	// triggers before concurrent changes or event input can affect the run.
+	CursorOwnerID string `json:"cursorOwnerId,omitempty"`
 	// WorkOrderID marks a run that started for a task. The task card shows its progress.
 	WorkOrderID string `json:"workOrderId,omitempty"`
 }
@@ -75,7 +80,7 @@ func (r *CanvasRun) BeforeCreate(tx *gorm.DB) error {
 	canvas := r.canvas
 	if canvas == nil {
 		canvas = &Canvas{}
-		if err := tx.Select("id", "factory_id", "name", "column_key", "display_column_key").Where("id = ?", r.WorkflowID).First(canvas).Error; err != nil {
+		if err := tx.Select("id", "organization_id", "factory_id", "name", "column_key", "display_column_key").Where("id = ?", r.WorkflowID).First(canvas).Error; err != nil {
 			return err
 		}
 	}
@@ -114,6 +119,16 @@ func (r *CanvasRun) BeforeCreate(tx *gorm.DB) error {
 		return nil
 	}
 	context := FactoryRunContext{FactoryID: canvas.FactoryID.String(), StageKey: key, StageName: key, AutomationName: canvas.Name, TemplateID: templateID, Trigger: "Automatic"}
+	// A script-only trigger can also create tasks through the runner tools.
+	if templateID == FactoryAppTemplateCustomAutomationID && cursorWorkspaceTrigger(version.Nodes, r.NodeID) {
+		factory, err := FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
+		if err != nil {
+			return err
+		}
+		if factory.SubscriptionProvider() == SubscriptionProviderCursor {
+			context.CursorOwnerID = factory.OnboardingConfigValue().CodexDefaultOwnerID
+		}
+	}
 	for _, node := range version.Nodes {
 		if node.ID == r.NodeID && node.Ref.Trigger != nil {
 			switch node.Ref.Trigger.Name {

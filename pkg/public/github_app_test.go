@@ -158,6 +158,16 @@ func TestHandleGitHubAppSetup(t *testing.T) {
 	})
 }
 
+func TestGitHubInstallReturnsToCLIRequest(t *testing.T) {
+	setGitHubAppEnvironment(t)
+	org, request := uuid.New(), uuid.New()
+	state, err := githubcommon.SignWorkspaceInstallState("test-webhook-secret", org, request)
+	require.NoError(t, err)
+	server := &Server{}
+	require.Equal(t, "/cli/workspace-onboarding/"+request.String(), server.githubAppSetupRedirect(githubAppSetupRequest("install", state, ""), org, state))
+	require.Equal(t, "/", server.githubAppSetupRedirect(githubAppSetupRequest("install", state+"bad", ""), uuid.Nil, state+"bad"))
+}
+
 func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
 	setGitHubAppEnvironment(t)
 	r := support.Setup(t)

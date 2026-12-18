@@ -7,7 +7,9 @@ import type {
   OrganizationsPurchaseSeatsResponse,
   FactoriesFactory,
   FactoriesFactoryCodexConnection,
+  FactoriesWorkspaceModelSources,
   FactoriesCodexMemberUsage,
+  FactoriesCursorMemberUsage,
   FactoriesFactoryIntake,
   FactoriesFactoryIntakeRun,
   FactoriesFactoryLine,
@@ -16,6 +18,7 @@ import type {
   FactoriesWorkOrderRunUsageRow,
   MeDescribeVcsProviderOnboardingResponse,
   MeCursorConnection,
+  MeDescribeCursorUsageResponse,
   MeModelStatusCell,
   MeNotificationSettings,
   FactoriesWorkOrder,
@@ -389,9 +392,14 @@ export interface FactoriesFixture {
   workspaceModelPolicies?: Record<string, { inheritParent: boolean; configuredModels: string[] }>;
   workspaceModelPolicyError?: string;
   workspaceModelPolicyDelayMs?: { GET?: number; PUT?: number };
+  workspaceModelSources?: FactoriesWorkspaceModelSources;
   codexConnection?: FactoriesFactoryCodexConnection;
   cursorConnection?: MeCursorConnection;
+  cursorConnectionBeforeSignIn?: MeCursorConnection;
+  cursorUsage?: MeDescribeCursorUsageResponse;
+  cursorMembers?: FactoriesCursorMemberUsage[];
   cursorConnectionReadError?: boolean;
+  workspaceCursorCatalogIds?: string[];
   codexMembers?: FactoriesCodexMemberUsage[];
   codexMembersError?: boolean;
   codexMembersDelayMs?: number;

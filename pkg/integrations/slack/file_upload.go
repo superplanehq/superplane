@@ -83,7 +83,7 @@ func (c *Client) uploadBytes(filename string, content []byte) (string, string, e
 	}
 	address, err := url.Parse(allocation.URL)
 	if err != nil || address.Scheme != "https" || address.Host != "files.slack.com" || address.User != nil || allocation.ID == "" {
-		return "", "upload_allocation_invalid", &APIError{http.StatusBadGateway}
+		return "", "upload_allocation_invalid", &APIError{StatusCode: http.StatusBadGateway}
 	}
 	_, err = c.request(http.MethodPost, address.String(), bytes.NewReader(content), "application/octet-stream", "")
 	return allocation.ID, "upload_content_unconfirmed", err
@@ -101,7 +101,7 @@ func completeFileUpload(ctx core.ActionCallContext) (any, error) {
 	var claimed bool
 	result, err := operationForCall(ctx, uploadKind, func(op *operation) (bool, error) {
 		if op.State != pending || op.InFlight || op.FileID == "" {
-			return false, &APIError{http.StatusConflict}
+			return false, &APIError{StatusCode: http.StatusConflict}
 		}
 		claimed, op.InFlight = true, true
 		startedAt := time.Now().UTC()

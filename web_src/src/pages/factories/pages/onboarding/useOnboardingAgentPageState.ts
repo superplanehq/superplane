@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useState, useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 
+import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
+import { confirmedEligibleOwner } from "@/lib/subscriptionAssignment";
 import type { OrganizationsIntegration } from "@/api-client";
 import type { IntegrationSelections } from "@/pages/home/homeIntegrationStatus";
 
-import { claudeConnectionReady, useClaudeConnection } from "../../claude/useClaudeConnection";
-import { codexSubscriptionReady, useFactoryCodexConnection } from "./useFactoryCodexConnection";
+import type { OnboardingModelOptions } from "./useOnboardingModelSources";
 import { useOnboardingAgentModel } from "./onboardingAgentModel";
 import {
   AGENT_PROVIDER_IDS,
@@ -22,29 +24,36 @@ export function useOnboardingAgentPageState(args: {
   organizationId: string;
   factoryId: string;
   connected: Set<IntegrationId>;
-  customProvider: boolean;
+  modelOptions: OnboardingModelOptions;
   agentCredentialChoice: OnboardingAgentCredentialChoice | null;
-  subscriptionOffered: boolean;
+  loading: boolean;
+  savedOwnerId?: string;
   setSelections: SetSelections;
   connectedIntegrations: OrganizationsIntegration[];
   agentIntegrationId: string | undefined;
 }) {
-  const provider = args.subscriptionOffered ? subscriptionProviderForChoice(args.agentCredentialChoice) : undefined;
-  const codex = useFactoryCodexConnection(args.organizationId, args.factoryId, args.subscriptionOffered);
-  const claude = useClaudeConnection(args.organizationId, args.subscriptionOffered);
-  const subscriptionReady = onboardingSubscriptionReady(codex.query);
-  const claudeSubscriptionReady = !claude.query.isError && claudeConnectionReady(claude.query.data);
-  const subscription = provider
-    ? {
-        provider,
-        ready: provider === "claude" ? claudeSubscriptionReady : subscriptionReady,
-        loading: provider === "claude" ? claude.query.isPending : codex.query.isPending,
-      }
-    : undefined;
-  const preferOwnKey = args.agentCredentialChoice === "own-key";
+  const provider = subscriptionProviderForChoice(args.agentCredentialChoice);
+  const cursorAccess = useCursorOnboarding(
+    args.organizationId,
+    args.factoryId,
+    Boolean(args.modelOptions.cursor),
+    provider === "cursor",
+    args.savedOwnerId,
+  );
   const [selectedModel, selectModel] = useOnboardingAgentModel(args.factoryId);
-  const agent = useOnboardingAgentContext(args.organizationId, args.connected, preferOwnKey, args.customProvider, {
+  const subscription =
+    provider === "cursor"
+      ? {
+          provider,
+          ready: cursorAccess.cursor?.ready === true,
+          loading: cursorAccess.loading,
+          defaultOwnerId: cursorAccess.cursor?.ownerId,
+        }
+      : provider && { provider, ready: args.modelOptions[provider]?.ready === true, loading: args.loading };
+  const agent = useOnboardingAgentContext(args.organizationId, args.connected, {
     selectedModel,
+    hostedAvailable: args.modelOptions.hosted,
+    preferOwnKey: args.agentCredentialChoice === "own-key",
     subscription,
   });
   const onSelectionsChange = useSavedAgentSelectionChange(
@@ -53,7 +62,7 @@ export function useOnboardingAgentPageState(args: {
     args.connectedIntegrations,
     args.agentIntegrationId,
   );
-  return { agent, subscriptionReady, claudeSubscriptionReady, selectModel, onSelectionsChange };
+  return { agent, cursor: cursorAccess.cursor, selectModel, onSelectionsChange };
 }
 
 function useSavedAgentSelectionChange(
@@ -94,13 +103,32 @@ function useSavedAgentSelectionChange(
   return onSelectionsChange;
 }
 
-function onboardingSubscriptionReady(query: ReturnType<typeof useFactoryCodexConnection>["query"]): boolean {
-  const connection = query.data;
-  return (
-    !query.isError &&
-    connection?.eligible === true &&
-    !connection.revocationPending &&
-    codexSubscriptionReady(connection) &&
-    Boolean(connection.availableModels?.length)
+function useCursorOnboarding(
+  organizationId: string,
+  factoryId: string,
+  offered: boolean,
+  selected: boolean,
+  savedOwnerId?: string,
+) {
+  const { currentUserId } = usePermissions();
+  const [chosenOwner, setOwnerId] = useState<string>();
+  const eligibility = useFactoryOwnerEligibility(
+    organizationId,
+    offered && selected ? factoryId : "",
+    undefined,
+    true,
+    { subscriptionProvider: "cursor" },
   );
+  if (!offered) return { cursor: undefined, loading: false };
+  const ownerId = chosenOwner ?? savedOwnerId ?? confirmedEligibleOwner(eligibility, currentUserId) ?? "";
+  return {
+    loading: eligibility.isFetching,
+    cursor: {
+      factoryId,
+      ownerId,
+      setOwnerId,
+      ready: !eligibility.isFetching && Boolean(confirmedEligibleOwner(eligibility, ownerId)),
+      automations: eligibility.data?.affectedAutomations,
+    },
+  };
 }

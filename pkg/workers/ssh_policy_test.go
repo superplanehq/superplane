@@ -33,6 +33,7 @@ func TestSSHWorkersApplyTransactionDestinationPolicy(t *testing.T) {
 	require.NoError(t, err)
 	config := map[string]any{
 		"host": host, "port": 22, "username": "test", "commands": "echo ok", "timeout": 5,
+		"hostKeyFingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
 		"authentication": map[string]any{
 			"authMethod": ssh.AuthMethodPassword,
 			"password":   map[string]any{"secret": secret.Name, "key": "password"},

@@ -156,7 +156,7 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
       },
       {
         id: "account-cursor",
-        label: "Cursor",
+        label: "Grok Build",
         Icon: CursorSettingsIcon,
         scope: "account",
         section: "cursor",
@@ -224,6 +224,7 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "superplane mcp",
           "mcp server",
           "mcp client",
+          "grok build",
           "cursor",
           "claude code",
           "vscode",

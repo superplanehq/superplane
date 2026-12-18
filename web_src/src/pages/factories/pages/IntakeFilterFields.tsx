@@ -55,10 +55,8 @@ export function IntakeFilterFields({
       <SlackIntakeBindingFields
         organizationId={organizationId}
         disabled={!canEdit}
-        value={{ integrationId: draft.slackIntegrationId, channelId: draft.slackChannelId }}
-        onChange={({ integrationId, channelId }) =>
-          onDraftChange((current) => ({ ...current, slackIntegrationId: integrationId, slackChannelId: channelId }))
-        }
+        value={draft.slackBinding}
+        onChange={(slackBinding) => onDraftChange((current) => ({ ...current, slackBinding }))}
       />
     );
   }

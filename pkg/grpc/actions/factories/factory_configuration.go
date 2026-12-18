@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -70,9 +71,15 @@ func PlanFactoryConfiguration(ctx context.Context, deps IntakeDependencies, orga
 		}
 		target.reads.readOnly = true
 		tx = withFactoryAutomationReadInputs(tx, target.reads)
-		manifest, diagnostic := parseFactoryConfigurationBundle(req.GetBundle())
+		manifest, diagnostic := parseFactoryConfigurationBundleForProvider(req.GetBundle(), target.factory.SubscriptionProvider())
 		if diagnostic == nil {
 			diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, target)
+			if err != nil {
+				return err
+			}
+		}
+		if diagnostic == nil {
+			diagnostic, err = manifest.checkWorkspaceName(tx, target.factory)
 			if err != nil {
 				return err
 			}
@@ -155,7 +162,7 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 
 func (application factoryConfigurationApplication) validatedManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*factoryConfigurationManifest, error) {
 	tx = withFactoryAutomationReadInputs(tx, application.target.reads)
-	manifest, diagnostic := parseFactoryConfigurationBundle(application.bundle)
+	manifest, diagnostic := parseFactoryConfigurationBundleForProvider(application.bundle, application.target.factory.SubscriptionProvider())
 	if diagnostic == nil {
 		var err error
 		diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, application.target)
@@ -179,7 +186,17 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 	if len(response.Changes) == 0 {
 		return response, notifications, nil
 	}
+	diagnostic, err := manifest.checkWorkspaceName(tx, target.factory)
+	if err != nil {
+		return nil, nil, err
+	}
+	if diagnostic != nil {
+		return nil, nil, workspaceNameConflictError(diagnostic)
+	}
 	if err := target.factory.Update(tx, &manifest.Name, nil, nil); err != nil {
+		if errors.Is(err, models.ErrFactoryNameAlreadyExists) {
+			return nil, nil, workspaceNameConflictError(manifest.workspaceNameConflict(nil))
+		}
 		return nil, nil, err
 	}
 	firstApply := target.factory.IsAwaitingFirstApply()
@@ -359,6 +376,10 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 	}
 	response.Changed = true
 	return response, notifications, nil
+}
+
+func workspaceNameConflictError(diagnostic *pb.FactoryConfigurationDiagnostic) error {
+	return grpcerrors.AlreadyExists(models.ErrFactoryNameAlreadyExists, fmt.Sprintf("%s: %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message))
 }
 
 func publishFactoryConfigurationNotifications(notifications []func()) {
