@@ -20,12 +20,15 @@ export function TaskChatRunEvent({
   active,
   runHref,
   onOpenRun,
+  onRetry,
 }: {
   message: FactoriesTaskChatMessage;
   start?: FactoriesTaskChatMessage;
   active: boolean;
   runHref?: RunHref;
   onOpenRun?: (runId: string) => void;
+  /** Asks the assistant to run the automation again. Set only when the user can start runs. */
+  onRetry?: (automationName: string) => void;
 }) {
   const card = taskChatRunCard(message);
   if (!card) return null;
@@ -44,7 +47,7 @@ export function TaskChatRunEvent({
             · {meta}
           </span>
         ) : null}
-        <RunFailure card={card} />
+        <RunFailure card={card} onRetry={onRetry} />
       </span>
       {hasDetails ? (
         <ChevronRight
@@ -83,11 +86,27 @@ function runTarget(card: TaskChatRunCard, runHref?: RunHref, onOpenRun?: (runId:
   return { openRun: undefined, href: card.canvasId && runHref ? runHref(card.runId, card.canvasId) : null };
 }
 
-function RunFailure({ card }: { card: TaskChatRunCard }) {
-  if (!card.failed || !card.failureReason) return null;
+function RunFailure({ card, onRetry }: { card: TaskChatRunCard; onRetry?: (automationName: string) => void }) {
+  if (!card.failed) return null;
+  const retry = onRetry && card.automationName ? () => onRetry(card.automationName) : undefined;
+  if (!card.failureReason && !retry) return null;
   return (
-    <span className="mt-0.5 block text-red-700 dark:text-red-400" data-testid="task-chat-run-failure">
-      {card.failureReason}
+    <span className="mt-0.5 flex flex-wrap items-baseline gap-x-2" data-testid="task-chat-run-failure">
+      {card.failureReason ? <span className="text-red-700 dark:text-red-400">{card.failureReason}</span> : null}
+      {retry ? (
+        <button
+          type="button"
+          className="font-medium text-foreground underline"
+          onClick={(event) => {
+            // The entry header toggles the details. The retry must not.
+            event.preventDefault();
+            event.stopPropagation();
+            retry();
+          }}
+        >
+          Run it again
+        </button>
+      ) : null}
     </span>
   );
 }

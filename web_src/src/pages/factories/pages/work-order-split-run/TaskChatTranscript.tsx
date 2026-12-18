@@ -34,6 +34,8 @@ type TaskChatTranscriptProps = {
   runHref?: (runId: string, canvasId: string) => string | null;
   /** Opens a run inside the task. When set, it replaces the run link. */
   onOpenRun?: (runId: string) => void;
+  /** Asks the assistant to run a failed automation again. */
+  onRetryRun?: (automationName: string) => void;
   /** Finds a person's name and avatar for the messages they wrote. */
   resolveUser?: OrgUserDisplayLookup;
   /** Streams the assistant activity while it works. */
@@ -51,6 +53,7 @@ export function TaskChatTranscript({
   onStopAssistant,
   runHref,
   onOpenRun,
+  onRetryRun,
   resolveUser,
   organizationId,
 }: TaskChatTranscriptProps) {
@@ -92,6 +95,7 @@ export function TaskChatTranscript({
             onStop={onStop}
             runHref={runHref}
             onOpenRun={onOpenRun}
+            onRetryRun={canAct && !busy ? onRetryRun : undefined}
           />
         ))}
         <TaskChatRunning
@@ -221,6 +225,7 @@ function TranscriptItem({
   onStop,
   runHref,
   onOpenRun,
+  onRetryRun,
 }: {
   item: TaskChatTranscriptItem;
   canAct: boolean;
@@ -232,6 +237,7 @@ function TranscriptItem({
   onStop?: (messageId: string) => void;
   runHref?: (runId: string, canvasId: string) => string | null;
   onOpenRun?: (runId: string) => void;
+  onRetryRun?: (automationName: string) => void;
 }) {
   if (item.kind === "run-event") {
     return (
@@ -241,6 +247,7 @@ function TranscriptItem({
         active={item.active}
         runHref={runHref}
         onOpenRun={onOpenRun}
+        onRetry={onRetryRun}
       />
     );
   }

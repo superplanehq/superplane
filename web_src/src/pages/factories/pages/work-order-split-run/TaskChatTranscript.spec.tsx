@@ -224,6 +224,39 @@ describe("TaskChatTranscript", () => {
     expect(screen.getByRole("link", { name: "Open the run" }).getAttribute("href")).toBe("/runs/canvas-1/run-1");
   });
 
+  it("asks the assistant to run a failed automation again only when actions are on", async () => {
+    const user = userEvent.setup();
+    const onRetryRun = vi.fn();
+    const failed = {
+      id: "r1",
+      kind: "run_event",
+      text: "Implement failed",
+      dataJson: JSON.stringify({
+        state: "failed",
+        result: "failed",
+        run_id: "run-1",
+        automation_name: "Implement",
+        failure_reason: "The runner disconnected before the task finished. Run it again.",
+      }),
+    };
+    const { rerender } = render(
+      <TaskChatTranscript chat={chat([failed])} canUpdate onRetryRun={onRetryRun} {...handlers} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Run it again" }));
+    expect(onRetryRun).toHaveBeenCalledWith("Implement");
+
+    rerender(
+      <TaskChatTranscript
+        chat={chat([failed], { actionsEnabled: false })}
+        canUpdate
+        onRetryRun={onRetryRun}
+        {...handlers}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Run it again" })).toBeNull();
+  });
+
   it("opens a run inside the task when the task can show it", async () => {
     const user = userEvent.setup();
     const onOpenRun = vi.fn();
