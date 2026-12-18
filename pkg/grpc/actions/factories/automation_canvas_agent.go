@@ -138,7 +138,7 @@ func resolvePortableAgentModel(tx *gorm.DB, factory *models.Factory, agent *inta
 		return err
 	}
 	if agent.CursorVariant != "" {
-		selection, err := models.SelectableCursorModels(tx, factory.OrganizationID, factory, ownerID, "")
+		selection, err := factoryAutomationCursorCatalog(tx, factory, ownerID)
 		if err != nil {
 			return err
 		}

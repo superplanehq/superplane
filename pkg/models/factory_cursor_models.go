@@ -323,7 +323,8 @@ func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLin
 	if err != nil {
 		return err
 	}
-	found := false
+	hasCursorChoices := false
+	hasSkippedCursorRunner := false
 	for i := range steps {
 		step := &steps[i]
 		nodes := specs[step.AppID].Nodes
@@ -332,6 +333,7 @@ func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLin
 			step.SkippedCursorRunner = slices.ContainsFunc(nodes, func(node Node) bool {
 				return node.ComponentName() == CursorRunnerComponent
 			})
+			hasSkippedCursorRunner = hasSkippedCursorRunner || step.SkippedCursorRunner
 			continue
 		}
 		choices, err := subscriptions.cursorChoices(tx, o, nodes, options, step.CursorChoices)
@@ -341,13 +343,21 @@ func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLin
 		if step.CursorChoices == nil {
 			step.CursorVariantOverride = options.CursorVariant
 		}
-		found = found || len(choices) > 0
+		hasCursorChoices = hasCursorChoices || len(choices) > 0
 		step.captureNewCursorChoices(choices)
 	}
-	if !found && options.CursorVariant != "" {
+	if hasCursorChoices || options.CursorVariant == "" {
+		return nil
+	}
+	if !hasSkippedCursorRunner || options.Model == "" || options.ThinkingLevel != "" {
 		return ErrCursorVariantUnavailable
 	}
-	return nil
+	catalog, err := subscriptions.cursorCatalog(tx, o)
+	if err != nil {
+		return err
+	}
+	_, err = catalog.Choice(options.Model, options.CursorVariant)
+	return err
 }
 
 // Keep choices for removed nodes in case a later retry restores them.

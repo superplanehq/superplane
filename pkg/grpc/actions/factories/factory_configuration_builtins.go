@@ -354,7 +354,7 @@ func validateFactoryConfigurationBuiltInNodes(tx *gorm.DB, deps IntakeDependenci
 			if node.ComponentName() != models.CursorRunnerComponent || requested == "" {
 				return configurationSettingError("agent.cursor_variant", models.ErrCursorVariantUnavailable.Error())
 			}
-			selection, err := models.SelectableCursorModels(tx, factory.OrganizationID, factory, ownerID, "")
+			selection, err := factoryAutomationCursorCatalog(tx, factory, ownerID)
 			if err != nil {
 				return err
 			}

@@ -198,9 +198,13 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 
 	hostedOrder, err := factory.CreateWorkOrder(db, "Start at hosted step", "", &r.User, []uuid.UUID{owner.ID}, nil)
 	require.NoError(t, err)
-	hostedResponse, err := DispatchWorkOrder(ctx, orgID.String(), &pb.DispatchWorkOrderRequest{
-		FactoryId: factory.ID.String(), OrderId: hostedOrder.ID.String(), LineName: line.Name, Model: "chosen", StartStepIndex: 1,
-	})
+	hostedRequest := &pb.DispatchWorkOrderRequest{
+		FactoryId: factory.ID.String(), OrderId: hostedOrder.ID.String(), LineName: line.Name, Model: "chosen", CursorVariant: "thinking=low", StartStepIndex: 1,
+	}
+	_, err = DispatchWorkOrder(ctx, orgID.String(), hostedRequest)
+	require.ErrorContains(t, err, models.ErrCursorVariantUnavailable.Error())
+	hostedRequest.CursorVariant = req.CursorVariant
+	hostedResponse, err := DispatchWorkOrder(ctx, orgID.String(), hostedRequest)
 	require.NoError(t, err)
 	require.Len(t, hostedResponse.Order.LineDispatches, 1)
 	executions := hostedResponse.Order.LineDispatches[0].StepExecutions
