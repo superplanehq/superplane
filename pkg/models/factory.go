@@ -65,6 +65,11 @@ type Factory struct {
 	PlanningConfidence      bool
 	PlanningSetupCompleted  bool
 	PlanningAutoStartLineID *uuid.UUID
+	// Assistant is the optional manifest assistant block. CanvasID is stored
+	// separately so export does not write the hidden canvas id.
+	Assistant datatypes.JSON `gorm:"column:assistant"`
+	// AssistantCanvasID is the hidden assistant automation for this workspace.
+	AssistantCanvasID *uuid.UUID
 	// Public lets anyone with the line URL view the board. They cannot open
 	// tasks, logs, or settings.
 	Public              bool
@@ -1061,6 +1066,13 @@ func (f *Factory) insertWorkOrder(
 		initialStatus.App = sourceApp
 	}
 	if err := order.RecordStatusUpdated(tx, initialStatus); err != nil {
+		return nil, err
+	}
+	// The chat exists before any line admission. Creating it during
+	// StartStep takes a key share on the organization, and suspension
+	// cancellation then skips that organization instead of waiting for
+	// the line lock.
+	if _, err := EnsureTaskChat(tx, order); err != nil {
 		return nil, err
 	}
 

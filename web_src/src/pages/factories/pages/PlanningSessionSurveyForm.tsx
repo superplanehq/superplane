@@ -191,11 +191,12 @@ function SurveyAnswerComposer({
   );
 }
 
-function SurveyOptionButton({
+export function SurveyOptionButton({
   badge,
   option,
   recommended = false,
   selected,
+  disabled = false,
   onSelect,
   formStyle,
 }: {
@@ -203,6 +204,7 @@ function SurveyOptionButton({
   option: string;
   recommended?: boolean;
   selected: boolean;
+  disabled?: boolean;
   onSelect: () => void;
   formStyle: SurveyFormStyle;
 }) {
@@ -212,6 +214,7 @@ function SurveyOptionButton({
       variant="ghost"
       size="sm"
       aria-pressed={selected}
+      disabled={disabled}
       className={cn(formStyle.option, selected ? formStyle.optionSelected : formStyle.optionIdle)}
       onClick={onSelect}
     >
