@@ -76,9 +76,8 @@ func TestWorkspaceSetupEnterpriseDiscoveryKeepsAvailableRepositories(t *testing.
 	require.NotEmpty(t, result.GetNextCursor())
 	req.Cursor = result.GetNextCursor()
 	result, err = listEnterpriseRepositoryPage(ctx, []models.Integration{connected, revoked}, req, clientFor)
-	require.NoError(t, err)
-	require.Empty(t, result.GetRepositories())
-	require.Empty(t, result.GetNextCursor())
+	require.Error(t, err)
+	require.Nil(t, result)
 
 	cancel()
 	_, err = listEnterpriseRepositoryPage(ctx, []models.Integration{connected}, nil, clientFor)
@@ -128,14 +127,17 @@ func TestWorkspaceSetupEnterpriseRepositoryPageBoundsProviderCalls(t *testing.T)
 	require.Equal(t, "2", httpContext.Requests[2].URL.Query().Get("page"))
 }
 
-func TestWorkspaceSetupEnterpriseRepositorySearchResumesAfterEmptyPage(t *testing.T) {
+func TestWorkspaceSetupEnterpriseRepositorySearchRetriesAfterProviderError(t *testing.T) {
 	httpContext := &contexts.HTTPContext{}
 	for page := 1; page <= 5; page++ {
 		response := mocks.GitHubResponse(http.StatusOK, `[{"full_name":"acme/other"}]`)
 		response.Header.Set("Link", fmt.Sprintf(`<https://api.acme.ghe.com/orgs/testhq/repos?page=%d>; rel="next"`, page+1))
 		httpContext.Responses = append(httpContext.Responses, response)
 	}
-	httpContext.Responses = append(httpContext.Responses, mocks.GitHubResponse(http.StatusOK, `[{"full_name":"acme/api"}]`))
+	httpContext.Responses = append(httpContext.Responses,
+		mocks.GitHubResponse(http.StatusServiceUnavailable, `{"message":"Service unavailable"}`),
+		mocks.GitHubResponse(http.StatusOK, `[{"full_name":"acme/api"}]`),
+	)
 	setup := mocks.IntegrationContextForNewSetupFlow()
 	setup.CurrentProperties[github.PropertyHost] = "acme.ghe.com"
 	setup.CurrentProperties[github.PropertyOwnerType] = github.OwnerTypeOrganization
@@ -153,11 +155,16 @@ func TestWorkspaceSetupEnterpriseRepositorySearchResumesAfterEmptyPage(t *testin
 
 	req.Cursor = result.GetNextCursor()
 	result, err = listEnterpriseRepositoryPage(t.Context(), connections, req, clientFor)
+	require.Error(t, err)
+	require.Nil(t, result)
+
+	result, err = listEnterpriseRepositoryPage(t.Context(), connections, req, clientFor)
 	require.NoError(t, err)
 	require.Equal(t, []string{"acme/api"}, result.GetRepositories())
 	require.Empty(t, result.GetNextCursor())
-	require.Len(t, httpContext.Requests, 6)
+	require.Len(t, httpContext.Requests, 7)
 	require.Equal(t, "6", httpContext.Requests[5].URL.Query().Get("page"))
+	require.Equal(t, "6", httpContext.Requests[6].URL.Query().Get("page"))
 }
 
 func TestWorkspaceSetupRejectsReplacedEnterpriseRepository(t *testing.T) {

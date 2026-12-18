@@ -222,7 +222,7 @@ func listEnterpriseRepositoryPage(ctx context.Context, connections []models.Inte
 	seen := make(map[string]bool, limit)
 	pages := 0
 	var lookupErr error
-	listed := false
+	readPage := false
 	for i := start; i < len(connections); i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -232,6 +232,9 @@ func listEnterpriseRepositoryPage(ctx context.Context, connections []models.Inte
 			page, offset = 1, 0
 		}
 		if pages == maxEnterpriseRepositoryPagesPerRequest || len(result.Repositories) == limit {
+			if !readPage {
+				break
+			}
 			result.NextCursor = enterpriseRepositoryCursor(integration.ID, page, offset)
 			return result, nil
 		}
@@ -247,7 +250,7 @@ func listEnterpriseRepositoryPage(ctx context.Context, connections []models.Inte
 				lookupErr = errors.Join(lookupErr, err)
 				break
 			}
-			listed = true
+			readPage = true
 			for j, repository := range repositories {
 				name := repository.GetFullName()
 				key := strings.ToLower(name)
@@ -274,8 +277,8 @@ func listEnterpriseRepositoryPage(ctx context.Context, connections []models.Inte
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// A failed connection at the end of a scan must not invalidate earlier results.
-	if !listed && lookupErr != nil && req.GetCursor() == "" {
+	// A successful page in this request can still be used if another connection fails.
+	if !readPage && lookupErr != nil {
 		return nil, lookupErr
 	}
 	return result, nil
