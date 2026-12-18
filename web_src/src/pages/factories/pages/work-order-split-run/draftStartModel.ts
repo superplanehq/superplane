@@ -6,24 +6,25 @@ import {
   selectableThinkingLevels,
 } from "@/lib/selectableLLMModels";
 import { draftStartThinkingPayload, THINKING_LEVELS, visibleThinkingLevelLabel } from "@/lib/thinkingLevel";
+import { cursorModelPicker } from "@/lib/cursorModelPicker";
 
 export const DRAFT_START_MODEL_AUTO = "auto";
 const DRAFT_START_THINKING_DEFAULT = "default";
 const LEGACY_DRAFT_THINKING_LEVELS = THINKING_LEVELS.slice(1).map(({ value }) => value);
 
-export type DraftStartSelection = { model?: string; thinkingLevel?: string };
+export type DraftStartSelection = { model?: string; thinkingLevel?: string; cursorVariant?: string };
 type DraftStartThinkingCatalog = Pick<
   FactoriesListFactoryLineRunnerModelsResponse,
-  "thinkingByModel" | "defaultThinking"
+  "models" | "thinkingByModel" | "defaultThinking" | "catalogStatus" | "effectiveDefaultModelId"
 >;
 
 function hasDraftStartOverrides(selection: DraftStartSelection): boolean {
-  return selection.model !== undefined || selection.thinkingLevel !== undefined;
+  return selection.model !== undefined || selection.thinkingLevel !== undefined || Boolean(selection.cursorVariant);
 }
 
 type DraftStartModelOption = { value: string; label: string };
 
-export function draftStartModelOptions(models: Array<{ id?: string; name?: string }> = []): DraftStartModelOption[] {
+function draftStartModelOptions(models: Array<{ id?: string; name?: string }> = []): DraftStartModelOption[] {
   const options = models
     .filter((item) => Boolean(item.id))
     .map((item) => ({
@@ -98,6 +99,7 @@ export function selectDraftStartModel(
   selection: DraftStartSelection,
   catalog?: DraftStartThinkingCatalog,
 ): DraftStartSelection {
+  if (catalog?.catalogStatus) return { model: selection.model, thinkingLevel: undefined };
   const levels = draftStartThinkingLevels(selection.model, catalog);
   return {
     model: selection.model,
@@ -110,6 +112,7 @@ export function effectiveDraftStartThinking(
   savedThinking: string | undefined,
   catalog?: DraftStartThinkingCatalog,
 ): string | undefined {
+  if (catalog?.catalogStatus) return undefined;
   const levels = draftStartThinkingLevels(selection.model, catalog);
   return (
     supportedDraftStartOverride(selection.thinkingLevel, levels) ?? draftStartThinkingFallback(savedThinking, levels)
@@ -147,36 +150,91 @@ function draftStartThinkingLabel(value: string | undefined): string {
 export function resolveDraftStartSelection(
   selection: DraftStartSelection,
   defaults: DraftStartSelection,
-  options: DraftStartModelOption[] = [],
   defaultsStatus?: string,
   catalog?: DraftStartThinkingCatalog,
 ) {
-  const model = selection.model ?? defaults.model ?? "auto";
-  const thinkingLevel = effectiveDraftStartThinking(selection, defaults.thinkingLevel, catalog);
-  const thinkingOption = thinkingLevel === DRAFT_START_THINKING_DEFAULT ? "" : (thinkingLevel ?? "");
-  const unresolvedModelStatus = selection.model === undefined ? defaultsStatus : undefined;
-  const unresolvedThinkingStatus = thinkingLevel === undefined ? defaultsStatus : undefined;
-  const name = draftStartModelLabels(model, options, unresolvedModelStatus);
-  const thinkingLabel = unresolvedThinkingStatus ?? draftStartThinkingLabel(thinkingLevel ?? defaults.thinkingLevel);
-  const modelSource = selection.model === undefined ? " (Default)" : "";
-  const thinkingSource = thinkingLevel === undefined && thinkingLabel !== "Default" ? " (Default)" : "";
-  const hasOnlyUnresolvedDefaults = Boolean(unresolvedModelStatus && unresolvedThinkingStatus);
+  const model = resolveDraftModel(selection, defaults, defaultsStatus, catalog);
+  const thinking = resolveDraftThinking(selection, defaults, defaultsStatus, catalog);
+  const { cursor } = model;
+  const showThinking = !cursor;
+  const variant = cursor?.variant;
+  const hasOnlyUnresolvedDefaults = Boolean(model.unresolved && (!showThinking || thinking.isThinkingUnresolved));
+  const display = showThinking
+    ? ` · ${thinking.display}`
+    : selection.model && variant?.visible && !variant.unavailable
+      ? ` · ${variant.label}`
+      : "";
+  const accessibleDisplay = showThinking ? ` · Thinking: ${thinking.display}` : display;
   return {
+    cursor,
+    showCursorVariant: Boolean(selection.model),
     hasOnlyUnresolvedDefaults,
-    hasOverrides: hasDraftStartOverrides(selection),
-    isThinkingUnresolved: Boolean(unresolvedThinkingStatus),
-    modelLabel: name,
-    thinkingOption,
-    thinkingLabel,
-    label: hasOnlyUnresolvedDefaults ? defaultsStatus : `${name}${modelSource} · ${thinkingLabel}${thinkingSource}`,
-    accessibleLabel: hasOnlyUnresolvedDefaults
-      ? defaultsStatus
-      : `Model: ${name}${modelSource} · Thinking: ${thinkingLabel}${thinkingSource}`,
+    showThinking,
+    modelOptions: model.options,
+    canReset: model.canReset && hasDraftStartOverrides(selection),
+    isThinkingUnresolved: thinking.isThinkingUnresolved,
+    modelLabel: model.label,
+    thinkingOption: thinking.option,
+    thinkingLabel: thinking.label,
+    label: hasOnlyUnresolvedDefaults ? defaultsStatus : model.display + display,
+    accessibleLabel: hasOnlyUnresolvedDefaults ? defaultsStatus : `Model: ${model.display}${accessibleDisplay}`,
   };
 }
 
-function draftStartModelLabels(model: string, options: DraftStartModelOption[], unresolvedStatus?: string) {
-  if (unresolvedStatus) return unresolvedStatus;
+function resolveDraftModel(
+  selection: DraftStartSelection,
+  defaults: DraftStartSelection,
+  defaultsStatus?: string,
+  catalog?: DraftStartThinkingCatalog,
+) {
+  const unresolved = selection.model === undefined ? defaultsStatus : undefined;
+  if (catalog?.catalogStatus) return resolveCursorModel(selection, catalog);
+  const options = draftStartModelOptions(catalog?.models);
+  const label = unresolved ?? draftStartModelLabels(selection.model ?? defaults.model ?? "", options);
+  const defaultOption = { value: "", label: draftStartDefaultModelLabel(defaults, options) };
+  return {
+    cursor: undefined,
+    label,
+    display: selection.model === undefined ? `${label} (Default)` : label,
+    unresolved,
+    canReset: true,
+    options: [defaultOption, ...options],
+  };
+}
+
+function resolveCursorModel(selection: DraftStartSelection, catalog: DraftStartThinkingCatalog) {
+  const models = catalog.models ?? [];
+  const defaultModel = catalog.effectiveDefaultModelId;
+  const id = selection.model ?? defaultModel ?? "";
+  // The catalog confirms a shared model, but stages can still use different variants.
+  const cursor = cursorModelPicker(models, id, { variant: selection.model ? selection.cursorVariant : undefined });
+  const label = id ? cursor.label : "Stage defaults";
+  const display = !id ? label : selection.model ? cursor.display : `${cursor.label} (Default)`;
+  return {
+    cursor,
+    label,
+    display,
+    unresolved: undefined,
+    canReset: true,
+    options: [],
+  };
+}
+
+function resolveDraftThinking(
+  selection: DraftStartSelection,
+  defaults: DraftStartSelection,
+  defaultsStatus?: string,
+  catalog?: DraftStartThinkingCatalog,
+) {
+  const level = effectiveDraftStartThinking(selection, defaults.thinkingLevel, catalog);
+  const option = level === DRAFT_START_THINKING_DEFAULT ? "" : (level ?? "");
+  const unresolved = level === undefined ? defaultsStatus : undefined;
+  const label = unresolved ?? draftStartThinkingLabel(level ?? defaults.thinkingLevel);
+  const source = level === undefined && label !== "Default" ? " (Default)" : "";
+  return { option, label, display: label + source, isThinkingUnresolved: Boolean(unresolved) };
+}
+
+function draftStartModelLabels(model: string, options: DraftStartModelOption[]) {
   if (model === "auto" || !model) return "Auto";
   return options.find((item) => item.value === model)?.label || selectableLLMModelLabelFromKey(model);
 }
@@ -224,6 +282,7 @@ export function runnerModelsFromCanvasNodes(nodes?: RunnerCanvasNode[]): string 
 }
 
 function runnerModelFromCanvasNode(node: RunnerCanvasNode): string | undefined {
+  if (node.component === "runnerCursor") return undefined;
   const model = node.configuration && "model" in node.configuration ? node.configuration.model : undefined;
   return typeof model === "string" ? model : undefined;
 }
@@ -261,7 +320,11 @@ function runnerAcceptsStartModel(component: string | undefined, model: string): 
   return hint == null || hint === runner;
 }
 
-export function phaseWithRunnerModel<T extends { model?: string }>(phase: T, nodes?: RunnerCanvasNode[]): T {
+export function phaseWithRunnerModel<T extends { model?: string; provider?: string }>(
+  phase: T,
+  nodes?: RunnerCanvasNode[],
+): T {
+  if (phase.provider === "cursor") return phase;
   const start = phase.model?.trim();
   const fromCanvas = runnerModelsFromCanvasNodes(nodes);
   if (start && canvasRunnersAcceptStartModel(nodes, start)) {

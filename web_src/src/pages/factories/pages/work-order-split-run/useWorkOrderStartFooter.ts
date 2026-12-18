@@ -17,13 +17,15 @@ export function useWorkOrderStartFooter(
   organizationId?: string,
   factoryId?: string,
   lineName?: string,
+  startFunding?: { usesHostedFunding?: boolean },
 ) {
   const billingEnabled = useBillingProductEnabled();
   const checkStart = billingEnabled && footer.actions.some((action) => action.kind === "start");
   const billing = useOrganizationBilling(checkStart ? organizationId : undefined);
   const usage = useFactoryUsage(checkStart ? (organizationId ?? "") : "", checkStart ? (factoryId ?? "") : "");
-  const runnerModels = useFactoryLineRunnerModels(organizationId, factoryId, lineName, checkStart);
-  const block = checkStart ? runStartBlock(billing.data, usage.data, runnerModels.data?.usesHostedFunding) : undefined;
+  const lineCatalog = useFactoryLineRunnerModels(organizationId, factoryId, lineName, checkStart && !startFunding);
+  const funding = startFunding ?? lineCatalog.data;
+  const block = checkStart ? runStartBlock(billing.data, usage.data, funding?.usesHostedFunding) : undefined;
   if (!block) {
     return footer;
   }

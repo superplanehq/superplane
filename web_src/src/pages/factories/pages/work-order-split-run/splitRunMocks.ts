@@ -184,6 +184,7 @@ export interface SplitRunPhase {
   totalTokens?: string;
   /** Runner model this automation used. Hidden when empty. */
   model?: string;
+  provider?: string;
   /** Start thinking level from the dispatch that owns this run. Hidden when empty or Auto. */
   thinkingLevel?: string;
   /** Board column this app sits on, when it is a column automation. */
@@ -248,6 +249,7 @@ export interface SplitRunFixture {
   usageByModel?: WorkOrderUsageByModel[];
   usageByMachineType?: WorkOrderUsageByMachineType[];
   lineName: string;
+  pendingHandoff?: FactoriesWorkOrder["pendingHandoff"];
   currentStepIndex: number;
   lineStatus: SplitRunPhaseStatus;
   /** Verify eligibility remains independent of the review strip. */
@@ -558,6 +560,7 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
       options?.lineName?.trim() ||
       visibleDispatchForLine(order, options?.lineId)?.line?.name ||
       SPLIT_RUN_RUNNING.lineName,
+    pendingHandoff: order.pendingHandoff,
     currentStepIndex: current?.stepIndex ?? 0,
     manualAutomationTask: order,
     currentStageKey: order.state === "STATE_OPEN" ? visibleDispatch?.currentStageKey : undefined,
@@ -1837,6 +1840,9 @@ function executionToPhase(
   const artifacts = demoArtifacts ? artifactsForLineExecution(order, execution) : [];
   const pullRequest = demoArtifacts ? pullRequestForLineExecution(order, execution) : undefined;
   const line = executionToStreamLine(execution, { name, componentName, status, duration, artifacts, pullRequest });
+  const provider = dispatchForExecution(order, execution)?.steps?.find(
+    (step) => (step.stepIndex ?? 0) === (execution.stepIndex ?? 0),
+  )?.provider;
   return {
     id: phaseIdForExecution(execution, peers),
     name,
@@ -1854,7 +1860,11 @@ function executionToPhase(
     stepIndex: execution.stepIndex,
     costCents: execution.costCents,
     totalTokens: execution.totalTokens,
-    model: modelsForExecution(order, execution),
+    provider,
+    model:
+      provider === "cursor"
+        ? joinRunnerModels(execution.executedModels ?? []) || undefined
+        : modelsForExecution(order, execution),
     thinkingLevel: thinkingLevelForExecution(order, execution),
     columnKey: execution.stageKey?.trim() || undefined,
   };
