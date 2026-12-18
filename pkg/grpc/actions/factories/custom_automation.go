@@ -922,6 +922,9 @@ func buildCustomAutomationCanvas(
 	}
 	if provider == models.ProviderGitHub {
 		triggerConfiguration["ignoreDrafts"] = true
+		if settings.StartMode == pb.FactoryCustomAutomation_START_MODE_AUTOMATIC {
+			triggerConfiguration["actions"] = append(prFeedbackTriggerActions(provider), "ready_for_review")
+		}
 	}
 	triggerID := customAutomationTriggerID
 	triggerName := "On Pull Request"
@@ -941,6 +944,9 @@ func buildCustomAutomationCanvas(
 		tx, factory, settings,
 		customAutomationCheckoutEnvironment(factory, settings.StartMode, githubHostForFactory(tx, factory), workspaceScope),
 	)
+	if provider == models.ProviderGitHub && settings.ColumnKey == models.CanvasColumnKeyVerify && settings.StartMode == pb.FactoryCustomAutomation_START_MODE_AUTOMATIC {
+		setVerifyEventHead(runnerConfiguration)
+	}
 
 	doc := &yaml.Canvas{
 		APIVersion: yaml.APIVersion,
@@ -1146,6 +1152,9 @@ func buildMultiTriggerCustomAutomationCanvas(
 		}
 		if provider == models.ProviderGitHub {
 			taskConfiguration["ignoreDrafts"] = true
+			if hasAutomatic {
+				taskConfiguration["actions"] = append(prFeedbackTriggerActions(provider), "ready_for_review")
+			}
 		}
 		taskEnvironment := customAutomationCheckoutEnvironment(factory, pb.FactoryCustomAutomation_START_MODE_MANUAL, githubHost, workspaceScope)
 		runnerName := "Verify"
@@ -1189,6 +1198,9 @@ func buildMultiTriggerCustomAutomationCanvas(
 		nodes = append(nodes, customAutomationRunnerNode(
 			customAutomationRunnerID, runnerName, settings, customAutomationRunnerConfiguration(tx, factory, settings, taskEnvironment), 240,
 		))
+		if provider == models.ProviderGitHub && settings.ColumnKey == models.CanvasColumnKeyVerify && hasAutomatic {
+			setVerifyEventHead(nodes[len(nodes)-1].Configuration)
+		}
 	}
 
 	shareRunner := backlog && hasTask && noTask
@@ -1683,6 +1695,15 @@ func checkoutEnvironmentVar(name, value string) map[string]any {
 		"value":       value,
 		"valueSource": runner.EnvironmentValueSourceLiteral,
 	}
+}
+
+const verifyEventHeadEnv = "SUPERPLANE_PR_EVENT_HEAD"
+
+// The checkout follows the PR branch. The event head lets a queued review
+// skip if checkout picked up a newer revision already owned by another run.
+func setVerifyEventHead(configuration map[string]any) {
+	environment, _ := configuration["environment"].([]any)
+	configuration["environment"] = append(environment, checkoutEnvironmentVar(verifyEventHeadEnv, prFeedbackPRHeadSHAExpression()))
 }
 
 func setCustomAutomationSteps(configuration map[string]any, steps []runner.AgentStep) {

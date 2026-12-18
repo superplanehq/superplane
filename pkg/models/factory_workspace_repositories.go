@@ -17,6 +17,11 @@ const WorkspaceRepositoriesExpression = "{{ workspace().repositories }}"
 const FactoryCustomAutomationPROpenedMode = "pr_opened"
 const FactoryCustomAutomationPRUpdatedMode = "pr_updated"
 
+func IsCustomAutomationSharedVerifyTrigger(metadata map[string]any) bool {
+	template, _ := metadata[FactoryAppTemplateMetadataKey].(map[string]any)
+	return template["id"] == FactoryAppTemplateCustomAutomationID && template["startMode"] == "automatic" && template["manualStart"] == true
+}
+
 // FactoryPROpenedEventKeyPrefix identifies admitted taskless PR-opened events.
 const FactoryPROpenedEventKeyPrefix = "opened|"
 
