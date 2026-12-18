@@ -56,15 +56,11 @@ func (s *MeService) DescribeCursorConnection(ctx context.Context, req *pb.Descri
 }
 
 func (s *MeService) StartCursorConnection(ctx context.Context, req *pb.StartCursorConnectionRequest) (*pb.StartCursorConnectionResponse, error) {
-	connection, err := s.cursorLogins.Start(ctx, s.encryptor)
-	if err != nil {
-		return nil, err
-	}
-	return &pb.StartCursorConnectionResponse{Connection: connection}, nil
+	return s.cursorLogins.Start(ctx, s.encryptor, req.GetAttemptId())
 }
 
 func (s *MeService) CancelCursorConnection(ctx context.Context, req *pb.CancelCursorConnectionRequest) (*pb.CancelCursorConnectionResponse, error) {
-	connection, err := s.cursorLogins.Cancel(ctx)
+	connection, err := s.cursorLogins.Cancel(ctx, req.GetAttemptId())
 	if err != nil {
 		return nil, err
 	}
