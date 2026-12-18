@@ -69,11 +69,8 @@ func prepareTaskChatStart(
 	chat *models.TaskChat,
 	input taskChatStartInput,
 ) (*taskChatCard, *TaskChatEffects, error) {
-	if err := order.TaskChatActionsAllowed(tx); err != nil {
+	if err := validateTaskChatStart(tx, order, input); err != nil {
 		return nil, nil, err
-	}
-	if len(input.Instructions) > models.TaskChatInstructionLimit {
-		return nil, nil, grpcerrors.InvalidArgument(nil, "The instructions are too long.")
 	}
 	canvas, manifestID, replay, err := prepareTaskChatStartRequest(tx, factoryModel, order, chat, input)
 	if err != nil {
@@ -185,43 +182,69 @@ func prepareTaskChatStart(
 	return &card, &started.effects, nil
 }
 
-func prepareTaskChatStartRequest(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, input taskChatStartInput) (*models.Canvas, string, *models.TaskChatRunRequest, error) {
-	if strings.TrimSpace(input.RequestID) == "" {
-		canvas, manifestID, err := resolveTaskChatStartInput(tx, factoryModel, input)
-		return canvas, manifestID, nil, err
+func validateTaskChatStart(tx *gorm.DB, order *models.FactoryWorkOrder, input taskChatStartInput) error {
+	if err := order.TaskChatActionsAllowed(tx); err != nil {
+		return err
 	}
+	if len(input.Instructions) > models.TaskChatInstructionLimit {
+		return grpcerrors.InvalidArgument(nil, "The instructions are too long.")
+	}
+	return nil
+}
+
+func (input taskChatStartInput) requestHash() (func(string) string, error) {
 	revisionText, err := models.TaskChatRevisionText(input.Revision)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
-	hash := func(ref string) string {
+	return func(ref string) string {
 		return models.TaskChatRunRequestHash(ref, input.Instructions, revisionText, input.Intent)
-	}
+	}, nil
+}
+
+func (input taskChatStartInput) selector() (string, string) {
 	ref, selector := strings.TrimSpace(input.Automation), "automation"
 	if input.ManifestID != "" {
 		ref, selector = input.ManifestID, "manifest"
 	} else if ref == "" && input.CanvasID != uuid.Nil {
 		ref, selector = input.CanvasID.String(), "canvas"
 	}
+	return ref, selector
+}
+
+func (input taskChatStartInput) matchesExactReplay(stored *models.TaskChatRunRequest, hash func(string) string) bool {
+	ref, selector := input.selector()
+	if stored.CanvasID == nil || stored.AutomationID != ref || stored.OriginMessageID == nil || *stored.OriginMessageID != input.OriginID {
+		return false
+	}
 	selectorHash := hash(selector + "\x00" + ref)
+	_, exactHash, _ := strings.Cut(stored.PayloadHash, ":")
+	legacyHash := selectorHash
+	if selector == "automation" {
+		legacyHash = hash(ref)
+	}
+	// A non-UUID reference unambiguously identified a manifest, even when
+	// the old writer only hashed the canvas.
+	_, uuidErr := uuid.Parse(ref)
+	return exactHash == selectorHash || stored.PayloadHash == legacyHash ||
+		(uuidErr != nil && stored.PayloadHash == hash("canvas\x00"+stored.CanvasID.String()))
+}
+
+func prepareTaskChatStartRequest(tx *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, input taskChatStartInput) (*models.Canvas, string, *models.TaskChatRunRequest, error) {
+	if strings.TrimSpace(input.RequestID) == "" {
+		canvas, manifestID, err := resolveTaskChatStartInput(tx, factoryModel, input)
+		return canvas, manifestID, nil, err
+	}
+	hash, err := input.requestHash()
+	if err != nil {
+		return nil, "", nil, err
+	}
 	stored, err := findTaskChatRequest(tx, chat.ID, input.RequestID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, "", nil, err
 	}
-	if err == nil && stored.CanvasID != nil && stored.AutomationID == ref &&
-		stored.OriginMessageID != nil && *stored.OriginMessageID == input.OriginID {
-		_, exactHash, _ := strings.Cut(stored.PayloadHash, ":")
-		legacyHash := selectorHash
-		if selector == "automation" {
-			legacyHash = hash(ref)
-		}
-		// A non-UUID reference unambiguously identified a manifest, even when
-		// the old writer only hashed the canvas.
-		_, uuidErr := uuid.Parse(ref)
-		canvasOnlyMatch := uuidErr != nil && stored.PayloadHash == hash("canvas\x00"+stored.CanvasID.String())
-		if exactHash == selectorHash || stored.PayloadHash == legacyHash || canvasOnlyMatch {
-			return nil, "", stored, nil
-		}
+	if err == nil && input.matchesExactReplay(stored, hash) {
+		return nil, "", stored, nil
 	}
 	canvas, manifestID, err := resolveTaskChatStartInput(tx, factoryModel, input)
 	if err != nil {
@@ -231,10 +254,11 @@ func prepareTaskChatStartRequest(tx *gorm.DB, factoryModel *models.Factory, orde
 	if err != nil {
 		return nil, "", nil, err
 	}
+	ref, selector := input.selector()
 	request, created, err := chat.BeginRunRequest(tx, models.TaskChatRunRequestInput{
 		RequestID: input.RequestID,
 		// Keep the selector hash for exact replays and the canvas hash for aliases.
-		PayloadHash:     hash("canvas\x00"+canvas.ID.String()) + ":" + selectorHash,
+		PayloadHash:     hash("canvas\x00"+canvas.ID.String()) + ":" + hash(selector+"\x00"+ref),
 		AutomationID:    ref,
 		CanvasID:        &canvas.ID,
 		Instructions:    input.Instructions,

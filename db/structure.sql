@@ -5528,10 +5528,10 @@ CREATE INDEX idx_sentry_webhook_receipts_received_at ON public.sentry_webhook_re
 
 
 --
--- Name: idx_task_chat_messages_action_run_v2; Type: INDEX; Schema: public; Owner: -
+-- Name: idx_task_chat_messages_action_run_v3; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX idx_task_chat_messages_action_run_v2 ON public.task_chat_messages USING btree ((
+CREATE INDEX idx_task_chat_messages_action_run_v3 ON public.task_chat_messages USING btree ((
 CASE
     WHEN ((data ->> 'run_id'::text) ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'::text) THEN ((data ->> 'run_id'::text))::uuid
     ELSE NULL::uuid
@@ -8369,7 +8369,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261218033317	f
+20261218042326	f
 \.
 
 

@@ -113,6 +113,24 @@ func StartTaskChatAutomationFromRunner(
 	order *models.FactoryWorkOrder,
 	input RunnerTaskChatStart,
 ) (map[string]any, *TaskChatEffects, error) {
+	start := taskChatStartInput{
+		Automation:   input.Automation,
+		ManifestID:   input.ManifestID,
+		CanvasID:     input.CanvasID,
+		Instructions: input.Instructions,
+		RequestID:    input.RequestID,
+		Intent:       input.Intent,
+		OriginID:     input.OriginID,
+		Revision:     input.Revision,
+		Actor:        input.Actor,
+		NamedByUser:  input.Intent != models.TaskChatActionIntentInferred,
+	}
+	if strings.TrimSpace(input.RequestID) != "" {
+		body, err := replayTaskChatStart(tx, order, start)
+		if err != nil || body != nil {
+			return body, nil, err
+		}
+	}
 	if err := order.LockTaskChatExecution(tx); err != nil {
 		return nil, nil, err
 	}
@@ -126,18 +144,7 @@ func StartTaskChatAutomationFromRunner(
 			return nil, nil, err
 		}
 	}
-	card, effects, err := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
-		Automation:   input.Automation,
-		ManifestID:   input.ManifestID,
-		CanvasID:     input.CanvasID,
-		Instructions: input.Instructions,
-		RequestID:    input.RequestID,
-		Intent:       input.Intent,
-		OriginID:     input.OriginID,
-		Revision:     input.Revision,
-		Actor:        input.Actor,
-		NamedByUser:  input.Intent != models.TaskChatActionIntentInferred,
-	})
+	card, effects, err := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, start)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -150,21 +157,8 @@ func StartTaskChatAutomationFromRunner(
 		if err != nil {
 			return nil, nil, err
 		}
-		var body map[string]any
-		if len(request.InitialResult) > 0 {
-			if err := json.Unmarshal(request.InitialResult, &body); err != nil {
-				return nil, nil, err
-			}
-		}
-		if body == nil {
-			var current taskChatCard
-			if err := json.Unmarshal(message.Data, &current); err != nil {
-				return nil, nil, err
-			}
-			body = taskChatActionBody(&current, message.ID.String())
-			body["result_source"] = "current_card"
-		}
-		return body, nil, nil
+		body, err := taskChatReplayBody(request, message)
+		return body, nil, err
 	}
 	body := taskChatActionBody(card, message.ID.String())
 	if strings.TrimSpace(input.RequestID) != "" {
@@ -178,6 +172,50 @@ func StartTaskChatAutomationFromRunner(
 		}
 	}
 	return body, effects, nil
+}
+
+// An exact replay only reads committed data. All other requests recheck under the execution locks.
+func replayTaskChatStart(tx *gorm.DB, order *models.FactoryWorkOrder, input taskChatStartInput) (map[string]any, error) {
+	var request models.TaskChatRunRequest
+	chatID := tx.Model(&models.TaskChat{}).Select("id").Where("work_order_id = ?", order.ID)
+	err := tx.Where("chat_id = (?) AND request_id = ? AND action_message_id IS NOT NULL", chatID, strings.TrimSpace(input.RequestID)).Take(&request).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := validateTaskChatStart(tx, order, input); err != nil {
+		return nil, err
+	}
+	hash, err := input.requestHash()
+	if err != nil || !input.matchesExactReplay(&request, hash) {
+		return nil, err
+	}
+	chat := models.TaskChat{ID: request.ChatID}
+	message, err := chat.FindMessage(tx, *request.ActionMessageID)
+	if err != nil {
+		return nil, err
+	}
+	return taskChatReplayBody(&request, message)
+}
+
+func taskChatReplayBody(request *models.TaskChatRunRequest, message *models.TaskChatMessage) (map[string]any, error) {
+	var body map[string]any
+	if len(request.InitialResult) > 0 {
+		if err := json.Unmarshal(request.InitialResult, &body); err != nil {
+			return nil, err
+		}
+	}
+	if body == nil {
+		var current taskChatCard
+		if err := json.Unmarshal(message.Data, &current); err != nil {
+			return nil, err
+		}
+		body = taskChatActionBody(&current, message.ID.String())
+		body["result_source"] = "current_card"
+	}
+	return body, nil
 }
 
 func taskChatActionBody(card *taskChatCard, messageID string) map[string]any {

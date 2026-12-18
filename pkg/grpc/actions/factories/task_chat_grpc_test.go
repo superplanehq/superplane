@@ -58,11 +58,27 @@ func TestTaskChatRetryUsesTheFailedRunCanvas(t *testing.T) {
 	support.EnableTaskChat(t, r)
 	db := database.DB(t.Context())
 	factory, order, _, planning := planningChatLine(t, r)
-	initial, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
+	start := RunnerTaskChatStart{
 		Automation: planning.ID.String(), RequestID: "initial", Intent: models.TaskChatActionIntentExplicit, Actor: r.User,
-	})
+	}
+	initial, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, start)
 	require.NoError(t, err)
 	failedRunID := uuid.MustParse(initial["run_id"].(string))
+	lockedRun := db.Begin()
+	require.NoError(t, lockedRun.Error)
+	defer lockedRun.Rollback()
+	require.NoError(t, lockedRun.Exec("SELECT id FROM workflow_runs WHERE id = ? FOR UPDATE", failedRunID).Error)
+	var replay map[string]any
+	var effects *TaskChatEffects
+	startErr := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		replay, effects, err = StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), tx, factory, order, start)
+		return err
+	})
+	require.NoError(t, lockedRun.Rollback().Error)
+	require.NoError(t, startErr)
+	assert.Equal(t, initial, replay)
+	assert.Nil(t, effects)
 	retry := &pb.SendTaskChatMessageRequest{
 		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), RetryRunId: failedRunID.String(), RetryAttemptId: uuid.NewString(),
 	}
