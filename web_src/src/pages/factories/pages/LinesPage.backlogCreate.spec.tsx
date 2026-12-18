@@ -94,12 +94,6 @@ function renderSubscriptionBoard(subscriptionProvider = "codex") {
   return { client, openCreateWorkOrder };
 }
 
-vi.mock("./planningSessionClient", () => ({
-  findPlanningSessionByWorkOrder: vi.fn(async () => null),
-  sendPlanningSessionMessage: vi.fn(),
-  answerPlanningSessionSurvey: vi.fn(),
-}));
-
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (featureId: string) => enabledExperimentalFeatures.has(featureId),

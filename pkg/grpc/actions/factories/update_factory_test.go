@@ -258,7 +258,7 @@ func Test__UpdateFactory(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, line.ID.String(), response.Factory.Planning.GetAutoStartLineId())
+		assert.Empty(t, response.Factory.Planning.GetAutoStartLineId())
 
 		cleared, err := UpdateFactory(context.Background(), r.Organization.ID.String(), &pb.UpdateFactoryRequest{
 			Id: factory.ID.String(),
@@ -276,7 +276,7 @@ func Test__UpdateFactory(t *testing.T) {
 		assert.Nil(t, reloaded.PlanningAutoStartLineID)
 	})
 
-	t.Run("rejects an auto-start line outside the workspace", func(t *testing.T) {
+	t.Run("ignores invalid and foreign legacy auto-start line IDs", func(t *testing.T) {
 		factory, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, support.RandomName("factory"), "", "")
 		require.NoError(t, err)
 		other, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, support.RandomName("other"), "", "")
@@ -284,7 +284,7 @@ func Test__UpdateFactory(t *testing.T) {
 		foreignLine, err := other.CreateLine(database.DB(t.Context()), "implement", nil)
 		require.NoError(t, err)
 
-		_, err = UpdateFactory(context.Background(), r.Organization.ID.String(), &pb.UpdateFactoryRequest{
+		updated, err := UpdateFactory(context.Background(), r.Organization.ID.String(), &pb.UpdateFactoryRequest{
 			Id: factory.ID.String(),
 			Planning: &pb.FactoryPlanning{
 				Enabled:         true,
@@ -292,10 +292,11 @@ func Test__UpdateFactory(t *testing.T) {
 				AutoStartLineId: "not-a-uuid",
 			},
 		})
-		require.Error(t, err)
-		assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+		require.NoError(t, err)
+		assert.True(t, updated.Factory.Planning.GetConfidence())
+		assert.Empty(t, updated.Factory.Planning.GetAutoStartLineId())
 
-		_, err = UpdateFactory(context.Background(), r.Organization.ID.String(), &pb.UpdateFactoryRequest{
+		updated, err = UpdateFactory(context.Background(), r.Organization.ID.String(), &pb.UpdateFactoryRequest{
 			Id: factory.ID.String(),
 			Planning: &pb.FactoryPlanning{
 				Enabled:         true,
@@ -303,7 +304,7 @@ func Test__UpdateFactory(t *testing.T) {
 				AutoStartLineId: foreignLine.ID.String(),
 			},
 		})
-		require.Error(t, err)
-		assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+		require.NoError(t, err)
+		assert.Empty(t, updated.Factory.Planning.GetAutoStartLineId())
 	})
 }
