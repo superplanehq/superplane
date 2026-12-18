@@ -85,7 +85,10 @@ func NormalizeLogUploadPolicy(policy *LogUploadPolicy) LogUploadPolicy {
 	return normalized
 }
 
-const CodexSubscriptionTokenEnvironment = "SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN"
+const (
+	CodexSubscriptionTokenEnvironment = "SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN"
+	CodexRefreshTokenURLEnvironment   = "CODEX_REFRESH_TOKEN_URL_OVERRIDE"
+)
 
 // TaskPayload is the encrypted task specification delivered through the v1
 // runner WebSocket.

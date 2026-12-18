@@ -18,7 +18,7 @@ const (
 	CodexSubscriptionTokenPurpose = "codex_subscription"
 	codexRefinementTokenPurpose   = "codex_refinement"
 	EnvCodexSubscriptionToken     = api.CodexSubscriptionTokenEnvironment
-	EnvCodexRefreshTokenURL       = "CODEX_REFRESH_TOKEN_URL_OVERRIDE"
+	EnvCodexRefreshTokenURL       = api.CodexRefreshTokenURLEnvironment
 	CodexSubscriptionRefreshPath  = "/api/v1/runner/codex-subscription/refresh"
 	CodexOAuthClientID            = "app_EMoamEEZ73f0CkXaXp7hrann"
 	CodexOAuthTokenURL            = "https://auth.openai.com/oauth/token"
