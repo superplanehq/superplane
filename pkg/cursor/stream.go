@@ -44,7 +44,7 @@ type Selection struct {
 }
 
 // Compare the complete canonical RequestedModel. This rejects duplicate IDs,
-// alternate credentials, unknown options and non-default parameter values.
+// alternate credentials, unknown options and unapproved parameter values.
 func (m Selection) wire() []byte {
 	b := field(1, []byte(m.ID))
 	if m.MaxMode {

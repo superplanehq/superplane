@@ -50,6 +50,7 @@ type WorkspaceUsageEvent struct {
 	Model                string
 	UsageKind            string
 	FundingSource        string
+	FundingMemberID      *uuid.UUID
 	InputTokens          int64
 	OutputTokens         int64
 	CacheReadTokens      int64
@@ -75,6 +76,7 @@ func (WorkspaceUsageEvent) TableName() string {
 // WorkspaceUsageEventInput is the call-site payload before factory scope is resolved.
 type WorkspaceUsageEventInput struct {
 	OrganizationID   uuid.UUID
+	FundingMemberID  *uuid.UUID
 	CanvasRunID      uuid.UUID
 	NodeExecutionID  uuid.UUID
 	NodeID           string
@@ -94,6 +96,7 @@ type WorkspaceUsageEventInput struct {
 // ComputeUsageEventInput is the call-site payload for one runner-fleet task.
 type ComputeUsageEventInput struct {
 	OrganizationID  uuid.UUID
+	FundingMemberID *uuid.UUID
 	CanvasRunID     uuid.UUID
 	NodeExecutionID uuid.UUID
 	NodeID          string
@@ -109,7 +112,9 @@ type ComputeUsageEventInput struct {
 // still persist. Org canvases are skipped. Each billed call gets its own
 // row, including retries of the same node execution.
 func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
-	in.Model = modelid.CatalogModelID(in.Model)
+	if in.Provider != UsageProviderCursor {
+		in.Model = modelid.CatalogModelID(in.Model)
+	}
 	if in.Provider == "" || in.Model == "" || in.NodeExecutionID == uuid.Nil || in.CanvasRunID == uuid.Nil {
 		return fmt.Errorf("workspace usage event requires provider, model, node execution, and canvas run")
 	}
@@ -157,6 +162,7 @@ func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
 		Model:                in.Model,
 		UsageKind:            UsageKindModel,
 		FundingSource:        fundingSource,
+		FundingMemberID:      in.FundingMemberID,
 		InputTokens:          in.InputTokens,
 		OutputTokens:         in.OutputTokens,
 		CacheReadTokens:      in.CacheReadTokens,
@@ -219,6 +225,7 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 		Model:                machineType,
 		UsageKind:            UsageKindCompute,
 		FundingSource:        UsageFundingSourceHosted,
+		FundingMemberID:      in.FundingMemberID,
 		DurationSeconds:      in.DurationSeconds,
 		MachineType:          machineType,
 		FleetID:              fleetID,
@@ -568,7 +575,9 @@ type usageByMachineTypeRow struct {
 }
 
 func formatUsageModelName(provider, model string) string {
-	model = modelid.CatalogModelID(model)
+	if provider != UsageProviderCursor {
+		model = modelid.CatalogModelID(model)
+	}
 	if model == "" {
 		return ""
 	}

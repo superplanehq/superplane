@@ -37,12 +37,15 @@ var (
 )
 
 type FactoryLineStep struct {
-	Type       string    `json:"type"`
-	AppID      uuid.UUID `json:"app_id"`
-	Entrypoint string    `json:"entrypoint"`
-	StageKey   string    `json:"stage_key,omitempty"`
-	StageName  string    `json:"stage_name,omitempty"`
-	StageKind  string    `json:"stage_kind,omitempty"`
+	// The dispatch snapshots each Cursor runner, including queued steps with no execution.
+	CursorChoices         map[string]CursorChoice `json:"cursor_choices,omitempty"`
+	CursorVariantOverride string                  `json:"cursor_variant_override,omitempty"`
+	Type                  string                  `json:"type"`
+	AppID                 uuid.UUID               `json:"app_id"`
+	Entrypoint            string                  `json:"entrypoint"`
+	StageKey              string                  `json:"stage_key,omitempty"`
+	StageName             string                  `json:"stage_name,omitempty"`
+	StageKind             string                  `json:"stage_kind,omitempty"`
 	// Empty mode in historical snapshots means automatic admission.
 	StartMode   string `json:"start_mode,omitempty"`
 	ManualStart bool   `json:"manual_start,omitempty"`
