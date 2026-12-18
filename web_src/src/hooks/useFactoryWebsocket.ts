@@ -439,6 +439,7 @@ export function invalidateFactoryWorkOrderQueries(
   void queryClient.invalidateQueries({
     queryKey: factoryQueryKeys.planningSession(organizationId, factoryId, orderId),
   });
+  void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.taskChat(organizationId, factoryId, orderId) });
 }
 
 export function useFactoryWebsocket(organizationId: string, factoryId: string, enabled = true): void {
@@ -533,6 +534,8 @@ function refreshWorkspaceEvent(
       void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId) });
       void invalidateWorkspaceModelQueries(queryClient, organizationId, factoryId);
       return true;
+    // A task chat turn started or ended: only the list carries that state.
+    case "task_chat_wait":
     case "runner_capacity":
       invalidateOrdersList(queryClient, organizationId, factoryId);
       void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.planningSessions(organizationId, factoryId) });
