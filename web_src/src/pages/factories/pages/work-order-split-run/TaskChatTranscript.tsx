@@ -8,7 +8,7 @@ import { MarkdownContent } from "@/pages/app/Markdown";
 
 import type { OrgUserDisplayLookup } from "@/lib/orgUserDisplay";
 
-import { AnimatedThinkingState } from "./AnimatedThinkingState";
+import { AgentLiveActivity } from "./IntentAnalysisLiveWork";
 import { TaskChatAuthorAvatar, TaskChatAuthorProvider } from "./TaskChatAuthor";
 import { QuestionCard, TaskChatPendingBadge } from "./TaskChatQuestionCard";
 import { TaskChatRunEvent } from "./TaskChatRunCard";
@@ -34,6 +34,8 @@ type TaskChatTranscriptProps = {
   runHref?: (runId: string, canvasId: string) => string | null;
   /** Finds a person's name and avatar for the messages they wrote. */
   resolveUser?: OrgUserDisplayLookup;
+  /** Streams the assistant activity while it works. */
+  organizationId?: string;
 };
 
 export function TaskChatTranscript({
@@ -47,6 +49,7 @@ export function TaskChatTranscript({
   onStopAssistant,
   runHref,
   resolveUser,
+  organizationId,
 }: TaskChatTranscriptProps) {
   const messages = chat?.messages ?? [];
   const items = groupTaskChatMessages(messages);
@@ -93,6 +96,7 @@ export function TaskChatTranscript({
           canUpdate={canUpdate}
           busy={busy}
           onStopAssistant={onStopAssistant}
+          organizationId={organizationId}
         />
         {chat?.readOnly ? (
           <p className="text-xs text-muted-foreground">This task is archived. You can read the chat.</p>
@@ -108,12 +112,14 @@ function TaskChatRunning({
   canUpdate,
   busy,
   onStopAssistant,
+  organizationId,
 }: {
   chat: FactoriesTaskChat | null;
   pending: TaskChatPendingKind;
   canUpdate: boolean;
   busy: boolean;
   onStopAssistant?: () => void;
+  organizationId?: string;
 }) {
   if (chat?.state !== "running") return null;
   // The session stays open after a reply. A pending wait means the assistant
@@ -142,13 +148,17 @@ function TaskChatRunning({
     );
   }
   return (
-    <div className="flex items-center gap-2" role="status" data-testid="task-chat-working">
-      <p className="text-sm">
-        <span className="sr-only">The assistant is working.</span>
-        <AnimatedThinkingState text="The assistant is working" />
-      </p>
+    <div className="space-y-2" data-testid="task-chat-working">
+      <AgentLiveActivity
+        active
+        organizationId={organizationId}
+        canvasId={chat.assistantCanvasId || undefined}
+        executionId={chat.assistantExecutionId || undefined}
+        startingLabel="The assistant is working…"
+        testId="task-chat-live-activity"
+      />
       {onStopAssistant ? (
-        <Button type="button" size="sm" variant="outline" disabled={!canUpdate || busy} onClick={onStopAssistant}>
+        <Button type="button" size="sm" variant="ghost" disabled={!canUpdate || busy} onClick={onStopAssistant}>
           Stop the assistant
         </Button>
       ) : null}

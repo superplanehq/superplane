@@ -4316,6 +4316,10 @@ message TaskChat {
   repeated TaskChatMessage open_questions = 7;
   bool actions_enabled = 8;
   bool read_only = 9;
+  // The canvas and node execution of the assistant run that works now. The UI
+  // streams the assistant activity from them. Empty when the assistant is idle.
+  string assistant_canvas_id = 10;
+  string assistant_execution_id = 11;
 }
 
 message GetTaskChatRequest {

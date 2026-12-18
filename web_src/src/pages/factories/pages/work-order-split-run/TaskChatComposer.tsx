@@ -55,12 +55,13 @@ export function TaskChatComposer({
   const send = () => {
     if (!canSend) return;
     dictation.stop();
+    const fileIds = attachments.pending.map((file) => file.id);
     onSend(
-      { text: text.trim(), fileIds: attachments.pending.map((file) => file.id) },
+      { text: text.trim(), fileIds },
       {
         onSuccess: () => {
           setText("");
-          attachments.clear();
+          attachments.clear(fileIds);
         },
       },
     );
@@ -151,7 +152,8 @@ function useTaskChatAttachments({
   const upload = useWorkOrderFileUpload({ organizationId, factoryId, orderId: workOrderId });
 
   const attach = async (files: FileList | File[]) => {
-    if (disabled) return;
+    // One upload at a time: the upload hook tracks a single in-flight call.
+    if (disabled || upload.isUploading) return;
     const visualCount = pendingRef.current.filter((file) => file.isImage || file.isVideo || file.isAudio).length;
     const selected = selectCreateWorkOrderRequestUploads(files, visualCount);
     if (selected.rejectedCount > 0) showErrorToast(ATTACHMENT_LIMIT_MESSAGE);
@@ -170,7 +172,8 @@ function useTaskChatAttachments({
       revokeWorkOrderFilePreviewUrl(id);
       setPending((current) => current.filter((file) => file.id !== id));
     },
-    clear: () => setPending([]),
+    /** Removes the sent files. A file that arrived after the send stays. */
+    clear: (sentIds: string[]) => setPending((current) => current.filter((file) => !sentIds.includes(file.id))),
     handlePaste: (event: ClipboardEvent<HTMLTextAreaElement>) => {
       const images = Array.from(event.clipboardData?.files ?? []).filter(isSupportedImageFile);
       if (images.length === 0) return;

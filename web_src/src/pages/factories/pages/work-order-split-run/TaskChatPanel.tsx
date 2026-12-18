@@ -69,6 +69,7 @@ export function TaskChatPanel({
           <p className="px-3 py-6 text-sm text-muted-foreground">Loading the chat.</p>
         ) : (
           <TaskChatTranscript
+            organizationId={organizationId}
             resolveUser={resolveUser}
             chat={chat.chat}
             canUpdate={canUpdate && !readOnly}

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -43,7 +43,7 @@ describe("TaskChatTranscript", () => {
       />,
     );
 
-    expect(screen.getByText("The assistant is working.")).toBeTruthy();
+    expect(screen.getByRole("status")).toHaveAccessibleName("The assistant is working…");
     expect(screen.getByText("This action is running.")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop the assistant" }));
     expect(handlers.onStopAssistant).toHaveBeenCalled();
@@ -461,7 +461,7 @@ describe("TaskChatTranscript", () => {
     const log = screen.getByTestId("task-chat-transcript");
     const working = screen.getByTestId("task-chat-working");
     expect(log.lastElementChild).toBe(working);
-    expect(screen.getByRole("status")).toHaveTextContent("The assistant is working.");
+    expect(within(working).getByRole("status")).toHaveAccessibleName("The assistant is working…");
   });
 
   it("renders assistant markdown and keeps user text as typed", () => {

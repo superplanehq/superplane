@@ -855,6 +855,14 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 	if chat.CanvasRunID != nil {
 		body.CanvasRunId = chat.CanvasRunID.String()
 	}
+	executionID, err := taskChatAssistantExecution(db, chat)
+	if err != nil {
+		return nil, err
+	}
+	if executionID != uuid.Nil {
+		body.AssistantCanvasId = chat.CanvasID.String()
+		body.AssistantExecutionId = executionID.String()
+	}
 	// Run events are part of the task chat feature. Without it, the Backlog
 	// chat shows the conversation only.
 	showRuns := models.TaskChatFeatureEnabled(db, order.OrganizationID)
@@ -874,6 +882,28 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 	}
 	_ = factoryModel
 	return body, nil
+}
+
+// taskChatAssistantExecution finds the latest node execution of the
+// assistant run that has a runner task. The run starts one agent at a time,
+// so it is the one that works now. It returns uuid.Nil when the assistant does
+// not run. The chat polls this, so it reads one id and not the run.
+func taskChatAssistantExecution(db *gorm.DB, chat *models.TaskChat) (uuid.UUID, error) {
+	if chat.State != models.TaskChatStateRunning || chat.CanvasID == nil || chat.CanvasRunID == nil {
+		return uuid.Nil, nil
+	}
+	var ids []uuid.UUID
+	err := db.Table("workflow_node_executions AS execution").
+		Select("execution.id").
+		Joins("JOIN workflow_node_execution_kvs AS kv ON kv.execution_id = execution.id AND kv.key = ?", "task_id").
+		Where("execution.workflow_id = ? AND execution.run_id = ?", *chat.CanvasID, *chat.CanvasRunID).
+		Order("execution.created_at DESC").
+		Limit(1).
+		Pluck("execution.id", &ids).Error
+	if err != nil || len(ids) == 0 {
+		return uuid.Nil, err
+	}
+	return ids[0], nil
 }
 
 func taskChatMessageProto(message models.TaskChatMessage, attachments []*pb.TaskChatAttachment) *pb.TaskChatMessage {
