@@ -123,6 +123,24 @@ func TestFactory_AttachAnalysisSessionKeepsEarlierRefinementRunsInTaskHistory(t 
 		ids[i] = runs[i].ID
 	}
 	assert.ElementsMatch(t, []uuid.UUID{first.ID, second.ID}, ids)
+
+	child, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(child).UpdateColumn("parent_run_id", first.ID).Error)
+	grandchild, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(grandchild).UpdateColumn("parent_run_id", child.ID).Error)
+
+	for _, run := range []*CanvasRun{first, child, grandchild, second} {
+		restricted, err := IsAnalysisSessionRun(db, org.ID, run.ID)
+		require.NoError(t, err)
+		assert.True(t, restricted, "planning restrictions for run %s", run.ID)
+	}
+	unrelated, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	restricted, err := IsAnalysisSessionRun(db, org.ID, unrelated.ID)
+	require.NoError(t, err)
+	assert.False(t, restricted)
 }
 
 func TestFactoryPlanningSession_NeedsAnalysisRestart(t *testing.T) {

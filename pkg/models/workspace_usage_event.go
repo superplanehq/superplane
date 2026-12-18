@@ -50,7 +50,6 @@ type WorkspaceUsageEvent struct {
 	Model                string
 	UsageKind            string
 	FundingSource        string
-	FundingMemberID      *uuid.UUID
 	InputTokens          int64
 	OutputTokens         int64
 	CacheReadTokens      int64
@@ -76,7 +75,6 @@ func (WorkspaceUsageEvent) TableName() string {
 // WorkspaceUsageEventInput is the call-site payload before factory scope is resolved.
 type WorkspaceUsageEventInput struct {
 	OrganizationID   uuid.UUID
-	FundingMemberID  *uuid.UUID
 	CanvasRunID      uuid.UUID
 	NodeExecutionID  uuid.UUID
 	NodeID           string
@@ -96,10 +94,10 @@ type WorkspaceUsageEventInput struct {
 // ComputeUsageEventInput is the call-site payload for one runner-fleet task.
 type ComputeUsageEventInput struct {
 	OrganizationID  uuid.UUID
-	FundingMemberID *uuid.UUID
 	CanvasRunID     uuid.UUID
 	NodeExecutionID uuid.UUID
 	NodeID          string
+	Provider        string
 	MachineType     string
 	FleetID         string
 	DurationSeconds int64
@@ -162,7 +160,6 @@ func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
 		Model:                in.Model,
 		UsageKind:            UsageKindModel,
 		FundingSource:        fundingSource,
-		FundingMemberID:      in.FundingMemberID,
 		InputTokens:          in.InputTokens,
 		OutputTokens:         in.OutputTokens,
 		CacheReadTokens:      in.CacheReadTokens,
@@ -204,6 +201,10 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 	}
 
 	fleetID := strings.TrimSpace(in.FleetID)
+	provider := in.Provider
+	if provider == "" {
+		provider = UsageProviderRunner
+	}
 	price, err := billing.PriceCompute(billing.ComputeUsage{MachineType: machineType, FleetID: fleetID, DurationSeconds: in.DurationSeconds})
 	if err != nil {
 		return err
@@ -221,11 +222,10 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 		CanvasRunID:          in.CanvasRunID,
 		NodeExecutionID:      in.NodeExecutionID,
 		NodeID:               in.NodeID,
-		Provider:             UsageProviderRunner,
+		Provider:             provider,
 		Model:                machineType,
 		UsageKind:            UsageKindCompute,
 		FundingSource:        UsageFundingSourceHosted,
-		FundingMemberID:      in.FundingMemberID,
 		DurationSeconds:      in.DurationSeconds,
 		MachineType:          machineType,
 		FleetID:              fleetID,

@@ -1246,8 +1246,7 @@ CREATE TABLE public.factory_work_order_executions (
     cost_cents bigint DEFAULT 0 NOT NULL,
     line_dispatch_id uuid NOT NULL,
     duration_seconds bigint DEFAULT 0 NOT NULL,
-    failure_reason text,
-    requested_cursor_choices jsonb
+    failure_reason text
 );
 
 
@@ -1301,8 +1300,7 @@ CREATE TABLE public.factory_work_order_queue_items (
 CREATE TABLE public.factory_work_order_refinement_runs (
     run_id uuid NOT NULL,
     work_order_id uuid NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    planning_session boolean DEFAULT false NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -2873,7 +2871,6 @@ CREATE TABLE public.workspace_usage_events (
     duration_seconds bigint DEFAULT 0 NOT NULL,
     machine_type text DEFAULT ''::text NOT NULL,
     fleet_id text DEFAULT ''::text NOT NULL,
-    funding_member_id uuid,
     CONSTRAINT workspace_usage_events_compute_shape CHECK (((usage_kind <> 'compute'::text) OR ((machine_type <> ''::text) AND (duration_seconds >= 0)))),
     CONSTRAINT workspace_usage_events_usage_kind_known CHECK ((usage_kind = ANY (ARRAY['model'::text, 'compute'::text])))
 );
@@ -8035,7 +8032,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261218084645	f
+20261218053711	f
 \.
 
 

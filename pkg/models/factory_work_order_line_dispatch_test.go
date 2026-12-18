@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -64,6 +65,25 @@ func Test__FactoryLine__Dispatch__SnapshotsLineAndStartsStepZero(t *testing.T) {
 	assert.Equal(t, 0, execution.StepIndex)
 	assert.Equal(t, firstApp.Name, execution.StepName)
 	assert.Equal(t, models.FactoryWorkOrderExecutionStatusPending, execution.Status)
+
+	require.NotNil(t, execution.RunID)
+	run, err := models.FindUnscopedCanvasRun(db, *execution.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, run.FactoryContext)
+	snapshot := run.FactoryContext.Data()
+	snapshot.CursorChoices = map[string]models.CursorChoice{"agent": {Model: "grok-build", Variant: "fast"}}
+	require.NoError(t, db.Model(run).UpdateColumn("factory_context", datatypes.NewJSONType(snapshot)).Error)
+	history, err := models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Len(t, history[dispatch.ID], 1)
+	assert.Equal(t, snapshot.CursorChoices, history[dispatch.ID][0].CursorChoices)
+
+	_, err = run.DeleteChain(db)
+	require.NoError(t, err)
+	history, err = models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Len(t, history[dispatch.ID], 1)
+	assert.Empty(t, history[dispatch.ID][0].CursorChoices)
 }
 
 func Test__FactoryLine__Dispatch__StartsCustomStageBeforeLineStep(t *testing.T) {
