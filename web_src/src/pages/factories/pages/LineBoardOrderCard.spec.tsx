@@ -209,18 +209,11 @@ describe("LineBoardOrderCard", () => {
     expect(screen.queryByTestId("work-order-card-analyzing-wo-1")).not.toBeInTheDocument();
   });
 
-  it("shows an agent question from the planning session summary", () => {
+  it("shows an agent question from the task chat", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     renderCard({
       ...draft,
-      planningSession: {
-        id: "ps-1",
-        state: "running",
-        waitState: "pending",
-        executionId: "exec-1",
-        runnerState: "running",
-        survey: { id: "survey-1", questions: [{ prompt: "Which API?", options: ["REST"] }] },
-      },
+      taskChatOpenQuestion: true,
     });
 
     expect(screen.getByTestId("work-order-card-agent-question-wo-1")).toBeInTheDocument();

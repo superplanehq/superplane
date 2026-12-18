@@ -148,7 +148,7 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 	}
 	assert.Equal(t, "Checkout", uploaded.Title)
 
-	postFile := func(body []byte, key string) *httptest.ResponseRecorder {
+	postFile := func(body []byte, key, base string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts", bytes.NewReader(body))
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set("Content-Type", "image/png")
@@ -157,19 +157,24 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 		if key != "" {
 			request.Header.Set("X-SuperPlane-Artifact-Key", key)
 		}
+		if base != "" {
+			request.Header.Set("X-SuperPlane-Artifact-Base-Version", base)
+		}
 		response := httptest.NewRecorder()
 		server.Router.ServeHTTP(response, request)
 		return response
 	}
 
-	keyed := postFile(png, "checkout")
+	keyed := postFile(png, "checkout", "")
 	require.Equal(t, http.StatusCreated, keyed.Code, keyed.Body.String())
 	var first runnerArtifactResponse
 	require.NoError(t, json.Unmarshal(keyed.Body.Bytes(), &first))
 
 	replacedBody := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{1}, 16)...)
-	replaced := postFile(replacedBody, "checkout")
+	replaced := postFile(replacedBody, "checkout", "")
 	require.Equal(t, http.StatusOK, replaced.Code, replaced.Body.String())
+	conflict := postFile(replacedBody, "checkout", "1")
+	assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
 	var second runnerArtifactResponse
 	require.NoError(t, json.Unmarshal(replaced.Body.Bytes(), &second))
 	assert.Equal(t, first.ArtifactID, second.ArtifactID)
@@ -190,7 +195,7 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 	server.Router.ServeHTTP(linkResponse, linkRequest)
 	require.Equal(t, http.StatusCreated, linkResponse.Code, linkResponse.Body.String())
 
-	conflict := postFile(png, "staging")
+	conflict = postFile(png, "staging", "1")
 	assert.Equal(t, http.StatusBadRequest, conflict.Code)
 	artifacts, err = order.ListArtifacts(database.Conn())
 	require.NoError(t, err)
@@ -258,19 +263,22 @@ func TestRunnerArtifactReplacementRespectsQuota(t *testing.T) {
 	}, time.Minute)
 	require.NoError(t, err)
 
-	postFile := func(body []byte) *httptest.ResponseRecorder {
+	postFile := func(body []byte, base string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts", bytes.NewReader(body))
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set("Content-Type", "image/png")
 		request.Header.Set("Content-Disposition", `attachment; filename="checkout.png"`)
 		request.Header.Set("X-SuperPlane-Artifact-Key", "checkout")
+		if base != "" {
+			request.Header.Set("X-SuperPlane-Artifact-Base-Version", base)
+		}
 		response := httptest.NewRecorder()
 		server.Router.ServeHTTP(response, request)
 		return response
 	}
 
 	originalBody := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
-	created := postFile(originalBody)
+	created := postFile(originalBody, "")
 	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
 	var uploaded runnerArtifactResponse
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &uploaded))
@@ -300,7 +308,7 @@ func TestRunnerArtifactReplacementRespectsQuota(t *testing.T) {
 
 	tooLarge := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{2}, 72)...)
 	require.Len(t, tooLarge, 80)
-	rejected := postFile(tooLarge)
+	rejected := postFile(tooLarge, "1")
 	assert.Equal(t, http.StatusRequestEntityTooLarge, rejected.Code, rejected.Body.String())
 	assert.Contains(t, rejected.Body.String(), "organization storage limit")
 
@@ -316,7 +324,7 @@ func TestRunnerArtifactReplacementRespectsQuota(t *testing.T) {
 	assert.Equal(t, int64(models.MaxFilesPerWorkOrder), openCount)
 
 	require.NoError(t, database.Conn().Model(filler).Update("size_bytes", models.MaxOrganizationFileBytes-98).Error)
-	replaced := postFile(tooLarge)
+	replaced := postFile(tooLarge, "1")
 	require.Equal(t, http.StatusOK, replaced.Code, replaced.Body.String())
 	var second runnerArtifactResponse
 	require.NoError(t, json.Unmarshal(replaced.Body.Bytes(), &second))
@@ -581,8 +589,12 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	}, environment, 60))
 	require.NotEmpty(t, token)
 
-	postLink := func(url string) *httptest.ResponseRecorder {
-		payload, err := json.Marshal(map[string]string{"url": url, "title": "Staging", "key": "staging"})
+	postLink := func(url string, base *int64) *httptest.ResponseRecorder {
+		payloadMap := map[string]any{"url": url, "title": "Staging", "key": "staging"}
+		if base != nil {
+			payloadMap["base_version"] = *base
+		}
+		payload, err := json.Marshal(payloadMap)
 		require.NoError(t, err)
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts/links", bytes.NewReader(payload))
 		request.Header.Set("Authorization", "Bearer "+token)
@@ -592,9 +604,10 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 		return response
 	}
 
-	created := postLink("https://staging.example.com/pr-42")
+	created := postLink("https://staging.example.com/pr-42", nil)
 	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
-	updated := postLink("https://staging.example.com/pr-42-b")
+	linkVersion := int64(1)
+	updated := postLink("https://staging.example.com/pr-42-b", &linkVersion)
 	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
 
 	artifacts, err := order.ListArtifacts(db)
@@ -618,15 +631,20 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	}
 	assert.Equal(t, 1, added)
 
-	rejected := postLink("javascript:alert(1)")
+	rejectedVersion := int64(2)
+	rejected := postLink("javascript:alert(1)", &rejectedVersion)
 	assert.Equal(t, http.StatusBadRequest, rejected.Code)
 
-	postMarkdown := func(body string, key string) *httptest.ResponseRecorder {
-		payload, err := json.Marshal(map[string]string{
+	postMarkdown := func(body string, key string, base *int64) *httptest.ResponseRecorder {
+		payloadMap := map[string]any{
 			"body":  body,
 			"title": "Preview login",
 			"key":   key,
-		})
+		}
+		if base != nil {
+			payloadMap["base_version"] = *base
+		}
+		payload, err := json.Marshal(payloadMap)
 		require.NoError(t, err)
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts/markdown", bytes.NewReader(payload))
 		request.Header.Set("Authorization", "Bearer "+token)
@@ -637,9 +655,10 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	}
 
 	login := "Email: demo@operately.dev\n\nPassword: preview-demo-1\n"
-	createdNote := postMarkdown(login, "preview-login")
+	createdNote := postMarkdown(login, "preview-login", nil)
 	require.Equal(t, http.StatusCreated, createdNote.Code, createdNote.Body.String())
-	updatedNote := postMarkdown("Email: demo@operately.dev\n\nPassword: preview-demo-2\n", "preview-login")
+	noteVersion := int64(1)
+	updatedNote := postMarkdown("Email: demo@operately.dev\n\nPassword: preview-demo-2\n", "preview-login", &noteVersion)
 	require.Equal(t, http.StatusOK, updatedNote.Code, updatedNote.Body.String())
 
 	artifacts, err = order.ListArtifacts(db)
@@ -665,9 +684,9 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	require.NoError(t, json.Unmarshal(link.Data, &data))
 	assert.Equal(t, "https://staging.example.com/pr-42-b", data["url"])
 
-	emptyNote := postMarkdown("  ", "preview-login")
+	emptyNote := postMarkdown("  ", "preview-login", nil)
 	assert.Equal(t, http.StatusBadRequest, emptyNote.Code)
-	conflictNote := postMarkdown(login, "staging")
+	conflictNote := postMarkdown(login, "staging", &rejectedVersion)
 	assert.Equal(t, http.StatusBadRequest, conflictNote.Code)
 
 	webhookEvent := support.EmitCanvasEventForNodeWithData(t, canvas.ID, nodeID, "default", nil, map[string]any{
@@ -875,4 +894,146 @@ func TestServePublicArtifactAnswersHeadWithoutReadingObject(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	assert.Equal(t, "42", response.Header().Get("Content-Length"))
 	assert.Empty(t, response.Body.String())
+}
+
+func TestGuardArtifactBaseVersionRequiresAVersionForStandalonePoster(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factoryModel.CreateWorkOrder(db, "Poster", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "rev", PayloadHash: "hash", Revision: []byte(`{"pull_request":"https://github.com/acme/app/pull/4","branch":"fix"}`),
+	})
+	require.NoError(t, err)
+	runID := uuid.New()
+	require.NoError(t, db.Model(request).Update("run_id", runID).Error)
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: "clip", Data: map[string]any{"body": "video"},
+	})
+	require.NoError(t, err)
+	_, err = order.CreateArtifact(db, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeMarkdown, Key: "clip:poster", Data: map[string]any{"body": "poster"},
+	})
+	require.NoError(t, err)
+
+	_, _, err = guardArtifactBaseVersion(db, order, "clip", nil, runID)
+	assert.ErrorIs(t, err, models.ErrArtifactBaseVersionNeeded)
+	_, _, err = guardArtifactBaseVersion(db, order, "clip:poster", nil, runID)
+	assert.ErrorIs(t, err, models.ErrArtifactBaseVersionNeeded)
+}
+
+func TestRunnerArtifactHTTPReplacesVideoAndPosterTogether(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	t.Setenv("BASE_URL", "http://files.test")
+	t.Setenv("JWT_SECRET", "test")
+	store, err := filesystem.New(t.TempDir())
+	require.NoError(t, err)
+	blob.SetCurrent(store)
+	t.Cleanup(func() { blob.SetCurrent(nil) })
+
+	signer := jwt.NewSigner("test")
+	server := newRunnerArtifactTestServer(t, r, signer)
+	db := database.DB(t.Context())
+	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factoryModel.CreateWorkOrder(db, "Poster", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	line, err := factoryModel.CreateLine(db, support.RandomName("line"), nil)
+	require.NoError(t, err)
+	dispatch := support.CreateFactoryLineDispatch(t, r.Organization.ID, factoryModel.ID, order.ID, line.ID, line.Name, nil)
+	const nodeID = "agent"
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: nodeID, Name: "Agent", Type: models.NodeTypeComponent,
+	}}, nil)
+	require.NoError(t, db.Model(canvas).Update("factory_id", factoryModel.ID).Error)
+	rootEvent := support.EmitCanvasEventForNode(t, canvas.ID, nodeID, "default", nil)
+	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, rootEvent)
+	require.NoError(t, err)
+	nodeExecution := createExecutionForCanvasRun(t, run, rootEvent.ID, nodeID)
+	now := time.Now()
+	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factoryModel.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineDispatchID: dispatch.ID, StepIndex: 0, StepName: "Agent", RunID: &run.ID,
+		Status: models.FactoryWorkOrderExecutionStatusRunning, CreatedAt: now, UpdatedAt: now,
+	}).Error)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	request, _, err := chat.BeginRunRequest(db, models.TaskChatRunRequestInput{
+		RequestID: "rev", PayloadHash: "hash", Revision: []byte(`{"pull_request":"https://github.com/acme/app/pull/4"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(request).Update("run_id", run.ID).Error)
+
+	token, err := runneraction.MintArtifactUploadToken(signer, runneraction.ArtifactUploadScope{
+		OrganizationID: r.Organization.ID, FactoryID: factoryModel.ID, WorkOrderID: order.ID,
+		CanvasID: canvas.ID, CanvasRunID: run.ID, NodeExecutionID: nodeExecution.ID, NodeID: nodeID,
+	}, time.Minute)
+	require.NoError(t, err)
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
+	webm := append([]byte{0x1a, 0x45, 0xdf, 0xa3}, bytes.Repeat([]byte{0}, 16)...)
+	post := func(key, filename, contentType string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/artifacts", bytes.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", contentType)
+		request.Header.Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+		request.Header.Set("X-SuperPlane-Artifact-Key", key)
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		response := httptest.NewRecorder()
+		server.Router.ServeHTTP(response, request)
+		return response
+	}
+
+	stage := func() string {
+		response := post("", "poster.png", "image/png", png, map[string]string{"X-SuperPlane-Artifact-Stage-Poster": "true"})
+		require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+		var staged runnerArtifactResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &staged))
+		require.NotEmpty(t, staged.FileID)
+		assert.Empty(t, staged.ArtifactID)
+		return staged.FileID
+	}
+	video := func(poster, base string) *httptest.ResponseRecorder {
+		return post("clip", "clip.webm", "video/webm", webm, map[string]string{
+			"X-SuperPlane-Artifact-Poster-ID": poster, "X-SuperPlane-Artifact-Base-Version": base,
+		})
+	}
+	firstPoster := stage()
+	first := video(firstPoster, "")
+	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
+	standalone := post("clip:poster", "poster.png", "image/png", png, map[string]string{"X-SuperPlane-Artifact-Poster-For": "clip"})
+	assert.Equal(t, http.StatusConflict, standalone.Code, standalone.Body.String())
+	secondPoster := stage()
+	stale := video(secondPoster, "0")
+	require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
+	assertFileState := func(id, state string) {
+		file, err := models.FindFile(db, uuid.MustParse(id))
+		require.NoError(t, err)
+		assert.Equal(t, state, file.State)
+	}
+	assertFileState(firstPoster, models.FileStateReady)
+	assertFileState(secondPoster, models.FileStatePending)
+	updated := video(secondPoster, "1")
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	var result runnerArtifactResponse
+	require.NoError(t, json.Unmarshal(updated.Body.Bytes(), &result))
+	require.NotNil(t, result.Poster)
+	assert.Equal(t, secondPoster, result.Poster.FileID)
+	assertFileState(secondPoster, models.FileStateReady)
+
+	independent := post("clip:poster", "independent.png", "image/png", png, map[string]string{"X-SuperPlane-Artifact-Base-Version": "2"})
+	require.Equal(t, http.StatusOK, independent.Code, independent.Body.String())
+	var independentPoster runnerArtifactResponse
+	require.NoError(t, json.Unmarshal(independent.Body.Bytes(), &independentPoster))
+	thirdPoster := stage()
+	collision := video(thirdPoster, "2")
+	require.Equal(t, http.StatusConflict, collision.Code, collision.Body.String())
+	assertFileState(independentPoster.FileID, models.FileStateReady)
+	assertFileState(thirdPoster, models.FileStatePending)
 }
