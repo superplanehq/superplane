@@ -1,9 +1,11 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
+import { client } from "@/api-client/client.gen";
+import { cursorConnectionKey } from "@/hooks/useCursorConnection";
 import { TooltipProvider } from "@/ui/tooltip";
 import { FACTORIES_ORGANIZATION_ID } from "../__fixtures__/factoryPageResponses";
 import { PublicFactoriesSidebar } from "./FactoriesSidebar";
@@ -14,11 +16,18 @@ type Query<T> = { isSuccess: boolean; isError: boolean; isPending: boolean; data
 
 const state = vi.hoisted(() => ({
   claudeEnabled: true,
+  cursorEnabled: false,
+  supportSession: false,
   claude: undefined as unknown,
   codex: undefined as unknown,
   codexUsage: undefined as unknown,
 }));
 
+vi.mock("@/contexts/usePermissions", () => ({ usePermissions: () => ({ currentUserId: "member-1" }) }));
+vi.mock("@/hooks/useSupportSession", () => ({ useIsSupportSession: () => state.supportSession }));
+vi.mock("@/hooks/useCursorSubscriptionAccess", () => ({
+  useCursorSubscriptionAccess: () => ({ enabled: state.cursorEnabled }),
+}));
 vi.mock("@/hooks/useClaudeSubscriptionAccess", () => ({
   useClaudeSubscriptionAccess: () => ({ enabled: state.claudeEnabled }),
 }));
@@ -48,22 +57,31 @@ function codexConnection(id: string, label: string, limits: unknown[], status = 
   return { id, accountLabel: label, status, limits };
 }
 
-function renderUsage() {
-  return render(
-    <MemoryRouter>
-      <SidebarSubscriptionUsage organizationId={FACTORIES_ORGANIZATION_ID} factoryId="factory-1" factoryKey="RF" />
-    </MemoryRouter>,
+const originalConfig = client.getConfig();
+
+function renderUsage(queryClient = new QueryClient()) {
+  const sidebar = () => (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <SidebarSubscriptionUsage organizationId={FACTORIES_ORGANIZATION_ID} factoryId="factory-1" factoryKey="RF" />
+      </MemoryRouter>
+    </QueryClientProvider>
   );
+  const view = render(sidebar());
+  return () => view.rerender(sidebar());
 }
 
 beforeEach(() => {
   state.claudeEnabled = true;
+  state.cursorEnabled = false;
+  state.supportSession = false;
   state.claude = loaded(undefined);
   state.codex = loaded(undefined);
   state.codexUsage = loaded([]);
 });
 
 afterEach(() => {
+  client.setConfig(originalConfig);
   vi.clearAllMocks();
 });
 
@@ -149,6 +167,101 @@ describe("usage icons", () => {
       expect.stringMatching(/Weekly 40% remaining.*5-hour 65% remaining/),
     );
     expect(screen.getByRole("button", { name: "ChatGPT usage" })).toHaveAccessibleDescription("Weekly 69% remaining");
+  });
+});
+
+describe("Grok Build usage", () => {
+  const readLivePlan = vi.fn();
+  let connectedAccount: { credentialRevision: string; grokModelsUsedPercent: number };
+
+  beforeEach(() => {
+    state.cursorEnabled = true;
+    connectedAccount = { credentialRevision: "1", grokModelsUsedPercent: 25 };
+    client.setConfig({
+      baseUrl: "http://localhost",
+      fetch: async (input) => {
+        const { pathname } = new URL(new Request(input).url);
+        if (pathname === "/api/v1/me/cursor-connection") {
+          const usage = {
+            planUsedPercent: 20,
+            grokModelsUsedPercent: connectedAccount.grokModelsUsedPercent,
+            otherModelsUsedPercent: 0,
+            planPeriodEnd: inHours(48),
+          };
+          return Response.json({
+            connection: { status: "ready", credentialRevision: connectedAccount.credentialRevision, usage },
+          });
+        }
+        if (pathname === "/api/v1/me/cursor-usage") {
+          readLivePlan();
+          return Response.json({});
+        }
+        throw new Error(`Unexpected request to ${pathname}`);
+      },
+    });
+  });
+
+  it("hides saved usage when the credential expires before the billing period ends", () => {
+    vi.useFakeTimers();
+    try {
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(cursorConnectionKey(FACTORIES_ORGANIZATION_ID, "member-1"), {
+        status: "ready",
+        credentialExpiresAt: inHours(1),
+        usage: { grokModelsUsedPercent: 25, planPeriodEnd: inHours(48) },
+      });
+      renderUsage(queryClient);
+      const trigger = screen.getByRole("button", { name: "Grok Build usage" });
+      expect(trigger).toHaveAccessibleDescription(/75% remaining/);
+      act(() => vi.advanceTimersByTime(HOUR));
+      expect(trigger).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes the balance on return after an account reconnects in another tab", async () => {
+    renderUsage();
+    const trigger = await screen.findByRole("button", { name: "Grok Build usage" });
+    await waitFor(() => expect(trigger).toHaveAccessibleDescription(/Grok Models 75% remaining/));
+
+    try {
+      act(() => focusManager.setFocused(false));
+      connectedAccount = { credentialRevision: "2", grokModelsUsedPercent: 60 };
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(trigger).toHaveAccessibleDescription(/Grok Models 40% remaining/));
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("shows both model allowances on the icon and links the panel to the member's settings", async () => {
+    renderUsage();
+    const trigger = await screen.findByRole("button", { name: "Grok Build usage" });
+    await waitFor(() =>
+      expect(trigger).toHaveAccessibleDescription(/Grok Models 75% remaining.*Other Models 100% remaining/),
+    );
+    await userEvent.click(trigger);
+    expect(readLivePlan).not.toHaveBeenCalled();
+    const panel = within(screen.getByRole("dialog", { name: "Usage" }));
+    expect(panel.getByRole("meter", { name: /Grok Models used/i })).toHaveAttribute("aria-valuenow", "25");
+    expect(panel.getByRole("meter", { name: /Other Models used/i })).toHaveAttribute("aria-valuenow", "0");
+    expect(panel.getByRole("link")).toHaveAttribute(
+      "href",
+      `/${FACTORIES_ORGANIZATION_ID}/workspaces/rf/settings/account/cursor`,
+    );
+  });
+
+  it.each(["disabled", "support session"])("hides a cached plan when access changes to %s", async (access) => {
+    state.codex = readyCodex;
+    const rerender = renderUsage();
+    const trigger = await screen.findByRole("button", { name: "Grok Build usage" });
+    await waitFor(() => expect(trigger).toHaveAccessibleDescription(/75% remaining/));
+    state.cursorEnabled = access !== "disabled";
+    state.supportSession = access === "support session";
+    rerender();
+    expect(screen.queryByRole("button", { name: "Grok Build usage" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "ChatGPT usage" })).toBeVisible();
   });
 });
 
