@@ -246,7 +246,7 @@ func captureHTTPError(r *http.Request, status int) {
 			scope.SetTag(key, value)
 		}
 		if !hasCause {
-			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, r.URL.Path))
+			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, request.URL.Path))
 			return
 		}
 
@@ -257,31 +257,43 @@ func captureHTTPError(r *http.Request, status int) {
 
 func requestForSentry(r *http.Request) *http.Request {
 	path := r.URL.Path
-	switch {
-	case strings.HasSuffix(path, "/mcp-oauth/callback"):
+	redactedPath := requestLogPath(r)
+	redactPath := redactedPath != path
+	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
+	isIntegrationCallback := isIntegrationEventCallback(path)
+	isForge := isForgeCallback(path)
+	if !redactPath && !isMCPCallback && !isIntegrationCallback && !isForge {
+		return r
+	}
+
+	clone := r.Clone(r.Context())
+	if redactPath || isMCPCallback {
+		// The referring page can also carry the credential.
+		clone.Header.Del("Referer")
+	}
+	if redactPath {
+		clone.URL.Path = redactedPath
+		clone.URL.RawPath = ""
+	}
+	if isMCPCallback {
 		// The callback query carries the authorization code.
-		clone := r.Clone(r.Context())
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
-		clone.RequestURI = clone.URL.RequestURI()
 		clone.Header.Del("Authorization")
 		clone.Header.Del("Cookie")
-		clone.Header.Del("Referer")
-		return clone
-	case isIntegrationEventCallback(path):
-		clone := r.Clone(r.Context())
+	}
+	if isIntegrationCallback {
 		query := clone.URL.Query()
 		query.Del("token")
 		clone.URL.RawQuery = query.Encode()
-		clone.RequestURI = clone.URL.RequestURI()
-		return clone
-	case isForgeCallback(path):
-		clone := r.Clone(r.Context())
-		clone.Header.Del("X-Forge-OAuth-System")
-		return clone
-	default:
-		return r
 	}
+	if isForge {
+		clone.Header.Del("X-Forge-OAuth-System")
+	}
+	if redactPath || isMCPCallback || isIntegrationCallback {
+		clone.RequestURI = clone.URL.RequestURI()
+	}
+	return clone
 }
 
 func isIntegrationEventCallback(path string) bool {
