@@ -171,8 +171,12 @@ func (l *CursorLogins) Start(ctx context.Context, encryptor crypto.Encryptor, re
 	if err != nil {
 		return nil, err
 	}
+	matched := status.GetAttemptId() == connection.AttemptID.String() && status.GetAttemptExpiresAt().AsTime().Equal(*connection.AttemptExpiresAt)
+	if status.GetStatus() == "pending" && !matched {
+		return nil, cursorLoginFailure()
+	}
 	response := &pb.StartCursorConnectionResponse{Connection: status}
-	if started && status.GetAttemptId() == connection.AttemptID.String() && status.GetAttemptExpiresAt().AsTime().Equal(*connection.AttemptExpiresAt) {
+	if started && matched {
 		response.StartedAttemptId = status.GetAttemptId()
 	}
 	return response, nil

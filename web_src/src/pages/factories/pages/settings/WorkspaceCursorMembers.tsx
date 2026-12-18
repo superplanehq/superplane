@@ -44,6 +44,13 @@ function useCursorOwnerRoster(organizationId: string, missingOwnerId: string | u
   };
 }
 
+function cursorDefaultOwnerName(
+  owner: ReturnType<typeof useCursorOwnerRoster>["owner"],
+  usage: NonNullable<ReturnType<typeof useCursorMemberUsage>["data"]>[number] | undefined,
+) {
+  return owner ? getOrgUserDisplayFromUser(owner)?.name : usage?.displayName || usage?.email;
+}
+
 function useCursorDefaultOwner(
   { organizationId, factoryId, defaultOwnerId }: WorkspaceSubscriptionMemberProps,
   query: ReturnType<typeof useCursorMemberUsage>,
@@ -59,12 +66,13 @@ function useCursorDefaultOwner(
     organizationId,
     query.isSuccess && !ownerUsage ? defaultOwnerId : undefined,
   );
+  const refreshing = query.isFetching || eligibility.isFetching;
   return {
-    ownerName: owner ? getOrgUserDisplayFromUser(owner)?.name : ownerUsage?.displayName || ownerUsage?.email,
-    refreshing: query.isFetching || eligibility.isFetching,
+    ownerName: cursorDefaultOwnerName(owner, ownerUsage),
+    refreshing,
     refresh: () => Promise.all([query.refetch(), eligibility.refetch()]),
     ownerStatus:
-      query.isSuccess && !query.isFetching && !eligibility.isFetching
+      query.isSuccess && !refreshing
         ? defaultOwnerStatus(
             defaultOwnerId,
             Boolean(ownerUsage),

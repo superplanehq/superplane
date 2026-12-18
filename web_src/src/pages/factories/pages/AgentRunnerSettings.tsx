@@ -1,5 +1,8 @@
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { useEffect, useRef, useState } from "react";
+import { useComponent } from "@/hooks/useComponentData";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { ConfigurationFieldRenderer } from "@/ui/configurationFieldRenderer";
 
 import { canvasNodeToPlanningReviewComponent, type CanvasSpecNode } from "../lib/columnCanvasAgent";
 import { IMPLEMENT_AGENT_NODE_ID } from "../lib/columnAutomationHeadline";
@@ -9,6 +12,14 @@ import { PlanningReviewForm } from "./PlanningReviewForm";
 import type { PlanningReviewComponent, PlanningReviewDraft, PlanningReviewStep } from "./planningReviewMockup";
 
 type SaveAgent = (update: NodeConfigurationUpdate) => Promise<void> | void;
+
+const CURSOR_SHARED_FIELDS = [
+  "workingDirectory",
+  "additionalInstructions",
+  "environmentFrom",
+  "environment",
+  "executionTimeoutSeconds",
+];
 
 type PendingSave = {
   draft: PlanningReviewDraft;
@@ -139,6 +150,7 @@ function StepAgentRunnerSettings({
   });
   saveState.current.onSave = onSave;
   const nodeSignature = agentNodeSignature(node);
+  const isCursor = node.component === "runnerCursor";
 
   useEffect(() => {
     acceptNodeUpdate(saveState.current, node, setDraft);
@@ -173,6 +185,51 @@ function StepAgentRunnerSettings({
         factoryId={factoryId}
         factoryKey={factoryKey}
       />
+      {isCursor && (
+        <CursorRunnerFields
+          organizationId={organizationId}
+          draft={draft}
+          onChange={(next) => applyDraft(saveState.current, next, setDraft)}
+        />
+      )}
+    </div>
+  );
+}
+
+function CursorRunnerFields({
+  organizationId,
+  draft,
+  onChange,
+}: {
+  organizationId?: string;
+  draft: PlanningReviewDraft;
+  onChange: (draft: PlanningReviewDraft) => void;
+}) {
+  // Grok Build is an internal action. The public Codex action uses the same shared runner field definitions.
+  const { data } = useComponent(organizationId ?? "", "runnerCodex");
+  const readOnly = useFactoryConfigurationReadOnly();
+  const component = draft.components[0];
+  if (!data || !component) return null;
+  const fields = data.configuration?.filter((field) => CURSOR_SHARED_FIELDS.includes(field.name ?? ""));
+  return (
+    <div className="mt-8 space-y-4">
+      {fields?.map((field) => (
+        <ConfigurationFieldRenderer
+          key={field.name}
+          field={field}
+          allValues={component.configuration}
+          value={component.configuration[field.name ?? ""]}
+          onChange={(value) =>
+            onChange({
+              ...draft,
+              components: [{ ...component, configuration: { ...component.configuration, [field.name ?? ""]: value } }],
+            })
+          }
+          organizationId={organizationId}
+          readOnly={readOnly}
+          allowExpressions={field.name !== "additionalInstructions"}
+        />
+      ))}
     </div>
   );
 }

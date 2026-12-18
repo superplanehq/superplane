@@ -13,6 +13,7 @@ import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess
 import { useCodexUsage } from "@/hooks/useCodexUsage";
 import { useCursorStatus } from "@/hooks/useCursorConnection";
 import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
+import { useCursorUsage } from "@/hooks/useCursorUsage";
 import { useIsSupportSession } from "@/hooks/useSupportSession";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
 import {
@@ -285,7 +286,11 @@ interface SubscriptionUsageIconsProps {
   claudeUsage?: FactoriesClaudeUsageWindow[];
   /** Saved Codex usage. Undefined hides the ChatGPT icon. */
   codexUsage?: { connections: MeCodexUsageConnection[]; loading?: boolean };
-  cursorUsage?: MeDescribeCursorUsageResponse & { loading?: boolean };
+  cursorUsage?: MeDescribeCursorUsageResponse & {
+    loading?: boolean;
+    refresh?: () => void;
+    refreshNotice?: string;
+  };
 }
 
 /** The icons and panels, without data loading. */
@@ -333,10 +338,31 @@ export function SubscriptionUsageIcons({
           groups={cursorGroups(cursorUsage)}
           loading={cursorUsage.loading}
         >
-          {cursorUsage.planPeriodEnd ? <CursorPlan usage={cursorUsage} /> : null}
+          <SidebarCursorPlan usage={cursorUsage} />
         </UsageTrigger>
       ) : null}
     </div>
+  );
+}
+
+function SidebarCursorPlan({ usage }: { usage: NonNullable<SubscriptionUsageIconsProps["cursorUsage"]> }) {
+  const expired = useTimeHasPassed(usage.planPeriodEnd);
+  return (
+    <>
+      <CursorPlan usage={usage} />
+      {(!usage.planPeriodEnd || expired || !cursorUsageRows(usage).length) && usage.refresh && (
+        <>
+          {usage.loading || usage.refreshNotice ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              {usage.loading ? "Refreshing usage…" : usage.refreshNotice}
+            </p>
+          ) : null}
+          <Button variant="outline" size="sm" disabled={usage.loading} onClick={usage.refresh}>
+            Refresh usage
+          </Button>
+        </>
+      )}
+    </>
   );
 }
 
@@ -347,8 +373,35 @@ function useSidebarCursorUsage(organizationId: string) {
   const enabled = access.enabled === true && !supportSession && Boolean(currentUserId);
   const status = useCursorStatus(organizationId, currentUserId, enabled, "navigation");
   const visible = enabled && subscriptionUsageVisible(status, status.data?.status === "ready");
-  if (!visible) return undefined;
-  return status.data?.usage ?? {};
+  const connection = visible ? status.data : undefined;
+  const usage = useCursorUsage(organizationId, currentUserId, connection, false);
+  const scope = connection
+    ? JSON.stringify([organizationId, currentUserId, connection.credentialRevision, connection.credentialExpiresAt])
+    : undefined;
+  const [attempt, setAttempt] = useState<{ scope: string; loading: boolean; notice?: string }>();
+  if (attempt && attempt.scope !== scope) setAttempt(undefined);
+  const currentAttempt = attempt?.scope === scope ? attempt : undefined;
+  const refresh = async () => {
+    if (!scope || currentAttempt?.loading) return;
+    const started = { scope, loading: true };
+    setAttempt(started);
+    const notice = cursorRefreshNotice(await usage.refetch({ cancelRefetch: false }));
+    setAttempt((current) => (current === started ? { scope, loading: false, notice } : current));
+  };
+  if (!connection) return undefined;
+  return {
+    ...connection.usage,
+    loading: currentAttempt?.loading,
+    refresh,
+    refreshNotice: currentAttempt?.notice,
+  };
+}
+
+function cursorRefreshNotice(usage: ReturnType<typeof useCursorUsage>) {
+  if (usage.isError) return "SuperPlane could not refresh usage. Try again.";
+  if (usage.isSuccess && (!usage.data.planPeriodEnd || !cursorUsageRows(usage.data).length)) {
+    return "Grok Build did not return plan usage. Try again later.";
+  }
 }
 
 /**

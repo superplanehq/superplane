@@ -52,6 +52,7 @@ export function CursorConnectionSetupContent({
         memberId={currentUserId}
         credentialRevision={connection.credentialRevision}
         refresh={refresh}
+        startPending={change.isPending}
         onConnected={onConnected}
       />
     );
@@ -148,6 +149,7 @@ function CursorSetupCatalog({
   memberId,
   credentialRevision,
   refresh,
+  startPending,
   onConnected,
 }: {
   organizationId: string;
@@ -155,6 +157,7 @@ function CursorSetupCatalog({
   memberId: string;
   credentialRevision?: string;
   refresh: ReturnType<typeof useCursorConnection>["refresh"];
+  startPending: boolean;
   onConnected: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -200,11 +203,11 @@ function CursorSetupCatalog({
     Boolean(catalog.data.models?.length);
   const notified = useRef(false);
   useEffect(() => {
-    if (!ready || notified.current) return;
+    if (!ready || startPending || notified.current) return;
     notified.current = true;
     void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "owner-eligibility"] });
     onConnected();
-  }, [ready, queryClient, organizationId, factoryId, onConnected]);
+  }, [ready, startPending, queryClient, organizationId, factoryId, onConnected]);
 
   if (catalog.isError) {
     return (
@@ -216,6 +219,7 @@ function CursorSetupCatalog({
       </p>
     );
   }
+  if (ready && startPending) return <p role="status">Waiting for Grok Build sign-in to finish…</p>;
   if (catalog.isPending || catalog.data.catalogStatus === "refreshing" || ready) {
     return <p role="status">Checking Grok Build models…</p>;
   }
