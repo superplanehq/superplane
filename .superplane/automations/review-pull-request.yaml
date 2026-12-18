@@ -34,7 +34,22 @@ steps:
       const head = git("rev-parse", "HEAD");
       const pr = api(pull);
       const scope = pr.base.repo.full_name + "#" + number;
-      const batch = createHash("sha256").update(scope + ":" + head).digest("hex");
+
+      function reviewMarker(sha, verify) {
+        const batch = createHash("sha256").update(scope + ":" + sha).digest("hex");
+        return tag + (verify ? "verification=" + sha : "batch=" + batch + " head=" + sha) + " -->";
+      }
+
+      function submittedHeads() {
+        const submitted = new Set();
+        for (const review of nodes("reviews", "viewerDidAuthor state body commit { oid }")) {
+          const sha = review.commit?.oid;
+          if (!review.viewerDidAuthor || !sha || review.state === "PENDING") continue;
+          const marker = review.body.split(/\r?\n/, 1)[0];
+          if (marker === reviewMarker(sha, false) || marker === reviewMarker(sha, true)) submitted.add(sha);
+        }
+        return submitted;
+      }
 
       function api(path, body, method = "POST") {
         const args = body ? ["-X", method, path, "--input", "-"] : [path];
@@ -100,10 +115,9 @@ steps:
         if (!issues.length) return;
         const verify = !pr.head.repo || pr.head.repo.id !== pr.base.repo.id ||
           /^SuperPlane-Review-Batch: [a-f0-9]{64}$/m.test(git("log", "-1", "--format=%B", head));
-        const marker = tag + (verify ? "verification=" + head : "batch=" + batch + " head=" + head) + " -->";
+        const marker = reviewMarker(head, verify);
         // A timeout after GitHub accepted a review must not submit a second batch.
-        if (nodes("reviews", "viewerDidAuthor body commit { oid }").some(r =>
-          r.viewerDidAuthor && r.commit?.oid === head && r.body.split(/\r?\n/, 1)[0] === marker)) return;
+        if (submittedHeads().has(head)) return;
         if (!current()) return;
         const body = marker + "\n### SuperPlane Reviewer";
         const comments = issues.map(f => ({ path: f.file, line: f.start_line, side: "RIGHT", body: finding(f, false) }));
@@ -185,6 +199,13 @@ steps:
         const open = issues.filter(f => f.status === "open").sort((a, b) => a.priority.localeCompare(b.priority));
         const fresh = open.filter(f => !known.has(f.root));
         if (fresh.length !== findings.length) throw new Error("The findings do not match the review state.");
+        // The summary can survive a failed review submission. Retry only findings that are still open.
+        if (known.size && previous.head !== head) {
+          const submitted = submittedHeads();
+          for (const issue of open) {
+            if (!submitted.has(origins[issue.root])) origins[issue.root] = head;
+          }
+        }
         for (const issue of fresh) origins[issue.root] = head;
 
         // Another run can finish while the model is working.

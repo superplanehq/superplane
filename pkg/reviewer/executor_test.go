@@ -203,3 +203,13 @@ func TestCustomReviewProtocols(t *testing.T) {
 		})
 	}
 }
+
+func TestFactoryRejectsRouteOutsideTask(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SUPERPLANE_TASK_DIR", dir)
+	route := filepath.Join(t.TempDir(), "other.json")
+	require.NoError(t, os.WriteFile(route, []byte(`{"harness":"openrouter","source":"hosted","model":"vendor/model"}`), 0600))
+	require.NoError(t, os.Symlink(route, filepath.Join(dir, "reviewer.json")))
+	_, err := newExecutor("")
+	require.Error(t, err)
+}

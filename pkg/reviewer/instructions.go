@@ -30,7 +30,9 @@ Consolidate symptoms across files. Keep the strongest supported claim and mark o
 For candidate items use report, duplicate, reject, or regression. Set prior to the matching history
 root even if names or locations changed, else empty. Never repeat an open issue. Only choose regression
 if edits demonstrably restore a resolved defect or supply materially new evidence after dismissal.
-For check items use fixed only when the new code demonstrably removes the failure, otherwise open.
+For check items trace changes in callers and callees too. Use fixed only when the new code
+demonstrably removes the failure, otherwise open. For fixed set fix_file to the exact path in
+patches containing the quoted fix, even if the original finding is elsewhere. Otherwise leave fix_file empty.
 Never infer that a callee lacks a safeguard from missing context. Reject if its behavior is unknown.
 Use a short reason stating decisive evidence. Set prior to the empty string when history is empty. For report and regression copy the exact trimmed
 changed head line that proves the defect within the cited range as quote (no number). For fixed quote an exact changed line

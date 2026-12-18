@@ -42,7 +42,7 @@ type change struct {
 func (r *gitRepo) git(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--literal-pathspecs", "-C", r.dir}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--literal-pathspecs", "-C", r.dir}, args...)...) // #nosec G204 -- fixed Git commands use literal paths and verified revisions.
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C"}
 	b, err := cmd.Output()
 	var exit *exec.ExitError
@@ -189,7 +189,7 @@ func (r *gitRepo) collect(s *state, log io.Writer) ([]string, error) {
 	var patches []string
 	skipped, removed := 0, 0
 	for file := range strings.SplitSeq(delta, "\x00") {
-		if file == "" || (!r.paths[file] && len(tracked[file]) == 0) {
+		if file == "" || (!r.paths[file] && len(tracked) == 0) {
 			continue
 		}
 		if privatePath.MatchString(file) {

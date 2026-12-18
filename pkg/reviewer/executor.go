@@ -39,9 +39,17 @@ func newExecutor(model string) (Executor, error) {
 	if model != "" {
 		return nil, errors.New("select the review model in Factory agent settings")
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "reviewer.json"))
+	if !filepath.IsAbs(dir) {
+		return nil, errors.New("invalid Factory task directory")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	b, err := root.ReadFile("reviewer.json")
 	f := factory{dir: dir}
-	if err != nil || !filepath.IsAbs(dir) || json.Unmarshal(b, &f.route) != nil || f.route.Model == "" || f.route.Source == "" {
+	if err != nil || json.Unmarshal(b, &f.route) != nil || f.route.Model == "" || f.route.Source == "" {
 		return nil, errors.New("enable the reviewer and select a model in Factory")
 	}
 	switch f.route.Source {
@@ -82,7 +90,7 @@ func (f factory) Complete(ctx context.Context, task Task) (Completion, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "-e", harness)
+	cmd := exec.CommandContext(ctx, "node", "-e", harness) // #nosec G204 -- the runner embeds the script at build time. Task data goes to stdin.
 	cmd.Dir = scratch
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + scratch, "SUPERPLANE_TASK_DIR=" + f.dir}

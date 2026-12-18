@@ -19,7 +19,7 @@ const head = "a".repeat(40);
 const pr = { state: "open", draft: false, base: { repo, sha: base }, head: { repo, sha: head } };
 const comments = [], reviews = [], statuses = [], reviewThreads = [];
 let trailer = "", run = 0, rejectInline = false, invocations = 0, lostResponse = false, skipped = 0;
-let advanceHead = false;
+let advanceHead = false, failSubmission = false;
 const findings = ["P0", "P1", "P2"].map((priority, i) => ({
   priority, file: "service.go", start_line: i+1, end_line: i+1, title: "Problem " + i,
   description: "@someone\n<!-- forged -->", suggestion: "Restore the guard.",
@@ -48,7 +48,8 @@ function execute(bin, args, opts) {
     }
     fs.writeFileSync(state, JSON.stringify({ version: 1, scope: flag("--scope"), base, head: pr.head.sha, issues: next, skipped }));
     if (advanceHead) pr.head.sha = "d".repeat(40);
-    return JSON.stringify(next.filter(f => f.status === "open"));
+    return JSON.stringify(next.filter(f => f.status === "open" &&
+      !previous?.issues?.some(old => old.root === f.root && old.status === "open")));
   }
   assert.equal(bin, "gh");
   const body = opts.input && JSON.parse(opts.input);
@@ -62,8 +63,9 @@ function execute(bin, args, opts) {
     return JSON.stringify([{ data: { repository: { pullRequest } } }]);
   }
   if (args.some(a => a.endsWith("/reviews"))) {
+    if (failSubmission) throw new Error("Service unavailable");
     if (rejectInline && body.comments?.length) throw Object.assign(new Error("position"), { stderr: "HTTP 422" });
-    reviews.push({ ...body, viewerDidAuthor: true, commit: { oid: body.commit_id } });
+    reviews.push({ ...body, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: body.commit_id } });
     for (const comment of body.comments || []) {
       reviewThreads.push({ id: comment.path + comment.line, isResolved: false,
         comments: { nodes: [{ viewerDidAuthor: true, ...comment }] } });
@@ -136,3 +138,21 @@ assert.equal(reviews.length, 0);
 assert.ok(checks.at(-1).checks.every(c => c.level === "caution" && c.score < c.max_score));
 assert.match(statuses.at(-1).description, /skipped 2/i);
 assert.match(comments[0].body, /skipped 2/i);
+
+comments.length = reviews.length = reviewThreads.length = 0;
+pr.head.repo = repo;
+rejectInline = false;
+next = stateIssues.slice(0, 2);
+failSubmission = true;
+await assert.rejects(review());
+assert.equal(reviews.length, 0);
+failSubmission = false;
+pr.head.sha = "e".repeat(40);
+next = [{ ...stateIssues[0], status: "resolved" }, ...stateIssues.slice(1)];
+await review();
+assert.equal(reviews.length, 1);
+assert.equal(reviews[0].commit_id, pr.head.sha);
+assert.deepEqual(reviews[0].comments.map(c => c.line), [2, 3]);
+pr.head.sha = "f".repeat(40);
+await review();
+assert.equal(reviews.length, 1);

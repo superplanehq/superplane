@@ -956,10 +956,16 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 							hasGitUser = hasGitUser || step["name"] == "Set Up Git User"
 							hasDCOSigning = hasDCOSigning || step["name"] == "Set Up DCO Signing"
 							if step["type"] == "prompt" {
-								assert.Contains(t, step["prompt"], "Do not remove or override the automatic sign-off.")
-								assert.Contains(t, step["prompt"], "Do not bypass the Git wrapper, repository hooks, or push verification.")
+								prompt := step["prompt"]
+								if request.FixSuperPlaneReviews && id == prFeedbackReviewRunnerNodeID {
+									expression := templateExpressionSource(t, prompt.(string))
+									assert.Contains(t, evalRootDataExpression(t, expression, map[string]any{"superplane_review_batch": "batch"}), "review-findings")
+									prompt = evalRootDataExpression(t, expression, map[string]any{})
+								}
+								assert.Contains(t, prompt, "Do not remove or override the automatic sign-off.")
+								assert.Contains(t, prompt, "Do not bypass the Git wrapper, repository hooks, or push verification.")
 								if source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion {
-									assert.Contains(t, step["prompt"], prFeedbackCompletionInstructions)
+									assert.Contains(t, prompt, prFeedbackCompletionInstructions)
 								}
 							}
 						}

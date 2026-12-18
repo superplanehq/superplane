@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -95,6 +96,7 @@ func TestReviewLifecycle(t *testing.T) {
 	c := f.candidates[0]
 	f.candidates = []candidate{}
 	f.verdicts[0].Decision = "fixed"
+	f.verdicts[0].FixFile = "gate.py"
 	f.verdicts[0].Quote = "check()"
 	require.Empty(t, f.review(f.commit("check()\nreturn true\n")))
 	require.Contains(t, f.snapshot(), `"resolved"`)
@@ -248,6 +250,7 @@ func TestReviewFixByDeletion(t *testing.T) {
 	require.Len(t, f.review(f.commit("skip()\ncheck()\nreturn true\n")), 1)
 	f.candidates = []candidate{}
 	f.verdicts[0].Decision = "fixed"
+	f.verdicts[0].FixFile = "gate.py"
 	f.verdicts[0].Quote = "skip()"
 	f.verdicts[0].Reason = "The bypass was deleted."
 	// A claim of deletion cannot close the thread while the bypass still exists.
@@ -256,4 +259,77 @@ func TestReviewFixByDeletion(t *testing.T) {
 	require.Empty(t, f.review(f.commit("check()\nreturn true\n")))
 	require.Contains(t, f.snapshot(), `"status":"resolved"`)
 	require.Contains(t, string(f.tasks[len(f.tasks)-1].Evidence), "-skip()")
+}
+
+func TestReviewFixInCallerAndRegression(t *testing.T) {
+	f := setup(t)
+	caller := func(text string) string {
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "caller.py"), []byte(text), 0600))
+		f.git("add", "caller.py")
+		return f.commit("skip()\nreturn true\n")
+	}
+	require.Len(t, f.review(caller("gate()\n")), 1)
+	c := f.candidates[0]
+	f.candidates = []candidate{}
+	f.verdicts[0].Decision = "fixed"
+	f.verdicts[0].Quote = "check()"
+	f.verdicts[0].FixFile = "caller.py"
+	f.verdicts[0].Reason = "The caller checks every request before calling gate."
+	require.Empty(t, f.review(caller("check()\ngate()\n")))
+	require.Contains(t, f.snapshot(), `"status":"resolved"`)
+	evidence := string(f.tasks[len(f.tasks)-1].Evidence)
+	require.Contains(t, evidence, "skip()")
+	require.Contains(t, evidence, "check()")
+	c.File = "caller.py"
+	f.candidates = []candidate{c}
+	f.verdicts[0].Decision = "regression"
+	f.verdicts[0].Prior = c.Root
+	f.verdicts[0].Quote = "gate()"
+	require.Len(t, f.review(caller("gate()\n")), 1)
+}
+
+type batchReviewer struct{ *fixture }
+
+func (b batchReviewer) Complete(ctx context.Context, task Task) (Completion, error) {
+	if task.Stage == "verdicts" {
+		var request struct {
+			Items []struct{ Index int }
+			Head  map[string]string
+		}
+		require.NoError(b.t, json.Unmarshal(task.Evidence, &request))
+		size := 0
+		for _, excerpt := range request.Head {
+			size += len(excerpt)
+		}
+		require.LessOrEqual(b.t, size, 40000)
+		b.verdicts = nil
+		for _, item := range request.Items {
+			b.verdicts = append(b.verdicts, verdict{Index: item.Index, Decision: "report", Priority: "P1", Quote: "skip()", Reason: "Missing guard", Confidence: "high"})
+		}
+	}
+	return b.fixture.Complete(ctx, task)
+}
+
+func TestReviewManySmallEdits(t *testing.T) {
+	f := setup(t)
+	padding := strings.Repeat(strings.Repeat("x", 68)+"\n", 500)
+	c := f.candidates[0]
+	f.candidates = nil
+	for _, line := range []string{"check()", "skip()"} {
+		for i := range 20 {
+			c.Root = fmt.Sprintf("missing-guard-%d", i)
+			c.File = c.Root + ".py"
+			require.NoError(t, os.WriteFile(filepath.Join(f.dir, c.File), []byte(line+"\n"+padding), 0600))
+			if line == "skip()" {
+				f.candidates = append(f.candidates, c)
+			}
+		}
+		f.git("add", ".")
+		f.git("commit", "-qm", line)
+	}
+	var out bytes.Buffer
+	require.NoError(t, Run(t.Context(), []string{"--repo", f.dir, "--base", "HEAD~1"}, &out, io.Discard, batchReviewer{f}))
+	var results []Finding
+	require.NoError(t, json.Unmarshal(out.Bytes(), &results))
+	require.Len(t, results, len(f.candidates))
 }

@@ -24,6 +24,9 @@
           "prior": {
             "type": "string"
           },
+          "fix_file": {
+            "type": "string"
+          },
           "quote": {
             "type": "string"
           },
@@ -54,6 +57,7 @@
           "priority",
           "suggestion",
           "prior",
+          "fix_file",
           "quote",
           "reason",
           "confidence",

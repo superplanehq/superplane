@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -49,6 +50,7 @@ type verdict struct {
 	Reason     string `json:"reason"`
 	Confidence string `json:"confidence"`
 	Quote      string `json:"quote"`
+	FixFile    string `json:"fix_file"`
 }
 
 type issue struct {
@@ -217,11 +219,15 @@ func (r *gitRepo) review(s *state, in input, c *client, threshold string) ([]Fin
 	if err != nil {
 		return nil, err
 	}
+	if len(r.files) == 0 {
+		return nil, nil
+	}
 	history := []map[string]string{}
 	var checks []candidate
 	for _, i := range s.Issues {
 		history = append(history, map[string]string{"root": i.Root, "file": i.File, "status": i.Status, "description": i.Description})
-		if f := r.files[i.File]; i.Status == "open" && f != nil && len(f.edits) > 0 {
+		// A caller can restore a guard without changing the original finding's file.
+		if i.Status == "open" {
 			checks = append(checks, i.candidate)
 		}
 	}
@@ -301,51 +307,74 @@ func (r *gitRepo) discover(paths []string, payload map[string]any, c *client) ([
 }
 
 func (r *gitRepo) verify(items []candidate, count int, payload map[string]any, c *client) ([]verdict, error) {
+	var decisions []verdict
+	for len(items) > 0 {
+		n := min(8, len(items))
+		budget := 120000
+		patches := map[string]string{}
+		for i, item := range items[:n] {
+			f := r.files[item.File]
+			if f == nil || f.patch == "" || patches[item.File] != "" {
+				continue
+			}
+			if len(f.patch) > budget {
+				n = i
+				break
+			}
+			budget -= len(f.patch)
+			patches[item.File] = f.patch
+		}
+		if n == 0 {
+			return nil, errors.New("patch exceeds the review context limit")
+		}
+		batch, err := r.verifyBatch(items[:n], count, payload, patches, budget, c)
+		if err != nil {
+			return nil, err
+		}
+		decisions = append(decisions, batch...)
+		items, count = items[n:], max(0, count-n)
+	}
+	return decisions, nil
+}
+
+func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]any, patches map[string]string, budget int, c *client) ([]verdict, error) {
 	type entry struct {
 		candidate
 		Kind  string `json:"kind"`
 		Index int    `json:"index"`
 	}
 	entries := make([]entry, len(items))
-	patches, excerpts := map[string]string{}, map[string]string{}
+	excerpts := map[string]string{}
+	crossFile := false
 	for i, item := range items {
 		kind := "candidate"
 		if i >= count {
 			kind = "check"
 		}
 		entries[i] = entry{item, kind, i}
-		file := item.File
-		f := r.files[file]
-		if item.Priority == "P0" && r.paths[file] && (f == nil || len(f.edits) == 0) {
+		f := r.files[item.File]
+		if kind == "check" || (item.Priority == "P0" && r.paths[item.File] && (f == nil || len(f.edits) == 0)) {
 			var err error
-			f, err = r.load(file)
+			f, err = r.load(item.File)
 			if err != nil {
 				return nil, err
 			}
-			edits := map[string]string{}
-			for name, change := range r.files {
-				if change.patch != "" {
-					edits[name] = change.patch
-				}
-			}
-			payload["new_edits"] = edits
+			crossFile = true
 		}
 		if f == nil {
 			continue
 		}
-		if f.patch != "" {
-			patches[file] = f.patch
+		lo, snippet := f.excerpt(item.Start, 40000/len(items))
+		excerpts[fmt.Sprintf("%s:%d", item.File, lo+1)] = snippet
+	}
+	if crossFile {
+		for _, name := range slices.Sorted(maps.Keys(r.files)) {
+			patch := r.files[name].patch
+			if patch != "" && patches[name] == "" && len(patch) <= budget {
+				patches[name] = patch
+				budget -= len(patch)
+			}
 		}
-		lo, hi, limit := 0, len(f.source), 40000
-		if hi > 700 || len(f.patch) >= 4000 {
-			anchor := min(max(item.Start, 1), hi)
-			lo, hi, limit = max(0, anchor-65), min(hi, anchor+65), 12000
-		}
-		var b strings.Builder
-		for n := lo; n < hi && b.Len() < limit; n++ {
-			fmt.Fprintf(&b, "%d %s\n", n+1, f.source[n])
-		}
-		excerpts[fmt.Sprintf("%s:%d", file, lo+1)] = clip(b.String(), limit)
 	}
 	refs, err := r.references(items)
 	if err != nil {
@@ -365,8 +394,33 @@ func (r *gitRepo) verify(items []candidate, count int, payload map[string]any, c
 		if i != v.Index {
 			return nil, errors.New("duplicate or invalid verification index")
 		}
+		if v.Decision == "fixed" && patches[v.FixFile] == "" {
+			vv[i].Decision = "open"
+		}
 	}
 	return vv, nil
+}
+
+// Keep the cited line in view when several files share the excerpt budget.
+func (f *change) excerpt(start, limit int) (int, string) {
+	anchor := min(max(start, 1)-1, len(f.source))
+	lo, hi := 0, len(f.source)
+	if hi > 700 || len(f.patch) >= 4000 {
+		lo, hi, limit = max(0, anchor-65), min(hi, anchor+66), min(limit, 12000)
+	}
+	before := 0
+	for n := anchor - 1; n >= lo; n-- {
+		before += len(f.source[n]) + 10
+		if before > limit/2 {
+			lo = n + 1
+			break
+		}
+	}
+	var b strings.Builder
+	for n := lo; n < hi && b.Len() < limit; n++ {
+		fmt.Fprintf(&b, "%d %s\n", n+1, f.source[n])
+	}
+	return lo, clip(b.String(), limit)
 }
 
 func (f *change) evidence(item candidate, v verdict) int {
@@ -410,7 +464,7 @@ func (r *gitRepo) decide(s *state, items []candidate, count int, vv []verdict, t
 			continue
 		}
 		if i >= count {
-			if v.Decision == "fixed" && f.provesFix(v.Quote) {
+			if fix := r.files[v.FixFile]; v.Decision == "fixed" && fix != nil && fix.provesFix(v.Quote) {
 				s.Issues[s.find(item.Root)].Status = "resolved"
 			}
 			continue
