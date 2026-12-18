@@ -271,6 +271,7 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.NoError(t, loginWithBrowser(cmd, client, true))
 	require.False(t, cancelled.Load())
 	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
+	require.Contains(t, output.String(), "superplane organizations list")
 	contexts := GetContexts()
 	require.Len(t, contexts, 1)
 	require.Equal(t, deviceCredential, contexts[0].credentialType())
@@ -278,7 +279,7 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.Equal(t, "user@example.com", contexts[0].Email)
 
 	// Commands that need an organization explain how to choose one.
-	require.ErrorContains(t, requireOrganizationTarget(), "superplane context ORGANIZATION")
+	require.ErrorContains(t, requireOrganizationTarget(), "superplane organizations list")
 	require.Empty(t, deviceOrganizationID())
 }
 

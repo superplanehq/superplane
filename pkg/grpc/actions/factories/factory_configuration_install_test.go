@@ -163,16 +163,32 @@ triggers:
     config: {cron: "0 9 * * *", timezone: "0"}
 steps:
   - name: Check dependencies
-    bash: osv-scanner --version
+    bash: printf 'fixture succeeded\n'
 `})
 	plan := f.plan(t, bundle)
 	require.Empty(t, plan.Diagnostics)
 	_, err = f.apply(bundle, plan.BaseStateToken)
 	require.NoError(t, err)
 	canvas := configurationCanvasByName(t, f, "Scan dependencies")
+	listed, err := ListFactoryAutomations(f.ctx, f.r.Organization.ID.String(), &pb.ListFactoryAutomationsRequest{FactoryId: f.factory.Key})
+	require.NoError(t, err)
+	var manifestID string
+	for _, automation := range listed.GetAutomations() {
+		if automation.GetId() == canvas.ID.String() {
+			manifestID = automation.GetManifestId()
+			require.Equal(t, "backlog", automation.GetManifestStageKey())
+		}
+	}
+	require.Equal(t, "scan", manifestID)
 	run, err := RunFactoryCustomAutomation(f.ctx, onboardingDeps(f.r), f.r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{FactoryId: f.factory.ID.String(), AutomationId: canvas.ID.String()})
 	require.NoError(t, err)
 	require.NotEmpty(t, run.RunId)
+	second, err := RunFactoryCustomAutomation(f.ctx, onboardingDeps(f.r), f.r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{FactoryId: f.factory.ID.String(), AutomationId: canvas.ID.String()})
+	require.NoError(t, err)
+	require.NotEqual(t, run.RunId, second.RunId)
+	status, err := DescribeFactoryStageRun(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{FactoryId: f.factory.Key, RunId: run.RunId})
+	require.NoError(t, err)
+	require.Equal(t, run.RunId, status.GetRun().GetRun().GetId())
 }
 
 func TestFactoryConfigurationInstallationRollsBackAfterPartialProgress(t *testing.T) {
