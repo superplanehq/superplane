@@ -258,7 +258,7 @@ func Test__UpdateFactory(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, line.ID.String(), response.Factory.Planning.GetAutoStartLineId())
+		assert.Empty(t, response.Factory.Planning.GetAutoStartLineId())
 
 		cleared, err := UpdateFactory(context.Background(), r.Organization.ID.String(), &pb.UpdateFactoryRequest{
 			Id: factory.ID.String(),

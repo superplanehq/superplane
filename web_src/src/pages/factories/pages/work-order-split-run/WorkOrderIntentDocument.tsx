@@ -16,7 +16,7 @@ import { WorkOrderIntentConfidenceFooter } from "./WorkOrderIntentConfidenceFoot
 import { IntentDocumentSkeleton } from "./IntentDocumentSkeleton";
 import { WorkOrderIntentPlan } from "./WorkOrderIntentPlan";
 import type { IntentAnalysisChat } from "./intentAnalysisChat";
-import { WorkOrderIntentRequest } from "./WorkOrderIntentRequest";
+import { WorkOrderIntentRequest, type RenderConversation } from "./WorkOrderIntentRequest";
 import type { SplitRunSource } from "./splitRunSource";
 
 const REQUEST_PANE_BASE_CLASS = "flex min-h-0 min-w-0 w-full flex-1 flex-col";
@@ -47,6 +47,7 @@ type WorkOrderIntentDocumentProps = {
   streamKey?: string;
   streamReady?: boolean;
   source?: SplitRunSource;
+  renderConversation?: RenderConversation;
 };
 
 export function WorkOrderIntentDocument({
@@ -65,6 +66,7 @@ export function WorkOrderIntentDocument({
   streamKey,
   streamReady = true,
   source,
+  renderConversation,
 }: WorkOrderIntentDocumentProps) {
   const {
     refineOpen,
@@ -111,6 +113,7 @@ export function WorkOrderIntentDocument({
           source={source}
           contextSidebar={contextSidebar}
           analysis={withClosedDecision(analysisChat, showClosedDecision, resultFooter)}
+          renderConversation={renderConversation}
         />
         {mountPlanPane ? (
           <IntentSpecColumn
@@ -197,6 +200,7 @@ function IntentRequestPane({
   source,
   contextSidebar,
   analysis,
+  renderConversation,
 }: {
   refineOpen: boolean;
   showPlanPane: boolean;
@@ -209,6 +213,7 @@ function IntentRequestPane({
   source?: SplitRunSource;
   contextSidebar?: ReactNode;
   analysis?: IntentAnalysisChat;
+  renderConversation?: RenderConversation;
 }) {
   return (
     <div
@@ -227,6 +232,7 @@ function IntentRequestPane({
           files={files}
           analysis={analysis}
           source={source}
+          renderConversation={renderConversation}
         />
       )}
     </div>

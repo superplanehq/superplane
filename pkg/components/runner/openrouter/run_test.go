@@ -16,6 +16,38 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 )
 
+func TestOpenRouterSameFinalTextAsPostMessagePostsOnce(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `
+const fs = require("fs");
+const { openRouterReplyFromLines } = require(process.argv[1]);
+const writeSync = fs.writeSync.bind(fs);
+fs.writeSync = (fd, chunk, ...rest) => fd === 1 ? Buffer.byteLength(String(chunk)) : writeSync(fd, chunk, ...rest);
+const originalWrite = process.stdout.write.bind(process.stdout);
+const tool = (text) => ({ type: "tool_use", part: { tool: "superplane_global_post_message", state: { status: "completed", input: { text } } } });
+const text = (value) => ({ type: "text", part: { text: value } });
+const same = openRouterReplyFromLines([tool("The build passed."), text("The build passed.")]);
+const different = openRouterReplyFromLines([tool("Working on it."), text("The build passed.")]);
+originalWrite(JSON.stringify({ same, different }));
+`, script)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var got struct {
+		Same struct {
+			ShouldPost     bool   `json:"shouldPost"`
+			LastPostedText string `json:"lastPostedText"`
+		} `json:"same"`
+		Different struct {
+			ShouldPost bool `json:"shouldPost"`
+		} `json:"different"`
+	}
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.Equal(t, "The build passed.", got.Same.LastPostedText)
+	assert.False(t, got.Same.ShouldPost)
+	assert.True(t, got.Different.ShouldPost)
+}
+
 func TestOpenRouterModelIdPrefixesCatalogIds(t *testing.T) {
 	assert.Equal(t, "openrouter/anthropic/claude-sonnet-4-6", jsString(t, "openRouterModelId", "anthropic/claude-sonnet-4-6"))
 	assert.Equal(t, "openrouter/anthropic/claude-sonnet-4-6", jsString(t, "openRouterModelId", "openrouter/anthropic/claude-sonnet-4-6"))
@@ -2020,6 +2052,7 @@ func writeTaskHelpers(t *testing.T, dir string) {
 	t.Helper()
 	copyScript(t, dir, "../llm_usage.js", "llm_usage.js")
 	copyScript(t, dir, "../turn_telemetry.js", "turn_telemetry.js")
+	copyScript(t, dir, "../task_chat_final_reply.js", "task_chat_final_reply.js")
 }
 
 func copyScript(t *testing.T, dir, src, dest string) {
