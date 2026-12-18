@@ -365,14 +365,12 @@ func (f *change) symbols() []string {
 // Search the reviewed tree once. Share the excerpt budget across symbols
 // so a common name cannot crowd out another change's guard or caller.
 func (r *gitRepo) references(symbols []string, shown sourceLines) ([]string, error) {
-	args := []string{"grep", "-I", "-n", "-z", "-F", "-w"}
 	var names []string
 	for _, name := range symbols {
 		if !identifier.MatchString(name) || slices.Contains(names, name) {
 			continue
 		}
 		names = append(names, name)
-		args = append(args, "-e", name)
 		if len(names) == 12 {
 			break
 		}
@@ -380,16 +378,18 @@ func (r *gitRepo) references(symbols []string, shown sourceLines) ([]string, err
 	if len(names) == 0 {
 		return nil, nil
 	}
-	args = append(args, r.head, "--", "*.go", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs",
+	// One pattern avoids repeated scans of long lines. All names passed
+	// the identifier check, so none contain expression operators.
+	pattern := strings.Join(names, "|")
+	args := []string{"grep", "-I", "-n", "-z", "-E", "-w", "-e", pattern, r.head, "--", "*.go", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs",
 		"*.mts", "*.cts", "*.py", "*.rb", "*.rs", "*.java", "*.sql", "*.proto",
-		":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/.yarn/**", ":(exclude,glob)**/vendor/**")
+		":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/.yarn/**", ":(exclude,glob)**/vendor/**"}
 	matches, err := r.git(args...)
 	if err != nil {
 		return nil, err
 	}
 
-	// Names are restricted to identifiers before use in the expression.
-	matchName := regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\b`)
+	matchName := regexp.MustCompile(`\b(?:` + pattern + `)\b`)
 	definitions, uses := map[string][]location{}, map[string][]location{}
 	for hit := range strings.SplitSeq(matches, "\n") {
 		file, rest, ok := strings.Cut(strings.TrimPrefix(hit, r.head+":"), "\x00")
