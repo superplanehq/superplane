@@ -121,32 +121,44 @@ func redactPlanningActivity(snapshot *models.PlanningSessionActivitySnapshot, re
 }
 
 func redactPlanningActivityStreams(outputs []models.PlanningSessionActivityOutput, redact func(string) string) []models.PlanningSessionActivityOutput {
-	// Check adjacent fragments together before redacting individual fragments.
+	type streamOutput struct {
+		combined strings.Builder
+		redacted string
+		changed  bool
+		written  bool
+	}
+	streams := make(map[string]*streamOutput)
+	for _, output := range outputs {
+		stream := streams[output.Stream]
+		if stream == nil {
+			stream = &streamOutput{}
+			streams[output.Stream] = stream
+		}
+		stream.combined.WriteString(output.Text)
+	}
+	for _, stream := range streams {
+		combined := stream.combined.String()
+		stream.redacted = redact(combined)
+		stream.changed = stream.redacted != combined
+	}
+
+	// Keep the original order for streams that did not need redaction.
 	result := outputs[:0]
-	for len(outputs) > 0 {
-		stream := outputs[0].Stream
-		end := 1
-		for end < len(outputs) && outputs[end].Stream == stream {
-			end++
-		}
-		if stream != "stdout" && stream != "stderr" {
-			stream = redact(stream)
-		}
-		if end > 1 {
-			var joined strings.Builder
-			for _, output := range outputs[:end] {
-				joined.WriteString(output.Text)
-			}
-			if text := redact(joined.String()); text != joined.String() {
-				result = append(result, models.PlanningSessionActivityOutput{Stream: stream, Text: text})
-				outputs = outputs[end:]
+	for _, output := range outputs {
+		stream := streams[output.Stream]
+		if stream.changed {
+			if stream.written {
 				continue
 			}
+			output.Text = stream.redacted
+			stream.written = true
+		} else {
+			output.Text = redact(output.Text)
 		}
-		for _, output := range outputs[:end] {
-			result = append(result, models.PlanningSessionActivityOutput{Stream: stream, Text: redact(output.Text)})
+		if output.Stream != "stdout" && output.Stream != "stderr" {
+			output.Stream = redact(output.Stream)
 		}
-		outputs = outputs[end:]
+		result = append(result, output)
 	}
 	return result
 }

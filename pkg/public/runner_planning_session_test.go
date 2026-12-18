@@ -715,8 +715,8 @@ func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 			{"type":"tool","id":"tool-%[4]s","kind":"bash","name":"Inspect %[4]s","input":"Read %[4]s now.","status":"passed",
 			 "output":"Result: %[4]s found.","output_streams":[
 				{"stream":"stdout","text":"Started. %[5]s"},
-				{"stream":"stdout","text":"%[6]s Done."},
-				{"stream":"stderr","text":"Warning: %[4]s found."}
+				{"stream":"stderr","text":"Warning: %[4]s found."},
+				{"stream":"stdout","text":"%[6]s Done."}
 			 ]}
 		]
 	}`, activityID.String(), startedAt, time.Now().UnixMilli(), credential, credential[:10], credential[10:])
