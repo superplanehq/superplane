@@ -50,6 +50,7 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		Environment:             params.Environment,
 		ClaudeSubscription:      params.ClaudeSubscription,
 		CursorSubscription:      params.CursorSubscription,
+		IsolateRefinementEnv:    params.IsolateRefinementEnv,
 		Files:                   params.Files,
 		ExecutionMode:           mode,
 		DockerImage:             strings.TrimSpace(params.DockerImage),
@@ -64,19 +65,19 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		if err := scope.complete(); err != nil {
 			return "", err
 		}
-		if params.CursorSubscription {
+		// Task and schedule runs use the same server-issued tools and published
+		// integration bindings as the other subscription agents.
+		if params.CursorSubscription && scope.Flow != RunnerFlowTask && scope.Flow != RunnerFlowSchedule {
 			scope.IntegrationBindings = nil
 			switch scope.Flow {
 			case RunnerFlowMergeConfidence:
 				scope.Scopes = []RunnerToolScope{ScopeMergeChecksWrite}
-			case RunnerFlowTask:
-				scope.Scopes = []RunnerToolScope{ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}
-			default:
-				return "", fmt.Errorf("Cursor requires a task-bound run")
+			case RunnerFlowPlanning:
+				scope.Scopes = []RunnerToolScope{ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead, ScopePlanWrite}
 			}
 		}
 		scope.RunnerTaskID = id
-		payload.IsolateRefinementEnv = scope.Flow == RunnerFlowPlanning
+		payload.IsolateRefinementEnv = payload.IsolateRefinementEnv || scope.Flow == RunnerFlowPlanning
 		payload.Authorization, err = json.Marshal(scope)
 		if err != nil {
 			return "", err
