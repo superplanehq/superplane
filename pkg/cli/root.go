@@ -78,7 +78,7 @@ func init() {
 	RootCmd.AddCommand(integrations.NewCommand(options))
 	RootCmd.AddCommand(members.NewCommand(options))
 	RootCmd.AddCommand(oidc.NewCommand(options))
-	RootCmd.AddCommand(organizations.NewCommand(options))
+	RootCmd.AddCommand(organizations.NewCommand(options, listOrganizations))
 	RootCmd.AddCommand(secrets.NewCommand(options))
 	RootCmd.AddCommand(tasks.NewCommand(options))
 	RootCmd.AddCommand(workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: identityBindOptions(), Resolve: resolveWorkspaceSession}))

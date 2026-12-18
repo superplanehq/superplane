@@ -188,8 +188,8 @@ func (client *cliAuthClient) workspaceOrganization(ctx *core.CommandContext, tok
 			return nil, workspaces.ErrInteractiveSetupRequired
 		}
 	}
-	var organizations []cliauth.Organization
-	if err := client.request(ctx.Context, http.MethodGet, cliauth.OrganizationsPath, token, nil, &organizations); err != nil {
+	organizations, err := client.listOrganizations(ctx.Context, token)
+	if err != nil {
 		return nil, err
 	}
 	return &workspaces.SetupSession{Organizations: organizations}, nil
