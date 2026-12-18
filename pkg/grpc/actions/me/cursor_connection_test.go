@@ -81,7 +81,7 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 		providerStarted <- req.Header.Get("Authorization") == "Bearer "+cursorFixtureCredential
 		select {
 		case <-providerWait.Done():
-			return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model"}]}`), nil
+			return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model","isDefault":true}]}`), nil
 		case <-req.Context().Done():
 			return nil, req.Context().Err()
 		}
@@ -149,6 +149,7 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	status, err := replica.Describe(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "ready", status.Status)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	status, err = replica.Describe(ctx)
 	require.NoError(t, err)
