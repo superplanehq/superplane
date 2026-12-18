@@ -275,8 +275,8 @@ function MessageRow({
         <article
           className={cn(
             "min-w-0 rounded-md border px-3 py-2 text-sm [overflow-wrap:anywhere]",
-            question && !pending && "border-sky-200 bg-sky-50/60 dark:border-sky-900 dark:bg-sky-950/30",
-            pending &&
+            question && "border-0 p-0",
+            pending === "confirmation" &&
               "border-amber-300 bg-amber-50/80 ring-2 ring-amber-200/70 dark:border-amber-800 dark:bg-amber-950/30 dark:ring-amber-900/50",
           )}
         >

@@ -21,6 +21,7 @@ export type TaskChatQuestion = {
   prompt: string;
   options: TaskChatQuestionOption[];
   answered: string;
+  recommendedOption?: string;
 };
 
 export type TaskChatQuestionCard = {
@@ -94,11 +95,12 @@ export function taskChatQuestionCard(message: FactoriesTaskChatMessage): TaskCha
 
 function questionOptions(value: unknown): TaskChatQuestion {
   if (!value || typeof value !== "object") return { prompt: "", answered: "", options: [] };
-  const question = value as { prompt?: unknown; options?: unknown; answer?: unknown };
+  const question = value as { prompt?: unknown; options?: unknown; answer?: unknown; recommended_option?: unknown };
   const options = Array.isArray(question.options) ? question.options : [];
   return {
     prompt: stringField(question.prompt),
     answered: stringField(question.answer),
+    recommendedOption: stringField(question.recommended_option),
     options: options
       .map((option) => {
         if (!option || typeof option !== "object") return null;

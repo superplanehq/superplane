@@ -1,8 +1,7 @@
-import { CircleHelp } from "lucide-react";
-
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+import { SurveyOptionButton } from "../PlanningSessionSurveyForm";
+import { STAGE_SURVEY_STYLE } from "./redesign/stageChatStyle";
 import { questionPending, type taskChatQuestionCard } from "./taskChatModel";
 
 type QuestionCardData = NonNullable<ReturnType<typeof taskChatQuestionCard>>;
@@ -24,70 +23,47 @@ export function QuestionCard({
 }) {
   const open = question.state === "open";
   const pending = questionPending(question);
+  const style = STAGE_SURVEY_STYLE;
   return (
     <div
-      className="space-y-3"
+      className={style.wrapper}
       data-testid="task-chat-question"
       data-state={open ? "open" : "closed"}
       data-pending={pending ? "true" : undefined}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p
-          className={cn(
-            "flex items-center gap-1.5 text-xs font-medium",
-            pending ? "text-amber-900 dark:text-amber-300" : "text-sky-800 dark:text-sky-300",
-          )}
-        >
-          <CircleHelp className="size-3.5" aria-hidden />
-          {question.automationName ? `Question from ${question.automationName}` : "Question"}
-        </p>
-        {pending ? <TaskChatPendingBadge label="Needs your answer" /> : null}
-      </div>
-      {question.questions.map((item, index) => {
-        const editable = open && !item.answered;
-        return (
-          <div key={`${item.prompt}-${index}`} className="space-y-1.5">
-            <p className="whitespace-pre-wrap">{item.prompt}</p>
-            <div className="flex flex-wrap gap-2">
-              {item.options.map((option) => {
-                const chosen = item.answered === option.label;
-                if (!editable) {
-                  return (
-                    <span
-                      key={option.label}
-                      className={cn(
-                        "max-w-full rounded-md border px-2 py-1 text-xs",
-                        chosen
-                          ? "border-sky-300 bg-white font-medium text-foreground dark:border-sky-800 dark:bg-sky-950"
-                          : "border-transparent text-muted-foreground line-through",
-                      )}
-                    >
-                      {chosen ? "✓ " : ""}
-                      {option.label}
-                    </span>
-                  );
-                }
-                return (
-                  <Button
+      <div className={cn(style.card, "space-y-3 pb-3")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className={style.counter}>
+            {question.automationName ? `Question from ${question.automationName}` : "Question"}
+          </p>
+          {pending ? <TaskChatPendingBadge label="Needs your answer" /> : null}
+        </div>
+        {question.questions.map((item, index) => {
+          const editable = open && !item.answered;
+          return (
+            <div key={`${item.prompt}-${index}`}>
+              <p className={cn(style.question, "whitespace-pre-wrap")}>{item.prompt}</p>
+              <div className={style.options}>
+                {item.options.map((option, optionIndex) => (
+                  <SurveyOptionButton
                     key={option.label}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-auto max-w-full whitespace-normal bg-white py-1 text-left dark:bg-transparent"
-                    disabled={!(option.startsWork ? canAct : canAnswer) || busy}
-                    onClick={() => messageId && onAnswer(messageId, option.label, index)}
-                  >
-                    {optionButtonLabel(option)}
-                  </Button>
-                );
-              })}
+                    badge={String.fromCharCode(65 + optionIndex)}
+                    option={optionButtonLabel(option)}
+                    recommended={editable && item.recommendedOption === option.label}
+                    selected={item.answered === option.label}
+                    disabled={!editable || !(option.startsWork ? canAct : canAnswer) || busy}
+                    onSelect={() => messageId && onAnswer(messageId, option.label, index)}
+                    formStyle={style}
+                  />
+                ))}
+              </div>
               {!editable && !item.answered ? (
-                <span className="text-xs text-muted-foreground">Not answered.</span>
+                <p className="mt-1.5 text-xs text-muted-foreground">Not answered.</p>
               ) : null}
             </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }

@@ -439,11 +439,13 @@ describe("TaskChatTranscript", () => {
     );
 
     expect(screen.getAllByText(prompt)).toHaveLength(1);
-    expect(screen.getByText("✓ Short")).toBeTruthy();
-    expect(screen.getByText("Long")).toHaveClass("line-through");
     expect(screen.queryByText(/Question: Which copy\?/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Short" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Long" })).toBeNull();
+    const short = screen.getByRole("button", { name: /Short/ });
+    const long = screen.getByRole("button", { name: /Long/ });
+    expect(short).toHaveAttribute("aria-pressed", "true");
+    expect(short).toBeDisabled();
+    expect(long).toHaveAttribute("aria-pressed", "false");
+    expect(long).toBeDisabled();
     expect(screen.getByTestId("task-chat-question")).toHaveAttribute("data-state", "closed");
   });
 
