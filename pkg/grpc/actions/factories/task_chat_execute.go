@@ -200,7 +200,7 @@ func prepareTaskChatStartRequest(tx *gorm.DB, factoryModel *models.Factory, orde
 	ref, selector := strings.TrimSpace(input.Automation), "automation"
 	if input.ManifestID != "" {
 		ref, selector = input.ManifestID, "manifest"
-	} else if input.CanvasID != uuid.Nil {
+	} else if ref == "" && input.CanvasID != uuid.Nil {
 		ref, selector = input.CanvasID.String(), "canvas"
 	}
 	selectorHash := hash(selector + "\x00" + ref)
@@ -211,13 +211,15 @@ func prepareTaskChatStartRequest(tx *gorm.DB, factoryModel *models.Factory, orde
 	if err == nil && stored.CanvasID != nil && stored.AutomationID == ref &&
 		stored.OriginMessageID != nil && *stored.OriginMessageID == input.OriginID {
 		_, exactHash, _ := strings.Cut(stored.PayloadHash, ":")
-		// Older hashes identify either a selector or the canvas alone. Do not
-		// infer a manifest selector from a hash that only identifies the canvas.
 		legacyHash := selectorHash
 		if selector == "automation" {
 			legacyHash = hash(ref)
 		}
-		if exactHash == selectorHash || stored.PayloadHash == legacyHash {
+		// A non-UUID reference unambiguously identified a manifest, even when
+		// the old writer only hashed the canvas.
+		_, uuidErr := uuid.Parse(ref)
+		canvasOnlyMatch := uuidErr != nil && stored.PayloadHash == hash("canvas\x00"+stored.CanvasID.String())
+		if exactHash == selectorHash || stored.PayloadHash == legacyHash || canvasOnlyMatch {
 			return nil, "", stored, nil
 		}
 	}
@@ -939,8 +941,17 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var chat models.TaskChat
 		chatID := tx.Model(&models.TaskChatMessage{}).Select("chat_id").Where("id = ?", messageID)
-		// The planning-message migration locks the chat before resequencing messages.
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&chat, "id = (?)", chatID).Error; err != nil {
+		if err := tx.First(&chat, "id = (?)", chatID).Error; err != nil {
+			return err
+		}
+		order = &models.FactoryWorkOrder{}
+		if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
+			return err
+		}
+		if err := order.LockTaskChatExecution(tx); err != nil {
+			return err
+		}
+		if err := chat.LockForUpdate(tx); err != nil {
 			return err
 		}
 		var message models.TaskChatMessage
@@ -953,10 +964,6 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 		}
 		if card.State != models.TaskChatActionQueued || card.RunID != finishedRunID.String() {
 			return nil
-		}
-		order = &models.FactoryWorkOrder{}
-		if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
-			return err
 		}
 		factoryModel = &models.Factory{}
 		if err := tx.First(factoryModel, "id = ?", order.FactoryID).Error; err != nil {

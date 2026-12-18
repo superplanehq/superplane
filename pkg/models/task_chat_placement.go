@@ -616,6 +616,20 @@ func lockTaskChatPlacement(tx *gorm.DB, order *FactoryWorkOrder, lineID uuid.UUI
 	return dispatch, nil
 }
 
+// LockTaskChatExecution acquires run and admission locks before the chat lock.
+// Finalization can hold both while appending chat events for any task on the line.
+func (o *FactoryWorkOrder) LockTaskChatExecution(tx *gorm.DB) error {
+	if err := o.LockOpenTaskChatRuns(tx); err != nil {
+		return err
+	}
+	line, _, err := o.placementLine(tx)
+	if err != nil || line == nil {
+		return err
+	}
+	_, err = lockFactoryLineForStepAdmission(tx, line.ID)
+	return err
+}
+
 // LockOpenTaskChatRuns locks the task's runs in id order and does not wait.
 // MoveToStage uses the same order so a finalizer and a chat action cannot
 // deadlock.

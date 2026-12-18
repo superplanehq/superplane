@@ -194,7 +194,7 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 	assert.Nil(t, manifestIDs[legacyCanvas.ID.String()])
 	require.NotNil(t, manifestIDs[manifestCanvas.ID.String()])
 	assert.Equal(t, legacyCanvas.ID.String(), *manifestIDs[manifestCanvas.ID.String()])
-	for field, expected := range map[string]uuid.UUID{"automation": manifestCanvas.ID, "canvas_id": legacyCanvas.ID, "manifest_id": manifestCanvas.ID} {
+	for field, expected := range map[string]uuid.UUID{"automation": legacyCanvas.ID, "canvas_id": legacyCanvas.ID, "manifest_id": manifestCanvas.ID} {
 		body := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"` + field + `","` + field + `":"` + legacyCanvas.ID.String() + `"}`
 		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -203,9 +203,9 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 		require.NotNil(t, request.CanvasID)
 		assert.Equal(t, expected, *request.CanvasID, field)
 	}
-	conflict := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
+	alias := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
 		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"automation","canvas_id":"`+legacyCanvas.ID.String()+`"}`)
-	assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+	assert.Equal(t, http.StatusOK, alias.Code, alias.Body.String())
 
 	manifestStart := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"manifest_id","manifest_id":"` + legacyCanvas.ID.String() + `"}`
 	before := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", manifestStart)
@@ -219,6 +219,31 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 	alternate := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
 		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"manifest_id","automation":"`+legacyCanvas.ID.String()+`"}`)
 	assert.Equal(t, http.StatusConflict, alternate.Code, alternate.Body.String())
+
+	binding.ManifestID = "plan-changes"
+	require.NoError(t, binding.Save(db))
+	for _, selector := range []string{"automation", "manifest_id"} {
+		body := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"old-` + selector + `","` + selector + `":"plan-changes"}`
+		original := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
+		require.Equal(t, http.StatusOK, original.Code, original.Body.String())
+		// The old writer stored the reference but hashed only its resolved canvas.
+		hash := models.TaskChatRunRequestHash("canvas\x00"+manifestCanvas.ID.String(), "", "", models.TaskChatActionIntentInferred)
+		require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("chat_id = ? AND request_id = ?", chat.ID, "old-"+selector).Update("payload_hash", hash).Error)
+		require.NoError(t, db.Delete(&binding).Error)
+		binding.CanvasID = legacyCanvas.ID
+		require.NoError(t, binding.Save(db))
+		remapped := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
+		assert.Equal(t, http.StatusOK, remapped.Code, remapped.Body.String())
+		assert.JSONEq(t, original.Body.String(), remapped.Body.String())
+		changed := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body[:len(body)-1]+`,"instructions":"different"}`)
+		assert.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+		require.NoError(t, db.Delete(&binding).Error)
+		removed := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
+		assert.Equal(t, http.StatusOK, removed.Code, removed.Body.String())
+		assert.JSONEq(t, original.Body.String(), removed.Body.String())
+		binding.CanvasID = manifestCanvas.ID
+		require.NoError(t, binding.Save(db))
+	}
 }
 
 func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {

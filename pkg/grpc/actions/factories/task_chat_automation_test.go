@@ -264,6 +264,60 @@ func TestImmediateStartIntoAFullStageBindsOnAdmission(t *testing.T) {
 	assert.Contains(t, string(card.Data), request.RunID.String())
 }
 
+func TestKeyedStartWaitsForAdmissionBeforeLockingChat(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db := database.DB(ctx)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Start during admission", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	canvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Implement", "start")
+	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{
+		Type: models.FactoryLineStepTypeRunApp, AppID: canvas.ID, Entrypoint: entry,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(factory).Update("assistant", []byte(`{"confirm":"explicit_only"}`)).Error)
+	factory, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	admission := db.Begin()
+	require.NoError(t, admission.Error)
+	defer admission.Rollback()
+	_, err = models.AdmitQueuedForStep(admission, line.ID, canvas.ID, "")
+	require.NoError(t, err)
+	var backendPID int
+	require.NoError(t, admission.Raw("SELECT pg_backend_pid()").Scan(&backendPID).Error)
+	done := make(chan error, 1)
+	go func() {
+		done <- db.Transaction(func(tx *gorm.DB) error {
+			_, _, err := StartTaskChatAutomationFromRunner(ctx, IntakeDependencies{AuthService: r.AuthService}, tx, factory, order, RunnerTaskChatStart{
+				CanvasID: canvas.ID, RequestID: "admission", Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
+			})
+			return err
+		})
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", backendPID).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 3*time.Second, 10*time.Millisecond)
+	// Admission must still be able to append a run event to this chat.
+	_, err = chat.AppendMessage(admission, models.TaskChatMessageInput{Kind: models.TaskChatMessageRunEvent, Text: "Run admitted"})
+	if err != nil {
+		require.NoError(t, admission.Rollback().Error)
+		<-done
+		require.NoError(t, err)
+	}
+	require.NoError(t, admission.Commit().Error)
+	require.NoError(t, <-done)
+}
+
 func TestReusedRequestIDDoesNotResetAQueuedStart(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

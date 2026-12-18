@@ -357,6 +357,13 @@ func TestFinishTaskChatCardsForFinishedRuns(t *testing.T) {
 		Data: []byte(`{"state":"queued","run_id":"` + run.ID.String() + `"}`),
 	})
 	require.NoError(t, err)
+	for _, state := range []string{"running", "queued"} {
+		_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+			Kind: models.TaskChatMessageAction, Text: state,
+			Data: []byte(`{"state":"` + state + `","run_id":"------------------------------------"}`),
+		})
+		require.NoError(t, err)
+	}
 	waiting, err := models.FinishedRunsWithQueuedTaskChatCards(db, 10)
 	require.NoError(t, err)
 	assert.Contains(t, waiting, run.ID)
@@ -365,9 +372,11 @@ func TestFinishTaskChatCardsForFinishedRuns(t *testing.T) {
 
 	var messages []models.TaskChatMessage
 	require.NoError(t, db.Where("chat_id = ? AND kind = ?", chat.ID, models.TaskChatMessageAction).Order("sequence ASC").Find(&messages).Error)
-	require.Len(t, messages, 2)
+	require.Len(t, messages, 4)
 	assert.Contains(t, string(messages[0].Data), "done")
 	assert.Contains(t, string(messages[1].Data), "queued")
+	assert.Contains(t, string(messages[2].Data), "running")
+	assert.Contains(t, string(messages[3].Data), "queued")
 }
 
 func TestIdleTaskChatsIncludeAPendingNotice(t *testing.T) {

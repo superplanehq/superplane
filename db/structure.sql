@@ -5531,7 +5531,11 @@ CREATE INDEX idx_sentry_webhook_receipts_received_at ON public.sentry_webhook_re
 -- Name: idx_task_chat_messages_action_run_v2; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX idx_task_chat_messages_action_run_v2 ON public.task_chat_messages USING btree ((((data ->> 'run_id'::text))::uuid)) WHERE ((kind = 'action'::text) AND ((data ->> 'state'::text) = ANY (ARRAY['running'::text, 'queued'::text])) AND ((data ->> 'run_id'::text) ~ '^[0-9a-fA-F-]{36}$'::text));
+CREATE INDEX idx_task_chat_messages_action_run_v2 ON public.task_chat_messages USING btree ((
+CASE
+    WHEN ((data ->> 'run_id'::text) ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'::text) THEN ((data ->> 'run_id'::text))::uuid
+    ELSE NULL::uuid
+END)) WHERE ((kind = 'action'::text) AND ((data ->> 'state'::text) = ANY (ARRAY['running'::text, 'queued'::text])));
 
 
 --

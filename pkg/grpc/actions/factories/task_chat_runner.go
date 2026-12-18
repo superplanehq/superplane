@@ -113,6 +113,9 @@ func StartTaskChatAutomationFromRunner(
 	order *models.FactoryWorkOrder,
 	input RunnerTaskChatStart,
 ) (map[string]any, *TaskChatEffects, error) {
+	if err := order.LockTaskChatExecution(tx); err != nil {
+		return nil, nil, err
+	}
 	chat, err := models.EnsureTaskChat(tx, order)
 	if err != nil {
 		return nil, nil, err

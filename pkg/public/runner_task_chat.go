@@ -141,7 +141,9 @@ func taskChatStartSelection(automation, manifestID, rawCanvasID string) (factory
 	automation, manifestID, rawCanvasID = strings.TrimSpace(automation), strings.TrimSpace(manifestID), strings.TrimSpace(rawCanvasID)
 	switch {
 	case automation != "" && manifestID == "" && rawCanvasID == "":
-		return factoryactions.RunnerTaskChatStart{Automation: automation}, nil
+		// Legacy callers use UUIDs as canvas IDs.
+		canvasID, _ := uuid.Parse(automation)
+		return factoryactions.RunnerTaskChatStart{Automation: automation, CanvasID: canvasID}, nil
 	case manifestID != "" && automation == "" && rawCanvasID == "":
 		return factoryactions.RunnerTaskChatStart{ManifestID: manifestID}, nil
 	case rawCanvasID != "" && automation == "" && manifestID == "":

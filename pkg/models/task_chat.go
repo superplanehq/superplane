@@ -151,6 +151,12 @@ func TouchTaskChatHeartbeat(tx *gorm.DB, chatID uuid.UUID) error {
 	return tx.Model(&TaskChat{}).Where("id = ? AND state = ?", chatID, TaskChatStateRunning).Update("heartbeat_at", time.Now()).Error
 }
 
+// Match the guarded UUID expression in the partial action-run index.
+const taskChatActionRunID = `CASE
+	WHEN message.data->>'run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+	THEN (message.data->>'run_id')::uuid
+END`
+
 // FinishTaskChatCardsForFinishedRuns updates running action cards whose
 // runs have already finished. The finalizer also does this per run. The
 // sweep covers a finalizer that stopped before the card update.
@@ -169,8 +175,7 @@ func FinishTaskChatCardsForFinishedRuns(tx *gorm.DB) error {
 		 FROM workflow_runs
 		 WHERE message.kind = 'action'
 		   AND message.data->>'state' = 'running'
-		   AND message.data->>'run_id' ~ '^[0-9a-fA-F-]{36}$'
-		   AND (message.data->>'run_id')::uuid = workflow_runs.id
+		   AND (` + taskChatActionRunID + `) = workflow_runs.id
 		   AND workflow_runs.state = 'finished'`,
 	).Error
 }
@@ -183,10 +188,9 @@ func FinishedRunsWithQueuedTaskChatCards(tx *gorm.DB, limit int) ([]uuid.UUID, e
 	}
 	var ids []string
 	err := tx.Raw(
-		`SELECT DISTINCT message.data->>'run_id'
+		`SELECT DISTINCT workflow_runs.id
 		 FROM task_chat_messages AS message
-		 JOIN workflow_runs ON message.data->>'run_id' ~ '^[0-9a-fA-F-]{36}$'
-		   AND (message.data->>'run_id')::uuid = workflow_runs.id
+		 JOIN workflow_runs ON (`+taskChatActionRunID+`) = workflow_runs.id
 		 WHERE message.kind = 'action'
 		   AND message.data->>'state' = 'queued'
 		   AND workflow_runs.state = 'finished'

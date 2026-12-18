@@ -211,7 +211,7 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 				return findErr
 			}
 		}
-		if err := order.LockOpenTaskChatRuns(tx); err != nil {
+		if err := order.LockTaskChatExecution(tx); err != nil {
 			return err
 		}
 		var err error
@@ -284,12 +284,9 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 	var effects *TaskChatEffects
 	var chat *models.TaskChat
 	err = db.Transaction(func(tx *gorm.DB) error {
-		var ensureErr error
-		chat, ensureErr = models.EnsureTaskChat(tx, order)
-		if ensureErr != nil {
-			return ensureErr
-		}
-		if err := chat.LockForUpdate(tx); err != nil {
+		var err error
+		chat, err = models.FindTaskChatByWorkOrder(tx, order.ID)
+		if err != nil {
 			return err
 		}
 		message, findErr := chat.FindMessage(tx, messageID)
@@ -300,6 +297,14 @@ func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organi
 		option, optionErr := models.ChosenQuestionOption(message, questionIndex, req.GetOption())
 		if optionErr != nil {
 			return optionErr
+		}
+		if option.Action != nil {
+			if err := order.LockTaskChatExecution(tx); err != nil {
+				return err
+			}
+		}
+		if err := chat.LockForUpdate(tx); err != nil {
+			return err
 		}
 		prompt := models.QuestionPrompt(message, questionIndex)
 		answerText := "Question: " + prompt + "\nAnswer: " + option.Label
@@ -445,6 +450,11 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 	var started *TaskChatEffects
 	expiredCard := false
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if confirm && choice != "cancel" {
+			if err := order.LockTaskChatExecution(tx); err != nil {
+				return err
+			}
+		}
 		var ensureErr error
 		chat, ensureErr = models.EnsureTaskChat(tx, order)
 		if ensureErr != nil {
