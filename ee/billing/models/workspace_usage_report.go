@@ -30,9 +30,9 @@ func usageReportQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
 func spendingScopedQuery(tx *gorm.DB, filter UsageReportFilter, joinWorkOrders bool) *gorm.DB {
 	query := tx.Model(&coremodels.WorkspaceUsageEvent{})
 	if joinWorkOrders {
-		query = query.Joins("LEFT JOIN factory_work_orders ON factory_work_orders.id = workspace_usage_events.work_order_id")
+		query = query.Joins("LEFT JOIN factory_work_orders ON factory_work_orders.id = workspace_usage_events.work_order_id").Joins(cursorUsageJoin)
 		if filter.TaskOwnerID != nil {
-			query = query.Where("factory_work_orders.created_by_id = ?", *filter.TaskOwnerID)
+			query = query.Where(spendingUserID+" = ?", *filter.TaskOwnerID)
 		}
 	}
 	if filter.OrganizationID != uuid.Nil {
@@ -230,21 +230,20 @@ func SummarizeComputeUsage(tx *gorm.DB, filter UsageReportFilter) (UsageTotals, 
 const workOrderRunUsageGroupKey = `COALESCE(workspace_usage_events.work_order_execution_id, workspace_usage_events.canvas_run_id)`
 
 const workOrderRunUsageSelect = `
+	` + workOrderRunUsageGroupKey + ` AS run_id,
+	workspace_usage_events.organization_id,
 	workspace_usage_events.work_order_execution_id,
 	factory_work_orders.id AS work_order_id,
 	factory_work_orders.number AS work_order_number,
 	factory_work_orders.title AS title,
 	MAX(workspace_usage_events.occurred_at) AS last_occurred_at,
-	first_assignee.user_id AS user_id,
-	COALESCE(users.name, '') AS user_name,
-	COALESCE(users.email, '') AS user_email,
 	COALESCE(SUM(workspace_usage_events.total_tokens), 0) AS total_tokens,
 	COALESCE(SUM(workspace_usage_events.duration_seconds), 0) AS duration_seconds,
 	COALESCE(SUM(workspace_usage_events.cost_micros), 0) AS cost_micros,
 	COALESCE(SUM(CASE WHEN workspace_usage_events.funding_source = '` + coremodels.UsageFundingSourceHosted + `' AND workspace_usage_events.usage_kind = '` + coremodels.UsageKindModel + `' THEN workspace_usage_events.cost_micros ELSE 0 END), 0) AS hosted_cost_micros,
 	COALESCE(SUM(CASE WHEN workspace_usage_events.funding_source = '` + coremodels.UsageFundingSourceBYOK + `' THEN workspace_usage_events.cost_micros ELSE 0 END), 0) AS byok_cost_micros,
-	COALESCE(STRING_AGG(DISTINCT CASE WHEN workspace_usage_events.usage_kind = '` + coremodels.UsageKindModel + `' AND workspace_usage_events.funding_source IN ('` + coremodels.UsageFundingSourceHosted + `', '` + coremodels.UsageFundingSourceSubscription + `') THEN workspace_usage_events.model END, E'\n'), '') AS models,
-	COALESCE(STRING_AGG(DISTINCT CASE WHEN workspace_usage_events.usage_kind = '` + coremodels.UsageKindModel + `' AND workspace_usage_events.funding_source = '` + coremodels.UsageFundingSourceBYOK + `' THEN workspace_usage_events.model END, E'\n'), '') AS byok_models,
+	COALESCE(STRING_AGG(DISTINCT CASE WHEN workspace_usage_events.usage_kind = '` + coremodels.UsageKindModel + `' AND workspace_usage_events.funding_source IN ('` + coremodels.UsageFundingSourceHosted + `', '` + coremodels.UsageFundingSourceSubscription + `') THEN workspace_usage_events.provider || '/' || workspace_usage_events.model END, E'\n'), '') AS models,
+	COALESCE(STRING_AGG(DISTINCT CASE WHEN workspace_usage_events.usage_kind = '` + coremodels.UsageKindModel + `' AND workspace_usage_events.funding_source = '` + coremodels.UsageFundingSourceBYOK + `' THEN workspace_usage_events.provider || '/' || workspace_usage_events.model END, E'\n'), '') AS byok_models,
 	COALESCE(STRING_AGG(DISTINCT CASE WHEN workspace_usage_events.usage_kind = '` + coremodels.UsageKindCompute + `' AND workspace_usage_events.machine_type <> '' THEN workspace_usage_events.machine_type END, E'\n'), '') AS machine_types`
 
 type workOrderRunUsageScanRow struct {
@@ -266,45 +265,90 @@ type workOrderRunUsageScanRow struct {
 	MachineTypes         string
 }
 
-// First assignee by assignment time, then user id. Usage names the owner,
-// not the creator. Analysis rows with no assignee stay empty.
-const firstWorkOrderAssigneeJoin = `LEFT JOIN LATERAL (
-	SELECT user_id
-	FROM factory_work_order_assignees
-	WHERE work_order_id = factory_work_orders.id
-	ORDER BY created_at ASC, user_id ASC
-	LIMIT 1
-) first_assignee ON TRUE`
+// An older Cursor ledger row can lack a funding member. Compute usage can
+// be identified by the saved component or by a matching model event.
+const cursorUsageJoin = `LEFT JOIN LATERAL (
+   SELECT workspace_usage_events.provider = '` + coremodels.UsageProviderCursor + `'
+     OR workspace_usage_events.unattributed_cursor_compute OR (
+       workspace_usage_events.usage_kind = '` + coremodels.UsageKindCompute + `'
+       AND workspace_usage_events.funding_member_id IS NULL
+       AND EXISTS (
+         SELECT 1 FROM workspace_usage_events model_event
+         WHERE model_event.work_order_id = workspace_usage_events.work_order_id
+           AND model_event.organization_id = workspace_usage_events.organization_id
+           AND model_event.canvas_run_id = workspace_usage_events.canvas_run_id
+           AND model_event.node_execution_id = workspace_usage_events.node_execution_id
+           AND model_event.provider = '` + coremodels.UsageProviderCursor + `'
+       )
+     ) AS is_cursor
+ ) funding_event ON TRUE`
+
+const spendingUserID = `CASE
+ WHEN workspace_usage_events.funding_member_id IS NOT NULL THEN workspace_usage_events.funding_member_id
+ WHEN funding_event.is_cursor THEN NULL
+ ELSE factory_work_orders.created_by_id END`
+
+// A task run can also include non-agent steps. Keep one row per run and
+// leave the member unknown if the recorded owners conflict.
+const runFundingMember = `CASE
+ WHEN COUNT(DISTINCT workspace_usage_events.funding_member_id) = 1 THEN MIN(workspace_usage_events.funding_member_id::text)::uuid
+ WHEN BOOL_OR(funding_event.is_cursor OR workspace_usage_events.funding_member_id IS NOT NULL) THEN NULL
+  ELSE (SELECT user_id FROM factory_work_order_assignees WHERE work_order_id = runs.work_order_id
+       ORDER BY created_at ASC, user_id ASC LIMIT 1)
+ END`
 
 func workOrderRunUsageQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
-	return spendingScopedQuery(tx, filter, true).
-		Joins(firstWorkOrderAssigneeJoin).
-		Joins("LEFT JOIN users ON users.id = first_assignee.user_id").
-		Where("workspace_usage_events.work_order_id IS NOT NULL")
+	filter.TaskOwnerID = nil
+	return spendingScopedQuery(tx, filter, false).
+		Joins("JOIN factory_work_orders ON factory_work_orders.id = workspace_usage_events.work_order_id").
+		Where("workspace_usage_events.work_order_id IS NOT NULL").
+		Group(workOrderRunUsageGroupKey + ", workspace_usage_events.organization_id, workspace_usage_events.work_order_execution_id, factory_work_orders.id")
 }
 
-const workOrderRunUsageGroupBy = workOrderRunUsageGroupKey + `, workspace_usage_events.work_order_execution_id, factory_work_orders.id, factory_work_orders.number, factory_work_orders.title, first_assignee.user_id, users.name, users.email`
+func joinRunFundingMember(tx *gorm.DB, runs *gorm.DB, owner *uuid.UUID) *gorm.DB {
+	// Match all selected run keys in one pass over the unfiltered ledger.
+	funding := tx.Model(&coremodels.WorkspaceUsageEvent{}).
+		Select("runs.organization_id, runs.work_order_id, runs.run_id, runs.work_order_execution_id, " + runFundingMember + " AS user_id").
+		Joins(`JOIN runs ON workspace_usage_events.organization_id = runs.organization_id
+			AND workspace_usage_events.work_order_id = runs.work_order_id
+			AND ` + workOrderRunUsageGroupKey + ` = runs.run_id
+			AND (workspace_usage_events.work_order_execution_id IS NULL) = (runs.work_order_execution_id IS NULL)`).
+		Joins(cursorUsageJoin).
+		Group("runs.organization_id, runs.work_order_id, runs.run_id, runs.work_order_execution_id")
+	query := tx.Table(`(WITH runs AS (?)
+		SELECT runs.*, funding.user_id FROM runs
+		JOIN (?) AS funding ON funding.organization_id = runs.organization_id
+			AND funding.work_order_id = runs.work_order_id AND funding.run_id = runs.run_id
+			AND funding.work_order_execution_id IS NOT DISTINCT FROM runs.work_order_execution_id) AS runs`, runs, funding)
+	if owner != nil {
+		query = query.Where("runs.user_id = ?", *owner)
+	}
+	return query
+}
+
+func workOrderRunUsageRowsQuery(tx *gorm.DB, filter UsageReportFilter) *gorm.DB {
+	runs := workOrderRunUsageQuery(tx, filter).Select(workOrderRunUsageSelect)
+	return joinRunFundingMember(tx, runs, filter.TaskOwnerID).
+		Select("runs.*, COALESCE(users.name, '') AS user_name, COALESCE(users.email, '') AS user_email").
+		Joins("LEFT JOIN users ON users.id = runs.user_id AND users.organization_id = runs.organization_id").
+		Order("runs.last_occurred_at DESC, runs.run_id DESC")
+}
 
 // ListWorkOrderRunUsage returns paginated task-run spend from the ledger.
 // It does not write usage or change remaining hosted credit.
 func ListWorkOrderRunUsage(tx *gorm.DB, filter UsageReportFilter, limit, offset int) ([]WorkOrderRunUsage, int64, error) {
-	var totalRow struct {
-		Count int64
+	var total int64
+	runs := workOrderRunUsageQuery(tx, filter)
+	count := tx.Table("(?) AS runs", runs.Select("1"))
+	if filter.TaskOwnerID != nil {
+		count = joinRunFundingMember(tx, runs.Select(workOrderRunUsageSelect), filter.TaskOwnerID)
 	}
-	err := workOrderRunUsageQuery(tx, filter).
-		Select("COUNT(DISTINCT " + workOrderRunUsageGroupKey + ") AS count").
-		Scan(&totalRow).Error
-	if err != nil {
+	if err := count.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	total := totalRow.Count
 
 	var rows []workOrderRunUsageScanRow
-	err = workOrderRunUsageQuery(tx, filter).
-		Select(workOrderRunUsageSelect).
-		Group(workOrderRunUsageGroupBy).
-		Order("MAX(workspace_usage_events.occurred_at) DESC").
-		Order("workspace_usage_events.work_order_execution_id DESC").
+	err := workOrderRunUsageRowsQuery(tx, filter).
 		Limit(limit).
 		Offset(offset).
 		Scan(&rows).Error
@@ -324,12 +368,7 @@ func ListAllWorkOrderRunUsage(tx *gorm.DB, filter UsageReportFilter) ([]WorkOrde
 	filter.Until = time.Time{}
 
 	var rows []workOrderRunUsageScanRow
-	err := workOrderRunUsageQuery(tx, filter).
-		Select(workOrderRunUsageSelect).
-		Group(workOrderRunUsageGroupBy).
-		Order("MAX(workspace_usage_events.occurred_at) DESC").
-		Order("workspace_usage_events.work_order_execution_id DESC").
-		Scan(&rows).Error
+	err := workOrderRunUsageRowsQuery(tx, filter).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +423,10 @@ func splitUsageModelAgg(value string) []string {
 	out := make([]string, 0, len(parts))
 	seen := map[string]struct{}{}
 	for _, part := range parts {
-		model := pricebook.CatalogModelID(part)
+		provider, model, _ := strings.Cut(part, "/")
+		if provider != coremodels.UsageProviderCursor {
+			model = pricebook.CatalogModelID(model)
+		}
 		if model == "" {
 			continue
 		}

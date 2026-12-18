@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -89,6 +90,12 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 		return err
 	})
 
+	var refinements []models.FactoryWorkOrderExecutionRecord
+	g.Go(func() error {
+		var err error
+		refinements, err = order.ListRefinementAttempts(db.WithContext(gctx))
+		return err
+	})
 	var attachedRuns []models.FactoryWorkOrderAttachedRunRecord
 	g.Go(func() error {
 		var err error
@@ -142,6 +149,13 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	serialized.Checks = checks
 	serialized.PlanningSession = planningByOrder[order.ID]
 	serialized.AttachedRuns = serializeAttachedRuns(attachedRuns)
+	for _, record := range refinements {
+		attempt := serializeWorkOrderExecution(record, nil)
+		attempt.State = serializeAttachedRunState(record.RunState)
+		attempt.Request = &pb.WorkOrderExecutionStep{Name: record.StepName}
+		setCursorRequest(attempt.Request, record.CursorChoices)
+		serialized.RefinementRuns = append(serialized.RefinementRuns, attempt)
+	}
 	return serialized, nil
 }
 
@@ -396,6 +410,9 @@ func resolveDispatchModelAliases(
 	dispatches []models.FactoryWorkOrderLineDispatchRecord,
 ) []models.FactoryWorkOrderLineDispatchRecord {
 	for i := range dispatches {
+		if slices.ContainsFunc(dispatches[i].Steps, func(step models.FactoryLineStep) bool { return len(step.CursorChoices) > 0 }) {
+			continue
+		}
 		dispatches[i].Model = models.ConcreteClaudeModelID(dispatches[i].Model, nil)
 	}
 	return dispatches
@@ -403,6 +420,9 @@ func resolveDispatchModelAliases(
 
 func resolveUsageModelAliases(rows []models.UsageByModel) []models.UsageByModel {
 	for i := range rows {
+		if rows[i].Provider == models.UsageProviderCursor {
+			continue
+		}
 		rows[i].Model = models.ConcreteClaudeModelID(rows[i].Model, nil)
 	}
 	return rows
