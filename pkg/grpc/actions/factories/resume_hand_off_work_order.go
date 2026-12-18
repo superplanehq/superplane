@@ -93,7 +93,7 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 			return err
 		}
 		if intent.Column == HandOffColumnImplement {
-			dispatched, err = dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, startIndex, false, req.GetModel(), req.GetThinkingLevel())
+			dispatched, err = dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, startIndex, false, models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: req.GetThinkingLevel(), CursorVariant: req.GetCursorVariant()})
 			if err == nil {
 				order = dispatched.order
 			}

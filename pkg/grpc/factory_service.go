@@ -159,6 +159,11 @@ func (s *FactoryService) ListFactoryCodexUsage(ctx context.Context, req *pb.List
 	return actions.ListFactoryCodexUsage(ctx, organizationID, req)
 }
 
+func (s *FactoryService) ListFactoryCursorUsage(ctx context.Context, req *pb.ListFactoryCursorUsageRequest) (*pb.ListFactoryCursorUsageResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.ListFactoryCursorUsage(ctx, organizationID, req)
+}
+
 func (s *FactoryService) DescribeFactoryCodexConnection(ctx context.Context, req *pb.DescribeFactoryCodexConnectionRequest) (*pb.DescribeFactoryCodexConnectionResponse, error) {
 	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
 	return actions.DescribeFactoryCodexConnection(ctx, organizationID, req)

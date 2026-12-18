@@ -312,32 +312,52 @@ func readyCursorConnections(tx *gorm.DB, orgID uuid.UUID) *gorm.DB {
 
 // snapshotCursorChoices freezes native model IDs and parameters before queueing.
 // A retry validates the original choices, even if the automation now has new defaults.
-func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLineStep, options FactoryLineStartOptions, subscriptions *lineDispatchSubscriptions) error {
+func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLineStep, first int, options FactoryLineStartOptions, subscriptions *lineDispatchSubscriptions) error {
 	ids := make([]uuid.UUID, 0, len(steps))
-	for _, step := range steps {
-		ids = append(ids, step.AppID)
+	for i, step := range steps {
+		if i >= first || options.Model != "" {
+			ids = append(ids, step.AppID)
+		}
 	}
 	specs, err := FindLiveCanvasSpecsByCanvasIDs(tx, ids)
 	if err != nil {
 		return err
 	}
-	found := false
+	hasCursorChoices := false
+	hasSkippedCursorRunner := false
 	for i := range steps {
 		step := &steps[i]
-		choices, err := subscriptions.cursorChoices(tx, o, specs[step.AppID].Nodes, options, step.CursorChoices)
+		nodes := specs[step.AppID].Nodes
+		if i < first {
+			// The model picker uses the whole line, even when Start skips earlier steps.
+			step.SkippedCursorRunner = slices.ContainsFunc(nodes, func(node Node) bool {
+				return node.ComponentName() == CursorRunnerComponent
+			})
+			hasSkippedCursorRunner = hasSkippedCursorRunner || step.SkippedCursorRunner
+			continue
+		}
+		choices, err := subscriptions.cursorChoices(tx, o, nodes, options, step.CursorChoices)
 		if err != nil {
 			return err
 		}
 		if step.CursorChoices == nil {
 			step.CursorVariantOverride = options.CursorVariant
 		}
-		found = found || len(choices) > 0
+		hasCursorChoices = hasCursorChoices || len(choices) > 0
 		step.captureNewCursorChoices(choices)
 	}
-	if !found && options.CursorVariant != "" {
+	if hasCursorChoices || options.CursorVariant == "" {
+		return nil
+	}
+	if !hasSkippedCursorRunner || options.Model == "" || options.ThinkingLevel != "" {
 		return ErrCursorVariantUnavailable
 	}
-	return nil
+	catalog, err := subscriptions.cursorCatalog(tx, o)
+	if err != nil {
+		return err
+	}
+	_, err = catalog.Choice(options.Model, options.CursorVariant)
+	return err
 }
 
 // Keep choices for removed nodes in case a later retry restores them.
