@@ -27,7 +27,7 @@ func TestWorkspaceSourceSwitchPreservesModelOnlyYAML(t *testing.T) {
 }
 
 func TestAgentSourceSwitchPreservesExecutionOptions(t *testing.T) {
-	source := definitionHeader + manualTrigger + bashStep + "agent: {skip_setup_commands: false, skip_repository_checkout: true}\n"
+	source := definitionHeader + manualTrigger + bashStep + "agent: {enable_reviewer: true, skip_setup_commands: false, skip_repository_checkout: true}\n"
 	updated, err := automationspec.ReplaceExplicitAgent(source, &automationspec.Agent{Harness: automationspec.Codex, Model: "gpt-5"}, nil)
 	require.NoError(t, err)
 	require.Equal(t, source, updated, "execution options must keep inheriting the workspace agent")
@@ -35,6 +35,7 @@ func TestAgentSourceSwitchPreservesExecutionOptions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "", string(document.Agent.Harness))
 	require.Empty(t, document.Agent.Model)
+	require.True(t, document.Agent.EnableReviewer)
 	require.NotNil(t, document.Agent.SkipSetupCommands)
 	require.False(t, *document.Agent.SkipSetupCommands)
 	require.True(t, *document.Agent.SkipRepositoryCheckout)

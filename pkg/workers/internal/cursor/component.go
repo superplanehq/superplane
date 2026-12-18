@@ -54,7 +54,8 @@ func (*RunCursor) Configuration() []configuration.Field {
 		runner.AgentStepsField("Run shell commands and Grok Build prompts in order.", "Update the checkout.", "git status"),
 		runner.AgentWorkingDirectoryField(), runner.AgentAdditionalInstructionsField(),
 		runner.EnvironmentFromConfigurationField(), runner.AgentEnvironmentField(""),
-		runner.AgentTimeoutField(), runner.AgentSkipSetupCommandsField(), runner.AgentSkipRepositoryCheckoutField(),
+		runner.AgentTimeoutField(), runner.AgentEnableReviewerField(),
+		runner.AgentSkipSetupCommandsField(), runner.AgentSkipRepositoryCheckoutField(),
 	}
 }
 
@@ -153,6 +154,9 @@ func (spec runSpec) buildTask(ctx core.ExecutionContext, resolved runner.Resolve
 	environment, files = runner.AttachFactoryCommitIdentity(ctx, environment, files)
 	prepareCursorFiles(files)
 	return runner.CreateTaskParams{
+		Reviewer: runner.ReviewerFor(ctx.Configuration, runner.ReviewerRoute{
+			Harness: "cursor", Source: runner.CredentialsSourceSubscription, Model: spec.Model, CursorVariant: spec.Variant,
+		}),
 		MachineType: spec.MachineType, Commands: commands, Files: files, Environment: environment,
 		ExecutionMode: runner.ExecutionModeHost, TimeoutSeconds: spec.Timeout, CursorSubscription: true,
 		IsolateRefinementEnv: ctx.RunnerPlanningReadOnly,
