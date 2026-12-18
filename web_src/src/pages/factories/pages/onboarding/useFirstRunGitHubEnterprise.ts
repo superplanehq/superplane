@@ -11,7 +11,7 @@ import { rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
 import { getApiErrorReason } from "@/lib/errors";
 import { openRedirectPrompt } from "@/lib/integrations";
 import { connectPrivateGitHubApp, githubPrivateAppSetupPath } from "@/lib/privateGitHubApp";
-import { useQueryClient } from "@tanstack/react-query";
+import { matchQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
@@ -49,21 +49,23 @@ function useOwnerStepRecovery(
     if (!organizationId || !integrationId) return;
     const isActive = { current: true };
     activeOwnerStep.current = isActive;
-    const queryKey = integrationKeys.integration(organizationId, integrationId);
-    const cache = queryClient.getQueryCache();
-    const unsubscribe = cache.subscribe((event) => {
-      // Only a successful describe after the conflict can confirm the rejected revision.
-      if (event.type !== "updated" || event.action.type !== "success" || event.action.manual) return;
-      if (event.query !== cache.find({ queryKey, exact: true })) return;
-      setRejectedStep((current) =>
-        current?.organizationId === organizationId && current.integrationId === integrationId ? undefined : current,
-      );
-    });
     return () => {
       isActive.current = false;
-      unsubscribe();
     };
   }, [queryClient, organizationId, integrationId]);
+  useLayoutEffect(
+    () =>
+      queryClient.getQueryCache().subscribe((event) => {
+        // Only a successful describe after the conflict can confirm the rejected revision.
+        if (event.type !== "updated" || event.action.type !== "success" || event.action.manual) return;
+        setRejectedStep((current) => {
+          if (!current) return current;
+          const queryKey = integrationKeys.integration(current.organizationId, current.integrationId);
+          return matchQuery({ queryKey, exact: true }, event.query) ? undefined : current;
+        });
+      }),
+    [queryClient],
+  );
   const currentRejection =
     rejectedStep?.organizationId === organizationId && rejectedStep.integrationId === integrationId
       ? rejectedStep

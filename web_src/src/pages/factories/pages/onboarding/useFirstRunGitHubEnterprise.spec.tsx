@@ -89,17 +89,18 @@ function Harness({ integrationId, host }: { integrationId?: string; host?: strin
 
 function renderEnterprise(integrationId?: string, host = "acme.ghe.com") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  const tree = (id?: string) => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/org-1/workspaces/pay-k7m2xqab/setup"]}>
-        <Harness integrationId={integrationId} host={host} />
+        <Harness integrationId={id} host={host} />
         <Routes>
           <Route path="*" element={<CurrentPath />} />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...view, queryClient };
+  const view = render(tree(integrationId));
+  return { ...view, queryClient, selectIntegration: (id?: string) => view.rerender(tree(id)) };
 }
 
 async function readyToSubmit() {
@@ -252,6 +253,30 @@ describe("useFirstRunGitHubEnterprise", () => {
       );
     },
   );
+
+  it("accepts the same revision when another screen confirms it while onboarding has no integration selected", async () => {
+    const user = userEvent.setup();
+    describeIntegration.mockResolvedValueOnce(ownerStep("current"));
+    nextStepMutate.mockRejectedValueOnce(stepChanged);
+    const { queryClient, selectIntegration } = renderEnterprise("int-ghe");
+
+    const submit = await readyToSubmit();
+    await user.click(submit);
+    await screen.findByRole("button", { name: "Try again" });
+    expect(submit).toBeDisabled();
+
+    selectIntegration();
+    describeIntegration.mockResolvedValueOnce(ownerStep("current"));
+    await act(async () => {
+      await queryClient.fetchQuery({
+        queryKey: describeKey,
+        queryFn: ({ signal }) => fetchIntegration("org-1", "int-ghe", signal),
+      });
+    });
+    selectIntegration("int-ghe");
+
+    expect(submit).toBeEnabled();
+  });
 
   it("keeps a cached owner step usable after an empty describe until the server rejects its revision", async () => {
     const user = userEvent.setup();
