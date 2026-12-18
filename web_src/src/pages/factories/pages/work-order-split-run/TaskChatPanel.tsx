@@ -84,7 +84,9 @@ export function TaskChatPanel({
             onStopAssistant={() => chat.stop()}
             onOpenRun={onOpenRun}
             onRetryRun={({ automationName, runId }) =>
-              chat.send({ text: `Run ${automationName} again. Use the automation of the failed run ${runId}.` })
+              chat.send({
+                text: `Run ${automationName} again. Find the automation of the failed run ${runId} with get_run, and start only the automation whose canvas matches it. Do not pick an automation by name. If it can no longer run, tell me.`,
+              })
             }
             runHref={
               factoryKey

@@ -463,6 +463,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
       if (data.event === "factory_stage_run_updated") return;
       if (refreshWorkspaceEvent(queryClient, organizationId, factoryId, data.payload?.reason)) return;
+      if (data.payload?.reason === "task_chat") invalidateOrdersList(queryClient, organizationId, factoryId);
       if (!orderId) return;
       const detailKey = factoryQueryKeys.workOrderDetail(organizationId, factoryId, orderId);
       const archivedLocally = () => queryClient.getQueryData(detailKey) === null;
