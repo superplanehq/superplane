@@ -1,63 +1,108 @@
-# Review committed changes
+# SuperPlane Reviewer
 
-Use this tool for private evaluation. It reads Git objects and returns
-new findings as a JSON array. It does not post comments or run PR code.
-Keep human review and CI in place. In a replay of ten held-out PRs, the
-graph-assisted prototype found only one of seven known defects.
+`runner review` checks committed changes in a Git repository. It proposes
+defects, then asks a fresh model session to check each claim against the
+source, callers, and earlier findings. The Go command accepts a finding
+only when the verifier cites an exact line in the change. The command
+does not publish reviews or change the checkout.
 
-## Run a review
+## Run in Factory
 
-Use Git and Python 3.9 or later on Linux or macOS. Build from a trusted
-SuperPlane checkout. Keep the program, inputs and state outside the
-repository under review. Set `OPENAI_API_KEY` through your secret store
-for the built-in adapter. Only send code that the provider may process.
+Use the [review automation](../../.superplane/automations/review-pull-request.yaml)
+as an example. To run the command without publication, use a script step
+in a v2 automation with a checked-out repository and a fetched base ref.
+
+```yaml
+agent:
+  enable_reviewer: true
+  skip_setup_commands: true
+steps:
+  - name: Review committed changes
+    bash: |
+      "$SUPERPLANE_TASK_DIR/bin/runner" review --repo repo --base origin/main --dry-run
+```
+
+Factory selects the task model, credentials, and funding source. Set
+`agent.model` to select another model available to that workspace.
+Subscription tasks use the assigned member's connection. The reviewer
+uses Codex, Claude Code, Grok Build, OpenRouter, or a configured custom
+endpoint. SuperPlane quota uses the hosted OpenRouter route. A model must
+return structured JSON and token usage. The task fails if it cannot use
+the selected route. It does not switch accounts or use the local adapter.
+
+The runner uses the existing Node.js authentication and usage helpers.
+Each stage starts in a private directory without the checkout, GitHub
+credentials, project tools, or a previous conversation. The reviewer sends
+source excerpts to the selected provider. Only review code that the
+provider may process. Redaction is a precaution. Exclude sensitive inputs.
+
+## Review and fix a pull request
+
+1. The review automation checks the current PR head. It updates one
+   summary comment and submits one GitHub review for all new P0–P2
+   findings. If GitHub rejects an inline location, the automation puts
+   the findings in the review body. A clean review has no inline comments.
+2. Set `with.pr_feedback.fix_superplane_reviews: true` on
+   `@superplane/pr-discussion` to start a separate run on review submission.
+   The trigger checks the connected GitHub App, batch marker, repository,
+   and head. It deduplicates deliveries for the same batch. A copied tag
+   from another user cannot start a SuperPlane review fix.
+3. The fixing agent checks all eligible findings together. It skips
+   incorrect or stale suggestions. It pushes at most one signed-off commit
+   for confirmed changes and posts a completion summary. A changed PR head
+   stops publication. Forks and automatic fix commits get verification
+   only. The next review can resolve threads with evidence of a fix.
+
+Both [super.yml](../../.superplane/super.yml) and
+[codex.yml](../../.superplane/codex.yml) opt in. Codex also accepts
+Greptile feedback. Deploy the updated runner, API, and workers before
+syncing either configuration. Use a private dry run first. The publishing
+automation writes GitHub comments, reviews, status, and task checks.
+Its summary contains public finding history encoded as JSON in Base64.
+Concurrent GitHub submissions can race. The fixer deduplicates the batch
+even if GitHub receives two submissions.
+
+## Run locally
+
+Use the runner binary from this revision and a trusted Git clone.
+Set `OPENAI_API_KEY` in the environment for the local Responses adapter.
+Keep the output directory outside the checkout.
 
 ```sh
 umask 077
 run=$(mktemp -d)
-mkdir -p "$run/app/reviewer"
-cp tools/reviewer/{__init__,context,model,review}.py "$run/app/reviewer/"
-python3 -I -m zipapp "$run/app" -m reviewer.review:main -o "$run/review.pyz"
 printf '%s\n' '{"intent":"Preserve the destination after login."}' > "$run/input.json"
-python3 -I "$run/review.pyz" --repo /path/to/repo --base origin/main --head HEAD \
+runner review --repo /path/to/repo --base origin/main --head HEAD \
   --input "$run/input.json" --state "$run/state.json" --scope 'owner/repo#123' \
   > "$run/findings.json" 2> "$run/events.jsonl"
 ```
 
-Check the exit status before you read the result. A failure leaves the
-review cursor unchanged. Each finding has a priority, title, file,
-one-based start and end lines, description and optional suggestion text.
-`[]` means no new findings. It does not mean that the PR is safe.
-Diagnostics on stderr include skipped files, usage, timing and estimated
-cost when available. Keep all artifacts private.
+Check the exit status before reading the result. Stdout contains only a
+JSON array. Each finding has a priority, title, file, one-based start and
+end lines, description, and suggestion. An empty array means there are
+no new findings. Earlier findings can still be open. Stderr reports file
+coverage, usage, timing, and estimated cost when available.
 
-- The default threshold includes P0 through P2. Use `--threshold P3` for minor defects.
-- Use `--model` with a Responses model that supports reasoning and strict JSON
-  schemas. The default effort is `medium`. The default `--max-tokens` value
-  is 200000. Input estimates cannot enforce a hard spending limit.
+- The default threshold is P2. Use `--threshold P3` to include minor defects.
+- Local runs accept `--model` and `--effort`. The default model is
+  `gpt-5.4-2026-03-05`. The default effort is `medium`.
+- The default `--max-tokens` value is 200000. The estimate before each
+  call cannot enforce a hard spending limit. Dry runs can incur charges.
 - Omit `--state` for an independent review. Use `--dry-run` to read state
-  without advancing it. Both options can incur charges.
-- Reuse the state file and scope for one PR. Keep the previous commit
-  available. The first review starts at the merge base. Later reviews
-  inspect the delta from the saved head. A repeat at the same head returns
-  `[]`. Use `--dismiss ROOT` with a root from `issues` in the state file.
-  Start fresh when you change the review policy or target branch.
-  Use new state after a history rewrite or a change to the merge base.
+  without saving it. Use `--dismiss ROOT` with a root from the state file.
+- Keep one state file and scope per PR. The first run starts at the merge
+  base. Later runs check changes since the saved head. A repeat at the
+  same head returns `[]`. Keep the earlier commit available. Start fresh
+  after a history rewrite or a change to the merge base or review policy.
+- The reviewer skips private paths, binary files, empty files, deleted
+  files and nonregular files. Large patches can exceed the context limit.
 
-The reviewer checks proposed defects against source excerpts, changed
-lines and prior findings. It skips private paths, binary files, empty files,
-deleted files and nonregular files. Coverage of removals and large changes is
-limited. Redaction is best effort. Exclude sensitive material from all inputs.
-Treat model output as untrusted text. Never apply suggestions automatically.
+## Supply additional context
 
-## Supply context or a runner
-
-The optional input file accepts up to 6000 characters of intent and an
-optional code graph. A trusted caller can supply Markdown from the
+The optional input accepts up to 6000 characters of intent. A trusted
+caller can supply up to 48000 characters of Markdown from the
 [PR-Agent graph builder](https://github.com/The-PR-Agent/pr-agent/tree/4cde855327df6ae430543c3a4f69e126844d9325/scripts/review_context)
-or another source. Use the full commit IDs from the artifact and at most
-48000 characters of text. Set `base` to the merge base for a new review
-or to the saved head for an incremental review.
+or another source. Check its origin and filter sensitive paths first.
 
 ```json
 {
@@ -66,19 +111,8 @@ or to the saved head for an incremental review.
 }
 ```
 
-The CLI checks both IDs before it sends the graph to either review stage.
-The caller must verify artifact provenance and filter sensitive paths.
+Use the full merge base ID for the first review and the saved head ID for
+later reviews. The command checks both IDs before sending the graph.
 
-Start the runner with Python isolated mode (`-I`). Add only the trusted
-package parent to its import path. Use `from reviewer import review` and
-call `review.run(argv, executor=execute)`. The callable receives
-a `model.Task` with instructions, JSON evidence, output schema, output
-token limit and effort. Return a `model.Completion` with structured data,
-model name and token counts. Keep tools disabled. The runner owns provider
-selection, credentials and quota. Live Factory routing is outside this CLI.
-
-Serialize jobs per PR. On ephemeral runners, restore trusted state and
-persist it with the findings only if the PR head is still current.
-The local lock cannot coordinate different machines.
-
-Run offline tests with `python3 -B -m unittest discover -s tools/reviewer`.
+Go callers can inject a `reviewer.Executor` into `reviewer.Run` for offline
+replay. Run the offline suite with `make test PKG_TEST_PACKAGES=./pkg/reviewer`.

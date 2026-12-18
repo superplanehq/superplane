@@ -173,6 +173,7 @@
         "cursor_variant": { "$ref": "#/$defs/nonblank" },
         "thinking_level": { "$ref": "#/$defs/nonblank" },
         "timeout": { "$ref": "#/$defs/nonblank" },
+        "enable_reviewer": { "type": "boolean", "description": "Allow scripts to use runner review with the selected model. The workspace supplies credentials." },
         "skip_repository_checkout": { "type": "boolean" },
         "skip_setup_commands": { "type": "boolean" }
       },

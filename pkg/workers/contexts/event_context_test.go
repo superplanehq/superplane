@@ -58,6 +58,17 @@ func Test__EventContext__Emit(t *testing.T) {
 		assert.Len(t, newEvents, 2)
 	})
 
+	t.Run("redelivery starts only one fix per review batch", func(t *testing.T) {
+		var emitted int
+		ctx := NewEventContext(database.DB(t.Context()), &nodes[0], nil, func(events []models.CanvasEvent) {
+			emitted += len(events)
+		})
+		for _, batch := range []string{"review-1", "review-1", "review-2"} {
+			require.NoError(t, ctx.Emit("github.prReview", map[string]any{"superplane_review_batch": batch}))
+		}
+		assert.Equal(t, 2, emitted)
+	})
+
 	t.Run("skips events when the canvas has no live version", func(t *testing.T) {
 		canvas, nodes := support.CreateCanvas(
 			t,
