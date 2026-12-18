@@ -40,18 +40,6 @@ func (o *Organization) NameFromInitialWorkspace(tx *gorm.DB, draft *Factory, own
 	return o.nameFromInitialIdentity(tx, initial.InitialOrganizationName, initial.InitialOrganizationSlug, owner)
 }
 
-func (o *Organization) nameFromInitialIdentity(tx *gorm.DB, initialName, initialSlug, owner string) error {
-	if owner == "" || o.Name == owner || o.Name != initialName || o.Slug != initialSlug {
-		return nil
-	}
-	slug, err := GenerateUniqueOrganizationSlug(tx, owner, o.ID)
-	if err != nil {
-		return err
-	}
-	o.Name, o.Slug = owner, slug
-	return o.UpdateSettings(tx)
-}
-
 func NextWorkspaceSetupName(tx *gorm.DB, org uuid.UUID, base string) (string, error) {
 	var names []string
 	err := tx.Model(&Factory{}).Where("organization_id = ?", org).Pluck("lower(name)", &names).Error
@@ -67,4 +55,16 @@ func NextWorkspaceSetupName(tx *gorm.DB, org uuid.UUID, base string) (string, er
 		name = fmt.Sprintf("%s %d", base, suffix)
 	}
 	return name, nil
+}
+
+func (o *Organization) nameFromInitialIdentity(tx *gorm.DB, initialName, initialSlug, owner string) error {
+	if owner == "" || o.Name == owner || o.Name != initialName || o.Slug != initialSlug {
+		return nil
+	}
+	slug, err := GenerateUniqueOrganizationSlug(tx, owner, o.ID)
+	if err != nil {
+		return err
+	}
+	o.Name, o.Slug = owner, slug
+	return o.UpdateSettings(tx)
 }
