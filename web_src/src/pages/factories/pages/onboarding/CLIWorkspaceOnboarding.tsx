@@ -87,6 +87,10 @@ function isAgentPending(result: Setup): boolean {
   );
 }
 
+function isRepositoryAccessBlocked(decision: Decision, result: Setup): boolean {
+  return Boolean(decision.repository || decision.continue_in_terminal) && result.repository_access_required;
+}
+
 function setupScreen(setup: Setup | undefined, providerScreen: ProviderScreen) {
   if (!setup) return null;
   if (!setup.repository && !setup.repository_host) return providerScreen ?? "providers";
@@ -108,8 +112,13 @@ function useWorkspaceSetup(id: string) {
   const [error, setError] = useState("");
   const [agentNotice, setAgentNotice] = useState("");
   const latestDecision = useRef(0);
+  const pendingDecision = useRef<string | undefined>(undefined);
   const submit = useCallback(
     async (decision: Decision = {}) => {
+      // Replayed effects can submit the same decision before the first request finishes.
+      const key = JSON.stringify(decision);
+      if (pendingDecision.current === key) return;
+      pendingDecision.current = key;
       const revision = ++latestDecision.current;
       setBusy(true);
       setError("");
@@ -128,13 +137,16 @@ function useWorkspaceSetup(id: string) {
         );
         if (decision.repository_host) setProviderScreen(null);
         if (decision.continue_in_terminal) setManagingAccess(false);
-        if ((decision.repository || decision.continue_in_terminal) && result.repository_access_required)
+        if (isRepositoryAccessBlocked(decision, result))
           setError("SuperPlane cannot access this repository. Check access with your Git provider and try again.");
       } catch (cause) {
         if (revision !== latestDecision.current) return;
         setError(cause instanceof Error ? cause.message : "SuperPlane could not check setup. Try again.");
       } finally {
-        if (revision === latestDecision.current) setBusy(false);
+        if (revision === latestDecision.current) {
+          pendingDecision.current = undefined;
+          setBusy(false);
+        }
       }
     },
     [id],
