@@ -63,13 +63,12 @@ function SourceIntakeSettings({
     automationRefetch: automation.refetch,
     onClose,
   });
-  // An empty integration id keeps the query idle, so we never ask for labels
-  // without knowing the repository they belong to.
+  const labelQuery = repositoryLabelQueryArgs(repository, vcsIntegrationId, canReadIntegrations);
   const repositoryLabels = useIntegrationResources(
     organizationId,
-    repository && canReadIntegrations ? (vcsIntegrationId ?? "") : "",
+    labelQuery.integrationId,
     "label",
-    repository ? { repository } : undefined,
+    labelQuery.filter,
   );
   const labelOptions = useMemo(
     () => (repositoryLabels.data ?? []).map((resource) => resource.name ?? "").filter((name) => name.length > 0),
@@ -139,6 +138,18 @@ function intakeSettingsAccess(canAct: (resource: string, action: string) => bool
   return {
     canEdit: !loading && canAct("factories", "update"),
     canReadIntegrations: !loading && canAct("integrations", "read"),
+  };
+}
+
+function repositoryLabelQueryArgs(
+  repository: string | undefined,
+  vcsIntegrationId: string | undefined,
+  canReadIntegrations: boolean,
+) {
+  return {
+    // An empty integration ID keeps the query idle.
+    integrationId: repository && canReadIntegrations ? (vcsIntegrationId ?? "") : "",
+    filter: repository ? { repository } : undefined,
   };
 }
 
