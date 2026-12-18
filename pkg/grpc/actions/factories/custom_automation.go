@@ -282,8 +282,12 @@ func UpdateFactoryCustomAutomation(
 			// Older clients omit repository selection when saving unrelated changes.
 			for _, node := range live.Nodes {
 				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-				if node.Type == models.NodeTypeTrigger && template["startMode"] == models.FactoryCustomAutomationPROpenedMode && models.CanvasTriggerReachesAgentRunner(live.Nodes, live.Edges, node.ID) {
-					trigger.Repositories = metadataStrings(template, "repositories")
+				if node.Type != models.NodeTypeTrigger || template["startMode"] != models.FactoryCustomAutomationPROpenedMode || !models.CanvasTriggerReachesAgentRunner(live.Nodes, live.Edges, node.ID) {
+					continue
+				}
+				trigger.Repositories, err = savedPROpenedRepositories(template)
+				if err != nil {
+					return err
 				}
 			}
 		}
@@ -531,6 +535,35 @@ func validateCustomAutomationFleet(tx *gorm.DB, organizationID uuid.UUID, fleetI
 		return grpcerrors.InvalidArgument(err, "Select an enabled fleet available to this organization.")
 	}
 	return err
+}
+
+func savedPROpenedRepositories(template map[string]any) ([]string, error) {
+	raw, present := template["repositories"]
+	if !present {
+		return nil, nil
+	}
+	invalidSelection := invalidArgument("The saved repository selection is invalid. Choose all workspace repositories or select at least one repository.")
+	var repositories []string
+	switch values := raw.(type) {
+	case []string:
+		repositories = values
+	case []any:
+		repositories = make([]string, 0, len(values))
+		for _, value := range values {
+			name, ok := value.(string)
+			if !ok {
+				return nil, invalidSelection
+			}
+			repositories = append(repositories, name)
+		}
+	}
+	if len(repositories) == 0 {
+		return nil, invalidSelection
+	}
+	if index, _ := automationspec.InvalidPROpenedRepository(repositories); index >= 0 {
+		return nil, invalidSelection
+	}
+	return repositories, nil
 }
 
 // Return the index of an unavailable entry so YAML saves can point to it.

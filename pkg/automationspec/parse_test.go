@@ -2,6 +2,7 @@ package automationspec_test
 
 import (
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -475,6 +476,22 @@ func TestParsePROpenedRepositories(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("importer keeps both filters", func(t *testing.T) {
+		source, err := os.ReadFile("../../.superplane/automations/import-pull-requests.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		withSelection := strings.Replace(string(source), "      only_org_members: true", "      only_org_members: true\n      repositories: [acme/app]", 1)
+		doc, err := automationspec.Parse(withSelection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := doc.Triggers[0].Config
+		if !reflect.DeepEqual(config.Repositories, []string{"acme/app"}) || config.IncludeDrafts == nil || !*config.IncludeDrafts || config.OnlyOrgMembers == nil || !*config.OnlyOrgMembers {
+			t.Fatalf("expected the importer to retain its repository selection and both PR filters: %+v", config)
+		}
+	})
 }
 
 func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {

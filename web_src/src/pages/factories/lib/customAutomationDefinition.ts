@@ -1,5 +1,6 @@
 import { automationTimeoutSeconds } from "./customAutomationTimeout";
 export { automationTimeout } from "./customAutomationTimeout";
+import { validatePROpenedYamlRepositories } from "./prOpenedRepositories";
 import { parseGitHubPullRequestTools } from "./customAutomationPullRequestTools";
 import { CORE_SCHEMA, dump, load, YAMLException } from "js-yaml";
 import type { FactoriesFactoryAppTemplateAgent } from "@/api-client";
@@ -191,23 +192,8 @@ function parsePullRequestOpenedConfig(value: unknown, path: string) {
   if (value === undefined) return undefined;
   const keys = ["include_drafts", "only_org_members"];
   const config = mapping(value, `${path}.config`, [...keys, "repositories"]);
-  for (const key of keys) {
-    if (config[key] !== undefined && typeof config[key] !== "boolean")
-      problem(`${path}.config.${key}`, "Use true or false.");
-  }
-  if (config.repositories !== undefined) {
-    const field = `${path}.config.repositories`;
-    const seen = new Set<string>();
-    nonemptyList(config.repositories, field).forEach((repository, index) => {
-      const entry = `${field}[${index}]`;
-      if (typeof repository !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
-        problem(entry, "Enter a full repository name, such as acme/app.");
-      }
-      const canonical = repository.toLowerCase();
-      if (seen.has(canonical)) problem(entry, "Select each repository once.");
-      seen.add(canonical);
-    });
-  }
+  for (const key of keys) optionalBoolean(config[key], `${path}.config.${key}`);
+  validatePROpenedYamlRepositories(config.repositories, `${path}.config.repositories`, problem);
   return config as PROpenedConfig;
 }
 

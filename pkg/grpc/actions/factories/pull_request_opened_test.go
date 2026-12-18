@@ -212,14 +212,17 @@ func TestCustomAutomationPullRequestOpenedPreservesOmittedRepositories(t *testin
 		name, trigger string
 		want          []string
 		invalid       bool
+		stored        any
 	}{
-		{"omitted", `{}`, []string{"acme/app"}, false},
-		{"empty array", `{"repositories":[]}`, []string{"acme/app"}, false},
-		{"explicit selection", `{"allRepositories":false,"repositories":["ACME/App"]}`, []string{"ACME/App"}, false},
-		{"conflicting selection", `{"allRepositories":true,"repositories":["acme/app"]}`, nil, true},
-		{"empty explicit selection", `{"allRepositories":false}`, nil, true},
-		{"explicit all", `{"allRepositories":true}`, nil, false},
-		{"omitted after all", `{}`, nil, false},
+		{name: "omitted", trigger: `{}`, want: []string{"acme/app"}},
+		{name: "empty array", trigger: `{"repositories":[]}`, want: []string{"acme/app"}},
+		{name: "conflicting selection", trigger: `{"allRepositories":true,"repositories":["acme/app"]}`, invalid: true},
+		{name: "empty explicit selection", trigger: `{"allRepositories":false}`, invalid: true},
+		{name: "empty saved selection", trigger: `{}`, stored: []string{}, invalid: true},
+		{name: "unreadable saved selection", trigger: `{}`, stored: "acme/app", invalid: true},
+		{name: "explicit replacement", trigger: `{"allRepositories":false,"repositories":["ACME/App"]}`, want: []string{"ACME/App"}},
+		{name: "explicit all", trigger: `{"allRepositories":true}`, stored: []string{}, want: nil},
+		{name: "omitted after all", trigger: `{}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, uuid.MustParse(created.GetCustomAutomation().GetAutomation().GetId()))
@@ -229,6 +232,10 @@ func TestCustomAutomationPullRequestOpenedPreservesOmittedRepositories(t *testin
 			for i := range live.Nodes {
 				if live.Nodes[i].ComponentName() == "schedule" {
 					live.Nodes[i].Configuration["timezone"] = "invalid offset"
+				}
+				template, _ := live.Nodes[i].Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if tc.stored != nil && template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
+					template["repositories"] = tc.stored
 				}
 			}
 			require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
@@ -242,6 +249,9 @@ func TestCustomAutomationPullRequestOpenedPreservesOmittedRepositories(t *testin
 			})
 			if tc.invalid {
 				require.ErrorContains(t, err, "Choose all workspace repositories or select at least one repository")
+				published, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
+				require.NoError(t, err)
+				require.Equal(t, live.ID, published.ID)
 				return
 			}
 			require.NoError(t, err)
