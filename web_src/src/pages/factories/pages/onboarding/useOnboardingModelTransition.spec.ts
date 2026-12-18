@@ -5,7 +5,6 @@ import type { FirstRunScreen } from "./firstRunScreens";
 import type { OnboardingCardStep } from "./useOnboardingCardStep";
 
 const verify = vi.fn(async () => true);
-vi.mock("@/hooks/useBYOKAccess", () => ({ useBYOKAccess: () => ({ allowed: true, ready: true, verify }) }));
 const toast = vi.fn();
 vi.mock("@/lib/toast", () => ({ showErrorToast: toast }));
 const cardStep: OnboardingCardStep = {
@@ -14,6 +13,7 @@ const cardStep: OnboardingCardStep = {
   available: false,
   required: false,
   requiresAdmin: false,
+  subscriptionNeedsRecovery: false,
   planActive: false,
   hasPaymentMethod: false,
   refetch: async () => undefined,
@@ -33,14 +33,30 @@ beforeEach(() => {
     requiresAdmin: false,
   });
 });
-function mount(saving = false, screen: FirstRunScreen = "tickets", initialWorkspace = false) {
+function mount(
+  saving = false,
+  screen: FirstRunScreen = "tickets",
+  initialWorkspace = false,
+  accessError: Error | null = null,
+  accessReady = !accessError,
+) {
   const finish = vi.fn(async () => {});
   const saveAgent = vi.fn(async () => true);
   const goToScreen = vi.fn();
   const hook = renderHook(
-    ({ saving }) =>
-      useOnboardingModelTransition({ saving, finish, saveAgent }, { screen, goToScreen }, "org", initialWorkspace),
-    { initialProps: { saving } },
+    ({ saving, modelsReady }) =>
+      useOnboardingModelTransition(
+        {
+          saving,
+          finish,
+          saveAgent,
+          modelAccess: { showConnectAgent: modelsReady, ready: modelsReady, error: accessError, verify },
+        },
+        { screen, goToScreen },
+        "org",
+        initialWorkspace,
+      ),
+    { initialProps: { saving, modelsReady: accessReady } },
   );
   return { ...hook, finish, saveAgent, goToScreen };
 }
@@ -64,7 +80,7 @@ it("waits for saved ticket state before completing setup", async () => {
   const { result, rerender, finish } = mount(true);
   await act(async () => result.current.afterTickets());
   expect(finish).not.toHaveBeenCalled();
-  rerender({ saving: false });
+  rerender({ saving: false, modelsReady: true });
   await waitFor(() => expect(finish).toHaveBeenCalledTimes(1));
 });
 
@@ -146,12 +162,35 @@ it.each(["agent", "complete"] as const)("resumes unpaid setup at payment setup i
   expect(finish).not.toHaveBeenCalled();
 });
 
-it.each(["agent", "complete"] as const)("stops waiting and shows a retry when billing fails on %s", async (screen) => {
+it("shows the billing retry without leaving a restored agent step", () => {
   Object.assign(cardStep, { ready: false, failed: true });
-  const { result, goToScreen } = mount(false, screen);
+  const { result, goToScreen, rerender, finish } = mount(false, "agent", true, null, false);
   expect(result.current.pending).toBe(false);
   expect(result.current.screen).toBe("complete");
-  if (screen === "agent") await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("complete"));
+  expect(goToScreen).not.toHaveBeenCalled();
+
+  Object.assign(cardStep, {
+    ready: true,
+    failed: false,
+    available: true,
+    required: true,
+    payAsYouGo: { key: "pay_as_you_go" },
+  });
+  rerender({ saving: false, modelsReady: true });
+  expect(result.current.hasStartingCreditStep).toBe(true);
+  expect(result.current.screen).toBe("agent");
+  expect(goToScreen).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ required: true }, "card"],
+  [{ requiresAdmin: true }, "complete"],
+] as const)("honors billing state %j even when model access fails on the agent route", async (billing, screen) => {
+  Object.assign(cardStep, { available: true }, billing);
+  const { result, goToScreen } = mount(false, "agent", false, new Error("Model lookup failed"));
+  expect(result.current.screen).toBe(screen);
+  await waitFor(() => expect(goToScreen).toHaveBeenCalledWith(screen));
 });
 
 it("keeps waiting while the billing lookup runs", () => {
@@ -167,10 +206,10 @@ it.each(["credits", "credit-card", "credit-packs"] as const)(
     const { result, rerender } = mount(false, screen, true);
     expect(result.current.screen).toBe("host");
     Object.assign(cardStep, { available: false, planActive: false });
-    rerender({ saving: false });
+    rerender({ saving: false, modelsReady: true });
     expect(result.current.screen).toBe("host");
     Object.assign(cardStep, { available: true, planActive: true, activePlanKey: "pay_as_you_go" });
-    rerender({ saving: false });
+    rerender({ saving: false, modelsReady: true });
     expect(result.current.screen).toBe(screen);
   },
 );
