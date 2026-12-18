@@ -28,7 +28,7 @@ export function TaskChatRunEvent({
   runHref?: RunHref;
   onOpenRun?: (runId: string) => boolean;
   /** Asks the assistant to run the automation again. Set only when the user can start runs. */
-  onRetry?: (automationName: string) => void;
+  onRetry?: (run: TaskChatRetryRun) => void;
 }) {
   const card = taskChatRunCard(message);
   if (!card) return null;
@@ -91,9 +91,15 @@ function runTarget(card: TaskChatRunCard, runHref?: RunHref, onOpenRun?: (runId:
   return { openRun, href: null };
 }
 
-function RunFailure({ card, onRetry }: { card: TaskChatRunCard; onRetry?: (automationName: string) => void }) {
+/** The failed run to repeat. The run id names the exact automation, even after a rename. */
+export type TaskChatRetryRun = { automationName: string; runId: string };
+
+function RunFailure({ card, onRetry }: { card: TaskChatRunCard; onRetry?: (run: TaskChatRetryRun) => void }) {
   if (!card.failed) return null;
-  const retry = onRetry && card.automationName ? () => onRetry(card.automationName) : undefined;
+  const retry =
+    onRetry && card.automationName && card.runId
+      ? () => onRetry({ automationName: card.automationName, runId: card.runId })
+      : undefined;
   if (!card.failureReason && !retry) return null;
   return (
     <span className="mt-0.5 flex flex-wrap items-baseline gap-x-2" data-testid="task-chat-run-failure">

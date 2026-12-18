@@ -73,7 +73,7 @@ describe("TaskChatTranscript run entries", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Run it again" }));
-    expect(onRetryRun).toHaveBeenCalledWith("Implement");
+    expect(onRetryRun).toHaveBeenCalledWith({ automationName: "Implement", runId: "run-1" });
 
     rerender(
       <TaskChatTranscript

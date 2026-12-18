@@ -11,7 +11,7 @@ import type { OrgUserDisplayLookup } from "@/lib/orgUserDisplay";
 import { AgentLiveActivity } from "./IntentAnalysisLiveWork";
 import { TaskChatAuthorAvatar, TaskChatAuthorProvider } from "./TaskChatAuthor";
 import { QuestionCard, TaskChatPendingBadge } from "./TaskChatQuestionCard";
-import { TaskChatRunEvent } from "./TaskChatRunCard";
+import { TaskChatRunEvent, type TaskChatRetryRun } from "./TaskChatRunCard";
 import { taskChatFullTime, taskChatShortTime } from "./taskChatTime";
 import {
   groupTaskChatMessages,
@@ -35,7 +35,7 @@ type TaskChatTranscriptProps = {
   /** Opens a run inside the task. When set, it replaces the run link. */
   onOpenRun?: (runId: string) => boolean;
   /** Asks the assistant to run a failed automation again. */
-  onRetryRun?: (automationName: string) => void;
+  onRetryRun?: (run: TaskChatRetryRun) => void;
   /** Finds a person's name and avatar for the messages they wrote. */
   resolveUser?: OrgUserDisplayLookup;
   /** Streams the assistant activity while it works. */
@@ -237,7 +237,7 @@ function TranscriptItem({
   onStop?: (messageId: string) => void;
   runHref?: (runId: string, canvasId: string) => string | null;
   onOpenRun?: (runId: string) => boolean;
-  onRetryRun?: (automationName: string) => void;
+  onRetryRun?: (run: TaskChatRetryRun) => void;
 }) {
   if (item.kind === "run-event") {
     return (

@@ -526,7 +526,9 @@ func WorkOrderIDsWithOpenTaskChatQuestions(tx *gorm.DB, ids []uuid.UUID) (map[uu
 
 // WorkOrderIDsWithWorkingTaskChat returns the tasks whose chat assistant
 // works on its turn. A pending wait means the turn ended and the assistant
-// waits for the user, so it does not count. It reads all tasks in one query.
+// waits for the user, so it does not count. A finished run does not count
+// either: the finalizer clears the chat's run reference after it finishes the
+// run. It reads all tasks in one query.
 func WorkOrderIDsWithWorkingTaskChat(tx *gorm.DB, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
 	working := map[uuid.UUID]bool{}
 	if len(ids) == 0 {
@@ -534,8 +536,10 @@ func WorkOrderIDsWithWorkingTaskChat(tx *gorm.DB, ids []uuid.UUID) (map[uuid.UUI
 	}
 	var orderIDs []uuid.UUID
 	err := tx.Table("task_chats").
-		Where("work_order_id IN ? AND state = ? AND canvas_run_id IS NOT NULL AND wait_state <> ?", ids, TaskChatStateRunning, TaskChatWaitPending).
-		Pluck("work_order_id", &orderIDs).Error
+		Joins("JOIN workflow_runs ON workflow_runs.id = task_chats.canvas_run_id").
+		Where("task_chats.work_order_id IN ? AND task_chats.state = ? AND task_chats.wait_state <> ?", ids, TaskChatStateRunning, TaskChatWaitPending).
+		Where("workflow_runs.state IN ?", []string{CanvasRunStatePending, CanvasRunStateStarted}).
+		Pluck("task_chats.work_order_id", &orderIDs).Error
 	if err != nil {
 		return nil, err
 	}

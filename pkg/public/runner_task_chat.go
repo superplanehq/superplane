@@ -475,7 +475,9 @@ func publishTaskChatWaitChange(chat *models.TaskChat, before string, delivered b
 	if before == after {
 		return
 	}
-	_ = messages.PublishFactoryWorkOrderUpdated(chat.FactoryID.String(), chat.WorkOrderID.String(), "task_chat")
+	// The board reads this state from the list, not from the task, so the
+	// reason tells the UI to reload the list.
+	_ = messages.PublishFactoryWorkOrderUpdated(chat.FactoryID.String(), chat.WorkOrderID.String(), "task_chat_wait")
 }
 
 func (s *Server) requireAssistantFlow(w http.ResponseWriter, scope *runneraction.RunnerScope) bool {

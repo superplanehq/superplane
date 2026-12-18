@@ -279,13 +279,18 @@ function cardPlanningState(entry: WorkOrderListEntry, isAnalyzing: boolean, hasA
  * assistant at work. The list sets the assistant flag only with the task chat
  * feature. Planning status takes the slot while a draft plans.
  */
+/** Matches WorkOrderCardPlanningStatus: it shows only for these runner states. */
+function planningStatusShows(runnerState: string | undefined): boolean {
+  return runnerState === "pending" || runnerState === "queued" || runnerState === "running";
+}
+
 function agentChipKind(
   entry: WorkOrderListEntry,
   flags: { showAgentQuestion: boolean },
   runnerState: string | undefined,
 ): "question" | "working" | undefined {
   if (flags.showAgentQuestion) return "question";
-  if (entry.order.taskChatAssistantWorking && !runnerState) return "working";
+  if (entry.order.taskChatAssistantWorking && !planningStatusShows(runnerState)) return "working";
   return undefined;
 }
 

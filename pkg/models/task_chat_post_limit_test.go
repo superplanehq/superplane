@@ -192,6 +192,10 @@ func TestWorkingTaskChatFeedsTheBoard(t *testing.T) {
 
 	require.NoError(t, db.Model(chat).Update("wait_state", models.TaskChatWaitPending).Error)
 	assert.False(t, working(), "a chat that waits for the user does not work")
+
+	require.NoError(t, db.Model(chat).Update("wait_state", models.TaskChatWaitResolved).Error)
+	require.NoError(t, db.Model(run).Update("state", models.CanvasRunStateFinished).Error)
+	assert.False(t, working(), "a finished run does not work, before the finalizer clears the chat")
 }
 
 func TestReleaseStaleRunningTaskChatsKeepsALiveRun(t *testing.T) {
