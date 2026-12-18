@@ -25,6 +25,8 @@ const bitbucket = vi.hoisted(() => ({
     { login: "work", providerUserId: "a193dbe4-e722-42b6-888f-182a30b8bf20" },
   ],
   switchAccount: vi.fn(),
+  repositories: ["team/api"],
+  checkAccess: vi.fn(),
 }));
 const billing = vi.hoisted(() => ({
   subscriptionStatus: undefined as string | undefined,
@@ -72,18 +74,6 @@ vi.mock("../../subscriptions/SubscriptionConnectionSetupDialog", () => ({
   SubscriptionConnectionSetupDialog: ({ provider, onConnected }: { provider: string; onConnected: () => void }) => (
     <Button onClick={onConnected}>Complete {provider} connection</Button>
   ),
-}));
-vi.mock("./useBitbucketOnboarding", () => ({
-  useBitbucketOnboarding: () => ({
-    data: {
-      providerConfigured: true,
-      identity: bitbucket.identities[0],
-      identities: bitbucket.identities,
-      repositories: [{ fullName: "team/api" }],
-    },
-    selectIdentity: { mutate: bitbucket.switchAccount },
-    startInstallation: { mutateAsync: vi.fn() },
-  }),
 }));
 vi.mock("./useGitHubOnboarding", () => ({
   useGitHubInstallationChecks: () => undefined,
@@ -143,6 +133,8 @@ afterEach(() => {
   github.repositories = ["acme/api"];
   github.switchAccount.mockClear();
   bitbucket.switchAccount.mockClear();
+  bitbucket.repositories = ["team/api"];
+  bitbucket.checkAccess.mockClear();
   billing.subscriptionStatus = undefined;
   billing.configured = true;
   billing.canManage = true;
@@ -159,8 +151,28 @@ const path = "/cli/workspace-onboarding/b3008823-f37a-4104-9767-c725473f9bb6";
 function start(state: Record<string, unknown>, search = "", firstError?: string) {
   const calls: unknown[] = [];
   window.history.replaceState(null, "", path + search);
-  globalThis.fetch = vi.fn(async (url: string, init: RequestInit) => {
-    expect(url).toBe("/account" + path);
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
+    if (input instanceof Request) {
+      const requestPath = new URL(input.url).pathname;
+      if (requestPath === "/api/v1/me/vcs/bitbucket/onboarding") {
+        bitbucket.checkAccess();
+        return Response.json({
+          providerConfigured: true,
+          identity: bitbucket.identities[0],
+          identities: bitbucket.identities,
+          repositories: bitbucket.repositories.map((fullName) => ({ fullName })),
+        });
+      }
+      if (requestPath === "/api/v1/me/vcs/bitbucket/installations:start") {
+        return Response.json({ url: "https://bitbucket.org/example/install" });
+      }
+      if (requestPath === "/api/v1/me/vcs/bitbucket/identity") {
+        const { providerUserId } = await input.json();
+        bitbucket.switchAccount(providerUserId);
+        return Response.json({});
+      }
+    }
+    expect(input).toBe("/account" + path);
     const body = JSON.parse(String(init.body));
     calls.push(body);
     if (calls.length === 1 && firstError) return Response.json({ error: firstError }, { status: 400 });
@@ -201,6 +213,30 @@ it("uses the selected Git provider before returning to the terminal", async () =
   await userEvent.click(screen.getByRole("button", { name: "Continue in terminal" }));
   await screen.findByTestId("cli-setup-ready");
   expect(calls).toEqual([{}, { repository_host: "bitbucket.org" }, { continue_in_terminal: true }]);
+});
+
+it("finds the requested Bitbucket repository after the installation popup closes", async () => {
+  const popup = { closed: false, location: { replace: vi.fn() }, opener: window };
+  const open = vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+  try {
+    const { calls } = start({
+      repository: "team/service",
+      repository_host: "bitbucket.org",
+      repository_access_required: true,
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Grant access on Bitbucket" }));
+    await waitFor(() => expect(popup.location.replace).toHaveBeenCalled());
+    const checksBeforeClose = bitbucket.checkAccess.mock.calls.length;
+    popup.closed = true;
+    await waitFor(() => expect(bitbucket.checkAccess.mock.calls.length).toBeGreaterThan(checksBeforeClose), {
+      timeout: 2_500,
+    });
+    bitbucket.repositories.push("team/service");
+    await screen.findByTestId("cli-setup-ready", {}, { timeout: 5_000 });
+    expect(calls).toEqual([{}, { repository: "team/service" }]);
+  } finally {
+    open.mockRestore();
+  }
 });
 
 it("lets a member cancel before connecting GitHub", async () => {
@@ -428,7 +464,7 @@ it.each([
     expect(screen.getByText("Engineering")).toBeVisible();
     await userEvent.click(screen.getByTestId(`first-run-switch-${provider}-account`));
     await userEvent.click(screen.getByRole("menuitemradio", { name: "work" }));
-    expect(switchAccount.mock.calls[0][0]).toBe(id);
+    await waitFor(() => expect(switchAccount.mock.calls[0]?.[0]).toBe(id));
     expect(calls).toEqual([{}]);
   },
 );

@@ -310,9 +310,10 @@ function agentIntegrationIdForPlan(plan: OnboardingAgentPlan, selections: Integr
 async function verifyOnboardingPlan(
   verifyModelSources: () => Promise<FactoriesWorkspaceModelSources>,
   savedPlan: OnboardingAgentPlan | undefined,
+  verifiedSources?: FactoriesWorkspaceModelSources,
 ) {
   try {
-    const sources = await verifyModelSources();
+    const sources = verifiedSources ?? (await verifyModelSources());
     const bypassAnalysis = !sources.showConnectAgent;
     const plan = bypassAnalysis ? hostedSuperPlanePlan() : savedPlan;
     if (plan && !sources.ready?.some((source) => source.id === modelSourceId(plan))) {
@@ -379,8 +380,8 @@ export function useFinishOnboarding(args: {
   // the click, so it would still read the answer the user had before this
   // click, and provisioning would save that stale (often empty) answer over
   // the one `saveIssues` already stored.
-  return async (issuesChoiceOverride?: IssuesChoiceId) => {
-    const verified = await verifyOnboardingPlan(args.verifyModelSources, args.plan);
+  return async (issuesChoiceOverride?: IssuesChoiceId, verifiedSources?: FactoriesWorkspaceModelSources) => {
+    const verified = await verifyOnboardingPlan(args.verifyModelSources, args.plan, verifiedSources);
     if (!verified) return;
     const { plan, bypassAnalysis } = verified;
     const appRepository = args.setup.selectedRepo ?? "";

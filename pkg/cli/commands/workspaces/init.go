@@ -23,7 +23,7 @@ type SetupSession struct {
 	OrganizationID string
 	Organizations  []cliauth.Organization
 	Select         func(*core.CommandContext, string) error
-	Resume         func(*core.CommandContext, cliauth.Onboarding) (string, error)
+	Resume         func(*core.CommandContext, cliauth.Onboarding) (*cliauth.Onboarding, string, error)
 	Create         func(ctx context.Context, selection cliauth.Onboarding) (string, error)
 	Open           func(ctx context.Context, selection cliauth.Onboarding, show func(string)) (cliauth.Onboarding, error)
 }
@@ -136,12 +136,15 @@ func (c *initCommand) run(ctx core.CommandContext) error {
 	if session != nil {
 		selection := cliauth.Onboarding{Repository: repository, RepositoryHost: request.GetRepositoryHost()}
 		if session.Resume != nil && (unattended || session.OrganizationID == "") {
-			link, err := session.Resume(&ctx, selection)
+			completed, link, err := session.Resume(&ctx, selection)
 			if err != nil {
 				return err
 			}
 			if link != "" {
 				return renderWorkspaceHandoff(ctx, repository, link)
+			}
+			if completed != nil && selection.RepositoryHost == "" && completed.RepositoryHost != "" {
+				request.SetRepositoryHost(completed.RepositoryHost)
 			}
 		}
 		if session.OrganizationID == "" && (unattended || !ctx.IsInteractive()) {

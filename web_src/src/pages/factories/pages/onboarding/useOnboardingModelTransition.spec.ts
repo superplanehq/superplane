@@ -4,7 +4,7 @@ import { useOnboardingModelTransition } from "./useOnboardingModelTransition";
 import type { FirstRunScreen } from "./firstRunScreens";
 import type { OnboardingCardStep } from "./useOnboardingCardStep";
 
-const verify = vi.fn(async () => true);
+const verify = vi.fn(async () => ({ showConnectAgent: true }));
 const toast = vi.fn();
 vi.mock("@/lib/toast", () => ({ showErrorToast: toast }));
 const cardStep: OnboardingCardStep = {
@@ -20,7 +20,7 @@ const cardStep: OnboardingCardStep = {
 };
 vi.mock("./useOnboardingCardStep", () => ({ useOnboardingCardStep: () => ({ ...cardStep }) }));
 beforeEach(() => {
-  verify.mockReset().mockResolvedValue(true);
+  verify.mockReset().mockResolvedValue({ showConnectAgent: true });
   toast.mockClear();
   Object.assign(cardStep, {
     ready: true,
@@ -62,7 +62,7 @@ function mount(
 }
 
 it.each([true, false])("continues Trial setup after verifying model access: %s", async (allowed) => {
-  verify.mockResolvedValue(allowed);
+  verify.mockResolvedValue({ showConnectAgent: allowed });
   const { result, finish, goToScreen } = mount();
   await act(async () => result.current.afterTickets());
   await waitFor(() => expect(verify).toHaveBeenCalledTimes(1));
@@ -76,7 +76,7 @@ it.each([true, false])("continues Trial setup after verifying model access: %s",
 });
 
 it("waits for saved ticket state before completing setup", async () => {
-  verify.mockResolvedValue(false);
+  verify.mockResolvedValue({ showConnectAgent: false });
   const { result, rerender, finish } = mount(true);
   await act(async () => result.current.afterTickets());
   expect(finish).not.toHaveBeenCalled();
@@ -132,7 +132,7 @@ it.each([true, false])(
 
 it("opens starting credits directly after intake when the first workspace uses hosted models", async () => {
   Object.assign(cardStep, { available: true, required: true, payAsYouGo: { key: "pay_as_you_go" } });
-  verify.mockResolvedValue(false);
+  verify.mockResolvedValue({ showConnectAgent: false });
   const { result, goToScreen, finish, saveAgent } = mount(false, "tickets", true);
   await act(async () => result.current.afterTickets());
   await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("credits"));

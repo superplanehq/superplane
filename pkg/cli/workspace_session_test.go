@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 		{"new account", false, 0, "", "manual link"},
 		{"one membership", false, 1, "\r", "press Enter"},
 		{"Bitbucket handoff", false, 1, "\r", "Bitbucket"},
+		{"resume Bitbucket handoff", false, 1, "\r", "resume"},
 		{"stale selection", true, 2, "\x1b[B\r", "cancel with Esc"},
 		{"search by slug", false, 2, "/team-2\r", "cancel with Ctrl+C"},
 		{"cancel selection", false, 2, "\x1b", "cancel selection"},
@@ -44,6 +46,11 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			t.Setenv(EnvToken, "")
 			stale, first, second := uuid.New(), uuid.New(), uuid.New()
 			members := []cliauth.Organization{{ID: first.String(), Name: "Team", Slug: "team"}, {ID: second.String(), Name: "Team", Slug: "team-2"}}
+			resume := test.action == "resume"
+			var browserReady atomic.Bool
+			if resume {
+				members[0].PendingWorkspaceSetup = true
+			}
 			org := first
 			if test.members == 2 {
 				org = second
@@ -51,7 +58,7 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			request := uuid.New()
 			cancelled := make(chan struct{}, 1)
 			var host string
-			if test.action == "Bitbucket" {
+			if test.action == "Bitbucket" || resume {
 				host = "bitbucket.org"
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,8 +71,14 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 						_, _ = w.Write([]byte(`{"modelSources":{"ready":[{"id":"only"}]}}`))
 						return
 					}
+					if resume {
+						assert.Equal(t, host, r.URL.Query().Get("repositoryHost"))
+						_, _ = w.Write([]byte(`{}`))
+						return
+					}
 					_, _ = w.Write([]byte(`{"repositoryAccessRequired":true}`))
 				case cliauth.OnboardingPath:
+					assert.False(t, browserReady.Load(), "setup should reuse the completed browser request")
 					_ = json.NewEncoder(w).Encode(cliauth.Onboarding{RequestID: request, Interval: 1, ExpiresIn: 10})
 				case cliauth.OnboardingPath + "/" + request.String():
 					if r.Method == http.MethodDelete {
@@ -84,6 +97,10 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 					assert.Equal(t, org.String(), r.Header.Get(organizationHeader))
 					_, _ = w.Write([]byte(`{"templates":[{"name":"Audit","handle":"@acme/audit"}]}`))
 				case cliauth.OrganizationsPath:
+					if resume && !browserReady.Load() {
+						_ = json.NewEncoder(w).Encode(members[:0])
+						return
+					}
 					_ = json.NewEncoder(w).Encode(members[:test.members])
 				case cliauth.SessionPath:
 					if r.Header.Get(organizationHeader) == "" {
@@ -112,13 +129,24 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 			if test.action == "press Enter" && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 				t.Skip("uses the desktop browser launcher on Linux and macOS")
 			}
+			options := identityBindOptions()
+			link := server.URL + cliauth.OnboardingPage + request.String()
+			if resume {
+				var output strings.Builder
+				cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
+				cmd.SetIn(strings.NewReader(""))
+				cmd.SetOut(&output)
+				cmd.SetArgs([]string{"init"})
+				require.ErrorContains(t, cmd.ExecuteContext(t.Context()), "complete workspace setup in your browser")
+				require.Contains(t, output.String(), link)
+				browserReady.Store(true)
+			}
 
 			master, terminal, err := pty.Open()
 			require.NoError(t, err)
 			defer master.Close()
 			defer terminal.Close()
 			require.NoError(t, pty.Setsize(terminal, &pty.Winsize{Rows: 24, Cols: 120}))
-			options := identityBindOptions()
 			cmd := workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: options, Resolve: resolveWorkspaceSession})
 			cmd.SetIn(terminal)
 			cmd.SetErr(terminal)
@@ -154,11 +182,12 @@ func TestWorkspaceSessionSelection(t *testing.T) {
 				require.Empty(t, deviceOrganizationID())
 				return
 			}
-			link := server.URL + cliauth.OnboardingPage + request.String()
-			wait(link)
-			wait("Open browser")
-			require.Contains(t, screen.String(), "Git provider")
-			require.NoFileExists(t, opened)
+			if !resume {
+				wait(link)
+				wait("Open browser")
+				require.Contains(t, screen.String(), "Git provider")
+				require.NoFileExists(t, opened)
+			}
 			if test.action == "press Enter" {
 				send("\r")
 				wait("Waiting for setup")

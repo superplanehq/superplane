@@ -420,7 +420,7 @@ describe("FirstRunSetup chrome", () => {
       pageModel({
         hostedAgentReady: true,
         hostedModelsAvailable: true,
-        modelAccess: { ready: false, showConnectAgent: false, error: null, verify: async () => false },
+        modelAccess: { ready: false, showConnectAgent: false, error: null, verify: async () => ({}) },
       }),
     );
     expect(screen.getByTestId("first-run-analyze-tickets")).toBeEnabled();

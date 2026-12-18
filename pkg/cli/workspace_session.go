@@ -111,22 +111,23 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 		}
 		return result, nil
 	}
-	session.Resume = func(command *core.CommandContext, selection cliauth.Onboarding) (string, error) {
+	session.Resume = func(command *core.CommandContext, selection cliauth.Onboarding) (*cliauth.Onboarding, string, error) {
 		pending := current.PendingWorkspaceSetup
 		id, err := uuid.Parse(pending.requestID())
 		if err != nil {
-			return "", nil
+			return nil, "", nil
 		}
 		if selection.RepositoryHost != "" {
 			requestedHost, _ := workspaceconfig.WorkspaceRepositoryHost(selection.RepositoryHost)
 			storedHost, valid := workspaceconfig.WorkspaceRepositoryHost(pending.RepositoryHost)
 			if !valid || storedHost != requestedHost {
-				return "", nil
+				return nil, "", nil
 			}
 		}
 		if !matchesWorkspaceSelection(selection, cliauth.Onboarding{Repository: pending.Repository, RepositoryHost: pending.RepositoryHost}) {
-			return "", nil
+			return nil, "", nil
 		}
+		link := client.baseURL + cliauth.OnboardingPage + id.String()
 		selection.OrganizationID = session.OrganizationID
 		var result cliauth.Onboarding
 		err = client.request(command.Context, http.MethodGet, cliauth.OnboardingPath+"/"+id.String(), token, nil, &result)
@@ -136,31 +137,34 @@ func resolveWorkspaceSession(ctx *core.CommandContext, unattended bool) (*worksp
 			case "request_unavailable":
 				result.Status, err = "expired", nil
 			case cliauth.SlowDown:
-				return client.baseURL + cliauth.OnboardingPage + id.String(), nil
+				return nil, link, nil
 			}
 		}
 		if err != nil {
-			return "", err
+			return nil, "", err
 		}
 		switch result.Status {
 		case "expired", "cancelled":
-			return "", clearPending(command.Context)
+			return nil, "", clearPending(command.Context)
 		case "pending", "ready":
 			if result.RequestID != id {
-				return "", errors.New("SuperPlane returned an invalid setup request")
+				return nil, "", errors.New("SuperPlane returned an invalid setup request")
 			}
 			if !matchesWorkspaceSelection(selection, result) {
-				return "", nil
+				return nil, "", nil
 			}
 			if result.Status == "pending" {
-				return client.baseURL + cliauth.OnboardingPage + id.String(), nil
+				return nil, link, nil
 			}
 			if result.OrganizationID == "" {
-				return "", errors.New("SuperPlane returned an invalid organization")
+				return nil, "", errors.New("SuperPlane returned an invalid organization")
 			}
-			return "", selectOrganization(command, result.OrganizationID)
+			if err := selectOrganization(command, result.OrganizationID); err != nil {
+				return nil, "", err
+			}
+			return &result, "", nil
 		default:
-			return "", errors.New("SuperPlane returned an invalid setup status")
+			return nil, "", errors.New("SuperPlane returned an invalid setup status")
 		}
 	}
 	return session, nil
