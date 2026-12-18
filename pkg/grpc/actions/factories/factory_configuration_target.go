@@ -158,7 +158,11 @@ func prepareFactoryConfigurationExport(tx *gorm.DB, orgID uuid.UUID, factoryRef,
 	if err := factory.AssignConfigurationAutomationIDs(tx); err != nil {
 		return nil, err
 	}
-	return lockFactoryConfigurationTarget(tx, orgID, factoryRef, lineRef)
+	target, err := lockFactoryConfigurationTarget(tx, orgID, factoryRef, lineRef)
+	if err != nil {
+		return nil, err
+	}
+	return target, exportFactoryConfigurationDependencies(target, true)
 }
 
 func lockFactoryConfigurationTarget(tx *gorm.DB, orgID uuid.UUID, factoryRef, lineRef string) (*factoryConfigurationTarget, error) {
@@ -454,7 +458,7 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 			stage.run = stage.runner.id
 		}
 	}
-	if err := exportFactoryConfigurationDependencies(target); err != nil {
+	if err := exportFactoryConfigurationDependencies(target, false); err != nil {
 		return nil, err
 	}
 	return target, nil

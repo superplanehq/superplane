@@ -46,10 +46,14 @@ type NodeExecutionRequestSpec struct {
 }
 
 type PullRequestChecksStartRequest struct {
-	OrganizationID string `json:"organization_id"`
-	FactoryID      string `json:"factory_id"`
-	PullRequestID  string `json:"pull_request_id"`
-	Attempts       int    `json:"attempts,omitempty"`
+	OrganizationID       string     `json:"organization_id"`
+	FactoryID            string     `json:"factory_id"`
+	PullRequestID        string     `json:"pull_request_id"`
+	Attempts             int        `json:"attempts,omitempty"`
+	ReviewHead           string     `json:"review_head,omitempty"`
+	ReviewAction         string     `json:"review_action,omitempty"`
+	ReviewSender         string     `json:"review_sender,omitempty"`
+	ReconcileReviewRunID *uuid.UUID `json:"reconcile_review_run_id,omitempty"`
 }
 
 type VisualEvidenceCaptureRequest struct {

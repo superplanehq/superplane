@@ -281,7 +281,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				notifications = append(notifications, func() { canvases.PublishCanvasUpdated(current.canvas) })
 			}
 			if automation.prepared != nil {
-				if current != nil && (seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(current, automation, manifest)) {
+				if current != nil && (seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(target.factory, current, automation, manifest)) {
 					continue
 				}
 				id, err := uuid.Parse(references[configurationManifestReference(stage.Key, automation.ID)])
@@ -291,7 +291,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && equalCanvasJSON(current.settings, automation.With) && current.binding == automation.prepared.Binding && !factoryConfigurationReviewSourceChanged(current, automation) {
+				if current != nil && !factoryConfigurationAutomationContentChanged(target.factory, current, automation, manifest) {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err
@@ -300,7 +300,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 					notifications = append(notifications, func() { canvases.PublishCanvasUpdated(current.canvas) })
 					continue
 				}
-				if automation.prepared.TemplateID == reviewRequestTemplateID {
+				if reviewSourceTrigger(automation.prepared.TemplateID) != "" && (automation.dependencyPresent || automation.prepared.TemplateID == reviewRequestTemplateID) {
 					reviews = append(reviews, pendingReview{automation, current, id})
 					continue
 				}
@@ -313,18 +313,20 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 			}
 			if current == nil {
 				source := manifest.Sources[manifest.automationPath(automation.Uses)]
-				notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, live, automation, source, actor)
+				id := uuid.New()
+				references[configurationManifestReference(stage.Key, automation.ID)] = id.String()
+				notify, err := createFactoryConfigurationCustom(ctx, tx, deps, target, live, automation, source, actor, id)
 				if err != nil {
 					return nil, nil, err
 				}
 				notifications = append(notifications, notify)
 				continue
 			}
-			if seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(current, automation, manifest) {
+			if seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(target.factory, current, automation, manifest) {
 				continue
 			}
 			seen[current.canvas.ID] = true
-			if !factoryConfigurationAutomationContentChanged(current, automation, manifest) {
+			if !factoryConfigurationAutomationContentChanged(target.factory, current, automation, manifest) {
 				if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 					return nil, nil, err
 				}

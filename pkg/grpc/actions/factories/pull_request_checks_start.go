@@ -109,6 +109,9 @@ func startPullRequestChecksRequest(ctx context.Context, db *gorm.DB, deps Intake
 	if (pullRequest.Provider != models.FactoryPullRequestProviderGitHub && pullRequest.Provider != models.FactoryPullRequestProviderBitbucket) || pullRequest.State != models.FactoryPullRequestStateOpen {
 		return nil, request.Complete(db)
 	}
+	if spec.ReconcileReviewRunID != nil {
+		return nil, reconcileCodeReviewFix(ctx, db, deps, request, factory, pullRequest)
+	}
 	node, err := checksStartupTrigger(db, request, factory, pullRequest)
 	if err != nil {
 		return nil, err
@@ -122,6 +125,14 @@ func startPullRequestChecksRequest(ctx context.Context, db *gorm.DB, deps Intake
 	}
 	if payload == nil {
 		return nil, request.Complete(db)
+	}
+	if spec.ReviewHead != "" {
+		current, _ := payload["pull_request"].(map[string]any)
+		if nestedString(current, "head", "sha") != spec.ReviewHead || !node.ReportsCodeReviews() {
+			return nil, request.Complete(db)
+		}
+		payload["action"] = spec.ReviewAction
+		payload["sender"] = map[string]any{"type": spec.ReviewSender}
 	}
 	var events []models.CanvasEvent
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -142,6 +153,15 @@ func startPullRequestChecksRequest(ctx context.Context, db *gorm.DB, deps Intake
 		}
 		if current == nil {
 			return request.Complete(tx)
+		}
+		if current.ReportsCodeReviews() {
+			active, err := pullRequest.CodeReviewActive(tx)
+			if err != nil {
+				return err
+			}
+			if active {
+				return request.Reschedule(tx, time.Now().Add(30*time.Second))
+			}
 		}
 		if err := contexts.EmitFactoryPullRequestEvent(tx, current, pullRequest.Provider+".pullRequest", payload, func(created []models.CanvasEvent) { events = append(events, created...) }); err != nil {
 			return err

@@ -39,6 +39,7 @@ const (
 type CreateTaskParams struct {
 	CursorSubscription bool
 	ClaudeSubscription bool
+	IsolatedReviewFix  bool
 	// TaskID identifies a subscription reservation created before the task.
 	TaskID                  string
 	MachineType             string
