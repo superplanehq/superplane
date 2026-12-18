@@ -39,89 +39,16 @@ type mergeRunnerStartup struct {
 func TestRunnerGlobalPlanUpdate(t *testing.T) {
 	r := support.Setup(t)
 	t.Setenv("JWT_SECRET", "test")
-	server, session, factoryModel, planningToken := mustPlanningRunnerSession(t, r)
-	db := database.DB(t.Context())
-	token := mustPlanningGlobalRunnerToken(t, r, session, planningToken)
-	// Planning credentials keep priority when the owner also prepares assessment access.
-	planningScope, err := runner.ParseRunnerToken(jwt.NewSigner("test"), token)
-	require.NoError(t, err)
-	require.NotNil(t, session.DraftWorkOrderID)
-	mixed := core.ExecutionContext{
-		ID: planningScope.NodeExecutionID, RunID: planningScope.CanvasRunID,
-		WorkflowID: planningScope.CanvasID.String(), OrganizationID: planningScope.OrganizationID.String(),
-		NodeID: planningScope.NodeID, BaseURL: "http://app.test",
-		Configuration: map[string]any{"environment": []map[string]any{{
-			"name": runner.EnvSuperplaneMergeConfidenceOrderID, "value": session.DraftWorkOrderID.String(), "valueSource": "literal",
-		}}},
-	}
-	require.NoError(t, mergeconfidence.PrepareRunner(db, &mixed))
-	require.NotEmpty(t, mixed.RunnerEnvironment[runner.EnvSuperplaneRunnerAuthorization])
-	codexCtx := mixed
-	codexTasks := &testcontexts.RunnerTaskContext{}
-	codexCtx.RunnerTasks = codexTasks
-	codexCtx.Configuration = map[string]any{
-		"machineType": runner.MachineTypeE1LargeAMD64,
-		"model":       "gpt-5.4",
-		"credentials": map[string]any{"source": runner.CredentialsSourceSubscription},
-		"steps":       []map[string]any{{"name": "Refine task", "type": "prompt", "prompt": "Review the task"}},
-	}
-	require.ErrorContains(t, (&codex.RunCodex{}).Execute(codexCtx), "use an API key for Codex refinement")
-	require.Empty(t, codexTasks.CreatedID)
-
-	token = runnerTokenFrom(runner.AttachRunnerEnv(mixed, []runner.TaskEnvironmentVariable{
-		{Name: runner.EnvSuperplanePlanningID, Value: session.ID.String()},
-		{Name: runner.EnvSuperplaneRunToken, Value: planningToken},
-	}, 60))
-
-	assert.ElementsMatch(t, globalRunnerToolsWith("propose_plan"), listRunnerTools(t, server, token))
-	token = bindPlanningPublicationTask(t, r, token)
-
-	rec := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task/plan", `{
-		"scores": {
-			"clarity": {"score": 3, "summary": "Outcome defined. fixture-provider-credential fixture-mcp+query"},
-			"complexity": {"score": 2, "summary": "One agent can finish this in one run."},
-			"verifiability": {"score": 3, "summary": "Existing tests cover the change."}
-		},
-		"spec": "# Retry refunds\n\nStop double charges. Test us-eastern and v1. Short key: \u00601\u0060. fixture-github-credential fixture-provider-credential fixture-custom-value fixture-mcp%2Bquery fixture-other-query\n\n[Notes](sp-file://10000000-0000-4000-8000-000000000001)",
-		"survey": {"questions": [{"prompt":"Choose a service. fixture-mcp+query","options":["Payments fixture-provider-credential","Billing"],"recommended_option":"Payments fixture-provider-credential"}]}
-	}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.JSONEq(t, `{"status":"shown"}`, rec.Body.String())
-
-	require.NotNil(t, session.DraftWorkOrderID)
-	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
-	require.NoError(t, err)
-	checks, err := order.ListChecks(db)
-	require.NoError(t, err)
-	assert.Len(t, checks, 3)
-	for _, check := range checks {
-		assert.NotContains(t, check.Summary, "fixture-provider-credential")
-		assert.NotContains(t, check.Summary, "fixture-mcp+query")
-	}
-	reloaded, err := models.FindPlanningSession(db, session.OrganizationID, session.FactoryID, session.ID)
-	require.NoError(t, err)
-	question := reloaded.CurrentSurvey().Questions[0]
-	assert.Equal(t, "Choose a service. [REDACTED]", question.Prompt)
-	assert.Equal(t, "Payments [REDACTED]", question.RecommendedOption)
-	assert.Contains(t, question.Options, question.RecommendedOption)
-	artifacts, err := order.ListArtifacts(db)
-	require.NoError(t, err)
-	require.NotEmpty(t, artifacts)
-	assert.Contains(t, string(artifacts[0].Data), "Stop double charges.")
-	assert.NotContains(t, string(artifacts[0].Data), "fixture-github-credential")
-	assert.NotContains(t, string(artifacts[0].Data), "fixture-provider-credential")
-	assert.NotContains(t, string(artifacts[0].Data), "fixture-custom-value")
-	assert.NotContains(t, string(artifacts[0].Data), "fixture-mcp%2Bquery")
-	assert.NotContains(t, string(artifacts[0].Data), "fixture-other-query")
-	assert.Contains(t, artifacts[0].PublishedPlanBody(), "Test us-eastern and v1. Short key: `[REDACTED]`.")
-	assert.Contains(t, artifacts[0].PublishedPlanBody(), "[Notes](sp-file://10000000-0000-4000-8000-000000000001)")
-
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
 	taskToken := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
-	rec = runnerRequest(t, server, http.MethodPut, taskToken, "/api/v1/runner/task/plan", `{"spec":"# Plan"}`)
-	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
-	rec = runnerRequest(t, server, http.MethodPut, planningToken, "/api/v1/runner/task/plan", `{"spec":"# Plan"}`)
-	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.NotContains(t, listRunnerTools(t, server, taskToken), "propose_plan")
+
+	for _, token := range []string{taskToken, "not-a-token"} {
+		rec := runnerRequest(t, server, http.MethodPut, token, "/api/v1/runner/task/plan", `{"spec":"# Plan"}`)
+		assert.Equal(t, http.StatusGone, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "Task chat replaced planning sessions.")
+	}
 }
 
 func TestRunnerGlobalMergeCheck(t *testing.T) {

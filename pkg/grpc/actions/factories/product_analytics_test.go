@@ -210,50 +210,22 @@ func TestFactoryProductAnalytics(t *testing.T) {
 		assertNoRestrictedContent(t, created, "Ship refund retries", "Stop double charges.")
 	})
 
-	t.Run("planning emits one refinement", func(t *testing.T) {
+	t.Run("planning session messages do not refine the task", func(t *testing.T) {
 		recorder.reset()
 		session := openAnalysisSession(t, r, db)
-		request := &pb.SendPlanningSessionMessageRequest{
+		_, err := SendPlanningSessionMessage(ctx, orgID, &pb.SendPlanningSessionMessageRequest{
 			FactoryId: session.FactoryID.String(),
 			SessionId: session.ID.String(),
 			Text:      "Use the current retry form.",
-		}
-		_, err := SendPlanningSessionMessage(ctx, orgID, request)
-		require.NoError(t, err)
-		_, err = SendPlanningSessionMessage(ctx, orgID, &pb.SendPlanningSessionMessageRequest{
-			FactoryId: session.FactoryID.String(),
-			SessionId: session.ID.String(),
-			Text:      "Keep the dark theme.",
-		})
-		require.NoError(t, err)
-
-		event := requireNamedEvent(t, recorder, productanalytics.EventFactoryTaskRefined)
-		assert.Equal(t, "message", event.Properties["interaction"])
-		assert.Equal(t, r.Account.ID.String(), event.DistinctID)
-		assertNoRestrictedContent(t, event, "Use the current retry form.", "Keep the dark theme.")
-
-		_, err = SendPlanningSessionMessage(ctx, orgID, &pb.SendPlanningSessionMessageRequest{
-			FactoryId: session.FactoryID.String(),
-			SessionId: session.ID.String(),
-			Text:      "   ",
 		})
 		require.Error(t, err)
-		assert.Len(t, eventsNamed(recorder, productanalytics.EventFactoryTaskRefined), 1)
-	})
-
-	t.Run("survey answer emits one refinement", func(t *testing.T) {
-		recorder.reset()
-		session := openAnalysisSession(t, r, db)
-		_, err := AnswerPlanningSessionSurvey(ctx, orgID, &pb.AnswerPlanningSessionSurveyRequest{
+		_, err = AnswerPlanningSessionSurvey(ctx, orgID, &pb.AnswerPlanningSessionSurveyRequest{
 			FactoryId: session.FactoryID.String(),
 			SessionId: session.ID.String(),
 			Text:      "What is the priority? High",
 		})
-		require.NoError(t, err)
-
-		event := requireNamedEvent(t, recorder, productanalytics.EventFactoryTaskRefined)
-		assert.Equal(t, "survey_answer", event.Properties["interaction"])
-		assertNoRestrictedContent(t, event, "What is the priority? High")
+		require.Error(t, err)
+		assert.Empty(t, eventsNamed(recorder, productanalytics.EventFactoryTaskRefined))
 	})
 
 	t.Run("dispatch distinguishes initial and rerun", func(t *testing.T) {
