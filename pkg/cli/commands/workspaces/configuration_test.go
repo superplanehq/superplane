@@ -41,12 +41,13 @@ func configurationCLI(t *testing.T, handler http.HandlerFunc) (*cobra.Command, *
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	ctx, stdout := clitest.NewCommandContext(t, server, "text")
-	root := NewCommand(core.BindOptions{
+	options := core.BindOptions{
 		NewAPIClient: func() *openapi_client.APIClient { return ctx.API },
 		NewConfigContext: func() core.ConfigContext {
 			return &clitest.FakeConfig{ActiveWorkspace: "active-workspace"}
 		},
-	})
+	}
+	root := NewCommand(options, InitOptions{BindOptions: options})
 	root.SetOut(stdout)
 	root.SetErr(stdout)
 	root.SetIn(strings.NewReader(""))
@@ -540,11 +541,11 @@ func TestConfigurationPlanAndApplyStopBeforePublishing(t *testing.T) {
 				assert.Equal(t, "/api/v1/factories/example/configuration:plan", r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
 				response := map[string]any{"coverage": "Workspace name, stages, and automations", "baseStateToken": "token"}
-				if scenario != "unchanged" {
+				if scenario != "unchanged" && scenario != "diagnostics" {
 					response["changes"] = []map[string]string{{"resource": "implementation/implement", "fieldPath": "with.agent.additional_instructions", "previousValue": "old", "requestedValue": "new"}}
 				}
 				if scenario == "diagnostics" {
-					response["diagnostics"] = []map[string]string{{"path": ".superplane/main.yml", "field": "stages", "message": "Unsupported stage."}}
+					response["diagnostics"] = []map[string]string{{"path": "main.yml", "field": "stages", "message": "Unsupported stage."}}
 				}
 				if scenario == "missing token" {
 					delete(response, "baseStateToken")
@@ -555,7 +556,8 @@ func TestConfigurationPlanAndApplyStopBeforePublishing(t *testing.T) {
 			if scenario == "plan" {
 				operation = "plan"
 			}
-			root.SetArgs([]string{operation, "--workspace", "example", "-f", writeConfigurationInput(t)})
+			manifestPath := writeConfigurationInput(t)
+			root.SetArgs([]string{operation, "--workspace", "example", "-f", manifestPath})
 			err := root.Execute()
 			switch scenario {
 			case "plan", "unchanged":
@@ -565,9 +567,10 @@ func TestConfigurationPlanAndApplyStopBeforePublishing(t *testing.T) {
 					assert.NotContains(t, stdout.String(), "Apply these changes?")
 				}
 			case "diagnostics":
-				require.Error(t, err)
-				assert.Contains(t, stdout.String(), ".superplane/main.yml")
-				assert.Contains(t, stdout.String(), "stages")
+				var reported *core.ReportedError
+				require.ErrorAs(t, err, &reported)
+				assert.Contains(t, stdout.String(), manifestPath+": stages: Unsupported stage.")
+				assert.NotContains(t, stdout.String(), "Apply these changes?")
 			case "confirmation unavailable":
 				require.ErrorContains(t, err, "--yes")
 			case "missing token":

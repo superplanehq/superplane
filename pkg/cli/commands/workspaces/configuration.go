@@ -2,6 +2,7 @@ package workspaces
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -181,7 +182,8 @@ func previewFactoryConfiguration(ctx core.CommandContext, input configurationInp
 		return nil, err
 	}
 	if len(plan.GetDiagnostics()) != 0 {
-		return nil, fmt.Errorf("Factory manifest has diagnostics; correct the listed fields and plan again")
+		ctx.Cmd.SilenceUsage, ctx.Cmd.SilenceErrors = true, true
+		return nil, &core.ReportedError{Err: errors.New("workspace manifest has errors")}
 	}
 	if len(plan.GetChanges()) != 0 && strings.TrimSpace(plan.GetBaseStateToken()) == "" {
 		return nil, fmt.Errorf("invalid plan response: missing base-state token")
@@ -196,7 +198,10 @@ func renderConfigurationPlan(ctx core.CommandContext, input configurationInput, 
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
 		manifest := bundle.GetFiles()[0].GetContent()
 		preview := newConfigurationPreview(manifest, plan.GetChanges())
-		output := configurationPlanText{color: configurationPlanColor(stdout), diff: input.diff}
+		output := configurationPlanText{
+			color: terminalStylesEnabled(stdout), diff: input.diff,
+			manifestPath: bundle.GetManifestPath(), inputPath: input.file,
+		}
 		output.render(strings.TrimSpace(input.workspace), preview, plan.GetDiagnostics())
 		_, err := io.WriteString(stdout, output.String())
 		return err

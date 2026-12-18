@@ -23,17 +23,18 @@ func Test__Build__OverlaysLineDispatchModelOnMatchingRunner(t *testing.T) {
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderAnthropic,
+		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("encrypted"),
+		ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_ = db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
+		_ = db.Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{})
 	})
 
-	canvas, rootEvent, run := setupRunnerAppExecution(t, r, factoryModel.ID, "runnerClaudeCode")
+	canvas, rootEvent, run := setupRunnerAppExecution(t, r, factoryModel.ID, "runnerOpenRouter")
 	order, err := factoryModel.CreateWorkOrder(db, "Ship it", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	line, err := factoryModel.CreateLine(db, "ship", nil)
@@ -578,6 +579,7 @@ func Test__Build__OverlaysLineDispatchModelOnSuperPlaneWithoutCanvasModel(t *tes
 		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("encrypted"),
+		ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string]{"x-ai/grok-4.6"},
 	})
 	require.NoError(t, err)
@@ -630,6 +632,7 @@ func Test__Build__SkipsSuperPlaneOverrideWhenModelIsNotAllowlisted(t *testing.T)
 		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("encrypted"),
+		ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string]{"x-ai/grok-4.6"},
 	})
 	require.NoError(t, err)
@@ -735,26 +738,27 @@ func Test__Build__ResolvesClaudeAliasFromTheNodeSource(t *testing.T) {
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderAnthropic,
+		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("encrypted"),
+		ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-5"},
 	})
 	require.NoError(t, err)
 	_, err = models.UpsertOrganizationBYOKModelAllowlist(
 		db,
 		r.Organization.ID,
-		models.UsageProviderAnthropic,
+		models.UsageProviderOpenRouter,
 		datatypes.JSONSlice[string]{"claude-sonnet-4-6"},
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_ = db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
-		_ = db.Where("organization_id = ? AND provider = ?", r.Organization.ID, models.UsageProviderAnthropic).
+		_ = db.Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{})
+		_ = db.Where("organization_id = ? AND provider = ?", r.Organization.ID, models.UsageProviderOpenRouter).
 			Delete(&models.OrganizationBYOKModelAllowlist{})
 	})
 
-	canvas, rootEvent, _ := setupRunnerAppExecution(t, r, factoryModel.ID, "runnerClaudeCode")
+	canvas, rootEvent, _ := setupRunnerAppExecution(t, r, factoryModel.ID, "runnerOpenRouter")
 	builder := NewNodeConfigurationBuilder(db, canvas.ID).
 		WithNodeID("agent").
 		WithRootEvent(&rootEvent.ID)

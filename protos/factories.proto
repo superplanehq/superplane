@@ -123,6 +123,14 @@ service Factories {
     option (google.api.http) = { get: "/api/v1/workspace-setups/repositories" };
   }
 
+  rpc CheckWorkspaceSetup(CheckWorkspaceSetupRequest) returns (CheckWorkspaceSetupResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/check" };
+  }
+
+  rpc ListWorkspaceModelSources(ListWorkspaceModelSourcesRequest) returns (WorkspaceModelSources) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/model-sources" };
+  }
+
   rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
     option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
   }
@@ -1416,6 +1424,8 @@ message FactoryOnboarding {
   // codex (ChatGPT) or claude (Claude) when codex_subscription is true.
   // Empty otherwise.
   string subscription_provider = 20;
+  // The organization identity was edited before transfer from CLI setup.
+  bool preserve_organization_identity = 21;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
@@ -4273,10 +4283,42 @@ message ListWorkspaceSetupRepositoriesRequest {
   string search = 1;
   uint32 limit = 2;
   string cursor = 3;
+  string repository_host = 4;
 }
 message ListWorkspaceSetupRepositoriesResponse {
   repeated string repositories = 1;
   string next_cursor = 2;
+}
+
+message CheckWorkspaceSetupRequest {
+  string repository = 1;
+  string repository_host = 2;
+}
+
+message CheckWorkspaceSetupResponse {
+  bool repository_access_required = 1;
+  bool billing_required = 2;
+  string repository = 3;
+  WorkspaceModelSources model_sources = 4;
+}
+
+message ListWorkspaceModelSourcesRequest {}
+
+message WorkspaceModelSource {
+  string id = 1;
+  string display_name = 2;
+}
+
+message WorkspaceModelSources {
+  repeated WorkspaceModelSource ready = 1;
+  // Additional sources the signed-in member can connect in onboarding.
+  repeated WorkspaceModelSource connectable = 2;
+  // Empty when the caller must choose a source.
+  string default_source = 3;
+  bool browser_setup_required = 4;
+  bool show_connect_agent = 5;
+  // Connected providers that did not return a usable model.
+  repeated WorkspaceModelSource unavailable = 6;
 }
 
 message WorkspaceSetupRequest {
@@ -4284,6 +4326,12 @@ message WorkspaceSetupRequest {
   string repository = 2;
   string source_sha = 3;
   string workspace_name = 4;
+  string repository_host = 5;
+  string model_source = 6;
+  // Copy from preview to confirm the GitHub Enterprise repository on create.
+  string enterprise_repository_id = 7;
+  // Copy from preview to confirm the Bitbucket repository on create.
+  string bitbucket_repository_id = 8;
 }
 
 message WorkspaceSetupFile {
@@ -4303,4 +4351,9 @@ message WorkspaceSetupResult {
   string workspace_name = 9;
   string workspace_url = 10;
   string organization_name = 11;
+  string model_source = 12;
+  // The GitHub Enterprise repository ID as a decimal string.
+  string enterprise_repository_id = 13;
+  // The Bitbucket repository UUID.
+  string bitbucket_repository_id = 14;
 }

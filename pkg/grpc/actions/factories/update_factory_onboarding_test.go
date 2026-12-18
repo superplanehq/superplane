@@ -581,13 +581,14 @@ func upsertHostedOnboardingProvider(t *testing.T, db *gorm.DB) {
 		}).Error)
 	})
 	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderAnthropic,
+		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("test-hosted-key"),
+		ManagementKey: []byte("test-provisioning-key"),
 		AllowedModels: datatypes.JSONSlice[string]{"sonnet"},
 	})
 	require.NoError(t, err)
-	provider := models.UsageProviderAnthropic
+	provider := models.UsageProviderOpenRouter
 	model := "sonnet"
 	hostedSettings := *settings
 	hostedSettings.DefaultHostedProvider = &provider

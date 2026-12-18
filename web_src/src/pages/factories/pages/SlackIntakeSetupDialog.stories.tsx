@@ -96,16 +96,27 @@ async function selectConnection(canvasElement: HTMLElement) {
 
 async function selectChannel(canvasElement: HTMLElement) {
   const page = await selectConnection(canvasElement);
-  const channel = await page.findByRole("combobox", { name: "Slack channel" });
+  const channel = await page.findByRole("combobox", { name: "Search channels" });
   await waitFor(() => expect(channel).toBeEnabled());
   await userEvent.click(channel);
   await userEvent.click(await page.findByRole("option", { name: "#support" }));
   return page;
 }
 
-export const Ready: Story = {
+export const SelectedChannels: Story = {
   play: async ({ canvasElement }) => {
-    await selectChannel(canvasElement);
+    const page = await selectChannel(canvasElement);
+    await userEvent.type(page.getByRole("combobox", { name: "Search channels" }), "eng");
+    await userEvent.click(await page.findByRole("option", { name: "#engineering" }));
+  },
+};
+
+export const AllChannels: Story = {
+  parameters: { msw: { handlers: { channels: http.get(channelsURL, () => delay("infinite")) } } },
+  play: async ({ canvasElement }) => {
+    const page = await selectConnection(canvasElement);
+    await userEvent.click(await page.findByRole("radio", { name: "All channels" }));
+    await expect(await page.findByRole("button", { name: "Add intake" })).toBeEnabled();
   },
 };
 
@@ -134,7 +145,7 @@ export const LoadingChannels: Story = {
   },
   play: async ({ canvasElement }) => {
     const page = await selectConnection(canvasElement);
-    await expect(page.getByRole("combobox", { name: "Slack channel" })).toBeDisabled();
+    await expect(page.getByRole("combobox", { name: "Search channels" })).toBeDisabled();
   },
 };
 
@@ -200,7 +211,7 @@ export const ReadOnlyBinding: Story = {
     <div className="max-w-md">
       <SlackIntakeBindingFields
         organizationId={organizationId}
-        value={{ integrationId, channelId: "C42" }}
+        value={{ integrationId, allChannels: false, channelIds: ["C42"] }}
         onChange={fn()}
         disabled
       />

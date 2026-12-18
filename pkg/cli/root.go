@@ -81,7 +81,7 @@ func init() {
 	RootCmd.AddCommand(organizations.NewCommand(options))
 	RootCmd.AddCommand(secrets.NewCommand(options))
 	RootCmd.AddCommand(tasks.NewCommand(options))
-	RootCmd.AddCommand(workspaces.NewCommand(options))
+	RootCmd.AddCommand(workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: identityBindOptions(), Resolve: resolveWorkspaceSession}))
 }
 
 func initConfig() {
