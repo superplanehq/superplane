@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,17 @@ import (
 
 func TestCLIWorkspaceOnboarding(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "yes")
+	polar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/customers/external/") {
+			http.NotFound(w, r) // The new organization has no payment profile yet.
+			return
+		}
+		t.Errorf("unexpected Polar request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(polar.Close)
+	t.Setenv("POLAR_API_BASE_URL", polar.URL)
+	t.Setenv("POLAR_ACCESS_TOKEN", "cli-onboarding-test")
 	s := &cliSetupSteps{t: t, session: ctx.NewSession(t), dir: t.TempDir()}
 	s.signInWithoutMemberships()
 	support.SetHostedDefaultModel(t, "")
@@ -122,7 +134,7 @@ func (s *cliSetupSteps) signInWithoutMemberships() {
 	require.NoError(s.t, err)
 	s.session.Account = account
 	s.session.Login()
-	build := exec.CommandContext(s.t.Context(), "go", "build", "-o", filepath.Join(s.dir, "superplane"), "../../cmd/cli")
+	build := exec.CommandContext(s.t.Context(), "go", "build", "-buildvcs=false", "-o", filepath.Join(s.dir, "superplane"), "../../cmd/cli")
 	out, err := build.CombinedOutput()
 	require.NoError(s.t, err, string(out))
 	s.start("auth", "login", "--url", s.session.BaseURL, "--no-browser")
