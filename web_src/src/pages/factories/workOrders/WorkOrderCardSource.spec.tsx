@@ -196,7 +196,7 @@ describe("WorkOrderCard source icon", () => {
     expect(icon).toHaveAttribute("aria-label", "Created manually");
   });
 
-  it("renders the Cursor logo for a Cursor MCP task", () => {
+  it("renders the Grok Build logo for a legacy MCP task", () => {
     renderCard({
       ...baseOrder,
       mcpClient: { id: "superplane-local", name: "Cursor" },
@@ -208,7 +208,7 @@ describe("WorkOrderCard source icon", () => {
     expect(icon.querySelector("img")).toHaveAttribute("src", cursorIcon);
     expect(icon.querySelector("img")?.className).toContain("object-contain");
     expect(icon.querySelector("img")?.className).not.toContain("dark:invert");
-    expect(icon).toHaveAttribute("aria-label", "Cursor");
+    expect(icon).toHaveAttribute("aria-label", "Grok Build");
   });
 
   it("keeps the SuperPlane mark for an unknown MCP client", () => {

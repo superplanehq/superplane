@@ -74,7 +74,7 @@ describe("FactorySettingsLayout at phone width", () => {
     expect(await screen.findByTestId("factory-settings-mobile-index")).toBeInTheDocument();
   }, 15000);
 
-  it("opens Cursor from the mobile Account settings when enabled", async () => {
+  it("opens Grok Build from the mobile Account settings when enabled", async () => {
     const user = userEvent.setup();
     render(
       <FactoriesHarness
@@ -84,8 +84,8 @@ describe("FactorySettingsLayout at phone width", () => {
     );
 
     const index = await screen.findByTestId("factory-settings-mobile-index");
-    await user.click(await within(index).findByRole("link", { name: "Cursor" }));
-    expect(await screen.findByRole("heading", { name: "Cursor" })).toBeInTheDocument();
+    await user.click(await within(index).findByRole("link", { name: "Grok Build" }));
+    expect(await screen.findByRole("heading", { name: "Grok Build" })).toBeInTheDocument();
   });
 
   it("shows Agent instead of Repository in the mobile index", async () => {

@@ -1,3 +1,4 @@
+import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
@@ -11,7 +12,6 @@ import {
   resolveOnboardingAgent,
   type AgentProviderId,
   type OnboardingAgentPlan,
-  type SubscriptionProviderId,
 } from "./onboardingAgentReadiness";
 import type { IntegrationId } from "./onboardingFixtures";
 
@@ -22,7 +22,7 @@ type HostedAgentDefaults = {
   customProvider?: boolean;
   usageLoading?: boolean;
   selectedModel?: string | null;
-  subscription?: { ready: boolean; loading: boolean; provider?: SubscriptionProviderId };
+  subscription?: { ready: boolean; loading: boolean; provider?: SubscriptionProvider; defaultOwnerId?: string };
 };
 
 export function useOnboardingAgentPlan(
