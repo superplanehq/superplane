@@ -15,6 +15,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -94,7 +95,7 @@ func updateIntegrationSecret(db *gorm.DB, registry *registry.Registry, org, id u
 
 	var integration *models.Integration
 	err = db.Transaction(func(tx *gorm.DB) error {
-		// Match the lock order in workspace setup and setup-step revert.
+		// Match the lock order in workspace setup.
 		var err error
 		integration, err = models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), org, id)
 		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && !reflect.DeepEqual(snapshot, integration)) {
@@ -119,7 +120,8 @@ func updateIntegrationSecret(db *gorm.DB, registry *registry.Registry, org, id u
 			}
 		}
 		if setupStep != nil {
-			integration.SetSetupStep(setupStep, nil)
+			state := datatypes.NewJSONType(models.SetupState{CurrentStep: setupStep, PreviousSteps: []core.SetupStep{}})
+			integration.SetupState = &state
 		}
 		return tx.Save(integration).Error
 	})

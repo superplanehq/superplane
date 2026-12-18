@@ -1,5 +1,4 @@
 import { LoadingButton } from "@/components/ui/loading-button";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useState, type ReactNode } from "react";
@@ -87,8 +86,6 @@ function GitHubEnterpriseOrganizationPhase({
   owner,
   connecting,
   connectError,
-  ownerStepReady,
-  retryOwnerStep,
   chrome,
   sphere,
   onOwnerChange,
@@ -97,8 +94,6 @@ function GitHubEnterpriseOrganizationPhase({
   owner: string;
   connecting: boolean;
   connectError?: string;
-  ownerStepReady: boolean;
-  retryOwnerStep?: () => void;
   chrome?: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   onOwnerChange: (owner: string) => void;
@@ -117,7 +112,7 @@ function GitHubEnterpriseOrganizationPhase({
         className="mt-8 space-y-6"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!valid || connecting || !ownerStepReady) return;
+          if (!valid || connecting) return;
           onContinueOrganization(trimmedOwner);
         }}
       >
@@ -135,19 +130,11 @@ function GitHubEnterpriseOrganizationPhase({
           />
         </div>
         <ConnectError message={connectError} />
-        {!ownerStepReady && retryOwnerStep && (
-          <div className="space-y-2">
-            <ConnectError message={copy.ownerStepLoadError} />
-            <Button type="button" variant="outline" onClick={retryOwnerStep}>
-              Try again
-            </Button>
-          </div>
-        )}
         <LoadingButton
           type="submit"
           className="w-full"
-          loading={connecting || (!ownerStepReady && !retryOwnerStep)}
-          disabled={!valid || !ownerStepReady}
+          loading={connecting}
+          disabled={!valid}
           data-testid="first-run-github-enterprise-create-app"
         >
           {connecting ? copy.opening : copy.organizationContinue}
@@ -230,8 +217,6 @@ export function FirstRunGitHubEnterpriseHostScreen({
   initialHost = "",
   connecting = false,
   phase = "host",
-  ownerStepReady = true,
-  retryOwnerStep,
   connectError,
   chrome,
   sphere,
@@ -242,8 +227,6 @@ export function FirstRunGitHubEnterpriseHostScreen({
   initialHost?: string;
   connecting?: boolean;
   phase?: GitHubEnterpriseHostPhase;
-  ownerStepReady?: boolean;
-  retryOwnerStep?: () => void;
   connectError?: string;
   chrome?: FirstRunChrome;
   sphere?: FirstRunSphereProps;
@@ -264,8 +247,6 @@ export function FirstRunGitHubEnterpriseHostScreen({
         owner={owner}
         connecting={connecting}
         connectError={connectError}
-        ownerStepReady={ownerStepReady}
-        retryOwnerStep={retryOwnerStep}
         chrome={chrome}
         sphere={sphere}
         onOwnerChange={setOwner}

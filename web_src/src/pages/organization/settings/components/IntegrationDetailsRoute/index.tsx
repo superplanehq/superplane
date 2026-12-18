@@ -1,4 +1,4 @@
-import { EmptyIntegrationDescribeError, useIntegration } from "@/hooks/useIntegrations";
+import { useIntegration } from "@/hooks/useIntegrations";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import { Link, useParams } from "react-router";
@@ -15,9 +15,10 @@ export function IntegrationDetailsRoute({ organizationId }: IntegrationDetailsRo
   const { integrationId } = useParams<{ integrationId: string }>();
   const { data: integration, isLoading, error } = useIntegration(organizationId, integrationId || "");
   const integrationsHref = useIntegrationsBasePath(organizationId);
-  const failed = !integration || (!!error && !(error instanceof EmptyIntegrationDescribeError));
 
-  useReportPageReady(!isLoading, { failed });
+  useReportPageReady(!isLoading, {
+    failed: !!(error || !integration),
+  });
 
   if (isLoading) {
     return (
@@ -39,7 +40,7 @@ export function IntegrationDetailsRoute({ organizationId }: IntegrationDetailsRo
     );
   }
 
-  if (failed) {
+  if (error || !integration) {
     return (
       <div className="pt-6">
         <div className="flex items-center gap-4 mb-6">

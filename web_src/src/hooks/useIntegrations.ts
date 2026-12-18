@@ -1,4 +1,4 @@
-import { isCancelledError, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   integrationsListIntegrations,
   organizationsListIntegrations,
@@ -108,86 +108,22 @@ export const useConnectedIntegrations = (
   });
 };
 
-export class EmptyIntegrationDescribeError extends Error {
-  constructor() {
-    super("The integration description is empty.");
-  }
-}
-
-export async function fetchIntegration(organizationId: string, integrationId: string, signal: AbortSignal) {
-  const response = await organizationsDescribeIntegration(
-    withOrganizationHeader({
-      organizationId,
-      path: { id: organizationId, integrationId },
-      signal,
-      throwOnError: true,
-    }),
-  );
-  const integration = response.data?.integration;
-  if (!integration) throw new EmptyIntegrationDescribeError();
-  return integration;
-}
-
-export async function fetchRecoveryDescribe(
-  queryClient: QueryClient,
-  organizationId: string,
-  integrationId: string,
-  isActive?: { current: boolean },
-) {
-  const queryKey = integrationKeys.integration(organizationId, integrationId);
-  const isInactive = () => isActive?.current === false;
-  // Recovery must read again after any describe that started before the conflict.
-  await queryClient.cancelQueries({ queryKey, exact: true });
-  if (isInactive()) return;
-
-  let request = queryClient.fetchQuery({
-    queryKey,
-    staleTime: 0,
-    retry: false,
-    networkMode: "always",
-    queryFn: ({ signal }) => fetchIntegration(organizationId, integrationId, signal),
-  });
-  const cache = queryClient.getQueryCache();
-  const findQuery = () => cache.find<OrganizationsIntegration>({ queryKey, exact: true });
-  let activePromise = findQuery()?.promise;
-  while (!isInactive()) {
-    const query = findQuery();
-    let unsubscribe: (() => void) | undefined;
-    try {
-      const paused = new Promise<never>((_, reject) => {
-        const rejectIfPaused = () => {
-          if (query?.state.fetchStatus === "paused") reject(new Error("Integration describe is paused"));
-        };
-        unsubscribe = cache.subscribe((event) => {
-          if (event.type === "updated" && event.query === query) rejectIfPaused();
-        });
-        rejectIfPaused();
-      });
-      return await Promise.race([request, paused]);
-    } catch (error) {
-      if (!isCancelledError(error)) throw error;
-      // An invalidation can replace this request with a later describe of the same integration.
-      const replacement = findQuery()?.promise;
-      if (!replacement || replacement === activePromise) throw error;
-      activePromise = request = replacement;
-    } finally {
-      unsubscribe?.();
-    }
-  }
-}
-
-export const useIntegration = (
-  organizationId: string,
-  integrationId: string,
-  refetchOnMountIf?: (integration: OrganizationsIntegration) => boolean,
-) => {
+// Hook to fetch a single integration
+export const useIntegration = (organizationId: string, integrationId: string) => {
   return useQuery({
     queryKey: integrationKeys.integration(organizationId, integrationId),
-    queryFn: ({ signal }) => fetchIntegration(organizationId, integrationId, signal),
+    queryFn: async ({ signal }) => {
+      const response = await organizationsDescribeIntegration(
+        withOrganizationHeader({
+          organizationId,
+          path: { id: organizationId, integrationId },
+          signal,
+          throwOnError: true,
+        }),
+      );
+      return response.data?.integration || null;
+    },
     staleTime: 2 * 60 * 1000, // 2 minutes
-    refetchOnMount: refetchOnMountIf
-      ? ({ state }) => (state.data && refetchOnMountIf(state.data) ? "always" : true)
-      : undefined,
     gcTime: 5 * 60 * 1000, // 5 minutes
     enabled: !!organizationId && !!integrationId,
   });
@@ -332,45 +268,33 @@ export const useCreateIntegration = (organizationId: string, _source: Integratio
   });
 };
 
-async function publishSetupStep(
-  queryClient: QueryClient,
-  organizationId: string,
-  integration: OrganizationsIntegration | undefined,
-) {
-  const integrationId = integration?.metadata?.id;
-  if (integrationId) {
-    const queryKey = integrationKeys.integration(organizationId, integrationId);
-    await queryClient.cancelQueries({ queryKey, exact: true });
-    queryClient.setQueryData(queryKey, integration);
-  }
-
-  void queryClient.invalidateQueries({ queryKey: integrationKeys.connected(organizationId) });
-}
-
 export const useNextIntegrationSetupStep = (organizationId: string) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (data: {
-      integrationId: string;
-      expectedStepRevision: string;
-      inputs?: Record<string, unknown>;
-      capabilities?: string[];
-    }) => {
+    mutationFn: async (data: { integrationId: string; inputs?: Record<string, unknown>; capabilities?: string[] }) => {
       return await organizationsNextIntegrationSetupStep(
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId, integrationId: data.integrationId },
           body: {
-            expectedStepRevision: data.expectedStepRevision,
             inputs: data.inputs,
             capabilities: data.capabilities,
           },
-          throwOnError: true,
         }),
       );
     },
-    onSuccess: (response) => publishSetupStep(queryClient, organizationId, response.data?.integration),
+    onSuccess: (response) => {
+      const integration = response.data?.integration;
+      const integrationId = integration?.metadata?.id;
+      queryClient.invalidateQueries({
+        queryKey: integrationKeys.connected(organizationId),
+      });
+
+      if (integrationId) {
+        queryClient.setQueryData(integrationKeys.integration(organizationId, integrationId), integration);
+      }
+    },
   });
 };
 
@@ -387,7 +311,18 @@ export const usePreviousIntegrationSetupStep = (organizationId: string) => {
         }),
       );
     },
-    onSuccess: (response) => publishSetupStep(queryClient, organizationId, response.data?.integration),
+    onSuccess: (response) => {
+      const integration = response.data?.integration;
+      const integrationId = integration?.metadata?.id;
+
+      queryClient.invalidateQueries({
+        queryKey: integrationKeys.connected(organizationId),
+      });
+
+      if (integrationId) {
+        queryClient.setQueryData(integrationKeys.integration(organizationId, integrationId), integration);
+      }
+    },
   });
 };
 

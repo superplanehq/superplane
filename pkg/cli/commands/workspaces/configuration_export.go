@@ -68,7 +68,7 @@ func (c *configurationExportCommand) Execute(ctx core.CommandContext) error {
 	if c.overwrite {
 		conflicts = replaceConfigurationFiles
 	}
-	if err := writeConfigurationFiles(c.outputDir, files, func(string) configurationConflictPolicy { return conflicts }); err != nil {
+	if err := writeConfigurationFiles(c.outputDir, files, conflicts); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("%w. Pass --overwrite to replace existing files", err)
 		}
@@ -165,7 +165,6 @@ type stagedConfigurationFile struct {
 	name      string
 	temporary string
 	content   string
-	conflicts configurationConflictPolicy
 }
 
 type configurationConflictPolicy int
@@ -176,7 +175,7 @@ const (
 	preserveConfigurationFiles
 )
 
-func writeConfigurationFiles(outputDir string, files []openapi_client.FactoriesFactoryConfigurationFile, conflictPolicy func(string) configurationConflictPolicy) error {
+func writeConfigurationFiles(outputDir string, files []openapi_client.FactoriesFactoryConfigurationFile, conflicts configurationConflictPolicy) error {
 	directory, err := openConfigurationOutputDirectory(outputDir)
 	if err != nil {
 		return err
@@ -198,7 +197,6 @@ func writeConfigurationFiles(outputDir string, files []openapi_client.FactoriesF
 			return err
 		}
 		name := path.Base(file.GetPath())
-		conflicts := conflictPolicy(file.GetPath())
 		skip, err := checkConfigurationFile(parent, name, file.GetPath(), conflicts)
 		if err != nil {
 			parent.Close()
@@ -208,7 +206,7 @@ func writeConfigurationFiles(outputDir string, files []openapi_client.FactoriesF
 			parent.Close()
 			continue
 		}
-		staged = append(staged, stagedConfigurationFile{directory: parent, name: name, content: file.GetContent(), conflicts: conflicts})
+		staged = append(staged, stagedConfigurationFile{directory: parent, name: name, content: file.GetContent()})
 	}
 	for index := range staged {
 		staged[index].temporary = ".factory-" + rand.Text() + ".yaml"
@@ -217,7 +215,7 @@ func writeConfigurationFiles(outputDir string, files []openapi_client.FactoriesF
 		}
 	}
 	for _, file := range staged {
-		if file.conflicts == replaceConfigurationFiles {
+		if conflicts == replaceConfigurationFiles {
 			if err := file.directory.Rename(file.temporary, file.name); err != nil {
 				return err
 			}
@@ -226,7 +224,7 @@ func writeConfigurationFiles(outputDir string, files []openapi_client.FactoriesF
 		// Link publishes a complete file without replacing a concurrent write.
 		if err := file.directory.Link(file.temporary, file.name); err != nil {
 			if errors.Is(err, os.ErrExist) {
-				skip, checkErr := checkConfigurationFile(file.directory, file.name, file.name, file.conflicts)
+				skip, checkErr := checkConfigurationFile(file.directory, file.name, file.name, conflicts)
 				if checkErr != nil {
 					return checkErr
 				}

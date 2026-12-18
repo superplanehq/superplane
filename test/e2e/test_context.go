@@ -53,8 +53,9 @@ func (s *TestContext) Start() {
 	os.Setenv("START_NODE_QUEUE_WORKER", "yes")
 	os.Setenv("START_NODE_REQUEST_WORKER", "yes")
 	os.Setenv("START_APP_MESSAGE_WORKER", "yes")
-	os.Setenv("START_WEBHOOK_PROVISIONER", "yes")
-	os.Setenv("START_WEBHOOK_CLEANUP_WORKER", "yes")
+	// These workers can contact real providers after a test removes its HTTP stub.
+	os.Setenv("START_WEBHOOK_PROVISIONER", "no")
+	os.Setenv("START_WEBHOOK_CLEANUP_WORKER", "no")
 	os.Setenv("ENCRYPTION_MASTER_KEYS", "env://e2e-v1:MTIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXY=")
 	os.Setenv("JWT_SECRET", "test-jwt-secret")
 	os.Setenv("OIDC_KEYS_PATH", "../../test/fixtures/oidc-keys")
@@ -135,8 +136,7 @@ func (s *TestContext) launchBrowser() {
 }
 
 func (s *TestContext) startAppServer() {
-	// The webhook workers use their own HTTP client and can outlive a test's GitHub stub.
-	go server.Start("api.github.com")
+	go server.Start()
 	s.baseURL = os.Getenv("BASE_URL")
 	// server.Start logs "SuperPlane is UP" before ListenAndServe. A fixed
 	// sleep races on CI: the first test then times out on /setup and, when

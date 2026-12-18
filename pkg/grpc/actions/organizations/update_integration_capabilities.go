@@ -18,7 +18,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Registry, orgID string, integrationID string, capabilities []*pb.Integration_CapabilityState) (*pb.UpdateIntegrationCapabilitiesResponse, error) {
@@ -32,26 +31,28 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 		return nil, grpcerrors.InvalidArgument(nil, "invalid integration ID")
 	}
 
-	var integration *models.Integration
-	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		current, err := models.FindIntegrationInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), org, id)
+	integration, err := models.FindIntegration(org, id)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return grpcerrors.NotFound(err, "integration not found")
+			return nil, grpcerrors.NotFound(err, "integration not found")
 		}
-		if err != nil {
-			return err
-		}
-		integration = current
-		changes := findChanges(integration.Capabilities, capabilities)
-		if len(changes) == 0 {
-			return grpcerrors.InvalidArgument(nil, "no changes")
-		}
+
+		log.WithError(err).Error("failed to find integration")
+		return nil, grpcerrors.Internal(err, "failed to find integration")
+	}
+
+	changes := findChanges(integration.Capabilities, capabilities)
+	if len(changes) == 0 {
+		return nil, grpcerrors.InvalidArgument(nil, "no changes")
+	}
+
+	err = database.Conn().Transaction(func(tx *gorm.DB) error {
 
 		//
 		// Handle the capability updates being requested.
 		// Database updates or integration implementation calls are needed.
 		//
-		err = handleCapabilityUpdates(tx, registry, integration, changes)
+		err := handleCapabilityUpdates(tx, registry, integration, changes)
 		if err != nil {
 			return err
 		}
@@ -66,9 +67,6 @@ func UpdateIntegrationCapabilities(ctx context.Context, registry *registry.Regis
 	})
 
 	if err != nil {
-		if _, _, ok := grpcerrors.HandlerStatus(err); ok {
-			return nil, err
-		}
 		log.WithError(err).Error("failed to update integration capabilities")
 		return nil, grpcerrors.Internal(err, "failed to update integration capabilities")
 	}
@@ -245,7 +243,13 @@ func handleRequestingCapabilties(tx *gorm.DB, registry *registry.Registry, integ
 	//
 	// It it does, we need to initiate a new setup flow.
 	//
-	integration.SetSetupStep(nextStep, nil)
+	newState := models.SetupState{
+		CurrentStep:   nextStep,
+		PreviousSteps: []core.SetupStep{},
+	}
+
+	nextSetupState := datatypes.NewJSONType(newState)
+	integration.SetupState = &nextSetupState
 	integration.Capabilities = capabilityCtx.States()
 	return nil
 }

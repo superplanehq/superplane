@@ -14,6 +14,7 @@ import (
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -74,7 +75,12 @@ func UpdateIntegrationProperty(
 		// If a new setup step is returned, we need to update the setup state.
 		//
 		if setupStep != nil {
-			integration.SetSetupStep(setupStep, nil)
+			newState := datatypes.NewJSONType(models.SetupState{
+				CurrentStep:   setupStep,
+				PreviousSteps: []core.SetupStep{},
+			})
+
+			integration.SetupState = &newState
 		}
 
 		now := time.Now()

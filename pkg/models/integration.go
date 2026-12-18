@@ -52,7 +52,6 @@ type Integration struct {
 type SetupState struct {
 	CurrentStep   *core.SetupStep  `json:"current_step,omitempty"`
 	PreviousSteps []core.SetupStep `json:"previous_steps,omitempty"`
-	Revision      string           `json:"revision,omitempty"`
 }
 
 type CapabilityState struct {
@@ -79,23 +78,6 @@ func NewIntegration(id, orgID uuid.UUID, appName string, installationName string
 
 func (a *Integration) TableName() string {
 	return "app_installations"
-}
-
-// SetSetupStep assigns a new revision even when Back returns to an earlier step.
-func (a *Integration) SetSetupStep(step *core.SetupStep, previous []core.SetupStep) {
-	state := datatypes.NewJSONType(SetupState{CurrentStep: step, PreviousSteps: previous, Revision: uuid.NewString()})
-	a.SetupState = &state
-}
-
-func (a *Integration) SetupStepRevision() string {
-	if a.SetupState == nil || a.SetupState.Data().CurrentStep == nil {
-		return ""
-	}
-	if revision := a.SetupState.Data().Revision; revision != "" {
-		return revision
-	}
-	// Setup states stored before revisions were introduced get a stable first revision.
-	return a.ID.String()
 }
 
 type IntegrationSecret struct {

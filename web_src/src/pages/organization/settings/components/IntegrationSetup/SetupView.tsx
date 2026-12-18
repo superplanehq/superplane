@@ -3,9 +3,6 @@ import { SetupCard } from "./SetupCard";
 import { SetupHeader } from "./SetupHeader";
 import { SetupLoading } from "./SetupLoading";
 import { StepHistory } from "./StepHistory";
-import { Alert, AlertTitle } from "@/ui/alert";
-import { Button } from "@/components/ui/button";
-import { Link } from "react-router";
 
 type IntegrationSetupController = ReturnType<typeof useIntegrationSetupController>;
 
@@ -17,12 +14,8 @@ export function SetupView({ setup }: SetupViewProps) {
   const { actions, metadata, mutations, organizationId, progress, queries, route, state } = setup;
   const activeError = getActiveError(mutations);
   const isReverting = getIsReverting(mutations);
-  const discardDisabled = getDiscardDisabled(mutations) || actions.isRefreshingStep;
+  const discardDisabled = getDiscardDisabled(mutations);
   const canDiscard = getCanDiscard(setup);
-
-  if (route.setupIntegrationId && !state.createdIntegration) {
-    return <ResumeSetupStatus route={route} queries={queries} />;
-  }
 
   if (queries.isAvailableIntegrationsLoading) {
     return <SetupLoading />;
@@ -51,16 +44,15 @@ export function SetupView({ setup }: SetupViewProps) {
       integrationCapabilities={metadata.integrationCapabilities}
       selectedCapabilities={state.selectedCapabilities}
       isCreatePending={mutations.createMutation.isPending}
-      isSubmitting={mutations.submitStepMutation.isPending || actions.isRefreshingStep}
+      isSubmitting={mutations.submitStepMutation.isPending}
       isReverting={isReverting}
       onInstanceNameChange={state.setInstanceName}
       onToggleCapability={actions.toggleCapabilitySelection}
       onToggleCapabilityGroup={actions.toggleCapabilityGroup}
       onCreate={actions.handleCreateIntegration}
-      onStepInputChange={state.setStepInput}
+      onStepInputChange={actions.handleStepInputChange}
       onSubmitCurrentStep={actions.handleSubmitCurrentStep}
       onSetupStepBack={() => void actions.handleSetupStepBack()}
-      refreshStep={state.isSetupStepStale ? actions.refreshStep : undefined}
     />
   );
 
@@ -85,42 +77,6 @@ export function SetupView({ setup }: SetupViewProps) {
           {setupCard}
         </>
       )}
-    </div>
-  );
-}
-
-function ResumeSetupStatus({
-  route,
-  queries,
-}: {
-  route: IntegrationSetupController["route"];
-  queries: IntegrationSetupController["queries"];
-}) {
-  if (
-    queries.isResumeDescribeFetching ||
-    queries.resumeIntegrationDescribe?.metadata?.id === route.setupIntegrationId
-  ) {
-    return <SetupLoading />;
-  }
-  return (
-    <div className="space-y-4 px-4 pt-6 sm:px-6">
-      <Alert variant="destructive">
-        <AlertTitle>
-          {queries.isResumeDescribePaused
-            ? "You are offline. Reconnect to continue setup."
-            : "Could not load the integration setup."}
-        </AlertTitle>
-      </Alert>
-      <div className="flex flex-wrap gap-2">
-        {!queries.isResumeDescribePaused && (
-          <Button variant="outline" onClick={() => void queries.retryResumeDescribe()}>
-            Retry
-          </Button>
-        )}
-        <Button asChild variant="link">
-          <Link to={route.integrationsHref}>Back to Integrations</Link>
-        </Button>
-      </div>
     </div>
   );
 }

@@ -6,11 +6,9 @@ import type {
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
-import { useQueryClient } from "@tanstack/react-query";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { integrationDetailPath, useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import {
-  integrationKeys,
   useAvailableIntegrations,
   useConnectedIntegrations,
   useCreateIntegration,
@@ -21,20 +19,14 @@ import {
 } from "@/hooks/useIntegrations";
 import { getIntegrationTypeDisplayName } from "@/lib/integrationDisplayName";
 import { useIntegrationSetupActions } from "./useIntegrationSetupActions";
-import {
-  applyResumeDescribeIfChanged,
-  canRevertSetupStep,
-  getCurrentSetupStep,
-  getNextIntegrationName,
-  hasMissingSetupRevision,
-  reconcileStepInputs,
-} from "./lib";
+import { applyResumeDescribeIfChanged, canRevertSetupStep, getCurrentSetupStep, getNextIntegrationName } from "./lib";
 
 type IntegrationSetupRouteState = {
   integrationId?: string;
 };
 
-export function useIntegrationSetupController(organizationId: string, route: IntegrationSetupRoute) {
+export function useIntegrationSetupController(organizationId: string) {
+  const route = useIntegrationSetupRoute(organizationId);
   const queries = useIntegrationSetupQueries(organizationId, route.setupIntegrationId);
   const metadata = useIntegrationSetupMetadata({
     availableIntegrations: queries.availableIntegrations,
@@ -51,7 +43,6 @@ export function useIntegrationSetupController(organizationId: string, route: Int
   useSyncSelectedCapabilitiesForStep(progress.currentStep, state.setSelectedCapabilities);
   const mutations = useIntegrationSetupMutations(organizationId, state.createdIntegration);
   const actions = useIntegrationSetupActions({
-    organizationId,
     route,
     state,
     progress,
@@ -73,7 +64,7 @@ export function useIntegrationSetupController(organizationId: string, route: Int
   };
 }
 
-export function useIntegrationSetupRoute(organizationId: string) {
+function useIntegrationSetupRoute(organizationId: string) {
   const navigate = useNavigate();
   const location = useLocation();
   const { integrationName: routeIntegrationName } = useParams<{ integrationName: string }>();
@@ -94,66 +85,18 @@ export function useIntegrationSetupRoute(organizationId: string) {
 function useIntegrationSetupQueries(organizationId: string, setupIntegrationId?: string) {
   const { data: availableIntegrations = [], isLoading: isAvailableIntegrationsLoading } = useAvailableIntegrations();
   const { data: connectedIntegrations = [] } = useConnectedIntegrations(organizationId);
-  const canHydrateUnverifiedStep = useCanHydrateUnverifiedStep(organizationId, setupIntegrationId);
-  const resumeQuery = useIntegration(organizationId, setupIntegrationId || "", hasMissingSetupRevision);
-  const resumeDescribe = resumeQuery.data;
-  const awaitingFreshDescribe = resumeDescribe && hasMissingSetupRevision(resumeDescribe) && !canHydrateUnverifiedStep;
+  const { data: resumeIntegrationDescribe, isPending: isResumeDescribePending } = useIntegration(
+    organizationId,
+    setupIntegrationId || "",
+  );
 
   return {
     availableIntegrations,
     connectedIntegrations,
-    resumeIntegrationDescribe: awaitingFreshDescribe ? undefined : resumeDescribe,
-    isResumeDescribePending: resumeQuery.isPending,
-    isResumeDescribeFetching: resumeQuery.isFetching,
-    isResumeDescribePaused: resumeQuery.isPaused,
-    retryResumeDescribe: resumeQuery.refetch,
+    resumeIntegrationDescribe,
+    isResumeDescribePending,
     isAvailableIntegrationsLoading,
   };
-}
-
-function useCanHydrateUnverifiedStep(organizationId: string, integrationId?: string) {
-  const cache = useQueryClient().getQueryCache();
-  const [initial] = useState(() => {
-    const queryKey = integrationKeys.integration(organizationId, integrationId || "");
-    const query = cache.find<OrganizationsIntegration>({ queryKey, exact: true });
-    return { data: query?.state.data, promise: query?.promise, fetchStatus: query?.state.fetchStatus };
-  });
-  const [canHydrateUnverifiedStep, setCanHydrateUnverifiedStep] = useState(() => {
-    return Boolean(initial.data && !hasMissingSetupRevision(initial.data));
-  });
-  useEffect(() => {
-    if (!integrationId || canHydrateUnverifiedStep) return;
-    const queryKey = integrationKeys.integration(organizationId, integrationId);
-    const findQuery = () => cache.find<OrganizationsIntegration>({ queryKey, exact: true });
-    const unsubscribe = cache.subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "success") return;
-      const query = findQuery();
-      if (event.query !== query) return;
-      const describe = query.state.data;
-      // A revisionless cache write cannot substitute for the initial describe.
-      if (describe && (!event.action.manual || !hasMissingSetupRevision(describe))) setCanHydrateUnverifiedStep(true);
-    });
-
-    // A describe can finish before subscription. Manual writes never resolve its request promise.
-    let active = true;
-    const query = findQuery();
-    if (query?.state.data && !hasMissingSetupRevision(query.state.data)) setCanHydrateUnverifiedStep(true);
-    const watchRequest = (request?: Promise<OrganizationsIntegration>) => {
-      void request?.then(
-        () => {
-          if (active) setCanHydrateUnverifiedStep(true);
-        },
-        () => {},
-      );
-    };
-    if (initial.fetchStatus !== "idle") watchRequest(initial.promise);
-    if (query?.promise !== initial.promise) watchRequest(query?.promise);
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, [cache, organizationId, integrationId, canHydrateUnverifiedStep, initial]);
-  return canHydrateUnverifiedStep;
 }
 
 interface IntegrationSetupMetadataParams {
@@ -210,46 +153,21 @@ function useIntegrationSetupLocalState({
     hasEditedInstanceName.current = true;
     setInstanceName(value);
   }, []);
-  const [{ createdIntegration, stepInputs, isSetupStepStale }, setDraft] = useState<{
-    createdIntegration: OrganizationsIntegration | null;
-    stepInputs: Record<string, unknown>;
-    isSetupStepStale: boolean;
-  }>({ createdIntegration: null, stepInputs: {}, isSetupStepStale: false });
-  const setCreatedIntegration = useCallback((integration: OrganizationsIntegration | null) => {
-    setDraft({
-      createdIntegration: integration,
-      stepInputs: {},
-      isSetupStepStale: Boolean(integration && hasMissingSetupRevision(integration)),
-    });
-  }, []);
-  const markSetupStepStale = useCallback(() => {
-    setDraft((current) => ({ ...current, isSetupStepStale: true }));
-  }, []);
-  const applyRefreshedIntegration = useCallback((integration: OrganizationsIntegration) => {
-    setDraft((current) => {
-      if (hasMissingSetupRevision(integration)) {
-        return { ...current, createdIntegration: current.createdIntegration ?? integration, isSetupStepStale: true };
-      }
-      return {
-        createdIntegration: integration,
-        stepInputs: reconcileStepInputs(current.stepInputs, current.createdIntegration, integration),
-        isSetupStepStale: false,
-      };
-    });
-  }, []);
-  const setStepInput = useCallback((fieldName: string, value: unknown) => {
-    setDraft((current) => ({ ...current, stepInputs: { ...current.stepInputs, [fieldName]: value } }));
-  }, []);
+  const [createdIntegration, setCreatedIntegration] = useState<OrganizationsIntegration | null>(null);
+  const [stepInputs, setStepInputs] = useState<Record<string, unknown>>({});
   const [selectedCapabilities, setSelectedCapabilities] = useState<Set<string>>(new Set());
   const setters = useMemo(
     () => ({
-      applyRefreshedIntegration,
+      setCreatedIntegration,
       hasEditedInstanceName,
       setInstanceName,
+      setSelectedCapabilities,
+      setStepInputs,
     }),
-    [applyRefreshedIntegration],
+    [hasEditedInstanceName],
   );
 
+  useResetSetupState(integrationName, lastResumeDescribeKey, setters);
   useDefaultInstanceName(
     instanceName,
     integrationName,
@@ -264,11 +182,8 @@ function useIntegrationSetupLocalState({
     setInstanceName: handleInstanceNameChange,
     createdIntegration,
     setCreatedIntegration,
-    applyRefreshedIntegration,
-    markSetupStepStale,
-    isSetupStepStale,
     stepInputs,
-    setStepInput,
+    setStepInputs,
     selectedCapabilities,
     setSelectedCapabilities,
   };
@@ -296,7 +211,7 @@ function getCapabilitySelectionOfferKey(currentStep: IntegrationSetupStepDefinit
 
   return JSON.stringify({
     name: currentStep.name ?? "",
-    capabilities: (currentStep.capabilities ?? []).filter((name): name is string => Boolean(name)).sort(),
+    capabilities: (currentStep.capabilities ?? []).filter((name): name is string => Boolean(name)),
   });
 }
 
@@ -341,10 +256,27 @@ export type IntegrationSetupState = ReturnType<typeof useIntegrationSetupLocalSt
 export type IntegrationSetupProgress = ReturnType<typeof useIntegrationSetupProgress>;
 export type IntegrationSetupMutations = ReturnType<typeof useIntegrationSetupMutations>;
 
-interface ResumeStateSetters {
-  applyRefreshedIntegration: (integration: OrganizationsIntegration) => void;
+interface ResetStateSetters {
+  setCreatedIntegration: Dispatch<SetStateAction<OrganizationsIntegration | null>>;
   hasEditedInstanceName: MutableRefObject<boolean>;
   setInstanceName: Dispatch<SetStateAction<string>>;
+  setSelectedCapabilities: Dispatch<SetStateAction<Set<string>>>;
+  setStepInputs: Dispatch<SetStateAction<Record<string, unknown>>>;
+}
+
+function useResetSetupState(
+  integrationName: string,
+  lastResumeDescribeKey: MutableRefObject<string | null>,
+  setters: ResetStateSetters,
+) {
+  useEffect(() => {
+    lastResumeDescribeKey.current = null;
+    setters.hasEditedInstanceName.current = false;
+    setters.setCreatedIntegration(null);
+    setters.setStepInputs({});
+    setters.setInstanceName("");
+    setters.setSelectedCapabilities(new Set());
+  }, [integrationName, lastResumeDescribeKey, setters]);
 }
 
 function useDefaultInstanceName(
@@ -367,11 +299,13 @@ function useResumeIntegrationDescribe(
   setupIntegrationId: string | undefined,
   resumeIntegrationDescribe: OrganizationsIntegration | null | undefined,
   lastResumeDescribeKey: MutableRefObject<string | null>,
-  setters: ResumeStateSetters,
+  setters: ResetStateSetters,
 ) {
   useEffect(() => {
     applyResumeDescribeIfChanged(setupIntegrationId, resumeIntegrationDescribe, lastResumeDescribeKey, (describe) => {
-      setters.applyRefreshedIntegration(describe);
+      setters.setCreatedIntegration(describe);
+      setters.setStepInputs({});
+      setters.setSelectedCapabilities(new Set());
       setters.hasEditedInstanceName.current = true;
       setters.setInstanceName(describe.metadata?.name || describe.metadata?.integrationName || "");
     });

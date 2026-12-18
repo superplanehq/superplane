@@ -70,7 +70,7 @@ func (c *workspaceSetupCaller) bitbucketAccount(db *gorm.DB) (string, error) {
 	return bitbucket.NormalizeAccountID(identity.ProviderID)
 }
 
-func (c *workspaceSetupCaller) resolveEnterpriseRepository(_ context.Context, db *gorm.DB, deps IntakeDependencies, host, name string) (*workspaceSetupRepository, error) {
+func (c *workspaceSetupCaller) resolveEnterpriseRepository(ctx context.Context, db *gorm.DB, deps IntakeDependencies, host, name string) (*workspaceSetupRepository, error) {
 	connections, err := c.enterpriseConnections(db, host)
 	if err != nil {
 		return nil, err
@@ -82,7 +82,7 @@ func (c *workspaceSetupCaller) resolveEnterpriseRepository(_ context.Context, db
 			lookupErr = errors.Join(lookupErr, err)
 			continue
 		}
-		repositories, err := client.ListRepositories()
+		repositories, err := client.ListRepositoriesContext(ctx)
 		if err != nil {
 			lookupErr = errors.Join(lookupErr, err)
 			continue
@@ -174,12 +174,12 @@ func (c *workspaceSetupCaller) externalRepositoryNames(ctx context.Context, db *
 	if err != nil {
 		return nil, err
 	}
-	return enterpriseRepositoryNames(connections, func(integration *models.Integration) (*github.Client, error) {
+	return enterpriseRepositoryNames(ctx, connections, func(integration *models.Integration) (*github.Client, error) {
 		return newIntakeGitHubClient(deps, db, integration)
 	})
 }
 
-func enterpriseRepositoryNames(connections []models.Integration, clientFor func(*models.Integration) (*github.Client, error)) ([]string, error) {
+func enterpriseRepositoryNames(ctx context.Context, connections []models.Integration, clientFor func(*models.Integration) (*github.Client, error)) ([]string, error) {
 	var names []string
 	var lookupErr error
 	listed := false
@@ -189,7 +189,7 @@ func enterpriseRepositoryNames(connections []models.Integration, clientFor func(
 			lookupErr = errors.Join(lookupErr, err)
 			continue
 		}
-		repositories, err := client.ListRepositories()
+		repositories, err := client.ListRepositoriesContext(ctx)
 		if err != nil {
 			lookupErr = errors.Join(lookupErr, err)
 			continue
@@ -201,6 +201,9 @@ func enterpriseRepositoryNames(connections []models.Integration, clientFor func(
 				names = append(names, name)
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !listed {
 		return nil, lookupErr

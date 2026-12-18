@@ -5,19 +5,16 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
 	"google.golang.org/grpc/codes"
-	"gorm.io/gorm/clause"
 )
 
 func Test__PreviousIntegrationSetupStep(t *testing.T) {
@@ -45,15 +42,6 @@ func Test__PreviousIntegrationSetupStep(t *testing.T) {
 			default:
 				return nil, nil
 			}
-		},
-		OnStepRevert: func(step core.SetupStepContext) error {
-			db := database.DB(ctx).Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"})
-			_, err := models.FindIntegrationInTransaction(db, r.Organization.ID, step.IntegrationID)
-			var lockErr *pgconn.PgError
-			if assert.ErrorAs(t, err, &lockErr) {
-				assert.Equal(t, "55P03", lockErr.Code)
-			}
-			return step.Secrets.Delete("api_token")
 		},
 	})
 
@@ -98,9 +86,8 @@ func Test__PreviousIntegrationSetupStep(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, resp.Integration)
 
-		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, r.Organization.ID.String(), resp.Integration.Metadata.Id, resp.Integration.Status.SetupState.Revision, nil, nil)
+		_, err = NextIntegrationSetupStep(ctx, r.Registry, baseURL, baseURL, r.Organization.ID.String(), resp.Integration.Metadata.Id, nil, nil)
 		require.NoError(t, err)
-		seedIntegrationSecret(t, r, uuid.MustParse(resp.Integration.Metadata.Id), "api_token", "secret-value")
 
 		back, err := PreviousIntegrationSetupStep(ctx, r.Registry, r.Organization.ID.String(), resp.Integration.Metadata.Id)
 		require.NoError(t, err)

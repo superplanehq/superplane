@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path"
 	"slices"
 	"strings"
 
@@ -93,8 +91,9 @@ func (c *initCommand) Execute(ctx core.CommandContext) error {
 }
 
 type workspaceSetupPreview struct {
-	result *openapi_client.FactoriesWorkspaceSetupResult
-	files  []openapi_client.FactoriesFactoryConfigurationFile
+	result    *openapi_client.FactoriesWorkspaceSetupResult
+	files     []openapi_client.FactoriesFactoryConfigurationFile
+	originals map[string]workspaceFileSnapshot
 }
 
 func (c *initCommand) run(ctx core.CommandContext) error {
@@ -326,12 +325,13 @@ func validateSetupBundle(result *openapi_client.FactoriesWorkspaceSetupResult) (
 }
 
 func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.FactoriesWorkspaceSetupRequest, preview workspaceSetupPreview) error {
-	existingPaths, err := existingWorkspaceSetupFiles(preview.files)
+	directory, err := openConfigurationInputDirectory(".")
 	if err != nil {
 		return err
 	}
-	if len(existingPaths) > 0 {
-		return fmt.Errorf("check template destination: %s: %w", existingPaths[0], os.ErrExist)
+	defer directory.Close()
+	if err := checkWorkspaceSetupDestinations(directory, preview); err != nil {
+		return err
 	}
 	request.SetSourceSha(preview.result.GetSourceSha())
 	request.SetWorkspaceName(preview.result.GetWorkspaceName())
@@ -352,10 +352,8 @@ func finishWorkspaceSetup(ctx core.CommandContext, request *openapi_client.Facto
 	if !matchesWorkspaceSetup(preview, created, createdFiles) {
 		return createdWorkspaceError(created, fmt.Errorf("the created workspace does not match the preview"))
 	}
-	if err := writeConfigurationFiles(".", preview.files, func(string) configurationConflictPolicy {
-		return rejectConfigurationConflicts
-	}); err != nil {
-		return createdWorkspaceError(created, fmt.Errorf("could not download the template: %w", err))
+	if err := installWorkspaceSetupFiles(directory, preview); err != nil {
+		return createdWorkspaceError(created, fmt.Errorf("could not download the template: %w. Resolve the download error. Remove the empty workspace before you run superplane workspace init again", err))
 	}
 	return renderWorkspaceSetup(ctx, created)
 }
@@ -374,38 +372,6 @@ func matchesWorkspaceSetup(preview workspaceSetupPreview, result *openapi_client
 		slices.EqualFunc(preview.files, files, func(a, b openapi_client.FactoriesFactoryConfigurationFile) bool {
 			return a.GetPath() == b.GetPath() && a.GetContent() == b.GetContent()
 		})
-}
-
-func existingWorkspaceSetupFiles(files []openapi_client.FactoriesFactoryConfigurationFile) ([]string, error) {
-	directory, err := openConfigurationInputDirectory(".")
-	if err != nil {
-		return nil, err
-	}
-	defer directory.Close()
-	var existing []string
-	for _, file := range files {
-		filename := file.GetPath()
-		for parent := path.Dir(filename); parent != "."; parent = path.Dir(parent) {
-			info, err := directory.Lstat(parent)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, fmt.Errorf("check %s: %w", filename, err)
-			}
-			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("unsafe template directory: %s must be a directory without symbolic links", parent)
-			}
-		}
-		exists, err := checkConfigurationFile(directory, filename, filename, preserveConfigurationFiles)
-		if err != nil {
-			return nil, fmt.Errorf("check template destination: %w", err)
-		}
-		if exists {
-			existing = append(existing, filename)
-		}
-	}
-	return existing, nil
 }
 
 type workspaceSetupOutput struct {

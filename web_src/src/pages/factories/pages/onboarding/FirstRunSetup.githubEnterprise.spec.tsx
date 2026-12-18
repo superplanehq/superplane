@@ -21,7 +21,6 @@ type OnboardingPageModel = ReturnType<typeof useOnboardingPageModel>;
 const gheApp = vi.hoisted(() => ({
   ready: false,
   currentStepName: "",
-  ownerStepReady: false,
   connect: vi.fn().mockResolvedValue(true),
   submitOwner: vi.fn().mockResolvedValue(true),
   resume: vi.fn().mockReturnValue(true),
@@ -34,7 +33,6 @@ vi.mock("./useFirstRunGitHubEnterprise", () => ({
     resume: gheApp.resume,
     ready: gheApp.ready,
     currentStepName: gheApp.currentStepName,
-    ownerStepReady: gheApp.ownerStepReady,
   }),
 }));
 
@@ -203,7 +201,6 @@ describe("FirstRunSetup GitHub Enterprise Cloud", () => {
     accountLoading = false;
     gheApp.ready = false;
     gheApp.currentStepName = "";
-    gheApp.ownerStepReady = false;
     gheApp.connect.mockReset();
     gheApp.connect.mockResolvedValue(true);
     gheApp.submitOwner.mockClear();
@@ -343,28 +340,15 @@ describe("FirstRunSetup GitHub Enterprise Cloud", () => {
     expect(screen.queryByTestId("first-run-github-enterprise-hostname")).not.toBeInTheDocument();
   });
 
-  it("waits for the organization step to be ready before creating the GitHub App", async () => {
+  it("creates the GitHub App from the organization step", async () => {
     const user = userEvent.setup();
     writeOnboardingGithubEnterprise("factory-1", true, "acme.ghe.com", "int-ghe");
     const hook = renderHook(() => useOnboardingSetupState("Payments", { simulateDiscovery: false }));
     hook.result.current.selectVcsHost("github");
 
-    const setup = () =>
-      withFirstRunQuery(
-        <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=ghe-host"]}>
-          <FirstRunSetup model={pageModel(hook.result.current)} />
-        </MemoryRouter>,
-        [FEATURE_GITHUB_ENTERPRISE],
-      );
-    const { rerender } = render(setup());
+    renderSetup(hook.result.current, "/org-1/workspaces/PAY/setup?step=ghe-host");
 
     await user.type(screen.getByTestId("first-run-github-enterprise-organization"), "acme");
-    expect(screen.getByTestId("first-run-github-enterprise-create-app")).toBeDisabled();
-    await user.click(screen.getByTestId("first-run-github-enterprise-create-app"));
-    expect(gheApp.submitOwner).not.toHaveBeenCalled();
-
-    gheApp.ownerStepReady = true;
-    rerender(setup());
     await user.click(screen.getByTestId("first-run-github-enterprise-create-app"));
 
     expect(gheApp.submitOwner).toHaveBeenCalledWith("acme", expect.stringContaining("step=repo"));

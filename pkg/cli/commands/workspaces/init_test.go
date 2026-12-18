@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cli/core"
+	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
 func TestInitRequiresAnOrganizationContextBeforeStarting(t *testing.T) {
@@ -274,6 +275,49 @@ func TestInitNamesTheCreatedWorkspaceWhenTheDownloadFails(t *testing.T) {
 	require.Equal(t, "my edits", string(manifest))
 }
 
+func TestInitPublicationPreservesConcurrentFiles(t *testing.T) {
+	for _, conflict := range []string{"replacement after backup", "conflict on a later file"} {
+		t.Run(conflict, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			require.NoError(t, os.WriteFile("existing.yml", []byte("original"), 0600))
+			files := []openapi_client.FactoriesFactoryConfigurationFile{
+				{Path: new("existing.yml"), Content: new("template")},
+				{Path: new("new.yml"), Content: new("template")},
+			}
+			originals, err := snapshotWorkspaceSetupDestinations(files)
+			require.NoError(t, err)
+			root, err := openConfigurationInputDirectory(".")
+			require.NoError(t, err)
+			defer root.Close()
+			var staged []*workspaceSetupFile
+			for _, file := range files {
+				item, err := stageWorkspaceSetupFile(root, file, originals[file.GetPath()])
+				require.NoError(t, err)
+				require.NoError(t, item.captureOriginal(root))
+				staged = append(staged, item)
+			}
+			conflictingPath := "new.yml"
+			if conflict == "replacement after backup" {
+				conflictingPath = "existing.yml"
+			}
+			require.NoError(t, os.WriteFile(conflictingPath, []byte("concurrent edit"), 0600))
+			publishErr := finishWorkspaceSetupFiles(staged, publishWorkspaceSetupFiles(root, staged))
+			require.ErrorIs(t, publishErr, os.ErrExist)
+			current, err := os.ReadFile(conflictingPath)
+			require.NoError(t, err)
+			require.Equal(t, "concurrent edit", string(current))
+			originalPath := "existing.yml"
+			if conflictingPath == originalPath {
+				originalPath = filepath.Join(staged[0].private, "original")
+				require.ErrorContains(t, publishErr, staged[0].private+" for recoverable copies of existing.yml")
+			}
+			original, err := os.ReadFile(originalPath)
+			require.NoError(t, err)
+			require.Equal(t, "original", string(original))
+		})
+	}
+}
+
 func TestInitWizardStopsWithoutRepositoryAccess(t *testing.T) {
 	root, _ := configurationCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/api/v1/workspace-setups/repositories", r.URL.Path)
@@ -292,14 +336,46 @@ func TestInitWizardStopsWithoutRepositoryAccess(t *testing.T) {
 }
 
 func TestInitWizardReview(t *testing.T) {
-	t.Run("cancel", func(t *testing.T) { runInitReview(t, "\x03", false) })
-	t.Run("confirm", func(t *testing.T) { runInitReview(t, "\r", false) })
-	t.Run("keep existing files", func(t *testing.T) { runInitReview(t, "\x03", true) })
+	for _, scenario := range []struct {
+		name, key, beforeCreate, duringCreate, wantFile, wantError string
+		existing, creates                                          bool
+	}{
+		{name: "cancel", key: "\x03"},
+		{name: "confirm", key: "\r", creates: true, wantFile: configurationManifest},
+		{name: "confirm overwrite", key: "Y", existing: true, creates: true, wantFile: configurationManifest},
+		{name: "decline overwrite", key: "N", existing: true, wantFile: "my edits"},
+		{name: "changed content", key: "Y", existing: true, beforeCreate: "modify", wantFile: "new edit", wantError: "changed since review"},
+		{name: "replaced identity", key: "Y", existing: true, beforeCreate: "replace", wantFile: "my edits", wantError: "changed since review"},
+		{name: "deleted original", key: "Y", existing: true, beforeCreate: "delete", wantError: "changed since review"},
+		{name: "changed during creation", key: "Y", existing: true, duringCreate: "modify", creates: true, wantFile: "new edit", wantError: "created empty workspace Audit (key AUDIT, https://example.test/workspaces/factory)"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			runInitReview(t, scenario.key, scenario.beforeCreate, scenario.duringCreate, scenario.wantFile, scenario.wantError, scenario.existing, scenario.creates)
+		})
+	}
 }
 
-func runInitReview(t *testing.T, finalKey string, existingManifest bool) {
+func runInitReview(t *testing.T, finalKey, beforeCreate, duringCreate, wantFile, wantError string, existingManifest, wantCreate bool) {
 	t.Helper()
 	t.Chdir(t.TempDir())
+	const manifestPath = ".superplane/main.yml"
+	changeManifest := func(change string) {
+		switch change {
+		case "modify":
+			info, err := os.Stat(manifestPath)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(manifestPath, []byte("new edit"), 0600))
+			require.NoError(t, os.Chtimes(manifestPath, info.ModTime(), info.ModTime()))
+		case "replace":
+			info, err := os.Stat(manifestPath)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile("replacement.yml", []byte("my edits"), 0600))
+			require.NoError(t, os.Chtimes("replacement.yml", info.ModTime(), info.ModTime()))
+			require.NoError(t, os.Rename("replacement.yml", manifestPath))
+		case "delete":
+			require.NoError(t, os.Remove(manifestPath))
+		}
+	}
 	require.NoError(t, exec.Command("git", "init", "-q").Run())
 	require.NoError(t, exec.Command("git", "remote", "add", "origin", "git@github.com:acme/local.git").Run())
 	if existingManifest {
@@ -331,6 +407,7 @@ func runInitReview(t *testing.T, finalKey string, existingManifest bool) {
 			created := r.URL.Path == "/api/v1/workspace-setups"
 			if created {
 				creates++
+				changeManifest(duringCreate)
 				require.Equal(t, "pinned", body["sourceSha"])
 				require.Equal(t, "Audit", body["workspaceName"])
 			}
@@ -400,7 +477,12 @@ func runInitReview(t *testing.T, finalKey string, existingManifest bool) {
 	waitFor("audit▏")
 	send("\r")
 	if existingManifest {
-		waitFor("Move them or choose another template.")
+		waitFor("Y Overwrite and create workspace")
+		if finalKey == "N" {
+			send("\rN")
+			waitFor("workspace template do you want to use?")
+			finalKey = "\x03"
+		}
 	} else {
 		waitFor("Enter Create workspace")
 		send("\x1b[D")
@@ -408,32 +490,33 @@ func runInitReview(t *testing.T, finalKey string, existingManifest bool) {
 		send("\t")
 		waitFor("Enter Create workspace")
 	}
+	changeManifest(beforeCreate)
 	send(finalKey)
 	waitFor("\x1b[?1049l")
 
 	select {
 	case err := <-done:
-		require.NoError(t, err)
+		if wantError == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, wantError)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("workspace init did not exit after review")
 	}
-	if finalKey == "\r" {
+	if wantCreate {
 		require.Equal(t, 1, creates)
-		manifest, err := os.ReadFile(".superplane/main.yml")
-		require.NoError(t, err)
-		require.Equal(t, configurationManifest, string(manifest))
-		return
+	} else {
+		require.Zero(t, creates)
+		require.Empty(t, stdout.String())
 	}
-	require.Zero(t, creates)
-	require.Empty(t, stdout.String())
-	if existingManifest {
-		manifest, err := os.ReadFile(".superplane/main.yml")
+	manifest, err := os.ReadFile(manifestPath)
+	if wantFile == "" {
+		require.ErrorIs(t, err, os.ErrNotExist)
+	} else {
 		require.NoError(t, err)
-		require.Equal(t, "my edits", string(manifest))
-		return
+		require.Equal(t, wantFile, string(manifest))
 	}
-	_, err = os.Stat(".superplane")
-	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func writeInitFixture(t *testing.T, w http.ResponseWriter, created bool, source string, enterpriseRepositoryID ...string) {

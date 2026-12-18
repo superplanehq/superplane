@@ -1,18 +1,13 @@
 import {
-  EmptyIntegrationDescribeError,
-  fetchRecoveryDescribe,
-  integrationKeys,
   useConnectedIntegrations,
   useCreateIntegration,
   useIntegration,
   useNextIntegrationSetupStep,
 } from "@/hooks/useIntegrations";
 import { rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
-import { getApiErrorReason } from "@/lib/errors";
 import { openRedirectPrompt } from "@/lib/integrations";
 import { connectPrivateGitHubApp, githubPrivateAppSetupPath } from "@/lib/privateGitHubApp";
-import { matchQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { useNavigate } from "react-router";
 
 import { factorySettingsSectionPath } from "../../lib/factoryPagePaths";
@@ -25,59 +20,6 @@ function githubEnterpriseIntegrationsBasePath(organizationId: string, factoryKey
   return factorySettingsSectionPath(organizationId, factoryKey, "organization", "integrations");
 }
 
-type RejectedOwnerStep = { organizationId: string; integrationId: string; revision: string };
-
-function getOwnerStepRevision(described: ReturnType<typeof useIntegration>, rejectedStep?: RejectedOwnerStep) {
-  if (described.isFetching || (described.isError && !(described.error instanceof EmptyIntegrationDescribeError))) {
-    return undefined;
-  }
-  const setup = described.data?.status?.setupState;
-  return setup?.currentStep?.name === "selectOwner" && setup.revision !== rejectedStep?.revision
-    ? setup.revision
-    : undefined;
-}
-
-function useOwnerStepRecovery(
-  organizationId: string,
-  integrationId: string,
-  described: ReturnType<typeof useIntegration>,
-) {
-  const queryClient = useQueryClient();
-  const [rejectedStep, setRejectedStep] = useState<RejectedOwnerStep>();
-  const activeOwnerStep = useRef<{ current: boolean }>(null);
-  useLayoutEffect(() => {
-    if (!organizationId || !integrationId) return;
-    const isActive = { current: true };
-    activeOwnerStep.current = isActive;
-    return () => {
-      isActive.current = false;
-    };
-  }, [queryClient, organizationId, integrationId]);
-  useLayoutEffect(
-    () =>
-      queryClient.getQueryCache().subscribe((event) => {
-        // Only a successful describe after the conflict can confirm the rejected revision.
-        if (event.type !== "updated" || event.action.type !== "success" || event.action.manual) return;
-        setRejectedStep((current) => {
-          if (!current) return current;
-          const queryKey = integrationKeys.integration(current.organizationId, current.integrationId);
-          return matchQuery({ queryKey, exact: true }, event.query) ? undefined : current;
-        });
-      }),
-    [queryClient],
-  );
-  const currentRejection =
-    rejectedStep?.organizationId === organizationId && rejectedStep.integrationId === integrationId
-      ? rejectedStep
-      : undefined;
-  const ownerRevision = getOwnerStepRevision(described, currentRejection);
-  const refreshOwnerStep = async (isActive: typeof activeOwnerStep.current) => {
-    if (!isActive?.current) return;
-    await fetchRecoveryDescribe(queryClient, organizationId, integrationId, isActive).catch(() => undefined);
-  };
-  return { activeOwnerStep, ownerRevision, refreshOwnerStep, setRejectedStep };
-}
-
 export function useFirstRunGitHubEnterprise(args: {
   organizationId: string;
   factoryId: string;
@@ -87,10 +29,9 @@ export function useFirstRunGitHubEnterprise(args: {
   onCreated?: (integrationId: string) => Promise<void> | void;
 }) {
   const navigate = useNavigate();
-  const { organizationId } = args;
-  const createIntegration = useCreateIntegration(organizationId, "install_wizard");
-  const nextSetupStep = useNextIntegrationSetupStep(organizationId);
-  const connectedQuery = useConnectedIntegrations(organizationId, { enabled: Boolean(organizationId) });
+  const createIntegration = useCreateIntegration(args.organizationId, "install_wizard");
+  const nextSetupStep = useNextIntegrationSetupStep(args.organizationId);
+  const connectedQuery = useConnectedIntegrations(args.organizationId, { enabled: Boolean(args.organizationId) });
   const connected = useMemo(() => connectedQuery.data ?? [], [connectedQuery.data]);
   const existingNames = useMemo(
     () =>
@@ -102,18 +43,12 @@ export function useFirstRunGitHubEnterprise(args: {
     [connected],
   );
   const integrationId = args.integrationId?.trim() ?? "";
-  const described = useIntegration(organizationId, integrationId);
-  const { activeOwnerStep, ownerRevision, refreshOwnerStep, setRejectedStep } = useOwnerStepRecovery(
-    organizationId,
-    integrationId,
-    described,
-  );
+  const described = useIntegration(args.organizationId, integrationId);
   const instance = described.data ?? connected.find((integration) => integration.metadata?.id === integrationId);
   const ready = instance?.status?.state === "ready";
-  const setupState = instance?.status?.setupState;
-  const currentStep = setupState?.currentStep;
+  const currentStep = instance?.status?.setupState?.currentStep;
   const currentStepName = currentStep?.name?.trim() ?? "";
-  const integrationsBasePath = githubEnterpriseIntegrationsBasePath(organizationId, args.factoryKey);
+  const integrationsBasePath = githubEnterpriseIntegrationsBasePath(args.organizationId, args.factoryKey);
 
   const connect = async (host: string, returnTo: string) => {
     writeOnboardingGithubEnterprise(args.factoryId, true, host);
@@ -137,28 +72,17 @@ export function useFirstRunGitHubEnterprise(args: {
   };
 
   const submitOwner = async (owner: string, returnTo: string) => {
-    if (!integrationId || !ownerRevision)
-      throw new Error("Could not load the GitHub Enterprise setup step. Try again.");
-    const isActive = activeOwnerStep.current;
+    if (!integrationId) return false;
     rememberIntegrationSetupReturn(args.organizationId, returnTo);
-    const response = await nextSetupStep
-      .mutateAsync({
-        integrationId,
-        expectedStepRevision: ownerRevision,
-        inputs: {
-          githubLocation: GITHUB_LOCATION_ENTERPRISE_CLOUD,
-          host: args.host?.trim() ?? "",
-          ownerType: GITHUB_OWNER_TYPE_ORGANIZATION,
-          owner,
-        },
-      })
-      .catch(async (error: unknown) => {
-        if (isActive?.current && getApiErrorReason(error) === "SETUP_STEP_CHANGED") {
-          setRejectedStep({ organizationId, integrationId, revision: ownerRevision });
-          await refreshOwnerStep(isActive);
-        }
-        throw error;
-      });
+    const response = await nextSetupStep.mutateAsync({
+      integrationId,
+      inputs: {
+        githubLocation: GITHUB_LOCATION_ENTERPRISE_CLOUD,
+        host: args.host?.trim() ?? "",
+        ownerType: GITHUB_OWNER_TYPE_ORGANIZATION,
+        owner,
+      },
+    });
     const step = response.data?.integration?.status?.setupState?.currentStep;
     if (!step?.redirectPrompt?.url) {
       throw new Error("The private GitHub App setup page did not open.");
@@ -183,13 +107,5 @@ export function useFirstRunGitHubEnterprise(args: {
     return true;
   };
 
-  return {
-    connect,
-    submitOwner,
-    resume,
-    ready,
-    currentStepName,
-    ownerStepReady: Boolean(ownerRevision),
-    retryOwnerStep: described.isFetching ? undefined : () => void refreshOwnerStep(activeOwnerStep.current),
-  };
+  return { connect, submitOwner, resume, ready, currentStepName };
 }

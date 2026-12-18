@@ -77,68 +77,9 @@ export function getCurrentSetupStep(
   return integration?.status?.setupState?.currentStep ?? null;
 }
 
-export function hasMissingSetupRevision(integration: OrganizationsIntegration): boolean {
-  const setup = integration.status?.setupState;
-  return Boolean(setup?.currentStep?.type && !setup.revision);
-}
-
 export function canRevertSetupStep(integration: OrganizationsIntegration | null): boolean {
   const previousSteps = integration?.status?.setupState?.previousSteps ?? [];
   return previousSteps.length > 0;
-}
-
-export function getInputStepContext(integration: OrganizationsIntegration) {
-  return JSON.stringify(
-    {
-      step: integration.status?.setupState?.currentStep,
-      previousSteps: integration.status?.setupState?.previousSteps,
-      properties: integration.status?.properties,
-      capabilities: integration.status?.capabilities
-        ?.slice()
-        .sort((left, right) => (left.name ?? "").localeCompare(right.name ?? "")),
-      configuration: integration.spec?.configuration,
-    },
-    (_, value: unknown) => {
-      if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-      const object = value as Record<string, unknown>;
-      return Object.fromEntries(
-        Object.keys(object)
-          .sort()
-          .map((key) => [key, object[key]]),
-      );
-    },
-  );
-}
-
-function containsSensitiveInput(field: ConfigurationField): boolean {
-  const { object, list } = field.typeOptions ?? {};
-  return Boolean(
-    field.sensitive ||
-      object?.schema?.some(containsSensitiveInput) ||
-      list?.itemDefinition?.schema?.some(containsSensitiveInput),
-  );
-}
-
-export function reconcileStepInputs(
-  values: Record<string, unknown>,
-  current: OrganizationsIntegration | null,
-  refreshed: OrganizationsIntegration,
-): Record<string, unknown> {
-  const setup = refreshed.status?.setupState;
-  if (
-    !current ||
-    setup?.currentStep?.type !== "INPUTS" ||
-    getInputStepContext(current) !== getInputStepContext(refreshed)
-  ) {
-    return {};
-  }
-  if (current.status?.setupState?.revision === setup.revision) return values;
-
-  const retained = { ...values };
-  for (const field of setup.currentStep.inputs ?? []) {
-    if (field.name && containsSensitiveInput(field)) delete retained[field.name];
-  }
-  return retained;
 }
 
 /** Used for grouped capability checkbox UI and for clearing/selecting groups in sync. */
@@ -163,14 +104,10 @@ export function getGroupToggleState(capabilityNames: string[], selected: Readonl
   return "some";
 }
 
-/** Key that changes when the setup revision or input context changes. */
-export function getResumeDescribeStateKey(describe: OrganizationsIntegration | null | undefined): string | null {
-  if (!describe) return null;
-  return JSON.stringify([
-    describe.metadata?.updatedAt,
-    describe.status?.setupState?.revision,
-    getInputStepContext(describe),
-  ]);
+/** Key that bumps when resumed describe timestamps or setup step advances. */
+export function getResumeDescribeStateKey(describe: OrganizationsIntegration): string {
+  const setupStepName = describe.status?.setupState?.currentStep?.name ?? "";
+  return `${describe.metadata?.updatedAt ?? ""}:${setupStepName}`;
 }
 
 /**

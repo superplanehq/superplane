@@ -213,6 +213,7 @@ func (s *cliSetupSteps) connectAgent() {
 	require.NoError(s.t, err)
 	path := s.waitInWizard("/cli/workspace-onboarding/[a-f0-9-]{36}")
 	s.session.Visit(path)
+	s.session.Click(q.Locator(`button:text-is("Continue to card setup")`))
 	s.session.AssertVisible(q.TestID("first-run-card"))
 	support.AssignOpenSystemTrial(s.t, s.org)
 	s.session.Visit(path + "?card_setup=1")

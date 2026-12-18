@@ -11,7 +11,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
-	"github.com/superplanehq/superplane/test/encryption"
 	"github.com/superplanehq/superplane/test/support"
 )
 
@@ -81,12 +80,6 @@ func Test__IntegrationSecretStorage(t *testing.T) {
 		err = storage.Create(core.IntegrationSecretDefinition{Name: "created-token", Value: "duplicate"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "secret created-token already exists")
-
-		storage = NewIntegrationSecretStorage(database.Conn(), encryption.NewEncryptor(), integration)
-		_, err = storage.Get("created-token")
-		require.Error(t, err, "the existing value is not valid ciphertext")
-		err = storage.Create(core.IntegrationSecretDefinition{Name: "created-token", Value: "duplicate"})
-		require.ErrorContains(t, err, "secret created-token already exists")
 	})
 
 	t.Run("creates many secrets and stops on duplicates", func(t *testing.T) {

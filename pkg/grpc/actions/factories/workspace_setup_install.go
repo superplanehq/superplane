@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/blob"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -113,17 +114,17 @@ func (r *workspaceSetupRepository) bind(ctx context.Context, tx *gorm.DB, deps I
 		return integration, err
 	}
 	// Lock the connection against edits and new secret rows (which reference it).
-	locked := tx.Clauses(clause.Locking{Strength: "UPDATE"})
+	locked := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"})
 	integration, err := models.FindIntegrationInTransaction(locked, org, r.enterprise.ID)
 	if err != nil {
-		return nil, workspaceSetupRepositoryError(err)
+		return nil, workspaceSetupCredentialLockError(workspaceSetupRepositoryError(err))
 	}
 	if !sameWorkspaceSetupEnterpriseConnection(r.enterprise, integration) {
 		return nil, workspaceSetupEnterpriseConnectionChanged()
 	}
-	secrets, err := models.ListIntegrationSecretsInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}).Order("id"), integration.ID)
+	secrets, err := models.ListIntegrationSecretsInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"}).Order("id"), integration.ID)
 	if err != nil {
-		return nil, err
+		return nil, workspaceSetupCredentialLockError(err)
 	}
 	if !slices.EqualFunc(r.enterpriseSecrets, secrets, func(a, b models.IntegrationSecret) bool {
 		return a.ID == b.ID && a.Name == b.Name && bytes.Equal(a.Value, b.Value)
@@ -131,6 +132,14 @@ func (r *workspaceSetupRepository) bind(ctx context.Context, tx *gorm.DB, deps I
 		return nil, workspaceSetupEnterpriseConnectionChanged()
 	}
 	return integration, nil
+}
+
+func workspaceSetupCredentialLockError(err error) error {
+	var lock *pgconn.PgError
+	if errors.As(err, &lock) && lock.Code == "55P03" {
+		return grpcerrors.Conflict(err, "The GitHub Enterprise credentials are busy. Try to create the workspace again.")
+	}
+	return err
 }
 
 func sameWorkspaceSetupEnterpriseConnection(checked, current *models.Integration) bool {

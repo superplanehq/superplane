@@ -4,7 +4,6 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 const {
-  organizationsDescribeIntegration,
   organizationsListIntegrationResources,
   integrationsListIntegrations,
   organizationsNextIntegrationSetupStep,
@@ -14,7 +13,6 @@ const {
   organizationsUpdateIntegrationSecret,
   organizationsDeleteIntegration,
 } = vi.hoisted(() => ({
-  organizationsDescribeIntegration: vi.fn(),
   organizationsListIntegrationResources: vi.fn(),
   integrationsListIntegrations: vi.fn(),
   organizationsNextIntegrationSetupStep: vi.fn(),
@@ -30,7 +28,6 @@ const { useOrganizationIdMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/api-client/sdk.gen", () => ({
-  organizationsDescribeIntegration,
   organizationsListIntegrationResources,
   integrationsListIntegrations,
   organizationsNextIntegrationSetupStep,
@@ -50,7 +47,6 @@ import {
   resolveRepositoryDefaultBranch,
   useAvailableIntegrations,
   useDeleteIntegration,
-  useIntegration,
   useNextIntegrationSetupStep,
   usePreviousIntegrationSetupStep,
   useUpdateIntegrationCapabilities,
@@ -128,16 +124,6 @@ function createWrapper(queryClient: QueryClient) {
     return createElement(QueryClientProvider, { client: queryClient }, children);
   };
 }
-
-it.each([undefined, { metadata: { id: "int-1" } }])("reports an empty describe with cached data %j", async (cached) => {
-  const queryClient = createQueryClient();
-  queryClient.setQueryData(integrationKeys.integration("org-1", "int-1"), cached, { updatedAt: 1 });
-  organizationsDescribeIntegration.mockResolvedValueOnce({ data: {} });
-  const { result } = renderHook(() => useIntegration("org-1", "int-1"), { wrapper: createWrapper(queryClient) });
-
-  await waitFor(() => expect(result.current.isError).toBe(true));
-  expect(result.current.data).toEqual(cached);
-});
 
 describe("useAvailableIntegrations", () => {
   beforeEach(() => {
@@ -242,7 +228,7 @@ describe("integration mutations on /onboarding", () => {
       run: () =>
         expectOrganizationHeader(
           () => useNextIntegrationSetupStep(ORGANIZATION_ID),
-          { integrationId: INTEGRATION_ID, expectedStepRevision: "owner-step-revision" },
+          { integrationId: INTEGRATION_ID },
           organizationsNextIntegrationSetupStep,
         ),
     },

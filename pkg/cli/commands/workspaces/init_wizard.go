@@ -556,16 +556,13 @@ func (m *workspaceInitWizard) updatePreview(message initPreviewMsg) tea.Cmd {
 	if message.err != nil {
 		return m.fail(message.err)
 	}
-	existing, err := existingWorkspaceSetupFiles(message.preview.files)
+	originals, err := snapshotWorkspaceSetupDestinations(message.preview.files)
 	if err != nil {
 		m.message = err.Error()
 		return nil
 	}
-	if len(existing) > 0 {
-		m.message = fmt.Sprintf("Template files already exist: %s. Move them or choose another template.", terminalText(strings.Join(existing, ", ")))
-		return nil
-	}
 	m.preview = message.preview
+	m.preview.originals = originals
 	m.step, m.scroll, m.message = reviewWorkspace, 0, ""
 	return nil
 }
@@ -625,6 +622,18 @@ func (m *workspaceInitWizard) handleKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.busy || (!m.loaded && m.step == chooseRepository) {
 		return nil
+	}
+	if m.step == reviewWorkspace && len(m.preview.originals) > 0 {
+		switch strings.ToLower(key.String()) {
+		case "y":
+			m.confirmed = true
+			return tea.Quit
+		case "n":
+			m.step, m.searching = chooseTemplate, false
+			return nil
+		case "enter":
+			return nil
+		}
 	}
 	switch key.String() {
 	case "esc", "left", "shift+tab":
@@ -977,18 +986,31 @@ func (m *workspaceInitWizard) renderReview(out *strings.Builder) {
 	}
 	fmt.Fprintf(out, "  Template        %s\n  Workspace       %s\n  Destination     ./.superplane/\n", terminalText(result.GetTemplate()), terminalText(result.GetWorkspaceName()))
 	out.WriteString("\n  Files\n")
-	files := []string{configurationManifestPath}
+	files := make([]string, 0, len(m.preview.files))
 	for _, file := range m.preview.files {
-		if !slices.Contains(files, file.GetPath()) {
+		if _, exists := m.preview.originals[file.GetPath()]; exists {
+			files = append(files, file.GetPath())
+		}
+	}
+	for _, file := range m.preview.files {
+		if _, exists := m.preview.originals[file.GetPath()]; !exists {
 			files = append(files, file.GetPath())
 		}
 	}
 	end := min(len(files), m.scroll+m.listHeight())
 	for _, file := range files[m.scroll:end] {
-		fmt.Fprintf(out, "    %s\n", terminalText(file))
+		label := terminalText(file)
+		if _, exists := m.preview.originals[file]; exists {
+			label = "Overwrite  " + label
+		}
+		fmt.Fprintf(out, "    %s\n", label)
 	}
 	if end < len(files) || m.scroll > 0 {
 		fmt.Fprintf(out, "    %d–%d of %d files · ↑↓ Scroll\n", m.scroll+1, end, len(files))
+	}
+	if len(m.preview.originals) > 0 {
+		out.WriteString("\n  Overwrite the marked files?\n\nY Overwrite and create workspace    N Choose another template    Esc Back    Ctrl+C Cancel\n")
+		return
 	}
 	out.WriteString("\n  You can edit these files before you apply them.\n\n← Back    Enter Create workspace    Esc Back    Ctrl+C Cancel\n")
 }

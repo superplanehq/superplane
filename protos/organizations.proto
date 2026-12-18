@@ -1434,8 +1434,6 @@ message NextIntegrationSetupStepRequest {
   string integration_id = 2;
   google.protobuf.Struct inputs = 3;
   repeated string capabilities = 4;
-  // The revision from the setup state shown to the user.
-  string expected_step_revision = 5;
 }
 
 message NextIntegrationSetupStepResponse {
@@ -1532,7 +1530,6 @@ message Integration {
   message SetupState {
     SetupStepDefinition current_step = 1;
     repeated SetupStepDefinition previous_steps = 2;
-    string revision = 3;
   }
 
   message SetupStepDefinition {
