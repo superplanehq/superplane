@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import {
   canvasesCancelRun,
@@ -19,6 +19,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { mergeNewestTaskChatPage, parseTaskChatData } from "./taskChatModel";
 
 const TASK_CHAT_POLL_MS = 15_000;
+const pendingRetryAttempts = new Map<string, string>();
 
 function prependOlderMessages(
   current: FactoriesTaskChat | null | undefined,
@@ -40,7 +41,7 @@ function useTaskChatMutations({
   path: { factoryId: string; workOrderId: string };
   store: (chat?: FactoriesTaskChat) => void;
 }) {
-  const retryAttempts = useRef(new Map<string, string>());
+  const retryAttemptKey = (runId: string) => JSON.stringify([organizationId, path.factoryId, path.workOrderId, runId]);
   const send = useMutation({
     mutationFn: async (input: { text?: string; fileIds?: string[]; retryRunId?: string; retryAttemptId?: string }) => {
       const response = await factoriesSendTaskChatMessage(
@@ -49,7 +50,10 @@ function useTaskChatMutations({
       return response.data?.chat;
     },
     onSuccess: (chat, input) => {
-      if (input.retryRunId) retryAttempts.current.delete(input.retryRunId);
+      if (chat && input.retryRunId) {
+        const key = retryAttemptKey(input.retryRunId);
+        if (pendingRetryAttempts.get(key) === input.retryAttemptId) pendingRetryAttempts.delete(key);
+      }
       store(chat);
     },
   });
@@ -96,8 +100,9 @@ function useTaskChatMutations({
     onSuccess: store,
   });
   const retryRun = (runId: string) => {
-    const retryAttemptId = retryAttempts.current.get(runId) ?? crypto.randomUUID();
-    retryAttempts.current.set(runId, retryAttemptId);
+    const key = retryAttemptKey(runId);
+    const retryAttemptId = pendingRetryAttempts.get(key) ?? crypto.randomUUID();
+    pendingRetryAttempts.set(key, retryAttemptId);
     send.mutate({ retryRunId: runId, retryAttemptId });
   };
   return { send, answer, confirm, reject, stop, retryRun };

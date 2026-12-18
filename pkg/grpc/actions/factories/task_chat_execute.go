@@ -46,6 +46,7 @@ type TaskChatEffects struct {
 
 type taskChatStartInput struct {
 	Automation    string
+	ManifestID    string
 	CanvasID      uuid.UUID
 	Instructions  string
 	RequestID     string
@@ -79,10 +80,16 @@ func prepareTaskChatStart(
 		if err != nil {
 			return nil, nil, err
 		}
+		reference, hashReference := input.Automation, input.Automation
+		if input.ManifestID != "" {
+			reference, hashReference = input.ManifestID, "manifest\x00"+input.ManifestID
+		} else if reference == "" && input.CanvasID != uuid.Nil {
+			reference, hashReference = input.CanvasID.String(), "canvas\x00"+input.CanvasID.String()
+		}
 		request, created, err := chat.BeginRunRequest(tx, models.TaskChatRunRequestInput{
 			RequestID:       input.RequestID,
-			PayloadHash:     models.TaskChatRunRequestHash(input.Automation, input.Instructions, revisionText, input.Intent),
-			AutomationID:    input.Automation,
+			PayloadHash:     models.TaskChatRunRequestHash(hashReference, input.Instructions, revisionText, input.Intent),
+			AutomationID:    reference,
 			Instructions:    input.Instructions,
 			Revision:        revision,
 			ActingUserID:    &input.Actor,
@@ -106,7 +113,18 @@ func prepareTaskChatStart(
 			return &stored, nil, nil
 		}
 	}
-	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation, input.CanvasID)
+	canvasID := input.CanvasID
+	if input.ManifestID != "" {
+		var row models.FactoryConfigurationAutomation
+		if err := tx.Where("factory_id = ? AND manifest_id = ?", factoryModel.ID, input.ManifestID).First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, nil, grpcerrors.InvalidArgument(err, "Automation manifest ID not found.")
+			}
+			return nil, nil, err
+		}
+		canvasID = row.CanvasID
+	}
+	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation, canvasID)
 	if err != nil {
 		return nil, nil, err
 	}

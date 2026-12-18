@@ -10,16 +10,23 @@ async function listAutomations(_input, client) {
 
 async function startAutomation(input, client) {
   const automation = text(input, "automation");
+  const manifestID = text(input, "manifest_id");
+  const canvasID = text(input, "canvas_id");
   const requestID = text(input, "request_id");
   const intent = text(input, "intent");
   const origin = text(input, "origin_message_id");
-  if (!automation) throw new Error("automation is required");
+  if ([automation, manifestID, canvasID].filter(Boolean).length !== 1) {
+    throw new Error("Specify exactly one of automation, manifest_id, or canvas_id");
+  }
   if (!requestID) throw new Error("request_id is required");
   if (intent !== "explicit" && intent !== "inferred") throw new Error("intent must be explicit or inferred");
   if (!origin) throw new Error("origin_message_id is required");
   const instructions = String((input && input.instructions) || "");
   if (Buffer.byteLength(instructions) > 16000) throw new Error("instructions must be at most 16000 bytes");
-  const body = { automation, instructions, request_id: requestID, intent, origin_message_id: origin };
+  const body = { instructions, request_id: requestID, intent, origin_message_id: origin };
+  if (automation) body.automation = automation;
+  if (manifestID) body.manifest_id = manifestID;
+  if (canvasID) body.canvas_id = canvasID;
   if (input && input.revision) body.revision = input.revision;
   return client.request("POST", "/api/v1/runner/task-chat/start", body);
 }
@@ -121,7 +128,7 @@ module.exports = {
       definition: {
         name: "list_automations",
         description:
-          "List the workspace automations for this task. Use manifest_id when you start one. can_run is false when this task cannot run that automation: do not start it, and do not offer it as an option. reason says why.",
+          "List the workspace automations for this task. Use canvas_id when you start one. can_run is false when this task cannot run that automation: do not start it, and do not offer it as an option. reason says why.",
         inputSchema: { type: "object", properties: {} },
       },
       handler: listAutomations,
@@ -131,18 +138,21 @@ module.exports = {
         name: "start_automation",
         description:
           "Start one task automation. Pass intent explicit only when the user's message or chosen option names this action. The backend may ask for confirmation. " +
-          "Choose a manifest_id with can_run true from list_automations. Pass revision only if the selected automation supports updating the existing pull request or branch.",
+          "Choose a canvas_id with can_run true from list_automations. Pass revision only if the selected automation supports updating the existing pull request or branch.",
         inputSchema: {
           type: "object",
           properties: {
-            automation: { type: "string" },
+            manifest_id: { type: "string", description: "The manifest_id from list_automations." },
+            canvas_id: { type: "string", description: "The canvas_id from list_automations." },
+            automation: { type: "string", description: "Legacy reference. A UUID selects a canvas." },
             instructions: { type: "string" },
             request_id: { type: "string", description: "A new id for each new action. A repeated request_id returns the first result." },
             intent: { type: "string", enum: ["explicit", "inferred"] },
             origin_message_id: { type: "string" },
             revision: { type: "object", description: "Existing pull request or branch to update." },
           },
-          required: ["automation", "request_id", "intent", "origin_message_id"],
+          required: ["request_id", "intent", "origin_message_id"],
+          oneOf: [{ required: ["manifest_id"] }, { required: ["canvas_id"] }, { required: ["automation"] }],
         },
       },
       handler: startAutomation,

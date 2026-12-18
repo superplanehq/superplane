@@ -4339,7 +4339,7 @@ message SendTaskChatMessageRequest {
   string text = 3;
   repeated string file_ids = 4;
   string retry_run_id = 5;
-  // Reuse this UUID when resending the same retry attempt.
+  // Optional. Reuse this UUID when resending the same retry attempt.
   string retry_attempt_id = 6;
 }
 

@@ -79,6 +79,8 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 	}
 	var body struct {
 		Automation      string          `json:"automation"`
+		ManifestID      string          `json:"manifest_id"`
+		CanvasID        string          `json:"canvas_id"`
 		Instructions    string          `json:"instructions"`
 		RequestID       string          `json:"request_id"`
 		Intent          string          `json:"intent"`
@@ -93,6 +95,11 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "intent must be explicit or inferred", http.StatusBadRequest)
 		return
 	}
+	selection, err := taskChatStartSelection(body.Automation, body.ManifestID, body.CanvasID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	db := database.DB(r.Context())
 	factoryModel, order, originID, actor, ok := s.taskChatActingUser(w, r, db, scope, body.OriginMessageID, "work_orders", "update")
 	if !ok {
@@ -103,10 +110,12 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 	}
 	var effects *factoryactions.TaskChatEffects
 	var result map[string]any
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		var startErr error
 		result, effects, startErr = factoryactions.StartTaskChatAutomationFromRunner(r.Context(), s.taskChatDeps(), tx, factoryModel, order, factoryactions.RunnerTaskChatStart{
-			Automation:   body.Automation,
+			Automation:   selection.Automation,
+			ManifestID:   selection.ManifestID,
+			CanvasID:     selection.CanvasID,
 			Instructions: body.Instructions,
 			RequestID:    body.RequestID,
 			Intent:       body.Intent,
@@ -126,6 +135,26 @@ func (s *Server) handleRunnerTaskChatStart(w http.ResponseWriter, r *http.Reques
 		status = http.StatusCreated
 	}
 	_ = writeJSON(w, status, result)
+}
+
+func taskChatStartSelection(automation, manifestID, rawCanvasID string) (factoryactions.RunnerTaskChatStart, error) {
+	automation, manifestID, rawCanvasID = strings.TrimSpace(automation), strings.TrimSpace(manifestID), strings.TrimSpace(rawCanvasID)
+	switch {
+	case automation != "" && manifestID == "" && rawCanvasID == "":
+		// Legacy callers used UUIDs as canvas IDs.
+		canvasID, _ := uuid.Parse(automation)
+		return factoryactions.RunnerTaskChatStart{Automation: automation, CanvasID: canvasID}, nil
+	case manifestID != "" && automation == "" && rawCanvasID == "":
+		return factoryactions.RunnerTaskChatStart{ManifestID: manifestID}, nil
+	case rawCanvasID != "" && automation == "" && manifestID == "":
+		canvasID, err := uuid.Parse(rawCanvasID)
+		if err == nil && canvasID != uuid.Nil {
+			return factoryactions.RunnerTaskChatStart{CanvasID: canvasID}, nil
+		}
+		return factoryactions.RunnerTaskChatStart{}, errors.New("Invalid canvas ID")
+	default:
+		return factoryactions.RunnerTaskChatStart{}, errors.New("Specify exactly one of automation, manifest_id, or canvas_id")
+	}
 }
 
 func (s *Server) handleRunnerTaskChatAsk(w http.ResponseWriter, r *http.Request) {

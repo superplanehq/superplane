@@ -142,6 +142,51 @@ func TestStopTaskChatSkipsBilling(t *testing.T) {
 	assert.NotContains(t, stopped.Body.String(), "payment method")
 }
 
+func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Setenv("JWT_SECRET", "test")
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
+	db := database.DB(t.Context())
+	manifestCanvas, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Plan", "start")
+	legacyCanvas, legacyEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Build", "start")
+	dispatch, err := order.LatestLineDispatch(db)
+	require.NoError(t, err)
+	line, err := factory.FindLine(db, dispatch.LineID)
+	require.NoError(t, err)
+	require.NoError(t, line.UpdateConfiguration(db, nil, []models.FactoryLineStep{
+		{Type: models.FactoryLineStepTypeRunApp, AppID: manifestCanvas.ID, Entrypoint: entry},
+		{Type: models.FactoryLineStepTypeRunApp, AppID: legacyCanvas.ID, Entrypoint: legacyEntry},
+	}, nil, nil))
+	binding := models.FactoryConfigurationAutomation{OrganizationID: factory.OrganizationID, FactoryID: factory.ID,
+		LineID: line.ID, StageKey: "backlog", ManifestID: legacyCanvas.ID.String(), CanvasID: manifestCanvas.ID}
+	require.NoError(t, binding.Save(db))
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(chat).Updates(map[string]any{
+		"canvas_id": ctx.WorkflowID, "canvas_run_id": ctx.RunID, "state": models.TaskChatStateRunning,
+	}).Error)
+	message, err := chat.AppendMessage(db, models.TaskChatMessageInput{Kind: models.TaskChatMessageUser, Text: "Plan the changes", AuthorUserID: &r.User})
+	require.NoError(t, err)
+	_, err = chat.BeginWait(db)
+	require.NoError(t, err)
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(ctx, []runneraction.TaskEnvironmentVariable{{
+		Name: runneraction.EnvSuperplaneTaskChatID, Value: chat.ID.String(),
+	}}, 60))
+	require.NotEmpty(t, token)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	for field, expected := range map[string]uuid.UUID{"automation": legacyCanvas.ID, "canvas_id": legacyCanvas.ID, "manifest_id": manifestCanvas.ID} {
+		body := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"` + field + `","` + field + `":"` + legacyCanvas.ID.String() + `"}`
+		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var request models.TaskChatRunRequest
+		require.NoError(t, db.Where("chat_id = ? AND request_id = ?", chat.ID, field).Take(&request).Error)
+		require.NotNil(t, request.CanvasID)
+		assert.Equal(t, expected, *request.CanvasID, field)
+	}
+}
+
 func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {
 	r := support.Setup(t)
 	support.EnableTaskChat(t, r)

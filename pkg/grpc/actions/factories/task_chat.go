@@ -185,9 +185,12 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "Invalid run.")
 	}
-	attemptID, err := uuid.Parse(rawAttemptID)
-	if err != nil || attemptID == uuid.Nil {
-		return nil, grpcerrors.InvalidArgument(err, "Invalid retry attempt ID.")
+	attemptID := uuid.New()
+	if rawAttemptID != "" {
+		attemptID, err = uuid.Parse(rawAttemptID)
+		if err != nil || attemptID == uuid.Nil {
+			return nil, grpcerrors.InvalidArgument(err, "Invalid retry attempt ID.")
+		}
 	}
 	requestID := fmt.Sprintf("retry:%s:%s:%s", actor, runID, attemptID)
 	db := database.DB(ctx)
@@ -196,6 +199,17 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := authorizeTaskChatExecution(ctx, deps, tx, order, order.OrganizationID, actor, true); err != nil {
 			return err
+		}
+		if rawAttemptID != "" {
+			var findErr error
+			chat, findErr = models.FindTaskChatByWorkOrder(tx, order.ID)
+			if findErr == nil {
+				if exists, err := taskChatRetryAttemptExists(tx, chat.ID, requestID); exists || err != nil {
+					return err
+				}
+			} else if !errors.Is(findErr, models.ErrTaskChatNotFound) {
+				return findErr
+			}
 		}
 		if err := order.LockOpenTaskChatRuns(tx); err != nil {
 			return err
@@ -208,8 +222,7 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 		if err := chat.LockForUpdate(tx); err != nil {
 			return err
 		}
-		var request models.TaskChatRunRequest
-		if err := tx.Where("chat_id = ? AND request_id = ?", chat.ID, requestID).Take(&request).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		if exists, err := taskChatRetryAttemptExists(tx, chat.ID, requestID); exists || err != nil {
 			return err
 		}
 		run, err := taskChatRunOnOrder(tx, order, nil, runID)
@@ -247,6 +260,12 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
 	return &pb.SendTaskChatMessageResponse{Chat: body}, nil
+}
+
+func taskChatRetryAttemptExists(tx *gorm.DB, chatID uuid.UUID, requestID string) (bool, error) {
+	var request models.TaskChatRunRequest
+	result := tx.Select("id").Where("chat_id = ? AND request_id = ?", chatID, requestID).Limit(1).Find(&request)
+	return result.RowsAffected > 0, result.Error
 }
 
 func AnswerTaskChatQuestion(ctx context.Context, deps IntakeDependencies, organizationID string, req *pb.AnswerTaskChatQuestionRequest) (*pb.AnswerTaskChatQuestionResponse, error) {

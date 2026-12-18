@@ -77,14 +77,25 @@ func TestTaskChatRetryUsesTheFailedRunCanvas(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(messages[len(messages)-1].GetDataJson()), &card))
 	assert.Equal(t, planning.ID.String(), card.CanvasID)
 	assert.NotEqual(t, failedRunID.String(), card.RunID)
+	lock := db.Begin()
+	require.NoError(t, lock.Error)
+	t.Cleanup(func() { lock.Rollback() })
+	require.NoError(t, lock.Exec("SELECT id FROM workflow_runs WHERE id = ? FOR UPDATE", card.RunID).Error)
 	replayed, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), retry)
 	require.NoError(t, err)
 	assert.Len(t, replayed.GetChat().GetMessages(), len(messages))
+	require.NoError(t, lock.Rollback().Error)
 	failAssistantRun(t, db, uuid.MustParse(card.RunID))
 	retry.RetryAttemptId = uuid.NewString()
 	next, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), retry)
 	require.NoError(t, err)
 	assert.Greater(t, len(next.GetChat().GetMessages()), len(messages))
+	require.NoError(t, json.Unmarshal([]byte(next.GetChat().GetMessages()[len(next.GetChat().GetMessages())-1].GetDataJson()), &card))
+	failAssistantRun(t, db, uuid.MustParse(card.RunID))
+	retry.RetryAttemptId = ""
+	legacy, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), retry)
+	require.NoError(t, err)
+	assert.Greater(t, len(legacy.GetChat().GetMessages()), len(next.GetChat().GetMessages()))
 }
 
 func TestFailedAssistantRunStopsAfterTwoAttempts(t *testing.T) {

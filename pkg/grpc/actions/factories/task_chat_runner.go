@@ -97,6 +97,7 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 // RunnerTaskChatStart is the assistant start_automation tool.
 type RunnerTaskChatStart struct {
 	Automation   string
+	ManifestID   string
 	CanvasID     uuid.UUID
 	Instructions string
 	RequestID    string
@@ -121,6 +122,7 @@ func StartTaskChatAutomationFromRunner(
 	}
 	card, effects, err := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
 		Automation:   input.Automation,
+		ManifestID:   input.ManifestID,
 		CanvasID:     input.CanvasID,
 		Instructions: input.Instructions,
 		RequestID:    input.RequestID,
@@ -142,14 +144,17 @@ func StartTaskChatAutomationFromRunner(
 		if err != nil {
 			return nil, nil, err
 		}
+		var body map[string]any
 		if len(request.InitialResult) > 0 {
-			var body map[string]any
 			if err := json.Unmarshal(request.InitialResult, &body); err != nil {
 				return nil, nil, err
 			}
-			return body, nil, nil
 		}
-		return taskChatActionBody(card, message.ID.String()), nil, nil
+		if body == nil {
+			// Earlier requests did not record their original response.
+			body = map[string]any{"status": "already_recorded", "card_id": message.ID.String()}
+		}
+		return body, nil, nil
 	}
 	body := taskChatActionBody(card, message.ID.String())
 	if strings.TrimSpace(input.RequestID) != "" {

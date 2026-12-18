@@ -618,6 +618,11 @@ func TestStartTaskChatAutomationReusesOneRequestID(t *testing.T) {
 	second, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
 	require.NoError(t, err)
 	assert.Equal(t, first["card_id"], second["card_id"])
+	require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("action_message_id = ?", first["card_id"]).Update("initial_result", nil).Error)
+	legacy, effects, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
+	require.NoError(t, err)
+	assert.Nil(t, effects)
+	assert.Equal(t, map[string]any{"status": "already_recorded", "card_id": first["card_id"]}, legacy)
 
 	input.Instructions = "Change the helper"
 	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
