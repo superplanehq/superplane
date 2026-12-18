@@ -2,6 +2,7 @@ package workers
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -492,6 +493,66 @@ func Test__NodeExecutor_HostedCreditFailureOutsideFactoryStep(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasNodeExecutionResultFailed, updatedExecution.Result)
 	assert.Equal(t, models.SuperPlaneRunnerNoCreditMessage, updatedExecution.ResultMessage)
+}
+
+func TestNodeExecutorKeepsInvalidSSHKeyOutOfErrors(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+
+	const malformedKey = "synthetic:invalid-ssh-key"
+	const resultMessage = "failed to parse private key: invalid SSH private key; use a private key in PEM or OpenSSH format"
+
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{name: "plain", value: malformedKey},
+		{name: "base64", value: base64.StdEncoding.EncodeToString([]byte(malformedKey))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret, err := support.CreateSecret(t, r, map[string]string{"key": tc.value})
+			require.NoError(t, err)
+
+			const nodeID = "ssh-command"
+			config := map[string]any{
+				"host":     "127.0.0.1",
+				"port":     22,
+				"username": "test",
+				"commands": "true",
+				"timeout":  1,
+				"authentication": map[string]any{
+					"authMethod": "ssh_key",
+					"privateKey": map[string]any{"secret": secret.Name, "key": "key"},
+				},
+			}
+			canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+				NodeID:        nodeID,
+				Type:          models.NodeTypeComponent,
+				Ref:           datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "ssh"}}),
+				Configuration: datatypes.NewJSONType(config),
+			}}, nil)
+			event := support.EmitCanvasEventForNode(t, canvas.ID, nodeID, "default", nil)
+			execution := support.CreateNodeExecutionWithConfiguration(t, canvas.ID, nodeID, event.ID, event.ID, config)
+
+			executor := newTestNodeExecutor(t, r)
+			logs := captureExecutorLogs(executor)
+			require.NoError(t, executor.LockAndProcessNodeExecution(execution.ID))
+
+			finished, err := models.FindNodeExecution(canvas.ID, execution.ID)
+			require.NoError(t, err)
+			assert.Equal(t, models.CanvasNodeExecutionStateFinished, finished.State)
+			assert.Equal(t, models.CanvasNodeExecutionResultFailed, finished.Result)
+			assert.NotContains(t, finished.ResultMessage, malformedKey)
+			assert.NotContains(t, logs.String(), malformedKey)
+			if tc.value != malformedKey {
+				assert.NotContains(t, finished.ResultMessage, tc.value)
+				assert.NotContains(t, logs.String(), tc.value)
+			}
+			// Allow only the fixed error, without key lengths or parser details.
+			assert.Equal(t, resultMessage, finished.ResultMessage)
+			assert.Equal(t, "failed to execute action: "+resultMessage, actionFailureLog(t, logs)["msg"])
+		})
+	}
 }
 
 func TestNodeExecutorWaitsForCodexSubscriptionReservation(t *testing.T) {
