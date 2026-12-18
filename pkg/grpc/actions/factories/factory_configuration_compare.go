@@ -85,10 +85,15 @@ func factoryConfigurationAutomationContentChanged(current *factoryConfigurationA
 		return true
 	}
 	if current.templateID != "" {
-		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired)
+		return !equalCanvasJSON(current.settings, desired.With) || factoryConfigurationBindingChanged(current, desired) || factoryConfigurationReviewSourceChanged(current, desired) || factoryConfigurationReviewFixNeedsUpgrade(current, desired)
 	}
 	changed, err := factoryConfigurationCustomChanged(current, manifest.Definitions[manifest.automationPath(desired.Uses)])
 	return err != nil || changed || automationIntegrationBindingsChanged(current, desired.integrationBindings) || factoryConfigurationSuppliedInputsChanged(current, desired.With)
+}
+
+func factoryConfigurationReviewFixNeedsUpgrade(current *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation) bool {
+	return current.templateID == prFeedbackDiscussionTemplateID && desired.dependencyPresent &&
+		findIntakeNode(current.version.Nodes, codeReviewTrigger) != nil && findIntakeNode(current.version.Nodes, codeReviewPublish) == nil
 }
 
 func factoryConfigurationSuppliedInputsChanged(current *factoryConfigurationAutomationTarget, supplied map[string]any) bool {
@@ -154,18 +159,24 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				continue
 			}
 			if current.templateID != "" {
+				if factoryConfigurationReviewFixNeedsUpgrade(current, automation) {
+					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].review_fix", stagePath, j), "shared runner", "isolated runner"))
+				}
 				if factoryConfigurationBindingChanged(current, automation) {
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].binding", stagePath, j), current.exportedBinding, automation.Binding))
 				}
 				if factoryConfigurationReviewSourceChanged(current, automation) {
-					previous := findIntakeNode(current.version.Nodes, reviewRequestTriggerNodeID)
-					requested := findIntakeNode(automation.prepared.Nodes, reviewRequestTriggerNodeID)
+					previous := findIntakeNode(current.version.Nodes, reviewSourceTrigger(current.templateID))
+					requested := findIntakeNode(automation.prepared.Nodes, reviewSourceTrigger(current.templateID))
 					changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d].with.template.merge_confidence", stagePath, j), previous.Configuration["app"], requested.Configuration["app"]))
 				}
 				changes = append(changes, configurationSettingChanges(resource, fmt.Sprintf("%s.automations[%d].with", stagePath, j), current.settings, automation.With)...)
 				continue
 			}
 			filePath := manifest.automationPath(automation.Uses)
+			if factoryConfigurationReviewTriggerNeedsUpgrade(current, automation.document) {
+				changes = append(changes, configurationChange(resource, filePath+":triggers", "missing review trigger settings", "review trigger settings"))
+			}
 			if automationIntegrationBindingsChanged(current, automation.integrationBindings) {
 				changes = append(changes, configurationChange(resource, filePath+":integrations", publishedAutomationIntegrationBindings(current), automation.integrationBindings))
 			}

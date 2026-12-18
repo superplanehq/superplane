@@ -3,6 +3,7 @@ export function parseGitHubPullRequestTools(value: unknown): string[] | undefine
   const allowed = [
     "list_pull_request_review_candidates",
     "ensure_pull_request_reviewers",
+    "report_pull_request_review",
     "add_pull_request_comment",
     "close_pull_request",
     "merge_pull_request",

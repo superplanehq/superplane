@@ -18,6 +18,9 @@ import (
 
 // AttachRunnerEnv applies trusted owner credentials or resolves ordinary task access.
 func AttachRunnerEnv(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, timeoutSeconds int) []TaskEnvironmentVariable {
+	if ctx.IsolatedReviewFix {
+		return environment
+	}
 	for _, name := range ctx.RunnerEnvironmentRemove {
 		environment = withoutEnvironmentName(environment, name)
 	}

@@ -266,6 +266,19 @@ declare module "@superplane/sdk" {
       listReviewCandidates(
         input?: LinkedPullRequestInput,
       ): Promise<{ candidates: Reviewer[]; head_sha: string; state: string }>;
+      /** Reserve the current head, then submit the complete set of open findings. */
+      reportReview(
+        input: LinkedPullRequestInput & { expected_head_sha: string } & (
+          | { phase: "begin" }
+          | { phase: "complete"; findings: Array<{
+              severity: "high" | "critical";
+              category: "bug" | "security" | "performance";
+              path: string;
+              line: number;
+              body: string;
+            }> }
+        ),
+      ): Promise<{ status: "ready" | "busy" | "stale" | "reported" }>;
       /** Request missing reviewers. Requires an explicit GitHub grant. */
       ensureReviewers(
         input: LinkedPullRequestInput & {

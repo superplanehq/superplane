@@ -196,6 +196,7 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
 	params := runner.CreateTaskParams{
 		TaskID:             taskID.String(),
+		IsolatedReviewFix:  ctx.IsolatedReviewFix,
 		MachineType:        spec.MachineType,
 		Commands:           task.Commands,
 		Files:              task.Files,
