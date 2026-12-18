@@ -244,6 +244,19 @@ func (j *Jira) refreshAccessToken(ctx core.SyncContext) error {
 			return ctx.Integration.ScheduleResync(max(remaining/4, time.Minute))
 		}
 
+		//
+		// Transport failures or transient upstream errors (408/429/5xx) do not mean the
+		// refresh token was rejected; keep the credentials so a scheduled resync can retry
+		// once connectivity recovers even if the access token has already expired.
+		//
+		if IsRetryableAPIError(err) {
+			ctx.Logger.Errorf("Failed to refresh token due to transient error, keeping credentials for resync: %v", err)
+			if resyncErr := ctx.Integration.ScheduleResync(time.Minute); resyncErr != nil {
+				ctx.Logger.Errorf("Failed to schedule token refresh resync: %v", resyncErr)
+			}
+			return fmt.Errorf("failed to refresh token: %w", err)
+		}
+
 		_ = ctx.Integration.SetSecret(SecretOAuthAccessToken, []byte(""))
 		_ = ctx.Integration.SetSecret(SecretOAuthRefreshToken, []byte(""))
 		return fmt.Errorf("failed to refresh token: %w", err)
