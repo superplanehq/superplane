@@ -1,6 +1,8 @@
 package factories
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -842,6 +844,12 @@ func serializeWorkOrderLineDispatch(
 		ThinkingLevel:   dispatch.ThinkingLevel,
 		CurrentStageKey: dispatch.CurrentStageKey,
 	}
+	for _, step := range dispatch.Steps {
+		if step.CursorVariantOverride != "" {
+			item.CursorVariant = step.CursorVariantOverride
+			break
+		}
+	}
 	if dispatch.FinishedAt != nil {
 		item.FinishedAt = timestamppb.New(*dispatch.FinishedAt)
 	}
@@ -905,6 +913,10 @@ func serializeWorkOrderExecutions(
 		if execution.StepIndex >= 0 && execution.StepIndex < len(steps) {
 			item.StageKey = steps[execution.StepIndex].StageKey
 		}
+		if len(execution.CursorChoices) > 0 {
+			item.Request = &pb.WorkOrderExecutionStep{Name: item.Step, StepIndex: item.StepIndex, StageKey: item.StageKey, AppId: item.Run.GetAppId()}
+			setCursorRequest(item.Request, execution.CursorChoices)
+		}
 		result = append(result, item)
 	}
 	return result
@@ -923,6 +935,9 @@ func serializeWorkOrderExecution(execution models.FactoryWorkOrderExecutionRecor
 		CostCents:       execution.CostCents,
 		DurationSeconds: execution.DurationSeconds,
 		Models:          models,
+		ExecutedModels:  execution.ExecutedModels,
+		UsageMeasured:   execution.UsageMeasured,
+		UsagePartial:    execution.UsagePartial,
 	}
 	if execution.RunID != nil {
 		runRef := &pb.WorkOrderExecution_RunRef{
@@ -975,8 +990,25 @@ func serializeExecutionSteps(
 			AppId:       steps[i].AppID.String(),
 			ManualStart: steps[i].ManualStart || steps[i].StartMode == "manual",
 		}
+		setCursorRequest(result[i], steps[i].CursorChoices)
 	}
 	return result
+}
+
+func setCursorRequest(step *pb.WorkOrderExecutionStep, choices map[string]models.CursorChoice) {
+	for _, id := range slices.Sorted(maps.Keys(choices)) {
+		choice := choices[id]
+		step.Provider = models.UsageProviderCursor
+		step.RequestedCursorChoices = append(step.RequestedCursorChoices, &pb.WorkOrderExecutionStep_CursorModelRequest{
+			NodeId: id, Model: choice.Model, VariantId: choice.Variant, VariantName: choice.VariantName,
+		})
+		if !slices.Contains(step.RequestedModels, choice.Model) {
+			step.RequestedModels = append(step.RequestedModels, choice.Model)
+		}
+		if choice.VariantName != "" && !slices.Contains(step.RequestedCursorVariants, choice.VariantName) {
+			step.RequestedCursorVariants = append(step.RequestedCursorVariants, choice.VariantName)
+		}
+	}
 }
 
 func serializeWorkOrderExecutionState(status, runState string) pb.WorkOrderExecution_State {
