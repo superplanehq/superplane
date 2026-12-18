@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -64,18 +65,7 @@ func (target *AutomationPullRequest) ReportReview(ctx context.Context, workspace
 	if live.GetState() != "open" || live.GetDraft() || live.GetHead().GetSHA() != input.Head {
 		return "stale", nil
 	}
-	// A push can succeed even if the feedback runner loses its result file.
-	// A signed-off fix identifies its parent independently of the webhook sender.
 	canFix := len(input.Findings) > 0 && live.GetHead().GetRef() != "" && strings.EqualFold(live.GetHead().GetRepo().GetFullName(), pr.Repository)
-	if canFix {
-		commit, _, err := target.Client.GetCommit(ctx, pr.Repository, input.Head)
-		if err != nil {
-			return "", err
-		}
-		if parents := commit.Parents; len(parents) == 1 {
-			canFix = !strings.Contains(commit.GetCommit().GetMessage(), "\nSuperPlane-Review-Fix: "+parents[0].GetSHA()+"\n")
-		}
-	}
 	status := "ready"
 	var emitted []models.CanvasEvent
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -257,14 +247,19 @@ func broadcastCodeReview(tx *gorm.DB, source *models.CanvasRun, report mergeconf
 	}, source.ID)
 }
 
-// FinishCodeReviewFeedback releases the original report only when no new
-// revision was pushed. Review request independently checks the live head.
-func FinishCodeReviewFeedback(tx *gorm.DB, run *models.CanvasRun) error {
+// FinishCodeReviewFeedback releases the original report only when its head is
+// current. The preparation result identifies our commit even if the runner
+// loses its push receipt.
+func FinishCodeReviewFeedback(tx *gorm.DB, deps IntakeDependencies, run *models.CanvasRun) error {
 	if run.NodeID != codeReviewTrigger {
 		return nil
 	}
-	review, err := models.FinishCodeReviewFix(tx, run, codeReviewRunner)
-	if err != nil || review == nil || *review.FixSHA != "" {
+	review, err := models.FindUnfinishedCodeReviewFix(tx, run.ID)
+	if err != nil || review == nil {
+		return err
+	}
+	candidate, err := review.FixResultSHA(tx, CodeReviewPrepare)
+	if err != nil {
 		return err
 	}
 	source, err := models.FindUnscopedCanvasRun(tx, review.RunID)
@@ -274,6 +269,46 @@ func FinishCodeReviewFeedback(tx *gorm.DB, run *models.CanvasRun) error {
 	var report mergeconfidence.ReportData
 	if err := json.Unmarshal(review.Report, &report); err != nil {
 		return err
+	}
+	pr := models.FactoryPullRequest{ID: review.PullRequestID}
+	if err := pr.LockForUpdate(tx); err != nil {
+		return err
+	}
+	if pr.State != models.FactoryPullRequestStateOpen {
+		return review.FinishFix(tx, candidate)
+	}
+	if candidate == "" {
+		if err := review.FinishFix(tx, ""); err != nil {
+			return err
+		}
+		return broadcastCodeReview(tx, source, report)
+	}
+	workspace, err := models.FindFactory(tx, pr.OrganizationID, pr.FactoryID)
+	if err != nil {
+		return err
+	}
+	client, err := newFactoryGitHubAPI(tx, deps, workspace)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(tx.Statement.Context, 15*time.Second)
+	defer cancel()
+	live, _, err := client.GetPullRequest(ctx, pr.Repository, int(pr.Number))
+	if err != nil {
+		return err
+	}
+	// Keep the candidate even if a later push already replaced it.
+	if err := review.FinishFix(tx, candidate); err != nil {
+		return err
+	}
+	if live.GetState() != "open" || live.GetDraft() {
+		return nil
+	}
+	if head := live.GetHead().GetSHA(); head != review.HeadSHA {
+		if head == candidate {
+			return review.EnqueueFinalReview(tx, source, &pr, head)
+		}
+		return nil
 	}
 	return broadcastCodeReview(tx, source, report)
 }

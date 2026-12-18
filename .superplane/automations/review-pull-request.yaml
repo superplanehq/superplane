@@ -39,7 +39,7 @@ steps:
       fs.rmSync(dir + "/head", { force: true });
       const head = execFileSync("git", ["-C", "repo", "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
       const { status } = await superplane.pullRequests.reportReview({ phase: "begin", expected_head_sha: head });
-      if (status === "busy") throw new Error("Another review is active for this pull request.");
+      if (status === "busy") throw new Error("Another review is active. Retry this manual run after it finishes.");
       if (status !== "ready") {
         console.log("Skip review. Revision is " + status + ".");
       } else {

@@ -7,16 +7,20 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
+	"gorm.io/gorm"
 )
 
 func productionReviewSource(t *testing.T) string {
@@ -100,6 +104,8 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 	order, err := f.factory.CreateWorkOrder(db, "Review", "", &f.r.User, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, order.TransitionOnDispatch(db, &f.r.User))
+	_, _, err = f.line.RecordPassedStageWithoutRun(db, order, 0)
+	require.NoError(t, err)
 	pr, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{
 		Provider: models.ProviderGitHub, Repository: "acme/app", Number: 42,
 		URL: "https://github.com/acme/app/pull/42", State: models.FactoryPullRequestStateOpen,
@@ -109,27 +115,19 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, trigger)
 	require.Contains(t, trigger.Configuration.Data()["actions"], "ready_for_review")
-	items := map[uuid.UUID]*models.CanvasNodeQueueItem{}
-	newRun := func(head string) uuid.UUID {
+	deliver := func(head string) {
 		t.Helper()
-		event := support.EmitCanvasEventForNodeWithData(t, producer.ID, trigger.NodeID, "default", nil, map[string]any{
-			"type": "github.pullRequest", "data": map[string]any{
-				"pullRequest": map[string]any{"id": pr.ID.String()},
-				"action":      "synchronize", "sender": map[string]any{"type": "User"},
-				"pull_request": map[string]any{"head": map[string]any{"sha": head}},
-			},
-		})
-		items[event.RunID] = &models.CanvasNodeQueueItem{RootEventID: event.ID, RunID: event.RunID, WorkflowID: producer.ID}
-		return event.RunID
+		payload, err := pullRequestChecksEventData(pr, order, reviewGitHubSnapshot(head))
+		require.NoError(t, err)
+		payload["action"] = "synchronize"
+		payload["sender"] = map[string]any{"type": "User"}
+		emitChecksStartupWebhook(t, trigger, payload)
 	}
 	report := func(run uuid.UUID, head, phase, want string) {
 		t.Helper()
 		live := fmt.Sprintf(`{"state":"open","head":{"ref":"topic","sha":%q,"repo":{"full_name":"acme/app"}}}`, head)
 		client, err := common.NewClient(mocks.IntegrationContextForNewSetupFlow(), &testcontexts.HTTPContext{
-			ResponsesByPath: map[string][]*http.Response{
-				"/repos/acme/app/pulls/42":        {mocks.GitHubResponse(200, live)},
-				"/repos/acme/app/commits/" + head: {mocks.GitHubResponse(200, `{"commit":{"message":"a change"}}`)},
-			},
+			ResponsesByPath: map[string][]*http.Response{"/repos/acme/app/pulls/42": {mocks.GitHubResponse(200, live)}},
 		})
 		require.NoError(t, err)
 		input := CodeReviewInput{Phase: phase, Head: head}
@@ -141,13 +139,10 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, status)
 	}
-	original, next := newRun("original"), newRun("fixed")
-	ready, err := items[original].AdmitCodeReview(db)
-	require.NoError(t, err)
-	require.True(t, ready)
-	ready, err = items[next].AdmitCodeReview(db)
-	require.NoError(t, err)
-	require.False(t, ready)
+	deliver("original")
+	var originalEvent models.CanvasEvent
+	require.NoError(t, db.Where("workflow_id = ?", producer.ID).First(&originalEvent).Error)
+	original := originalEvent.RunID
 	report(original, "original", "begin", "ready")
 	report(original, "original", "complete", "reported")
 	report(original, "original", "complete", "reported")
@@ -155,17 +150,41 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 	require.NoError(t, db.Where("source_run_id = ?", original).Find(&fixes).Error)
 	require.Len(t, fixes, 1)
 	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", original).Update("state", models.CanvasRunStateFinished).Error)
-	report(next, "fixed", "begin", "busy")
+	deliver("fixed")
+	require.EqualValues(t, 1, countCanvasEvents(t, producer.ID), "the fix webhook must not start an overlapping run")
+	pending, err := models.ListPullRequestChecksStartRequests(db, pr.ID)
+	require.NoError(t, err)
+	var deferred *models.CanvasNodeRequest
+	for i := range pending {
+		if pending[i].Spec.Data().PullRequestChecksStart.ReviewHead == "fixed" {
+			deferred = &pending[i]
+		}
+	}
+	require.NotNil(t, deferred)
+	useGitHub(t, reviewGitHubSnapshot("fixed"))
+	events, err := ProcessPullRequestChecksStartRequest(t.Context(), IntakeDependencies{}, deferred.ID)
+	require.NoError(t, err)
+	require.Empty(t, events)
 	fix, err := models.FindUnscopedCanvasRun(db, fixes[0].RunID)
 	require.NoError(t, err)
 	require.NoError(t, db.Create(&models.CanvasEvent{
-		WorkflowID: fix.WorkflowID, NodeID: codeReviewRunner, RunID: fix.ID, Channel: "passed", State: models.CanvasEventStatePending,
+		WorkflowID: fix.WorkflowID, NodeID: CodeReviewPrepare, RunID: fix.ID, Channel: "passed", State: models.CanvasEventStatePending,
 		Data: models.NewJSONValue(map[string]any{"data": map[string]any{"result": map[string]any{"fixSha": "fixed"}}}),
 	}).Error)
-	require.NoError(t, FinishCodeReviewFeedback(db, fix))
-	ready, err = items[next].AdmitCodeReview(db)
+	// The publisher never returned a success result. GitHub still has its commit.
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(fix).Update("state", models.CanvasRunStateFinished).Error; err != nil {
+			return err
+		}
+		if err := FinishCodeReviewFeedback(tx, IntakeDependencies{}, fix); err != nil {
+			return err
+		}
+		return models.WakeDeferredCodeReviews(tx, fix.ID)
+	}))
+	events, err = ProcessPullRequestChecksStartRequest(t.Context(), IntakeDependencies{}, deferred.ID)
 	require.NoError(t, err)
-	require.True(t, ready)
+	require.Len(t, events, 1)
+	next := events[0].RunID
 	report(next, "fixed", "begin", "ready")
 	report(next, "fixed", "complete", "reported")
 	var messages []models.AppMessage
@@ -179,4 +198,47 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(messages[0].Payload, &payload))
 	require.Equal(t, 2, payload.Confidence.Score)
+}
+
+func reviewGitHubSnapshot(head string) *github.PullRequest {
+	pr := checksStartupGitHubPullRequest()
+	pr.Head.SHA = github.Ptr(head)
+	pr.UpdatedAt = &github.Timestamp{Time: time.Now()}
+	return pr
+}
+
+func TestFactoryExportRejectsReviewSourceWithoutGrant(t *testing.T) {
+	f, producer := installReviewSource(t)
+	db := database.DB(t.Context())
+	source, err := models.FindAutomationSourceByArtifact(db, f.r.Organization.ID, producer.ID.String())
+	require.NoError(t, err)
+	source.Source = strings.ReplaceAll(source.Source, "report_pull_request_review", "list_pull_request_review_candidates")
+	require.NoError(t, source.Save(db))
+	_, err = ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
+		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
+	})
+	require.ErrorContains(t, err, "Select an eligible review source")
+}
+
+func TestFactorySyncRepairsReviewTriggerWithUnchangedSource(t *testing.T) {
+	f, producer := installReviewSource(t)
+	db := database.DB(t.Context())
+	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, producer)
+	require.NoError(t, err)
+	trigger := findIntakeNode(version.Nodes, customAutomationTriggerID)
+	require.NotNil(t, trigger)
+	delete(trigger.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any), "reportsReviews")
+	trigger.Configuration["actions"] = prFeedbackTriggerActions(models.ProviderGitHub)
+	require.NoError(t, db.Save(version).Error)
+	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
+		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
+	})
+	require.NoError(t, err)
+	plan := f.plan(t, exported.Bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.NotEmpty(t, plan.Changes)
+	result, err := f.apply(exported.Bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+	require.Empty(t, f.plan(t, exported.Bundle).Changes)
 }

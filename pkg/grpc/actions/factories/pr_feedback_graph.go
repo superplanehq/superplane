@@ -91,8 +91,8 @@ func (g prFeedbackGraph) discussionFlows(spec models.LiveCanvasSpec) []resolvedP
 
 func (g prFeedbackGraph) discussionRunnerNodeIDs(spec models.LiveCanvasSpec) map[string]bool {
 	runnerIDs := map[string]bool{}
-	if findIntakeNode(spec.Nodes, codeReviewTrigger) != nil && hasCanvasPath(spec.Edges, codeReviewTrigger, codeReviewRunner) {
-		runnerIDs[codeReviewRunner] = true
+	if findIntakeNode(spec.Nodes, codeReviewTrigger) != nil && hasCanvasPath(spec.Edges, codeReviewTrigger, CodeReviewRunner) {
+		runnerIDs[CodeReviewRunner] = true
 	}
 	for _, flow := range g.discussionFlows(spec) {
 		runnerIDs[flow.RunnerNodeID] = true

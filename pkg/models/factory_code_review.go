@@ -2,47 +2,12 @@ package models
 
 import (
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
-
-const FactoryCodeReviewRunner = "factoryCodeReviewRunner"
-
-// AdmitCodeReview leaves waiting revisions in the durable node queue. The
-// reservation and runner dispatch commit together, before checkout starts.
-func (item *CanvasNodeQueueItem) AdmitCodeReview(tx *gorm.DB) (bool, error) {
-	event, err := FindCanvasEventInTransaction(tx, item.RootEventID)
-	if err != nil {
-		return false, err
-	}
-	payload, _ := RootEventSourcePayload(event.Data.Data()).(map[string]any)
-	linked, _ := payload["pullRequest"].(map[string]any)
-	id, _ := linked["id"].(string)
-	github, _ := payload["pull_request"].(map[string]any)
-	head, _ := github["head"].(map[string]any)
-	sha, _ := head["sha"].(string)
-	prID, err := uuid.Parse(id)
-	if err != nil || sha == "" {
-		// Other triggers have no linked review to serialize.
-		return true, nil
-	}
-	var pr FactoryPullRequest
-	workspace := tx.Model(&Canvas{}).Select("factory_id").Where("id = ?", item.WorkflowID)
-	err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id = ? AND factory_id = (?)", prID, workspace).Take(&pr).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		// Let the normal task authorization path reject a removed link.
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	review, err := pr.ReserveCodeReview(tx, item.RunID, sha, true)
-	return review != nil, err
-}
 
 // FactoryCodeReview binds a review and its single optional fix to immutable runs.
 // The PR row serializes admission and publication across automatic and manual runs.
@@ -56,6 +21,11 @@ type FactoryCodeReview struct {
 	FixSHA        *string
 }
 
+func (n *CanvasNode) ReportsCodeReviews() bool {
+	template, _ := n.Metadata.Data()[FactoryAppTemplateMetadataKey].(map[string]any)
+	return template["reportsReviews"] == true
+}
+
 func (p *FactoryPullRequest) ReserveCodeReview(tx *gorm.DB, runID uuid.UUID, head string, begin bool) (*FactoryCodeReview, error) {
 	var review FactoryCodeReview
 	err := tx.Where("run_id = ? AND pull_request_id = ? AND head_sha = ?", runID, p.ID, head).Take(&review).Error
@@ -65,19 +35,68 @@ func (p *FactoryPullRequest) ReserveCodeReview(tx *gorm.DB, runID uuid.UUID, hea
 	if !begin || !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	var active int64
-	// A synchronize webhook can beat the feedback runner's completion event.
-	// Wait for its push result before admitting another revision.
-	err = tx.Model(&FactoryCodeReview{}).
-		Joins("JOIN workflow_runs r ON r.id = factory_code_reviews.run_id").
-		Joins("LEFT JOIN workflow_runs fix ON fix.id = factory_code_reviews.fix_run_id").
-		Where("pull_request_id = ? AND (r.state <> ? OR (fix.state <> ? AND fix_sha IS NULL))",
-			p.ID, CanvasRunStateFinished, CanvasRunStateFinished).Count(&active).Error
-	if err != nil || active > 0 {
+	active, err := p.CodeReviewActive(tx)
+	if err != nil || active {
 		return nil, err
 	}
 	review = FactoryCodeReview{RunID: runID, PullRequestID: p.ID, HeadSHA: head}
 	return &review, tx.Create(&review).Error
+}
+
+func (p *FactoryPullRequest) CodeReviewActive(tx *gorm.DB) (bool, error) {
+	var active int64
+	err := tx.Model(&FactoryCodeReview{}).
+		Joins("JOIN workflow_runs r ON r.id = factory_code_reviews.run_id").
+		Joins("LEFT JOIN workflow_runs fix ON fix.id = factory_code_reviews.fix_run_id").
+		Where("pull_request_id = ? AND (r.state <> ? OR fix.state <> ?)",
+			p.ID, CanvasRunStateFinished, CanvasRunStateFinished).Count(&active).Error
+	return active > 0, err
+}
+
+// AdmitCodeReview serializes automatic review starts with runner reservations.
+// Busy PRs retain a durable startup request instead of starting a waiting run.
+func (n *CanvasNode) AdmitCodeReview(tx *gorm.DB, event *CanvasEvent, key string, prID uuid.UUID, deferred PullRequestChecksStartRequest) (bool, error) {
+	var created bool
+	err := tx.Transaction(func(tx *gorm.DB) error {
+		pr := FactoryPullRequest{ID: prID}
+		if err := pr.LockForUpdate(tx); err != nil {
+			return err
+		}
+		if pr.State != FactoryPullRequestStateOpen {
+			return nil
+		}
+		active, err := pr.CodeReviewActive(tx)
+		if err != nil {
+			return err
+		}
+		if active {
+			return pr.deferCodeReview(tx, n.WorkflowID, n.NodeID, deferred)
+		}
+		created, err = n.CreateDeduplicatedRootEvent(tx, event, key)
+		if err != nil || !created {
+			return err
+		}
+		_, err = pr.ReserveCodeReview(tx, event.RunID, deferred.ReviewHead, true)
+		return err
+	})
+	return created, err
+}
+
+func (p *FactoryPullRequest) deferCodeReview(tx *gorm.DB, workflowID uuid.UUID, nodeID string, spec PullRequestChecksStartRequest) error {
+	spec.OrganizationID, spec.FactoryID, spec.PullRequestID = p.OrganizationID.String(), p.FactoryID.String(), p.ID.String()
+	var count int64
+	err := tx.Model(&CanvasNodeRequest{}).Where("workflow_id = ? AND node_id = ? AND type = ? AND state = ?", workflowID, nodeID, NodeRequestTypePullRequestChecksStart, NodeExecutionRequestStatePending).
+		Where("spec->'pull_request_checks_start'->>'pull_request_id' = ? AND spec->'pull_request_checks_start'->>'review_head' = ?", spec.PullRequestID, spec.ReviewHead).Count(&count).Error
+	if err != nil || count > 0 {
+		return err
+	}
+	now := time.Now()
+	return tx.Create(&CanvasNodeRequest{
+		ID: uuid.New(), WorkflowID: workflowID, NodeID: nodeID,
+		Type: NodeRequestTypePullRequestChecksStart, State: NodeExecutionRequestStatePending,
+		Spec:  datatypes.NewJSONType(NodeExecutionRequestSpec{PullRequestChecksStart: &spec}),
+		RunAt: now, CreatedAt: now, UpdatedAt: now,
+	}).Error
 }
 
 func (r *FactoryCodeReview) CanRequestFix(tx *gorm.DB) (bool, error) {
@@ -90,26 +109,47 @@ func (r *FactoryCodeReview) SaveReport(tx *gorm.DB) error {
 	return tx.Model(r).Updates(map[string]any{"report": r.Report, "fix_requested": r.FixRequested, "fix_run_id": r.FixRunID}).Error
 }
 
+func IsCodeReviewFixRun(tx *gorm.DB, runID uuid.UUID) (bool, error) {
+	var count int64
+	err := tx.Model(&FactoryCodeReview{}).Where("fix_run_id = ?", runID).Count(&count).Error
+	return count != 0, err
+}
+
 // A feedback run may fail before it creates an activity. Bind it by the
 // trusted run ID recorded when the producer enqueued the batch.
-func FinishCodeReviewFix(tx *gorm.DB, run *CanvasRun, runnerNode string) (*FactoryCodeReview, error) {
+func FindUnfinishedCodeReviewFix(tx *gorm.DB, runID uuid.UUID) (*FactoryCodeReview, error) {
 	var review FactoryCodeReview
-	err := tx.Where("fix_run_id = ? AND fix_sha IS NULL", run.ID).Take(&review).Error
+	err := tx.Where("fix_run_id = ? AND fix_sha IS NULL", runID).Take(&review).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
+	return &review, err
+}
+
+// The preparation node's result commits before the publisher can start.
+func (r *FactoryCodeReview) FixResultSHA(tx *gorm.DB, node string) (string, error) {
 	var sha string
-	err = tx.Model(&CanvasEvent{}).Select("COALESCE(data->'data'->'result'->>'fixSha', '')").
-		Where("run_id = ? AND node_id = ? AND channel = ?", run.ID, runnerNode, "passed").
+	err := tx.Model(&CanvasEvent{}).Select("COALESCE(data->'data'->'result'->>'fixSha', '')").
+		Where("run_id = ? AND node_id = ? AND channel = ?", r.FixRunID, node, "passed").
 		Order("created_at DESC").Limit(1).Scan(&sha).Error
-	if err != nil {
-		return nil, err
-	}
-	review.FixSHA = &sha
-	return &review, tx.Model(&review).Update("fix_sha", sha).Error
+	return sha, err
+}
+
+func (r *FactoryCodeReview) FinishFix(tx *gorm.DB, sha string) error {
+	return tx.Model(r).Update("fix_sha", sha).Error
+}
+
+func (r *FactoryCodeReview) EnqueueFinalReview(tx *gorm.DB, source *CanvasRun, pr *FactoryPullRequest, head string) error {
+	return pr.deferCodeReview(tx, source.WorkflowID, source.NodeID, PullRequestChecksStartRequest{ReviewHead: head, ReviewAction: "synchronize"})
+}
+
+func WakeDeferredCodeReviews(tx *gorm.DB, runID uuid.UUID) error {
+	prs := tx.Model(&FactoryCodeReview{}).Select("pull_request_id::text").Where("run_id = ? OR fix_run_id = ?", runID, runID)
+	now := time.Now()
+	return tx.Model(&CanvasNodeRequest{}).
+		Where("type = ? AND state = ? AND run_at > ?", NodeRequestTypePullRequestChecksStart, NodeExecutionRequestStatePending, now).
+		Where("spec->'pull_request_checks_start'->>'review_head' IS NOT NULL AND spec->'pull_request_checks_start'->>'pull_request_id' IN (?)", prs).
+		Update("run_at", now).Error
 }
 
 func ReviewFeedbackTrigger(tx *gorm.DB, workspace, source uuid.UUID, trigger string) (*CanvasNode, error) {

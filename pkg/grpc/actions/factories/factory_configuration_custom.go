@@ -156,8 +156,26 @@ func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTa
 	if err != nil {
 		return false, err
 	}
+	if factoryConfigurationReviewTriggerNeedsUpgrade(current, previous) {
+		return true, nil
+	}
 	previous.Definition.Name = desired.Name
 	return !equalCanvasJSON(previous.Definition, desired), nil
+}
+
+func factoryConfigurationReviewTriggerNeedsUpgrade(current *factoryConfigurationAutomationTarget, document *automationspec.Document) bool {
+	return current.placement == models.CanvasColumnKeyVerify && customReviewProducer(document) && !hasReviewTriggerSettings(current.version.Nodes)
+}
+
+func hasReviewTriggerSettings(nodes []models.Node) bool {
+	return slices.ContainsFunc(nodes, func(node models.Node) bool {
+		if node.ComponentName() != "github.onPullRequest" {
+			return false
+		}
+		metadata, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		actions, _ := node.Configuration["actions"].([]any)
+		return metadata["reportsReviews"] == true && slices.Contains(actions, any("ready_for_review"))
+	})
 }
 
 func configurationAutomationSourceID(factoryID uuid.UUID, placement, id string) uuid.UUID {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -205,6 +206,9 @@ func (b CanvasAutomationBackend) compile(
 	if err != nil {
 		return nil, nil, err
 	}
+	if slices.Contains(source.GitHubPullRequestTools, "report_pull_request_review") && agent.subscription() && agent.component() == "runnerCodex" {
+		return nil, nil, source.Diagnostic("github_pull_request_tools", "Select a different agent credential source to report pull request reviews.")
+	}
 	settings, err := automationCanvasSettings(placement.Stage, source, agent, resolvedInputs)
 	if err != nil {
 		return nil, nil, err
@@ -256,22 +260,17 @@ func (b CanvasAutomationBackend) compile(
 	review := placement.Stage == models.CanvasColumnKeyVerify && customReviewProducer(source)
 	for i := range nodes {
 		node := &nodes[i]
-		if review && node.ComponentName() == "github.onPullRequest" {
+		if node.ComponentName() == "github.onPullRequest" {
 			metadata, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-			// Verify uses the existing automatic trigger for PR updates.
-			if metadata["startMode"] == "automatic" {
-				metadata["reportsReviews"] = true
-				node.Configuration["actions"] = append(prFeedbackTriggerActions(models.ProviderGitHub), "ready_for_review")
+			if metadata["startMode"] == models.FactoryCustomAutomationPRUpdatedMode || metadata["startMode"] == "automatic" {
+				metadata["reportsReviews"] = review
+				if review {
+					node.Configuration["actions"] = append(prFeedbackTriggerActions(models.ProviderGitHub), "ready_for_review")
+				}
 			}
 		}
 		if !isFactoryAgentHarness(node.ComponentName()) {
 			continue
-		}
-		if review {
-			if node.Metadata == nil {
-				node.Metadata = map[string]any{}
-			}
-			node.Metadata[models.FactoryCodeReviewRunner] = true
 		}
 		action, err := b.Deps.Registry.GetAction(node.ComponentName())
 		if err != nil {

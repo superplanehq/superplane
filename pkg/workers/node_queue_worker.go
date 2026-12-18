@@ -352,16 +352,6 @@ func (w *NodeQueueWorker) processNodeQueueItems(tx *gorm.DB, logger *log.Entry, 
 			}
 		}
 
-		if node.Metadata.Data()[models.FactoryCodeReviewRunner] == true {
-			ready, err := item.AdmitCodeReview(tx)
-			if err != nil {
-				return err
-			}
-			if !ready {
-				// Keep the item pending. Other pull requests can use available slots.
-				continue
-			}
-		}
 		if err := w.dispatchQueueItem(tx, logger, node, item, collector); err != nil {
 			return err
 		}

@@ -81,23 +81,27 @@ func reviewSourceTrigger(template string) string {
 	return ""
 }
 
-func configurationReviewReference(target *factoryConfigurationTarget, canvasID string) map[string]any {
+func configurationReviewReference(target *factoryConfigurationTarget, canvasID string, customOnly bool) map[string]any {
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
-			if automation.canvas.ID.String() == canvasID && (automation.templateID == "risk-score" || automation.templateID == "") {
+			if automation.canvas.ID.String() != canvasID {
+				continue
+			}
+			if automation.templateID == "risk-score" && !customOnly {
 				return map[string]any{"stage": stage.stage.ConfigurationID, "automation": automation.id}
 			}
-		}
-	}
-	for _, owner := range target.ownership {
-		if owner.LineID == target.line.ID && owner.CanvasID.String() == canvasID {
-			return map[string]any{"stage": owner.StageKey, "automation": owner.ManifestID}
+			if stage.stage.Key == models.CanvasColumnKeyVerify && automation.templateID == "" {
+				document, err := automationspec.Parse(automation.source)
+				if err == nil && customReviewProducer(document) {
+					return map[string]any{"stage": stage.stage.ConfigurationID, "automation": automation.id}
+				}
+			}
 		}
 	}
 	return nil
 }
 
-func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget) error {
+func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget, strict bool) error {
 	for _, stage := range target.stages {
 		for _, automation := range stage.automations {
 			if reviewSourceTrigger(automation.templateID) == "" {
@@ -110,8 +114,11 @@ func exportFactoryConfigurationDependencies(target *factoryConfigurationTarget) 
 			if trigger == nil {
 				return fmt.Errorf("Review request has no source trigger")
 			}
-			reference := configurationReviewReference(target, configString(trigger.Configuration, "app"))
+			reference := configurationReviewReference(target, configString(trigger.Configuration, "app"), automation.templateID == prFeedbackDiscussionTemplateID)
 			if reference == nil {
+				if strict {
+					return unsupportedConfigurationTarget(fmt.Sprintf("Select an eligible review source for automation %q before export.", automation.canvas.Name))
+				}
 				continue
 			}
 			section, _ := automation.settings["template"].(map[string]any)
