@@ -1699,6 +1699,14 @@ func checkoutEnvironmentVar(name, value string) map[string]any {
 
 const verifyEventHeadEnv = "SUPERPLANE_PR_EVENT_HEAD"
 
+func hasVerifyEventHead(configuration map[string]any) bool {
+	environment, _ := configuration["environment"].([]any)
+	return slices.ContainsFunc(environment, func(value any) bool {
+		entry, _ := value.(map[string]any)
+		return entry["name"] == verifyEventHeadEnv
+	})
+}
+
 // The checkout follows the PR branch. The event head lets a queued review
 // skip if checkout picked up a newer revision already owned by another run.
 func setVerifyEventHead(configuration map[string]any) {

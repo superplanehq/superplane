@@ -149,7 +149,7 @@ func publishedCustomStepDirectories(nodes []models.Node) []publishedStepDirector
 }
 
 func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTarget, desired automationspec.Definition) (bool, error) {
-	if current == nil || len(current.stepDirectories) > 0 {
+	if current == nil || len(current.stepDirectories) > 0 || factoryConfigurationNeedsVerifyDefaults(current) {
 		return true, nil
 	}
 	previous, err := automationspec.Parse(current.source)
@@ -158,6 +158,34 @@ func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTa
 	}
 	previous.Definition.Name = desired.Name
 	return !equalCanvasJSON(previous.Definition, desired), nil
+}
+
+// Older generated graphs export the same YAML but need one publication to
+// install the current GitHub Verify subscription and runner defaults.
+func factoryConfigurationNeedsVerifyDefaults(current *factoryConfigurationAutomationTarget) bool {
+	if current.placement != models.CanvasColumnKeyVerify || current.version == nil {
+		return false
+	}
+	for _, trigger := range current.version.Nodes {
+		template, _ := trigger.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if trigger.Type != models.NodeTypeTrigger || trigger.ComponentName() != "github.onPullRequest" ||
+			template["id"] != models.FactoryAppTemplateCustomAutomationID || template["startMode"] != "automatic" {
+			continue
+		}
+		if equalCanvasJSON(trigger.Configuration["actions"], prFeedbackTriggerActions(models.ProviderGitHub)) {
+			return true
+		}
+		for _, edge := range current.version.Edges {
+			if edge.SourceID != trigger.ID {
+				continue
+			}
+			runner := findIntakeNode(current.version.Nodes, edge.TargetID)
+			if runner != nil && isFactoryAgentHarness(runner.ComponentName()) && !hasVerifyEventHead(runner.Configuration) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func configurationAutomationSourceID(factoryID uuid.UUID, placement, id string) uuid.UUID {

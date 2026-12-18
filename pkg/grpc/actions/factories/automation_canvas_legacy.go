@@ -341,19 +341,13 @@ func withLegacyVerifyDefaults(existing, expected models.Node) models.Node {
 			expected.Configuration["actions"] = old
 		}
 	}
-	if isFactoryAgentHarness(expected.ComponentName()) {
-		current, _ := existing.Configuration["environment"].([]any)
-		if !slices.ContainsFunc(current, func(value any) bool {
-			entry, _ := value.(map[string]any)
-			return entry["name"] == verifyEventHeadEnv
-		}) {
-			generated, _ := expected.Configuration["environment"].([]any)
-			defaultEntry := checkoutEnvironmentVar(verifyEventHeadEnv, prFeedbackPRHeadSHAExpression())
-			for i, entry := range generated {
-				if equalCanvasJSON(entry, defaultEntry) {
-					expected.Configuration["environment"] = slices.Delete(slices.Clone(generated), i, i+1)
-					break
-				}
+	if isFactoryAgentHarness(expected.ComponentName()) && !hasVerifyEventHead(existing.Configuration) {
+		generated, _ := expected.Configuration["environment"].([]any)
+		defaultEntry := checkoutEnvironmentVar(verifyEventHeadEnv, prFeedbackPRHeadSHAExpression())
+		for i, entry := range generated {
+			if equalCanvasJSON(entry, defaultEntry) {
+				expected.Configuration["environment"] = slices.Delete(slices.Clone(generated), i, i+1)
+				break
 			}
 		}
 	}
