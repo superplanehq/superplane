@@ -40,7 +40,7 @@ func attachExistingPullRequestImportTasks(ctx context.Context, factory *models.F
 		seen[order.ID] = true
 		orders = append(orders, order)
 	}
-	summaries, err := loadAndSerializeWorkOrders(ctx, factory, orders)
+	summaries, err := loadAndSerializeWorkOrders(ctx, factory, orders, nil)
 	if err != nil {
 		return err
 	}

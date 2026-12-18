@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -425,4 +425,49 @@ describe("LinesPage backlog create", () => {
     expect(screen.queryByTestId("lines-backlog-create-ghost")).not.toBeInTheDocument();
     expect(screen.queryByText("No tasks in the backlog.")).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["done", true, false],
+    ["open", true, false],
+    ["open", false, false],
+    ["open", false, true],
+  ] as const)(
+    "paginates an empty %s lane with cursor recovery=%s and active refresh=%s",
+    async (column, canRetryFromStart, isFetching) => {
+      const retry = { ...idleBoardPage(), canRetryFromStart, hasNextPage: !canRetryFromStart, isFetching };
+      useFactoryBoardWorkOrders.mockReturnValue({
+        workOrders: [],
+        isLoading: false,
+        backlog: idleBoardPage(),
+        open: column === "open" ? retry : idleBoardPage(),
+        done: column === "done" ? retry : idleBoardPage(),
+      });
+      renderLinesBoard(undefined, vi.fn(), {
+        ...REFUND_FACTORY,
+        lines: [
+          {
+            ...REFUND_FACTORY.lines![0],
+            steps: [],
+            stages: [
+              { id: "backlog", key: "backlog", name: "Backlog", kind: "STAGE_KIND_BACKLOG" },
+              { id: "docs", key: "custom-docs", name: "Update docs", kind: "STAGE_KIND_PHASE" },
+              { id: "done", key: "done", name: "Done", kind: "STAGE_KIND_DONE" },
+            ],
+          },
+        ],
+      });
+
+      const lane = within(
+        screen.getByTestId(column === "done" ? "lines-done-column" : "lines-custom-stage-custom-docs"),
+      );
+      if (column === "done") fireEvent.scroll(lane.getByTestId("lines-done-column-scroll"));
+      expect(retry.fetchNextPage).not.toHaveBeenCalled();
+      if (isFetching) {
+        expect(lane.queryByRole("button", { name: "Load more tasks" })).not.toBeInTheDocument();
+        return;
+      }
+      await userEvent.click(lane.getByRole("button", { name: "Load more tasks" }));
+      expect(retry.fetchNextPage).toHaveBeenCalledTimes(1);
+    },
+  );
 });
