@@ -110,6 +110,10 @@ func handledRequestFields(r *http.Request, status int, duration time.Duration) l
 
 // Public links and invitations carry credentials in the path, not just the query.
 func requestLogPath(r *http.Request) string {
+	root, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if rest != "" && (strings.EqualFold(root, "invite") || strings.EqualFold(root, "invitations")) {
+		return "/" + root + "/[redacted]"
+	}
 	for _, prefix := range []string{
 		"/api/v1/invitations/", "/api/v1/invite-links/",
 		"/api/v1/public/badges/", "/api/v1/public/artifacts/",
@@ -207,7 +211,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(r)
+		scope.SetRequest(requestForSentry(r))
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -231,9 +235,9 @@ func captureHTTPError(r *http.Request, status int) {
 
 	noted, hasCause := grpc.NotedServerErrorFrom(r.Context())
 	hub.WithScope(func(scope *sentry.Scope) {
-		request := r
+		request := requestForSentry(r)
 		if noted.OmitRequestBody {
-			request = requestWithoutBody(r)
+			request = requestWithoutBody(request)
 			scope.SetRequestBody(nil)
 		}
 		scope.SetRequest(request)
@@ -249,6 +253,59 @@ func captureHTTPError(r *http.Request, status int) {
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func requestForSentry(r *http.Request) *http.Request {
+	path := r.URL.Path
+	switch {
+	case strings.HasSuffix(path, "/mcp-oauth/callback"):
+		// The callback query carries the authorization code.
+		clone := r.Clone(r.Context())
+		clone.URL.RawQuery = ""
+		clone.URL.ForceQuery = false
+		clone.RequestURI = clone.URL.RequestURI()
+		clone.Header.Del("Authorization")
+		clone.Header.Del("Cookie")
+		clone.Header.Del("Referer")
+		return clone
+	case isIntegrationEventCallback(path):
+		clone := r.Clone(r.Context())
+		query := clone.URL.Query()
+		query.Del("token")
+		clone.URL.RawQuery = query.Encode()
+		clone.RequestURI = clone.URL.RequestURI()
+		return clone
+	case isForgeCallback(path):
+		clone := r.Clone(r.Context())
+		clone.Header.Del("X-Forge-OAuth-System")
+		return clone
+	default:
+		return r
+	}
+}
+
+func isIntegrationEventCallback(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/v1/integrations/")
+	if !ok {
+		return false
+	}
+	// GCP dispatches these callbacks by path suffix under the integration route.
+	id, _, _ := strings.Cut(rest, "/")
+	return id != "" && (strings.HasSuffix(rest, "/events") ||
+		strings.HasSuffix(rest, "/cloud-build-events") ||
+		strings.HasSuffix(rest, "/artifact-push-events") ||
+		strings.HasSuffix(rest, "/artifact-analysis-events") ||
+		strings.HasSuffix(rest, "/pubsub-events"))
+}
+
+func isForgeCallback(path string) bool {
+	_, action, _ := strings.Cut(path, "/bitbucket/forge/")
+	switch action {
+	case "lifecycle", "events", "scheduled", "bootstrap", "uninstall":
+		return true
+	default:
+		return false
+	}
 }
 
 func requestWithoutBody(r *http.Request) *http.Request {

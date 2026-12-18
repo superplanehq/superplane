@@ -306,7 +306,11 @@ export function workspaceAgentFromOnboarding(
   connections?: OrganizationsIntegration[],
 ): FactoriesFactoryCustomAutomationSettings["agent"] {
   if (!onboarding) return undefined;
-  if (onboarding.codexSubscription) return { component: "runnerCodex", credentialSource: "subscription" };
+  if (onboarding.codexSubscription) {
+    // The workspace runs agents on one member subscription: Claude Code for Claude, Codex for ChatGPT.
+    const component = onboarding.subscriptionProvider === "claude" ? "runnerClaudeCode" : "runnerCodex";
+    return { component, credentialSource: "subscription" };
+  }
   const hosted = { component: "runnerSuperPlane" };
   if (!onboarding.agentIntegrationId && onboarding.agentHarness === "AGENT_HARNESS_SUPERPLANE") return hosted;
   if (!connections) return undefined;
@@ -337,8 +341,6 @@ export function customAutomationDraft(
   customProvider = false,
 ): PlanningReviewDraft {
   const settings = automation?.settings;
-  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout, maxSimultaneousRuns } =
-    settings ?? {};
   const steps = customAutomationDraftSteps(settings);
   return {
     title: automation?.automation?.name?.trim() || "Custom automation",
@@ -348,20 +350,29 @@ export function customAutomationDraft(
         title: "Automation agent",
         description: "Run the configured automation steps.",
         expanded: true,
-        component: agent?.component,
-        configuration: {
-          model: agent?.model ?? "",
-          credentials: customAutomationCredentials(agent),
-          ...(customProvider ? { llmProvider: "custom" } : {}),
-          steps,
-          machineType: fleetId || "e1-large-amd64",
-          executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
-          skipSetupCommands: skipSetupCommands === true,
-          skipRepositoryCheckout: skipRepositoryCheckout === true,
-        },
-        concurrency: { max: maxSimultaneousRuns?.toString() ?? "", key: "" },
+        component: settings?.agent?.component,
+        configuration: customAutomationDraftConfiguration(settings, steps, customProvider),
+        concurrency: { max: settings?.maxSimultaneousRuns?.toString() ?? "", key: "" },
       },
     ],
+  };
+}
+
+function customAutomationDraftConfiguration(
+  settings: FactoriesFactoryCustomAutomationSettings | undefined,
+  steps: PlanningReviewStep[],
+  customProvider: boolean,
+): PlanningReviewDraft["components"][number]["configuration"] {
+  const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
+  return {
+    model: agent?.model ?? "",
+    credentials: customAutomationCredentials(agent),
+    ...(customProvider ? { llmProvider: "custom" } : {}),
+    steps,
+    machineType: fleetId || "e1-large-amd64",
+    executionTimeoutSeconds: customAutomationTimeout(executionTimeoutSeconds),
+    skipSetupCommands: skipSetupCommands === true,
+    skipRepositoryCheckout: skipRepositoryCheckout === true,
   };
 }
 

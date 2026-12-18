@@ -29,17 +29,19 @@ func Test__CreateWorkOrder__RefinementModel(t *testing.T) {
 	f, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider: models.UsageProviderAnthropic, Enabled: true, APIKey: []byte("encrypted"),
+		Provider: models.UsageProviderOpenRouter, Enabled: true, APIKey: []byte("encrypted"), ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"},
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{}) })
+	t.Cleanup(func() {
+		db.WithContext(context.Background()).Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{})
+	})
 	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
 		{NodeID: "trigger", Type: models.NodeTypeTrigger, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "onWorkOrder"}}), Metadata: datatypes.NewJSONType(models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 3))},
-		{NodeID: "refine-task", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: "runnerClaudeCode"}}), Configuration: datatypes.NewJSONType(map[string]any{"model": "claude-sonnet-4-6", "credentials": map[string]any{"source": "hosted"}})},
+		{NodeID: "refine-task", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}}), Configuration: datatypes.NewJSONType(map[string]any{"model": "hosted::openrouter::claude-sonnet-4-6"})},
 	}, nil)
 	require.NoError(t, db.Model(canvas).Update("factory_id", f.ID).Error)
-	for _, model := range []string{"", "claude-opus-4-6", "gpt-5"} {
+	for _, model := range []string{"", "hosted::openrouter::claude-opus-4-6", "gpt-5"} {
 		t.Run(model, func(t *testing.T) {
 			resp, err := CreateWorkOrder(ctx, r.Organization.ID.String(), &pb.CreateWorkOrderRequest{FactoryId: f.ID.String(), Title: "Refine this task", Model: model})
 			if model == "gpt-5" {
@@ -64,7 +66,7 @@ func Test__CreateWorkOrder__RefinementModel(t *testing.T) {
 	}
 	node, err := models.FindCanvasNode(db, canvas.ID, "refine-task")
 	require.NoError(t, err)
-	assert.Equal(t, "claude-sonnet-4-6", node.Configuration.Data()["model"])
+	assert.Equal(t, "hosted::openrouter::claude-sonnet-4-6", node.Configuration.Data()["model"])
 }
 
 func Test__CreateWorkOrder__AssignsTheCreator(t *testing.T) {

@@ -1,6 +1,7 @@
 import type { FactoriesFactoryIntakeSettings } from "@/api-client";
 
 import type { LineIntakeSourceId } from "./lineIntakeModel";
+import { slackBindingFromResource, type SlackIntakeBinding } from "./slackIntakeScope";
 
 export type IntakeLabelFilterMode = "include" | "exclude";
 export type IntakeAssignmentFilter = "any" | "assigned" | "unassigned";
@@ -64,6 +65,7 @@ export interface IntakeSourceSettings {
   linearLabels: string[];
   /** Workspace webhook the trigger listens on. Saved as the intake resource, not in settings. */
   webhookId: string;
+  slackBinding: SlackIntakeBinding;
   /** Request body fields that fill the task. Webhook intakes only. */
   webhookTitlePath: string;
   webhookDescriptionPath: string;
@@ -99,6 +101,7 @@ export const DEFAULT_GITHUB_INTAKE_SETTINGS: IntakeSourceSettings = {
   linearIncludeIssuesWithoutProject: true,
   linearLabels: [],
   webhookId: "",
+  slackBinding: slackBindingFromResource(),
   webhookTitlePath: "title",
   webhookDescriptionPath: "description",
   webhookLinkPath: "url",
@@ -184,7 +187,8 @@ export function intakeSupportsDelete(sourceId: LineIntakeSourceId): boolean {
     sourceId === "jira-issues" ||
     sourceId === "datadog" ||
     sourceId === "linear-issues" ||
-    sourceId === "webhook"
+    sourceId === "webhook" ||
+    sourceId === "slack-mentions"
   );
 }
 
@@ -386,6 +390,7 @@ export function intakeSettingsFromApi(
     datadogService: "",
     ...linearScopeFromApi(settings),
     webhookId: "",
+    slackBinding: slackBindingFromResource(),
     webhookTitlePath: settings?.webhookTitlePath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookTitlePath,
     webhookDescriptionPath: settings?.webhookDescriptionPath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookDescriptionPath,
     webhookLinkPath: settings?.webhookLinkPath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookLinkPath,
@@ -422,6 +427,9 @@ export function intakeSettingsToApi(
   settings: IntakeSourceSettings,
   sourceId?: LineIntakeSourceId,
 ): FactoriesFactoryIntakeSettings {
+  if (sourceId === "slack-mentions") {
+    return { defaultOwnerId: settings.defaultOwnerId };
+  }
   const labels =
     sourceId === "github-issues" ? githubIntakeLabelsForApi(settings) : settings.filterByLabel ? settings.labels : [];
   return {

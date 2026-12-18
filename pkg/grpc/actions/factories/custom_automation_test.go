@@ -1048,6 +1048,26 @@ func TestCustomAutomationOmitsBaseWhenWorkspaceBranchIsEmpty(t *testing.T) {
 	assert.False(t, hasBase)
 }
 
+func TestCreateCustomAutomationRejectsOtherWorkspaceSubscription(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	subscription := true
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+
+	_, err := CreateFactoryCustomAutomation(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(),
+		Settings: &pb.FactoryCustomAutomation_Settings{
+			StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL,
+			Agent:     &pb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", CredentialSource: runner.CredentialsSourceSubscription},
+			Steps:     []*pb.FactoryCustomAutomation_Step{{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the changes."}},
+		},
+	})
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	require.ErrorContains(t, err, "matching subscription")
+}
+
 func TestCustomAutomationPreservesSubscriptionAgentOnUpdate(t *testing.T) {
 	for _, model := range []string{"", "gpt-5.4"} {
 		t.Run("model="+model, func(t *testing.T) {
@@ -1193,24 +1213,26 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 		Triggers: []core.Trigger{impl.NewDummyIntegrationTrigger(impl.DummyIntegrationTriggerOptions{Name: "github.onPullRequest"})},
 	})
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
-	anthropic := models.UsageProviderAnthropic
+	provider := models.UsageProviderOpenRouter
 	modelName := "claude-sonnet-4-6"
 	const selectedModel = "claude-opus-4-6"
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      anthropic,
+		Provider:      provider,
 		Enabled:       true,
 		APIKey:        []byte("test-hosted-key"),
+		ManagementKey: []byte("test-provisioning-key"),
 		AllowedModels: datatypes.JSONSlice[string]{modelName, selectedModel},
 	})
 	require.NoError(t, err)
 	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
-		DefaultHostedProvider: &anthropic,
+		DefaultHostedProvider: &provider,
 		DefaultHostedModel:    &modelName,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
+		db := database.DB(context.Background())
 		_, _ = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
-		_ = db.Where("provider = ?", anthropic).Delete(&models.HostedLLMProvider{}).Error
+		_ = db.Where("provider = ?", provider).Delete(&models.HostedLLMProvider{}).Error
 	})
 	ctx := onboardingContext(r)
 	deps := onboardingDeps(r)
@@ -1248,7 +1270,7 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 	node.StateReason = &reason
 	require.NoError(t, db.Save(node).Error)
 
-	settings.Agent.Model = models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, anthropic, selectedModel)
+	settings.Agent.Model = models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, provider, selectedModel)
 	_, err = UpdateFactoryCustomAutomation(ctx, deps, organizationID, &pb.UpdateFactoryCustomAutomationRequest{
 		FactoryId:    factory.ID.String(),
 		AutomationId: automationID,

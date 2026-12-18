@@ -67,6 +67,7 @@ func (*Slack) RunnerActions() []core.CallableIntegrationAction {
 	conversation := core.ObjectCallSchema("SlackConversation", map[string]any{"id": stringSchema, "name": stringSchema, "is_member": boolSchema}, "id")
 	user := core.ObjectCallSchema("SlackUser", map[string]any{"id": stringSchema, "name": stringSchema, "real_name": stringSchema}, "id")
 	file := core.ObjectCallSchema("SlackFile", map[string]any{"id": stringSchema, "name": stringSchema, "title": stringSchema, "mimetype": stringSchema, "size": numberSchema, "permalink": stringSchema}, "id")
+	permalink := core.ObjectCallSchema("SlackMessagePermalink", map[string]any{"channel": stringSchema, "permalink": stringSchema}, "channel", "permalink")
 	messageFields := []configuration.Field{channel, ts}
 	actions := []core.CallableIntegrationAction{
 		runnerAction{"updateMessage", "Update only the supplied message fields; pass an empty blocks list to clear blocks.", append([]configuration.Field{channel, ts, textField("text", "Message text", false), {Name: "linkNames", Label: "Link names", Type: configuration.FieldTypeBool}}, sectionBlocksField()), core.ActionCallDefinition{OutputSchema: updatedSchema, PartialUpdate: true}, updateMessage},
@@ -76,6 +77,7 @@ func (*Slack) RunnerActions() []core.CallableIntegrationAction {
 		readAction("getConversation", "Get a Slack conversation by ID.", "conversations.info", []configuration.Field{channel}, "channel", conversation, false),
 		readAction("getConversationHistory", "Read a page of messages in a conversation visible to the Slack app.", "conversations.history", append([]configuration.Field{channel}, messagePage...), "messages", pagedSchema("SlackMessagePage", "messages", messageSchema), true),
 		readAction("getThreadReplies", "Read a page of thread replies where Slack permits bot-token access.", "conversations.replies", append([]configuration.Field{channel, ts}, messagePage...), "messages", pagedSchema("SlackMessagePage", "messages", messageSchema), true),
+		runnerAction{"getMessagePermalink", "Get the permalink for a Slack message.", messageFields, core.ActionCallDefinition{OutputSchema: permalink, ReadOnly: true}, getMessagePermalink},
 		readAction("getUser", "Look up a Slack user by ID.", "users.info", []configuration.Field{textField("user", "User ID", true)}, "user", user, false),
 		readAction("lookupUserByEmail", "Look up a Slack user by email address.", "users.lookupByEmail", []configuration.Field{textField("email", "Email address", true)}, "user", user, false),
 		runnerAction{"addReaction", "Add an emoji reaction to a message.", append([]configuration.Field{channel, ts}, reaction), core.ActionCallDefinition{OutputSchema: messageRefSchema}, writeAction("reactions.add", "timestamp")},
@@ -136,6 +138,37 @@ func checkedMessage(message *ChatPostMessageResponse) (*ChatPostMessageResponse,
 		return nil, fmt.Errorf("Slack returned no message reference")
 	}
 	return message, nil
+}
+
+func getMessagePermalink(ctx core.ActionCallContext) (any, error) {
+	client, err := newCallClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	input := ctx.Configuration.(map[string]any)
+	result, err := client.messagePermalink(input["channel"].(string), input["ts"].(string))
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+type messagePermalink struct {
+	Channel   string `json:"channel"`
+	Permalink string `json:"permalink"`
+}
+
+func (c *Client) messagePermalink(channel, ts string) (*messagePermalink, error) {
+	query := url.Values{"channel": {channel}, "message_ts": {ts}}
+	var result messagePermalink
+	if err := c.api(http.MethodGet, "chat.getPermalink", query, nil, &result); err != nil {
+		return nil, err
+	}
+	permalink, err := url.Parse(result.Permalink)
+	if err != nil || permalink.Scheme != "https" || permalink.Host == "" || result.Channel != channel {
+		return nil, fmt.Errorf("Slack returned no valid message permalink")
+	}
+	return &result, nil
 }
 
 func readAction(method, description, endpoint string, fields []configuration.Field, field string, schema map[string]any, paged bool) runnerAction {

@@ -472,6 +472,17 @@ func customAutomationSettingsForSave(
 	}
 
 	agent := settings.Agent
+	if err := agent.checkSubscriptionFeature(tx, factory); err != nil {
+		return nil, err
+	}
+	provider := factory.SubscriptionProvider()
+	if provider == "" {
+		// The legacy form supports saving a Codex agent before switching the workspace to subscriptions.
+		provider = models.SubscriptionProviderCodex
+	}
+	if agent.usesOtherSubscriptionProvider(provider) {
+		return nil, invalidArgument("Configure the matching subscription in workspace settings.")
+	}
 	requested, err := models.PortableAutomationModelID(input.GetAgent().GetModel(), automationAgentProvider(agent))
 	if err != nil {
 		return nil, invalidArgument("Select an available model for this agent.")
@@ -522,13 +533,6 @@ func parseCustomAutomationSettings(
 		return nil, err
 	}
 
-	agent, err := customAutomationAgent(tx, factory, input.GetAgent())
-	if err != nil {
-		return nil, err
-	}
-	if agent == nil || !isFactoryAgentHarness(agent.component()) {
-		return nil, invalidArgument("agent component is not supported")
-	}
 	steps := make([]runner.AgentStep, 0, len(input.GetSteps()))
 	for _, step := range input.GetSteps() {
 		parsed := runner.AgentStep{
@@ -555,6 +559,13 @@ func parseCustomAutomationSettings(
 	}
 	if err := runner.ValidateAgentSteps(steps); err != nil {
 		return nil, invalidArgument(err.Error())
+	}
+	agent, err := customAutomationAgent(tx, factory, input.GetAgent(), steps)
+	if err != nil {
+		return nil, err
+	}
+	if agent == nil || !isFactoryAgentHarness(agent.component()) {
+		return nil, invalidArgument("agent component is not supported")
 	}
 	if input.MaxSimultaneousRuns != nil && input.GetMaxSimultaneousRuns() < 1 {
 		return nil, invalidArgument("Maximum simultaneous runs must be at least 1.")
@@ -771,8 +782,11 @@ func parseCustomAutomationSchedule(
 	}, nil
 }
 
-func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.FactoryAppTemplateAgent) (*intakeAgent, error) {
+func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.FactoryAppTemplateAgent, steps []runner.AgentStep) (*intakeAgent, error) {
 	if input == nil || strings.TrimSpace(input.GetComponent()) == "" {
+		if !runner.HasPromptSteps(steps) {
+			return &intakeAgent{Component: models.SuperPlaneRunnerComponent}, nil
+		}
 		return resolveIntakeAgent(tx, factory), nil
 	}
 	agent := &intakeAgent{
@@ -784,8 +798,10 @@ func customAutomationAgent(tx *gorm.DB, factory *models.Factory, input *pb.Facto
 	switch source {
 	case "", runner.CredentialsSourceSecret, runner.CredentialsSourceIntegration, runner.CredentialsSourceHosted:
 	case runner.CredentialsSourceSubscription:
-		if agent.Component != "runnerCodex" {
-			return nil, invalidArgument("ChatGPT subscription uses Codex")
+		// The task owner's ChatGPT subscription runs Codex. The task owner's
+		// Claude subscription runs Claude Code.
+		if agent.Component != "runnerCodex" && agent.Component != "runnerClaudeCode" {
+			return nil, invalidArgument("A subscription uses Codex (ChatGPT) or Claude Code (Claude)")
 		}
 	default:
 		return nil, invalidArgument("agent credential source is not supported")

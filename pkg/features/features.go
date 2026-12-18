@@ -25,6 +25,9 @@ const FeatureFactories = "factories"
 // new Cursor runs. Status, cleanup, and switch-away remain available when off.
 const FeatureCursor = "cursor"
 
+// FeatureClaudeCodeBYOS allows members to use a personal Claude subscription for workspace tasks.
+const FeatureClaudeCodeBYOS = "claude_code_byos"
+
 // FeatureNewIntegrationSetupFlow enables the SetupProvider wizard for
 // integrations that register one (for example GitHub). When disabled, create
 // still uses the legacy IntegrationCreateDialog path.
@@ -62,6 +65,8 @@ const FeatureWorkspaceSkills = "workspace_skills"
 // Mergeable chip on task cards. Keep the existing ID and organization access.
 const FeatureFactoryPullRequestMerge = "factory_pull_request_merge"
 
+const FeatureFactoryEditor = "factory_editor"
+
 // FeatureSuperPlaneMCPServer is released. Every organization can authorize
 // Cursor and other MCP clients against one workspace. The factories flag
 // still applies.
@@ -76,8 +81,6 @@ const FeatureGitHubEnterpriseServer = "github_enterprise_server"
 // An organization must enable it.
 const FeatureFactoryStepActions = "factory_step_actions"
 
-const FeatureOrganizationRunners = "organization_runners"
-
 // FeatureFactoryStageRuns is the released stage board with run history,
 // notifications, and inline task runs. The ID preserves stored settings.
 const FeatureFactoryStageRuns = "factory_stage_runs"
@@ -88,9 +91,9 @@ func released() *bool {
 }
 
 var registry = []Feature{
+	{ID: FeatureClaudeCodeBYOS, Label: "Claude Code subscriptions", Description: "Allow members to run workspace tasks with their own Claude subscription"},
 	{ID: FeatureCursor, Label: "Cursor", Description: "Connect personal Cursor accounts and admit Cursor workspace switches and runs"},
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
-	{ID: FeatureOrganizationRunners, Label: "Organization runners", Description: "Manage self-hosted fleets and runners for an organization"},
 	{ID: FeatureFactories, Label: "Factories", Description: "Software factories for work orders and production workflows"},
 	{ID: FeatureNewIntegrationSetupFlow, Label: "New Integration Setup Flow", Description: "Use the multi-step SetupProvider wizard when connecting integrations such as GitHub"},
 	{ID: FeatureFactoryScheduledIntake, Label: "Scheduled Intake", Description: "Propose backlog tasks on a schedule"},
@@ -101,6 +104,7 @@ var registry = []Feature{
 	{ID: FeatureOrganizationBYOKCustomProvider, Label: "Organization BYOK Custom Provider", Description: "Add a custom model provider with a URL, token, and API type"},
 	{ID: FeatureFactoryAsCode, Label: "Factory as code", Description: "Export, plan, and apply stage and automation configuration from YAML", Released: released()},
 	{ID: FeatureWorkspaceSkills, Label: "Workspace Skills", Description: "Add skills for workspace agents"},
+	{ID: FeatureFactoryEditor, Label: "Factory Editor", Description: "Edit factory stages and automation placement in a visual editor"},
 	{ID: FeatureFactoryPullRequestMerge, Label: "Pull Request Status", Description: "Show pull request status and the Mergeable badge on task cards"},
 	{ID: FeatureSuperPlaneMCPServer, Label: "MCP Server", Description: "Allow Cursor and other MCP clients to connect to workspaces in this organization", Released: released()},
 	{ID: FeatureFactoryStepActions, Label: "Step actions", Description: "Show agent action reasons on the step card"},

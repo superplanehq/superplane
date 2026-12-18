@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -18,6 +19,7 @@ type intakeGraph struct {
 	AnalysisNodeID                      string
 	FilterNodeID                        string
 	EnrichIssueNodeID                   string
+	PrepareSlackMentionNodeID           string
 	SentryRecommendedEventRequestNodeID string
 	SentryIssueRequestNodeID            string
 	SentryEventRequestNodeID            string
@@ -52,6 +54,9 @@ func (g intakeGraph) TriggerResourceID(spec models.LiveCanvasSpec) string {
 	trigger := findIntakeNode(spec.Nodes, g.TriggerNodeID)
 	if trigger == nil {
 		return ""
+	}
+	if trigger.ComponentName() == "slack.onAppMention" {
+		return slackIntakeScopeResource(trigger.Configuration)
 	}
 
 	if repository, ok := trigger.Configuration["repository"].(string); ok {
@@ -107,6 +112,15 @@ func intakeHealth(
 		}
 	}
 
+	if intake.Source == models.FactoryIntakeSourceSlackMentions {
+		prepare := findIntakeNode(spec.Nodes, graph.PrepareSlackMentionNodeID)
+		scope := graph.TriggerResourceID(spec)
+		if prepare == nil || prepare.IntegrationID == nil || *prepare.IntegrationID != integrationID ||
+			scope == "" || slackIntakeScopeResource(prepare.Configuration) != scope ||
+			!hasCanvasPath(spec.Edges, graph.TriggerNodeID, prepare.ID) || !hasCanvasPath(spec.Edges, prepare.ID, graph.CreateNodeID) {
+			return pb.FactoryIntake_HEALTH_GRAPH_BROKEN
+		}
+	}
 	if intake.Source == models.FactoryIntakeSourceJiraIssues {
 		if health := jiraIntakeWebhookHealth(tx, intake.CanvasID, graph.TriggerNodeID); health != pb.FactoryIntake_HEALTH_OK {
 			return health
@@ -144,7 +158,7 @@ func intakeSourceAllowsRebind(source string) bool {
 	return source == models.FactoryIntakeSourceJiraIssues ||
 		source == models.FactoryIntakeSourceSentryExceptions ||
 		source == models.FactoryIntakeSourceDatadog ||
-		source == models.FactoryIntakeSourceLinearIssues
+		source == models.FactoryIntakeSourceLinearIssues || source == models.FactoryIntakeSourceSlackMentions
 }
 
 // jiraIntakeWebhookHealth reports whether the intake trigger can receive Jira
@@ -225,6 +239,11 @@ func resolveIntakeGraph(source string, spec models.LiveCanvasSpec) intakeGraph {
 		})
 		graph.SentryEventRequestNodeID = resolveIntakeNode(nodes, intakeSentryEventRequestNodeID, func(node *models.Node) bool {
 			return node.ComponentName() == intakeHTTPRequestComponent && node.Name == "Get Sentry Event"
+		})
+	}
+	if source == models.FactoryIntakeSourceSlackMentions {
+		graph.PrepareSlackMentionNodeID = resolveIntakeNode(nodes, intakePrepareSlackMentionNodeID, func(node *models.Node) bool {
+			return node.ComponentName() == slack.PrepareMentionActionName
 		})
 	}
 	graph.AuthorPermissionNodeID = resolveIntakeNode(nodes, intakeAuthorPermissionNodeID, isIntakeAuthorPermissionNode)

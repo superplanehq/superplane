@@ -87,6 +87,9 @@ func CreateAPIKey(ctx context.Context, req *pb.CreateAPIKeyRequest, authService 
 
 	var apiKey *models.User
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if _, err := models.LockOrganization(tx, orgUUID); err != nil {
+			return err
+		}
 		var txErr error
 		apiKey, txErr = models.CreateAPIKey(tx, orgUUID, name, description, createdByUUID, expiresAt, canvasIDs)
 		if txErr != nil {

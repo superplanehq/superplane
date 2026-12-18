@@ -13,6 +13,7 @@ import (
 	"github.com/google/go-github/v84/github"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/models"
 	"golang.org/x/oauth2"
 )
 
@@ -832,7 +833,7 @@ func NewClient(ctx core.IntegrationContext, httpCtx core.HTTPContext) (*Client, 
 	pem := ""
 	var repositoryIDs []int64
 	if metadata.HostedApp {
-		hosted, err := ResolveHostedAppBinding(ctx)
+		hosted, err := resolveHostedAppBinding(SetupDB(httpCtx), ctx, models.ListVCSProviderBindingRepositories)
 		if err != nil {
 			return nil, err
 		}
@@ -1027,3 +1028,6 @@ func FindSecret(ctx core.IntegrationContext, secretName string) (string, error) 
 
 	return "", fmt.Errorf("secret %s not found", secretName)
 }
+
+// GitHubClient shares the integration's authenticated transport with the workspace configuration loader.
+func (c *Client) GitHubClient() *github.Client { return c.underlying }

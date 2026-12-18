@@ -20,9 +20,10 @@ func TestSSHCommand_ValidateConfiguration_LegacyConfigWithoutCommandSource(t *te
 	fields := c.Configuration()
 
 	legacyConfig := map[string]any{
-		"host":     "example.com",
-		"port":     22,
-		"username": "root",
+		"host":               "example.com",
+		"hostKeyFingerprint": fixtureFingerprint,
+		"port":               22,
+		"username":           "root",
 		"authentication": map[string]any{
 			"authMethod": AuthMethodPassword,
 			"password":   map[string]any{"secret": "my-secret", "key": "password"},
@@ -117,11 +118,12 @@ func TestSSHCommand_Setup_ValidatesRequiredFields(t *testing.T) {
 	t.Run("ssh_key auth without secret ref", func(t *testing.T) {
 		err := c.Setup(core.SetupContext{
 			Configuration: map[string]any{
-				"host":           "example.com",
-				"username":       "root",
-				"authentication": authConfig(AuthMethodSSHKey, nil, nil),
-				"commands":       "ls",
-				"timeout":        60,
+				"host":               "example.com",
+				"hostKeyFingerprint": fixtureFingerprint,
+				"username":           "root",
+				"authentication":     authConfig(AuthMethodSSHKey, nil, nil),
+				"commands":           "ls",
+				"timeout":            60,
 			},
 		})
 		require.Error(t, err)
@@ -131,11 +133,12 @@ func TestSSHCommand_Setup_ValidatesRequiredFields(t *testing.T) {
 	t.Run("password auth without secret ref", func(t *testing.T) {
 		err := c.Setup(core.SetupContext{
 			Configuration: map[string]any{
-				"host":           "example.com",
-				"username":       "root",
-				"authentication": authConfig(AuthMethodPassword, nil, nil),
-				"commands":       "ls",
-				"timeout":        60,
+				"host":               "example.com",
+				"hostKeyFingerprint": fixtureFingerprint,
+				"username":           "root",
+				"authentication":     authConfig(AuthMethodPassword, nil, nil),
+				"commands":           "ls",
+				"timeout":            60,
 			},
 		})
 		require.Error(t, err)
@@ -145,11 +148,12 @@ func TestSSHCommand_Setup_ValidatesRequiredFields(t *testing.T) {
 	t.Run("valid ssh_key config", func(t *testing.T) {
 		err := c.Setup(core.SetupContext{
 			Configuration: map[string]any{
-				"host":           "example.com",
-				"username":       "root",
-				"authentication": authWithKey,
-				"commands":       "ls -la",
-				"timeout":        60,
+				"host":               "example.com",
+				"hostKeyFingerprint": fixtureFingerprint,
+				"username":           "root",
+				"authentication":     authWithKey,
+				"commands":           "ls -la",
+				"timeout":            60,
 			},
 		})
 		require.NoError(t, err)
@@ -158,11 +162,12 @@ func TestSSHCommand_Setup_ValidatesRequiredFields(t *testing.T) {
 	t.Run("valid password config", func(t *testing.T) {
 		err := c.Setup(core.SetupContext{
 			Configuration: map[string]any{
-				"host":           "example.com",
-				"username":       "root",
-				"authentication": authWithPass,
-				"commands":       "whoami",
-				"timeout":        60,
+				"host":               "example.com",
+				"hostKeyFingerprint": fixtureFingerprint,
+				"username":           "root",
+				"authentication":     authWithPass,
+				"commands":           "whoami",
+				"timeout":            60,
 			},
 		})
 		require.NoError(t, err)
@@ -171,11 +176,12 @@ func TestSSHCommand_Setup_ValidatesRequiredFields(t *testing.T) {
 	t.Run("execution retry invalid retries", func(t *testing.T) {
 		err := c.Setup(core.SetupContext{
 			Configuration: map[string]any{
-				"host":           "example.com",
-				"username":       "root",
-				"authentication": authWithKey,
-				"commands":       "ls",
-				"timeout":        60,
+				"host":               "example.com",
+				"hostKeyFingerprint": fixtureFingerprint,
+				"username":           "root",
+				"authentication":     authWithKey,
+				"commands":           "ls",
+				"timeout":            60,
 				"executionRetry": map[string]any{
 					"enabled":         true,
 					"retries":         -1,
@@ -190,11 +196,12 @@ func TestSSHCommand_Setup_ValidatesRequiredFields(t *testing.T) {
 	t.Run("execution retry invalid interval", func(t *testing.T) {
 		err := c.Setup(core.SetupContext{
 			Configuration: map[string]any{
-				"host":           "example.com",
-				"username":       "root",
-				"authentication": authWithKey,
-				"commands":       "ls",
-				"timeout":        60,
+				"host":               "example.com",
+				"hostKeyFingerprint": fixtureFingerprint,
+				"username":           "root",
+				"authentication":     authWithKey,
+				"commands":           "ls",
+				"timeout":            60,
 				"executionRetry": map[string]any{
 					"enabled":         true,
 					"retries":         3,
@@ -209,11 +216,12 @@ func TestSSHCommand_Setup_ValidatesRequiredFields(t *testing.T) {
 	t.Run("invalid environment variable name", func(t *testing.T) {
 		err := c.Setup(core.SetupContext{
 			Configuration: map[string]any{
-				"host":           "example.com",
-				"username":       "root",
-				"authentication": authWithPass,
-				"commands":       "whoami",
-				"timeout":        60,
+				"host":               "example.com",
+				"hostKeyFingerprint": fixtureFingerprint,
+				"username":           "root",
+				"authentication":     authWithPass,
+				"commands":           "whoami",
+				"timeout":            60,
 				"environment": []map[string]any{
 					{
 						"name":  "BAD-NAME",
@@ -270,12 +278,13 @@ func TestSSHCommand_Execute_StoresInlineCommandsInMetadata(t *testing.T) {
 	metadata := &testMetadataContext{}
 	err := c.Execute(core.ExecutionContext{
 		Configuration: map[string]any{
-			"host":          "example.com",
-			"port":          22,
-			"username":      "root",
-			"timeout":       60,
-			"commandSource": CommandSourceInline,
-			"commands":      "echo hi",
+			"host":               "example.com",
+			"hostKeyFingerprint": fixtureFingerprint,
+			"port":               22,
+			"username":           "root",
+			"timeout":            60,
+			"commandSource":      CommandSourceInline,
+			"commands":           "echo hi",
 			"authentication": map[string]any{
 				"authMethod": "invalid",
 			},
@@ -297,11 +306,12 @@ func TestSSHCommand_Execute_DoesNotPanicWithoutConnectionRetry(t *testing.T) {
 
 	err := c.Execute(core.ExecutionContext{
 		Configuration: map[string]any{
-			"host":     "example.com",
-			"port":     22,
-			"username": "root",
-			"commands": "ls -la",
-			"timeout":  60,
+			"host":               "example.com",
+			"hostKeyFingerprint": fixtureFingerprint,
+			"port":               22,
+			"username":           "root",
+			"commands":           "ls -la",
+			"timeout":            60,
 			"authentication": map[string]any{
 				"authMethod": "invalid",
 			},

@@ -516,7 +516,6 @@ test("each global tool command calls that tool", async () => {
   const taskEnv = {
     ...env,
     SUPERPLANE_TASK_DIR: taskDir,
-    SUPERPLANE_ANALYSIS_SPEC_FILE: path.join(taskDir, "written-spec.md"),
   };
   const calls = [];
   const fetchImpl = async (url, options) => {
@@ -574,6 +573,12 @@ test("each global tool command calls that tool", async () => {
       method: "POST",
       url: "https://app.example/api/v1/runner/task/close",
       body: { result: "rejected" },
+    },
+    {
+      argv: ["task", "close", "--task", "SP-7", "--result", "archived"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/task/close",
+      body: { task: "SP-7", result: "archived" },
     },
     {
       argv: ["task", "plan", "--file", specFile, "--scores", scoresFile],

@@ -13,6 +13,8 @@ import {
   DEFAULT_SENTRY_INTAKE_SETTINGS,
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
+import type { LineIntakeSourceId } from "./lineIntakeModel";
+import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 
 const ownerMode = vi.hoisted(() => ({ subscription: false, rotation: false }));
 vi.mock("../layout/factoriesLayoutContext", () => ({
@@ -47,7 +49,7 @@ function popup(
   labelOptions: string[],
   onSave: (next: IntakeSourceSettings) => void,
   organizationId?: string,
-  sourceId: "github-issues" | "dependabot-alerts" | "sentry-exceptions" = "github-issues",
+  sourceId: LineIntakeSourceId = "github-issues",
 ) {
   return (
     <QueryClientProvider client={queryClient}>
@@ -159,5 +161,35 @@ describe("IntakeSourceSettingsPopup draft", () => {
     await waitFor(() =>
       expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ labels: ["bug"], filterByLabel: true })),
     );
+  });
+
+  it("saves a Linear intake after a label is selected", async () => {
+    const settings = { ...DEFAULT_GITHUB_INTAKE_SETTINGS, linearTeamId: "team-1" };
+    const onSave = vi.fn();
+    const user = userEvent.setup();
+    render(popup(settings, [], onSave, undefined, "linear-issues"));
+
+    await user.click(screen.getByRole("radio", { name: "Only issues with selected labels" }));
+    await user.type(screen.getByRole("combobox", { name: LINEAR_INTAKE_SETUP_COPY.labelSearch }), "needs-triage");
+    await user.click(screen.getByRole("option", { name: "needs-triage" }));
+    await user.click(screen.getByTestId("intake-source-settings-save"));
+
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ linearLabels: ["needs-triage"] }));
+  });
+
+  it("saves a GitHub intake even when the draft retains incomplete Linear filters", async () => {
+    const settings = { ...DEFAULT_GITHUB_INTAKE_SETTINGS, linearTeamId: "team-1" };
+    const onSave = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(popup(settings, [], onSave, undefined, "linear-issues"));
+
+    await user.click(screen.getByRole("radio", { name: "Only issues in selected projects" }));
+    await user.click(screen.getByRole("radio", { name: "Only issues with selected labels" }));
+    expect(screen.getByTestId("intake-source-settings-save")).toBeDisabled();
+
+    rerender(popup(settings, [], onSave));
+    await user.click(screen.getByTestId("intake-source-settings-save"));
+
+    expect(onSave).toHaveBeenCalledTimes(1);
   });
 });

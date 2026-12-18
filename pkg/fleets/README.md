@@ -36,6 +36,17 @@ only within the selected scope. Automatic synchronization failures are logged
 and do not prevent Fleet Manager from starting. An explicit `sync-fleets`
 command still returns a failure status when synchronization fails.
 
+### Cursor subscription tasks
+
+Use an ephemeral installation runner with the approved runner version and
+`@cursor/sdk` 1.5.3. Run `check-cursor-sdk` in the image before you add
+`cursor_subscription_proxy_v1` to the fleet. The runner must also advertise
+task receipt and token rotation. Keep other fleets disabled for Cursor.
+
+The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
+It uses the existing encryption and JWT secrets. Do not put a member key on
+a runner. Allow streaming responses on `/runner/v1/cursor-subscription`.
+
 ## Download Fleet Manager
 
 Select a `fleet-manager/vX.Y.Z` release and download the archive for your
@@ -52,6 +63,29 @@ Use `checksums.txt` from the same release to verify the archive. Extract it to
 get the `fleet-manager` executable. If you use the Docker provider directly on
 macOS, Fleet Manager needs a working local Docker CLI and daemon.
 
+## Install the Linux systemd service
+
+Extract the Linux archive for the manager host. From that directory, install
+the bundled binary and start Fleet Manager with your prepared configuration.
+The unit requires systemd 247 or later.
+
+```bash
+sudo ./install.sh --config /path/to/fleet-manager.yaml
+sudo systemctl status fleet-manager --no-pager
+```
+
+On first install, enter the API token at the hidden prompt. For an unattended
+install, add `--token-file /path/to/token`. The file must contain one token
+on one line. Add `--docker` for access to the local Docker socket.
+Before you use `--docker`, install the Docker CLI, start the Docker daemon,
+and make sure the `docker` group can access the socket.
+
+To upgrade, extract the new Linux archive and run `sudo ./install.sh` from
+that directory. The installer keeps the configuration in
+`/etc/superplane/fleet-manager.yaml` and the credentials in
+`/etc/superplane/fleet-manager.env`. Supply `--config` or `--token-file`
+to replace the corresponding input. The installer restarts the service.
+
 ## Configure Fleet Manager
 
 Set `FLEET_MANAGER_CONFIG` to the JSON or YAML configuration body, or set
@@ -66,8 +100,8 @@ it is set. Single-host installations write the same generated token to
 both variables so current Fleet Manager releases can read it. The token
 generated for single-host installations has access only to installation fleets.
 For organization fleets, set `FLEET_MANAGER_API_TOKEN` to a personal API token
-for an organization administrator. Enable the organization's `organization_runners`
-feature before Fleet Manager creates fleets or runners. The legacy YAML field
+for an organization administrator. When billing is enabled, give the organization access to
+Self-hosted runners through its plan or an organization grant. The legacy YAML field
 `installationAdminToken` remains accepted, but environment injection avoids
 storing the token in the configuration file.
 
@@ -235,16 +269,16 @@ Docker fleets can also configure the container process:
 | `docker.entrypoint` | Override the entrypoint with an executable and its arguments. An empty list keeps the image entrypoint. |
 
 Fleet Manager passes each entrypoint item as a separate argument. It appends
-the runner's `--url` and `--registration-token` arguments after the configured
-entrypoint arguments. It does not interpret shell expressions or remove
-empty arguments.
+the runner's `--url` and `--registration-token-file` arguments after the configured
+entrypoint arguments. It does not interpret shell expressions or remove empty arguments.
+Use a runner image that supports `--registration-token-file` before you update Fleet Manager.
 
 For example, keep Docker's init process as root and run the released runner
 as `node` through `setpriv`:
 
 ```yaml
 docker:
-  image: ghcr.io/superplanehq/runner:v0.2.1
+  image: ghcr.io/superplanehq/runner:<runner-release>
   architecture: amd64
   network: superplane_default
   runnerApiUrl: http://app:8000
@@ -270,6 +304,10 @@ Use the Daytona image ID and region that match the imported image.
 The image entrypoint must start the runner, and the binary version must match
 the fleet's `runnerVersion`. The released SuperPlane runner image includes
 the entrypoint and tools for host-mode tasks.
+
+Cloud bootstrap data and Daytona sandbox configuration can retain consumed
+registration grants until resource deletion. The runner removes the local
+grant file or clears the legacy environment variable before it accepts tasks.
 
 ```yaml
 fleets:

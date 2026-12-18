@@ -16,6 +16,7 @@ import { useState } from "react";
 
 import {
   INTAKE_SETTINGS_COPY,
+  intakeSourceSupportsDefaultOwner,
   linearIntakeScopeMissing,
   normalizeIntakeSourceSettings,
   type IntakeSourceSettings,
@@ -23,6 +24,7 @@ import {
 import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 import { SENTRY_INTAKE_SETUP_COPY } from "./sentryIntakeSetupCopy";
 import type { LineIntakeSourceId } from "./lineIntakeModel";
+import { slackBindingMissing } from "./slackIntakeScope";
 
 type IntakeSourceSettingsFooterProps = {
   sourceId: LineIntakeSourceId;
@@ -71,7 +73,8 @@ export function IntakeSourceSettingsFooter({
   const deleteControls = Boolean(onDelete);
   const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
   const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
-  const scopeMissing = linearScopeMissing || sentryProjectsMissing;
+  const slackScopeMissing = sourceId === "slack-mentions" && slackBindingMissing(draft.slackBinding);
+  const scopeMissing = linearScopeMissing || sentryProjectsMissing || slackScopeMissing;
   const footerError = intakeFooterError(saveError, deleteError, deleteOpen, linearScopeMissing, sentryProjectsMissing);
 
   return (
@@ -166,7 +169,10 @@ function IntakeSaveButtons({
   const layout = useOptionalFactoriesLayout();
   const onboarding = layout?.factory?.onboarding;
   const ownerMissing =
-    onboarding?.codexSubscription === true && !usesSubscriptionRoundRobin(onboarding) && !draft.defaultOwnerId;
+    onboarding?.codexSubscription &&
+    !usesSubscriptionRoundRobin(onboarding) &&
+    intakeSourceSupportsDefaultOwner(sourceId) &&
+    !draft.defaultOwnerId;
   const labelsMissing = sourceId === "github-issues" && draft.filterByLabel && draft.labels.length === 0;
   const saveDisabled = [
     savePending,

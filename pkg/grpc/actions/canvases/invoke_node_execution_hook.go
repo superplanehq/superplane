@@ -74,11 +74,13 @@ func InvokeNodeExecutionHook(
 	}
 
 	logger := logging.ForExecution(execution)
+	network := registry.HTTPContext()
 	actionCtx := core.ActionHookContext{
 		Name:           hookName,
 		Parameters:     parameters,
 		Configuration:  node.Configuration.Data(),
-		HTTP:           registry.HTTPContext(),
+		HTTP:           network,
+		DialTCP:        network.DialTCP,
 		Metadata:       contexts.NewExecutionMetadataContext(db, execution),
 		ExecutionState: contexts.NewExecutionStateContext(db, execution, onNewEvents),
 		Auth:           contexts.NewAuthReader(db, canvas.OrganizationID, authService, user),

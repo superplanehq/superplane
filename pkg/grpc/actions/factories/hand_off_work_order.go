@@ -224,7 +224,7 @@ func HandOffWorkOrder(
 		if err := order.SetMCPClient(tx, req.MCPClientID, clientName); err != nil {
 			return err
 		}
-		if err := order.StorePlanningSpec(tx, plan); err != nil {
+		if err := order.StorePlanningSpec(tx, plan, actor); err != nil {
 			return err
 		}
 		result, bindErr := storedfiles.BindDescriptionFiles(

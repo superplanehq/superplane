@@ -166,7 +166,7 @@ func (s *Server) handlePublicFileDownload(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Failed to download file", http.StatusInternalServerError)
 		return
 	}
-	if file.State != models.FileStateReady {
+	if file.State != models.FileStateReady || (file.Purpose == models.FilePurposeArtifact && file.CreatedByID == nil) {
 		http.Error(w, "File not found", http.StatusNotFound)
 		return
 	}

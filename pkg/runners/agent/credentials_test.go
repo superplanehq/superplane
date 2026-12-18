@@ -7,10 +7,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/pkg/runners/protocol"
@@ -56,6 +58,67 @@ func TestRunnerRotatesCredentialsAndStopsAtExpiry(t *testing.T) {
 	require.Error(t, execution.Err())
 	cleanup()
 	require.NoDirExists(t, directory)
+}
+
+func TestClaudeProxyRenewsItsPrivateGrantWithoutExportingItToTheTask(t *testing.T) {
+	var issued atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runner/v1/tasks/task/access-token":
+			assert.Equal(t, "Bearer runner-process-credential", r.Header.Get("Authorization"))
+			grant := "claude-renewed-grant"
+			if issued.Add(1) == 1 {
+				grant = "claude-initial-grant"
+			}
+			_ = json.NewEncoder(w).Encode(api.RunnerAccessToken{Token: "shared-tool-token", ClaudeSubscriptionToken: grant, ExpiresAt: time.Now().Add(time.Second)})
+		case api.ClaudeSubscriptionPath + "/usage":
+			if r.Header.Get("Authorization") == "Bearer claude-renewed-grant" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			assert.Equal(t, "Bearer claude-initial-grant", r.Header.Get("Authorization"))
+			w.WriteHeader(http.StatusConflict)
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer backend.Close()
+	agent := &Agent{HTTP: backend.Client(), Config: Config{BaseURL: backend.URL, Registration: protocol.Registration{AccessToken: "runner-process-credential"}}}
+	task := &api.TaskPayload{ID: "task", ExecutionMode: "host", ClaudeSubscription: true, Authorization: json.RawMessage(`{}`)}
+	_, cleanup, _, err := agent.taskCredentials(t.Context(), task)
+	require.NoError(t, err)
+	defer cleanup()
+	var proxyURL string
+	for _, variable := range task.Environment {
+		assert.NotContains(t, variable.Value, "claude-initial-grant")
+		assert.NotContains(t, variable.Value, "claude-renewed-grant")
+		if variable.Name == api.ClaudeSubscriptionProxyEnvironment {
+			proxyURL = variable.Value
+		}
+	}
+	assert.Equal(t, "shared-tool-token", string(mustReadAccessToken(t, task.CredentialDirectory)))
+	require.NotEmpty(t, proxyURL)
+	client := &http.Client{Timeout: time.Second}
+	denied, err := client.Post(proxyURL+"/credentials", "application/json", strings.NewReader("{}"))
+	require.NoError(t, err)
+	denied.Body.Close()
+	require.Equal(t, http.StatusNotFound, denied.StatusCode)
+	require.Eventually(t, func() bool {
+		response, err := client.Post(proxyURL+"/usage", "application/json", strings.NewReader("{}"))
+		if err != nil {
+			return false
+		}
+		defer response.Body.Close()
+		return response.StatusCode == http.StatusNoContent
+	}, 3*time.Second, 20*time.Millisecond)
+}
+
+func mustReadAccessToken(t *testing.T, directory string) []byte {
+	t.Helper()
+	token, err := os.ReadFile(filepath.Join(directory, "token"))
+	require.NoError(t, err)
+	return token
 }
 
 func TestInitialCredentialIssuanceStopsOnRejection(t *testing.T) {

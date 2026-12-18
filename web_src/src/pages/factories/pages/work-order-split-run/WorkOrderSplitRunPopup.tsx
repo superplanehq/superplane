@@ -11,8 +11,9 @@ import { formatWorkOrderIdentifier } from "../../lib/workspaceKey";
 import { LiveHeaderSpendProvider } from "./liveHeaderSpendContext";
 import { planningHeaderSpendActive } from "./planningHeaderSpend";
 import { DraftStartModelSelect } from "./DraftStartModelSelect";
-import type { DraftStartSelection } from "./draftStartModel";
+import { effectiveDraftStartThinking, type DraftStartSelection } from "./draftStartModel";
 import { useDraftStartDefaults, useDraftStartSelection, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
+import { useFactoryLineRunnerModels, type FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import { SplitRunPopupTabs } from "./SplitRunPopupTabs";
 import { SplitRunReview } from "./SplitRunReview";
 import { draftStripAnalysis } from "./draftStripAnalysis";
@@ -110,6 +111,8 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
 
   const sourceOnly = popupSourceOnly(fixture.footer.kind, factoryQuery.isPending, refinementEnabled);
   const unified = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
+  const dismissCurrentPopup = useCurrentPopupDismiss(orderId, onClose);
+  const footerActions = useSplitRunFooterActions(organizationId, factoryId, orderId);
   return (
     <PopupShell
       testId="work-order-split-run"
@@ -130,6 +133,8 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
       ) : (
         <AnalysisWorkOrderPopup
           {...props}
+          onArchived={props.onArchived ?? dismissCurrentPopup}
+          footerActions={footerActions}
           titlePrefix={titlePrefix}
           analysis={analysis}
           popupData={popupData}
@@ -167,6 +172,8 @@ function AnalysisWorkOrderPopup({
   lineId,
   fixture,
   onClose,
+  onArchived,
+  footerActions,
   onDispatch,
   isDispatching = false,
   canDispatch = false,
@@ -180,6 +187,7 @@ function AnalysisWorkOrderPopup({
   fullPage,
   toggleFullPage,
 }: WorkOrderSplitRunPopupProps & {
+  footerActions: ReturnType<typeof useSplitRunFooterActions>;
   analysis: ReturnType<typeof useAnalysisPlanningSession>;
   popupData: ReturnType<typeof useSplitRunPopupData>;
   titlePrefix?: string;
@@ -187,23 +195,29 @@ function AnalysisWorkOrderPopup({
   fullPage: boolean;
   toggleFullPage: () => void;
 }) {
-  const footerActions = useSplitRunFooterActions(organizationId, factoryId, orderId);
-  const dismissCurrentPopup = useCurrentPopupDismiss(orderId, onClose);
-  const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, dismissCurrentPopup);
+  const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, onArchived);
   const edits = useAnalysisPopupEdits({ organizationId, factoryId, orderId, canUpdate, fixture, popupData });
   const { selection, onChange } = useDraftStartSelection(`${factoryId}:${orderId}:${lineId ?? fixture.lineName}`);
   const { model: draftModel, thinkingLevel: draftThinking } = selection;
   const defaults = useDraftStartDefaults(organizationId, factoryId, fixture.lineName, lineId);
   const factory = useFactory(organizationId ?? "", factoryId ?? "").data;
+  const planningEnabled = factoryPlanningEnabled(factory);
   const { sourceOnly, viewFixture: originalViewFixture } = analysisPopupView(fixture, factory);
   const footer = useWorkOrderStartFooter(originalViewFixture.footer, organizationId, factoryId, fixture.lineName);
   const viewFixture = { ...originalViewFixture, footer };
+  const { data: catalog } = useFactoryLineRunnerModels(
+    organizationId,
+    factoryId,
+    fixture.lineName,
+    planningEnabled && hasDraftStart(footer),
+    fixture.assigneeIds?.length ? orderId : undefined,
+  );
   const startAllowed = canDispatch && !footer.actions.some((action) => action.kind === "start" && action.disabled);
   const draftStart = draftStartAction(
     fixture.footer.kind,
     startAllowed ? onDispatch : undefined,
     draftModel,
-    factoryPlanningEnabled(factory) ? draftThinking : undefined,
+    planningEnabled ? effectiveDraftStartThinking(selection, defaults.values?.thinkingLevel, catalog) : undefined,
   );
   const showPullRequestReview = isPullRequestReviewFooter(fixture.footer);
   const showSidebarNote = showPullRequestReview || isTaskResultFooter(fixture.footer);
@@ -221,6 +235,7 @@ function AnalysisWorkOrderPopup({
     canUpdate,
     draftModel,
     draftThinking,
+    catalog,
     defaults,
     onDraftStartChange: onChange,
     disabled: isDispatching || !startAllowed,
@@ -440,6 +455,7 @@ type AnalysisDraftChromeArgs = {
   canUpdate: boolean;
   draftModel?: string;
   draftThinking?: string;
+  catalog?: FactoryLineRunnerModels;
   defaults: DraftStartDefaults;
   onDraftStartChange: (next: DraftStartSelection) => void;
   disabled: boolean;
@@ -449,20 +465,21 @@ function analysisDraftChrome(args: AnalysisDraftChromeArgs) {
   if (!factoryPlanningEnabled(args.factory)) {
     return { footerModelSelect: undefined, stripAnalysis: undefined };
   }
-  const modelSelects = draftModelSelects({
-    organizationId: args.organizationId,
-    factoryId: args.factoryId,
-    orderId: args.fixture.assigneeIds?.length ? args.orderId : undefined,
-    fixture: args.fixture,
+  const select = {
+    catalog: args.catalog,
     model: args.draftModel,
     thinkingLevel: args.draftThinking,
     defaults: args.defaults,
     onChange: args.onDraftStartChange,
     disabled: args.disabled,
-  });
+  };
+  const hasStart = hasDraftStart(args.fixture.footer);
   return {
-    footerModelSelect: modelSelects.footer,
-    stripAnalysis: draftStripAnalysis(args, modelSelects.strip),
+    footerModelSelect: hasStart ? <DraftStartModelSelect {...select} appearance="labeled" /> : undefined,
+    stripAnalysis: draftStripAnalysis(
+      args,
+      hasStart ? <DraftStartModelSelect {...select} appearance="ghost" /> : undefined,
+    ),
   };
 }
 
@@ -497,30 +514,8 @@ function analysisPopupView(fixture: WorkOrderSplitRunPopupProps["fixture"], fact
   };
 }
 
-/**
- * One model select per surface: `labeled` for the footer capsule under the
- * plan, `ghost` for the refine strip settings row. Only a draft with Start
- * gets one.
- */
-function draftModelSelects(args: {
-  organizationId?: string;
-  factoryId?: string;
-  orderId?: string;
-  fixture: WorkOrderSplitRunPopupProps["fixture"];
-  model?: string;
-  thinkingLevel?: string;
-  defaults: DraftStartDefaults;
-  onChange: (next: DraftStartSelection) => void;
-  disabled: boolean;
-}): { footer?: ReactNode; strip?: ReactNode } {
-  const { fixture, ...select } = args;
-  if (fixture.footer.kind !== "draft" || !fixture.footer.actions.some((action) => action.kind === "start")) {
-    return {};
-  }
-  return {
-    footer: <DraftStartModelSelect {...select} lineName={fixture.lineName} appearance="labeled" />,
-    strip: <DraftStartModelSelect {...select} lineName={fixture.lineName} appearance="ghost" />,
-  };
+function hasDraftStart(footer: WorkOrderSplitRunPopupProps["fixture"]["footer"]): boolean {
+  return footer.kind === "draft" && footer.actions.some((action) => action.kind === "start");
 }
 
 export function WorkOrderSplitRunPopup(props: WorkOrderSplitRunPopupProps) {
