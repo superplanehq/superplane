@@ -70,10 +70,9 @@ empty model variant. An older runner API can reject these tasks when the model
 has a default variant. If the runner API and workers share a deployment, drain
 active Cursor tasks and pause Cursor dispatch until the update is complete.
 
-Apply the schema migrations through `20261218080950` before you deploy the API.
-The database records the funding member for new usage events when execution
-metadata or a matching runner task lease identifies the member. Existing
-usage records stay unchanged.
+Apply the schema migrations through `20261218084645` before you deploy the API.
+Workers record the funding member with each new Grok Build usage event.
+Existing usage records stay unchanged.
 
 Before rollback, restore the previous model sources and owners. Keep the
 schema and migration files in the rollback release.
