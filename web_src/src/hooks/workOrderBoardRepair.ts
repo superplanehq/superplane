@@ -189,19 +189,23 @@ async function updateBoardCount(query: Query, completedFetch: Promise<unknown>, 
   pending.checkingCount = true;
   try {
     let attempts = 0;
+    let retried = false;
     while (canRepairBoardCount(query, completedFetch, pending)) {
       if (attempts++ >= maxImmediateCountRequests && !(await waitForBoardCountQuiet(query, completedFetch, pending))) {
         return;
       }
       const revision = pending.membershipRevision;
-      const page = await pending.fetchPage(undefined, pending.signal, 1);
+      const page = await pending.fetchPage(undefined, pending.signal, 1).catch(() => undefined);
       if (!canRepairBoardCount(query, completedFetch, pending)) return;
+      if (page?.totalCount === undefined) {
+        if (retried || !(await waitForBoardCountQuiet(query, completedFetch, pending))) return;
+        retried = true;
+        continue;
+      }
       // Coalesce writes during the request into one new count-only request.
       if (revision !== pending.membershipRevision) continue;
       const data = query.state.data as BoardPages | undefined;
-      if (data && page.totalCount !== undefined) {
-        query.setData(withFreshBoardCount(data, page, !page.hasNextPage), { manual: true });
-      }
+      if (data) query.setData(withFreshBoardCount(data, page, !page.hasNextPage), { manual: true });
       return;
     }
   } finally {

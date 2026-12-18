@@ -32,9 +32,10 @@ function deferredPage<T = ReturnType<typeof page>>() {
 function mountBoard(
   states: readonly FactoriesWorkOrderState[] = BOARD_BACKLOG_STATES,
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  userId?: string,
 ) {
-  const key = factoryQueryKeys.workOrdersPage("org", "factory", states);
-  const { result } = renderHook(() => useFactoryWorkOrdersPage("org", "factory", states, 2), {
+  const key = factoryQueryKeys.workOrdersPage("org", "factory", states, { userId });
+  const { result } = renderHook(() => useFactoryWorkOrdersPage("org", "factory", states, 2, { userId }), {
     wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
   });
   return { client, key, result, refresh: () => client.invalidateQueries({ queryKey: key }) };
@@ -202,6 +203,21 @@ describe("board pagination reconciliation", () => {
     });
     await waitFor(() => expect(result.current.orders[0]?.lineDispatches).toHaveLength(1));
     expect(result.current.totalCount).toBe(1);
+  });
+
+  it.each([false, true])("recounts a partial assignee column after a task joins, with retry=%s", async (retry) => {
+    const first = { id: "first", state: "STATE_OPEN" as const, assignees: [{ id: "alice" }] };
+    const task = { ...first, id: "task" };
+    factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } });
+    if (retry) factoriesListWorkOrders.mockRejectedValueOnce(new Error("Temporary network failure"));
+    factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [task], hasNextPage: true, totalCount: 4 } });
+    const { client, result } = mountBoard(["STATE_OPEN"], undefined, "alice");
+    await waitFor(() => expect(result.current.totalCount).toBe(3));
+    applyWorkOrderToListCaches(client, "org", "factory", task.id, { ...task, assignees: [{ id: "bob" }] });
+    act(() => applyWorkOrderToListCaches(client, "org", "factory", task.id, task));
+    await waitFor(() => expect(result.current.totalCount).toBe(4));
+    expect(result.current.orders).toEqual([task, first]);
+    expect(factoriesListWorkOrders.mock.calls.map(([input]) => input.query.limit)).toEqual(retry ? [2, 1, 1] : [2, 1]);
   });
 
   it("keeps the partial Done total when the live cache removes a reopened task", async () => {

@@ -243,7 +243,7 @@ function reconcilePatchedBoardCount(
     const counted = knownCountedMembership(basis, orderId);
     if (counted === null) return withBoardTotal(next, basis.totalCount);
     if (counted !== undefined) return applyCountedMembership(next, orderId, basis.totalCount, counted, included);
-    return next.pages[0]?.totalCount === basis.totalCount ? next : markCountedMembership(next, orderId, included);
+    return markCountedMembership(next, orderId, next.pages[0]?.totalCount === basis.totalCount ? null : included);
   }
   const states = workOrdersPageStatesFromKey(query.queryKey);
   const filters = workOrdersPageQueryFromKey(query.queryKey);
