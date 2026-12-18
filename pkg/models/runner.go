@@ -256,7 +256,8 @@ func ListStaleRunners(tx *gorm.DB, lastSeenBefore time.Time, limit int) ([]Stale
  *
  * A task-bound grant must match the task reserved during runner creation.
  * Generic grants must not register a runner that gained an assignment through
- * another path.
+ * another path. ErrRunnerVersionMismatch means the pending runner and its
+ * grant passed all checks and remain locked in tx.
  */
 func (r *Runner) Register(
 	tx *gorm.DB,
@@ -290,10 +291,7 @@ func (r *Runner) Register(
 		return fmt.Errorf("%w: fleet ownership changed", ErrRunnerRegistrationInvalid)
 	}
 
-	if r.State != RunnerStatePending || r.RunnerVersion != version {
-		if r.RunnerVersion != version {
-			return ErrRunnerVersionMismatch
-		}
+	if r.State != RunnerStatePending {
 		return fmt.Errorf("%w: runner is not pending", ErrRunnerRegistrationInvalid)
 	}
 
@@ -338,6 +336,9 @@ func (r *Runner) Register(
 		(fleet.ScopeType == RunnerFleetScopeOrganization &&
 			(fleet.ScopeID == nil || task.OrganizationID != *fleet.ScopeID))) {
 		return fmt.Errorf("%w: task ownership does not match fleet", ErrRunnerRegistrationInvalid)
+	}
+	if r.RunnerVersion != version {
+		return ErrRunnerVersionMismatch
 	}
 
 	credential := &RunnerCredential{

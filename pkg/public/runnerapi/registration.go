@@ -93,12 +93,14 @@ func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var runner *models.Runner
+	var versionMismatch bool
 	err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		runner, err = models.FindRunner(tx, runnerID)
+		current, err := models.FindRunner(tx, runnerID)
 		if err != nil {
 			return err
 		}
-		return runner.Register(
+		runner = current
+		err = runner.Register(
 			tx,
 			jti,
 			claims.FleetID,
@@ -114,24 +116,22 @@ func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
 			crypto.HashToken(accessToken),
 			time.Now(),
 		)
+		if !errors.Is(err, models.ErrRunnerVersionMismatch) {
+			return err
+		}
+
+		versionMismatch = true
+		return runner.Terminate(tx, models.RunnerTerminationVersionMismatch)
 	})
 	switch {
+	case versionMismatch && err != nil:
+		writeError(w, http.StatusInternalServerError, "runner registration failed")
+		return
+	case versionMismatch:
+		writeError(w, http.StatusConflict, "runner version does not match")
+		return
 	case errors.Is(err, models.ErrOrganizationRunnersDisabled), errors.Is(err, models.ErrRunnerFleetDisabled):
 		writeError(w, http.StatusForbidden, err.Error())
-		return
-	case errors.Is(err, models.ErrRunnerVersionMismatch):
-		terminationErr := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-			current, findErr := models.FindRunner(tx, runnerID)
-			if findErr != nil {
-				return findErr
-			}
-			return current.Terminate(tx, models.RunnerTerminationVersionMismatch)
-		})
-		if terminationErr != nil {
-			writeError(w, http.StatusInternalServerError, "runner registration failed")
-			return
-		}
-		writeError(w, http.StatusConflict, "runner version does not match")
 		return
 	case errors.Is(err, models.ErrRunnerNotFound),
 		errors.Is(err, models.ErrRunnerRegistrationInvalid):
