@@ -30,9 +30,7 @@ func requireOrganizationTarget() error {
 	if !ok || selected.credentialType() != deviceCredential || selected.OrganizationID != "" {
 		return nil
 	}
-	return fmt.Errorf("no organization is selected for %s. Run superplane context ORGANIZATION to select one. "+
-		"If you have not joined an organization yet, join one in your browser, then run the command again. "+
-		"You are still signed in", selected.Email)
+	return errors.New("no organization selected. Use superplane context ORGANIZATION to select one")
 }
 
 // selectDeviceOrganization points the current browser sign-in at an

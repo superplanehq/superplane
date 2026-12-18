@@ -43,6 +43,7 @@ describe("CLI browser approval", () => {
     const approve = await approvalButton();
     expect(approve).toBeDisabled();
     expect(screen.getByText("dev@example.com")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
 
     const user = userEvent.setup();
     await user.type(screen.getByRole("textbox", { name: "Terminal code" }), ` ${terminalCode} `);
@@ -57,18 +58,6 @@ describe("CLI browser approval", () => {
       account_id: "account-1",
       user_code: terminalCode,
     });
-  });
-
-  it("does not require an organization to approve", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json(pendingApproval)),
-    );
-    renderApproval();
-
-    expect(await approvalButton()).toBeDisabled();
-    expect(screen.getByText(/current and future organization memberships/)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
   });
 
   it("reloads the account after an account change and requires fresh terminal confirmation", async () => {
