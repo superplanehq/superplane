@@ -45,10 +45,11 @@ var runnerUpgrader = websocket.Upgrader{
 }
 
 type runnerConnection struct {
-	socket       *websocket.Conn
-	mu           sync.Mutex
-	capabilities []string
-	offeredTask  string
+	socket              *websocket.Conn
+	mu                  sync.Mutex
+	capabilities        []string
+	offeredTask         string
+	offeredLogRedaction *taskLogRedaction
 }
 
 func (c *runnerConnection) write(message any) error {
@@ -163,6 +164,7 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			connection.offeredTask = ""
+			connection.offeredLogRedaction = nil
 		case messageTypePong:
 			if err := authenticatedRunner.TouchConnection(
 				database.DB(r.Context()),
@@ -460,7 +462,7 @@ func (s *Server) reconcileRunnerConnection(
 		if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 			return err
 		}
-		if err := s.startRunnerTask(ctx, runner, task.ID, connectionID); err != nil {
+		if err := s.startRunnerTask(ctx, runner, task.ID, connectionID, connection.offeredLogRedaction); err != nil {
 			return err
 		}
 	}
@@ -525,6 +527,14 @@ func (s *Server) reconcileRunnerConnection(
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
+	ciphertext, err := runnerlogs.SealRedaction(ctx, s.encryptor, task.ID, payload)
+	if err != nil {
+		return fmt.Errorf("prepare runner log redaction: %w", err)
+	}
+	redaction := &taskLogRedaction{
+		ciphertext:      ciphertext,
+		containsSecrets: len(ciphertext) > 0 || managedCredentials,
+	}
 	if err := connection.write(taskMessage{
 		Type:           messageTypeTask,
 		Task:           json.RawMessage(payload),
@@ -535,10 +545,16 @@ func (s *Server) reconcileRunnerConnection(
 	if confirmReceipt {
 		// Keep the task reserved until receipt so runner callbacks see a running task.
 		connection.offeredTask = task.ID.String()
+		connection.offeredLogRedaction = redaction
 		return nil
 	}
 
-	return s.startRunnerTask(ctx, runner, task.ID, connectionID)
+	return s.startRunnerTask(ctx, runner, task.ID, connectionID, redaction)
+}
+
+type taskLogRedaction struct {
+	ciphertext      []byte
+	containsSecrets bool
 }
 
 func (s *Server) startRunnerTask(
@@ -546,6 +562,7 @@ func (s *Server) startRunnerTask(
 	runner *models.Runner,
 	taskID uuid.UUID,
 	connectionID uuid.UUID,
+	redaction *taskLogRedaction,
 ) error {
 	var startedTask *models.RunnerTask
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -563,6 +580,13 @@ func (s *Server) startRunnerTask(
 		}
 		if err := currentTask.Start(tx, currentRunner, s.activeLogStoreName, time.Now()); err != nil {
 			return err
+		}
+		// A reconnect can acknowledge a delivery from another server. Only the
+		// server that prepared the delivered payload can classify its logs.
+		if redaction != nil {
+			if err := currentTask.ClassifyLogs(tx, redaction.ciphertext, redaction.containsSecrets); err != nil {
+				return err
+			}
 		}
 		startedTask = currentTask
 		*runner = *currentRunner
