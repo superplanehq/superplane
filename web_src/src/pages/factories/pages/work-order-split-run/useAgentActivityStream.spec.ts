@@ -41,18 +41,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function abortError() {
-  const error = new Error("Aborted");
-  error.name = "AbortError";
-  return error;
-}
-
 function hangAfterOpen(onReady?: (handlers: StreamHandlers) => void) {
   return (handlers: StreamHandlers) => {
     handlers.onOpen?.();
     onReady?.(handlers);
-    return new Promise<void>((_resolve, reject) => {
-      stopMock.mockImplementation(() => reject(abortError()));
+    return new Promise<boolean>((resolve) => {
+      stopMock.mockImplementation(() => resolve(false));
     });
   };
 }
@@ -99,6 +93,19 @@ describe("useAgentActivityStream", () => {
     await waitFor(() => expect(result.current.isConnected).toBe(true));
     expect(result.current.hasConnectedOnce).toBe(true);
     expect(result.current.error).toBeUndefined();
+  });
+
+  it("stops the current feed on unmount without reconnecting", async () => {
+    vi.useFakeTimers();
+    pumpMock.mockImplementation(hangAfterOpen());
+    const { unmount } = renderStream();
+    expect(pumpMock).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(stopMock).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(17_000);
+
+    expect(pumpMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not stop a replacement stream with a prior quiet timer", async () => {
