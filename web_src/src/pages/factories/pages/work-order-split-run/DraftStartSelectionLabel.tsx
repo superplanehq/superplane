@@ -7,12 +7,20 @@ export function DraftStartSelectionLabel({ resolved }: { resolved: ReturnType<ty
       <span className="min-w-0 truncate" title={resolved.label}>
         {resolved.modelLabel}
       </span>
-      <span
-        className={resolved.isThinkingUnresolved ? "min-w-0 truncate" : "shrink-0"}
-        title={resolved.thinkingOption ? "Task override" : "Default"}
-      >
-        · {resolved.thinkingLabel}
-      </span>
+      {resolved.showCursorVariant && resolved.cursor?.suffix && (
+        <span className="shrink-0 text-muted-foreground">{resolved.cursor.suffix}</span>
+      )}
+      {resolved.showCursorVariant && resolved.cursor?.variant.visible && !resolved.cursor.variant.unavailable && (
+        <span className="shrink-0">· {resolved.cursor.variant.label}</span>
+      )}
+      {resolved.showThinking && (
+        <span
+          className={resolved.isThinkingUnresolved ? "min-w-0 truncate" : "shrink-0"}
+          title={resolved.thinkingOption ? "Task override" : "Default"}
+        >
+          · {resolved.thinkingLabel}
+        </span>
+      )}
     </>
   );
 }
