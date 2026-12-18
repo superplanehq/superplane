@@ -112,6 +112,7 @@ type Server struct {
 	isDev                 bool
 	licenseService        *licensing.Service
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
+	planningBodyLimits    planningBodyLimits
 }
 
 // SetLicenseService connects the installation license. Without it, the server
@@ -236,6 +237,7 @@ func NewServer(
 		oidcProvider:          oidcProvider,
 		registry:              registry,
 		authService:           authorizationService,
+		planningBodyLimits:    defaultPlanningBodyLimits(),
 		upgrader: &websocket.Upgrader{
 			CheckOrigin:     makeOriginChecker(getAllowedOrigins()),
 			ReadBufferSize:  1024,
