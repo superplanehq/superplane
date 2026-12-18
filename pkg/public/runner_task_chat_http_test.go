@@ -1,6 +1,7 @@
 package public
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -176,7 +177,24 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 	}}, 60))
 	require.NotEmpty(t, token)
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
-	for field, expected := range map[string]uuid.UUID{"automation": legacyCanvas.ID, "canvas_id": legacyCanvas.ID, "manifest_id": manifestCanvas.ID} {
+	listed := runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/task-chat/automations", "")
+	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+	var catalog struct {
+		Automations []struct {
+			CanvasID   string  `json:"canvas_id"`
+			ManifestID *string `json:"manifest_id"`
+		} `json:"automations"`
+	}
+	require.NoError(t, json.Unmarshal(listed.Body.Bytes(), &catalog))
+	manifestIDs := make(map[string]*string)
+	for _, automation := range catalog.Automations {
+		manifestIDs[automation.CanvasID] = automation.ManifestID
+	}
+	require.Contains(t, manifestIDs, legacyCanvas.ID.String())
+	assert.Nil(t, manifestIDs[legacyCanvas.ID.String()])
+	require.NotNil(t, manifestIDs[manifestCanvas.ID.String()])
+	assert.Equal(t, legacyCanvas.ID.String(), *manifestIDs[manifestCanvas.ID.String()])
+	for field, expected := range map[string]uuid.UUID{"automation": manifestCanvas.ID, "canvas_id": legacyCanvas.ID, "manifest_id": manifestCanvas.ID} {
 		body := `{"intent":"inferred","origin_message_id":"` + message.ID.String() + `","request_id":"` + field + `","` + field + `":"` + legacyCanvas.ID.String() + `"}`
 		response := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start", body)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -185,6 +203,9 @@ func TestTaskChatStartDisambiguatesAutomationReferences(t *testing.T) {
 		require.NotNil(t, request.CanvasID)
 		assert.Equal(t, expected, *request.CanvasID, field)
 	}
+	conflict := runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task-chat/start",
+		`{"intent":"inferred","origin_message_id":"`+message.ID.String()+`","request_id":"automation","canvas_id":"`+legacyCanvas.ID.String()+`"}`)
+	assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
 }
 
 func TestPlanningRunListsAutomationsThenAsksWithThatID(t *testing.T) {

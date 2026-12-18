@@ -75,25 +75,47 @@ func prepareTaskChatStart(
 	if len(input.Instructions) > models.TaskChatInstructionLimit {
 		return nil, nil, grpcerrors.InvalidArgument(nil, "The instructions are too long.")
 	}
+	canvasID := input.CanvasID
+	if input.ManifestID != "" {
+		var row models.FactoryConfigurationAutomation
+		if err := tx.Where("factory_id = ? AND manifest_id = ?", factoryModel.ID, input.ManifestID).First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, nil, grpcerrors.InvalidArgument(err, "Automation manifest ID not found.")
+			}
+			return nil, nil, err
+		}
+		canvasID = row.CanvasID
+	}
+	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation, canvasID)
+	if err != nil {
+		return nil, nil, err
+	}
 	if strings.TrimSpace(input.RequestID) != "" {
 		revision, revisionText, err := models.NormalizeTaskChatRevision(tx, order, input.Revision)
 		if err != nil {
 			return nil, nil, err
 		}
-		reference, hashReference := input.Automation, input.Automation
+		reference := input.Automation
 		if input.ManifestID != "" {
-			reference, hashReference = input.ManifestID, "manifest\x00"+input.ManifestID
-		} else if reference == "" && input.CanvasID != uuid.Nil {
-			reference, hashReference = input.CanvasID.String(), "canvas\x00"+input.CanvasID.String()
+			reference = input.ManifestID
+		} else if reference == "" {
+			reference = canvas.ID.String()
+		}
+		hash := func(ref string) string {
+			return models.TaskChatRunRequestHash(ref, input.Instructions, revisionText, input.Intent)
 		}
 		request, created, err := chat.BeginRunRequest(tx, models.TaskChatRunRequestInput{
 			RequestID:       input.RequestID,
-			PayloadHash:     models.TaskChatRunRequestHash(hashReference, input.Instructions, revisionText, input.Intent),
+			PayloadHash:     hash("canvas\x00" + canvas.ID.String()),
 			AutomationID:    reference,
+			CanvasID:        &canvas.ID,
 			Instructions:    input.Instructions,
 			Revision:        revision,
 			ActingUserID:    &input.Actor,
 			OriginMessageID: &input.OriginID,
+			MatchesLegacyHash: func(ref, stored string) bool {
+				return stored == hash(ref) || stored == hash("manifest\x00"+ref)
+			},
 		})
 		if err != nil {
 			return nil, nil, err
@@ -111,29 +133,6 @@ func prepareTaskChatStart(
 				stored.State = request.Status
 			}
 			return &stored, nil, nil
-		}
-	}
-	canvasID := input.CanvasID
-	if input.ManifestID != "" {
-		var row models.FactoryConfigurationAutomation
-		if err := tx.Where("factory_id = ? AND manifest_id = ?", factoryModel.ID, input.ManifestID).First(&row).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, nil, grpcerrors.InvalidArgument(err, "Automation manifest ID not found.")
-			}
-			return nil, nil, err
-		}
-		canvasID = row.CanvasID
-	}
-	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation, canvasID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if strings.TrimSpace(input.RequestID) != "" {
-		request, findErr := findTaskChatRequest(tx, chat.ID, input.RequestID)
-		if findErr == nil && request.CanvasID == nil {
-			if err := tx.Model(request).Update("canvas_id", canvas.ID).Error; err != nil {
-				return nil, nil, err
-			}
 		}
 	}
 	if reason := chatStartBlock(tx, canvas, canvasIsLineStep(tx, factoryModel, canvas.ID)); reason != "" {
@@ -898,8 +897,14 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 	var order *models.FactoryWorkOrder
 	var waitingRun string
 	err := db.Transaction(func(tx *gorm.DB) error {
+		var chat models.TaskChat
+		chatID := tx.Model(&models.TaskChatMessage{}).Select("chat_id").Where("id = ?", messageID)
+		// The planning-message migration locks the chat before resequencing messages.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&chat, "id = (?)", chatID).Error; err != nil {
+			return err
+		}
 		var message models.TaskChatMessage
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&message, "id = ?", messageID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&message, "id = ? AND chat_id = ?", messageID, chat.ID).Error; err != nil {
 			return err
 		}
 		var card taskChatCard
@@ -908,10 +913,6 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 		}
 		if card.State != models.TaskChatActionQueued || card.RunID != finishedRunID.String() {
 			return nil
-		}
-		chat := &models.TaskChat{}
-		if err := tx.First(chat, "id = ?", message.ChatID).Error; err != nil {
-			return err
 		}
 		order = &models.FactoryWorkOrder{}
 		if err := tx.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
@@ -955,7 +956,7 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 			return err
 		}
 		origin, _ := uuid.Parse(card.OriginMessageID)
-		started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, chat, canvas, taskChatStartInput{
+		started, err := runTaskChatStart(ctx, deps, tx, factoryModel, order, &chat, canvas, taskChatStartInput{
 			Automation:    card.Automation,
 			Instructions:  card.Instructions,
 			RequestID:     card.RequestID,

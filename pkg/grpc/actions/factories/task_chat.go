@@ -450,6 +450,9 @@ func decideTaskChatAction(ctx context.Context, deps IntakeDependencies, organiza
 		if ensureErr != nil {
 			return ensureErr
 		}
+		if err := chat.LockForUpdate(tx); err != nil {
+			return err
+		}
 		var message models.TaskChatMessage
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND chat_id = ?", parsedID, chat.ID).

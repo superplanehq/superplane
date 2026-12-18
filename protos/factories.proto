@@ -4339,7 +4339,8 @@ message SendTaskChatMessageRequest {
   string text = 3;
   repeated string file_ids = 4;
   string retry_run_id = 5;
-  // Optional. Reuse this UUID when resending the same retry attempt.
+  // Reuse this UUID when resending a retry. Without it, each call starts a new attempt.
+  // Do not automatically resend a retry without this UUID.
   string retry_attempt_id = 6;
 }
 

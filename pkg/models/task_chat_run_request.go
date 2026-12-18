@@ -38,6 +38,8 @@ type TaskChatRunRequestInput struct {
 	OriginMessageID *uuid.UUID
 	Status          string
 	Result          datatypes.JSON
+	// Match older selector-based hashes only after the stored canvas matches.
+	MatchesLegacyHash func(automationID, storedHash string) bool
 }
 
 // BeginRunRequest stores a request or returns the first one.
@@ -92,7 +94,7 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 				"initial_result":    gorm.Expr("NULL"),
 				"status":            "",
 				"run_id":            gorm.Expr("NULL"),
-				"canvas_id":         gorm.Expr("NULL"),
+				"canvas_id":         input.CanvasID,
 				"action_message_id": gorm.Expr("NULL"),
 			})
 			if resetResult.Error != nil {
@@ -106,7 +108,7 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 			}
 			return &existing, true, nil
 		}
-		if existing.PayloadHash != input.PayloadHash {
+		if !input.matchesPayload(&existing) {
 			return nil, false, ErrTaskChatRequestConflict
 		}
 		return &existing, false, nil
@@ -147,10 +149,16 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 	if err := tx.Where("chat_id = ? AND request_id = ?", c.ID, requestID).First(&stored).Error; err != nil {
 		return nil, false, err
 	}
-	if stored.PayloadHash != input.PayloadHash {
+	if !input.matchesPayload(&stored) {
 		return nil, false, ErrTaskChatRequestConflict
 	}
 	return &stored, stored.ID == request.ID, nil
+}
+
+func (input TaskChatRunRequestInput) matchesPayload(stored *TaskChatRunRequest) bool {
+	return input.PayloadHash == stored.PayloadHash ||
+		(input.MatchesLegacyHash != nil && input.CanvasID != nil && stored.CanvasID != nil &&
+			*input.CanvasID == *stored.CanvasID && input.MatchesLegacyHash(stored.AutomationID, stored.PayloadHash))
 }
 
 func (request *TaskChatRunRequest) stillOpen(tx *gorm.DB) (bool, error) {

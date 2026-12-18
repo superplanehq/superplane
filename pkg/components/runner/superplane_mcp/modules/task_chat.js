@@ -142,9 +142,9 @@ module.exports = {
         inputSchema: {
           type: "object",
           properties: {
-            manifest_id: { type: "string", description: "The manifest_id from list_automations." },
+            manifest_id: { type: "string", description: "The manifest_id from list_automations, when present." },
             canvas_id: { type: "string", description: "The canvas_id from list_automations." },
-            automation: { type: "string", description: "Legacy reference. A UUID selects a canvas." },
+            automation: { type: "string", description: "Legacy reference. Matches a manifest ID first, then a canvas UUID." },
             instructions: { type: "string" },
             request_id: { type: "string", description: "A new id for each new action. A repeated request_id returns the first result." },
             intent: { type: "string", enum: ["explicit", "inferred"] },

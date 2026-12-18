@@ -15,7 +15,7 @@ import (
 
 // TaskChatAutomationView is one automation the assistant can see.
 type TaskChatAutomationView struct {
-	ManifestID   string   `json:"manifest_id"`
+	ManifestID   string   `json:"manifest_id,omitempty"`
 	CanvasID     string   `json:"canvas_id"`
 	Name         string   `json:"name"`
 	Description  string   `json:"description,omitempty"`
@@ -74,9 +74,6 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 			TriggerModes: triggers,
 			CanRun:       block == "",
 			WritesPR:     canvasWritesPullRequest(tx, canvas.ID),
-		}
-		if view.ManifestID == "" {
-			view.ManifestID = canvas.ID.String()
 		}
 		if reason := block; reason != "" {
 			view.CanRun = false
@@ -151,8 +148,12 @@ func StartTaskChatAutomationFromRunner(
 			}
 		}
 		if body == nil {
-			// Earlier requests did not record their original response.
-			body = map[string]any{"status": "already_recorded", "card_id": message.ID.String()}
+			var current taskChatCard
+			if err := json.Unmarshal(message.Data, &current); err != nil {
+				return nil, nil, err
+			}
+			body = taskChatActionBody(&current, message.ID.String())
+			body["result_source"] = "current_card"
 		}
 		return body, nil, nil
 	}

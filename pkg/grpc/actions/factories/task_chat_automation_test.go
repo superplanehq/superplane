@@ -615,14 +615,24 @@ func TestStartTaskChatAutomationReusesOneRequestID(t *testing.T) {
 
 	first, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
 	require.NoError(t, err)
+	input.Automation, input.CanvasID = "", canvas.ID
 	second, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
 	require.NoError(t, err)
-	assert.Equal(t, first["card_id"], second["card_id"])
-	require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("action_message_id = ?", first["card_id"]).Update("initial_result", nil).Error)
+	assert.Equal(t, first, second)
+	// Simulate a pre-upgrade request whose queue admission updated the card, not Result.
+	legacyHash := models.TaskChatRunRequestHash(canvas.ID.String(), input.Instructions, "", input.Intent)
+	require.NoError(t, db.Model(&models.TaskChatRunRequest{}).Where("action_message_id = ?", first["card_id"]).Updates(map[string]any{
+		"initial_result": nil,
+		"payload_hash":   legacyHash,
+		"result":         datatypes.JSON(`{"state":"queued"}`),
+	}).Error)
+	runID := uuid.NewString()
+	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("id = ?", first["card_id"]).Update("data",
+		datatypes.JSON(`{"state":"running","run_id":"`+runID+`"}`)).Error)
 	legacy, effects, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
 	require.NoError(t, err)
 	assert.Nil(t, effects)
-	assert.Equal(t, map[string]any{"status": "already_recorded", "card_id": first["card_id"]}, legacy)
+	assert.Equal(t, map[string]any{"status": "accepted", "run_id": runID, "card_id": first["card_id"], "result_source": "current_card"}, legacy)
 
 	input.Instructions = "Change the helper"
 	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, order, input)
