@@ -8,6 +8,8 @@ import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../../__fixtures__/factoryPageResponses";
 import {
   CONNECTED_SETUP_INTEGRATIONS,
+  CONNECT_AGENT,
+  HOSTED_AND_KEYS,
   factoriesFixtureWithSetupAnswers,
   SETUP_ANSWERS,
 } from "../../__fixtures__/setupStoryFixtures";
@@ -41,6 +43,11 @@ function mountAgentStep(hosted = false) {
   const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
     organizationWorkspaceUsage: hosted ? HOSTED_DEFAULT_USAGE_REPORT : NO_GRANT_USAGE_REPORT,
   });
+  fixture.workspaceModelSources = hosted
+    ? HOSTED_AND_KEYS
+    : claudeConnection?.eligible === false
+      ? CONNECT_AGENT
+      : { showConnectAgent: true, ready: [{ id: "claude-subscription" }] };
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: hosted } };
   fixture.factories = fixture.factories.map((factory) =>
     factory.id === PRIMARY_FACTORY_ID ? { ...factory, lines: [] } : factory,

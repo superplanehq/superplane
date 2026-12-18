@@ -254,15 +254,23 @@ func (o *OpenRouter) HandleRequest(ctx core.HTTPRequestContext) {
 	http.Redirect(ctx.Response, ctx.Request, settingsURL, http.StatusSeeOther)
 }
 
+// ResourceTypeAgentModel lists models available to the connected key that support tools.
+const ResourceTypeAgentModel = "agentModel"
+
 func (o *OpenRouter) ListResources(resourceType string, ctx core.ListResourcesContext) ([]core.IntegrationResource, error) {
 	switch resourceType {
-	case ResourceTypeModel:
+	case ResourceTypeModel, ResourceTypeAgentModel:
 		client, err := NewClient(ctx.HTTP, ctx.Integration)
 		if err != nil {
 			return nil, err
 		}
 
-		models, err := client.ListModels()
+		var models []Model
+		if resourceType == ResourceTypeAgentModel {
+			models, err = client.ListAgentModels()
+		} else {
+			models, err = client.ListModels()
+		}
 		if err != nil {
 			return nil, err
 		}

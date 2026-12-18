@@ -243,7 +243,11 @@ function matchesClientName(normalizedName: string, client: string): boolean {
 }
 
 function addedByForIntakeOrder(order: FactoriesWorkOrder, intakeName: string): SplitRunAddedBy {
-  if (order.createdBy?.automation) {
+  const automation = order.createdBy?.automation;
+  if (automation?.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID) {
+    return { kind: "automation", name: automationName(automation) };
+  }
+  if (automation) {
     return { kind: "intake", name: intakeName };
   }
   const personName = order.createdBy?.user?.name?.trim();
@@ -279,6 +283,10 @@ function intakeSourceFromHref(
 
 const AUTOMATION_FALLBACK_NAME = "Automation";
 
+function automationName(automation: FactoriesAutomationRef): string {
+  return automation.appName?.trim() || AUTOMATION_FALLBACK_NAME;
+}
+
 /**
  * Automations that are not intakes name themselves. Only ingest-style
  * automations without a known ticket type keep the GitHub issues default.
@@ -291,7 +299,7 @@ function sourceForAutomation(
     const source = intakeSourceFromKind(intakeKind);
     return { ...source, addedBy: { kind: "intake", name: source.name } };
   }
-  const name = automation.appName?.trim() || AUTOMATION_FALLBACK_NAME;
+  const name = automationName(automation);
   return {
     kind: "automation",
     name,

@@ -449,6 +449,12 @@ func resolveConfigurationBuiltInBinding(tx *gorm.DB, factory *models.Factory, te
 	if binding.TeamID != "" && source != models.FactoryIntakeSourceLinearIssues {
 		return binding, nil, configurationPreparationError("binding.team_id", "This built-in automation does not support a team binding.")
 	}
+	if source == models.FactoryIntakeSourceSlackMentions {
+		binding.ResourceID = slackIntakeScopeResource(slackIntakeScopeConfiguration(binding.ResourceID))
+		if binding.ResourceID == "" {
+			return binding, nil, configurationPreparationError("binding.resource_id", "Select at least one Slack channel or select All channels.")
+		}
+	}
 	if binding.ResourceID != "" {
 		if strings.TrimSpace(binding.ResourceID) != binding.ResourceID || strings.ContainsAny(binding.ResourceID, "\r\n") || containsTemplateExpression(binding.ResourceID) {
 			return binding, nil, configurationPreparationError("binding.resource_id", "Use an explicit resource ID without surrounding spaces.")
@@ -535,7 +541,7 @@ func configurationIntakeBinding(binding factoryConfigurationBinding, integration
 	case models.FactoryIntakeSourceSentryExceptions:
 		applySentryProjectConfiguration(configuration, sentryProjectIDsFromResource(binding.ResourceID))
 	case models.FactoryIntakeSourceSlackMentions:
-		configuration["channel"] = binding.ResourceID
+		configuration = slackIntakeScopeConfiguration(binding.ResourceID)
 	case models.FactoryIntakeSourceLinearIssues:
 		configuration = linearBindingConfiguration(binding.TeamID, linearProjectIDsFromResource(binding.ResourceID))
 	}
