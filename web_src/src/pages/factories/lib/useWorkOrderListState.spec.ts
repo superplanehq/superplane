@@ -133,6 +133,15 @@ describe("useWorkOrderListState", () => {
     expect(wrongShape.result.current.filters).toEqual(EMPTY_WORK_ORDER_FILTERS);
   });
 
+  it("restores one source filter for MCP tasks created under both product names", () => {
+    window.localStorage.setItem(
+      "sp:work-orders:filters:factory-1",
+      JSON.stringify({ sourceIds: ["mcp:Cursor", "mcp:Grok Build", "mcp:Team editor"] }),
+    );
+    const { result } = renderHook(() => useWorkOrderListState("factory-1"));
+    expect(result.current.filters.sourceIds).toEqual(["mcp:Cursor", "mcp:Team editor"]);
+  });
+
   it("loads filters stored before sourceIds existed", () => {
     window.localStorage.setItem(
       "sp:work-orders:filters:factory-1",

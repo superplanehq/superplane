@@ -1,3 +1,4 @@
+import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
 import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useEffect, useRef, useState } from "react";
 
@@ -79,7 +80,9 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
 function switchFromSource(
   selection: ReturnType<typeof useCommittedModelSource>,
   claudeEnabled: boolean,
+  cursorEnabled: boolean,
 ): LLMModelsSwitchSource {
+  if (selection.source === "cursor-subscription" && !cursorEnabled) return "unavailable";
   if (selection.source === "claude-subscription" && !claudeEnabled) return "unavailable";
   if (selection.source === "own-key") return selection.currentProvider ?? "anthropic";
   return selection.source;
@@ -96,17 +99,23 @@ export function useWorkspaceModelSettings() {
   const selection = useCommittedModelSource(factory, providers);
   const usesClaude = selection.source === "claude-subscription";
   const access = useClaudeSubscriptionAccess(organizationId, usesClaude ? "use" : "switch");
-  const subscription = { offered: canRead, claudeEnabled: access.enabled === true };
+  const cursorAccess = useCursorSubscriptionAccess(organizationId);
+  const subscriptionAccess = selection.source === "cursor-subscription" ? cursorAccess : access;
+  const subscription = {
+    offered: canRead,
+    claudeEnabled: access.enabled === true,
+    cursorEnabled: cursorAccess.enabled === true,
+  };
   const switcher = useModelSourceSwitch(
     organizationId,
     factoryId,
     selection.onSaved,
-    access.enabled,
+    { claudeEnabled: access.enabled, cursorEnabled: cursorAccess.enabled },
     factory.onboarding?.codexDefaultOwnerId,
   );
   const chooseSource = (target: string) => {
     if ((target === selection.source && target !== "own-key") || !canUpdate || switcher.saving) return;
-    if (target === "subscription" || target === "claude-subscription") {
+    if (isSubscriptionTarget(target)) {
       switcher.openDialog(target);
       return;
     }
@@ -149,8 +158,8 @@ export function useWorkspaceModelSettings() {
     ...providers,
     ...selection,
     claudeAccess: access,
-    sourceStatus: usesClaude ? access.message : undefined,
-    switchFrom: switchFromSource(selection, access.enabled === true),
+    sourceAccess: usesClaude || selection.source === "cursor-subscription" ? subscriptionAccess : undefined,
+    switchFrom: switchFromSource(selection, subscription.claudeEnabled, subscription.cursorEnabled),
     subscription,
     switcher,
     integrationsHref: useIntegrationsBasePath(organizationId),
