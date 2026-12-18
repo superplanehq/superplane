@@ -668,3 +668,31 @@ func TestPullRequestImportAuthorization(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskChatRoutesUseWorkOrderPermissions(t *testing.T) {
+	rules := DefaultAuthorizationRules()
+	requiredFeatures := []string{features.FeatureFactories}
+	read := HTTPRoute{Method: http.MethodGet, Pattern: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat"}
+	updates := []HTTPRoute{
+		{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/messages"},
+		{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/questions/{message_id}/answer"},
+		{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/actions/{message_id}/confirm"},
+		{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/actions/{message_id}/reject"},
+		{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/decisions/{message_id}/unpin"},
+		{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/work-orders/{work_order_id}/task-chat/stop"},
+	}
+
+	rule, ok := rules[read]
+	require.True(t, ok, read.String())
+	assert.Equal(t, "work_orders", rule.Resource)
+	assert.Equal(t, "read", rule.Action)
+	assert.Equal(t, requiredFeatures, rule.RequiredExperimentalFeatures)
+
+	for _, route := range updates {
+		rule, ok := rules[route]
+		require.True(t, ok, route.String())
+		assert.Equal(t, "work_orders", rule.Resource)
+		assert.Equal(t, "update", rule.Action)
+		assert.Equal(t, requiredFeatures, rule.RequiredExperimentalFeatures)
+	}
+}

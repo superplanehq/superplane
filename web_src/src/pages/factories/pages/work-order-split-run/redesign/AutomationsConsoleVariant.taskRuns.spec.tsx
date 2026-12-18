@@ -28,7 +28,7 @@ function taskRun(id: string, stageKey: string, automationName: string, customNam
   } satisfies FactoriesFactoryStageRun;
 }
 
-function renderConsole(runs: FactoriesFactoryStageRun[]) {
+function renderConsole(runs: FactoriesFactoryStageRun[], targetRunId?: string) {
   const value: TaskRunsValue = {
     organizationId: "org-1",
     factoryId: "factory-1",
@@ -47,7 +47,11 @@ function renderConsole(runs: FactoriesFactoryStageRun[]) {
           <TooltipProvider>
             <LiveHeaderSpendProvider>
               <TaskRunsContext.Provider value={value}>
-                <AutomationsConsoleVariant fixture={SPLIT_RUN_RUNNING} source={SPLIT_RUN_RUNNING.source} />
+                <AutomationsConsoleVariant
+                  fixture={SPLIT_RUN_RUNNING}
+                  source={SPLIT_RUN_RUNNING.source}
+                  targetRunId={targetRunId}
+                />
               </TaskRunsContext.Provider>
             </LiveHeaderSpendProvider>
           </TooltipProvider>
@@ -86,5 +90,17 @@ describe("AutomationsConsoleVariant task runs", () => {
     const rows = within(screen.getByTestId("task-runs-timeline")).getAllByRole("button");
     expect(rows.map((row) => row.dataset.testid)).toEqual(["task-run-row-ticket-814", "task-run-row-ticket-815"]);
     expect(screen.queryByTestId("backlog-runs-summary")).not.toBeInTheDocument();
+  });
+
+  it("reveals a Backlog run when Summary is opened to that run", () => {
+    renderConsole(
+      [
+        taskRun("comment-run", "backlog", "Comment on GitHub issue", "Issue #12", 90),
+        taskRun("context-run", "backlog", "Refresh support context", "Webhook #7820", 80),
+      ],
+      "context-run",
+    );
+
+    expect(screen.getByTestId("task-run-row-context-run")).toBeVisible();
   });
 });

@@ -47,6 +47,9 @@ func CancelRun(ctx context.Context, db *gorm.DB, canvas *models.Canvas, runID uu
 		if cancelErr != nil {
 			return cancelErr
 		}
+		if err := models.StopRunningTaskChatAction(tx, runID); err != nil {
+			return err
+		}
 		if cancellation != nil {
 			drainResult = cancellation.Drain
 			publishCancelled = cancellation.NewlyCancelling
