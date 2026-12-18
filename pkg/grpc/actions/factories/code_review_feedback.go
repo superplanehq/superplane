@@ -17,6 +17,11 @@ const (
 	codeReviewPublish = "publish-code-review-fix"
 )
 
+func unsupportedReviewFixCredentials(component string, configuration map[string]any) bool {
+	credentials, _ := configuration["credentials"].(map[string]any)
+	return component == "runnerCodex" && credentials["source"] == runner.CredentialsSourceSubscription
+}
+
 func ConfigureIsolatedReviewFix(tx *gorm.DB, factory *models.Factory, ctx *core.ExecutionContext) error {
 	integration, err := findFactoryVCSIntegration(tx, factory, models.ProviderGitHub, errFactoryGitHubNotConnected)
 	if err != nil {
@@ -110,7 +115,10 @@ gh api "repos/$REPO/pulls/$PR_NUMBER" | jq -e --arg sha "$PR_REVISION" --arg rep
   .state == "open" and .draft == false and .head.sha == $sha and .head.repo.full_name == $repo and .head.ref == $branch' >/dev/null`
 
 var prepareReviewFix = `set -euo pipefail
-if jq -e '.["Address review findings"].data.result.patch == ""' "$SUPERPLANE_PAYLOAD_FILE" >/dev/null; then exit 0; fi
+if jq -e '.["Address review findings"].data.result.patch == ""' "$SUPERPLANE_PAYLOAD_FILE" >/dev/null; then
+  jq -n '{noChange:true}' > "$SUPERPLANE_RESULT_FILE"
+  exit 0
+fi
 ` + cleanReviewCheckout + `
 jq -ej '.["Address review findings"].data.result.patch | strings' "$SUPERPLANE_PAYLOAD_FILE" > "$HOME/review.patch"
 test "$(wc -c < "$HOME/review.patch")" -le 131072
@@ -129,8 +137,9 @@ base64 -w0 "$HOME/fix.bundle" > "$HOME/fix.base64"
 jq -n --arg fixSha "$(git rev-parse HEAD)" --rawfile bundle "$HOME/fix.base64" '{fixSha:$fixSha,bundle:$bundle}' > "$SUPERPLANE_RESULT_FILE"`
 
 var pushReviewFix = `set -euo pipefail
-fix=$(jq -r '.["Prepare review fix"].data.result.fixSha // empty' "$SUPERPLANE_PAYLOAD_FILE")
-test -n "$fix" || exit 0
+if jq -e '.["Prepare review fix"].data.result == {noChange:true}' "$SUPERPLANE_PAYLOAD_FILE" >/dev/null; then exit 0; fi
+fix=$(jq -er '.["Prepare review fix"].data.result | select(has("noChange") | not) | .fixSha | strings | select(test("^[0-9a-f]{40}$"))' "$SUPERPLANE_PAYLOAD_FILE")
+bundle=$(jq -er '.["Prepare review fix"].data.result.bundle | strings | select(length > 0 and length <= 262144)' "$SUPERPLANE_PAYLOAD_FILE")
 ` + cleanReviewCheckout + `
 git init -q "$HOME/repo"
 cd "$HOME/repo"
@@ -138,7 +147,7 @@ git remote add origin "${GITHUB_SERVER_URL:-https://github.com}/$REPO.git"
 git fetch --no-tags --depth=1 origin "$PR_REVISION"
 git checkout --detach "$PR_REVISION"
 ` + runner.FactoryRepoCommitSetup() + `
-jq -er '.["Prepare review fix"].data.result.bundle' "$SUPERPLANE_PAYLOAD_FILE" | base64 -d > "$HOME/fix.bundle"
+printf '%s' "$bundle" | base64 -d > "$HOME/fix.bundle"
 git fetch "$HOME/fix.bundle" refs/heads/review-fix
 test "$(git rev-parse FETCH_HEAD)" = "$fix"
 test "$(git show -s --format=%P "$fix")" = "$PR_REVISION"

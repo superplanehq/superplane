@@ -62,8 +62,20 @@ fi
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
+	writeInput("Address review findings", map[string]string{"patch": ""})
+	output, err := run(pushReviewFix)
+	require.Error(t, err, "missing preparation result: %s", output)
+	output, err = run(prepareReviewFix)
+	require.NoError(t, err, "%s", output)
+	noChange, err := os.ReadFile(result)
+	require.NoError(t, err)
+	writeInput("Prepare review fix", json.RawMessage(noChange))
+	output, err = run(pushReviewFix)
+	require.NoError(t, err, "%s", output)
+	require.Equal(t, revision, git(remote, "rev-parse", "refs/heads/topic"))
+
 	writeInput("Address review findings", map[string]string{"patch": patch})
-	output, err := run(prepareReviewFix)
+	output, err = run(prepareReviewFix)
 	require.NoError(t, err, "%s", output)
 	prepared, err := os.ReadFile(result)
 	require.NoError(t, err)

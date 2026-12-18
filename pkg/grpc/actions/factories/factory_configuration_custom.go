@@ -76,7 +76,7 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 	if err != nil {
 		return nil, err
 	}
-	changed, err := factoryConfigurationCustomChanged(current, document.Definition)
+	changed, err := factoryConfigurationCustomChanged(factory, current, document.Definition)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func publishedCustomStepDirectories(nodes []models.Node) []publishedStepDirector
 	return overrides
 }
 
-func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTarget, desired automationspec.Definition) (bool, error) {
+func factoryConfigurationCustomChanged(factory *models.Factory, current *factoryConfigurationAutomationTarget, desired automationspec.Definition) (bool, error) {
 	if current == nil || len(current.stepDirectories) > 0 {
 		return true, nil
 	}
@@ -156,15 +156,15 @@ func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTa
 	if err != nil {
 		return false, err
 	}
-	if factoryConfigurationReviewTriggerNeedsUpgrade(current, previous) {
+	if factoryConfigurationReviewTriggerNeedsUpgrade(factory, current, previous) {
 		return true, nil
 	}
 	previous.Definition.Name = desired.Name
 	return !equalCanvasJSON(previous.Definition, desired), nil
 }
 
-func factoryConfigurationReviewTriggerNeedsUpgrade(current *factoryConfigurationAutomationTarget, document *automationspec.Document) bool {
-	return current.placement == models.CanvasColumnKeyVerify && customReviewProducer(document) && !hasReviewTriggerSettings(current.version.Nodes)
+func factoryConfigurationReviewTriggerNeedsUpgrade(factory *models.Factory, current *factoryConfigurationAutomationTarget, document *automationspec.Document) bool {
+	return customReviewSource(factory, current.placement, document) && !hasReviewTriggerSettings(current.version.Nodes)
 }
 
 func hasReviewTriggerSettings(nodes []models.Node) bool {

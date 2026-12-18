@@ -281,7 +281,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				notifications = append(notifications, func() { canvases.PublishCanvasUpdated(current.canvas) })
 			}
 			if automation.prepared != nil {
-				if current != nil && (seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(current, automation, manifest)) {
+				if current != nil && (seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(target.factory, current, automation, manifest)) {
 					continue
 				}
 				id, err := uuid.Parse(references[configurationManifestReference(stage.Key, automation.ID)])
@@ -291,7 +291,7 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				if current != nil {
 					seen[current.canvas.ID] = true
 				}
-				if current != nil && !factoryConfigurationAutomationContentChanged(current, automation, manifest) {
+				if current != nil && !factoryConfigurationAutomationContentChanged(target.factory, current, automation, manifest) {
 					if current.canvas.Name != automation.Name {
 						if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 							return nil, nil, err
@@ -322,11 +322,11 @@ func (application factoryConfigurationApplication) applyManifest(ctx context.Con
 				notifications = append(notifications, notify)
 				continue
 			}
-			if seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(current, automation, manifest) {
+			if seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(target.factory, current, automation, manifest) {
 				continue
 			}
 			seen[current.canvas.ID] = true
-			if !factoryConfigurationAutomationContentChanged(current, automation, manifest) {
+			if !factoryConfigurationAutomationContentChanged(target.factory, current, automation, manifest) {
 				if err := renameFactoryConfigurationAutomation(tx, target.factory, current, automation, manifest); err != nil {
 					return nil, nil, err
 				}

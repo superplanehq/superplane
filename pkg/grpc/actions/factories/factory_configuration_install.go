@@ -71,6 +71,10 @@ func customReviewProducer(document *automationspec.Document) bool {
 		slices.ContainsFunc(document.Triggers, func(t automationspec.Trigger) bool { return t.Uses == automationspec.PullRequestUpdated })
 }
 
+func customReviewSource(factory *models.Factory, stage string, document *automationspec.Document) bool {
+	return factoryVCSProviderOrDefault(factory) == models.ProviderGitHub && stage == models.CanvasColumnKeyVerify && customReviewProducer(document)
+}
+
 func reviewSourceTrigger(template string) string {
 	switch template {
 	case prFeedbackDiscussionTemplateID:
@@ -90,9 +94,9 @@ func configurationReviewReference(target *factoryConfigurationTarget, canvasID s
 			if automation.templateID == "risk-score" && !customOnly {
 				return map[string]any{"stage": stage.stage.ConfigurationID, "automation": automation.id}
 			}
-			if stage.stage.Key == models.CanvasColumnKeyVerify && automation.templateID == "" {
+			if automation.templateID == "" {
 				document, err := automationspec.Parse(automation.source)
-				if err == nil && customReviewProducer(document) {
+				if err == nil && customReviewSource(target.factory, stage.stage.Key, document) {
 					return map[string]any{"stage": stage.stage.ConfigurationID, "automation": automation.id}
 				}
 			}
@@ -141,7 +145,7 @@ func resolveFactoryConfigurationDependencies(manifest *factoryConfigurationManif
 	candidates := map[[2]string]candidate{}
 	for _, stage := range manifest.Stages {
 		for _, automation := range stage.Automations {
-			custom := stage.Key == models.CanvasColumnKeyVerify && customReviewProducer(automation.document)
+			custom := customReviewSource(target.factory, stage.Key, automation.document)
 			if !custom && (automation.prepared == nil || automation.prepared.TemplateID != "risk-score") {
 				continue
 			}

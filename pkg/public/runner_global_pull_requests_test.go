@@ -239,13 +239,15 @@ func TestRunnerTaskPullRequests(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 }
 
-func TestRunnerReviewRejectsUnprotectedInput(t *testing.T) {
+func TestRunnerReviewRedactsOnlyRequestsWithFindings(t *testing.T) {
 	for _, tc := range []struct {
 		name, credential, input, message string
 		status                           int
 	}{
 		{"credential in path", "GITHUB_TOKEN", `{"phase":"complete","expected_head_sha":"head","findings":[{"severity":"high","category":"bug","path":"src/fixture-review-credential.go","body":"Finding"}]}`, "A finding path contains a credential", http.StatusBadRequest},
-		{"rotating credentials at reservation", runner.EnvCodexSubscriptionToken, `{"phase":"begin","expected_head_sha":"head"}`, "Cannot verify credential protection", http.StatusForbidden},
+		{"rotating credentials with findings", runner.EnvCodexSubscriptionToken, `{"phase":"complete","expected_head_sha":"head","findings":[{"severity":"high","category":"bug","path":"src/file.go","body":"Finding"}]}`, "Cannot verify credential protection", http.StatusForbidden},
+		{"rotating credentials at reservation", runner.EnvCodexSubscriptionToken, `{"phase":"begin","expected_head_sha":"head"}`, "Select a GitHub pull request linked to this task", http.StatusBadRequest},
+		{"rotating credentials with no findings", runner.EnvCodexSubscriptionToken, `{"phase":"complete","expected_head_sha":"head","findings":[]}`, "Select a GitHub pull request linked to this task", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := support.Setup(t)

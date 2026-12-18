@@ -219,6 +219,17 @@ func queueReviewFix(tx *gorm.DB, workspace *models.Factory, canvas *models.Canva
 	if err != nil || trigger == nil {
 		return nil, err
 	}
+	version, err := models.FindLiveCanvasVersionInTransaction(tx, trigger.WorkflowID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	fixer := findIntakeNode(version.Nodes, CodeReviewRunner)
+	if fixer == nil || unsupportedReviewFixCredentials(fixer.ComponentName(), fixer.Configuration) {
+		return nil, nil
+	}
 	payload := map[string]any{
 		"type": "code-review.fix-requested", "pullRequestId": report.PullRequestID,
 		"repository": report.Repository, "pullNumber": report.PullNumber,
@@ -247,10 +258,9 @@ func broadcastCodeReview(tx *gorm.DB, source *models.CanvasRun, report mergeconf
 	}, source.ID)
 }
 
-// FinishCodeReviewFeedback releases the original report only when its head is
-// current. The preparation result identifies our commit even if the runner
-// loses its push receipt.
-func FinishCodeReviewFeedback(tx *gorm.DB, deps IntakeDependencies, run *models.CanvasRun) error {
+// FinishCodeReviewFeedback records the candidate before another review can start.
+// A separate request checks GitHub so provider errors cannot block finalization.
+func FinishCodeReviewFeedback(tx *gorm.DB, run *models.CanvasRun) error {
 	if run.NodeID != codeReviewTrigger {
 		return nil
 	}
@@ -262,53 +272,80 @@ func FinishCodeReviewFeedback(tx *gorm.DB, deps IntakeDependencies, run *models.
 	if err != nil {
 		return err
 	}
-	source, err := models.FindUnscopedCanvasRun(tx, review.RunID)
-	if err != nil {
-		return err
-	}
-	var report mergeconfidence.ReportData
-	if err := json.Unmarshal(review.Report, &report); err != nil {
-		return err
-	}
 	pr := models.FactoryPullRequest{ID: review.PullRequestID}
 	if err := pr.LockForUpdate(tx); err != nil {
 		return err
 	}
+	if err := review.FinishFix(tx, candidate); err != nil {
+		return err
+	}
 	if pr.State != models.FactoryPullRequestStateOpen {
-		return review.FinishFix(tx, candidate)
+		return nil
+	}
+	source, err := models.FindUnscopedCanvasRun(tx, review.RunID)
+	if err != nil {
+		return err
 	}
 	if candidate == "" {
-		if err := review.FinishFix(tx, ""); err != nil {
-			return err
-		}
-		return broadcastCodeReview(tx, source, report)
+		return broadcastStoredCodeReview(tx, source, review)
 	}
-	workspace, err := models.FindFactory(tx, pr.OrganizationID, pr.FactoryID)
-	if err != nil {
-		return err
-	}
-	client, err := newFactoryGitHubAPI(tx, deps, workspace)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(tx.Statement.Context, 15*time.Second)
+	return review.EnqueueFixReconciliation(tx, source, &pr, candidate)
+}
+
+func reconcileCodeReviewFix(ctx context.Context, db *gorm.DB, deps IntakeDependencies, request *models.CanvasNodeRequest, factory *models.Factory, pr *models.FactoryPullRequest) error {
+	spec := request.Spec.Data().PullRequestChecksStart
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	client, err := newFactoryGitHubAPI(db, deps, factory)
+	if err != nil {
+		return err
+	}
 	live, _, err := client.GetPullRequest(ctx, pr.Repository, int(pr.Number))
 	if err != nil {
 		return err
 	}
-	// Keep the candidate even if a later push already replaced it.
-	if err := review.FinishFix(tx, candidate); err != nil {
-		return err
+	if live == nil || (live.GetState() == "open" && live.GetHead().GetSHA() == "") {
+		return errFactoryPullRequestMissing
 	}
 	if live.GetState() != "open" || live.GetDraft() {
-		return nil
+		return request.Complete(db)
 	}
-	if head := live.GetHead().GetSHA(); head != review.HeadSHA {
-		if head == candidate {
-			return review.EnqueueFinalReview(tx, source, &pr, head)
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := pr.LockForUpdate(tx); err != nil {
+			return err
 		}
-		return nil
+		if pr.State != models.FactoryPullRequestStateOpen {
+			return request.Complete(tx)
+		}
+		review, err := models.FindCodeReview(tx, *spec.ReconcileReviewRunID, pr.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return request.Complete(tx)
+		}
+		if err != nil {
+			return err
+		}
+		source, err := models.FindUnscopedCanvasRun(tx, review.RunID)
+		if err != nil {
+			return err
+		}
+		switch live.GetHead().GetSHA() {
+		case spec.ReviewHead:
+			if err := review.EnqueueFinalReview(tx, source, pr, spec.ReviewHead); err != nil {
+				return err
+			}
+		case review.HeadSHA:
+			if err := broadcastStoredCodeReview(tx, source, review); err != nil {
+				return err
+			}
+		}
+		return request.Complete(tx)
+	})
+}
+
+func broadcastStoredCodeReview(tx *gorm.DB, source *models.CanvasRun, review *models.FactoryCodeReview) error {
+	var report mergeconfidence.ReportData
+	if err := json.Unmarshal(review.Report, &report); err != nil {
+		return err
 	}
 	return broadcastCodeReview(tx, source, report)
 }

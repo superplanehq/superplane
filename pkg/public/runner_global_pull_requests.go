@@ -154,7 +154,7 @@ func runnerGitHubPullRequestHandler[T interface{ linkedID() uuid.UUID }](s *Serv
 			http.Error(w, "Invalid pull request tool input", http.StatusBadRequest)
 			return
 		}
-		if review, ok := any(&input).(*runnerCodeReviewRequest); ok {
+		if review, ok := any(&input).(*runnerCodeReviewRequest); ok && len(review.Findings) > 0 {
 			redact, allowed := s.pullRequestRedactor(w, r, scope)
 			if !allowed {
 				return

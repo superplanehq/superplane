@@ -79,6 +79,9 @@ func CreateFactoryPullRequestEvent(tx *gorm.DB, node *models.CanvasNode, payload
 		created, err := node.AdmitCodeReview(tx, event, key, prID, models.PullRequestChecksStartRequest{
 			ReviewHead: head, ReviewAction: action, ReviewSender: senderType,
 		})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, false, nil
+		}
 		return event, created, err
 	}
 	handled, created, err := mergeconfidence.CreateWebhookEvent(tx, node, event, payloadType, payload)

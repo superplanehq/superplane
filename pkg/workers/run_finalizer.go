@@ -594,7 +594,7 @@ func (w *RunFinalizer) maybeFinalizeRun(tx *gorm.DB, runID uuid.UUID, trigger st
 		return false, "", err
 	}
 
-	if err := factoryactions.FinishCodeReviewFeedback(tx, w.factoryIntakeDeps(), run); err != nil {
+	if err := factoryactions.FinishCodeReviewFeedback(tx, run); err != nil {
 		return false, "", err
 	}
 	if err := models.WakeDeferredCodeReviews(tx, run.ID); err != nil {

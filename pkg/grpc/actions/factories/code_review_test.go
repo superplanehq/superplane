@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/automationspec"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -20,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -172,15 +174,37 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 		Data: models.NewJSONValue(map[string]any{"data": map[string]any{"result": map[string]any{"fixSha": "fixed"}}}),
 	}).Error)
 	// The publisher never returned a success result. GitHub still has its commit.
+	useGitHubError(t, &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusNotFound}})
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(fix).Update("state", models.CanvasRunStateFinished).Error; err != nil {
 			return err
 		}
-		if err := FinishCodeReviewFeedback(tx, IntakeDependencies{}, fix); err != nil {
+		if err := FinishCodeReviewFeedback(tx, fix); err != nil {
 			return err
 		}
 		return models.WakeDeferredCodeReviews(tx, fix.ID)
 	}))
+	active, err := pr.CodeReviewActive(db)
+	require.NoError(t, err)
+	require.False(t, active, "GitHub failures must not keep the review slot occupied")
+	stored, err := models.FindCodeReview(db, original, pr.ID)
+	require.NoError(t, err)
+	require.Equal(t, github.Ptr("fixed"), stored.FixSHA)
+	pending, err = models.ListPullRequestChecksStartRequests(db, pr.ID)
+	require.NoError(t, err)
+	var reconciliation *models.CanvasNodeRequest
+	for i := range pending {
+		if pending[i].Spec.Data().PullRequestChecksStart.ReconcileReviewRunID != nil {
+			reconciliation = &pending[i]
+		}
+	}
+	require.NotNil(t, reconciliation)
+	_, err = ProcessPullRequestChecksStartRequest(t.Context(), IntakeDependencies{}, reconciliation.ID)
+	require.ErrorContains(t, err, "will retry")
+	useGitHub(t, reviewGitHubSnapshot("fixed"))
+	require.NoError(t, db.Model(reconciliation).Update("run_at", time.Now()).Error)
+	_, err = ProcessPullRequestChecksStartRequest(t.Context(), IntakeDependencies{}, reconciliation.ID)
+	require.NoError(t, err)
 	events, err = ProcessPullRequestChecksStartRequest(t.Context(), IntakeDependencies{}, deferred.ID)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
@@ -198,6 +222,26 @@ func TestFactoryReviewFeedbackLifecycle(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(messages[0].Payload, &payload))
 	require.Equal(t, 2, payload.Confidence.Score)
+
+	// An installed fixer can predate configuration validation. Its unsupported
+	// credentials must not consume an attempt or suppress the review report.
+	consumer := configurationCanvasByName(t, f, "Consumer "+prFeedbackDiscussionTemplateID)
+	version := resetTestLiveVersion(t, consumer)
+	fixer := findIntakeNode(version.Nodes, CodeReviewRunner)
+	require.NotNil(t, fixer)
+	fixer.Ref.Component = &models.ComponentRef{Name: "runnerCodex"}
+	fixer.Configuration["credentials"] = map[string]any{"source": runner.CredentialsSourceSubscription}
+	require.NoError(t, db.Save(version).Error)
+	require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", next).Update("state", models.CanvasRunStateFinished).Error)
+	deliver("human")
+	var humanEvent models.CanvasEvent
+	require.NoError(t, db.Where("workflow_id = ? AND dedup_key = ?", producer.ID, pr.ID.String()+"|human").Take(&humanEvent).Error)
+	report(humanEvent.RunID, "human", "begin", "ready")
+	report(humanEvent.RunID, "human", "complete", "reported")
+	stored, err = models.FindCodeReview(db, humanEvent.RunID, pr.ID)
+	require.NoError(t, err)
+	require.False(t, stored.FixRequested)
+	require.NoError(t, db.Where("canvas_id = ? AND source_run_id = ?", producer.ID, humanEvent.RunID).Take(&models.AppMessage{}).Error)
 }
 
 func reviewGitHubSnapshot(head string) *github.PullRequest {
@@ -218,6 +262,37 @@ func TestFactoryExportRejectsReviewSourceWithoutGrant(t *testing.T) {
 		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
 	})
 	require.ErrorContains(t, err, "Select an eligible review source")
+}
+
+func TestFactoryConfigurationRejectsBitbucketReviewSource(t *testing.T) {
+	document, err := automationspec.Parse(productionReviewSource(t))
+	require.NoError(t, err)
+	producer := &models.Canvas{ID: uuid.New()}
+	consumer := &models.Canvas{ID: uuid.New()}
+	target := &factoryConfigurationTarget{
+		factory: &models.Factory{OnboardingConfig: datatypes.NewJSONType(models.FactoryOnboardingConfig{VCSProvider: models.ProviderBitbucket})},
+		stages: []*factoryConfigurationStageTarget{{
+			stage: models.FactoryLineStage{Key: models.CanvasColumnKeyVerify, ConfigurationID: "verify"},
+			automations: []*factoryConfigurationAutomationTarget{
+				{canvas: producer, id: "review", source: productionReviewSource(t)},
+				{canvas: consumer, templateID: reviewRequestTemplateID, version: &models.CanvasVersion{Nodes: []models.Node{{
+					ID: reviewRequestTriggerNodeID, Configuration: map[string]any{"app": producer.ID.String()},
+				}}}},
+			},
+		}},
+	}
+	require.ErrorContains(t, exportFactoryConfigurationDependencies(target, true), "Select an eligible review source")
+	manifest := &factoryConfigurationManifest{Stages: []factoryConfigurationStage{{
+		ID: "verify", Key: models.CanvasColumnKeyVerify,
+		Automations: []factoryConfigurationAutomation{
+			{ID: "review", document: document},
+			{ID: "consumer", prepared: &preparedFactoryConfigurationBuiltIn{TemplateID: reviewRequestTemplateID},
+				dependencyPresent: true, dependency: map[string]any{"stage": "verify", "automation": "review"}},
+		},
+	}}}
+	diagnostic := resolveFactoryConfigurationDependencies(manifest, target)
+	require.NotNil(t, diagnostic)
+	require.Equal(t, "stages[0].automations[1].with.template.merge_confidence", diagnostic.Field)
 }
 
 func TestFactorySyncRepairsReviewTriggerWithUnchangedSource(t *testing.T) {

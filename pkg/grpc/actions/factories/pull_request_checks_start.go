@@ -109,6 +109,9 @@ func startPullRequestChecksRequest(ctx context.Context, db *gorm.DB, deps Intake
 	if (pullRequest.Provider != models.FactoryPullRequestProviderGitHub && pullRequest.Provider != models.FactoryPullRequestProviderBitbucket) || pullRequest.State != models.FactoryPullRequestStateOpen {
 		return nil, request.Complete(db)
 	}
+	if spec.ReconcileReviewRunID != nil {
+		return nil, reconcileCodeReviewFix(ctx, db, deps, request, factory, pullRequest)
+	}
 	node, err := checksStartupTrigger(db, request, factory, pullRequest)
 	if err != nil {
 		return nil, err

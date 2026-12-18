@@ -86,10 +86,15 @@ func (p *FactoryPullRequest) deferCodeReview(tx *gorm.DB, workflowID uuid.UUID, 
 	spec.OrganizationID, spec.FactoryID, spec.PullRequestID = p.OrganizationID.String(), p.FactoryID.String(), p.ID.String()
 	var count int64
 	err := tx.Model(&CanvasNodeRequest{}).Where("workflow_id = ? AND node_id = ? AND type = ? AND state = ?", workflowID, nodeID, NodeRequestTypePullRequestChecksStart, NodeExecutionRequestStatePending).
+		Where("spec->'pull_request_checks_start'->>'reconcile_review_run_id' IS NULL").
 		Where("spec->'pull_request_checks_start'->>'pull_request_id' = ? AND spec->'pull_request_checks_start'->>'review_head' = ?", spec.PullRequestID, spec.ReviewHead).Count(&count).Error
 	if err != nil || count > 0 {
 		return err
 	}
+	return createCodeReviewRequest(tx, workflowID, nodeID, spec)
+}
+
+func createCodeReviewRequest(tx *gorm.DB, workflowID uuid.UUID, nodeID string, spec PullRequestChecksStartRequest) error {
 	now := time.Now()
 	return tx.Create(&CanvasNodeRequest{
 		ID: uuid.New(), WorkflowID: workflowID, NodeID: nodeID,
@@ -139,6 +144,19 @@ func (r *FactoryCodeReview) FinishFix(tx *gorm.DB, sha string) error {
 	return tx.Model(r).Update("fix_sha", sha).Error
 }
 
+func FindCodeReview(tx *gorm.DB, runID, pullRequestID uuid.UUID) (*FactoryCodeReview, error) {
+	var review FactoryCodeReview
+	err := tx.Where("run_id = ? AND pull_request_id = ?", runID, pullRequestID).Take(&review).Error
+	return &review, err
+}
+
+func (r *FactoryCodeReview) EnqueueFixReconciliation(tx *gorm.DB, source *CanvasRun, pr *FactoryPullRequest, candidate string) error {
+	return createCodeReviewRequest(tx, source.WorkflowID, source.NodeID, PullRequestChecksStartRequest{
+		OrganizationID: pr.OrganizationID.String(), FactoryID: pr.FactoryID.String(), PullRequestID: pr.ID.String(),
+		ReviewHead: candidate, ReconcileReviewRunID: &r.RunID,
+	})
+}
+
 func (r *FactoryCodeReview) EnqueueFinalReview(tx *gorm.DB, source *CanvasRun, pr *FactoryPullRequest, head string) error {
 	return pr.deferCodeReview(tx, source.WorkflowID, source.NodeID, PullRequestChecksStartRequest{ReviewHead: head, ReviewAction: "synchronize"})
 }
@@ -148,6 +166,7 @@ func WakeDeferredCodeReviews(tx *gorm.DB, runID uuid.UUID) error {
 	now := time.Now()
 	return tx.Model(&CanvasNodeRequest{}).
 		Where("type = ? AND state = ? AND run_at > ?", NodeRequestTypePullRequestChecksStart, NodeExecutionRequestStatePending, now).
+		Where("spec->'pull_request_checks_start'->>'reconcile_review_run_id' IS NULL").
 		Where("spec->'pull_request_checks_start'->>'review_head' IS NOT NULL AND spec->'pull_request_checks_start'->>'pull_request_id' IN (?)", prs).
 		Update("run_at", now).Error
 }
