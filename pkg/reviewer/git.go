@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -20,7 +21,7 @@ var (
 	privatePath = regexp.MustCompile(`(?i)(^|/)(\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|credentials.*|.*\.(?:pem|key|p12))$`)
 	hunk        = regexp.MustCompile(`^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@`)
 	identifier  = regexp.MustCompile(`^[a-zA-Z_]\w{5,79}$`)
-	definition  = regexp.MustCompile(`\b(func|function|def|class|interface|type|const)\b`)
+	call        = regexp.MustCompile(`\b([a-zA-Z_]\w{5,79})\s*\(`)
 	rule        = regexp.MustCompile(`(?i)never|avoid|do not|must|migration`)
 )
 
@@ -303,9 +304,67 @@ func (r *gitRepo) conventions(patches []string) (map[string]string, error) {
 	return out, nil
 }
 
-// Search the reviewed tree once. Include the code around a call or guard,
-// since a signature alone cannot establish how a value is used.
-func (r *gitRepo) references(symbols []string) ([]string, error) {
+type location struct {
+	file string
+	line int
+}
+
+// Track exact text so a clipped line does not hide the complete source.
+type sourceLines map[location]string
+
+func (shown sourceLines) add(file string, start int, text string) {
+	for line := range strings.SplitSeq(text, "\n") {
+		key := location{file, start}
+		if len(line) > len(shown[key]) {
+			shown[key] = line
+		}
+		start++
+	}
+}
+
+var numberedLine = regexp.MustCompile(`^([0-9]+)[+ ](.*)$`)
+
+func (shown sourceLines) addNumbered(file, text string) {
+	for line := range strings.SplitSeq(text, "\n") {
+		if m := numberedLine.FindStringSubmatch(line); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			shown[location{file, n}] = m[2]
+		}
+	}
+}
+
+// Use the nearest declaration above a hunk, even outside the patch.
+func (f *change) symbols() []string {
+	var names []string
+	add := func(name string) {
+		if len(names) < 4 && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	for _, line := range slices.Sorted(maps.Keys(f.edits)) {
+		if !f.edits[line-1] {
+			for i := line - 1; i >= max(0, line-100); i-- {
+				if match := changedSymbol.FindStringSubmatch(f.source[i]); match != nil {
+					add(match[1])
+					break
+				}
+			}
+		}
+		for _, match := range call.FindAllStringSubmatch(f.source[line-1], 3) {
+			if match[1] != "return" && match[1] != "require" {
+				add(match[1])
+			}
+		}
+		if len(names) == 4 {
+			break
+		}
+	}
+	return names
+}
+
+// Search the reviewed tree once. Share the excerpt budget across symbols
+// so a common name cannot crowd out another change's guard or caller.
+func (r *gitRepo) references(symbols []string, shown sourceLines) ([]string, error) {
 	args := []string{"grep", "-I", "-n", "-z", "-F", "-w"}
 	var names []string
 	for _, name := range symbols {
@@ -322,16 +381,16 @@ func (r *gitRepo) references(symbols []string) ([]string, error) {
 		return nil, nil
 	}
 	args = append(args, r.head, "--", "*.go", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs",
-		"*.mts", "*.cts", "*.py", "*.rb", "*.rs", "*.java", "*.sql", "*.proto")
+		"*.mts", "*.cts", "*.py", "*.rb", "*.rs", "*.java", "*.sql", "*.proto",
+		":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/.yarn/**", ":(exclude,glob)**/vendor/**")
 	matches, err := r.git(args...)
 	if err != nil {
 		return nil, err
 	}
-	type location struct {
-		file string
-		line int
-	}
-	var definitions, uses []location
+
+	// Names are restricted to identifiers before use in the expression.
+	matchName := regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\b`)
+	definitions, uses := map[string][]location{}, map[string][]location{}
 	for hit := range strings.SplitSeq(matches, "\n") {
 		file, rest, ok := strings.Cut(strings.TrimPrefix(hit, r.head+":"), "\x00")
 		if !ok || privatePath.MatchString(file) {
@@ -342,34 +401,56 @@ func (r *gitRepo) references(symbols []string) ([]string, error) {
 		if err != nil || line < 1 {
 			continue
 		}
-		if definition.MatchString(text) {
-			definitions = append(definitions, location{file, line})
-		} else {
-			uses = append(uses, location{file, line})
+		decl := changedSymbol.FindStringSubmatch(text)
+		for _, name := range matchName.FindAllString(text, 12) {
+			group := uses
+			if decl != nil && decl[1] == name {
+				group = definitions
+			}
+			group[name] = append(group[name], location{file, line})
 		}
 	}
-	// Reserve space for consumers even when a name has many definitions.
 	var hits []string
-	covered := map[location]bool{}
-	for _, loc := range append(definitions[:min(len(definitions), 6)], uses...) {
-		if covered[loc] {
-			continue
+	for {
+		before := len(hits)
+		for _, group := range []map[string][]location{definitions, uses} {
+			for _, name := range names {
+				hit, remaining, err := r.nextReference(group[name], shown)
+				if err != nil {
+					return nil, err
+				}
+				group[name] = remaining
+				if hit != "" {
+					hits = append(hits, hit)
+				}
+				if len(hits) == 12 {
+					return hits, nil
+				}
+			}
 		}
+		if len(hits) == before {
+			return hits, nil
+		}
+	}
+}
+
+func (r *gitRepo) nextReference(matches []location, shown sourceLines) (string, []location, error) {
+	for i, loc := range matches {
 		f, err := r.load(loc.file)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
-		if f == nil || loc.line > len(f.source) {
+		if f == nil || loc.line > len(f.source) || shown[loc] == f.source[loc.line-1] {
 			continue
 		}
 		lo, hi := max(0, loc.line-4), min(len(f.source), loc.line+10)
-		hits = append(hits, fmt.Sprintf("%s:%d\n%s", loc.file, lo+1, clip(strings.Join(f.source[lo:hi], "\n"), 1000)))
-		for n := lo + 1; n <= hi; n++ {
-			covered[location{loc.file, n}] = true
+		// Avoid returning only a long line before the actual match.
+		if len(strings.Join(f.source[lo:loc.line], "\n")) > 1000 {
+			lo = loc.line - 1
 		}
-		if len(hits) == 12 {
-			break
-		}
+		text := clip(strings.Join(f.source[lo:hi], "\n"), 1000)
+		shown.add(loc.file, lo+1, text)
+		return fmt.Sprintf("%s:%d\n%s", loc.file, lo+1, text), matches[i+1:], nil
 	}
-	return hits, nil
+	return "", nil, nil
 }

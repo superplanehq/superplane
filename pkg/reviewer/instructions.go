@@ -10,6 +10,13 @@ P2 meaningful failure in realistic conditions, P3 minor proven consequence. Neve
 const discover = boundary + `Find distinct actionable defects. Return an empty candidates list if none.
 Read the numbered patches together. A prefix like 42+ means head line 42.
 Trace changed contracts into references, including unchanged callers and tests.
+Compare the value a producer writes with what the consumer reads. Check units, defaults,
+field names, error paths and which values survive persistence or a retry.
+When the failure requires another file or function, set related_file and related_line
+to the exact head path and line of the decisive caller, producer, guard or consumer.
+Do not cite incidental imports, type declarations or unrelated tests as support.
+In references and head, file:line gives the first line of the excerpt. Count from there.
+For a self-contained defect use an empty related_file and related_line 0.
 Check boundary values, missing awaits, wrong operands, incomplete branches and cleanup scope.
 Only investigate new edits, including regressions in fixes.
 Ignore style, refactors, generic test requests, defensive programming and hypothetical future use.
@@ -37,7 +44,13 @@ actual caller or consumer. Reject if the consequence depends on uncertain librar
 a hypothetical use or a guess about an external system. Verify the entire description, including
 the stated impact. Reject trivial, pre-existing or unsupported claims.
 Consolidate symptoms across files. Keep the strongest supported claim and mark others duplicate.
-For candidate items use report, duplicate, reject, or regression. Set prior to the matching history
+For self-contained defects set support_quote to the empty string. A locally proven
+failure does not need a second location. If related_file is set for a report or regression,
+copy the exact trimmed source line within three lines of related_line in that file
+into support_quote. Verify that it establishes the claimed path. Check what replaced
+helpers actually did. If a claim requires another location and the evidence is missing,
+choose insufficient_context. For check items leave support_quote empty.
+For candidate items use report, duplicate, reject, insufficient_context, or regression. Set prior to the matching history
 root even if names or locations changed, else empty. Never repeat an open issue. Only choose regression
 if edits demonstrably restore a resolved defect or supply materially new evidence after dismissal.
 For check items trace changes in callers and callees too. Use fixed only when the new code
