@@ -97,6 +97,7 @@ func ListTaskChatAutomations(tx *gorm.DB, factoryModel *models.Factory, order *m
 // RunnerTaskChatStart is the assistant start_automation tool.
 type RunnerTaskChatStart struct {
 	Automation   string
+	CanvasID     uuid.UUID
 	Instructions string
 	RequestID    string
 	Intent       string
@@ -120,6 +121,7 @@ func StartTaskChatAutomationFromRunner(
 	}
 	card, effects, err := prepareTaskChatStart(ctx, deps, tx, factoryModel, order, chat, taskChatStartInput{
 		Automation:   input.Automation,
+		CanvasID:     input.CanvasID,
 		Instructions: input.Instructions,
 		RequestID:    input.RequestID,
 		Intent:       input.Intent,
@@ -136,13 +138,31 @@ func StartTaskChatAutomationFromRunner(
 		return nil, nil, err
 	}
 	if replay {
-		effects = nil
-		card = &taskChatCard{}
-		if err := json.Unmarshal(message.Data, card); err != nil {
+		request, err := findTaskChatRequest(tx, chat.ID, input.RequestID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(request.InitialResult) > 0 {
+			var body map[string]any
+			if err := json.Unmarshal(request.InitialResult, &body); err != nil {
+				return nil, nil, err
+			}
+			return body, nil, nil
+		}
+		return taskChatActionBody(card, message.ID.String()), nil, nil
+	}
+	body := taskChatActionBody(card, message.ID.String())
+	if strings.TrimSpace(input.RequestID) != "" {
+		snapshot, err := json.Marshal(body)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := tx.Model(&models.TaskChatRunRequest{}).Where("chat_id = ? AND action_message_id = ?", chat.ID, message.ID).
+			Update("initial_result", datatypes.JSON(snapshot)).Error; err != nil {
 			return nil, nil, err
 		}
 	}
-	return taskChatActionBody(card, message.ID.String()), effects, nil
+	return body, effects, nil
 }
 
 func taskChatActionBody(card *taskChatCard, messageID string) map[string]any {
@@ -391,7 +411,7 @@ func AskTaskChatUser(tx *gorm.DB, order *models.FactoryWorkOrder, runID uuid.UUI
 			if strings.TrimSpace(option.Action.Automation) == "" {
 				continue
 			}
-			canvas, _, err := resolveTaskChatCanvas(tx, factoryModel, option.Action.Automation)
+			canvas, _, err := resolveTaskChatCanvas(tx, factoryModel, option.Action.Automation, uuid.Nil)
 			if err != nil {
 				return nil, err
 			}

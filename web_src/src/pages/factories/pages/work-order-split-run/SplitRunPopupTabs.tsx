@@ -271,6 +271,7 @@ function RefinePopupContent({
 
 /** After refinement: a toggle switches between the task chat and the run summary. */
 function RunPopupContent({
+  consoleFixture,
   organizationId,
   factoryId,
   factoryKey,
@@ -285,6 +286,7 @@ function RunPopupContent({
   const [targetRunId, setTargetRunId] = useState<string>();
   const summary = useRef<HTMLDivElement>(null);
   const taskRuns = useTaskRunsContext()?.runs;
+  const columnIds = consoleColumnList(consoleFixture.stageColumns).map((column) => column.id);
   // After Backlog, only the task chat feature shows the chat.
   const taskChat = useExperimentalFeature(organizationId);
   const hasChat = Boolean(organizationId && factoryId && orderId) && taskChat.has(FEATURE_TASK_CHAT);
@@ -306,8 +308,9 @@ function RunPopupContent({
           <div className={showSummary ? "hidden" : "flex min-h-0 flex-1 flex-col"} data-testid="task-popup-chat-view">
             <TaskChatSlot
               onOpenRun={(runId) => {
-                const known = taskRuns?.some((entry) => entry.run?.id === runId);
-                if (!known && !findRunPhase(summary.current, runId)) return false;
+                const revealable =
+                  taskRuns && placedTaskRuns(taskRuns, columnIds).some((entry) => entry.run?.id === runId);
+                if (!revealable && !findRunPhase(summary.current, runId)) return false;
                 setTargetRunId(runId);
                 setView("summary");
                 return true;
@@ -330,6 +333,7 @@ function RunPopupContent({
           <RunSummary
             targetRunId={targetRunId}
             {...rest}
+            consoleFixture={consoleFixture}
             organizationId={organizationId}
             factoryId={factoryId}
             factoryKey={factoryKey}

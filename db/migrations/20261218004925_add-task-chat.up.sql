@@ -115,6 +115,7 @@ ALTER TABLE task_chat_run_requests ADD COLUMN IF NOT EXISTS action_message_id uu
 ALTER TABLE task_chat_run_requests ADD COLUMN IF NOT EXISTS status text DEFAULT '';
 ALTER TABLE task_chat_run_requests ADD COLUMN IF NOT EXISTS result jsonb DEFAULT '{}'::jsonb;
 ALTER TABLE task_chat_run_requests ADD COLUMN IF NOT EXISTS created_at timestamp with time zone DEFAULT now();
+ALTER TABLE task_chat_run_requests ADD COLUMN IF NOT EXISTS initial_result jsonb;
 
 CREATE UNIQUE INDEX IF NOT EXISTS task_chat_run_requests_chat_request_key ON task_chat_run_requests (chat_id, request_id);
 CREATE INDEX IF NOT EXISTS task_chat_run_requests_run_id_idx ON task_chat_run_requests (run_id) WHERE run_id IS NOT NULL;

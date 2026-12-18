@@ -63,21 +63,28 @@ func TestTaskChatRetryUsesTheFailedRunCanvas(t *testing.T) {
 	})
 	require.NoError(t, err)
 	failedRunID := uuid.MustParse(initial["run_id"].(string))
-	_, err = SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
-		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), RetryRunId: failedRunID.String(),
-	})
+	retry := &pb.SendTaskChatMessageRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), RetryRunId: failedRunID.String(), RetryAttemptId: uuid.NewString(),
+	}
+	_, err = SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), retry)
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 	failAssistantRun(t, db, failedRunID)
 	require.NoError(t, db.Model(planning).Update("name", "Renamed planner").Error)
-	response, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
-		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), RetryRunId: failedRunID.String(),
-	})
+	response, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), retry)
 	require.NoError(t, err)
 	var card taskChatCard
 	messages := response.GetChat().GetMessages()
 	require.NoError(t, json.Unmarshal([]byte(messages[len(messages)-1].GetDataJson()), &card))
 	assert.Equal(t, planning.ID.String(), card.CanvasID)
 	assert.NotEqual(t, failedRunID.String(), card.RunID)
+	replayed, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), retry)
+	require.NoError(t, err)
+	assert.Len(t, replayed.GetChat().GetMessages(), len(messages))
+	failAssistantRun(t, db, uuid.MustParse(card.RunID))
+	retry.RetryAttemptId = uuid.NewString()
+	next, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), retry)
+	require.NoError(t, err)
+	assert.Greater(t, len(next.GetChat().GetMessages()), len(messages))
 }
 
 func TestFailedAssistantRunStopsAfterTwoAttempts(t *testing.T) {

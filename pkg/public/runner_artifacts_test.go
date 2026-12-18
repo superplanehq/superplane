@@ -1026,4 +1026,14 @@ func TestRunnerArtifactHTTPReplacesVideoAndPosterTogether(t *testing.T) {
 	require.NotNil(t, result.Poster)
 	assert.Equal(t, secondPoster, result.Poster.FileID)
 	assertFileState(secondPoster, models.FileStateReady)
+
+	independent := post("clip:poster", "independent.png", "image/png", png, map[string]string{"X-SuperPlane-Artifact-Base-Version": "2"})
+	require.Equal(t, http.StatusOK, independent.Code, independent.Body.String())
+	var independentPoster runnerArtifactResponse
+	require.NoError(t, json.Unmarshal(independent.Body.Bytes(), &independentPoster))
+	thirdPoster := stage()
+	collision := video(thirdPoster, "2")
+	require.Equal(t, http.StatusConflict, collision.Code, collision.Body.String())
+	assertFileState(independentPoster.FileID, models.FileStateReady)
+	assertFileState(thirdPoster, models.FileStatePending)
 }

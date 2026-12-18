@@ -127,7 +127,7 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 		if req.GetText() != "" || len(req.GetFileIds()) != 0 {
 			return nil, grpcerrors.InvalidArgument(nil, "Retry a run without a message or attachments.")
 		}
-		return retryTaskChatRun(ctx, deps, factoryModel, order, userID, req.GetRetryRunId())
+		return retryTaskChatRun(ctx, deps, factoryModel, order, userID, req.GetRetryRunId(), req.GetRetryAttemptId())
 	}
 	text := strings.TrimSpace(req.GetText())
 	if text == "" && len(req.GetFileIds()) == 0 {
@@ -180,11 +180,16 @@ func SendTaskChatMessage(ctx context.Context, deps IntakeDependencies, organizat
 	return &pb.SendTaskChatMessageResponse{Chat: body}, nil
 }
 
-func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel *models.Factory, order *models.FactoryWorkOrder, actor uuid.UUID, rawRunID string) (*pb.SendTaskChatMessageResponse, error) {
+func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel *models.Factory, order *models.FactoryWorkOrder, actor uuid.UUID, rawRunID, rawAttemptID string) (*pb.SendTaskChatMessageResponse, error) {
 	runID, err := uuid.Parse(rawRunID)
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "Invalid run.")
 	}
+	attemptID, err := uuid.Parse(rawAttemptID)
+	if err != nil || attemptID == uuid.Nil {
+		return nil, grpcerrors.InvalidArgument(err, "Invalid retry attempt ID.")
+	}
+	requestID := fmt.Sprintf("retry:%s:%s:%s", actor, runID, attemptID)
 	db := database.DB(ctx)
 	var chat *models.TaskChat
 	var effects *TaskChatEffects
@@ -198,6 +203,13 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 		var err error
 		chat, err = models.EnsureTaskChat(tx, order)
 		if err != nil {
+			return err
+		}
+		if err := chat.LockForUpdate(tx); err != nil {
+			return err
+		}
+		var request models.TaskChatRunRequest
+		if err := tx.Where("chat_id = ? AND request_id = ?", chat.ID, requestID).Take(&request).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
 		run, err := taskChatRunOnOrder(tx, order, nil, runID)
@@ -221,9 +233,8 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 		if err != nil {
 			return err
 		}
-		requestID := "retry:" + message.ID.String()
 		_, effects, err = StartTaskChatAutomationFromRunner(ctx, deps, tx, factoryModel, order, RunnerTaskChatStart{
-			Automation: canvas.ID.String(), RequestID: requestID, OriginID: message.ID, Actor: actor, Intent: models.TaskChatActionIntentExplicit,
+			Automation: canvas.ID.String(), CanvasID: canvas.ID, RequestID: requestID, OriginID: message.ID, Actor: actor, Intent: models.TaskChatActionIntentExplicit,
 		})
 		return err
 	})

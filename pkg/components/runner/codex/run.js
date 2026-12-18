@@ -1046,7 +1046,7 @@ function createCodexFormatter(telemetry, activityOverride) {
     contentText.set(id, safe);
   }
 
-  function rememberTool(item) {
+  function toolPostText(item) {
     const reply = loadTaskChatFinalReply();
     const name = String((item && (item.tool || item.name)) || "");
     const input = item && (item.arguments || item.input || (item.state && item.state.input));
@@ -1058,8 +1058,12 @@ function createCodexFormatter(telemetry, activityOverride) {
         parsed = {};
       }
     }
+    return reply.isPostMessageTool(name) ? reply.postMessageText(parsed) : "";
+  }
+
+  function rememberTool(item) {
     const id = itemID(item, true);
-    const postText = reply.isPostMessageTool(name) ? reply.postMessageText(parsed) : "";
+    const postText = toolPostText(item);
     if (open.has(id)) {
       if (postText) open.get(id).postText = postText;
       return id;
@@ -1124,8 +1128,9 @@ function createCodexFormatter(telemetry, activityOverride) {
       kind: normalizeCodexToolKind(item),
       startedAt: Date.now(),
     };
-    if (tracked.postText && item.status === "completed" && !item.error && !item.result?.isError && !toolFailed(item)) {
-      lastPostedText = tracked.postText;
+    const postText = toolPostText(item) || tracked.postText;
+    if (postText && item.status === "completed" && !item.error && !item.result?.isError && !toolFailed(item)) {
+      lastPostedText = postText;
     }
     open.delete(id);
     const anonIndex = anonQueue.indexOf(id);

@@ -83,7 +83,7 @@ export function TaskChatPanel({
             onStop={(messageId) => stopRunningAction(chat, messageId)}
             onStopAssistant={() => chat.stop()}
             onOpenRun={onOpenRun}
-            onRetryRun={({ runId }) => chat.send({ retryRunId: runId })}
+            onRetryRun={({ runId }) => chat.retryRun(runId)}
             runHref={
               factoryKey
                 ? (runId, canvasId) => getWorkOrderRunHref(organizationId, factoryKey, canvasId, runId)

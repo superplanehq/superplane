@@ -2388,7 +2388,8 @@ CREATE TABLE public.task_chat_run_requests (
     action_message_id uuid,
     status text DEFAULT ''::text NOT NULL,
     result jsonb DEFAULT '{}'::jsonb NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    initial_result jsonb
 );
 
 

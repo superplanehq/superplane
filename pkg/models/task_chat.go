@@ -448,6 +448,7 @@ type TaskChatRunRequest struct {
 	Status          string
 	Result          datatypes.JSON
 	CreatedAt       time.Time
+	InitialResult   datatypes.JSON
 }
 
 func (TaskChatRunRequest) TableName() string { return "task_chat_run_requests" }

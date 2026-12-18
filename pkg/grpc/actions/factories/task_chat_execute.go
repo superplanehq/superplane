@@ -46,6 +46,7 @@ type TaskChatEffects struct {
 
 type taskChatStartInput struct {
 	Automation    string
+	CanvasID      uuid.UUID
 	Instructions  string
 	RequestID     string
 	Intent        string
@@ -105,7 +106,7 @@ func prepareTaskChatStart(
 			return &stored, nil, nil
 		}
 	}
-	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation)
+	canvas, manifestID, err := resolveTaskChatCanvas(tx, factoryModel, input.Automation, input.CanvasID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -456,36 +457,21 @@ func findTaskChatRequest(tx *gorm.DB, chatID uuid.UUID, requestID string) (*mode
 	return &request, err
 }
 
-func resolveTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, ref string) (*models.Canvas, string, error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return nil, "", models.ErrTaskChatRequestConflict
-	}
-	var row models.FactoryConfigurationAutomation
-	query := tx.Where("factory_id = ?", factoryModel.ID)
-	canvasID, idErr := uuid.Parse(ref)
-	if idErr == nil {
-		query = query.Where("canvas_id = ?", canvasID)
-	} else {
-		query = query.Where("manifest_id = ?", ref)
-	}
-	err := query.First(&row).Error
-	if err == nil {
-		canvas, findErr := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, row.CanvasID)
-		if findErr != nil {
-			return nil, "", findErr
-		}
-		if canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID ||
-			(factoryModel.AssistantCanvasID != nil && *factoryModel.AssistantCanvasID == canvas.ID) {
+func resolveTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, ref string, canvasID uuid.UUID) (*models.Canvas, string, error) {
+	if canvasID == uuid.Nil {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
 			return nil, "", models.ErrTaskChatRequestConflict
 		}
-		return canvas, row.ManifestID, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, "", err
-	}
-	if idErr != nil {
-		return nil, "", models.ErrTaskChatRequestConflict
+		var row models.FactoryConfigurationAutomation
+		err := tx.Where("factory_id = ? AND manifest_id = ?", factoryModel.ID, ref).First(&row).Error
+		if err == nil {
+			canvasID = row.CanvasID
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, "", err
+		} else if canvasID, err = uuid.Parse(ref); err != nil {
+			return nil, "", models.ErrTaskChatRequestConflict
+		}
 	}
 	canvas, findErr := models.FindCanvasInTransaction(tx, factoryModel.OrganizationID, canvasID)
 	if findErr != nil {
@@ -496,6 +482,13 @@ func resolveTaskChatCanvas(tx *gorm.DB, factoryModel *models.Factory, ref string
 	}
 	if factoryModel.AssistantCanvasID != nil && canvas.ID == *factoryModel.AssistantCanvasID {
 		return nil, "", errors.New("the task assistant cannot start itself")
+	}
+	row, err := models.FindFactoryConfigurationAutomationByCanvas(tx, canvas.ID)
+	if err == nil {
+		return canvas, row.ManifestID, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, "", err
 	}
 	return canvas, canvas.ID.String(), nil
 }
@@ -938,7 +931,8 @@ func resumeQueuedTaskChatCard(ctx context.Context, deps IntakeDependencies, db *
 			waitingRun = writerRun.String()
 			return saveTaskChatCard(tx, &message, &card)
 		}
-		canvas, _, err := resolveTaskChatCanvas(tx, factoryModel, firstNonEmpty(card.CanvasID, card.Automation))
+		canvasID, _ := uuid.Parse(card.CanvasID)
+		canvas, _, err := resolveTaskChatCanvas(tx, factoryModel, card.Automation, canvasID)
 		if err != nil {
 			return err
 		}

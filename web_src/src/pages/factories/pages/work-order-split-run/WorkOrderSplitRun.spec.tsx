@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import type * as FactoryData from "@/hooks/useFactoryData";
 import { factoryQueryKeys } from "@/hooks/useFactoryData";
+import { factoryStageRunsKey } from "@/hooks/useFactoryStageRuns";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
 import { FEATURE_FACTORY_PULL_REQUEST_MERGE, FEATURE_TASK_CHAT } from "@/lib/experimentalFeatures";
@@ -717,6 +718,48 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.getByTestId("task-popup-chat-view")).toHaveClass("hidden");
     expect(screen.getByTestId("task-popup-summary-view")).not.toHaveClass("hidden");
     expect(screen.getByTestId("redesign-console-variant")).toBeInTheDocument();
+  });
+
+  it("opens the run page when a task run has no summary column", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const orderId = OPEN_WORK_ORDER.id ?? "";
+    const scope = [FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, orderId] as const;
+    client.setQueryData(
+      [...factoryStageRunsKey(scope[0], scope[1]), "task", orderId],
+      [{ stageKey: "removed-stage", run: { id: "run-unplaced", canvasId: "canvas-unplaced" } }],
+    );
+    client.setQueryData(factoryQueryKeys.taskChat(...scope), {
+      state: "idle",
+      messages: [
+        {
+          id: "event-unplaced",
+          kind: "run_event",
+          text: "Automation finished",
+          dataJson: JSON.stringify({ state: "finished", run_id: "run-unplaced", canvas_id: "canvas-unplaced" }),
+        },
+      ],
+    });
+    const assign = vi.spyOn(window.location, "assign").mockImplementation(() => undefined);
+    try {
+      renderPopup(
+        {
+          organizationId: scope[0],
+          factoryId: scope[1],
+          factoryKey: PRIMARY_FACTORY_KEY,
+          orderId,
+          fixture: splitRunFixtureForWorkOrder(OPEN_WORK_ORDER),
+        },
+        client,
+      );
+      await user.click(screen.getByText("Automation finished"));
+      await user.click(screen.getByRole("button", { name: "Open the run" }));
+      expect(assign).toHaveBeenCalledWith(expect.stringContaining("run-unplaced"));
+      expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
+    } finally {
+      assign.mockRestore();
+      client.clear();
+    }
   });
 
   it("shows only the run summary on an open task without the task chat feature", () => {

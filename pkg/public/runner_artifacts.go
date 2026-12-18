@@ -272,7 +272,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		}
 		if posterID != uuid.Nil {
 			var err error
-			posterResponse, replacedPosterID, err = attachStagedVideoPoster(tx, artifactContext, scope.CanvasRunID, posterID, storedKey+":poster", title+" poster", found != nil)
+			posterResponse, replacedPosterID, err = attachStagedVideoPoster(tx, artifactContext, scope.CanvasRunID, posterID, storedKey+":poster", title+" poster", artifactFileID(found, "posterFileId"))
 			if err != nil {
 				return err
 			}
@@ -292,6 +292,10 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 		cleanupRunnerArtifact(provider, file, logger)
 		if errors.Is(err, models.ErrArtifactVersionConflict) || errors.Is(err, models.ErrArtifactBaseVersionNeeded) {
 			writeArtifactVersionConflict(w, conflictArtifact, conflictVersion)
+			return
+		}
+		if errors.Is(err, models.ErrFactoryWorkOrderArtifactKeyAlreadyExists) {
+			http.Error(w, "Artifact key is already used", http.StatusConflict)
 			return
 		}
 		logger.WithError(err).Error("failed to attach runner artifact")
@@ -354,7 +358,7 @@ func (s *Server) uploadRunnerArtifact(w http.ResponseWriter, r *http.Request, sc
 	}
 }
 
-func attachStagedVideoPoster(tx *gorm.DB, target *runnerArtifactContext, runID, posterID uuid.UUID, key, title string, replacingVideo bool) (*runnerArtifactResponse, uuid.UUID, error) {
+func attachStagedVideoPoster(tx *gorm.DB, target *runnerArtifactContext, runID, posterID uuid.UUID, key, title string, ownedPosterID uuid.UUID) (*runnerArtifactResponse, uuid.UUID, error) {
 	poster, err := models.FindFile(tx, posterID)
 	if errors.Is(err, models.ErrFileNotFound) {
 		return nil, uuid.Nil, models.ErrFileInvalid
@@ -367,12 +371,16 @@ func attachStagedVideoPoster(tx *gorm.DB, target *runnerArtifactContext, runID, 
 		!strings.HasPrefix(poster.ContentType, "image/") || poster.Checksum == nil {
 		return nil, uuid.Nil, models.ErrFileInvalid
 	}
-	previous, err := existingRunnerArtifactFileID(tx, target.Order, key)
-	if err != nil {
+	existing, err := target.Order.FindArtifactByKey(tx, key)
+	if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
 		return nil, uuid.Nil, err
 	}
-	if previous != uuid.Nil && !replacingVideo {
-		return nil, uuid.Nil, models.ErrFactoryWorkOrderArtifactInvalid
+	previous := uuid.Nil
+	if err == nil {
+		previous = artifactStoredFileID(existing)
+		if existing.Type != models.FactoryWorkOrderArtifactTypeFile || previous == uuid.Nil || previous != ownedPosterID {
+			return nil, uuid.Nil, models.ErrFactoryWorkOrderArtifactKeyAlreadyExists
+		}
 	}
 	publicURL, err := storedfiles.ArtifactPublicURL(poster)
 	if err != nil {
@@ -735,6 +743,10 @@ func existingRunnerArtifactFileID(db *gorm.DB, order *models.FactoryWorkOrder, s
 }
 
 func artifactStoredFileID(artifact *models.FactoryWorkOrderArtifact) uuid.UUID {
+	return artifactFileID(artifact, "fileId")
+}
+
+func artifactFileID(artifact *models.FactoryWorkOrderArtifact, key string) uuid.UUID {
 	if artifact == nil || len(artifact.Data) == 0 {
 		return uuid.Nil
 	}
@@ -742,7 +754,7 @@ func artifactStoredFileID(artifact *models.FactoryWorkOrderArtifact) uuid.UUID {
 	if err := json.Unmarshal(artifact.Data, &data); err != nil {
 		return uuid.Nil
 	}
-	raw, _ := data["fileId"].(string)
+	raw, _ := data[key].(string)
 	id, err := uuid.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return uuid.Nil

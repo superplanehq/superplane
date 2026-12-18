@@ -158,8 +158,32 @@ func TestResolveTaskChatCanvasRefusesAnotherWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, other.ID, "Nightly", "nightly")
 
-	_, _, err = resolveTaskChatCanvas(db, factory, canvas.ID.String())
+	_, _, err = resolveTaskChatCanvas(db, factory, canvas.ID.String(), uuid.Nil)
 	assert.ErrorIs(t, err, models.ErrTaskChatRequestConflict)
+}
+
+func TestTaskChatResolvesUUIDManifestIDsBeforeCanvasIDs(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	line, err := factory.CreateLine(db, "ship", nil)
+	require.NoError(t, err)
+	canvas, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Plan", "start")
+	other, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Build", "start")
+	manifestID := other.ID.String()
+	binding := models.FactoryConfigurationAutomation{
+		OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID,
+		StageKey: "backlog", ManifestID: manifestID, CanvasID: canvas.ID,
+	}
+	require.NoError(t, binding.Save(db))
+	resolved, id, err := resolveTaskChatCanvas(db, factory, manifestID, uuid.Nil)
+	require.NoError(t, err)
+	assert.Equal(t, canvas.ID, resolved.ID)
+	assert.Equal(t, manifestID, id)
+	resolved, _, err = resolveTaskChatCanvas(db, factory, "", other.ID)
+	require.NoError(t, err)
+	assert.Equal(t, other.ID, resolved.ID)
 }
 
 func TestAutomationRunBlockRefusesAWorkspaceAutomation(t *testing.T) {
@@ -401,7 +425,7 @@ func TestMoveCancelsAQueuedChatStart(t *testing.T) {
 		Automation: canvas.ID.String(), Instructions: "Wait for a slot", RequestID: "r-move",
 		Intent: models.TaskChatActionIntentExplicit, OriginID: uuid.New(), Actor: r.User,
 	}
-	_, _, err = StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, input)
+	initial, _, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, input)
 	require.NoError(t, err)
 
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
@@ -422,7 +446,7 @@ func TestMoveCancelsAQueuedChatStart(t *testing.T) {
 	assert.Contains(t, string(card.Data), `"state": "cancelled"`)
 	replayed, effects, err := StartTaskChatAutomationFromRunner(t.Context(), IntakeDependencies{AuthService: r.AuthService}, db, factory, waiting, input)
 	require.NoError(t, err)
-	assert.Equal(t, models.TaskChatActionCancelled, replayed["status"])
+	assert.Equal(t, initial, replayed)
 	assert.Nil(t, effects)
 	var notices int64
 	require.NoError(t, db.Model(&models.TaskChatMessage{}).Where("chat_id = ? AND text = ?", chat.ID, "The queued action was cancelled.").Count(&notices).Error)

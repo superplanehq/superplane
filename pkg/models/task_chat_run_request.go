@@ -89,6 +89,7 @@ func (c *TaskChat) BeginRunRequest(tx *gorm.DB, input TaskChatRunRequestInput) (
 				"acting_user_id":    input.ActingUserID,
 				"revision":          revision,
 				"result":            result,
+				"initial_result":    gorm.Expr("NULL"),
 				"status":            "",
 				"run_id":            gorm.Expr("NULL"),
 				"canvas_id":         gorm.Expr("NULL"),

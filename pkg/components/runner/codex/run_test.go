@@ -63,6 +63,22 @@ const reply = require(process.argv[2]);
 	assert.Equal(t, "token [redacted] and more", got.Calls[0].Text)
 }
 
+func TestCodexDoesNotRepeatAReplyWhoseToolArgumentsArriveAtCompletion(t *testing.T) {
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	cmd := exec.Command("node", "-e", `
+const { codexReplyFromLines } = require(process.argv[1]);
+const tool = { id: "post", type: "mcp_tool_call", tool: "post_message" };
+const result = codexReplyFromLines([
+  { type: "item.started", item: tool },
+  { type: "item.completed", item: { ...tool, status: "completed", arguments: { text: "All done." } } },
+], "All done.");
+if (result.shouldPost) throw new Error("Codex would post the reply again");
+`, script)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
 func TestThinkingArgsMapsReasoningEffort(t *testing.T) {
 	assert.Empty(t, thinkingArgsFromScript(t, ""))
 	assert.Empty(t, thinkingArgsFromScript(t, "default"))

@@ -18,6 +18,20 @@ WHERE session.draft_work_order_id IS NOT NULL
   AND session.kind = 'work_order_analysis'
 ON CONFLICT (work_order_id) DO NOTHING;
 
+-- Keep native writers out of the chats whose sequences this migration rewrites.
+SELECT chat.id
+FROM task_chats AS chat
+WHERE EXISTS (
+    SELECT 1 FROM factory_planning_sessions AS session
+    WHERE session.draft_work_order_id = chat.work_order_id
+      AND session.kind = 'work_order_analysis'
+) OR EXISTS (
+    SELECT 1 FROM task_chat_messages AS message
+    WHERE message.chat_id = chat.id AND message.data->>'source' = 'planning_session'
+)
+ORDER BY chat.id
+FOR UPDATE OF chat;
+
 INSERT INTO task_chat_messages (
     id,
     chat_id,

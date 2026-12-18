@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   canvasesCancelRun,
@@ -40,14 +40,18 @@ function useTaskChatMutations({
   path: { factoryId: string; workOrderId: string };
   store: (chat?: FactoriesTaskChat) => void;
 }) {
+  const retryAttempts = useRef(new Map<string, string>());
   const send = useMutation({
-    mutationFn: async (input: { text?: string; fileIds?: string[]; retryRunId?: string }) => {
+    mutationFn: async (input: { text?: string; fileIds?: string[]; retryRunId?: string; retryAttemptId?: string }) => {
       const response = await factoriesSendTaskChatMessage(
         withOrganizationHeader({ organizationId, path, body: input }),
       );
       return response.data?.chat;
     },
-    onSuccess: store,
+    onSuccess: (chat, input) => {
+      if (input.retryRunId) retryAttempts.current.delete(input.retryRunId);
+      store(chat);
+    },
   });
   const answer = useMutation({
     mutationFn: async (input: { messageId: string; option: string; questionIndex: number }) => {
@@ -91,7 +95,12 @@ function useTaskChatMutations({
     },
     onSuccess: store,
   });
-  return { send, answer, confirm, reject, stop };
+  const retryRun = (runId: string) => {
+    const retryAttemptId = retryAttempts.current.get(runId) ?? crypto.randomUUID();
+    retryAttempts.current.set(runId, retryAttemptId);
+    send.mutate({ retryRunId: runId, retryAttemptId });
+  };
+  return { send, answer, confirm, reject, stop, retryRun };
 }
 
 type TaskChatArgs = {
@@ -178,6 +187,7 @@ export function useTaskChat({ organizationId, factoryId, workOrderId, enabled = 
     isLoading: query.isLoading,
     errorMessage: error ? getApiErrorMessage(error, "Could not update the chat. Try again.") : "",
     send: send.mutate,
+    retryRun: chatMutations.retryRun,
     answer: answer.mutate,
     confirm: confirm.mutate,
     reject: reject.mutate,
