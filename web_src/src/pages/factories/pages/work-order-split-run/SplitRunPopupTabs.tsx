@@ -294,8 +294,11 @@ function RunPopupContent({
           <div className={showSummary ? "hidden" : "flex min-h-0 flex-1 flex-col"} data-testid="task-popup-chat-view">
             <TaskChatSlot
               onOpenRun={(runId) => {
+                const phase = findRunPhase(runId);
+                if (!phase) return false;
                 setView("summary");
-                scrollToRunPhase(runId);
+                requestAnimationFrame(() => phase.scrollIntoView({ block: "start", behavior: "smooth" }));
+                return true;
               }}
               organizationId={organizationId}
               factoryId={factoryId}
@@ -395,7 +398,7 @@ function TaskChatSlot({
   orderId?: string;
   canUpdate: boolean;
   creditVerdict?: ComposerCreditVerdict;
-  onOpenRun?: (runId: string) => void;
+  onOpenRun?: (runId: string) => boolean;
 }) {
   if (!organizationId || !factoryId || !orderId) return null;
   return (
@@ -415,12 +418,9 @@ function TaskChatSlot({
 
 type TaskPopupView = "chat" | "summary";
 
-/** Scrolls the summary to the phase log of a run, after the summary shows. */
-function scrollToRunPhase(runId: string) {
-  requestAnimationFrame(() => {
-    const phase = document.querySelector(`[data-run-id="${CSS.escape(runId)}"]`);
-    phase?.scrollIntoView({ block: "start", behavior: "smooth" });
-  });
+/** The summary's phase log for a run. The summary stays mounted while the chat shows. */
+function findRunPhase(runId: string): Element | null {
+  return document.querySelector(`[data-testid="task-popup-summary-view"] [data-run-id="${CSS.escape(runId)}"]`);
 }
 
 /** After refinement the popup switches between the task chat and the run summary. */

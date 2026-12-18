@@ -33,7 +33,7 @@ type TaskChatTranscriptProps = {
   onStopAssistant?: () => void;
   runHref?: (runId: string, canvasId: string) => string | null;
   /** Opens a run inside the task. When set, it replaces the run link. */
-  onOpenRun?: (runId: string) => void;
+  onOpenRun?: (runId: string) => boolean;
   /** Asks the assistant to run a failed automation again. */
   onRetryRun?: (automationName: string) => void;
   /** Finds a person's name and avatar for the messages they wrote. */
@@ -236,7 +236,7 @@ function TranscriptItem({
   onReject: (messageId: string) => void;
   onStop?: (messageId: string) => void;
   runHref?: (runId: string, canvasId: string) => string | null;
-  onOpenRun?: (runId: string) => void;
+  onOpenRun?: (runId: string) => boolean;
   onRetryRun?: (automationName: string) => void;
 }) {
   if (item.kind === "run-event") {
@@ -478,7 +478,9 @@ function choiceLabel(choice: string, name: string): string {
 }
 
 function itemKey(item: TaskChatTranscriptItem): string {
-  return item.message.id ?? item.message.text ?? item.kind;
+  // A run entry keeps its first event's key, so it stays open as the run moves on.
+  const message = item.kind === "run-event" ? item.start : item.message;
+  return message.id ?? message.text ?? item.kind;
 }
 
 function scrollToPendingQuestion(event: MouseEvent<HTMLButtonElement>) {

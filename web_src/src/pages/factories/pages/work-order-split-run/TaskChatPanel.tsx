@@ -24,7 +24,7 @@ type TaskChatPanelProps = {
   /** Controls shown above the composer, for example the start action. */
   footer?: ReactNode;
   /** Opens a run inside the task, for example in the summary. */
-  onOpenRun?: (runId: string) => void;
+  onOpenRun?: (runId: string) => boolean;
   /** Height rule for the panel. A stacked page keeps a minimum height. A popup fills its slot. */
   fill?: boolean;
 };

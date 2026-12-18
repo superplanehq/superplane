@@ -26,7 +26,7 @@ export function TaskChatRunEvent({
   start?: FactoriesTaskChatMessage;
   active: boolean;
   runHref?: RunHref;
-  onOpenRun?: (runId: string) => void;
+  onOpenRun?: (runId: string) => boolean;
   /** Asks the assistant to run the automation again. Set only when the user can start runs. */
   onRetry?: (automationName: string) => void;
 }) {
@@ -80,10 +80,15 @@ export function TaskChatRunEvent({
 }
 
 /** Where "Open the run" goes: inside the task when it can show runs, else the run page. */
-function runTarget(card: TaskChatRunCard, runHref?: RunHref, onOpenRun?: (runId: string) => void) {
+function runTarget(card: TaskChatRunCard, runHref?: RunHref, onOpenRun?: (runId: string) => boolean) {
   if (!card.runId) return { openRun: undefined, href: null };
-  if (onOpenRun) return { openRun: () => onOpenRun(card.runId), href: null };
-  return { openRun: undefined, href: card.canvasId && runHref ? runHref(card.runId, card.canvasId) : null };
+  const href = card.canvasId && runHref ? runHref(card.runId, card.canvasId) : null;
+  if (!onOpenRun) return { openRun: undefined, href };
+  // The task shows only the runs it tracks. Any other run opens its run page.
+  const openRun = () => {
+    if (!onOpenRun(card.runId) && href) window.location.assign(href);
+  };
+  return { openRun, href: null };
 }
 
 function RunFailure({ card, onRetry }: { card: TaskChatRunCard; onRetry?: (automationName: string) => void }) {

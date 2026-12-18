@@ -424,11 +424,13 @@ func (s *Server) handleRunnerTaskChatWait(w http.ResponseWriter, r *http.Request
 			http.Error(w, "Task chat not found", http.StatusNotFound)
 			return
 		}
+		waitBefore := chat.WaitState
 		message, err := chat.BeginWait(db)
 		if err != nil {
 			http.Error(w, "Could not wait for a message", http.StatusInternalServerError)
 			return
 		}
+		publishTaskChatWaitChange(chat, waitBefore, message != nil)
 		if message != nil {
 			order := &models.FactoryWorkOrder{}
 			if err := db.First(order, "id = ?", chat.WorkOrderID).Error; err != nil {
@@ -460,6 +462,20 @@ func (s *Server) handleRunnerTaskChatWait(w http.ResponseWriter, r *http.Request
 		case <-ticker.C:
 		}
 	}
+}
+
+// publishTaskChatWaitChange refreshes the board when the assistant starts or
+// ends a turn. The board shows "Assistant working" from the wait state, and
+// only this loop changes it. It publishes on a change, not on every tick.
+func publishTaskChatWaitChange(chat *models.TaskChat, before string, delivered bool) {
+	after := models.TaskChatWaitPending
+	if delivered {
+		after = models.TaskChatWaitResolved
+	}
+	if before == after {
+		return
+	}
+	_ = messages.PublishFactoryWorkOrderUpdated(chat.FactoryID.String(), chat.WorkOrderID.String(), "task_chat")
 }
 
 func (s *Server) requireAssistantFlow(w http.ResponseWriter, scope *runneraction.RunnerScope) bool {
