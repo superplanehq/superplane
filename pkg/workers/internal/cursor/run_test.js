@@ -16,6 +16,7 @@ const custom = { id: "native-model", params: [{id: "style", value: "a+b & c"}, {
 const credential = "fixture-cursor-proxy-token";
 const scenario = process.argv[3];
 const planning = scenario === "planning" || scenario === "rewind";
+const planningDescendant = scenario === "planning-descendant";
 const task = scenario === "task";
 const noDefault = scenario === "no-default" || scenario === "parameters-only";
 const expected = scenario === "saved-empty" ? { id: "native-model", params: [], maxMode: false }
@@ -60,8 +61,8 @@ const sdk = {
 function agent(options, resumed) {
   assert.deepEqual(options.model, expected);
   assert.equal(options.apiKey, credential);
-  assert.equal(options.mode, planning ? "plan" : "agent");
-  if (planning) {
+  assert.equal(options.mode, planning || planningDescendant ? "plan" : "agent");
+  if (planning || planningDescendant) {
     assert.equal(resumed, false);
     assert.deepEqual(options.tools, ["read", "grep", "glob", "ls", "mcp"]);
   }
@@ -121,6 +122,12 @@ function agent(options, resumed) {
             for (const text of ["Checking ", credential.slice(0, 8), credential.slice(8)]) {
               yield {type: "assistant", message: {content: [{type: "text", text}]}};
             }
+            return;
+          }
+          if (planningDescendant) {
+            assert.equal(prompt, "Read the checkout");
+            await assert.rejects(options.local.fs.write("/fixture.txt", "edited"));
+            await assert.rejects(options.local.fs.delete("/fixture.txt"));
             return;
           }
           if (scenario === "stream-failed") {
@@ -202,7 +209,8 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     const child = spawn(process.execPath, [path.join(task, "fixture.js"), promptPath, scenario], {
       cwd: checkout, stdio: ["ignore", "pipe", "pipe", "ipc"],
       env: {...process.env, SUPERPLANE_TASK_DIR: task, SUPERPLANE_RESULT_FILE: resultFile,
-        SUPERPLANE_CURSOR_TASK_TOOLS: scenario === "task" || scenario === "planning" ? "yes" : "no",
+        SUPERPLANE_CURSOR_TASK_TOOLS: ["task", "planning", "planning-descendant"].includes(scenario) ? "yes" : "no",
+        SUPERPLANE_CURSOR_PLANNING_READ_ONLY: scenario === "planning-descendant" ? "yes" : "no",
         SUPERPLANE_VISUAL_EVIDENCE: scenario === "task" ? "yes" : "",
         SUPERPLANE_REVIEW_REQUEST_THRESHOLD: "caution", GITHUB_TOKEN: "fixture-git", BITBUCKET_TOKEN: "fixture-bb",
         BASE: "main", DRAFT_PULL_REQUESTS: "true", UNRELATED_SECRET: "unused",
@@ -358,4 +366,8 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     fs.unlinkSync(file);
     assert.equal(fs.readFileSync(path.join(checkout, "fixture.txt"), "utf8"), "initial");
   }
+  reset();
+  const descendant = await prompt("Read the checkout", "planning-descendant");
+  assert.equal(descendant.exit, 0, JSON.stringify(descendant.result));
+  assert.equal(fs.existsSync(path.join(checkout, "published")), false);
 });

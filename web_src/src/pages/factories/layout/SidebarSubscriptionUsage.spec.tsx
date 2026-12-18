@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { client } from "@/api-client/client.gen";
+import { cursorConnectionKey } from "@/hooks/useCursorConnection";
 import { TooltipProvider } from "@/ui/tooltip";
 import { FACTORIES_ORGANIZATION_ID } from "../__fixtures__/factoryPageResponses";
 import { PublicFactoriesSidebar } from "./FactoriesSidebar";
@@ -58,8 +59,7 @@ function codexConnection(id: string, label: string, limits: unknown[], status = 
 
 const originalConfig = client.getConfig();
 
-function renderUsage() {
-  const queryClient = new QueryClient();
+function renderUsage(queryClient = new QueryClient()) {
   const sidebar = () => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -199,6 +199,25 @@ describe("Grok Build usage", () => {
         throw new Error(`Unexpected request to ${pathname}`);
       },
     });
+  });
+
+  it("hides saved usage when the credential expires before the billing period ends", () => {
+    vi.useFakeTimers();
+    try {
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(cursorConnectionKey(FACTORIES_ORGANIZATION_ID, "member-1"), {
+        status: "ready",
+        credentialExpiresAt: inHours(1),
+        usage: { grokModelsUsedPercent: 25, planPeriodEnd: inHours(48) },
+      });
+      renderUsage(queryClient);
+      const trigger = screen.getByRole("button", { name: "Grok Build usage" });
+      expect(trigger).toHaveAccessibleDescription(/75% remaining/);
+      act(() => vi.advanceTimersByTime(HOUR));
+      expect(trigger).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refreshes the balance on return after an account reconnects in another tab", async () => {

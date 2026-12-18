@@ -1,18 +1,26 @@
 package factories
 
 import (
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
+	runnermodels "github.com/superplanehq/superplane/pkg/runners/models"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
+	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -379,6 +387,10 @@ func TestCursorLateStepRetainsStartVariantAndRecordsEachAttempt(t *testing.T) {
 	require.Equal(t, models.FactoryWorkOrderExecutionStatusPending, stored.Status)
 	refresh(chosen)
 	require.NoError(t, retry())
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := original.Run.DeleteChain(tx)
+		return err
+	}))
 
 	history, err := DescribeWorkOrder(ctx, orgID.String(), &pb.DescribeWorkOrderRequest{FactoryId: factory.ID.String(), OrderId: order.ID.String()})
 	require.NoError(t, err)
@@ -435,6 +447,97 @@ func TestCursorPlanningRetainsQueuedModelWhenDraftChanges(t *testing.T) {
 	require.Equal(t, []string{"chosen"}, history.Order.RefinementRuns[0].Request.RequestedModels)
 	require.Equal(t, []string{"High"}, history.Order.RefinementRuns[0].Request.RequestedCursorVariants)
 	require.Empty(t, history.Order.RefinementRuns[0].ExecutedModels)
+}
+
+func TestCursorPlanningDescendantsKeepRestrictedRunnerPermissions(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	db := database.DB(onboardingContext(r))
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	connectCursorForTest(t, db, orgID, r.User, cursor.Model{ID: "chosen", Default: true})
+	_, _, err := SwitchFactoryModelSourceInTransaction(onboardingContext(r), r.Registry, orgID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
+	require.NoError(t, err)
+	factory, err = models.FindFactory(db, orgID, factory.ID)
+	require.NoError(t, err)
+	app := createLineAppWithRunner(t, r, factory.ID, models.CursorRunnerComponent, "subscription", "")
+	order, err := factory.CreateWorkOrder(db, "Plan a change", "", &r.User, []uuid.UUID{r.User}, nil)
+	require.NoError(t, err)
+	newRun := func(parent *models.CanvasRun) *models.CanvasRun {
+		t.Helper()
+		run, err := models.CreateCanvasRunInTransaction(db, app.ID, "start", models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
+		if parent != nil {
+			require.NoError(t, db.Model(run).Update("parent_run_id", parent.ID).Error)
+		}
+		return run
+	}
+	root := newRun(nil)
+	integration, err := models.CreateIntegration(uuid.New(), orgID, models.ProviderGitHub, "test-github", nil)
+	require.NoError(t, err)
+	integration.State = models.IntegrationStateReady
+	setup := datatypes.NewJSONType(models.SetupState{})
+	integration.SetupState = &setup
+	integration.Properties = datatypes.JSONSlice[core.IntegrationPropertyDefinition]{
+		{Name: githubcommon.PropertyAuthMethod, Value: githubcommon.AuthMethodPAT},
+	}
+	require.NoError(t, db.Save(integration).Error)
+	require.NoError(t, contexts.NewIntegrationSecretStorage(db, r.Encryptor, integration).Create(core.IntegrationSecretDefinition{
+		Name: githubcommon.SecretPAT, Value: "fixture-github-token",
+	}))
+	resolveGitHubSecrets := func(runID uuid.UUID) (core.IntegrationSecrets, error) {
+		return contexts.NewSecretsContext(db, r.Registry, orgID, r.Encryptor).WithRun(runID).GetIntegrationSecrets(integration.InstallationName)
+	}
+	secrets, err := resolveGitHubSecrets(root.ID)
+	require.NoError(t, err)
+	require.Contains(t, secrets.Values, "GITHUB_TOKEN")
+
+	session, err := factory.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{CanvasID: app.ID, CanvasRunID: root.ID, WorkOrderID: order.ID})
+	require.NoError(t, err)
+	child := newRun(root)
+	grandchild := newRun(child)
+	assertRestricted := func(t *testing.T, run *models.CanvasRun) {
+		t.Helper()
+		execution := &models.CanvasNodeExecution{
+			ID: uuid.New(), WorkflowID: app.ID, RunID: run.ID, NodeID: "agent", State: models.CanvasNodeExecutionStateStarted,
+			Configuration: datatypes.NewJSONType(map[string]any{
+				"credentials": map[string]any{"source": "subscription"},
+				"machineType": "e1-large-amd64",
+				"steps":       []map[string]any{{"name": "Read", "type": "prompt", "prompt": "Read the checkout"}},
+			}),
+		}
+		exec := core.ExecutionContext{
+			ID: execution.ID, RunID: run.ID, NodeID: execution.NodeID, WorkflowID: app.ID.String(), OrganizationID: orgID.String(),
+			Metadata: &testcontexts.MetadataContext{}, ExecutionState: &testcontexts.ExecutionStateContext{}, Requests: &testcontexts.RequestContext{},
+		}
+		captured := &testcontexts.RunnerTaskContext{}
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			if err := contexts.PrepareCursorSubscription(tx, &exec, execution, contexts.NewRunnerTaskContext(tx, r.Encryptor, orgID)); err != nil {
+				return err
+			}
+			exec.RunnerTasks = captured
+			return contexts.FactoryActionRegistry(r.Registry).Actions[models.CursorRunnerComponent].Execute(exec)
+		}))
+		var payload runnerapi.TaskPayload
+		require.NoError(t, json.Unmarshal(captured.Payload, &payload))
+		require.True(t, payload.IsolateRefinementEnv)
+		require.Empty(t, payload.Authorization)
+		require.True(t, slices.ContainsFunc(payload.Commands, func(command runnermodels.CommandSpec) bool {
+			return strings.Contains(command.Command, "SUPERPLANE_CURSOR_TASK_TOOLS=no") &&
+				strings.Contains(command.Command, "SUPERPLANE_CURSOR_PLANNING_READ_ONLY=yes")
+		}))
+	}
+	t.Run("child of attached planning run", func(t *testing.T) {
+		_, err := resolveGitHubSecrets(child.ID)
+		require.ErrorContains(t, err, "requires a GitHub App connection")
+		assertRestricted(t, child)
+	})
+	require.NoError(t, session.DetachAgentRun(db))
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	t.Run("grandchild after planning run detaches", func(t *testing.T) {
+		_, err := resolveGitHubSecrets(grandchild.ID)
+		require.ErrorContains(t, err, "requires a GitHub App connection")
+		assertRestricted(t, grandchild)
+	})
 }
 
 func TestCursorOnboardingKeepsSelectedOwnerWhenSetupResumes(t *testing.T) {

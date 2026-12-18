@@ -50,6 +50,7 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		Environment:             params.Environment,
 		ClaudeSubscription:      params.ClaudeSubscription,
 		CursorSubscription:      params.CursorSubscription,
+		IsolateRefinementEnv:    params.IsolateRefinementEnv,
 		Files:                   params.Files,
 		ExecutionMode:           mode,
 		DockerImage:             strings.TrimSpace(params.DockerImage),
@@ -76,7 +77,7 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 			}
 		}
 		scope.RunnerTaskID = id
-		payload.IsolateRefinementEnv = scope.Flow == RunnerFlowPlanning
+		payload.IsolateRefinementEnv = payload.IsolateRefinementEnv || scope.Flow == RunnerFlowPlanning
 		payload.Authorization, err = json.Marshal(scope)
 		if err != nil {
 			return "", err
