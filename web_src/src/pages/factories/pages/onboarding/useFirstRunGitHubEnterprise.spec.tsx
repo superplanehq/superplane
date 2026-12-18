@@ -4,6 +4,9 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { peekIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
+import { EmptyIntegrationDescribeError } from "@/hooks/useIntegrations";
+import type * as IntegrationsModule from "@/hooks/useIntegrations";
+import { unmockedSrc } from "@/test/unmockedModule";
 
 import { useFirstRunGitHubEnterprise } from "./useFirstRunGitHubEnterprise";
 
@@ -11,19 +14,22 @@ const createMutate = vi.hoisted(() => vi.fn());
 const nextStepMutate = vi.hoisted(() => vi.fn());
 const openRedirectPrompt = vi.hoisted(() => vi.fn());
 const connected = vi.hoisted(() => ({ data: [] as Array<{ metadata?: { id?: string; name?: string } }> }));
-const described = vi.hoisted(
-  () =>
-    ({
-      data: null as {
-        status?: {
-          state?: string;
-          setupState?: { currentStep?: { name?: string; redirectPrompt?: { url?: string } } };
-        };
-      } | null,
-    }) satisfies { data: unknown },
-);
+const described = vi.hoisted(() => ({
+  data: null as {
+    status?: {
+      state?: string;
+      setupState?: { revision?: string; currentStep?: { name?: string; redirectPrompt?: { url?: string } } };
+    };
+  } | null,
+  error: null as Error | null,
+  get isError() {
+    return this.error !== null;
+  },
+  refetch: vi.fn(),
+}));
 
 vi.mock("@/hooks/useIntegrations", () => ({
+  ...unmockedSrc<typeof IntegrationsModule>("hooks/useIntegrations"),
   useCreateIntegration: () => ({ mutateAsync: createMutate }),
   useConnectedIntegrations: () => connected,
   useNextIntegrationSetupStep: () => ({ mutateAsync: nextStepMutate }),
@@ -48,7 +54,7 @@ function CurrentPath() {
 }
 
 function Harness({ integrationId, host }: { integrationId?: string; host?: string }) {
-  const { connect, submitOwner, resume } = useFirstRunGitHubEnterprise({
+  const { connect, submitOwner, resume, ownerStepReady } = useFirstRunGitHubEnterprise({
     organizationId: "org-1",
     factoryId: "factory-1",
     factoryKey: "pay-k7m2xqab",
@@ -60,7 +66,11 @@ function Harness({ integrationId, host }: { integrationId?: string; host?: strin
       <button type="button" onClick={() => void connect("acme.ghe.com", RETURN_TO)}>
         connect
       </button>
-      <button type="button" onClick={() => void submitOwner("acme", RETURN_TO)}>
+      <button
+        type="button"
+        disabled={!ownerStepReady}
+        onClick={() => void submitOwner("acme", RETURN_TO).catch(() => {})}
+      >
         submit owner
       </button>
       <button type="button" onClick={() => resume(RETURN_TO)}>
@@ -71,14 +81,16 @@ function Harness({ integrationId, host }: { integrationId?: string; host?: strin
 }
 
 function renderEnterprise(integrationId?: string, host = "acme.ghe.com") {
-  render(
+  const view = () => (
     <MemoryRouter initialEntries={["/org-1/workspaces/pay-k7m2xqab/setup"]}>
       <Harness integrationId={integrationId} host={host} />
       <Routes>
         <Route path="*" element={<CurrentPath />} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+  const { rerender } = render(view());
+  return () => rerender(view());
 }
 
 describe("useFirstRunGitHubEnterprise", () => {
@@ -90,6 +102,8 @@ describe("useFirstRunGitHubEnterprise", () => {
     openRedirectPrompt.mockReset();
     connected.data = [];
     described.data = null;
+    described.error = null;
+    described.refetch.mockReset();
   });
 
   it("creates the connection and stays on onboarding", async () => {
@@ -109,6 +123,9 @@ describe("useFirstRunGitHubEnterprise", () => {
 
   it("opens GitHub from the organization step without leaving onboarding", async () => {
     const user = userEvent.setup();
+    described.data = {
+      status: { setupState: { revision: "owner-step-revision", currentStep: { name: "selectOwner" } } },
+    };
     nextStepMutate.mockResolvedValue({
       data: { integration: { status: { setupState: { currentStep: CREATE_APP_STEP } } } },
     });
@@ -118,6 +135,7 @@ describe("useFirstRunGitHubEnterprise", () => {
 
     expect(nextStepMutate).toHaveBeenCalledWith({
       integrationId: "int-ghe",
+      expectedStepRevision: "owner-step-revision",
       inputs: {
         githubLocation: "ghe.com",
         host: "acme.ghe.com",
@@ -140,6 +158,45 @@ describe("useFirstRunGitHubEnterprise", () => {
     expect(openRedirectPrompt).toHaveBeenCalledWith(CREATE_APP_STEP);
     expect(screen.queryByText(new RegExp(WORKSPACE_GITHUB_SETUP))).not.toBeInTheDocument();
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
+  });
+
+  it("reloads the integration without opening GitHub after a stale owner submission", async () => {
+    const user = userEvent.setup();
+    described.data = {
+      status: { setupState: { revision: "stale", currentStep: { name: "selectOwner" } } },
+    };
+    nextStepMutate.mockRejectedValue({ details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }] });
+    renderEnterprise("int-ghe");
+
+    await user.click(screen.getByRole("button", { name: "submit owner" }));
+
+    expect(described.refetch).toHaveBeenCalledTimes(1);
+    expect(nextStepMutate).toHaveBeenCalledTimes(1);
+    expect(openRedirectPrompt).not.toHaveBeenCalled();
+  });
+
+  it("keeps a cached owner step usable after an empty describe until the server rejects its revision", async () => {
+    const user = userEvent.setup();
+    described.data = {
+      status: { setupState: { revision: "stale", currentStep: { name: "selectOwner" } } },
+    };
+    described.error = new EmptyIntegrationDescribeError();
+    nextStepMutate.mockRejectedValue({ details: [{ domain: "superplane.com", reason: "SETUP_STEP_CHANGED" }] });
+    const rerender = renderEnterprise("int-ghe");
+
+    const submit = screen.getByRole("button", { name: "submit owner" });
+    expect(submit).toBeEnabled();
+    await user.click(submit);
+
+    expect(described.refetch).toHaveBeenCalledTimes(1);
+    expect(submit).toBeDisabled();
+
+    described.error = null;
+    described.data = {
+      status: { setupState: { revision: "fresh", currentStep: { name: "selectOwner" } } },
+    };
+    rerender();
+    expect(submit).toBeEnabled();
   });
 
   it("keeps a pending owner step on onboarding", async () => {
