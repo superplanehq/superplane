@@ -1,14 +1,13 @@
 FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 
-ARG TARGETOS
-ARG TARGETARCH
-ARG FLEET_MANAGER_VERSION=dev
-
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/fleetmanager ./cmd/fleetmanager
 COPY pkg/fleets ./pkg/fleets
+ARG TARGETOS
+ARG TARGETARCH
+ARG FLEET_MANAGER_VERSION=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
   -ldflags="-s -w -X main.Version=${FLEET_MANAGER_VERSION}" \
   -o /fleet-manager ./cmd/fleetmanager

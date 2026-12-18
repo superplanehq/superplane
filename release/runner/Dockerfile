@@ -2,15 +2,14 @@
 
 FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS build
 
-ARG TARGETOS
-ARG TARGETARCH
-ARG RUNNER_VERSION=dev
-
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/runner ./cmd/runner
 COPY pkg ./pkg
+ARG TARGETOS
+ARG TARGETARCH
+ARG RUNNER_VERSION=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
   -ldflags="-s -w -X main.Version=${RUNNER_VERSION}" \
   -o /runner ./cmd/runner

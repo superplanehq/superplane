@@ -3,8 +3,9 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ruby -ryaml -e '
+ruby -ryaml -r "${REPO_ROOT}/release/lib/prepare_cache_assertions" -e '
   prepare = YAML.safe_load(File.read(ARGV[0]))
+  assert_prepare_caches(prepare, "Build and Verify" => "runner")
   commands = prepare.fetch("blocks").flat_map { |block|
     block.dig("task", "jobs").flat_map { |job| job.fetch("commands") }
   }.join("\n")

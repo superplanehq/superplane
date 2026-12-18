@@ -3,7 +3,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ruby -ryaml -e '
+ruby -ryaml -r "${REPO_ROOT}/release/lib/prepare_cache_assertions" -e '
   def job_commands(path)
     YAML.safe_load(File.read(path)).fetch("blocks").flat_map { |block|
       block.dig("task", "jobs").flat_map { |job| job.fetch("commands") }
@@ -15,6 +15,7 @@ ruby -ryaml -e '
     command[/--assets (\S+)/, 1].to_s.split(",")
   end
 
+  assert_prepare_caches(YAML.safe_load(File.read(ARGV[0])), "Build and Verify" => "fleet-manager")
   prepare = job_commands(ARGV[0])
   publish = job_commands(ARGV[1])
   public_downloads = publish.find { |command| command.include?("bash release/verify-public-assets.sh") }
