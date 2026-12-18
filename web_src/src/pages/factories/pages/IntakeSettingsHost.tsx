@@ -16,6 +16,7 @@ import {
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
 import type { ConfiguredLineIntakeSource } from "./lineIntakeModel";
+import { slackBindingResource } from "./slackIntakeScope";
 import { useIntakeAutomationCanvas } from "./useIntakeAutomationCanvas";
 
 interface IntakeSettingsHostProps {
@@ -232,8 +233,11 @@ function slackRebind(
   next: IntakeSourceSettings,
 ): { integrationId?: string; resourceId?: string } {
   if (intake.source.id !== "slack-mentions") return {};
-  if (next.slackIntegrationId === intake.integrationId && next.slackChannelId === intake.resourceId) return {};
-  return { integrationId: next.slackIntegrationId, resourceId: next.slackChannelId };
+  const { integrationId } = next.slackBinding;
+  const resourceId = slackBindingResource(next.slackBinding);
+  if (integrationId === intake.integrationId && resourceId === slackBindingResource(intake.settings.slackBinding))
+    return {};
+  return { integrationId, resourceId };
 }
 
 function webhookRebind(intake: ConfiguredLineIntakeSource, next: IntakeSourceSettings): { resourceId?: string } {

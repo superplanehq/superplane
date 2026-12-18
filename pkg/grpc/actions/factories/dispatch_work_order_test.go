@@ -556,13 +556,13 @@ func Test__DispatchWorkOrder__RerunSavedStepAfterLineShortens(t *testing.T) {
 
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-opus-4-6")
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "claude-sonnet-4-6", "claude-opus-4-6")
 
 	order, err := factoryModel.CreateWorkOrder(db, "Improve AGENTS.md", "", &r.User, nil, nil)
 	require.NoError(t, err)
 
 	firstApp, firstEntry := support.CreateFactoryAppWithOnRunTrigger(t, r, factoryModel.ID, "plan", "start-plan")
-	secondApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "hosted", "claude-sonnet-4-6")
+	secondApp := createLineAppWithRunner(t, r, factoryModel.ID, runnerOpenRouter, "hosted", "claude-sonnet-4-6")
 	line, err := factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: firstApp.ID, Entrypoint: firstEntry},
 		{Type: models.FactoryLineStepTypeRunApp, AppID: secondApp.ID, Entrypoint: "start"},
@@ -683,9 +683,9 @@ func Test__DispatchWorkOrder__PersistsChosenModel(t *testing.T) {
 
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6", "claude-opus-4-6")
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "claude-sonnet-4-6", "claude-opus-4-6")
 
-	app := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "hosted", "claude-sonnet-4-6")
+	app := createLineAppWithRunner(t, r, factoryModel.ID, runnerOpenRouter, "hosted", "claude-sonnet-4-6")
 	order, err := factoryModel.CreateWorkOrder(db, "Ship it", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	line, err := factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{
@@ -715,10 +715,10 @@ func Test__DispatchWorkOrder__RejectsModelNotOnLine(t *testing.T) {
 
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	seedHostedModels(t, db, models.UsageProviderAnthropic, "claude-sonnet-4-6")
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "claude-sonnet-4-6")
 	seedHostedModels(t, db, models.UsageProviderOpenAI, "gpt-5")
 
-	app := createLineAppWithRunner(t, r, factoryModel.ID, runnerClaudeCode, "hosted", "claude-sonnet-4-6")
+	app := createLineAppWithRunner(t, r, factoryModel.ID, runnerOpenRouter, "hosted", "claude-sonnet-4-6")
 	order, err := factoryModel.CreateWorkOrder(db, "Ship it", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	line, err := factoryModel.CreateLine(db, "ship", []models.FactoryLineStep{

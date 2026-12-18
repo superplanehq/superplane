@@ -352,36 +352,25 @@ func requireBrokerFile(t *testing.T, files []TaskFile, path string) TaskFile {
 	return TaskFile{}
 }
 
-func TestBuildAgentTaskFetchesSignedAttachments(t *testing.T) {
-	t.Parallel()
+func TestBuildAgentTaskRequiresMetadataForStoredFiles(t *testing.T) {
+	t.Setenv("BASE_URL", "https://app.example")
 
-	prompt := "See ![bug](https://app.example/api/v1/public/files/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa?expires=1&sig=abc&sp_file=1)"
+	prompt := "See ![unsigned](https://app.example/api/v1/public/files/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa?sp_file=1)\n" +
+		"See ![foreign](https://foreign.example/api/v1/public/files/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb?sp_file=1&sig=placeholder)"
 	commands, files := BuildAgentTask(AgentTaskInput{
-		PrepareName:   "Prepare",
-		PrepareScript: NodePrepareScript("", "", ""),
-		RunScriptName: "run.js",
-		RunScript:     "echo run",
 		Steps: []AgentStep{
-			{Name: "Implement", Type: AgentStepPrompt, Prompt: &prompt},
+			{Name: "Review", Type: AgentStepPrompt, Prompt: &prompt},
 		},
-		Model: "google/gemini-3.7-flash",
-		PromptCommand: func(promptName, model string) string {
-			return "node run.js " + promptName + " " + model
-		},
+		PromptCommand: func(_, _ string) string { return "true" },
 	})
 
-	require.Len(t, commands, 4)
-	assert.Equal(t, "Fetch task attachments", commands[1].Name)
-	assert.Contains(t, commands[1].Command, "fetch_task_attachments.sh")
-	assert.Equal(t, "Process task attachments", commands[2].Name)
-	assert.Contains(t, requireBrokerFile(t, files, "fetch_task_attachments.sh").Content, "attachments/manifest.json")
-	assert.Contains(t, requireBrokerFile(t, files, "process_video_attachments.sh").Content, "extract bounded timestamped frames")
-	assert.Contains(t, requireBrokerFile(t, files, "attachments/manifest.json").Content, "sp_file=1")
-	promptFile := requireBrokerFile(t, files, "prompts/01-implement.txt").Content
-	assert.Contains(t, promptFile, AttachmentAgentInstructions)
-	assert.Contains(t, promptFile, "sp_file=1")
-	assert.NotContains(t, promptFile, "get_artifact")
-	assert.Equal(t, "Implement", commands[3].Name)
+	assert.Contains(t, requireBrokerFile(t, files, "prompts/01-review.txt").Content, prompt)
+	for _, file := range files {
+		assert.NotEqual(t, AttachmentManifestPath, file.Path)
+	}
+	for _, command := range commands {
+		assert.NotContains(t, command.Command, "fetch_task_attachments.sh")
+	}
 }
 
 func TestMintDispatchForRunSuppliesEmptyAttachmentMetadata(t *testing.T) {
@@ -392,7 +381,7 @@ func TestMintDispatchForRunSuppliesEmptyAttachmentMetadata(t *testing.T) {
 	dispatch, err := MintDispatchForRun(core.ExecutionContext{}, 60, steps)
 
 	require.NoError(t, err)
-	// Nil would let the task builder infer attachments from prompt text.
+	// Nil would let the task builder infer hosted video attachments from prompt text.
 	assert.Equal(t, []TaskAttachment{}, dispatch.Attachments)
 }
 
@@ -412,9 +401,12 @@ func TestResolveTaskAttachmentsUsesSuppliedMetadata(t *testing.T) {
 		SizeBytes:   5,
 		Checksum:    "test-checksum",
 	}
-	prompt := "Reference: " + promptURL
+	const videoURL = "https://youtu.be/dQw4w9WgXcQ"
+	prompt := "Reference: " + promptURL + "\n![Demo](" + videoURL + ")"
 	steps := []AgentStep{{Name: "Review", Type: AgentStepPrompt, Prompt: &prompt}}
 
+	fallback := ResolveTaskAttachments(AgentTaskInput{Steps: steps})
+	assert.Equal(t, []TaskAttachment{{URL: videoURL, Filename: "youtube-dQw4w9WgXcQ", Kind: HostedVideoKind}}, fallback)
 	assert.Empty(t, ResolveTaskAttachments(AgentTaskInput{Steps: steps, Attachments: []TaskAttachment{}}))
 	assert.Empty(t, ResolveTaskAttachments(AgentTaskInput{Steps: steps, Attachments: []TaskAttachment{{}}}))
 

@@ -1213,24 +1213,26 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 		Triggers: []core.Trigger{impl.NewDummyIntegrationTrigger(impl.DummyIntegrationTriggerOptions{Name: "github.onPullRequest"})},
 	})
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
-	anthropic := models.UsageProviderAnthropic
+	provider := models.UsageProviderOpenRouter
 	modelName := "claude-sonnet-4-6"
 	const selectedModel = "claude-opus-4-6"
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      anthropic,
+		Provider:      provider,
 		Enabled:       true,
 		APIKey:        []byte("test-hosted-key"),
+		ManagementKey: []byte("test-provisioning-key"),
 		AllowedModels: datatypes.JSONSlice[string]{modelName, selectedModel},
 	})
 	require.NoError(t, err)
 	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
-		DefaultHostedProvider: &anthropic,
+		DefaultHostedProvider: &provider,
 		DefaultHostedModel:    &modelName,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
+		db := database.DB(context.Background())
 		_, _ = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
-		_ = db.Where("provider = ?", anthropic).Delete(&models.HostedLLMProvider{}).Error
+		_ = db.Where("provider = ?", provider).Delete(&models.HostedLLMProvider{}).Error
 	})
 	ctx := onboardingContext(r)
 	deps := onboardingDeps(r)
@@ -1268,7 +1270,7 @@ func TestCustomAutomationSuperPlaneAgentOmitsCredentials(t *testing.T) {
 	node.StateReason = &reason
 	require.NoError(t, db.Save(node).Error)
 
-	settings.Agent.Model = models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, anthropic, selectedModel)
+	settings.Agent.Model = models.FormatSelectableLLMModelKey(models.UsageFundingSourceHosted, provider, selectedModel)
 	_, err = UpdateFactoryCustomAutomation(ctx, deps, organizationID, &pb.UpdateFactoryCustomAutomationRequest{
 		FactoryId:    factory.ID.String(),
 		AutomationId: automationID,

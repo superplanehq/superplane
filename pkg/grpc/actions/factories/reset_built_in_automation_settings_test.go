@@ -551,28 +551,69 @@ func TestResetBuiltInSettingsFailureRollsBackOrganization(t *testing.T) {
 	}
 }
 
-func TestResetSlackIntakePreservesConnectionChannelPauseAndOwner(t *testing.T) {
-	r, factory := resetTestFactory(t)
-	r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: slackIntakeTestHTTP{}}
-	integration := createSlackIntakeTestIntegration(t, r)
-	ctx, orgID := onboardingContext(r), r.Organization.ID.String()
-	_, err := CreateFactoryIntake(ctx, onboardingDeps(r), orgID, &pb.CreateFactoryIntakeRequest{
-		FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_SLACK_MENTIONS,
-		IntegrationId: integration.ID.String(), ResourceId: "C43", Paused: true,
-		Settings: &pb.FactoryIntake_Settings{DefaultOwnerId: proto.String(r.User.String())},
-	})
-	require.NoError(t, err)
+func TestResetSlackIntakePreservesConnectionScopePauseAndOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope string
+		channels    []string
+	}{
+		{"legacy single channel", "C43", []string{"C43"}},
+		{"multiple channels", "C43,C44", []string{"C43", "C44"}},
+		{"all channels", "*", []string{"C42", "C43", "C44"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, factory := resetTestFactory(t)
+			host := slackIntakeTestHTTP{}
+			r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: host}
+			integration := createSlackIntakeTestIntegration(t, r)
+			ctx, orgID := onboardingContext(r), r.Organization.ID.String()
+			_, err := CreateFactoryIntake(ctx, onboardingDeps(r), orgID, &pb.CreateFactoryIntakeRequest{
+				FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_SLACK_MENTIONS,
+				IntegrationId: integration.ID.String(), ResourceId: tc.scope, Paused: true,
+				Settings: &pb.FactoryIntake_Settings{DefaultOwnerId: proto.String(r.User.String())},
+			})
+			require.NoError(t, err)
 
-	require.NoError(t, resetTestOrganization(t, r))
-	listed, err := ListFactoryIntakes(ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factory.ID.String()})
-	require.NoError(t, err)
-	require.Len(t, listed.GetIntakes(), 1)
-	saved := listed.GetIntakes()[0]
-	assert.True(t, saved.GetHealthy())
-	assert.True(t, saved.GetPaused())
-	assert.Equal(t, integration.ID.String(), saved.GetIntegrationId())
-	assert.Equal(t, "C43", saved.GetResourceId())
-	assert.Equal(t, r.User.String(), saved.GetSettings().GetDefaultOwnerId())
+			require.NoError(t, resetTestOrganization(t, r))
+			listed, err := ListFactoryIntakes(ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factory.ID.String()})
+			require.NoError(t, err)
+			require.Len(t, listed.GetIntakes(), 1)
+			saved := listed.GetIntakes()[0]
+			assert.True(t, saved.GetHealthy())
+			assert.True(t, saved.GetPaused())
+			assert.Equal(t, integration.ID.String(), saved.GetIntegrationId())
+			assert.Equal(t, tc.scope, saved.GetResourceId())
+			assert.Equal(t, r.User.String(), saved.GetSettings().GetDefaultOwnerId())
+
+			_, err = UpdateFactoryIntake(ctx, onboardingDeps(r), orgID, &pb.UpdateFactoryIntakeRequest{
+				FactoryId: factory.ID.String(), IntakeId: saved.GetId(), Paused: proto.Bool(false),
+			})
+			require.NoError(t, err)
+			for _, channel := range []string{"C42", "C43", "C44"} {
+				deliverSlackIntakeMention(t, r, integration, channel, "1700000000.000002")
+			}
+			db := database.DB(t.Context())
+			canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, uuid.MustParse(saved.GetCanvasId()))
+			require.NoError(t, err)
+			events, err := models.ListRecentCanvasRootEvents(db, canvas.ID, "slack.app.mention", *canvas.CreatedAt, 10)
+			require.NoError(t, err)
+			require.Len(t, events, len(tc.channels))
+			for _, event := range events {
+				require.NoError(t, slackIntakeTaskExecution(t, r, canvas, integration, host, &event)())
+			}
+			orders, err := factory.ListWorkOrders(db, models.ListFactoryWorkOrdersFilters{Limit: 10})
+			require.NoError(t, err)
+			origins := make([]string, 0, len(orders))
+			for _, order := range orders {
+				require.NotNil(t, order.Origin())
+				origins = append(origins, order.Origin().URL)
+			}
+			expected := make([]string, 0, len(tc.channels))
+			for _, channel := range tc.channels {
+				expected = append(expected, "https://example.slack.com/archives/"+channel+"/p1700000000000001")
+			}
+			assert.ElementsMatch(t, expected, origins)
+		})
+	}
 }
 
 func TestResetIntakePreservesGeneralSettings(t *testing.T) {

@@ -121,6 +121,13 @@ func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integration
 		if err := common.RestrictHostedAppTransport(itr, repositoryIDs); err != nil {
 			return "", err
 		}
+		read, write := "read", "write"
+		// Factory tasks push branches and update pull requests and backlog issues.
+		// They inspect CI results, but do not administer CI or repository hooks.
+		itr.InstallationTokenOptions.Permissions = &githubauth.InstallationPermissions{
+			Actions: &read, Checks: &read, Statuses: &read, Metadata: &read,
+			Contents: &write, PullRequests: &write, Issues: &write,
+		}
 	}
 	if readOnly {
 		restrictToRepositoryRead(itr)

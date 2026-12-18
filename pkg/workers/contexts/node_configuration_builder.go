@@ -234,19 +234,23 @@ func (b *NodeConfigurationBuilder) resolveFieldValue(value any, field configurat
 }
 
 // fieldAllowsExpressionResolution reports whether {{ }} placeholders in this
-// field should be evaluated. Text fields can opt out via
-// TypeOptions.Text.AllowExpressions=false; placeholders are then left as
-// literal text (e.g. runner scripts).
+// field should be evaluated. String and text fields can keep their literal values.
 func fieldAllowsExpressionResolution(field configuration.Field) bool {
-	if field.Type != configuration.FieldTypeText || field.TypeOptions == nil || field.TypeOptions.Text == nil {
+	if field.TypeOptions == nil {
 		return true
 	}
 
-	if field.TypeOptions.Text.AllowExpressions == nil {
-		return true
+	switch field.Type {
+	case configuration.FieldTypeString:
+		if options := field.TypeOptions.String; options != nil && options.AllowExpressions != nil {
+			return *options.AllowExpressions
+		}
+	case configuration.FieldTypeText:
+		if options := field.TypeOptions.Text; options != nil && options.AllowExpressions != nil {
+			return *options.AllowExpressions
+		}
 	}
-
-	return *field.TypeOptions.Text.AllowExpressions
+	return true
 }
 
 func (b *NodeConfigurationBuilder) resolveListItems(list []any, itemDef *configuration.ListItemDefinition) ([]any, error) {
