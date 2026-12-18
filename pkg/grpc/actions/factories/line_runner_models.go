@@ -160,17 +160,24 @@ func loadLineRunnerModelCatalog(tx *gorm.DB, factory *models.Factory, lineName s
 			return lineRunnerModelCatalog{}, err
 		}
 	}
+	appIDs := make([]uuid.UUID, 0, len(steps))
+	for _, step := range steps {
+		if step.AppID != uuid.Nil {
+			appIDs = append(appIDs, step.AppID)
+		}
+	}
+	specs, err := models.FindLiveCanvasSpecsByCanvasIDs(tx.Where("workflows.deleted_at IS NULL"), appIDs)
+	if err != nil {
+		return lineRunnerModelCatalog{}, err
+	}
 	var selection *models.CursorModelSelection
 	var cursorDefaults []string
-	for _, step := range steps {
-		if step.AppID == uuid.Nil {
-			continue
+	for _, appID := range appIDs {
+		spec, ok := specs[appID]
+		if !ok {
+			return lineRunnerModelCatalog{}, gorm.ErrRecordNotFound
 		}
-		version, err := models.FindLiveCanvasVersionInTransaction(tx, step.AppID)
-		if err != nil {
-			return lineRunnerModelCatalog{}, err
-		}
-		for _, node := range []models.Node(version.Nodes) {
+		for _, node := range spec.Nodes {
 			if node.ComponentName() == models.CursorRunnerComponent {
 				if selection == nil {
 					// The line override must be valid for every Grok Build step,

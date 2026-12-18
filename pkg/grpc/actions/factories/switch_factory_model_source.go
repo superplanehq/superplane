@@ -239,6 +239,10 @@ func cursorAffectedAutomations(tx *gorm.DB, factory *models.Factory) ([]string, 
 	if err != nil {
 		return nil, err
 	}
+	sources, err := subscriptionIntakeSources(tx, factory)
+	if err != nil {
+		return nil, err
+	}
 	var names []string
 	for _, canvas := range canvases {
 		if canvas.LiveVersionID == nil {
@@ -248,7 +252,10 @@ func cursorAffectedAutomations(tx *gorm.DB, factory *models.Factory) ([]string, 
 		if version == nil {
 			return nil, gorm.ErrRecordNotFound
 		}
-		if slices.ContainsFunc(version.Nodes, func(n models.Node) bool {
+		// The switch also replaces intake owners on automations without an agent.
+		_, intake := sources[canvas.ID]
+		scheduled := models.FactoryAppTemplateID(version.Nodes) == scheduledIntakeTemplateID
+		if intake || scheduled || slices.ContainsFunc(version.Nodes, func(n models.Node) bool {
 			return isWorkspaceAgentComponent(n.ComponentName()) && !models.IsScriptOnlyRunner(n.ComponentName(), n.Configuration)
 		}) {
 			names = append(names, canvas.Name)

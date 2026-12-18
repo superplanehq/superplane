@@ -84,6 +84,19 @@ func TestCursorRoundRobinRequiresAnEligibleWorkspaceMember(t *testing.T) {
 	require.Equal(t, r.User, assignee)
 }
 
+func TestCursorSwitchPreviewIncludesGitHubIssueIntake(t *testing.T) {
+	r := support.Setup(t)
+	factory, intakeID := createGitHubIssuesIntake(t, r, r.Organization.ID, r.User)
+	intake := canvasByID(t, r.Organization.ID, intakeID)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+
+	preview, err := ListFactoryOwnerEligibility(onboardingContext(r), r.Organization.ID.String(), &pb.ListFactoryOwnerEligibilityRequest{
+		FactoryId: factory.ID.String(), ProspectiveSubscription: true, ProspectiveSubscriptionProvider: "cursor",
+	})
+	require.NoError(t, err)
+	require.Contains(t, preview.AffectedAutomations, intake.Name)
+}
+
 func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	r, factory := resetTestFactory(t)
 	ctx := onboardingContext(r)
