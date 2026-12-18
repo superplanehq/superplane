@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -66,7 +67,7 @@ func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
 func handledRequestFields(r *http.Request, status int, duration time.Duration) log.Fields {
 	fields := log.Fields{
 		"method":      r.Method,
-		"path":        requestLogPath(r),
+		"path":        redactPathCredentials(r.URL.Path),
 		"duration_ms": durationMilliseconds(duration),
 		"status":      status,
 	}
@@ -109,8 +110,8 @@ func handledRequestFields(r *http.Request, status int, duration time.Duration) l
 }
 
 // Public links and invitations carry credentials in the path, not just the query.
-func requestLogPath(r *http.Request) string {
-	root, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+func redactPathCredentials(path string) string {
+	root, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	if rest != "" && (strings.EqualFold(root, "invite") || strings.EqualFold(root, "invitations")) {
 		return "/" + root + "/[redacted]"
 	}
@@ -118,7 +119,7 @@ func requestLogPath(r *http.Request) string {
 		"/api/v1/invitations/", "/api/v1/invite-links/",
 		"/api/v1/public/badges/", "/api/v1/public/artifacts/",
 	} {
-		suffix, ok := strings.CutPrefix(r.URL.Path, prefix)
+		suffix, ok := strings.CutPrefix(path, prefix)
 		if !ok {
 			continue
 		}
@@ -128,7 +129,7 @@ func requestLogPath(r *http.Request) string {
 		}
 		return prefix + "[redacted]"
 	}
-	return r.URL.Path
+	return path
 }
 
 func logHandledRequest(logger *log.Logger, r *http.Request, fields log.Fields, status int) {
@@ -257,18 +258,24 @@ func captureHTTPError(r *http.Request, status int) {
 
 func requestForSentry(r *http.Request) *http.Request {
 	path := r.URL.Path
-	redactedPath := requestLogPath(r)
+	redactedPath := redactPathCredentials(path)
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
-	if !redactPath && !isMCPCallback && !isIntegrationCallback && !isForge {
+	redactReferer := redactPath || isMCPCallback
+	for _, value := range r.Header.Values("Referer") {
+		if referer, err := url.Parse(value); err == nil && redactPathCredentials(referer.Path) != referer.Path {
+			redactReferer = true
+			break
+		}
+	}
+	if !redactReferer && !isIntegrationCallback && !isForge {
 		return r
 	}
 
 	clone := r.Clone(r.Context())
-	if redactPath || isMCPCallback {
-		// The referring page can also carry the credential.
+	if redactReferer {
 		clone.Header.Del("Referer")
 	}
 	if redactPath {
