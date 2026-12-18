@@ -142,102 +142,60 @@ func (c *Client) ownerAndName(repository string) (owner, name string) {
 	return c.owner, repository
 }
 
-func (c *Client) listAppRepositories(ctx context.Context) ([]*github.Repository, error) {
-	var allRepos []*github.Repository
-	opts := &github.ListOptions{
-		PerPage: 100,
-	}
-
-	for {
-		repos, resp, err := c.underlying.Apps.ListRepos(ctx, opts)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
-		}
-
-		allRepos = append(allRepos, repos.Repositories...)
-
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
-	}
-
-	return allRepos, nil
-}
-
 func (c *Client) ListRepositories() ([]*github.Repository, error) {
 	return c.ListRepositoriesContext(context.Background())
 }
 
 // ListRepositoriesContext uses the caller's context for every repository page.
 func (c *Client) ListRepositoriesContext(ctx context.Context) ([]*github.Repository, error) {
+	var allRepos []*github.Repository
+	page := 0
+	for {
+		repos, next, err := c.ListRepositoriesPage(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		allRepos = append(allRepos, repos...)
+		if next == 0 {
+			return allRepos, nil
+		}
+		page = next
+	}
+}
+
+// ListRepositoriesPage reads one page using the integration's repository scope.
+func (c *Client) ListRepositoriesPage(ctx context.Context, page int) ([]*github.Repository, int, error) {
+	opts := github.ListOptions{Page: page, PerPage: 100}
+	var repos []*github.Repository
+	var resp *github.Response
+	var err error
 	switch c.authMethod {
 	case AuthMethodApp:
-		return c.listAppRepositories(ctx)
+		var result *github.ListRepositories
+		result, resp, err = c.underlying.Apps.ListRepos(ctx, &opts)
+		if err == nil {
+			repos = result.Repositories
+		}
 	case AuthMethodPAT:
-		return c.listOwnerRepositories(ctx)
-	}
-
-	return nil, fmt.Errorf("invalid auth method: %s", c.authMethod)
-}
-
-func (c *Client) listOwnerRepositories(ctx context.Context) ([]*github.Repository, error) {
-	switch c.ownerType {
-	case OwnerTypeUser:
-		return c.listUserRepositories(ctx)
-	case OwnerTypeOrganization:
-		return c.listOrganizationRepositories(ctx)
+		switch c.ownerType {
+		case OwnerTypeUser:
+			repos, resp, err = c.underlying.Repositories.ListByAuthenticatedUser(ctx, &github.RepositoryListByAuthenticatedUserOptions{
+				Affiliation: "owner", Sort: "updated", ListOptions: opts,
+			})
+		case OwnerTypeOrganization:
+			repos, resp, err = c.underlying.Repositories.ListByOrg(ctx, c.owner, &github.RepositoryListByOrgOptions{
+				Sort: "updated", ListOptions: opts,
+			})
+		default:
+			return nil, 0, fmt.Errorf("invalid owner type: %s", c.ownerType)
+		}
 	default:
-		return nil, fmt.Errorf("invalid owner type: %s", c.ownerType)
+		return nil, 0, fmt.Errorf("invalid auth method: %s", c.authMethod)
 	}
-}
-
-func (c *Client) listUserRepositories(ctx context.Context) ([]*github.Repository, error) {
-	var allRepos []*github.Repository
-	opts := &github.RepositoryListByAuthenticatedUserOptions{
-		Affiliation: "owner",
-		Sort:        "updated",
-		ListOptions: github.ListOptions{PerPage: 100},
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
 	}
-
-	for {
-		repos, resp, err := c.underlying.Repositories.ListByAuthenticatedUser(ctx, opts)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
-		}
-
-		allRepos = append(allRepos, repos...)
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
-	}
-
-	return allRepos, nil
-}
-
-func (c *Client) listOrganizationRepositories(ctx context.Context) ([]*github.Repository, error) {
-	var allRepos []*github.Repository
-	opts := &github.RepositoryListByOrgOptions{
-		Sort:        "updated",
-		ListOptions: github.ListOptions{PerPage: 100},
-	}
-
-	for {
-		repos, resp, err := c.underlying.Repositories.ListByOrg(ctx, c.owner, opts)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
-		}
-
-		allRepos = append(allRepos, repos...)
-		if resp.NextPage == 0 {
-			break
-		}
-
-		opts.Page = resp.NextPage
-	}
-
-	return allRepos, nil
+	return repos, resp.NextPage, nil
 }
 
 func (c *Client) ListBranches(ctx context.Context, repository string, opts *github.BranchListOptions) ([]*github.Branch, *github.Response, error) {

@@ -58,7 +58,8 @@ func CheckWorkspaceSetup(ctx context.Context, db *gorm.DB, deps IntakeDependenci
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "Could not check repository access.")
 		}
-		result.RepositoryAccessRequired = len(list.Repositories) == 0
+		// A continuation lets the terminal check more connections.
+		result.RepositoryAccessRequired = len(list.Repositories) == 0 && list.NextCursor == ""
 	}
 	err = checkWorkspaceSetupBilling(db, caller.organization)
 	if grpcerrors.Code(err) == codes.FailedPrecondition {

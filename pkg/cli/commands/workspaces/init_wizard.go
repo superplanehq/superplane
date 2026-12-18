@@ -446,6 +446,10 @@ func (m *workspaceInitWizard) updateRepositories(message initRepositoriesMsg) te
 	for _, repository := range message.repositories.GetRepositories() {
 		choices = m.appendRepositoryChoice(choices, repository)
 	}
+	if len(choices) == 0 && m.nextCursor != "" {
+		setWorkspaceInitChoices(picker, choices)
+		return m.loadMoreRepositories()
+	}
 	if len(choices) == 0 && m.appliedSearch == "" {
 		if m.session != nil {
 			m.startSetup("", true)

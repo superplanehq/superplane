@@ -259,6 +259,32 @@ func TestInitWizardLoadsRepositoryPagesAndSearchesOnTheServer(t *testing.T) {
 	require.Contains(t, wizard.View().Content, "Grant repository access")
 }
 
+func TestInitWizardContinuesAfterAnEmptyRepositoryPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("cursor") {
+		case "":
+			_, _ = w.Write([]byte(`{"repositories":[],"nextCursor":"next-page"}`))
+		case "next-page":
+			_, _ = w.Write([]byte(`{"repositories":["acme/api"]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	ctx, _ := clitest.NewCommandContext(t, server, "text")
+	wizard := &workspaceInitWizard{ctx: ctx, step: chooseRepository}
+	wizard.request.SetRepositoryHost("acme.ghe.com")
+
+	first := wizard.reloadRepositories("")
+	_, next := wizard.Update(first())
+	require.NotNil(t, next)
+	_, done := wizard.Update(next())
+	require.Nil(t, done)
+	require.NoError(t, wizard.err)
+	require.Contains(t, wizard.View().Content, "acme/api")
+}
+
 func TestInitWizardResetsRepositorySearchAfterGrant(t *testing.T) {
 	t.Chdir(t.TempDir())
 	server, _ := repositoryServer(t, []string{"acme/a", "acme/b", "acme/c", "acme/widget"})

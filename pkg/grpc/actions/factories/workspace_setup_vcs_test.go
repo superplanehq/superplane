@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -27,10 +28,10 @@ func TestWorkspaceSetupEnterpriseDiscoveryKeepsAvailableRepositories(t *testing.
 	deadline := time.Now().Add(time.Minute)
 	ctx, cancel := context.WithDeadline(t.Context(), deadline)
 	defer cancel()
-	missingKey := models.Integration{InstallationName: "missing-key"}
-	revoked := models.Integration{InstallationName: "revoked"}
-	connected := models.Integration{InstallationName: "connected"}
-	empty := models.Integration{InstallationName: "empty"}
+	missingKey := models.Integration{ID: uuid.New(), InstallationName: "missing-key"}
+	revoked := models.Integration{ID: uuid.New(), InstallationName: "revoked"}
+	connected := models.Integration{ID: uuid.New(), InstallationName: "connected"}
+	empty := models.Integration{ID: uuid.New(), InstallationName: "empty"}
 	providerCalls := map[string]*contexts.HTTPContext{}
 	clientFor := func(connection *models.Integration) (*github.Client, error) {
 		setup := mocks.IntegrationContextForNewSetupFlow()
@@ -52,25 +53,111 @@ func TestWorkspaceSetupEnterpriseDiscoveryKeepsAvailableRepositories(t *testing.
 		return github.NewClient(setup, httpContext)
 	}
 
-	names, err := enterpriseRepositoryNames(ctx, []models.Integration{missingKey, connected, revoked}, clientFor)
+	result, err := listEnterpriseRepositoryPage(ctx, []models.Integration{missingKey, connected, revoked}, nil, clientFor)
 	require.NoError(t, err)
-	require.Equal(t, []string{"acme/web", "acme/api"}, names)
+	require.Equal(t, []string{"acme/web", "acme/api"}, result.GetRepositories())
 	requests := providerCalls[connected.InstallationName].Requests
 	require.Len(t, requests, 1)
 	requestDeadline, ok := requests[0].Context().Deadline()
 	require.True(t, ok, "repository discovery must pass the workspace request deadline to GitHub")
 	require.True(t, deadline.Equal(requestDeadline))
 
-	names, err = enterpriseRepositoryNames(ctx, []models.Integration{revoked, empty}, clientFor)
+	result, err = listEnterpriseRepositoryPage(ctx, []models.Integration{revoked, empty}, nil, clientFor)
 	require.NoError(t, err)
-	require.Empty(t, names)
+	require.Empty(t, result.GetRepositories())
 
-	_, err = enterpriseRepositoryNames(ctx, []models.Integration{missingKey, revoked}, clientFor)
+	_, err = listEnterpriseRepositoryPage(ctx, []models.Integration{missingKey, revoked}, nil, clientFor)
 	require.Error(t, err)
 
+	req := &pb.ListWorkspaceSetupRepositoriesRequest{Limit: 2}
+	result, err = listEnterpriseRepositoryPage(ctx, []models.Integration{connected, revoked}, req, clientFor)
+	require.NoError(t, err)
+	require.Len(t, result.GetRepositories(), 2)
+	require.NotEmpty(t, result.GetNextCursor())
+	req.Cursor = result.GetNextCursor()
+	result, err = listEnterpriseRepositoryPage(ctx, []models.Integration{connected, revoked}, req, clientFor)
+	require.NoError(t, err)
+	require.Empty(t, result.GetRepositories())
+	require.Empty(t, result.GetNextCursor())
+
 	cancel()
-	_, err = enterpriseRepositoryNames(ctx, []models.Integration{connected}, clientFor)
+	_, err = listEnterpriseRepositoryPage(ctx, []models.Integration{connected}, nil, clientFor)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestWorkspaceSetupEnterpriseRepositoryPageBoundsProviderCalls(t *testing.T) {
+	connection := models.Integration{ID: uuid.New()}
+	firstPage := func() *http.Response {
+		response := mocks.GitHubResponse(http.StatusOK, `[{"full_name":"invalid"},{"full_name":"acme/api"},{"full_name":"acme/api-next"},{"full_name":"acme/web"}]`)
+		response.Header.Set("Link", `<https://api.acme.ghe.com/orgs/testhq/repos?page=2>; rel="next"`)
+		return response
+	}
+	httpContext := &contexts.HTTPContext{Responses: []*http.Response{
+		firstPage(),
+		firstPage(),
+		mocks.GitHubResponse(http.StatusOK, `[{"full_name":"acme/other-api"}]`),
+	}}
+	setup := mocks.IntegrationContextForNewSetupFlow()
+	setup.CurrentProperties[github.PropertyHost] = "acme.ghe.com"
+	setup.CurrentProperties[github.PropertyOwnerType] = github.OwnerTypeOrganization
+	client, err := github.NewClient(setup, httpContext)
+	require.NoError(t, err)
+	clientFor := func(*models.Integration) (*github.Client, error) { return client, nil }
+
+	req := &pb.ListWorkspaceSetupRepositoriesRequest{Search: " API ", Limit: 1}
+	result, err := listEnterpriseRepositoryPage(t.Context(), []models.Integration{connection}, req, clientFor)
+	require.NoError(t, err)
+	require.Equal(t, []string{"acme/api"}, result.GetRepositories())
+	require.NotEmpty(t, result.GetNextCursor())
+	require.Len(t, httpContext.Requests, 1)
+
+	req.Cursor = result.GetNextCursor()
+	result, err = listEnterpriseRepositoryPage(t.Context(), []models.Integration{connection}, req, clientFor)
+	require.NoError(t, err)
+	require.Equal(t, []string{"acme/api-next"}, result.GetRepositories())
+	require.NotEmpty(t, result.GetNextCursor())
+	require.Len(t, httpContext.Requests, 2)
+
+	// The next request resumes at the remaining upstream page.
+	req.Cursor = result.GetNextCursor()
+	result, err = listEnterpriseRepositoryPage(t.Context(), []models.Integration{connection}, req, clientFor)
+	require.NoError(t, err)
+	require.Equal(t, []string{"acme/other-api"}, result.GetRepositories())
+	require.Empty(t, result.GetNextCursor())
+	require.Len(t, httpContext.Requests, 3)
+	require.Equal(t, "2", httpContext.Requests[2].URL.Query().Get("page"))
+}
+
+func TestWorkspaceSetupEnterpriseRepositorySearchResumesAfterEmptyPage(t *testing.T) {
+	httpContext := &contexts.HTTPContext{}
+	for page := 1; page <= 5; page++ {
+		response := mocks.GitHubResponse(http.StatusOK, `[{"full_name":"acme/other"}]`)
+		response.Header.Set("Link", fmt.Sprintf(`<https://api.acme.ghe.com/orgs/testhq/repos?page=%d>; rel="next"`, page+1))
+		httpContext.Responses = append(httpContext.Responses, response)
+	}
+	httpContext.Responses = append(httpContext.Responses, mocks.GitHubResponse(http.StatusOK, `[{"full_name":"acme/api"}]`))
+	setup := mocks.IntegrationContextForNewSetupFlow()
+	setup.CurrentProperties[github.PropertyHost] = "acme.ghe.com"
+	setup.CurrentProperties[github.PropertyOwnerType] = github.OwnerTypeOrganization
+	client, err := github.NewClient(setup, httpContext)
+	require.NoError(t, err)
+	clientFor := func(*models.Integration) (*github.Client, error) { return client, nil }
+	connections := []models.Integration{{ID: uuid.New()}}
+	req := &pb.ListWorkspaceSetupRepositoriesRequest{Search: "api", Limit: 1}
+
+	result, err := listEnterpriseRepositoryPage(t.Context(), connections, req, clientFor)
+	require.NoError(t, err)
+	require.Empty(t, result.GetRepositories())
+	require.NotEmpty(t, result.GetNextCursor())
+	require.Len(t, httpContext.Requests, 5)
+
+	req.Cursor = result.GetNextCursor()
+	result, err = listEnterpriseRepositoryPage(t.Context(), connections, req, clientFor)
+	require.NoError(t, err)
+	require.Equal(t, []string{"acme/api"}, result.GetRepositories())
+	require.Empty(t, result.GetNextCursor())
+	require.Len(t, httpContext.Requests, 6)
+	require.Equal(t, "6", httpContext.Requests[5].URL.Query().Get("page"))
 }
 
 func TestWorkspaceSetupRejectsReplacedEnterpriseRepository(t *testing.T) {
