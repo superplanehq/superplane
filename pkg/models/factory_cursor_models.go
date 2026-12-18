@@ -312,10 +312,12 @@ func readyCursorConnections(tx *gorm.DB, orgID uuid.UUID) *gorm.DB {
 
 // snapshotCursorChoices freezes native model IDs and parameters before queueing.
 // A retry validates the original choices, even if the automation now has new defaults.
-func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLineStep, options FactoryLineStartOptions, subscriptions *lineDispatchSubscriptions) error {
+func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLineStep, first int, options FactoryLineStartOptions, subscriptions *lineDispatchSubscriptions) error {
 	ids := make([]uuid.UUID, 0, len(steps))
-	for _, step := range steps {
-		ids = append(ids, step.AppID)
+	for i, step := range steps {
+		if i >= first || options.Model != "" {
+			ids = append(ids, step.AppID)
+		}
 	}
 	specs, err := FindLiveCanvasSpecsByCanvasIDs(tx, ids)
 	if err != nil {
@@ -324,7 +326,15 @@ func (o *FactoryWorkOrder) snapshotCursorChoices(tx *gorm.DB, steps []FactoryLin
 	found := false
 	for i := range steps {
 		step := &steps[i]
-		choices, err := subscriptions.cursorChoices(tx, o, specs[step.AppID].Nodes, options, step.CursorChoices)
+		nodes := specs[step.AppID].Nodes
+		if i < first {
+			// The model picker uses the whole line, even when Start skips earlier steps.
+			step.SkippedCursorRunner = slices.ContainsFunc(nodes, func(node Node) bool {
+				return node.ComponentName() == CursorRunnerComponent
+			})
+			continue
+		}
+		choices, err := subscriptions.cursorChoices(tx, o, nodes, options, step.CursorChoices)
 		if err != nil {
 			return err
 		}

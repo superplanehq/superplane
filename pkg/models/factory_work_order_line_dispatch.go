@@ -47,8 +47,8 @@ type FactoryWorkOrderLineDispatch struct {
 	Stages         datatypes.JSONSlice[FactoryLineStage]
 	State          string
 	Result         string
-	// Model is the optional Start override for this traversal. Empty means
-	// Auto: each runner keeps the model stored on the live canvas.
+	// Model is the optional Start override for this traversal. On a Grok
+	// Build line, the selection applies only to Grok Build runners.
 	Model string
 	// ThinkingLevel is the optional Start thinking override. Empty means
 	// Auto: each runner keeps the thinking level stored on the live canvas.
@@ -132,6 +132,23 @@ func (l *FactoryWorkOrderLineDispatch) IsActive() bool {
 	return l.State == FactoryWorkOrderLineDispatchStateActive
 }
 
+// NonCursorModelOverride returns the override for runners outside Grok Build.
+func (l *FactoryWorkOrderLineDispatch) NonCursorModelOverride() string {
+	if l.Model == "" || slices.ContainsFunc(l.Steps, func(step FactoryLineStep) bool {
+		return step.SkippedCursorRunner || len(step.CursorChoices) > 0
+	}) {
+		return ""
+	}
+	return l.Model
+}
+
+func (l *FactoryWorkOrderLineDispatch) subscriptionModelOverride(provider SubscriptionProvider) string {
+	if provider == SubscriptionProviderCursor {
+		return l.Model
+	}
+	return l.NonCursorModelOverride()
+}
+
 func (l *FactoryWorkOrderLineDispatch) Ref() *factory.LineRef {
 	return &factory.LineRef{ID: l.LineID, Name: l.LineName}
 }
@@ -202,16 +219,8 @@ func (l *FactoryLine) dispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOr
 	for first > 0 && steps[first].StageKey != "" && steps[first-1].StageKey == steps[first].StageKey {
 		first--
 	}
-	if err := order.snapshotCursorChoices(tx, steps[first:], options, subscriptions); err != nil {
+	if err := order.snapshotCursorChoices(tx, steps, first, options, subscriptions); err != nil {
 		return nil, nil, err
-	}
-	for _, step := range steps[first:] {
-		if len(step.CursorChoices) > 0 {
-			continue
-		}
-		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, model); err != nil {
-			return nil, nil, err
-		}
 	}
 	firstStart := false
 	if startIndex == 0 {
@@ -238,6 +247,14 @@ func (l *FactoryLine) dispatchStageWithOptions(tx *gorm.DB, order *FactoryWorkOr
 		CurrentStageKey: initialStageKey(stages, steps[startIndex].StageKey, firstStart),
 		CreatedAt:       now,
 		UpdatedAt:       now,
+	}
+	for _, step := range steps[first:] {
+		if len(step.CursorChoices) > 0 {
+			continue
+		}
+		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, dispatch.subscriptionModelOverride); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := tx.Clauses(clause.Returning{}).Create(dispatch).Error; err != nil {
 		return nil, nil, err
@@ -454,7 +471,7 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
 	}
 	if len(step.CursorChoices) == 0 {
-		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, l.Model); err != nil {
+		if err := subscriptions.validateCanvasModels(tx, order, step.AppID, l.subscriptionModelOverride); err != nil {
 			return l.rejectStepAdmission(tx, order, stepIndex, err)
 		}
 	}
@@ -766,11 +783,6 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 				return nil, nil, err
 			}
 		}
-		for _, step := range steps[stepIndex:] {
-			if err := subscriptions.validateCanvasModels(tx, o, step.AppID, options.Model); err != nil {
-				return nil, nil, err
-			}
-		}
 		abandoned, err := o.AbandonActiveLineDispatch(tx)
 		if err != nil {
 			return nil, nil, err
@@ -808,7 +820,7 @@ func (o *FactoryWorkOrder) RetryLineStep(tx *gorm.DB, line *FactoryLine, stepInd
 		}
 	}
 	for _, step := range target.Steps[startIndex:] {
-		if err := subscriptions.validateStep(tx, o, step, target.Model); err != nil {
+		if err := subscriptions.validateStep(tx, o, step, target); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1043,7 +1055,7 @@ func (o *FactoryWorkOrder) StartCustomStageAutomation(tx *gorm.DB, appID uuid.UU
 		if err := subscriptions.requireExecutionOwner(tx, o); err != nil {
 			return nil, err
 		}
-		if err := subscriptions.validateStep(tx, o, step, locked.Model); err != nil {
+		if err := subscriptions.validateStep(tx, o, step, locked); err != nil {
 			return nil, err
 		}
 		var queued int64

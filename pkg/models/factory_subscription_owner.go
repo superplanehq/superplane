@@ -349,9 +349,9 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	return ownerID, nil
 }
 
-func (s *lineDispatchSubscriptions) validateStep(tx *gorm.DB, o *FactoryWorkOrder, step FactoryLineStep, override string) error {
+func (s *lineDispatchSubscriptions) validateStep(tx *gorm.DB, o *FactoryWorkOrder, step FactoryLineStep, dispatch *FactoryWorkOrderLineDispatch) error {
 	if len(step.CursorChoices) == 0 {
-		if err := s.validateCanvasModels(tx, o, step.AppID, override); err != nil || step.CursorVariantOverride == "" {
+		if err := s.validateCanvasModels(tx, o, step.AppID, dispatch.subscriptionModelOverride); err != nil || step.CursorVariantOverride == "" {
 			return err
 		}
 	}
@@ -359,7 +359,7 @@ func (s *lineDispatchSubscriptions) validateStep(tx *gorm.DB, o *FactoryWorkOrde
 	if err != nil {
 		return err
 	}
-	_, err = s.cursorChoices(tx, o, version.Nodes, FactoryLineStartOptions{Model: override, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
+	_, err = s.cursorChoices(tx, o, version.Nodes, FactoryLineStartOptions{Model: dispatch.Model, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
 	return err
 }
 
@@ -367,10 +367,10 @@ func (s *lineDispatchSubscriptions) validateStep(tx *gorm.DB, o *FactoryWorkOrde
 // Historical dispatch snapshots remain unchanged when a catalog changes.
 func (o *FactoryWorkOrder) ValidateSubscriptionCanvasModels(tx *gorm.DB, canvasID uuid.UUID, override string) error {
 	var subscriptions lineDispatchSubscriptions
-	return subscriptions.validateCanvasModels(tx, o, canvasID, override)
+	return subscriptions.validateCanvasModels(tx, o, canvasID, func(SubscriptionProvider) string { return override })
 }
 
-func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *FactoryWorkOrder, canvasID uuid.UUID, override string) error {
+func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *FactoryWorkOrder, canvasID uuid.UUID, modelOverride func(SubscriptionProvider) string) error {
 	provider, err := s.workspaceProvider(tx, o)
 	if err != nil || provider == "" {
 		return err
@@ -389,7 +389,7 @@ func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *Factory
 		if nodeProvider == "" || credentials["source"] != "subscription" {
 			continue
 		}
-		model := strings.TrimSpace(override)
+		model := strings.TrimSpace(modelOverride(nodeProvider))
 		if model == "" {
 			model, _ = node.Configuration["model"].(string)
 			model = strings.TrimSpace(model)

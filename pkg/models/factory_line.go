@@ -53,6 +53,9 @@ type FactoryLineStep struct {
 	// orders on the line. Unset means the default of 10; there is no
 	// unbounded setting.
 	MaxParallelism *int `json:"max_parallelism,omitempty"`
+
+	// Start still uses the line catalog when it skips a Cursor runner.
+	SkippedCursorRunner bool `json:"skipped_cursor_runner,omitempty"`
 }
 
 type FactoryLineStageAutomationError struct {

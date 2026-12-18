@@ -132,9 +132,12 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	factory, err = models.FindFactory(db, orgID, factory.ID)
 	require.NoError(t, err)
 	require.Equal(t, "cursor", string(factory.SubscriptionProvider()))
-	// The line override also applies to Grok Build, which cannot run a hosted-only model.
-	seedHostedModels(t, db, models.UsageProviderOpenAI, "gpt-5")
-	hosted := createLineAppWithRunner(t, r, factory.ID, runnerCodex, "hosted", "gpt-5")
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, "openai/gpt-5")
+	hosted := createLineAppWithRunner(t, r, factory.ID, runnerCodex, "hosted", "openai/gpt-5")
+	hostedVersion := resetTestLiveVersion(t, hosted)
+	hostedConfig := findIntakeNode(hostedVersion.Nodes, "agent").Configuration
+	hostedConfig[models.AutomationRequestedModelKey] = "gpt-5"
+	require.NoError(t, db.Model(hostedVersion).UpdateColumn("nodes", hostedVersion.Nodes).Error)
 	line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
 		{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: "start"},
 		{Type: models.FactoryLineStepTypeRunApp, AppID: hosted.ID, Entrypoint: "start"},
@@ -174,6 +177,38 @@ func TestCursorSwitchPreviewAndAssignedDispatch(t *testing.T) {
 	require.Equal(t, []string{"chosen"}, step.RequestedModels)
 	require.Equal(t, []string{"High"}, step.RequestedCursorVariants)
 	require.Empty(t, response.Order.LineDispatches[0].StepExecutions[0].ExecutedModels)
+
+	dispatch, err := order.FindActiveLineDispatch(db)
+	require.NoError(t, err)
+	var hostedStep *models.FactoryLineStepResult
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		hostedStep, err = dispatch.StartStep(tx, order, 1)
+		return err
+	}))
+	require.NotNil(t, hostedStep.Run)
+	checkHostedModel := func(runID uuid.UUID) {
+		t.Helper()
+		root := support.EmitCanvasEventForNode(t, hosted.ID, "start", "default", nil)
+		require.NoError(t, db.Model(root).UpdateColumn("run_id", runID).Error)
+		built, err := contexts.NewNodeConfigurationBuilder(db, hosted.ID).WithNodeID("agent").WithRootEvent(&root.ID).Build(hostedConfig)
+		require.NoError(t, err)
+		require.Equal(t, "openai/gpt-5", built["model"])
+	}
+	checkHostedModel(hostedStep.Run.ID)
+
+	hostedOrder, err := factory.CreateWorkOrder(db, "Start at hosted step", "", &r.User, []uuid.UUID{owner.ID}, nil)
+	require.NoError(t, err)
+	hostedResponse, err := DispatchWorkOrder(ctx, orgID.String(), &pb.DispatchWorkOrderRequest{
+		FactoryId: factory.ID.String(), OrderId: hostedOrder.ID.String(), LineName: line.Name, Model: "chosen", StartStepIndex: 1,
+	})
+	require.NoError(t, err)
+	require.Len(t, hostedResponse.Order.LineDispatches, 1)
+	executions := hostedResponse.Order.LineDispatches[0].StepExecutions
+	require.Len(t, executions, 1)
+	hostedRunID, err := uuid.Parse(executions[0].GetRun().GetId())
+	require.NoError(t, err)
+	checkHostedModel(hostedRunID)
+
 	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, change(uuid.Nil, "hosted"))
 	require.ErrorIs(t, change(owner.ID, "cursor-subscription"), models.ErrCursorFeatureDisabled)
