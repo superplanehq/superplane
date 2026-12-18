@@ -9,7 +9,7 @@ import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import { HostedModelFieldRenderer } from "./HostedModelFieldRenderer";
 
 const useCanvasMock = vi.hoisted(() =>
-  vi.fn((): { data: { metadata?: { factoryId?: string } } | undefined; isPending: boolean } => ({
+  vi.fn((): { data: { metadata?: { factoryId?: string } } | undefined; isPending: boolean; isError?: boolean } => ({
     data: undefined,
     isPending: false,
   })),
@@ -244,6 +244,20 @@ describe("HostedModelFieldRenderer", () => {
       sources: ["byok"],
       enabled: false,
     });
+  });
+
+  it("does not offer organization-wide models after a canvas lookup fails", () => {
+    useCanvasMock.mockReturnValue({ data: undefined, isPending: false, isError: true });
+    mockSelectableModels([selectableModel("byok", "anthropic", "not-in-workspace")]);
+
+    renderField(
+      <HostedModelFieldRenderer field={createField()} value="" onChange={vi.fn()} organizationId="org-1" />,
+      "/org-1/apps/canvas-1",
+    );
+
+    expect(screen.getByText("Unable to load models. Try again.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(useSelectableLLMModels).toHaveBeenCalledWith("org-1", expect.objectContaining({ enabled: false }));
   });
 
   it("uses an explicit factory when the route has no canvas", () => {
