@@ -103,7 +103,7 @@ func ListSelectableLLMModels(
 		return nil, grpcerrors.Internal(err, "failed to load model access")
 	}
 	if reg != nil && byokAllowed {
-		enableAllConnectedBYOKModelsByDefault(tx, reg, organization.ID)
+		enableAllConnectedBYOKModelsByDefault(ctx, tx, reg, organization.ID)
 	}
 
 	listed, err := models.ListSelectableLLMModels(tx, organization.ID, factoryID)
