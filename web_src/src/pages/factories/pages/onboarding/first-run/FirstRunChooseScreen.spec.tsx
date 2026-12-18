@@ -201,9 +201,12 @@ describe("FirstRunChooseScreen", () => {
       ).toHaveTextContent(copy.synchronizingOrganizations);
 
       view.rerender(<FirstRunChooseScreen {...props} repositories={["acme/api", "octo/web"]} />);
-      expect(screen.getByRole("button", { name: copy.useOrganization("acme") })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: copy.useOrganization("octo") })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: copy.useOrganization("acme") })).toBeEnabled();
+      expect(screen.getByRole("button", { name: copy.useOrganization("octo") })).toBeEnabled();
       expect(screen.queryByTestId("first-run-organizations-loading")).not.toBeInTheDocument();
+
+      view.rerender(<FirstRunChooseScreen {...props} repositories={["acme/api", "octo/web"]} synchronizing={false} />);
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });
 
     it("explains that only organizations with a writable repository appear", () => {
@@ -400,23 +403,24 @@ describe("FirstRunChooseScreen", () => {
     });
 
     it("keeps repositories available while more repositories synchronize", () => {
-      render(
-        <FirstRunChooseScreen
-          repositories={["octo/repo"]}
-          selectedRepository="octo/repo"
-          synchronizing
-          onSelectRepository={vi.fn()}
-          onGrantAccess={vi.fn()}
-          onContinue={vi.fn()}
-        />,
-      );
+      const props = {
+        repositories: ["octo/repo"],
+        selectedRepository: "octo/repo",
+        onSelectRepository: vi.fn(),
+        onGrantAccess: vi.fn(),
+        onContinue: vi.fn(),
+      };
+      const view = render(<FirstRunChooseScreen {...props} synchronizing />);
 
-      expect(screen.getByRole("option", { name: /octo\/repo/ })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: /octo\/repo/ })).toBeEnabled();
       const repositoryHeader = screen.getByTestId("first-run-step-repository-header");
       const status = within(repositoryHeader).getByTestId("first-run-repositories-synchronizing");
       expect(status).toHaveTextContent(copy.synchronizing);
       expect(status).toHaveClass("sp-ai-thinking");
       expect(screen.queryByTestId("first-run-repositories-loading-more")).not.toBeInTheDocument();
+
+      view.rerender(<FirstRunChooseScreen {...props} synchronizing={false} />);
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });
 
     it("explains that only writable repositories appear", () => {
@@ -433,6 +437,25 @@ describe("FirstRunChooseScreen", () => {
       expect(screen.getByText(copy.writeAccessHint)).toBeInTheDocument();
     });
   });
+
+  it.each([null, "octo/repo"])(
+    "disables grant access when the app is not configured with selection %p",
+    (selectedRepository) => {
+      const props = {
+        repositories: ["octo/repo"],
+        selectedRepository,
+        onSelectRepository: vi.fn(),
+        onGrantAccess: vi.fn(),
+        onContinue: vi.fn(),
+      };
+      const view = render(<FirstRunChooseScreen {...props} appConfigured={false} />);
+
+      expect(screen.getByTestId("first-run-grant-access")).toBeDisabled();
+
+      view.rerender(<FirstRunChooseScreen {...props} appConfigured />);
+      expect(screen.getByTestId("first-run-grant-access")).toBeEnabled();
+    },
+  );
 
   it("switches between linked GitHub accounts and can connect another account", async () => {
     const user = userEvent.setup();
