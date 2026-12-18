@@ -41,6 +41,23 @@ func TestRewriteFactoryAgentUsesSubscriptionWithoutModel(t *testing.T) {
 	assert.False(t, hasTurns)
 }
 
+func TestCursorTemplateRewriteKeepsDerivedVariantAndClearsItForAnotherModel(t *testing.T) {
+	const model, variant = "native", "effort=high"
+	agent := deriveFactoryAgent([]models.Node{{
+		Ref:           models.NodeRef{Component: &models.ComponentRef{Name: models.CursorRunnerComponent}},
+		Configuration: map[string]any{"model": model, "cursorVariant": variant},
+	}})
+	node := &yaml.Node{Component: "runnerClaudeCode"}
+	rewriteFactoryAgent(node, agent)
+	require.Equal(t, model, node.Configuration["model"])
+	require.Equal(t, variant, node.Configuration["cursorVariant"])
+	rewriteFactoryAgent(node, &factoryTemplateAgent{
+		component: models.CursorRunnerComponent, credentialSource: runner.CredentialsSourceSubscription, model: "another",
+	})
+	require.Equal(t, "another", node.Configuration["model"])
+	require.NotContains(t, node.Configuration, "cursorVariant")
+}
+
 func TestMaterializeFactoryTemplate(t *testing.T) {
 	result, err := materializeFactoryTemplate("line-implementation", "", factoryTemplateInput{
 		appID:   "app-1",
