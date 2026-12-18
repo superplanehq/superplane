@@ -650,3 +650,88 @@ func TestHandleHookRun(t *testing.T) {
 		t.Errorf("expected payload type to be scheduler.tick, got %q", eventCtx.Payloads[0].Type)
 	}
 }
+
+func TestNextMonthsTrigger(t *testing.T) {
+	tests := []struct {
+		name       string
+		interval   int
+		dayOfMonth int
+		now        time.Time
+		expectNext time.Time
+	}{
+		{
+			name:       "Jan 31 plus 1 month on day 15 does not skip February",
+			interval:   1,
+			dayOfMonth: 15,
+			now:        mustParseTime("2025-01-31T10:00:00Z"),
+			expectNext: mustParseTime("2025-02-15T14:30:00Z"),
+		},
+		{
+			name:       "Mar 10 plus 1 month on day 31 clamps to April 30",
+			interval:   1,
+			dayOfMonth: 31,
+			now:        mustParseTime("2025-03-10T10:00:00Z"),
+			expectNext: mustParseTime("2025-04-30T14:30:00Z"),
+		},
+		{
+			name:       "Jan 10 plus 1 month on day 31 clamps to Feb 28",
+			interval:   1,
+			dayOfMonth: 31,
+			now:        mustParseTime("2026-01-10T10:00:00Z"),
+			expectNext: mustParseTime("2026-02-28T14:30:00Z"),
+		},
+		{
+			name:       "Jan 10 plus 1 month on day 31 clamps to Feb 29 in leap year",
+			interval:   1,
+			dayOfMonth: 31,
+			now:        mustParseTime("2028-01-10T10:00:00Z"),
+			expectNext: mustParseTime("2028-02-29T14:30:00Z"),
+		},
+		{
+			name:       "Jan 31 plus 1 month on day 31 clamps to Feb 28",
+			interval:   1,
+			dayOfMonth: 31,
+			now:        mustParseTime("2026-01-31T10:00:00Z"),
+			expectNext: mustParseTime("2026-02-28T14:30:00Z"),
+		},
+		{
+			name:       "day 31 in a 31-day month is unchanged",
+			interval:   2,
+			dayOfMonth: 31,
+			now:        mustParseTime("2025-01-10T10:00:00Z"),
+			expectNext: mustParseTime("2025-03-31T14:30:00Z"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := nextMonthsTrigger(tt.interval, tt.dayOfMonth, 14, 30, tt.now)
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+				return
+			}
+
+			if !result.Equal(tt.expectNext) {
+				t.Errorf("expected next trigger at %v, got %v", tt.expectNext, *result)
+			}
+		})
+	}
+}
+
+func TestNextMonthsTriggerPreservesTimezone(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("failed to load location: %v", err)
+	}
+
+	now := time.Date(2025, time.January, 31, 10, 0, 0, 0, loc)
+	result, err := nextMonthsTrigger(1, 15, 14, 30, now)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := time.Date(2025, time.February, 15, 14, 30, 0, 0, loc)
+	if !result.Equal(expected) {
+		t.Errorf("expected next trigger at %v, got %v", expected.UTC(), *result)
+	}
+}
