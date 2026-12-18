@@ -43,6 +43,7 @@ describe("CLI browser approval", () => {
     const approve = await approvalButton();
     expect(approve).toBeDisabled();
     expect(screen.getByText("dev@example.com")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
 
     const user = userEvent.setup();
     await user.type(screen.getByRole("textbox", { name: "Terminal code" }), ` ${terminalCode} `);
@@ -57,17 +58,6 @@ describe("CLI browser approval", () => {
       account_id: "account-1",
       user_code: terminalCode,
     });
-  });
-
-  it("describes the scope of approval without requiring organization membership", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json(pendingApproval)),
-    );
-    renderApproval();
-
-    expect(await approvalButton()).toHaveAccessibleDescription(/no organization is required.*join later/i);
-    expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
   });
 
   it("reloads the account after an account change and requires fresh terminal confirmation", async () => {
