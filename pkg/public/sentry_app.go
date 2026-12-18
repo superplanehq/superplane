@@ -3,7 +3,6 @@ package public
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -97,9 +96,8 @@ func (s *Server) HandleSentryAppWebhook(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "invalid webhook payload", http.StatusBadRequest)
+	body, ok := readSentryWebhookBody(w, r)
+	if !ok {
 		return
 	}
 
