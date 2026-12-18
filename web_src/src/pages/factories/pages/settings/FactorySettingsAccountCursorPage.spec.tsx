@@ -337,6 +337,20 @@ describe("Grok Build account settings", () => {
     expect(await cancel?.[0].json()).toEqual({ attemptId: "displayed-attempt" });
   });
 
+  it("does not open a late sign-in tab after entering a support session", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    requests.mockResolvedValueOnce(connectionResponse(disconnected));
+    const finishStart = holdConnectionRead(pending);
+    const view = render(page());
+    fireEvent.click(await button("Connect Grok Build"));
+    await waitFor(() => expect(writes()).toEqual(["POST /api/v1/me/cursor-connection"]));
+
+    view.rerender(page({ support: true }));
+    finishStart();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("does not open a pending sign-in URL if availability changed during start", async () => {
     let connection = disconnected;
     const open = vi.spyOn(window, "open").mockReturnValue(null);
