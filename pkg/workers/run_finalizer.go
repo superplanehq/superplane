@@ -3,7 +3,6 @@ package workers
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -447,14 +446,20 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 			factoryOrderUpdates = append(factoryOrderUpdates, *activityUpdate)
 		}
 		mergeabilityRefresh = activityMergeability
-		if _, err := models.FindTaskChatByRun(tx, runID); err == nil {
-			assistantFinished = true
-		} else if !errors.Is(err, models.ErrTaskChatNotFound) {
-			return err
-		}
-		chatFactoryID, chatOrderID, err = models.RecordFinishedTaskChatRun(tx, runID)
-		if err != nil {
-			return fmt.Errorf("record task chat run event: %w", err)
+		// A savepoint keeps a task chat failure from blocking the run.
+		chatErr := tx.Transaction(func(chatTx *gorm.DB) error {
+			if _, err := models.FindTaskChatByRun(chatTx, runID); err == nil {
+				assistantFinished = true
+			} else if !errors.Is(err, models.ErrTaskChatNotFound) {
+				return err
+			}
+			var recordErr error
+			chatFactoryID, chatOrderID, recordErr = models.RecordFinishedTaskChatRun(chatTx, runID)
+			return recordErr
+		})
+		if chatErr != nil {
+			assistantFinished, chatFactoryID, chatOrderID = false, uuid.Nil, uuid.Nil
+			logger.WithError(chatErr).Warn("failed to record task chat run event")
 		}
 		return nil
 	})
@@ -489,6 +494,9 @@ func (w *RunFinalizer) finalizeRun(workflowID, runID uuid.UUID, trigger string) 
 	}
 	if resumeErr := factoryactions.ResumeQueuedTaskChatCards(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); resumeErr != nil {
 		w.logger.WithError(resumeErr).Warnf("failed to resume a queued task chat action for run %s", runID)
+	}
+	if autoStartErr := factoryactions.MaybeAutoStartPlannedWorkOrder(database.Conn(), runID); autoStartErr != nil {
+		w.logger.WithError(autoStartErr).Warnf("failed to auto-start the planned task for run %s", runID)
 	}
 	if events, factoryModel, order, wakeErr := factoryactions.WakeTaskChatForFinishedRun(context.Background(), w.factoryIntakeDeps(), database.Conn(), runID); wakeErr != nil {
 		w.logger.WithError(wakeErr).Warnf("failed to wake the task assistant for run %s", runID)

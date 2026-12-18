@@ -615,6 +615,41 @@ func WorkOrderReadyForAutoStart(
 	return strings.TrimSpace(spec) != "", nil
 }
 
+// PlannedWorkOrderReadyForAutoStart reports whether a finished Planning run
+// left the draft ready for the workspace auto-start line. It applies to every
+// workspace, with or without the task chat feature.
+func PlannedWorkOrderReadyForAutoStart(tx *gorm.DB, factoryModel *Factory, order *FactoryWorkOrder, runID uuid.UUID) (bool, error) {
+	if factoryModel == nil || order == nil || runID == uuid.Nil {
+		return false, nil
+	}
+	if order.State != FactoryWorkOrderStateDraft || !factoryModel.PlanningEnabled {
+		return false, nil
+	}
+	open, err := WorkOrderIDsWithOpenTaskChatQuestions(tx, []uuid.UUID{order.ID})
+	if err != nil {
+		return false, err
+	}
+	if open[order.ID] {
+		return false, nil
+	}
+	checks, err := order.ListChecks(tx)
+	if err != nil {
+		return false, err
+	}
+	if !(planningTurn{runID: runID}).reportedReviewScores(checks) {
+		return false, nil
+	}
+	firstReady, err := firstCheckReportsAtMaximum(tx, order.ID, planningReviewScoreKinds)
+	if err != nil || !firstReady {
+		return false, err
+	}
+	spec, err := order.PlanningSpecBody(tx)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(spec) != "", nil
+}
+
 func firstCheckReportsAtMaximum(tx *gorm.DB, workOrderID uuid.UUID, kinds []planningScoreKind) (bool, error) {
 	scores, err := firstReportedCheckScores(tx, workOrderID, kinds)
 	if err != nil {

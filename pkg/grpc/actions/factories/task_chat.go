@@ -246,8 +246,13 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 		if err != nil {
 			return err
 		}
+		instructions, revision, err := taskChatRunRetryInput(tx, chat.ID, runID)
+		if err != nil {
+			return err
+		}
 		_, effects, err = StartTaskChatAutomationFromRunner(ctx, deps, tx, factoryModel, order, RunnerTaskChatStart{
-			Automation: canvas.ID.String(), CanvasID: canvas.ID, RequestID: requestID, OriginID: message.ID, Actor: actor, Intent: models.TaskChatActionIntentExplicit,
+			Automation: canvas.ID.String(), CanvasID: canvas.ID, Instructions: instructions, Revision: revision,
+			RequestID: requestID, OriginID: message.ID, Actor: actor, Intent: models.TaskChatActionIntentExplicit,
 		})
 		return err
 	})
@@ -260,6 +265,39 @@ func retryTaskChatRun(ctx context.Context, deps IntakeDependencies, factoryModel
 		return nil, factoryErrorToStatus(err, "failed to load task chat")
 	}
 	return &pb.SendTaskChatMessageResponse{Chat: body}, nil
+}
+
+// taskChatRunRetryInput returns the instructions and revision that started
+// the run from the chat. A run the chat did not start has neither.
+func taskChatRunRetryInput(tx *gorm.DB, chatID, runID uuid.UUID) (string, datatypes.JSON, error) {
+	var request models.TaskChatRunRequest
+	result := tx.Where("chat_id = ? AND run_id = ?", chatID, runID).Order("created_at DESC").Limit(1).Find(&request)
+	if result.Error != nil {
+		return "", nil, result.Error
+	}
+	if result.RowsAffected > 0 {
+		return request.Instructions, request.Revision, nil
+	}
+	var message models.TaskChatMessage
+	result = tx.Where("chat_id = ? AND kind = ? AND data->>'run_id' = ?", chatID, models.TaskChatMessageAction, runID.String()).
+		Order("sequence DESC").Limit(1).Find(&message)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return "", nil, result.Error
+	}
+	var card taskChatCard
+	if err := json.Unmarshal(message.Data, &card); err != nil {
+		return "", nil, err
+	}
+	if card.RequestID != "" {
+		stored, err := findTaskChatRequest(tx, chatID, card.RequestID)
+		if err == nil {
+			return card.Instructions, stored.Revision, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil, err
+		}
+	}
+	return card.Instructions, nil, nil
 }
 
 func taskChatRetryAttemptExists(tx *gorm.DB, chatID uuid.UUID, requestID string) (bool, error) {

@@ -22,11 +22,21 @@ describe("planningSettingsFromFactory", () => {
     expect(planningSettingsFromFactory({ id: "factory-1" })).toEqual(DEFAULT_PLANNING_SETTINGS);
   });
 
-  it("does not keep a stored auto-start line", () => {
+  it("reads a stored auto-start line that belongs to the workspace", () => {
     expect(
       planningSettingsFromFactory({
         id: "factory-1",
         planning: { enabled: true, clarity: false, confidence: true, autoStartLineId: "line-1" },
+        lines: [{ id: "line-1", name: "implement" }],
+      }).autoStartLineId,
+    ).toBe("line-1");
+  });
+
+  it("clears a stored auto-start line that is not in the workspace", () => {
+    expect(
+      planningSettingsFromFactory({
+        id: "factory-1",
+        planning: { enabled: true, clarity: false, confidence: true, autoStartLineId: "missing" },
         lines: [{ id: "line-1", name: "implement" }],
       }).autoStartLineId,
     ).toBe("");
@@ -75,7 +85,7 @@ describe("planningSettingsToApi", () => {
       enabled: false,
       clarity: true,
       confidence: false,
-      autoStartLineId: "",
+      autoStartLineId: "line-1",
       setupCompleted: true,
     });
   });

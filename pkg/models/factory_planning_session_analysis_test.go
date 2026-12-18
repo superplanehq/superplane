@@ -958,6 +958,40 @@ func TestWorkOrderReadyForAutoStart(t *testing.T) {
 	assert.False(t, ready)
 }
 
+func TestPlannedWorkOrderReadyForAutoStart(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	org, userID, factoryModel := setupFactoryWithUser(t, "planned-auto-start")
+	db := database.DB(t.Context())
+	require.NoError(t, factoryModel.UpdatePlanning(db, FactoryPlanning{Enabled: true, Clarity: false, Confidence: true}))
+	canvas := createAnalysisCanvas(t, org.ID, factoryModel.ID, userID)
+	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, nil)
+	runID := *session.CanvasRunID
+	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
+		Scores: reviewScores(3, 3, 3),
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
+	}))
+
+	ready, err := PlannedWorkOrderReadyForAutoStart(db, factoryModel, order, runID)
+	require.NoError(t, err)
+	assert.True(t, ready)
+
+	otherRun, err := CreateCanvasRunInTransaction(db, canvas.ID, "start", CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	ready, err = PlannedWorkOrderReadyForAutoStart(db, factoryModel, order, otherRun.ID)
+	require.NoError(t, err)
+	assert.False(t, ready, "scores from another run do not count")
+
+	chat, err := EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, TaskChatMessageInput{
+		Kind: TaskChatMessageQuestion, Text: "Which service?", Data: []byte(`{"state":"open"}`),
+	})
+	require.NoError(t, err)
+	ready, err = PlannedWorkOrderReadyForAutoStart(db, factoryModel, order, runID)
+	require.NoError(t, err)
+	assert.False(t, ready, "an open chat question blocks the start")
+}
+
 func TestWorkOrderReadyForAutoStartIgnoresEarlierScore(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	org, userID, factoryModel := setupFactoryWithUser(t, "auto-start-earlier-score")

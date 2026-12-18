@@ -5,6 +5,7 @@ import { AgentAdditionalInstructions } from "./AgentAdditionalInstructions";
 import { PlanningReviewForm } from "./PlanningReviewForm";
 import type { PlanningReviewAgentSlot } from "./PlanningReviewEditor";
 import type { PlanningReviewDraft } from "./planningReviewMockup";
+import { PlanningSettingsFields } from "./PlanningSettingsFields";
 import {
   PLANNING_SETTINGS_COPY,
   type PlanningAutoStartLine,
@@ -13,9 +14,11 @@ import {
 
 export function PlanningSettingsConfiguration({
   draft,
+  lines,
   agent,
   agentDraft,
   onAgentChange,
+  onUpdate,
   onRetry,
   saving,
 }: {
@@ -73,6 +76,7 @@ export function PlanningSettingsConfiguration({
               ) : null}
             </div>
           ) : null}
+          <PlanningSettingsFields draft={draft} lines={lines} onUpdate={onUpdate} />
           {!agent?.isLoading && agentDraft?.components.length ? (
             <AgentAdditionalInstructions
               draft={agentDraft}

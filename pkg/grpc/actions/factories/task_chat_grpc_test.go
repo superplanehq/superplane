@@ -114,6 +114,32 @@ func TestTaskChatRetryUsesTheFailedRunCanvas(t *testing.T) {
 	assert.Greater(t, len(legacy.GetChat().GetMessages()), len(next.GetChat().GetMessages()))
 }
 
+func TestTaskChatRetryKeepsTheFailedRunInstructions(t *testing.T) {
+	t.Setenv(billing.BillingEnabledEnv, "no")
+	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))
+	r := support.Setup(t)
+	support.EnableTaskChat(t, r)
+	db := database.DB(t.Context())
+	factory, order, _, planning := planningChatLine(t, r)
+	initial, _, err := StartTaskChatAutomationFromRunner(t.Context(), taskChatDeps(r), db, factory, order, RunnerTaskChatStart{
+		Automation: planning.ID.String(), Instructions: "Use the billing fixture.", RequestID: "initial",
+		Intent: models.TaskChatActionIntentExplicit, Actor: r.User,
+	})
+	require.NoError(t, err)
+	failedRunID := uuid.MustParse(initial["run_id"].(string))
+	failAssistantRun(t, db, failedRunID)
+
+	response, err := SendTaskChatMessage(taskChatUserContext(t, r), taskChatDeps(r), r.Organization.ID.String(), &pb.SendTaskChatMessageRequest{
+		FactoryId: factory.ID.String(), WorkOrderId: order.ID.String(), RetryRunId: failedRunID.String(), RetryAttemptId: uuid.NewString(),
+	})
+	require.NoError(t, err)
+	var card taskChatCard
+	messages := response.GetChat().GetMessages()
+	require.NoError(t, json.Unmarshal([]byte(messages[len(messages)-1].GetDataJson()), &card))
+	assert.NotEqual(t, failedRunID.String(), card.RunID)
+	assert.Equal(t, "Use the billing fixture.", card.Instructions)
+}
+
 func TestFailedAssistantRunStopsAfterTwoAttempts(t *testing.T) {
 	t.Setenv(billing.BillingEnabledEnv, "no")
 	t.Cleanup(billing.Bind(eebilling.New(polar.NewRuntime())))

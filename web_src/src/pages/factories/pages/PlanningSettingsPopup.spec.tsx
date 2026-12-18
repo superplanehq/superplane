@@ -12,6 +12,7 @@ import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 
 import type { PlanningReviewAgentSlot } from "./PlanningReviewEditor";
 import { PLANNING_REVIEW_DRAFT } from "./planningReviewMockup";
+import { PLANNING_SETTINGS_COPY } from "./planningSettingsCopy";
 import { PlanningSettingsPopup } from "./PlanningSettingsPopup";
 import {
   DEFAULT_PLANNING_SETTINGS,
@@ -93,7 +94,7 @@ function renderPopup(
 }
 
 describe("PlanningSettingsPopup", () => {
-  it("keeps Planning settings editable while YAML owns the agent settings", async () => {
+  it("keeps Auto-start editable while YAML owns the agent settings", async () => {
     const saveAgent = vi.fn();
     const user = userEvent.setup();
     const { onSave } = renderPopup(vi.fn(), DEFAULT_PLANNING_SETTINGS, {
@@ -106,11 +107,15 @@ describe("PlanningSettingsPopup", () => {
     const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
     expect(concurrency).toBeDisabled();
     expect(screen.getByRole("textbox", { name: "Additional instructions" })).toBeDisabled();
-    expect(screen.queryByTestId("planning-settings-auto-start")).not.toBeInTheDocument();
+    const autoStart = within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch");
+    expect(autoStart).toBeEnabled();
     await user.hover(model);
     expect(await screen.findByRole("tooltip")).toHaveTextContent("YAML manages these settings.");
+    await user.hover(autoStart);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.click(autoStart);
     await user.click(screen.getByTestId("planning-settings-save"));
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(DEFAULT_PLANNING_SETTINGS));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "main" }));
     expect(saveAgent).not.toHaveBeenCalled();
   });
   beforeEach(() => {
@@ -190,18 +195,23 @@ describe("PlanningSettingsPopup", () => {
       lines: [{ id: "main", name: "Main" }],
     });
     fireEvent.change(screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" }), { target: { value: "8" } });
+    await user.click(within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch"));
     await user.click(screen.getByTestId("planning-settings-menu"));
     await user.click(screen.getByTestId("planning-settings-pause"));
     await waitFor(() => expect(onSave).toHaveBeenLastCalledWith({ ...DEFAULT_PLANNING_SETTINGS, enabled: false }));
     rerenderSettings({ ...DEFAULT_PLANNING_SETTINGS, enabled: false });
     expect(saveAgent).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch")).toBeChecked();
+    expect(within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch")).toBeDisabled();
     await user.click(screen.getByTestId("planning-settings-menu"));
     await user.click(screen.getByTestId("planning-settings-resume"));
     await waitFor(() => expect(onSave).toHaveBeenLastCalledWith(DEFAULT_PLANNING_SETTINGS));
     rerenderSettings(DEFAULT_PLANNING_SETTINGS);
     expect(screen.queryByTestId("planning-settings-paused")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("planning-settings-save"));
-    await waitFor(() => expect(onSave).toHaveBeenLastCalledWith(DEFAULT_PLANNING_SETTINGS));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenLastCalledWith({ ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "main" }),
+    );
     expect(saveAgent).toHaveBeenCalledWith(
       expect.objectContaining({
         components: [
@@ -226,22 +236,68 @@ describe("PlanningSettingsPopup", () => {
     expect(onSave).toHaveBeenCalledTimes(2);
   });
 
-  it("does not offer Auto-start", async () => {
+  it("enables Auto-start on the default line", async () => {
     const user = userEvent.setup();
-    const { onSave } = renderPopup(
+    const lines = [
+      { id: "line-implement", name: "implement" },
+      { id: "line-hotfix", name: "hotfix" },
+    ];
+    const { onSave } = renderPopup(vi.fn(), DEFAULT_PLANNING_SETTINGS, { lines });
+
+    expect(screen.getByText(PLANNING_SETTINGS_COPY.autoStartReviewHelper)).toBeInTheDocument();
+    await user.click(within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch"));
+    expect(screen.getByText(PLANNING_SETTINGS_COPY.autoStartReviewHelper)).toBeInTheDocument();
+    await user.click(screen.getByTestId("planning-settings-save"));
+
+    expect(onSave).toHaveBeenCalledWith({
+      enabled: true,
+      clarity: false,
+      confidence: true,
+      autoStartLineId: "line-implement",
+    });
+  });
+
+  it("preserves an existing Auto-start destination without offering a selector", async () => {
+    const user = userEvent.setup();
+    const settings = { ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "line-hotfix" };
+    const { onSave } = renderPopup(vi.fn(), settings, {
+      lines: [
+        { id: "line-implement", name: "implement" },
+        { id: "line-hotfix", name: "hotfix" },
+      ],
+    });
+
+    expect(screen.queryByTestId("planning-settings-auto-start-line")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch")).toBeChecked();
+    await user.click(screen.getByTestId("planning-settings-save"));
+    expect(onSave).toHaveBeenCalledWith(settings);
+  });
+
+  it("disables Auto-start when Planning is off and keeps the line", () => {
+    renderPopup(
       vi.fn(),
-      { ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "line-hotfix" },
+      { enabled: false, clarity: false, confidence: true, autoStartLineId: "line-implement" },
+      { lines: [{ id: "line-implement", name: "implement" }] },
+    );
+
+    const toggle = within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch");
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(screen.getByText(PLANNING_SETTINGS_COPY.autoStartPlanningOffHelper)).toBeInTheDocument();
+  });
+
+  it("keeps Auto-start available when Confidence was stored off", () => {
+    renderPopup(
+      vi.fn(),
+      { enabled: true, clarity: false, confidence: false, autoStartLineId: "" },
       {
-        lines: [
-          { id: "line-implement", name: "implement" },
-          { id: "line-hotfix", name: "hotfix" },
-        ],
+        lines: [{ id: "line-implement", name: "implement" }],
       },
     );
 
-    expect(screen.queryByTestId("planning-settings-auto-start")).not.toBeInTheDocument();
-    await user.click(screen.getByTestId("planning-settings-save"));
-    expect(onSave).toHaveBeenCalledWith({ ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "" });
+    const toggle = within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch");
+    expect(toggle).not.toBeDisabled();
+    expect(screen.getByText(PLANNING_SETTINGS_COPY.autoStartReviewHelper)).toBeInTheDocument();
   });
 
   it("combines Planning and agent settings in Configuration", async () => {
@@ -258,12 +314,13 @@ describe("PlanningSettingsPopup", () => {
     expect(screen.queryByTestId("planning-review-step-1")).not.toBeInTheDocument();
     await user.click(screen.getByRole("combobox"));
     await user.click(screen.getByRole("option", { name: "Claude Opus" }));
+    await user.click(within(screen.getByTestId("planning-settings-auto-start")).getByRole("switch"));
     const concurrency = screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" });
     fireEvent.change(concurrency, { target: { value: "3" } });
     expect(saveAgent).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("planning-settings-save"));
 
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(DEFAULT_PLANNING_SETTINGS));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ ...DEFAULT_PLANNING_SETTINGS, autoStartLineId: "main" }));
     expect(saveAgent).toHaveBeenCalledWith({
       ...PLANNING_REVIEW_DRAFT,
       components: [

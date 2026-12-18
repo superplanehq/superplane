@@ -40,12 +40,14 @@ export function planningAutoStartLines(factory?: FactoriesFactory | null): Plann
 
 export function planningSettingsFromFactory(factory?: FactoriesFactory | null): PlanningDraftSettings {
   const planning = factory?.planning;
+  const stored = planning?.autoStartLineId ?? "";
+  const lines = factory?.lines;
+  const autoStartLineId = !lines || lines.some((line) => line.id === stored) ? stored : "";
   return {
     enabled: planning?.enabled ?? DEFAULT_PLANNING_SETTINGS.enabled,
     clarity: planning?.clarity ?? DEFAULT_PLANNING_SETTINGS.clarity,
     confidence: planning?.confidence ?? DEFAULT_PLANNING_SETTINGS.confidence,
-    // A saved line no longer starts implementation when Planning finishes.
-    autoStartLineId: "",
+    autoStartLineId,
   };
 }
 
@@ -70,7 +72,7 @@ export function planningSettingsToApi(settings: PlanningDraftSettings): Planning
     enabled: settings.enabled,
     clarity: settings.clarity,
     confidence: settings.confidence,
-    autoStartLineId: "",
+    autoStartLineId: settings.autoStartLineId,
     setupCompleted: true,
   };
 }
