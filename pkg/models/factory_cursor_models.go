@@ -364,53 +364,51 @@ func (o *FactoryWorkOrder) cursorChoices(tx *gorm.DB, nodes []Node, options Fact
 // Share admission reads only within one dispatch transaction. A later stage,
 // retry, or queue admission must check the current owner and entitlement.
 type lineDispatchSubscriptions struct {
-	ownerChecked bool
-	cursorOwner  uuid.UUID
-	catalog      *CursorModelSelection
+	provider    *SubscriptionProvider
+	cursorOwner uuid.UUID
+	catalog     *CursorModelSelection
 }
 
 func (s *lineDispatchSubscriptions) requireExecutionOwner(tx *gorm.DB, order *FactoryWorkOrder) error {
-	if s.ownerChecked {
-		return nil
-	}
-	provider, err := order.SubscriptionProvider(tx)
-	if err != nil {
+	provider, err := s.workspaceProvider(tx, order)
+	if err != nil || provider == "" {
 		return err
 	}
-	if provider == SubscriptionProviderCursor {
-		if err := s.loadCursorOwner(tx, order); err != nil {
-			return err
-		}
-	}
-	if provider != "" && provider != SubscriptionProviderCursor {
-		if _, err := order.RequireSubscriptionOwnerFor(tx, provider, true); err != nil {
-			return err
-		}
-	}
-	s.ownerChecked = true
-	return nil
+	_, err = s.requireOwnerFor(tx, order, provider)
+	return err
 }
 
-func (s *lineDispatchSubscriptions) loadCursorOwner(tx *gorm.DB, order *FactoryWorkOrder) error {
-	if s.cursorOwner != uuid.Nil {
-		return nil
+func (s *lineDispatchSubscriptions) workspaceProvider(tx *gorm.DB, order *FactoryWorkOrder) (SubscriptionProvider, error) {
+	if s.provider != nil {
+		return *s.provider, nil
 	}
-	owner, err := order.RequireSubscriptionOwnerFor(tx, SubscriptionProviderCursor, true)
-	if err != nil {
-		return err
+	provider, err := order.SubscriptionProvider(tx)
+	if err == nil {
+		s.provider = &provider
 	}
-	s.cursorOwner = owner
-	return nil
+	return provider, err
+}
+
+func (s *lineDispatchSubscriptions) requireOwnerFor(tx *gorm.DB, order *FactoryWorkOrder, provider SubscriptionProvider) (uuid.UUID, error) {
+	if provider == SubscriptionProviderCursor && s.cursorOwner != uuid.Nil {
+		return s.cursorOwner, nil
+	}
+	owner, err := order.RequireSubscriptionOwnerFor(tx, provider, true)
+	if err == nil && provider == SubscriptionProviderCursor {
+		s.cursorOwner = owner
+	}
+	return owner, err
 }
 
 func (s *lineDispatchSubscriptions) cursorCatalog(tx *gorm.DB, order *FactoryWorkOrder) (*CursorModelSelection, error) {
 	if s.catalog != nil {
 		return s.catalog, nil
 	}
-	if err := s.loadCursorOwner(tx, order); err != nil {
+	owner, err := s.requireOwnerFor(tx, order, SubscriptionProviderCursor)
+	if err != nil {
 		return nil, err
 	}
-	selection, err := cursorOwnerModels(tx, order.OrganizationID, order.FactoryID, s.cursorOwner)
+	selection, err := cursorOwnerModels(tx, order.OrganizationID, order.FactoryID, owner)
 	if err != nil {
 		return nil, err
 	}
