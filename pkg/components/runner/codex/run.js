@@ -52,6 +52,22 @@ function loadActivityStreamModule() {
   return { createActivityStream: () => createDisabledActivityStream() };
 }
 
+function loadTaskChatFinalReply() {
+  const taskDir = process.env.SUPERPLANE_TASK_DIR || "";
+  const candidates = [];
+  if (taskDir) {
+    candidates.push(path.join(taskDir, "task_chat_final_reply.js"));
+  }
+  candidates.push(path.join(__dirname, "task_chat_final_reply.js"));
+  candidates.push(path.join(__dirname, "..", "task_chat_final_reply.js"));
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      return require(file);
+    }
+  }
+  throw new Error("task_chat_final_reply.js is missing");
+}
+
 function createDisabledActivityStream() {
   const noop = () => undefined;
   return {
@@ -693,16 +709,21 @@ async function runPrompt(promptFile, model, thinking) {
   telemetry.attachToResult(payload);
   const activityModule = loadActivityStreamModule();
   const safePayload = activityModule.sanitizeLogValue ? activityModule.sanitizeLogValue(payload) : payload;
+  const rawResult = typeof payload.result === "string" ? payload.result : "";
   if (typeof safePayload.result === "string") {
     safePayload.result = redactSubscription(safePayload.result);
   }
   fs.writeFileSync(resultFile, `${redactSubscription(JSON.stringify(safePayload))}\n`);
   accumulateLLMUsage(safePayload);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
-  if (planning) {
-    await require(path.join(sp, "agent_message.js")).recordAgentMessage(
-      safePayload.result,
-    );
+  if (exitCode === 0) {
+    const reply = loadTaskChatFinalReply();
+    await postCodexFinalReply(reply, {
+      rawResult,
+      redactedResult: typeof safePayload.result === "string" ? safePayload.result : rawResult,
+      lastPostedText: formatter.lastPostedText(),
+      writeError: writeStderr,
+    });
   }
   formatTurnResult({
     is_error: exitCode !== 0,
@@ -924,6 +945,20 @@ function codexModelCallOutcomes({ failed, errorText, model, occurredAt }) {
   return [];
 }
 
+function codexReplyFromLines(rawLines, finalText) {
+  const reply = loadTaskChatFinalReply();
+  const formatter = createCodexFormatter();
+  for (const line of rawLines) {
+    const event = typeof line === "string" ? JSON.parse(line) : line;
+    formatter.handleEvent(event);
+  }
+  const lastPostedText = formatter.lastPostedText();
+  return {
+    lastPostedText,
+    shouldPost: reply.shouldPostFinalReply(finalText, lastPostedText),
+  };
+}
+
 function createCodexFormatter(telemetry, activityOverride) {
   const tracker = telemetry || loadTurnTelemetry();
   const activity =
@@ -938,6 +973,7 @@ function createCodexFormatter(telemetry, activityOverride) {
   let roundOpen = false;
   let roundHasMessage = false;
   let lastText = "";
+  let lastPostedText = "";
   let lastError = "";
   let lastRecordedMessageId = "";
   const modelCallTimes = [];
@@ -1010,9 +1046,26 @@ function createCodexFormatter(telemetry, activityOverride) {
     contentText.set(id, safe);
   }
 
+  function toolPostText(item) {
+    const reply = loadTaskChatFinalReply();
+    const name = String((item && (item.tool || item.name)) || "");
+    const input = item && (item.arguments || item.input || (item.state && item.state.input));
+    let parsed = input;
+    if (typeof input === "string") {
+      try {
+        parsed = JSON.parse(input);
+      } catch (_err) {
+        parsed = {};
+      }
+    }
+    return reply.isPostMessageTool(name) ? reply.postMessageText(parsed) : "";
+  }
+
   function rememberTool(item) {
     const id = itemID(item, true);
+    const postText = toolPostText(item);
     if (open.has(id)) {
+      if (postText) open.get(id).postText = postText;
       return id;
     }
     open.set(id, {
@@ -1020,6 +1073,7 @@ function createCodexFormatter(telemetry, activityOverride) {
       text: toolTextForItem(item),
       startedAt: Date.now(),
       emitted: false,
+      postText,
     });
     activity.startTool({
       id,
@@ -1074,6 +1128,10 @@ function createCodexFormatter(telemetry, activityOverride) {
       kind: normalizeCodexToolKind(item),
       startedAt: Date.now(),
     };
+    const postText = toolPostText(item) || tracked.postText;
+    if (postText && item.status === "completed" && !item.error && !item.result?.isError && !toolFailed(item)) {
+      lastPostedText = postText;
+    }
     open.delete(id);
     const anonIndex = anonQueue.indexOf(id);
     if (anonIndex >= 0) {
@@ -1202,6 +1260,9 @@ function createCodexFormatter(telemetry, activityOverride) {
     },
     lastText() {
       return lastText;
+    },
+    lastPostedText() {
+      return lastPostedText;
     },
     modelCallTimes() {
       return modelCallTimes.slice();
@@ -1380,8 +1441,27 @@ if (require.main === module) {
   main();
 }
 
+// postCodexFinalReply compares the raw turn text with the last post_message
+// and saves the redacted text when they differ.
+async function postCodexFinalReply(reply, options) {
+  if (!reply || !options) {
+    return false;
+  }
+  return reply.postFinalChatReply({
+    text: options.rawResult,
+    postText: options.redactedResult,
+    lastPostedText: options.lastPostedText,
+    authorRunID: options.authorRunID,
+    request: options.request,
+    writeError: options.writeError,
+    env: options.env,
+  });
+}
+
 module.exports = {
   formatCodexJsonLines,
+  postCodexFinalReply,
+  codexReplyFromLines,
   formatTurnResult,
   createCodexFormatter,
   normalizeCodexToolKind,

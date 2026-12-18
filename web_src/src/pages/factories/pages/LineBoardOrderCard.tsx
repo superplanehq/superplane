@@ -15,7 +15,7 @@ import { mergeConfidenceHeadline } from "../lib/mergeConfidenceScore";
 import { LOADING_REVEAL_CLASSNAME } from "../lib/loadingReveal";
 import { buildWorkOrderListEntry } from "../lib/workOrderListModel";
 import { WorkOrderCard, type WorkOrderCardContext } from "../workOrders/WorkOrderCard";
-import { draftCardAgentIsWorking, planningSessionHasPendingSurvey } from "./planningSessionView";
+import { draftCardAgentIsWorking } from "./planningSessionView";
 import { factoryShowsClarity, factoryShowsConfidence } from "./planningSettingsModel";
 
 const FILTER_CARD_SKELETON_COUNT = 3;
@@ -133,7 +133,7 @@ export function LineBoardWorkOrderCard({
       {...workOrderCardContext}
       entry={entry}
       {...scores}
-      hasAgentQuestion={showConfidence && planningSessionHasPendingSurvey(session)}
+      hasAgentQuestion={Boolean(order.taskChatOpenQuestion)}
       creditLabel={creditLabel}
       onOpen={onOpen}
     />
