@@ -158,7 +158,7 @@ async function reconcileCursorChange(
   await client.cancelQueries({ queryKey });
   if (!connection) await waitForReconciliation(client.invalidateQueries({ queryKey }), lifetime);
   if (lifetime?.aborted) return cleanup?.run();
-  if (cleanup) retainPendingCleanup(client, queryKey, settled, cleanup);
+  if (cleanup) retainPendingCleanup(settled, cleanup);
   if (connection) {
     refreshModelsForConnection(client, queryKey, connection);
     client.setQueryData(queryKey, connection);
@@ -167,16 +167,12 @@ async function reconcileCursorChange(
 }
 
 function retainPendingCleanup(
-  client: QueryClient,
-  key: ReturnType<typeof cursorConnectionKey>,
   { connection, context }: SettledChange,
   { attemptId, run }: { attemptId: string; run: () => Promise<void> },
 ) {
   if (!context?.lifetime || (connection && !context.signInSuppressed)) return;
-  retainCleanup(context.lifetime, attemptId, async () => {
-    const latest = client.getQueryData<MeCursorConnection>(key);
-    if (!connection || !latest || (latest.status === "pending" && latest.attemptId === attemptId)) await run();
-  });
+  // A cached status can be stale. Cancel checks the original attempt on the server.
+  retainCleanup(context.lifetime, attemptId, run);
 }
 
 function acknowledgeCancellation(

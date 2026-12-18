@@ -3,7 +3,10 @@ import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "bun:test";
 import { meCancelCursorConnection, meDescribeCursorConnection, meStartCursorConnection } from "@/api-client";
+import { cursorConnectionKey } from "@/hooks/useCursorConnection";
 import { modelsPage, renderPage } from "./organizationLLMModels.spec.render";
+
+const connectionKey = cursorConnectionKey("org-1", "me");
 
 function deferred() {
   let resolve = () => {};
@@ -51,14 +54,14 @@ async function openSignIn() {
   await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }));
   await user.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
   const rerender = () => view.rerender(modelsPage("AGENT_HARNESS_SUPERPLANE", false, client));
-  return { view, user, rerender };
+  return { client, view, user, rerender };
 }
 
 export function cursorRevokedCleanupCases(enableCursor: () => void, setCursorEnabled: (enabled: boolean) => void) {
   it.each(["Back", "Escape"])("keeps the newer dialog after %s cancellation finishes", async (action) => {
     enableCursor();
     const { cancel } = mockSignIn(false);
-    const { user, rerender } = await openSignIn();
+    const { client, user, rerender } = await openSignIn();
     await screen.findByRole("button", { name: "Cancel sign-in" });
     if (action === "Back") await user.click(screen.getByRole("button", { name: "Back to owner selection" }));
     else await user.keyboard("{Escape}");
@@ -69,13 +72,14 @@ export function cursorRevokedCleanupCases(enableCursor: () => void, setCursorEna
     await user.click(screen.getByRole("button", { name: "Change model source" }));
     await user.click(screen.getByRole("button", { name: "Select ChatGPT subscriptions" }));
     await act(async () => cancel.resolve());
+    await waitFor(() => expect(client.isMutating({ mutationKey: connectionKey })).toBe(0));
     expect(screen.getByRole("heading", { name: "Switch to Codex" })).toBeVisible();
   });
 
-  it("retries cleanup on unmount when Start finished after the setup was hidden", async () => {
+  it("retries cleanup on unmount despite a stale disconnected snapshot", async () => {
     enableCursor();
     const { start, cancel, attemptId } = mockSignIn(true);
-    const { view, rerender } = await openSignIn();
+    const { client, view, rerender } = await openSignIn();
     await waitFor(() => expect(attemptId()).toBeDefined());
     const pendingId = attemptId();
     setCursorEnabled(false);
@@ -85,6 +89,7 @@ export function cursorRevokedCleanupCases(enableCursor: () => void, setCursorEna
     await waitFor(() => expect(meCancelCursorConnection).toHaveBeenCalledTimes(1));
     await act(async () => cancel.resolve());
     await screen.findByRole("button", { name: "Retry cancellation" });
+    act(() => client.setQueryData(connectionKey, { status: "disconnected", available: true }));
     view.unmount();
     await waitFor(() => expect(meCancelCursorConnection).toHaveBeenCalledTimes(2));
     expect(vi.mocked(meCancelCursorConnection).mock.calls[1][0]?.body?.attemptId).toBe(pendingId);
