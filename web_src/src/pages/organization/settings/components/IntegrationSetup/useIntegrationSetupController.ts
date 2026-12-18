@@ -112,26 +112,47 @@ function useIntegrationSetupQueries(organizationId: string, setupIntegrationId?:
 }
 
 function useCanHydrateUnverifiedStep(organizationId: string, integrationId?: string) {
-  const queryClient = useQueryClient();
+  const cache = useQueryClient().getQueryCache();
+  const [initial] = useState(() => {
+    const queryKey = integrationKeys.integration(organizationId, integrationId || "");
+    const query = cache.find<OrganizationsIntegration>({ queryKey, exact: true });
+    return { data: query?.state.data, promise: query?.promise, fetchStatus: query?.state.fetchStatus };
+  });
   const [canHydrateUnverifiedStep, setCanHydrateUnverifiedStep] = useState(() => {
-    const describe = queryClient.getQueryData<OrganizationsIntegration>(
-      integrationKeys.integration(organizationId, integrationId || ""),
-    );
-    return Boolean(describe && !hasMissingSetupRevision(describe));
+    return Boolean(initial.data && !hasMissingSetupRevision(initial.data));
   });
   useEffect(() => {
     if (!integrationId || canHydrateUnverifiedStep) return;
-    const cache = queryClient.getQueryCache();
     const queryKey = integrationKeys.integration(organizationId, integrationId);
-    return cache.subscribe((event) => {
+    const findQuery = () => cache.find<OrganizationsIntegration>({ queryKey, exact: true });
+    const unsubscribe = cache.subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "success") return;
-      const query = cache.find<OrganizationsIntegration>({ queryKey, exact: true });
+      const query = findQuery();
       if (event.query !== query) return;
       const describe = query.state.data;
       // A revisionless cache write cannot substitute for the initial describe.
       if (describe && (!event.action.manual || !hasMissingSetupRevision(describe))) setCanHydrateUnverifiedStep(true);
     });
-  }, [queryClient, organizationId, integrationId, canHydrateUnverifiedStep]);
+
+    // A describe can finish before subscription. Manual writes never resolve its request promise.
+    let active = true;
+    const query = findQuery();
+    if (query?.state.data && !hasMissingSetupRevision(query.state.data)) setCanHydrateUnverifiedStep(true);
+    const watchRequest = (request?: Promise<OrganizationsIntegration>) => {
+      void request?.then(
+        () => {
+          if (active) setCanHydrateUnverifiedStep(true);
+        },
+        () => {},
+      );
+    };
+    if (initial.fetchStatus !== "idle") watchRequest(initial.promise);
+    if (query?.promise !== initial.promise) watchRequest(query?.promise);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [cache, organizationId, integrationId, canHydrateUnverifiedStep, initial]);
   return canHydrateUnverifiedStep;
 }
 

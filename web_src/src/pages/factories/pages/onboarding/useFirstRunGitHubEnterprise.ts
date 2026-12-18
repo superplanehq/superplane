@@ -1,4 +1,5 @@
 import {
+  EmptyIntegrationDescribeError,
   useConnectedIntegrations,
   useCreateIntegration,
   useIntegration,
@@ -8,7 +9,7 @@ import { rememberIntegrationSetupReturn } from "@/lib/integrationSetupReturn";
 import { getApiErrorReason } from "@/lib/errors";
 import { openRedirectPrompt } from "@/lib/integrations";
 import { connectPrivateGitHubApp, githubPrivateAppSetupPath } from "@/lib/privateGitHubApp";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { factorySettingsSectionPath } from "../../lib/factoryPagePaths";
@@ -21,10 +22,12 @@ function githubEnterpriseIntegrationsBasePath(organizationId: string, factoryKey
   return factorySettingsSectionPath(organizationId, factoryKey, "organization", "integrations");
 }
 
-function getOwnerStepRevision(described: ReturnType<typeof useIntegration>) {
-  if (described.isError || described.isFetching) return undefined;
+function getOwnerStepRevision(described: ReturnType<typeof useIntegration>, rejectedRevision?: string) {
+  if (described.isFetching || (described.isError && !(described.error instanceof EmptyIntegrationDescribeError))) {
+    return undefined;
+  }
   const setup = described.data?.status?.setupState;
-  return setup?.currentStep?.name === "selectOwner" ? setup.revision : undefined;
+  return setup?.currentStep?.name === "selectOwner" && setup.revision !== rejectedRevision ? setup.revision : undefined;
 }
 
 export function useFirstRunGitHubEnterprise(args: {
@@ -50,6 +53,7 @@ export function useFirstRunGitHubEnterprise(args: {
     [connected],
   );
   const integrationId = args.integrationId?.trim() ?? "";
+  const [rejectedStep, setRejectedStep] = useState<{ integrationId: string; revision: string }>();
   const described = useIntegration(args.organizationId, integrationId);
   const instance =
     described.data === undefined
@@ -59,7 +63,10 @@ export function useFirstRunGitHubEnterprise(args: {
   const setupState = instance?.status?.setupState;
   const currentStep = setupState?.currentStep;
   const currentStepName = currentStep?.name?.trim() ?? "";
-  const ownerRevision = getOwnerStepRevision(described);
+  const ownerRevision = getOwnerStepRevision(
+    described,
+    rejectedStep?.integrationId === integrationId ? rejectedStep.revision : undefined,
+  );
   const integrationsBasePath = githubEnterpriseIntegrationsBasePath(args.organizationId, args.factoryKey);
 
   const connect = async (host: string, returnTo: string) => {
@@ -99,7 +106,10 @@ export function useFirstRunGitHubEnterprise(args: {
         },
       })
       .catch(async (error: unknown) => {
-        if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") await described.refetch();
+        if (getApiErrorReason(error) === "SETUP_STEP_CHANGED") {
+          setRejectedStep({ integrationId, revision: ownerRevision });
+          await described.refetch();
+        }
         throw error;
       });
     const step = response.data?.integration?.status?.setupState?.currentStep;
