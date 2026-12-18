@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -269,7 +270,7 @@ func (g *GitHub) HandleRequest(ctx core.HTTPRequestContext) {
 	}
 
 	if strings.HasSuffix(ctx.Request.URL.Path, "/webhook") {
-		g.handleWebhook(ctx)
+		g.handleWebhook(ctx, common.MaxAppWebhookBodyBytes)
 		return
 	}
 
@@ -296,7 +297,7 @@ func (g *GitHub) findWebhookSecret(ctx core.HTTPRequestContext) (string, error) 
 	return ctx.Integration.Secrets().Get(common.SecretAppWebhookSecret)
 }
 
-func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext) {
+func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext, maxBodyBytes int64) {
 	webhookSecret, err := g.findWebhookSecret(ctx)
 	if err != nil {
 		ctx.Logger.Errorf("Error finding webhook secret: %v", err)
@@ -304,8 +305,13 @@ func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	payload, err := github.ValidatePayload(ctx.Request, []byte(webhookSecret))
+	payload, err := common.ValidateAppWebhookPayload(ctx.Response, ctx.Request, webhookSecret, maxBodyBytes)
 	if err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			http.Error(ctx.Response, "webhook body is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		ctx.Logger.Errorf("Error validating webhook payload: %v", err)
 		http.Error(ctx.Response, "invalid webhook payload", http.StatusBadRequest)
 		return
