@@ -42,7 +42,7 @@ func branchTreeURL(provider, githubHost, repository, name string) string {
 	}
 
 	if bitbucketProvider(provider) {
-		return "https://bitbucket.org/" + owner + "/" + rest + "/src/" + encodeBranchPath(branch)
+		return "https://bitbucket.org/" + owner + "/" + rest + "/branch/" + encodeBranchPath(branch)
 	}
 	host, err := githubcommon.ParseHost(githubHost)
 	if err != nil {
@@ -52,10 +52,11 @@ func branchTreeURL(provider, githubHost, repository, name string) string {
 }
 
 // branchRootSegment is the path piece before the branch name.
-// Bitbucket Cloud uses /src/. GitHub and GitHub Enterprise use /tree/.
+// Bitbucket Cloud uses /branch/, because /src/ returns 404 for branch
+// names with a slash. GitHub and GitHub Enterprise use /tree/.
 func branchRootSegment(host string) string {
 	if bitbucketCloudHost(host) {
-		return "src"
+		return "branch"
 	}
 	return "tree"
 }
