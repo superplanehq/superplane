@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -12,9 +13,10 @@ import (
 // A planning session keeps only its current run. This table keeps every run,
 // so earlier runs stay in the task history after a new chat message.
 type FactoryWorkOrderRefinementRun struct {
-	RunID       uuid.UUID `gorm:"primaryKey"`
-	WorkOrderID uuid.UUID
-	CreatedAt   time.Time
+	RunID           uuid.UUID `gorm:"primaryKey"`
+	WorkOrderID     uuid.UUID
+	CreatedAt       time.Time
+	PlanningSession bool
 }
 
 func (FactoryWorkOrderRefinementRun) TableName() string {
@@ -29,6 +31,48 @@ func (o *FactoryWorkOrder) RecordRefinementRun(tx *gorm.DB, runID uuid.UUID) err
 		WorkOrderID: o.ID,
 		CreatedAt:   time.Now(),
 	}).Error
+}
+
+func (o *FactoryWorkOrder) recordPlanningSessionRun(tx *gorm.DB, runID uuid.UUID) error {
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "run_id"}},
+		DoUpdates: clause.Assignments(map[string]any{"planning_session": true}),
+	}).Create(&FactoryWorkOrderRefinementRun{
+		RunID: runID, WorkOrderID: o.ID, CreatedAt: time.Now(), PlanningSession: true,
+	}).Error
+}
+
+// ListRefinementAttempts includes earlier chats and unfinished runs. Older
+// runs have no model snapshot, so keep their original history unchanged.
+func (o *FactoryWorkOrder) ListRefinementAttempts(tx *gorm.DB) ([]FactoryWorkOrderExecutionRecord, error) {
+	var runs []CanvasRun
+	err := tx.Model(&CanvasRun{}).Select("workflow_runs.id,workflow_id,state,result,factory_context,workflow_runs.created_at,updated_at,finished_at").
+		Joins("JOIN factory_work_order_refinement_runs ref ON ref.run_id=workflow_runs.id").
+		Where("ref.work_order_id=? AND factory_context->'cursorChoices' IS NOT NULL", o.ID).
+		Order("ref.created_at,workflow_runs.id").Find(&runs).Error
+	if err != nil || len(runs) == 0 {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	usage, err := SumUsageForCanvasRuns(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]FactoryWorkOrderExecutionRecord, 0, len(runs))
+	for _, run := range runs {
+		snapshot := run.FactoryContext.Data()
+		totals := usage[run.ID]
+		records = append(records, FactoryWorkOrderExecutionRecord{
+			FactoryWorkOrderExecution: FactoryWorkOrderExecution{ID: run.ID, RunID: &run.ID, WorkOrderID: o.ID,
+				StepName: snapshot.AutomationName, StepIndex: -1, CreatedAt: *run.CreatedAt, UpdatedAt: *run.UpdatedAt, FinishedAt: run.FinishedAt,
+				TotalTokens: totals.TotalTokens, DurationSeconds: totals.DurationSeconds, CostCents: billing.MicrosToCents(totals.CostMicros)},
+			CanvasID: &run.WorkflowID, CanvasName: snapshot.AutomationName, RunState: run.State, RunResult: run.Result, CursorChoices: snapshot.CursorChoices,
+		})
+	}
+	return records, loadCursorExecutionResults(tx, records)
 }
 
 // LatestBacklogRefinementRun also finds runs rejected before a planning session
