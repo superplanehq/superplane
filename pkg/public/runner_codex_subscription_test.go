@@ -27,6 +27,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
@@ -478,6 +479,77 @@ func TestCodexCredentialsRefreshBeforeRestoreAndReuseRotatedToken(t *testing.T) 
 	require.Equal(t, http.StatusOK, forced.Code, forced.Body.String())
 	assert.Contains(t, forced.Body.String(), secondAccess)
 	assert.Equal(t, int32(2), exchanges.Load())
+}
+
+func TestCodexRefinementRedactsCredentialsIssuedBeforeAndAfterRefresh(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	connection, factory, secret := readyCodexRun(t, r)
+	lease, err := models.FindCodexRunLeaseBySecret(db, secret)
+	require.NoError(t, err)
+	task, err := models.FindRunnerTask(db, lease.TaskID)
+	require.NoError(t, err)
+
+	signer := jwt.NewSigner("test-refinement-credentials")
+	token, err := runneraction.MintCodexSubscriptionToken(signer, runneraction.CodexSubscriptionScope{
+		OrganizationID: connection.OrganizationID, FactoryID: factory.ID, ConnectionID: connection.ID,
+		TaskID: lease.TaskID, Generation: lease.Generation, Refinement: true,
+	}, time.Hour)
+	require.NoError(t, err)
+	payload, err := json.Marshal(api.TaskPayload{
+		ID: task.ID.String(), IsolateRefinementEnv: true,
+		Environment: []api.EnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: token}},
+	})
+	require.NoError(t, err)
+	ciphertext, err := r.Encryptor.Encrypt(t.Context(), payload, []byte(task.ID.String()))
+	require.NoError(t, err)
+	require.NoError(t, db.Model(task).Updates(map[string]any{
+		"payload_ciphertext": ciphertext, "state": models.RunnerTaskStateRunning, "started_at": time.Now(),
+	}).Error)
+
+	var exchanges atomic.Int32
+	server := &Server{
+		jwt: signer, encryptor: r.Encryptor,
+		codexTokenRefresh: func(context.Context, string) (runneraction.CodexTokenSet, error) {
+			next := exchanges.Add(1)
+			return runneraction.CodexTokenSet{
+				AccessToken:  codexTestAccessToken(time.Now().Add(time.Duration(next) * time.Hour)),
+				RefreshToken: fmt.Sprintf("provider-refresh-%d", next),
+				IDToken:      fmt.Sprintf("opaque-identity-%d", next),
+			}, nil
+		},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/codex-subscription/credentials", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	restore := httptest.NewRecorder()
+	server.handleRunnerCodexSubscriptionCredentials(restore, req)
+	require.Equal(t, http.StatusOK, restore.Code, restore.Body.String())
+	var restored struct {
+		Bundle map[string]string
+	}
+	require.NoError(t, json.Unmarshal(restore.Body.Bytes(), &restored))
+	assert.Equal(t, token, restored.Bundle["refresh_token"])
+	assert.NotContains(t, restore.Body.String(), "provider-refresh-1")
+
+	body, err := json.Marshal(map[string]string{
+		"refresh_token": restored.Bundle["refresh_token"], "rejected_access_token": restored.Bundle["access_token"],
+	})
+	require.NoError(t, err)
+	refresh := httptest.NewRecorder()
+	server.handleRunnerCodexSubscriptionRefresh(refresh, httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, refresh.Code, refresh.Body.String())
+	assert.Contains(t, refresh.Body.String(), "opaque-identity-2")
+	assert.NotContains(t, refresh.Body.String(), "provider-refresh-2")
+
+	saved, err := models.FindRunnerTask(db, task.ID)
+	require.NoError(t, err)
+	plain, err := r.Encryptor.Decrypt(t.Context(), saved.PayloadCiphertext, []byte(task.ID.String()))
+	require.NoError(t, err)
+	var stored runneraction.StoredRunnerTaskPayload
+	require.NoError(t, json.Unmarshal(plain, &stored))
+	redact := stored.OutputRedactor()
+	require.NotNil(t, redact)
+	assert.Equal(t, "Plan [REDACTED] and [REDACTED]", redact("Plan opaque-identity-1 and opaque-identity-2"))
 }
 
 // The provider can rotate a token before the client disconnects. The stored
