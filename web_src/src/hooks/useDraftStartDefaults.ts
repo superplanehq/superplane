@@ -108,8 +108,8 @@ export function useDraftStartModels({
   const defaults = useDraftStartDefaults(organizationId, factoryId, startLine.name, startLine.id);
   // Verify records a passed stage without running a model or spending credits.
   const verifyHandoff = pendingHandoff?.column === "verify";
-  const hasStart = hasDraftStart(footer) && !verifyHandoff;
-  const loadCatalog = hasStart && !startLine.issue && (planningEnabled || cursor);
+  const loadCatalog = needsStartCatalog(footer, startLine, verifyHandoff, planningEnabled || cursor);
+  const checkCursorCatalog = cursor && loadCatalog;
   const assignedOrderId = ownerIds?.length ? orderId : undefined;
   const query = useFactoryLineRunnerModels(organizationId, factoryId, startLine.name, loadCatalog, {
     orderId: assignedOrderId,
@@ -119,7 +119,7 @@ export function useDraftStartModels({
   const showPicker = loadCatalog && canShowPicker(cursor, planningEnabled, catalog, Boolean(block));
   const issue = draftStartIssue(query, selection, {
     lineIssue: startLine.issue,
-    checkCursorCatalog: cursor && loadCatalog,
+    checkCursorCatalog,
     otherOwner: isOtherOwner(ownerIds, currentUserId),
     accessIssue: block?.message,
   });
@@ -131,7 +131,7 @@ export function useDraftStartModels({
     onChange,
     defaults,
     catalog,
-    startFunding: draftStartFunding(verifyHandoff, cursor && loadCatalog, catalog),
+    startFunding: draftStartFunding(verifyHandoff, checkCursorCatalog, catalog),
     startThinking: showPicker ? effectiveDraftStartThinking(selection, savedThinking(defaults), catalog) : undefined,
   };
 }
@@ -168,7 +168,13 @@ function canShowPicker(
   return planningEnabled && (!cursor || Boolean(catalog));
 }
 
-function hasDraftStart(footer: SplitRunFooter) {
+function needsStartCatalog(
+  footer: SplitRunFooter,
+  line: DraftStartLine,
+  verifyHandoff: boolean,
+  pickerEnabled: boolean,
+) {
+  if (!pickerEnabled || verifyHandoff || line.issue) return false;
   return footer.kind === "draft" && footer.actions.some((action) => action.kind === "start");
 }
 
