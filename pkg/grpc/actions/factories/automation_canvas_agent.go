@@ -95,6 +95,7 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		return nil, source.Diagnostic("agent", "Configure the matching subscription in workspace settings.")
 	}
 	requested := ""
+	agent.CursorVariant = ""
 	if settings != nil {
 		requested = strings.TrimSpace(settings.Model)
 		if settings.ThinkingLevel != "" && agent.Component == models.CursorRunnerComponent {

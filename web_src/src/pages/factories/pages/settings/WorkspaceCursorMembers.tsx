@@ -44,28 +44,43 @@ function useCursorOwnerRoster(organizationId: string, missingOwnerId: string | u
   };
 }
 
+function cursorDefaultOwnerName(
+  owner: ReturnType<typeof useCursorOwnerRoster>["owner"],
+  usage: NonNullable<ReturnType<typeof useCursorMemberUsage>["data"]>[number] | undefined,
+) {
+  return owner ? getOrgUserDisplayFromUser(owner)?.name : usage?.displayName || usage?.email;
+}
+
 function useCursorDefaultOwner(
   { organizationId, factoryId, defaultOwnerId }: WorkspaceSubscriptionMemberProps,
   query: ReturnType<typeof useCursorMemberUsage>,
 ) {
   const ownerUsage = query.data?.find((member) => member.userId === defaultOwnerId);
-  const eligibility = useFactoryOwnerEligibility(organizationId, defaultOwnerId ? factoryId : "");
-  const ownerEligibility = eligibility.data?.members?.find((member) => member.userId === defaultOwnerId);
+  const eligibility = useFactoryOwnerEligibility(organizationId, defaultOwnerId ? factoryId : "", undefined, false, {
+    refreshOnReturn: true,
+  });
+  const ownerEligibility = eligibility.isSuccess
+    ? eligibility.data.members?.find((member) => member.userId === defaultOwnerId)
+    : undefined;
   const { owner, rosterLoaded } = useCursorOwnerRoster(
     organizationId,
     query.isSuccess && !ownerUsage ? defaultOwnerId : undefined,
   );
+  const refreshing = query.isFetching || eligibility.isFetching;
   return {
-    ownerName: owner ? getOrgUserDisplayFromUser(owner)?.name : ownerUsage?.displayName || ownerUsage?.email,
-    ownerStatus: query.isSuccess
-      ? defaultOwnerStatus(
-          defaultOwnerId,
-          Boolean(ownerUsage),
-          rosterLoaded,
-          Boolean(owner),
-          ownerEligibility?.eligible,
-        )
-      : undefined,
+    ownerName: cursorDefaultOwnerName(owner, ownerUsage),
+    refreshing,
+    refresh: () => Promise.all([query.refetch(), eligibility.refetch()]),
+    ownerStatus:
+      query.isSuccess && !refreshing
+        ? defaultOwnerStatus(
+            defaultOwnerId,
+            Boolean(ownerUsage),
+            rosterLoaded,
+            Boolean(owner),
+            ownerEligibility?.eligible,
+          )
+        : undefined,
   };
 }
 
@@ -74,7 +89,8 @@ function useCursorMemberUsage(organizationId: string, factoryId: string) {
     queryKey: ["factories", organizationId, factoryId, "cursor-usage"],
     // Other members can refresh their own plans while this page is closed.
     staleTime: 0,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
     gcTime: 0,
     queryFn: async ({ signal }) => {
       const response = await factoriesListFactoryCursorUsage(
@@ -92,7 +108,7 @@ export function WorkspaceCursorMembers({
   const { organizationId, factoryId, defaultOwnerId, canUpdate, onChangeDefaultOwner } = props;
   const query = useCursorMemberUsage(organizationId, factoryId);
   const members = query.data ?? [];
-  const { ownerName, ownerStatus } = useCursorDefaultOwner(props, query);
+  const owner = useCursorDefaultOwner(props, query);
   return (
     <>
       <WorkspaceSubscriptionMembers
@@ -122,8 +138,22 @@ export function WorkspaceCursorMembers({
           </Button>
         }
       >
-        <p className="text-sm">{defaultOwnerId ? ownerName || UNKNOWN_ORG_USER_NAME : "No default task owner set"}</p>
-        {ownerStatus && <p className="mt-2 text-xs text-muted-foreground">{ownerStatus}</p>}
+        <p className="text-sm">
+          {defaultOwnerId ? owner.ownerName || UNKNOWN_ORG_USER_NAME : "No default task owner set"}
+        </p>
+        {owner.ownerStatus && <p className="mt-2 text-xs text-muted-foreground">{owner.ownerStatus}</p>}
+        {defaultOwnerId && (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="px-0"
+            disabled={owner.refreshing}
+            onClick={() => void owner.refresh()}
+          >
+            Refresh owner status
+          </Button>
+        )}
         <p className="mt-2 text-xs text-muted-foreground">{accountLink}</p>
       </FactorySettingsCard>
     </>

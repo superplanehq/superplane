@@ -62,6 +62,19 @@ empty model variant. An older runner API can reject these tasks when the model
 has a default variant. If the runner API and workers share a deployment, drain
 active Cursor tasks and pause Cursor dispatch until the update is complete.
 
+Before deploying the API, apply all pending Grok Build migrations through schema
+version `20261217221219` and data version `20261217210409`. This includes the
+model usage snapshot column and the compatibility rules for older replicas.
+Before rollback, restore the previous model sources and owners. Keep the schema
+and migration files in the rollback release.
+
+Apply the schema and data migrations before execution retention removes the
+source records. The backfill uses the funding member in execution metadata or
+the owner from a matching runner task lease. If cleanup deleted the lease
+before the upgrade and the execution has no saved funding member, the usage
+stays unattributed. A task's current assignee does not identify its past
+funding member.
+
 ## Download Fleet Manager
 
 Select a `fleet-manager/vX.Y.Z` release and download the archive for your

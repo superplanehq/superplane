@@ -183,7 +183,10 @@ func (p *Provider) Selection(ctx context.Context, key, model string, variantID *
 		return Selection{}, nil, errProvider
 	}
 	for _, rawItem := range catalog.Items {
-		var item Model
+		var item struct {
+			Model
+			Parameters json.RawMessage `json:"parameters"`
+		}
 		if json.Unmarshal(rawItem, &item) != nil {
 			return Selection{}, nil, errProvider
 		}
@@ -199,6 +202,7 @@ func (p *Provider) Selection(ctx context.Context, key, model string, variantID *
 				return Selection{}, nil, errProvider
 			}
 			delete(entry, "variants")
+			delete(entry, "parameters")
 			rawItem, err = json.Marshal(entry)
 			if err != nil {
 				return Selection{}, nil, err
@@ -215,6 +219,27 @@ func (p *Provider) Selection(ctx context.Context, key, model string, variantID *
 		}
 		if variantID != nil && *variantID != "" && !found {
 			return Selection{}, nil, ErrSelectionUnavailable
+		}
+		if variantID == nil && !found {
+			if len(item.Variants) > 0 {
+				selected.Params, selected.MaxMode = item.Variants[0].Params, item.Variants[0].MaxMode
+			} else if len(item.Parameters) > 0 {
+				var parameters []struct {
+					ID     string `json:"id"`
+					Values []struct {
+						Value string `json:"value"`
+					} `json:"values"`
+				}
+				if json.Unmarshal(item.Parameters, &parameters) != nil {
+					return Selection{}, nil, errProvider
+				}
+				for _, param := range parameters {
+					if len(param.Values) == 0 {
+						return Selection{}, nil, errProvider
+					}
+					selected.Params = append(selected.Params, Parameter{ID: param.ID, Value: param.Values[0].Value})
+				}
+			}
 		}
 		catalog.Items = []json.RawMessage{rawItem}
 		data, err := json.Marshal(catalog)

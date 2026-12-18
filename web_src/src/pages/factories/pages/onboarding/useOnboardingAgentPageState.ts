@@ -129,7 +129,7 @@ function useCursorOnboarding(organizationId: string, factoryId: string, selected
     enabled && selected ? factoryId : "",
     undefined,
     true,
-    "cursor",
+    { subscriptionProvider: "cursor" },
   );
   if (!enabled) return { cursor: undefined, loading: Boolean(isLoading) };
   const ownerId = chosenOwner ?? savedOwnerId ?? confirmedEligibleOwner(eligibility, currentUserId) ?? "";

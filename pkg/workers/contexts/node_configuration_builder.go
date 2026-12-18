@@ -2373,7 +2373,11 @@ func (b *NodeConfigurationBuilder) applyCursorChoice(resolved map[string]any) (b
 	}
 	resolved["model"] = choice.Model
 	resolved[models.AutomationRequestedModelKey] = choice.Model
-	resolved["cursorVariant"] = choice.Variant
+	if choice.UseProviderDefault {
+		delete(resolved, "cursorVariant")
+	} else {
+		resolved["cursorVariant"] = choice.Variant
+	}
 	return true, nil
 }
 

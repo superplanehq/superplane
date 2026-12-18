@@ -1,6 +1,7 @@
 package models_test
 
 import (
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -10,7 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/ee/billing/pricebook"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -1210,6 +1213,77 @@ func TestCursorUsageKeepsFundingOwnerAfterReassignmentAndCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, total)
 	require.Empty(t, filtered)
+}
+
+func TestLegacyCursorUsageRecoversFundingFromTheMatchingLease(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	factory, line := setupFactoryLine(t, r)
+	owner := support.CreateUser(t, r, r.Organization.ID)
+	order, err := factory.CreateWorkOrder(db, "Legacy Cursor run", "", &r.User, []uuid.UUID{owner.ID}, nil)
+	require.NoError(t, err)
+	dispatched := dispatchExistingOrder(t, db, line, order)
+	runID := requireExecutionRunID(t, dispatched)
+	connection, _, err := models.BeginCursorLogin(db, r.Organization.ID, owner.ID, time.Now())
+	require.NoError(t, err)
+	fleet := &models.RunnerFleet{ID: uuid.New(), ScopeType: models.RunnerFleetScopeInstallation, Slug: support.RandomName("lease"), RunnerVersion: "dev"}
+	require.NoError(t, db.Create(fleet).Error)
+	task := &models.RunnerTask{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, Backend: models.RunnerTaskBackendIntegrated,
+		FleetID: fleet.ID, State: models.RunnerTaskStateSucceeded, QueuedAt: time.Now(),
+	}
+	require.NoError(t, db.Create(task).Error)
+	makeNode := func() models.CanvasNodeExecution {
+		t.Helper()
+		node := models.CanvasNodeExecution{
+			WorkflowID: line.Steps[0].AppID, NodeID: line.Steps[0].Entrypoint, RunID: runID, State: models.CanvasNodeExecutionStateFinished,
+			Metadata: datatypes.NewJSONType(map[string]any{runner.ExecutionMetadataBrokerTaskID: task.ID.String()}),
+		}
+		require.NoError(t, db.Omit("RootEventID", "EventID").Create(&node).Error)
+		return node
+	}
+	node, wrongNode := makeNode(), makeNode()
+	require.NoError(t, models.ReserveCursorRunLease(db, models.FactoryCursorRunLease{
+		ExecutionID: node.ID, FactoryID: factory.ID, WorkOrderID: order.ID, OwnerUserID: owner.ID, AssignedAt: time.Now(),
+		ConnectionID: connection.ID, CredentialVersion: make([]byte, 32), Model: "native",
+	}, task.ID, fleet.RunnerVersion))
+	insertUsage := func(node models.CanvasNodeExecution) uuid.UUID {
+		t.Helper()
+		event := &models.WorkspaceUsageEvent{
+			ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: &factory.ID, WorkOrderID: &order.ID, WorkOrderExecutionID: &dispatched.ID,
+			CanvasRunID: runID, NodeExecutionID: node.ID, NodeID: node.NodeID, Provider: models.UsageProviderCursor,
+			UsageKind: models.UsageKindModel, FundingSource: models.UsageFundingSourceSubscription, Model: "native",
+			IdempotencyKey: uuid.NewString(), OccurredAt: time.Now(),
+		}
+		require.NoError(t, db.Omit("FundingMemberID").Create(event).Error)
+		return event.ID
+	}
+	member := func(id uuid.UUID) *uuid.UUID {
+		t.Helper()
+		var event models.WorkspaceUsageEvent
+		require.NoError(t, db.First(&event, "id = ?", id).Error)
+		return event.FundingMemberID
+	}
+	known, unknown := insertUsage(node), insertUsage(wrongNode)
+	require.Equal(t, &owner.ID, member(known))
+	require.Nil(t, member(unknown))
+	// Simulate a row written before the usage trigger was installed.
+	require.NoError(t, db.Model(&models.WorkspaceUsageEvent{}).Where("id = ?", known).UpdateColumn("funding_member_id", nil).Error)
+	backfill, err := os.ReadFile("../../../db/data_migrations/20261217210409_backfill-legacy-cursor-funding.up.sql")
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, db.Exec(string(backfill)).Error)
+	}
+	require.Equal(t, &owner.ID, member(known))
+	require.Nil(t, member(unknown))
+	require.NoError(t, models.ReleaseFinishedCursorRunLeases(db, 100))
+	lease, err := models.FindCursorRunLease(db, task.ID)
+	require.NoError(t, err)
+	require.Nil(t, lease)
+	// An older worker can save its stale metadata after lease cleanup.
+	require.NoError(t, db.Model(&node).UpdateColumn("metadata", node.Metadata).Error)
+	require.Equal(t, &owner.ID, member(insertUsage(node)))
 }
 
 func TestHistoricalCursorUsageKeepsModelAndComputeTogetherWithoutAnOwner(t *testing.T) {

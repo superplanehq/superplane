@@ -47,7 +47,8 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
   const dialog = switcher.dialog;
   const choosing = dialog?.step === "choose";
   const revoked = switcher.revokedCursorSetup;
-  const cursor = useCursorConnectionSetup(settings.organizationId, revoked || isCursorSetup(dialog));
+  const cursorStep = isCursorSetup(dialog);
+  const cursor = useCursorConnectionSetup(settings.organizationId, revoked || cursorStep, false, undefined, cursorStep);
   const setup = useWorkspaceSubscriptionSetup(settings, cursor);
   const retryCleanup = useRevokedCursorCleanup(cursor, revoked, switcher.clearRevokedCursorSetup);
   const closeDialog = async () => {
@@ -260,13 +261,14 @@ function useWorkspaceSubscriptionSetup(settings: Settings, cursor: ReturnType<ty
     onConnected();
   });
   if (target === "cursor-subscription") {
+    const closeSetup = async () => {
+      if (await cursor.cancelSetup()) backToOwner();
+    };
     return {
       name: "Grok Build",
       busy: cursor.change.isPending,
       cancelSetup: cursor.cancelSetup,
-      closeSetup: async () => {
-        if (await cursor.cancelSetup()) backToOwner();
-      },
+      closeSetup,
       content: (
         <CursorConnectionSetupContent
           setup={cursor}
@@ -276,7 +278,7 @@ function useWorkspaceSubscriptionSetup(settings: Settings, cursor: ReturnType<ty
             cursor.change.reset();
             onConnected();
           }}
-          onCancel={backToOwner}
+          onCancel={closeSetup}
         />
       ),
     };
@@ -334,7 +336,9 @@ function subscriptionEnabled(settings: Settings, target: SubscriptionSwitchTarge
 function SubscriptionOwnerStep({ settings, target }: { settings: Settings; target: SubscriptionSwitchTarget }) {
   const { organizationId, factoryId, switcher } = settings;
   const copy = SUBSCRIPTION_STEP_COPY[target];
-  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, true, copy.provider);
+  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, true, {
+    subscriptionProvider: copy.provider,
+  });
   const connect = () => switcher.setDialog({ step: "connect", source: target });
   const changingOwner = settings.source === target;
   const canSave =

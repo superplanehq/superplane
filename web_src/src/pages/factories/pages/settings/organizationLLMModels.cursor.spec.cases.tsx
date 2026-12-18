@@ -1,5 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient } from "@tanstack/react-query";
+import { focusManager, QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "bun:test";
 import {
@@ -16,6 +16,7 @@ import {
 import { usersListUsers } from "@/api-client/sdk.gen";
 import { modelsPage, renderPage } from "./organizationLLMModels.spec.render";
 import { organizationKeys } from "@/hooks/useOrganizationData";
+import { cursorOfflineCleanupCases } from "./organizationLLMModels.cursorOffline.spec.cases";
 
 export function mockWorkspaceMembers() {
   vi.mocked(usersListUsers)
@@ -121,6 +122,58 @@ export function cursorSourceCases(
     renderPage("AGENT_HARNESS_CURSOR", true, undefined, { subscriptionProvider: "cursor", codexDefaultOwnerId: "me" });
     expect(await screen.findByText(/this owner has no usable grok build models/i)).toBeVisible();
     expect(screen.queryByText(/does not have a ready grok build connection/i)).not.toBeInTheDocument();
+    vi.mocked(factoriesListFactoryCursorUsage).mockResolvedValueOnce({
+      data: { members: [{ userId: "me", displayName: "Current member" }] },
+    } as never);
+    vi.mocked(factoriesListFactoryOwnerEligibility).mockResolvedValue({
+      data: { subscription: true, members: [{ userId: "me", eligible: true }] },
+    } as never);
+    const refresh = screen.getByRole("button", { name: "Refresh owner status" });
+    await userEvent.setup().click(refresh);
+    await waitFor(() => expect(refresh).toBeEnabled());
+    expect(screen.queryByText(/this owner has no usable grok build models/i)).not.toBeInTheDocument();
+  });
+
+  it("refreshes the owner connection and eligibility after changes in another session", async () => {
+    enableCursor();
+    let connected = true;
+    focusManager.setFocused(false);
+    vi.mocked(factoriesListFactoryCursorUsage).mockImplementation(
+      async () =>
+        ({
+          data: { members: connected ? [{ userId: "other", displayName: "Other member" }] : [] },
+        }) as never,
+    );
+    vi.mocked(factoriesListFactoryOwnerEligibility).mockImplementation(
+      async () =>
+        ({
+          data: { subscription: true, members: [{ userId: "other", eligible: connected }] },
+        }) as never,
+    );
+    const client = new QueryClient();
+    try {
+      renderPage("AGENT_HARNESS_CURSOR", true, client, {
+        subscriptionProvider: "cursor",
+        codexDefaultOwnerId: "other",
+      });
+      await screen.findByRole("row", { name: /Other member/ });
+      connected = false;
+      act(() => focusManager.setFocused(true));
+      expect(await screen.findByText(/this owner does not have a ready grok build connection/i)).toBeVisible();
+      connected = true;
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      expect(await screen.findByRole("row", { name: /Other member/ })).toBeVisible();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Refresh owner status" })).toBeEnabled());
+      expect(screen.queryByText(/this owner has no usable grok build models/i)).not.toBeInTheDocument();
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.mocked(factoriesListFactoryCursorUsage)
+        .mockReset()
+        .mockResolvedValue({ data: { members: [] } } as never);
+    }
   });
 
   it("checks the roster again before saying a default owner has left", async () => {
@@ -287,25 +340,46 @@ export function cursorSourceCases(
     expect(screen.getByRole("status", { name: "SuperPlane is active" })).toBeVisible();
   });
 
-  it.each(["back", "close", "revocation", "lost response"])(
+  it.each(["back", "close", "revocation", "lost response", "unmount", "unmount during reconciliation"])(
     "cancels a Grok Build sign-in started by the switch on %s",
     async (action) => {
       enableCursor();
+      const openTab = vi
+        .spyOn(window, "open")
+        .mockImplementation(() => null)
+        .mockClear();
       let attemptId: string | undefined;
       const response = () =>
         ({
-          data: { connection: { status: attemptId ? "pending" : "disconnected", available: true, attemptId } },
+          data: {
+            connection: {
+              status: attemptId ? "pending" : "disconnected",
+              available: true,
+              attemptId,
+              loginUrl: attemptId ? "https://cursor.com/login" : undefined,
+            },
+          },
         }) as never;
       let releaseStart = () => {};
       const client = new QueryClient();
       const startGate = new Promise<void>((resolve) => {
         releaseStart = resolve;
       });
-      vi.mocked(meDescribeCursorConnection).mockImplementation(async () => response());
+      let reconciling = false;
+      vi.mocked(meDescribeCursorConnection).mockImplementation(async (options) => {
+        if (attemptId && action === "unmount during reconciliation") {
+          reconciling = true;
+          const signal = options?.signal;
+          await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+        }
+        return response();
+      });
       vi.mocked(meStartCursorConnection).mockImplementation(async (options) => {
         attemptId = options?.body?.attemptId;
-        if (action === "revocation") await startGate;
-        if (action === "lost response") throw new TypeError("Connection lost");
+        if (action === "revocation" || action === "unmount") await startGate;
+        if (action === "lost response" || action === "unmount during reconciliation") {
+          throw new TypeError("Connection lost");
+        }
         return response();
       });
       vi.mocked(meCancelCursorConnection)
@@ -336,6 +410,12 @@ export function cursorSourceCases(
           setCursorEnabled(true);
           view.rerender(modelsPage("AGENT_HARNESS_SUPERPLANE", false, client));
         });
+        expect(openTab).not.toHaveBeenCalled();
+      } else if (action.startsWith("unmount")) {
+        if (action === "unmount during reconciliation") await waitFor(() => expect(reconciling).toBe(true));
+        view.unmount();
+        await act(async () => releaseStart());
+        expect(openTab).not.toHaveBeenCalled();
       } else {
         const cancel = await screen.findByRole("button", { name: "Cancel sign-in" });
         if (action === "back") await user.click(screen.getByRole("button", { name: "Back to owner selection" }));
@@ -349,6 +429,8 @@ export function cursorSourceCases(
       );
     },
   );
+
+  cursorOfflineCleanupCases(enableCursor);
 
   it.each(["Back", "Escape"])("leaves another view's pending sign-in alone on %s", async (action) => {
     enableCursor();

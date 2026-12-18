@@ -912,6 +912,10 @@ func serializeWorkOrderExecutions(
 		if execution.StepIndex >= 0 && execution.StepIndex < len(steps) {
 			item.StageKey = steps[execution.StepIndex].StageKey
 		}
+		if len(execution.CursorChoices) > 0 {
+			item.Request = &pb.WorkOrderExecutionStep{Name: item.Step, StepIndex: item.StepIndex, StageKey: item.StageKey, AppId: item.Run.GetAppId()}
+			setCursorRequest(item.Request, execution.CursorChoices)
+		}
 		result = append(result, item)
 	}
 	return result
@@ -994,6 +998,9 @@ func setCursorRequest(step *pb.WorkOrderExecutionStep, choices map[string]models
 	for _, id := range slices.Sorted(maps.Keys(choices)) {
 		choice := choices[id]
 		step.Provider = models.UsageProviderCursor
+		step.RequestedCursorChoices = append(step.RequestedCursorChoices, &pb.WorkOrderExecutionStep_CursorModelRequest{
+			NodeId: id, Model: choice.Model, VariantId: choice.Variant, VariantName: choice.VariantName,
+		})
 		if !slices.Contains(step.RequestedModels, choice.Model) {
 			step.RequestedModels = append(step.RequestedModels, choice.Model)
 		}

@@ -460,9 +460,19 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 	if err != nil {
 		return nil, err
 	}
-	resolvedChoices, err := order.cursorChoices(tx, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model}, step.CursorChoices)
+	resolvedChoices, err := order.cursorChoices(tx, liveVersion.Nodes, FactoryLineStartOptions{Model: l.Model, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
 	if err != nil {
 		return l.rejectStepAdmission(tx, order, stepIndex, err)
+	}
+	// A runner first seen at admission can still use the provider's variant fallback.
+	for _, node := range liveVersion.Nodes {
+		choice, resolved := resolvedChoices[node.ID]
+		_, saved := step.CursorChoices[node.ID]
+		_, configured := node.Configuration["cursorVariant"]
+		if resolved && !saved && !configured && choice.Variant == "" {
+			choice.UseProviderDefault = true
+			resolvedChoices[node.ID] = choice
+		}
 	}
 
 	canvas, err := FindCanvasInTransaction(tx, l.OrganizationID, step.AppID)
@@ -508,7 +518,12 @@ func (l *FactoryWorkOrderLineDispatch) StartStep(tx *gorm.DB, order *FactoryWork
 		return nil, err
 	}
 
-	if len(step.CursorChoices) > 0 {
+	if steps[stepIndex].captureNewCursorChoices(resolvedChoices) {
+		if err := tx.Model(l).UpdateColumn("steps", l.Steps).Error; err != nil {
+			return nil, err
+		}
+	}
+	if len(resolvedChoices) > 0 {
 		snapshot := run.FactoryContext.Data()
 		snapshot.CursorChoices = resolvedChoices
 		run.FactoryContext = factoryRunContext(snapshot)

@@ -62,7 +62,8 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	}
 	connect(r.User)
 	ownerConnection := connect(owner.ID)
-	assert.Equal(t, "refresh_required", list(request).CatalogStatus)
+	assert.Equal(t, "owner_refresh_required", list(request).CatalogStatus)
+	assert.Equal(t, "refresh_required", list(&pb.ListSelectableLLMModelsRequest{Provider: "cursor", FundingSource: "subscription"}).CatalogStatus)
 	_, err = resolve("")
 	require.ErrorIs(t, err, models.ErrCursorCatalogRefreshRequired)
 	_, err = resolve("gpt-shared")
@@ -117,7 +118,7 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 
 	// An old API can replace a credential without clearing catalog columns.
 	require.NoError(t, db.Model(ownerConnection).UpdateColumn("credential_ciphertext", []byte("replacement")).Error)
-	assert.Equal(t, "refresh_required", list(request).CatalogStatus)
+	assert.Equal(t, "owner_refresh_required", list(request).CatalogStatus)
 	_, err = resolve("owner-only")
 	require.ErrorIs(t, err, models.ErrCursorCatalogRefreshRequired)
 	save(owner.ID, []cursor.Model{{ID: "gpt-shared", Name: "Shared", Default: true}})
@@ -147,6 +148,30 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	assert.Equal(t, "unavailable", list(request).CatalogStatus)
 	_, err = resolve("caller-only")
 	require.ErrorIs(t, err, models.ErrCursorModelChoiceRequired)
+}
+
+func TestSharedCursorCatalogRequiresItsOwnerToRefresh(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	owner := support.CreateUser(t, r, orgID)
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	subscription, provider, ownerID := true, string(models.SubscriptionProviderCursor), owner.ID.String()
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &ownerID,
+	}))
+	connection, started, err := models.BeginCursorLogin(db, orgID, owner.ID, time.Now())
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, connection.CompleteLogin(db, []byte("fixture"), time.Now().Add(time.Hour), time.Now()))
+	for member, status := range map[uuid.UUID]string{r.User: "owner_refresh_required", owner.ID: "refresh_required"} {
+		ctx := authentication.SetUserIdInMetadata(t.Context(), member.String())
+		listed, err := ListSelectableLLMModels(ctx, nil, orgID.String(), &pb.ListSelectableLLMModelsRequest{FactoryId: factory.ID.String()})
+		require.NoError(t, err)
+		require.Equal(t, status, listed.CatalogStatus)
+	}
 }
 
 func Test__ListSelectableLLMModels(t *testing.T) {
