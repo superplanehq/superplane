@@ -538,6 +538,11 @@ func applyIntakeBindingToGraph(
 		if configuration == nil {
 			configuration = map[string]any{}
 		}
+		if graph.PrepareSlackMentionNodeID != "" {
+			delete(configuration, "channel")
+			delete(configuration, "channels")
+			delete(configuration, "allChannels")
+		}
 		for name, value := range binding.configuration() {
 			configuration[name] = value
 		}

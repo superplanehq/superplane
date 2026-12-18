@@ -45,12 +45,12 @@ func TestPrepareHostedRunChecksFactoryAllowlist(t *testing.T) {
 		selectable: map[string]bool{"claude-sonnet-4-6": true},
 	}
 
-	_, err := PrepareHostedRun(core.ExecutionContext{HostedLLM: stub}, "anthropic", "claude-opus-4-6")
+	_, err := PrepareHostedRun(core.ExecutionContext{HostedLLM: stub}, "openrouter", "claude-opus-4-6")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "selected-model list")
 	assert.True(t, stub.asserted)
 
-	access, err := PrepareHostedRun(core.ExecutionContext{HostedLLM: stub}, "anthropic", "claude-sonnet-4-6")
+	access, err := PrepareHostedRun(core.ExecutionContext{HostedLLM: stub}, "openrouter", "claude-sonnet-4-6")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-hosted", access.APIKey)
 }

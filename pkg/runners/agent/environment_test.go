@@ -20,7 +20,7 @@ func TestWithHomeEnvReplacesExistingHome(t *testing.T) {
 	}
 }
 
-func TestWithHomeEnvNilUsesProcessEnv(t *testing.T) {
+func TestWithHomeEnvNilUsesRuntimeEnvironment(t *testing.T) {
 	t.Setenv("HOME", "/process/home")
 	got := withHomeEnv(nil, "/task/home")
 	if !envContains(got, "HOME=/task/home") {
