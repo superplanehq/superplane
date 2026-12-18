@@ -354,6 +354,7 @@ function useMobileDraftStart(model: MobileTaskModel, startLineKey?: string) {
     orderId: model.orderId,
     lineName: model.lineName,
     lineId: startLineKey || undefined,
+    pendingHandoff: model.fixture.pendingHandoff,
     ownerIds: model.fixture.assigneeIds,
     planningEnabled: model.planningEnabled,
     footer: model.fixture.footer,

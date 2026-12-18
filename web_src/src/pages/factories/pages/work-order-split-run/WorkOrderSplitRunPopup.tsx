@@ -207,6 +207,7 @@ function AnalysisWorkOrderPopup({
     billingCatalog,
     footer: draftFooter,
     showPicker,
+    startLineName,
     startThinking,
   } = useDraftStartModels({
     organizationId,
@@ -215,11 +216,12 @@ function AnalysisWorkOrderPopup({
     orderId,
     lineId,
     lineName: fixture.lineName,
+    pendingHandoff: fixture.pendingHandoff,
     ownerIds: fixture.assigneeIds,
     planningEnabled: factoryPlanningEnabled(factory),
     footer: originalViewFixture.footer,
   });
-  const footer = useWorkOrderStartFooter(draftFooter, organizationId, factoryId, fixture.lineName, billingCatalog);
+  const footer = useWorkOrderStartFooter(draftFooter, organizationId, factoryId, startLineName, billingCatalog);
   const viewFixture = { ...originalViewFixture, footer };
   const startAllowed = canDispatch && !footer.actions.some((action) => action.kind === "start" && action.disabled);
   const draftStart = draftStartAction(

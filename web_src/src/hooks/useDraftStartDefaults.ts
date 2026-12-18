@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { CanvasesCanvas, FactoriesFactory } from "@/api-client";
+import type { CanvasesCanvas, FactoriesFactory, FactoriesPendingHandOff } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { cursorCatalogMessage, cursorVariantSelection } from "@/lib/selectableLLMModels";
 import { configuredWorkspaceSubscription } from "@/lib/subscriptionAssignment";
@@ -75,6 +75,7 @@ export function useDraftStartModels({
   orderId,
   lineName,
   lineId,
+  pendingHandoff,
   ownerIds,
   planningEnabled,
   footer,
@@ -85,6 +86,7 @@ export function useDraftStartModels({
   orderId?: string;
   lineName?: string;
   lineId?: string;
+  pendingHandoff?: FactoriesPendingHandOff;
   ownerIds?: string[];
   planningEnabled: boolean;
   footer: SplitRunFooter;
@@ -92,32 +94,36 @@ export function useDraftStartModels({
   const cursor = configuredWorkspaceSubscription(factory?.onboarding) === "cursor";
   const block = useSubscriptionAccessBlock(cursor ? "cursor" : undefined);
   const { currentUserId } = usePermissions();
+  const startLine = resolveDraftStartLine(factory, { id: lineId, name: lineName }, pendingHandoff);
   const identity = JSON.stringify([
     organizationId,
     factoryId,
     orderId,
-    lineId ?? lineName,
+    startLine.id ?? startLine.name,
     cursor,
     currentUserId,
     ownerIds,
   ]);
   const { selection, onChange } = useDraftStartSelection(identity);
-  const defaults = useDraftStartDefaults(organizationId, factoryId, lineName, lineId);
+  const defaults = useDraftStartDefaults(organizationId, factoryId, startLine.name, startLine.id);
   const hasStart = hasDraftStart(footer);
-  const loadCatalog = hasStart && (planningEnabled || cursor);
+  const loadCatalog = hasStart && !startLine.issue && (planningEnabled || cursor);
   const assignedOrderId = ownerIds?.length ? orderId : undefined;
-  const query = useFactoryLineRunnerModels(organizationId, factoryId, lineName, loadCatalog, {
+  const query = useFactoryLineRunnerModels(organizationId, factoryId, startLine.name, loadCatalog, {
     orderId: assignedOrderId,
     initialOwnerIds: ownerIds,
   });
   const catalog = query.data;
   const showPicker = loadCatalog && canShowPicker(cursor, planningEnabled, catalog, Boolean(block));
-  const issue =
-    cursor && hasStart
-      ? cursorStartIssue(query, isOtherOwner(ownerIds, currentUserId), selection, block?.message)
-      : undefined;
+  const issue = draftStartIssue(query, selection, {
+    lineIssue: startLine.issue,
+    checkCursorCatalog: cursor && loadCatalog,
+    otherOwner: isOtherOwner(ownerIds, currentUserId),
+    accessIssue: block?.message,
+  });
   return {
     footer: withStartIssue(footer, issue),
+    startLineName: startLine.name,
     showPicker,
     selection: showPicker ? selection : {},
     onChange,
@@ -128,6 +134,21 @@ export function useDraftStartModels({
       : undefined,
     startThinking: showPicker ? effectiveDraftStartThinking(selection, savedThinking(defaults), catalog) : undefined,
   };
+}
+
+type DraftStartLine = { id?: string; name?: string; issue?: string };
+
+function resolveDraftStartLine(
+  factory: FactoriesFactory | undefined,
+  boardLine: DraftStartLine,
+  pendingHandoff?: FactoriesPendingHandOff,
+): DraftStartLine {
+  // ResumeHandOffWorkOrder dispatches implementation on the line saved with the handoff.
+  if (pendingHandoff?.column !== "implement") return boardLine;
+  const id = pendingHandoff.lineId;
+  const name = id ? factory?.lines?.find((line) => line.id === id)?.name : undefined;
+  const issue = factory && !name ? "The workflow line for this handoff is unavailable." : undefined;
+  return { id, name, issue };
 }
 
 function sharesDraftCatalogWithBilling(
@@ -169,12 +190,17 @@ function withStartIssue(footer: SplitRunFooter, issue?: string) {
   };
 }
 
-function cursorStartIssue(
+function draftStartIssue(
   query: { data?: FactoryLineRunnerModels; isLoadingError: boolean },
-  otherOwner: boolean,
   selection: DraftStartSelection,
-  accessIssue?: string,
+  {
+    lineIssue,
+    checkCursorCatalog,
+    otherOwner,
+    accessIssue,
+  }: { lineIssue?: string; checkCursorCatalog: boolean; otherOwner: boolean; accessIssue?: string },
 ) {
+  if (lineIssue || !checkCursorCatalog) return lineIssue;
   if (query.isLoadingError) return "SuperPlane could not load Grok Build models. Reopen the task to try again.";
   const catalog = query.data;
   if (!catalog) return "Loading Grok Build models…";

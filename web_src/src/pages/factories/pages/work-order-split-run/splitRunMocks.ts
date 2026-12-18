@@ -249,6 +249,7 @@ export interface SplitRunFixture {
   usageByModel?: WorkOrderUsageByModel[];
   usageByMachineType?: WorkOrderUsageByMachineType[];
   lineName: string;
+  pendingHandoff?: FactoriesWorkOrder["pendingHandoff"];
   currentStepIndex: number;
   lineStatus: SplitRunPhaseStatus;
   /** Verify eligibility remains independent of the review strip. */
@@ -559,6 +560,7 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
       options?.lineName?.trim() ||
       visibleDispatchForLine(order, options?.lineId)?.line?.name ||
       SPLIT_RUN_RUNNING.lineName,
+    pendingHandoff: order.pendingHandoff,
     currentStepIndex: current?.stepIndex ?? 0,
     manualAutomationTask: order,
     currentStageKey: order.state === "STATE_OPEN" ? visibleDispatch?.currentStageKey : undefined,
