@@ -1493,7 +1493,11 @@ func TestResetPreservesCustomReviewSource(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, trigger)
 	require.Equal(t, configurationCanvasByName(t, f, "Consumer "+prFeedbackDiscussionTemplateID).ID, trigger.WorkflowID)
-	plan := f.plan(t, f.export(t))
+	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
+		FactoryId: f.factory.Key, LineId: f.line.ID.String(),
+	})
+	require.NoError(t, err)
+	plan := f.plan(t, exported.Bundle)
 	require.Empty(t, plan.Diagnostics)
 	require.Empty(t, plan.Changes)
 }

@@ -253,12 +253,13 @@ func (b CanvasAutomationBackend) compile(
 	if err := checkAutomationCanvasNodes(source, nodes); err != nil {
 		return nil, nil, err
 	}
+	review := placement.Stage == models.CanvasColumnKeyVerify && customReviewProducer(source)
 	for i := range nodes {
 		node := &nodes[i]
-		review := placement.Stage == models.CanvasColumnKeyVerify && customReviewProducer(source)
 		if review && node.ComponentName() == "github.onPullRequest" {
 			metadata, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
-			if metadata["startMode"] == models.FactoryCustomAutomationPRUpdatedMode {
+			// Verify uses the existing automatic trigger for PR updates.
+			if metadata["startMode"] == "automatic" {
 				metadata["reportsReviews"] = true
 				node.Configuration["actions"] = append(prFeedbackTriggerActions(models.ProviderGitHub), "ready_for_review")
 			}
