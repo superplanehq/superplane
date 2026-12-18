@@ -454,7 +454,7 @@ func inspectFactoryConfigurationTarget(tx *gorm.DB, factory *models.Factory, lin
 			stage.run = stage.runner.id
 		}
 	}
-	if err := exportFactoryConfigurationDependencies(target); err != nil {
+	if err := setFactoryConfigurationReviewReferences(target, false); err != nil {
 		return nil, err
 	}
 	return target, nil

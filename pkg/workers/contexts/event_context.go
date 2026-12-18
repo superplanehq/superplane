@@ -50,6 +50,15 @@ func (s *EventContext) EmitDeduplicated(payloadType string, payload any, dedupKe
 	return s.emit(payloadType, payload, dedupKey)
 }
 
+func (s *EventContext) EmitManualPullRequestUpdate(payload any, key string) (*models.CanvasEvent, bool, error) {
+	event, err := s.buildEvent("factory.customAutomation", payload)
+	if err != nil {
+		return nil, false, err
+	}
+	created, err := s.node.CreatePullRequestUpdateRootEvent(s.tx, event, key, false)
+	return event, created, err
+}
+
 func (s *EventContext) emit(payloadType string, payload any, dedupKey string) error {
 	if dedupKey == "" || s.isPullRequestOpened(payloadType) {
 		var suppress bool
@@ -69,7 +78,11 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 	}
 	created := true
 	if dedupKey != "" && s.run == nil {
-		created, err = s.node.CreateDeduplicatedRootEvent(s.tx, event, dedupKey)
+		if models.IsCustomAutomationSharedVerifyTrigger(s.node.Metadata.Data()) {
+			created, err = s.node.CreatePullRequestUpdateRootEvent(s.tx, event, dedupKey, true)
+		} else {
+			created, err = s.node.CreateDeduplicatedRootEvent(s.tx, event, dedupKey)
+		}
 	} else {
 		err = s.tx.Create(event).Error
 	}

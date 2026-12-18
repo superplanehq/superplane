@@ -29,6 +29,9 @@ func ExportFactoryConfiguration(ctx context.Context, organizationID string, req 
 		if err != nil {
 			return err
 		}
+		if err := setFactoryConfigurationReviewReferences(target, true); err != nil {
+			return err
+		}
 		manifest := exportFactoryConfigurationManifest(target)
 		var content bytes.Buffer
 		encoder := yaml.NewEncoder(&content)

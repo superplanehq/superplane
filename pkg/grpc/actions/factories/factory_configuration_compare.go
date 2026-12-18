@@ -166,6 +166,9 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 				continue
 			}
 			filePath := manifest.automationPath(automation.Uses)
+			if factoryConfigurationNeedsVerifyDefaults(current) {
+				changes = append(changes, configurationChange(resource, filePath+":verify_defaults", "legacy", "current"))
+			}
 			if automationIntegrationBindingsChanged(current, automation.integrationBindings) {
 				changes = append(changes, configurationChange(resource, filePath+":integrations", publishedAutomationIntegrationBindings(current), automation.integrationBindings))
 			}

@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -53,6 +54,54 @@ func addConfigurationLifecycleAutomation(t *testing.T, bundle *pb.FactoryConfigu
 		Path:    ".superplane/" + reference,
 		Content: "apiVersion: v2\nkind: Automation\nname: " + name + "\ntriggers:\n  - uses: manual\n    run_context: [task]\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n",
 	})
+}
+
+func TestFactoryConfigurationRepublishesLegacyVerifyDefaults(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "audit", "Audit")
+	file := bundle.Files[1]
+	file.Content = strings.Replace(file.Content, "triggers:\n", "triggers:\n  - uses: pull_request_updated\n", 1)
+	applyConfigurationBundle(t, f, bundle)
+
+	canvas := configurationCanvasByName(t, f, "Audit")
+	live := resetTestLiveVersion(t, canvas)
+	trigger := findIntakeNode(live.Nodes, customAutomationTriggerID)
+	require.NotNil(t, trigger)
+	trigger.Configuration["actions"] = []any{"opened", "reopened", "synchronize"}
+	runner := findIntakeNode(live.Nodes, customAutomationRunnerID)
+	require.NotNil(t, runner)
+	environment, ok := runner.Configuration["environment"].([]any)
+	require.True(t, ok)
+	runner.Configuration["environment"] = slices.DeleteFunc(environment, func(entry any) bool {
+		variable, _ := entry.(map[string]any)
+		return variable["name"] == "SUPERPLANE_PR_EVENT_HEAD"
+	})
+	require.NoError(t, database.DB(t.Context()).Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+
+	exported, err := ExportFactoryConfiguration(f.ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{
+		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
+	})
+	require.NoError(t, err)
+	require.Contains(t, exported.Bundle.Files[1].Content, "uses: pull_request_updated")
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.NotEmpty(t, plan.Changes, "unchanged YAML must republish the legacy graph")
+	result, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+
+	live = resetTestLiveVersion(t, canvas)
+	require.Contains(t, findIntakeNode(live.Nodes, customAutomationTriggerID).Configuration["actions"], "ready_for_review")
+	environment, ok = findIntakeNode(live.Nodes, customAutomationRunnerID).Configuration["environment"].([]any)
+	require.True(t, ok)
+	require.True(t, slices.ContainsFunc(environment, func(entry any) bool {
+		variable, _ := entry.(map[string]any)
+		return variable["name"] == "SUPERPLANE_PR_EVENT_HEAD" && variable["value"] == prFeedbackPRHeadSHAExpression()
+	}))
+	plan = f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes, "the updated graph must not republish again")
 }
 
 func TestFactoryConfigurationCreatesAndRemovesAutomations(t *testing.T) {
