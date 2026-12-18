@@ -223,7 +223,7 @@ function patchBoardQuery(
   if (needsBoardStart(next) && !activeBoardFetch(query)) {
     void client.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
   } else {
-    scheduleBoardCountRepair(query, archivesDuringFetch.get(query));
+    void scheduleBoardCountRepair(query, () => archivesDuringFetch.get(query));
   }
 }
 
@@ -352,7 +352,7 @@ export function removeWorkOrderFromListCaches(
     const interrupted =
       query.state.fetchStatus !== "idle" &&
       query.state.fetchMeta?.fetchMore?.direction === "forward" &&
-      before?.beforeId !== after?.beforeId;
+      (!after || before?.beforeId !== after.beforeId);
     if (interrupted) {
       // Reverting the fetch would also revert websocket writes made since it started.
       void query.cancel({ silent: true });
@@ -373,7 +373,7 @@ function activeBoardFetch(query: Query) {
 
 function boardFetchForWrite(query: Query) {
   const pending = archivesDuringFetch.get(query);
-  if (pending && !pending.signal.aborted && (pending.checkingCount || query.state.fetchStatus !== "idle")) {
+  if (pending?.checkingCount || (pending && !pending.signal.aborted && query.state.fetchStatus !== "idle")) {
     return pending;
   }
 }
@@ -383,6 +383,7 @@ function archiveFetchState(query: Query, signal: AbortSignal, fetchPage: FetchBo
   if (previous?.signal === signal) return previous;
   const data = query.state.data as BoardPages | undefined;
   const pending: BoardFetchState = {
+    promise: query.promise,
     signal,
     fetchPage,
     archives: new Map(),
@@ -425,7 +426,7 @@ export async function reconcileWorkOrderPageFetch<T>(
     const data = repair.isCursorPage ? appendBoardPages(query, fresh) : fresh;
     const replayed = replayBoardUpdates(query, data, pending.updates)!;
     if (restarted || !needsBoardStart(replayed)) {
-      refreshAfterBoardRepair(query, repair, pending, replayed);
+      refreshAfterBoardRepair(query, repair, pending, replayed, () => archivesDuringFetch.get(query));
       pending.fetched = undefined;
       observeRows?.(replayed.pages.flatMap((page) => page.orders));
       return reconciledBoardTotal(query, replayed, repair, pending) as T;

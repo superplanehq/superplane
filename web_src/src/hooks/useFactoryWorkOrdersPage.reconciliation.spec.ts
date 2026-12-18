@@ -74,9 +74,12 @@ describe("board pagination reconciliation", () => {
     expect(factoriesListWorkOrders.mock.calls[2]?.[0].query.beforeId).toBe("remaining");
   });
 
-  it.each(["repair", "superseded", "busy"])("bounds a superseded count repair: %s", async (scenario) => {
+  const countRepairScenarios = ["repair", "superseded", "busy", "failed refresh"];
+  it.each(countRepairScenarios)("recovers a superseded count repair: %s", async (scenario) => {
     const first = { id: "first" };
-    const initial = { data: { orders: [first, { id: "second" }, { id: "third" }], hasNextPage: true, totalCount: 5 } };
+    const initial = {
+      data: { orders: [first, { id: "second" }, { id: "third" }], hasNextPage: true, totalCount: 5 },
+    };
     const stale = deferredPage<typeof initial>();
     const repair = deferredPage<typeof initial>();
     const recount = deferredPage<typeof initial>();
@@ -88,11 +91,15 @@ describe("board pagination reconciliation", () => {
       .mockReturnValueOnce(repair.promise)
       .mockReturnValueOnce(recount.promise)
       .mockReturnValueOnce(followUpCount.promise)
-      .mockReturnValueOnce(lastAttempt.promise)
+      .mockImplementationOnce(() =>
+        scenario === "failed refresh" ? Promise.reject(new Error("Could not refresh tasks")) : lastAttempt.promise,
+      )
       .mockResolvedValueOnce({ data: { orders: [first], hasNextPage: false, totalCount: 1 } });
-    const { client, result, refresh } = mountBoard();
+    const { client, key, result, refresh } = mountBoard();
     await waitFor(() => expect(result.current.totalCount).toBe(5));
     act(() => {
+      if (scenario === "failed refresh")
+        client.setQueryData<BoardPages>(key, (data) => data && { ...data, countedUpdates: { second: null } });
       void refresh();
       removeWorkOrderFromListCaches(client, "org", "factory", "unloaded");
       stale.resolve(initial);
@@ -108,14 +115,14 @@ describe("board pagination reconciliation", () => {
       recount.resolve({ data: { ...initial.data, totalCount: 3 } });
     });
     await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(5));
-    if (scenario === "superseded") {
+    if (scenario === "superseded" || scenario === "failed refresh") {
       await act(async () => {
         lastAttempt.resolve({ data: { orders: [first], hasNextPage: false, totalCount: 1 } });
         await refresh();
         followUpCount.resolve({ data: { ...initial.data, totalCount: 2 } });
       });
       await waitFor(() => expect(result.current.totalCount).toBe(1));
-      expect(factoriesListWorkOrders).toHaveBeenCalledTimes(6);
+      expect(factoriesListWorkOrders).toHaveBeenCalledTimes(scenario === "failed refresh" ? 7 : 6);
       return;
     }
     const unloaded = { id: "unloaded-move", state: "STATE_DRAFT" as const };
@@ -233,31 +240,41 @@ describe("board pagination reconciliation", () => {
     );
   });
 
-  it.each(["idle", "pending", "interrupted"])("repairs an unknown archived row's total: %s", async (scenario) => {
+  const archiveScenarios = ["idle", "pending", "interrupted", "terminal"];
+  it.each(archiveScenarios)("repairs an unknown archived row's total: %s", async (scenario) => {
     const first = { id: "first", state: "STATE_DRAFT" as const };
     const task = { ...first, id: "task" };
     const loading = deferredPage<never>();
     const pageError = new Error("Could not load more tasks");
     factoriesListWorkOrders.mockResolvedValueOnce({
-      data: { orders: scenario === "interrupted" ? [first, task] : [task, first], hasNextPage: true, totalCount: 4 },
+      data: {
+        orders: scenario === "terminal" ? [first] : scenario === "interrupted" ? [first, task] : [task, first],
+        hasNextPage: true,
+        totalCount: 4,
+      },
     });
+    if (scenario === "terminal")
+      factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [task], hasNextPage: false, totalCount: 4 } });
     if (scenario === "pending") factoriesListWorkOrders.mockRejectedValueOnce(pageError);
     if (scenario === "interrupted")
       factoriesListWorkOrders.mockReturnValueOnce(loading.promise).mockRejectedValueOnce(pageError);
     factoriesListWorkOrders.mockResolvedValueOnce({ data: { orders: [first], hasNextPage: true, totalCount: 3 } });
     const { client, key, result } = mountBoard();
     await waitFor(() => expect(result.current.totalCount).toBe(4));
+    const loadMore = result.current.fetchNextPage;
+    if (scenario === "terminal") await act(() => loadMore());
     act(() => client.setQueryData<BoardPages>(key, (data) => data && { ...data, countedUpdates: { task: null } }));
     await waitFor(() => expect(result.current.totalCount).toBeNull());
 
     act(() => {
-      if (scenario !== "idle") void result.current.fetchNextPage();
+      if (scenario !== "idle") void loadMore();
       updateWorkOrderListsAfterArchive(client, "org", "factory", task.id);
     });
 
     await waitFor(() => expect(result.current.totalCount).toBe(3));
     expect(result.current.orders).toEqual([first]);
-    expect(result.current.isFetchNextPageError).toBe(scenario !== "idle");
+    expect(result.current.isFetchNextPageError).toBe(scenario === "pending" || scenario === "interrupted");
+    expect(result.current.hasNextPage).toBe(scenario !== "terminal");
     if (scenario === "interrupted") expect(factoriesListWorkOrders.mock.calls[2]?.[0].query.beforeId).toBe(first.id);
     expect(factoriesListWorkOrders.mock.calls.at(-1)?.[0].query.limit).toBe(1);
   });

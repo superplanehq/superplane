@@ -28,6 +28,7 @@ export type FetchBoardPage = (
   limit?: number,
 ) => Promise<WorkOrdersPage>;
 export type BoardFetchState = {
+  promise: Promise<unknown> | undefined;
   signal: AbortSignal;
   fetchPage: FetchBoardPage;
   archives: Map<string, boolean>;
@@ -50,7 +51,7 @@ export type BoardRepair = {
 
 const boardCursorRecovery = { fetchMore: undefined };
 const maxImmediateCountRequests = 2;
-const maxBoardCountAttempts = 3;
+const maxBoardCountFailures = 3;
 const boardCountQuietPeriodMs = 300;
 let countVersion = 0;
 
@@ -185,7 +186,7 @@ export async function refreshAfterBoardArchive(
     void client.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
   }
   if (interrupted) await resumeArchivePagination(query);
-  scheduleBoardCountRepair(query, pending());
+  await scheduleBoardCountRepair(query, pending);
 }
 
 async function resumeArchivePagination(query: Query) {
@@ -219,6 +220,7 @@ export function refreshAfterBoardRepair(
   repair: BoardRepair,
   pending: BoardFetchState,
   replayed: BoardPages,
+  currentFetch: () => BoardFetchState | undefined,
 ) {
   const countPage = boardRepairCountPage(repair);
   const staleCount = countPage ? boardCountNeedsRepair(repair, pending) : hasUnknownBoardCount(query);
@@ -226,88 +228,105 @@ export function refreshAfterBoardRepair(
     needsBoardStart(replayed) &&
     query.state.fetchMeta !== boardCursorRecovery &&
     getWorkOrdersNextPageParam(repair.data.pages.at(-1));
-  if (!staleCount && !recoverCursor) return;
+  if (!recoverCursor) {
+    if (staleCount) void scheduleBoardCountRepair(query, currentFetch, pending.promise);
+    return;
+  }
 
   // Wait for the repaired pages to commit before starting a separate fetch.
-  const completedFetch = query.promise;
+  const completedFetch = pending.promise;
   void completedFetch
     ?.then(async () => {
       const state = query.state;
       const data = state.data as BoardPages | undefined;
-      if (!query.isActive() || query.promise !== completedFetch || state.fetchStatus !== "idle" || !data) return;
-      if (recoverCursor && needsBoardStart(data)) {
-        await query.fetch(undefined, { meta: boardCursorRecovery });
-      } else if (staleCount) {
-        await updateBoardCount(query, completedFetch, pending);
+      if (
+        query.isActive() &&
+        query.promise === completedFetch &&
+        state.fetchStatus === "idle" &&
+        data &&
+        needsBoardStart(data)
+      ) {
+        await query.fetch(undefined, { meta: boardCursorRecovery }).catch(() => undefined);
       }
+      if (staleCount) await scheduleBoardCountRepair(query, currentFetch, completedFetch);
     })
     .catch(() => undefined);
 }
 
-export function scheduleBoardCountRepair(query: Query, pending?: BoardFetchState) {
-  const completed = query.promise;
-  if (!pending || !completed || !hasUnknownBoardCount(query)) return;
-  void completed
-    .catch(() => undefined)
-    .then(() => {
-      if (hasUnknownBoardCount(query)) return updateBoardCount(query, completed, pending);
-    })
-    .catch(() => undefined);
+export async function scheduleBoardCountRepair(
+  query: Query,
+  currentFetch: () => BoardFetchState | undefined,
+  requiredFor?: Promise<unknown>,
+) {
+  let completed = query.promise;
+  while (completed && query.isActive() && (requiredFor === completed || hasUnknownBoardCount(query))) {
+    await completed.catch(() => undefined);
+    const pending = currentFetch();
+    if (
+      query.promise === completed &&
+      pending?.promise === completed &&
+      (requiredFor === completed || hasUnknownBoardCount(query))
+    ) {
+      await updateBoardCount(query, completed, pending);
+    }
+    // A failed replacement fetch can leave the same total hidden.
+    if (query.promise === completed) return;
+    completed = query.promise;
+  }
 }
 
 async function updateBoardCount(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
-  if (pending.checkingCount || !canRepairBoardCount(query, completedFetch, pending)) return;
+  // A canceled page can still leave an ambiguous count when there is no cursor to resume.
+  const signal = pending.signal.aborted ? new AbortController().signal : pending.signal;
+  const canRepair = () =>
+    !signal.aborted && query.isActive() && query.promise === completedFetch && query.state.fetchStatus === "idle";
+  if (pending.checkingCount || !canRepair()) return;
   pending.checkingCount = true;
   try {
-    let attempts = 0;
-    let retryDelay = 0;
-    while (attempts < maxBoardCountAttempts && canRepairBoardCount(query, completedFetch, pending)) {
-      if (retryDelay) {
-        await new Promise<void>((resolve) => setTimeout(resolve, retryDelay));
-        if (!canRepairBoardCount(query, completedFetch, pending)) return;
-      } else if (
-        attempts >= maxImmediateCountRequests &&
-        !(await waitForBoardCountQuiet(query, completedFetch, pending))
-      ) {
-        return;
-      }
-      attempts++;
-      const revision = pending.membershipRevision;
-      const page = await pending.fetchPage(undefined, pending.signal, 1).catch(() => undefined);
-      if (!canRepairBoardCount(query, completedFetch, pending)) return;
-      if (page?.totalCount === undefined) {
-        retryDelay = retryDelay * 2 || boardCountQuietPeriodMs;
-        continue;
-      }
-      retryDelay = 0;
-      // Coalesce writes during the request into one new count-only request.
-      if (revision !== pending.membershipRevision) continue;
+    await fetchFreshBoardCount(pending, signal, canRepair, (page) => {
       const data = query.state.data as BoardPages | undefined;
       // Only update data. A count response cannot clear a page fetch error.
       if (data) query.setState({ data: withFreshBoardCount(data, page, !page.hasNextPage) });
-      return;
-    }
+    });
   } finally {
     pending.checkingCount = false;
   }
 }
 
-async function waitForBoardCountQuiet(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
-  while (canRepairBoardCount(query, completedFetch, pending)) {
+async function fetchFreshBoardCount(
+  pending: BoardFetchState,
+  signal: AbortSignal,
+  canRepair: () => boolean,
+  commit: (page: WorkOrdersPage) => void,
+) {
+  let failures = 0;
+  let superseded = 0;
+  while (failures < maxBoardCountFailures && canRepair()) {
+    if (failures) {
+      await new Promise<void>((resolve) => setTimeout(resolve, boardCountQuietPeriodMs * 2 ** (failures - 1)));
+    } else if (superseded >= maxImmediateCountRequests) {
+      await waitForBoardCountQuiet(pending, canRepair);
+    }
+    if (!canRepair()) return;
     const revision = pending.membershipRevision;
-    await new Promise<void>((resolve) => setTimeout(resolve, boardCountQuietPeriodMs));
-    if (revision === pending.membershipRevision) return canRepairBoardCount(query, completedFetch, pending);
+    const page = await pending.fetchPage(undefined, signal, 1).catch(() => undefined);
+    if (!canRepair()) return;
+    if (page?.totalCount === undefined) {
+      failures++;
+      continue;
+    }
+    if (revision === pending.membershipRevision) return commit(page);
+    failures = 0;
+    superseded++;
   }
-  return false;
 }
 
-function canRepairBoardCount(query: Query, completedFetch: Promise<unknown>, pending: BoardFetchState) {
-  return (
-    !pending.signal.aborted &&
-    query.isActive() &&
-    query.promise === completedFetch &&
-    query.state.fetchStatus === "idle"
-  );
+async function waitForBoardCountQuiet(pending: BoardFetchState, canRepair: () => boolean) {
+  while (canRepair()) {
+    const revision = pending.membershipRevision;
+    await new Promise<void>((resolve) => setTimeout(resolve, boardCountQuietPeriodMs));
+    if (revision === pending.membershipRevision) return;
+  }
 }
 
 export function repairBoard(
