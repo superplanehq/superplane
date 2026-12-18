@@ -43,25 +43,27 @@ func ListWorkspaceModelSources(ctx context.Context, deps IntakeDependencies, org
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not load the workspace member.")
 	}
-	sources, err := caller.modelSources(ctx, db, deps)
+	sources, err := caller.modelSources(ctx, db, deps, workspaceModelOptions{webOnboarding: true})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "Could not load model sources.")
 	}
 	return sources.view, nil
 }
 
-func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*workspaceModelSources, error) {
+func (c *workspaceSetupCaller) modelSources(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
 	draft, err := models.FindInitialWorkspaceDraft(tx, c.organization, c.user.AccountID)
 	if err != nil {
 		return nil, err
 	}
-	return c.modelSourcesFor(ctx, tx, deps, workspaceModelOptions{draft: draft})
+	options.draft = draft
+	return c.modelSourcesFor(ctx, tx, deps, options)
 }
 
 type workspaceModelOptions struct {
-	draft     *models.Factory
-	requested string
-	checked   *workspaceModelSource
+	draft         *models.Factory
+	requested     string
+	checked       *workspaceModelSource
+	webOnboarding bool
 }
 
 func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, options workspaceModelOptions) (*workspaceModelSources, error) {
@@ -77,6 +79,10 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 		err = sources.addHosted(tx, c, options.draft)
 	case c.user.IsHuman():
 		err = sources.addSubscriptions(tx, c, options.draft)
+		if options.webOnboarding {
+			// Grok Build needs the owner selected in the browser before it can run.
+			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
+		}
 	}
 	if err != nil {
 		return nil, err

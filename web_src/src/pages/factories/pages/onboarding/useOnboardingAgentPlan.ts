@@ -1,4 +1,5 @@
 import { useProviderKeyModels } from "@/hooks/useLLMModelAllowlists";
+import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
 import { hostedModelIds } from "@/lib/hostedLLMModels";
 import { parseWorkOrderMetric } from "@/pages/factories/lib/workOrderUsage";
@@ -10,7 +11,6 @@ import {
   resolveOnboardingAgent,
   type AgentProviderId,
   type OnboardingAgentPlan,
-  type SubscriptionProviderId,
 } from "./onboardingAgentReadiness";
 import type { IntegrationId } from "./onboardingFixtures";
 
@@ -18,7 +18,7 @@ type AgentChoices = {
   hostedAvailable?: boolean;
   preferOwnKey?: boolean;
   selectedModel?: string | null;
-  subscription?: { ready: boolean; loading: boolean; provider?: SubscriptionProviderId };
+  subscription?: { ready: boolean; loading: boolean; provider?: SubscriptionProvider; defaultOwnerId?: string };
 };
 
 export function useOnboardingAgentPlan(

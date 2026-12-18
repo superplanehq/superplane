@@ -32,7 +32,12 @@ describe("searchFactorySettings", () => {
 
   it("finds the Cursor integration for a Cursor query", () => {
     const results = searchFactorySettings(index, "Cursor");
-    expect(results[0]).toMatchObject({ title: "Cursor", scope: "organization", section: "integrations" });
+    expect(results[0]).toMatchObject({
+      title: "Cursor",
+      scope: "organization",
+      section: "integrations",
+      anchor: "integration-cursor",
+    });
     expect(results.map((result) => result.title)).not.toContain("Grok Build");
   });
 
