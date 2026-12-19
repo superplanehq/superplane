@@ -261,7 +261,7 @@ describe("WorkOrderIntentDocument composer", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent(CONFIDENCE_ANALYZING_TOOLTIP);
   });
 
-  it("replaces the scores and the plan badge with the matrix while the agent works", () => {
+  it("shows one plan progress indicator while the agent works", () => {
     renderIntentDocument(
       <WorkOrderIntentDocument
         {...INTENT_DOC}
@@ -285,9 +285,8 @@ describe("WorkOrderIntentDocument composer", () => {
     const cardMatrix = screen.getByTestId("split-run-intent-verdict-analyzing");
     expect(cardMatrix.querySelector(".t-matrix")).not.toBeNull();
     expect(cardMatrix).not.toHaveTextContent("Analyzing");
-    const planMatrix = within(chips).getByTestId("split-run-intent-plan-chip-analyzing");
-    expect(planMatrix.querySelector(".t-matrix")).not.toBeNull();
-    expect(planMatrix).not.toHaveTextContent("Analyzing");
+    expect(within(chips).getAllByTestId("split-run-intent-verdict-analyzing")).toHaveLength(1);
+    expect(within(chips).queryByTestId("split-run-intent-plan-chip-analyzing")).not.toBeInTheDocument();
     expect(within(chips).queryByTestId("split-run-intent-plan-status")).not.toBeInTheDocument();
     expect(screen.queryByTestId("split-run-intent-composer-score")).not.toBeInTheDocument();
     expect(screen.getByTestId("split-run-intent-verdict")).toHaveAttribute("data-tone", "analyzing");
