@@ -24,8 +24,6 @@ import (
 	"gorm.io/gorm"
 )
 
-const maxAccountNameLength = 80
-
 var (
 	errAccountNameRequired = errors.New("name is required")
 	errAccountNameTooLong  = errors.New("name is too long")
@@ -85,7 +83,7 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 			if name == "" {
 				return errAccountNameRequired
 			}
-			if utf8.RuneCountInString(name) > maxAccountNameLength {
+			if utf8.RuneCountInString(name) > models.MaxAccountNameLength {
 				return errAccountNameTooLong
 			}
 			if err := account.UpdateName(tx, name); err != nil {

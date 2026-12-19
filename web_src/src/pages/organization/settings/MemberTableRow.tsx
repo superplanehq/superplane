@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Avatar } from "@/components/Avatar/avatar";
 import { Badge } from "@/components/Badge/badge";
 import { TableCell, TableRow } from "@/components/Table/table";
+import { showMemberEmail } from "@/lib/orgUserDisplay";
 
 const cellClassName =
   "block !border-0 !p-0 @min-[44rem]/members:table-cell @min-[44rem]/members:!border-b @min-[44rem]/members:!border-border @min-[44rem]/members:!px-4 @min-[44rem]/members:!py-3";
@@ -67,11 +68,13 @@ export function MemberIdentity({
             {provisionedBy === "jit" && <Badge>SSO</Badge>}
           </div>
         )}
-        <p
-          className={`whitespace-normal break-all ${name ? "text-xs leading-4 text-muted-foreground @min-[44rem]/members:leading-6" : "text-sm leading-5 @min-[44rem]/members:leading-6"}`}
-        >
-          {email}
-        </p>
+        {showMemberEmail(name, email) && (
+          <p
+            className={`whitespace-normal break-all ${name ? "text-xs leading-4 text-muted-foreground @min-[44rem]/members:leading-6" : "text-sm leading-5 @min-[44rem]/members:leading-6"}`}
+          >
+            {email}
+          </p>
+        )}
         {details}
       </div>
     </div>

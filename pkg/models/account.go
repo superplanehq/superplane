@@ -3,6 +3,7 @@ package models
 import (
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 )
 
 const AccountBlockedMessage = "Your account has been blocked. Please contact support."
+const MaxAccountNameLength = 80
 
 var ErrAccountBlocked = errors.New(AccountBlockedMessage)
 
@@ -332,6 +334,40 @@ func (a *Account) UpdateName(tx *gorm.DB, name string) error {
 		return err
 	}
 
+	a.Name = name
+	return nil
+}
+
+// FillMissingNames preserves names chosen before sign-in, including names
+// on individual memberships. The caller must hold a transaction.
+func (a *Account) FillMissingNames(tx *gorm.DB, fallback string) error {
+	current, err := LockAccount(tx, a.ID)
+	if err != nil {
+		return err
+	}
+	if current.IsBlocked() {
+		return ErrAccountBlocked
+	}
+
+	name := current.Name
+	if strings.TrimSpace(name) == "" {
+		name = strings.TrimSpace(fallback)
+		if name == "" {
+			return errors.New("missing account name")
+		}
+		if err := tx.Model(current).Update("name", name).Error; err != nil {
+			return err
+		}
+	}
+
+	err = tx.Model(&User{}).
+		Where("account_id = ? AND type = ?", a.ID, UserTypeHuman).
+		Where("deleted_at IS NULL").
+		Where("(name IS NULL OR name ~ '^[[:space:]]*$')").
+		Update("name", name).Error
+	if err != nil {
+		return err
+	}
 	a.Name = name
 	return nil
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/gorm"
 )
 
 type authConfigResponse struct {
@@ -468,29 +469,42 @@ func TestHandler_findOrCreateAccountForProvider(t *testing.T) {
 		assert.False(t, wasCreated)
 	})
 
-	t.Run("should create new account when not found and signup allowed", func(t *testing.T) {
-		handler, _ := setupAuthHandler(t, false)
-
-		gothUser := goth.User{
-			UserID:   "99999",
-			Email:    "newuser@example.com",
-			Name:     "New User",
-			Provider: "github",
-		}
-
-		resultAccount, wasCreated, err := handler.findOrCreateAccountForProvider(t.Context(), gothUser, true)
-		require.NoError(t, err)
-
-		assert.NotNil(t, resultAccount)
-		assert.True(t, wasCreated)
-		assert.Equal(t, gothUser.Email, resultAccount.Email)
-		assert.Equal(t, gothUser.Name, resultAccount.Name)
-
-		var accountFromDB models.Account
-		err = database.Conn().Where("id = ?", resultAccount.ID).First(&accountFromDB).Error
-		require.NoError(t, err)
-		assert.Equal(t, gothUser.Email, accountFromDB.Email)
-	})
+	for _, tc := range []struct {
+		scenario, name, login, want string
+	}{
+		{"prefer the trimmed GitHub name", " New User ", "alex", "New User"},
+		{"use the trimmed login for a blank name", " \t ", " alex ", "alex"},
+		{"allow 80 Unicode characters", strings.Repeat("李", 80), "alex", strings.Repeat("李", 80)},
+		{"use the login for an overlong name", strings.Repeat("李", 81), "alex", "alex"},
+		{"reject a missing name and login", "", "", ""},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			handler, _ := setupAuthHandler(t, false)
+			user := goth.User{
+				UserID:   "99999",
+				Email:    "newuser@example.com",
+				Name:     tc.name,
+				NickName: tc.login,
+				Provider: models.ProviderGitHub,
+			}
+			account, created, err := handler.findOrCreateAccountForProvider(t.Context(), user, true)
+			if tc.want == "" {
+				require.Error(t, err)
+				assert.False(t, created)
+				_, err = models.FindAccountByEmail(user.Email)
+				require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, created)
+			assert.Equal(t, user.Email, account.Email)
+			assert.Equal(t, tc.want, account.Name)
+			saved, err := models.FindAccountByEmail(user.Email)
+			require.NoError(t, err)
+			assert.Equal(t, account.ID, saved.ID)
+			assert.Equal(t, tc.want, saved.Name)
+		})
+	}
 
 	t.Run("should return signup disabled when account creation is unavailable", func(t *testing.T) {
 		handler, _ := setupAuthHandler(t, true)
@@ -650,6 +664,68 @@ func TestHandleLogout_ClearsSupportSessionCookie(t *testing.T) {
 }
 
 func TestHandler_completeProviderAuth(t *testing.T) {
+	t.Run("GitHub signup uses the login when the profile name is empty", func(t *testing.T) {
+		handler, _ := setupAuthHandler(t, false)
+		user := goth.User{
+			Provider: models.ProviderGitHub,
+			UserID:   "910096",
+			Email:    "ada@example.com",
+			NickName: "ada-dev",
+		}
+		account := signInWithGitHub(t, handler, user)
+		assert.Equal(t, "ada-dev", account.Name)
+
+		linked, err := models.FindAccountLinkedAccount(database.DB(t.Context()), account.ID, models.ProviderGitHub)
+		require.NoError(t, err)
+		assert.Empty(t, linked.Name)
+		assert.Equal(t, "ada-dev", linked.Username)
+	})
+
+	for _, tc := range []struct {
+		scenario string
+		name     string
+		want     string
+		linked   bool
+	}{
+		{"GitHub identity match repairs blank names", "  ", "ada-dev", true},
+		{"email match keeps the account name and repairs blank memberships", "Ada Byron", "Ada Byron", false},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			handler, r := setupAuthHandler(t, false)
+			db := database.DB(t.Context())
+			account, err := models.CreateAccount(tc.name, "returning@example.com")
+			require.NoError(t, err)
+			user := goth.User{
+				Provider: models.ProviderGitHub,
+				UserID:   "910097",
+				Email:    account.Email,
+				Name:     "\t",
+				NickName: "ada-dev",
+			}
+			if tc.linked {
+				attachGitHubIdentity(t, account, user.UserID)
+			}
+			other, err := models.CreateOrganization(support.RandomName("other"), "")
+			require.NoError(t, err)
+			_, err = models.CreateUser(r.Organization.ID, account.ID, account.Email, "\t")
+			require.NoError(t, err)
+			_, err = models.CreateUser(other.ID, account.ID, account.Email, "A. Smith")
+			require.NoError(t, err)
+
+			saved := signInWithGitHub(t, handler, user)
+			require.Equal(t, account.ID, saved.ID)
+			assert.Equal(t, tc.want, saved.Name)
+			user.Name = "Changed GitHub name"
+			assert.Equal(t, tc.want, signInWithGitHub(t, handler, user).Name)
+			first, err := models.FindActiveHumanUserByAccountAndOrganization(db, r.Organization.ID, account.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, first.Name)
+			second, err := models.FindActiveHumanUserByAccountAndOrganization(db, other.ID, account.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "A. Smith", second.Name)
+		})
+	}
+
 	t.Run("should create the account when signup intent is missing", func(t *testing.T) {
 		handler, _ := setupAuthHandler(t, false)
 		googleUser := goth.User{
@@ -758,16 +834,8 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 			NickName: "solo",
 			Provider: models.ProviderGitHub,
 		}
-		req := mux.SetURLVars(
-			httptest.NewRequest(http.MethodGet, "/auth/github", nil),
-			map[string]string{"provider": "github"},
-		)
-		recorder := httptest.NewRecorder()
-
-		handler.completeProviderAuth(recorder, req, githubUser)
-
-		assert.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
-		assert.Equal(t, account.ID.String(), sessionAccountID(t, recorder, handler.jwtSigner))
+		signedIn := signInWithGitHub(t, handler, githubUser)
+		assert.Equal(t, account.ID, signedIn.ID)
 
 		linked, err := models.FindAccountLinkedAccount(database.Conn(), account.ID, models.ProviderGitHub)
 		require.NoError(t, err)
@@ -803,6 +871,21 @@ func TestHandler_completeProviderAuth(t *testing.T) {
 		assert.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
 		assert.Equal(t, identityAccount.ID.String(), sessionAccountID(t, recorder, handler.jwtSigner))
 	})
+}
+
+func signInWithGitHub(t *testing.T, handler *Handler, user goth.User) *models.Account {
+	t.Helper()
+	req := mux.SetURLVars(
+		httptest.NewRequest(http.MethodGet, "/auth/github", nil),
+		map[string]string{"provider": models.ProviderGitHub},
+	)
+	recorder := httptest.NewRecorder()
+	handler.completeProviderAuth(recorder, req, user)
+	require.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
+	account, err := models.FindAccountByEmail(user.Email)
+	require.NoError(t, err)
+	require.Equal(t, account.ID.String(), sessionAccountID(t, recorder, handler.jwtSigner))
+	return account
 }
 
 func TestLinkProviderToAccountUpdatesIdentityProfile(t *testing.T) {
