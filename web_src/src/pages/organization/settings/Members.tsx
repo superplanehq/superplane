@@ -25,6 +25,7 @@ import { MembersTable } from "./MembersTable";
 import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
 import { defaultOrganizationRoleSortIndex } from "@/lib/organizationRoles";
+import { getUserInitials, memberDisplayName } from "@/lib/orgUserDisplay";
 import { type OrganizationMember } from "./MemberRowControls";
 import type { OrganizationsInvitationSeatSummary } from "@/api-client";
 
@@ -118,14 +119,8 @@ export function Members({ organizationId }: MembersProps) {
   // Transform users to Member interface format
   const members = useMemo(() => {
     return users.map((user): OrganizationMember => {
-      // Generate initials from displayName or userId
-      const name = user.spec?.displayName || "Unknown User";
-      const initials = name
-        .split(" ")
-        .map((n) => n[0])
-        .join("")
-        .toUpperCase()
-        .slice(0, 2);
+      const email = user.metadata?.email?.trim() ?? "";
+      const name = memberDisplayName(user.spec?.displayName, email);
 
       // Get primary role name and display name from role assignments
       const primaryRoleName = user.status?.roles?.[0]?.roleName || "Member";
@@ -133,11 +128,11 @@ export function Members({ organizationId }: MembersProps) {
 
       return {
         id: user.metadata?.id || "",
-        name: name,
-        email: user.metadata?.email || "",
+        name,
+        email,
         role: primaryRoleDisplayName,
         roleName: primaryRoleName,
-        initials: initials,
+        initials: getUserInitials(name),
         avatar: user.status?.accountProviders?.[0]?.avatarUrl,
         type: "member",
         status: "active",

@@ -24,13 +24,22 @@ export function getUserInitials(name: string): string {
   return getNameInitials(name);
 }
 
+export function memberDisplayName(name?: string, email?: string): string {
+  return name?.trim() || email?.trim() || UNKNOWN_ORG_USER_NAME;
+}
+
+export function showMemberEmail(name: string | undefined, email: string): boolean {
+  const address = email.trim();
+  return address !== "" && address.toLowerCase() !== name?.trim().toLowerCase();
+}
+
 export function getOrgUserDisplayFromUser(user: SuperplaneUsersUser): OrgUserDisplay | null {
   const id = user.metadata?.id;
   if (!id) {
     return null;
   }
 
-  const name = user.spec?.displayName?.trim() || user.metadata?.email?.trim() || UNKNOWN_ORG_USER_NAME;
+  const name = memberDisplayName(user.spec?.displayName, user.metadata?.email);
 
   return {
     id,

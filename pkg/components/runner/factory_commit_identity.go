@@ -400,6 +400,12 @@ mv "$tmp" "$msg_file"
 printf '%s\n' "${COAUTHORS:-}" > "$coauthors_file"
 while IFS= read -r trailer || [ -n "$trailer" ]; do
   [ -n "$trailer" ] || continue
+  # Older tasks can supply an email without a co-author name.
+  if [ "$(trailer_key "$trailer")" = "co-authored-by" ]; then
+    if ! printf '%s\n' "$trailer" | grep -Eq '^[^:]+:[[:space:]]*[^[:space:]<>][^<>]*<[^[:space:]<>]+>[[:space:]]*$'; then
+      continue
+    fi
+  fi
   if is_other_agent_email "$(email_of "$trailer")"; then
     continue
   fi

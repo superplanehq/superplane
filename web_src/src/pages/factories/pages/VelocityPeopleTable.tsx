@@ -2,7 +2,7 @@ import { ChevronDown, Loader2 } from "lucide-react";
 
 import { Avatar } from "@/components/Avatar/avatar";
 import { Button } from "@/components/ui/button";
-import { getUserInitials } from "@/lib/orgUserDisplay";
+import { getUserInitials, showMemberEmail } from "@/lib/orgUserDisplay";
 import { cn } from "@/lib/utils";
 
 import { formatDurationHours } from "../lib/factoryVelocityFlow";
@@ -149,18 +149,7 @@ export function VelocityPeopleTable({
               <tr key={person.id} className="border-b border-border/60 last:border-b-0">
                 <td className="py-3 text-[12px] tabular-nums text-muted-foreground">{index + 1}</td>
                 <td className="py-3 pr-6">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <Avatar
-                      src={person.avatarUrl}
-                      initials={getUserInitials(person.name)}
-                      alt={person.name}
-                      className={cn("size-7 shrink-0", avatarColorClass(person.id))}
-                    />
-                    <div className="min-w-0">
-                      <p className="truncate text-foreground">{person.name}</p>
-                      <p className="truncate text-[12px] text-muted-foreground">{person.email}</p>
-                    </div>
-                  </div>
+                  <PersonIdentity person={person} />
                 </td>
                 {COLUMNS.map((column) => (
                   <td
@@ -204,5 +193,24 @@ export function VelocityPeopleTable({
 
       {emptyAuthorship ? <p className="mt-4 text-[12px] text-muted-foreground">{emptyAuthorship}</p> : null}
     </section>
+  );
+}
+
+function PersonIdentity({ person }: { person: VelocityPerson }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <Avatar
+        src={person.avatarUrl}
+        initials={getUserInitials(person.name)}
+        alt={person.name}
+        className={cn("size-7 shrink-0", avatarColorClass(person.id))}
+      />
+      <div className="min-w-0">
+        <p className="truncate text-foreground">{person.name}</p>
+        {showMemberEmail(person.name, person.email) && (
+          <p className="truncate text-[12px] text-muted-foreground">{person.email}</p>
+        )}
+      </div>
+    </div>
   );
 }
