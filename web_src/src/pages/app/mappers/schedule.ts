@@ -93,6 +93,59 @@ function formatScheduleDescription(configuration: ScheduleConfiguration): string
   }
 }
 
+function getValidWeekdayIndices(weekDays: string[]): Set<number> {
+  const dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+  const validDayIndices = new Set<number>();
+
+  for (const day of weekDays) {
+    const dayIndex = dayNames.indexOf(day.toLowerCase());
+    if (dayIndex !== -1) {
+      validDayIndices.add(dayIndex);
+    }
+  }
+
+  return validDayIndices;
+}
+
+function calculateNextWeeklyTrigger(configuration: ScheduleConfiguration, nowInTZ: Date): Date | null {
+  if (configuration.weeksInterval === undefined || configuration.weeksInterval < 1 || configuration.weeksInterval > 52)
+    return null;
+  if (!configuration.weekDays || configuration.weekDays.length === 0) return null;
+
+  const interval = configuration.weeksInterval;
+  const weekDays = configuration.weekDays;
+  const hour = configuration.hour || 0;
+  const minute = configuration.minute || 0;
+
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+
+  const validDayIndices = getValidWeekdayIndices(weekDays);
+  if (validDayIndices.size === 0) return null;
+
+  // Match Go backend: add interval weeks in timezone, then find first valid weekday
+  const nextIntervalStart = new Date(nowInTZ);
+  nextIntervalStart.setDate(nextIntervalStart.getDate() + interval * 7);
+
+  // Go to start of week (Sunday = 0)
+  const daysToSubtract = nextIntervalStart.getDay();
+  nextIntervalStart.setDate(nextIntervalStart.getDate() - daysToSubtract);
+
+  // Find first valid weekday in that week
+  for (let i = 0; i < 7; i++) {
+    const checkDate = new Date(nextIntervalStart);
+    checkDate.setDate(checkDate.getDate() + i);
+    if (validDayIndices.has(checkDate.getDay())) {
+      checkDate.setHours(hour);
+      checkDate.setMinutes(minute);
+      checkDate.setSeconds(0);
+      checkDate.setMilliseconds(0);
+      return new Date(checkDate.getTime());
+    }
+  }
+
+  return null;
+}
+
 function calculateNextTrigger(configuration: ScheduleConfiguration, referenceNextTrigger?: string): Date | null {
   // Always use backend-calculated nextTrigger first if available
   if (referenceNextTrigger) {
@@ -188,55 +241,7 @@ function calculateNextTrigger(configuration: ScheduleConfiguration, referenceNex
     }
 
     case "weeks": {
-      if (
-        configuration.weeksInterval === undefined ||
-        configuration.weeksInterval < 1 ||
-        configuration.weeksInterval > 52
-      )
-        return null;
-      if (!configuration.weekDays || configuration.weekDays.length === 0) return null;
-
-      const interval = configuration.weeksInterval;
-      const weekDays = configuration.weekDays;
-      const hour = configuration.hour || 0;
-      const minute = configuration.minute || 0;
-
-      if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
-
-      const dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-      const validDayIndices = new Set();
-
-      for (const dayStr of weekDays) {
-        const dayIndex = dayNames.indexOf(dayStr.toLowerCase());
-        if (dayIndex !== -1) {
-          validDayIndices.add(dayIndex);
-        }
-      }
-
-      if (validDayIndices.size === 0) return null;
-
-      // Match Go backend: add interval weeks in timezone, then find first valid weekday
-      const nextIntervalStart = new Date(nowInTZ);
-      nextIntervalStart.setDate(nextIntervalStart.getDate() + interval * 7);
-
-      // Go to start of week (Sunday = 0)
-      const daysToSubtract = nextIntervalStart.getDay();
-      nextIntervalStart.setDate(nextIntervalStart.getDate() - daysToSubtract);
-
-      // Find first valid weekday in that week
-      for (let i = 0; i < 7; i++) {
-        const checkDate = new Date(nextIntervalStart);
-        checkDate.setDate(checkDate.getDate() + i);
-        if (validDayIndices.has(checkDate.getDay())) {
-          checkDate.setHours(hour);
-          checkDate.setMinutes(minute);
-          checkDate.setSeconds(0);
-          checkDate.setMilliseconds(0);
-          return new Date(checkDate.getTime());
-        }
-      }
-
-      return null;
+      return calculateNextWeeklyTrigger(configuration, nowInTZ);
     }
 
     case "months": {
