@@ -37,6 +37,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/licensing"
@@ -2133,7 +2134,7 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	webhook, err := models.FindWebhook(webhookID)
-	if err != nil {
+	if err != nil || linear.IsAppLevelWebhook(webhook.Metadata.Data()) {
 		http.Error(w, "webhook not found", http.StatusNotFound)
 		return
 	}
@@ -2206,8 +2207,6 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	requestCtx := withLinearWebhookTrack(r.Context(), track)
-
 	newEvents := []models.CanvasEvent{}
 	onNewEvents := func(events []models.CanvasEvent) {
 		newEvents = append(newEvents, events...)
@@ -2221,9 +2220,9 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	var firstResponse *core.WebhookResponseBody
 
 	for _, node := range nodes {
-		code, response, organizationID, err := s.executeWebhookNode(requestCtx, body, r.Header, r.URL.Query(), node, onNewEvents, recordExecution)
+		code, response, organizationID, err := s.executeWebhookNode(r, body, node, track, onNewEvents, recordExecution)
 		if err != nil {
-			track.complete(requestCtx, code, len(nodes))
+			track.complete(r.Context(), code, len(nodes))
 			s.replyWebhookError(w, r, webhook, node, code, err, organizationID)
 			return
 		}
@@ -2254,7 +2253,7 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 
-	track.complete(requestCtx, http.StatusOK, len(nodes))
+	track.complete(r.Context(), http.StatusOK, len(nodes))
 	if firstResponse != nil {
 		if firstResponse.ContentType != "" {
 			w.Header().Set("Content-Type", firstResponse.ContentType)
@@ -2266,12 +2265,12 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) executeWebhookNode(ctx context.Context, body []byte, headers http.Header, query url.Values, node models.CanvasNode, onNewEvents func([]models.CanvasEvent), recordExecution func(workflowID, executionID uuid.UUID)) (int, *core.WebhookResponseBody, string, error) {
+func (s *Server) executeWebhookNode(r *http.Request, body []byte, node models.CanvasNode, track *linearWebhookTrack, onNewEvents func([]models.CanvasEvent), recordExecution func(workflowID, executionID uuid.UUID)) (int, *core.WebhookResponseBody, string, error) {
 	if node.Type == models.NodeTypeTrigger {
-		return s.executeTriggerNode(ctx, body, headers, query, node, onNewEvents)
+		return s.executeTriggerNode(database.DB(r.Context()), r, body, node, track, onNewEvents)
 	}
 
-	return s.executeActionNode(ctx, body, headers, query, node, onNewEvents, recordExecution)
+	return s.executeActionNode(r.Context(), body, r.Header, r.URL.Query(), node, onNewEvents, recordExecution)
 }
 
 // lazyWebhookFactory reads the canvas only when a trigger calls it.
@@ -2422,9 +2421,9 @@ func (l *lazyWebhookFactory) ListRepositories() ([]string, error) {
 	return inner.ListRepositories()
 }
 
-func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers http.Header, query url.Values, node models.CanvasNode, onNewEvents func([]models.CanvasEvent)) (int, *core.WebhookResponseBody, string, error) {
-	tx := database.DB(ctx)
-	if delivery := headers.Get("X-GitHub-Delivery"); delivery != "" {
+func (s *Server) executeTriggerNode(tx *gorm.DB, r *http.Request, body []byte, node models.CanvasNode, track *linearWebhookTrack, onNewEvents func([]models.CanvasEvent)) (int, *core.WebhookResponseBody, string, error) {
+	ctx := r.Context()
+	if delivery := r.Header.Get("X-GitHub-Delivery"); delivery != "" {
 		tx = tx.WithContext(logging.WithRequestLogFields(ctx, log.Fields{"gh-id": delivery}))
 	}
 	skip, err := contexts.SkipPausedIntakeFeed(tx, node.WorkflowID)
@@ -2464,14 +2463,14 @@ func (s *Server) executeTriggerNode(ctx context.Context, body []byte, headers ht
 	factory := newLazyWebhookFactory(tx, &node, onNewEvents)
 	factory.accessCheck = accessCheck
 	events := core.EventContext(contexts.NewEventContext(tx, &node, nil, onNewEvents).WithPullRequestAccessCheck(accessCheck))
-	if track := linearWebhookTrackFrom(ctx); track != nil {
+	if track != nil {
 		events = &linearReceiptEvents{inner: events, track: track}
 	}
 
 	code, response, err := trigger.HandleWebhook(core.WebhookRequestContext{
 		Body:          body,
-		Headers:       headers,
-		Query:         query,
+		Headers:       r.Header,
+		Query:         r.URL.Query(),
 		WorkflowID:    node.WorkflowID.String(),
 		NodeID:        node.NodeID,
 		Configuration: node.Configuration.Data(),

@@ -5,20 +5,25 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"github.com/superplanehq/superplane/test/support/impl"
 	"gorm.io/datatypes"
 )
 
@@ -37,24 +42,30 @@ func Test__HandleLinearAppWebhook__DeliversIssueToTheTeamTrigger(t *testing.T) {
 	integration := readyLinearIntegration(t, r, "org-1", "acme")
 	webhookID := readyLinearAppWebhook(t, r, integration, "team-1")
 
-	body := []byte(`{
-		"action": "create",
-		"type": "Issue",
-		"organizationId": "org-1",
-		"url": "https://linear.app/acme/issue/ENG-1",
-		"data": {
-			"id": "issue-1",
-			"identifier": "ENG-1",
-			"title": "Deploy failed",
-			"teamId": "team-1",
-			"team": {"id": "team-1", "key": "ENG"}
-		}
-	}`)
+	now := time.Now()
+	for _, tc := range []struct {
+		name      string
+		timestamp any
+	}{
+		{name: "stale", timestamp: now.Add(-9 * time.Hour).UnixMilli()},
+		{name: "missing"},
+		{name: "malformed", timestamp: "not a timestamp"},
+		{name: "future", timestamp: now.Add(2 * time.Minute).UnixMilli()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := linearIssueWebhookBody(t, tc.timestamp)
+			response := postLinearAppWebhook(server, body, linearSignature(body, appSecret))
+			assert.Equal(t, http.StatusForbidden, response.Code)
+		})
+	}
+	var events []models.CanvasEvent
+	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-1").Find(&events).Error)
+	require.Empty(t, events)
 
+	body := linearIssueWebhookBody(t, now.Add(-7*time.Hour-time.Minute).UnixMilli())
 	response := postLinearAppWebhook(server, body, linearSignature(body, appSecret))
 	require.Equal(t, http.StatusOK, response.Code)
 
-	var events []models.CanvasEvent
 	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-1").Find(&events).Error)
 	require.Len(t, events, 1)
 	assert.Equal(t, "default", events[0].Channel)
@@ -71,6 +82,7 @@ func Test__HandleLinearAppWebhook__DeliversIssueToTheTeamTrigger(t *testing.T) {
 		"url": "https://linear.app/acme/issue/OPS-1",
 		"data": {"id": "issue-2", "teamId": "team-2", "team": {"id": "team-2", "key": "OPS"}}
 	}`)
+	otherTeam = withLinearTimestamp(t, otherTeam, now.UnixMilli())
 	ignored := postLinearAppWebhook(server, otherTeam, linearSignature(otherTeam, appSecret))
 	require.Equal(t, http.StatusOK, ignored.Code)
 	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-1").Find(&events).Error)
@@ -78,6 +90,91 @@ func Test__HandleLinearAppWebhook__DeliversIssueToTheTeamTrigger(t *testing.T) {
 
 	rejected := postLinearAppWebhook(server, body, linearSignature(body, "wrong-secret"))
 	require.Equal(t, http.StatusForbidden, rejected.Code)
+}
+
+func Test__HandleLinearAppWebhook__ConcurrentCopies(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+
+	const appSecret = "linear-app-webhook-secret"
+	t.Setenv(config.EnvLinearOAuthClientID, "hosted-client")
+	t.Setenv(config.EnvLinearOAuthClientSecret, "hosted-secret")
+	t.Setenv(config.EnvLinearOAuthWebhookSecret, appSecret)
+
+	server := linearAppWebhookServer(t, r)
+	integration := readyLinearIntegration(t, r, "org-1", "acme")
+	body := linearIssueWebhookBody(t, time.Now().UnixMilli())
+	signature := linearSignature(body, appSecret)
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	releaseFirst := sync.OnceFunc(func() { close(release) })
+	defer releaseFirst()
+	const blockingTrigger = "linear-blocking-trigger"
+	r.Registry.Triggers[blockingTrigger] = impl.NewDummyTrigger(impl.DummyTriggerOptions{
+		Name: blockingTrigger,
+		HandleWebhookFunc: func(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
+			code, response, err := (&linear.OnIssue{}).HandleWebhook(ctx)
+			entered <- struct{}{}
+			<-release
+			return code, response, err
+		},
+	})
+	webhookID := readyLinearSubscription(t, r, integration, linearSubscription{
+		nodeID:        "trigger-1",
+		teamID:        "team-1",
+		resourceType:  linear.IssueResourceType,
+		triggerName:   blockingTrigger,
+		configuration: map[string]any{"team": "team-1", "actions": []string{"create"}},
+	})
+	responses := make(chan int, 2)
+	post := func() { responses <- postLinearAppWebhook(server, body, signature).Code }
+	go post()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first delivery did not reach the trigger")
+	}
+	go post()
+	// Keep the first request open until the second reaches admission or the trigger.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var waiting bool
+		assert.NoError(c, database.Conn().Raw(`SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND wait_event = 'advisory'
+		)`).Scan(&waiting).Error)
+		assert.True(c, waiting || len(entered) > 0)
+	}, 5*time.Second, 10*time.Millisecond)
+	releaseFirst()
+	for range 2 {
+		select {
+		case code := <-responses:
+			assert.Equal(t, http.StatusOK, code)
+		case <-time.After(5 * time.Second):
+			t.Fatal("delivery did not finish")
+		}
+	}
+
+	receipt := requireLinearReceipt(t, webhookID)
+	assert.Equal(t, models.LinearWebhookOutcomeAccepted, receipt.Outcome)
+	var events []models.CanvasEvent
+	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-1").Find(&events).Error)
+	require.Len(t, events, 1)
+	payload := events[0].Data.Data().(map[string]any)["data"].(map[string]any)
+	assert.Equal(t, receipt.ID.String(), payload[linear.ReceiptField])
+
+	direct := execRequest(server, requestParams{
+		method: "POST",
+		path:   "/webhooks/" + webhookID.String(),
+		body:   body,
+		headers: map[string]string{
+			linear.EventHeader:     linear.IssueResourceType,
+			linear.SignatureHeader: signature,
+		},
+	})
+	assert.Equal(t, http.StatusNotFound, direct.Code)
+	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-1").Find(&events).Error)
+	assert.Len(t, events, 1)
 }
 
 func Test__HandleLinearAppWebhook__RoutesAttachmentByParentIssue(t *testing.T) {
@@ -140,6 +237,7 @@ func Test__HandleLinearAppWebhook__IgnoresAnAttachmentWithNoAttachmentTrigger(t 
 		"url": "https://linear.app/acme/issue/ENG-1",
 		"data": {"id": "attachment-1", "issueId": "issue-1"}
 	}`)
+	body = withLinearTimestamp(t, body, time.Now().UnixMilli())
 
 	response := postLinearAppEvent(server, linear.AttachmentResourceType, body, linearSignature(body, appSecret))
 	require.Equal(t, http.StatusOK, response.Code)
@@ -163,47 +261,53 @@ func Test__HandleLinearAppWebhook__DoesNotRepeatASuccessfulSubscription(t *testi
 
 	integration := readyLinearIntegration(t, r, "org-1", "acme")
 	goodWebhook := readyLinearAppWebhook(t, r, integration, "team-1")
-	readyLinearSubscription(t, r, integration, linearSubscription{
+	const retryTrigger = "linear-retry-trigger"
+	retryWebhook := readyLinearSubscription(t, r, integration, linearSubscription{
 		nodeID:       "trigger-bad",
 		teamID:       "team-1",
 		resourceType: linear.IssueResourceType,
-		triggerName:  "linear.missing",
+		triggerName:  retryTrigger,
 		configuration: map[string]any{
 			"team":    "team-1",
 			"actions": []string{"create"},
 		},
 	})
 
-	body := []byte(`{
-		"action": "create",
-		"type": "Issue",
-		"organizationId": "org-1",
-		"url": "https://linear.app/acme/issue/ENG-1",
-		"data": {
-			"id": "issue-1",
-			"identifier": "ENG-1",
-			"title": "Deploy failed",
-			"teamId": "team-1",
-			"team": {"id": "team-1", "key": "ENG"}
-		}
-	}`)
+	failedAfterEmit := false
+	r.Registry.Triggers[retryTrigger] = impl.NewDummyTrigger(impl.DummyTriggerOptions{
+		Name: retryTrigger,
+		HandleWebhookFunc: func(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
+			code, response, err := (&linear.OnIssue{}).HandleWebhook(ctx)
+			if err != nil {
+				return code, response, err
+			}
+			failedAfterEmit = true
+			return http.StatusInternalServerError, nil, errors.New("admission failed after event emission")
+		},
+	})
+	body := linearIssueWebhookBody(t, time.Now().UnixMilli())
 
 	first := postLinearAppWebhook(server, body, linearSignature(body, appSecret))
 	require.Equal(t, http.StatusInternalServerError, first.Code)
+	require.True(t, failedAfterEmit)
 
 	var events []models.CanvasEvent
-	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-1").Find(&events).Error)
+	require.NoError(t, database.Conn().Where("node_id IN ?", []string{"trigger-1", "trigger-bad"}).Find(&events).Error)
 	require.Len(t, events, 1)
+	assert.Equal(t, "trigger-1", events[0].NodeID)
+	assert.Equal(t, models.LinearWebhookOutcomeFailed, requireLinearReceipt(t, retryWebhook).Outcome)
 
+	r.Registry.Triggers[retryTrigger] = &linear.OnIssue{}
 	retry := postLinearAppWebhook(server, body, linearSignature(body, appSecret))
-	require.Equal(t, http.StatusInternalServerError, retry.Code)
-	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-1").Find(&events).Error)
-	assert.Len(t, events, 1)
+	require.Equal(t, http.StatusOK, retry.Code)
+	require.NoError(t, database.Conn().Where("node_id IN ?", []string{"trigger-1", "trigger-bad"}).Find(&events).Error)
+	require.Len(t, events, 2)
+	assert.ElementsMatch(t, []string{"trigger-1", "trigger-bad"}, []string{events[0].NodeID, events[1].NodeID})
 
-	var receipts []models.LinearWebhookReceipt
-	require.NoError(t, database.Conn().Where("webhook_id = ?", goodWebhook).Find(&receipts).Error)
-	require.Len(t, receipts, 1)
-	assert.Equal(t, models.LinearWebhookOutcomeAccepted, receipts[0].Outcome)
+	assert.Equal(t, models.LinearWebhookOutcomeAccepted, requireLinearReceipt(t, goodWebhook).Outcome)
+	receipts := linearReceipts(t, retryWebhook)
+	require.Len(t, receipts, 2)
+	assert.ElementsMatch(t, []string{models.LinearWebhookOutcomeFailed, models.LinearWebhookOutcomeAccepted}, []string{receipts[0].Outcome, receipts[1].Outcome})
 }
 
 func readyLinearIntegration(t *testing.T, r *support.ResourceRegistry, organizationID, urlKey string) *models.Integration {
@@ -315,7 +419,30 @@ func linearAttachmentWebhookBody(t *testing.T) []byte {
 	}
 	require.NoError(t, json.Unmarshal(raw, &envelope))
 	require.NotEmpty(t, envelope.Data)
-	return envelope.Data
+	return withLinearTimestamp(t, envelope.Data, time.Now().UnixMilli())
+}
+
+func linearIssueWebhookBody(t *testing.T, timestamp any) []byte {
+	t.Helper()
+	return withLinearTimestamp(t, []byte(`{
+		"action": "create",
+		"type": "Issue",
+		"organizationId": "org-1",
+		"url": "https://linear.app/acme/issue/ENG-1",
+		"data": {"id": "issue-1", "identifier": "ENG-1", "teamId": "team-1", "team": {"id": "team-1", "key": "ENG"}}
+	}`), timestamp)
+}
+
+func withLinearTimestamp(t *testing.T, raw []byte, timestamp any) []byte {
+	t.Helper()
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(raw, &body))
+	if timestamp != nil {
+		body["webhookTimestamp"] = timestamp
+	}
+	encoded, err := json.Marshal(body)
+	require.NoError(t, err)
+	return encoded
 }
 
 func postLinearAppWebhook(server *Server, body []byte, signature string) *httptest.ResponseRecorder {
