@@ -12,8 +12,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 )
 
-type linearWebhookTrackKey struct{}
-
 type linearWebhookTrack struct {
 	id          uuid.UUID
 	emitted     int
@@ -30,8 +28,19 @@ func (s *Server) openLinearWebhookReceipt(ctx context.Context, webhook *models.W
 		return nil
 	}
 
+	receipt := newLinearWebhookReceipt(integration, webhook, headers, body, linear.DeliveryKey(body))
+	receiptID, err := models.CreateLinearWebhookReceipt(database.DB(ctx), receipt)
+	if err != nil {
+		logging.ForIntegration(*integration).WithError(err).Error("failed to store Linear webhook receipt")
+		return nil
+	}
+
+	return &linearWebhookTrack{id: receiptID, integration: integration}
+}
+
+func newLinearWebhookReceipt(integration *models.Integration, webhook *models.Webhook, headers http.Header, body []byte, deliveryKey string) models.LinearWebhookReceipt {
 	summary := linear.SummarizeWebhook(headers, body)
-	receiptID, err := models.CreateLinearWebhookReceipt(database.DB(ctx), models.LinearWebhookReceipt{
+	return models.LinearWebhookReceipt{
 		IntegrationID:   integration.ID,
 		OrganizationID:  integration.OrganizationID,
 		WebhookID:       webhook.ID,
@@ -42,29 +51,8 @@ func (s *Server) openLinearWebhookReceipt(ctx context.Context, webhook *models.W
 		TeamKey:         summary.TeamKey,
 		WorkspaceKey:    summary.WorkspaceKey,
 		Outcome:         models.LinearWebhookOutcomePending,
-		DeliveryKey:     linear.DeliveryKey(body),
-	})
-	if err != nil {
-		logging.ForIntegration(*integration).WithError(err).Error("failed to store Linear webhook receipt")
-		return nil
+		DeliveryKey:     deliveryKey,
 	}
-
-	return &linearWebhookTrack{id: receiptID, integration: integration}
-}
-
-func withLinearWebhookTrack(ctx context.Context, track *linearWebhookTrack) context.Context {
-	if track == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, linearWebhookTrackKey{}, track)
-}
-
-func linearWebhookTrackFrom(ctx context.Context) *linearWebhookTrack {
-	if ctx == nil {
-		return nil
-	}
-	track, _ := ctx.Value(linearWebhookTrackKey{}).(*linearWebhookTrack)
-	return track
 }
 
 func (track *linearWebhookTrack) complete(ctx context.Context, status, subscriptions int) {
