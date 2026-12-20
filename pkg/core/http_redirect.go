@@ -13,3 +13,14 @@ func WithCredentialRedirectPolicy(ctx context.Context) context.Context {
 func UsesCredentialRedirectPolicy(ctx context.Context) bool {
 	return ctx.Value(credentialRedirectKey{}) == true
 }
+
+type sameOriginRedirectKey struct{}
+
+// WithSameOriginRedirects stops redirects that leave the initial request origin.
+func WithSameOriginRedirects(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sameOriginRedirectKey{}, true)
+}
+
+func RequiresSameOriginRedirects(ctx context.Context) bool {
+	return ctx.Value(sameOriginRedirectKey{}) == true
+}
