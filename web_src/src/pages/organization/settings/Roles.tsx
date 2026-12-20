@@ -127,77 +127,19 @@ export function Roles({ organizationId }: RolesProps) {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  filteredAndSortedRoles.map((role, index) => {
-                    const isDefault = isDefaultRole(role.metadata?.name);
-                    return (
-                      <TableRow key={role.metadata?.name || index} className="last:[&>td]:border-b-0">
-                        <TableCell className="font-semibold">{role.spec?.displayName || role.metadata?.name}</TableCell>
-                        <TableCell>{(role.spec?.permissions || []).length || 0}</TableCell>
-                        <TableCell>
-                          <div className="flex justify-end">
-                            {isDefault ? (
-                              <div className="flex items-center gap-2">
-                                <span className="rounded bg-gray-200 px-2 py-1 text-xs text-gray-700 dark:bg-gray-700 dark:text-gray-200">
-                                  Default Role
-                                </span>
-                                <TooltipProvider delayDuration={200}>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <Link
-                                        to={roleHref(role)}
-                                        className={settingsRowActionClassName}
-                                        aria-label="View role"
-                                      >
-                                        <Icon name="eye" size="sm" />
-                                      </Link>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">View Permissions</TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
-                              </div>
-                            ) : (
-                              <TooltipProvider delayDuration={200}>
-                                <div className="flex items-center gap-1">
-                                  <PermissionTooltip
-                                    allowed={canUpdateRoles || permissionsLoading}
-                                    message="You don't have permission to update roles."
-                                  >
-                                    <Tooltip>
-                                      <TooltipTrigger asChild>
-                                        <EditRoleButton canUpdate={canUpdateRoles} href={roleHref(role)} />
-                                      </TooltipTrigger>
-                                      <TooltipContent side="top">Edit Role</TooltipContent>
-                                    </Tooltip>
-                                  </PermissionTooltip>
-                                  <PermissionTooltip
-                                    allowed={canDeleteRoles || permissionsLoading}
-                                    message="You don't have permission to delete roles."
-                                  >
-                                    <Tooltip>
-                                      <TooltipTrigger asChild>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteRole(role)}
-                                          className={settingsRowActionClassName}
-                                          aria-label="Delete role"
-                                          disabled={deleteRoleMutation.isPending || !canDeleteRoles}
-                                        >
-                                          <Icon name="trash-2" size="sm" />
-                                        </button>
-                                      </TooltipTrigger>
-                                      <TooltipContent side="top">
-                                        {deleteRoleMutation.isPending ? "Deleting..." : "Delete Role"}
-                                      </TooltipContent>
-                                    </Tooltip>
-                                  </PermissionTooltip>
-                                </div>
-                              </TooltipProvider>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })
+                  filteredAndSortedRoles.map((role, index) => (
+                    <RoleTableRow
+                      key={role.metadata?.name || index}
+                      role={role}
+                      isDefault={isDefaultRole(role.metadata?.name)}
+                      href={roleHref(role)}
+                      canUpdate={canUpdateRoles}
+                      canDelete={canDeleteRoles}
+                      permissionsLoading={permissionsLoading}
+                      isDeletePending={deleteRoleMutation.isPending}
+                      onDelete={handleDeleteRole}
+                    />
+                  ))
                 )}
               </TableBody>
             </Table>
@@ -205,6 +147,89 @@ export function Roles({ organizationId }: RolesProps) {
         </div>
       </div>
     </div>
+  );
+}
+
+function RoleTableRow({
+  role,
+  isDefault,
+  href,
+  canUpdate,
+  canDelete,
+  permissionsLoading,
+  isDeletePending,
+  onDelete,
+}: {
+  role: RolesRole;
+  isDefault: boolean;
+  href: string;
+  canUpdate: boolean;
+  canDelete: boolean;
+  permissionsLoading: boolean;
+  isDeletePending: boolean;
+  onDelete: (role: RolesRole) => Promise<void>;
+}) {
+  return (
+    <TableRow className="last:[&>td]:border-b-0">
+      <TableCell className="font-semibold">{role.spec?.displayName || role.metadata?.name}</TableCell>
+      <TableCell>{(role.spec?.permissions || []).length || 0}</TableCell>
+      <TableCell>
+        <div className="flex justify-end">
+          {isDefault ? (
+            <div className="flex items-center gap-2">
+              <span className="rounded bg-gray-200 px-2 py-1 text-xs text-gray-700 dark:bg-gray-700 dark:text-gray-200">
+                Default Role
+              </span>
+              <TooltipProvider delayDuration={200}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Link to={href} className={settingsRowActionClassName} aria-label="View role">
+                      <Icon name="eye" size="sm" />
+                    </Link>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">View Permissions</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            </div>
+          ) : (
+            <TooltipProvider delayDuration={200}>
+              <div className="flex items-center gap-1">
+                <PermissionTooltip
+                  allowed={canUpdate || permissionsLoading}
+                  message="You don't have permission to update roles."
+                >
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <EditRoleButton canUpdate={canUpdate} href={href} />
+                    </TooltipTrigger>
+                    <TooltipContent side="top">Edit Role</TooltipContent>
+                  </Tooltip>
+                </PermissionTooltip>
+                <PermissionTooltip
+                  allowed={canDelete || permissionsLoading}
+                  message="You don't have permission to delete roles."
+                >
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={() => onDelete(role)}
+                        className={settingsRowActionClassName}
+                        aria-label="Delete role"
+                        disabled={isDeletePending || !canDelete}
+                      >
+                        <Icon name="trash-2" size="sm" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{isDeletePending ? "Deleting..." : "Delete Role"}</TooltipContent>
+                  </Tooltip>
+                </PermissionTooltip>
+              </div>
+            </TooltipProvider>
+          )}
+        </div>
+      </TableCell>
+    </TableRow>
   );
 }
 
