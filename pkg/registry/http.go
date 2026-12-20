@@ -155,6 +155,9 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 		return fmt.Errorf("stopped after 10 redirects")
 	}
 	first := via[0]
+	if core.RequiresSameOriginRedirects(first.Context()) && !sameHTTPOrigin(first.URL, req.URL) {
+		return http.ErrUseLastResponse
+	}
 	if core.UsesCredentialRedirectPolicy(first.Context()) {
 		if first.Method != http.MethodGet && first.Method != http.MethodHead {
 			return http.ErrUseLastResponse
@@ -180,6 +183,48 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 	}
 
 	return nil
+}
+
+func sameHTTPOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme &&
+		sameOriginHostname(a.Hostname(), b.Hostname()) &&
+		effectiveHTTPPort(a) == effectiveHTTPPort(b)
+}
+
+func sameOriginHostname(a, b string) bool {
+	// An IPv6 zone can name a case-sensitive network interface.
+	hostA, zoneA, hasZoneA := strings.Cut(a, "%")
+	hostB, zoneB, hasZoneB := strings.Cut(b, "%")
+	if zoneA != zoneB || hasZoneA != hasZoneB || len(hostA) != len(hostB) {
+		return false
+	}
+	for i := range len(hostA) {
+		if lowerASCII(hostA[i]) != lowerASCII(hostB[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func effectiveHTTPPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return strings.TrimLeft(port, "0")
+	}
+	switch u.Scheme {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
 }
 
 func (c *HTTPContext) dialer(tx *gorm.DB) *net.Dialer {

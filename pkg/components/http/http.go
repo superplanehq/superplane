@@ -941,6 +941,9 @@ func (e *HTTP) executeRequest(logger *log.Entry, secrets core.SecretsContext, ht
 	if err := applyAuthorizationHeader(secrets, spec, req); err != nil {
 		return nil, err
 	}
+	if spec.Authorization != nil {
+		req = req.WithContext(core.WithSameOriginRedirects(reqCtx))
+	}
 
 	logger.Infof("[%s] %s", spec.Method, spec.URL)
 	resp, err := httpCtx.Do(req)
