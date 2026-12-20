@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -726,6 +727,34 @@ func TestCLIWorkspaceSetupRechecksMembershipAndSSOAfterRedirect(t *testing.T) {
 	request, err := models.FindCLIWorkspaceOnboarding(db, grant.RequestID, account.ID)
 	require.NoError(t, err)
 	require.Equal(t, "pending", request.Status)
+}
+
+func TestCLIWorkspaceSetupPreservesGitHubGrantMode(t *testing.T) {
+	setGitHubAppEnvironment(t)
+	r := support.Setup(t)
+	server, account, cookie := setupTestServer(r, t)
+	linked := models.NewAccountLinkedAccount(account.ID, models.ProviderGitHub, "606", "member", "", "")
+	require.NoError(t, models.SaveAccountLinkedAccount(database.DB(t.Context()), linked))
+	token := redeemCLIDeviceForTest(t, server, approveCLIDeviceForTest(t, server, account.ID, cookie))
+	id := startWorkspaceSetupForTest(t, server, token, r.Organization.ID.String())
+
+	install := cliAuthRequest(server, http.MethodPost, cliauth.OnboardingAPIPath+id.String(), cookie, "", []byte(`{"install":true,"grant_access":true}`))
+	require.Equal(t, http.StatusOK, install.Code, install.Body.String())
+	var setup browserSetup
+	require.NoError(t, json.Unmarshal(install.Body.Bytes(), &setup))
+	installURL, err := url.Parse(setup.InstallURL)
+	require.NoError(t, err)
+	state := installURL.Query().Get("state")
+	require.NotEmpty(t, state)
+
+	for _, action := range []string{"install", "request"} {
+		t.Run(action, func(t *testing.T) {
+			callback := httptest.NewRecorder()
+			server.HandleGitHubAppSetup(callback, githubAppSetupRequest(action, state, ""))
+			require.Equal(t, http.StatusFound, callback.Code, callback.Body.String())
+			require.Equal(t, cliauth.OnboardingPage+id.String()+"?grant=1", callback.Header().Get("Location"))
+		})
+	}
 }
 
 func TestCLIWorkspaceSetupRejectsStaleBrowserAccount(t *testing.T) {

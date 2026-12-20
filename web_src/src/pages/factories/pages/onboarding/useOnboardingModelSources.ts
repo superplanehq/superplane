@@ -24,10 +24,16 @@ export function modelSourceId(plan: OnboardingAgentPlan) {
 export function onboardingModelOptions(sources: FactoriesWorkspaceModelSources) {
   const ready = new Set(sources.ready?.map((source) => source.id));
   const offered = new Set([...ready, ...(sources.connectable ?? []).map((source) => source.id)]);
+  const unavailable = new Set(sources.unavailable?.map((source) => source.id));
   return {
     hosted: ready.has("hosted"),
-    providers: AGENT_PROVIDER_IDS.filter((id) => offered.has(providerSources[id])),
+    providers: AGENT_PROVIDER_IDS.filter(
+      (id) => offered.has(providerSources[id]) || unavailable.has(providerSources[id]),
+    ),
     readyProviders: AGENT_PROVIDER_IDS.filter((id) => ready.has(providerSources[id])),
+    unavailableProviders: AGENT_PROVIDER_IDS.filter(
+      (id) => unavailable.has(providerSources[id]) && !ready.has(providerSources[id]),
+    ),
     codex: offered.has("subscription") ? { ready: ready.has("subscription") } : undefined,
     claude: offered.has("claude-subscription") ? { ready: ready.has("claude-subscription") } : undefined,
   };
@@ -54,6 +60,7 @@ export function useOnboardingModelSources(organizationId: string) {
     options: onboardingModelOptions(query.data ?? {}),
     verify,
     refresh: query.refetch,
+    checking: query.isFetching,
     access: {
       showConnectAgent: query.data?.showConnectAgent === true,
       ready: query.isSuccess,

@@ -51,7 +51,10 @@ export function useOnboardingConnectionDialogs(args: {
   const [subscriptionDialog, setSubscriptionDialog] = useState<"codex" | "claude" | null>(null);
   const [customProviderDialogOpen, setCustomProviderDialogOpen] = useState(false);
   const newConnection = options.providers.find(
-    (id) => integrations.connected.has(id) && !options.readyProviders.includes(id),
+    (id) =>
+      integrations.connected.has(id) &&
+      !options.readyProviders.includes(id) &&
+      !options.unavailableProviders.includes(id),
   );
   useEffect(() => {
     if (newConnection) onConnected();

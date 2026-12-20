@@ -89,7 +89,8 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 	if len(view.Ready) == 1 {
 		view.DefaultSource = view.Ready[0].Id
 	}
-	view.ShowConnectAgent = view.DefaultSource != modelSourceHosted || len(view.Ready) > 1 || len(view.Connectable) > 0
+	view.ShowConnectAgent = view.DefaultSource != modelSourceHosted || len(view.Ready) > 1 ||
+		len(view.Connectable) > 0 || len(view.Unavailable) > 0
 	return sources, nil
 }
 

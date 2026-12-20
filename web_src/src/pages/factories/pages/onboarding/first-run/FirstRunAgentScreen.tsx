@@ -1,7 +1,7 @@
 import { LoadingButton } from "@/components/ui/loading-button";
 
 import { ConnectOptionRow, IntegrationChoiceIcon } from "../onboardingSteps";
-import { AgentStep, type OnboardingAgentModelPicker } from "../AgentStep";
+import { AgentStep, type AgentProviderRecovery, type OnboardingAgentModelPicker } from "../AgentStep";
 import type { IntegrationId } from "../onboardingFixtures";
 import {
   agentFinishReady,
@@ -67,6 +67,7 @@ function AgentConnectionChoices({
   saving,
   loading,
   providers,
+  providerRecovery,
   modelSource,
   subscription,
   showProviders,
@@ -79,6 +80,7 @@ function AgentConnectionChoices({
   saving: boolean;
   loading: boolean;
   providers: readonly AgentProviderId[];
+  providerRecovery?: AgentProviderRecovery;
   modelSource: AgentModelSource;
   subscription: OnboardingSubscriptionChoice;
   showProviders: boolean;
@@ -121,6 +123,7 @@ function AgentConnectionChoices({
               setup={setup}
               showHostedCredit={false}
               providers={providers}
+              providerRecovery={providerRecovery}
               modelPicker={subscriptionSelected ? undefined : modelPicker}
               selectedProvider={subscriptionSelected ? undefined : selectedProvider}
               onSelectProvider={() => modelSource.onSelect("own-key")}
@@ -151,6 +154,7 @@ function AgentConnectionChoices({
               setup={setup}
               showHostedCredit={modelSource.choice !== "own-key"}
               providers={providers}
+              providerRecovery={providerRecovery}
               modelPicker={modelPicker}
               selectedProvider={selectedProvider}
               onRequestConnect={onRequestConnect}
@@ -171,6 +175,7 @@ export function FirstRunAgentScreen({
   loading,
   hostedAgentReady,
   providers,
+  providerRecovery,
   modelSource,
   subscription,
   modelPicker,
@@ -188,6 +193,7 @@ export function FirstRunAgentScreen({
   loading: boolean;
   hostedAgentReady: boolean;
   providers: readonly AgentProviderId[];
+  providerRecovery?: AgentProviderRecovery;
   modelSource: AgentModelSource;
   subscription: OnboardingSubscriptionChoice;
   modelPicker?: OnboardingAgentModelPicker;
@@ -236,6 +242,7 @@ export function FirstRunAgentScreen({
           saving={saving}
           loading={loading}
           providers={providers}
+          providerRecovery={providerRecovery}
           modelSource={modelSource}
           subscription={subscription}
           showProviders={showProviders}

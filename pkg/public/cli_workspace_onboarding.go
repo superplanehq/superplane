@@ -38,6 +38,7 @@ type browserSetup struct {
 type setupDecision struct {
 	ContinueInTerminal bool   `json:"continue_in_terminal"`
 	Install            bool   `json:"install"`
+	GrantAccess        bool   `json:"grant_access"`
 	Repository         string `json:"repository"`
 	RepositoryHost     string `json:"repository_host"`
 	Cancel             bool   `json:"cancel"`
@@ -436,7 +437,7 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, session ent
 	view.BillingRequired = check.Repository != "" && check.BillingRequired
 	view.ModelSources = check.ModelSources
 	if input.Install && host == workspaceconfig.GitHubRepositoryHost && check.Repository == "" {
-		install, err := me.StartGitHubInstallation(ctx, req.ID)
+		install, err := me.StartGitHubInstallation(ctx, req.ID, input.GrantAccess)
 		if err != nil {
 			return cliError(http.StatusConflict, "installation_unavailable")
 		}

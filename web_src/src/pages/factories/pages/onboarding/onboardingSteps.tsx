@@ -59,6 +59,7 @@ export function ConnectOptionRow({
   selected,
   meta,
   connectLabel,
+  connectActionLabel,
   connected,
   soon,
   disabled,
@@ -73,6 +74,7 @@ export function ConnectOptionRow({
   meta?: string;
   /** When set, show Connect / Connected on the right. */
   connectLabel?: string;
+  connectActionLabel?: string;
   connected?: boolean;
   soon?: boolean;
   disabled?: boolean;
@@ -133,7 +135,7 @@ export function ConnectOptionRow({
                   onConnect?.();
                 }}
               >
-                Connect {connectLabel}
+                {connectActionLabel ?? `Connect ${connectLabel}`}
               </Button>
             )}
           </div>

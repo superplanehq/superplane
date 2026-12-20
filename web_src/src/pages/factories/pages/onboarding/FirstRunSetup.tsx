@@ -350,6 +350,7 @@ function AgentScreenHost({
       loading={model.agentLoading}
       hostedAgentReady={model.hostedAgentReady}
       providers={model.agentProviders}
+      providerRecovery={model.agentProviderRecovery}
       subscription={model.subscription}
       modelSource={{
         offered: modelSourceOffered(model),

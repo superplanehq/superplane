@@ -175,12 +175,18 @@ func TestWorkspaceSetupFollowsModelAccessAtConfirmation(t *testing.T) {
 	web, err := ListWorkspaceModelSources(ctx, deps, org.String())
 	require.NoError(t, err)
 	require.Equal(t, choices, web)
+	for _, provider := range []string{"anthropic", "openrouter"} {
+		_, err := models.UpsertOrganizationBYOKModelAllowlist(db, org, provider, []string{})
+		require.NoError(t, err)
+	}
 	r.Registry.Integrations["openai"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
 		ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) { return nil, nil },
 	})
 	empty := check()
 	require.Equal(t, []string{"hosted"}, sourceIDs(empty.Ready))
 	require.Equal(t, []string{"openai"}, sourceIDs(empty.Unavailable))
+	require.Empty(t, empty.Connectable)
+	require.True(t, empty.ShowConnectAgent)
 	_, err = PreviewWorkspaceSetup(ctx, deps, org.String(), request)
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 

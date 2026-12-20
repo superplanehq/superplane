@@ -457,12 +457,20 @@ export function useOnboardingPageModel(args: {
     existingIntegrationNames,
   });
 
+  const unavailableProviders = sources.options.unavailableProviders;
   return {
     setup,
     hostedAgentReady: isHostedAgentReady(agent.plan),
     modelAccess: sources.access,
     hostedModelsAvailable: sources.options.hosted,
     agentProviders: sources.options.providers,
+    ...(unavailableProviders.length > 0 && {
+      agentProviderRecovery: {
+        providers: unavailableProviders,
+        checking: sources.checking,
+        retry: () => void sources.refresh(),
+      },
+    }),
     subscription: dialogs.subscription,
     agentCredentialChoice,
     setAgentCredentialChoice,

@@ -268,6 +268,13 @@ it("keeps the grant action available when the terminal asks for more repositorie
   expect(calls[1]).toEqual({ continue_in_terminal: true });
 });
 
+it("requests a GitHub installation that returns to grant mode", async () => {
+  github.identity = { login: "member", userId: "1" };
+  const { calls } = start({ repository_access_required: false }, "?grant=1");
+  await userEvent.click(await screen.findByRole("button", { name: "Grant access on GitHub" }));
+  expect(calls).toEqual([{}, { install: true, grant_access: true }]);
+});
+
 it("keeps the grant request when connecting a GitHub account", async () => {
   const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
   try {

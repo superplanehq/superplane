@@ -2,7 +2,11 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "bun:test";
 
-import { factoriesDescribeFactory, type FactoriesFactoryCodexConnection } from "@/api-client";
+import {
+  factoriesDescribeFactory,
+  type FactoriesFactoryCodexConnection,
+  type FactoriesWorkspaceModelSources,
+} from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../../__fixtures__/factoryPageResponses";
@@ -22,10 +26,12 @@ vi.mock("@/pages/home/useInstallFactory", () => ({
 }));
 
 let connectionResponse: FactoriesFactoryCodexConnection | undefined;
+let modelSourcesResponse: FactoriesWorkspaceModelSources | undefined;
 let modelSourceRequests: number;
 
 beforeEach(() => {
   connectionResponse = undefined;
+  modelSourcesResponse = undefined;
   modelSourceRequests = 0;
   installFactory.mockClear();
   client.setConfig({
@@ -33,6 +39,7 @@ beforeEach(() => {
     fetch: async (request) => {
       if (request instanceof Request && request.url.endsWith("/workspace-setups/model-sources")) {
         modelSourceRequests++;
+        if (modelSourcesResponse) return Response.json(modelSourcesResponse);
         if (connectionResponse) return Response.json({ showConnectAgent: true, ready: [{ id: "subscription" }] });
       }
       if (
@@ -165,6 +172,33 @@ it("finishes with a provider key and model without a hosted default or BYOK flag
     }),
   );
 }, 10000);
+
+it("lets a user retry an unavailable provider before finishing setup", async () => {
+  const user = userEvent.setup();
+  const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.agent, {
+    organizationWorkspaceUsage: NO_GRANT_USAGE_REPORT,
+  });
+  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: false } };
+  fixture.byokConnectedProviders = ["anthropic"];
+  modelSourcesResponse = { showConnectAgent: true, unavailable: [{ id: "anthropic" }] };
+  render(
+    <FactoriesHarness
+      mode="app"
+      billingEnabled={false}
+      pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
+      factoriesFixture={fixture}
+      orgIntegrations={CONNECTED_SETUP_INTEGRATIONS}
+      pageOverrides={{ onboarding: OnboardingPage }}
+    />,
+  );
+
+  const retry = await screen.findByRole("button", { name: "Check Anthropic connection" });
+  expect(screen.getByTestId("first-run-finish-setup")).toBeDisabled();
+
+  modelSourcesResponse = { showConnectAgent: true, ready: [{ id: "anthropic" }] };
+  await user.click(retry);
+  await waitFor(() => expect(screen.getByTestId("first-run-finish-setup")).toBeEnabled());
+});
 
 it.each(["missing", "not-ready"])(
   "restores the saved provider key when the browser connection is %s",

@@ -20,11 +20,18 @@ export type OnboardingAgentModelPicker = {
   onChange: (model: string) => void;
 };
 
+export type AgentProviderRecovery = {
+  providers: readonly AgentProviderId[];
+  checking: boolean;
+  retry: () => void;
+};
+
 export function AgentStep({
   organizationId,
   setup,
   showHostedCredit = true,
   providers,
+  providerRecovery,
   onRequestConnect,
   onSelectProvider,
   selectedProvider,
@@ -34,6 +41,7 @@ export function AgentStep({
   setup: Pick<OnboardingSetupApi, "connected">;
   showHostedCredit?: boolean;
   providers?: readonly IntegrationId[];
+  providerRecovery?: AgentProviderRecovery;
   onRequestConnect: (id: IntegrationId) => void;
   onSelectProvider?: () => void;
   selectedProvider?: AgentProviderId;
@@ -64,26 +72,31 @@ export function AgentStep({
         </div>
       ) : null}
       <div className="grid gap-2">
-        {options.map((option) => (
-          <ConnectOptionRow
-            key={option.id}
-            icon={
-              option.id === "customLlm" ? (
-                <KeyRound className="size-5" aria-hidden />
-              ) : (
-                <IntegrationChoiceIcon name={option.id} />
-              )
-            }
-            title={option.label}
-            detail={option.detail}
-            connectLabel={option.label}
-            connected={setup.connected.has(option.id)}
-            selected={selectedProvider === option.id}
-            soon={option.soon}
-            onSelect={() => onSelectProvider?.()}
-            onConnect={() => onRequestConnect(option.id)}
-          />
-        ))}
+        {options.map((option) => {
+          const recovery = providerRecovery?.providers.some((id) => id === option.id) ? providerRecovery : undefined;
+          return (
+            <ConnectOptionRow
+              key={option.id}
+              icon={
+                option.id === "customLlm" ? (
+                  <KeyRound className="size-5" aria-hidden />
+                ) : (
+                  <IntegrationChoiceIcon name={option.id} />
+                )
+              }
+              title={option.label}
+              detail={recovery ? "SuperPlane could not load models for this provider." : option.detail}
+              connectLabel={option.label}
+              connectActionLabel={recovery ? `Check ${option.label} connection` : undefined}
+              connected={setup.connected.has(option.id)}
+              disabled={recovery?.checking}
+              selected={selectedProvider === option.id}
+              soon={option.soon}
+              onSelect={() => onSelectProvider?.()}
+              onConnect={recovery?.retry ?? (() => onRequestConnect(option.id))}
+            />
+          );
+        })}
       </div>
       {modelPicker ? <AgentModelSelect picker={modelPicker} /> : null}
     </div>

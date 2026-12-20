@@ -158,10 +158,10 @@ func StartVCSProviderInstallation(ctx context.Context, provider string) (*pb.Sta
 	if provider == models.ProviderBitbucket {
 		return startBitbucketInstallation(ctx)
 	}
-	return StartGitHubInstallation(ctx, uuid.Nil)
+	return StartGitHubInstallation(ctx, uuid.Nil, false)
 }
 
-func StartGitHubInstallation(ctx context.Context, onboardingID uuid.UUID) (*pb.StartVCSProviderInstallationResponse, error) {
+func StartGitHubInstallation(ctx context.Context, onboardingID uuid.UUID, grantAccess bool) (*pb.StartVCSProviderInstallationResponse, error) {
 	const provider = models.ProviderGitHub
 	cfg, err := githubapp.ResolveProcess(ctx)
 	if err != nil {
@@ -184,7 +184,11 @@ func StartGitHubInstallation(ctx context.Context, onboardingID uuid.UUID) (*pb.S
 	if err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "invalid organization id")
 	}
-	state, err := githubcommon.SignWorkspaceInstallState(cfg.WebhookSecret, organizationUUID, onboardingID)
+	state, err := githubcommon.SignWorkspaceInstallState(cfg.WebhookSecret, githubcommon.WorkspaceInstallState{
+		OrganizationID: organizationUUID,
+		OnboardingID:   onboardingID,
+		GrantAccess:    grantAccess,
+	})
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to create GitHub App setup state")
 	}

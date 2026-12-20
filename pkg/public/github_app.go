@@ -246,11 +246,15 @@ func cliInstallReturn(ctx context.Context, state string) string {
 	if err != nil || !cfg.Enabled() {
 		return ""
 	}
-	_, id, err := common.VerifyWorkspaceInstallState(cfg.WebhookSecret, state)
-	if err != nil || id == uuid.Nil {
+	verified, err := common.VerifyWorkspaceInstallState(cfg.WebhookSecret, state)
+	if err != nil || verified.OnboardingID == uuid.Nil {
 		return ""
 	}
-	return cliauth.OnboardingPage + id.String()
+	path := cliauth.OnboardingPage + verified.OnboardingID.String()
+	if verified.GrantAccess {
+		return path + "?grant=1"
+	}
+	return path
 }
 
 func githubAppSetupOrganizationID(state string) uuid.UUID {

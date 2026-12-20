@@ -39,6 +39,7 @@ type Decision = {
   repository_host?: string;
   cancel?: boolean;
   install?: boolean;
+  grant_access?: boolean;
 };
 
 const errors: Record<string, string> = {
@@ -414,7 +415,7 @@ function SetupGitHub({
           onError: () => onError("SuperPlane could not switch GitHub accounts. Try again."),
         })
       }
-      onGrant={() => void submit({ install: true })}
+      onGrant={() => void submit({ install: true, grant_access: managingAccess || undefined })}
       onContinue={canReturn ? () => void submit({ continue_in_terminal: true }) : undefined}
     />
   );
