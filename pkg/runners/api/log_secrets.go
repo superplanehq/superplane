@@ -100,7 +100,8 @@ func MCPURLCredentials(rawURL string) ([]string, error) {
 		}
 	}
 	// Any query value can carry a credential under a custom name.
-	query, err := url.ParseQuery(endpoint.RawQuery)
+	// Escape literal semicolons for ParseQuery without changing the original URL.
+	query, err := url.ParseQuery(strings.ReplaceAll(endpoint.RawQuery, ";", "%3B"))
 	if err != nil {
 		return nil, errors.New("invalid runner MCP URL query")
 	}

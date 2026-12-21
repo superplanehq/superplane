@@ -15,7 +15,7 @@ import (
 func TestLogRedactionMasksMCPURLCredentials(t *testing.T) {
 	payload, err := json.Marshal(api.TaskPayload{Files: []api.TaskFile{{
 		Path:    api.WorkspaceMCPConfigPath,
-		Content: `{"servers":[{"url":"https://user:p%40ss@example.test/mcp?custom=%61%2fb&custom=second"}]}`,
+		Content: `{"servers":[{"url":"https://user:p%40ss@example.test/mcp?custom=%61%2fb;c&custom=second"}]}`,
 	}}})
 	require.NoError(t, err)
 	encryptor := crypto.NewNoOpEncryptor()
@@ -26,9 +26,9 @@ func TestLogRedactionMasksMCPURLCredentials(t *testing.T) {
 	require.NoError(t, err)
 
 	var output bytes.Buffer
-	_, err = redactor.WriteNDJSON(&output, strings.NewReader(`{"type":"line","text":"p@ss p%40ss a/b %61%2fb second"}`))
+	_, err = redactor.WriteNDJSON(&output, strings.NewReader(`{"type":"line","text":"p@ss p%40ss a/b;c %61%2fb;c a%2Fb%3Bc second"}`))
 	require.NoError(t, err)
-	require.JSONEq(t, `{"type":"line","text":"[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"}`, output.String())
+	require.JSONEq(t, `{"type":"line","text":"[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"}`, output.String())
 }
 
 func TestLogRedactionKeepsCommandCompletionReadable(t *testing.T) {
