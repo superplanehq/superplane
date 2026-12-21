@@ -42,7 +42,6 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid execution id", http.StatusBadRequest)
 		return
 	}
-
 	access, err := runneraction.ResolveLiveLogAccess(database.DB(r.Context()), user.OrganizationID, canvasID, executionID)
 	if err != nil {
 		writeRunnerLiveLogSessionError(w, r, err)
