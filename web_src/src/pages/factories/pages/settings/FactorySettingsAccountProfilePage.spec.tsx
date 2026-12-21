@@ -65,7 +65,7 @@ describe("FactorySettingsAccountProfilePage associated accounts", () => {
     renderPage();
 
     expect(screen.getByTestId("account-redesign-associated-accounts")).toHaveTextContent(
-      "Link accounts from other services. Each account has its own use. This does not change how you sign in.",
+      "Link accounts from other services. Each account has its own use. This does not change how you log in.",
     );
     expect(screen.getByTestId("account-redesign-associated-github")).toHaveTextContent(
       "Velocity uses your GitHub account to credit your pull requests.",

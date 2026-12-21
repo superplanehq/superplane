@@ -109,10 +109,10 @@ describe("searchFactorySettings", () => {
     expect(results.find((result) => result.title === "Identity")?.breadcrumb).toEqual(["Account"]);
   });
 
-  it("keeps the Security heading and Sign in methods when the query matches the page title", () => {
+  it("keeps the Security heading and Login methods when the query matches the page title", () => {
     const titles = searchFactorySettings(index, "secur").map((result) => result.title);
     expect(titles).toContain("Security");
-    expect(titles).toContain("Sign in methods");
+    expect(titles).toContain("Login methods");
   });
 
   it("sends a velocity query to Associated accounts", () => {

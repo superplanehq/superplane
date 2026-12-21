@@ -8,7 +8,7 @@ describe("FirstRunGithubStepper", () => {
     render(<FirstRunGithubStepper current="connect" />);
 
     expect(screen.getByText("Connect GitHub")).toBeInTheDocument();
-    expect(screen.getByText("Choose organization")).toBeInTheDocument();
+    expect(screen.getByText("Choose a GitHub account or organization")).toBeInTheDocument();
     expect(screen.getByText("Choose repository")).toBeInTheDocument();
     expect(screen.getByTestId("first-run-step-connect")).toHaveAttribute("data-state", "active");
     expect(screen.getByTestId("first-run-step-organization")).toHaveAttribute("data-state", "upcoming");
@@ -39,7 +39,7 @@ describe("FirstRunGithubStepper", () => {
 
     expect(screen.getAllByTestId("first-run-step-done")).toHaveLength(2);
     expect(screen.getByTestId("first-run-step-repository")).toHaveAttribute("data-state", "active");
-    expect(screen.getByText("Organization: acme")).toBeInTheDocument();
+    expect(screen.getByText("GitHub: acme")).toBeInTheDocument();
     expect(within(screen.getByTestId("first-run-step-repository")).getByText("repository content")).toBeInTheDocument();
   });
 });
