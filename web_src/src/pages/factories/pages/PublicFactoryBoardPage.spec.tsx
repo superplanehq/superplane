@@ -50,7 +50,7 @@ describe("PublicFactoryBoardPage", () => {
     renderBoard(false);
 
     expect(await screen.findByText("This board is not available.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Log in" })).toHaveAttribute(
       "href",
       expect.stringContaining("/login?redirect="),
     );
@@ -178,7 +178,7 @@ describe("PublicFactoryBoardPage", () => {
     renderBoard(true, "Ada Lovelace");
 
     expect(await screen.findByRole("link", { name: "Go to home" })).toHaveAttribute("href", "/");
-    expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Log in" })).not.toBeInTheDocument();
     expect(window.location.pathname).not.toContain("/login");
   });
 });

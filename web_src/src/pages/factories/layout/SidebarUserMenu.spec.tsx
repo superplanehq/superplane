@@ -118,7 +118,7 @@ describe("SidebarUserMenu", () => {
     expect(screen.getByTestId("factories-sidebar-appearance")).toHaveTextContent("Appearance");
     expect(screen.getByRole("menuitem", { name: "Report issue" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Send feedback" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Log out" })).toBeInTheDocument();
   });
 
   it("opens the shared feedback screen from Report issue and Send feedback", async () => {

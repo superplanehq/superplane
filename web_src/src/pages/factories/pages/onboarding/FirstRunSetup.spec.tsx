@@ -270,7 +270,7 @@ describe("FirstRunSetup GitHub catalog", () => {
     ];
     renderSetup(pageModel());
 
-    expect(screen.getByText(FIRST_RUN_COPY.choose.organizationHeadline)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: FIRST_RUN_COPY.connect.stepOrganization })).toBeInTheDocument();
     expect(screen.queryByTestId("first-run-connect-github")).not.toBeInTheDocument();
   });
 
@@ -473,7 +473,7 @@ describe("FirstRunSetup GitHub catalog", () => {
       github.data.accountConnectionRequired = false;
       renderSetup(pageModel(), setupPath);
 
-      expect(screen.getByText(FIRST_RUN_COPY.choose.organizationHeadline)).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: FIRST_RUN_COPY.connect.stepOrganization })).toBeInTheDocument();
       expect(screen.queryByTestId("first-run-welcome")).not.toBeInTheDocument();
       expect(screen.queryByTestId("first-run-get-started")).not.toBeInTheDocument();
     });

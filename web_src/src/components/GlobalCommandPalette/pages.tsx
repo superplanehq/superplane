@@ -134,9 +134,9 @@ function DefaultView(props: CommandPalettePageProps) {
           <span>New Secret</span>
         </CommandItem>
 
-        <CommandItem value="sign-out" onSelect={props.onSignOut} className="cursor-pointer">
+        <CommandItem value="Log out" onSelect={props.onSignOut} className="cursor-pointer">
           <LogOut className="mr-2 size-4 shrink-0" />
-          <span>Sign Out</span>
+          <span>Log out</span>
         </CommandItem>
       </CommandGroup>
     </>

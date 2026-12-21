@@ -118,7 +118,7 @@ describe("OrganizationMenuButton", () => {
       for (const label of [
         "Settings",
         "Members",
-        "API Keys",
+        "API keys",
         "Groups",
         "Roles",
         "Integrations",
@@ -137,7 +137,7 @@ describe("OrganizationMenuButton", () => {
     for (const [label, section] of [
       ["Settings", "general"],
       ["Members", "members"],
-      ["API Keys", "api-keys"],
+      ["API keys", "api-keys"],
       ["Groups", "groups"],
       ["Roles", "roles"],
       ["Integrations", "integrations"],
@@ -171,12 +171,12 @@ describe("OrganizationMenuButton", () => {
     }
 
     const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
-    fireEvent.click(screen.getByRole("button", { name: "Sign Out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
     const submitted = submit.mock.calls.length;
     submit.mockRestore();
     expect(posthog.reset).toHaveBeenCalledTimes(1);
     expect(submitted).toBe(1);
-    expect(screen.queryByRole("button", { name: "Sign Out" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
   });
 
   for (const installationAdmin of [false, true]) {

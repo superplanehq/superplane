@@ -107,7 +107,7 @@ const fleetManagerVerificationCopy: Record<FleetManagerVerificationStatus, strin
   checking: "Checking Fleet Manager installation...",
   waiting: "Waiting for the selected fleets...",
   verified: "Fleet Manager created every selected fleet with the requested configuration.",
-  unauthorized: "SuperPlane could not verify the fleets. Sign in again and retry.",
+  unauthorized: "SuperPlane could not verify the fleets. Log in again and retry.",
   error: "SuperPlane could not verify the fleets. Check the installation and retry.",
   timeout: "Verification timed out. Check the install command and retry.",
 };
