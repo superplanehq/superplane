@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -56,13 +57,17 @@ func TestFinishedRunnerCannotCloseTask(t *testing.T) {
 	require.NoError(t, execution.StartInTransaction(db))
 	env := runner.AttachScopedRunnerEnv(db, core.ExecutionContext{ID: execution.ID, RunID: run.ID,
 		WorkflowID: canvas.ID.String(), OrganizationID: r.Organization.ID.String(), NodeID: "agent", BaseURL: "http://app.test"}, nil, 60, nil)
-	var token string
+	var scope runner.RunnerScope
 	for _, variable := range env {
-		if variable.Name == runner.EnvSuperplaneRunnerToken {
-			token = variable.Value
+		if variable.Name == runner.EnvSuperplaneRunnerAuthorization {
+			require.NoError(t, json.Unmarshal([]byte(variable.Value), &scope))
+			break
 		}
 	}
-	require.NotEmpty(t, token)
+	require.True(t, scope.HasScope(runner.ScopeTasksClose))
+	signer := jwt.NewSigner("test")
+	token, err := runner.MintRunnerToken(signer, scope, time.Minute)
+	require.NoError(t, err)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { _, err := execution.PassInTransaction(tx, nil); return err }))
 	finalizer := NewRunFinalizer("", r.Registry)
 	require.NoError(t, finalizer.finalizeRun(canvas.ID, run.ID, runFinalizerTriggerExecutionFinished))
@@ -70,21 +75,21 @@ func TestFinishedRunnerCannotCloseTask(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, models.CanvasRunStateFinished, finished.State)
 	require.Equal(t, models.CanvasRunResultPassed, finished.Result)
-	_, err = runner.ParseRunnerToken(jwt.NewSigner("test"), token)
+	_, err = runner.ParseRunnerToken(signer, token)
 	require.NoError(t, err)
 	replacementEvent := support.EmitCanvasEventForNodeWithData(t, canvas.ID, "agent", "default", nil,
 		map[string]any{"workOrder": map[string]any{"id": order.ID.String()}})
 	replacement, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, replacementEvent)
 	require.NoError(t, err)
-	server, err := public.NewServer(r.Encryptor, r.Registry, jwt.NewSigner("test"), support.NewOIDCProvider(),
-		"", "http://localhost", "http://localhost", "test", "/app/templates", r.AuthService, false)
+	server, err := public.NewServer(r.Encryptor, r.Registry, signer, support.NewOIDCProvider(),
+		"", "http://localhost", "http://localhost", "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 	features := enterprise.NewRegistry()
 	features.Register(enterprise.Billing, billingorganizations.New())
 	services, err := grpc.NewServices(grpc.ServicesConfig{
 		Enterprise: features, BaseURL: "http://localhost", WebhooksBaseURL: "http://localhost",
 		RunnerAPIBaseURL: "http://localhost", Encryptor: r.Encryptor, AuthService: r.AuthService,
-		Registry: r.Registry, OIDCProvider: support.NewOIDCProvider(), JWTSigner: jwt.NewSigner("test"),
+		Registry: r.Registry, OIDCProvider: support.NewOIDCProvider(), JWTSigner: signer,
 	})
 	require.NoError(t, err)
 	require.NoError(t, server.RegisterGRPCGateway(services))
