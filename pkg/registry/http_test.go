@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/core"
 	"gorm.io/gorm"
 )
 
@@ -222,6 +223,62 @@ func Test__HTTPContext__Do__RedirectLimit(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "stopped after 10 redirects")
 	assert.GreaterOrEqual(t, hits.Load(), int32(10))
+}
+
+func Test__HTTPContext__Do__KeepsAuthorizationOnOriginalOrigin(t *testing.T) {
+	const originalURL = "https://service.example:8443/graphql"
+	const authorization = "Bearer dummy-token"
+
+	for _, test := range []struct {
+		name        string
+		destination string
+		wantAuth    string
+	}{
+		{"same origin", "https://service.example:8443/redirected", authorization},
+		{"different scheme", "http://service.example:8443/redirected", ""},
+		{"different host", "https://sub.service.example:8443/redirected", ""},
+		{"different port", "https://service.example:9443/redirected", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			httpCtx, err := NewHTTPContext(HTTPOptions{})
+			require.NoError(t, err)
+
+			type requestRecord struct {
+				url           string
+				authorization string
+			}
+			var requests []requestRecord
+			httpCtx.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, requestRecord{req.URL.String(), req.Header.Get("Authorization")})
+				resp := &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}
+				if req.URL.String() == originalURL {
+					resp.StatusCode = http.StatusFound
+					resp.Header = http.Header{"Location": {test.destination}}
+				}
+				return resp, nil
+			})
+
+			ctx := core.WithCredentialRedirectPolicy(context.Background())
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, originalURL, nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", authorization)
+
+			resp, err := httpCtx.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, []requestRecord{
+				{originalURL, authorization},
+				{test.destination, test.wantAuth},
+			}, requests)
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
