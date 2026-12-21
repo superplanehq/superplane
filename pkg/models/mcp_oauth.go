@@ -45,6 +45,7 @@ type MCPOAuthCode struct {
 	OrganizationID      uuid.UUID
 	FactoryID           uuid.UUID
 	FactoryIDs          datatypes.JSONSlice[string] `gorm:"column:factory_ids"`
+	AllWorkspaces       bool
 	Scopes              datatypes.JSONSlice[string]
 	ExpiresAt           time.Time
 	CreatedAt           time.Time
@@ -66,6 +67,7 @@ type MCPOAuthRefreshToken struct {
 	OrganizationID uuid.UUID
 	FactoryID      uuid.UUID
 	FactoryIDs     datatypes.JSONSlice[string] `gorm:"column:factory_ids"`
+	AllWorkspaces  bool
 	Resource       string
 	Scopes         datatypes.JSONSlice[string]
 	ExpiresAt      time.Time
@@ -81,6 +83,9 @@ func (token MCPOAuthRefreshToken) WorkspaceIDs() []uuid.UUID {
 }
 
 func (token MCPOAuthRefreshToken) WorkspaceCount() int32 {
+	if token.AllWorkspaces {
+		return 0
+	}
 	count := len(token.WorkspaceIDs())
 	if count == 0 {
 		return 1
@@ -122,7 +127,7 @@ func CreateMCPOAuthCode(tx *gorm.DB, code *MCPOAuthCode) error {
 	if code.CreatedAt.IsZero() {
 		code.CreatedAt = time.Now()
 	}
-	if err := assignStoredFactoryIDs(&code.FactoryIDs, &code.FactoryID); err != nil {
+	if err := assignStoredFactoryIDs(&code.FactoryIDs, &code.FactoryID, code.AllWorkspaces); err != nil {
 		return err
 	}
 	return tx.Create(code).Error
@@ -179,7 +184,7 @@ func CreateMCPOAuthRefreshToken(tx *gorm.DB, token *MCPOAuthRefreshToken) error 
 	if token.CreatedAt.IsZero() {
 		token.CreatedAt = time.Now()
 	}
-	if err := assignStoredFactoryIDs(&token.FactoryIDs, &token.FactoryID); err != nil {
+	if err := assignStoredFactoryIDs(&token.FactoryIDs, &token.FactoryID, token.AllWorkspaces); err != nil {
 		return err
 	}
 	return tx.Create(token).Error
@@ -311,6 +316,25 @@ func DeleteMCPOAuthCodesForWorkspaceSet(
 	return deleteMCPOAuthRowsForWorkspaceSet(tx, &MCPOAuthCode{}, organizationID, userID, clientID, factoryIDs)
 }
 
+// RevokeGrant removes this grant and any pending approvals for the same workspace scope.
+// The caller must hold the account lock.
+func (token MCPOAuthRefreshToken) RevokeGrant(tx *gorm.DB) error {
+	if token.AllWorkspaces {
+		for _, model := range []any{&MCPOAuthCode{}, &MCPOAuthRefreshToken{}} {
+			if err := tx.Where("organization_id = ? AND user_id = ? AND client_id = ? AND all_workspaces",
+				token.OrganizationID, token.UserID, token.ClientID).Delete(model).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	ids := token.WorkspaceIDs()
+	if err := DeleteMCPOAuthCodesForWorkspaceSet(tx, token.OrganizationID, token.UserID, token.ClientID, ids); err != nil {
+		return err
+	}
+	return DeleteMCPOAuthRefreshTokensForWorkspaceSet(tx, token.OrganizationID, token.UserID, token.ClientID, ids)
+}
+
 func DeleteMCPOAuthRefreshTokensForClient(
 	tx *gorm.DB,
 	organizationID, factoryID, userID uuid.UUID,
@@ -322,7 +346,7 @@ func DeleteMCPOAuthRefreshTokensForClient(
 	}
 	return tx.
 		Where(
-			"organization_id = ? AND factory_id = ? AND user_id = ? AND client_id = ?",
+			"organization_id = ? AND factory_id = ? AND user_id = ? AND client_id = ? AND NOT all_workspaces",
 			organizationID,
 			factoryID,
 			userID,
@@ -342,7 +366,7 @@ func DeleteMCPOAuthCodesForClient(
 	}
 	return tx.
 		Where(
-			"organization_id = ? AND factory_id = ? AND user_id = ? AND client_id = ?",
+			"organization_id = ? AND factory_id = ? AND user_id = ? AND client_id = ? AND NOT all_workspaces",
 			organizationID,
 			factoryID,
 			userID,
@@ -385,7 +409,14 @@ func NormalizeFactoryIDs(ids []uuid.UUID) ([]uuid.UUID, error) {
 	return out, nil
 }
 
-func assignStoredFactoryIDs(stored *datatypes.JSONSlice[string], factoryID *uuid.UUID) error {
+func assignStoredFactoryIDs(stored *datatypes.JSONSlice[string], factoryID *uuid.UUID, allWorkspaces bool) error {
+	if allWorkspaces {
+		if len(*stored) != 0 || *factoryID != uuid.Nil {
+			return fmt.Errorf("ongoing workspace access cannot specify workspace IDs")
+		}
+		*stored = datatypes.NewJSONSlice([]string{})
+		return nil
+	}
 	parsed := parseFactoryIDStrings(*stored)
 	var normalized []uuid.UUID
 	var err error
@@ -439,7 +470,7 @@ func factoryContainsClause(factoryID uuid.UUID) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return "(factory_ids @> ?::jsonb OR ((factory_ids IS NULL OR factory_ids = '[]'::jsonb) AND factory_id = ?))", []any{raw, factoryID}, nil
+	return "(all_workspaces OR factory_ids @> ?::jsonb OR ((factory_ids IS NULL OR factory_ids = '[]'::jsonb) AND factory_id = ?))", []any{raw, factoryID}, nil
 }
 
 func factorySetClause(ids []uuid.UUID) (string, []any, error) {
@@ -474,6 +505,6 @@ func deleteMCPOAuthRowsForWorkspaceSet(
 	}
 	queryArgs := append([]any{organizationID, userID, clientID}, args...)
 	return tx.
-		Where("organization_id = ? AND user_id = ? AND client_id = ? AND "+setClause, queryArgs...).
+		Where("organization_id = ? AND user_id = ? AND client_id = ? AND NOT all_workspaces AND "+setClause, queryArgs...).
 		Delete(model).Error
 }

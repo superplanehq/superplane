@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ type AccessClaims struct {
 	OrgID           uuid.UUID
 	FactoryID       uuid.UUID
 	FactoryIDs      []uuid.UUID
+	AllWorkspaces   bool
 	ClientID        string
 	Resource        string
 	Scopes          []string
@@ -42,8 +44,7 @@ func MintAccessToken(signer *jwt.Signer, claims AccessClaims, ttl time.Duration)
 	if signer == nil {
 		return "", fmt.Errorf("jwt signer is required")
 	}
-	factoryIDs, err := claims.accessFactoryIDs()
-	if err != nil || claims.UserID == uuid.Nil || claims.OrgID == uuid.Nil {
+	if claims.UserID == uuid.Nil || claims.OrgID == uuid.Nil {
 		return "", fmt.Errorf("access token scope is incomplete")
 	}
 	clientID := strings.TrimSpace(claims.ClientID)
@@ -58,14 +59,25 @@ func MintAccessToken(signer *jwt.Signer, claims AccessClaims, ttl time.Duration)
 		ttl = AccessTokenTTL
 	}
 	values := map[string]string{
-		"purpose":     AccessTokenPurpose,
-		"sub":         claims.UserID.String(),
-		"org_id":      claims.OrgID.String(),
-		"factory_id":  factoryIDs[0].String(),
-		"factory_ids": formatFactoryIDsClaim(factoryIDs),
-		"client_id":   clientID,
-		"aud":         resource,
-		"scope":       strings.Join(normalizeScopes(claims.Scopes), " "),
+		"purpose":   AccessTokenPurpose,
+		"sub":       claims.UserID.String(),
+		"org_id":    claims.OrgID.String(),
+		"client_id": clientID,
+		"aud":       resource,
+		"scope":     strings.Join(normalizeScopes(claims.Scopes), " "),
+	}
+	if claims.AllWorkspaces {
+		if len(claims.FactoryIDs) != 0 || claims.FactoryID != uuid.Nil {
+			return "", fmt.Errorf("ongoing workspace access cannot specify workspace IDs")
+		}
+		values["all_workspaces"] = "true"
+	} else {
+		factoryIDs, err := claims.accessFactoryIDs()
+		if err != nil {
+			return "", err
+		}
+		values["factory_id"] = factoryIDs[0].String()
+		values["factory_ids"] = formatFactoryIDsClaim(factoryIDs)
 	}
 	if claims.PasswordVersion != "" {
 		values["password_version"] = claims.PasswordVersion
@@ -97,13 +109,27 @@ func ParseAccessToken(signer *jwt.Signer, token, resource string) (*AccessClaims
 	if err != nil {
 		return nil, err
 	}
-	factoryID, err := parseClaimUUID(claims, "factory_id")
-	if err != nil {
-		return nil, err
+	var factoryIDs []uuid.UUID
+	var factoryID uuid.UUID
+	mode, hasMode := claims["all_workspaces"]
+	allWorkspaces := mode == "true"
+	if hasMode && !allWorkspaces {
+		return nil, fmt.Errorf("invalid workspace scope")
 	}
-	factoryIDs, err := parseFactoryIDsClaim(stringClaim(claims, "factory_ids"), factoryID)
-	if err != nil {
-		return nil, err
+	if allWorkspaces {
+		if claims["factory_id"] != nil || claims["factory_ids"] != nil {
+			return nil, fmt.Errorf("invalid ongoing workspace scope")
+		}
+	} else {
+		factoryID, err = parseClaimUUID(claims, "factory_id")
+		if err != nil {
+			return nil, err
+		}
+		factoryIDs, err = parseFactoryIDsClaim(stringClaim(claims, "factory_ids"), factoryID)
+		if err != nil {
+			return nil, err
+		}
+		factoryID = factoryIDs[0]
 	}
 	clientID := stringClaim(claims, "client_id")
 	if clientID == "" {
@@ -128,8 +154,9 @@ func ParseAccessToken(signer *jwt.Signer, token, resource string) (*AccessClaims
 		PasswordVersion: version,
 		UserID:          userID,
 		OrgID:           orgID,
-		FactoryID:       factoryIDs[0],
+		FactoryID:       factoryID,
 		FactoryIDs:      factoryIDs,
+		AllWorkspaces:   allWorkspaces,
 		ClientID:        clientID,
 		Resource:        audience,
 		Scopes:          strings.Fields(scope),
@@ -141,16 +168,17 @@ func (c AccessClaims) HasScope(scope string) bool {
 }
 
 type ConsentClaims struct {
-	ClientID            string
-	RedirectURI         string
-	State               string
-	CodeChallenge       string
-	CodeChallengeMethod string
-	Resource            string
-	ResponseType        string
-	RequestedScopes     []string
-	ReviewedOrgID       string
-	ReviewedScopes      []string
+	ClientID              string
+	RedirectURI           string
+	State                 string
+	CodeChallenge         string
+	CodeChallengeMethod   string
+	Resource              string
+	ResponseType          string
+	RequestedScopes       []string
+	ReviewedOrgID         string
+	ReviewedScopes        []string
+	ReviewedAllWorkspaces bool
 }
 
 func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) {
@@ -158,17 +186,18 @@ func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) 
 		return "", fmt.Errorf("jwt signer is required")
 	}
 	return signer.GenerateWithClaims(ConsentTTL, map[string]string{
-		"purpose":               ConsentPurpose,
-		"client_id":             claims.ClientID,
-		"redirect_uri":          claims.RedirectURI,
-		"state":                 claims.State,
-		"code_challenge":        claims.CodeChallenge,
-		"code_challenge_method": claims.CodeChallengeMethod,
-		"resource":              claims.Resource,
-		"response_type":         claims.ResponseType,
-		"requested_scope":       strings.Join(claims.RequestedScopes, " "),
-		"reviewed_org_id":       claims.ReviewedOrgID,
-		"reviewed_scope":        strings.Join(claims.ReviewedScopes, " "),
+		"purpose":                 ConsentPurpose,
+		"client_id":               claims.ClientID,
+		"redirect_uri":            claims.RedirectURI,
+		"state":                   claims.State,
+		"code_challenge":          claims.CodeChallenge,
+		"code_challenge_method":   claims.CodeChallengeMethod,
+		"resource":                claims.Resource,
+		"response_type":           claims.ResponseType,
+		"requested_scope":         strings.Join(claims.RequestedScopes, " "),
+		"reviewed_org_id":         claims.ReviewedOrgID,
+		"reviewed_scope":          strings.Join(claims.ReviewedScopes, " "),
+		"reviewed_all_workspaces": strconv.FormatBool(claims.ReviewedAllWorkspaces),
 	})
 }
 
@@ -190,16 +219,17 @@ func ParseConsentToken(signer *jwt.Signer, token string) (*ConsentClaims, error)
 	}
 	state, _ := claims["state"].(string)
 	return &ConsentClaims{
-		ClientID:            stringClaim(claims, "client_id"),
-		RedirectURI:         stringClaim(claims, "redirect_uri"),
-		State:               state,
-		CodeChallenge:       stringClaim(claims, "code_challenge"),
-		CodeChallengeMethod: stringClaim(claims, "code_challenge_method"),
-		Resource:            stringClaim(claims, "resource"),
-		ResponseType:        stringClaim(claims, "response_type"),
-		RequestedScopes:     requested,
-		ReviewedOrgID:       stringClaim(claims, "reviewed_org_id"),
-		ReviewedScopes:      strings.Fields(stringClaim(claims, "reviewed_scope")),
+		ClientID:              stringClaim(claims, "client_id"),
+		RedirectURI:           stringClaim(claims, "redirect_uri"),
+		State:                 state,
+		CodeChallenge:         stringClaim(claims, "code_challenge"),
+		CodeChallengeMethod:   stringClaim(claims, "code_challenge_method"),
+		Resource:              stringClaim(claims, "resource"),
+		ResponseType:          stringClaim(claims, "response_type"),
+		RequestedScopes:       requested,
+		ReviewedOrgID:         stringClaim(claims, "reviewed_org_id"),
+		ReviewedScopes:        strings.Fields(stringClaim(claims, "reviewed_scope")),
+		ReviewedAllWorkspaces: stringClaim(claims, "reviewed_all_workspaces") == "true",
 	}, nil
 }
 

@@ -31,6 +31,18 @@ describe("FactorySettingsMCPPage connected clients", () => {
     expect(await screen.findByTestId("superplane-mcp-clients-empty")).toBeInTheDocument();
   }, 10000);
 
+  it("warns that revoking ongoing access ends the entire connection with only one workspace", async () => {
+    const clientId = "mcp-client-ongoing";
+    renderSuperplaneMcpServer([
+      { ...connectedMcpClient(clientId, "Grok Build"), workspaceCount: 1, allWorkspaces: true },
+    ]);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId(`superplane-mcp-client-revoke-${clientId}`, {}, { timeout: 8000 }));
+    expect(screen.getByText(/ends the entire connection for all current and future workspaces/i)).toBeInTheDocument();
+  }, 10000);
+
   it("warns that revoke ends every workspace on a multi-workspace connection", async () => {
     const user = userEvent.setup();
     const clientId = "mcp-client-shared";
