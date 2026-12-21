@@ -147,7 +147,7 @@ func (s *accountBlockingSteps) clickAccountAction(label string) {
 func (s *accountBlockingSteps) assertTargetAccountIsBlocked() {
 	s.session.AssertVisible(q.Locator(`tr:has-text("` + s.targetEmail + `"):has-text("Blocked")`))
 
-	account, err := models.FindAccountByEmail(s.targetEmail)
+	account, err := models.FindAccountByEmail(database.DB(s.t.Context()), s.targetEmail)
 	require.NoError(s.t, err)
 	assert.True(s.t, account.IsBlocked(), "account should be blocked after admin confirms")
 }
@@ -155,7 +155,7 @@ func (s *accountBlockingSteps) assertTargetAccountIsBlocked() {
 func (s *accountBlockingSteps) assertTargetAccountIsUnblocked() {
 	s.session.AssertVisible(q.Locator(`tr:has-text("` + s.targetEmail + `") button:has-text("Block")`))
 
-	account, err := models.FindAccountByEmail(s.targetEmail)
+	account, err := models.FindAccountByEmail(database.DB(s.t.Context()), s.targetEmail)
 	require.NoError(s.t, err)
 	assert.False(s.t, account.IsBlocked(), "account should be unblocked after admin confirms")
 }

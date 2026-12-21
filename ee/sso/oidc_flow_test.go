@@ -286,7 +286,7 @@ func TestOIDCFirstLinkRequiresVerifiedEmail(t *testing.T) {
 						require.Nil(t, pending.Subject)
 					}
 					if accountState == "new account" {
-						_, err = models.FindAccountByEmail(fake.email)
+						_, err = models.FindAccountByEmail(database.DB(t.Context()), fake.email)
 						require.Error(t, err)
 					}
 
@@ -295,7 +295,7 @@ func TestOIDCFirstLinkRequiresVerifiedEmail(t *testing.T) {
 					require.Equal(t, "/"+f.r.Organization.Slug, response.Header().Get("Location"))
 					identity, err := models.FindSSOIdentityBySubject(database.Conn(), conn.ID, fake.subject)
 					require.NoError(t, err)
-					account, err := models.FindAccountByEmail(fake.email)
+					account, err := models.FindAccountByEmail(database.DB(t.Context()), fake.email)
 					require.NoError(t, err)
 					require.Equal(t, account.ID, identity.AccountID)
 
