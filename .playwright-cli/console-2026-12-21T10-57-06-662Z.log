@@ -1,8 +1,0 @@
-[     198ms] [LOG] [astro-mermaid] No mermaid diagrams found on initial load @ http://127.0.0.1:4321/_astro/page.DvD7xUNJ.js:4
-[     201ms] [LOG] [astro-mermaid] Initializing mermaid diagrams... @ http://127.0.0.1:4321/_astro/page.DvD7xUNJ.js:1
-[     201ms] [LOG] [astro-mermaid] Found 0 mermaid diagrams @ http://127.0.0.1:4321/_astro/page.DvD7xUNJ.js:1
-[     465ms] [WARNING] [.WebGL-0x33ec008aae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels @ http://127.0.0.1:4321/automations/triggers/:0
-[     471ms] [WARNING] [.WebGL-0x33ec008aae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels @ http://127.0.0.1:4321/automations/triggers/:0
-[     494ms] [WARNING] [.WebGL-0x33ec008aae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels @ http://127.0.0.1:4321/automations/triggers/:0
-[     502ms] [WARNING] [.WebGL-0x33ec008aae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat) @ http://127.0.0.1:4321/automations/triggers/:0
-[     551ms] [WARNING] [PostHog.js] Events are being dropped because the user agent looks like a bot. Set `opt_out_useragent_filter: true` to capture them, e.g. in end-to-end tests. Note that logs from `captureLog` are not subject to this filter. @ https://us-assets.i.posthog.com/static/array.js:0
