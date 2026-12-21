@@ -382,10 +382,31 @@ func customStageWorkspacePart(node models.Node) bool {
 		node.ComponentName() == factorycomponent.OnWebhookTriggerName || (node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true)
 }
 
+// Ignore an invalid scope only while checking whether the form can safely edit the rest of the graph.
+func customStagePROpenedRepairVersion(version *models.CanvasVersion) *models.CanvasVersion {
+	for i, node := range version.Nodes {
+		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if node.Type != models.NodeTypeTrigger || template["startMode"] != models.FactoryCustomAutomationPROpenedMode {
+			continue
+		}
+		if _, err := savedPROpenedRepositories(template); err != nil {
+			candidate := *version
+			candidate.Nodes = slices.Clone(version.Nodes)
+			template = maps.Clone(template)
+			delete(template, "repositories")
+			candidate.Nodes[i].Metadata = maps.Clone(node.Metadata)
+			candidate.Nodes[i].Metadata[models.FactoryAppTemplateMetadataKey] = template
+			return &candidate
+		}
+	}
+	return version
+}
+
 func checkCustomStageFormGraph(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion) error {
 	if canvas.ColumnKey == nil || !strings.HasPrefix(*canvas.ColumnKey, "custom-") {
 		return nil
 	}
+	version = customStagePROpenedRepairVersion(version)
 	_, err := importAutomationCanvas(tx, factory, canvas, version)
 	if errors.Is(err, errUnrepresentableAutomation) && legacyFormPreservesCanvas(tx, factory, canvas, version) {
 		return nil
