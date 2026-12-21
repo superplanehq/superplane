@@ -22,7 +22,6 @@ import { useClaudeConnectionSetup } from "../../claude/useClaudeConnectionSetup"
 import { useClaudeConnection } from "../../claude/useClaudeConnection";
 import { CodexConnectionSetupContent } from "../../codex/CodexConnectionSetupDialog";
 import { useCodexConnectionSetup } from "../../codex/useCodexConnectionSetup";
-import { ClaudeSubscriptionAccessNotice } from "../../subscriptions/ClaudeSubscriptionAccessNotice";
 import { IntakeDefaultOwnerField } from "../IntakeDefaultOwnerField";
 import {
   type LLMModelsSwitchDialog,
@@ -86,13 +85,6 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
           {!isSubscriptionTarget(dialog?.step ?? "") && dialog?.step !== "connect" && (
             <SourceDialogBackButton settings={settings} setup={setup} />
           )}
-          {((choosing && settings.subscription.offered) || switcher.requiresClaude) &&
-            settings.claudeAccess.message && (
-              <ClaudeSubscriptionAccessNotice
-                message={settings.claudeAccess.message}
-                retry={settings.claudeAccess.retry}
-              />
-            )}
           {renderSourceDialogBody(settings, setup)}
         </DialogContent>
       </Dialog>
@@ -333,7 +325,6 @@ const SUBSCRIPTION_STEP_COPY = {
 } as const;
 
 function subscriptionEnabled(settings: Settings, target: SubscriptionSwitchTarget) {
-  if (target === "claude-subscription") return settings.subscription.claudeEnabled;
   if (target === "cursor-subscription") return settings.subscription.cursorEnabled;
   return true;
 }

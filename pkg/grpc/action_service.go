@@ -8,10 +8,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner/claude"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
-	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/actions"
 	configpb "github.com/superplanehq/superplane/pkg/protos/configuration"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -97,13 +95,8 @@ func catalogActionFields(ctx context.Context, action core.Action) ([]configurati
 	if !ok {
 		return claude.ConfigurationWithSubscription(false), nil
 	}
-	id, err := uuid.Parse(org)
-	if err != nil {
+	if _, err := uuid.Parse(org); err != nil {
 		return nil, grpcerrors.InvalidArgument(err, "invalid organization ID")
 	}
-	enabled, err := models.ClaudeSubscriptionAvailable(database.DB(ctx), id)
-	if err != nil {
-		return nil, grpcerrors.Internal(err, "could not load organization features")
-	}
-	return claude.ConfigurationWithSubscription(enabled), nil
+	return claude.ConfigurationWithSubscription(true), nil
 }

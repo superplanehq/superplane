@@ -87,11 +87,10 @@ func TestOnboardingRetryChangesSubscriptionCredentials(t *testing.T) {
 	}
 }
 
-func TestHostedOnboardingClearsOldSubscriptionChoiceAndRejectsNewChoice(t *testing.T) {
+func TestHostedOnboardingClearsOldCodexChoiceAndRejectsNewCodexChoice(t *testing.T) {
 	r := support.Setup(t)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	upsertHostedOnboardingProvider(t, db)
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -101,13 +100,12 @@ func TestHostedOnboardingClearsOldSubscriptionChoiceAndRejectsNewChoice(t *testi
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription, AgentHarness: &harness}))
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
-	for _, requestedHarness := range []pb.FactoryOnboarding_AgentHarness{pb.FactoryOnboarding_AGENT_HARNESS_CODEX, pb.FactoryOnboarding_AGENT_HARNESS_CLAUDE_CODE} {
-		_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
-			Id: factory.ID.String(), CodexSubscription: &subscription, AgentHarness: &requestedHarness,
-		})
-		require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
-		require.ErrorContains(t, err, "Choose hosted models or an API key")
-	}
+	requestedHarness := pb.FactoryOnboarding_AGENT_HARNESS_CODEX
+	_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
+		Id: factory.ID.String(), CodexSubscription: &subscription, AgentHarness: &requestedHarness,
+	})
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	require.ErrorContains(t, err, "Choose hosted models or an API key")
 	response, err := UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{Id: factory.ID.String()})
 	require.NoError(t, err)
 	assert.False(t, response.Factory.Onboarding.CodexSubscription)

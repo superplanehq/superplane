@@ -89,12 +89,21 @@ function AgentConnectionChoices({
   selectedProvider?: AgentProviderId;
   onRequestConnect: (id: IntegrationId) => void;
 }) {
+  const hostedChoice = modelSource.offered ? (
+    <FirstRunModelSourceChoice
+      disabled={saving || loading}
+      modelSource={modelSource.choice}
+      providerKeysOffered={providers.length > 0}
+      onSelectModelSource={modelSource.onSelect}
+    />
+  ) : null;
   if (subscription.codex || subscription.claude || subscription.cursor) {
     const subscriptionSelected = Boolean(subscriptionProviderForChoice(modelSource.choice));
     return (
       <fieldset disabled={saving || loading} className="mx-0 min-w-0 border-0 p-0">
         <FirstRunPanel>
           <div className="grid gap-2">
+            {hostedChoice}
             {subscription.codex && (
               <ConnectOptionRow
                 icon={<IntegrationChoiceIcon name="openai" />}
@@ -131,16 +140,18 @@ function AgentConnectionChoices({
                 onConnect={subscription.cursor.connect}
               />
             )}
-            <AgentStep
-              organizationId={organizationId}
-              setup={setup}
-              showHostedCredit={false}
-              providers={providers}
-              modelPicker={subscriptionSelected ? undefined : modelPicker}
-              selectedProvider={subscriptionSelected ? undefined : selectedProvider}
-              onSelectProvider={() => modelSource.onSelect("own-key")}
-              onRequestConnect={onRequestConnect}
-            />
+            {(!hostedChoice || showProviders) && (
+              <AgentStep
+                organizationId={organizationId}
+                setup={setup}
+                showHostedCredit={false}
+                providers={providers}
+                modelPicker={subscriptionSelected ? undefined : modelPicker}
+                selectedProvider={subscriptionSelected ? undefined : selectedProvider}
+                onSelectProvider={() => modelSource.onSelect("own-key")}
+                onRequestConnect={onRequestConnect}
+              />
+            )}
           </div>
         </FirstRunPanel>
       </fieldset>
@@ -148,16 +159,7 @@ function AgentConnectionChoices({
   }
   return (
     <>
-      {modelSource.offered ? (
-        <FirstRunPanel>
-          <FirstRunModelSourceChoice
-            disabled={saving || loading}
-            modelSource={modelSource.choice}
-            providerKeysOffered={providers.length > 0}
-            onSelectModelSource={modelSource.onSelect}
-          />
-        </FirstRunPanel>
-      ) : null}
+      {hostedChoice && <FirstRunPanel>{hostedChoice}</FirstRunPanel>}
       {showProviders ? (
         <fieldset disabled={saving || loading} className="mx-0 min-w-0 border-0 p-0">
           <FirstRunPanel>

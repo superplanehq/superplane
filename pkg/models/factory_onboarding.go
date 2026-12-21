@@ -361,11 +361,6 @@ func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig,
 				return err
 			}
 		}
-		if config.SubscriptionProvider() == SubscriptionProviderClaude && f.SubscriptionProvider() != SubscriptionProviderClaude {
-			if err := RequireClaudeSubscriptionAccess(tx, f.OrganizationID); err != nil {
-				return err
-			}
-		}
 		saveRotation := config.CodexAssignmentMode != "" || len(config.CodexAssignmentMemberIDs) > 0 || len(f.OnboardingConfigValue().CodexAssignmentMemberIDs) > 0
 		now := time.Now()
 		updates := map[string]any{
