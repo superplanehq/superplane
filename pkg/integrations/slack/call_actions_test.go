@@ -39,6 +39,7 @@ func TestSlackCatalogCallsValidateProviderResults(t *testing.T) {
 		{"getConversation", "conversations.info", "GET", `{"channel":"C42"}`, `{"ok":true,"channel":{"id":"C42","name":"alerts"}}`, `{"id":"C42","name":"alerts"}`, "channel=C42", ""},
 		{"getConversationHistory", "conversations.history", "GET", `{"channel":"C42","oldest":"0","limit":1}`, `{"ok":true,"messages":[],"response_metadata":{"next_cursor":""}}`, `{"messages":[],"nextCursor":"","hasMore":false}`, "channel=C42&limit=1&oldest=0", ""},
 		{"getThreadReplies", "conversations.replies", "GET", `{"channel":"C42","ts":"1700.000001","cursor":"first"}`, `{"ok":true,"messages":[{"ts":"1700.000002"}],"response_metadata":{"next_cursor":"second"}}`, `{"messages":[{"ts":"1700.000002"}],"nextCursor":"second","hasMore":true}`, "channel=C42&cursor=first&ts=1700.000001", ""},
+		{"getMessagePermalink", "chat.getPermalink", "GET", `{"channel":"C42","ts":"1700.000001"}`, `{"ok":true,"channel":"C42","permalink":"https://example.slack.com/archives/C42/p1700000000000001?thread_ts=1700.000000&cid=C42"}`, `{"channel":"C42","permalink":"https://example.slack.com/archives/C42/p1700000000000001?thread_ts=1700.000000&cid=C42"}`, "channel=C42&message_ts=1700.000001", ""},
 		{"getUser", "users.info", "GET", `{"user":"U42"}`, `{"ok":true,"user":{"id":"U42"}}`, `{"id":"U42"}`, "user=U42", ""},
 		{"lookupUserByEmail", "users.lookupByEmail", "GET", `{"email":"a+b@example.com"}`, `{"ok":true,"user":{"id":"U42"}}`, `{"id":"U42"}`, "email=a%2Bb%40example.com", ""},
 		{"addReaction", "reactions.add", "POST", `{"channel":"C42","ts":"1700.000001","name":"thumbsup"}`, `{"ok":true}`, `{"channel":"C42","ts":"1700.000001"}`, "", `{"channel":"C42","timestamp":"1700.000001","name":"thumbsup"}`},
@@ -86,6 +87,7 @@ func TestSlackActionRejectsInvalidInputAndSanitizesProviderErrors(t *testing.T) 
 		{"listConversations", `{"limit":1.5}`},
 		{"updateMessage", `{"channel":"C42","ts":"1700.000001"}`},
 		{"deleteMessage", `{"channel":"C42","ts":1700.000001}`},
+		{"getMessagePermalink", `{"channel":"C42"}`},
 		{"uploadFile", `{"filename":"report.txt","contentBase64":"aGk=","length":3}`},
 	} {
 		_, err := invokeSlackAction(t, reg, actionHTTP(func(*http.Request) (*http.Response, error) {
@@ -108,6 +110,33 @@ func TestSlackActionRejectsInvalidInputAndSanitizesProviderErrors(t *testing.T) 
 		require.Equal(t, http.StatusTooManyRequests, rejected.StatusCode)
 		require.NotContains(t, err.Error(), "secret")
 		require.Equal(t, 1, calls)
+	}
+}
+
+func TestSlackMessagePermalinkProviderErrors(t *testing.T) {
+	reg, err := registry.NewRegistry(nil, registry.HTTPOptions{})
+	require.NoError(t, err)
+	for _, test := range []struct {
+		name, response string
+		status         int
+	}{
+		{"missing message", `{"ok":false,"error":"message_not_found"}`, http.StatusNotFound},
+		{"missing permalink", `{"ok":true,"channel":"C42"}`, 0},
+		{"invalid permalink", `{"ok":true,"channel":"C42","permalink":"/archives/C42"}`, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := invokeSlackAction(t, reg, actionHTTP(func(*http.Request) (*http.Response, error) {
+				return jsonResponse(http.StatusOK, test.response), nil
+			}), "getMessagePermalink", `{"channel":"C42","ts":"1700.000001"}`)
+			require.Nil(t, result)
+			if test.status == 0 {
+				require.Error(t, err)
+				return
+			}
+			var rejected *APIError
+			require.ErrorAs(t, err, &rejected)
+			require.Equal(t, test.status, rejected.StatusCode)
+		})
 	}
 }
 

@@ -88,13 +88,14 @@ describe("buildSourceFilterOptions", () => {
         order({ id: "wo-slack", origin: { url: "https://acme.slack.com/archives/C1/p1" } }),
         order({ id: "wo-hand" }),
         order({ id: "wo-mcp", mcpClient: { name: "Cursor" } }),
+        order({ id: "wo-build", mcpClient: { name: "Grok Build" } }),
       ],
       factory,
     );
 
     expect(buildSourceFilterOptions(intakes, entries)).toEqual([
-      { value: "mcp:Cursor", label: "Cursor" },
       { value: "github-issues", label: "GitHub issues" },
+      { value: "mcp:Cursor", label: "Grok Build" },
       { value: "jira-issues", label: "Jira issues" },
       { value: "slack", label: "Slack" },
       { value: MANUAL_FILTER_VALUE, label: "Created manually" },

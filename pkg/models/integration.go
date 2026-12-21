@@ -111,10 +111,11 @@ func ListIntegrationSecretsInTransaction(tx *gorm.DB, installationID uuid.UUID) 
 }
 
 type BrowserAction struct {
-	URL         string
-	Method      string
-	FormFields  map[string]string
-	Description string
+	OpenInNewTab bool `json:",omitempty"`
+	URL          string
+	Method       string
+	FormFields   map[string]string
+	Description  string
 }
 
 func CreateIntegration(id, orgID uuid.UUID, appName string, installationName string, config map[string]any) (*Integration, error) {

@@ -1,1 +1,2 @@
 *.pdf binary
+/docs/integration-actions/*.mdx linguist-generated=true

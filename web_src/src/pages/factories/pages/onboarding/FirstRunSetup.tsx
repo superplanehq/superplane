@@ -75,7 +75,7 @@ function firstNameOf(name: string | undefined): string | undefined {
 }
 
 function modelSourceOffered(model: OnboardingPageModel): boolean {
-  return model.bringYourOwnKey && model.hostedModelsAvailable;
+  return model.agentProviders.length > 0 && model.hostedModelsAvailable;
 }
 
 function signOut() {
@@ -231,13 +231,15 @@ export function FirstRunSetup({ model }: { model: OnboardingPageModel }) {
 
   if (creditDecision.show(flow.screen, isInitialWorkspace(factory), flow.cardStep)) {
     return (
-      <FirstRunStartingCreditHost
-        organizationId={organizationId}
-        flow={flow}
-        onChoose={creditDecision.accept}
-        resumeCard={flow.screen === "card" && creditDecision.resumeCard}
-        chrome={chromeFor("credits")}
-      />
+      <main>
+        <FirstRunStartingCreditHost
+          organizationId={organizationId}
+          flow={flow}
+          onChoose={creditDecision.accept}
+          resumeCard={flow.screen === "card" && creditDecision.resumeCard}
+          chrome={chromeFor("credits")}
+        />
+      </main>
     );
   }
 
@@ -309,6 +311,21 @@ export function FirstRunSetup({ model }: { model: OnboardingPageModel }) {
   );
 }
 
+function AgentAccessScreen({ access, chrome }: { access: OnboardingPageModel["modelAccess"]; chrome: FirstRunChrome }) {
+  return (
+    <FirstRunShell testId="first-run-agent-access" chrome={chrome} visual="preview">
+      <FirstRunHeading headline="Connect an agent">
+        {access.error ? (
+          <p role="alert">SuperPlane could not verify model access.</p>
+        ) : (
+          <p role="status">Checking model access…</p>
+        )}
+      </FirstRunHeading>
+      {access.error && <Button onClick={() => void access.verify().catch(() => undefined)}>Try again</Button>}
+    </FirstRunShell>
+  );
+}
+
 function AgentScreenHost({
   organizationId,
   flow,
@@ -322,6 +339,7 @@ function AgentScreenHost({
   chrome: FirstRunChrome;
   sphere?: FirstRunSphereProps;
 }) {
+  if (!model.modelAccess.ready) return <AgentAccessScreen access={model.modelAccess} chrome={chrome} />;
   return (
     <FirstRunAgentScreen
       organizationId={organizationId}
@@ -331,9 +349,8 @@ function AgentScreenHost({
       saving={flow.busy}
       loading={model.agentLoading}
       hostedAgentReady={model.hostedAgentReady}
-      providerKeysOffered={model.bringYourOwnKey}
+      providers={model.agentProviders}
       subscription={model.subscription}
-      showCustomProvider={model.customProvider}
       modelSource={{
         offered: modelSourceOffered(model),
         choice: flow.credentialChoice,
@@ -343,8 +360,7 @@ function AgentScreenHost({
       modelPicker={model.agentModelPicker}
       selectedProvider={model.agentProviderId}
       onContinue={() => {
-        if (model.bringYourOwnKey && model.hostedModelsAvailable && !flow.credentialChoice)
-          flow.selectCredentialChoice("hosted");
+        if (modelSourceOffered(model) && !flow.credentialChoice) flow.selectCredentialChoice("hosted");
         void flow.continueFromAgent();
       }}
     />
@@ -362,6 +378,7 @@ function CompleteSetupScreen({
 }) {
   const { search } = useLocation();
   const attemptedCheckout = useRef<string | null>(null);
+  const billingFailed = flow.cardStep.failed || flow.recoveringAgentBilling;
   useEffect(() => {
     const params = new URLSearchParams(search);
     const checkout = params.get("checkout_id");
@@ -377,20 +394,20 @@ function CompleteSetupScreen({
     <FirstRunShell testId="first-run-complete" chrome={chrome} busy={flow.busy} sphere={sphere} visual="preview">
       <FirstRunHeading headline="Complete workspace setup">
         <p>
-          {flow.cardStep.failed
+          {billingFailed
             ? "SuperPlane could not verify billing. Try again."
-            : flow.accessError
-              ? "SuperPlane could not verify model access. Try again."
-              : flow.cardStep.requiresAdmin
-                ? "Ask an organization admin to complete payment setup."
+            : flow.cardStep.requiresAdmin
+              ? "Ask an organization admin to complete payment setup."
+              : flow.accessError
+                ? "SuperPlane could not verify model access. Try again."
                 : "Continue with the models available to your organization."}
         </p>
       </FirstRunHeading>
       <Button
         disabled={flow.busy || (!flow.cardStep.ready && !flow.cardStep.failed) || flow.cardStep.requiresAdmin}
-        onClick={() => void (flow.cardStep.failed ? flow.cardStep.refetch() : flow.finishSetup())}
+        onClick={() => void (billingFailed ? flow.cardStep.refetch() : flow.finishSetup())}
       >
-        {flow.cardStep.failed ? "Try again" : "Continue"}
+        {billingFailed ? "Try again" : "Continue"}
       </Button>
     </FirstRunShell>
   );

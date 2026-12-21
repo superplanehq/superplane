@@ -141,6 +141,56 @@ func TestFactoryConfigurationPlansIntakesWithCodexOwner(t *testing.T) {
 	require.Equal(t, before, configurationResourceCounts(t))
 }
 
+func TestFactoryConfigurationRunsScriptsBeforeModelSetup(t *testing.T) {
+	f := newConfigurationFixture(t)
+	db := database.DB(t.Context())
+	_, err := models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{})
+	require.NoError(t, err)
+	bundle := f.export(t)
+	editConfigurationManifest(t, bundle, func(manifest *factoryConfigurationManifest) {
+		manifest.Stages[0].Automations = []factoryConfigurationAutomation{
+			{ID: "scan", Name: "Scan dependencies", Uses: "automations/scan.yml"},
+			{ID: "refine", Name: "Analyze task", Uses: "@superplane/task-analysis"},
+		}
+	})
+	bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{Path: ".superplane/automations/scan.yml", Content: `apiVersion: v2
+kind: Automation
+name: Scan dependencies
+triggers:
+  - uses: manual
+    run_context: [workspace]
+  - uses: schedule
+    config: {cron: "0 9 * * *", timezone: "0"}
+steps:
+  - name: Check dependencies
+    bash: printf 'fixture succeeded\n'
+`})
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	_, err = f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	canvas := configurationCanvasByName(t, f, "Scan dependencies")
+	listed, err := ListFactoryAutomations(f.ctx, f.r.Organization.ID.String(), &pb.ListFactoryAutomationsRequest{FactoryId: f.factory.Key})
+	require.NoError(t, err)
+	var manifestID string
+	for _, automation := range listed.GetAutomations() {
+		if automation.GetId() == canvas.ID.String() {
+			manifestID = automation.GetManifestId()
+			require.Equal(t, "backlog", automation.GetManifestStageKey())
+		}
+	}
+	require.Equal(t, "scan", manifestID)
+	run, err := RunFactoryCustomAutomation(f.ctx, onboardingDeps(f.r), f.r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{FactoryId: f.factory.ID.String(), AutomationId: canvas.ID.String()})
+	require.NoError(t, err)
+	require.NotEmpty(t, run.RunId)
+	second, err := RunFactoryCustomAutomation(f.ctx, onboardingDeps(f.r), f.r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{FactoryId: f.factory.ID.String(), AutomationId: canvas.ID.String()})
+	require.NoError(t, err)
+	require.NotEqual(t, run.RunId, second.RunId)
+	status, err := DescribeFactoryStageRun(f.ctx, f.r.Organization.ID.String(), &pb.DescribeFactoryStageRunRequest{FactoryId: f.factory.Key, RunId: run.RunId})
+	require.NoError(t, err)
+	require.Equal(t, run.RunId, status.GetRun().GetRun().GetId())
+}
+
 func TestFactoryConfigurationInstallationRollsBackAfterPartialProgress(t *testing.T) {
 	f := newConfigurationFixture(t)
 	bundle := f.export(t)

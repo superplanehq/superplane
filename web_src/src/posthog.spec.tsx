@@ -293,7 +293,7 @@ describe("logout", () => {
     vi.unstubAllGlobals();
   });
 
-  it("calls reset when Sign Out is clicked", async () => {
+  it("calls reset when Log out is clicked", async () => {
     const user = userEvent.setup();
     render(
       <ThemeProvider>
@@ -304,7 +304,7 @@ describe("logout", () => {
     );
 
     await user.click(screen.getByLabelText("Open organization menu"));
-    await user.click(screen.getByText("Sign Out"));
+    await user.click(screen.getByText("Log out"));
     expect(reset).toHaveBeenCalledOnce();
   });
 });

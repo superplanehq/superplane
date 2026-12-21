@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -26,19 +25,28 @@ import (
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/blob"
 	"github.com/superplanehq/superplane/pkg/blob/filesystem"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
+	factorypb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/pkg/storedfiles"
+	testencryption "github.com/superplanehq/superplane/test/encryption"
 	"github.com/superplanehq/superplane/test/support"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/gorm"
 )
+
+func safeTestPlanBody(body string) string { return body }
 
 func TestRunnerPlanningSessionDraftRouteIsRemoved(t *testing.T) {
 	r := support.Setup(t)
@@ -55,28 +63,33 @@ func TestRunnerPlanningSessionDraftRouteIsRemoved(t *testing.T) {
 
 func TestRunnerPlanningSessionSpecAndConfidence(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, factoryModel, token := mustPlanningRunnerSession(t, r)
 	db := database.DB(t.Context())
 	require.NotNil(t, session.DraftWorkOrderID)
 	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
 	require.NoError(t, err)
 
-	spec := httptest.NewRequest(http.MethodPost, "/api/v1/runner/planning-sessions/specs", bytes.NewReader([]byte(
-		`{"body":"# Retry refunds\n\n## Executive summary\n\nStop double charges.\n"}`,
-	)))
-	spec.Header.Set("Authorization", "Bearer "+token)
-	specRec := httptest.NewRecorder()
-	server.Router.ServeHTTP(specRec, spec)
+	const route = "/api/v1/runner/planning-sessions/specs"
+	body := `{"body":"\"# Retry refunds\\n\\nStop double charges. fixture-provider-\\u0063redential\""}`
+	specRec := runnerRequest(t, server, http.MethodPost, token, route, body)
+	require.Equal(t, http.StatusForbidden, specRec.Code, specRec.Body.String())
+	artifacts, err := order.ListArtifacts(db)
+	require.NoError(t, err)
+	require.Empty(t, artifacts)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
+	specRec = runnerRequest(t, server, http.MethodPost, token, route, body)
 	require.Equal(t, http.StatusOK, specRec.Code, specRec.Body.String())
 
 	assertLegacyPlanningScoreRejected(t, server, token, "/api/v1/runner/planning-sessions/clarity", "clarity")
 	assertLegacyPlanningScoreRejected(t, server, token, "/api/v1/runner/planning-sessions/confidence", "confidence")
 
-	artifacts, err := order.ListArtifacts(db)
+	artifacts, err = order.ListArtifacts(db)
 	require.NoError(t, err)
 	require.Len(t, artifacts, 1)
 	assert.Equal(t, models.PlanningSpecArtifactKey+":"+order.ID.String(), *artifacts[0].Key)
 	assert.Contains(t, string(artifacts[0].Data), "Stop double charges.")
+	assert.NotContains(t, string(artifacts[0].Data), "fixture-provider-credential")
 
 	checks, err := order.ListChecks(db)
 	require.NoError(t, err)
@@ -85,7 +98,9 @@ func TestRunnerPlanningSessionSpecAndConfidence(t *testing.T) {
 
 func TestRunnerPlanningSessionUpdateWritesScoresSpecAndSurvey(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, factoryModel, token := mustPlanningRunnerSession(t, r)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
 	db := database.DB(t.Context())
 	require.NotNil(t, session.DraftWorkOrderID)
 	order, err := factoryModel.FindWorkOrder(db, *session.DraftWorkOrderID)
@@ -572,8 +587,10 @@ func TestWriteRunnerPlanningErrorOmitsUnboundedPath(t *testing.T) {
 
 func TestRunnerPlanningSessionSpecWithoutDraftReturnsLookupFailed(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	transport := sentrytest.BindHub(t)
 	server, session, _, token := mustPlanningRunnerSession(t, r)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
 	db := database.DB(t.Context())
 	session.DraftWorkOrderID = nil
 	require.NoError(t, db.Model(session).Updates(map[string]any{
@@ -612,7 +629,9 @@ func assertLegacyPlanningScoreRejected(t *testing.T, server *Server, token strin
 
 func TestRunnerPlanningSessionSurvey(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, _, token := mustPlanningRunnerSession(t, r)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
 	db := database.DB(t.Context())
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/runner/planning-sessions/surveys", bytes.NewReader([]byte(
@@ -633,71 +652,146 @@ func TestRunnerPlanningSessionSurvey(t *testing.T) {
 
 func TestRunnerPlanningSessionRecordsAgentMessage(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, _, token := mustPlanningRunnerSession(t, r)
 	db := database.DB(t.Context())
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/runner/planning-sessions/agent-messages", bytes.NewReader([]byte(
-		`{"text":"I found the retry seam in billing/retry.go."}`,
-	)))
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec := httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
+	const route = "/api/v1/runner/planning-sessions/agent-messages"
+	const body = `{"text":"I found the retry seam in billing/retry.go."}`
+	updates := 0
+	restore := messages.SetFactoryWorkOrderUpdatedPublisherForTest(func(string, string, string) error {
+		updates++
+		return nil
+	})
+	defer restore()
+	rec := runnerRequest(t, server, http.MethodPost, token, route, body)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	stored, err := models.ListPlanningSessionMessages(db, session.ID)
+	require.NoError(t, err)
+	assert.Empty(t, stored)
+	assert.Zero(t, updates)
+
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
+	rec = runnerRequest(t, server, http.MethodPost, token, route, body)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	messages, err := models.ListPlanningSessionMessages(db, session.ID)
+	stored, err = models.ListPlanningSessionMessages(db, session.ID)
 	require.NoError(t, err)
-	require.Len(t, messages, 1)
-	assert.Equal(t, models.PlanningSessionMessageRoleAgent, messages[0].Role)
-	assert.Equal(t, "I found the retry seam in billing/retry.go.", messages[0].Text)
-	assert.True(t, messages[0].Delivered)
+	require.Len(t, stored, 1)
+	assert.Equal(t, models.PlanningSessionMessageRoleAgent, stored[0].Role)
+	assert.Equal(t, "I found the retry seam in billing/retry.go.", stored[0].Text)
+	assert.True(t, stored[0].Delivered)
 }
 
 func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 	r := support.Setup(t)
-	server, session, _, token := mustPlanningRunnerSession(t, r)
+	t.Setenv("JWT_SECRET", "test")
+	r.Encryptor = testencryption.NewEncryptor()
+	server, session, _, legacyToken := mustPlanningRunnerSession(t, r)
 	db := database.DB(t.Context())
 	activityID := uuid.New()
 	startedAt := time.Now().Add(-time.Second).UnixMilli()
+	const credential = "fixture-marble-canoe"
+	token := bindPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, legacyToken), api.TaskPayload{
+		IsolateRefinementEnv: true,
+		Files: []api.TaskFile{{
+			Path:    runneraction.WorkspaceMCPConfigPath,
+			Content: fmt.Sprintf(`{"servers":[{"url":"https://example.com/mcp","headers":{"X-Workspace-Access":%q}}]}`, credential),
+		}},
+	})
 
 	body := fmt.Sprintf(`{
 		"schema_version":2,
-		"activity_id":%q,
-		"provider":"codex",
+		"activity_id":%[1]q,
+		"provider":"codex %[4]s",
 		"turn":1,
 		"sequence":4,
 		"status":"passed",
-		"started_at":%d,
-		"completed_at":%d,
-		"items":[{"type":"tool","id":"tool-1","kind":"bash","input":"go test ./pkg/models","status":"passed"}]
-	}`, activityID.String(), startedAt, time.Now().UnixMilli())
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/runner/planning-sessions/activities/"+activityID.String(), bytes.NewReader([]byte(body)))
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec := httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
+		"started_at":%[2]d,
+		"completed_at":%[3]d,
+		"items":[
+			{"type":"content","id":"content-1","kind":"assistant","text":"Content: %[4]s found."},
+			{"type":"notice","id":"notice-1","text":"Notice: %[4]s found.","code":"note-%[4]s"},
+			{"type":"tool","id":"tool-%[4]s","kind":"bash","name":"Inspect %[4]s","input":"Read %[4]s now.","status":"passed",
+			 "output":"Result: %[4]s found.","output_streams":[
+				{"stream":"stdout","text":"Started. %[5]s"},
+				{"stream":"stderr","text":"Warning: %[4]s found."},
+				{"stream":"stdout","text":"%[6]s Done."}
+			 ]}
+		]
+	}`, activityID.String(), startedAt, time.Now().UnixMilli(), credential, credential[:10], credential[10:])
+	activityPath := "/api/v1/runner/planning-sessions/activities/" + activityID.String()
+	rec := runnerRequest(t, server, http.MethodPut, token, activityPath, body)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	messageBody := fmt.Sprintf(`{"text":"Ready.","activity_id":%q}`, activityID.String())
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/runner/planning-sessions/agent-messages", bytes.NewReader([]byte(messageBody)))
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec = httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
+	messageBody := fmt.Sprintf(`{"text":"Ready: %s checked.","activity_id":%q}`, credential, activityID.String())
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/planning-sessions/agent-messages", messageBody)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	activities, err := models.ListPlanningSessionActivities(db, session.ID)
 	require.NoError(t, err)
 	require.Len(t, activities, 1)
+	assert.Equal(t, activityID, activities[0].ID)
 	assert.Equal(t, int64(4), activities[0].LastSequence)
-	assert.Equal(t, "go test ./pkg/models", activities[0].Snapshot.Data().Items[0].Input)
-	messages, err := models.ListPlanningSessionMessages(db, session.ID)
+	assert.Equal(t, "codex [REDACTED]", activities[0].Provider)
+	snapshot := activities[0].Snapshot.Data()
+	assert.Equal(t, "codex [REDACTED]", snapshot.Provider)
+	assert.Equal(t, "passed", snapshot.Status)
+	require.Len(t, snapshot.Items, 3)
+	assert.Equal(t, "Content: [REDACTED] found.", snapshot.Items[0].Text)
+	assert.Equal(t, "Notice: [REDACTED] found.", snapshot.Items[1].Text)
+	assert.Equal(t, "note-[REDACTED]", snapshot.Items[1].Code)
+	tool := snapshot.Items[2]
+	assert.Equal(t, "tool-[REDACTED]", tool.ID)
+	assert.Equal(t, "bash", tool.Kind)
+	assert.Equal(t, "Inspect [REDACTED]", tool.Name)
+	assert.Equal(t, "Read [REDACTED] now.", tool.Input)
+	assert.Equal(t, "Result: [REDACTED] found.", tool.Output)
+	streamText := map[string]string{}
+	for _, output := range tool.OutputStreams {
+		streamText[output.Stream] += output.Text
+	}
+	assert.Equal(t, "Started. [REDACTED] Done.", streamText["stdout"])
+	assert.Equal(t, "Warning: [REDACTED] found.", streamText["stderr"])
+	stored, err := models.ListPlanningSessionMessages(db, session.ID)
 	require.NoError(t, err)
-	require.Len(t, messages, 1)
-	require.NotNil(t, messages[0].ActivityID)
-	assert.Equal(t, activityID, *messages[0].ActivityID)
+	require.Len(t, stored, 1)
+	assert.Equal(t, "Ready: [REDACTED] checked.", stored[0].Text)
+	require.NotNil(t, stored[0].ActivityID)
+	assert.Equal(t, activityID, *stored[0].ActivityID)
+
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	accountToken, err := authentication.GenerateAccountToken(server.jwt, r.Account.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	response := execRequest(server, requestParams{
+		method:     http.MethodGet,
+		path:       fmt.Sprintf("/api/v1/factories/%s/planning-sessions/%s", session.FactoryID, session.ID),
+		authCookie: accountToken,
+		headers:    map[string]string{"x-organization-id": session.OrganizationID.String()},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.NotContains(t, response.Body.String(), credential)
+	var described factorypb.DescribePlanningSessionResponse
+	require.NoError(t, protojson.Unmarshal(response.Body.Bytes(), &described))
+	require.Len(t, described.GetSession().GetMessages(), 1)
+	assert.Equal(t, "Ready: [REDACTED] checked.", described.GetSession().GetMessages()[0].GetText())
+	assert.Equal(t, activityID.String(), described.GetSession().GetMessages()[0].GetActivityId())
+	require.Len(t, described.GetSession().GetActivities(), 1)
+	readActivity := described.GetSession().GetActivities()[0]
+	assert.Equal(t, activityID.String(), readActivity.GetId())
+	assert.EqualValues(t, 4, readActivity.GetLastSequence())
+	require.Len(t, readActivity.GetItems(), 3)
+	assert.Equal(t, "Result: [REDACTED] found.", readActivity.GetItems()[2].GetOutput())
+	var stdout strings.Builder
+	for _, output := range readActivity.GetItems()[2].GetOutputStreams() {
+		if output.GetStream() == "stdout" {
+			stdout.WriteString(output.GetText())
+		}
+	}
+	assert.Equal(t, "Started. [REDACTED] Done.", stdout.String())
+
 	require.NoError(t, session.End(db))
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/runner/planning-sessions/activities/"+activityID.String(), strings.NewReader(strings.Replace(body, `"sequence":4`, `"sequence":5`, 1)))
-	request.Header.Set("Authorization", "Bearer "+token)
-	denied := httptest.NewRecorder()
-	server.Router.ServeHTTP(denied, request)
+	denied := runnerRequest(t, server, http.MethodPut, legacyToken, activityPath, strings.Replace(body, `"sequence":4`, `"sequence":5`, 1))
 	require.Equal(t, http.StatusForbidden, denied.Code)
 	activities, err = models.ListPlanningSessionActivities(db, session.ID)
 	require.NoError(t, err)
@@ -706,7 +800,9 @@ func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 
 func TestRunnerPlanningSessionActivityPublishesBoardUpdate(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, _, token := mustPlanningRunnerSession(t, r)
+	db := database.DB(t.Context())
 	require.NotNil(t, session.DraftWorkOrderID)
 	activityID := uuid.New()
 	startedAt := time.Now().UnixMilli()
@@ -733,10 +829,16 @@ func TestRunnerPlanningSessionActivityPublishesBoardUpdate(t *testing.T) {
 		"started_at":%d,
 		"items":[{"type":"tool","id":"tool-1","kind":"bash","input":"go test ./pkg/models","status":"running"}]
 	}`, activityID.String(), startedAt)
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/runner/planning-sessions/activities/"+activityID.String(), bytes.NewReader([]byte(body)))
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec := httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
+	path := "/api/v1/runner/planning-sessions/activities/" + activityID.String()
+	denied := runnerRequest(t, server, http.MethodPut, token, path, body)
+	assert.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	activities, err := models.ListPlanningSessionActivities(db, session.ID)
+	require.NoError(t, err)
+	assert.Empty(t, activities)
+	assert.Empty(t, published)
+
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
+	rec := runnerRequest(t, server, http.MethodPut, token, path, body)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	require.Len(t, published, 1)
@@ -744,45 +846,28 @@ func TestRunnerPlanningSessionActivityPublishesBoardUpdate(t *testing.T) {
 	assert.Equal(t, session.DraftWorkOrderID.String(), published[0].orderID)
 	assert.Equal(t, factoryevents.EventTypeOrderUpdated, published[0].reason)
 
-	repeat := fmt.Sprintf(`{
-		"schema_version":2,
-		"activity_id":%q,
-		"provider":"claude",
-		"turn":1,
-		"sequence":1,
-		"status":"running",
-		"started_at":%d,
-		"items":[{"type":"tool","id":"tool-1","kind":"bash","input":"go test ./pkg/models","status":"running"}]
-	}`, activityID.String(), startedAt)
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/runner/planning-sessions/activities/"+activityID.String(), bytes.NewReader([]byte(repeat)))
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec = httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
+	rec = runnerRequest(t, server, http.MethodPut, token, path, body)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Len(t, published, 1)
 
-	newer := fmt.Sprintf(`{
-		"schema_version":2,
-		"activity_id":%q,
-		"provider":"claude",
-		"turn":1,
-		"sequence":2,
-		"status":"running",
-		"started_at":%d,
-		"items":[{"type":"tool","id":"tool-1","kind":"bash","input":"go test ./pkg/public","status":"running"}]
-	}`, activityID.String(), startedAt)
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/runner/planning-sessions/activities/"+activityID.String(), bytes.NewReader([]byte(newer)))
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec = httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
+	newer := strings.NewReplacer(`"sequence":1`, `"sequence":2`, "./pkg/models", "./pkg/public").Replace(body)
+	rec = runnerRequest(t, server, http.MethodPut, token, path, newer)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Len(t, published, 2)
 	assert.Equal(t, session.DraftWorkOrderID.String(), published[1].orderID)
+	activities, err = models.ListPlanningSessionActivities(db, session.ID)
+	require.NoError(t, err)
+	require.Len(t, activities, 1)
+	assert.Equal(t, activityID, activities[0].ID)
+	assert.Equal(t, int64(2), activities[0].LastSequence)
+	assert.Equal(t, "go test ./pkg/public", activities[0].Snapshot.Data().Items[0].Input)
 }
 
 func TestRunnerPlanningSessionIgnoresStaleActivitySnapshot(t *testing.T) {
 	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
 	server, session, _, token := mustPlanningRunnerSession(t, r)
+	bindPlanningPublicationTask(t, r, mustPlanningGlobalRunnerToken(t, r, session, token))
 	db := database.DB(t.Context())
 	activityID := uuid.New()
 	startedAt := time.Now().UnixMilli()
@@ -1433,7 +1518,7 @@ func TestBeginPlanningWaitAndNotify_AutoStartsReadyOrder(t *testing.T) {
 					Complexity:    models.PlanningScoreValue{Score: 3, Summary: "One agent can finish this in one run."},
 					Verifiability: models.PlanningScoreValue{Score: 3, Summary: "Existing tests cover the change."},
 				},
-				Spec: "# Retry refunds\n\nStop double charges.\n",
+				Spec: "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestPlanBody,
 			}))
 
 			amqpURL, err := config.RabbitMQURL()
@@ -1511,7 +1596,7 @@ func TestBeginPlanningWaitAndNotify_SkipsAutoStartWithoutLine(t *testing.T) {
 			Complexity:    models.PlanningScoreValue{Score: 3, Summary: "One agent can finish this in one run."},
 			Verifiability: models.PlanningScoreValue{Score: 3, Summary: "Existing tests cover the change."},
 		},
-		Spec: "# Retry refunds\n\nStop double charges.\n",
+		Spec: "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestPlanBody,
 	}))
 
 	require.NoError(t, beginPlanningWaitAndNotify(db, session))
@@ -1541,7 +1626,7 @@ func TestBeginPlanningWaitAndNotify_FailedAutoStartDoesNotRetry(t *testing.T) {
 			Complexity:    models.PlanningScoreValue{Score: 3, Summary: "One agent can finish this in one run."},
 			Verifiability: models.PlanningScoreValue{Score: 3, Summary: "Existing tests cover the change."},
 		},
-		Spec: "# Retry refunds\n\nStop double charges.\n",
+		Spec: "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestPlanBody,
 	}))
 
 	require.NoError(t, beginPlanningWaitAndNotify(db, session))
@@ -1600,14 +1685,14 @@ func TestProposePlanningSpecAndNotify_PublishesOnceWhenPlanBecomesReady(t *testi
 	})
 	defer restore()
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n", safeTestPlanBody))
 	require.Len(t, published, 1)
 	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, published[0].EventType)
 	assert.Equal(t, orderID.String(), published[0].OrderID)
 	assert.Equal(t, factoryModel.ID.String(), published[0].FactoryID)
 	assert.Empty(t, published[0].ActorUserID)
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n", safeTestPlanBody))
 	require.Len(t, published, 1)
 
 	require.NoError(t, session.End(db))
@@ -1628,7 +1713,7 @@ func TestProposePlanningSpecAndNotify_PublishesAgainAfterResume(t *testing.T) {
 	})
 	defer restore()
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n", safeTestPlanBody))
 	require.Len(t, published, 1)
 
 	require.NoError(t, session.End(db))
@@ -1637,12 +1722,12 @@ func TestProposePlanningSpecAndNotify_PublishesAgainAfterResume(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, session.AttachAgentRun(db, run.ID, ""))
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n", safeTestPlanBody))
 	require.Len(t, published, 2)
 	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, published[1].EventType)
 	assert.Equal(t, session.DraftWorkOrderID.String(), published[1].OrderID)
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges a third time.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges a third time.\n", safeTestPlanBody))
 	require.Len(t, published, 2)
 }
 
@@ -1671,7 +1756,7 @@ func TestProposePlanningSpecAndNotify_PublishesWhenLegacySpecLacksRun(t *testing
 	})
 	defer restore()
 
-	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n"))
+	require.NoError(t, proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges again.\n", safeTestPlanBody))
 	require.Len(t, published, 1)
 	assert.Equal(t, factoryevents.EventTypeOrderPlanReady, published[0].EventType)
 }
@@ -1694,7 +1779,7 @@ func TestProposePlanningSpecAndNotify_SilentWithoutTask(t *testing.T) {
 	})
 	defer restore()
 
-	err := proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n")
+	err := proposePlanningSpecAndNotify(db, session, "# Retry refunds\n\nStop double charges.\n", safeTestPlanBody)
 	require.Error(t, err)
 	assert.Empty(t, published)
 }

@@ -344,13 +344,14 @@ func enableHostedSuperPlaneAgent(t *testing.T, db *gorm.DB) {
 
 	clearHostedLLMProviders(t, db)
 	_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderAnthropic,
+		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("test-hosted-key"),
+		ManagementKey: []byte("test-provisioning-key"),
 		AllowedModels: datatypes.JSONSlice[string]{"claude-haiku-4-6", "claude-opus-4-6", "claude-sonnet-4-6"},
 	})
 	require.NoError(t, err)
-	provider := models.UsageProviderAnthropic
+	provider := models.UsageProviderOpenRouter
 	model := "claude-sonnet-4-6"
 	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
 		DefaultHostedProvider: &provider,

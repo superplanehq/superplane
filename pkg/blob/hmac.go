@@ -87,11 +87,13 @@ func VerifyFileAccess(fileID uuid.UUID, expires int64, sig string, key []byte) e
 
 var httpURLPattern = regexp.MustCompile(`https?://[^\s)\]>"']+`)
 
-func SignedFileURLs(text string) []string {
+// MarkdownFileURLCandidates finds links for stored-file reference restoration.
+// These candidates are not authorized download URLs.
+func MarkdownFileURLCandidates(markdown string) []string {
 	seen := map[string]struct{}{}
 	var urls []string
-	for _, match := range httpURLPattern.FindAllString(text, -1) {
-		if _, ok := FileIDFromSignedURL(match); !ok {
+	for _, match := range httpURLPattern.FindAllString(markdown, -1) {
+		if _, ok := FileIDFromMarkdownURLCandidate(match); !ok {
 			continue
 		}
 		if _, exists := seen[match]; exists {
@@ -103,7 +105,9 @@ func SignedFileURLs(text string) []string {
 	return urls
 }
 
-func FileIDFromSignedURL(raw string) (uuid.UUID, bool) {
+// FileIDFromMarkdownURLCandidate extracts a possible file ID from a historical link.
+// It does not verify the origin, signature, or expiry, and cannot authorize a download.
+func FileIDFromMarkdownURLCandidate(raw string) (uuid.UUID, bool) {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return uuid.Nil, false
@@ -114,13 +118,13 @@ func FileIDFromSignedURL(raw string) (uuid.UUID, bool) {
 	if parsed.Query().Get(SignedURLMarkerParam) != SignedURLMarkerValue {
 		return uuid.Nil, false
 	}
-	if id, ok := fileIDFromHMACSignedURL(parsed); ok {
+	if id, ok := fileIDFromPublicFilePath(parsed); ok {
 		return id, true
 	}
-	return fileIDFromObjectSignedURL(parsed)
+	return fileIDFromObjectStoragePath(parsed)
 }
 
-func fileIDFromHMACSignedURL(parsed *url.URL) (uuid.UUID, bool) {
+func fileIDFromPublicFilePath(parsed *url.URL) (uuid.UUID, bool) {
 	trimmed := strings.Trim(parsed.Path, "/")
 	prefix := "api/v1/public/files/"
 	if !strings.HasPrefix(trimmed, prefix) {
@@ -150,7 +154,7 @@ func isObjectStorageHost(host string) bool {
 	return strings.HasPrefix(host, "s3.") || strings.Contains(host, ".s3.") || strings.Contains(host, ".s3-")
 }
 
-func fileIDFromObjectSignedURL(parsed *url.URL) (uuid.UUID, bool) {
+func fileIDFromObjectStoragePath(parsed *url.URL) (uuid.UUID, bool) {
 	if !isObjectStorageHost(parsed.Hostname()) {
 		return uuid.Nil, false
 	}
@@ -162,10 +166,12 @@ func fileIDFromObjectSignedURL(parsed *url.URL) (uuid.UUID, bool) {
 	return id, true
 }
 
-func RewriteSignedFileURLs(markdown string, replace func(uuid.UUID) (string, bool)) string {
+// RewriteMarkdownFileURLCandidates rewrites text without fetching candidate URLs.
+// The caller must check file scope in replace. Rejected candidates are removed.
+func RewriteMarkdownFileURLCandidates(markdown string, replace func(uuid.UUID) (string, bool)) string {
 	next := markdown
-	for _, raw := range SignedFileURLs(markdown) {
-		id, ok := FileIDFromSignedURL(raw)
+	for _, raw := range MarkdownFileURLCandidates(markdown) {
+		id, ok := FileIDFromMarkdownURLCandidate(raw)
 		if !ok {
 			next = strings.ReplaceAll(next, raw, "")
 			continue

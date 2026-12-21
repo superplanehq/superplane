@@ -5,9 +5,9 @@ export const FEATURE_CURSOR = "cursor";
 export const FEATURE_FACTORIES = "factories";
 
 /** Organization-owned fleets and directly managed runners. */
-export const FEATURE_ORGANIZATION_RUNNERS = "organization_runners";
 
-/** Organization experimental feature: Claude managed agents on the canvas. */
+/** Personal Claude subscriptions for workspace tasks. */
+export const FEATURE_CLAUDE_CODE_BYOS = "claude_code_byos";
 
 /** Organization experimental feature: SetupProvider wizard for GitHub and similar integrations. */
 export const FEATURE_NEW_INTEGRATION_SETUP_FLOW = "new_integration_setup_flow";
@@ -28,6 +28,7 @@ export const FEATURE_MODEL_STATUS = "model_status";
 export const FEATURE_ORGANIZATION_BYOK_CUSTOM_PROVIDER = "organization_byok_custom_provider";
 
 /** Organization experimental feature: Pull request status and Mergeable badge on task cards. */
+export const FEATURE_FACTORY_EDITOR = "factory_editor";
 export const FEATURE_FACTORY_PULL_REQUEST_MERGE = "factory_pull_request_merge";
 
 /** Organization experimental feature: public workspace MCP server for Cursor and other MCP clients. */

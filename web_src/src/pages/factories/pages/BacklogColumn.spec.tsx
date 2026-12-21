@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 
 import type { ColumnAutomation } from "../lib/columnAutomations";
 import type { WorkOrderCardContext } from "../workOrders/WorkOrderCard";
-import { BacklogColumn } from "./BacklogColumn";
+import { BacklogColumn, type BacklogColumnProps } from "./BacklogColumn";
 
 const runAutomation = vi.fn();
 
@@ -43,7 +43,7 @@ function LocationProbe() {
   return <div data-testid="url">{`${location.pathname}${location.search}`}</div>;
 }
 
-function renderColumn() {
+function renderColumn(factoryKey = "newws", paging?: BacklogColumnProps["paging"]) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
@@ -56,7 +56,7 @@ function renderColumn() {
                 <BacklogColumn
                   organizationId="org-1"
                   factoryId="factory-1"
-                  factoryKey="newws"
+                  factoryKey={factoryKey}
                   lineId="line-1"
                   orders={[]}
                   title="Backlog"
@@ -75,6 +75,7 @@ function renderColumn() {
                   onOpenWorkOrder={() => undefined}
                   automations={[AUTOMATION]}
                   automationRowCount={1}
+                  paging={paging}
                 />
                 <LocationProbe />
               </>
@@ -85,6 +86,14 @@ function renderColumn() {
     </QueryClientProvider>,
   );
 }
+
+it("lets users retry an empty first-run Backlog without a cursor", async () => {
+  const retry = vi.fn();
+  renderColumn("AO", { hasMore: false, isLoading: false, canRetryFromStart: true, onLoadMore: retry });
+
+  await userEvent.click(screen.getByRole("button", { name: "Load more tasks" }));
+  expect(retry).toHaveBeenCalledTimes(1);
+});
 
 describe("BacklogColumn schedule start", () => {
   beforeEach(() => {
@@ -106,9 +115,11 @@ describe("BacklogColumn schedule start", () => {
     expect(runButton).toBeDisabled();
     expect(screen.getByTestId("url")).not.toHaveTextContent("automationRun=");
 
-    resolveRun({ runId: "run-42" });
+    await act(async () => {
+      resolveRun({ runId: "run-42" });
+    });
 
-    await waitFor(() => expect(runButton).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Run ESLint tasks" })).toBeEnabled();
     expect(screen.getByTestId("url")).not.toHaveTextContent("automationRun=");
     expect(runAutomation).toHaveBeenCalledWith({ automationId: "canvas-1", workOrderId: "" });
   });

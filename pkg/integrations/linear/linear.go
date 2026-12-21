@@ -43,12 +43,12 @@ const (
 
 const (
 	appSetupDescription = `
-- Click **Continue** to open Linear's OAuth application form prefilled with the required information.
+- Click **Open Linear** to open the prefilled OAuth application form.
 - Once on Linear, click **Create** at the bottom of the form which will take you to the credentials page.
 - Copy the **Client ID** and **Client Secret** into the fields below and click **Save**.
 `
 
-	appConnectDescription = `Click **Continue** to authorize SuperPlane to access your Linear workspace.`
+	appConnectDescription = `Click **Open Linear** to authorize SuperPlane to access your Linear workspace.`
 )
 
 func init() {
@@ -90,7 +90,7 @@ SuperPlane connects to Linear with OAuth. The person who authorizes the connecti
 7. Copy the **Client ID** into the **Client ID** field.
 8. Copy the **Client Secret** into the **Client Secret** field.
 9. Copy the **Webhook signing secret** into the **Webhook signing secret** field.
-10. Click **Save**. SuperPlane opens Linear so you can authorize the connection.
+10. Save the credentials. Click **Open Linear** to authorize the connection.
 
 You can also leave the fields empty and click **Save**. SuperPlane opens Linear's application form with the callback URL and the webhook URL filled in. Copy the **Client ID**, the **Client Secret**, and the **Webhook signing secret** into the fields above, then click **Save** again.
 
@@ -204,9 +204,10 @@ func (l *Linear) Sync(ctx core.SyncContext) error {
 	//
 	if !app.configured() {
 		ctx.Integration.NewBrowserAction(core.BrowserAction{
-			Description: appSetupDescription,
-			URL:         appCreateURL(ctx.BaseURL, callbackURL),
-			Method:      "GET",
+			OpenInNewTab: true,
+			Description:  appSetupDescription,
+			URL:          appCreateURL(ctx.BaseURL, callbackURL),
+			Method:       "GET",
 		})
 
 		return nil

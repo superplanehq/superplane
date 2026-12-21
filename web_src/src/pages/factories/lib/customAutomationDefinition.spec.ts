@@ -61,6 +61,7 @@ steps:
 
   it.each([
     { model: "workspace-model" },
+    { model: "composer", cursor_variant: "effort=high" },
     { harness: "superplane" as const },
     { harness: "codex" as const, credentials: { source: "subscription" as const } },
     { harness: "openrouter" as const, credentials: { source: "hosted" as const } },
@@ -70,8 +71,18 @@ steps:
   });
 
   it.each([
+    [{ cursor_variant: "effort=high" }, "agent.model"],
+    [{ harness: "codex", model: "gpt", cursor_variant: "effort=high" }, "agent.cursor_variant"],
+    [{ harness: "cursor", thinking_level: "high" }, "agent.thinking_level"],
+    [{ model: "composer", cursor_variant: "effort=high", thinking_level: "high" }, "agent.thinking_level"],
+  ] as const)("rejects incompatible Grok Build fields in %j", (agent, path) => {
+    const source = dump({ ...newAutomationDefinition("backlog"), agent });
+    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow(path);
+  });
+
+  it.each([
     ["harness: superplane\n  credentials: {source: hosted}", "agent.credentials"],
-    ["harness: claude-code\n  credentials: {source: subscription}", "agent.credentials.source"],
+    ["harness: openrouter\n  credentials: {source: subscription}", "agent.credentials.source"],
     ["harness: codex\n  credentials: {source: subscription, name: team}", "agent.credentials.name"],
     ["harness: openrouter\n  credentials: {source: hosted, name: team}", "agent.credentials.name"],
     ["harness: claude-code\n  credentials: {source: integration, name: team}", "workspace settings"],
@@ -93,6 +104,13 @@ describe("automation Canvas agent configuration", () => {
 
   it.each([
     { harness: "codex", credentials: { source: "subscription" } },
+    {
+      harness: "cursor",
+      credentials: { source: "subscription" },
+      model: "composer::native",
+      cursor_variant: "effort-high",
+    },
+    { harness: "claude-code", credentials: { source: "subscription" } },
     { harness: "openrouter", credentials: { source: "hosted" } },
   ] as const)("preserves credentials for $harness", (agent) => {
     const definition = { ...newAutomationDefinition("backlog"), agent };
@@ -101,7 +119,8 @@ describe("automation Canvas agent configuration", () => {
 
   it.each([
     { harness: "superplane", credentials: { source: "integration", name: "team" } },
-    { harness: "claude-code", credentials: { source: "subscription" } },
+    { harness: "cursor", credentials: { source: "hosted" } },
+    { harness: "openrouter", credentials: { source: "subscription" } },
     { harness: "codex", credentials: { source: "subscription", name: "team" } },
     { harness: "openrouter", credentials: { source: "hosted", name: "team" } },
     { harness: "codex", credentials: { source: "unknown" } },

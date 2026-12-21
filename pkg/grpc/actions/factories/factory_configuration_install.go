@@ -264,7 +264,7 @@ func publishFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 	}
 	canvas.LiveVersionID = &live.ID
 	for _, node := range live.Nodes {
-		if node.ErrorMessage == nil {
+		if node.ErrorMessage == nil || node.HasHostedReadinessError() {
 			continue
 		}
 		if current != nil {

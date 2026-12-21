@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "bun:test";
 
+import * as apiClient from "@/api-client";
 import type { FactoriesFactory, FactoriesFactoryLine, FactoriesWorkOrder } from "@/api-client";
 import automationIcon from "@/assets/icons/automation.svg";
 import cursorIcon from "@/assets/icons/integrations/cursor.svg";
@@ -55,6 +56,40 @@ function renderCard(order: FactoriesWorkOrder, props: Partial<ComponentProps<typ
 }
 
 describe("WorkOrderCard source icon", () => {
+  it.each(["shield", "sparkles"])("shows the creator's %s icon on a recognized origin link", async (icon) => {
+    const href = "https://github.com/acme/payments/issues/12";
+    const describeAutomation = vi.spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation").mockResolvedValue({
+      data: { customAutomation: { settings: { icon } } },
+      request: new Request("http://localhost/automation"),
+      response: new Response(),
+    });
+
+    try {
+      renderCard(
+        {
+          ...baseOrder,
+          origin: { url: href, label: "acme/payments#12" },
+          createdBy: {
+            automation: { appId: "audit", appName: "Security audit", templateId: CUSTOM_AUTOMATION_TEMPLATE_ID },
+          },
+        },
+        { factoryId: factory.id },
+      );
+
+      const source = screen.getByRole("link", { name: "GitHub issues acme/payments#12" });
+      await waitFor(() => expect(source.querySelector(`svg.lucide-${icon}`)).toBeInTheDocument());
+      expect(source).toHaveAttribute("href", href);
+      expect(describeAutomation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          headers: { "x-organization-id": cardProps.organizationId },
+          path: { factoryId: factory.id, automationId: "audit" },
+        }),
+      );
+    } finally {
+      describeAutomation.mockRestore();
+    }
+  });
+
   it("shows the automation sparkle for an SDK task and preserves its origin link", () => {
     renderCard({
       ...baseOrder,
@@ -161,7 +196,7 @@ describe("WorkOrderCard source icon", () => {
     expect(icon).toHaveAttribute("aria-label", "Created manually");
   });
 
-  it("renders the Cursor logo for a Cursor MCP task", () => {
+  it("renders the Grok Build logo for a legacy MCP task", () => {
     renderCard({
       ...baseOrder,
       mcpClient: { id: "superplane-local", name: "Cursor" },
@@ -173,7 +208,7 @@ describe("WorkOrderCard source icon", () => {
     expect(icon.querySelector("img")).toHaveAttribute("src", cursorIcon);
     expect(icon.querySelector("img")?.className).toContain("object-contain");
     expect(icon.querySelector("img")?.className).not.toContain("dark:invert");
-    expect(icon).toHaveAttribute("aria-label", "Cursor");
+    expect(icon).toHaveAttribute("aria-label", "Grok Build");
   });
 
   it("keeps the SuperPlane mark for an unknown MCP client", () => {

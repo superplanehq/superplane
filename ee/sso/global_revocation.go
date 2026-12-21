@@ -51,7 +51,7 @@ func (s *Service) globalTokenRevocation(w http.ResponseWriter, r *http.Request) 
 	}
 	now := s.now()
 	err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, jti, expiresAt.Add(2*time.Minute))
+		fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, models.SSOLogoutReplayUniversal, jti, expiresAt.Add(2*time.Minute))
 		if err != nil {
 			return err
 		}
