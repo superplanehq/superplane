@@ -111,6 +111,15 @@ async function generateRegistration() {
   fireEvent.click(screen.getByRole("button", { name: "Generate registration" }));
 }
 
+async function fleetDetailResponse(request: Request) {
+  if (request.method === "DELETE") {
+    fleets = [];
+    return Response.json({});
+  }
+  if (request.method === "PATCH") bodies.push(await request.json());
+  return Response.json({ fleet: fleets[0] });
+}
+
 beforeEach(() => {
   enabled = true;
   writable = true;
@@ -149,14 +158,7 @@ beforeEach(() => {
         }
         return json({ fleets, runnerAccessEnabled: accessUnavailable ? undefined : enabled });
       }
-      if (url.pathname.endsWith("/fleets/self-hosted")) {
-        if (request.method === "DELETE") {
-          fleets = [];
-          return json({});
-        }
-        if (request.method === "PATCH") bodies.push(await request.json());
-        return json({ fleet: fleets[0] });
-      }
+      if (url.pathname.endsWith("/fleets/self-hosted")) return fleetDetailResponse(request);
       if (url.pathname.endsWith("/runners")) {
         if (request.method === "POST") {
           const body = await request.json();
