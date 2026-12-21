@@ -20,13 +20,14 @@ import (
 
 func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 	for _, scenario := range []struct {
-		name, component, source                              string
-		nativeSnapshot, blankSnapshot, permitted, scriptOnly bool
+		name, component, source                                        string
+		nativeSnapshot, blankSnapshot, permitted, scriptOnly, reviewer bool
 	}{
 		{name: "BYOK", component: "runnerCodex", source: "integration"},
 		{name: "legacy Hosted", component: "runnerOpenRouter", source: "hosted"},
 		{name: "legacy Hosted blank snapshot", component: "runnerOpenRouter", source: "hosted", blankSnapshot: true},
 		{name: "SuperPlane Hosted key", component: models.SuperPlaneRunnerComponent, source: "hosted"},
+		{name: "SuperPlane reviewer script with excluded model", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true, reviewer: true},
 		{name: "SuperPlane Hosted snapshot excluded", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true},
 		{name: "SuperPlane Hosted blank snapshot", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true, blankSnapshot: true},
 		{name: "SuperPlane Hosted snapshot permitted", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true, permitted: true},
@@ -73,6 +74,10 @@ func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 				model = ""
 			}
 			configuration := map[string]any{"model": model, "credentials": map[string]any{"source": scenario.source}}
+			if scenario.reviewer {
+				configuration["enableReviewer"] = true
+				configuration["steps"] = []any{map[string]any{"name": "Review", "type": "bash", "command": "runner review"}}
+			}
 			if scenario.scriptOnly {
 				configuration = map[string]any{"steps": []any{
 					map[string]any{"name": "Bash", "type": " bash ", "command": "echo ok"},

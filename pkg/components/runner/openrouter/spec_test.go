@@ -1,6 +1,7 @@
 package openrouter
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -8,7 +9,43 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/runners/api"
+	"github.com/superplanehq/superplane/test/support/contexts"
 )
+
+func TestReviewerUsesTheSelectedIntegrationProvider(t *testing.T) {
+	for _, test := range []struct {
+		provider, expected string
+	}{
+		{"custom", `{"harness":"openrouter","source":"integration","model":"acme/model","provider":"custom"}`},
+		{"openrouter", `{"harness":"openrouter","source":"integration","model":"acme/model"}`},
+	} {
+		t.Run(test.provider, func(t *testing.T) {
+			tasks := &contexts.RunnerTaskContext{}
+			err := (&RunOpenRouter{}).Execute(core.ExecutionContext{
+				Configuration: map[string]any{
+					"machineType":    "e1-large-amd64",
+					"enableReviewer": true,
+					"model":          "acme/model",
+					"llmProvider":    test.provider,
+					"steps":          []map[string]any{{"name": "Review", "type": "javascript", "command": "review()"}},
+					"credentials":    map[string]any{"source": "integration", "integration": map[string]any{"name": "provider"}},
+				},
+				Secrets: &contexts.SecretsContext{IntegrationKeys: map[string]map[string][]byte{
+					"provider": {"CUSTOM_LLM_API_KEY": []byte("custom-key"), "OPENROUTER_API_KEY": []byte("router-key")},
+				}},
+				RunnerTasks:    tasks,
+				ExecutionState: &contexts.ExecutionStateContext{KVs: map[string]string{}},
+				Requests:       &contexts.RequestContext{},
+			})
+			require.NoError(t, err)
+			var req api.TaskPayload
+			require.NoError(t, json.Unmarshal(tasks.Payload, &req))
+			require.JSONEq(t, test.expected, requireTaskFile(t, req.Files, "reviewer.json").Content)
+		})
+	}
+}
 
 func TestValidateRunOpenRouterSpecAcceptsIntegrationSource(t *testing.T) {
 	t.Parallel()

@@ -31,6 +31,7 @@ type AutomationAgent = {
   additional_instructions?: string;
   thinking_level?: string;
   timeout?: string;
+  enable_reviewer?: boolean;
   skip_setup_commands?: boolean;
   skip_repository_checkout?: boolean;
 };
@@ -277,6 +278,7 @@ function parseAgent(value: unknown): AutomationAgent {
     "additional_instructions",
     "thinking_level",
     "timeout",
+    "enable_reviewer",
     "skip_setup_commands",
     "skip_repository_checkout",
   ]);
@@ -297,6 +299,7 @@ function parseAgent(value: unknown): AutomationAgent {
     additional_instructions: entry.additional_instructions,
     thinking_level: optionalText(entry.thinking_level, "agent.thinking_level"),
     timeout,
+    enable_reviewer: optionalBoolean(entry.enable_reviewer, "agent.enable_reviewer"),
     skip_setup_commands: optionalBoolean(entry.skip_setup_commands, "agent.skip_setup_commands"),
     skip_repository_checkout: optionalBoolean(entry.skip_repository_checkout, "agent.skip_repository_checkout"),
   };
