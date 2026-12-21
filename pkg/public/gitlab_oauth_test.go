@@ -267,6 +267,7 @@ func TestGitLabOAuthCallbackAuthorization(t *testing.T) {
 	resume <- struct{}{}
 	completed := <-done
 	require.Equal(t, http.StatusSeeOther, completed.Code, completed.Body.String())
+	assert.Equal(t, fmt.Sprintf("/%s/settings/integrations/%s", orgID, id), completed.Header().Get("Location"))
 	assert.Equal(t, http.StatusBadRequest, callback(initiator, "", "", state, "dummy-code").Code)
 	assert.EqualValues(t, 4, exchanges.Load()) // Two superseded attempts, one failed attempt, and one completed attempt.
 

@@ -96,7 +96,8 @@ func (s *Server) completeGitLabOAuth(w http.ResponseWriter, r *http.Request, int
 		return
 	}
 
-	http.Redirect(w, r, fmt.Sprintf("%s/%s/settings/integrations/%s", s.BaseURL, claimed.OrganizationID, claimed.ID), http.StatusSeeOther)
+	settingsPath := fmt.Sprintf("/%s/settings/integrations/%s", claimed.OrganizationID, claimed.ID)
+	http.Redirect(w, r, settingsPath, http.StatusSeeOther) // #nosec G710 -- The fixed same-origin path contains only stored UUIDs.
 }
 
 func (s *Server) saveGitLabOAuthCallback(db *gorm.DB, claimed *models.Integration, tokens *gitlab.TokenResponse, metadata *gitlab.Metadata) error {
