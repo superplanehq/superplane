@@ -80,21 +80,33 @@ func Test__ResolveIntakeGraph(t *testing.T) {
 	})
 
 	t.Run("a legacy analysis graph stays healthy", func(t *testing.T) {
-		spec := models.LiveCanvasSpec{
-			Nodes: []models.Node{
-				triggerNode(intakeTriggerNodeID, "github.onIssue"),
-				componentNode(intakeAnalysisNodeID, "runnerCodex"),
-				componentNode(intakeCreateNodeID, intakeCreateComponent),
-			},
-			Edges: []models.Edge{
-				{SourceID: intakeTriggerNodeID, TargetID: intakeAnalysisNodeID},
-				{SourceID: intakeAnalysisNodeID, TargetID: intakeCreateNodeID},
-			},
+		cases := []struct {
+			name      string
+			component string
+			nodeID    string
+		}{
+			{name: "Codex", component: "runnerCodex", nodeID: intakeAnalysisNodeID},
+			{name: "renamed Grok Build", component: models.CursorRunnerComponent, nodeID: "score-with-grok-build"},
 		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				spec := models.LiveCanvasSpec{
+					Nodes: []models.Node{
+						triggerNode(intakeTriggerNodeID, "github.onIssue"),
+						componentNode(testCase.nodeID, testCase.component),
+						componentNode(intakeCreateNodeID, intakeCreateComponent),
+					},
+					Edges: []models.Edge{
+						{SourceID: intakeTriggerNodeID, TargetID: testCase.nodeID},
+						{SourceID: testCase.nodeID, TargetID: intakeCreateNodeID},
+					},
+				}
 
-		graph := resolveIntakeGraph(models.FactoryIntakeSourceGitHubIssues, spec)
-		assert.Equal(t, intakeAnalysisNodeID, graph.AnalysisNodeID)
-		assert.True(t, graph.Healthy(spec.Edges))
+				graph := resolveIntakeGraph(models.FactoryIntakeSourceGitHubIssues, spec)
+				assert.Equal(t, testCase.nodeID, graph.AnalysisNodeID)
+				assert.True(t, graph.Healthy(spec.Edges))
+			})
+		}
 	})
 }
 
