@@ -145,7 +145,8 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	taskID := uuid.New()
 
 	environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.ExecutionTimeoutSeconds)
-	if runner.HasPlanningSessionToken(environment) && spec.Credentials.Source == runner.CredentialsSourceSubscription {
+	// Enable after the API and runner fleet can protect subscription planning output.
+	if runner.HasPlanningSessionToken(environment) && spec.Credentials.Source == runner.CredentialsSourceSubscription && os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING") != "yes" {
 		return fmt.Errorf("use an API key for Codex refinement; ChatGPT subscriptions cannot publish plans safely")
 	}
 	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence)
@@ -228,6 +229,7 @@ func injectSubscriptionCredentials(ctx core.ExecutionContext, environment []runn
 		ConnectionID:   lease.ConnectionID,
 		TaskID:         taskID,
 		Generation:     lease.Generation,
+		Refinement:     runner.HasPlanningSessionToken(environment),
 	}, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
 		return nil, err

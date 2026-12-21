@@ -76,7 +76,8 @@ func (c *ContextCommand) Execute(ctx core.CommandContext) error {
 var contextCmd = &cobra.Command{
 	Use:   "context [ORG_OR_ID]",
 	Short: "Switch CLI context by organization",
-	Long: "With ORG_OR_ID, switches to the saved context for that organization (matches the ID, name, or slug). " +
+	Long: "With ORG_OR_ID, switches to the organization by ID or slug, or by name for a saved context. " +
+		core.OrganizationSelectionHint + " " +
 		"If the organization matches multiple installations, pass --url with the installation base URL. " +
 		"Without arguments, lists contexts and prompts for a selection (same as \"superplane contexts\"). " +
 		"To switch using an explicit base URL and organization, use \"superplane contexts BASE_URL ORGANIZATION\".",

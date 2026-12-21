@@ -19,6 +19,7 @@ type taskListCommand struct {
 	results    *[]string
 	unassigned *bool
 	all        *bool
+	full       bool
 }
 
 type taskListResult struct {
@@ -52,19 +53,27 @@ func (c *taskListCommand) Execute(ctx core.CommandContext) error {
 	}
 
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
-		return renderTaskListText(stdout, result)
+		return renderTaskListText(stdout, result, c.full)
 	})
 }
 
-func renderTaskListText(stdout io.Writer, result taskListResult) error {
+func renderTaskListText(stdout io.Writer, result taskListResult, full bool) error {
 	if len(result.tasks) == 0 {
 		_, err := fmt.Fprintln(stdout, "No tasks found.")
 		return err
 	}
 
 	writer := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
-	_, _ = fmt.Fprintln(writer, "NUMBER\tTITLE\tSTATE\tRESULT\tASSIGNEES\tEXECUTIONS\tCREATED")
+	header := "KEY\tTITLE"
+	if full {
+		header = "NUMBER\tTITLE\tSTATE\tRESULT\tASSIGNEES\tEXECUTIONS\tCREATED"
+	}
+	_, _ = fmt.Fprintln(writer, header)
 	for _, task := range result.tasks {
+		if !full {
+			_, _ = fmt.Fprintf(writer, "%s\t%s\n", taskDisplayID(&task), task.GetTitle())
+			continue
+		}
 		_, _ = fmt.Fprintf(
 			writer,
 			"%s\t%s\t%s\t%s\t%s\t%d\t%s\n",

@@ -34,6 +34,7 @@ func resolveDescribeWorkspace(ctx core.CommandContext, workspaceFlag *string) (s
 
 type describeCommand struct {
 	workspace *string
+	full      bool
 }
 
 func (c *describeCommand) Execute(ctx core.CommandContext) error {
@@ -42,18 +43,37 @@ func (c *describeCommand) Execute(ctx core.CommandContext) error {
 		return err
 	}
 
-	response, _, err := ctx.API.FactoryAPI.FactoriesDescribeFactory(ctx.Context, workspaceRef).Execute()
+	workspace, err := DescribeWorkspace(ctx, workspaceRef)
 	if err != nil {
 		return err
 	}
 
-	workspace := response.GetFactory()
 	if !ctx.Renderer.IsText() {
 		return ctx.Renderer.Render(workspace)
 	}
 
 	return ctx.Renderer.RenderText(func(stdout io.Writer) error {
-		return renderWorkspaceDescribeText(stdout, workspace)
+		if c.full {
+			return renderWorkspaceDescribeText(stdout, workspace)
+		}
+		writer := tabwriter.NewWriter(stdout, 0, 8, 2, ' ', 0)
+		_, _ = fmt.Fprintf(writer, "Key\t%s\nName\t%s\n", workspace.GetKey(), workspace.GetName())
+		onboarding := workspace.GetOnboarding()
+		if repository := onboarding.GetAppRepository(); repository != "" {
+			_, _ = fmt.Fprintf(writer, "Repository\t%s\n", repository)
+		}
+		if link := WorkspaceLink(ctx, workspace); link != "" {
+			_, _ = fmt.Fprintf(writer, "Link\t%s\n", link)
+		}
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+		key := workspace.GetKey()
+		if key == "" {
+			key = workspace.GetId()
+		}
+		_, err := fmt.Fprintf(stdout, "\n  superplane automations list --workspace %s\n  superplane tasks list --workspace %s\n", key, key)
+		return err
 	})
 }
 
