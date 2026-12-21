@@ -54,9 +54,12 @@ type FactoryWorkOrderLineDispatch struct {
 	// Auto: each runner keeps the thinking level stored on the live canvas.
 	ThinkingLevel   string
 	CurrentStageKey string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	FinishedAt      *time.Time
+	// PlacementStepIndex is the only step a task chat placement started
+	// in its stage. Other steps in that stage are not required to finish.
+	PlacementStepIndex *int
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	FinishedAt         *time.Time
 }
 
 func (l *FactoryWorkOrderLineDispatch) StagesValue() []FactoryLineStage {
@@ -587,6 +590,9 @@ func (l *FactoryWorkOrderLineDispatch) startStep(tx *gorm.DB, order *FactoryWork
 			return nil, err
 		}
 	}
+	if err := RecordTaskChatRunEvent(tx, order, run, "started", canvas.Name, stageName); err != nil {
+		return nil, err
+	}
 
 	return &FactoryLineStepResult{
 		Run:       run,
@@ -682,10 +688,15 @@ func (l *FactoryWorkOrderLineDispatch) EnterStage(tx *gorm.DB, stageKey string) 
 	now := time.Now()
 	l.CurrentStageKey = stageKey
 	l.UpdatedAt = now
-	return tx.Model(l).Updates(map[string]any{
+	updates := map[string]any{
 		"current_stage_key": stageKey,
 		"updated_at":        now,
-	}).Error
+	}
+	if l.PlacementStepIndex != nil && l.StepStageKey(*l.PlacementStepIndex) != stageKey {
+		l.PlacementStepIndex = nil
+		updates["placement_step_index"] = nil
+	}
+	return tx.Model(l).Updates(updates).Error
 }
 
 func (l *FactoryWorkOrderLineDispatch) Finish(tx *gorm.DB, result string) error {
@@ -698,12 +709,14 @@ func (l *FactoryWorkOrderLineDispatch) Finish(tx *gorm.DB, result string) error 
 	l.Result = result
 	l.UpdatedAt = now
 	l.FinishedAt = &now
+	l.PlacementStepIndex = nil
 
 	return tx.Model(l).Updates(map[string]any{
-		"state":       l.State,
-		"result":      l.Result,
-		"updated_at":  l.UpdatedAt,
-		"finished_at": l.FinishedAt,
+		"state":                l.State,
+		"result":               l.Result,
+		"updated_at":           l.UpdatedAt,
+		"finished_at":          l.FinishedAt,
+		"placement_step_index": nil,
 	}).Error
 }
 
@@ -890,7 +903,7 @@ func lineStepExecutionResults(results ...*FactoryLineStepResult) []*FactoryLineS
 // parallelism slots let in. The caller must publish the returned runs
 // after commit.
 func (l *FactoryWorkOrderLineDispatch) releaseOpenWorkFrom(tx *gorm.DB, stepIndex int) ([]*FactoryLineStepResult, error) {
-	if err := l.settleOpenWorkRange(tx, stepIndex, len(l.Steps)); err != nil {
+	if err := l.settleOpenWorkRange(tx, stepIndex, len(l.Steps), map[uuid.UUID]bool{}); err != nil {
 		return nil, err
 	}
 
@@ -911,10 +924,11 @@ func (l *FactoryWorkOrderLineDispatch) releaseOpenWorkFrom(tx *gorm.DB, stepInde
 // open because it could advance the traversal independently of the retry.
 func (l *FactoryWorkOrderLineDispatch) releaseOpenWorkForCustomRetry(tx *gorm.DB, stepIndex int) ([]*FactoryLineStepResult, error) {
 	_, stageEnd := l.StageStepRange(stepIndex)
-	if err := l.settleOpenWorkRange(tx, stepIndex, stepIndex+1); err != nil {
+	notified := map[uuid.UUID]bool{}
+	if err := l.settleOpenWorkRange(tx, stepIndex, stepIndex+1, notified); err != nil {
 		return nil, err
 	}
-	if err := l.settleOpenWorkRange(tx, stageEnd, len(l.Steps)); err != nil {
+	if err := l.settleOpenWorkRange(tx, stageEnd, len(l.Steps), notified); err != nil {
 		return nil, err
 	}
 
@@ -934,11 +948,11 @@ func (l *FactoryWorkOrderLineDispatch) releaseOpenWorkForCustomRetry(tx *gorm.DB
 	return started, nil
 }
 
-func (l *FactoryWorkOrderLineDispatch) settleOpenWorkRange(tx *gorm.DB, start, end int) error {
+func (l *FactoryWorkOrderLineDispatch) settleOpenWorkRange(tx *gorm.DB, start, end int, notified map[uuid.UUID]bool) error {
 	if start >= end {
 		return nil
 	}
-	if err := l.cancelQueuedSteps(tx, start, end); err != nil {
+	if err := l.cancelQueuedSteps(tx, start, end, notified); err != nil {
 		return err
 	}
 
@@ -1205,7 +1219,17 @@ func (l *FactoryWorkOrderLineDispatch) StageResult(tx *gorm.DB, stepIndex int) (
 	}
 	for index := start; index < end; index++ {
 		execution, ok := latestByStep[index]
-		if !ok || execution.Status != FactoryWorkOrderExecutionStatusFinished {
+		if l.placementOmitsStep(index) {
+			if !ok || executionFinishedBeforePlacement(l, latestByStep, execution) {
+				continue
+			}
+			if execution.Status != FactoryWorkOrderExecutionStatusFinished {
+				return "", nil
+			}
+		} else if !ok {
+			return "", nil
+		}
+		if execution.Status != FactoryWorkOrderExecutionStatusFinished {
 			return "", nil
 		}
 		if execution.Result != CanvasRunResultPassed {
@@ -1213,6 +1237,31 @@ func (l *FactoryWorkOrderLineDispatch) StageResult(tx *gorm.DB, stepIndex int) (
 		}
 	}
 	return CanvasRunResultPassed, nil
+}
+
+// placementOmitsStep is true for a stage step that this placement did
+// not start. Those steps have no execution and do not block the stage.
+func executionFinishedBeforePlacement(dispatch *FactoryWorkOrderLineDispatch, latest map[int]FactoryWorkOrderExecution, execution FactoryWorkOrderExecution) bool {
+	if execution.Status != FactoryWorkOrderExecutionStatusFinished || dispatch == nil || dispatch.PlacementStepIndex == nil {
+		return false
+	}
+	placed, ok := latest[*dispatch.PlacementStepIndex]
+	if !ok {
+		return true
+	}
+	when := execution.UpdatedAt
+	if execution.FinishedAt != nil {
+		when = *execution.FinishedAt
+	}
+	return !when.After(placed.CreatedAt)
+}
+
+func (l *FactoryWorkOrderLineDispatch) placementOmitsStep(index int) bool {
+	if l == nil || l.PlacementStepIndex == nil || *l.PlacementStepIndex == index {
+		return false
+	}
+	start, end := l.StageStepRange(*l.PlacementStepIndex)
+	return index >= start && index < end
 }
 
 func (l *FactoryWorkOrderLineDispatch) StepStageKey(stepIndex int) string {

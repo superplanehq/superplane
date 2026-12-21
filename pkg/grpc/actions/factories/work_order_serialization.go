@@ -270,6 +270,22 @@ func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, or
 		return err
 	})
 
+	var openQuestions map[uuid.UUID]bool
+	g.Go(func() error {
+		var err error
+		openQuestions, err = models.WorkOrderIDsWithOpenTaskChatQuestions(db.WithContext(gctx), workOrderIDs)
+		return err
+	})
+
+	assistantWorking := map[uuid.UUID]bool{}
+	if models.TaskChatFeatureEnabled(db, factory.OrganizationID) {
+		g.Go(func() error {
+			var err error
+			assistantWorking, err = models.WorkOrderIDsWithWorkingTaskChat(db.WithContext(gctx), workOrderIDs)
+			return err
+		})
+	}
+
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
@@ -289,6 +305,8 @@ func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, or
 		serialized.PullRequests = pullRequestsByOrder[orders[i].ID]
 		serialized.CheckScores = serializeCheckScores(checksByOrder[orders[i].ID])
 		serialized.PlanningSession = planningByOrder[orders[i].ID]
+		serialized.TaskChatOpenQuestion = openQuestions[orders[i].ID]
+		serialized.TaskChatAssistantWorking = assistantWorking[orders[i].ID]
 		result[i] = serialized
 	}
 
