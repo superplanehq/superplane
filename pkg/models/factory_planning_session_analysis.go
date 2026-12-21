@@ -911,19 +911,37 @@ func MaybeAttachAnalysisSession(tx *gorm.DB, canvas *Canvas, event *CanvasEvent,
 	if order.State != FactoryWorkOrderStateDraft {
 		return nil
 	}
-	// A planning run is finite. It writes the plan and asks in the task chat.
-	// It does not open a planning session or wait for the next message.
+	return factoryModel.AttachPlanningRun(tx, AttachAnalysisSessionParams{CanvasID: canvas.ID, CanvasRunID: run.ID, WorkOrderID: order.ID})
+}
+
+// AttachPlanningRun links a Planning run to its draft task. A planning run is
+// finite. It writes the plan and asks in the task chat. It does not open a
+// planning session or wait for the next message.
+func (f *Factory) AttachPlanningRun(tx *gorm.DB, params AttachAnalysisSessionParams) error {
+	if params.CanvasID == uuid.Nil || params.CanvasRunID == uuid.Nil {
+		return ErrFactoryPlanningSessionInvalid
+	}
+	order, err := f.planningRefineWorkOrder(tx, params.WorkOrderID)
+	if err != nil {
+		return err
+	}
+	if order == nil {
+		return ErrFactoryPlanningSessionInvalid
+	}
 	if err := order.RequireExecutionOwner(tx, true); err != nil {
 		return err
 	}
-	if err := order.RecordRefinementRun(tx, run.ID); err != nil {
+	if err := order.RecordRefinementRun(tx, params.CanvasRunID); err != nil {
 		return err
 	}
 	override := ""
 	if order.RefinementModel != nil {
 		override = *order.RefinementModel
 	}
-	return order.ValidateSubscriptionCanvasModels(tx, canvas.ID, override)
+	if f.SubscriptionProvider() == SubscriptionProviderCursor {
+		return order.capturePlanningCursorChoices(tx, params, override)
+	}
+	return order.ValidateSubscriptionCanvasModels(tx, params.CanvasID, override)
 }
 
 type analysisWorkOrderCreatedPayload struct {
