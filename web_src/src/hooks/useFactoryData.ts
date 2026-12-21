@@ -473,7 +473,7 @@ export function useWorkOrder(organizationId: string, factoryId: string, orderId:
         }),
       );
       if (!response.data?.order) {
-        throw new Error("Task not found");
+        throw Object.assign(new Error("Task not found"), { status: 404 });
       }
       return response.data.order;
     },

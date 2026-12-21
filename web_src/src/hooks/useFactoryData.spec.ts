@@ -9,6 +9,7 @@ const {
   factoriesCreateFactoryAutomation,
   factoriesDeleteFactoryAutomation,
   factoriesCreateWorkOrder,
+  factoriesDescribeWorkOrder,
   factoriesListWorkOrders,
   factoriesSelectFactoryVcsProviderRepository,
   factoriesUpdateFactoryLine,
@@ -17,6 +18,7 @@ const {
   factoriesCreateFactoryAutomation: vi.fn(),
   factoriesDeleteFactoryAutomation: vi.fn(),
   factoriesCreateWorkOrder: vi.fn(),
+  factoriesDescribeWorkOrder: vi.fn(),
   factoriesListWorkOrders: vi.fn(),
   factoriesSelectFactoryVcsProviderRepository: vi.fn(),
   factoriesUpdateFactoryLine: vi.fn(),
@@ -27,6 +29,7 @@ vi.mock("@/api-client", () => ({
   factoriesCreateFactoryAutomation,
   factoriesDeleteFactoryAutomation,
   factoriesCreateWorkOrder,
+  factoriesDescribeWorkOrder,
   factoriesListWorkOrders,
   factoriesSelectFactoryVcsProviderRepository,
   factoriesUpdateFactoryLine,
@@ -42,9 +45,11 @@ import {
   useCreateWorkOrder,
   useSelectFactoryVcsProviderRepository,
   useUpdateFactoryLine,
+  useWorkOrder,
 } from "./useFactoryData";
 import { useConnectedIntegrations } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
+import { queryRetry } from "@/lib/queryRetry";
 
 function createWrapper(queryClient: QueryClient) {
   return function Wrapper({ children }: { children: ReactNode }) {
@@ -300,3 +305,18 @@ for (const change of ["create", "delete"] as const) {
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
   });
 }
+
+describe("useWorkOrder", () => {
+  it("fails a missing task without retrying the describe request", async () => {
+    factoriesDescribeWorkOrder.mockResolvedValue({ data: {} });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: queryRetry } } });
+    const { result } = renderHook(() => useWorkOrder("org-1", "factory-1", "order-404"), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    expect(factoriesDescribeWorkOrder).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toEqual(expect.objectContaining({ status: 404 }));
+  });
+});
