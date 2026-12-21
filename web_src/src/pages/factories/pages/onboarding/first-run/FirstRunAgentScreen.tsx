@@ -1,6 +1,3 @@
-import { getFactoryDefinition, ONBOARDING_LINE_APPS, onboardingEventAppsFor } from "@/pages/home/factories";
-import { SubscriptionPreview } from "../../../subscriptions/SubscriptionPreview";
-import { IntakeDefaultOwnerField } from "../../IntakeDefaultOwnerField";
 import { CursorSettingsIcon } from "../../settings/settingsServiceIcons";
 import { LoadingButton } from "@/components/ui/loading-button";
 
@@ -26,16 +23,10 @@ type SubscriptionConnection = { ready: boolean; connect: () => void };
 export type OnboardingSubscriptionChoice = {
   codex?: SubscriptionConnection;
   claude?: SubscriptionConnection;
-  cursor?: {
-    factoryId: string;
-    ownerId: string;
-    setOwnerId: (id: string) => void;
-    ready: boolean;
-    automations?: string[];
-  };
+  cursor?: SubscriptionConnection;
 };
 
-type AgentSetup = Pick<OnboardingSetupApi, "connected" | "agentReady"> & Partial<Pick<OnboardingSetupApi, "vcsHost">>;
+type AgentSetup = Pick<OnboardingSetupApi, "connected" | "agentReady">;
 
 type AgentModelSource = {
   offered: boolean;
@@ -65,61 +56,12 @@ function connectionInstructions(
 
 function continueLabel(checkConnection: boolean, modelSource: AgentModelSource) {
   if (checkConnection) return "Check connection";
-  if (modelSource.choice === "cursor-subscription") return "Confirm Grok Build and continue";
   return modelSource.offered ? FIRST_RUN_COPY.tickets.continue : FIRST_RUN_COPY.finish.action;
 }
 
 function finishCredentialChoice(modelSource: AgentModelSource): OnboardingAgentCredentialChoice | null {
   if (modelSource.offered && !modelSource.choice) return "hosted";
   return modelSource.choice;
-}
-
-function CursorOnboardingChoice({
-  organizationId,
-  cursor,
-  modelSource,
-  vcsProvider,
-}: {
-  organizationId: string;
-  cursor: NonNullable<OnboardingSubscriptionChoice["cursor"]>;
-  modelSource: AgentModelSource;
-  vcsProvider?: string;
-}) {
-  const selected = modelSource.choice === "cursor-subscription";
-  const templates = [
-    ...ONBOARDING_LINE_APPS.map((app) => app.factoryId),
-    ...onboardingEventAppsFor(vcsProvider).filter((id) => id === "risk-score"),
-  ];
-  const names = new Set([
-    ...(cursor.automations ?? []),
-    ...templates.map((id) => getFactoryDefinition(id, vcsProvider).title),
-  ]);
-  return (
-    <>
-      <ConnectOptionRow
-        icon={<CursorSettingsIcon className="size-5" />}
-        title="Grok Build subscription"
-        detail="Use each task owner’s personal Grok Build subscription."
-        selected={selected}
-        onSelect={() => modelSource.onSelect("cursor-subscription")}
-      />
-      {selected && (
-        <div className="space-y-4 rounded-md border border-border p-4">
-          <IntakeDefaultOwnerField
-            organizationId={organizationId}
-            factoryId={cursor.factoryId}
-            required
-            prospectiveSubscription
-            subscriptionProvider="cursor"
-            value={cursor.ownerId}
-            onChange={cursor.setOwnerId}
-            description="Select a member with Grok Build connected. New intake tasks use this member’s subscription."
-          />
-          <SubscriptionPreview automations={[...names]} />
-        </div>
-      )}
-    </>
-  );
 }
 
 function AgentConnectionChoices({
@@ -147,14 +89,6 @@ function AgentConnectionChoices({
   selectedProvider?: AgentProviderId;
   onRequestConnect: (id: IntegrationId) => void;
 }) {
-  const cursorChoice = subscription.cursor && (
-    <CursorOnboardingChoice
-      organizationId={organizationId}
-      cursor={subscription.cursor}
-      modelSource={modelSource}
-      vcsProvider={setup.vcsHost ?? undefined}
-    />
-  );
   if (subscription.codex || subscription.claude || subscription.cursor) {
     const subscriptionSelected = Boolean(subscriptionProviderForChoice(modelSource.choice));
     return (
@@ -185,7 +119,18 @@ function AgentConnectionChoices({
                 onConnect={subscription.claude.connect}
               />
             )}
-            {cursorChoice}
+            {subscription.cursor && (
+              <ConnectOptionRow
+                icon={<CursorSettingsIcon className="size-5" />}
+                title="Grok Build subscription"
+                detail="Use your Grok Build subscription for agent runs."
+                connectLabel="Grok Build"
+                selected={modelSource.choice === "cursor-subscription"}
+                connected={subscription.cursor.ready}
+                onSelect={() => modelSource.onSelect("cursor-subscription")}
+                onConnect={subscription.cursor.connect}
+              />
+            )}
             <AgentStep
               organizationId={organizationId}
               setup={setup}

@@ -113,7 +113,7 @@ func TestCodexRefreshKeepsRunSubscriptionAfterRoundRobinCreatesTasks(t *testing.
 		return runneraction.CodexTokenSet{AccessToken: nextAccess, RefreshToken: "rotated-refresh", IDToken: "identity"}, nil
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", strings.NewReader(`{"refresh_token":"`+secret+`"}`))
-	response := httptest.NewRecorder()
+	response := newCodexRefreshRecorder()
 	server.handleRunnerCodexSubscriptionRefresh(response, request)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), nextAccess)

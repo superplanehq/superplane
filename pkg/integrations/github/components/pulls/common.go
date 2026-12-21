@@ -23,6 +23,7 @@ const (
 )
 
 type prCommentTriggerConfiguration struct {
+	FixSuperPlaneReviews     bool     `json:"fixSuperPlaneReviews" mapstructure:"fixSuperPlaneReviews"`
 	Repository               string   `json:"repository" mapstructure:"repository"`
 	ContentFilter            string   `json:"contentFilter" mapstructure:"contentFilter"`
 	IgnoreBots               bool     `json:"ignoreBots" mapstructure:"ignoreBots"`

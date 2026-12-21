@@ -2,6 +2,7 @@ package factories
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
@@ -85,6 +86,7 @@ type prFeedbackBuildRequest struct {
 	Mention                string
 	IgnoreBots             bool
 	AddressAllBots         bool
+	FixSuperPlaneReviews   bool
 	IncludeVisualEvidence  bool
 	AllowedBots            []string
 	CheckNames             []string
@@ -413,6 +415,10 @@ func prFeedbackDiscussionFlowNodes(
 	request prFeedbackBuildRequest,
 ) prFeedbackDiscussionFlowSpec {
 	flow.Trigger = request.TriggerSettings[flow.Trigger.ID].configure(flow.Trigger)
+	request.FixSuperPlaneReviews = request.FixSuperPlaneReviews && flow.Trigger.ID == prFeedbackReviewTriggerNodeID
+	if request.FixSuperPlaneReviews {
+		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
+	}
 	flow.Trigger.Position = yaml.Position{X: 80, Y: flow.Y}
 	return prFeedbackDiscussionFlowSpec{
 		findID: flow.FindID,
@@ -597,6 +603,14 @@ func prFeedbackRunnerConfiguration(request prFeedbackBuildRequest) map[string]an
 		},
 	}
 
+	if request.FixSuperPlaneReviews {
+		configuration["environment"] = append(configuration["environment"].([]any),
+			map[string]any{"name": "REVIEW_BATCH", "value": `{{ root().data.superplane_review_batch ?? "" }}`, "valueSource": "literal"},
+			map[string]any{"name": "REVIEW_SHA", "value": `{{ root().data.review.commit_id ?? "" }}`, "valueSource": "literal"},
+			map[string]any{"name": "REVIEW_ID", "value": "{{ string(int(root().data.review.id)) }}", "valueSource": "literal"},
+		)
+	}
+
 	if credentials := request.Agent.credentials(); credentials != nil {
 		configuration["credentials"] = credentials
 	}
@@ -671,6 +685,14 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 	if prFeedbackVCSProvider(request) == models.ProviderBitbucket {
 		return append(steps, prFeedbackBitbucketWorkSteps(request)...)
 	}
+	publish := strings.Join(append([]string{"set -euo pipefail"},
+		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
+	if request.FixSuperPlaneReviews {
+		steps = append(steps, map[string]any{
+			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": prepareSuperPlaneReview,
+		})
+		publish = publishSuperPlaneReviewFix + publish + "\nfi"
+	}
 	return append(steps,
 		map[string]any{
 			"name":             "Address PR feedback",
@@ -682,8 +704,7 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 			"name":             "Commit and Push",
 			"type":             "bash",
 			"workingDirectory": "repo",
-			"command": strings.Join(append([]string{"set -euo pipefail"},
-				prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n"),
+			"command":          publish,
 		},
 	)
 }
@@ -751,13 +772,16 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 			runner.FactoryCommitIdentityPrompt,
 		}, "\n")
 	}
-	return strings.Join([]string{
+	target := "Repository: {{ root().data.repository.full_name }}\nPull request: #{{ root().data.pull_request?.number ?? root().data.issue?.number }}"
+	if request.FixSuperPlaneReviews {
+		target = "Read the repository name from REPO and the pull request number from PR_NUMBER."
+	}
+	prompt := strings.Join([]string{
 		"You address current pull request feedback for a SuperPlane work order.",
 		"The repository is already checked out in the current working directory.",
 		"Stay on this branch. Push commits to this branch. Do not create a new branch.",
 		"",
-		"Repository: {{ root().data.repository.full_name }}",
-		"Pull request: #{{ root().data.pull_request?.number ?? root().data.issue?.number }}",
+		target,
 		"",
 		"Use the GitHub token in GITHUB_TOKEN.",
 		strings.Join(prFeedbackGitHubReadInstructions(request), "\n"),
@@ -774,6 +798,10 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"Keep the change focused. Add tests where they are needed.",
 		runner.FactoryCommitIdentityPrompt,
 	}, "\n")
+	if request.FixSuperPlaneReviews {
+		return `{{ (root().data.superplane_review_batch ?? "") != "" ? ` + strconv.Quote(superPlaneReviewFixPrompt) + " : " + strconv.Quote(prompt) + " }}"
+	}
+	return prompt
 }
 
 func prFeedbackGitHubReadInstructions(request prFeedbackBuildRequest) []string {

@@ -107,6 +107,13 @@ func (s *EventContext) isPullRequestOpened(payloadType string) bool {
 }
 
 func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, accessCheck PullRequestAccessCheck) (any, string, bool, error) {
+	if payloadType == "github.prReview" {
+		// The trigger adds this key only for a verified SuperPlane App review.
+		data, _ := payload.(map[string]any)
+		if batch, _ := data["superplane_review_batch"].(string); batch != "" {
+			return payload, "superplane-review:" + batch, false, nil
+		}
+	}
 	if payloadType == "github.pullRequestActivity" {
 		key, suppress := githubPullRequestActivityPolicy(tx, node, payload)
 		return payload, key, suppress, nil

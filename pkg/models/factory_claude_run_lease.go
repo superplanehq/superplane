@@ -243,6 +243,9 @@ func (c *FactoryClaudeConnection) CleanupRevocation(tx *gorm.DB, now time.Time) 
 // ClaudeRunsOnlyScriptSteps reports whether the task can run without a grant.
 // Any unknown step type defaults to a prompt.
 func ClaudeRunsOnlyScriptSteps(configuration map[string]any) bool {
+	if configuration[EnableReviewerField] == true {
+		return false
+	}
 	var spec struct {
 		Steps []struct {
 			Type string `mapstructure:"type"`

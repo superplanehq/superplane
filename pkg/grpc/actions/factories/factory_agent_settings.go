@@ -21,7 +21,7 @@ var factoryAgentSettingFields = []string{
 	"model", models.AutomationRequestedModelKey, "cursorVariant", "thinkingLevel", "hostedProvider", "credentials", "llmProvider",
 	"machineType", "executionTimeoutSeconds", "workingDirectory", "maxTurns",
 	"includeVisualEvidence", "disabledAgentResourceIds", "disabledAgentResourceTools",
-	"enabledAgentResourceTools", "skipSetupCommands", "skipRepositoryCheckout", "environmentFrom",
+	"enabledAgentResourceTools", models.EnableReviewerField, "skipSetupCommands", "skipRepositoryCheckout", "environmentFrom",
 	"additionalInstructions", "mergeConfidenceRiskRules",
 	"fallbackReviewer", "reviewThreshold", "reviewChecks", "publishPRCheck", "prCheckActivationGeneration",
 	"publishReviewFindings", "reviewFindingsBody", "reviewFindingsComment",
