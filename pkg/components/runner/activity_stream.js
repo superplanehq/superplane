@@ -570,10 +570,10 @@ function createActivityStream(options = {}) {
     notice,
     end,
     snapshot,
-    flush: ({ final = false } = {}) => {
+    flush: ({ finalDeadline } = {}) => {
       flushLines();
       if (!persistence) return Promise.resolve();
-      return final ? persistence.flushFinal() : persistence.flush();
+      return finalDeadline === undefined ? persistence.flush() : persistence.flushFinal(finalDeadline);
     },
   };
 }
@@ -634,7 +634,9 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
   let finalizing = false;
   let pending = Promise.resolve();
 
-  async function persist() {
+  const requestTimeoutMs = 10000;
+
+  async function persist(timeoutMs = requestTimeoutMs) {
     if (!enabled) {
       return;
     }
@@ -649,11 +651,11 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
           "ngrok-skip-browser-warning": "1",
         },
         body: JSON.stringify(getSnapshot()),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(timeoutMs),
       },
     );
     if (!response.ok) {
-      throw new Error(`activity snapshot request failed (${response.status})`);
+      throw Object.assign(new Error(`activity snapshot request failed (${response.status})`), { status: response.status });
     }
   }
 
@@ -706,13 +708,28 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
     }
   }
 
-  function flushFinal() {
+  async function flushFinal(deadline) {
     finalizing = true;
     stopTimer();
-    return persist();
+    // Reserve time for a retry even if the first request times out.
+    const firstTimeout = Math.min(requestTimeoutMs, Math.floor((deadline - performance.now()) / 2));
+    if (firstTimeout < 1) return;
+    try {
+      await persist(firstTimeout);
+    } catch (error) {
+      const retryTimeout = Math.min(requestTimeoutMs, Math.floor(deadline - performance.now()));
+      if (retryTimeout < 1 || !isRetryableSnapshotError(error)) throw error;
+      await persist(retryTimeout);
+    }
   }
 
   return { schedule, flush, flushFinal };
+}
+
+function isRetryableSnapshotError(error) {
+  // Node fetch rejects with TypeError for network failures.
+  return error instanceof TypeError || error?.name === "TimeoutError" ||
+    error?.status === 408 || (error?.status >= 500 && error.status < 600);
 }
 
 module.exports = {

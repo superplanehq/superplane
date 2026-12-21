@@ -452,12 +452,13 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
       });
     } finally {
       try {
+        const cleanupDeadline = deadline - LOG_DRAIN_MS;
         await within(Promise.allSettled([
           // A queued request must not block delivery of the final snapshot.
-          Promise.resolve().then(() => activity?.flush({ final: !succeeded })),
+          Promise.resolve().then(() => activity?.flush({ finalDeadline: succeeded ? undefined : cleanupDeadline })),
           Promise.resolve().then(() => !succeeded && run?.cancel()),
           Promise.resolve().then(() => agent?.[Symbol.asyncDispose]?.()),
-        ]), Math.max(0, deadline - performance.now() - LOG_DRAIN_MS));
+        ]), Math.max(0, cleanupDeadline - performance.now()));
       } finally {
         process.removeListener("SIGINT", cancel);
         process.removeListener("SIGTERM", cancel);

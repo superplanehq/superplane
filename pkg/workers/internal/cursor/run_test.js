@@ -25,8 +25,22 @@ const expected = scenario === "saved-empty" ? { id: "native-model", params: [], 
   : scenario === "variant" || noDefault ? custom : standard;
 if (planning) {
   process.env.SUPERPLANE_BASE_URL = "http://localhost";
+  let finalSaveFailed = false;
   global.fetch = async (url, options) => {
     if (url.includes("/activities/")) {
+      const status = JSON.parse(options.body).status;
+      if (!finalSaveFailed && status === "failed") {
+        if (scenario === "plan-reject") {
+          finalSaveFailed = true;
+          return {ok: false, status: 503};
+        }
+        if (scenario === "plan-stuck") {
+          finalSaveFailed = true;
+          return new Promise((_, reject) => {
+            options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
+          });
+        }
+      }
       fs.writeFileSync("snapshot", options.body);
       return {ok: true};
     }
