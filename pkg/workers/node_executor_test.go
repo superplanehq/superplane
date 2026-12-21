@@ -515,11 +515,12 @@ func TestNodeExecutorKeepsInvalidSSHKeyOutOfErrors(t *testing.T) {
 
 			const nodeID = "ssh-command"
 			config := map[string]any{
-				"host":     "127.0.0.1",
-				"port":     22,
-				"username": "test",
-				"commands": "true",
-				"timeout":  1,
+				"host":               "127.0.0.1",
+				"hostKeyFingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+				"port":               22,
+				"username":           "test",
+				"commands":           "true",
+				"timeout":            1,
 				"authentication": map[string]any{
 					"authMethod": "ssh_key",
 					"privateKey": map[string]any{"secret": secret.Name, "key": "key"},
