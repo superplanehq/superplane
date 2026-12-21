@@ -56,7 +56,17 @@ function mountAgentStep(hosted = false, cursor?: "ready" | "pending", savedCurso
     organizationWorkspaceUsage: hosted ? HOSTED_DEFAULT_USAGE_REPORT : NO_GRANT_USAGE_REPORT,
   });
   fixture.workspaceModelSources = hosted
-    ? HOSTED_AND_KEYS
+    ? {
+        ...HOSTED_AND_KEYS,
+        ready: [
+          ...(HOSTED_AND_KEYS.ready ?? []),
+          ...(claudeConnection?.status === "ready" ? [{ id: "claude-subscription" }] : []),
+        ],
+        connectable: [
+          ...(HOSTED_AND_KEYS.connectable ?? []),
+          ...(claudeConnection?.status === "ready" ? [] : [{ id: "claude-subscription" }]),
+        ],
+      }
     : claudeConnection?.eligible === false
       ? CONNECT_AGENT
       : { showConnectAgent: true, ready: [{ id: "claude-subscription" }] };
@@ -83,7 +93,7 @@ function mountAgentStep(hosted = false, cursor?: "ready" | "pending", savedCurso
   return render(
     <FactoriesHarness
       mode="app"
-      experimentalFeatures={hosted ? ["organization_byok", "claude_code_byos", "cursor"] : []}
+      experimentalFeatures={hosted ? ["organization_byok", "cursor"] : []}
       billingEnabled={false}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
       factoriesFixture={fixture}
@@ -283,10 +293,10 @@ it.each(["disconnected", "ready"] as const)(
   20000,
 );
 
-it("finishes setup on Claude Code with the member's Claude subscription", async () => {
+it("finishes setup with a Claude subscription when a hosted default is set", async () => {
   const user = userEvent.setup();
   claudeConnection = { status: "ready" };
-  mountAgentStep();
+  mountAgentStep(true);
 
   const claude = await screen.findByRole("button", { name: /Claude Code subscription/ }, { timeout: 8000 });
   await user.click(claude);
@@ -311,13 +321,13 @@ it("finishes setup on Claude Code with the member's Claude subscription", async 
   );
 }, 20000);
 
-it("hides subscriptions with a hosted default even when Grok Build is enabled and saved", async () => {
+it("offers Claude alongside hosted models and still hides Codex and Grok Build", async () => {
   localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "cursor-subscription");
   mountAgentStep(true, "ready");
   expect(await screen.findByRole("button", { name: /Use your own key/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /SuperPlane-hosted models/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Codex subscription/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /Claude Code subscription/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Claude Code subscription/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Grok Build subscription/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog", { name: "Connect Claude Code" })).not.toBeInTheDocument();
 });

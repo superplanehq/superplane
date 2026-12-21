@@ -72,20 +72,23 @@ func (c *workspaceSetupCaller) modelSourcesFor(ctx context.Context, tx *gorm.DB,
 	if err != nil {
 		return nil, err
 	}
-	// An installation default excludes personal subscriptions even when
-	// the organization's model policy excludes all hosted models.
-	switch {
-	case hosted.IsSet():
-		err = sources.addHosted(tx, c, options.draft)
-	case c.user.IsHuman():
-		err = sources.addSubscriptions(tx, c, options.draft)
-		if options.webOnboarding {
+	if hosted.IsSet() {
+		if err := sources.addHosted(tx, c, options.draft); err != nil {
+			return nil, err
+		}
+	} else if c.user.IsHuman() {
+		if err := sources.addCodexSubscription(tx, c, options.draft); err != nil {
+			return nil, err
+		}
+	}
+	if c.user.IsHuman() {
+		if err := sources.addClaudeSubscription(tx, c, options.draft); err != nil {
+			return nil, err
+		}
+		if !hosted.IsSet() && options.webOnboarding {
 			// Grok Build needs the owner selected in the browser before it can run.
 			sources.offer(workspaceModelSource{id: "cursor-subscription", name: "Grok Build subscription"}, false)
 		}
-	}
-	if err != nil {
-		return nil, err
 	}
 	if err := sources.addProviderKeys(ctx, tx, deps, c, options); err != nil {
 		return nil, err
@@ -126,7 +129,7 @@ func (s *workspaceModelSources) addHosted(tx *gorm.DB, caller *workspaceSetupCal
 	return nil
 }
 
-func (s *workspaceModelSources) addSubscriptions(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
+func (s *workspaceModelSources) addCodexSubscription(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
 	org, member := caller.organization.ID, caller.user.ID
 	err := requireOnboardingCodexConnection(tx, org, member)
 	var busy *models.CodexConnectionBusyError
@@ -142,6 +145,11 @@ func (s *workspaceModelSources) addSubscriptions(tx *gorm.DB, caller *workspaceS
 		codexReady = len(ids) > 0
 	}
 	s.offer(workspaceModelSource{id: modelSourceSubscription, name: "Codex subscription", harness: models.FactoryOnboardingAgentHarnessCodex}, codexReady)
+	return nil
+}
+
+func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, caller *workspaceSetupCaller, draft *models.Factory) error {
+	org, member := caller.organization.ID, caller.user.ID
 	ready, err := models.HasReadyClaudeConnection(tx, org, member, time.Now())
 	if err != nil {
 		return err

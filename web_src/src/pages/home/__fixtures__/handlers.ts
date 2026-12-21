@@ -59,7 +59,6 @@ const STORYBOOK_EXPERIMENTAL_FEATURES = [
     label: "Factories",
     description: "Software factories for tasks",
   },
-  { id: "claude_code_byos", label: "Claude Code subscriptions" },
   {
     id: "organization_byok",
     label: "Organization BYOK",

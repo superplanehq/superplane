@@ -52,12 +52,6 @@ func ListSelectableLLMModels(
 			}
 			providerID, providerName, sourceName := models.UsageProviderOpenAI, "OpenAI", "ChatGPT subscription"
 			if subscription == models.SubscriptionProviderClaude {
-				if err := models.CheckClaudeSubscriptionAccess(tx, organization.ID); err != nil {
-					if errors.Is(err, models.ErrClaudeCodeBYOSDisabled) {
-						return nil, grpcerrors.PermissionDenied(err, err.Error())
-					}
-					return nil, grpcerrors.Internal(err, "failed to load Claude subscription access")
-				}
 				providerID, providerName, sourceName = models.UsageProviderAnthropic, "Anthropic", "Claude subscription"
 			}
 			rawCaller, _ := authentication.GetUserIdFromMetadata(ctx)
