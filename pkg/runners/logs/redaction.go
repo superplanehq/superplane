@@ -92,7 +92,7 @@ func openRedactionValues(ctx context.Context, encryptor crypto.Encryptor, taskID
 func redactionAAD(taskID uuid.UUID) []byte { return []byte("runner-log-redaction:" + taskID.String()) }
 
 type Redactor struct {
-	replace *strings.Replacer
+	patternsByFirstByte map[byte][]string
 }
 
 const redactionMarker = "[REDACTED]"
@@ -120,17 +120,43 @@ func newRedactor(values []string) *Redactor {
 	// Compaction must preserve markers written when the runner uploaded the log.
 	patterns = append(patterns, redactionMarker)
 	slices.Sort(patterns)
-	patterns = slices.Compact(patterns)
-	slices.SortStableFunc(patterns, func(a, b string) int { return len(b) - len(a) })
-	pairs := make([]string, 0, len(patterns)*2)
-	for _, pattern := range patterns {
-		pairs = append(pairs, pattern, redactionMarker)
+	patternsByFirstByte := make(map[byte][]string)
+	for _, pattern := range slices.Compact(patterns) {
+		firstByte := pattern[0]
+		patternsByFirstByte[firstByte] = append(patternsByFirstByte[firstByte], pattern)
 	}
-	return &Redactor{replace: strings.NewReplacer(pairs...)}
+	return &Redactor{patternsByFirstByte: patternsByFirstByte}
+}
+
+func (r *Redactor) redactText(text string) string {
+	var masked strings.Builder
+	coveredEnd := 0
+	// A match can start inside the current span and extend beyond it.
+	for offset := 0; offset < len(text); offset++ {
+		matchEnd := coveredEnd
+		for _, pattern := range r.patternsByFirstByte[text[offset]] {
+			if end := offset + len(pattern); end > matchEnd && strings.HasPrefix(text[offset:], pattern) {
+				matchEnd = end
+			}
+		}
+		if matchEnd == coveredEnd {
+			continue
+		}
+		if offset >= coveredEnd {
+			masked.WriteString(text[coveredEnd:offset])
+			masked.WriteString(redactionMarker)
+		}
+		coveredEnd = matchEnd
+	}
+	if coveredEnd == 0 {
+		return text
+	}
+	masked.WriteString(text[coveredEnd:])
+	return masked.String()
 }
 
 func (r *Redactor) WriteNDJSON(dst io.Writer, src io.Reader) (int64, error) {
-	if r.replace == nil {
+	if len(r.patternsByFirstByte) == 0 {
 		return io.Copy(dst, src)
 	}
 	reader := bufio.NewReader(src)
@@ -158,7 +184,7 @@ func (r *Redactor) redactLine(line []byte) []byte {
 	decoder.UseNumber()
 	var value any
 	if decoder.Decode(&value) != nil || decoder.Decode(new(any)) != io.EOF {
-		return []byte(r.replace.Replace(string(line)))
+		return []byte(r.redactText(string(line)))
 	}
 	encoded, _ := json.Marshal(r.redactValue(value, true))
 	return append(encoded, '\n')
@@ -167,9 +193,9 @@ func (r *Redactor) redactLine(line []byte) []byte {
 func (r *Redactor) redactValue(value any, topLevel bool) any {
 	switch value := value.(type) {
 	case string:
-		return r.replace.Replace(value)
+		return r.redactText(value)
 	case json.Number:
-		if text := value.String(); r.replace.Replace(text) != text {
+		if text := value.String(); r.redactText(text) != text {
 			return redactionMarker
 		}
 	case []any:
@@ -186,7 +212,7 @@ func (r *Redactor) redactValue(value any, topLevel bool) any {
 				maskedObject[name] = r.redactRecordField(name, entry)
 				continue
 			}
-			base := r.replace.Replace(name)
+			base := r.redactText(name)
 			maskedName := base
 			if base != name {
 				for suffix := 2; logFieldExists(value, maskedName) || logFieldExists(maskedObject, maskedName); suffix++ {
@@ -209,7 +235,7 @@ func (r *Redactor) redactRecordField(name string, value any) any {
 	if name == "type" || (name == "status" && (value == "passed" || value == "failed")) {
 		return value
 	}
-	if number, ok := value.(json.Number); ok && r.replace.Replace(number.String()) != number.String() {
+	if number, ok := value.(json.Number); ok && r.redactText(number.String()) != number.String() {
 		// Do not expose a matching number or make the record unreadable to the UI.
 		return 0
 	}

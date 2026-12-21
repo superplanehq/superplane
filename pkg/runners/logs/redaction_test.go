@@ -40,3 +40,13 @@ func TestLogRedactionKeepsCommandCompletionReadable(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"cmd_end","index":2,"status":"passed","duration_ms":0,"detail":"[REDACTED]","extra":"[REDACTED]"}`, output.String())
 }
+
+func TestLogRedactionMasksOverlappingMatches(t *testing.T) {
+	redactor := newRedactor([]string{"abc", "cdef", "fghij", "xyx", "ACT"})
+	input := `{"type":"line","text":"before abcdefghij xyxyx abcxyx [REDACTED] after"}`
+
+	var output bytes.Buffer
+	_, err := redactor.WriteNDJSON(&output, strings.NewReader(input))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"line","text":"before [REDACTED] [REDACTED] [REDACTED][REDACTED] [REDACTED] after"}`, output.String())
+}
