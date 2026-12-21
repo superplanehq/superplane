@@ -14,12 +14,7 @@ import { IntegrationIcon } from "@/ui/componentSidebar/integrationIcons";
 import { getIntegrationTypeDisplayName } from "@/lib/integrationDisplayName";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ConfigurationFieldRenderer } from "@/ui/configurationFieldRenderer";
-import {
-  filterVisibleConfiguration,
-  isFieldRequired,
-  parseDefaultValues,
-  validateFieldForSubmission,
-} from "@/lib/components";
+import { filterVisibleConfiguration, parseDefaultValues } from "@/lib/components";
 import { useRealtimeValidation } from "@/hooks/useRealtimeValidation";
 import { buildConfigurationDisplayModel } from "./configurationView/buildConfigurationDisplayModel";
 import { ConfigurationView } from "./configurationView/ConfigurationView";
@@ -254,76 +249,6 @@ export function SettingsTab({
   const hasNodeNameError = useMemo(() => {
     return hasRealtimeFieldError("nodeName") || currentNodeName.trim() === "";
   }, [hasRealtimeFieldError, currentNodeName]);
-
-  const isFieldEmpty = (value: unknown): boolean => {
-    if (value === null || value === undefined) return true;
-    if (typeof value === "string") return value.trim() === "";
-    if (Array.isArray(value)) return value.length === 0;
-    if (typeof value === "object") return Object.keys(value).length === 0;
-    return false;
-  };
-
-  // Recursively validate nested fields in objects and lists
-  const validateNestedFields = useCallback(
-    (fields: ConfigurationField[], values: Record<string, unknown>, parentPath: string = ""): Set<string> => {
-      const errors = new Set<string>();
-
-      fields.forEach((field) => {
-        if (!field.name) return;
-
-        const fieldPath = parentPath ? `${parentPath}.${field.name}` : field.name;
-        const value = values[field.name];
-
-        // Check if field is required (either always or conditionally)
-        const fieldIsRequired = field.required || isFieldRequired(field, values);
-        if (fieldIsRequired && isFieldEmpty(value)) {
-          errors.add(fieldPath);
-        }
-
-        // Check validation rules (cross-field validation)
-        if (value !== undefined && value !== null && value !== "") {
-          const validationErrors = validateFieldForSubmission(field, value);
-
-          if (validationErrors.length > 0) {
-            // Add validation rule errors to the error set
-            errors.add(fieldPath);
-          }
-        }
-
-        // Handle nested validation for different field types
-        if (field.type === "list" && Array.isArray(value) && field.typeOptions?.list?.itemDefinition) {
-          const itemSchema = field.typeOptions.list.itemDefinition.schema;
-          if (itemSchema) {
-            value.forEach((item, index) => {
-              if (typeof item === "object" && item !== null) {
-                const nestedErrors = validateNestedFields(
-                  itemSchema,
-                  item as Record<string, unknown>,
-                  `${fieldPath}[${index}]`,
-                );
-                nestedErrors.forEach((error) => errors.add(error));
-              }
-            });
-          }
-        } else if (
-          field.type === "object" &&
-          typeof value === "object" &&
-          value !== null &&
-          field.typeOptions?.object?.schema
-        ) {
-          const nestedErrors = validateNestedFields(
-            field.typeOptions.object.schema,
-            value as Record<string, unknown>,
-            fieldPath,
-          );
-          nestedErrors.forEach((error) => errors.add(error));
-        }
-      });
-
-      return errors;
-    },
-    [],
-  );
 
   // Function to filter out invisible fields
   const filterVisibleFields = useCallback(

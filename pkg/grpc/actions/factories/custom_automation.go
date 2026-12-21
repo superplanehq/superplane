@@ -380,6 +380,7 @@ type customAutomationSettings struct {
 	Schedule                *pb.FactoryCustomAutomation_Schedule
 	Triggers                []customAutomationTrigger
 	RunsOnTask              *bool
+	EnableReviewer          bool
 	SkipSetupCommands       *bool
 	SkipRepositoryCheckout  *bool
 }
@@ -1475,6 +1476,9 @@ func customAutomationRunnerConfiguration(
 		configuration["model"] = model
 	}
 	settings.Agent.applyLLMProvider(configuration)
+	if settings.EnableReviewer {
+		configuration[models.EnableReviewerField] = true
+	}
 	if settings.SkipSetupCommands != nil {
 		configuration[runner.SkipSetupCommandsField] = *settings.SkipSetupCommands
 	}

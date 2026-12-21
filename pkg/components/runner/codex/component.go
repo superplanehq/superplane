@@ -106,6 +106,7 @@ func (c *RunCodex) Configuration() []configuration.Field {
 		runner.AgentAdditionalInstructionsField(),
 		runner.EnvironmentFromConfigurationField(),
 		runner.AgentEnvironmentField(envOpenAIAPIKey),
+		runner.AgentEnableReviewerField(),
 		runner.AgentSkipSetupCommandsField(),
 		runner.AgentSkipRepositoryCheckoutField(),
 		runner.AgentTimeoutField(),
@@ -174,6 +175,9 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
 	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
 	createdTaskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
+		Reviewer: runner.ReviewerFor(ctx.Configuration, runner.ReviewerRoute{
+			Harness: "codex", Source: spec.Credentials.Source, Model: spec.Model, ThinkingLevel: spec.ThinkingLevel,
+		}),
 		TaskID:         taskID.String(),
 		MachineType:    spec.MachineType,
 		Commands:       task.Commands,

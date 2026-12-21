@@ -54,6 +54,21 @@ export const RUN_PIPELINE_STATE_MAP: EventStateMap = {
   },
 };
 
+const PIPELINE_STATUS_STATES: ReadonlyMap<string, EventState> = new Map([
+  ["success", "passed"],
+  ["failed", "failed"],
+  ["canceled", "failed"],
+  ["cancelled", "failed"],
+  ["skipped", "failed"],
+  ["manual", "failed"],
+  ["blocked", "failed"],
+]);
+
+function resolvePipelineMetadataState(metadata: ExecutionMetadata | undefined): EventState {
+  const status = metadata?.pipeline?.status;
+  return PIPELINE_STATUS_STATES.get(status ?? "") ?? "neutral";
+}
+
 export const runPipelineStateFunction: StateFunction = (execution: ExecutionInfo): EventState => {
   if (!execution) return "neutral";
 
@@ -74,27 +89,14 @@ export const runPipelineStateFunction: StateFunction = (execution: ExecutionInfo
   }
 
   const outputs = execution.outputs as { passed?: OutputPayload[]; failed?: OutputPayload[] } | undefined;
-  if (outputs?.failed && outputs.failed.length > 0) {
+  if (outputs?.failed?.length) {
     return "failed";
   }
-  if (outputs?.passed && outputs.passed.length > 0) {
+  if (outputs?.passed?.length) {
     return "passed";
   }
 
-  const metadata = execution.metadata as ExecutionMetadata;
-  switch (metadata?.pipeline?.status) {
-    case "success":
-      return "passed";
-    case "failed":
-    case "canceled":
-    case "cancelled":
-    case "skipped":
-    case "manual":
-    case "blocked":
-      return "failed";
-    default:
-      return "neutral";
-  }
+  return resolvePipelineMetadataState(execution.metadata as ExecutionMetadata | undefined);
 };
 
 export const RUN_PIPELINE_STATE_REGISTRY: EventStateRegistry = {

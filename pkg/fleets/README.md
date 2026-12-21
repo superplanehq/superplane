@@ -49,8 +49,9 @@ Use an ephemeral installation fleet for Cursor subscription tasks.
 3. Set the test fleet's `runnerVersion` and image reference to the same release.
    For Docker, use `ghcr.io/superplanehq/runner:<release-version>`.
 4. Run `check-cursor-sdk` as the runner user. Confirm SDK version `1.5.3`.
-   Add `cursor_subscription_proxy_v1` to the test fleet's `spec.capabilities`.
-   Confirm that the runner advertises task receipt and token rotation.
+   Confirm that the runner advertises `cursor_subscription_proxy_v1`, task
+   receipt, and token rotation. The runner advertises Grok Build support after
+   its SDK check succeeds. No fleet capability setting is required.
 5. Verify HTTPS access from the API and runner API to `api.cursor.com` and
    `api2.cursor.sh`. Use the existing `ENCRYPTION_MASTER_KEYS` and
    `JWT_SECRET`. Do not put a member key on a runner.
@@ -65,10 +66,11 @@ the test organization during verification. Without a hosted default, Grok
 Build is available without this flag. Keep production dispatch paused until
 verification succeeds.
 
-Update all runner API replicas before deploying workers that send an explicit
-empty model variant. An older runner API can reject these tasks when the model
-has a default variant. If the runner API and workers share a deployment, drain
-active Cursor tasks and pause Cursor dispatch until the update is complete.
+Update all runner API replicas before deploying workers. Older runner APIs can
+still require a fleet capability setting. They can also reject an explicit
+empty model variant when the model has a default variant. If the runner API
+and workers share a deployment, drain active Cursor tasks and pause Cursor
+dispatch until the update is complete.
 
 Apply the schema migrations through `20261218100548` before you deploy the API.
 Run history reads the requested model and variant from the saved canvas run.

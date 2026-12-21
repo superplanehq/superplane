@@ -97,8 +97,9 @@ stages:
           agent:
             model: gpt-6.2-sol
           pr_feedback:
-            ignore_bots: true
-            allowed_bots: []
+            fix_superplane_reviews: true
+            allowed_bots:
+              - greptile-apps
       - id: deploy-to-preview
         name: Deploy to Preview
         uses: automations/deploy-to-preview.yaml
