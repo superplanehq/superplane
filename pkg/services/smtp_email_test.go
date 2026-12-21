@@ -191,7 +191,7 @@ func TestSMTPEmailService_SendMagicCodeEmail(t *testing.T) {
 
 	message := fakeClient.message.String()
 	assert.Contains(t, message, "From: SuperPlane <noreply@example.com>")
-	assert.Contains(t, message, "Subject: Your SuperPlane sign-in code")
+	assert.Contains(t, message, "Subject: Your SuperPlane verification code")
 	assert.Contains(t, message, "To: user@example.com")
 	assert.True(t, strings.Contains(message, "Code 123456"))
 	assert.True(t, strings.Contains(message, "https://example.com/login?token=a&next=b"))

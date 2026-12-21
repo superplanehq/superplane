@@ -210,10 +210,10 @@ func (s *invitationSteps) givenInviteeBelongsToSSOOrganization(email, password s
 }
 
 func (s *invitationSteps) signInWithPassword(email, password string) {
-	s.session.Click(q.Text("Sign in with password instead"))
+	s.session.Click(q.Text("Log in with password instead"))
 	s.session.FillIn(q.Locator(`input[placeholder="Email"]`), email)
 	s.session.FillIn(q.Locator(`input[placeholder="Password"]`), password)
-	s.session.Click(q.Locator(`button:text-is("Login")`))
+	s.session.Click(q.Locator(`button:text-is("Log in")`))
 }
 
 func (s *invitationSteps) assertOrganizationRequiresSSO(orgSlug string, connectionID uuid.UUID) {
@@ -229,8 +229,8 @@ func (s *invitationSteps) assertOrganizationRequiresSSO(orgSlug string, connecti
 
 func (s *invitationSteps) openSignupForm() {
 	s.session.AssertVisible(q.Text("Continue with email"))
-	s.session.Click(q.Text("Sign in with password instead"))
-	s.session.Click(q.Text("Create an account"))
+	s.session.Click(q.Text("Log in with password instead"))
+	s.session.Click(q.Locator(`a:text-is("Sign up")`))
 }
 
 func (s *invitationSteps) fillSignupForm(firstName, lastName, email, password string) {
@@ -242,7 +242,7 @@ func (s *invitationSteps) fillSignupForm(firstName, lastName, email, password st
 }
 
 func (s *invitationSteps) submitSignup() {
-	s.session.Click(q.Text("Create account"))
+	s.session.Click(q.Locator(`button:text-is("Sign up")`))
 }
 
 func (s *invitationSteps) assertInviteLinkDisabled() {

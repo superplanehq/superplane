@@ -24,7 +24,7 @@ describe("FirstRunChooseScreen", () => {
         />,
       );
 
-      expect(screen.getByRole("heading", { name: copy.organizationHeadline })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Choose a GitHub account or organization" })).toBeInTheDocument();
       const picker = screen.getByTestId("first-run-github-organization-picker");
       expect(
         within(picker)
@@ -83,7 +83,7 @@ describe("FirstRunChooseScreen", () => {
         />,
       );
 
-      expect(screen.getByRole("heading", { name: copy.organizationHeadline })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Choose a GitHub account or organization" })).toBeInTheDocument();
       expect(screen.getByText(copy.emptyTitle)).toBeInTheDocument();
       expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
       expect(screen.queryByTestId("first-run-continue-to-tickets")).not.toBeInTheDocument();

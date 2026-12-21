@@ -7,7 +7,7 @@ import type { SsoDraft, SsoSettingsActions, SsoSettingsModel } from "./ssoSettin
 
 export function PolicyCard({ model, draft }: { model: SsoSettingsModel; draft: SsoDraft }) {
   return (
-    <FactorySettingsCard title="Sign-in policy" data-testid="sso-policy">
+    <FactorySettingsCard title="Login policy" data-testid="sso-policy">
       {draft.exists ? <PolicyFields model={model} draft={draft} /> : <NeedsConnection />}
     </FactorySettingsCard>
   );
@@ -20,7 +20,7 @@ function PolicyFields({ model, draft }: { model: SsoSettingsModel; draft: SsoDra
       <SwitchRow
         id="sso-owner-bypass"
         title="Owner bypass"
-        description="Owners can sign in with another method. Use it when the identity provider is not available."
+        description="Owners can log in with another method. Use it when the identity provider is not available."
         checked={draft.ownerBypass}
         disabled={!draft.canChange}
         onCheckedChange={draft.setOwnerBypass}
@@ -30,7 +30,7 @@ function PolicyFields({ model, draft }: { model: SsoSettingsModel; draft: SsoDra
         label="Maximum session age"
         value={draft.sessionHours}
         disabled={!draft.canChange}
-        helper="Members sign in again after this time. Enter hours, such as 24 or 1.5, or minutes, such as 15m. From 15 minutes to 7 days."
+        helper="Members log in again after this time. Enter hours, such as 24 or 1.5, or minutes, such as 15m. From 15 minutes to 7 days."
         error={draft.sessionError}
         className="w-full max-w-[8rem]"
         onChange={draft.setSessionHours}
@@ -64,7 +64,7 @@ function EnforcementField({ draft }: { draft: SsoDraft }) {
         value="ENFORCEMENT_OPTIONAL"
         checked={draft.enforcement === "ENFORCEMENT_OPTIONAL"}
         title="Optional"
-        helper="Members can sign in with Single Sign-On or another method."
+        helper="Members can log in with Single Sign-On or another method."
         disabled={!draft.canChange}
         variant="plain"
         onChange={() => draft.setEnforcement("ENFORCEMENT_OPTIONAL")}
@@ -74,7 +74,7 @@ function EnforcementField({ draft }: { draft: SsoDraft }) {
         value="ENFORCEMENT_REQUIRED"
         checked={draft.enforcement === "ENFORCEMENT_REQUIRED"}
         title="Required"
-        helper="Members must sign in with Single Sign-On to open this organization."
+        helper="Members must log in with Single Sign-On to open this organization."
         disabled={!draft.canChange}
         variant="plain"
         onChange={draft.requestRequired}

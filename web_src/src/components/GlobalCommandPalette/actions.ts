@@ -59,7 +59,7 @@ export function buildRootActions({
     },
     {
       id: "sign-out",
-      label: "Sign Out",
+      label: "Log out",
       description: accountEmail,
       icon: LogOut,
       onSelect: signOut,

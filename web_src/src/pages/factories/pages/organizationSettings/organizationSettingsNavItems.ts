@@ -23,7 +23,7 @@ export const ORGANIZATION_SETTINGS_NAV_ITEMS: OrganizationSettingsNavItem[] = [
   { id: "general", label: "General", Icon: Settings },
   { id: "workspaces", label: "Workspaces", Icon: LayoutGrid },
   { id: "members", label: "Members", Icon: User },
-  { id: "api-keys", label: "API Keys", Icon: KeyRound },
+  { id: "api-keys", label: "API keys", Icon: KeyRound },
   { id: "groups", label: "Groups", Icon: Users },
   { id: "roles", label: "Roles", Icon: Shield },
   { id: "integrations", label: "Integrations", Icon: Plug },

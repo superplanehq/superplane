@@ -9,7 +9,7 @@ describe("ORGANIZATION_SETTINGS_NAV_ITEMS", () => {
       "General",
       "Workspaces",
       "Members",
-      "API Keys",
+      "API keys",
       "Groups",
       "Roles",
       "Integrations",

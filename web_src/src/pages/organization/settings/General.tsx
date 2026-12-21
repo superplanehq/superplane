@@ -279,8 +279,8 @@ export function General({ organization }: GeneralProps) {
                 Delete Organization
               </Heading>
               <p className="text-sm max-w-prose text-gray-800 dark:text-red-300 mt-2 mb-6">
-                Deleting your organization is permanent and will remove all canvases, members, and settings. This action
-                cannot be undone.
+                This deletes the organization and removes all its workspaces, automations, memberships, and settings.
+                You cannot undo this action.
               </p>
             </div>
             <Field>

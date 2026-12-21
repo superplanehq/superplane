@@ -158,7 +158,7 @@ export function SidebarUserMenu({
           <DropdownMenuSeparator />
           <DropdownMenuItem className={MENU_ITEM_CLASS} onClick={handleSignOut}>
             <LogOut aria-hidden />
-            Sign out
+            Log out
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
