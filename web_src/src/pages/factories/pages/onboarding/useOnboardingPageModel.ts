@@ -396,14 +396,13 @@ export function useOnboardingPageModel(args: {
   for (const id of AGENT_PROVIDER_IDS) {
     if (!sources.options.readyProviders.includes(id)) connected.delete(id);
   }
-  const { agent, cursor, selectModel, onSelectionsChange } = useOnboardingAgentPageState({
+  const { agent, cursorReady, selectModel, onSelectionsChange } = useOnboardingAgentPageState({
     organizationId: args.organizationId,
     factoryId: args.factoryId,
     connected,
     modelOptions: sources.options,
     agentCredentialChoice,
     loading: !sources.access.ready,
-    savedOwnerId: onboarding?.subscriptionProvider === "cursor" ? onboarding.codexDefaultOwnerId : undefined,
     setSelections: integrations.setSelections,
     connectedIntegrations,
     agentIntegrationId: onboarding?.agentIntegrationId,
@@ -453,6 +452,7 @@ export function useOnboardingPageModel(args: {
   const dialogs = useOnboardingConnectionDialogs({
     ...args,
     options: sources.options,
+    cursorReady,
     onConnected: sources.refresh,
     connect,
     integrations,
@@ -460,7 +460,7 @@ export function useOnboardingPageModel(args: {
     existingIntegrationNames,
   });
 
-  const subscription: OnboardingSubscriptionChoice = { ...dialogs.subscription, cursor };
+  const subscription: OnboardingSubscriptionChoice = dialogs.subscription;
   return {
     setup,
     hostedAgentReady: isHostedAgentReady(agent.plan),
