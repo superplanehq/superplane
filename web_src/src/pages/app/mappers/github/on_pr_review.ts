@@ -57,23 +57,16 @@ export const onPRReviewTriggerRenderer: TriggerRenderer = {
   },
 
   getRootEventValues: (context: TriggerEventContext): Record<string, string> => {
-    const eventData = context.event?.data as OnPRReviewEventData;
+    const { createdAt, data } = context.event ?? {};
+    const { review, review_comments, pull_request } = (data as OnPRReviewEventData | undefined) ?? {};
 
     return {
-      "Received At": context.event?.createdAt ? new Date(context.event.createdAt).toLocaleString() : "-",
-      Author: eventData?.review?.user?.login || "-",
-      "Review Body": eventData?.review?.body || "-",
-      "Review URL": eventData?.review?.html_url || "-",
-      "Inline Comments": eventData?.review_comments?.length?.toString() || "0",
-      "PR Number": eventData?.pull_request?.number?.toString() || "-",
-      "PR Title": eventData?.pull_request?.title || "-",
-      "PR URL":
-        eventData?.pull_request?.html_url ||
-        eventData?.pull_request?._links?.html?.href ||
-        eventData?.pull_request?.url ||
-        "-",
-      "Branch Name": eventData?.pull_request?.head?.ref || "-",
-      "Head SHA": eventData?.pull_request?.head?.sha || "-",
+      "Received At": createdAt ? new Date(createdAt).toLocaleString() : "-",
+      Author: review?.user?.login || "-",
+      "Review Body": review?.body || "-",
+      "Review URL": review?.html_url || "-",
+      "Inline Comments": review_comments?.length?.toString() || "0",
+      ...prFields(pull_request),
     };
   },
 
@@ -106,3 +99,15 @@ export const onPRReviewTriggerRenderer: TriggerRenderer = {
     return props;
   },
 };
+
+function prFields(pullRequest: PullRequest | undefined): Record<string, string> {
+  const { number, title, html_url, _links, url, head } = pullRequest ?? {};
+
+  return {
+    "PR Number": number?.toString() || "-",
+    "PR Title": title || "-",
+    "PR URL": html_url || _links?.html?.href || url || "-",
+    "Branch Name": head?.ref || "-",
+    "Head SHA": head?.sha || "-",
+  };
+}
