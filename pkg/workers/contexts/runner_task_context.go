@@ -59,11 +59,14 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 			return models.ErrCursorRunIneligible
 		}
 	}
+	if _, err := spec.LogSecrets(); err != nil {
+		return err
+	}
 	policy := runnerapi.DefaultLogUploadPolicy()
 	spec.LogUploadPolicy = &policy
 	payload, err = json.Marshal(spec)
 	if err != nil {
-		return err
+		return fmt.Errorf("marshal runner task payload: %w", err)
 	}
 	return c.tx.Transaction(func(tx *gorm.DB) error {
 		fleet, err := models.FindEnabledRunnerFleetForOrganization(tx, c.organizationID, fleetID)
