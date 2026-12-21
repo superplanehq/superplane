@@ -15,6 +15,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -147,6 +148,8 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	if err != nil {
 		return fmt.Errorf("failed to find integration: %v", err)
 	}
+	isGitLabOAuth := instance.AppName == "gitlab" && instance.Configuration.Data()["authType"] == gitlab.AuthTypeAppOAuth
+	previousUpdate := instance.UpdatedAt
 
 	integration, err := w.registry.GetIntegration(instance.AppName)
 	if err != nil {
@@ -182,7 +185,14 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	// Phase 3: persist instance state and complete the claimed request.
 	//
 	return database.Conn().Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(instance).Error; err != nil {
+		var err error
+		if isGitLabOAuth {
+			// A callback can claim OAuth state while sync is outside the transaction.
+			_, err = instance.UpdateIfUnchanged(tx, previousUpdate)
+		} else {
+			err = tx.Save(instance).Error
+		}
+		if err != nil {
 			return fmt.Errorf("failed to save integration after sync: %v", err)
 		}
 

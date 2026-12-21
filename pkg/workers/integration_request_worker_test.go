@@ -12,11 +12,13 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/models"
 	workercontexts "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/encryption"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
+	"gorm.io/datatypes"
 )
 
 // Test__IntegrationRequestWorker_SyncRewritesSecret drives the self-perpetuating
@@ -169,6 +171,38 @@ func Test__IntegrationRequestWorker_LeasesBeforeProcessing(t *testing.T) {
 	request, err = integration.GetRequest(request.ID.String())
 	require.NoError(t, err)
 	assert.Equal(t, models.IntegrationRequestStateCompleted, request.State)
+}
+
+func TestGitLabOAuthSyncDoesNotRestoreClaimedState(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "gitlab", "GitLab OAuth", map[string]any{
+		"authType": gitlab.AuthTypeAppOAuth,
+	})
+	require.NoError(t, err)
+	state := "pending-state"
+	require.NoError(t, db.Model(integration).Update("metadata", datatypes.NewJSONType(map[string]any{
+		"state": state, "oauthStartedBy": r.User.String(),
+	})).Error)
+
+	// Claim after the worker loads its snapshot and before it saves the sync result.
+	r.Registry.Integrations["gitlab"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{
+		OnSync: func(core.SyncContext) error {
+			_, err := integration.ClaimGitLabOAuthState(db, state, r.User)
+			require.NoError(t, err)
+			return nil
+		},
+	})
+	worker := NewIntegrationRequestWorker(r.Encryptor, r.Registry, nil, "http://localhost:8000", "http://localhost:8000")
+	runAt := time.Now().Add(-time.Second)
+	require.NoError(t, integration.CreateSyncRequest(db, &runAt))
+	request, err := models.FindPendingRequestForIntegration(db, integration.ID)
+	require.NoError(t, err)
+	require.NoError(t, worker.LockAndProcessRequest(*request))
+
+	saved, err := models.FindUnscopedIntegration(integration.ID)
+	require.NoError(t, err)
+	assert.NotContains(t, saved.Metadata.Data(), "state")
 }
 
 func Test__IntegrationRequestWorker_SyncError(t *testing.T) {

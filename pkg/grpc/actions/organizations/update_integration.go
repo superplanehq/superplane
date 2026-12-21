@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -51,6 +52,8 @@ func UpdateIntegration(
 	if !instance.IsLegacy() {
 		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
 	}
+	previousUpdate := instance.UpdatedAt
+	isGitLabOAuth := instance.AppName == "gitlab" && instance.Configuration.Data()["authType"] == gitlab.AuthTypeAppOAuth
 
 	if name != "" && name != instance.InstallationName {
 		existing, err := models.FindIntegrationByName(database.Conn(), org, name)
@@ -121,7 +124,15 @@ func UpdateIntegration(
 		}
 	}
 
-	err = database.Conn().Save(instance).Error
+	if isGitLabOAuth {
+		var saved bool
+		saved, err = instance.UpdateIfUnchanged(database.DB(ctx), previousUpdate)
+		if err == nil && !saved {
+			return nil, grpcerrors.Conflict(nil, "The integration changed. Try again.")
+		}
+	} else {
+		err = database.Conn().Save(instance).Error
+	}
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to save integration")

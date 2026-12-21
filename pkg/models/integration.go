@@ -528,6 +528,41 @@ func FindJiraIntegrationByOAuthState(tx *gorm.DB, state string) (*Integration, e
 	return &integration, nil
 }
 
+// ClaimGitLabOAuthState consumes the pending state and returns the updated
+// integration, so saving the callback result cannot restore the state.
+func (a *Integration) ClaimGitLabOAuthState(tx *gorm.DB, state string, userID uuid.UUID) (*Integration, error) {
+	if state == "" || userID == uuid.Nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	var claimed Integration
+	result := tx.Model(&claimed).
+		Clauses(clause.Returning{}).
+		Where("id = ? AND organization_id = ? AND app_name = ?", a.ID, a.OrganizationID, "gitlab").
+		Where("configuration->>'authType' = ?", "appOAuth").
+		Where("metadata->>'state' = ? AND metadata->>'oauthStartedBy' = ?", state, userID.String()).
+		Updates(map[string]any{
+			"metadata":       gorm.Expr("metadata - 'state' - 'oauthStartedBy'"),
+			"browser_action": nil,
+		})
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &claimed, nil
+}
+
+// UpdateIfUnchanged saves an integration snapshot only if no other request
+// changed the integration, including by claiming its OAuth state.
+func (a *Integration) UpdateIfUnchanged(tx *gorm.DB, previousUpdate *time.Time) (bool, error) {
+	result := tx.Model(&Integration{}).
+		Where("id = ? AND updated_at IS NOT DISTINCT FROM ?", a.ID, previousUpdate).
+		Select("*").Updates(a)
+	return result.RowsAffected == 1, result.Error
+}
+
 // ClaimHostedJiraOAuthState finds the pending hosted Jira connection for this
 // CSRF state and removes that state in the same transaction. A later callback
 // with the same state then fails to find the connection. The returned
