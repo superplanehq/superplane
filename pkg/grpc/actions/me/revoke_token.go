@@ -24,6 +24,10 @@ func RevokeToken(ctx context.Context, req *pb.RevokeTokenRequest) (*pb.RevokeTok
 		return nil, grpcerrors.Unauthenticated(nil, "user not authenticated")
 	}
 
+	if err := requireUnscopedPersonalTokenMutation(ctx); err != nil {
+		return nil, err
+	}
+
 	if req.GetId() == "" {
 		return nil, grpcerrors.InvalidArgument(nil, "id is required")
 	}
