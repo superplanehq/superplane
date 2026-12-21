@@ -75,10 +75,13 @@ func Test__FactoryNotificationConsumer(t *testing.T) {
 	}
 
 	t.Run("users without settings receive the default emails", func(t *testing.T) {
+		const organizationSlug = "notification-test-org"
+		require.NoError(t, db.Model(r.Organization).Update("slug", organizationSlug).Error)
+
 		emailService := services.NewNoopEmailService()
 		consume(t, newConsumer(emailService), agentQuestionMessage())
 
-		taskURL := fmt.Sprintf("https://app.superplane.com/%s/workspaces/%s/task/%d", r.Organization.ID, factoryModel.RouteSegment(), order.Number)
+		taskURL := fmt.Sprintf("https://app.superplane.com/%s/workspaces/%s/task/%d", organizationSlug, factoryModel.RouteSegment(), order.Number)
 		sent := emailService.SentWorkOrderNotificationEmails()
 		recipients := make([]string, 0, len(sent))
 		for _, email := range sent {
