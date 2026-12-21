@@ -11,7 +11,6 @@ exports.Cursor = { auth: { login: async (options) => {
   // Provider noise must never reach API logs or client errors.
   console.log(secret);
   console.error(secret);
-  fs.writeFileSync(path.join(__dirname, `home-${call}`), process.env.HOME);
   if (mode === "malformed") { fs.writeSync(3, secret); process.exit(1); }
   if (mode === "oversized") { fs.writeSync(3, "x".repeat(70 << 10)); process.exit(1); }
   if (mode !== "no-url") options.onLoginUrl(mode === "bad-url" ? "http://cursor.com/login" : "https://cursor.com/login?fixture=1");

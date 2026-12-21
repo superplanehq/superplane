@@ -1,4 +1,5 @@
 import { useConnectedIntegrations } from "@/hooks/useIntegrations";
+import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import type { OnboardingModelOptions } from "./useOnboardingModelSources";
 import { showErrorToast } from "@/lib/toast";
 import {
@@ -41,14 +42,16 @@ export function useOnboardingConnectionDialogs(args: {
   organizationId: string;
   factoryId: string;
   options: OnboardingModelOptions;
+  cursorReady?: boolean;
   onConnected: () => void;
   connect: ReturnType<typeof useIntegrationConnectDialog>;
   integrations: ReturnType<typeof useOnboardingIntegrationSelections>;
   connectedIntegrations: Parameters<typeof selectReadyIntegrationInstance>[0];
   existingIntegrationNames: Set<string>;
 }) {
-  const { options, onConnected, connect, integrations, connectedIntegrations, existingIntegrationNames } = args;
-  const [subscriptionDialog, setSubscriptionDialog] = useState<"codex" | "claude" | null>(null);
+  const { options, cursorReady, onConnected, connect, integrations, connectedIntegrations, existingIntegrationNames } =
+    args;
+  const [subscriptionDialog, setSubscriptionDialog] = useState<SubscriptionProvider | null>(null);
   const [customProviderDialogOpen, setCustomProviderDialogOpen] = useState(false);
   const newConnection = options.providers.find(
     (id) => integrations.connected.has(id) && !options.readyProviders.includes(id),
@@ -78,6 +81,10 @@ export function useOnboardingConnectionDialogs(args: {
     subscription: {
       codex: options.codex && { ...options.codex, connect: () => setSubscriptionDialog("codex") },
       claude: options.claude && { ...options.claude, connect: () => setSubscriptionDialog("claude") },
+      cursor:
+        options.cursor && cursorReady !== undefined
+          ? { ready: cursorReady, connect: () => setSubscriptionDialog("cursor") }
+          : undefined,
     },
     integrationDialogs: createElement(
       Fragment,
