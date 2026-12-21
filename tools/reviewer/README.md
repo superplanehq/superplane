@@ -91,9 +91,11 @@ coverage, usage, timing, and estimated cost when available.
 - Omit `--state` for an independent review. Use `--dry-run` to read state
   without saving it. Use `--dismiss ROOT` with a root from the state file.
 - Keep one state file and scope per PR. The first run starts at the merge
-  base. Later runs check changes since the saved head. A repeat at the
-  same head returns `[]`. Keep the earlier commit available. Start fresh
-  after a history rewrite or a change to the merge base or review policy.
+  base. Later runs check changes since the saved head. After an incomplete
+  indexed review, the next head uses the earlier comparison point so it
+  can revisit missed changes. A repeat at the same head returns `[]`.
+  Keep the earlier commits available. Start fresh after a history rewrite
+  or a change to the merge base or review policy.
 - The reviewer skips private paths, binary files, empty files, deleted
   files and nonregular files. Large patches can exceed the context limit.
 
@@ -112,7 +114,8 @@ or another source. Check its origin and filter sensitive paths first.
 ```
 
 Use the full merge base ID for the first review and the saved head ID for
-later reviews. The command checks both IDs before sending the graph.
+later reviews. If the state has `pending_from`, use that ID instead of the
+saved head. The command checks both IDs before sending the graph.
 
 Go callers can inject a `reviewer.Executor` into `reviewer.Run` for offline
 replay. Run the offline suite with `make test PKG_TEST_PACKAGES=./pkg/reviewer`.
@@ -159,3 +162,41 @@ To extend source retrieval, add the language's file patterns in
 `gitRepo.references` and its declaration syntax in `changedSymbol`.
 Use an offline executor test with an unchanged consumer. Check both
 the defect and the case where a guard prevents the failure.
+
+## Try indexed review
+
+Use `--strategy indexed` to try structural code retrieval and additional review passes.
+The reviewer reads committed Git objects. It follows references through an in-memory index and supplies only selected excerpts to the model.
+It can make a second verification request for a finding when it needs more evidence.
+
+```sh
+runner review --repo repo --base origin/main --strategy indexed --dry-run
+```
+
+Use `--max-tokens 400000` for a large review. Use separate state files for strategy comparisons.
+Use `--context-ranking graph` with indexed review to compare graph ranking with direct ranking.
+The classic strategy is the default while competitive evaluation is pending.
+
+In Factory, set `strategy: indexed` on the review automation. Its reviews use the verification marker and cannot start automatic review fixes.
+The summary shows open findings and coverage limits. A successful source review can still have unresolved defects.
+
+For GitHub CI annotations, set `diagnostic_app_id` to the numeric ID of a trusted CI App.
+The Factory GitHub connection requires Checks read access.
+For Semaphore or other CI, a trusted caller can pass the following optional object under `--input`.
+Use the merge base and reviewed commit SHA. List a check in `base_checks` only when baseline evidence for it is complete.
+
+```json
+{
+  "diagnostics": {
+    "base": "<merge-base commit>",
+    "head": "<reviewed commit>",
+    "base_checks": ["TypeScript"],
+    "before": [],
+    "after": [
+      {"check": "TypeScript", "code": "TS2550", "file": "src/example.ts", "line": 17, "message": "Property does not exist on this type."}
+    ]
+  }
+}
+```
+
+Read the [evaluation guide](replay/README.md) before running a paid comparison.

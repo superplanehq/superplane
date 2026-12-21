@@ -1,6 +1,7 @@
 package reviewer
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ var (
 )
 
 type gitRepo struct {
+	index                *sourceIndex
 	ctx                  context.Context
 	dir                  string
 	base, head, previous string
@@ -42,6 +44,16 @@ type change struct {
 func (r *gitRepo) git(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 	defer cancel()
+	cmd := r.gitCommand(ctx, args...)
+	b, err := cmd.Output()
+	var exit *exec.ExitError
+	if err != nil && !(args[0] == "grep" && errors.As(err, &exit) && exit.ExitCode() == 1) {
+		return "", fmt.Errorf("git %s failed. Check repository history and revision IDs", args[0])
+	}
+	return string(b), nil
+}
+
+func (r *gitRepo) gitCommand(ctx context.Context, args ...string) *exec.Cmd {
 	// Only grep uses globs. Its pathspecs are fixed here, never supplied by the model.
 	options := []string{"-C", r.dir}
 	if args[0] != "grep" {
@@ -55,12 +67,7 @@ func (r *gitRepo) git(args ...string) (string, error) {
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C",
 	}
-	b, err := cmd.Output()
-	var exit *exec.ExitError
-	if err != nil && !(args[0] == "grep" && errors.As(err, &exit) && exit.ExitCode() == 1) {
-		return "", fmt.Errorf("git %s failed. Check repository history and revision IDs", args[0])
-	}
-	return string(b), nil
+	return cmd
 }
 
 func (r *gitRepo) resolve(base, head string, s *state) error {
@@ -94,6 +101,17 @@ func (r *gitRepo) resolve(base, head string, s *state) error {
 	}
 	if _, err = r.git("merge-base", "--is-ancestor", r.previous, r.head); err != nil {
 		return errors.New("stale or divergent revision. Use fresh state after rewriting history")
+	}
+	if r.index != nil && s.Limited {
+		// Older snapshots did not save the start of the incomplete comparison.
+		pending, err := commit(cmp.Or(s.PendingFrom, r.base))
+		if err != nil {
+			return err
+		}
+		if _, err := r.git("merge-base", "--is-ancestor", pending, r.previous); err != nil {
+			return errors.New("invalid starting revision for the incomplete review")
+		}
+		r.previous = pending
 	}
 	return nil
 }
@@ -145,15 +163,30 @@ func numbered(diff string) string {
 }
 
 func (r *gitRepo) load(file string) (*change, error) {
+	return r.loadSource(file, 0)
+}
+
+func (r *gitRepo) loadSource(file string, maxBytes int) (*change, error) {
 	if f, ok := r.files[file]; ok {
 		return f, nil
 	}
 	if privatePath.MatchString(file) {
 		return nil, nil
 	}
-	mode, err := r.git("ls-tree", r.head, "--", file)
-	if err != nil || !strings.HasPrefix(mode, "100") {
+	entry, err := r.git("ls-tree", "-l", r.head, "--", file)
+	if err != nil || !strings.HasPrefix(entry, "100") {
 		return nil, err
+	}
+	if maxBytes > 0 {
+		metadata, _, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(metadata)
+		if len(fields) != 4 {
+			return nil, nil
+		}
+		size, err := strconv.Atoi(fields[3])
+		if err != nil || size > maxBytes {
+			return nil, nil
+		}
 	}
 	text, err := r.git("cat-file", "blob", r.head+":"+file)
 	if err != nil {
@@ -271,6 +304,11 @@ func clip(s string, n int) string {
 func (r *gitRepo) conventions(patches []string) (map[string]string, error) {
 	names := map[string]bool{"AGENTS.md": true, "go.mod": true}
 	for _, file := range patches {
+		if r.index != nil {
+			for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
+				names[path.Join(dir, "AGENTS.md")] = true
+			}
+		}
 		if path.Ext(file) != ".ts" && path.Ext(file) != ".tsx" {
 			continue
 		}

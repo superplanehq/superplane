@@ -110,12 +110,16 @@ func sanitizedJSON(value any) ([]byte, error) {
 	return json.Marshal(sanitize(decoded))
 }
 
+var errReviewBudget = errors.New("review budget exhausted before completion")
+
 type client struct {
-	executor    Executor
-	remaining   int
-	effort      string
-	diagnostics io.Writer
-	trace       bool
+	outputLimit  int
+	instructions string
+	executor     Executor
+	remaining    int
+	effort       string
+	diagnostics  io.Writer
+	trace        bool
 }
 
 func (c *client) ask(ctx context.Context, stage string, payload map[string]any, answer any) error {
@@ -123,15 +127,24 @@ func (c *client) ask(ctx context.Context, stage string, payload map[string]any, 
 	if err != nil {
 		return err
 	}
-	task := Task{Stage: stage, Evidence: evidence, Effort: c.effort, Limit: min(20000, c.remaining-len(evidence)/3-1000)}
+	maxOutput := 20000
+	if c.outputLimit > 0 {
+		maxOutput = c.outputLimit
+		c.outputLimit = 0
+	}
+	task := Task{Stage: stage, Evidence: evidence, Effort: c.effort, Limit: min(maxOutput, c.remaining-len(evidence)/3-1000)}
 	if task.Limit < 1000 {
-		return errors.New("review budget exhausted before completion")
+		return errReviewBudget
 	}
 	schema := candidates
 	task.Instructions, task.Schema = discover, candidateSchema
 	if stage == "verdicts" {
 		schema = verdicts
 		task.Instructions, task.Schema = verify, verdictSchema
+	}
+	if c.instructions != "" {
+		task.Instructions = c.instructions
+		c.instructions = ""
 	}
 	start := time.Now()
 	result, err := c.executor.Complete(ctx, task)
