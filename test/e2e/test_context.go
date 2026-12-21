@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,13 +19,12 @@ import (
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/licensing/licensingtest"
 	"github.com/superplanehq/superplane/pkg/server"
+	"github.com/superplanehq/superplane/test/e2e/browser"
 	"github.com/superplanehq/superplane/test/e2e/session"
 )
 
 type TestContext struct {
-	runner    *pw.Playwright
-	browser   pw.Browser
-	context   pw.BrowserContext
+	browser   *browser.Browser
 	timeoutMs float64
 	viteCmd   *exec.Cmd
 
@@ -101,38 +102,26 @@ func (s *TestContext) Start() {
 
 	s.startVite()
 	s.startAppServer()
-	s.startPlaywright()
-	s.launchBrowser()
-	s.setUpNavigationLogger()
+	if err := s.startBrowser(); err != nil {
+		panic(err)
+	}
 }
 
-func (s *TestContext) startPlaywright() {
-	r, err := pw.Run()
-	if err != nil {
-		panic("playwright: " + err.Error())
-	}
-
-	s.runner = r
-}
-
-func (s *TestContext) launchBrowser() {
-	b, err := s.runner.Chromium.Launch()
-	if err != nil {
-		panic("browser launch: " + err.Error())
-	}
-
-	c, err := b.NewContext(pw.BrowserNewContextOptions{
+func (s *TestContext) startBrowser() error {
+	b, err := browser.Start(pw.BrowserNewContextOptions{
 		Viewport: &pw.Size{
 			Width:  2560,
 			Height: 1440,
 		},
 	})
 	if err != nil {
-		panic("browser context: " + err.Error())
+		return err
 	}
-
+	if err := b.Context.AddInitScript(pw.Script{Content: pw.String(initScript)}); err != nil {
+		return errors.Join(fmt.Errorf("add browser init script: %w", err), b.Shutdown())
+	}
 	s.browser = b
-	s.context = c
+	return nil
 }
 
 func (s *TestContext) startAppServer() {
@@ -145,20 +134,24 @@ func (s *TestContext) startAppServer() {
 	waitForHTTP(s.baseURL+"/setup", 60*time.Second)
 }
 
-func (s *TestContext) Shutdown() {
+func (s *TestContext) Shutdown() error {
+	var browserErr error
 	if s.browser != nil {
-		s.browser.Close()
-	}
-	if s.runner != nil {
-		s.runner.Stop()
+		browserErr = s.browser.Shutdown()
 	}
 	if s.viteCmd != nil && s.viteCmd.Process != nil {
-		_ = s.viteCmd.Process.Kill()
+		// npm starts Vite as a child process. Stop both before releasing the port.
+		if err := syscall.Kill(-s.viteCmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return errors.Join(browserErr, fmt.Errorf("stop Vite: %w", err))
+		}
+		_ = s.viteCmd.Wait()
 	}
+	return browserErr
 }
 
 func (s *TestContext) startVite() {
 	cmd := exec.Command("npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", "5173")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Dir = "../../web_src"
 	// Point Vite proxy at the test server's API port
 	cmd.Env = append(os.Environ(), "BROWSER=none", "API_PORT=8001")
@@ -233,19 +226,18 @@ const initScript = `
 	})();
 `
 
-func (s *TestContext) setUpNavigationLogger() {
-	if err := s.context.AddInitScript(pw.Script{Content: pw.String(initScript)}); err != nil {
-		panic("init script: " + err.Error())
-	}
-}
-
 func (s *TestContext) NewSession(t *testing.T) *session.TestSession {
-	p, err := s.context.NewPage()
+	if s.browser.Retired() {
+		if err := s.startBrowser(); err != nil {
+			t.Fatalf("replace retired browser: %v", err)
+		}
+	}
+	p, err := s.browser.Context.NewPage()
 	if err != nil {
 		t.Fatalf("page: %v", err)
 	}
 
-	sess := session.NewTestSession(t, s.context, p, s.timeoutMs, s.baseURL)
+	sess := session.NewTestSession(t, s.browser, p, s.timeoutMs, s.baseURL)
 
 	p.OnConsole(func(m pw.ConsoleMessage) {
 		text := m.Text()

@@ -126,7 +126,7 @@ func startSeatPurchaseTabs(t *testing.T) *seatPurchaseTabsSteps {
 	s.firstTab = openSeatPurchaseTab(t, s.session.Page(), s.session.BaseURL+path)
 	second, err := s.session.Page().Context().NewPage()
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = second.Close() })
+	s.session.TrackPage(second)
 	s.secondTab = openSeatPurchaseTab(t, second, s.session.BaseURL+path)
 	return s
 }

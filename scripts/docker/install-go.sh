@@ -15,13 +15,19 @@ if [ "$ARCH" != "arm64" ]; then
   ARCH=amd64
 fi
 
-# Retry TLS handshake failures as well as connection timeouts.
-curl --retry 4 --retry-all-errors --retry-delay 1 --retry-max-time 120 \
+# Leave time for a retry after a full 120-second attempt. Curl can finish an
+# attempt after the retry window ends, so cap the entire download separately.
+archive_url="https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz"
+trap 'rm -f go.tar.gz' EXIT
+timeout --kill-after=5s 300s curl --retry 4 --retry-all-errors --retry-delay 1 --retry-max-time 180 \
   --connect-timeout 15 --max-time 120 -fsSL \
-  -o go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz"
+  -o go.tar.gz "$archive_url" || {
+    status=$?
+    echo "Go archive download failed (exit $status): $archive_url" >&2
+    exit "$status"
+  }
 
 tar -C /usr/local -xzf go.tar.gz
-rm go.tar.gz
 
 apt-get clean
 rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
