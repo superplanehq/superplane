@@ -220,6 +220,7 @@ func TruncateTables() error {
 			secrets,
 			account_magic_codes,
 			account_password_auth,
+			password_login_attempts,
 			built_in_automation_resets,
 			accounts,
 			account_providers,
