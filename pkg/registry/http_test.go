@@ -216,7 +216,7 @@ func Test__HTTPContext__Do__RedirectLimit(t *testing.T) {
 	ctx, err := NewHTTPContext(HTTPOptions{BlockedHosts: []string{"example.com"}})
 	require.NoError(t, err)
 
-	req, err := http.NewRequest(http.MethodGet, testServer.URL+"/r/0", nil)
+	req, err := http.NewRequestWithContext(core.WithSameOriginRedirects(t.Context()), http.MethodGet, testServer.URL+"/r/0", nil)
 	require.NoError(t, err)
 
 	_, err = ctx.Do(req)
@@ -303,6 +303,21 @@ func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
 	assert.Contains(t, err.Error(), "redirect blocked")
 	assert.Contains(t, err.Error(), "access to example.com is not allowed")
 	assert.Equal(t, int32(1), hits.Load())
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+// NewHTTPContextWithTransportForTest replaces only the default client's transport.
+func NewHTTPContextWithTransportForTest(t *testing.T, transport func(*http.Request) (*http.Response, error)) *HTTPContext {
+	t.Helper()
+	ctx, err := NewHTTPContext(HTTPOptions{})
+	require.NoError(t, err)
+	ctx.client.Transport = roundTripFunc(transport)
+	return ctx
 }
 
 func Test__HTTPContext__Do__ResponseTooLarge_ContentLength(t *testing.T) {
