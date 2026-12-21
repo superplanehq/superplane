@@ -5,12 +5,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
@@ -136,39 +138,75 @@ func TestGraphQL__Execute__BuildsBodyAndSuccess(t *testing.T) {
 	assert.Equal(t, true, inner["ok"])
 }
 
-func TestGraphQL__Execute__AddsBearerAuthorizationHeader(t *testing.T) {
+func TestGraphQL__Execute__BearerAuthorization(t *testing.T) {
 	g := &GraphQL{}
+	const token = "dummy-token"
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "Bearer secret-token", r.Header.Get("Authorization"))
+	for _, test := range []struct {
+		name    string
+		path    string
+		channel string
+		status  int
+	}{
+		{"direct request succeeds", "/graphql", SuccessOutputChannel, http.StatusOK},
+		{"same-origin redirect stops", "/same-origin", FailureOutputChannel, http.StatusTemporaryRedirect},
+		{"cross-origin redirect stops", "/cross-origin", FailureOutputChannel, http.StatusTemporaryRedirect},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var endpointHits, redirectHits atomic.Int32
+			redirectTarget := func(w http.ResponseWriter, _ *http.Request) {
+				redirectHits.Add(1)
+				_, _ = io.WriteString(w, `{"data":{"ok":true}}`)
+			}
+			otherOrigin := httptest.NewServer(http.HandlerFunc(redirectTarget))
+			t.Cleanup(otherOrigin.Close)
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"data":{"ok":true}}`))
-	}))
-	t.Cleanup(server.Close)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirected" {
+					redirectTarget(w, r)
+					return
+				}
 
-	ctx, stateCtx := createExecutionContext(map[string]any{
-		"url":            server.URL,
-		"query":          "{ ok }",
-		"timeoutSeconds": 1,
-		"authorization": map[string]any{
-			"type": AuthorizationTypeBearer,
-			"token": map[string]any{
-				"secret": "graphql",
-				"key":    "token",
-			},
-		},
-	})
-	ctx.Secrets = &contexts.SecretsContext{
-		Values: map[string][]byte{
-			"graphql/token": []byte(" secret-token "),
-		},
+				endpointHits.Add(1)
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
+				switch r.URL.Path {
+				case "/same-origin":
+					http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+				case "/cross-origin":
+					http.Redirect(w, r, otherOrigin.URL, http.StatusTemporaryRedirect)
+				default:
+					_, _ = io.WriteString(w, `{"data":{"ok":true}}`)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			// Allow loopback so the destination policy cannot stop either redirect.
+			httpCtx, err := registry.NewHTTPContext(registry.HTTPOptions{})
+			require.NoError(t, err)
+			ctx, stateCtx := createExecutionContext(map[string]any{
+				"url":   server.URL + test.path,
+				"query": "{ ok }",
+				"authorization": map[string]any{
+					"type": AuthorizationTypeBearer,
+					"token": map[string]any{
+						"secret": "graphql",
+						"key":    "token",
+					},
+				},
+			})
+			ctx.HTTP = httpCtx
+			ctx.Secrets = &contexts.SecretsContext{Values: map[string][]byte{
+				"graphql/token": []byte(" " + token + " "),
+			}}
+
+			require.NoError(t, g.Execute(ctx))
+			assert.Equal(t, int32(1), endpointHits.Load())
+			assert.Zero(t, redirectHits.Load())
+			assert.Equal(t, test.channel, stateCtx.Channel)
+			assert.Equal(t, test.status, responsePayload(t, stateCtx)["status"])
+		})
 	}
-
-	err := g.Execute(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, SuccessOutputChannel, stateCtx.Channel)
 }
 
 func TestGraphQL__Execute__OmitEmptyVariables(t *testing.T) {
