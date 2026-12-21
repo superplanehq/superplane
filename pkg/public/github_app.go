@@ -273,14 +273,23 @@ func githubAppSetupOrganizationIDAt(ctx context.Context, state string) uuid.UUID
 // global catalog. Configuration sync uses dedicated repository hooks.
 // Repository node events use their own provisioned hooks.
 func (s *Server) HandleGitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
+	s.handleGitHubAppWebhook(w, r, common.MaxAppWebhookBodyBytes)
+}
+
+func (s *Server) handleGitHubAppWebhook(w http.ResponseWriter, r *http.Request, maxBodyBytes int64) {
 	app, ok := common.ResolveHostedApp(r.Context())
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 
-	payload, err := gh.ValidatePayload(r, []byte(app.WebhookSecret))
+	payload, err := common.ValidateAppWebhookPayload(w, r, app.WebhookSecret, maxBodyBytes)
 	if err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			http.Error(w, "webhook body is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "invalid webhook payload", http.StatusBadRequest)
 		return
 	}
