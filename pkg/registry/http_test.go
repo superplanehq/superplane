@@ -275,12 +275,6 @@ func Test__HTTPContext__Do__KeepsAuthorizationOnOriginalOrigin(t *testing.T) {
 	}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
 func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
 	var hits atomic.Int32
 
