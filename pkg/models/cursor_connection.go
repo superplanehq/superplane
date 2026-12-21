@@ -95,15 +95,6 @@ func CursorSubscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID) (bool, e
 	return subscriptionAvailable(tx, organizationID, features.FeatureCursor)
 }
 
-func subscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID, featureID string) (bool, error) {
-	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, featureID)
-	if err != nil || enabled {
-		return enabled, err
-	}
-	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx.Session(&gorm.Session{}))
-	return err == nil && !defaultModel.IsSet(), err
-}
-
 // ActiveCursorMember locks account, organization, then membership to match
 // account deletion and member removal. Account blocking locks the account first.
 // Call inside a transaction; the membership lock also serializes first starts.
@@ -240,6 +231,15 @@ func (c *CursorConnection) Disconnect(tx *gorm.DB, now time.Time) error {
 
 func (u *User) RevokeCursorConnection(tx *gorm.DB, now time.Time) error {
 	return tx.Model(&CursorConnection{}).Where("organization_id = ? AND owner_user_id = ?", u.OrganizationID, u.ID).Updates(cursorDisconnectUpdates(now)).Error
+}
+
+func subscriptionAvailable(tx *gorm.DB, organizationID uuid.UUID, featureID string) (bool, error) {
+	enabled, err := OrganizationHasExperimentalFeatures(tx.Session(&gorm.Session{}), organizationID, featureID)
+	if err != nil || enabled {
+		return enabled, err
+	}
+	defaultModel, err := GetInstallationDefaultHostedLLMModel(tx.Session(&gorm.Session{}))
+	return err == nil && !defaultModel.IsSet(), err
 }
 
 func cursorAttemptIDExpiry(tx *gorm.DB, attemptID uuid.UUID) (time.Time, time.Time, error) {
