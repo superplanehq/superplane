@@ -1,9 +1,6 @@
 import { useContext, useMemo } from "react";
 import type { FactoriesFactoryAppTemplateAgent, FactoriesFactoryOnboarding } from "@/api-client";
-import {
-  ClaudeSubscriptionAccessContext,
-  CursorSubscriptionAccessContext,
-} from "@/pages/factories/subscriptions/subscriptionActionContext";
+import { CursorSubscriptionAccessContext } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import { workspaceAgentFromOnboarding } from "@/pages/factories/lib/customAutomation";
 import { useConnectedIntegrations } from "./useIntegrations";
 
@@ -21,10 +18,6 @@ function automationEditorNeedsConnections(
     !onboarding.codexSubscription &&
     (!!onboarding.agentIntegrationId || onboarding.agentHarness !== "AGENT_HARNESS_SUPERPLANE")
   );
-}
-
-function usesClaudeSubscription(agent: FactoriesFactoryAppTemplateAgent | undefined): boolean {
-  return agent?.component === "runnerClaudeCode" && agent.credentialSource === "subscription";
 }
 
 export function useCustomAutomationEditorAgent(
@@ -55,11 +48,7 @@ export function useCustomAutomationEditorAgent(
 }
 
 function useBlockedAgent(agent?: FactoriesFactoryAppTemplateAgent) {
-  const access = useContext(ClaudeSubscriptionAccessContext);
   const cursor = useContext(CursorSubscriptionAccessContext);
-  if (usesClaudeSubscription(agent) && !access.enabled) {
-    return { blockedAccess: access, blockedProvider: "claude" as const };
-  }
   if (agent?.component === "runnerCursor" && !cursor.enabled) {
     return { blockedAccess: cursor, blockedProvider: "cursor" as const };
   }

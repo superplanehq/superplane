@@ -9,10 +9,6 @@ import { getApiErrorReason } from "@/lib/errors";
 
 export type SubscriptionAccess = { enabled?: boolean; message?: string; retry?: () => void };
 
-export const ClaudeSubscriptionAccessContext = createContext<SubscriptionAccess>({
-  enabled: false,
-});
-
 export const CursorSubscriptionAccessContext = createContext<SubscriptionAccess>({
   enabled: false,
 });
@@ -24,10 +20,8 @@ export function useWorkspaceSubscription(onboarding?: FactoriesFactoryOnboarding
 }
 
 export function useSubscriptionAccessBlock(provider?: SubscriptionProvider) {
-  const claude = useContext(ClaudeSubscriptionAccessContext);
-  const cursor = useContext(CursorSubscriptionAccessContext);
-  const access = provider === "cursor" ? cursor : claude;
-  if (!provider || provider === "codex" || access.enabled === true) return undefined;
+  const access = useContext(CursorSubscriptionAccessContext);
+  if (provider !== "cursor" || access.enabled === true) return undefined;
   if (access.enabled === false) return { message: MODEL_SOURCE_UNAVAILABLE };
   return { message: access.message, retry: access.retry };
 }

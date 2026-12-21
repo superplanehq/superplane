@@ -177,7 +177,6 @@ func TestBuildLineDispatchSubscriptionModel(t *testing.T) {
 func TestBuildClaudeSubscriptionWithoutConnectedOwner(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	canvas, rootEvent, run := setupRunnerAppExecution(t, r, factory.ID, "runnerClaudeCode")
@@ -281,7 +280,6 @@ func TestBuildEnforcesFinalWorkspaceBYOKModel(t *testing.T) {
 func TestBuildValidatesEffortAgainstTheTaskOwnersClaudeModel(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	now := time.Now()

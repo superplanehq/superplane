@@ -99,9 +99,6 @@ func (a *intakeAgent) checkSubscriptionFeature(tx *gorm.DB, factory *models.Fact
 	if a.subscription() && a.Component == models.CursorRunnerComponent {
 		return models.CheckCursorFeature(tx, factory.OrganizationID)
 	}
-	if a.subscription() && models.SubscriptionProviderForRunner(a.Component) == models.SubscriptionProviderClaude {
-		return models.CheckClaudeSubscriptionAccess(tx, factory.OrganizationID)
-	}
 	return nil
 }
 
