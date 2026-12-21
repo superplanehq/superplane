@@ -9,6 +9,7 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	runnerapi "github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 const (
@@ -23,7 +24,7 @@ const (
 	// the runner task timeout.
 	EnvExecutionTimeoutSeconds = "SUPERPLANE_EXECUTION_TIMEOUT_SECONDS"
 	// EnvSecretNames carries names only, never resolved values or prompt content.
-	EnvSecretNames = "SUPERPLANE_SECRET_ENV_NAMES"
+	EnvSecretNames = runnerapi.EnvSecretNames
 )
 
 // Runner tasks execute with a terminal attached, so commands like `git log`
@@ -213,11 +214,9 @@ func ResolveEnvironment(
 			if err := appendImportedEnvironmentVariables(&resolved, seen, imported.Values); err != nil {
 				return ResolvedEnvironment{}, err
 			}
-			if imported.Refinement && !imported.CheckoutOnly {
-				for name := range imported.Values {
-					if name = strings.TrimSpace(name); name != "" {
-						secretNames = append(secretNames, name)
-					}
+			for name := range imported.Values {
+				if name = strings.TrimSpace(name); name != "" {
+					secretNames = append(secretNames, name)
 				}
 			}
 
@@ -281,16 +280,26 @@ func ResolveEnvironment(
 		resolved = append(resolved, variable)
 	}
 
-	if len(secretNames) > 0 {
-		slices.Sort(secretNames)
-		names, _ := json.Marshal(slices.Compact(secretNames))
-		resolved = upsertEnvironment(resolved, EnvSecretNames, string(names))
-	}
 	return ResolvedEnvironment{
-		Variables: prependPagerDefaults(resolved),
+		Variables: prependPagerDefaults(markSecretEnvironment(resolved, secretNames...)),
 		Usage:     strings.Join(usages, "\n\n"),
 		Setups:    setups,
 	}, nil
+}
+
+func markSecretEnvironment(environment []TaskEnvironmentVariable, names ...string) []TaskEnvironmentVariable {
+	if len(names) == 0 {
+		return environment
+	}
+	var existing []string
+	if encoded, ok := environmentValue(environment, EnvSecretNames); ok {
+		// Only the server can set this variable.
+		_ = json.Unmarshal([]byte(encoded), &existing)
+	}
+	names = append(existing, names...)
+	slices.Sort(names)
+	encoded, _ := json.Marshal(slices.Compact(names))
+	return upsertEnvironment(environment, EnvSecretNames, string(encoded))
 }
 
 // prependPagerDefaults keeps the configured environment authoritative: a
@@ -355,7 +364,7 @@ func ValidateEnvironment(environment []EnvironmentVariable) error {
 		if !environmentVariableNameRegex.MatchString(name) {
 			return fmt.Errorf("invalid environment variable name: %s", variable.Name)
 		}
-		if name == EnvSuperplaneRunnerAuthorization {
+		if name == EnvSecretNames || name == EnvSuperplaneRunnerAuthorization {
 			return fmt.Errorf("reserved environment variable name: %s", name)
 		}
 
