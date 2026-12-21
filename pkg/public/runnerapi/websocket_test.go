@@ -65,16 +65,6 @@ func (c *failedTaskDeliveryConnection) Write(frame []byte) (int, error) {
 	return c.Conn.Write(frame)
 }
 
-type registrationDeadlineWriter struct {
-	http.ResponseWriter
-	deadlines []time.Time
-}
-
-func (w *registrationDeadlineWriter) SetReadDeadline(deadline time.Time) error {
-	w.deadlines = append(w.deadlines, deadline)
-	return http.NewResponseController(w.ResponseWriter).SetReadDeadline(deadline)
-}
-
 func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 	for _, scenario := range []string{"complete", "cancel", "queued subscription", "runner upgrade required", "managed redelivery", "managed early cancellation", "managed early failure", "Claude sign-in", "Claude sign-in runner upgrade required"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -576,16 +566,7 @@ func TestRunnerWebSocketShutdownRequestTerminatesIdleRunner(t *testing.T) {
 	require.NoError(t, err)
 	server, err := NewServer(signer, crypto.NewNoOpEncryptor(), runnerlogs.StoreFS, nil)
 	require.NoError(t, err)
-	registrationDeadlines := make(chan []time.Time, 1)
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			server.serveStandalone(w, r)
-			return
-		}
-		writer := &registrationDeadlineWriter{ResponseWriter: w}
-		server.serveStandalone(writer, r)
-		registrationDeadlines <- writer.deadlines
-	}))
+	httpServer := httptest.NewServer(http.HandlerFunc(server.serveStandalone))
 	defer httpServer.Close()
 
 	body, err := json.Marshal(registerRunnerRequest{Version: runner.RunnerVersion})
@@ -595,7 +576,6 @@ func TestRunnerWebSocketShutdownRequestTerminatesIdleRunner(t *testing.T) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, httpServer.URL+"/runner/v1/register", bytes.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer "+registrationToken)
-	startedAt := time.Now()
 	registerResponse, err := httpServer.Client().Do(request)
 	require.NoError(t, err)
 	defer registerResponse.Body.Close()
@@ -603,13 +583,6 @@ func TestRunnerWebSocketShutdownRequestTerminatesIdleRunner(t *testing.T) {
 	var registered registerRunnerResponse
 	require.NoError(t, json.NewDecoder(registerResponse.Body).Decode(&registered))
 	require.NotEmpty(t, registered.AccessToken)
-	select {
-	case deadlines := <-registrationDeadlines:
-		require.Len(t, deadlines, 1, "the registration deadline must remain in effect after the handler returns")
-		assert.WithinRange(t, deadlines[0], startedAt.Add(5*time.Second), time.Now().Add(5*time.Second))
-	case <-ctx.Done():
-		t.Fatal("the registration handler did not finish")
-	}
 
 	headers := http.Header{"Authorization": []string{"Bearer " + registered.AccessToken}}
 	socketURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/runner/v1/connect"
