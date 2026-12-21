@@ -192,7 +192,7 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 	})
 
 	t.Run("draft planning uses the task owner and a planning grant", func(t *testing.T) {
-		factory, task := dispatch(t, "onWorkOrder", other.ID.String())
+		_, task := dispatch(t, "onWorkOrder", other.ID.String())
 		grant := readCursorGrant(t, start(t, task)())
 		claims, err := server.signer.ValidateAndGetClaims(grant.CursorSubscriptionToken)
 		require.NoError(t, err)
@@ -201,16 +201,12 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 		require.NoError(t, err)
 		var spec api.TaskPayload
 		require.NoError(t, json.Unmarshal(payload, &spec))
-		require.True(t, spec.IsolateRefinementEnv)
+		// Planning is a Backlog task run. It writes the plan with add_artifact.
 		var scope runner.RunnerScope
 		require.NoError(t, json.Unmarshal(spec.Authorization, &scope))
-		require.Equal(t, runner.RunnerFlowPlanning, scope.Flow)
-		require.True(t, scope.HasScope(runner.ScopePlanWrite))
-		require.False(t, scope.HasScope(runner.ScopeTasksMove))
-
-		// A failed planning grant must never start a regular shell agent.
-		t.Setenv("JWT_SECRET", "")
-		queue(t, factory, "onWorkOrder", other.ID.String(), models.ErrCursorRunIneligible)
+		require.Equal(t, runner.RunnerFlowTask, scope.Flow)
+		require.NotEqual(t, uuid.Nil, scope.WorkOrderID)
+		require.True(t, scope.HasScope(runner.ScopeArtifactsWrite))
 	})
 	factory, stale := dispatch(t, "onWebhook", other.ID.String())
 	claimStale := start(t, stale)
@@ -332,8 +328,7 @@ func emitCursorAutomation(t *testing.T, db *gorm.DB, factory *models.Factory, ac
 		require.NoError(t, err)
 		require.NoError(t, emitter.Emit(factorycomponent.OnWorkOrderPayloadType, map[string]any{"workOrder": map[string]any{"id": order.ID.String()}}))
 		require.Len(t, events, 1)
-		_, err = factory.AttachAnalysisSession(db, models.AttachAnalysisSessionParams{Repository: "acme/app", CanvasID: canvas.ID, CanvasRunID: events[0].RunID, WorkOrderID: order.ID})
-		require.NoError(t, err)
+		require.NoError(t, factory.AttachPlanningRun(db, models.AttachAnalysisSessionParams{CanvasID: canvas.ID, CanvasRunID: events[0].RunID, WorkOrderID: order.ID}))
 	case "schedule":
 		_, err := (&schedule.Schedule{}).HandleHook(core.TriggerHookContext{
 			Name: schedule.HookEmitEvent, Configuration: map[string]any{"type": "days", "daysInterval": 1, "hour": 9, "minute": 0, "timezone": "0"},

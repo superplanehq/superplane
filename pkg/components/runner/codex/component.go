@@ -149,6 +149,10 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	if runner.HasPlanningSessionToken(environment) && spec.Credentials.Source == runner.CredentialsSourceSubscription && os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING") != "yes" {
 		return fmt.Errorf("use an API key for Codex refinement; ChatGPT subscriptions cannot publish plans safely")
 	}
+	environment, err = runner.AttachTaskChatEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
+	if err != nil {
+		return err
+	}
 	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence)
 	environment, err = injectCodexCredentials(ctx, environment, spec.Credentials, taskID, spec.ExecutionTimeoutSeconds, spec.Model)
 	if err != nil {

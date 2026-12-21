@@ -40,7 +40,7 @@ export function TaskRunRow({ run, variant }: { run: FactoriesFactoryStageRun; va
   const runId = run.run?.id ?? "";
   const timeline = variant === "timeline";
   return (
-    <div data-testid={`task-run-${variant}-row`}>
+    <div className="scroll-mt-4" data-testid={`task-run-${variant}-row`} data-run-id={runId || undefined}>
       <button
         type="button"
         className={cn(
