@@ -3,6 +3,7 @@ package factories
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +16,159 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/grpc/codes"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+func TestFactoryConfigurationSyncKeepsActiveReviewCheck(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	enableInstanceSuperPlaneDefault(t)
+	review := configurationCatalogEntry(t, reviewRequestTemplateID)
+	review.With = map[string]any{"template": map[string]any{"publish_pr_check": true}}
+	bundle := configurationCatalogBundle(t, f, review, reviewRequestTemplateID)
+	configurationUpdateCatalogAutomation(t, bundle, "confidence", func(a *factoryConfigurationAutomation) {
+		a.With = map[string]any{"template": map[string]any{"enabled_checks": []string{"security"}}}
+	})
+	applyConfigurationBundle(t, f, bundle)
+	consumer := configurationCanvasByName(t, f, review.Name)
+	producer := configurationCanvasByName(t, f, "Confidence")
+	check := startReviewCheckForConfigurationSync(t, f, producer, consumer)
+	installed := resetTestLiveVersion(t, consumer)
+
+	source, claim := claimConfigurationFixture(t, f)
+	db := database.DB(t.Context())
+	sync := func(commit string, changed bool) {
+		t.Helper()
+		if claim == nil {
+			require.NoError(t, source.Enqueue(db, models.FactoryConfigurationSyncTriggerPush, nil, time.Now()))
+			var err error
+			claim, err = models.ClaimFactoryConfigurationSync(db, time.Now(), 5*time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, claim)
+		}
+		plan := f.plan(t, bundle)
+		require.Empty(t, plan.Diagnostics)
+		result, err := ApplyFactoryConfigurationSync(f.ctx, testIntakeDependencies(f.r), claim, bundle, plan.BaseStateToken, commit)
+		require.NoError(t, err)
+		require.Equal(t, changed, result.Changed)
+		claim = nil
+	}
+	editReviewSettings := func(key string, value any) {
+		configurationUpdateCatalogAutomation(t, bundle, review.ID, func(a *factoryConfigurationAutomation) {
+			a.With["template"].(map[string]any)[key] = value
+		})
+	}
+	editReviewSettings("fallback_reviewer", "fallback-user")
+	sync("changed-reviewer", true)
+	live := resetTestLiveVersion(t, consumer)
+	require.NotEqual(t, installed.ID, live.ID)
+	require.Equal(t, "fallback-user", findIntakeNode(live.Nodes, reviewRequestAgentNodeID).Configuration["fallbackReviewer"])
+	assertConfigurationPublicationGeneration(t, live, reviewRequestAgentNodeID, "prCheckActivationGeneration", "pr-check-pending", true, 2)
+	check.verifyApproval(t)
+	sync("same-configuration", false)
+	require.Equal(t, live.ID, resetTestLiveVersion(t, consumer).ID)
+
+	editReviewSettings("publish_pr_check", false)
+	sync("disable-check", true)
+	assertConfigurationPublicationGeneration(t, resetTestLiveVersion(t, consumer), reviewRequestAgentNodeID, "prCheckActivationGeneration", "pr-check-pending", false, 2)
+	editReviewSettings("fallback_reviewer", "")
+	sync("change-reviewer-while-disabled", true)
+	assertConfigurationPublicationGeneration(t, resetTestLiveVersion(t, consumer), reviewRequestAgentNodeID, "prCheckActivationGeneration", "pr-check-pending", false, 2)
+	editReviewSettings("publish_pr_check", true)
+	sync("enable-check", true)
+	assertConfigurationPublicationGeneration(t, resetTestLiveVersion(t, consumer), reviewRequestAgentNodeID, "prCheckActivationGeneration", "pr-check-pending", true, 3)
+	check.verifyStaleAttemptSkipped(t)
+}
+
+func TestFactoryConfigurationApplyKeepsDestinationGenerations(t *testing.T) {
+	type destination struct {
+		node, field string
+		// A zero agent generation represents an older graph with only the node value.
+		agentGeneration, nodeGeneration int
+	}
+	for _, test := range []struct {
+		template, provider, agent, master string
+		settings                          map[string]any
+		destinations                      []destination
+	}{
+		{reviewRequestTemplateID, models.ProviderGitHub, reviewRequestAgentNodeID, "publish_review_findings",
+			map[string]any{"publish_review_findings": true, "review_findings_body": true, "review_findings_comment": true},
+			[]destination{{"findings-body", "reviewFindingsBodyActivationGeneration", 0, 4}, {"findings-comment", "reviewFindingsCommentActivationGeneration", 7, 6}}},
+		{"risk-score", models.ProviderGitHub, "assess-risk", "publish_results",
+			map[string]any{"publish_pr_check": false, "publish_results": true, "results_body": true, "results_comment": true},
+			[]destination{{"start-assessment-check", "prCheckActivationGeneration", 2, 3}, {"publish-merge-confidence", "resultsBodyActivationGeneration", 4, 4}, {"comment-merge-confidence", "resultsCommentActivationGeneration", 5, 5}}},
+		{"risk-score", models.ProviderBitbucket, "assess-risk", "publish_results",
+			map[string]any{"publish_results": true, "results_body": true},
+			[]destination{{"publish-merge-confidence", "resultsBodyActivationGeneration", 6, 6}}},
+	} {
+		t.Run(fmt.Sprintf("%s/%s", test.provider, test.template), func(t *testing.T) {
+			f := configurationCatalogFixture(t)
+			db := database.DB(t.Context())
+			if test.provider == models.ProviderBitbucket {
+				integrationID := createReadyOnboardingIntegration(t, f.r.Organization.ID, test.provider)
+				configureConfigurationCatalogIntegration(t, f, integrationID, test.provider)
+				require.NoError(t, f.factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSProvider: &test.provider, VCSIntegrationID: &integrationID}))
+			}
+			automation := configurationCatalogEntry(t, test.template)
+			automation.With = map[string]any{"template": test.settings}
+			bundle := configurationCatalogBundle(t, f, automation, test.template)
+			applyConfigurationBundle(t, f, bundle)
+			canvas := configurationCanvasByName(t, f, automation.Name)
+			live := resetTestLiveVersion(t, canvas)
+			agent := findIntakeNode(live.Nodes, test.agent)
+			for _, dest := range test.destinations {
+				if dest.agentGeneration == 0 {
+					delete(agent.Configuration, dest.field)
+				} else {
+					agent.Configuration[dest.field] = dest.agentGeneration
+				}
+				node := findIntakeNode(live.Nodes, dest.node)
+				node.Configuration["activationGeneration"] = dest.nodeGeneration
+				if dest.node == "start-assessment-check" {
+					// Model an already-enabled check without changing GitHub App permissions.
+					agent.Configuration["publishPRCheck"], node.Configuration["enabled"] = true, true
+					require.NoError(t, db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", canvas.ID, node.ID).
+						Update("configuration", datatypes.NewJSONType(node.Configuration)).Error)
+					configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
+						a.With["template"].(map[string]any)["publish_pr_check"] = true
+					})
+				}
+			}
+			require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+
+			for _, enabled := range []bool{false, true} {
+				configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
+					a.With["template"].(map[string]any)[test.master] = enabled
+				})
+				applyConfigurationBundle(t, f, bundle)
+				live = resetTestLiveVersion(t, canvas)
+				for _, dest := range test.destinations {
+					isCheck := dest.node == "start-assessment-check"
+					generation := max(dest.agentGeneration, dest.nodeGeneration)
+					if enabled && !isCheck {
+						generation++
+					}
+					assertConfigurationPublicationGeneration(t, live, test.agent, dest.field, dest.node, enabled || isCheck, generation)
+				}
+				if test.provider == models.ProviderBitbucket {
+					require.Nil(t, findIntakeNode(live.Nodes, "start-assessment-check"))
+					require.Nil(t, findIntakeNode(live.Nodes, "comment-merge-confidence"))
+				}
+			}
+		})
+	}
+}
+
+func assertConfigurationPublicationGeneration(t *testing.T, live *models.CanvasVersion, agentID, agentField, nodeID string, enabled bool, generation int) {
+	t.Helper()
+	agent := findIntakeNode(live.Nodes, agentID)
+	node := findIntakeNode(live.Nodes, nodeID)
+	require.NotNil(t, agent, agentID)
+	require.NotNil(t, node, nodeID)
+	require.EqualValues(t, generation, node.Configuration["activationGeneration"], nodeID)
+	require.EqualValues(t, generation, agent.Configuration[agentField], agentField)
+	require.Equal(t, enabled, node.Configuration["enabled"], nodeID)
+}
 
 func TestFactoryConfigurationSyncCommitsNoOpAndUsesIndependentServiceActor(t *testing.T) {
 	fixture := newConfigurationFixture(t)
