@@ -138,6 +138,7 @@ func (a *Handler) RegisterRoutes(router *mux.Router) {
 	protectOrigin := http.NewCrossOriginProtection().Handler
 	router.Handle("/logout", protectOrigin(http.HandlerFunc(a.handleLogout)))
 	router.HandleFunc("/auth/config", a.handleAuthConfig).Methods("GET")
+	router.Handle("/auth/invitation-preview", protectOrigin(http.HandlerFunc(a.handleInvitationPreview))).Methods("POST")
 	if a.passwordLoginEnabled {
 		router.Handle("/login", protectOrigin(http.HandlerFunc(a.handlePasswordLogin))).Methods("POST")
 		router.Handle("/signup", protectOrigin(http.HandlerFunc(a.handlePasswordSignup))).Methods("POST")
@@ -536,6 +537,35 @@ func getPostLogoutRedirectURL(r *http.Request) string {
 	}
 
 	return "/login?redirect=" + url.QueryEscape(redirectURL)
+}
+
+func (a *Handler) handleInvitationPreview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	token := r.PostFormValue("invite_token")
+	if token == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	preview, err := models.FindInvitationPreview(database.DB(r.Context()), token)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Invitation preview unavailable", http.StatusInternalServerError)
+		return
+	}
+
+	// Some accounts use an email address as their display name.
+	if strings.Contains(preview.InviterName, "@") {
+		preview.InviterName = ""
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(preview); err != nil {
+		log.Errorf("Error encoding invitation preview: %v", err)
+	}
 }
 
 func (a *Handler) handleAuthConfig(w http.ResponseWriter, r *http.Request) {

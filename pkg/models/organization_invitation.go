@@ -32,6 +32,11 @@ type OrganizationInvitation struct {
 	InviterName    string `gorm:"->;-:migration"`
 }
 
+type InvitationPreview struct {
+	OrganizationName string `json:"organizationName"`
+	InviterName      string `json:"inviterName,omitempty"`
+}
+
 func (i *OrganizationInvitation) EffectiveState(now time.Time) string {
 	if i.State == InvitationStatePending && !i.ExpiresAt.After(now) {
 		return InvitationStateExpired
@@ -53,6 +58,19 @@ func FindOrganizationInvitationByToken(tx *gorm.DB, token string) (*Organization
 	var invitation OrganizationInvitation
 	err := tx.Where("token_hash = ?", crypto.HashToken(token)).First(&invitation).Error
 	return &invitation, err
+}
+
+// FindInvitationPreview limits the public response to names for an active personal link.
+func FindInvitationPreview(tx *gorm.DB, token string) (*InvitationPreview, error) {
+	var preview InvitationPreview
+	err := tx.Model(&OrganizationInvitation{}).
+		Select("organizations.name AS organization_name, users.name AS inviter_name").
+		Joins("JOIN organizations ON organizations.id = organization_invitations.organization_id AND organizations.deleted_at IS NULL").
+		Joins("LEFT JOIN users ON users.id = organization_invitations.invited_by AND users.organization_id = organizations.id AND users.deleted_at IS NULL").
+		Where("organization_invitations.token_hash = ?", crypto.HashToken(token)).
+		Where("organization_invitations.state = ? AND organization_invitations.expires_at > ?", InvitationStatePending, time.Now()).
+		Take(&preview).Error
+	return &preview, err
 }
 
 func ListOrganizationInvitations(tx *gorm.DB, orgID uuid.UUID) ([]OrganizationInvitation, error) {

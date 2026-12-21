@@ -36,6 +36,7 @@
   background: #f9f9f3;
 }
 .login-brand h1 {
+  overflow-wrap: anywhere;
   font-family: inherit;
   font-size: clamp(23px, 2vw, 28px);
   line-height: 1.15;

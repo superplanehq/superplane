@@ -291,6 +291,30 @@ describe("Login signup-disabled return", () => {
     expect(screen.queryByRole("link", { name: "Continue with Google" })).not.toBeInTheDocument();
   });
 
+  it.each(["login", "signup"] as const)("explains how to accept a personal invitation on %s", async (mode) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/auth/config") return mockAuthConfig();
+        if (String(input) === "/auth/invitation-preview" && String(init?.body) === "invite_token=email-token") {
+          return Response.json({ inviterName: "Asha", organizationName: "Acme" });
+        }
+        throw new Error("Unexpected request");
+      }),
+    );
+
+    const redirect = "?redirect=%2Finvitations%2Femail-token";
+    renderLogin(`/${mode}${redirect}`, mode);
+
+    expect(await screen.findByRole("heading", { name: "Asha invited you to join Acme" })).toBeInTheDocument();
+    expect(screen.getByText(/invited email address to accept the invitation/i)).toBeInTheDocument();
+    const signup = mode === "signup";
+    expect(screen.getByRole("link", { name: signup ? "Sign in" : "Sign up" })).toHaveAttribute(
+      "href",
+      `${signup ? "/login" : "/signup"}${redirect}`,
+    );
+  });
+
   it("asks for an email code before password signup with an invitation", async () => {
     const user = userEvent.setup();
     authConfig.passwordLoginEnabled = true;
@@ -300,6 +324,7 @@ describe("Login signup-disabled return", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (url === "/auth/invitation-preview") return new Response(null, { status: 204 });
         if (url === "/auth/config") {
           return mockAuthConfig();
         }
@@ -342,6 +367,7 @@ describe("Login signup-disabled return", () => {
     });
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url === "/auth/invitation-preview") return new Response(null, { status: 204 });
       if (url === "/auth/config") return mockAuthConfig();
       if (url.startsWith("/signup")) return signupResponse;
       throw new Error(`unexpected fetch ${url}`);
@@ -375,6 +401,7 @@ describe("Login signup-disabled return", () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url === "/auth/invitation-preview") return new Response(null, { status: 204 });
       if (url === "/auth/config") {
         return mockAuthConfig();
       }
