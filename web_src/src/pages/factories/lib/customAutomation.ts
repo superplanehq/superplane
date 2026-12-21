@@ -129,7 +129,8 @@ export function customAutomationTriggers(automation?: FactoriesFactoryCustomAuto
       ),
       includeDrafts: trigger.includeDrafts,
       onlyOrgMembers: trigger.onlyOrgMembers,
-      repositories: trigger.repositories?.length ? trigger.repositories : undefined,
+      repositories:
+        trigger.allRepositories === false || trigger.repositories?.length ? (trigger.repositories ?? []) : undefined,
       orgMembershipWarning: trigger.orgMembershipWarning,
     }));
   }

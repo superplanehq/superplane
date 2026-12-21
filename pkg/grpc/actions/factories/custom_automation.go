@@ -251,9 +251,6 @@ func UpdateFactoryCustomAutomation(
 		if models.FactoryAppTemplateID(live.Nodes) != models.FactoryAppTemplateCustomAutomationID && !legacyCustomStageGraph(canvas, live) {
 			return invalidArgument("automation is not a custom automation")
 		}
-		if err := checkCustomStageFormGraph(tx, factory, canvas, live); err != nil {
-			return err
-		}
 		authored, err := findLegacyAutomationSource(tx, canvas)
 		if err != nil {
 			return err
@@ -290,6 +287,9 @@ func UpdateFactoryCustomAutomation(
 					return err
 				}
 			}
+		}
+		if err := checkCustomStageFormGraph(tx, factory, canvas, live); err != nil {
+			return err
 		}
 		// The legacy form cannot edit these YAML options, so keep their live values.
 		if agent := selectCustomAutomationAgent(live.Nodes); agent != nil {
@@ -2021,6 +2021,8 @@ type decodedCustomAutomationTrigger struct {
 	includeDrafts     *bool
 	onlyOrgMembers    *bool
 	repositories      []string
+	allRepositories   *bool
+	repositoryError   error
 	githubPullRequest *automationspec.TriggerConfig
 }
 
@@ -2034,6 +2036,8 @@ func decodeCustomAutomationTriggers(nodes []models.Node, edges []models.Edge) ([
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
 		mode, _ := template["startMode"].(string)
 		if mode == models.FactoryCustomAutomationPROpenedMode {
+			_, restricted := template["repositories"]
+			repositories, repositoryError := savedPROpenedRepositories(template)
 			var includeDrafts, onlyOrgMembers *bool
 			if include, ok := template["includeDrafts"].(bool); ok {
 				includeDrafts = &include
@@ -2044,7 +2048,7 @@ func decodeCustomAutomationTriggers(nodes []models.Node, edges []models.Edge) ([
 			decoded = append(decoded, decodedCustomAutomationTrigger{
 				index: configInt(template, "triggerIndex"), mode: pb.FactoryCustomAutomation_START_MODE_PR_OPENED,
 				RunContext: []string{"workspace"}, includeDrafts: includeDrafts, onlyOrgMembers: onlyOrgMembers,
-				repositories: metadataStrings(template, "repositories"),
+				repositories: repositories, allRepositories: new(!restricted), repositoryError: repositoryError,
 			})
 			continue
 		}
@@ -2275,7 +2279,7 @@ func readCustomAutomationVersion(
 		scheduled := 0
 		for _, trigger := range triggers {
 			settings.Triggers = append(settings.Triggers, &pb.FactoryCustomAutomation_StartTrigger{
-				StartMode: trigger.mode, Schedule: trigger.schedule, WebhookId: trigger.webhookID, RunContext: trigger.RunContext, IncludeDrafts: trigger.includeDrafts, OnlyOrgMembers: trigger.onlyOrgMembers, Repositories: trigger.repositories,
+				StartMode: trigger.mode, Schedule: trigger.schedule, WebhookId: trigger.webhookID, RunContext: trigger.RunContext, IncludeDrafts: trigger.includeDrafts, OnlyOrgMembers: trigger.onlyOrgMembers, Repositories: trigger.repositories, AllRepositories: trigger.allRepositories,
 			})
 			switch trigger.mode {
 			case pb.FactoryCustomAutomation_START_MODE_WEBHOOK:
@@ -2306,7 +2310,7 @@ func readCustomAutomationVersion(
 	if len(settings.Triggers) == 0 {
 		settings.Triggers = []*pb.FactoryCustomAutomation_StartTrigger{{
 			StartMode: triggers[0].mode, Schedule: triggers[0].schedule,
-			WebhookId: triggers[0].webhookID, RunContext: triggers[0].RunContext, IncludeDrafts: triggers[0].includeDrafts, OnlyOrgMembers: triggers[0].onlyOrgMembers, Repositories: triggers[0].repositories,
+			WebhookId: triggers[0].webhookID, RunContext: triggers[0].RunContext, IncludeDrafts: triggers[0].includeDrafts, OnlyOrgMembers: triggers[0].onlyOrgMembers, Repositories: triggers[0].repositories, AllRepositories: triggers[0].allRepositories,
 		}}
 	}
 	if credentials, ok := agent.Configuration["credentials"].(map[string]any); ok {

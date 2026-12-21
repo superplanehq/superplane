@@ -177,6 +177,12 @@ func TestCustomAutomationPullRequestOpenedWebhook(t *testing.T) {
 			require.NoError(t, db.Save(&node).Error)
 			deliver("acme/app", 47, false, true)
 			require.EqualValues(t, 6, countCanvasEvents(t, canvas.ID), "no eligible selections must not fall back to all")
+			_, err = factory.CreateAgentResource(db, models.FactoryAgentResourceKindContextRepo, "", true, models.FactoryAgentResourceConfig{
+				Repository: "acme/selected", Access: models.FactoryContextRepoAccessWrite, VCSProvider: provider,
+			})
+			require.NoError(t, err)
+			deliver("acme/selected", 47, false, true)
+			require.EqualValues(t, 7, countCanvasEvents(t, canvas.ID), "a restored repository matches the saved selection again")
 		})
 	}
 }
@@ -220,7 +226,7 @@ func TestCustomAutomationPullRequestOpenedPreservesOmittedRepositories(t *testin
 		{name: "empty explicit selection", trigger: `{"allRepositories":false}`, invalid: true},
 		{name: "empty saved selection", trigger: `{}`, stored: []string{}, invalid: true},
 		{name: "unreadable saved selection", trigger: `{}`, stored: "acme/app", invalid: true},
-		{name: "explicit replacement", trigger: `{"allRepositories":false,"repositories":["ACME/App"]}`, want: []string{"ACME/App"}},
+		{name: "explicit replacement", trigger: `{"allRepositories":false,"repositories":["ACME/App"]}`, stored: "acme/app", want: []string{"ACME/App"}},
 		{name: "explicit all", trigger: `{"allRepositories":true}`, stored: []string{}, want: nil},
 		{name: "omitted after all", trigger: `{}`},
 	} {

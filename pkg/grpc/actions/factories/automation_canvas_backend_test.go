@@ -236,10 +236,21 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.Equal(t, updatedPRSource, prRead.YAML)
 	prCanvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, prAutomation.ID)
 	require.NoError(t, err)
+	prLive, err := models.FindLiveCanvasVersionInTransaction(db, prAutomation.ID)
+	require.NoError(t, err)
+	opened := customAutomationNode(prLive.Nodes, customAutomationPROpenedTriggerID)
+	require.NotNil(t, opened)
+	opened.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)["repositories"] = []any{}
+	require.NoError(t, db.Save(prLive).Error)
+	_, err = importAutomationCanvas(db, factory, prCanvas, prLive)
+	require.ErrorIs(t, err, errUnrepresentableAutomation)
 	form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
 	})
 	require.NoError(t, err)
+	openedSettings := form.GetCustomAutomation().GetSettings().GetTriggers()[1]
+	require.Equal(t, new(false), openedSettings.AllRepositories)
+	openedSettings.Repositories = []string{"acme/app"}
 	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
 		Name: prCanvas.Name, Settings: form.GetCustomAutomation().GetSettings(),
@@ -254,6 +265,7 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	require.Equal(t, automationspec.TaskEntersStage, legacyPRs[0].Uses)
 	require.Equal(t, automationspec.PullRequestOpened, legacyPRs[1].Uses)
 	require.Equal(t, new(true), legacyPRs[1].Config.IncludeDrafts)
+	require.Equal(t, []string{"acme/app"}, legacyPRs[1].Config.Repositories)
 	require.Equal(t, automationspec.PullRequestUpdated, legacyPRs[2].Uses)
 	require.Equal(t, automationspec.Manual, legacyPRs[3].Uses)
 	require.Equal(t, []string{"workspace"}, legacyPRs[3].ResolvedRunContext())

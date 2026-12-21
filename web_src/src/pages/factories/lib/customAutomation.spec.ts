@@ -26,6 +26,8 @@ describe("custom automation settings", () => {
     const settings = customAutomationSettingsForTriggers([trigger], customAutomationDraft());
     expect(settings.triggers?.[0]).toMatchObject({ allRepositories });
     expect(settings.triggers?.[0]?.repositories).toEqual(repositories);
+    const savedTrigger = { ...settings.triggers?.[0], repositories: repositories?.length ? repositories : undefined };
+    expect(customAutomationTriggers({ settings: { triggers: [savedTrigger] } })[0].repositories).toEqual(repositories);
   });
 
   it.each([
