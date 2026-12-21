@@ -79,7 +79,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
 	runnerCapabilities := []string{api.CursorSubscriptionCapability, api.RunnerTaskReceiptCapability, api.RunnerTokenRotationCapability}
-	connect := func(capabilities []string) *websocket.Conn {
+	connect := func(t *testing.T, capabilities []string) *websocket.Conn {
 		t.Helper()
 		socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/runner/v1/connect", http.Header{"Authorization": {"Bearer " + registrationResponse.AccessToken}})
 		require.NoError(t, err)
@@ -223,21 +223,21 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NoError(t, stale.Reserve(db, initialRunner.ID))
 	for i, missing := range runnerCapabilities {
 		t.Run("runner requires "+missing, func(t *testing.T) {
-			socket := connect(slices.Delete(slices.Clone(runnerCapabilities), i, i+1))
+			socket := connect(t, slices.Delete(slices.Clone(runnerCapabilities), i, i+1))
 			var denied protocolErrorMessage
 			require.NoError(t, socket.ReadJSON(&denied))
 			require.Equal(t, "runner_upgrade_required", denied.Code)
 			require.NoError(t, socket.Close())
 		})
 	}
-	socket := connect(runnerCapabilities)
+	socket := connect(t, runnerCapabilities)
 	var offered taskMessage
 	require.NoError(t, socket.ReadJSON(&offered))
 	require.True(t, offered.ConfirmReceipt)
 	require.NotContains(t, string(offered.Task), firstKey)
 	require.NoError(t, socket.Close())
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{second.ID}))
-	socket = connect(runnerCapabilities)
+	socket = connect(t, runnerCapabilities)
 	require.Eventually(t, func() bool {
 		stored, err := models.FindRunnerTask(db, stale.ID)
 		return err == nil && stored.State == models.RunnerTaskStateFailed && len(stored.PayloadCiphertext) == 0
@@ -296,7 +296,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NoError(t, db.Create(&pr).Error)
 	_, err = pr.CreateActivity(db, models.FactoryPullRequestActivityParams{RunID: mergeExecution.RunID, Title: "Merge confidence", Access: models.FactoryPullRequestAccessConcurrent})
 	require.NoError(t, err)
-	socket = connect(runnerCapabilities)
+	socket = connect(t, runnerCapabilities)
 	require.NoError(t, socket.ReadJSON(&offered))
 	require.True(t, offered.ConfirmReceipt)
 	deny(finished.ID, registrationResponse.AccessToken, http.StatusForbidden)
