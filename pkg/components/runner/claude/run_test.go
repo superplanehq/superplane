@@ -19,8 +19,9 @@ func TestPostFinalChatReplyPostsWhenTheTurnDidNot(t *testing.T) {
 	script, err := filepath.Abs("run.js")
 	require.NoError(t, err)
 	cmd := exec.Command("node", "-e", `
-const { postFinalChatReply, chatReplyFromClaudeLines } = require(process.argv[1]);
+const { chatReplyFromClaudeLines } = require(process.argv[1]);
 const { codexReplyFromLines } = require(process.argv[2]);
+const { postFinalChatReply } = require(process.argv[3]);
 (async () => {
   const originalWrite = process.stdout.write.bind(process.stdout);
   process.stdout.write = () => true;
@@ -44,7 +45,7 @@ const { codexReplyFromLines } = require(process.argv[2]);
   ], "Done.");
   originalWrite(JSON.stringify({ same, different, failed, none, posted, skipped, both, codex: codex("completed"), codexFailed: codex("failed"), calls }));
 })().catch((err) => { console.error(err); process.exit(1); });
-`, script, filepath.Join(filepath.Dir(script), "..", "codex", "run.js"))
+`, script, filepath.Join(filepath.Dir(script), "..", "codex", "run.js"), filepath.Join(filepath.Dir(script), "..", "task_chat_final_reply.js"))
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 	var got struct {

@@ -1634,7 +1634,6 @@ module.exports = {
   claudeModelCallOutcomes,
   formatStreamJsonLines,
   chatReplyFromClaudeLines,
-  postFinalChatReply: loadTaskChatFinalReply().postFinalChatReply,
   planningSystemPrompt,
   workspaceMCPServers,
   writeClaudeMCPConfig,
