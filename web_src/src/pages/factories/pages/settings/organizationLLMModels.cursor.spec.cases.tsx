@@ -328,9 +328,11 @@ function cursorSourceSwitchCases(enableCursor: () => void, switchSource: ReturnT
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Change model source" }));
     await user.click(await screen.findByRole("button", { name: "Select Grok Build subscriptions" }));
-    expect(await screen.findByText("Fix failing tests")).toBeVisible();
+    const owner = await screen.findByRole("combobox", { name: "Default task owner (required)" });
+    await waitFor(() => expect(owner).toBeEnabled());
+    expect(screen.queryByText("Fix failing tests")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Switch to Grok Build" })).toBeDisabled();
-    await user.click(screen.getByRole("combobox", { name: "Default task owner (required)" }));
+    await user.click(owner);
     await user.click(await screen.findByRole("option", { name: "Other member" }));
     expect(switchSource).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Switch to Grok Build" }));

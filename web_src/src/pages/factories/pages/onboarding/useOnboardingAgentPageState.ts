@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
@@ -27,28 +27,16 @@ export function useOnboardingAgentPageState(args: {
   modelOptions: OnboardingModelOptions;
   agentCredentialChoice: OnboardingAgentCredentialChoice | null;
   loading: boolean;
-  savedOwnerId?: string;
   setSelections: SetSelections;
   connectedIntegrations: OrganizationsIntegration[];
   agentIntegrationId: string | undefined;
 }) {
   const provider = subscriptionProviderForChoice(args.agentCredentialChoice);
-  const cursorAccess = useCursorOnboarding(
-    args.organizationId,
-    args.factoryId,
-    Boolean(args.modelOptions.cursor),
-    provider === "cursor",
-    args.savedOwnerId,
-  );
+  const cursor = useOnboardingCursorOwner(args.organizationId, args.modelOptions.cursor ? args.factoryId : "");
   const [selectedModel, selectModel] = useOnboardingAgentModel(args.factoryId);
   const subscription =
     provider === "cursor"
-      ? {
-          provider,
-          ready: cursorAccess.cursor?.ready === true,
-          loading: cursorAccess.loading,
-          defaultOwnerId: cursorAccess.cursor?.ownerId,
-        }
+      ? { provider, ...cursor }
       : provider && { provider, ready: args.modelOptions[provider]?.ready === true, loading: args.loading };
   const agent = useOnboardingAgentContext(args.organizationId, args.connected, {
     selectedModel,
@@ -62,7 +50,7 @@ export function useOnboardingAgentPageState(args: {
     args.connectedIntegrations,
     args.agentIntegrationId,
   );
-  return { agent, cursor: cursorAccess.cursor, selectModel, onSelectionsChange };
+  return { agent, cursorReady: cursor.checked ? cursor.ready : undefined, selectModel, onSelectionsChange };
 }
 
 function useSavedAgentSelectionChange(
@@ -103,32 +91,16 @@ function useSavedAgentSelectionChange(
   return onSelectionsChange;
 }
 
-function useCursorOnboarding(
-  organizationId: string,
-  factoryId: string,
-  offered: boolean,
-  selected: boolean,
-  savedOwnerId?: string,
-) {
+function useOnboardingCursorOwner(organizationId: string, factoryId: string) {
   const { currentUserId } = usePermissions();
-  const [chosenOwner, setOwnerId] = useState<string>();
-  const eligibility = useFactoryOwnerEligibility(
-    organizationId,
-    offered && selected ? factoryId : "",
-    undefined,
-    true,
-    { subscriptionProvider: "cursor" },
-  );
-  if (!offered) return { cursor: undefined, loading: false };
-  const ownerId = chosenOwner ?? savedOwnerId ?? confirmedEligibleOwner(eligibility, currentUserId) ?? "";
+  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, true, {
+    subscriptionProvider: "cursor",
+  });
+  const defaultOwnerId = confirmedEligibleOwner(eligibility, currentUserId);
   return {
+    checked: eligibility.isFetched,
     loading: eligibility.isFetching,
-    cursor: {
-      factoryId,
-      ownerId,
-      setOwnerId,
-      ready: !eligibility.isFetching && Boolean(confirmedEligibleOwner(eligibility, ownerId)),
-      automations: eligibility.data?.affectedAutomations,
-    },
+    ready: Boolean(defaultOwnerId),
+    defaultOwnerId,
   };
 }

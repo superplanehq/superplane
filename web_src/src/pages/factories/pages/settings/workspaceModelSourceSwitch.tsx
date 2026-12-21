@@ -17,7 +17,6 @@ import { confirmedEligibleOwner, usesSubscriptionRoundRobin } from "@/lib/subscr
 import { cn } from "@/lib/utils";
 import { useCursorConnectionSetup } from "@/hooks/useCursorConnectionSetup";
 import { CursorConnectionSetupContent } from "../../subscriptions/CursorConnectionSetup";
-import { SubscriptionPreview } from "../../subscriptions/SubscriptionPreview";
 import { ClaudeSignIn } from "../../claude/ClaudeSignIn";
 import { useClaudeConnectionSetup } from "../../claude/useClaudeConnectionSetup";
 import { useClaudeConnection } from "../../claude/useClaudeConnection";
@@ -379,9 +378,6 @@ function SubscriptionOwnerStep({ settings, target }: { settings: Settings; targe
           disabled={switcher.saving}
           onConnectSubscription={connect}
         />
-      )}
-      {target === "cursor-subscription" && !changingOwner && (
-        <SubscriptionPreview automations={eligibility.data?.affectedAutomations} />
       )}
       <div className="space-y-1 border-t border-border pt-4 text-sm">
         <p className="font-medium">Applies to all intakes</p>
