@@ -1080,6 +1080,11 @@ func (s *Server) HandleIntegrationRequest(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if integrationInstance.AppName == "gitlab" {
+		s.handleGitLabIntegrationRequest(w, r, integrationInstance)
+		return
+	}
+
 	if status := hostedSentryAppBrowserCallbackStatus(r.Context(), r, integrationInstance); status != 0 {
 		writeHostedGitHubAppAuthError(w, status)
 		return

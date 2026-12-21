@@ -51,6 +51,8 @@ func UpdateIntegration(
 	if !instance.IsLegacy() {
 		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
 	}
+	previousUpdate := instance.UpdatedAt
+	pendingGitLabOAuth := instance.AppName == "gitlab" && instance.Metadata.Data()["state"] != nil
 
 	if name != "" && name != instance.InstallationName {
 		existing, err := models.FindIntegrationByName(database.Conn(), org, name)
@@ -121,7 +123,15 @@ func UpdateIntegration(
 		}
 	}
 
-	err = database.Conn().Save(instance).Error
+	if pendingGitLabOAuth {
+		var saved bool
+		saved, err = instance.UpdateIfUnchanged(database.DB(ctx), previousUpdate)
+		if err == nil && !saved {
+			return nil, grpcerrors.Conflict(nil, "The integration changed. Try again.")
+		}
+	} else {
+		err = database.Conn().Save(instance).Error
+	}
 	if err != nil {
 		log.Errorf("failed to save integration %s: %v", instance.ID, err)
 		return nil, grpcerrors.Internal(err, "failed to save integration")

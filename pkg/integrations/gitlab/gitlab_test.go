@@ -136,6 +136,7 @@ func Test__GitLab__Sync(t *testing.T) {
 		err := g.Sync(core.SyncContext{
 			Configuration: ctx.Configuration,
 			Integration:   ctx,
+			ActorUserID:   "gitlab-initiator",
 		})
 
 		require.NoError(t, err)
@@ -295,7 +296,7 @@ func Test__GitLab__HandleRequest(t *testing.T) {
 		ctx.Configuration["groupId"] = "123"
 
 		g.HandleRequest(core.HTTPRequestContext{
-			Request:     req,
+			Request:     WithClaimedOAuthCode(req, "code123"),
 			Response:    recorder,
 			Integration: ctx,
 			HTTP:        mockHTTP,
@@ -354,7 +355,7 @@ func Test__GitLab__HandleRequest(t *testing.T) {
 			req := httptest.NewRequest("GET", "/callback?code=bad&state=valid-state", nil)
 
 			g.HandleRequest(core.HTTPRequestContext{
-				Request:     req,
+				Request:     WithClaimedOAuthCode(req, "bad"),
 				Response:    recorder,
 				Integration: ctx,
 				HTTP:        mockHTTP,
