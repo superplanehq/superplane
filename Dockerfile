@@ -1,5 +1,5 @@
 ARG UBUNTU_VERSION=22.04
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG PLAYWRIGHT_GO_VERSION=v0.6201.1
 ARG RUNNER_IMAGE="ubuntu:${UBUNTU_VERSION}"
 ARG APPLICATION_IMAGE="alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
@@ -11,6 +11,15 @@ ARG ARTIFACTS_STAGE=builder
 FROM scratch AS ci-go-mod
 FROM scratch AS ci-go-build
 FROM ghcr.io/securego/gosec@sha256:7bcf1edbab3e80d8006a28d53e7031a9c9775be8eec30679e4adc1f51d272121 AS gosec
+
+# Login uses no native execution helpers. Keep its dependency resolution locked
+# and independent of the compiled-artifacts path used by CI.
+FROM ${APPLICATION_IMAGE} AS cursor-sdk
+RUN apk add --no-cache nodejs npm
+WORKDIR /opt/cursor-sdk
+COPY release/cursor-login/package.json release/cursor-login/package-lock.json ./
+RUN npm ci --omit=dev --omit=optional --ignore-scripts && npm cache clean --force && \
+  node -e 'if (typeof require("@cursor/sdk").Cursor.auth.login !== "function") process.exit(1)'
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Development stage with tools installed.
@@ -76,7 +85,10 @@ CMD [ "/bin/bash",  "-c", "sleep infinity" ]
 # Used to build the final runner image.
 # ----------------------------------------------------------------------------------------------------------------------
 
-FROM dev-base AS builder
+FROM dev-base AS dev
+COPY --from=cursor-sdk /opt/cursor-sdk /opt/cursor-sdk
+
+FROM dev AS builder
 
 ARG BASE_URL=https://app.superplane.com
 ARG VITE_ASSET_BASE_URL=
@@ -109,6 +121,7 @@ RUN --mount=from=ci-go-mod,target=/mnt/ci-go-mod \
     if [ -n "$(ls -A /mnt/ci-go-build 2>/dev/null)" ]; then \
       cp -a /mnt/ci-go-build/. "${GOCACHE}/"; \
     fi && \
+    go run ./cmd/runner-integrations && \
     rm -rf build && CGO_ENABLED=0 go build -tags "${GO_BUILD_TAGS}" -o build/superplane cmd/server/main.go
 
 WORKDIR /app/web_src
@@ -153,6 +166,7 @@ RUN apt-get update && \
 # Install Node.js for localtunnel.
 COPY scripts/docker/install-nodejs.sh /tmp/install-nodejs.sh
 RUN bash /tmp/install-nodejs.sh && rm /tmp/install-nodejs.sh
+COPY --from=cursor-sdk /opt/cursor-sdk /opt/cursor-sdk
 
 # We still need the PostgreSQL client tools (createdb/migrate) as in the main runner.
 COPY scripts/docker/install-postgresql-client.sh /tmp/install-postgresql-client.sh
@@ -212,7 +226,7 @@ LABEL org.opencontainers.image.title="superplane" \
   org.opencontainers.image.revision="${SOURCE_REVISION}"
 
 # Use native client tools; Ubuntu executables depend on glibc.
-RUN apk add --no-cache bash ca-certificates curl postgresql17-client=17.12-r0 \
+RUN apk add --no-cache bash ca-certificates curl nodejs postgresql17-client=17.12-r0 \
   'busybox>=1.37.0-r32' 'libcrypto3>=3.5.9-r1' 'libssl3>=3.5.9-r1' 'zlib>=1.4-r0'
 
 # We don't need Docker health checks, since these containers
@@ -221,6 +235,7 @@ HEALTHCHECK NONE
 
 WORKDIR /app
 RUN chown nobody /app
+COPY --from=cursor-sdk /opt/cursor-sdk /opt/cursor-sdk
 
 # Copy every artifact needed to run the application from previous stages
 COPY --from=artifacts --chown=nobody:root /usr/bin/migrate /usr/bin/migrate

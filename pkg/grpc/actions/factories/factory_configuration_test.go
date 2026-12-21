@@ -152,6 +152,8 @@ func TestFactoryConfigurationRoundTrip(t *testing.T) {
 	require.Equal(t, count, configurationRevisionCount(t, f.canvas))
 	require.Equal(t, resources, configurationResourceCounts(t))
 
+	// The first settings write records that this legacy agent inherits its model.
+	findIntakeNode(before.Nodes, implementationAgentNodeID).Configuration[models.AutomationRequestedModelKey] = ""
 	for _, instructions := range []string{"Follow AGENTS.md.", ""} {
 		bundle.Files[0].Content = strings.ReplaceAll(bundle.Files[0].Content, "additional_instructions: Original instructions", "additional_instructions: \""+instructions+"\"")
 		if instructions == "" {

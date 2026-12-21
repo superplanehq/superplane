@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -198,8 +199,9 @@ type ModelsResponse struct {
 }
 
 type Model struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	SupportedParameters []string `json:"supported_parameters"`
 }
 
 type ModelEndpointsResponse struct {
@@ -266,7 +268,21 @@ func (c *Client) VerifyManagement() error {
 }
 
 func (c *Client) ListModels() ([]Model, error) {
-	body, err := c.execRequest(http.MethodGet, baseURL+"/models", nil)
+	return c.listModels("/models")
+}
+
+func (c *Client) ListAgentModels() ([]Model, error) {
+	models, err := c.listModels("/models/user")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(models, func(model Model) bool {
+		return !slices.Contains(model.SupportedParameters, "tools")
+	}), nil
+}
+
+func (c *Client) listModels(path string) ([]Model, error) {
+	body, err := c.execRequest(http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		return nil, err
 	}

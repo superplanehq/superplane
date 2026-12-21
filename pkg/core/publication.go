@@ -115,3 +115,16 @@ type IndependentPublicationContext interface {
 type PublicationIntegration interface {
 	Publications() PublicationStore
 }
+
+// PublicationPullRequestActivity updates the existing activity for the owning
+// attempt, only while the publication revision is current.
+type PublicationPullRequestActivity interface {
+	SyncPullRequestActivity(key string, revision int64, verification PullRequestVerification) error
+}
+
+type PullRequestVerification struct {
+	Repository string
+	Number     int64
+	Result     string
+	Reason     string
+}

@@ -12,6 +12,7 @@ import (
 	httpcomponent "github.com/superplanehq/superplane/pkg/components/http"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
 )
@@ -19,9 +20,10 @@ import (
 const (
 	// Node identifiers of a generated intake graph. An intake owns its whole
 	// canvas, so the identifiers are fixed rather than derived from the source.
-	intakeTriggerNodeID     = "trigger"
-	intakeFilterNodeID      = "filter"
-	intakeEnrichIssueNodeID = "enrich-issue"
+	intakeTriggerNodeID             = "trigger"
+	intakeFilterNodeID              = "filter"
+	intakeEnrichIssueNodeID         = "enrich-issue"
+	intakePrepareSlackMentionNodeID = "prepare-slack-mention"
 	// Keep these IDs compatible with existing HTTP intakes.
 	intakeSentryRecommendedEventRequestNodeID = "get-recommended-sentry-event"
 	intakeSentryIssueRequestNodeID            = "get-sentry-issue"
@@ -90,8 +92,8 @@ func sentryRequestAuthorization(binding *intakeBinding) map[string]any {
 var intakeAnalysisComponents = intakeAgentComponents()
 
 func intakeAgentComponents() []string {
-	components := make([]string, 0, len(intakeAgentSpecs)+1)
-	components = append(components, models.SuperPlaneRunnerComponent)
+	components := make([]string, 0, len(intakeAgentSpecs)+2)
+	components = append(components, models.SuperPlaneRunnerComponent, models.CursorRunnerComponent)
 	for _, spec := range intakeAgentSpecs {
 		components = append(components, spec.component)
 	}
@@ -110,6 +112,14 @@ type intakeSpec struct {
 }
 
 var intakeSpecsBySource = map[string]intakeSpec{
+	models.FactoryIntakeSourceSlackMentions: {
+		name:              "Slack mentions",
+		description:       "Create a task when someone mentions the Slack app in a channel this intake watches.",
+		triggerComponent:  "slack.onAppMention",
+		triggerName:       "On App Mention",
+		createTitle:       "{{ previous().data.title }}",
+		createDescription: "{{ previous().data.description }}",
+	},
 	models.FactoryIntakeSourceGitHubIssues: {
 		name:                 "GitHub issues",
 		description:          "Create a work order when a GitHub issue is opened.",
@@ -338,12 +348,39 @@ func buildIntakeCanvas(request intakeCanvasRequest) (*yaml.Canvas, error) {
 		)
 	}
 
+	if request.Source == models.FactoryIntakeSourceSlackMentions {
+		scope := slackIntakeScopeConfiguration(slackIntakeScopeResource(nodes[0].Configuration))
+		if scope == nil {
+			return nil, invalidArgument("Select at least one Slack channel or select All channels.")
+		}
+		nodes[0].Configuration = scope
+		prepareConfiguration := maps.Clone(scope)
+		prepareConfiguration["mention"] = "{{ root().data }}"
+		nodes = append(nodes, yaml.Node{
+			ID:            intakePrepareSlackMentionNodeID,
+			Name:          "Prepare Slack Mention",
+			Type:          yaml.NodeTypeAction,
+			Component:     slack.PrepareMentionActionName,
+			Integration:   request.Binding.integrationRef(),
+			Configuration: prepareConfiguration,
+			Position:      yaml.Position{X: 160, Y: 260},
+		})
+		edges = []yaml.Edge{
+			{Channel: "default", SourceID: intakeTriggerNodeID, TargetID: intakePrepareSlackMentionNodeID},
+			{Channel: "default", SourceID: intakePrepareSlackMentionNodeID, TargetID: intakeCreateNodeID},
+		}
+		createY = 440
+	}
+
 	createConfiguration := map[string]any{
 		"title":       spec.createTitle,
 		"description": spec.createDescription,
 	}
 	if request.Source == models.FactoryIntakeSourceWebhook {
 		createConfiguration = webhookIntakeCreateConfiguration(intakeSettingsOrDefault(request.Source, request.Settings))
+	}
+	if request.Source == models.FactoryIntakeSourceSlackMentions {
+		createConfiguration["originUrl"] = "{{ previous().data.threadUrl }}"
 	}
 	nodes = append(nodes, yaml.Node{
 		ID:            intakeCreateNodeID,
@@ -642,8 +679,9 @@ func intakeRunnerConfiguration(agent *intakeAgent, vcsName string) map[string]an
 	}
 
 	configuration := map[string]any{
-		"machineType":             intakeAnalysisMachineType,
-		"executionTimeoutSeconds": intakeAnalysisTimeoutSeconds,
+		models.AutomationRequestedModelKey: "",
+		"machineType":                      intakeAnalysisMachineType,
+		"executionTimeoutSeconds":          intakeAnalysisTimeoutSeconds,
 		"environmentFrom": []any{
 			map[string]any{
 				"source": "integration",

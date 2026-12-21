@@ -7,6 +7,7 @@ import "google/protobuf/struct.proto";
 import "google/api/annotations.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
 import "canvases.proto";
+import "configuration.proto";
 import "files.proto";
 
 option go_package = "github.com/superplanehq/superplane/pkg/protos/factories";
@@ -28,6 +29,13 @@ option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
 };
 
 service Factories {
+  rpc ListWorkspaceTemplates(ListWorkspaceTemplatesRequest) returns (ListWorkspaceTemplatesResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-templates" };
+  }
+  rpc ResolveWorkspaceTemplate(ResolveWorkspaceTemplateRequest) returns (ResolveWorkspaceTemplateResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-templates/resolve" };
+  }
+
   rpc ListFactoryStageRuns(ListFactoryStageRunsRequest) returns (ListFactoryStageRunsResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/stage-runs" };
   }
@@ -70,6 +78,13 @@ service Factories {
     };
   }
 
+  rpc OpenFactoryConfigurationPullRequest(OpenFactoryConfigurationPullRequestRequest) returns (OpenFactoryConfigurationPullRequestResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/factories/{factory_id}/configuration:openPullRequest"
+      body: "*"
+    };
+  }
+
   rpc PlanFactoryConfiguration(PlanFactoryConfigurationRequest) returns (PlanFactoryConfigurationResponse) {
     option (google.api.http) = {
       post: "/api/v1/factories/{factory_id}/configuration:plan"
@@ -103,6 +118,26 @@ service Factories {
       description: "Returns a list of factories";
       tags: "Factory";
     };
+  }
+
+  rpc ListWorkspaceSetupRepositories(ListWorkspaceSetupRepositoriesRequest) returns (ListWorkspaceSetupRepositoriesResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/repositories" };
+  }
+
+  rpc CheckWorkspaceSetup(CheckWorkspaceSetupRequest) returns (CheckWorkspaceSetupResponse) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/check" };
+  }
+
+  rpc ListWorkspaceModelSources(ListWorkspaceModelSourcesRequest) returns (WorkspaceModelSources) {
+    option (google.api.http) = { get: "/api/v1/workspace-setups/model-sources" };
+  }
+
+  rpc PreviewWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
+    option (google.api.http) = { post: "/api/v1/workspace-setups:preview" body: "*" };
+  }
+
+  rpc CreateWorkspaceSetup(WorkspaceSetupRequest) returns (WorkspaceSetupResult) {
+    option (google.api.http) = { post: "/api/v1/workspace-setups" body: "*" };
   }
 
   rpc CreateFactory(CreateFactoryRequest) returns (CreateFactoryResponse) {
@@ -1117,11 +1152,29 @@ service Factories {
     option (google.api.http) = { post: "/api/v1/factories/{factory_id}/work-orders/{order_id}:resume-handoff" body: "*" };
   }
 
+  rpc ListFactoryClaudeUsage(ListFactoryClaudeUsageRequest) returns (ListFactoryClaudeUsageResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/claude-usage" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List connected members and Claude usage";
+      description: "Returns saved usage snapshots and available models for connected workspace members.";
+      tags: "Factory";
+    };
+  }
+
   rpc ListFactoryCodexUsage(ListFactoryCodexUsageRequest) returns (ListFactoryCodexUsageResponse) {
     option (google.api.http) = { get: "/api/v1/factories/{factory_id}/codex-usage" };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "List connected members and ChatGPT usage";
       description: "Returns saved usage snapshots for connected workspace members.";
+      tags: "Factory";
+    };
+  }
+
+  rpc ListFactoryCursorUsage(ListFactoryCursorUsageRequest) returns (ListFactoryCursorUsageResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/cursor-usage" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List connected members and Grok Build usage";
+      description: "Returns the latest saved plan usage for each connected workspace member.";
       tags: "Factory";
     };
   }
@@ -1267,13 +1320,17 @@ message UpdateFactoryOnboardingRequest {
   optional string provisioned_line_id = 9;
   // When true, validate readiness and set onboarding_completed_at.
   optional bool complete = 10;
-  // When true, this workspace uses a ChatGPT subscription for Codex.
+  // When true, workspace agents run on member subscriptions. With
+  // agent_harness AGENT_HARNESS_CLAUDE_CODE they use Claude subscriptions for
+  // Claude Code. AGENT_HARNESS_CURSOR selects Cursor. Otherwise they use Codex.
   optional bool codex_subscription = 12;
   // Default branch of the app repository.
   optional string default_branch = 11;
   // Empty keeps saved owners. round_robin uses the ordered connected members.
   optional string codex_assignment_mode = 13;
   repeated string codex_assignment_member_ids = 14;
+  // Member who funds unattended Cursor runs during workspace setup.
+  optional string default_owner_id = 15;
 }
 
 message UpdateFactoryOnboardingResponse {
@@ -1282,7 +1339,8 @@ message UpdateFactoryOnboardingResponse {
 
 message SwitchFactoryModelSourceRequest {
   string id = 1;
-  // hosted, subscription, anthropic, openai, openrouter, or custom.
+  // hosted, subscription (ChatGPT for Codex), claude-subscription (Claude
+  // for Claude Code), cursor-subscription, anthropic, openai, openrouter, or custom.
   string source = 2;
   // Provider API key. Required when this organization has no ready integration for the source.
   string api_key = 3;
@@ -1369,11 +1427,17 @@ message FactoryOnboarding {
   string vcs_provider = 14;
   // Bitbucket repository UUID. GitHub leaves this empty.
   string app_repository_external_id = 15;
-  // True when setup uses a ChatGPT subscription instead of an API key.
+  // True when workspace agents run on member subscriptions instead of an API
+  // key. subscription_provider names the subscription.
   bool codex_subscription = 16;
   string codex_default_owner_id = 17;
   string codex_assignment_mode = 18;
   repeated string codex_assignment_member_ids = 19;
+  // codex (ChatGPT), claude (Claude), or cursor (Cursor) when codex_subscription is true.
+  // Empty otherwise.
+  string subscription_provider = 20;
+  // The organization identity was edited before transfer from CLI setup.
+  bool preserve_organization_identity = 21;
 }
 
 // Automations the workspace Git host can run. Computed from vcs_provider.
@@ -1405,6 +1469,10 @@ message Factory {
     string template_id = 7;
     // Optional board placement. Does not change execution membership.
     string display_column_key = 8;
+    // Stable ID declared in the applied workspace manifest, when available.
+    string manifest_id = 9;
+    // Stage that owns the applied manifest entry, if different from board placement.
+    string manifest_stage_key = 10;
   }
 
   string id = 1;
@@ -1427,6 +1495,7 @@ message Factory {
   string url_id = 13;
   FactoryVCSCapabilities vcs_capabilities = 14;
   FactoryConfigurationSource configuration_source = 15;
+  bool awaiting_first_apply = 16;
 }
 
 // Workspace Backlog Planning: chat refine plus optional Clarity and Confidence.
@@ -1564,6 +1633,8 @@ message FactoryCustomAutomation {
     START_MODE_SCHEDULED = 3;
     START_MODE_ON_LEAVE = 4;
     START_MODE_WEBHOOK = 5;
+    START_MODE_PR_OPENED = 6;
+    START_MODE_PR_UPDATED = 7;
   }
 
   message Step {
@@ -1571,6 +1642,7 @@ message FactoryCustomAutomation {
       TYPE_UNSPECIFIED = 0;
       TYPE_PROMPT = 1;
       TYPE_BASH = 2;
+      TYPE_JAVASCRIPT = 3;
     }
 
     string name = 1;
@@ -1592,6 +1664,10 @@ message FactoryCustomAutomation {
     string webhook_id = 3;
     // Resolved launch contexts: task, workspace, or both entries.
     repeated string run_context = 4;
+    optional bool include_drafts = 5;
+    optional bool only_org_members = 6;
+    // Latest skipped membership check. Set in responses only.
+    string org_membership_warning = 7;
   }
 
   message Settings {
@@ -1688,6 +1764,7 @@ message FactoryAppTemplateAgent {
   string planning_model = 3;
   string credential_source = 4;
   string credential_integration_name = 5;
+  string cursor_variant = 6;
 }
 
 message MaterializeFactoryAppTemplateRequest {
@@ -1729,6 +1806,7 @@ message FactoryIntake {
     SOURCE_DATADOG = 7;
     SOURCE_LINEAR_ISSUES = 8;
     SOURCE_WEBHOOK = 9;
+    SOURCE_SLACK_MENTIONS = 10;
   }
 
   enum InitialImportStatus {
@@ -2408,6 +2486,8 @@ message WorkOrder {
   // Runs with no task, such as webhook runs, that attached to this task
   // while it waited in a stage.
   repeated WorkOrderExecution attached_runs = 32;
+  // Refinement attempts with a saved model request, oldest first.
+  repeated WorkOrderExecution refinement_runs = 33;
 }
 
 // WorkOrderSummary is the list row for a work order.
@@ -2554,6 +2634,7 @@ message WorkOrderLineDispatch {
   // Stage that currently owns the task, or the terminal stage where this
   // dispatch stopped. Empty on historical dispatches created before this field.
   string current_stage_key = 13;
+  string cursor_variant = 14;
 }
 
 // WorkOrderQueueItem is a line dispatch waiting for admission into a step
@@ -2623,6 +2704,12 @@ message WorkOrderExecution {
   // hosted_subscription_required, payment_past_due, or workspace_budget_empty.
   string failure_reason = 14;
   string stage_key = 15;
+  // Only models confirmed by the runner. An empty list does not imply a default.
+  repeated string executed_models = 16;
+  bool usage_measured = 17;
+  bool usage_partial = 18;
+  // The model request captured for this attempt, including refinement runs.
+  WorkOrderExecutionStep request = 19;
 }
 
 message WorkOrderExecutionStep {
@@ -2632,6 +2719,19 @@ message WorkOrderExecutionStep {
   string app_id = 4;
   // Captured manual eligibility. Historical steps remain automatic.
   bool manual_start = 5;
+  // Captured at admission, even if this step never gets a runner.
+  string provider = 6;
+  repeated string requested_models = 7;
+  repeated string requested_cursor_variants = 8;
+  // Per-node selections, including selections with no variant.
+  repeated CursorModelRequest requested_cursor_choices = 9;
+
+  message CursorModelRequest {
+    string node_id = 1;
+    string model = 2;
+    string variant_id = 3;
+    string variant_name = 4;
+  }
 }
 
 message DescribeWorkOrderRequest {
@@ -2713,6 +2813,7 @@ message DispatchWorkOrderRequest {
   string model = 6;
   // Optional thinking override for this start. Empty means Auto.
   string thinking_level = 7;
+  string cursor_variant = 8;
 }
 
 message DispatchWorkOrderResponse {
@@ -3281,6 +3382,15 @@ message ListFactoryLineRunnerModelsRequest {
 message ListFactoryLineRunnerModelsResponse {
   repeated FactoryLLMModel models = 1;
   bool uses_hosted_funding = 2;
+  map<string, FactoryLineRunnerThinking> thinking_by_model = 3;
+  FactoryLineRunnerThinking default_thinking = 4;
+  string effective_default_model_id = 5;
+  string catalog_status = 6;
+}
+
+// Present when the runner catalog reports the effort levels for a choice.
+message FactoryLineRunnerThinking {
+  repeated string supported_effort_levels = 1;
 }
 
 message ListFactoryLLMModelsRequest {
@@ -3292,6 +3402,7 @@ message ListFactoryLLMModelsRequest {
 message FactoryLLMModel {
   string id = 1;
   string name = 2;
+  repeated Superplane.Configuration.CursorVariant cursor_variants = 3;
 }
 
 message ListFactoryLLMModelsResponse {
@@ -3813,6 +3924,7 @@ message ResumeHandOffWorkOrderRequest {
   string order_id = 2;
   string model = 3;
   string thinking_level = 4;
+  string cursor_variant = 5;
 }
 
 message ResumeHandOffWorkOrderResponse {
@@ -3824,6 +3936,9 @@ message ListFactoryOwnerEligibilityRequest {
   string factory_id = 1;
   string order_id = 2;
   bool prospective_subscription = 3;
+  // codex, claude, or cursor. The subscription that a prospective switch uses.
+  // Empty means codex.
+  string prospective_subscription_provider = 4;
 }
 
 message FactoryOwnerEligibility {
@@ -3837,6 +3952,53 @@ message ListFactoryOwnerEligibilityResponse {
   bool ownership_change_allowed = 2;
   string restriction_reason = 3;
   bool subscription = 4;
+  repeated string affected_automations = 5;
+}
+
+message ListFactoryClaudeUsageRequest {
+  string factory_id = 1;
+}
+
+message ListFactoryClaudeUsageResponse {
+  repeated ClaudeMemberUsage members = 1;
+  // Models available through the connected subscriptions.
+  repeated string available_models = 2;
+}
+
+message ClaudeMemberUsage {
+  string user_id = 1;
+  string display_name = 2;
+  string email = 3;
+  google.protobuf.Timestamp observed_at = 4;
+  repeated ClaudeUsageWindow windows = 5;
+}
+
+message ClaudeUsageWindow {
+  // five_hour or seven_day.
+  string id = 1;
+  string label = 2;
+  double used_percent = 3;
+  google.protobuf.Timestamp resets_at = 4;
+}
+
+message ListFactoryCursorUsageRequest {
+  string factory_id = 1;
+}
+
+message ListFactoryCursorUsageResponse {
+  repeated CursorMemberUsage members = 1;
+}
+
+message CursorMemberUsage {
+  string user_id = 1;
+  string display_name = 2;
+  string email = 3;
+  // Omit the usage fields when no snapshot covers the current period.
+  google.protobuf.Timestamp observed_at = 4;
+  optional double plan_used_percent = 5;
+  google.protobuf.Timestamp plan_period_end = 6;
+  optional double grok_models_used_percent = 7;
+  optional double other_models_used_percent = 8;
 }
 
 message ListFactoryCodexUsageRequest {
@@ -3953,6 +4115,25 @@ message ExportFactoryConfigurationResponse {
   string coverage = 2;
 }
 
+message OpenFactoryConfigurationPullRequestRequest {
+  string factory_id = 1;
+  string line_id = 2;
+  FactoryLine.StageConfiguration stage_configuration = 3;
+  string branch = 4;
+  string description = 5;
+  string repository = 6;
+  string base_branch = 7;
+  bool preview_only = 8;
+  string preview_token = 9;
+}
+
+message OpenFactoryConfigurationPullRequestResponse {
+  string url = 1;
+  string preview_token = 2;
+  repeated FactoryConfigurationFile previous = 3;
+  repeated FactoryConfigurationFile proposed = 4;
+}
+
 message PlanFactoryConfigurationRequest {
   string factory_id = 1;
   string line_id = 2;
@@ -4061,6 +4242,10 @@ message FactoryConfigurationSourceSnapshot {
   string branch = 6;
   string manifest_path = 7;
   string configured_by_user_id = 8;
+  // Empty values from older clients mean github.
+  string provider = 9;
+  string repository_external_id = 10;
+  string installation_external_id = 11;
 }
 
 message FactoryConfigurationSyncAttempt {
@@ -4106,11 +4291,15 @@ message DescribeFactoryConfigurationSourceResponse { FactoryConfigurationSource 
 message ConfigureFactoryConfigurationSourceRequest {
   string factory_id = 1;
   string line_id = 2;
-  // Select from the GitHub repository catalog. Write access is required.
+  // Select from the authorized repository catalog. Write access is required.
   int64 repository_id = 3;
   string branch = 4;
   // Defaults to .superplane/main.yml.
   string manifest_path = 5;
+  // github (default) or bitbucket.
+  string provider = 6;
+  // Bitbucket repository full name from the authorized picker.
+  string repository = 7;
 }
 message ConfigureFactoryConfigurationSourceResponse { FactoryConfigurationSource source = 1; }
 
@@ -4123,6 +4312,109 @@ message SyncFactoryConfigurationNowResponse { FactoryConfigurationSource source 
 message ListFactoryConfigurationSourceBranchesRequest {
   string factory_id = 1;
   int64 repository_id = 2;
+  string provider = 3;
+  string repository = 4;
 }
 
 message ListFactoryConfigurationSourceBranchesResponse { repeated string branches = 1; }
+
+message WorkspaceTemplate {
+  string handle = 1;
+  string description = 2;
+  string repository = 3;
+  string sha = 4;
+  string manifest_path = 5;
+  string name = 6;
+}
+
+message ListWorkspaceTemplatesRequest {}
+message ListWorkspaceTemplatesResponse {
+  repeated WorkspaceTemplate templates = 1;
+}
+
+message ResolveWorkspaceTemplateRequest {
+  string handle = 1;
+}
+message ResolveWorkspaceTemplateResponse {
+  WorkspaceTemplate template = 1;
+  FactoryConfigurationBundle bundle = 2;
+}
+
+message ListWorkspaceSetupRepositoriesRequest {
+  string search = 1;
+  uint32 limit = 2;
+  string cursor = 3;
+  string repository_host = 4;
+}
+message ListWorkspaceSetupRepositoriesResponse {
+  repeated string repositories = 1;
+  string next_cursor = 2;
+}
+
+message CheckWorkspaceSetupRequest {
+  string repository = 1;
+  string repository_host = 2;
+}
+
+message CheckWorkspaceSetupResponse {
+  bool repository_access_required = 1;
+  bool billing_required = 2;
+  string repository = 3;
+  WorkspaceModelSources model_sources = 4;
+}
+
+message ListWorkspaceModelSourcesRequest {}
+
+message WorkspaceModelSource {
+  string id = 1;
+  string display_name = 2;
+}
+
+message WorkspaceModelSources {
+  repeated WorkspaceModelSource ready = 1;
+  // Additional sources the signed-in member can connect in onboarding.
+  repeated WorkspaceModelSource connectable = 2;
+  // Empty when the caller must choose a source.
+  string default_source = 3;
+  bool browser_setup_required = 4;
+  bool show_connect_agent = 5;
+  // Connected providers that did not return a usable model.
+  repeated WorkspaceModelSource unavailable = 6;
+}
+
+message WorkspaceSetupRequest {
+  string template = 1;
+  string repository = 2;
+  string source_sha = 3;
+  string workspace_name = 4;
+  string repository_host = 5;
+  string model_source = 6;
+  // Copy from preview to confirm the GitHub Enterprise repository on create.
+  string enterprise_repository_id = 7;
+  // Copy from preview to confirm the Bitbucket repository on create.
+  string bitbucket_repository_id = 8;
+}
+
+message WorkspaceSetupFile {
+  string path = 1;
+  string content = 2;
+}
+
+message WorkspaceSetupResult {
+  string template = 1;
+  string source_sha = 2;
+  string repository = 3;
+  string branch = 4;
+  string manifest_path = 5;
+  repeated WorkspaceSetupFile files = 6;
+  string factory_id = 7;
+  string workspace_key = 8;
+  string workspace_name = 9;
+  string workspace_url = 10;
+  string organization_name = 11;
+  string model_source = 12;
+  // The GitHub Enterprise repository ID as a decimal string.
+  string enterprise_repository_id = 13;
+  // The Bitbucket repository UUID.
+  string bitbucket_repository_id = 14;
+}

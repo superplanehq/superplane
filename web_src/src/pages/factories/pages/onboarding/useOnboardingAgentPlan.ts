@@ -1,74 +1,75 @@
-import { useBYOKAccess } from "@/hooks/useBYOKAccess";
-import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
+import { useProviderKeyModels } from "@/hooks/useLLMModelAllowlists";
+import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
-import { hasHostedDefaultModel, hostedModelIds } from "@/lib/hostedLLMModels";
+import { hostedModelIds } from "@/lib/hostedLLMModels";
 import { parseWorkOrderMetric } from "@/pages/factories/lib/workOrderUsage";
 import type { FactoryAgentRewrite } from "@/pages/home/factories";
 import type { IntegrationSelections } from "@/pages/home/InstallIntegrationsSection";
 
-import { AGENT_PROVIDER_IDS, resolveOnboardingAgent, type OnboardingAgentPlan } from "./onboardingAgentReadiness";
+import {
+  AGENT_PROVIDER_IDS,
+  resolveOnboardingAgent,
+  type AgentProviderId,
+  type OnboardingAgentPlan,
+} from "./onboardingAgentReadiness";
 import type { IntegrationId } from "./onboardingFixtures";
 
-type HostedAgentDefaults = {
-  provider?: string;
-  model?: string;
+type AgentChoices = {
+  hostedAvailable?: boolean;
   preferOwnKey?: boolean;
-  customProvider?: boolean;
-  usageLoading?: boolean;
   selectedModel?: string | null;
-  subscription?: { ready: boolean; loading: boolean };
+  subscription?: { ready: boolean; loading: boolean; provider?: SubscriptionProvider; defaultOwnerId?: string };
 };
 
 export function useOnboardingAgentPlan(
   organizationId: string,
   connected: Set<IntegrationId>,
   remainingCreditCents: number,
-  defaultHosted: HostedAgentDefaults = {},
+  choices: AgentChoices = {},
 ) {
   const queries = {
-    claude: useBYOKLLMModels(organizationId, "anthropic", connected.has("claude")),
-    openai: useBYOKLLMModels(organizationId, "openai", connected.has("openai")),
-    openrouter: useBYOKLLMModels(organizationId, "openrouter", connected.has("openrouter")),
-    customLlm: useBYOKLLMModels(
-      organizationId,
-      "custom",
-      Boolean(defaultHosted.customProvider) && connected.has("customLlm"),
-    ),
+    claude: useProviderKeyModels(organizationId, "anthropic", connected.has("claude")),
+    openai: useProviderKeyModels(organizationId, "openai", connected.has("openai")),
+    openrouter: useProviderKeyModels(organizationId, "openrouter", connected.has("openrouter")),
+    customLlm: useProviderKeyModels(organizationId, "custom", connected.has("customLlm")),
   };
-  const access = useBYOKAccess(organizationId);
-  const connectedForPlan = access.allowed ? new Set(connected) : new Set<IntegrationId>();
-  if (!defaultHosted.customProvider) connectedForPlan.delete("customLlm");
   const plan = resolveOnboardingAgent({
-    connected: connectedForPlan,
+    connected,
     hostedModels: {
       anthropic: byokModelIds(queries.claude.data),
       openai: byokModelIds(queries.openai.data),
       openrouter: byokModelIds(queries.openrouter.data),
     },
     customModels: byokModelIds(queries.customLlm.data),
-    defaultHostedProvider: defaultHosted.provider,
-    defaultHostedModel: defaultHosted.model,
-    preferOwnKey: access.allowed && defaultHosted.preferOwnKey,
-    subscription: defaultHosted.subscription,
+    hostedAvailable: choices.hostedAvailable,
+    preferOwnKey: choices.preferOwnKey,
+    subscription: choices.subscription,
   });
-  const providerId = plan?.providerId ?? AGENT_PROVIDER_IDS.find((id) => connectedForPlan.has(id));
-  const query =
-    !defaultHosted.subscription && plan?.credentialsSource !== "hosted" && providerId ? queries[providerId] : undefined;
+  const query = onboardingModelQuery(plan, connected, queries, choices.subscription);
   return {
     remainingCreditCents,
-    hostedModelsAvailable: hasHostedDefaultModel({
-      defaultHostedProvider: defaultHosted.provider,
-      defaultHostedModel: defaultHosted.model,
-    }),
-    hostedModelsAvailableLoading: defaultHosted.usageLoading ?? false,
-    hostedModelsLoading: defaultHosted.subscription?.loading ?? Boolean(query && !query.isFetched),
-    ...onboardingModelChoice(plan, query, defaultHosted.selectedModel),
+    hostedModelsLoading: choices.subscription?.loading ?? Boolean(query && !query.isFetched),
+    ...onboardingModelChoice(plan, query, choices.selectedModel),
   };
+}
+
+function onboardingModelQuery(
+  plan: OnboardingAgentPlan | undefined,
+  connected: Set<IntegrationId>,
+  queries: Record<AgentProviderId, ReturnType<typeof useProviderKeyModels>>,
+  subscription: AgentChoices["subscription"],
+) {
+  if (subscription || plan?.credentialsSource === "subscription" || plan?.credentialsSource === "hosted") {
+    return undefined;
+  }
+
+  const providerId = plan?.providerId ?? AGENT_PROVIDER_IDS.find((id) => connected.has(id));
+  return providerId ? queries[providerId] : undefined;
 }
 
 function onboardingModelChoice(
   plan: OnboardingAgentPlan | undefined,
-  query: ReturnType<typeof useBYOKLLMModels> | undefined,
+  query: ReturnType<typeof useProviderKeyModels> | undefined,
   selectedModel: string | null | undefined,
 ) {
   if (!query) return { plan, modelPicker: undefined };
@@ -141,7 +142,12 @@ export function agentRewriteFromPlan(
     };
   }
   if (plan.credentialsSource === "subscription") {
-    return { component: "runnerCodex", model: "", planningModel: "", credentials: { source: "subscription" } };
+    return {
+      component: plan.component,
+      model: plan.model,
+      planningModel: plan.planningModel,
+      credentials: { source: "subscription" },
+    };
   }
   const integrationName = plan.integrationName;
   if (!integrationName) {
@@ -162,18 +168,9 @@ export function agentRewriteFromPlan(
 export function useOnboardingAgentContext(
   organizationId: string,
   connected: Set<IntegrationId>,
-  preferOwnKey: boolean,
-  customProvider = false,
-  choices: Pick<HostedAgentDefaults, "selectedModel" | "subscription"> = {},
+  choices: AgentChoices,
 ) {
   const spend = useOrganizationWorkspaceUsage(organizationId);
   const remainingCreditCents = parseWorkOrderMetric(spend.data?.remainingCreditCents);
-  return useOnboardingAgentPlan(organizationId, connected, remainingCreditCents, {
-    provider: spend.data?.defaultHostedProvider,
-    model: spend.data?.defaultHostedModel,
-    preferOwnKey,
-    customProvider,
-    ...choices,
-    usageLoading: spend.isLoading,
-  });
+  return useOnboardingAgentPlan(organizationId, connected, remainingCreditCents, choices);
 }

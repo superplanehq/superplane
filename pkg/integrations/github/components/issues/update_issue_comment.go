@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -131,35 +130,39 @@ func (c *UpdateIssueComment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateIssueComment) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.issueComment", []any{result})
+}
+
+func (c *UpdateIssueComment) Call(ctx core.ActionCallContext) (any, error) {
 	var config UpdateIssueCommentConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	commentID, err := parseCommentID(config.CommentID)
 	if err != nil {
-		return fmt.Errorf("comment ID is not a valid number: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("comment ID is not a valid number: %v", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	comment := &github.IssueComment{
 		Body: &config.Body,
 	}
 
-	updatedComment, _, err := client.EditIssueComment(context.Background(), config.Repository, commentID, comment)
+	updatedComment, _, err := client.EditIssueComment(ctx.Context, config.Repository, commentID, comment)
 	if err != nil {
-		return fmt.Errorf("failed to update issue comment: %w", err)
+		return nil, fmt.Errorf("failed to update issue comment: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.issueComment",
-		[]any{updatedComment},
-	)
+	return updatedComment, nil
 }
 
 func (c *UpdateIssueComment) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

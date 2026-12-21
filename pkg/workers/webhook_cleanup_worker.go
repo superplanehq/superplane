@@ -19,6 +19,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 )
 
+const (
+	factoryConfigurationWebhookDeliveryRetention        = 30 * 24 * time.Hour
+	factoryConfigurationWebhookDeliveryCleanupBatchSize = 1000
+)
+
 type WebhookCleanupWorker struct {
 	semaphore *semaphore.Weighted
 	registry  *registry.Registry
@@ -48,6 +53,9 @@ func (w *WebhookCleanupWorker) Start(ctx context.Context) {
 		case <-ticker.C:
 			tickStart := time.Now()
 			w.releaseRetiredDatadogMonitors()
+			if err := models.DeleteExpiredFactoryConfigurationWebhookDeliveries(database.DB(ctx), tickStart.Add(-factoryConfigurationWebhookDeliveryRetention), factoryConfigurationWebhookDeliveryCleanupBatchSize); err != nil {
+				w.logger.WithError(err).Error("failed to delete expired configuration webhook deliveries")
+			}
 
 			webhooks, err := models.ListDeletedWebhooks()
 			if err != nil {

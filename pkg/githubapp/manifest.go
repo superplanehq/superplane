@@ -39,10 +39,6 @@ func CreateURL() string {
 	return githubAppCreateURL
 }
 
-func OAuthCallbackURL(baseURL string) string {
-	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/auth/github/callback"
-}
-
 func CreatedPath() string {
 	return createdPath
 }

@@ -12,11 +12,13 @@ import type {
   CanvasesListRunsResponse,
 } from "@/api-client";
 import type * as canvasData from "@/hooks/useCanvasData";
+import type * as factoryData from "@/hooks/useFactoryData";
 import * as apiClient from "@/api-client";
 import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
 import {
   FEATURE_FACTORY_DATADOG_INTAKE,
+  FEATURE_FACTORY_EDITOR,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
   FEATURE_WORKSPACE_SKILLS,
 } from "@/lib/experimentalFeatures";
@@ -66,6 +68,8 @@ import { clearBacklogAnalysisPending, markBacklogAnalysisPending } from "../lib/
 import type { FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
 import { lineBoardColumnLaneProps } from "./lineBoardColumnColors";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
+import { expectArchiveAfterBoardRefresh } from "./linesPageArchiveSpecScenario";
+import { ClaudeSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { ADD_INTAKE_COPY } from "./lineIntakeModel";
 import {
   canvasQuery,
@@ -118,7 +122,12 @@ const createFactoryLineMutateAsync = vi.fn();
 const updateFactoryLineMutateAsync = vi.fn();
 const updateLineIsPending = vi.hoisted(() => ({ value: false }));
 const permissions = vi.hoisted(() => ({ canUpdateFactories: true }));
-const idleBoardPage = () => ({ hasNextPage: false, isFetchingNextPage: false, fetchNextPage: vi.fn() });
+const idleBoardPage = (): {
+  hasNextPage: boolean;
+  isFetching?: boolean;
+  isFetchingNextPage: boolean;
+  fetchNextPage: ReturnType<typeof vi.fn>;
+} => ({ hasNextPage: false, isFetchingNextPage: false, fetchNextPage: vi.fn() });
 const useFactoryWorkOrders = vi.fn(() => ({ data: [] as FactoriesWorkOrderSummary[] }));
 const useFactoryBoardWorkOrders = vi.fn((_organizationId?: string, _factoryId?: string, _options?: unknown) => ({
   workOrders: useFactoryWorkOrders().data ?? [],
@@ -129,6 +138,18 @@ const useFactoryBoardWorkOrders = vi.fn((_organizationId?: string, _factoryId?: 
   done: idleBoardPage(),
 }));
 const useWorkOrder = vi.fn(() => ({ data: undefined as FactoriesWorkOrder | undefined }));
+// The archive regression selects real queries before mounting the board.
+const liveTaskQueries = vi.hoisted(() => ({ enabled: false }));
+
+function taskQueryMock<Args extends unknown[], Mock, Live>(
+  live: (...args: Args) => Live,
+  mock: (...args: NoInfer<Args>) => Mock,
+) {
+  return function useTaskQuery(...args: Args) {
+    const useQuery = liveTaskQueries.enabled ? live : mock;
+    return useQuery(...args);
+  };
+}
 const useFactoryAutomations = vi.fn(() => ({ data: [] as FactoryAutomation[] }));
 const useFactoryIntakes = vi.fn(() => ({ data: [] as FactoriesFactoryIntake[] }));
 const createFactoryIntakeMutateAsync = vi.fn();
@@ -177,55 +198,56 @@ const CONFIGURED_INTAKES: FactoriesFactoryIntake[] = [
   },
 ];
 
-vi.mock("@/hooks/useFactoryData", () => ({
-  useFactory: () => ({
-    data: { id: "factory-1", planning: { enabled: true, clarity: true, confidence: true } },
-    isPending: false,
-    isError: false,
-    refetch: vi.fn(),
-  }),
-  useUpdateFactory: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useFactoryWorkOrders: () => useFactoryWorkOrders(),
-  useFactoryBoardWorkOrders: (organizationId: string, factoryId: string, options?: unknown) =>
-    useFactoryBoardWorkOrders(organizationId, factoryId, options),
-  useFactoryAutomations: () => useFactoryAutomations(),
-  useCreateFactoryLine: () => ({ mutateAsync: createFactoryLineMutateAsync, isPending: false }),
-  useUpdateFactoryLine: () => ({
-    mutateAsync: updateFactoryLineMutateAsync,
-    get isPending() {
-      return updateLineIsPending.value;
-    },
-  }),
-  useWorkOrder: () => useWorkOrder(),
-  useWorkOrderEvents: () => ({ data: { pages: [] } }),
-  useWorkOrderArtifacts: () => ({ data: [] }),
-  useCreateFactoryAutomation: () => ({ mutateAsync: createFactoryAutomationMutateAsync, isPending: false }),
-  useFactorySchedulePreview: () => ({
-    data: new Date(Date.now() + 86_400_000).toISOString(),
-    isFuture: true,
-    isSuccess: true,
-    isFetching: false,
-    isPending: false,
-    error: null,
-    refetch: vi.fn(),
-  }),
-  useDeleteFactoryAutomation: () => ({ mutateAsync: deleteFactoryAutomationMutateAsync, isPending: false }),
-  useCloseWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useDispatchWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useUpdateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useUpdateWorkOrderAssignees: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useUpdateWorkOrderStatus: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSendWorkOrderToBacklog: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useFactoryWorkOrdersPage: () => ({
-    orders: [],
-    isLoading: false,
-    isPlaceholderData: false,
-    hasNextPage: false,
-    fetchNextPage: vi.fn(),
-    isFetchingNextPage: false,
-  }),
-  useCreateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
-}));
+vi.mock("@/hooks/useFactoryData", () => {
+  const actual = { ...unmockedSrc<typeof factoryData>("hooks/useFactoryData") };
+  return {
+    factoryQueryKeys: actual.factoryQueryKeys,
+    useFactory: () => ({
+      data: { id: "factory-1", planning: { enabled: true, clarity: true, confidence: true } },
+      isPending: false,
+      isError: false,
+      refetch: vi.fn(),
+    }),
+    useUpdateFactory: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useFactoryWorkOrders: () => useFactoryWorkOrders(),
+    useFactoryBoardWorkOrders: taskQueryMock(actual.useFactoryBoardWorkOrders, useFactoryBoardWorkOrders),
+    useFactoryAutomations: () => useFactoryAutomations(),
+    useCreateFactoryLine: () => ({ mutateAsync: createFactoryLineMutateAsync, isPending: false }),
+    useUpdateFactoryLine: () => ({
+      mutateAsync: updateFactoryLineMutateAsync,
+      get isPending() {
+        return updateLineIsPending.value;
+      },
+    }),
+    useWorkOrder: taskQueryMock(actual.useWorkOrder, useWorkOrder),
+    useWorkOrderEvents: () => ({ data: { pages: [] } }),
+    useWorkOrderArtifacts: taskQueryMock(actual.useWorkOrderArtifacts, () => ({ data: [] })),
+    useCreateFactoryAutomation: () => ({ mutateAsync: createFactoryAutomationMutateAsync, isPending: false }),
+    useFactorySchedulePreview: () => ({
+      data: new Date(Date.now() + 86_400_000).toISOString(),
+      isFuture: true,
+      isSuccess: true,
+      isFetching: false,
+      isPending: false,
+      error: null,
+      refetch: vi.fn(),
+    }),
+    useDeleteFactoryAutomation: () => ({ mutateAsync: deleteFactoryAutomationMutateAsync, isPending: false }),
+    useCloseWorkOrder: taskQueryMock(actual.useCloseWorkOrder, () => ({ mutateAsync: vi.fn(), isPending: false })),
+    useDispatchWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateWorkOrderAssignees: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useUpdateWorkOrderStatus: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useSendWorkOrderToBacklog: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useFactoryWorkOrdersPage: taskQueryMock(actual.useFactoryWorkOrdersPage, () => ({
+      orders: [],
+      isLoading: false,
+      isPlaceholderData: false,
+      ...idleBoardPage(),
+    })),
+    useCreateWorkOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  };
+});
 
 vi.mock("@/hooks/useFactoryIntakeData", () => ({
   useFactoryIntakes: () => useFactoryIntakes(),
@@ -392,9 +414,20 @@ async function resetLinesBoardMocks() {
 }
 
 describe("LinesPage custom Backlog runs", () => {
+  const mockEmptyTaskRuns = () =>
+    vi.spyOn(apiClient, "factoriesListFactoryStageRuns").mockResolvedValue({
+      data: { runs: [] },
+      request: new Request("http://localhost/stage-runs"),
+      response: new Response(),
+    });
+  let listTaskRuns: ReturnType<typeof mockEmptyTaskRuns>;
+
   beforeEach(async () => {
     await resetLinesBoardMocks();
+    listTaskRuns = mockEmptyTaskRuns();
   });
+
+  afterEach(() => listTaskRuns.mockRestore());
 
   it.each(["STATE_STARTED", "STATE_CANCELLING"] as const)(
     "refreshes older %s task-entry runs without reloading cached pages",
@@ -439,6 +472,8 @@ describe("LinesPage custom Backlog runs", () => {
             listRuns.mock.calls.some(([options]) => options.path.canvasId === "inspect-task" && options.query?.before),
           ).toBe(true),
         );
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         const stage = await screen.findByTestId("redesign-console-automation-inspect-task-inspect-task");
         expect(stage).toHaveTextContent("Inspect task");
         if (state !== "STATE_CANCELLING") {
@@ -447,9 +482,9 @@ describe("LinesPage custom Backlog runs", () => {
         expect(stage).toHaveTextContent("1 agent run");
         expect(screen.getByTestId("split-run-intent-document")).toBeInTheDocument();
 
-        const user = userEvent.setup();
         await user.click(screen.getByRole("button", { name: "Close" }));
         await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         await waitFor(() =>
           expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toHaveAttribute(
             "aria-expanded",
@@ -470,6 +505,7 @@ describe("LinesPage custom Backlog runs", () => {
         );
         await user.click(screen.getByRole("button", { name: "Close" }));
         await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
+        await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
         await waitFor(() =>
           expect(screen.getByTestId("redesign-console-automation-inspect-task-inspect-task")).toHaveTextContent(
             "2 agent runs",
@@ -499,7 +535,8 @@ describe("LinesPage custom Backlog runs", () => {
         data: [{ id: "inspect-task", name: "Inspect task", columnKey: "backlog", templateId: "custom-verification" }],
       });
       renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/842`);
-      expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Backlog automation runs.");
+      const historyError = await screen.findByRole("alert");
+      expect(historyError).toHaveTextContent("Could not load Backlog automation runs.");
       listRuns.mockResolvedValue({
         data: {
           runs: [
@@ -515,13 +552,15 @@ describe("LinesPage custom Backlog runs", () => {
         response: new Response(),
       });
       const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await user.click(within(historyError).getByRole("button", { name: "Retry" }));
+      await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
       expect(await screen.findByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       listRuns.mockRejectedValue(new Error("Refresh unavailable"));
       await user.click(screen.getByRole("button", { name: "Close" }));
       await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Backlog automation runs.");
+      await user.click(await screen.findByRole("button", { name: /Backlog automations/ }));
       expect(screen.getByRole("button", { name: "Toggle Inspect task details" })).toBeInTheDocument();
     } finally {
       listRuns.mockRestore();
@@ -535,31 +574,33 @@ describe("LinesPage board", () => {
     await resetLinesBoardMocks();
   });
 
-  it.each(["click", "keyboard"])("opens workspace Models from the subscription badge with %s", async (activation) => {
+  it.each([
+    { provider: undefined, name: "ChatGPT" },
+    { provider: "claude", name: "Claude" },
+  ])("opens workspace Models from the $name subscription card", async ({ provider, name }) => {
     const user = userEvent.setup();
-    renderLinesBoard("/org-1/workspaces/team-k7m2xqab", undefined, {
-      ...REFUND_FACTORY,
-      key: "TEAM",
-      urlId: "k7m2xqab",
-      onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true },
-    });
+    render(
+      <ClaudeSubscriptionAccessContext.Provider value={{ enabled: true }}>
+        <LinesBoardSpecHarness
+          path="/org-1/workspaces/team-k7m2xqab"
+          factory={{
+            ...REFUND_FACTORY,
+            key: "TEAM",
+            urlId: "k7m2xqab",
+            onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: true, subscriptionProvider: provider },
+          }}
+        />
+      </ClaudeSubscriptionAccessContext.Provider>,
+    );
 
-    const badge = screen.getByRole("link", { name: "ChatGPT Subscription" });
-    expect(badge).toHaveAttribute("href", "/org-1/workspaces/team-k7m2xqab/settings/workspace/models");
-
-    if (activation === "keyboard") {
-      await user.tab();
-      expect(badge).toHaveFocus();
-    } else {
-      await user.hover(badge);
-    }
-    expect(await screen.findByRole("tooltip")).toBeVisible();
-
-    if (activation === "keyboard") {
-      await user.keyboard("{Enter}");
-    } else {
-      await user.click(badge);
-    }
+    const badge = screen.getByRole("button", { name: `${name} subscription` });
+    await user.tab();
+    expect(badge).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const models = await screen.findByRole("link", { name: "Open Models" });
+    await user.tab();
+    expect(models).toHaveFocus();
+    await user.keyboard("{Enter}");
 
     expect(await screen.findByRole("heading", { name: "Models" })).toBeVisible();
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
@@ -573,7 +614,7 @@ describe("LinesPage board", () => {
       onboarding: { ...REFUND_FACTORY.onboarding, codexSubscription: false },
     });
 
-    expect(screen.queryByText("ChatGPT Subscription")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /subscription/i })).not.toBeInTheDocument();
   });
 
   it("does not show a back link to the lines list", () => {
@@ -770,6 +811,74 @@ describe("LinesPage board", () => {
     );
   });
 
+  it("returns to the board when a refresh removes the draft before archive completes", async () => {
+    liveTaskQueries.enabled = true;
+    try {
+      await expectArchiveAfterBoardRefresh();
+    } finally {
+      liveTaskQueries.enabled = false;
+    }
+  });
+
+  it("archives a task without reloading the loaded board pages", async () => {
+    const [candidate] = REVIEW_CANDIDATE_WORK_ORDERS;
+    const order = { ...candidate, origin: undefined };
+    const drafts = [
+      order,
+      ...Array.from({ length: 3 }, (_, index) => ({
+        ...order,
+        id: `draft-${index}`,
+        number: String(900 + index),
+        title: `Draft ${index}`,
+      })),
+    ];
+    const response = { request: new Request("http://localhost/tasks"), response: new Response() };
+    let visibleDrafts = drafts;
+    const list = vi.spyOn(apiClient, "factoriesListWorkOrders").mockImplementation(async ({ query }) => {
+      const orders = query?.states?.includes("STATE_DRAFT") ? visibleDrafts : [];
+      const start = query?.beforeId ? orders.findIndex(({ id }) => id === query.beforeId) + 1 : 0;
+      return {
+        ...response,
+        data: { orders: orders.slice(start, start + 2), hasNextPage: start + 2 < orders.length },
+      };
+    });
+    const close = vi.spyOn(apiClient, "factoriesCloseWorkOrder").mockImplementation(async () => {
+      visibleDrafts = drafts.slice(1);
+      return { ...response, data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } } };
+    });
+    const describe = vi
+      .spyOn(apiClient, "factoriesDescribeWorkOrder")
+      .mockResolvedValue({ ...response, data: { order } });
+    const artifacts = vi.spyOn(apiClient, "factoriesListWorkOrderArtifacts").mockResolvedValue({
+      ...response,
+      data: { artifacts: [] },
+    });
+    liveTaskQueries.enabled = true;
+    const view = renderLinesBoard();
+    try {
+      const firstCard = await screen.findByTestId(`work-order-card-${order.id}`);
+      fireEvent.scroll(screen.getByTestId("lines-backlog-column-scroll"));
+      await screen.findByTestId("work-order-card-draft-2");
+      fireEvent.click(within(firstCard).getByRole("button", { name: /^Open / }));
+      const popup = within(await screen.findByTestId("work-order-split-run"));
+      list.mockClear();
+
+      fireEvent.click(popup.getByRole("button", { name: "Archive" }));
+
+      await waitFor(() => expect(screen.queryByTestId("work-order-split-run") === null).toBe(true));
+      expect(firstCard).not.toBeInTheDocument();
+      expect(screen.getByTestId("work-order-card-draft-2")).toBeVisible();
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      liveTaskQueries.enabled = false;
+      close.mockRestore();
+      list.mockRestore();
+      describe.mockRestore();
+      artifacts.mockRestore();
+    }
+  });
+
   it("keeps the line board without a popup when the permalink is unknown", () => {
     useFactoryWorkOrders.mockReturnValue({ data: REVIEW_CANDIDATE_WORK_ORDERS });
     renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/999`);
@@ -781,7 +890,8 @@ describe("LinesPage board", () => {
   it("keeps the current line when a card opens from a second line", async () => {
     useFactoryWorkOrders.mockReturnValue({ data: REVIEW_CANDIDATE_WORK_ORDERS });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
+    const board = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}?lineId=${REFUND_LINE_HOTFIX_ID}`;
+    renderLinesBoard(board);
 
     await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
 
@@ -793,9 +903,7 @@ describe("LinesPage board", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}`,
-    );
+    expect(screen.getByTestId("lines-test-location").textContent).toBe(board);
   });
 
   it("does not reopen the popup when Back is pressed after Close", async () => {
@@ -893,11 +1001,60 @@ const customStageFactory = (name = "QA"): FactoriesFactory => ({
   ),
 });
 
+it.each(["implement", "custom-qa"])("starts a board run without a task in %s", async (columnKey) => {
+  await resetLinesBoardMocks();
+  const board = { id: "app-board", name: "Workspace check", columnKey, templateId: "custom-verification" };
+  const task = { ...board, id: "app-task", name: "Task check" };
+  useFactoryAutomations.mockReturnValue({ data: [board, task] });
+  const describeAutomation = vi
+    .spyOn(apiClient, "factoriesDescribeFactoryCustomAutomation")
+    .mockImplementation(async ({ path }) => {
+      const automation = path.automationId === board.id ? board : task;
+      return {
+        data: {
+          customAutomation: {
+            automation,
+            settings: {
+              triggers: [
+                { startMode: "START_MODE_MANUAL", runContext: automation === board ? ["workspace"] : ["task"] },
+              ],
+            },
+          },
+        },
+        request: new Request("http://localhost/automation"),
+        response: new Response(),
+      };
+    });
+  const runAutomation = vi.spyOn(apiClient, "factoriesRunFactoryCustomAutomation").mockResolvedValue({
+    data: { runId: `board-run-${columnKey}` },
+    request: new Request("http://localhost/automation/run"),
+    response: new Response(),
+  });
+  try {
+    renderLinesBoard(undefined, vi.fn(), customStageFactory());
+    const stage = within(screen.getByTestId(`lines-stage-shell-${columnKey === "implement" ? "phase-0" : columnKey}`));
+    const expand = stage.queryByRole("button", { name: /Expand automations/ });
+    if (expand) await userEvent.click(expand);
+    await userEvent.click(await stage.findByRole("button", { name: "Run Workspace check" }));
+    expect(stage.queryByRole("button", { name: "Run Task check" })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(runAutomation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: expect.objectContaining({ automationId: board.id }),
+          body: {},
+        }),
+      ),
+    );
+  } finally {
+    describeAutomation.mockRestore();
+    runAutomation.mockRestore();
+  }
+});
+
 describe("LinesPage board stages", () => {
   beforeEach(async () => {
     await resetLinesBoardMocks();
   });
-
   it("moves a task that passed a custom last stage to Verify", () => {
     const factory = {
       ...REFUND_FACTORY,
@@ -1370,6 +1527,7 @@ describe("LinesPage board stages", () => {
     const user = userEvent.setup();
     renderLinesBoard();
 
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("lines-stage-reorder-phase-0")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("lines-board-view-menu"));
     expect(screen.queryByRole("menuitem", { name: "Edit stages" })).not.toBeInTheDocument();
@@ -1934,7 +2092,7 @@ describe("LinesPage board extras", () => {
     expect(screen.getByTestId("lines-test-location")).toHaveTextContent("automationColumn=backlog");
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
     expect(screen.getByRole("menuitem", { name: /When a task enters Backlog/ })).toBeEnabled();
-    expect(screen.queryByRole("menuitem", { name: /Every pull request commit/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Every pull request commit/ })).toBeEnabled();
   });
 
   it("opens the created scheduled intake in the board automation view", async () => {
@@ -2444,6 +2602,212 @@ describe("LinesPage stage editing", () => {
     await user.click(screen.getByRole("menuitem", { name: "Edit stages" }));
   };
 
+  it("keeps board stage editing available when the visual editor is off", async () => {
+    renderLinesBoard();
+
+    expect(screen.queryByRole("button", { name: "Edit" }) === null).toBe(true);
+    await enterStageEditing(userEvent.setup());
+    expect(screen.getByRole("button", { name: "Add stage" })).toBeVisible();
+  });
+
+  it("opens a PR for the reviewed draft without updating the live stages", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    const user = userEvent.setup();
+    const request = vi
+      .spyOn(apiClient, "factoriesOpenFactoryConfigurationPullRequest")
+      .mockImplementation(async (options) => ({
+        request: new Request("http://localhost/preview"),
+        response: new Response(),
+        data: options.body.previewOnly
+          ? { previewToken: "reviewed", proposed: [] }
+          : { url: "https://github.com/acme/app/pull/7" },
+      }));
+    try {
+      renderLinesBoard(undefined, undefined, {
+        ...REFUND_FACTORY,
+        onboarding: { ...REFUND_FACTORY.onboarding, appRepository: "acme/app", defaultBranch: "release" },
+      });
+      await user.click(screen.getByRole("button", { name: "Edit" }));
+      expect(screen.getByRole("button", { name: "Delete Verify" })).toBeDisabled();
+      expect(
+        within(screen.getByTestId("lines-stage-shell-phase-0")).getByRole("button", { name: /^Delete / }),
+      ).toBeDisabled();
+      await user.click(within(screen.getByTestId("lines-stage-shell-phase-0")).getByRole("switch"));
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      const branch = await screen.findByLabelText("Branch name");
+      await user.clear(branch);
+      await user.type(branch, "team/review");
+      const message = screen.getByLabelText("Pull request message");
+      await user.clear(message);
+      await user.type(message, "Review auto-advance");
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0][0].body.previewOnly).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Open pull request" }));
+      expect(await screen.findByRole("link", { name: "View pull request" })).toHaveAttribute(
+        "href",
+        "https://github.com/acme/app/pull/7",
+      );
+      expect(request.mock.calls[1][0].body).toMatchObject({
+        branch: "team/review",
+        baseBranch: "release",
+        description: "Review auto-advance",
+        previewToken: "reviewed",
+        stageConfiguration: {
+          stages: expect.arrayContaining([expect.objectContaining({ key: "phase-0", autoAdvance: false })]),
+        },
+      });
+      expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it("opens the stage picker without discarding the canvas draft", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const stage = within(screen.getByTestId("lines-stage-shell-verify"));
+    await user.click(stage.getByRole("switch"));
+    await user.click(stage.getByRole("button", { name: /^Add automation/ }));
+    expect(await screen.findByTestId("add-column-automation-template-checks")).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("keeps incoming events with their automation and omits stage-triggered work", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryIntakes.mockReturnValue({ data: [GITHUB_ISSUES_INTAKE] });
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    renderLinesBoard();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const canvas = within(screen.getByRole("region", { name: "Factory editor" }));
+    const incoming = { name: /External event from GitHub/ };
+    expect(canvas.getAllByRole("group", incoming)).toHaveLength(2);
+    const incomingEventsSwitch = canvas.getByRole("switch", { name: "Show incoming events" });
+    await user.click(incomingEventsSwitch);
+    expect(canvas.queryAllByRole("group", incoming)).toHaveLength(0);
+    await user.click(incomingEventsSwitch);
+    expect(within(canvas.getByTestId("lines-stage-shell-backlog")).getByRole("group", incoming)).toBeVisible();
+    const done = within(canvas.getByTestId("lines-stage-shell-done"));
+    fireEvent.keyDown(done.getByRole("button", { name: "Move PR Closure" }), { key: "ArrowUp" });
+    expect(done.queryByRole("group", incoming)).not.toBeInTheDocument();
+    expect(within(canvas.getByTestId("lines-stage-shell-verify")).getByRole("group", incoming)).toBeVisible();
+  });
+
+  it("opens PR Closure from the direct route into the final stage", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const paths = screen.getByRole("switch", { name: "Show transitions paths" });
+    const closure = { name: /any stage.*Done/i };
+    expect(screen.getByRole("button", closure)).toBeVisible();
+    await user.click(paths);
+    expect(screen.queryAllByRole("button", closure)).toHaveLength(0);
+    await user.click(paths);
+    await user.click(screen.getByRole("button", closure));
+    const dialog = await screen.findByTestId("merge-confidence-config");
+    expect(within(dialog).getByRole("heading", { name: "PR Closure" })).toBeVisible();
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("returns to the unsaved factory draft after editing an automation", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryAutomations.mockReturnValue({ data: [{ id: "app-refund-implementer", name: "Implement" }] });
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const initialLocation = screen.getByTestId("lines-test-location").textContent;
+    const stage = within(screen.getByTestId("lines-stage-shell-phase-0"));
+    await user.click(stage.getByRole("switch"));
+    await user.click(stage.getByRole("button", { name: /^Edit automation:/ }));
+    const editor = await screen.findByTestId("merge-confidence-config");
+    expect(screen.getByTestId("lines-test-location").textContent).toBe(initialLocation);
+    expect(within(editor).getByRole("spinbutton", { name: "Maximum simultaneous runs" })).toBeEnabled();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(editor).not.toBeInTheDocument());
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(stage.getByRole("switch")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it.each(["pointer", "stage picker"])("moves an automation to another stage with the %s", async (interaction) => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    useFactoryAutomations.mockReturnValue({
+      data: [{ id: "app-pr-closure", name: "PR Closure", templateId: "pr-closure" }],
+    });
+    const user = userEvent.setup();
+    renderLinesBoard();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+
+    const done = within(screen.getByTestId("lines-stage-shell-done"));
+    const verifyStage = screen.getByTestId("lines-stage-shell-verify");
+    const handle = done.getByRole("button", { name: "Move PR Closure" });
+    if (interaction === "pointer") {
+      const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(verifyStage);
+      const row = done.getByRole("listitem");
+      const bounds = vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 180, 240, 30));
+      try {
+        fireEvent.pointerDown(handle, { pointerId: 1, isPrimary: true, button: 0, clientX: 25, clientY: 200 });
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        const preview = screen.getByTestId("automation-drag-preview");
+        expect(preview).toHaveTextContent("Closes tasks when all linked pull requests merge or close");
+        expect(preview).toHaveTextContent("Drop in Verify");
+        expect(preview.style.width).toBe("240px");
+        expect(preview.style.transform).toBe("translate3d(10px, 80px, 0) scale(1)");
+        hitTest.mockReturnValue(handle);
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 200 });
+        expect(preview).toHaveTextContent("No drop target");
+        hitTest.mockReturnValue(verifyStage);
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        fireEvent.pointerUp(handle, { pointerId: 1, clientX: 25, clientY: 100 });
+        expect(screen.queryByTestId("automation-drag-preview")).not.toBeInTheDocument();
+      } finally {
+        bounds.mockRestore();
+        hitTest.mockRestore();
+      }
+    } else {
+      await user.click(handle);
+      await user.click(screen.getByRole("button", { name: "Verify" }));
+    }
+
+    const verify = within(verifyStage);
+    expect(verify.getByRole("button", { name: "Move PR Closure" })).toHaveFocus();
+    expect(done.queryAllByRole("button", { name: "Move PR Closure" })).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
+  it("edits stage settings and automation placement together from the board header", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_EDITOR);
+    const user = userEvent.setup();
+    updateFactoryLineMutateAsync.mockResolvedValueOnce({});
+    renderLinesBoard(undefined, vi.fn(), REFUND_FACTORY, ICON_VIEW);
+    await user.click(within(screen.getByTestId("lines-detail-header")).getByRole("button", { name: "Edit" }));
+
+    const canvas = within(await screen.findByRole("region", { name: "Factory editor" }));
+    const source = within(canvas.getByTestId("lines-stage-shell-phase-0"));
+    fireEvent.keyDown(source.getByRole("button", { name: /^Move / }), { key: "ArrowDown" });
+    await user.click(source.getByRole("switch"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateFactoryLineMutateAsync).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Save changes" }));
+    expect(updateFactoryLineMutateAsync).toHaveBeenCalledTimes(1);
+    expect(updateFactoryLineMutateAsync.mock.calls[0][0].stageConfiguration).toMatchObject({
+      stages: expect.arrayContaining([expect.objectContaining({ key: "phase-0", autoAdvance: false })]),
+      automationMoves: [expect.objectContaining({ sourceKey: "phase-0", destinationKey: "phase-1" })],
+    });
+    expect(await screen.findByRole("button", { name: "Edit" })).toBeVisible();
+  });
+
   it("shows reorder handles only while editing stages", async () => {
     const user = userEvent.setup();
     renderLinesBoard();
@@ -2828,13 +3192,20 @@ describe("LinesPage board editing", () => {
     });
   });
 
-  it("hydrates a persisted column color on mount", async () => {
-    renderLinesBoard();
+  it.each([
+    ["Teal", "teal"],
+    ["Purple", "purple"],
+  ])("shows persisted %s as selected on mount", async (label, color) => {
+    const user = userEvent.setup();
+    renderLinesBoard(undefined, undefined, {
+      ...REFUND_FACTORY,
+      lines: REFUND_FACTORY.lines?.map((line) =>
+        line.id === REFUND_LINE_PLAN_ID ? { ...line, columnColors: { backlog: color } } : line,
+      ),
+    });
 
-    const backlogLane = screen.getByTestId("lines-backlog-column");
-    for (const className of lineBoardColumnLaneProps("lime").surfaceClassName!.split(" ")) {
-      expect(backlogLane).toHaveClass(className);
-    }
+    await user.click(screen.getByRole("button", { name: "Backlog menu" }));
+    expect(screen.getByRole("option", { name: label, selected: true })).toBeInTheDocument();
   });
 
   it("picking a color saves it on the line and updates the lane immediately", async () => {
@@ -3304,32 +3675,35 @@ describe("LinesPage Implement phase window", () => {
     expect(screen.getByTestId("lines-phase-run-exec-wo-kickoff-4")).toBeInTheDocument();
   });
 
-  it("starts an overflowing Implement column at the first page and loads more on scroll", async () => {
+  it("loads more in the Implement column after a scroll during a refresh", async () => {
     restoreHeights = stubElementHeights({ scrollHeight: 2000, clientHeight: 240 });
     const orders = Array.from({ length: 8 }, (_, index) =>
       dispatchDraftToImplement(kickoffDraft(index), new Date(Date.now() + index * 1000).toISOString()),
     );
     const fetchNextOpen = vi.fn();
     useFactoryWorkOrders.mockReturnValue({ data: orders });
-    useFactoryBoardWorkOrders.mockReturnValue({
+    const board = {
       workOrders: orders,
       isLoading: false,
       isPlaceholderData: false,
       backlog: idleBoardPage(),
-      open: { hasNextPage: true, isFetchingNextPage: false, fetchNextPage: fetchNextOpen },
+      open: { hasNextPage: true, isFetching: true, isFetchingNextPage: false, fetchNextPage: fetchNextOpen },
       done: idleBoardPage(),
-    });
-    renderLinesBoard();
+    };
+    useFactoryBoardWorkOrders.mockReturnValue(board);
+    const view = renderLinesBoard();
 
     expect(implementPhaseCards()).toHaveLength(8);
 
     const scroller = screen.getByTestId("lines-phase-column-scroll-0");
     scroller.scrollTop = 1760;
     fireEvent.scroll(scroller);
+    expect(fetchNextOpen).not.toHaveBeenCalled();
 
-    await waitFor(() => {
-      expect(fetchNextOpen).toHaveBeenCalled();
-    });
+    useFactoryBoardWorkOrders.mockReturnValue({ ...board, open: { ...board.open, isFetching: false } });
+    view.rerender(<LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} />);
+
+    await waitFor(() => expect(fetchNextOpen).toHaveBeenCalledTimes(1));
   });
 
   it("keeps Implement column scroll after a card opens and closes", async () => {

@@ -4,11 +4,10 @@ import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import { type ReactNode } from "react";
 
-import { EmptyOwnerMark, OrgUserReference } from "../../../OrgUserReference";
+import { EmptyOwnerMark } from "../../../OrgUserReference";
 import { OwnerAssignTrigger } from "../../../WorkOrderAssigneesPopover";
 import { OwnerSpendValue } from "../../work-order-popup-redesign/popupShared";
 import type { SplitRunFixture } from "../splitRunMocks";
-import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
 
 type OwnerProps = {
   organizationId?: string;
@@ -30,19 +29,18 @@ export function ConsoleSummaryContext({
   duration?: string;
   spend: { costUsd: string; tokensLabel: string };
 }) {
-  const stageBoard = useStageBoardLayout();
   return (
     <FramePanel
       className={cn(
         "flex flex-col gap-2 py-3",
-        stageBoard && "mx-3 rounded-none !border-t !border-t-border px-0 dark:!border-t-[#353A3D]",
+        "mx-3 rounded-none !border-t !border-t-border px-0 dark:!border-t-[#353A3D]",
       )}
       data-testid="redesign-console-context"
     >
       <SummaryRow label="Owner" truncate={false}>
-        <OwnerSummaryValue {...owner} plain={stageBoard} />
+        <OwnerSummaryValue {...owner} />
       </SummaryRow>
-      <StartSummaryRow fixture={fixture} plain={stageBoard} />
+      <StartSummaryRow fixture={fixture} />
       {duration ? <SummaryRow label="Duration">{duration}</SummaryRow> : null}
       <SummaryRow label="Spend">
         <OwnerSpendValue
@@ -50,14 +48,14 @@ export function ConsoleSummaryContext({
           usageByModel={fixture.usageByModel}
           usageByMachineType={fixture.usageByMachineType}
         />{" "}
-        <span className={stageBoard ? undefined : "text-muted-foreground"}>· {spend.tokensLabel}</span>
+        <span>· {spend.tokensLabel}</span>
       </SummaryRow>
     </FramePanel>
   );
 }
 
 /** The stage board shows the start time alone. Its tooltip still names who started the run. */
-function StartSummaryRow({ fixture, plain }: { fixture: SplitRunFixture; plain: boolean }) {
+function StartSummaryRow({ fixture }: { fixture: SplitRunFixture }) {
   const startedBy = fixture.startedBy && !fixture.autoStarted ? fixture.startedBy : undefined;
   const time = fixture.startedLabel.replace(/^Started\s+/i, "");
   return (
@@ -69,32 +67,25 @@ function StartSummaryRow({ fixture, plain }: { fixture: SplitRunFixture; plain: 
               <span
                 tabIndex={0}
                 role="img"
-                aria-label={plain ? `${time}, started by ${startedBy.name}` : `Started by ${startedBy.name}`}
+                aria-label={`${time}, started by ${startedBy.name}`}
                 className="inline-flex shrink-0"
               >
-                {plain ? time : <OrgUserReference display={startedBy} size="xs" showName={false} />}
+                {time}
               </span>
             </TooltipTrigger>
             <TooltipContent>Started by {startedBy.name}</TooltipContent>
           </Tooltip>
-        ) : null}
-        {startedBy && plain ? null : time}
+        ) : (
+          time
+        )}
       </span>
     </SummaryRow>
   );
 }
 
-function OwnerSummaryValue({
-  organizationId,
-  assigneeIds,
-  owner,
-  canEditOwner,
-  ownerBusy,
-  onOwnerSave,
-  plain,
-}: OwnerProps & { plain: boolean }) {
+function OwnerSummaryValue({ organizationId, assigneeIds, owner, canEditOwner, ownerBusy, onOwnerSave }: OwnerProps) {
   const assigned = assigneeIds === undefined || assigneeIds.length > 0;
-  const mark = ownerMark(owner, assigned, plain);
+  const mark = assigned ? <span className="truncate">{owner.name}</span> : <EmptyOwnerMark />;
 
   if (!canEditOwner || !organizationId || !onOwnerSave) {
     return mark;
@@ -114,12 +105,6 @@ function OwnerSummaryValue({
       {mark}
     </OwnerAssignTrigger>
   );
-}
-
-function ownerMark(owner: OrgUserDisplay, assigned: boolean, plain: boolean): ReactNode {
-  if (!assigned) return <EmptyOwnerMark />;
-  if (plain) return <span className="truncate">{owner.name}</span>;
-  return <OrgUserReference display={owner} size="xs" nameClassName="text-[13px]" />;
 }
 
 function SummaryRow({ label, children, truncate = true }: { label: string; children: ReactNode; truncate?: boolean }) {

@@ -2,6 +2,7 @@ package public
 
 import (
 	"net/http"
+	"slices"
 
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -20,6 +21,10 @@ func (s *Server) authenticateRunner(w http.ResponseWriter, r *http.Request, requ
 		return nil, false
 	}
 	if required != "" && !scope.HasScope(required) {
+		http.Error(w, "This run cannot use this tool", http.StatusForbidden)
+		return nil, false
+	}
+	if runneraction.IsGitHubPullRequestScope(required) && !slices.Contains(runneraction.ActiveGitHubPullRequestScopes(database.DB(r.Context()), scope), required) {
 		http.Error(w, "This run cannot use this tool", http.StatusForbidden)
 		return nil, false
 	}

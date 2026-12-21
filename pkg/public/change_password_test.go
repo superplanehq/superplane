@@ -140,17 +140,17 @@ func TestChangePassword_RevokeMCPLifecycle(t *testing.T) {
 	otherFactory, err := models.CreateFactory(db, otherOrg.ID, "Other fixture", "", "OTH")
 	require.NoError(t, err)
 	otherRequest := &mcpserver.AuthorizeRequest{ClientID: "dummy-other-client", RedirectURI: mcpserver.CursorRedirectURIs[0], Resource: "http://localhost:8000/mcp", CodeChallenge: mcp.S256Challenge(mcpTestPKCEVerifier), CodeChallengeMethod: "S256"}
-	otherCode, err := mcpserver.CreateAuthorizationCode(db, otherRequest, otherUser.ID, otherOrg.ID, []uuid.UUID{otherFactory.ID})
+	otherCode, err := mcpserver.CreateAuthorizationCode(db, otherRequest, otherUser.ID, otherOrg.ID, []uuid.UUID{otherFactory.ID}, []string{"work_orders:read"})
 	require.NoError(t, err)
 	_, otherRefresh := passwordMCPTokens(t, exchangeMCPCode(server, otherCode, otherRequest.ClientID, otherRequest.RedirectURI))
-	_, err = mcpserver.CreateAuthorizationCode(db, otherRequest, otherUser.ID, otherOrg.ID, []uuid.UUID{otherFactory.ID})
+	_, err = mcpserver.CreateAuthorizationCode(db, otherRequest, otherUser.ID, otherOrg.ID, []uuid.UUID{otherFactory.ID}, []string{"work_orders:read"})
 	require.NoError(t, err)
 	require.NoError(t, db.Delete(otherUser).Error)
 	unrelatedAccount, err := models.CreateAccount("Unrelated", "unrelated-password@example.com")
 	require.NoError(t, err)
 	unrelatedUser, err := models.CreateUser(r.Organization.ID, unrelatedAccount.ID, unrelatedAccount.Email, unrelatedAccount.Name)
 	require.NoError(t, err)
-	unrelatedCode, err := mcpserver.CreateAuthorizationCode(db, otherRequest, unrelatedUser.ID, r.Organization.ID, []uuid.UUID{factory.ID})
+	unrelatedCode, err := mcpserver.CreateAuthorizationCode(db, otherRequest, unrelatedUser.ID, r.Organization.ID, []uuid.UUID{factory.ID}, []string{"work_orders:read"})
 	require.NoError(t, err)
 	_, unrelatedRefresh := passwordMCPTokens(t, exchangeMCPCode(server, unrelatedCode, otherRequest.ClientID, otherRequest.RedirectURI))
 	var delayedIssue *mcpserver.TokenIssue
@@ -217,7 +217,7 @@ func TestChangePassword_RejectsConcurrentMCPConsent(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureSuperPlaneMCPServer))
 	factory, err := models.CreateFactory(database.DB(t.Context()), r.Organization.ID, "Consent fixture", "", "CNS")
 	require.NoError(t, err)
-	consent, err := mcpserver.MintConsentToken(server.jwt, mcpserver.ConsentClaims{ClientID: mcpserver.LocalClientID, RedirectURI: mcpserver.CursorRedirectURIs[0], Resource: "http://localhost:8000/mcp", CodeChallenge: mcp.S256Challenge(mcpTestPKCEVerifier), CodeChallengeMethod: "S256", ResponseType: "code"})
+	consent, err := mcpserver.MintConsentToken(server.jwt, mcpserver.ConsentClaims{ClientID: mcpserver.LocalClientID, RedirectURI: mcpserver.CursorRedirectURIs[0], Resource: "http://localhost:8000/mcp", CodeChallenge: mcp.S256Challenge(mcpTestPKCEVerifier), CodeChallengeMethod: "S256", ResponseType: "code", RequestedScopes: []string{"work_orders:read"}, ReviewedOrgID: r.Organization.ID.String(), ReviewedScopes: []string{"work_orders:read"}})
 	require.NoError(t, err)
 	type consentRaceKey struct{}
 	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), consentRaceKey{}, true), 15*time.Second)
@@ -598,7 +598,7 @@ func TestChangePassword_Success(t *testing.T) {
 
 	// Seed an existing API token on the user so we can verify it gets cleared.
 	originalTokenHash := crypto.HashToken("some-existing-api-token")
-	require.NoError(t, r.UserModel.UpdateTokenHash(originalTokenHash))
+	require.NoError(t, r.UserModel.UpdateTokenHash(database.DB(t.Context()), originalTokenHash))
 
 	// Seed a named personal API token so we can verify it gets revoked too.
 	personalToken := models.NewUserAPIToken(r.User, "CI token", crypto.HashToken("some-personal-token"))

@@ -29,7 +29,7 @@ func DescribeOrganization(ctx context.Context, orgID string) (*pb.DescribeOrgani
 		Organization: &pb.Organization{
 			Metadata: &pb.Organization_Metadata{
 				Id:          organization.ID.String(),
-				Name:        organization.Name,
+				Name:        &organization.Name,
 				Slug:        organization.Slug,
 				Description: organization.Description,
 				CreatedAt:   timestamppb.New(*organization.CreatedAt),

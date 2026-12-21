@@ -1,3 +1,6 @@
+import { automationTimeoutSeconds } from "./customAutomationTimeout";
+export { automationTimeout } from "./customAutomationTimeout";
+import { parseGitHubPullRequestTools } from "./customAutomationPullRequestTools";
 import { CORE_SCHEMA, dump, load, YAMLException } from "js-yaml";
 import type { FactoriesFactoryAppTemplateAgent } from "@/api-client";
 import { hostedModelForPicker, type AutomationHostedModels } from "./customAutomationHostedModels";
@@ -8,21 +11,27 @@ import {
   validAutomationRunLimit,
   RUN_LIMIT_ERROR,
   customAutomationSchedule,
+  pullRequestOpenedConfig,
+  supportsBoardManual,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
   type CustomAutomationColumn,
   type CustomAutomationTrigger,
   type CustomAutomationRunContext,
+  type PROpenedConfig,
 } from "./customAutomation";
 
-type AutomationHarness = "superplane" | "claude-code" | "codex" | "openrouter";
+const automationHarnesses = ["superplane", "claude-code", "codex", "cursor", "openrouter"] as const;
+type AutomationHarness = (typeof automationHarnesses)[number];
 type AutomationCredentials = { source: "subscription" | "hosted" };
 type AutomationAgent = {
   harness?: AutomationHarness;
   model?: string;
+  cursor_variant?: string;
   credentials?: AutomationCredentials;
   additional_instructions?: string;
   thinking_level?: string;
   timeout?: string;
+  enable_reviewer?: boolean;
   skip_setup_commands?: boolean;
   skip_repository_checkout?: boolean;
 };
@@ -30,14 +39,20 @@ type AutomationTrigger = { run_context?: CustomAutomationRunContext[] } & (
   | { id?: string; uses: "manual" | "task_enters_stage" | "task_leaves_stage" | "pull_request_updated" }
   | { id?: string; uses: "schedule"; config: { cron: string; timezone?: string } }
   | { id?: string; uses: "webhook"; config: { webhook_id: string } }
+  | { id?: string; uses: "pull_request_opened"; config?: PROpenedConfig }
 );
 type AutomationStep = {
   name: string;
   bash?: string;
+  javascript?: string;
   prompt?: string;
   secrets?: string[];
 };
+export type { AutomationIntegrationBindings } from "./customAutomationIntegrations";
+import { parseIntegrationBindings, type AutomationIntegrationBindings } from "./customAutomationIntegrations";
+
 export type AutomationDefinition = {
+  integrations?: AutomationIntegrationBindings;
   apiVersion: "v2";
   kind: "Automation";
   name: string;
@@ -45,7 +60,9 @@ export type AutomationDefinition = {
   timeout?: string;
   fleet?: string;
   max_simultaneous_runs?: number;
+  inputs?: Record<string, unknown>;
   agent?: AutomationAgent;
+  github_pull_request_tools?: string[];
   triggers: AutomationTrigger[];
   steps: AutomationStep[];
 };
@@ -64,10 +81,9 @@ export function automationDefinitionYaml(definition: AutomationDefinition): stri
   return dump(definition, { schema: CORE_SCHEMA, lineWidth: -1, noRefs: true, quotingType: '"' });
 }
 
-export function parseAutomationForCanvas(source: string, stage: CustomAutomationColumn): AutomationDefinition {
-  let value: unknown;
+function loadAutomationYaml(source: string): unknown {
   try {
-    value = load(source, {
+    return load(source, {
       schema: CORE_SCHEMA,
       listener(event, state) {
         // Aliases return a value without a scalar, sequence, or mapping of their own.
@@ -82,7 +98,10 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
       cause: error,
     });
   }
-  const document = mapping(value, "Automation", [
+}
+
+export function parseAutomationForCanvas(source: string, stage: CustomAutomationColumn): AutomationDefinition {
+  const document = mapping(loadAutomationYaml(source), "Automation", [
     "apiVersion",
     "kind",
     "name",
@@ -90,7 +109,10 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     "timeout",
     "fleet",
     "max_simultaneous_runs",
+    "inputs",
     "agent",
+    "github_pull_request_tools",
+    "integrations",
     "triggers",
     "steps",
   ]);
@@ -127,45 +149,14 @@ export function parseAutomationForCanvas(source: string, stage: CustomAutomation
     timeout,
     fleet: optionalText(document.fleet, "fleet"),
     max_simultaneous_runs: limit,
+    // Preserve declarations for YAML edits. The server validates their contract.
+    inputs: document.inputs === undefined ? undefined : mapping(document.inputs, "inputs"),
+    integrations: parseIntegrationBindings(document.integrations),
+    github_pull_request_tools: parseGitHubPullRequestTools(document.github_pull_request_tools),
     agent,
     triggers,
     steps: steps.map(parseStep),
   };
-}
-
-function automationTimeoutSeconds(value: string | undefined, path: string): number | undefined {
-  if (value === undefined) return undefined;
-  const units: Record<string, number> = {
-    ns: 1,
-    us: 1000,
-    µs: 1000,
-    μs: 1000,
-    ms: 1000000,
-    s: 1000000000,
-    m: 60000000000,
-    h: 3600000000000,
-  };
-  let remaining = value.replace(/^[+]/, "");
-  if (remaining === "0") return 0;
-  if (!remaining) problem(path, "Enter a duration such as 2h or 30s.");
-  let nanoseconds = 0;
-  while (remaining) {
-    const part = remaining.match(/^((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(ns|us|µs|μs|ms|s|m|h)/);
-    if (!part) problem(path, "Use a duration from 0s through 24h in whole seconds, such as 2h or 30s.");
-    nanoseconds += Math.trunc(Number(part[1]) * units[part[2]]!);
-    remaining = remaining.slice(part[0].length);
-  }
-  const seconds = nanoseconds / 1000000000;
-  if (!Number.isSafeInteger(nanoseconds) || !Number.isInteger(seconds) || seconds < 0 || seconds > 86400) {
-    problem(path, "Use a duration from 0s through 24h in whole seconds, such as 2h or 30s.");
-  }
-  return seconds;
-}
-
-export function automationTimeout(seconds: number): string {
-  if (seconds !== 0 && seconds % 3600 === 0) return `${seconds / 3600}h`;
-  if (seconds !== 0 && seconds % 60 === 0) return `${seconds / 60}m`;
-  return `${seconds}s`;
 }
 
 function parseTrigger(value: unknown, path: string, stage: CustomAutomationColumn): AutomationTrigger {
@@ -178,8 +169,9 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
       return { ...parseScheduleTrigger(trigger.config, id, path), run_context };
     case "webhook":
       return { ...parseWebhookTrigger(trigger.config, id, path), run_context };
+    case "pull_request_opened":
+      return { id, uses: trigger.uses, run_context, config: parsePullRequestOpenedConfig(trigger.config, path) };
     case "pull_request_updated":
-      if (stage !== "verify") problem(`${path}.uses`, "This trigger requires Verify.");
       break;
     case "task_enters_stage":
       if (stage === "verify") problem(`${path}.uses`, "Use pull_request_updated in Verify.");
@@ -192,8 +184,19 @@ function parseTrigger(value: unknown, path: string, stage: CustomAutomationColum
     default:
       problem(`${path}.uses`, "Choose a supported trigger.");
   }
-  if (trigger.config !== undefined) problem(`${path}.config`, "Only schedule and webhook accept a configuration.");
+  if (trigger.config !== undefined) problem(`${path}.config`, "This trigger does not support configuration.");
   return { id, uses: trigger.uses, run_context };
+}
+
+function parsePullRequestOpenedConfig(value: unknown, path: string) {
+  if (value === undefined) return undefined;
+  const keys = ["include_drafts", "only_org_members"];
+  const config = mapping(value, `${path}.config`, keys);
+  for (const key of keys) {
+    if (config[key] !== undefined && typeof config[key] !== "boolean")
+      problem(`${path}.config.${key}`, "Use true or false.");
+  }
+  return config as PROpenedConfig;
 }
 
 function parseTriggerContexts(
@@ -204,12 +207,16 @@ function parseTriggerContexts(
 ): CustomAutomationRunContext[] | undefined {
   if (value === undefined) return undefined;
   const supported =
-    uses === "manual" ? ["task", "workspace"] : uses === "schedule" || uses === "webhook" ? ["workspace"] : ["task"];
+    uses === "manual"
+      ? ["task", "workspace"]
+      : uses === "schedule" || uses === "webhook" || uses === "pull_request_opened"
+        ? ["workspace"]
+        : ["task"];
   const contexts = nonemptyList(value, path).map((context, index) => {
     if (context !== "task" && context !== "workspace") problem(`${path}[${index}]`, "Use task or workspace.");
     if (!supported.includes(context)) problem(`${path}[${index}]`, "This trigger does not support this run context.");
-    if (uses === "manual" && context === "workspace" && stage !== "backlog" && stage !== "verify") {
-      problem(`${path}[${index}]`, "Board launches require Backlog or Verify.");
+    if (uses === "manual" && context === "workspace" && !supportsBoardManual(stage)) {
+      problem(`${path}[${index}]`, "This stage requires a task for manual launches.");
     }
     return context;
   });
@@ -265,38 +272,48 @@ function validateTriggerIdentities(triggers: AutomationTrigger[]) {
 function parseAgent(value: unknown): AutomationAgent {
   const entry = mapping(value, "agent", [
     "harness",
+    "cursor_variant",
     "model",
     "credentials",
     "additional_instructions",
     "thinking_level",
     "timeout",
+    "enable_reviewer",
     "skip_setup_commands",
     "skip_repository_checkout",
   ]);
-  const harness = entry.harness;
-  if (
-    harness !== undefined &&
-    harness !== "superplane" &&
-    harness !== "claude-code" &&
-    harness !== "codex" &&
-    harness !== "openrouter"
-  ) {
+  const harness = automationHarnesses.find((name) => name === entry.harness);
+  if (entry.harness !== undefined && !harness) {
     problem("agent.harness", "Choose a supported agent.");
   }
   if (entry.additional_instructions !== undefined && typeof entry.additional_instructions !== "string")
     problem("agent.additional_instructions", "Enter a string.");
   const timeout = optionalText(entry.timeout, "agent.timeout");
   automationTimeoutSeconds(timeout, "agent.timeout");
+  validateCursorAgent(entry);
   return {
     harness,
     model: optionalText(entry.model, "agent.model"),
+    cursor_variant: optionalText(entry.cursor_variant, "agent.cursor_variant"),
     credentials: entry.credentials === undefined ? undefined : parseAgentCredentials(entry.credentials, harness),
     additional_instructions: entry.additional_instructions,
     thinking_level: optionalText(entry.thinking_level, "agent.thinking_level"),
     timeout,
+    enable_reviewer: optionalBoolean(entry.enable_reviewer, "agent.enable_reviewer"),
     skip_setup_commands: optionalBoolean(entry.skip_setup_commands, "agent.skip_setup_commands"),
     skip_repository_checkout: optionalBoolean(entry.skip_repository_checkout, "agent.skip_repository_checkout"),
   };
+}
+
+function validateCursorAgent(entry: Record<string, unknown>) {
+  const hasVariant = entry.cursor_variant !== undefined;
+  if (hasVariant && entry.model === undefined) problem("agent.model", "Select a model for the Grok Build variant.");
+  if (hasVariant && entry.harness !== undefined && entry.harness !== "cursor") {
+    problem("agent.cursor_variant", "Only Grok Build supports this variant.");
+  }
+  if ((hasVariant || entry.harness === "cursor") && entry.thinking_level !== undefined) {
+    problem("agent.thinking_level", "Grok Build does not support a thinking level. Select a variant.");
+  }
 }
 
 function parseAgentCredentials(value: unknown, harness?: AutomationHarness): AutomationCredentials {
@@ -310,34 +327,38 @@ function parseAgentCredentials(value: unknown, harness?: AutomationHarness): Aut
   if (harness === undefined) problem("agent.harness", "Select a harness for explicit credentials.");
   if (harness === "superplane") problem("agent.credentials", "SuperPlane uses workspace credentials.");
   if (credentials.source === "subscription") {
-    if (harness !== "codex") problem("agent.credentials.source", "A ChatGPT subscription requires Codex.");
+    if (harness !== "codex" && harness !== "claude-code" && harness !== "cursor") {
+      problem("agent.credentials.source", "This harness does not support member subscriptions.");
+    }
     return { source: "subscription" };
   }
+  if (harness === "cursor") problem("agent.credentials.source", "Grok Build requires a member subscription.");
   if (credentials.source === "hosted") return { source: "hosted" };
   return problem("agent.credentials.source", "Use hosted or subscription.");
 }
 
 function parseStep(value: unknown, index: number): AutomationStep {
   const path = `steps[${index}]`;
-  const entry = mapping(value, path, ["name", "bash", "prompt", "secrets"]);
+  const entry = mapping(value, path, ["name", "bash", "prompt", "javascript", "secrets"]);
   const name = singleLine(entry.name, `${path}.name`);
   const bash = optionalText(entry.bash, `${path}.bash`);
+  const javascript = optionalText(entry.javascript, `${path}.javascript`);
   const prompt = optionalText(entry.prompt, `${path}.prompt`);
-  if ((bash === undefined) === (prompt === undefined)) {
-    problem(path, "Enter either bash or prompt.");
+  if ([bash, prompt, javascript].filter((action) => action !== undefined).length !== 1) {
+    problem(path, "Enter exactly one of bash, prompt, or javascript.");
   }
-  if (entry.secrets === undefined) return { name, bash, prompt };
-  if (!bash) problem(`${path}.secrets`, "Only Bash steps can reference secrets.");
+  if (entry.secrets === undefined) return { name, bash, prompt, javascript };
+  if (prompt !== undefined) problem(`${path}.secrets`, "Only Bash and JavaScript steps can reference secrets.");
   if (!Array.isArray(entry.secrets)) problem(`${path}.secrets`, "Enter a list of secret names.");
   const secrets = entry.secrets.map((secret, i) => singleLine(secret, `${path}.secrets[${i}]`));
   if (secrets.length !== new Set(secrets).size) problem(`${path}.secrets`, "Use each secret name once.");
-  return { name, bash, secrets };
+  return { name, bash, javascript, secrets };
 }
 
-function mapping(value: unknown, path: string, fields: string[]): Record<string, unknown> {
+function mapping(value: unknown, path: string, fields?: string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) problem(path, "Enter a mapping.");
   for (const field of Object.keys(value)) {
-    if (!fields.includes(field)) {
+    if (fields && !fields.includes(field)) {
       const replacements: Record<string, string> = {
         use: "uses",
         utc_offset: "timezone",
@@ -398,7 +419,14 @@ export function automationDefinitionCanvas(
   const draft = customAutomationDraft(
     {
       settings: {
-        agent: { ...agent, model: hostedModelForPicker(definition.agent?.model, hosted) },
+        agent: {
+          ...agent,
+          model:
+            agent?.component === "runnerCursor" || definition.agent?.harness === "cursor"
+              ? definition.agent?.model
+              : hostedModelForPicker(definition.agent?.model, hosted),
+          cursorVariant: definition.agent?.cursor_variant,
+        },
         fleetId: definition.fleet,
         maxSimultaneousRuns: definition.max_simultaneous_runs,
         executionTimeoutSeconds: automationTimeoutSeconds(definition.timeout ?? definition.agent?.timeout, "timeout"),
@@ -406,8 +434,9 @@ export function automationDefinitionCanvas(
         skipRepositoryCheckout: definition.agent?.skip_repository_checkout,
         steps: definition.steps.map((step) => ({
           name: step.name,
-          type: step.bash !== undefined ? "TYPE_BASH" : "TYPE_PROMPT",
-          command: step.bash,
+          type:
+            step.bash !== undefined ? "TYPE_BASH" : step.javascript !== undefined ? "TYPE_JAVASCRIPT" : "TYPE_PROMPT",
+          command: step.bash ?? step.javascript,
           prompt: step.prompt,
           secrets: step.secrets,
         })),
@@ -437,12 +466,19 @@ function canvasTrigger(trigger: AutomationTrigger, index: number): CustomAutomat
             ? "manual"
             : trigger.uses === "task_leaves_stage"
               ? "leave"
-              : "automatic",
+              : trigger.uses === "pull_request_opened"
+                ? "pr_opened"
+                : trigger.uses === "pull_request_updated"
+                  ? "pr_updated"
+                  : "automatic",
     schedule:
       trigger.uses === "schedule"
         ? { cronExpression: trigger.config.cron, utcOffset: Number(trigger.config.timezone ?? "0") }
         : customAutomationSchedule(),
     ...(trigger.uses === "webhook" ? { webhookId: trigger.config.webhook_id } : {}),
+    ...(trigger.uses === "pull_request_opened"
+      ? { includeDrafts: trigger.config?.include_drafts, onlyOrgMembers: trigger.config?.only_org_members }
+      : {}),
   };
 }
 
@@ -451,10 +487,15 @@ export function automationDefinitionTriggers(
   stage: CustomAutomationColumn,
   original: ReadonlyMap<string, AutomationTrigger> = new Map(),
 ): AutomationTrigger[] {
-  return triggers.map(({ id, publicId, mode, schedule, webhookId, runContext }) => {
+  return triggers.map((trigger) => {
+    const { id, publicId, mode, schedule, webhookId, runContext } = trigger;
     const fields = { id: publicId, run_context: runContext };
     const previous = original.get(id);
     if (mode === "webhook") return { ...fields, uses: "webhook", config: { webhook_id: webhookId ?? "" } };
+    if (mode === "pr_opened") {
+      const previousConfig = previous?.uses === "pull_request_opened" ? previous.config : undefined;
+      return { ...fields, uses: "pull_request_opened", config: pullRequestOpenedConfig(trigger, previousConfig) };
+    }
     if (mode === "scheduled") {
       return {
         ...fields,
@@ -470,7 +511,10 @@ export function automationDefinitionTriggers(
     }
     if (mode === "manual") return { ...fields, uses: "manual" };
     if (mode === "leave") return { ...fields, uses: "task_leaves_stage" };
-    return { ...fields, uses: stage === "verify" ? "pull_request_updated" : "task_enters_stage" };
+    return {
+      ...fields,
+      uses: mode === "pr_updated" || stage === "verify" ? "pull_request_updated" : "task_enters_stage",
+    };
   });
 }
 
@@ -479,6 +523,7 @@ export function automationDefinitionSteps(steps: PlanningReviewStep[]): Automati
     name: step.name,
     bash: step.type === "bash" ? (step.command ?? "") : undefined,
     prompt: step.type === "prompt" ? (step.prompt ?? "") : undefined,
-    secrets: step.type === "bash" ? step.secrets : undefined,
+    javascript: step.type === "javascript" ? (step.command ?? "") : undefined,
+    secrets: step.type !== "prompt" ? step.secrets : undefined,
   }));
 }

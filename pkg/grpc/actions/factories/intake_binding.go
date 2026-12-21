@@ -16,6 +16,7 @@ const intakeJiraAppName = "jira"
 const intakeSentryAppName = "sentry"
 const intakeDatadogAppName = "datadog"
 const intakeLinearAppName = "linear"
+const intakeSlackAppName = "slack"
 
 // intakeBinding points the generated trigger at a concrete integration and
 // resource. A trigger without one registers no webhook, so the intake would
@@ -75,6 +76,9 @@ func resolveIntakeBinding(
 	}
 	if source == models.FactoryIntakeSourceLinearIssues {
 		return resolveLinearIntakeBinding(tx, factory, integrationID, resourceID, linearTeamID)
+	}
+	if source == models.FactoryIntakeSourceSlackMentions {
+		return resolveSlackIntakeBinding(tx, factory, integrationID, resourceID)
 	}
 	if source == models.FactoryIntakeSourceWebhook {
 		return resolveWebhookIntakeBinding(tx, factory, resourceID)

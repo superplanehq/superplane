@@ -23,7 +23,6 @@ import { toArtifactDataRecord } from "../../../lib/workOrderArtifact";
 import { pullRequestLabel, pullRequestRepositoryLabel } from "../../../lib/workOrderPullRequest";
 import { WorkOrderArtifactInline } from "../../../WorkOrderArtifactInline";
 import { WorkOrderMergeableChip, WorkOrderPullRequestChip } from "../../../workOrders/WorkOrderPullRequestChip";
-import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 import { useLiveHeaderSpendOverlay } from "../liveHeaderSpendContext";
 import { ConsoleCheckRows, PullRequestConfidence, StageReviewConfidence } from "./consoleCheckRows";
 import { ConsoleSummaryContext } from "./consoleSummaryContext";
@@ -35,7 +34,6 @@ import type { SplitRunSource } from "../splitRunSource";
 import type { AutomationStage, outcomeSummary } from "./automationsViewModel";
 import { PanelStatusTitle } from "./redesignShared";
 import { STAGE_PANEL } from "./stageBoardTone";
-import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
 
 /**
  * Reads top to bottom by priority: the decision, then what the run
@@ -93,17 +91,11 @@ export function ConsoleSummaryPanel({
   });
   const shownOwner = owner ?? outcome.owner;
   const shownAssigneeIds = assigneeIds ?? fixture.assigneeIds;
-  const stageBoard = useStageBoardLayout();
   return (
     <aside className="lg:sticky lg:top-0 lg:self-start" data-testid="redesign-console-summary">
       <PullRequestAssessmentFailuresContext.Provider value={panel.failedRepositories}>
         <PullRequestChecksContext.Provider value={panel.pullRequestChecks}>
-          <Frame
-            variant="default"
-            spacing="sm"
-            stacked
-            className={stageBoard ? STAGE_PANEL : "[--frame-radius:var(--radius-lg)]"}
-          >
+          <Frame variant="default" spacing="sm" stacked className={STAGE_PANEL}>
             <FrameHeader>
               <PanelStatusTitle status={outcome.status} label={outcome.statusLabel} />
               {panel.showsStrip ? null : (
@@ -113,7 +105,7 @@ export function ConsoleSummaryPanel({
             <SummaryDecisionStrip
               hasDecision={panel.hasDecision}
               panelReview={panelReview}
-              decisionClassName={decisionStripClassName(stageBoard, fixture.footer, panel.decisionClassName)}
+              decisionClassName={decisionStripClassName(fixture.footer, panel.decisionClassName)}
               isLive={panel.isLive}
               liveStage={panel.liveStage}
               footer={fixture.footer}
@@ -304,13 +296,9 @@ function SummaryDecisionStrip({
 }
 
 /** The stage board review note brings its own green card, so its section stays untinted. */
-function decisionStripClassName(
-  stageBoard: boolean,
-  footer: SplitRunFixture["footer"],
-  toneClassName?: string,
-): string | undefined {
-  if (stageBoard && isPullRequestReviewFooter(footer)) return "px-2 py-1.5";
-  return cn("py-3", toneClassName, stageBoard && "mx-2 !rounded-[4px]");
+function decisionStripClassName(footer: SplitRunFixture["footer"], toneClassName?: string): string | undefined {
+  if (isPullRequestReviewFooter(footer)) return "px-2 py-1.5";
+  return cn("py-3", toneClassName, "mx-2 !rounded-[4px]");
 }
 
 /** The strip fills its panel section: the tint sits on the panel, the alert stays flat. */
@@ -424,7 +412,6 @@ function PanelPullRequest({
 }) {
   const href = safeExternalUrl(pullRequest.url);
   const title = pullRequest.title?.trim() || pullRequestLabel(pullRequest);
-  const stageRunDesign = useStageRunDesign();
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       {showRepository ? (
@@ -445,9 +432,9 @@ function PanelPullRequest({
         <span className="line-clamp-2 min-w-0 text-[13px] font-medium leading-5 text-foreground">{title}</span>
       )}
       <div className="flex flex-wrap items-center gap-1.5">
-        <WorkOrderPullRequestChip pullRequest={pullRequest} stageRunDesign={stageRunDesign} />
+        <WorkOrderPullRequestChip pullRequest={pullRequest} />
         {workOrderCardPullRequestShowsMergeable(pullRequest, checksForRepository(checks, pullRequest.repository)) ? (
-          <WorkOrderMergeableChip stageRunDesign={stageRunDesign} />
+          <WorkOrderMergeableChip />
         ) : null}
       </div>
       <PullRequestConfidence repository={pullRequest.repository} />

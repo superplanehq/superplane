@@ -9,7 +9,6 @@ import { MERGE_CONFIDENCE_SCORE_NAME, pullRequestChecksKey } from "../../../lib/
 import { workOrderCheckDisplayName, type WorkOrderCheckPresentation } from "../../../lib/workOrderChecks";
 import { pullRequestRepositoryLabel } from "../../../lib/workOrderPullRequest";
 import { CheckStatusBars } from "../../../workOrders/ConfidenceMeter";
-import { useStageBoardLayout } from "../taskRuns/taskRunsContext";
 import { PullRequestAssessmentFailuresContext, usePullRequestMergeChecks } from "./pullRequestChecksContext";
 import { CheckLevelIcon } from "./CheckLevelIcon";
 import { STAGE_CHECK_SQUARES, STAGE_TONE } from "./stageBoardTone";
@@ -31,77 +30,34 @@ export function ConsoleCheckRows({
   groupByRepository?: boolean;
   summary?: string;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const stageBoard = useStageBoardLayout();
-  if (stageBoard && (checks.length > 0 || summary)) {
-    return (
-      <StageConfidenceSection
-        title={title}
-        checks={checks}
-        summary={summary ?? checksSummary(checks)}
-        testId={testId}
-        defaultOpen={defaultOpen}
-      >
-        <CheckList checks={checks} groupByRepository={groupByRepository} />
-      </StageConfidenceSection>
-    );
-  }
-  if (checks.length === 0) {
-    // A failed assessment can end before it saves a score. Show its state only.
-    return summary ? (
-      <div data-testid={testId}>
-        <span className="block truncate text-[14px] font-semibold leading-5 text-foreground">{title}</span>
-        <span className="block text-[12px] leading-4 text-muted-foreground">{summary}</span>
-      </div>
-    ) : null;
-  }
+  if (checks.length === 0 && !summary) return null;
   return (
-    <div data-testid={testId}>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={title}
-        onClick={() => setOpen((current) => !current)}
-        className="flex w-full items-center gap-2.5 text-left"
-      >
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[14px] font-semibold leading-5 text-foreground">{title}</span>
-          <span className="block text-[12px] leading-4 text-muted-foreground">{summary ?? checksSummary(checks)}</span>
-        </span>
-        <CheckStatusBars checks={checks} testId={`${testId}-meter`} className="shrink-0" />
-        <ChevronDown
-          className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open ? "" : "-rotate-90")}
-          aria-hidden
-        />
-      </button>
-      {open ? <CheckList checks={checks} groupByRepository={groupByRepository} /> : null}
-    </div>
+    <StageConfidenceSection
+      title={title}
+      checks={checks}
+      summary={summary ?? checksSummary(checks)}
+      testId={testId}
+      defaultOpen={defaultOpen}
+    >
+      <CheckList checks={checks} groupByRepository={groupByRepository} />
+    </StageConfidenceSection>
   );
 }
 
 type PullRequestConfidenceProps = {
   repository: string | null | undefined;
-  className?: string;
-  /** On the stage board: a titled panel section instead of one inline line. */
-  section?: boolean;
   /** Names the repository when the task has pull requests in several. */
   label?: string;
 };
 
 /** Merge confidence of one pull request, collapsed until the user opens it. */
-export function PullRequestConfidence({ section = false, ...props }: PullRequestConfidenceProps) {
-  const stageBoard = useStageBoardLayout();
-  if (stageBoard && section) return <StagePullRequestConfidence {...props} />;
-  return <InlinePullRequestConfidence {...props} stageBoard={stageBoard} />;
-}
-
 function usePullRequestConfidence(repository: string | null | undefined) {
   const checks = usePullRequestMergeChecks(repository);
   const assessmentFailed = useContext(PullRequestAssessmentFailuresContext).has(pullRequestChecksKey(repository));
   return { checks, assessmentFailed };
 }
 
-function StagePullRequestConfidence({ repository, className, label }: PullRequestConfidenceProps) {
+function StagePullRequestConfidence({ repository, label }: PullRequestConfidenceProps) {
   const { checks, assessmentFailed } = usePullRequestConfidence(repository);
   if (checks.length === 0 && !assessmentFailed) return null;
   const summary = assessmentFailed ? "Assessment failed" : checksSummary(checks);
@@ -113,25 +69,20 @@ function StagePullRequestConfidence({ repository, className, label }: PullReques
       label={label}
       testId="redesign-console-pull-request-checks"
       repository={repository ?? ""}
-      className={className}
     >
       <CheckRowList checks={checks} className="mt-1" />
     </StageConfidenceSection>
   );
 }
 
-function InlinePullRequestConfidence({
-  repository,
-  className,
-  stageBoard,
-}: PullRequestConfidenceProps & { stageBoard: boolean }) {
+export function PullRequestConfidence({ repository }: Pick<PullRequestConfidenceProps, "repository">) {
   const { checks, assessmentFailed } = usePullRequestConfidence(repository);
   const [open, setOpen] = useState(false);
   const summaryId = useId();
   if (checks.length === 0) {
     return assessmentFailed ? (
       <p
-        className={cn("min-w-0 truncate text-[12px] leading-4", className)}
+        className="min-w-0 truncate text-[12px] leading-4"
         data-testid="redesign-console-pull-request-checks"
         data-repository={repository ?? ""}
       >
@@ -142,11 +93,7 @@ function InlinePullRequestConfidence({
   }
   const attention = needsReview(checks);
   return (
-    <div
-      className={cn("min-w-0", className)}
-      data-testid="redesign-console-pull-request-checks"
-      data-repository={repository ?? ""}
-    >
+    <div className="min-w-0" data-testid="redesign-console-pull-request-checks" data-repository={repository ?? ""}>
       <Button
         type="button"
         variant="ghost"
@@ -156,10 +103,10 @@ function InlinePullRequestConfidence({
         onClick={() => setOpen((current) => !current)}
         className="h-auto w-full min-w-0 justify-start gap-2 rounded-md p-0 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
       >
-        <CheckStatusBars checks={checks} className="shrink-0" {...(stageBoard ? STAGE_CHECK_SQUARES : {})} />
+        <CheckStatusBars checks={checks} {...STAGE_CHECK_SQUARES} />
         <span className="min-w-0 flex-1 truncate text-[12px] leading-4">
           <span className="font-medium text-foreground">{MERGE_CONFIDENCE_SCORE_NAME}</span>
-          <span id={summaryId} className={attention ? attentionClassName(stageBoard) : "text-muted-foreground"}>
+          <span id={summaryId} className={attention ? STAGE_TONE.waiting : "text-muted-foreground"}>
             {" · "}
             {assessmentFailed ? "Assessment failed" : checksSummary(checks)}
           </span>
@@ -186,24 +133,18 @@ export function StageReviewConfidence({
   pullRequests: FactoriesFactoryPullRequest[];
   showRepository: boolean;
 }) {
-  const stageBoard = useStageBoardLayout();
-  if (!stageBoard || pullRequests.length === 0) return null;
+  if (pullRequests.length === 0) return null;
   return (
     <FramePanel className="flex flex-col gap-4 py-1.5" data-testid="redesign-console-review-confidence">
       {pullRequests.map((pullRequest, index) => (
-        <PullRequestConfidence
+        <StagePullRequestConfidence
           key={pullRequest.id ?? pullRequest.url ?? index}
           repository={pullRequest.repository}
           label={showRepository || pullRequests.length > 1 ? pullRequestRepositoryLabel(pullRequest) : undefined}
-          section
         />
       ))}
     </FramePanel>
   );
-}
-
-function attentionClassName(stageBoard: boolean): string {
-  return stageBoard ? STAGE_TONE.waiting : "text-amber-700 dark:text-amber-400";
 }
 
 /** The chevron takes the tone of the overall result, as the squares do. */
@@ -223,7 +164,6 @@ function StageConfidenceSection({
   testId,
   repository,
   defaultOpen = false,
-  className,
   children,
 }: {
   title: string;
@@ -234,14 +174,13 @@ function StageConfidenceSection({
   testId: string;
   repository?: string;
   defaultOpen?: boolean;
-  className?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const summaryId = useId();
   const expandable = checks.length > 0;
   return (
-    <div className={cn("min-w-0", className)} data-testid={testId} data-repository={repository}>
+    <div className="min-w-0" data-testid={testId} data-repository={repository}>
       <button
         type="button"
         aria-expanded={expandable ? open : undefined}

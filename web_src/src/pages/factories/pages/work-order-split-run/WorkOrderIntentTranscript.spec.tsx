@@ -316,7 +316,7 @@ describe("WorkOrderIntentTranscript", () => {
     expect(screen.queryByText(CREATE_WITH_AGENT_COPY.you)).not.toBeInTheDocument();
   });
 
-  it("keeps agent lines on the left with a little side padding", () => {
+  it("shows the agent message in the transcript", () => {
     render(
       <WorkOrderIntentTranscript
         organizationId="org-1"
@@ -350,7 +350,6 @@ describe("WorkOrderIntentTranscript", () => {
 
     const agent = screen.getByTestId("split-run-intent-agent-message");
     expect(agent).toHaveTextContent("I updated the plan.");
-    expect(agent).toHaveClass("px-2");
     expect(agent.closest(".justify-end")).toBeNull();
     expect(screen.getByTestId("split-run-intent-transcript")).toHaveClass("space-y-0");
     expect(screen.getByTestId("agent-activity-activity-1")).toHaveClass("px-2");

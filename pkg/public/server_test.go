@@ -145,6 +145,15 @@ func Test__GRPCGatewayRegistration(t *testing.T) {
 
 	require.Equal(t, "", response.Body.String())
 	require.Equal(t, 200, response.Code)
+
+	t.Run("cross-origin gateway writes are rejected before authentication", func(t *testing.T) {
+		response := execRequest(server, requestParams{
+			method:  http.MethodPost,
+			path:    "/api/v1/canvases",
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site"},
+		})
+		require.Equal(t, http.StatusForbidden, response.Code)
+	})
 }
 
 func Test__HandleWebhook_DoesNotRunNodesForSoftDeletedOrganization(t *testing.T) {

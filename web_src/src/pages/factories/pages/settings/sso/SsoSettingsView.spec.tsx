@@ -83,7 +83,7 @@ describe("SsoSettingsView", () => {
     };
     rerender(view(refreshed));
     expect(screen.getByRole("switch", { name: "Owner bypass" })).not.toBeChecked();
-    expect(screen.getByRole("switch", { name: "Create members on first sign-in" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Create members on first login" })).not.toBeChecked();
     expect(screen.getByRole("radio", { name: /Required/ })).toBeChecked();
     expect(screen.getByLabelText("Issuer URL")).toHaveValue("https://updated.okta.com");
     expect(screen.getByLabelText("Display name")).toHaveValue("Company Okta");
@@ -199,7 +199,7 @@ describe("SsoSettingsView", () => {
       tokens: [],
       connection: draftConnection,
     });
-    expect(screen.getByRole("switch", { name: "Create members on first sign-in" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Create members on first login" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Owner bypass" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Sign out from the identity provider" })).toBeInTheDocument();
   });

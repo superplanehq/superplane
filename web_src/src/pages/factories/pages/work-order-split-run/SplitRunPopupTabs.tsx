@@ -3,7 +3,6 @@ import { useMemo, type ReactNode } from "react";
 import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { useWorkOrder } from "@/hooks/useFactoryData";
-import { useStageRunDesign } from "@/hooks/useStageRunDesign";
 
 import type { ManualCustomAutomation } from "../../lib/customAutomation";
 import type { IntentAnalysisChat } from "./WorkOrderIntentDocument";
@@ -118,10 +117,8 @@ function SplitRunPopupOverview({
  */
 export function SplitRunPopupTabs(props: SplitRunPopupTabsProps) {
   const { organizationId, factoryId, factoryKey, orderId, orderNumber, lineId, canUpdate, fixture } = props;
-  const stageRunDesign = useStageRunDesign(organizationId);
   return (
     <TaskRunsProvider
-      enabled={stageRunDesign}
       organizationId={organizationId}
       factoryId={factoryId}
       factoryKey={factoryKey}

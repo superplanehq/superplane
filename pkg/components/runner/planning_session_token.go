@@ -23,17 +23,17 @@ const (
 	EnvSuperplanePlanningClarity     = "SUPERPLANE_PLANNING_CLARITY"
 	EnvSuperplanePlanningConfidence  = "SUPERPLANE_PLANNING_CONFIDENCE"
 	EnvSuperplanePlanningReview      = "SUPERPLANE_PLANNING_REVIEW"
-	EnvSuperplaneAnalysisSpecFile    = "SUPERPLANE_ANALYSIS_SPEC_FILE"
-	EnvSuperplaneAnalysisScoreFile   = "SUPERPLANE_ANALYSIS_SCORE_FILE"
 	EnvSuperplaneBaseURL             = "SUPERPLANE_BASE_URL"
 	EnvSuperplaneRunToken            = "SUPERPLANE_RUN_TOKEN"
 )
 
 type PlanningSessionScope struct {
-	OrganizationID uuid.UUID
-	FactoryID      uuid.UUID
-	SessionID      uuid.UUID
-	CanvasRunID    uuid.UUID
+	OrganizationID  uuid.UUID
+	FactoryID       uuid.UUID
+	SessionID       uuid.UUID
+	CanvasRunID     uuid.UUID
+	RunnerTaskID    uuid.UUID
+	NodeExecutionID uuid.UUID
 }
 
 func MintPlanningSessionToken(signer *jwt.Signer, scope PlanningSessionScope, ttl time.Duration) (string, error) {
@@ -133,22 +133,6 @@ func AttachPlanningSessionEnv(ctx core.ExecutionContext, environment []TaskEnvir
 		return environment
 	}
 
-	ttl := time.Duration(timeoutSeconds) * time.Second
-	token, err := MintPlanningSessionToken(jwt.NewSigner(secret), PlanningSessionScope{
-		OrganizationID: session.OrganizationID,
-		FactoryID:      session.FactoryID,
-		SessionID:      session.ID,
-		CanvasRunID:    *session.CanvasRunID,
-	}, ttl)
-	if err != nil {
-		if ctx.Logger != nil {
-			ctx.Logger.WithError(err).Warn("skip planning session token: failed to mint token")
-		}
-		return environment
-	}
-	if ctx.Logger != nil {
-		ctx.Logger.WithField("planning_session_id", session.ID).Info("attached planning session token")
-	}
 	// Fail closed. The server rejects score tools the factory has off, so a
 	// lookup failure must not advertise tools the agent cannot use.
 	planning := models.FactoryPlanning{}
@@ -158,7 +142,7 @@ func AttachPlanningSessionEnv(ctx core.ExecutionContext, environment []TaskEnvir
 	} else if ctx.Logger != nil {
 		ctx.Logger.WithError(err).Warn("planning session env: factory lookup failed, score tools disabled")
 	}
-	environment = append(append(environment, planningSessionEnvVars(baseURL, token)...), TaskEnvironmentVariable{
+	environment = append(append(environment, planningSessionEnvVars(baseURL, "")...), TaskEnvironmentVariable{
 		Name:  EnvSuperplanePlanningID,
 		Value: session.ID.String(),
 	}, TaskEnvironmentVariable{
@@ -173,12 +157,6 @@ func AttachPlanningSessionEnv(ctx core.ExecutionContext, environment []TaskEnvir
 	}, TaskEnvironmentVariable{
 		Name:  EnvSuperplanePlanningReview,
 		Value: "true",
-	}, TaskEnvironmentVariable{
-		Name:  EnvSuperplaneAnalysisSpecFile,
-		Value: "/tmp/intent.md",
-	}, TaskEnvironmentVariable{
-		Name:  EnvSuperplaneAnalysisScoreFile,
-		Value: "/tmp/intake-analysis.json",
 	})
 	return environment
 }

@@ -1,0 +1,256 @@
+# Publish a single review. Address PR feedback handles all its findings in a separate run.
+apiVersion: v2
+kind: Automation
+name: Review pull request
+icon: git-pull-request
+timeout: 2h
+max_simultaneous_runs: 10
+agent:
+  enable_reviewer: true
+  skip_repository_checkout: false
+  skip_setup_commands: true
+inputs:
+  max_tokens_budget:
+    type: number
+    default: 200000
+    description: The maximum number of model tokens for one review.
+triggers:
+  - uses: pull_request_updated
+  - uses: manual
+    run_context: [task]
+steps:
+  - name: Review and publish findings
+    javascript: |-
+      import fs from "node:fs";
+      import { execFileSync } from "node:child_process";
+      import { createHash } from "node:crypto";
+      import superplane from "@superplane/sdk";
+
+      const { REPO: repo, PR_NUMBER: number, SUPERPLANE_TASK_DIR: dir } = process.env;
+      const pull = "repos/" + repo + "/pulls/" + number;
+      const tag = "<!-- superplane-reviewer:v1 ";
+      const options = { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 };
+      const git = (...args) => execFileSync("git", ["-C", "repo", ...args], options).trim();
+      const head = git("rev-parse", "HEAD");
+      const pr = api(pull);
+      const scope = pr.base.repo.full_name + "#" + number;
+
+      function reviewMarker(sha, verify) {
+        const batch = createHash("sha256").update(scope + ":" + sha).digest("hex");
+        return tag + (verify ? "verification=" + sha : "batch=" + batch + " head=" + sha) + " -->";
+      }
+
+      function submittedHeads() {
+        const submitted = new Set();
+        for (const review of nodes("reviews", "viewerDidAuthor state body commit { oid }")) {
+          const sha = review.commit?.oid;
+          if (!review.viewerDidAuthor || !sha || review.state === "PENDING") continue;
+          const marker = review.body.split(/\r?\n/, 1)[0];
+          if (marker === reviewMarker(sha, false) || marker === reviewMarker(sha, true)) submitted.add(sha);
+        }
+        return submitted;
+      }
+
+      function api(path, body, method = "POST") {
+        const args = body ? ["-X", method, path, "--input", "-"] : [path];
+        return JSON.parse(execFileSync("gh", ["api", ...args], { ...options, input: JSON.stringify(body) }));
+      }
+
+      function current() {
+        const latest = api(pull);
+        return latest.state === "open" && !latest.draft && latest.head.sha === head && latest.base.sha === pr.base.sha;
+      }
+
+      function nodes(field, fields) {
+        const query = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              ${field}(first: 100, after: $endCursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes { ${fields} }
+              }
+            }
+          }
+        }`;
+        const [owner, name] = repo.split("/");
+        const pages = execFileSync("gh", ["api", "graphql", "--paginate", "--slurp",
+          "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query], options);
+        return JSON.parse(pages).flatMap(page => page.data.repository.pullRequest[field].nodes);
+      }
+
+      function summaryComment() {
+        return nodes("comments", "databaseId viewerDidAuthor body")
+          .findLast(c => c.viewerDidAuthor && c.body.startsWith(tag + "summary "));
+      }
+
+      function readThreads() {
+        const threads = new Map();
+        for (const thread of nodes("reviewThreads", "id isResolved comments(first:1) { nodes { viewerDidAuthor body } }")) {
+          const root = thread.comments.nodes[0];
+          const match = root?.body.match(/^<!-- superplane-reviewer:v1 finding=([a-z0-9-]+) priority=P[012] head=([a-f0-9]{40}) -->/);
+          if (root?.viewerDidAuthor && match) threads.set(match[1], { ...thread, head: match[2] });
+        }
+        return threads;
+      }
+
+      // Keep provider data and private verification evidence out of the public summary.
+      function publicIssue(f) {
+        const { root, priority, file, start_line, end_line, title, description, suggestion, status, category } = f;
+        return { root, priority, file, start_line, end_line, title, description, suggestion, status, category, symbols: [] };
+      }
+
+      function text(value) {
+        return value.replaceAll("&", "&amp;").replaceAll("@", "&#64;").replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;").replace(/[\\`*_\[\]~|]/g, "\\$&").replace(/\s+/g, " ").trim();
+      }
+
+      function finding(f, location) {
+        return [tag + `finding=${f.root} priority=${f.priority} head=${head} -->`,
+          `**SuperPlane Reviewer · ${f.priority}**`, "", "**" + text(f.title) + "**",
+          location && text(f.file) + ":" + f.start_line, "", text(f.description),
+          f.suggestion && "\n" + text(f.suggestion)].filter(line => line !== false).join("\n").trim();
+      }
+
+      function submit(issues) {
+        if (!issues.length) return;
+        const verify = !pr.head.repo || pr.head.repo.id !== pr.base.repo.id ||
+          /^SuperPlane-Review-Batch: [a-f0-9]{64}$/m.test(git("log", "-1", "--format=%B", head));
+        const marker = reviewMarker(head, verify);
+        // A timeout after GitHub accepted a review must not submit a second batch.
+        if (submittedHeads().has(head)) return;
+        if (!current()) return;
+        const body = marker + "\n### SuperPlane Reviewer";
+        const comments = issues.map(f => ({ path: f.file, line: f.start_line, side: "RIGHT", body: finding(f, false) }));
+        try {
+          api(pull + "/reviews", { commit_id: head, event: "COMMENT", body, comments });
+        } catch (error) {
+          // GitHub rejects the whole batch when a line is outside the diff.
+          if (!String(error.stderr).includes("HTTP 422")) throw error;
+          if (current()) api(pull + "/reviews", { commit_id: head, event: "COMMENT",
+            body: [body, ...issues.map(f => finding(f, true))].join("\n\n") });
+        }
+      }
+
+      function score(issues, skipped) {
+        return issues.length ? Number(issues[0].priority[1]) + 1 : skipped ? 4 : 5;
+      }
+
+      function check(area, issues, skipped, coverage) {
+        return { key: "code-review-" + area, name: "Code review " + area,
+          score: score(issues, skipped), max_score: 5, level: issues.length ? "critical" : skipped ? "caution" : "positive",
+          reason: `PR #${number} at ${head.slice(0, 7)}. Open findings: ${issues.length}.${coverage}` };
+      }
+
+      function status(state, description) {
+        if (!current()) return;
+        try {
+          api("repos/" + repo + "/statuses/" + head, { state, context: "superplane/code-review", description });
+        } catch (error) {
+          if (!String(error.stderr).includes("Resource not accessible by integration (HTTP 403)")) throw error;
+          console.warn("GitHub denied the commit status update. Check the app's Commit statuses permission.");
+        }
+      }
+
+      async function review() {
+        if (!current()) return;
+        git("remote", "set-url", "--push", "origin", "disabled://read-only");
+        const refs = [pr.base.sha, "pull/" + number + "/head"];
+        git("fetch", "-q", "--no-tags", "--depth=200", "origin", ...refs);
+        let base;
+        try {
+          base = git("merge-base", pr.base.sha, head);
+        } catch {
+          git("fetch", "-q", "--no-tags", "--unshallow", "origin", ...refs);
+          base = git("merge-base", pr.base.sha, head);
+        }
+        const summary = summaryComment();
+        const saved = summary?.body.match(/<!-- superplane-reviewer-state ([A-Za-z0-9+/=]+) -->$/);
+        const prior = saved && JSON.parse(Buffer.from(saved[1], "base64").toString());
+        const threads = summary ? readThreads() : new Map();
+        const state = dir + "/review-state.json";
+        const input = dir + "/review-input.json";
+        fs.rmSync(state, { force: true });
+        const task = await superplane.tasks.getCurrent();
+        fs.writeFileSync(input, JSON.stringify({ intent: [pr.title, pr.body?.slice(0, 3500), task?.title, task?.description]
+          .filter(Boolean).join("\n\n") }), { mode: 0o600 });
+
+        if (prior?.base === base && prior.scope === scope && /^[a-f0-9]{40}$/.test(prior.head)) {
+          for (const issue of prior.issues) {
+            const thread = threads.get(issue.root);
+            if (issue.status === "open" && thread?.isResolved && thread.head === prior.origins[issue.root]) {
+              issue.status = "dismissed";
+            }
+          }
+          // A rewritten branch needs a new comparison, even when its merge base did not change.
+          try {
+            git("merge-base", "--is-ancestor", prior.head, head);
+            fs.writeFileSync(state, JSON.stringify({ version: 1, scope, head: prior.head, base,
+              issues: prior.issues, skipped: prior.skipped }), { mode: 0o600 });
+          } catch (error) {
+            if (error.status !== 1 && error.status !== 128) throw error;
+          }
+        }
+        const previous = fs.existsSync(state) ? prior : null;
+        const result = execFileSync(dir + "/bin/runner", ["review", "--repo", "repo", "--base", base, "--head", head,
+          "--scope", scope, "--input", input, "--state", state, "--max-tokens", "{{ inputs.max_tokens_budget }}"],
+          { ...options, stdio: ["ignore", "pipe", "inherit"] });
+        const findings = JSON.parse(result);
+        const snapshot = JSON.parse(fs.readFileSync(state, "utf8"));
+        if (!Array.isArray(findings) || snapshot.head !== head || snapshot.scope !== scope || snapshot.base !== base) {
+          throw new Error("The reviewer returned an incomplete result.");
+        }
+        const issues = snapshot.issues.map(publicIssue);
+        const origins = previous?.origins || {};
+        const known = new Set(previous?.issues.filter(f => f.status === "open").map(f => f.root));
+        const open = issues.filter(f => f.status === "open").sort((a, b) => a.priority.localeCompare(b.priority));
+        const fresh = open.filter(f => !known.has(f.root));
+        if (fresh.length !== findings.length) throw new Error("The findings do not match the review state.");
+        // The summary can survive a failed review submission. Retry only findings that are still open.
+        if (known.size && previous.head !== head) {
+          const submitted = submittedHeads();
+          for (const issue of open) {
+            if (!submitted.has(origins[issue.root])) origins[issue.root] = head;
+          }
+        }
+        for (const issue of fresh) origins[issue.root] = head;
+
+        // Another run can finish while the model is working.
+        if (!current() || summaryComment()?.body !== summary?.body) return;
+        for (const issue of issues) {
+          const thread = threads.get(issue.root);
+          if (["removed", "resolved"].includes(issue.status) && thread && !thread.isResolved && thread.head === origins[issue.root]) {
+            if (!current()) return;
+            api("graphql", { query: "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", variables: { id: thread.id } });
+          }
+        }
+
+        // Save the complete public batch before submission. A retry can finish it without a second model call.
+        const skipped = snapshot.skipped || 0;
+        const coverage = skipped ? ` The reviewer skipped ${skipped} ${skipped === 1 ? "file" : "files"}.` : "";
+        const confidence = score(open, skipped);
+        const encoded = Buffer.from(JSON.stringify({ scope, base, head, issues, origins, skipped })).toString("base64");
+        const body = [tag + "summary head=" + head + " -->", "### SuperPlane Reviewer · " + confidence + "/5",
+          "", ...open.map(f => `- **${f.priority}** ${text(f.file)}:${f.start_line} — ${text(f.title)}`),
+          "", `Reviewed ${head.slice(0, 7)}. Open findings: ${open.length}.${coverage}`,
+          "<!-- superplane-reviewer-state " + encoded + " -->"].join("\n");
+        if (!current()) return;
+        if (summary?.body !== body) {
+          if (summary) api("repos/" + repo + "/issues/comments/" + summary.databaseId, { body }, "PATCH");
+          else api("repos/" + repo + "/issues/" + number + "/comments", { body });
+        }
+        submit(open.filter(f => origins[f.root] === head));
+        if (!current()) return;
+        const checks = [check("confidence", open, skipped, coverage)];
+        for (const area of ["correctness", "security", "performance"]) {
+          checks.push(check(area, open.filter(f => (f.category || "correctness") === area), skipped, coverage));
+        }
+        await superplane.checks.add({ checks });
+        status("success", `Confidence ${confidence}/5. ${open.length} open findings.${coverage}`);
+      }
+
+      try {
+        await review();
+      } catch {
+        status("error", "Review incomplete. Check the automation log and retry.");
+        throw new Error("SuperPlane Reviewer could not complete the review.");
+      }

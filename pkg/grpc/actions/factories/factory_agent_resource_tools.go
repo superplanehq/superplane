@@ -121,6 +121,9 @@ func saveDefaultMCPWriteTools(
 		if currentConfig.ToolsDefaultApplied {
 			return nil
 		}
+		if resource.OAuthConnectedAt != nil && (current.OAuthConnectedAt == nil || !current.OAuthConnectedAt.Equal(*resource.OAuthConnectedAt)) {
+			return errMCPConnectionChanged
+		}
 		if !mcpToolListStillMatches(listed, currentConfig) {
 			return errMCPConnectionChanged
 		}

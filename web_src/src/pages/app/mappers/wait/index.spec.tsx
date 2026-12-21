@@ -1,6 +1,6 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { ExecutionInfo, SubtitleContext } from "../types";
+import type { ExecutionDetailsContext, ExecutionInfo, SubtitleContext } from "../types";
 import { waitMapper } from "./index";
 
 const now = Math.floor(Date.now() / 1000) * 1000;
@@ -10,8 +10,8 @@ const targetDate = new Date(now + 20_000).toISOString();
 const interval = { mode: "interval", waitFor: "30", unit: "seconds" };
 const legacyDuration = { value: 30, unit: "seconds" };
 
-function subtitle(configuration: unknown = interval, overrides: Partial<ExecutionInfo> = {}) {
-  const context: SubtitleContext = {
+function waitContext(configuration: unknown, overrides: Partial<ExecutionInfo>): SubtitleContext {
+  return {
     node: {
       id: "wait-1",
       name: "Wait",
@@ -33,7 +33,10 @@ function subtitle(configuration: unknown = interval, overrides: Partial<Executio
       ...overrides,
     },
   };
-  return waitMapper.subtitle(context);
+}
+
+function subtitle(configuration: unknown = interval, overrides: Partial<ExecutionInfo> = {}) {
+  return waitMapper.subtitle(waitContext(configuration, overrides));
 }
 
 function renderedSubtitle(configuration: unknown = interval, overrides: Partial<ExecutionInfo> = {}) {
@@ -178,5 +181,89 @@ describe("Wait terminal subtitles", () => {
 
   it.each(terminalExecutions)("shows Done without timestamps for %s", (_name, execution) => {
     expect(renderedSubtitle(interval, { ...execution, createdAt: "", updatedAt: "" }).textContent).toBe("Done");
+  });
+});
+
+describe("Wait execution details", () => {
+  function executionDetails(overrides: Partial<ExecutionInfo>) {
+    const { node, execution } = waitContext(interval, overrides);
+    const context: ExecutionDetailsContext = { nodes: [node], node, execution };
+    return waitMapper.getExecutionDetails(context);
+  }
+
+  it.each([
+    ["absent outputs", undefined],
+    ["an empty default output", { default: [] }],
+    ["a payload without data", { default: [{}] }],
+  ])("shows only metadata timing for %s", (_name, outputs) => {
+    expect(executionDetails({ outputs, metadata: { start_time: createdAt, interval_duration: 30_000 } })).toStrictEqual(
+      {
+        "Started At": new Date(createdAt).toLocaleString(),
+        "Interval Duration": "30s",
+      },
+    );
+  });
+
+  it("shows output timing and stringified result details in display order", () => {
+    const details = executionDetails({
+      metadata: { start_time: createdAt, interval_duration: 30_000 },
+      outputs: {
+        default: [
+          {
+            data: {
+              started_at: updatedAt,
+              finished_at: targetDate,
+              result: 42,
+              reason: true,
+              actor: { display_name: "Ada", email: "ada@example.com" },
+            },
+          },
+        ],
+      },
+    });
+
+    expect(Object.entries(details)).toEqual([
+      ["Started At", new Date(updatedAt).toLocaleString()],
+      ["Finished At", new Date(targetDate).toLocaleString()],
+      ["Result", "42"],
+      ["Reason", "true"],
+      ["Actor", "Ada"],
+      ["Interval Duration", "30s"],
+    ]);
+  });
+
+  it.each([0, false, "", null, undefined])("omits falsy result and reason values (%p)", (value) => {
+    expect(executionDetails({ outputs: { default: [{ data: { result: value, reason: value } }] } })).toStrictEqual({});
+  });
+
+  it.each([
+    [{ email: "ada@example.com" }, { Actor: "ada@example.com" }],
+    [{ display_name: "", email: "ada@example.com" }, { Actor: "ada@example.com" }],
+    [{}, {}],
+    [{ display_name: "", email: "" }, {}],
+  ])("shows the available actor detail for %p", (actor, expected) => {
+    expect(executionDetails({ outputs: { default: [{ data: { actor } }] } })).toStrictEqual(expected);
+  });
+
+  it.each([undefined, ""])("falls back to metadata when the output start time is %p", (started_at) => {
+    expect(
+      executionDetails({
+        metadata: { start_time: createdAt },
+        outputs: { default: [{ data: { started_at } }] },
+      }),
+    ).toStrictEqual({ "Started At": new Date(createdAt).toLocaleString() });
+  });
+
+  it("shows invalid output timestamps as supplied", () => {
+    expect(
+      executionDetails({
+        metadata: { start_time: createdAt },
+        outputs: { default: [{ data: { started_at: "invalid start", finished_at: "invalid finish" } }] },
+      }),
+    ).toStrictEqual({ "Started At": "invalid start", "Finished At": "invalid finish" });
+  });
+
+  it.each([0, -1])("omits nonpositive interval duration (%p)", (interval_duration) => {
+    expect(executionDetails({ metadata: { interval_duration } })).toStrictEqual({});
   });
 });

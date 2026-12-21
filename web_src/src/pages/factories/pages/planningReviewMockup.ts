@@ -3,7 +3,7 @@ export interface PlanningReviewConcurrency {
   key: string;
 }
 
-export type PlanningReviewStepKind = "bash" | "prompt";
+export type PlanningReviewStepKind = "bash" | "prompt" | "javascript";
 
 export interface PlanningReviewStep {
   name: string;

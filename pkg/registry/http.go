@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/core"
 	"gorm.io/gorm"
 )
 
@@ -153,6 +154,24 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 	if len(via) >= 10 {
 		return fmt.Errorf("stopped after 10 redirects")
 	}
+	first := via[0]
+	if core.RequiresSameOriginRedirects(first.Context()) && !sameHTTPOrigin(first.URL, req.URL) {
+		return http.ErrUseLastResponse
+	}
+	if core.UsesCredentialRedirectPolicy(first.Context()) {
+		if first.Method != http.MethodGet && first.Method != http.MethodHead {
+			return http.ErrUseLastResponse
+		}
+		previous := via[len(via)-1]
+		if req.URL.Scheme != previous.URL.Scheme || !strings.EqualFold(req.URL.Host, previous.URL.Host) {
+			req.Header.Del("Referer")
+		}
+		// net/http may copy headers from the first request on each hop.
+		if req.URL.Scheme != first.URL.Scheme || !strings.EqualFold(req.URL.Host, first.URL.Host) {
+			req.Header.Del("Authorization")
+			req.Header.Del("Private-Token")
+		}
+	}
 
 	policy, err := c.activePolicy(tx)
 	if err != nil {
@@ -164,6 +183,48 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 	}
 
 	return nil
+}
+
+func sameHTTPOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme &&
+		sameOriginHostname(a.Hostname(), b.Hostname()) &&
+		effectiveHTTPPort(a) == effectiveHTTPPort(b)
+}
+
+func sameOriginHostname(a, b string) bool {
+	// An IPv6 zone can name a case-sensitive network interface.
+	hostA, zoneA, hasZoneA := strings.Cut(a, "%")
+	hostB, zoneB, hasZoneB := strings.Cut(b, "%")
+	if zoneA != zoneB || hasZoneA != hasZoneB || len(hostA) != len(hostB) {
+		return false
+	}
+	for i := range len(hostA) {
+		if lowerASCII(hostA[i]) != lowerASCII(hostB[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func effectiveHTTPPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return strings.TrimLeft(port, "0")
+	}
+	switch u.Scheme {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
 }
 
 func (c *HTTPContext) dialer(tx *gorm.DB) *net.Dialer {
@@ -345,7 +406,7 @@ func (c *HTTPContext) validateURLWithPolicy(policy compiledHTTPPolicy, URL *url.
 	//
 	hostLower := strings.ToLower(host)
 	for _, blocked := range policy.blockedHosts {
-		if hostLower == blocked || strings.HasSuffix(hostLower, "."+blocked) {
+		if matchesBlockedHost(hostLower, blocked) {
 			return fmt.Errorf("access to %s is not allowed", host)
 		}
 	}
@@ -361,6 +422,10 @@ func (c *HTTPContext) validateURLWithPolicy(policy compiledHTTPPolicy, URL *url.
 	}
 
 	return nil
+}
+
+func matchesBlockedHost(host, blocked string) bool {
+	return host == blocked || strings.HasSuffix(host, "."+blocked)
 }
 
 func (c *HTTPContext) validateIP(ip net.IP) error {

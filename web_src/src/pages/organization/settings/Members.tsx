@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
+import { useEffect, useMemo, useState } from "react";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { usePermissions } from "@/contexts/usePermissions";
@@ -25,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
 import { defaultOrganizationRoleSortIndex } from "@/lib/organizationRoles";
 import { type OrganizationMember } from "./MemberRowControls";
-import type { OrganizationsInvitationSeatSummary } from "@/api-client";
+import type { OrganizationsInvitationSeatSummary, UsersUserStatus } from "@/api-client";
 
 interface MembersProps {
   organizationId: string;
@@ -43,6 +44,25 @@ export function Members({ organizationId }: MembersProps) {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const invitationManager = useOrganizationInvitationManager(organizationId);
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    if (
+      params.get("team_action") !== "members" ||
+      params.has("subscribed") ||
+      !invitationManager.canInvite ||
+      invitationManager.sendingBlocked
+    )
+      return;
+    setInviteOpen(true);
+    try {
+      sessionStorage.removeItem("superplane.team-invitation." + organizationId);
+    } catch {
+      /* Storage is optional. */
+    }
+    const next = new URLSearchParams(params);
+    next.delete("team_action");
+    setParams(next, { replace: true });
+  }, [params, setParams, invitationManager.canInvite, invitationManager.sendingBlocked, organizationId]);
 
   const {
     users,
@@ -107,16 +127,14 @@ export function Members({ organizationId }: MembersProps) {
         .toUpperCase()
         .slice(0, 2);
 
-      // Get primary role name and display name from role assignments
-      const primaryRoleName = user.status?.roles?.[0]?.roleName || "Member";
-      const primaryRoleDisplayName = user.status?.roles?.[0]?.roleDisplayName || primaryRoleName;
+      const { roleName, role } = memberRoleDisplay(user.status);
 
       return {
         id: user.metadata?.id || "",
         name: name,
         email: user.metadata?.email || "",
-        role: primaryRoleDisplayName,
-        roleName: primaryRoleName,
+        role,
+        roleName,
         initials: initials,
         avatar: user.status?.accountProviders?.[0]?.avatarUrl,
         type: "member",
@@ -247,7 +265,7 @@ export function Members({ organizationId }: MembersProps) {
           <Button
             type="button"
             onClick={() => setInviteOpen(true)}
-            disabled={invitationManager.sendingBlocked}
+            disabled={invitationManager.sendingBlocked && !invitationManager.canUpgradeToTeam}
             className="h-11 w-full sm:h-9 sm:w-auto"
           >
             <Plus className="size-4" aria-hidden="true" />
@@ -255,6 +273,10 @@ export function Members({ organizationId }: MembersProps) {
           </Button>
         )}
       </div>
+      <p className="text-sm text-muted-foreground">
+        The <strong>Owner</strong> badge shows who owns this organization. <strong>Admin</strong> is a role that grants
+        permissions. A member can be both.
+      </p>
       <section className={`${settingsTableCardClassName} @container/members`} aria-label="Members and invitations">
         {loadingMembers ? (
           <p className="p-6 text-sm text-muted-foreground" role="status">
@@ -296,6 +318,12 @@ export function Members({ organizationId }: MembersProps) {
       <InvitationLinkDialog manager={invitationManager} open={linkOpen} onOpenChange={setLinkOpen} />
     </div>
   );
+}
+
+function memberRoleDisplay(status: UsersUserStatus | undefined) {
+  const primaryRole = status?.roles?.[0];
+  const roleName = primaryRole?.roleName || "Member";
+  return { roleName, role: primaryRole?.roleDisplayName || roleName };
 }
 
 function seatSummary(

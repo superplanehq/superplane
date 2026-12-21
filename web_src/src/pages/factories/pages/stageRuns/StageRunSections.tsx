@@ -26,30 +26,32 @@ export function StageRunSections({
 }) {
   const board = useStageRuns();
   const editing = Boolean(useContext(AutomationRowContext).move);
-  if (!board || editing) return children;
-  const summary = board.summaries.find((stage) => stage.stageKey === stageKey);
+  if (editing || (!board && !showAutomations)) return children;
+  const summary = board?.summaries.find((stage) => stage.stageKey === stageKey);
   return (
     <div className="text-xs">
       <div className="stage-section-heading flex items-center justify-between gap-2 border-t px-3">
         {showAutomations && <StageAutomationsToggle title={title} count={count} disclosure={disclosure} />}
-        <Button
-          variant="ghost"
-          size="xs"
-          className="ml-auto h-7 gap-1 px-0 text-xs font-normal text-muted-foreground"
-          aria-label={`${title} run history`}
-          onClick={() => board.openHistory(stageKey)}
-        >
-          <History className="size-[13px]" aria-hidden />
-          Run history
-        </Button>
+        {board && (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="ml-auto h-7 gap-1 px-0 text-xs font-normal text-muted-foreground"
+            aria-label={`${title} run history`}
+            onClick={() => board.openHistory(stageKey)}
+          >
+            <History className="size-[13px]" aria-hidden />
+            Run history
+          </Button>
+        )}
       </div>
       {children}
-      {board.loading && (
+      {board?.loading && (
         <p role="status" className="px-3 py-2 text-muted-foreground">
           Loading runs…
         </p>
       )}
-      {board.error && (
+      {board?.error && (
         <div role="alert" className="flex items-center justify-between gap-2 px-3 py-2 text-muted-foreground">
           Could not refresh runs.
           <Button variant="link" size="xs" onClick={board.retry}>
@@ -156,7 +158,6 @@ function StageActiveRunRow({ run }: { run: FactoriesFactoryStageRun }) {
 }
 
 export function StageTasksHeading({ count }: { count: number }) {
-  if (!useStageRuns()) return null;
   return (
     <div className="stage-section-heading flex items-center gap-[7px] border-t px-3 text-xs text-muted-foreground">
       <Columns3 className="size-[13px]" aria-hidden />

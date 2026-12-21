@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router";
@@ -7,16 +7,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import type * as FactoryData from "@/hooks/useFactoryData";
-import { factoryQueryKeys } from "@/hooks/useFactoryData";
+import { factoryQueryKeys, useDispatchWorkOrder } from "@/hooks/useFactoryData";
 import { canvasKeys } from "@/hooks/useCanvasData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
+import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import { factoryLineRunnerModelsQueryKey } from "@/hooks/useFactoryLineRunnerModels";
+import type { FactoriesFactory, OrganizationsDescribeOrganizationBillingResponse } from "@/api-client";
+import { CursorSubscriptionAccessContext } from "../../subscriptions/subscriptionActionContext";
 
 import type { PlanningSessionPayload } from "../planningSessionView";
 
 const factoryPlanning = { current: { enabled: true, clarity: true, confidence: true } };
+const factoryOnboarding: { current?: FactoriesFactory["onboarding"] } = {};
+const factoryLines: { current?: FactoriesFactory["lines"] } = {};
 const billingProductEnabled = { current: true };
 const refinementModels = {
   current: [] as Array<{ value: string; label: string }>,
@@ -51,7 +56,12 @@ vi.mock("@/hooks/useFactoryData", () => {
   return {
     ...actual,
     useFactory: () => ({
-      data: { id: "factory-1", planning: factoryPlanning.current },
+      data: {
+        id: "factory-1",
+        planning: factoryPlanning.current,
+        onboarding: factoryOnboarding.current,
+        lines: factoryLines.current,
+      },
       isPending: false,
     }),
     useCloseWorkOrder: () => ({ mutateAsync: closeMutateAsync, isPending: false }),
@@ -72,7 +82,7 @@ const findPlanningSessionMock = vi.fn<(...args: unknown[]) => Promise<PlanningSe
 
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
-    has: () => true,
+    has: (feature: string) => feature === FEATURE_FACTORY_PULL_REQUEST_MERGE,
     enabledExperimentalFeatures: [],
     isLoading: false,
   }),
@@ -102,6 +112,9 @@ import {
   OPEN_WORK_ORDER,
   PRIMARY_FACTORY_ID,
   PRIMARY_FACTORY_KEY,
+  REFUND_FACTORY_LINES,
+  REFUND_LINE_HOTFIX_ID,
+  REFUND_LINE_PLAN_ID,
   RUNNING_WORK_ORDER,
 } from "../../__fixtures__/factoryPageResponses";
 import {
@@ -186,7 +199,9 @@ function renderPopup(
       <MemoryRouter>
         <ThemeProvider>
           <TooltipProvider>
-            <WorkOrderSplitRunPopup {...next} />
+            <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+              <WorkOrderSplitRunPopup {...next} />
+            </CursorSubscriptionAccessContext.Provider>
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>
@@ -290,6 +305,8 @@ describe("WorkOrderSplitRunPopup", () => {
     window.localStorage.clear();
     billingProductEnabled.current = true;
     factoryPlanning.current = { enabled: true, clarity: true, confidence: true };
+    factoryOnboarding.current = undefined;
+    factoryLines.current = undefined;
     refinementModels.current = [];
     useLiveLogStreamMock.mockReset();
     useLiveLogStreamMock.mockReturnValue(idleLiveLogStream(vi.fn()));
@@ -439,6 +456,167 @@ describe("WorkOrderSplitRunPopup", () => {
     await user.click(await screen.findByTestId("split-run-draft-model"));
     await user.hover(screen.getByTestId("split-run-draft-model-list"));
     expect(await screen.findByRole("menuitem", { name: assigned ? "owner-model" : "caller-model" })).toBeVisible();
+  });
+
+  it.each([false, true])(
+    "shares the assigned Grok Build catalog with billing when planning is %s",
+    async (planning) => {
+      factoryPlanning.current.enabled = planning;
+      factoryOnboarding.current = { codexSubscription: true, subscriptionProvider: "cursor" };
+      const order = { ...DRAFT_WORK_ORDER, assignees: [{ id: "owner", name: "Task Owner" }] };
+      const catalogOrders: Array<string | null> = [];
+      const originalFetch = globalThis.fetch.bind(globalThis);
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(request.url);
+        if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${order.id}`) {
+          return Response.json({ order });
+        }
+        if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${order.id}/artifacts`) {
+          return Response.json({
+            artifacts: [{ id: "spec", type: "TYPE_MARKDOWN", data: { name: SPEC_ARTIFACT_NAME, body: "# Plan" } }],
+          });
+        }
+        if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/line-runner-models`) {
+          const catalogOrder = url.searchParams.get("orderId");
+          catalogOrders.push(catalogOrder);
+          return Response.json(
+            catalogOrder === order.id
+              ? {
+                  catalogStatus: "ready",
+                  models: [{ id: "composer", name: "Composer" }],
+                  effectiveDefaultModelId: "composer",
+                  usesHostedFunding: false,
+                }
+              : { usesHostedFunding: true },
+          );
+        }
+        return originalFetch(input, init);
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      client.setQueryData(organizationBillingQueryKey(FACTORIES_ORGANIZATION_ID), {
+        hostedExecutionAllowed: true,
+        hostedCreditAvailable: false,
+      });
+      renderPopup(
+        {
+          organizationId: FACTORIES_ORGANIZATION_ID,
+          factoryId: PRIMARY_FACTORY_ID,
+          orderId: order.id,
+          fixture: withPublishedSpec(splitRunFixtureForWorkOrder(order)),
+          canDispatch: true,
+          onDispatch: vi.fn(),
+        },
+        client,
+      );
+
+      const model = await screen.findByTestId("split-run-draft-model");
+      expect(model).toHaveTextContent("Composer");
+      expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+      expect(catalogOrders).toEqual([order.id]);
+    },
+  );
+
+  function renderGrokHandoff(
+    column: "implement" | "verify",
+    billing: OrganizationsDescribeOrganizationBillingResponse = {
+      hostedExecutionAllowed: true,
+      hostedCreditAvailable: false,
+    },
+  ) {
+    factoryPlanning.current.enabled = false;
+    factoryOnboarding.current = { codexSubscription: true, subscriptionProvider: "cursor" };
+    factoryLines.current = REFUND_FACTORY_LINES;
+    const orderId = DRAFT_WORK_ORDER.id!;
+    const order = {
+      ...DRAFT_WORK_ORDER,
+      assignees: [{ id: "owner", name: "Task Owner" }],
+      pendingHandoff: { column, lineId: REFUND_LINE_PLAN_ID },
+    };
+    const requests: unknown[] = [];
+    const originalFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${orderId}`) {
+        return Response.json({ order });
+      }
+      if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/line-runner-models`) {
+        if (column === "verify") return Response.json({ catalogStatus: "unavailable", models: [] });
+        const lineName = url.searchParams.get("lineName");
+        const variants =
+          lineName === "plan-and-implement"
+            ? [{ id: "effort-high", name: "High effort" }]
+            : [{ id: "effort-low", name: "Low effort" }];
+        return Response.json({
+          catalogStatus: "ready",
+          effectiveDefaultModelId: "composer",
+          models: [{ id: "composer", name: "Composer", cursorVariants: variants }],
+          usesHostedFunding: false,
+        });
+      }
+      if (
+        request.method === "POST" &&
+        url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/work-orders/${orderId}:resume-handoff`
+      ) {
+        requests.push(await request.json());
+        return Response.json({ order: { ...order, pendingHandoff: undefined, state: "STATE_OPEN" } });
+      }
+      return originalFetch(input, init);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(organizationBillingQueryKey(FACTORIES_ORGANIZATION_ID), billing);
+    client.setQueryData(
+      factoryQueryKeys.workOrderDetail(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, orderId),
+      order,
+    );
+    const { result: dispatch } = renderHook(() => useDispatchWorkOrder(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    renderPopup(
+      {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId,
+        lineId: REFUND_LINE_HOTFIX_ID,
+        fixture: splitRunFixtureForWorkOrder(order, { lineName: "hotfix" }),
+        canDispatch: true,
+        onDispatch: async (model, thinkingLevel, cursorVariant) => {
+          await dispatch.current.mutateAsync({ orderId, lineName: "hotfix", model, thinkingLevel, cursorVariant });
+        },
+      },
+      client,
+    );
+
+    return { dispatch, requests };
+  }
+
+  it("resumes a Verify handoff without a model when billing is paused and the board catalog is unavailable", async () => {
+    const { dispatch, requests } = renderGrokHandoff("verify", {
+      hostedExecutionAllowed: false,
+      hostedCreditAvailable: false,
+      polarSubscriptionStatus: "paused",
+    });
+    const start = await screen.findByRole("button", { name: "Start" });
+    expect(start).toBeEnabled();
+    await userEvent.setup().click(start);
+    await waitFor(() => expect(dispatch.current.isSuccess).toBe(true));
+    expect(requests).toEqual([{}]);
+    expect(screen.queryByTestId("split-run-draft-model")).not.toBeInTheDocument();
+  });
+
+  it("starts an implementation handoff with a Grok Build variant from its saved line", async () => {
+    const { dispatch, requests } = renderGrokHandoff("implement");
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("split-run-draft-model"));
+    await user.hover(screen.getByTestId("split-run-draft-variant"));
+    expect(await screen.findByRole("menuitem", { name: "High effort" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Low effort" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "High effort" }));
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: "Start" }));
+    await waitFor(() => expect(dispatch.current.isSuccess).toBe(true));
+    expect(requests).toEqual([{ model: "composer", cursorVariant: "effort-high" }]);
   });
 
   it("saves a new planning model from the failure alert and shows a save error inline", async () => {

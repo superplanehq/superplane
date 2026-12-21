@@ -166,6 +166,13 @@ describe("consumeLiveLogNdjsonLine", () => {
 
 describe("LiveLogStream polling", () => {
   it("preserves the opaque cursor and stops at the archived state", async () => {
+    let archivedBody: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const archivedResponse = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        archivedBody = controller;
+        controller.enqueue(new TextEncoder().encode('{"type":"line","text":"second"}\n'));
+      },
+    });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -187,7 +194,7 @@ describe("LiveLogStream polling", () => {
         }),
       )
       .mockResolvedValueOnce(
-        new Response('{"type":"line","text":"second"}\n', {
+        new Response(archivedResponse, {
           status: 200,
           headers: {
             "X-SuperPlane-Log-Cursor": "cursor-2",
@@ -197,15 +204,33 @@ describe("LiveLogStream polling", () => {
       );
     vi.stubGlobal("fetch", fetchMock);
 
+    const stream = new LiveLogStream("organization-1", "canvas-1", "execution-1", 0);
     try {
-      const onLogLine = vi.fn();
-      const final = new LiveLogStream("organization-1", "canvas-1", "execution-1", 0).pump(handlers({ onLogLine }));
+      let markArchivedBodyRead: () => void = () => undefined;
+      const archivedBodyRead = new Promise<void>((resolve) => {
+        markArchivedBodyRead = resolve;
+      });
+      const onOpen = vi.fn();
+      const onLogLine = vi.fn((text: string) => {
+        if (text === "second") markArchivedBodyRead();
+      });
+      const onComplete = vi.fn();
+      const final = stream.pump(handlers({ onLogLine, onOpen }));
+      void final.then(onComplete);
+
+      await archivedBodyRead;
+      expect(onOpen).toHaveBeenCalledOnce();
+      expect(onComplete).not.toHaveBeenCalled();
+      archivedBody?.enqueue(new TextEncoder().encode('{"type":"line","text":"last"}\n'));
+      archivedBody?.close();
 
       expect(await final).toBe(true);
       expect(fetchMock.mock.calls[2]?.[0]).toBe("/runner-logs?after=cursor-1");
       expect(onLogLine).toHaveBeenNthCalledWith(1, "first");
       expect(onLogLine).toHaveBeenNthCalledWith(2, "second");
+      expect(onLogLine).toHaveBeenNthCalledWith(3, "last");
     } finally {
+      stream.stop();
       vi.unstubAllGlobals();
     }
   });

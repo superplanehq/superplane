@@ -10,6 +10,7 @@ const automation = {
   settings: { fleetId: "e1-large-amd64", steps: [{ name: "Lint", type: "TYPE_BASH" as const, command: "make lint" }] },
 };
 
+vi.mock("@/hooks/useIntegrations", () => ({ useConnectedIntegrations: () => ({ data: [] }) }));
 vi.mock("@/hooks/useCustomAutomationEditorAgent", () => ({ useCustomAutomationEditorAgent: () => ({ ready: false }) }));
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   useFactoryCustomAutomation: () => ({ data: automation }),

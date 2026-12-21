@@ -34,7 +34,8 @@ func (s *Server) handleConfigurationSyncWebhook(w http.ResponseWriter, r *http.R
 		Repository struct {
 			ID int64 `json:"id"`
 		} `json:"repository"`
-		Ref string `json:"ref"`
+		Ref     string `json:"ref"`
+		Deleted bool   `json:"deleted"`
 	}
 	if err := json.Unmarshal(body, &push); err != nil {
 		http.Error(w, "invalid webhook payload", http.StatusBadRequest)
@@ -45,12 +46,12 @@ func (s *Server) handleConfigurationSyncWebhook(w http.ResponseWriter, r *http.R
 		http.Error(w, "invalid webhook configuration", http.StatusInternalServerError)
 		return
 	}
-	if push.Repository.ID != config.RepositoryID || (push.Installation != nil && push.Installation.ID != config.InstallationID) || !strings.HasPrefix(push.Ref, "refs/heads/") {
+	if push.Deleted || config.Provider == models.ProviderBitbucket || push.Repository.ID != config.RepositoryID || (push.Installation != nil && push.Installation.ID != config.InstallationID) || !strings.HasPrefix(push.Ref, "refs/heads/") {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	branch := strings.TrimPrefix(push.Ref, "refs/heads/")
-	if err := models.EnqueueFactoryConfigurationWebhookPush(database.DB(r.Context()), webhook, branch, time.Now()); err != nil {
+	if err := models.EnqueueFactoryConfigurationWebhookDelivery(database.DB(r.Context()), webhook, branch, r.Header.Get("X-GitHub-Delivery"), time.Now()); err != nil {
 		log.WithError(err).Error("failed to queue GitHub configuration sync")
 		http.Error(w, "failed to queue configuration sync", http.StatusInternalServerError)
 		return
