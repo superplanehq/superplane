@@ -92,8 +92,8 @@ func sentryRequestAuthorization(binding *intakeBinding) map[string]any {
 var intakeAnalysisComponents = intakeAgentComponents()
 
 func intakeAgentComponents() []string {
-	components := make([]string, 0, len(intakeAgentSpecs)+1)
-	components = append(components, models.SuperPlaneRunnerComponent)
+	components := make([]string, 0, len(intakeAgentSpecs)+2)
+	components = append(components, models.SuperPlaneRunnerComponent, models.CursorRunnerComponent)
 	for _, spec := range intakeAgentSpecs {
 		components = append(components, spec.component)
 	}
