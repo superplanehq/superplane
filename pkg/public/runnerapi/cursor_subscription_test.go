@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -77,14 +78,15 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	t.Cleanup(func() { runnerlogs.SetCurrent(previousStore) })
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
-	connect := func() *websocket.Conn {
+	runnerCapabilities := []string{api.CursorSubscriptionCapability, api.RunnerTaskReceiptCapability, api.RunnerTokenRotationCapability}
+	connect := func(t *testing.T, capabilities []string) *websocket.Conn {
 		t.Helper()
 		socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/runner/v1/connect", http.Header{"Authorization": {"Bearer " + registrationResponse.AccessToken}})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = socket.Close() })
 		require.NoError(t, socket.SetReadDeadline(time.Now().Add(5*time.Second)))
 		require.NoError(t, socket.WriteJSON(helloMessage{Type: messageTypeHello, RunnerID: initialRunner.ID.String(), FleetID: fleet.Slug, Version: initialRunner.RunnerVersion,
-			Capabilities: []string{api.CursorSubscriptionCapability, api.RunnerTaskReceiptCapability, api.RunnerTokenRotationCapability}}))
+			Capabilities: capabilities}))
 		return socket
 	}
 	const agentNode = "agent"
@@ -213,31 +215,29 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.ErrorIs(t, plainContext.Create(uuid.NewString(), fleet.Slug, []byte(`{"cursor_subscription":true,"execution_mode":"host"}`)), models.ErrCursorRunIneligible)
 	require.ErrorIs(t, plainContext.Create(uuid.NewString(), fleet.Slug, []byte(`{"environment":[{"name":"SUPERPLANE_CURSOR_CREDENTIAL_SOCKET","value":"/tmp/key"}]}`)), models.ErrCursorRunIneligible)
 
-	_, unsupported := newExecution([]uuid.UUID{r.User}, true, 0)
-	stored, err = models.FindNodeExecutionInTransaction(db, canvas.ID, unsupported.ID)
-	require.NoError(t, err)
-	require.Contains(t, stored.ResultMessage, "The selected runner fleet does not support Grok Build")
-	_, err = models.FindLatestNodeExecutionKVValueInTransaction(db, unsupported.ID, "task_id")
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
-
-	spec := fleet.Spec.Data()
-	spec.Capabilities = append(spec.Capabilities, api.CursorSubscriptionCapability)
-	require.NoError(t, db.Model(fleet).Update("spec", datatypes.NewJSONType(spec)).Error)
-
 	_, admitted := newTask(r.User)
 	_, firstToken := start(admitted)
 	_, secondTask := newTask(second.ID)
 	_, secondToken := start(secondTask)
 	order, stale := newTask(r.User)
 	require.NoError(t, stale.Reserve(db, initialRunner.ID))
-	socket := connect()
+	for i, missing := range runnerCapabilities {
+		t.Run("runner requires "+missing, func(t *testing.T) {
+			socket := connect(t, slices.Delete(slices.Clone(runnerCapabilities), i, i+1))
+			var denied protocolErrorMessage
+			require.NoError(t, socket.ReadJSON(&denied))
+			require.Equal(t, "runner_upgrade_required", denied.Code)
+			require.NoError(t, socket.Close())
+		})
+	}
+	socket := connect(t, runnerCapabilities)
 	var offered taskMessage
 	require.NoError(t, socket.ReadJSON(&offered))
 	require.True(t, offered.ConfirmReceipt)
 	require.NotContains(t, string(offered.Task), firstKey)
 	require.NoError(t, socket.Close())
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{second.ID}))
-	socket = connect()
+	socket = connect(t, runnerCapabilities)
 	require.Eventually(t, func() bool {
 		stored, err := models.FindRunnerTask(db, stale.ID)
 		return err == nil && stored.State == models.RunnerTaskStateFailed && len(stored.PayloadCiphertext) == 0
@@ -296,7 +296,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NoError(t, db.Create(&pr).Error)
 	_, err = pr.CreateActivity(db, models.FactoryPullRequestActivityParams{RunID: mergeExecution.RunID, Title: "Merge confidence", Access: models.FactoryPullRequestAccessConcurrent})
 	require.NoError(t, err)
-	socket = connect()
+	socket = connect(t, runnerCapabilities)
 	require.NoError(t, socket.ReadJSON(&offered))
 	require.True(t, offered.ConfirmReceipt)
 	deny(finished.ID, registrationResponse.AccessToken, http.StatusForbidden)
