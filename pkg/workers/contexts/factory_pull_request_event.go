@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/factories/mergeconfidence"
@@ -85,8 +86,11 @@ func CreateFactoryPullRequestEvent(tx *gorm.DB, node *models.CanvasNode, payload
 	return event, created, nil
 }
 
-func admitPullRequestOpened(tx *gorm.DB, node *models.CanvasNode, payloadType string, raw any, includeDrafts, onlyOrgMembers bool, accessCheck PullRequestAccessCheck) (any, string, bool, error) {
+func admitPullRequestOpened(tx *gorm.DB, node *models.CanvasNode, payloadType string, raw any, template map[string]any, accessCheck PullRequestAccessCheck) (any, string, bool, error) {
 	payload, _ := raw.(map[string]any)
+	includeDrafts, _ := template["includeDrafts"].(bool)
+	// Retain the saved key for existing automations; the filter now checks repository access.
+	onlyOrgMembers, _ := template["onlyOrgMembers"].(bool)
 	provider := strings.TrimSuffix(payloadType, ".pullRequest")
 	action, _ := payload["action"].(string)
 	approval := provider == models.ProviderGitHub && onlyOrgMembers && (action == "labeled" || action == "reopened")
@@ -108,6 +112,9 @@ func admitPullRequestOpened(tx *gorm.DB, node *models.CanvasNode, payloadType st
 		description, _ = native["description"].(string)
 	}
 	if canonical == "" || (draft && !includeDrafts) {
+		return nil, "", true, nil
+	}
+	if repositories, restricted := template["repositories"]; restricted && !matchesPROpenedRepository(repositories, canonical) {
 		return nil, "", true, nil
 	}
 	encoded, err := json.Marshal(pr["number"])
@@ -151,6 +158,20 @@ func admitPullRequestOpened(tx *gorm.DB, node *models.CanvasNode, payloadType st
 		"url": url, "title": title, "description": description,
 	}
 	return context, fmt.Sprintf("%s%s|%s|%d", models.FactoryPROpenedEventKeyPrefix, provider, canonical, number), false, nil
+}
+
+func matchesPROpenedRepository(repositories any, canonical string) bool {
+	switch values := repositories.(type) {
+	case []string:
+		return slices.ContainsFunc(values, func(name string) bool { return models.CanonicalContextRepo(name) == canonical })
+	case []any:
+		return slices.ContainsFunc(values, func(value any) bool {
+			name, ok := value.(string)
+			return ok && models.CanonicalContextRepo(name) == canonical
+		})
+	default:
+		return false
+	}
 }
 
 func workspacePullRequestAllowed(tx *gorm.DB, canvas *models.Canvas, node *models.CanvasNode, provider, repository string) (bool, error) {
