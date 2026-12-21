@@ -83,7 +83,7 @@ func TestRunnerLogCredentialScopes(t *testing.T) {
 		require.NoError(t, err)
 		token, err := crypto.Base64String(32)
 		require.NoError(t, err)
-		require.NoError(t, user.UpdateTokenHash(crypto.HashToken(token)))
+		require.NoError(t, user.UpdateTokenHash(db, crypto.HashToken(token)))
 		require.NoError(t, r.AuthService.AssignRole(user.ID.String(), models.RoleOrgOperator,
 			r.Organization.ID.String(), models.DomainTypeOrganization))
 		return user, token
