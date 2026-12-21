@@ -35,9 +35,12 @@ func (i *FactoryWorkOrderQueueItem) Delete(tx *gorm.DB) error {
 
 // Keep an attempt without a run when a queued Cursor step is canceled. A retry
 // can reuse this dispatch, so its final status cannot represent the old attempt.
-func (l *FactoryWorkOrderLineDispatch) cancelQueuedSteps(tx *gorm.DB, start, end int) error {
+func (l *FactoryWorkOrderLineDispatch) cancelQueuedSteps(tx *gorm.DB, start, end int, notified map[uuid.UUID]bool) error {
 	items, err := deleteQueuedItems(tx.Where("line_dispatch_id = ? AND step_index >= ? AND step_index < ?", l.ID, start, end))
 	if err != nil {
+		return err
+	}
+	if err := cancelTaskChatCardsNotified(tx, items, notified); err != nil {
 		return err
 	}
 	return recordCancelledQueueAttempts(tx, l.cancelledQueueAttempts(items))
@@ -91,6 +94,9 @@ func (c *Canvas) CancelQueuedFactoryDispatches(tx *gorm.DB) error {
 		}
 		items, err := deleteQueuedItems(tx.Where("line_dispatch_id = ?", id))
 		if err != nil {
+			return err
+		}
+		if err := CancelTaskChatCardsForQueueItems(tx, items); err != nil {
 			return err
 		}
 		attempts = append(attempts, dispatch.cancelledQueueAttempts(items)...)
@@ -327,6 +333,9 @@ func (o *FactoryWorkOrder) dropQueuedLineWork(tx *gorm.DB) error {
 		return err
 	}
 
+	if err := CancelTaskChatCardsForQueueItems(tx, items); err != nil {
+		return err
+	}
 	itemsByDispatch := make(map[uuid.UUID][]FactoryWorkOrderQueueItem)
 	for _, item := range items {
 		itemsByDispatch[item.LineDispatchID] = append(itemsByDispatch[item.LineDispatchID], item)
@@ -439,6 +448,9 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 		// slipped through must not start a run. Abandon its traversal and
 		// try the next item in the queue.
 		if !order.IsOpen() {
+			if err := CancelTaskChatCardsForQueueItems(tx, []FactoryWorkOrderQueueItem{*item}); err != nil {
+				return nil, err
+			}
 			if err := dispatch.Finish(tx, CanvasRunResultCancelled); err != nil {
 				return nil, err
 			}
@@ -448,6 +460,16 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 		result, err := dispatch.StartStep(tx, order, item.StepIndex)
 		if err != nil {
 			return nil, err
+		}
+		if result != nil && result.Run == nil {
+			if err := CancelTaskChatCardsForQueueItems(tx, []FactoryWorkOrderQueueItem{*item}); err != nil {
+				return nil, err
+			}
+		}
+		if result != nil && result.Run != nil {
+			if err := BindAdmittedTaskChatRequest(tx, order.ID, result.Run.WorkflowID, result.Run.ID, item.ID); err != nil {
+				return nil, err
+			}
 		}
 		admitted = append(admitted, result)
 	}

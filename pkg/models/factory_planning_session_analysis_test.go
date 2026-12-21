@@ -288,7 +288,7 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 	assert.NotContains(t, text, "Publish the specification and the scores only when this turn updates the plan")
 	assert.Contains(t, text, "End an answer, and the first plan, with how to update the plan or the scores")
 	assert.NotContains(t, text, "every turn")
-	assert.Contains(t, text, "include spec on propose_plan")
+	assert.Contains(t, text, "include the plan body on add_artifact")
 	assert.NotContains(t, text, "propose_spec")
 	assert.NotContains(t, text, "If Clarity is still 1 or 2")
 	assert.Contains(t, text, "Stop double charges.")
@@ -301,7 +301,7 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 	require.NoError(t, factoryModel.UpdatePlanning(db, FactoryPlanning{Enabled: true, Clarity: true, Confidence: false}))
 	text, err = AnalysisContinuationText(db, session)
 	require.NoError(t, err)
-	assert.Contains(t, text, "Call propose_plan with scores and any updated spec in one call")
+	assert.Contains(t, text, "Call add_artifact with the plan and add_checks with the scores")
 	assert.Contains(t, text, "When every required score is 3, publish each required score on that plan turn")
 	assert.NotContains(t, text, "Publish the Clarity score when the plan changes")
 	assert.Contains(t, text, "Current Confidence: 3/5\nThis issue is a mixed fit for an agent.")
@@ -794,20 +794,12 @@ func TestFactory_MaybeAttachAnalysisSessionForSystemCreatedWorkOrder(t *testing.
 	require.NoError(t, MaybeAttachAnalysisSession(db, canvas, event, run))
 	require.NoError(t, MaybeAttachAnalysisSession(db, canvas, event, run))
 
-	session, err := FindPlanningSessionByRun(db, run.ID)
-	require.NoError(t, err)
-	assert.Equal(t, order.ID.String(), session.Draft().WorkOrderID)
-	assert.Equal(t, PlanningSessionKindWorkOrderAnalysis, session.Kind)
-	assert.Nil(t, session.CreatedByUserID)
-	var sessionCount int64
-	require.NoError(t, db.Model(&FactoryPlanningSession{}).
-		Where("draft_work_order_id = ? AND kind = ?", order.ID, PlanningSessionKindWorkOrderAnalysis).
-		Count(&sessionCount).Error)
-	assert.Equal(t, int64(1), sessionCount)
-
-	stale, err := ListStaleOpenPlanningSessions(db, time.Now().Add(10*time.Minute), 10)
-	require.NoError(t, err)
-	assert.Empty(t, stale)
+	_, err = FindPlanningSessionByRun(db, run.ID)
+	assert.ErrorIs(t, err, ErrFactoryPlanningSessionNotFound)
+	var links []FactoryWorkOrderRefinementRun
+	require.NoError(t, db.Where("run_id = ?", run.ID).Find(&links).Error)
+	require.Len(t, links, 1)
+	assert.Equal(t, order.ID, links[0].WorkOrderID)
 }
 
 func TestFactory_MaybeAttachAnalysisSessionLinksRejectedModelRun(t *testing.T) {
@@ -982,6 +974,40 @@ func TestWorkOrderReadyForAutoStart(t *testing.T) {
 	ready, err = WorkOrderReadyForAutoStart(db, factoryModel, order, session)
 	require.NoError(t, err)
 	assert.False(t, ready)
+}
+
+func TestPlannedWorkOrderReadyForAutoStart(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	org, userID, factoryModel := setupFactoryWithUser(t, "planned-auto-start")
+	db := database.DB(t.Context())
+	require.NoError(t, factoryModel.UpdatePlanning(db, FactoryPlanning{Enabled: true, Clarity: false, Confidence: true}))
+	canvas := createAnalysisCanvas(t, org.ID, factoryModel.ID, userID)
+	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, nil)
+	runID := *session.CanvasRunID
+	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
+		Scores: reviewScores(3, 3, 3),
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
+	}))
+
+	ready, err := PlannedWorkOrderReadyForAutoStart(db, factoryModel, order, runID)
+	require.NoError(t, err)
+	assert.True(t, ready)
+
+	otherRun, err := CreateCanvasRunInTransaction(db, canvas.ID, "start", CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	ready, err = PlannedWorkOrderReadyForAutoStart(db, factoryModel, order, otherRun.ID)
+	require.NoError(t, err)
+	assert.False(t, ready, "scores from another run do not count")
+
+	chat, err := EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, TaskChatMessageInput{
+		Kind: TaskChatMessageQuestion, Text: "Which service?", Data: []byte(`{"state":"open"}`),
+	})
+	require.NoError(t, err)
+	ready, err = PlannedWorkOrderReadyForAutoStart(db, factoryModel, order, runID)
+	require.NoError(t, err)
+	assert.False(t, ready, "an open chat question blocks the start")
 }
 
 func TestWorkOrderReadyForAutoStartIgnoresEarlierScore(t *testing.T) {

@@ -14,16 +14,7 @@ import (
 // allow the tool.
 
 func (s *Server) handleRunnerGlobalPlanUpdate(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateRunner(w, r, runneraction.ScopePlanWrite)
-	if !ok {
-		return
-	}
-	planning, ok := scope.PlanningSessionScope()
-	if !ok {
-		writeRunnerFlowMismatch(w)
-		return
-	}
-	s.runnerPlanningUpdate(w, r, planning)
+	http.Error(w, "Task chat replaced planning sessions.", http.StatusGone)
 }
 
 func (s *Server) handleRunnerGlobalMergeCheck(w http.ResponseWriter, r *http.Request) {

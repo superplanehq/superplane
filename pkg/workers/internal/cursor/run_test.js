@@ -22,12 +22,11 @@ const noDefault = scenario === "no-default" || scenario === "parameters-only";
 const expected = scenario === "saved-empty" ? { id: "native-model", params: [], maxMode: false }
   : scenario === "parameters-only" ? { id: "native-model", params: [{id: "effort", value: "high"}], maxMode: false }
   : scenario === "variant" || noDefault ? custom : standard;
-if (planning) {
+if (planning || planningDescendant) {
   process.env.SUPERPLANE_BASE_URL = "http://localhost";
-  global.fetch = async (url, options) => {
-    assert.equal(url, "http://localhost/api/v1/runner/planning-sessions/agent-messages");
-    fs.writeFileSync("published", options.body);
-    return { ok: true, text: async () => "{}" };
+  global.fetch = async () => {
+    fs.writeFileSync("published", "unexpected request");
+    throw new Error("Planning runs must not post to a planning session");
   };
 }
 class FileNotFoundError extends Error {}
@@ -191,7 +190,7 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   fs.writeFileSync(path.join(task, "task_cwd"), checkout);
   for (const name of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(__dirname, name), path.join(task, name));
   const runnerAssets = path.join(__dirname, "../../../components/runner");
-  for (const name of ["activity_stream.js", "runner_credentials.js", "analysis_protocol.js", "agent_message.js"]) fs.copyFileSync(path.join(runnerAssets, name), path.join(task, name));
+  for (const name of ["activity_stream.js", "runner_credentials.js", "analysis_protocol.js"]) fs.copyFileSync(path.join(runnerAssets, name), path.join(task, name));
   fs.writeFileSync(path.join(task, "fixture.js"), fixture);
   fs.writeFileSync(path.join(task, "analysis_protocol_review.md"), "Managed protocol");
   fs.writeFileSync(path.join(task, "analysis_continuation.md"), "Continuation notes");
@@ -361,9 +360,8 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     assert.equal(exit, 0, JSON.stringify(result));
     const activity = stdout.trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(activity.filter((event) => event.type === "line").map((event) => event.text).join(""), "Checking [REDACTED]");
-    const file = path.join(checkout, "published");
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {text: "Done [REDACTED]"});
-    fs.unlinkSync(file);
+    assert.equal(result.result, "Done [REDACTED]");
+    assert.equal(fs.existsSync(path.join(checkout, "published")), false);
     assert.equal(fs.readFileSync(path.join(checkout, "fixture.txt"), "utf8"), "initial");
   }
   reset();

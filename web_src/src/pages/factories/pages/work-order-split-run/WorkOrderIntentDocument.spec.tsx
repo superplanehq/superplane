@@ -6,9 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/ui/tooltip";
 
 import { INTENT_DOCUMENT_TITLE } from "../../lib/intentDocument";
-import { CREATE_WITH_AGENT_COPY } from "../createWithAgentCopy";
 import {
-  analysisChat,
   HIGH_CLARITY,
   HIGH_CONFIDENCE,
   INTENT,
@@ -18,9 +16,7 @@ import {
   renderIntentDocument,
 } from "./WorkOrderIntentDocument.testHelpers";
 import { WorkOrderIntentDocument } from "./WorkOrderIntentDocument";
-import { ANALYSIS_PLANNING_COPY } from "./useAnalysisPlanningSession";
 import { resetStreamMemoryForTests } from "./useStreamOnUpdate";
-import type { SplitRunSource } from "./splitRunSource";
 
 vi.mock("@/hooks/useOrgUserLookup", () => ({
   useOrgUserLookup: () => ({
@@ -30,33 +26,7 @@ vi.mock("@/hooks/useOrgUserLookup", () => ({
   }),
 }));
 
-const GITHUB_SOURCE: SplitRunSource = {
-  kind: "intake",
-  name: "GitHub issues",
-  iconSrc: "/github.svg",
-  iconAlt: "GitHub",
-  ticket: { label: "acme/payments-service#842", href: "https://github.com/acme/payments-service/issues/842" },
-};
-
 describe("WorkOrderIntentDocument", () => {
-  it("shows only the original request time on hover", async () => {
-    const user = userEvent.setup();
-    renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={[]}
-        analysis={analysisChat({ requestCreatedAt: new Date(2026, 9, 13, 14, 20, 15).toISOString() })}
-      />,
-    );
-    const time = screen.getByText("14:20");
-    expect(time).not.toBeVisible();
-    await user.hover(screen.getByTestId("split-run-description"));
-    expect(time).toBeVisible();
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    await user.unhover(screen.getByTestId("split-run-description"));
-    expect(time).not.toBeVisible();
-  });
-
   beforeEach(() => {
     window.localStorage.clear();
     vi.stubGlobal("ResizeObserver", IntentDocumentResizeObserver);
@@ -214,65 +184,6 @@ describe("WorkOrderIntentDocument", () => {
     expect(request.style.getPropertyValue("--intent-left")).toBe("62%");
   });
 
-  it("shows the request as the first chat message on the right", () => {
-    renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={[INTENT]}
-        source={GITHUB_SOURCE}
-        analysis={analysisChat({ composer: "Need the existing empty-state component." })}
-      />,
-    );
-
-    const chat = within(screen.getByTestId("split-run-intent-request")).getByTestId("split-run-intent-chat");
-    expect(chat).toBeInTheDocument();
-    expect(within(chat).queryByTestId("split-run-intent-session")).not.toBeInTheDocument();
-    expect(within(chat).getByTestId("split-run-description")).toHaveClass("justify-end");
-    expect(within(chat).getByTestId("split-run-source")).toHaveTextContent("acme/payments-service#842");
-    expect(within(chat).queryByText(CREATE_WITH_AGENT_COPY.request)).not.toBeInTheDocument();
-    expect(within(chat).queryByText(CREATE_WITH_AGENT_COPY.you)).not.toBeInTheDocument();
-    expect(within(chat).getByTestId("split-run-description").querySelector(".sp-chat-outgoing")).not.toBeNull();
-    expect(screen.getByTestId("split-run-intent-status-card")).toHaveAttribute("data-slot", "frame");
-    const pendingChips = screen.getByTestId("split-run-intent-composer-chips");
-    expect(within(pendingChips).getByRole("status", { name: /^Clarity\./ })).toBeInTheDocument();
-    expect(within(pendingChips).getByRole("button", { name: /^(Open|Hide) plan$/ })).toBeInTheDocument();
-    expect(screen.getByTestId("split-run-intent-verdict-analyzing").querySelector(".t-matrix")).not.toBeNull();
-    expect(
-      within(pendingChips).getByTestId("split-run-intent-plan-chip-analyzing").querySelector(".t-matrix"),
-    ).not.toBeNull();
-    expect(screen.queryByTestId("split-run-intent-composer-score")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-intent-composer-score-copy")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Model/ })).not.toBeInTheDocument();
-    expect(screen.getByTestId("split-run-intent-composer-card")).toHaveAttribute("data-slot", "input-group");
-    expect(screen.getByTestId("split-run-intent-chat-log").className).toContain("[scrollbar-gutter:stable]");
-    expect(within(chat).getByTestId("split-run-description")).toHaveTextContent(
-      "Imported from GitHub: billing empty state is unclear.",
-    );
-    expect(within(chat).getByTestId("split-run-intent-thinking")).toHaveTextContent("Starting analysis…");
-    expect(within(chat).queryByTestId("split-run-phase-planning")).not.toBeInTheDocument();
-    expect(screen.getByTestId("split-run-intent-result")).toHaveAttribute("data-state", "closed");
-    expect(screen.getByTestId("split-run-intent-result")).toHaveAttribute("aria-hidden", "true");
-    expect(screen.getByTestId("split-run-intent-resize-handle")).toHaveClass("lg:hidden");
-    expect(screen.getByTestId("split-run-intent-document").hasAttribute("data-refine-chat-solo")).toBe(true);
-    const columns = screen.getAllByTestId("split-run-intent-chat-column");
-    expect(columns.length).toBeGreaterThanOrEqual(2);
-    for (const column of columns) {
-      expect(column).toHaveClass("mx-auto", "max-w-5xl", "px-4");
-    }
-    expect(columns[0]).toContainElement(screen.getByTestId("split-run-description"));
-    expect(columns[columns.length - 1]).toContainElement(screen.getByTestId("split-run-intent-composer"));
-    expect(screen.getByTestId("split-run-intent-composer").closest("[data-slot=input-group]")).not.toBeNull();
-    expect(columns[columns.length - 1].className).toContain("[scrollbar-gutter:stable]");
-    expect(screen.getByTestId("split-run-intent-composer").closest("form")).toHaveClass("min-h-[5.5rem]");
-    expect(screen.getByTestId("split-run-intent-composer")).toHaveValue("Need the existing empty-state component.");
-    expect(screen.getByTestId("split-run-intent-composer-kbd")).toHaveTextContent(ANALYSIS_PLANNING_COPY.sendShortcut);
-    const send = screen.getByTestId("split-run-intent-composer-send");
-    expect(send).toHaveAttribute("data-size", "icon-sm");
-    expect(send).toHaveAttribute("aria-label", ANALYSIS_PLANNING_COPY.send);
-    expect(send.children).toHaveLength(1);
-  });
-
   it("streams the summary when the spec updates after open", () => {
     const { rerender } = renderIntentDocument(
       <StrictMode>
@@ -344,178 +255,6 @@ describe("WorkOrderIntentDocument", () => {
     expect(screen.getByTestId("split-run-intent-result")).toHaveAttribute("data-reveal");
     expect(screen.getByTestId("split-run-intent-summary").parentElement).not.toHaveAttribute("data-streaming");
     expect(screen.getByRole("heading", { name: "Constraints" })).toBeInTheDocument();
-  });
-
-  it("keeps the stored transcript outside the current run activity", () => {
-    renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={[INTENT]}
-        analysis={analysisChat({
-          view: {
-            machineStatus: "waiting",
-            canvasId: "canvas-1",
-            canvasRunId: "run-1",
-            executionId: "exec-1",
-            messages: [
-              { id: "user-1", kind: "text", role: "user", text: "Use the current empty-state component." },
-              { id: "agent-1", kind: "text", role: "agent", text: "I updated the plan with that constraint." },
-              { id: "survey-1", kind: "text", role: "user", origin: "survey", text: "What is the priority? High" },
-            ],
-          },
-        })}
-      />,
-    );
-
-    const transcript = screen.getByTestId("split-run-intent-transcript");
-    expect(within(transcript).getByText("Use the current empty-state component.")).toBeInTheDocument();
-    expect(within(transcript).getByText("I updated the plan with that constraint.")).toBeInTheDocument();
-    expect(within(transcript).getByText("What is the priority?")).toBeInTheDocument();
-    expect(within(transcript).queryByText(CREATE_WITH_AGENT_COPY.youSurvey)).not.toBeInTheDocument();
-    expect(screen.getAllByText("Use the current empty-state component.")).toHaveLength(1);
-    expect(screen.queryByText("Waiting for logs…")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-phase-planning")).not.toBeInTheDocument();
-  });
-
-  it("does not restream the last agent line after a survey answer", () => {
-    renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={[INTENT]}
-        analysis={analysisChat({
-          canSend: false,
-          view: {
-            machineStatus: "running",
-            canvasId: "canvas-1",
-            canvasRunId: "run-1",
-            executionId: "exec-1",
-            messages: [
-              {
-                id: "agent-1",
-                kind: "text",
-                role: "agent",
-                text: "Because the premise is false, I scored this low (confidence 2) and asked one clarifying question: close it as already fixed with a test, upgrade the plain-text 404 into a real page, or provide steps where the 500 still occurs. Spec, score, and survey are published. Files written: /tmp/intake-analysis.json and /tmp/intent.md.",
-              },
-              {
-                id: "survey-1",
-                kind: "text",
-                role: "user",
-                origin: "survey",
-                text: "The delete route already returns 404 for a missing puppy. Add a test and close the ticket.",
-              },
-            ],
-          },
-        })}
-      />,
-    );
-
-    const transcript = screen.getByTestId("split-run-intent-transcript");
-    expect(within(transcript).getByText(/Because the premise is false/)).toBeInTheDocument();
-    expect(transcript.querySelector(".sp-stream-w")).toBeNull();
-    expect(screen.getAllByText(/Because the premise is false/)).toHaveLength(1);
-    expect(screen.getByTestId("split-run-intent-thinking")).toHaveTextContent("Starting analysis…");
-    expect(screen.queryByText(CREATE_WITH_AGENT_COPY.machineStarting)).not.toBeInTheDocument();
-  });
-
-  it("does not send a multi-question survey when Next is clicked", async () => {
-    const user = userEvent.setup();
-    const onSubmitSurvey = vi.fn();
-    renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={[INTENT]}
-        analysis={analysisChat({
-          onSubmitSurvey,
-          view: {
-            machineStatus: "waiting",
-            messages: [{ id: "agent-1", kind: "text", role: "agent", text: "I need two details." }],
-            survey: {
-              id: "survey-1",
-              questions: [
-                { prompt: "What is the priority?", options: ["High", "Low"] },
-                { prompt: "What is the scope?", options: ["One file", "The service"] },
-              ],
-            },
-          },
-        })}
-      />,
-    );
-
-    expect(
-      within(screen.getByTestId("split-run-intent-chat-log")).getByTestId("create-with-agent-survey"),
-    ).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: CREATE_WITH_AGENT_COPY.nextQuestion }));
-
-    expect(onSubmitSurvey).not.toHaveBeenCalled();
-    expect(screen.getByText("What is the scope?")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: CREATE_WITH_AGENT_COPY.sendAnswers })).toBeDisabled();
-  });
-
-  it("waits for the final agent message before it shows a survey", () => {
-    const survey = {
-      id: "survey-1",
-      questions: [{ prompt: "What is the priority?", options: ["High", "Low"] }],
-    };
-    const { rerender } = renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={[INTENT]}
-        analysis={analysisChat({
-          view: {
-            machineStatus: "running",
-            canvasId: "canvas-1",
-            canvasRunId: "run-1",
-            executionId: "exec-1",
-            survey,
-          },
-        })}
-      />,
-    );
-
-    expect(screen.queryByTestId("create-with-agent-survey")).not.toBeInTheDocument();
-
-    rerender(
-      <TooltipProvider>
-        <WorkOrderIntentDocument
-          {...INTENT_DOC}
-          artifacts={[INTENT]}
-          analysis={analysisChat({
-            view: {
-              machineStatus: "waiting",
-              canvasId: "canvas-1",
-              canvasRunId: "run-1",
-              executionId: "exec-1",
-              messages: [{ id: "agent-1", kind: "text", role: "agent", text: "I need one detail." }],
-              survey,
-            },
-          })}
-        />
-      </TooltipProvider>,
-    );
-
-    const log = screen.getByTestId("split-run-intent-chat-log");
-    const message = within(log).getByTestId("split-run-intent-transcript");
-    expect(message).toHaveTextContent("I need one detail.");
-    const question = within(log).getByText("What is the priority?");
-    expect(message.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-  });
-
-  it("streams the analysis agent in the left chat", () => {
-    renderIntentDocument(
-      <WorkOrderIntentDocument
-        {...INTENT_DOC}
-        artifacts={[INTENT]}
-        analysis={analysisChat({
-          view: { machineStatus: "running", canvasId: "canvas-1", canvasRunId: "run-1", executionId: "exec-1" },
-        })}
-      />,
-    );
-
-    expect(
-      within(screen.getByTestId("split-run-intent-chat")).getByTestId("split-run-intent-thinking"),
-    ).toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-phase-planning")).not.toBeInTheDocument();
   });
 
   it("collapses a long request and expands it on Show more", async () => {

@@ -2,26 +2,17 @@ package factories
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
-	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
-	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
-	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
-	"github.com/superplanehq/superplane/pkg/productanalytics"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
-	workersctx "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func FindPlanningSessionByWorkOrder(ctx context.Context, organizationID string, req *pb.FindPlanningSessionByWorkOrderRequest) (*pb.FindPlanningSessionByWorkOrderResponse, error) {
@@ -80,215 +71,20 @@ func shouldHeartbeatPlanningSession(ctx context.Context, session *models.Factory
 	return session.State != models.PlanningSessionStateEnded && !authentication.IsSupportSessionFromMetadata(ctx)
 }
 
-func EndPlanningSession(ctx context.Context, organizationID string, req *pb.EndPlanningSessionRequest) (*pb.EndPlanningSessionResponse, error) {
-	session, factoryModel, _, err := loadPlanningSession(ctx, organizationID, req.GetFactoryId(), req.GetSessionId())
-	if err != nil {
-		return nil, err
-	}
-	db := database.DB(ctx)
-	if err := session.End(db); err != nil {
-		return nil, factoryErrorToStatus(err, "failed to end planning session")
-	}
-	messages.PublishPlanningBoardStatus(session)
-	cancelPlanningSessionRun(ctx, db, session)
-	serialized, err := serializePlanningSession(db, factoryModel, session)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to end planning session")
-	}
-	return &pb.EndPlanningSessionResponse{Session: serialized}, nil
+func EndPlanningSession(context.Context, string, *pb.EndPlanningSessionRequest) (*pb.EndPlanningSessionResponse, error) {
+	return nil, planningSessionChatRetired()
 }
 
-func SendPlanningSessionMessage(ctx context.Context, organizationID string, req *pb.SendPlanningSessionMessageRequest) (*pb.SendPlanningSessionMessageResponse, error) {
-	return sendPlanningSessionMessage(ctx, organizationID, req, "message")
+func SendPlanningSessionMessage(context.Context, string, *pb.SendPlanningSessionMessageRequest) (*pb.SendPlanningSessionMessageResponse, error) {
+	return nil, planningSessionChatRetired()
 }
 
-func sendPlanningSessionMessage(
-	ctx context.Context,
-	organizationID string,
-	req *pb.SendPlanningSessionMessageRequest,
-	interaction string,
-) (*pb.SendPlanningSessionMessageResponse, error) {
-	session, factoryModel, userID, err := loadPlanningSession(ctx, organizationID, req.GetFactoryId(), req.GetSessionId())
-	if err != nil {
-		return nil, err
-	}
-	if err := requireAnalysisPlanningSession(session); err != nil {
-		return nil, factoryErrorToStatus(err, "failed to send planning session message")
-	}
-	db := database.DB(ctx)
-	if err := billing.AssertOrganizationPaymentMethod(db, session.OrganizationID); err != nil {
-		if errors.Is(err, billing.ErrPaymentMethodRequired) {
-			return nil, grpcerrors.FailedPrecondition(err, err.Error())
-		}
-		return nil, grpcerrors.Internal(err, "Could not verify the payment method.")
-	}
-	if err := billing.AssertOrganizationPlanAllowsRuns(db, session.OrganizationID); err != nil {
-		if errors.Is(err, billing.ErrHostedSubscriptionRequired) {
-			return nil, grpcerrors.FailedPrecondition(err, models.SuperPlaneRunnerReadinessMessage(err))
-		}
-		return nil, grpcerrors.Internal(err, "Could not verify the organization plan.")
-	}
-	assigned := false
-	firstRefinement := false
-	var newEvents []models.CanvasEvent
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		draft, err := lockAnalysisSessionAndDraft(tx, session)
-		if err != nil {
-			return err
-		}
-		restartAnalysis := session.NeedsAnalysisRestart(tx)
-		if restartAnalysis {
-			if err := session.Reopen(tx); err != nil {
-				return err
-			}
-			if err := session.DetachAgentRun(tx); err != nil {
-				return err
-			}
-		}
-		if err := session.SendUserMessage(tx, req.GetText(), userID); err != nil {
-			return err
-		}
-		firstRefinement = isFirstPlanningUserMessage(tx, session.ID)
-		// Taking part in the refinement makes the sender an owner of the draft.
-		if assigned, err = draft.AddAssignee(tx, userID, userID); err != nil {
-			return err
-		}
-		if !restartAnalysis {
-			return nil
-		}
-		if err := session.MarkUserMessagesDelivered(tx); err != nil {
-			return err
-		}
-		newEvents, err = restartAnalysisCanvasRun(tx, factoryModel, session)
-		return err
-	}); err != nil {
-		return nil, factoryErrorToStatus(err, "failed to send planning session message")
-	}
-	for i := range newEvents {
-		event := &newEvents[i]
-		if err := messages.NewCanvasEventCreatedMessage(event.WorkflowID.String(), session.OrganizationID.String(), event).Publish(); err != nil {
-			log.WithError(err).Warnf("failed to publish analysis event %s", event.ID)
-		}
-	}
-	if assigned {
-		publishDraftAssigneesUpdated(session)
-	}
-	messages.PublishPlanningBoardStatus(session)
-	if firstRefinement {
-		capturePlanningRefinement(ctx, db, factoryModel, session, interaction)
-	}
-	serialized, err := serializePlanningSession(db, factoryModel, session)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to send planning session message")
-	}
-	return &pb.SendPlanningSessionMessageResponse{Session: serialized}, nil
+func planningSessionChatRetired() error {
+	return grpcerrors.FailedPrecondition(nil, "Task chat replaced planning sessions.")
 }
 
-func isFirstPlanningUserMessage(tx *gorm.DB, sessionID uuid.UUID) bool {
-	userMessages, err := models.CountPlanningSessionUserMessages(tx, sessionID)
-	if err != nil {
-		log.WithError(err).Warn("Skipped factory task refined analytics")
-		return false
-	}
-	return userMessages == 1
-}
-
-func capturePlanningRefinement(
-	ctx context.Context,
-	db *gorm.DB,
-	factory *models.Factory,
-	session *models.FactoryPlanningSession,
-	interaction string,
-) {
-	if session == nil {
-		return
-	}
-
-	taskID := uuid.Nil
-	if session.DraftWorkOrderID != nil {
-		taskID = *session.DraftWorkOrderID
-	}
-	captureFactoryProductEvent(
-		ctx,
-		db,
-		factory,
-		taskID,
-		productanalytics.EventFactoryTaskRefined,
-		productanalytics.StableEventID(productanalytics.EventFactoryTaskRefined, session.ID.String()),
-		productanalytics.Properties{"interaction": interaction},
-	)
-}
-
-func AnswerPlanningSessionSurvey(ctx context.Context, organizationID string, req *pb.AnswerPlanningSessionSurveyRequest) (*pb.AnswerPlanningSessionSurveyResponse, error) {
-	response, err := sendPlanningSessionMessage(ctx, organizationID, &pb.SendPlanningSessionMessageRequest{
-		FactoryId: req.GetFactoryId(),
-		SessionId: req.GetSessionId(),
-		Text:      req.GetText(),
-	}, "survey_answer")
-	if err != nil {
-		return nil, err
-	}
-	return &pb.AnswerPlanningSessionSurveyResponse{Session: response.Session}, nil
-}
-
-// publishDraftAssigneesUpdated tells open boards that the draft has a new owner.
-func publishDraftAssigneesUpdated(session *models.FactoryPlanningSession) {
-	if session.DraftWorkOrderID == nil {
-		return
-	}
-	if err := messages.PublishFactoryWorkOrderUpdated(
-		session.FactoryID.String(),
-		session.DraftWorkOrderID.String(),
-		factoryevents.EventTypeOrderAssigneesUpdated,
-	); err != nil {
-		log.WithError(err).Warnf("Failed to publish factory work order updated for draft %s", *session.DraftWorkOrderID)
-	}
-}
-
-// lockAnalysisSessionAndDraft locks the session and its draft for update and
-// returns the draft, so the caller can change it in the same transaction.
-func lockAnalysisSessionAndDraft(tx *gorm.DB, session *models.FactoryPlanningSession) (*models.FactoryWorkOrder, error) {
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", session.ID).First(session).Error; err != nil {
-		return nil, err
-	}
-	if err := requireAnalysisPlanningSession(session); err != nil {
-		return nil, err
-	}
-	if session.DraftWorkOrderID == nil {
-		return nil, models.ErrFactoryPlanningSessionInvalid
-	}
-	var order models.FactoryWorkOrder
-	if err := tx.
-		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where(
-			"id = ? AND organization_id = ? AND factory_id = ?",
-			*session.DraftWorkOrderID,
-			session.OrganizationID,
-			session.FactoryID,
-		).
-		First(&order).
-		Error; err != nil {
-		return nil, err
-	}
-	if order.State != models.FactoryWorkOrderStateDraft {
-		return nil, models.ErrFactoryPlanningSessionInvalid
-	}
-	return &order, nil
-}
-
-func restartAnalysisCanvasRun(tx *gorm.DB, factoryModel *models.Factory, session *models.FactoryPlanningSession) ([]models.CanvasEvent, error) {
-	if session.DraftWorkOrderID == nil || session.CanvasID == nil {
-		return nil, models.ErrFactoryPlanningSessionInvalid
-	}
-	order, err := factoryModel.FindWorkOrder(tx, *session.DraftWorkOrderID)
-	if err != nil {
-		return nil, err
-	}
-	events, err := workersctx.CreateWorkOrderEventsOnCanvas(tx, factoryModel, order, *session.CanvasID)
-	if err != nil {
-		log.WithError(err).Warnf("failed to restart analysis run for session %s", session.ID)
-	}
-	return events, err
+func AnswerPlanningSessionSurvey(context.Context, string, *pb.AnswerPlanningSessionSurveyRequest) (*pb.AnswerPlanningSessionSurveyResponse, error) {
+	return nil, planningSessionChatRetired()
 }
 
 func planningSessionActor(ctx context.Context, organizationID, factoryID string) (uuid.UUID, uuid.UUID, uuid.UUID, error) {
@@ -353,31 +149,6 @@ func loadPlanningSession(
 		return nil, nil, uuid.Nil, factoryErrorToStatus(err, "failed to load planning session")
 	}
 	return session, factoryModel, userID, nil
-}
-
-func requireAnalysisPlanningSession(session *models.FactoryPlanningSession) error {
-	if session == nil || !session.IsAnalysisSession() {
-		return models.ErrFactoryPlanningSessionInvalid
-	}
-	return nil
-}
-
-func cancelPlanningSessionRun(ctx context.Context, db *gorm.DB, session *models.FactoryPlanningSession) {
-	if session.CanvasID == nil || session.CanvasRunID == nil {
-		return
-	}
-	cancelPlanningSessionRunByID(ctx, db, session.OrganizationID, *session.CanvasID, *session.CanvasRunID)
-}
-
-func cancelPlanningSessionRunByID(ctx context.Context, db *gorm.DB, organizationID, canvasID, runID uuid.UUID) {
-	canvas, err := models.FindCanvasInTransaction(db, organizationID, canvasID)
-	if err != nil {
-		log.WithError(err).Warnf("Failed to load planning session canvas %s", canvasID)
-		return
-	}
-	if _, err := canvases.CancelRun(ctx, db, canvas, runID); err != nil {
-		log.WithError(err).Warnf("Failed to cancel planning session run %s", runID)
-	}
 }
 
 func serializePlanningSession(tx *gorm.DB, factoryModel *models.Factory, session *models.FactoryPlanningSession) (*pb.PlanningSession, error) {
