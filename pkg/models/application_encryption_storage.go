@@ -57,6 +57,12 @@ func ApplicationEncryptedStorage() []EncryptedStorageLocation {
 			Replace:  ReplaceRunnerTaskPayload,
 		},
 		{
+			Name:     "runner_task_log_lifecycles.redaction_ciphertext",
+			Format:   EncryptedStorageBytes,
+			ReadPage: readRunnerLogRedactionPage,
+			Replace:  replaceRunnerLogRedaction,
+		},
+		{
 			Name:     "factory_codex_connections.bundle_ciphertext",
 			Format:   EncryptedStorageBytes,
 			ReadPage: ReadFactoryCodexConnectionBundlePage,
@@ -233,6 +239,21 @@ func ReadRunnerTaskPayloadPage(tx *gorm.DB, cursor string, limit int) ([]Encrypt
 
 func ReplaceRunnerTaskPayload(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
 	result := tx.Exec("UPDATE runner_tasks SET payload_ciphertext = ? WHERE id = CAST(? AS uuid) AND payload_ciphertext = ?", replacement, row.Cursor, row.Value)
+	return result.RowsAffected == 1, result.Error
+}
+
+func readRunnerLogRedactionPage(tx *gorm.DB, cursor string, limit int) ([]EncryptedStorageRow, error) {
+	query := tx.Table("runner_task_log_lifecycles").
+		Select("task_id::text, redaction_ciphertext, 'runner-log-redaction:' || task_id::text, ''").
+		Where("redaction_ciphertext IS NOT NULL")
+	if cursor != "" {
+		query = query.Where("task_id > CAST(? AS uuid)", cursor)
+	}
+	return scanEncryptedStorageRows(query.Order("task_id").Limit(limit), limit)
+}
+
+func replaceRunnerLogRedaction(tx *gorm.DB, row EncryptedStorageRow, replacement []byte) (bool, error) {
+	result := tx.Exec("UPDATE runner_task_log_lifecycles SET redaction_ciphertext = ? WHERE task_id = CAST(? AS uuid) AND redaction_ciphertext = ?", replacement, row.Cursor, row.Value)
 	return result.RowsAffected == 1, result.Error
 }
 
