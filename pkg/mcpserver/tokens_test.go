@@ -17,7 +17,7 @@ func TestAccessTokenRoundTrip(t *testing.T) {
 		FactoryID: uuid.New(),
 		ClientID:  "superplane-local",
 		Resource:  "http://localhost:8000/mcp",
-		Scopes:    GrantedScopes,
+		Scopes:    SupportedScopes,
 	}
 	token, err := MintAccessToken(signer, claims, time.Hour)
 	require.NoError(t, err)
@@ -30,7 +30,7 @@ func TestAccessTokenRoundTrip(t *testing.T) {
 	require.Equal(t, []uuid.UUID{claims.FactoryID}, parsed.FactoryIDs)
 	require.Equal(t, claims.ClientID, parsed.ClientID)
 	require.Equal(t, claims.Resource, parsed.Resource)
-	require.Equal(t, GrantedScopes, parsed.Scopes)
+	require.Equal(t, SupportedScopes, parsed.Scopes)
 }
 
 func TestAccessTokenWithOnlyFactoryIDIsOneWorkspace(t *testing.T) {
@@ -61,7 +61,7 @@ func TestAccessTokenRejectsWrongAudience(t *testing.T) {
 		FactoryID: uuid.New(),
 		ClientID:  "superplane-local",
 		Resource:  "http://localhost:8000/mcp",
-		Scopes:    GrantedScopes,
+		Scopes:    SupportedScopes,
 	}, time.Hour)
 	require.NoError(t, err)
 
@@ -76,7 +76,7 @@ func TestAccessTokenRequiresClientID(t *testing.T) {
 		OrgID:     uuid.New(),
 		FactoryID: uuid.New(),
 		Resource:  "http://localhost:8000/mcp",
-		Scopes:    GrantedScopes,
+		Scopes:    SupportedScopes,
 	}, time.Hour)
 	require.Error(t, err)
 }
@@ -105,7 +105,7 @@ func TestAccessTokenDoesNotValidateAsScopedToken(t *testing.T) {
 		FactoryID: uuid.New(),
 		ClientID:  "superplane-local",
 		Resource:  "http://localhost:8000/mcp",
-		Scopes:    GrantedScopes,
+		Scopes:    SupportedScopes,
 	}, time.Hour)
 	require.NoError(t, err)
 

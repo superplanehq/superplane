@@ -20,7 +20,7 @@ func TestFactoryPlanningSession_ProposeUpdateWritesScoresSpecAndSurvey(t *testin
 
 	err := session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 2, 3),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 		Survey: &PlanningSessionSurvey{
 			Questions: []PlanningSessionSurveyQuestion{{Prompt: "Which service?", Options: []string{"Payments", "Billing"}}},
 		},
@@ -44,7 +44,7 @@ func TestFactoryPlanningSession_ProposeUpdateWritesScoresSpecAndSurvey(t *testin
 	assert.Equal(t, FactoryWorkOrderCheckLevelPositive, byKey[PlanningClarityCheckKey].Level)
 	assert.Equal(t, FactoryWorkOrderCheckLevelCaution, byKey[PlanningComplexityCheckKey].Level)
 
-	spec, err := planningSpecBody(db, order)
+	spec, err := order.PlanningSpecBody(db)
 	require.NoError(t, err)
 	assert.Contains(t, spec, "Stop double charges.")
 
@@ -68,7 +68,7 @@ func TestFactoryPlanningSession_ProposeUpdateRejectsSurveyForReadyPlan(t *testin
 
 	err := session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 3, 3),
-		Spec:   "# Confirm billing plan deletion\n",
+		Spec:   "# Confirm billing plan deletion\n", RedactSpec: safeTestMarkdown,
 		Survey: survey,
 	})
 	require.ErrorIs(t, err, ErrFactoryPlanningSessionInvalid)
@@ -76,14 +76,14 @@ func TestFactoryPlanningSession_ProposeUpdateRejectsSurveyForReadyPlan(t *testin
 	checks, err := order.ListChecks(db)
 	require.NoError(t, err)
 	assert.Empty(t, checks)
-	spec, err := planningSpecBody(db, order)
+	spec, err := order.PlanningSpecBody(db)
 	require.NoError(t, err)
 	assert.Empty(t, spec)
 	assert.Empty(t, session.CurrentSurvey().Questions)
 
 	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 3, 3),
-		Spec:   "# Confirm billing plan deletion\n",
+		Spec:   "# Confirm billing plan deletion\n", RedactSpec: safeTestMarkdown,
 	}))
 	err = session.ProposeUpdate(db, PlanningSessionUpdate{Survey: survey})
 	require.ErrorIs(t, err, ErrFactoryPlanningSessionInvalid)
@@ -94,7 +94,7 @@ func TestFactoryPlanningSession_ProposeUpdateRejectsSurveyForReadyPlan(t *testin
 	for _, check := range checks {
 		assert.Equal(t, 3.0, check.Score)
 	}
-	spec, err = planningSpecBody(db, order)
+	spec, err = order.PlanningSpecBody(db)
 	require.NoError(t, err)
 	assert.Contains(t, spec, "Confirm billing plan deletion")
 	assert.Empty(t, session.CurrentSurvey().Questions)
@@ -111,7 +111,7 @@ func TestFactoryPlanningSession_ProposeUpdateWritesScoresAndSpecWhenWorkspaceIsH
 
 	err := session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 2, 1),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 	})
 	require.NoError(t, err)
 
@@ -126,7 +126,7 @@ func TestFactoryPlanningSession_ProposeUpdateWritesScoresAndSpecWhenWorkspaceIsH
 	assert.Equal(t, 2.0, byKey[PlanningComplexityCheckKey].Score)
 	assert.Equal(t, 1.0, byKey[PlanningVerifiabilityCheckKey].Score)
 
-	spec, err := planningSpecBody(db, order)
+	spec, err := order.PlanningSpecBody(db)
 	require.NoError(t, err)
 	assert.Contains(t, spec, "Stop double charges.")
 }
@@ -141,23 +141,23 @@ func TestFactoryPlanningSession_ProposeUpdateStoresJSONEncodedSpecAsMarkdown(t *
 
 	err := session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 3, 3),
-		Spec:   `"# Retry refunds\n\nStop double charges.\n"`,
+		Spec:   `"# Retry refunds\n\nStop double charges.\n"`, RedactSpec: safeTestMarkdown,
 	})
 	require.NoError(t, err)
 
-	spec, err := planningSpecBody(db, order)
+	spec, err := order.PlanningSpecBody(db)
 	require.NoError(t, err)
 	assert.Equal(t, "# Retry refunds\n\nStop double charges.", strings.TrimSpace(spec))
 	assert.NotContains(t, spec, `\n`)
 }
 
-func TestPlanningSpecBodyUnwrapsJSONEncodedArtifact(t *testing.T) {
+func TestPlanningContinuationWithholdsUnverifiedSpec(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	org, userID, factoryModel := setupFactoryWithUser(t, "plan-spec-encoded-read")
 	db := database.DB(t.Context())
 	require.NoError(t, factoryModel.UpdatePlanning(db, FactoryPlanning{Enabled: true, Confidence: true}))
 	canvas := createAnalysisCanvas(t, org.ID, factoryModel.ID, userID)
-	order, _ := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, nil)
+	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, nil)
 	_, err := order.CreateArtifact(db, FactoryWorkOrderArtifactParams{
 		Type: FactoryWorkOrderArtifactTypeMarkdown,
 		Key:  planningSpecArtifactKey(order.ID),
@@ -168,9 +168,10 @@ func TestPlanningSpecBodyUnwrapsJSONEncodedArtifact(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	spec, err := planningSpecBody(db, order)
+	require.NoError(t, session.End(db))
+	text, err := AnalysisContinuationText(db, session)
 	require.NoError(t, err)
-	assert.Equal(t, "# Retry refunds\n\nStop double charges.", strings.TrimSpace(spec))
+	assert.NotContains(t, text, "Stop double charges.")
 }
 
 func TestFactoryPlanningSession_ProposeUpdateRejectsPartialScores(t *testing.T) {
@@ -249,7 +250,7 @@ func TestAnalysisContinuationTextUsesProposeUpdateWhenReviewIsOn(t *testing.T) {
 	_, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, nil)
 	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 2, 3),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 	}))
 
 	text, err := AnalysisContinuationText(db, session)
@@ -293,7 +294,7 @@ func TestWorkOrderReadyForAutoStartReviewRequiresAllThreeThrees(t *testing.T) {
 	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, &line.ID)
 	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 3, 3),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 	}))
 
 	ready, err := WorkOrderReadyForAutoStart(db, factoryModel, order, session)
@@ -317,7 +318,7 @@ func TestWorkOrderReadyForAutoStartReviewBlocksLaterMaximumAfterLowFirstScore(t 
 	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, &line.ID)
 	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 3, 2),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 	}))
 
 	ready, err := WorkOrderReadyForAutoStart(db, factoryModel, order, session)
@@ -375,7 +376,7 @@ func switchDraftToReviewPlanning(t *testing.T, slug string, legacyClarity float6
 	line, err := factoryModel.CreateLine(db, "ship", nil)
 	require.NoError(t, err)
 	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, &line.ID)
-	require.NoError(t, order.StorePlanningSpec(db, "# Retry refunds\n\nStop double charges.\n"))
+	require.NoError(t, order.StorePlanningSpec(db, "# Retry refunds\n\nStop double charges.\n", userID))
 	_, err = order.ReportCheck(db, FactoryWorkOrderCheckParams{
 		Key:      PlanningClarityCheckKey,
 		Name:     PlanningClarityCheckName,
@@ -386,6 +387,8 @@ func switchDraftToReviewPlanning(t *testing.T, slug string, legacyClarity float6
 	require.NoError(t, err)
 	return db, factoryModel, order, session
 }
+
+func safeTestMarkdown(body string) string { return body }
 
 func reviewScores(clarity, complexity, verifiability float64) *PlanningReviewScores {
 	return &PlanningReviewScores{

@@ -183,6 +183,19 @@ func (o *FactoryWorkOrder) SetRefinementModel(tx *gorm.DB, model string) error {
 	}
 	var selected *string
 	if model != "" {
+		provider, err := o.SubscriptionProvider(tx)
+		if err != nil {
+			return err
+		}
+		if provider == SubscriptionProviderCursor {
+			owner, err := o.RequireSubscriptionOwnerFor(tx, provider, true)
+			if err != nil {
+				return err
+			}
+			if _, err := ResolveFactorySubscriptionModel(tx, provider, o.OrganizationID, o.FactoryID, owner, model); err != nil {
+				return err
+			}
+		}
 		selected = &model
 	}
 	if err := tx.Model(o).Omit(clause.Associations).Update("refinement_model", selected).Error; err != nil {
@@ -702,6 +715,10 @@ func (o *FactoryWorkOrder) ReplaceAssignees(tx *gorm.DB, assigneeIDs []uuid.UUID
 }
 
 func (o *FactoryWorkOrder) replaceAssignees(tx *gorm.DB, assigneeIDs []uuid.UUID) error {
+	// Credential admission locks the work order before reading its assignees.
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&FactoryWorkOrder{}, "id = ?", o.ID).Error; err != nil {
+		return err
+	}
 	if err := tx.Where("work_order_id = ?", o.ID).Delete(&FactoryWorkOrderAssignee{}).Error; err != nil {
 		return err
 	}

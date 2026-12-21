@@ -45,6 +45,13 @@ type MembersProps<Member extends SubscriptionMember> = WorkspaceSubscriptionMemb
   renderDetails: (member: Member) => ReactNode;
 };
 
+const usageNotes = {
+  claude: "Usage updates when Claude Code reports subscription limits during a run.",
+  codex: "Usage details show the last saved snapshot. SuperPlane checks usage during sign-in and Codex runs.",
+  cursor:
+    "Usage covers each member’s full Grok Build plan. Members can refresh usage in Settings → Subscriptions → Grok Build.",
+};
+
 export function WorkspaceSubscriptionMembers<Member extends SubscriptionMember>({
   organizationId,
   factoryId,
@@ -59,39 +66,19 @@ export function WorkspaceSubscriptionMembers<Member extends SubscriptionMember>(
   renderDetails,
 }: MembersProps<Member>) {
   const name = subscriptionName[provider];
-  const account = provider === "claude" ? "Claude subscription" : "ChatGPT account";
-  const usageNote =
-    provider === "claude"
-      ? "Usage updates when Claude Code reports subscription limits during a run."
-      : "Usage details show the last saved snapshot. SuperPlane checks usage during sign-in and Codex runs.";
+  const account = provider === "claude" ? "Claude subscription" : `${name} account`;
   const { canAct } = usePermissions();
   const organizationUsers = useOrganizationUsers(organizationId, false, canAct("members", "read"));
-  const avatarsByUserId = new Map(
-    (organizationUsers.data ?? []).flatMap((user) => {
-      const userId = user.metadata?.id;
-      const avatarUrl = user.status?.accountProviders?.[0]?.avatarUrl;
-      return userId && avatarUrl ? [[userId, avatarUrl] as const] : [];
-    }),
-  );
-
-  const memberNames = new Map(
-    [...buildOrgUserDisplayMap(organizationUsers.data ?? [])].map(([id, user]) => [id, user.name]),
-  );
+  const users = buildOrgUserDisplayMap(organizationUsers.data ?? []);
 
   return (
     <section aria-label={`Connected ${name} members`} className="space-y-3">
       <WorkspaceSubscriptionAssignment
-        key={JSON.stringify([
-          organizationId,
-          factoryId,
-          onboarding?.codexAssignmentMode,
-          onboarding?.codexAssignmentMemberIds,
-        ])}
         organizationId={organizationId}
         factoryId={factoryId}
         onboarding={onboarding}
         members={members}
-        memberNames={memberNames}
+        users={users}
         canUpdate={canUpdate}
       />
       {query.isPending ? (
@@ -141,7 +128,7 @@ export function WorkspaceSubscriptionMembers<Member extends SubscriptionMember>(
                     member={member}
                     usage={renderUsage(member)}
                     details={renderDetails(member)}
-                    avatarUrl={member.userId ? avatarsByUserId.get(member.userId) : undefined}
+                    avatarUrl={member.userId ? users.get(member.userId)?.avatarUrl : undefined}
                     canUpdate={canUpdate}
                     defaultOwnerId={defaultOwnerId}
                     onChangeDefaultOwner={onChangeDefaultOwner}
@@ -150,7 +137,7 @@ export function WorkspaceSubscriptionMembers<Member extends SubscriptionMember>(
               </TableBody>
             </Table>
           </div>
-          <p className="text-xs text-muted-foreground">{usageNote}</p>
+          <p className="text-xs text-muted-foreground">{usageNotes[provider]}</p>
         </>
       ) : null}
     </section>

@@ -1,5 +1,6 @@
 import type { FactoriesFactoryIntake, FactoriesFactoryPrFeedbackHandler, FactoriesWorkOrder } from "@/api-client";
 
+import { automationExternalEvents, type ExternalEvent } from "./automationExternalEvents";
 import { lineIntakeSourceForApiSource } from "../pages/lineIntakeModel";
 import { prFeedbackSourceById, prFeedbackSourceId, prFeedbackVCSIcon } from "../pages/prFeedbackSettingsModel";
 import {
@@ -71,6 +72,7 @@ export type ColumnAutomation = {
   /** Backlog run with no task. A person can start it from the column. */
   canRunNow?: boolean;
   activity?: ColumnAutomationActivity;
+  externalEvents?: ExternalEvent[];
 };
 
 export type ColumnAutomationCatalogEntry = {
@@ -135,16 +137,20 @@ export function buildColumnAutomations(key: ColumnKey, input: ColumnAutomationsI
   const automations = key.startsWith("custom-")
     ? customColumnAutomations(input.apps ?? [], key, workOrders, new Set(), runningCountForApp)
     : automationsForColumn(key, input, workOrders);
-  return automations.map((automation) => ({
-    ...automation,
-    activity: buildColumnAutomationActivity({
-      canvasId: automation.canvasId,
-      workOrders,
-      runningCount: automation.runningCount,
-    }),
-    executionKey: key,
-    displayColumnKey: input.apps?.find((app) => app.id === automation.canvasId)?.displayColumnKey,
-  }));
+  return automations.map((automation) => {
+    const app = input.apps?.find((item) => item.id === automation.canvasId);
+    return {
+      ...automation,
+      externalEvents: automationExternalEvents(automation, app, input.vcsProvider),
+      activity: buildColumnAutomationActivity({
+        canvasId: automation.canvasId,
+        workOrders,
+        runningCount: automation.runningCount,
+      }),
+      executionKey: key,
+      displayColumnKey: app?.displayColumnKey,
+    };
+  });
 }
 
 function automationsForColumn(

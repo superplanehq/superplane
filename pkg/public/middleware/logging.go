@@ -66,7 +66,7 @@ func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
 func handledRequestFields(r *http.Request, status int, duration time.Duration) log.Fields {
 	fields := log.Fields{
 		"method":      r.Method,
-		"path":        requestLogPath(r),
+		"path":        redactPathCredentials(r.URL.Path),
 		"duration_ms": durationMilliseconds(duration),
 		"status":      status,
 	}
@@ -109,12 +109,16 @@ func handledRequestFields(r *http.Request, status int, duration time.Duration) l
 }
 
 // Public links and invitations carry credentials in the path, not just the query.
-func requestLogPath(r *http.Request) string {
+func redactPathCredentials(path string) string {
+	root, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	if rest != "" && (strings.EqualFold(root, "invite") || strings.EqualFold(root, "invitations")) {
+		return "/" + root + "/[redacted]"
+	}
 	for _, prefix := range []string{
 		"/api/v1/invitations/", "/api/v1/invite-links/",
 		"/api/v1/public/badges/", "/api/v1/public/artifacts/",
 	} {
-		suffix, ok := strings.CutPrefix(r.URL.Path, prefix)
+		suffix, ok := strings.CutPrefix(path, prefix)
 		if !ok {
 			continue
 		}
@@ -124,7 +128,7 @@ func requestLogPath(r *http.Request) string {
 		}
 		return prefix + "[redacted]"
 	}
-	return r.URL.Path
+	return path
 }
 
 func logHandledRequest(logger *log.Logger, r *http.Request, fields log.Fields, status int) {
@@ -207,7 +211,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(r)
+		scope.SetRequest(requestForSentry(r))
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -231,9 +235,9 @@ func captureHTTPError(r *http.Request, status int) {
 
 	noted, hasCause := grpc.NotedServerErrorFrom(r.Context())
 	hub.WithScope(func(scope *sentry.Scope) {
-		request := r
+		request := requestForSentry(r)
 		if noted.OmitRequestBody {
-			request = requestWithoutBody(r)
+			request = requestWithoutBody(request)
 			scope.SetRequestBody(nil)
 		}
 		scope.SetRequest(request)
@@ -242,13 +246,76 @@ func captureHTTPError(r *http.Request, status int) {
 			scope.SetTag(key, value)
 		}
 		if !hasCause {
-			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, r.URL.Path))
+			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, request.URL.Path))
 			return
 		}
 
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func requestForSentry(r *http.Request) *http.Request {
+	path := r.URL.Path
+	redactedPath := redactPathCredentials(path)
+	redactPath := redactedPath != path
+	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
+	isIntegrationCallback := isIntegrationEventCallback(path)
+	isForge := isForgeCallback(path)
+	if !redactPath && !isMCPCallback && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
+		return r
+	}
+
+	clone := r.Clone(r.Context())
+	// Referrer URLs can contain credentials in paths and redirect parameters.
+	clone.Header.Del("Referer")
+	if redactPath {
+		clone.URL.Path = redactedPath
+		clone.URL.RawPath = ""
+	}
+	if isMCPCallback {
+		// The callback query carries the authorization code.
+		clone.URL.RawQuery = ""
+		clone.URL.ForceQuery = false
+		clone.Header.Del("Authorization")
+		clone.Header.Del("Cookie")
+	}
+	if isIntegrationCallback {
+		query := clone.URL.Query()
+		query.Del("token")
+		clone.URL.RawQuery = query.Encode()
+	}
+	if isForge {
+		clone.Header.Del("X-Forge-OAuth-System")
+	}
+	if redactPath || isMCPCallback || isIntegrationCallback {
+		clone.RequestURI = clone.URL.RequestURI()
+	}
+	return clone
+}
+
+func isIntegrationEventCallback(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/v1/integrations/")
+	if !ok {
+		return false
+	}
+	// GCP dispatches these callbacks by path suffix under the integration route.
+	id, _, _ := strings.Cut(rest, "/")
+	return id != "" && (strings.HasSuffix(rest, "/events") ||
+		strings.HasSuffix(rest, "/cloud-build-events") ||
+		strings.HasSuffix(rest, "/artifact-push-events") ||
+		strings.HasSuffix(rest, "/artifact-analysis-events") ||
+		strings.HasSuffix(rest, "/pubsub-events"))
+}
+
+func isForgeCallback(path string) bool {
+	_, action, _ := strings.Cut(path, "/bitbucket/forge/")
+	switch action {
+	case "lifecycle", "events", "scheduled", "bootstrap", "uninstall":
+		return true
+	default:
+		return false
+	}
 }
 
 func requestWithoutBody(r *http.Request) *http.Request {
@@ -298,6 +365,10 @@ func ShowFullLogs() bool {
 type loggingResponseWriter struct {
 	http.ResponseWriter
 	statusCode int
+}
+
+func (lrw *loggingResponseWriter) Unwrap() http.ResponseWriter {
+	return lrw.ResponseWriter
 }
 
 func (lrw *loggingResponseWriter) WriteHeader(code int) {

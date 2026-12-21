@@ -38,6 +38,7 @@ type AuthorizeRequest struct {
 	CodeChallengeMethod string
 	Resource            string
 	ResponseType        string
+	RequestedScopes     []string
 }
 
 type TokenIssue struct {
@@ -77,26 +78,58 @@ func ParseAuthorizeRequest(values url.Values, resource string) (*AuthorizeReques
 	if req.ResponseType == "" {
 		req.ResponseType = "code"
 	}
-	if req.ClientID == "" {
+	if req.ClientID == "" || len(values["client_id"]) != 1 {
 		return nil, &OAuthError{Code: "invalid_request", Description: "client_id is required", Status: http.StatusBadRequest}
 	}
-	if req.RedirectURI == "" {
+	if req.RedirectURI == "" || len(values["redirect_uri"]) != 1 {
 		return nil, &OAuthError{Code: "invalid_request", Description: "redirect_uri is required", Status: http.StatusBadRequest}
 	}
 	if req.ResponseType != "code" {
-		return nil, &OAuthError{Code: "unsupported_response_type", Description: "response_type must be code", Status: http.StatusBadRequest}
+		return req, &OAuthError{Code: "unsupported_response_type", Description: "response_type must be code", Status: http.StatusBadRequest}
 	}
 	if !strings.EqualFold(req.CodeChallengeMethod, "S256") || req.CodeChallenge == "" {
-		return nil, &OAuthError{Code: "invalid_request", Description: "PKCE S256 is required", Status: http.StatusBadRequest}
+		return req, &OAuthError{Code: "invalid_request", Description: "PKCE S256 is required", Status: http.StatusBadRequest}
 	}
 	req.CodeChallengeMethod = "S256"
 	if req.Resource != "" && req.Resource != resource {
-		return nil, &OAuthError{Code: "invalid_target", Description: "resource does not match this server", Status: http.StatusBadRequest}
+		return req, &OAuthError{Code: "invalid_target", Description: "resource does not match this server", Status: http.StatusBadRequest}
 	}
 	if req.Resource == "" {
 		req.Resource = resource
 	}
+	if scopes, present := values["scope"]; present {
+		var err *OAuthError
+		req.RequestedScopes, err = parseScopes(scopes)
+		return req, err
+	}
+	req.RequestedScopes = []string{defaultScope}
 	return req, nil
+}
+
+func invalidScope() *OAuthError {
+	return &OAuthError{Code: "invalid_scope", Description: "The requested scope is invalid or exceeds the grant.", Status: http.StatusBadRequest}
+}
+
+func parseScopes(values []string) ([]string, *OAuthError) {
+	if len(values) != 1 {
+		return nil, invalidScope()
+	}
+	var scopes []string
+	for scope := range strings.SplitSeq(values[0], " ") {
+		if !slices.Contains(SupportedScopes, scope) {
+			return nil, invalidScope()
+		}
+		if !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes, nil
+}
+
+func coversScopes(granted, requested []string) bool {
+	return len(requested) > 0 && !slices.ContainsFunc(requested, func(scope string) bool {
+		return !slices.Contains(granted, scope)
+	})
 }
 
 func ResolveClient(ctx context.Context, tx *gorm.DB, httpClient mcp.HTTPDoer, clientID, redirectURI string) (*Client, *OAuthError) {
@@ -141,6 +174,18 @@ func lookupClient(ctx context.Context, tx *gorm.DB, httpClient mcp.HTTPDoer, cli
 }
 
 func redirectAllowed(client *Client, uri string) bool {
+	redirect, err := url.Parse(uri)
+	if err != nil || !redirect.IsAbs() || redirect.Opaque != "" || redirect.User != nil || redirectHasFragment(uri, redirect) {
+		return false
+	}
+	switch redirect.Scheme {
+	case "http", "https":
+		if redirect.Hostname() == "" {
+			return false
+		}
+	case "javascript", "data", "vbscript", "file":
+		return false
+	}
 	if slices.Contains(CursorRedirectURIs, uri) {
 		return true
 	}
@@ -257,7 +302,10 @@ func fetchClientMetadata(ctx context.Context, httpClient mcp.HTTPDoer, metadataU
 	}, nil
 }
 
-func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID uuid.UUID, factoryIDs []uuid.UUID) (string, error) {
+func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID uuid.UUID, factoryIDs []uuid.UUID, scopes []string) (string, error) {
+	if !coversScopes(SupportedScopes, scopes) {
+		return "", invalidScope()
+	}
 	ids, err := models.NormalizeFactoryIDs(factoryIDs)
 	if err != nil {
 		return "", err
@@ -276,7 +324,7 @@ func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID u
 		UserID:              userID,
 		OrganizationID:      orgID,
 		FactoryIDs:          datatypes.NewJSONSlice(factoryIDStrings(ids)),
-		Scopes:              datatypes.NewJSONSlice(GrantedScopes),
+		Scopes:              datatypes.NewJSONSlice(scopes),
 		ExpiresAt:           time.Now().Add(AuthorizationCodeTTL),
 	})
 	if err != nil {
@@ -359,6 +407,14 @@ func RefreshTokens(tx *gorm.DB, values url.Values, resource string) (*TokenIssue
 	if stored.ClientID != clientID || stored.Resource != resource {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
 	}
+	accessScopes := []string(stored.Scopes)
+	if requested, present := values["scope"]; present {
+		var scopeErr *OAuthError
+		accessScopes, scopeErr = parseScopes(requested)
+		if scopeErr != nil || !coversScopes(stored.Scopes, accessScopes) {
+			return nil, "", invalidScope()
+		}
+	}
 	if UserAccountBlocked(tx, stored.UserID) {
 		if err := models.DeleteMCPOAuthRefreshToken(tx, stored); err != nil {
 			return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
@@ -377,6 +433,8 @@ func RefreshTokens(tx *gorm.DB, values url.Values, resource string) (*TokenIssue
 	if err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
 	}
+	// A narrower access token does not change the grant for later refreshes.
+	issue.Scopes = accessScopes
 	return &issue, refresh, nil
 }
 
@@ -457,7 +515,7 @@ func AccessGrantIsActive(tx *gorm.DB, claims *AccessClaims, now time.Time) bool 
 		return false
 	}
 	for _, token := range tokens {
-		if sameWorkspaceSet(token.WorkspaceIDs(), wanted) {
+		if token.Resource == claims.Resource && sameWorkspaceSet(token.WorkspaceIDs(), wanted) && coversScopes(token.Scopes, claims.Scopes) {
 			return true
 		}
 	}
@@ -479,13 +537,18 @@ func AccessPasswordIsFresh(tx *gorm.DB, claims *AccessClaims) bool {
 	return claims.PasswordVersion == account.PasswordVersion()
 }
 
-func AuthorizationRedirect(redirectURI, code, state string) (string, error) {
+func AuthorizationRedirect(redirectURI, state string, response url.Values) (string, error) {
 	parsed, err := url.Parse(redirectURI)
 	if err != nil {
 		return "", err
 	}
 	query := parsed.Query()
-	query.Set("code", code)
+	for _, key := range []string{"code", "error", "error_description", "state"} {
+		query.Del(key)
+	}
+	for key, values := range response {
+		query[key] = values
+	}
 	if state != "" {
 		query.Set("state", state)
 	}

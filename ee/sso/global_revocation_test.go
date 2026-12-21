@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
+	"gorm.io/gorm"
 )
 
 func TestGlobalTokenRevocationIgnoresDiscoveryTraffic(t *testing.T) {
@@ -94,9 +96,9 @@ func TestLogoutReplayConsumptionLeavesExpiredRowsForCleanup(t *testing.T) {
 	tx := database.Conn().Begin()
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
-	expired := models.SSOLogoutReplay{ConnectionID: conn.ID, JTI: uuid.NewString(), ExpiresAt: time.Now().Add(-time.Hour)}
+	expired := models.SSOLogoutReplay{ConnectionID: conn.ID, Namespace: models.SSOLogoutReplayUniversal, JTI: uuid.NewString(), ExpiresAt: time.Now().Add(-time.Hour)}
 	require.NoError(t, tx.Create(&expired).Error)
-	fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, uuid.NewString(), time.Now().Add(time.Hour))
+	fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, models.SSOLogoutReplayUniversal, uuid.NewString(), time.Now().Add(time.Hour))
 	require.NoError(t, err)
 	require.True(t, fresh)
 	var count int64
@@ -112,12 +114,14 @@ func TestLogoutReplayCleanupIsBoundedAndPreservesLiveTokens(t *testing.T) {
 	// Isolate the cleanup batch from receipts left by other test fixtures.
 	require.NoError(t, tx.Exec("DELETE FROM sso_logout_replays").Error)
 	now := time.Now()
-	for i := range 5 {
-		expiresAt := now.Add(-time.Hour)
-		if i == 4 {
-			expiresAt = now.Add(time.Hour)
-		}
-		require.NoError(t, tx.Create(&models.SSOLogoutReplay{ConnectionID: conn.ID, JTI: uuid.NewString(), ExpiresAt: expiresAt}).Error)
+	sharedID := uuid.NewString()
+	fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, models.SSOLogoutReplayBackchannel, sharedID, now.Add(time.Hour))
+	require.NoError(t, err)
+	require.True(t, fresh)
+	for _, id := range []string{sharedID, uuid.NewString(), uuid.NewString(), uuid.NewString()} {
+		fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, models.SSOLogoutReplayUniversal, id, now.Add(-time.Hour))
+		require.NoError(t, err)
+		require.True(t, fresh)
 	}
 	for _, batch := range []struct {
 		limit   int
@@ -130,7 +134,55 @@ func TestLogoutReplayCleanupIsBoundedAndPreservesLiveTokens(t *testing.T) {
 	var remaining []models.SSOLogoutReplay
 	require.NoError(t, tx.Find(&remaining).Error)
 	require.Len(t, remaining, 1)
-	require.True(t, remaining[0].ExpiresAt.After(now))
+	require.Equal(t, models.SSOLogoutReplayBackchannel, remaining[0].Namespace)
+	require.Equal(t, sharedID, remaining[0].JTI)
+}
+
+func TestLogoutReplayConsumptionRollsBack(t *testing.T) {
+	_, _, conn := signedInOIDCConnection(t)
+	db := database.DB(t.Context())
+	jti := uuid.NewString()
+	expiresAt := time.Now().Add(time.Hour)
+	revokeErr := errors.New("revocation failed")
+	err := db.Transaction(func(tx *gorm.DB) error {
+		fresh, err := models.ConsumeSSOLogoutReplay(tx, conn.ID, models.SSOLogoutReplayBackchannel, jti, expiresAt)
+		require.NoError(t, err)
+		require.True(t, fresh)
+		return revokeErr
+	})
+	require.ErrorIs(t, err, revokeErr)
+	fresh, err := models.ConsumeSSOLogoutReplay(db, conn.ID, models.SSOLogoutReplayBackchannel, jti, expiresAt)
+	require.NoError(t, err)
+	require.True(t, fresh)
+}
+
+func TestBackchannelReplaySurvivesCleanupAtFinalAcceptanceBoundary(t *testing.T) {
+	f, fake, conn := signedInOIDCConnection(t)
+	current := time.Now().Truncate(time.Second)
+	f.service.Now = func() time.Time { return current }
+	f.service.adapter.Now = f.service.Now
+	issuedAt := current.Add(time.Minute)
+	token := signLogoutToken(t, fake, jwtLib.MapClaims{
+		"exp":    nil,
+		"iat":    issuedAt.Unix(),
+		"sid":    nil,
+		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
+	})
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, token).Code)
+	db := database.DB(t.Context())
+	firstCutoff := current
+	current = issuedAt.Add(5 * time.Minute)
+	// The cleanup worker can be ahead of the API clock at the inclusive age limit.
+	_, err := models.DeleteExpiredSSOLogoutReplays(db, current.Add(2*time.Minute), 100)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, postLogout(f, conn.ID, token).Code)
+	identity, err := models.FindSSOIdentityByIDPSubject(db, conn.ID, fake.subject)
+	require.NoError(t, err)
+	require.NotNil(t, identity.SessionsRevokedAt)
+	require.True(t, identity.SessionsRevokedAt.Equal(firstCutoff))
+
+	current = current.Add(time.Second)
+	require.Equal(t, http.StatusBadRequest, postLogout(f, conn.ID, token).Code)
 }
 
 func TestGlobalTokenRevocationRejectsAnInvalidToken(t *testing.T) {

@@ -69,7 +69,7 @@ variable "trusted_launch" {
 variable "claude_code_version" {
   type        = string
   description = "Claude Code version installed in the images."
-  default     = "2.1.282"
+  default     = "2.1.341"
 }
 
 variable "opencode_version" {
@@ -167,6 +167,24 @@ build {
     ]
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
     pause_before    = "15s"
+  }
+
+  provisioner "shell" {
+    inline = ["mkdir -m 0700 /tmp/superplane-cursor-sdk"]
+  }
+
+  provisioner "file" {
+    sources = [
+      "${path.root}/../../../cursor-login/package.json",
+      "${path.root}/../../../cursor-login/package-lock.json",
+      "${path.root}/../../../../scripts/check-cursor-sdk.cjs",
+    ]
+    destination = "/tmp/superplane-cursor-sdk/"
+  }
+
+  provisioner "shell" {
+    script          = "${path.root}/../aws/scripts/install-cursor-sdk.sh"
+    execute_command = "sudo bash '{{ .Path }}'"
   }
 
   provisioner "shell" {

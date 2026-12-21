@@ -11,10 +11,11 @@ import (
 // JSON must be {"name","command"} (name optional). Kind and Preview are
 // optional live-log labels (bash/prompt/setup and a user-facing snippet).
 type CommandSpec struct {
-	Name    string `json:"name,omitempty"`
-	Command string `json:"command"`
-	Kind    string `json:"kind,omitempty"`
-	Preview string `json:"preview,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Command      string `json:"command"`
+	Kind         string `json:"kind,omitempty"`
+	Preview      string `json:"preview,omitempty"`
+	CheckoutOnly bool   `json:"checkout_only,omitempty"`
 }
 
 // DisplayText is the live-log accordion title (name when set, otherwise the shell).

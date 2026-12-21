@@ -8,6 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { getApiErrorMessage } from "@/lib/errors";
+import type { OrgUserDisplay } from "@/lib/orgUserDisplay";
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { useFactoryOnboarding } from "../onboarding/useFactoryOnboarding";
 import { FactorySettingsCard } from "./FactorySettingsCard";
 
@@ -16,16 +18,29 @@ type AssignmentProps = {
   organizationId: string;
   factoryId: string;
   onboarding?: FactoriesFactoryOnboarding;
-  members: SubscriptionMember[];
-  memberNames: Map<string, string>;
+  members?: SubscriptionMember[];
+  users: Map<string, OrgUserDisplay>;
   canUpdate: boolean;
 };
 
 export function WorkspaceSubscriptionAssignment(props: AssignmentProps) {
+  const { organizationId, factoryId, onboarding } = props;
+  const key = JSON.stringify([
+    organizationId,
+    factoryId,
+    onboarding?.codexSubscription,
+    onboarding?.subscriptionProvider,
+    onboarding?.codexAssignmentMode,
+    onboarding?.codexAssignmentMemberIds,
+  ]);
+  return <AssignmentEditor key={key} {...props} />;
+}
+
+function AssignmentEditor(props: AssignmentProps) {
   const assignment = useSubscriptionAssignment(props);
   const nameFor = (id: string) => {
-    const member = props.members.find((member) => member.userId === id);
-    return member?.displayName || member?.email || props.memberNames.get(id) || "Unavailable member";
+    const member = props.members?.find((member) => member.userId === id);
+    return member?.displayName || member?.email || props.users.get(id)?.name || "Unavailable member";
   };
   return (
     <FactorySettingsCard
@@ -69,7 +84,7 @@ export function WorkspaceSubscriptionAssignment(props: AssignmentProps) {
 
 function useSubscriptionAssignment({ organizationId, factoryId, onboarding, canUpdate }: AssignmentProps) {
   const [saved, setSaved] = useState<Assignment>({
-    enabled: onboarding?.codexAssignmentMode === "round_robin",
+    enabled: usesSubscriptionRoundRobin(onboarding),
     memberIds: onboarding?.codexAssignmentMemberIds ?? [],
   });
   const [draft, setDraft] = useState(saved);

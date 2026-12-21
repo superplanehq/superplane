@@ -14,7 +14,11 @@ import (
 )
 
 func requireSubscriptionConnection(tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider, callerID uuid.UUID) error {
-	if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
+	if provider == models.SubscriptionProviderCursor {
+		if err := models.RequireCursorAdmission(tx, factory.OrganizationID); err != nil {
+			return err
+		}
+	} else if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
 		return err
 	}
 	eligible, err := models.SubscriptionOwnerEligibleFor(tx, provider, factory.OrganizationID, factory.ID, callerID)
@@ -53,7 +57,8 @@ func updateInteractiveWorkOrderAssignees(tx *gorm.DB, factory *models.Factory, o
 }
 
 // assignWorkOrderStarter fills missing ownership in subscription workspaces.
-// Start still checks the caller's connection, while execution uses the saved owner.
+// For Cursor, only the saved owner needs a connection. Other providers also
+// require the caller's connection.
 func assignWorkOrderStarter(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, actor *uuid.UUID) error {
 	if actor == nil || !factory.OnboardingConfigValue().CodexSubscription {
 		return nil
@@ -72,6 +77,10 @@ func assignWorkOrderStarter(tx *gorm.DB, factory *models.Factory, order *models.
 		}
 		if blocked {
 			return models.ErrSubscriptionOwnerBusy
+		}
+		if factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
+			// The dispatch path checks the saved owner under the task lock.
+			return models.CheckCursorMemberForRead(tx, factory.OrganizationID, *actor)
 		}
 		return requireCallerSubscriptionConnection(tx, factory, *actor)
 	}
@@ -118,7 +127,25 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 	if req.GetProspectiveSubscription() {
 		provider = prospectiveSubscriptionProvider(req.GetProspectiveSubscriptionProvider())
 	}
+	if provider == models.SubscriptionProviderClaude {
+		if err := models.CheckClaudeSubscriptionAccess(db, orgID); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to load owner eligibility")
+		}
+	}
 	response := &pb.ListFactoryOwnerEligibilityResponse{Subscription: provider != "", OwnershipChangeAllowed: true}
+	var cursorOwners map[uuid.UUID]bool
+	if provider == models.SubscriptionProviderCursor {
+		cursorOwners, err = factory.EligibleCursorOwners(db)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to load owner eligibility")
+		}
+		if req.GetProspectiveSubscription() {
+			response.AffectedAutomations, err = cursorAffectedAutomations(db, factory)
+			if err != nil {
+				return nil, factoryErrorToStatus(err, "failed to preview Grok Build automations")
+			}
+		}
+	}
 	if req.GetOrderId() != "" && response.Subscription {
 		order, err := findWorkOrder(db, factory, req.GetOrderId())
 		if err != nil {
@@ -139,23 +166,39 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 	}
 	for _, user := range users {
 		member := &pb.FactoryOwnerEligibility{UserId: user.ID.String(), Eligible: true}
-		if response.Subscription {
+		switch {
+		case provider == models.SubscriptionProviderCursor:
+			member.Eligible = cursorOwners[user.ID]
+		case response.Subscription:
 			member.Eligible, err = models.SubscriptionOwnerEligibleFor(db, provider, orgID, factory.ID, user.ID)
 			if err != nil {
 				return nil, factoryErrorToStatus(err, "failed to load owner eligibility")
 			}
-			if !member.Eligible {
-				member.Reason = subscriptionOwnerReason(provider)
-			}
+		}
+		if !member.Eligible {
+			member.Reason = subscriptionOwnerReason(provider)
 		}
 		response.Members = append(response.Members, member)
 	}
 	return response, nil
 }
 
+func requireWorkspaceSubscriptionAccess(tx *gorm.DB, orgID uuid.UUID, provider models.SubscriptionProvider) error {
+	if provider == models.SubscriptionProviderCursor {
+		return models.RequireCursorAdmission(tx, orgID)
+	}
+	if provider == models.SubscriptionProviderClaude {
+		return models.RequireClaudeSubscriptionAccess(tx, orgID)
+	}
+	return nil
+}
+
 // prospectiveSubscriptionProvider reads the provider of a planned switch.
 // An empty value keeps the ChatGPT behavior of older clients.
 func prospectiveSubscriptionProvider(value string) models.SubscriptionProvider {
+	if strings.TrimSpace(value) == string(models.SubscriptionProviderCursor) {
+		return models.SubscriptionProviderCursor
+	}
 	if strings.TrimSpace(value) == string(models.SubscriptionProviderClaude) {
 		return models.SubscriptionProviderClaude
 	}
@@ -163,6 +206,9 @@ func prospectiveSubscriptionProvider(value string) models.SubscriptionProvider {
 }
 
 func subscriptionOwnerReason(provider models.SubscriptionProvider) string {
+	if provider == models.SubscriptionProviderCursor {
+		return "Connect Grok Build and refresh your models in this organization."
+	}
 	if provider == models.SubscriptionProviderClaude {
 		return "Connect Claude in this organization."
 	}

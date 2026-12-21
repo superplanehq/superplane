@@ -7,8 +7,9 @@ import (
 
 // Keep the workspace defaults and context repository settings in the plan token.
 type factoryConfigurationRepositories struct {
-	Workspace  models.FactoryOnboardingConfig
-	Additional []factoryConfigurationContextRepository
+	Workspace     models.FactoryOnboardingConfig
+	Additional    []factoryConfigurationContextRepository
+	FirstApplyVCS *configurationIntegrationState `json:",omitempty"`
 }
 
 type factoryConfigurationContextRepository struct {

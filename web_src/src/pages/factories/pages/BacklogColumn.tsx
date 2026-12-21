@@ -65,6 +65,7 @@ export type BacklogColumnProps = {
     hasMore: boolean;
     isLoading: boolean;
     onLoadMore: () => void;
+    canRetryFromStart?: boolean;
   };
   cardsPending?: boolean;
 };
@@ -137,7 +138,9 @@ export function BacklogColumn({
         tone="neutral"
         surfaceClassName={lane.surfaceClassName}
         emptyDescription="No tasks in the backlog."
-        emptyContent={isFirstRunOnboardingFactory(factoryKey) ? <BacklogOnboardingCard /> : undefined}
+        emptyContent={
+          !paging?.canRetryFromStart && isFirstRunOnboardingFactory(factoryKey) ? <BacklogOnboardingCard /> : undefined
+        }
         keepChildrenWhenEmpty
         className={lane.className}
         actions={
@@ -295,6 +298,7 @@ function BacklogColumnOrderList({
     hasMore: paging?.hasMore,
     isLoading: paging?.isLoading,
     onLoadMore: paging?.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   return (
@@ -303,6 +307,7 @@ function BacklogColumnOrderList({
       pending={Boolean(cardsPending)}
       className={workOrderKanbanLaneScrollClassName}
       testId="lines-backlog-column-scroll"
+      onRetryFromStart={paging?.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
       onScroll={(element) => {
         handleScroll(element);
         loadMoreIfNeeded(element);

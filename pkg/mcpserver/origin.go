@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/superplanehq/superplane/pkg/mcp"
 )
 
 const (
@@ -17,12 +19,12 @@ const (
 	PathAuthorizationServerMCP = PathAuthorizationServer + PathMCP
 
 	LocalClientID   = "superplane-local"
-	LocalClientName = "Cursor"
+	LocalClientName = mcp.CursorClientName
 	ServerName      = "SuperPlane"
 	ServerVersion   = "1.0.0"
 
 	AccessTokenPurpose = "mcp_workspace"
-	ConsentPurpose     = "mcp_consent"
+	ConsentPurpose     = "mcp_scope_consent"
 )
 
 var CursorRedirectURIs = []string{
@@ -30,10 +32,17 @@ var CursorRedirectURIs = []string{
 	"cursor://anysphere.cursor-mcp/oauth/callback",
 }
 
-var GrantedScopes = []string{
-	"work_orders:read",
-	"work_orders:create",
-	"work_orders:update",
+const (
+	scopeRead    = "work_orders:read"
+	scopeCreate  = "work_orders:create"
+	scopeUpdate  = "work_orders:update"
+	defaultScope = scopeRead
+)
+
+var SupportedScopes = []string{
+	scopeRead,
+	scopeCreate,
+	scopeUpdate,
 }
 
 func PublicOrigin(r *http.Request, fallback string) string {

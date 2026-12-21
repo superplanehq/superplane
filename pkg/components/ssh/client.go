@@ -2,18 +2,47 @@ package ssh
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/core"
 	"golang.org/x/crypto/ssh"
 )
 
 const AuthMethodSSHKey = "ssh_key"
 const AuthMethodPassword = "password"
+
+var errSSHConnection = errors.New("SSH connection failed")
+
+type hostKeyMismatchError struct {
+	keyType     string
+	fingerprint string
+}
+
+func (e *hostKeyMismatchError) Error() string {
+	return fmt.Sprintf("SSH host key fingerprint does not match (unverified host key: %s %s)", e.keyType, e.fingerprint)
+}
+
+func validateHostKeyFingerprint(fingerprint string) error {
+	const prefix = "SHA256:"
+	encoding := base64.RawStdEncoding
+	digest, hasPrefix := strings.CutPrefix(fingerprint, prefix)
+	if hasPrefix && len(digest) == encoding.EncodedLen(sha256.Size) {
+		decoded, err := encoding.Strict().DecodeString(digest)
+		if err == nil && len(decoded) == sha256.Size {
+			return nil
+		}
+	}
+	return errors.New("SSH host key fingerprint is missing or invalid. Get the OpenSSH SHA256: fingerprint from the server administrator, save it on the node, and start a new run")
+}
 
 // Client connects to an SSH server and runs commands.
 // Supports either SSH key or password authentication.
@@ -29,8 +58,10 @@ type Client struct {
 	// For password auth
 	Password []byte
 
-	authMethod string
-	conn       *ssh.Client
+	authMethod         string
+	hostKeyFingerprint string
+	dialTCP            core.TCPDialer
+	conn               *ssh.Client
 }
 
 type CommandResult struct {
@@ -39,28 +70,34 @@ type CommandResult struct {
 	ExitCode int    `json:"exitCode"`
 }
 
-func NewClientKey(host string, port int, username string, privateKey, passphrase []byte) *Client {
+func NewClientKey(host string, port int, username, hostKeyFingerprint string, privateKey, passphrase []byte) *Client {
 	return &Client{
-		Host:       host,
-		Port:       port,
-		Username:   username,
-		PrivateKey: privateKey,
-		Passphrase: passphrase,
-		authMethod: AuthMethodSSHKey,
+		Host:               host,
+		Port:               port,
+		Username:           username,
+		PrivateKey:         privateKey,
+		Passphrase:         passphrase,
+		authMethod:         AuthMethodSSHKey,
+		hostKeyFingerprint: hostKeyFingerprint,
 	}
 }
 
-func NewClientPassword(host string, port int, username string, password []byte) *Client {
+func NewClientPassword(host string, port int, username, hostKeyFingerprint string, password []byte) *Client {
 	return &Client{
-		Host:       host,
-		Port:       port,
-		Username:   username,
-		Password:   password,
-		authMethod: AuthMethodPassword,
+		Host:               host,
+		Port:               port,
+		Username:           username,
+		Password:           password,
+		authMethod:         AuthMethodPassword,
+		hostKeyFingerprint: hostKeyFingerprint,
 	}
 }
 
 func (c *Client) Connect() (*ssh.Client, error) {
+	if c.dialTCP == nil {
+		return nil, fmt.Errorf("%w: installation network policy is unavailable", core.ErrDestinationPolicy)
+	}
+
 	if c.conn != nil {
 		_, _, err := c.conn.SendRequest("keepalive@superplane", false, nil)
 		if err == nil {
@@ -87,18 +124,40 @@ func (c *Client) Connect() (*ssh.Client, error) {
 	config := &ssh.ClientConfig{
 		User:            c.Username,
 		Auth:            auth,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // #nosec G106 -- existing SSH workflows do not provide a host-key trust anchor.
-		Timeout:         10 * time.Second,
+		HostKeyCallback: c.verifyHostKey,
 	}
 
-	address := fmt.Sprintf("%s:%d", c.Host, c.Port)
-	conn, err := ssh.Dial("tcp", address, config)
+	host := c.Host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	address := net.JoinHostPort(host, strconv.Itoa(c.Port))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	tcpConn, err := c.dialTCP(ctx, address)
+	cancel()
 	if err != nil {
-		return nil, fmt.Errorf("failed to dial: %w", err)
+		if errors.Is(err, core.ErrDestinationPolicy) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", errSSHConnection, err)
 	}
 
-	c.conn = conn
-	return conn, nil
+	conn, channels, requests, err := ssh.NewClientConn(tcpConn, address, config)
+	if err != nil {
+		_ = tcpConn.Close()
+		return nil, fmt.Errorf("%w: %w", errSSHConnection, err)
+	}
+
+	c.conn = ssh.NewClient(conn, channels, requests)
+	return c.conn, nil
+}
+
+func (c *Client) verifyHostKey(_ string, _ net.Addr, key ssh.PublicKey) error {
+	fingerprint := ssh.FingerprintSHA256(key)
+	if fingerprint != c.hostKeyFingerprint {
+		return &hostKeyMismatchError{keyType: key.Type(), fingerprint: fingerprint}
+	}
+	return nil
 }
 
 func (c *Client) getSigner() (ssh.Signer, error) {

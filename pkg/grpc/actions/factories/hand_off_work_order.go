@@ -224,7 +224,7 @@ func HandOffWorkOrder(
 		if err := order.SetMCPClient(tx, req.MCPClientID, clientName); err != nil {
 			return err
 		}
-		if err := order.StorePlanningSpec(tx, plan); err != nil {
+		if err := order.StorePlanningSpec(tx, plan, actor); err != nil {
 			return err
 		}
 		result, bindErr := storedfiles.BindDescriptionFiles(
@@ -244,7 +244,7 @@ func HandOffWorkOrder(
 			return order.SetPendingHandOff(tx, models.NewPendingHandOff(line.ID, column, pullRequestURLs))
 		}
 		if column == HandOffColumnImplement {
-			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementStartIndex, false, "", "")
+			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementStartIndex, false, models.FactoryLineStartOptions{})
 			if err != nil {
 				return err
 			}

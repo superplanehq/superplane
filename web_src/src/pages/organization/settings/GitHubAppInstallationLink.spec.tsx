@@ -1,5 +1,6 @@
 import type { OrganizationsIntegration } from "@/api-client";
 import { TooltipProvider } from "@/ui/tooltip";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
@@ -55,11 +56,13 @@ vi.mock("@/hooks/useIntegrationCatalog", () => ({
 
 function renderCatalog() {
   return render(
-    <MemoryRouter>
-      <TooltipProvider>
-        <IntegrationCatalog organizationId="org-1" appearance="factories" />
-      </TooltipProvider>
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <TooltipProvider>
+          <IntegrationCatalog organizationId="org-1" appearance="factories" />
+        </TooltipProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 

@@ -524,6 +524,12 @@ db.migrate.all:
 	$(MAKE) db.migrate DB_NAME=superplane_dev
 	$(MAKE) db.migrate DB_NAME=superplane_test
 
+# Put a stdlib Git checkout in .local/stdlib. The seed uses its HEAD offline.
+# Replaces the stdlib catalog in superplane_dev.
+.PHONY: db.seed.workspace.templates
+db.seed.workspace.templates: dev.test.is.running
+	@$(COMPOSE) exec -T -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/app/.local/stdlib app go run ./scripts/seed_workspace_templates.go
+
 # Local only. Writes this worktree's superplane_dev to
 # .local/superplane_dev.dump so a later restore can skip owner setup
 # and GitHub connection. Postgres in this stack is db:5432.
@@ -591,6 +597,7 @@ gen:
 	$(MAKE) format.go
 	$(MAKE) format.js
 	$(MAKE) gen.components.docs
+	$(MAKE) gen.integration.actions.docs
 
 gen.components.docs:
 	rm -rf docs/components
@@ -600,6 +607,17 @@ check.components.docs:
 	rm -rf docs/components
 	$(COMPOSE) run --rm app bash -c "go run scripts/generate_components_docs.go"
 	git diff --exit-code docs/components
+
+.PHONY: gen.integration.actions.docs check.integration.actions.docs
+gen.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d docs/.integration-actions.XXXXXX); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp/reference"; \
+		rm -rf docs/integration-actions; mv "$$tmp/reference" docs/integration-actions'
+
+check.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp"; \
+		diff -ru docs/integration-actions "$$tmp"'
 
 MODULES := \
 	authorization, \
@@ -622,6 +640,7 @@ MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
@@ -645,6 +664,7 @@ REST_API_MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso

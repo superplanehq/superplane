@@ -27,6 +27,8 @@ type OrganizationInvitationTemplateData struct {
 	AcceptanceURL    string
 }
 
+const verificationCodeEmailSubject = "Your SuperPlane verification code"
+
 type MagicCodeTemplateData struct {
 	Code      string
 	MagicLink string
@@ -97,7 +99,7 @@ func (s *ResendEmailService) SendMagicCodeEmail(toEmail, code, magicLink string)
 	params := &resend.SendEmailRequest{
 		From:    fmt.Sprintf("%s <%s>", s.fromName, s.fromEmail),
 		To:      []string{toEmail},
-		Subject: "Your SuperPlane sign-in code",
+		Subject: verificationCodeEmailSubject,
 		Text:    plainTextContent,
 		Html:    htmlContent,
 	}
