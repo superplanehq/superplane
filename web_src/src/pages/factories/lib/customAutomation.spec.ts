@@ -18,6 +18,19 @@ import { customAutomationIdFromSearch } from "./customAutomationPaths";
 
 describe("custom automation settings", () => {
   it.each([
+    { repositories: undefined, allRepositories: true },
+    { repositories: [], allRepositories: false },
+    { repositories: ["acme/app"], allRepositories: false },
+  ])("sends explicit PR repository selection: %j", ({ repositories, allRepositories }) => {
+    const trigger = { ...newCustomAutomationTrigger("pr_opened"), repositories };
+    const settings = customAutomationSettingsForTriggers([trigger], customAutomationDraft());
+    expect(settings.triggers?.[0]).toMatchObject({ allRepositories });
+    expect(settings.triggers?.[0]?.repositories).toEqual(repositories);
+    const savedTrigger = { ...settings.triggers?.[0], repositories: repositories?.length ? repositories : undefined };
+    expect(customAutomationTriggers({ settings: { triggers: [savedTrigger] } })[0].repositories).toEqual(repositories);
+  });
+
+  it.each([
     { modes: ["START_MODE_MANUAL"], runsOnTask: true, eligible: true },
     { modes: ["START_MODE_AUTOMATIC", "START_MODE_MANUAL"], runsOnTask: true, eligible: true },
     { modes: ["START_MODE_AUTOMATIC"], runsOnTask: true, eligible: false },
