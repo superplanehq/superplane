@@ -110,13 +110,21 @@ generator_image_is_native() {
   [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$generator_image" 2>/dev/null) == "$platform" ]]
 }
 
+setup_go_keys() {
+  local go_sum go_version
+  go_sum="$(checksum go.sum)" || return 1
+  go_version="$(awk '/^go / {print $2}' go.mod)" || return 1
+  go_mod_key="go-mod-${go_sum}"
+  go_build_fallback="go-build-${go_version}"
+  go_build_key="${go_build_fallback}-${go_sum}"
+}
+
 restore_setup() {
-  local go_sum go_version key
+  local key
   mkdir -p tmp/go tmp/go-build "$release_cache_dir/npm"
-  go_sum="$(checksum go.sum)"
-  go_version="$(awk '/^go / {print $2}' go.mod)"
-  restore_cache "go-mod-${go_sum},go-mod" || true
-  restore_cache "go-build-${go_version}-${go_sum},go-build-${go_version}" || true
+  setup_go_keys
+  restore_cache "${go_mod_key},go-mod" || true
+  restore_cache "${go_build_key},${go_build_fallback}" || true
 
   if setup_native_keys; then
     restore_exact_cache "$npm_key" || true
@@ -156,6 +164,12 @@ generate() {
   make pb.gen OPENAPI_GENERATOR_PLATFORM="$(native_platform)"
   mkdir -p "$release_cache_dir"
   touch "$release_cache_dir/codegen-generated"
+}
+
+store_go_caches() {
+  setup_go_keys || return 1
+  store_cache "$go_mod_key" tmp/go || echo "Could not store Go module cache" >&2
+  store_cache "$go_build_key" tmp/go-build || echo "Could not store Go build cache" >&2
 }
 
 store_generated_api() {
@@ -237,7 +251,7 @@ case "${1:-}" in
     fi
     case "${2:-}" in
       all)
-        CACHE_FAIL_ON_ERROR=true bash scripts/ci_cache_store_go.sh || echo "Could not store Go caches" >&2
+        store_go_caches || echo "Could not determine Go cache keys" >&2
         store_generated_api || echo "Could not store generated API files" >&2
         store_native_setup || echo "Could not store native setup caches" >&2
         ;;

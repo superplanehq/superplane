@@ -13,7 +13,7 @@ mkdir -p "$scratch/bin" "$CACHE_FIXTURE" "$scratch/checkout"
 cd "$scratch/checkout"
 cp "$repo_root/Makefile" .
 mkdir -p scripts release/lib protos api/swagger web_src
-cp "$repo_root"/scripts/{ci_release_cache.sh,ci_cache_store_go.sh,docker-pull-retry} scripts/
+cp "$repo_root"/scripts/{ci_release_cache.sh,docker-pull-retry} scripts/
 cp "$repo_root"/release/lib/{build-cache.sh,image-build-prerequisites.sh} release/lib/
 printf 'syntax = "proto3";\n' >protos/test.proto
 printf 'go 1.27.5\n' >go.mod
@@ -28,7 +28,7 @@ cat >"$scratch/bin/cache" <<'CACHE'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-  usage) echo 'FREE SPACE: 9.6G' ;;
+  usage) echo "FREE SPACE: ${CACHE_FREE_SPACE:-9.6G}" ;;
   has_key) test -f "$CACHE_FIXTURE/$2" ;;
   store)
     echo "store $2" >>"$TEST_LOG"
@@ -98,17 +98,29 @@ MAKE
 chmod +x "$scratch/bin/"*
 
 export CI=true RELEASE_PREPARE_CACHE=1 SEMAPHORE_GIT_BRANCH=main
+source release/lib/build-cache.sh
 restore() { bash scripts/ci_release_cache.sh restore; }
 store() { bash scripts/ci_release_cache.sh store all; }
 setup() { make -s dev.setup; }
 
-# Cold setup pulls the pin, installs packages, and runs the rest of setup.
+# Both Go caches must fit within the available quota before an upload.
 restore
+printf 'Go module\n' >tmp/go/module
+printf 'Compiled Go package\n' >tmp/go-build/compiled
+CACHE_FREE_SPACE=64M store
+if grep -q '^store go-' "$TEST_LOG"; then
+  echo 'A release job uploaded a Go cache without enough free space.' >&2
+  exit 1
+fi
+
+# Cold setup pulls the pin, installs packages, and runs the rest of setup.
 setup
 grep -q '^docker pull --platform linux/amd64 openapitools/openapi-generator-cli:' "$TEST_LOG"
 grep -qx 'dev.setup.go' "$TEST_LOG"
 grep -qx 'db.migrate' "$TEST_LOG"
 store
+grep -q '^store go-mod-' "$TEST_LOG"
+grep -q '^store go-build-' "$TEST_LOG"
 tar -tf "$CACHE_FIXTURE"/release-npm-* | grep -q '/_cacache/package$'
 if tar -tf "$CACHE_FIXTURE"/release-npm-* | grep -q '_logs'; then exit 1; fi
 
@@ -167,5 +179,56 @@ grep -qx 'pb.gen' "$TEST_LOG"
 grep -qx 'npm install' "$TEST_LOG"
 grep -qx 'dev.setup.go' "$TEST_LOG"
 grep -q '^docker pull --platform linux/amd64 openapitools/openapi-generator-cli:' "$TEST_LOG"
+
+assert_runner_cache_flags() {
+  release_build_cache_flags runner-local
+  if [[ ${#build_cache_flags[@]} != "$#" || ${build_cache_flags[*]} != "$*" ]]; then
+    echo "Expected Runner cache flags [$*], got [${build_cache_flags[*]}] on $SEMAPHORE_GIT_BRANCH" >&2
+    exit 1
+  fi
+}
+
+write_blob() {
+  local content="$1" digest
+  digest="$(printf '%s' "$content" | sha256sum | cut -d' ' -f1)"
+  printf '%s' "$content" >"$export_dir/blobs/sha256/$digest"
+  printf 'sha256:%s\n' "$digest"
+}
+
+# A cold main job exports a Runner cache, and later jobs import it on either branch.
+export SEMAPHORE_GIT_BRANCH=main
+runner_cache="$PWD/tmp/release-cache/buildkit/runner-local"
+export_dir="$runner_cache/export"
+restore_dir="$runner_cache/restore"
+export_spec="type=local,dest=$export_dir,mode=min,oci-mediatypes=true,image-manifest=true,ignore-error=true"
+bash scripts/ci_release_cache.sh restore runner-local
+assert_runner_cache_flags --cache-to "$export_spec"
+mkdir -p "$export_dir/blobs/sha256"
+config="$(write_blob '{"layers":[],"records":[]}')"
+layer="$(write_blob 'Runner layer')"
+manifest="$(write_blob "$(jq -cn --arg config "$config" --arg layer "$layer" '{
+  schemaVersion: 2,
+  config: {mediaType: "application/vnd.buildkit.cacheconfig.v0", digest: $config},
+  layers: [{digest: $layer}]
+}')")"
+printf '{"schemaVersion":2,"manifests":[{"digest":"%s"}]}\n' "$manifest" >"$export_dir/index.json"
+bash scripts/ci_release_cache.sh store images runner-local
+for branch in main release/v1.0.0; do
+  export SEMAPHORE_GIT_BRANCH="$branch"
+  bash scripts/ci_release_cache.sh restore runner-local
+  assert_runner_cache_flags --cache-from "type=local,src=$restore_dir"
+done
+
+# A damaged layer must invalidate the hit. Only main exports a replacement.
+runner_archive=("$CACHE_FIXTURE"/release-buildkit-v1-runner-local-*)
+printf 'damaged layer\n' >"$restore_dir/blobs/sha256/${layer#sha256:}"
+tar -cf "${runner_archive[0]}" "${restore_dir#"$PWD/"}"
+bash scripts/ci_release_cache.sh restore runner-local
+assert_runner_cache_flags
+test ! -e "$restore_dir"
+export SEMAPHORE_GIT_BRANCH=main
+bash scripts/ci_release_cache.sh restore runner-local
+assert_runner_cache_flags --cache-to "$export_spec"
+test ! -e "$restore_dir"
 
 echo 'Release prepare cache tests passed.'
