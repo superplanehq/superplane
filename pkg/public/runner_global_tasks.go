@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -243,12 +244,20 @@ func (s *Server) handleRunnerCloseTask(w http.ResponseWriter, r *http.Request) {
 	fromState := target.order.State
 	leftColumn, leftErr := models.WorkOrderBoardColumn(db, target.order)
 	// Pass this run so close does not cancel the agent that called the tool.
-	changed, err := target.order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{
-		ToState:  models.FactoryWorkOrderStateClosed,
-		Result:   result,
-		Run:      &factoryevents.RunRef{ID: target.canvasRunID},
-		App:      &factoryevents.AppRef{ID: target.canvasID},
-		SkipSame: true,
+	var changed bool
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var closeErr error
+		if scope.Flow == runneraction.RunnerFlowTask {
+			changed, closeErr = target.order.CloseFromExecution(tx, models.CanvasNodeExecution{
+				ID: scope.NodeExecutionID, WorkflowID: scope.CanvasID, RunID: scope.CanvasRunID, NodeID: scope.NodeID,
+			}, result)
+			return closeErr
+		}
+		changed, closeErr = target.order.UpdateStatus(tx, models.FactoryWorkOrderStatusUpdate{
+			ToState: models.FactoryWorkOrderStateClosed, Result: result,
+			Run: &factoryevents.RunRef{ID: target.canvasRunID}, App: &factoryevents.AppRef{ID: target.canvasID}, SkipSame: true,
+		})
+		return closeErr
 	})
 	if err != nil {
 		writeRunnerTaskError(w, err)
@@ -522,7 +531,12 @@ func publishRunnerTaskUpdate(factoryModel *models.Factory, order *models.Factory
 }
 
 func writeRunnerTaskError(w http.ResponseWriter, err error) {
+	var pgErr *pgconn.PgError
 	switch {
+	case errors.Is(err, models.ErrFactoryTaskCloseInactive):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	case errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01"):
+		http.Error(w, "Task is changing. Retry the request", http.StatusConflict)
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound):
 		http.Error(w, "Artifact not found", http.StatusNotFound)
 	case errors.Is(err, models.ErrFactoryWorkOrderArtifactInvalid), errors.Is(err, models.ErrFactoryWorkOrderTitleRequired):
