@@ -211,7 +211,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(requestForSentry(r))
+		scope.SetRequest(sanitizeSentryRequest(requestForSentry(r)))
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -240,7 +240,7 @@ func captureHTTPError(r *http.Request, status int) {
 			request = requestWithoutBody(request)
 			scope.SetRequestBody(nil)
 		}
-		scope.SetRequest(request)
+		scope.SetRequest(sanitizeSentryRequest(request))
 		scope.SetTag("status", strconv.Itoa(status))
 		for key, value := range noted.Tags {
 			scope.SetTag(key, value)
@@ -253,6 +253,24 @@ func captureHTTPError(r *http.Request, status int) {
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func sanitizeSentryRequest(r *http.Request) *http.Request {
+	route := mux.CurrentRoute(r)
+	if route == nil {
+		return r
+	}
+	path, err := route.GetPathTemplate()
+	if err != nil || path != "/api/v1/public/files/{file_id}" {
+		return r
+	}
+
+	// The signed download query grants access without an account session.
+	clone := r.Clone(r.Context())
+	clone.URL.RawQuery = ""
+	clone.URL.ForceQuery = false
+	clone.RequestURI, _, _ = strings.Cut(clone.RequestURI, "?")
+	return clone
 }
 
 func requestForSentry(r *http.Request) *http.Request {
