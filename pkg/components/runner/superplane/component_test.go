@@ -352,9 +352,28 @@ func TestRunSuperPlaneDispatchesScriptsWithoutHostedAccess(t *testing.T) {
 	require.NoError(t, json.Unmarshal(tasks.Payload, &request))
 	require.True(t, hasTaskFile(request.Files, "node_modules/@superplane/sdk/index.mjs"))
 	require.True(t, hasTaskFile(request.Files, "steps/01-scan.sh"))
+	require.False(t, hasTaskFile(request.Files, "reviewer.json"))
+	require.False(t, hasTaskFile(request.Files, "bin/runner"))
 	for _, variable := range request.Environment {
 		require.NotContains(t, reservedHostedEnvNames, variable.Name)
 	}
+}
+
+func TestRunSuperPlaneReviewerScriptUsesHostedModel(t *testing.T) {
+	req := executeSuperPlaneWithConfig(t, map[string]any{
+		"machineType":    testRunnerMachineType,
+		"enableReviewer": true,
+		"thinkingLevel":  "high",
+		"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review --base main"}},
+	}, core.DefaultHostedLLMModel{
+		Provider: models.UsageProviderOpenRouter, Model: "anthropic/claude-sonnet-4-6",
+	}, core.HostedLLMAccess{
+		ManagementKey: "synthetic-management",
+		AllowedModels: []string{"anthropic/claude-sonnet-4-6"},
+	})
+	require.Equal(t, "sk-or-v1-child", requireEnvironmentValue(t, req.Environment, envOpenRouterAPIKey))
+	require.Equal(t, "0755", requireTaskFile(t, req.Files, "bin/runner").Mode)
+	require.JSONEq(t, `{"harness":"openrouter","source":"hosted","model":"anthropic/claude-sonnet-4-6","thinking_level":"high"}`, requireTaskFile(t, req.Files, "reviewer.json").Content)
 }
 
 func TestRunSuperPlaneExecuteRejectsMissingDefaultModel(t *testing.T) {

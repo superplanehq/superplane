@@ -97,6 +97,7 @@ stages:
           agent:
             model: gpt-6.2-sol
           pr_feedback:
+            fix_superplane_reviews: true
             ignore_bots: true
             allowed_bots: []
       - id: deploy-to-preview

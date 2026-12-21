@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/configuration"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 type AgentCredentialsOptions struct {
@@ -299,6 +300,21 @@ const SkipSetupCommandsField = "skipSetupCommands"
 // SkipRepositoryCheckoutField tells a factory task not to check out the
 // repository. Setup commands still run when they are enabled.
 const SkipRepositoryCheckoutField = "skipRepositoryCheckout"
+
+func AgentEnableReviewerField() configuration.Field {
+	return configuration.Field{
+		Name:        models.EnableReviewerField,
+		Label:       "Enable code review",
+		Type:        configuration.FieldTypeBool,
+		Default:     false,
+		Description: "Let runner review use this task's model and credentials.",
+	}
+}
+
+func ReviewerEnabled(configuration any) bool {
+	config, _ := configuration.(map[string]any)
+	return config[models.EnableReviewerField] == true
+}
 
 func AgentSkipSetupCommandsField() configuration.Field {
 	return configuration.Field{
