@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +35,16 @@ func newExecutor(model string) (Executor, error) {
 		if model == "" {
 			model = "gpt-5.4-2026-03-05"
 		}
-		return localOpenAI{model: model, endpoint: "https://api.openai.com/v1/responses"}, nil
+		endpoint := "https://api.openai.com/v1/responses"
+		if meter := os.Getenv("SUPERPLANE_REVIEW_EVALUATION_URL"); meter != "" {
+			u, err := url.Parse(meter)
+			if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" ||
+				u.User != nil || u.Path != "/v1/responses" || u.RawQuery != "" || u.Fragment != "" {
+				return nil, errors.New("invalid local review evaluation endpoint")
+			}
+			endpoint = meter
+		}
+		return localOpenAI{model: model, endpoint: endpoint}, nil
 	}
 	if model != "" {
 		return nil, errors.New("select the review model in Factory agent settings")

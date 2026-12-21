@@ -471,23 +471,28 @@ describe("captureConsole LocatorJS warnings", () => {
 
       const warning = "[locatorjs]: loading: No valid renderers found.";
       const otherWarning = "[locatorjs]: loading: Renderer initialization failed.";
+      const warningWithoutLoading = "[locatorjs]: No valid renderers found.";
       const applicationError = "Workspace setup failed";
       console.warn(warning);
-      console.warn(otherWarning);
-      console.warn(`Application diagnostic: ${warning}`);
-      console.warn(`${warning} Retry failed.`);
-      console.warn(warning.slice(0, -1));
-      console.error(applicationError);
-
-      await Sentry.flush(2000);
-
-      const expectedMessages = [
+      console.warn(warningWithoutLoading);
+      const keptWarnings = [
         otherWarning,
         `Application diagnostic: ${warning}`,
         `${warning} Retry failed.`,
         warning.slice(0, -1),
-        applicationError,
+        "[locatorjs]: Another warning.",
+        `${warningWithoutLoading} Application error`,
+        "No valid renderers found.",
+        "Something actually broke",
       ];
+      for (const message of keptWarnings) {
+        console.warn(message);
+      }
+      console.error(applicationError);
+
+      await Sentry.flush(2000);
+
+      const expectedMessages = [...keptWarnings, applicationError];
       expect(captured.map((event) => event.message)).toEqual(expectedMessages);
       expect(
         captured
@@ -510,49 +515,6 @@ describe("captureConsole LocatorJS warnings", () => {
 });
 
 describe("LocatorJS console warning", () => {
-  it("drops only the reported warning from captured console events", async () => {
-    const captured: string[] = [];
-    const previousUrl = window.location.href;
-    const client = Sentry.init({
-      dsn: "https://public@o0.ingest.sentry.io/0",
-      autoSessionTracking: false,
-      sendClientReports: false,
-      ignoreErrors: IGNORED_CONSOLE_MESSAGES,
-      beforeSend(event) {
-        if (event.message) {
-          captured.push(event.message);
-        }
-        return null;
-      },
-      integrations: [Sentry.captureConsoleIntegration({ levels: ["warn", "error"] })],
-    });
-
-    expect(client).toBeDefined();
-
-    try {
-      window.history.replaceState(null, "", "/onboarding");
-      console.warn("[locatorjs]: No valid renderers found.");
-      console.warn("[locatorjs]: Another warning.");
-      console.warn("[locatorjs]: No valid renderers found. Application error");
-      console.warn("No valid renderers found.");
-      console.warn("Something actually broke");
-      console.error("Application error");
-
-      await Sentry.flush(2000);
-
-      expect(captured).toEqual([
-        "[locatorjs]: Another warning.",
-        "[locatorjs]: No valid renderers found. Application error",
-        "No valid renderers found.",
-        "Something actually broke",
-        "Application error",
-      ]);
-    } finally {
-      await client?.close(0);
-      window.history.replaceState(null, "", previousUrl);
-    }
-  });
-
   it("filters only matching console breadcrumbs through application initialization", async () => {
     const sentryWindow = window as Window & { SUPERPLANE_SENTRY_DSN?: string };
     const previousDsn = sentryWindow.SUPERPLANE_SENTRY_DSN;
