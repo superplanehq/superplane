@@ -1,6 +1,7 @@
 package gitlab
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,14 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/core"
 )
+
+type claimedOAuthCodeKey struct{}
+
+// WithClaimedOAuthCode passes a code to the callback after the server authorizes
+// the initiator and consumes the matching OAuth state.
+func WithClaimedOAuthCode(r *http.Request, code string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), claimedOAuthCodeKey{}, code))
+}
 
 type Auth struct {
 	client core.HTTPContext
@@ -93,29 +102,6 @@ func (a *Auth) exchangeCode(baseURL, clientID, clientSecret, code, redirectURI s
 	}
 
 	return &tokenResp, nil
-}
-
-func (a *Auth) HandleCallback(req *http.Request, config *Configuration, expectedState, redirectURI string) (*TokenResponse, error) {
-	code := req.URL.Query().Get("code")
-	state := req.URL.Query().Get("state")
-	errorParam := req.URL.Query().Get("error")
-
-	if errorParam != "" {
-		errorDesc := req.URL.Query().Get("error_description")
-		return nil, fmt.Errorf("OAuth error: %s - %s", errorParam, errorDesc)
-	}
-
-	if code == "" || state == "" {
-		return nil, fmt.Errorf("missing code or state")
-	}
-
-	if state != expectedState {
-		return nil, fmt.Errorf("invalid state")
-	}
-
-	baseURL := config.BaseURL
-
-	return a.exchangeCode(baseURL, config.ClientID, config.ClientSecret, code, redirectURI)
 }
 
 type TokenResponse struct {

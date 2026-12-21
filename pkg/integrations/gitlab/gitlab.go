@@ -59,9 +59,10 @@ type Configuration struct {
 }
 
 type Metadata struct {
-	State    *string           `mapstructure:"state,omitempty" json:"state,omitempty"`
-	Projects []ProjectMetadata `mapstructure:"projects" json:"projects"`
-	User     *UserMetadata     `mapstructure:"user,omitempty" json:"user,omitempty"`
+	State          *string           `mapstructure:"state,omitempty" json:"state,omitempty"`
+	OAuthStartedBy string            `mapstructure:"oauthStartedBy" json:"oauthStartedBy,omitempty"`
+	Projects       []ProjectMetadata `mapstructure:"projects" json:"projects"`
+	User           *UserMetadata     `mapstructure:"user,omitempty" json:"user,omitempty"`
 }
 
 type UserMetadata struct {
@@ -329,20 +330,23 @@ func (g *GitLab) refreshToken(ctx core.SyncContext, baseURL, clientID, clientSec
 }
 
 func (g *GitLab) handleOAuthNoAccessToken(ctx core.SyncContext, baseURL string, callbackURL string, clientID string) error {
-	metadata := Metadata{}
-	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		ctx.Logger.Errorf("Failed to decode metadata while setting state: %v", err)
+	if ctx.ActorUserID == "" {
+		return nil
 	}
 
-	if metadata.State == nil {
-		var err error
-		s, err := crypto.Base64String(32)
-		if err != nil {
-			return fmt.Errorf("failed to generate state: %v", err)
-		}
-		metadata.State = &s
-		ctx.Integration.SetMetadata(metadata)
+	metadata := Metadata{}
+	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
+		return fmt.Errorf("failed to decode metadata while setting state: %w", err)
 	}
+
+	// An explicit setup save starts a new attempt, even if an old link exists.
+	state, err := crypto.Base64String(32)
+	if err != nil {
+		return fmt.Errorf("failed to generate state: %w", err)
+	}
+	metadata.State = &state
+	metadata.OAuthStartedBy = ctx.ActorUserID
+	ctx.Integration.SetMetadata(metadata)
 
 	authURL := fmt.Sprintf(
 		"%s/oauth/authorize?client_id=%s&redirect_uri=%s&response_type=code&scope=%s&state=%s",
@@ -350,7 +354,7 @@ func (g *GitLab) handleOAuthNoAccessToken(ctx core.SyncContext, baseURL string, 
 		url.QueryEscape(clientID),
 		url.QueryEscape(callbackURL),
 		url.QueryEscape(strings.Join(scopeList, " ")),
-		url.QueryEscape(*metadata.State),
+		url.QueryEscape(state),
 	)
 
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
@@ -409,6 +413,7 @@ func (g *GitLab) updateMetadata(ctx core.SyncContext) error {
 
 	metadata.Projects = ps
 	metadata.State = nil
+	metadata.OAuthStartedBy = ""
 	metadata.User = &UserMetadata{
 		ID:       user.ID,
 		Name:     user.Name,
@@ -423,6 +428,12 @@ func (g *GitLab) updateMetadata(ctx core.SyncContext) error {
 func (g *GitLab) HandleRequest(ctx core.HTTPRequestContext) {
 	if !strings.HasSuffix(ctx.Request.URL.Path, "/callback") {
 		ctx.Response.WriteHeader(http.StatusNotFound)
+		return
+	}
+
+	code, _ := ctx.Request.Context().Value(claimedOAuthCodeKey{}).(string)
+	if code == "" {
+		ctx.Response.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
@@ -450,21 +461,15 @@ func (g *GitLab) HandleRequest(ctx core.HTTPRequestContext) {
 		ClientSecret: strClientSecret,
 	}
 
-	g.handleCallback(ctx, config)
+	g.handleCallback(ctx, config, code)
 }
 
-func (g *GitLab) handleCallback(ctx core.HTTPRequestContext, config *Configuration) {
+func (g *GitLab) handleCallback(ctx core.HTTPRequestContext, config *Configuration, code string) {
 	redirectBaseURL := ctx.BaseURL
-	metadata := Metadata{}
-	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-
 	redirectURI := fmt.Sprintf("%s/api/v1/integrations/%s/callback", redirectBaseURL, ctx.Integration.ID().String())
 
 	auth := NewAuth(ctx.HTTP)
-	tokenResponse, err := auth.HandleCallback(ctx.Request, config, *metadata.State, redirectURI)
+	tokenResponse, err := auth.exchangeCode(config.BaseURL, config.ClientID, config.ClientSecret, code, redirectURI)
 
 	if err != nil {
 		ctx.Logger.Errorf("Callback error: %v", err)
