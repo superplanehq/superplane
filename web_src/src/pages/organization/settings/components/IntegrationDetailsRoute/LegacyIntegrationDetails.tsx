@@ -75,6 +75,15 @@ function useLegacyIntegrationName(metadataName: string | undefined, providerName
   return { integrationName, savedIntegrationName, setIntegrationName, setSavedIntegrationName };
 }
 
+function needsGitLabAuthorizationRestart(integration: OrganizationsIntegration) {
+  return (
+    integration.metadata?.integrationName === "gitlab" &&
+    integration.spec?.configuration?.authType === "appOAuth" &&
+    integration.status?.state === "pending" &&
+    !integration.status.browserAction?.url
+  );
+}
+
 export function LegacyIntegrationDetails({ organizationId, integration }: LegacyIntegrationDetailsProps) {
   const navigate = useNavigate();
   const integrationsHref = useIntegrationsBasePath(organizationId);
@@ -115,7 +124,7 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
   const handleConfigSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const name = integrationName.trim();
-    if (!canUpdateIntegrations || !hasChanges) return;
+    if (!canUpdateIntegrations || !hasChanges || updateMutation.isPending) return;
     if (!name) {
       showErrorToast("Integration name is required");
       return;
@@ -167,6 +176,24 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
 
         {browserAction ? (
           <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
+        ) : null}
+
+        {canUpdateIntegrations && needsGitLabAuthorizationRestart(integration) ? (
+          <LoadingButton
+            type="button"
+            loading={updateMutation.isPending}
+            loadingText="Restarting authorization..."
+            onClick={() =>
+              updateMutation.mutate(
+                {},
+                {
+                  onError: () => showErrorToast("SuperPlane could not restart GitLab authorization. Try again."),
+                },
+              )
+            }
+          >
+            Restart GitLab authorization
+          </LoadingButton>
         ) : null}
 
         {instructions && instructions !== browserAction?.description?.trim() ? (
@@ -268,7 +295,7 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
                     >
                       Reset
                     </Button>
-                    {updateMutation.isError ? (
+                    {updateMutation.isError && updateMutation.variables?.name ? (
                       <p className="text-sm text-destructive">
                         SuperPlane could not save the integration. {getApiErrorMessage(updateMutation.error)}
                       </p>

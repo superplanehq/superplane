@@ -78,8 +78,7 @@ func (a *Auth) exchangeCode(baseURL, clientID, clientSecret, code, redirectURI s
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("token exchange failed: status %d, body: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("token exchange failed: status %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -93,29 +92,6 @@ func (a *Auth) exchangeCode(baseURL, clientID, clientSecret, code, redirectURI s
 	}
 
 	return &tokenResp, nil
-}
-
-func (a *Auth) HandleCallback(req *http.Request, config *Configuration, expectedState, redirectURI string) (*TokenResponse, error) {
-	code := req.URL.Query().Get("code")
-	state := req.URL.Query().Get("state")
-	errorParam := req.URL.Query().Get("error")
-
-	if errorParam != "" {
-		errorDesc := req.URL.Query().Get("error_description")
-		return nil, fmt.Errorf("OAuth error: %s - %s", errorParam, errorDesc)
-	}
-
-	if code == "" || state == "" {
-		return nil, fmt.Errorf("missing code or state")
-	}
-
-	if state != expectedState {
-		return nil, fmt.Errorf("invalid state")
-	}
-
-	baseURL := config.BaseURL
-
-	return a.exchangeCode(baseURL, config.ClientID, config.ClientSecret, code, redirectURI)
 }
 
 type TokenResponse struct {
