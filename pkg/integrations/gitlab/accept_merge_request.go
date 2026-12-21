@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -173,14 +172,18 @@ func (c *AcceptMergeRequest) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AcceptMergeRequest) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.mergeRequest", func(ctx core.ActionCallContext) (any, error) { return c.perform(ctx, false) })
+}
+
+func (c *AcceptMergeRequest) perform(ctx core.ActionCallContext, preserveFalse bool) (any, error) {
 	var config AcceptMergeRequestConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	req := &AcceptMergeRequestRequest{
@@ -188,27 +191,18 @@ func (c *AcceptMergeRequest) Execute(ctx core.ExecutionContext) error {
 		SHA:                config.SHA,
 	}
 
-	if config.Squash {
+	if config.Squash || hasCallField(ctx, "squash", preserveFalse) {
 		req.Squash = &config.Squash
-		if config.SquashCommitMessage != nil {
+		if config.Squash && config.SquashCommitMessage != nil {
 			req.SquashCommitMessage = *config.SquashCommitMessage
 		}
 	}
 
-	if config.ShouldRemoveSourceBranch {
+	if config.ShouldRemoveSourceBranch || hasCallField(ctx, "shouldRemoveSourceBranch", preserveFalse) {
 		req.ShouldRemoveSourceBranch = &config.ShouldRemoveSourceBranch
 	}
 
-	mergeRequest, err := client.AcceptMergeRequest(context.Background(), config.Project, config.MergeRequestIID, req)
-	if err != nil {
-		return fmt.Errorf("failed to accept merge request: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.mergeRequest",
-		[]any{mergeRequest},
-	)
+	return client.AcceptMergeRequest(ctx.Context, config.Project, config.MergeRequestIID, req)
 }
 
 func (c *AcceptMergeRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

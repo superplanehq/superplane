@@ -1,4 +1,5 @@
 import type { SuperplaneComponentsNode } from "@/api-client";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import type { RunsSidebarHrefForRun } from "@/components/CanvasToolSidebar/runsSidebarHref";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -55,6 +56,7 @@ export function MergeConfidenceConfigModal({
   fallbackNode,
   initialNodeId,
 }: MergeConfidenceConfigModalProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const showAutomationTab = showsAutomationTab(graph, showRunsTab);
   const { tab, setTab, selectedRunId, setSelectedRunId } = useAutomationRunNavigation(showRunsTab, showAutomationTab);
   const selection = useCanvasNodeSelection(graph, initialNodeId);
@@ -69,7 +71,7 @@ export function MergeConfidenceConfigModal({
       title={title}
       page={page}
       onClose={onClose}
-      onDelete={onDelete}
+      onDelete={configurationReadOnly ? undefined : onDelete}
       deleteCopy={deleteCopy}
       deletePending={deletePending}
       deleteError={deleteError}

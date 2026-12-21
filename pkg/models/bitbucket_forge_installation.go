@@ -178,6 +178,24 @@ func ListActiveBitbucketForgeInstallations(tx *gorm.DB) ([]BitbucketForgeInstall
 	return rows, nil
 }
 
+// ListBitbucketForgeInstallationRefs returns a bounded set of active installations
+// without loading encrypted tokens. The cursor names the first installation to read.
+func ListBitbucketForgeInstallationRefs(tx *gorm.DB, from, workspace string, limit int) ([]BitbucketForgeInstallation, error) {
+	query := tx.Model(&BitbucketForgeInstallation{}).
+		Select("installation_id", "workspace_uuid", "workspace_slug").
+		Where("uninstalled_at IS NULL AND system_token IS NOT NULL").
+		Order("installation_id").Limit(limit)
+	if from != "" {
+		query = query.Where("installation_id >= ?", from)
+	}
+	if workspace != "" {
+		query = query.Where("lower(workspace_slug) = lower(?) OR coalesce(workspace_slug, '') = ''", workspace)
+	}
+	var refs []BitbucketForgeInstallation
+	err := query.Find(&refs).Error
+	return refs, err
+}
+
 // CountUnhealthyBitbucketForgeInstallations monitors delivery health without
 // deleting installation records or invalidating otherwise usable tokens.
 func CountUnhealthyBitbucketForgeInstallations(tx *gorm.DB, now, deliveryCutoff time.Time) (int64, error) {

@@ -19,7 +19,7 @@ func StartBacklogCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, can
 	if factoryModel == nil || canvas == nil || canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID || canvas.ColumnKey == nil || *canvas.ColumnKey != models.CanvasColumnKeyBacklog || order == nil {
 		return nil, grpcerrors.FailedPrecondition(errors.New("task is not in Backlog"), "The task is not in Backlog.")
 	}
-	node, err := models.FindCanvasNode(tx, canvas.ID, "on-task")
+	node, err := taskAutomationEntry(tx, canvas, taskAutomationStartMode(automatic))
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +78,7 @@ func StartTaskColumnCustomAutomation(tx *gorm.DB, factoryModel *models.Factory, 
 	if !ok {
 		return nil, grpcerrors.FailedPrecondition(errors.New("task is not in this column"), "The task is not in this column.")
 	}
-	node, err := models.FindCanvasNode(tx, canvas.ID, "on-task")
+	node, err := taskAutomationEntry(tx, canvas, taskAutomationStartMode(automatic))
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +239,7 @@ func startColumnLeaveCustomAutomation(tx *gorm.DB, factoryModel *models.Factory,
 	if factoryModel == nil || canvas == nil || canvas.FactoryID == nil || *canvas.FactoryID != factoryModel.ID || order == nil {
 		return nil, grpcerrors.FailedPrecondition(errors.New("task leave automation is incomplete"), "The task leave automation is incomplete.")
 	}
-	node, err := models.FindCanvasNode(tx, canvas.ID, "on-task")
+	node, err := taskAutomationEntry(tx, canvas, "leave")
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +292,29 @@ func taskColumnAutomation(canvas *models.Canvas, factoryModel *models.Factory, o
 	default:
 		return "", "", false
 	}
+}
+
+func taskAutomationStartMode(automatic bool) string {
+	if automatic {
+		return "automatic"
+	}
+	return "manual"
+}
+
+func taskAutomationEntry(db *gorm.DB, canvas *models.Canvas, mode string) (*models.CanvasNode, error) {
+	version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, canvas)
+	if err != nil {
+		return nil, err
+	}
+	for _, node := range version.Nodes {
+		if node.Type != models.NodeTypeTrigger || node.ComponentName() != factory.OnWorkOrderTriggerName || !customAutomationSpecHasMode([]models.Node{node}, mode) {
+			continue
+		}
+		if models.CanvasTriggerReachesAgentRunner(version.Nodes, version.Edges, node.ID) {
+			return models.FindCanvasNode(db, canvas.ID, node.ID)
+		}
+	}
+	return nil, grpcerrors.FailedPrecondition(errors.New("matching task trigger is missing"), "The automation has no matching task trigger.")
 }
 
 func taskColumnDedupKey(tx *gorm.DB, order *models.FactoryWorkOrder, column string) (string, error) {

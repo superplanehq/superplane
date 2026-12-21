@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "bun:test";
 
@@ -22,12 +22,7 @@ describe("AddColumnAutomationPicker", () => {
 
   it("offers the catalog for the column", () => {
     render(
-      <AddColumnAutomationPicker
-        open
-        onClose={vi.fn()}
-        onSelect={vi.fn()}
-        catalog={catalogForColumn("verify", { allowCustom: true })}
-      />,
+      <AddColumnAutomationPicker open onClose={vi.fn()} onSelect={vi.fn()} catalog={catalogForColumn("verify")} />,
     );
 
     expect(screen.getByRole("heading", { name: "Add automation" })).toBeInTheDocument();
@@ -37,7 +32,7 @@ describe("AddColumnAutomationPicker", () => {
     expect(screen.getByTestId("add-column-automation-template-checks")).toHaveTextContent("Pull request checks");
     expect(screen.getByTestId("add-column-automation-template-risk-score")).toHaveTextContent("Merge confidence");
     expect(screen.getByTestId("add-column-automation-template-risk-score")).toHaveTextContent(
-      "Score risk, performance, security, and drift on a pull request.",
+      "Review a pull request for correctness, performance, security, blast radius, and reversibility.",
     );
     expect(screen.getByTestId("add-column-automation-template-visual-evidence")).toHaveTextContent("Visual Evidence");
     expect(screen.getByTestId("add-column-automation-template-visual-evidence")).toHaveTextContent(
@@ -64,6 +59,15 @@ describe("AddColumnAutomationPicker", () => {
     const discussion = screen.getByTestId("add-column-automation-template-discussion");
     expect(discussion).toBeDisabled();
     expect(discussion).toHaveTextContent("This automation is already configured.");
+    const explanation = screen.getByRole("group", { name: "Pull request discussion" });
+    await user.hover(explanation);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("This automation is already configured.");
+    await user.hover(screen.getByTestId("add-column-automation-template-checks"));
+    screen.getByTestId("add-column-automation-template-checks").focus();
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+    await user.tab({ shift: true });
+    expect(explanation).toHaveFocus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("This automation is already configured.");
     await user.click(discussion);
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByTestId("add-column-automation-template-checks")).toBeEnabled();

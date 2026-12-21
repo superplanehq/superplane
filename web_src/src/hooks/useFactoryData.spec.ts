@@ -5,24 +5,43 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { clearBacklogAnalysisPending, pendingBacklogAnalysisIds } from "@/pages/factories/lib/backlogAnalysis";
 
-const { factoriesCreateWorkOrder, factoriesSelectFactoryVcsProviderRepository, organizationsListIntegrations } =
-  vi.hoisted(() => ({
-    factoriesCreateWorkOrder: vi.fn(),
-    factoriesSelectFactoryVcsProviderRepository: vi.fn(),
-    organizationsListIntegrations: vi.fn(),
-  }));
+const {
+  factoriesCreateFactoryAutomation,
+  factoriesDeleteFactoryAutomation,
+  factoriesCreateWorkOrder,
+  factoriesListWorkOrders,
+  factoriesSelectFactoryVcsProviderRepository,
+  factoriesUpdateFactoryLine,
+  organizationsListIntegrations,
+} = vi.hoisted(() => ({
+  factoriesCreateFactoryAutomation: vi.fn(),
+  factoriesDeleteFactoryAutomation: vi.fn(),
+  factoriesCreateWorkOrder: vi.fn(),
+  factoriesListWorkOrders: vi.fn(),
+  factoriesSelectFactoryVcsProviderRepository: vi.fn(),
+  factoriesUpdateFactoryLine: vi.fn(),
+  organizationsListIntegrations: vi.fn(),
+}));
 
 vi.mock("@/api-client", () => ({
+  factoriesCreateFactoryAutomation,
+  factoriesDeleteFactoryAutomation,
   factoriesCreateWorkOrder,
+  factoriesListWorkOrders,
   factoriesSelectFactoryVcsProviderRepository,
+  factoriesUpdateFactoryLine,
   organizationsListIntegrations,
 }));
 
 import {
   factoryQueryKeys,
   mergeFactoryBoardWorkOrders,
+  useFactoryBoardWorkOrders,
+  useCreateFactoryAutomation,
+  useDeleteFactoryAutomation,
   useCreateWorkOrder,
   useSelectFactoryVcsProviderRepository,
+  useUpdateFactoryLine,
 } from "./useFactoryData";
 import { useConnectedIntegrations } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
@@ -32,6 +51,81 @@ function createWrapper(queryClient: QueryClient) {
     return createElement(QueryClientProvider, { client: queryClient }, children);
   };
 }
+
+describe("useFactoryBoardWorkOrders", () => {
+  beforeEach(() => {
+    factoriesListWorkOrders.mockReset().mockResolvedValue({ data: { orders: [], hasNextPage: false } });
+  });
+
+  it("scopes only the Done page to the line and the selected close result", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHook(
+      () =>
+        useFactoryBoardWorkOrders("org-1", "factory-1", {
+          userId: "user-1",
+          done: { lineId: "line-1", results: ["RESULT_FAILED"] },
+        }),
+      { wrapper: createWrapper(queryClient) },
+    );
+
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(3));
+    const queries = factoriesListWorkOrders.mock.calls.map(
+      (call) => call[0].query as { states?: string[]; lineId?: string; results?: string[] },
+    );
+    const closed = queries.find((query) => query.states?.[0] === "STATE_CLOSED");
+    const draft = queries.find((query) => query.states?.[0] === "STATE_DRAFT");
+    const open = queries.find((query) => query.states?.[0] === "STATE_OPEN");
+
+    expect(closed).toEqual(
+      expect.objectContaining({
+        states: ["STATE_CLOSED"],
+        results: ["RESULT_FAILED"],
+        lineId: "line-1",
+        userId: "user-1",
+      }),
+    );
+    expect(draft).toEqual(expect.objectContaining({ states: ["STATE_DRAFT"], userId: "user-1" }));
+    expect(draft?.lineId).toBeUndefined();
+    expect(draft?.results).toBeUndefined();
+    expect(open?.lineId).toBeUndefined();
+    expect(open?.results).toBeUndefined();
+  });
+
+  it("does not request Done while the line is unknown", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHook(() => useFactoryBoardWorkOrders("org-1", "factory-1", { done: { enabled: false } }), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    await waitFor(() => expect(factoriesListWorkOrders).toHaveBeenCalledTimes(2));
+    const queries = factoriesListWorkOrders.mock.calls.map((call) => call[0].query as { states?: string[] });
+    expect(queries.some((query) => query.states?.[0] === "STATE_CLOSED")).toBe(false);
+    expect(queries.some((query) => query.states?.[0] === "STATE_DRAFT")).toBe(true);
+    expect(queries.some((query) => query.states?.[0] === "STATE_OPEN")).toBe(true);
+  });
+});
+
+describe("useUpdateFactoryLine", () => {
+  it("refreshes automation, feedback, and line data after a saved deletion without moves", async () => {
+    const queryClient = new QueryClient();
+    const keys = [
+      ["integrations", "connected", "org-1", "workspace", "factory-1"],
+      factoryQueryKeys.apps("org-1", "factory-1"),
+      ["factories", "org-1", "factory-1", "custom-automations"],
+      ["factories", "org-1", "factory-1", "pr-feedback-handlers"],
+      factoryQueryKeys.detail("org-1", "factory-1"),
+    ];
+    for (const key of keys) queryClient.setQueryData(key, { stale: true });
+    factoriesUpdateFactoryLine.mockResolvedValue({ data: { line: { id: "line-1", stages: [] } } });
+    const { result } = renderHook(() => useUpdateFactoryLine("org-1", "factory-1"), {
+      wrapper: createWrapper(queryClient),
+    });
+    await act(async () => {
+      await result.current.mutateAsync({ lineId: "line-1", stageConfiguration: { stages: [] } });
+    });
+    for (const key of keys) expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+});
 
 describe("useSelectFactoryVcsProviderRepository", () => {
   it("refreshes connections created by repository selection before the save completes", async () => {
@@ -184,3 +278,25 @@ describe("useCreateWorkOrder", () => {
     expectListAndRunInvalidation(invalidateSpy);
   });
 });
+
+for (const change of ["create", "delete"] as const) {
+  it(`refreshes workspace warnings after automation ${change}`, async () => {
+    const queryClient = new QueryClient();
+    const key = ["integrations", "connected", "org-1", "workspace", "factory-1"];
+    queryClient.setQueryData(key, [{ metadata: { id: "jira-1" } }]);
+    factoriesCreateFactoryAutomation.mockResolvedValue({ data: { automation: { id: "app-1" } } });
+    factoriesDeleteFactoryAutomation.mockResolvedValue({});
+    const { result } = renderHook(
+      () => ({
+        create: useCreateFactoryAutomation("org-1", "factory-1"),
+        delete: useDeleteFactoryAutomation("org-1", "factory-1"),
+      }),
+      { wrapper: createWrapper(queryClient) },
+    );
+    await act(async () => {
+      if (change === "create") await result.current.create.mutateAsync({ templateId: "template-1" });
+      if (change === "delete") await result.current.delete.mutateAsync("app-1");
+    });
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+}

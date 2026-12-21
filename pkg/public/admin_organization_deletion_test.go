@@ -31,6 +31,9 @@ func TestAdminDeleteOrganization(t *testing.T) {
 
 	regular, err := models.CreateAccount("Regular", uuid.NewString()+"@example.com")
 	require.NoError(t, err)
+	member, err := models.CreateUserInTransaction(db, organization.ID, regular.ID, regular.Email, regular.Name)
+	require.NoError(t, err)
+	credentials := createOrganizationDeletionCredentials(t, db, member)
 	regularToken, err := authentication.GenerateAccountToken(jwt.NewSigner("test-client-secret"), regular.ID.String(), time.Now(), time.Hour)
 	require.NoError(t, err)
 	unauthenticated := execRequest(server, requestParams{method: "DELETE", path: "/admin/api/organizations/" + organization.ID.String()})
@@ -61,6 +64,7 @@ func TestAdminDeleteOrganization(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	_, err = models.FindOrganizationByID(organization.ID.String())
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	credentials.requireRevoked(t, db)
 	_, err = models.FindRoleMetadata(db, "org_admin", models.DomainTypeOrganization, organization.ID.String())
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	_, err = models.FindAccountByID(r.Account.ID.String())

@@ -12,8 +12,10 @@ import { MOBILE_BOARD_COPY } from "./mobileCopy";
 
 export type ColumnPaging = {
   hasMore: boolean;
+  isFetching: boolean;
   isLoading: boolean;
   hasPageError: boolean;
+  canRetryFromStart?: boolean;
   onLoadMore: () => void;
 };
 
@@ -38,7 +40,7 @@ export function MobileColumn({
   const showCreateHint = column.key === "backlog" && canAct("work_orders", "create");
   const listRef = useRef<HTMLUListElement>(null);
   const loadIfVisible = useVisibleColumnLoadMore(listRef, hidden, column.cards.length, paging);
-  const showEmpty = !cardsPending && column.cards.length === 0 && !paging.hasMore;
+  const showEmpty = !cardsPending && column.cards.length === 0 && !paging.hasMore && !paging.canRetryFromStart;
 
   return (
     <section
@@ -61,6 +63,9 @@ export function MobileColumn({
           pending={cardsPending}
           className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-24 [scrollbar-width:none]"
           testId={`mobile-board-column-scroll-${column.key}`}
+          onRetryFromStart={
+            paging.canRetryFromStart && !paging.isFetching && !paging.hasPageError ? paging.onLoadMore : undefined
+          }
           onScroll={loadIfVisible}
         >
           {column.cards.map((card) => (
@@ -69,7 +74,7 @@ export function MobileColumn({
         </LineBoardColumnCardList>
       )}
       {paging.isLoading ? <MobileColumnLoadingMore /> : null}
-      {paging.hasPageError && !paging.isLoading ? <MobileColumnPageError onRetry={paging.onLoadMore} /> : null}
+      {paging.hasPageError && !paging.isFetching ? <MobileColumnPageError onRetry={paging.onLoadMore} /> : null}
     </section>
   );
 }
@@ -109,7 +114,7 @@ function useVisibleColumnLoadMore(
   pageErrorRef.current = paging.hasPageError;
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore: paging.hasMore && !paging.hasPageError,
-    isLoading: paging.isLoading,
+    isLoading: paging.isFetching,
     onLoadMore: paging.onLoadMore,
   });
   const hiddenRef = useRef(hidden);

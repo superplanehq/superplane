@@ -53,9 +53,7 @@ func runHostShellDirectiveList(ctx context.Context, maxOut int, workDir string, 
 	// omit `--noediting`; readline editing is irrelevant on our PTY-driven line protocol anyway.
 	cmd := exec.Command(bash, "--norc", "--noprofile", "+m", "-i") // #nosec G204 -- the runner intentionally executes the configured shell.
 	cmd.Dir = workDir
-	if env != nil {
-		cmd.Env = env
-	}
+	applyCmdEnv(cmd, env, "")
 	return runShellPTYSession(ctx, maxOut, cmd, directives, live, resultHostPath)
 }
 

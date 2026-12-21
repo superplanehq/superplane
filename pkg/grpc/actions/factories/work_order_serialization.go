@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -89,6 +90,19 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 		return err
 	})
 
+	var refinements []models.FactoryWorkOrderExecutionRecord
+	g.Go(func() error {
+		var err error
+		refinements, err = order.ListRefinementAttempts(db.WithContext(gctx))
+		return err
+	})
+	var attachedRuns []models.FactoryWorkOrderAttachedRunRecord
+	g.Go(func() error {
+		var err error
+		attachedRuns, err = models.ListWorkOrderAttachedRuns(db.WithContext(gctx), order.ID)
+		return err
+	})
+
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
@@ -134,36 +148,92 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	}
 	serialized.Checks = checks
 	serialized.PlanningSession = planningByOrder[order.ID]
+	serialized.AttachedRuns = serializeAttachedRuns(attachedRuns)
+	for _, record := range refinements {
+		attempt := serializeWorkOrderExecution(record, nil)
+		attempt.State = serializeAttachedRunState(record.RunState)
+		attempt.Request = &pb.WorkOrderExecutionStep{Name: record.StepName}
+		setCursorRequest(attempt.Request, record.CursorChoices)
+		serialized.RefinementRuns = append(serialized.RefinementRuns, attempt)
+	}
 	return serialized, nil
 }
 
-func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, orders []models.FactoryWorkOrder) ([]*pb.WorkOrderSummary, error) {
+func serializeAttachedRuns(records []models.FactoryWorkOrderAttachedRunRecord) []*pb.WorkOrderExecution {
+	result := make([]*pb.WorkOrderExecution, 0, len(records))
+	for _, record := range records {
+		item := &pb.WorkOrderExecution{
+			Id:        record.RunID.String(),
+			Step:      record.CanvasName,
+			StepIndex: -1,
+			State:     serializeAttachedRunState(record.RunState),
+			Result:    serializeWorkOrderExecutionResult("", record.RunResult),
+			CreatedAt: timestamppb.New(record.CreatedAt),
+			UpdatedAt: timestamppb.New(record.UpdatedAt),
+			Run:       &pb.WorkOrderExecution_RunRef{Id: record.RunID.String(), AppId: record.CanvasID.String(), AppName: record.CanvasName},
+			StageKey:  record.StageKey,
+		}
+		if record.FinishedAt != nil {
+			item.FinishedAt = timestamppb.New(*record.FinishedAt)
+			item.DurationSeconds = int64(record.FinishedAt.Sub(record.CreatedAt).Seconds())
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
+func serializeAttachedRunState(state string) pb.WorkOrderExecution_State {
+	switch state {
+	case models.CanvasRunStatePending:
+		return pb.WorkOrderExecution_STATE_PENDING
+	case models.CanvasRunStateStarted:
+		return pb.WorkOrderExecution_STATE_STARTED
+	case models.CanvasRunStateCancelling:
+		return pb.WorkOrderExecution_STATE_CANCELLING
+	case models.CanvasRunStateFinished:
+		return pb.WorkOrderExecution_STATE_FINISHED
+	default:
+		return pb.WorkOrderExecution_STATE_UNKNOWN
+	}
+}
+
+func workOrderIDs(orders []models.FactoryWorkOrder) []uuid.UUID {
+	ids := make([]uuid.UUID, len(orders))
+	for i := range orders {
+		ids[i] = orders[i].ID
+	}
+	return ids
+}
+
+// A non-nil dispatch map preserves the membership fields already loaded by the list transaction.
+func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, orders []models.FactoryWorkOrder, dispatchesByOrderID map[uuid.UUID][]models.FactoryWorkOrderLineDispatchRecord) ([]*pb.WorkOrderSummary, error) {
 	if len(orders) == 0 {
 		return nil, nil
 	}
 
-	workOrderIDs := make([]uuid.UUID, len(orders))
-	orderRefs := make([]*models.FactoryWorkOrder, len(orders))
+	workOrderIDs := workOrderIDs(orders)
 	numbers := make(map[uuid.UUID]int64, len(orders))
 	for i := range orders {
-		workOrderIDs[i] = orders[i].ID
-		orderRefs[i] = &orders[i]
 		numbers[orders[i].ID] = orders[i].Number
 	}
 
 	db := database.DB(ctx)
 	g, gctx := errgroup.WithContext(ctx)
 
-	g.Go(func() error {
-		return loadWorkOrderAssigneeUsers(db.WithContext(gctx), orderRefs...)
-	})
-
-	var dispatchesByOrderID map[uuid.UUID][]models.FactoryWorkOrderLineDispatchRecord
-	g.Go(func() error {
-		var err error
-		dispatchesByOrderID, err = models.ListWorkOrderLineDispatchesByWorkOrderIDs(db.WithContext(gctx), workOrderIDs)
-		return err
-	})
+	if dispatchesByOrderID == nil {
+		orderRefs := make([]*models.FactoryWorkOrder, len(orders))
+		for i := range orders {
+			orderRefs[i] = &orders[i]
+		}
+		if err := loadWorkOrderAssigneeUsers(db, orderRefs...); err != nil {
+			return nil, err
+		}
+		g.Go(func() error {
+			var err error
+			dispatchesByOrderID, err = models.ListWorkOrderLineDispatchesByWorkOrderIDs(db.WithContext(gctx), workOrderIDs)
+			return err
+		})
+	}
 
 	var creatorAutomations map[uuid.UUID]*factoryevents.AutomationRef
 	g.Go(func() error {
@@ -350,6 +420,9 @@ func resolveDispatchModelAliases(
 	dispatches []models.FactoryWorkOrderLineDispatchRecord,
 ) []models.FactoryWorkOrderLineDispatchRecord {
 	for i := range dispatches {
+		if slices.ContainsFunc(dispatches[i].Steps, func(step models.FactoryLineStep) bool { return len(step.CursorChoices) > 0 }) {
+			continue
+		}
 		dispatches[i].Model = models.ConcreteClaudeModelID(dispatches[i].Model, nil)
 	}
 	return dispatches
@@ -357,6 +430,9 @@ func resolveDispatchModelAliases(
 
 func resolveUsageModelAliases(rows []models.UsageByModel) []models.UsageByModel {
 	for i := range rows {
+		if rows[i].Provider == models.UsageProviderCursor {
+			continue
+		}
 		rows[i].Model = models.ConcreteClaudeModelID(rows[i].Model, nil)
 	}
 	return rows

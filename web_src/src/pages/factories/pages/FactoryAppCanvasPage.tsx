@@ -1,3 +1,4 @@
+import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { AppPage } from "@/pages/app";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import {
@@ -77,6 +78,7 @@ export function FactoryAppCanvasPage() {
             : undefined
         }
       />
+      <FactoryConfigurationNotice />
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <FactoryAppCanvasWorkspace model={model} />
       </div>

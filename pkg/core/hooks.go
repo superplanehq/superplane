@@ -27,6 +27,7 @@ type ActionHookContext struct {
 	Parameters     map[string]any
 	Logger         *log.Entry
 	HTTP           HTTPContext
+	DialTCP        TCPDialer
 	Metadata       MetadataWriter
 	ExecutionState ExecutionStateContext
 	Publications   PublicationContext

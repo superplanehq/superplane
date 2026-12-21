@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useByokRunnerModelDefault } from "@/hooks/useByokRunnerModelDefault";
@@ -39,9 +40,11 @@ export function PlanningReviewForm({
   showResources = true,
   showConcurrency = true,
   showSteps = true,
+  showModel = true,
   modelLabel,
   modelDescription,
   modelOnly = false,
+  applyModelDefault = true,
   appearance = "card",
   view = "full",
   onRestoreDefaultPrompt,
@@ -49,7 +52,7 @@ export function PlanningReviewForm({
   restoreError,
   onRetryRestore,
   restoreRetryDisabled = false,
-  disabled = false,
+  disabled: disabledByParent = false,
   beforeSteps,
 }: {
   draft: PlanningReviewDraft;
@@ -60,9 +63,11 @@ export function PlanningReviewForm({
   showResources?: boolean;
   showConcurrency?: boolean;
   showSteps?: boolean;
+  showModel?: boolean;
   modelLabel?: string;
   modelDescription?: string;
   modelOnly?: boolean;
+  applyModelDefault?: boolean;
   /** `fields` matches the pull request step. `card` is the GitHub agent settings. */
   appearance?: "card" | "fields";
   view?: "full" | "implementation" | "planning" | "pr-feedback";
@@ -74,6 +79,8 @@ export function PlanningReviewForm({
   disabled?: boolean;
   beforeSteps?: ReactNode;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const disabled = disabledByParent || configurationReadOnly;
   const updateComponent = (id: string, next: PlanningReviewComponent) => {
     onChange({
       ...draft,
@@ -95,9 +102,11 @@ export function PlanningReviewForm({
           showResources={showResources}
           showConcurrency={showConcurrency}
           showSteps={showSteps}
+          showModel={showModel}
           modelLabel={modelLabel}
           modelDescription={modelDescription}
           modelOnly={modelOnly}
+          applyModelDefault={applyModelDefault && !configurationReadOnly}
           onRestoreDefaultPrompt={onRestoreDefaultPrompt}
           restoreDefaultPromptDisabled={restoreDefaultPromptDisabled}
           restoreError={restoreError}
@@ -122,9 +131,11 @@ function AgentPanel({
   showResources,
   showConcurrency,
   showSteps,
+  showModel,
   modelLabel,
   modelDescription,
   modelOnly,
+  applyModelDefault,
   onRestoreDefaultPrompt,
   restoreDefaultPromptDisabled,
   restoreError,
@@ -143,9 +154,11 @@ function AgentPanel({
   showResources: boolean;
   showConcurrency: boolean;
   showSteps: boolean;
+  showModel: boolean;
   modelLabel?: string;
   modelDescription?: string;
   modelOnly: boolean;
+  applyModelDefault: boolean;
   onRestoreDefaultPrompt?: () => void;
   restoreDefaultPromptDisabled: boolean;
   restoreError?: string;
@@ -171,12 +184,11 @@ function AgentPanel({
       )
     : undefined;
   const componentRef = useRef(component);
-  const setConfigurationField = (name: string, value: unknown) => {
+  const setConfigurationField = (name: string, value: unknown, clearCursorVariant = false) => {
     const current = componentRef.current;
-    const next = {
-      ...current,
-      configuration: { ...current.configuration, [name]: value },
-    };
+    const configuration = { ...current.configuration, [name]: value };
+    if (clearCursorVariant && (current.configuration[name] || undefined) !== value) delete configuration.cursorVariant;
+    const next = { ...current, configuration };
     componentRef.current = next;
     onChange(next);
   };
@@ -187,6 +199,8 @@ function AgentPanel({
   const credentials = component.configuration.credentials as { source?: string } | undefined;
   const byokModelDefault = useByokRunnerModelDefault({
     enabled:
+      applyModelDefault &&
+      modelProvider !== "cursor" &&
       credentials?.source !== "subscription" &&
       modelUsedField?.type === "hosted-model" &&
       modelProvider !== "" &&
@@ -202,7 +216,7 @@ function AgentPanel({
   onChangeRef.current = onChange;
 
   useEffect(() => {
-    if (!byokModelDefault) {
+    if (!applyModelDefault || !byokModelDefault) {
       return;
     }
     const current = componentRef.current;
@@ -210,34 +224,36 @@ function AgentPanel({
       ...current,
       configuration: { ...current.configuration, model: byokModelDefault },
     });
-  }, [byokModelDefault]);
+  }, [applyModelDefault, byokModelDefault]);
 
-  const modelControl = modelUsedField ? (
-    <ConfigurationFieldRenderer
-      field={view !== "full" ? { ...modelUsedField, label: "Default model" } : modelUsedField}
-      hideLabel={appearance === "fields"}
-      triggerClassName={
-        view !== "full" ? "h-8 w-full shadow-none" : appearance === "fields" ? FLAT_FIELD_CONTROL : undefined
-      }
-      value={byokModelDefault ?? component.configuration.model}
-      onChange={(value) => setConfigurationField("model", value)}
-      onValuesChange={(patch) => {
-        const configuration = { ...component.configuration, ...patch };
-        if (!patch.thinkingLevel) {
-          delete configuration.thinkingLevel;
+  const modelControl =
+    showModel && modelUsedField && (!modelOnly || modelUsedField.type === "hosted-model") ? (
+      <ConfigurationFieldRenderer
+        field={view !== "full" ? { ...modelUsedField, label: "Default model" } : modelUsedField}
+        hideLabel={appearance === "fields"}
+        triggerClassName={
+          view !== "full" ? "h-8 w-full shadow-none" : appearance === "fields" ? FLAT_FIELD_CONTROL : undefined
         }
-        onChange({ ...component, configuration });
-      }}
-      allValues={component.configuration}
-      organizationId={organizationId}
-      factoryId={factoryId}
-      allowExpressions={view === "full"}
-      autocompleteExampleObj={EXPRESSION_CONTEXT}
-      fieldPath="model"
-      readOnly={disabled}
-      modelOnly={modelOnly}
-    />
-  ) : null;
+        value={(applyModelDefault ? byokModelDefault : undefined) ?? component.configuration.model}
+        onChange={(value) => setConfigurationField("model", value, modelOnly && modelProvider === "cursor")}
+        onValuesChange={(patch) => {
+          const configuration = { ...component.configuration, ...patch };
+          if (!configuration.cursorVariant) delete configuration.cursorVariant;
+          if (!patch.thinkingLevel) {
+            delete configuration.thinkingLevel;
+          }
+          onChange({ ...component, configuration });
+        }}
+        allValues={component.configuration}
+        organizationId={organizationId}
+        factoryId={factoryId}
+        allowExpressions={view === "full"}
+        autocompleteExampleObj={EXPRESSION_CONTEXT}
+        fieldPath="model"
+        readOnly={disabled}
+        modelOnly={modelOnly}
+      />
+    ) : null;
 
   const concurrencyControl = (
     <Input
@@ -246,6 +262,7 @@ function AgentPanel({
       data-testid={`planning-review-concurrency-max-${component.id}`}
       type="number"
       min={1}
+      placeholder="1"
       value={component.concurrency.max}
       disabled={disabled}
       onChange={(event) =>
@@ -288,6 +305,19 @@ function AgentPanel({
             </ImplementSettingRow>
           </div>
         ) : null}
+        <div className={appearance === "card" ? "col-span-2" : undefined} role="group" aria-label="Runner fleet">
+          <ImplementSettingRow label="Runner fleet" description="The fleet that runs this automation.">
+            <ConfigurationFieldRenderer
+              field={{ name: "machineType", label: "Runner fleet", type: "runner-fleet", required: true }}
+              hideLabel
+              value={component.configuration.machineType ?? "e1-large-amd64"}
+              onChange={(value) => setConfigurationField("machineType", value)}
+              organizationId={organizationId}
+              readOnly={disabled}
+              allowExpressions={false}
+            />
+          </ImplementSettingRow>
+        </div>
         {showConcurrency ? (
           view !== "full" ? (
             <ImplementSettingRow

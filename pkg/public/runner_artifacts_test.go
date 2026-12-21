@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/blob"
 	"github.com/superplanehq/superplane/pkg/blob/filesystem"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
@@ -120,11 +121,31 @@ func TestRunnerArtifactUploadAndPublicDownload(t *testing.T) {
 
 	publicURL, err := url.Parse(uploaded.PublicURL)
 	require.NoError(t, err)
-	download := httptest.NewRecorder()
-	server.Router.ServeHTTP(download, httptest.NewRequest(http.MethodGet, publicURL.RequestURI(), nil))
-	assert.Equal(t, http.StatusOK, download.Code)
-	assert.Equal(t, "image/png", download.Header().Get("Content-Type"))
-	assert.Equal(t, png, download.Body.Bytes())
+	account, err := models.FindActiveUserByID(r.Organization.ID.String(), r.User.String())
+	require.NoError(t, err)
+	cookie, err := authentication.GenerateAccountToken(signer, account.AccountID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	limited, err := signer.GenerateScopedToken(jwt.ScopedTokenClaims{
+		Subject: r.User.String(), OrgID: r.Organization.ID.String(), Purpose: "artifact-download-test", Scopes: []string{"work_orders:read"},
+	}, time.Hour)
+	require.NoError(t, err)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, tc := range []struct {
+			cookie, token string
+			status        int
+		}{
+			{status: http.StatusUnauthorized},
+			{token: limited, status: http.StatusForbidden},
+			{cookie: cookie, status: http.StatusOK},
+		} {
+			download := execRequest(server, requestParams{method: method, path: publicURL.RequestURI(), authCookie: tc.cookie, authToken: tc.token})
+			require.Equal(t, tc.status, download.Code, download.Body.String())
+			if tc.status == http.StatusOK && method == http.MethodGet {
+				assert.Equal(t, "image/png", download.Header().Get("Content-Type"))
+				assert.Equal(t, png, download.Body.Bytes())
+			}
+		}
+	}
 	assert.Equal(t, "Checkout", uploaded.Title)
 
 	postFile := func(body []byte, key string) *httptest.ResponseRecorder {
@@ -378,13 +399,10 @@ func TestRunnerArtifactUploadFromPRDiscussion(t *testing.T) {
 		BaseURL:    "http://files.test",
 	}, nil, 60, true)
 	require.True(t, runneraction.HasArtifactUploadToken(environment))
-	var token string
-	for _, variable := range environment {
-		if variable.Name == runneraction.EnvSuperplaneArtifactToken {
-			token = variable.Value
-			break
-		}
-	}
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(core.ExecutionContext{
+		ID: nodeExecution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(),
+		OrganizationID: r.Organization.ID.String(), NodeID: nodeID, BaseURL: "http://files.test",
+	}, environment, 60))
 	require.NotEmpty(t, token)
 
 	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
@@ -557,13 +575,10 @@ func TestRunnerPublishLinkFromCustomAutomation(t *testing.T) {
 	require.True(t, runneraction.HasArtifactUploadToken(environment))
 	assert.True(t, runneraction.HasPublishLinks(environment))
 	assert.False(t, runneraction.HasVisualEvidence(environment))
-	var token string
-	for _, variable := range environment {
-		if variable.Name == runneraction.EnvSuperplaneArtifactToken {
-			token = variable.Value
-			break
-		}
-	}
+	token := runnerTokenFrom(runneraction.AttachRunnerEnv(core.ExecutionContext{
+		ID: nodeExecution.ID, RunID: run.ID, WorkflowID: canvas.ID.String(),
+		OrganizationID: r.Organization.ID.String(), NodeID: nodeID, BaseURL: "http://files.test",
+	}, environment, 60))
 	require.NotEmpty(t, token)
 
 	postLink := func(url string) *httptest.ResponseRecorder {
@@ -687,6 +702,7 @@ func newRunnerArtifactTestServer(
 		"test",
 		"/app/templates",
 		r.AuthService, false,
+		nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())

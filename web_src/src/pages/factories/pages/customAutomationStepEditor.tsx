@@ -1,4 +1,6 @@
 import { Button } from "@/components/ui/button";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -8,6 +10,7 @@ import { CreateSecretDialog, type CreatedSecretSummary } from "@/ui/CreateSecret
 import { ArrowDown, ArrowUp, KeyRound, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 
+import { JAVASCRIPT_STEP_TEMPLATE } from "../lib/customAutomation";
 import { FlowBadge } from "./customAutomationSetupFlow";
 import { ImplementSettingRow } from "./ImplementSettingRow";
 import { mergeCheckPromptBody, withMergeCheckHeader } from "./mergeConfidenceSteps";
@@ -22,6 +25,7 @@ export function StepEditor({
   onMove,
   onRemove,
   organizationId,
+  asCode = false,
 }: {
   step: PlanningReviewStep;
   position: number;
@@ -30,8 +34,10 @@ export function StepEditor({
   onMove: (offset: -1 | 1) => void;
   onRemove: () => void;
   organizationId: string;
+  asCode?: boolean;
 }) {
-  const value = step.type === "prompt" ? mergeCheckPromptBody(step.prompt) : (step.command ?? "");
+  const prompt = asCode ? (step.prompt ?? "") : mergeCheckPromptBody(step.prompt);
+  const value = step.type === "prompt" ? prompt : (step.command ?? "");
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-8 py-10">
       <StepEditorToolbar
@@ -56,7 +62,7 @@ export function StepEditor({
       </ImplementSettingRow>
       <ImplementSettingRow
         label="Type"
-        description="Choose an agent prompt or shell commands."
+        description="Choose an agent prompt, shell commands, or JavaScript."
         htmlFor="custom-automation-step-kind"
       >
         <Select
@@ -64,10 +70,10 @@ export function StepEditor({
           onValueChange={(value) =>
             onChange({
               ...step,
-              type: value === "prompt" ? "prompt" : "bash",
+              type: value === "prompt" ? "prompt" : value === "javascript" ? "javascript" : "bash",
               ...(value === "prompt"
                 ? { prompt: step.prompt ?? step.command ?? "" }
-                : { command: step.command ?? step.prompt ?? "" }),
+                : { command: step.command || step.prompt || (value === "javascript" ? JAVASCRIPT_STEP_TEMPLATE : "") }),
             })
           }
         >
@@ -77,14 +83,19 @@ export function StepEditor({
           <SelectContent>
             <SelectItem value="prompt">Prompt</SelectItem>
             <SelectItem value="bash">Bash</SelectItem>
+            <SelectItem value="javascript">JavaScript</SelectItem>
           </SelectContent>
         </Select>
       </ImplementSettingRow>
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-1.5">
-          <Label>{step.type === "prompt" ? "Prompt" : "Commands"}</Label>
+          <Label>{step.type === "prompt" ? "Prompt" : step.type === "javascript" ? "JavaScript" : "Commands"}</Label>
           <p className="text-xs text-muted-foreground">
-            {step.type === "prompt" ? "Tell the agent what to do in this step." : "Add shell commands for the runner."}
+            {step.type === "prompt"
+              ? "Tell the agent what to do in this step."
+              : step.type === "javascript"
+                ? "Run JavaScript with the SuperPlane SDK."
+                : "Add shell commands for the runner."}
           </p>
         </div>
         <PlanningReviewStepBody
@@ -93,21 +104,19 @@ export function StepEditor({
           onChange={(next) =>
             onChange(
               step.type === "prompt"
-                ? { ...step, prompt: withMergeCheckHeader(step.prompt, next) }
+                ? { ...step, prompt: asCode ? next : withMergeCheckHeader(step.prompt, next) }
                 : { ...step, command: next },
             )
           }
-          label={`${step.type === "prompt" ? "Prompt" : "Commands"} for ${step.name || `Step ${position + 1}`}`}
+          label={`${step.type === "prompt" ? "Prompt" : step.type === "javascript" ? "JavaScript" : "Commands"} for ${step.name || `Step ${position + 1}`}`}
           testId={`custom-automation-step-body-${position}`}
         />
       </div>
-      {step.type === "bash" ? (
-        <BashStepSecrets
-          organizationId={organizationId}
-          selected={step.secrets ?? []}
-          onChange={(secrets) => onChange({ ...step, secrets })}
-        />
-      ) : null}
+      <StepSecrets
+        organizationId={organizationId}
+        selected={step.secrets ?? []}
+        onChange={(secrets) => onChange({ ...step, secrets })}
+      />
     </div>
   );
 }
@@ -165,7 +174,7 @@ function StepEditorToolbar({
   );
 }
 
-function BashStepSecrets({
+function StepSecrets({
   organizationId,
   selected,
   onChange,
@@ -194,7 +203,7 @@ function BashStepSecrets({
     <div className="flex flex-col gap-2">
       <div className="flex flex-col gap-1.5">
         <Label>Secrets</Label>
-        <p className="text-xs text-muted-foreground">Give this step access to stored credentials.</p>
+        <p className="text-xs text-muted-foreground">The entire run can access the secrets that you select.</p>
       </div>
       <div className="flex flex-col gap-1">
         {selected.map((name) => (
@@ -252,29 +261,44 @@ function SecretPickerMenu({
   onCreate: () => void;
   onSelect: (name: string) => void;
 }) {
+  const [search, setSearch] = useState("");
+  const closeMenu = () => {
+    onMenuOpenChange(false);
+    setSearch("");
+  };
   return (
-    <div className="relative w-fit">
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        className="h-7 justify-start gap-1 px-1.5 text-muted-foreground"
-        aria-expanded={menuOpen}
-        onClick={() => onMenuOpenChange(!menuOpen)}
-      >
-        <Plus className="size-3" aria-hidden />
-        Add
-      </Button>
-      {menuOpen ? (
-        <div className="absolute top-full left-0 z-30 mt-1 min-w-56 rounded-md border bg-popover p-1 text-popover-foreground shadow-sm">
-          {isLoading ? <p className="px-2 py-1.5 text-sm text-muted-foreground">Loading secrets…</p> : null}
+    <Popover
+      open={menuOpen}
+      onOpenChange={(open) => {
+        onMenuOpenChange(open);
+        if (!open) setSearch("");
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="h-7 justify-start gap-1 px-1.5 text-muted-foreground"
+          aria-expanded={menuOpen}
+          role="combobox"
+          aria-label="Add secret"
+          aria-haspopup="listbox"
+        >
+          <Plus className="size-3" aria-hidden />
+          Add
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 p-0">
+        <Command shouldFilter={false}>
+          <CommandInput placeholder="Find a secret" autoFocus value={search} onValueChange={setSearch} />
           {canCreate ? (
             <Button
               type="button"
               variant="ghost"
               className="h-8 w-full justify-start gap-2 px-2 font-normal"
               onClick={() => {
-                onMenuOpenChange(false);
+                closeMenu();
                 onCreate();
               }}
             >
@@ -282,29 +306,34 @@ function SecretPickerMenu({
               Create new secret
             </Button>
           ) : null}
-          {canCreate && options.length > 0 ? <div className="my-1 border-t border-border" /> : null}
-          {!isLoading
-            ? options.map((name) => (
-                <Button
-                  key={name}
-                  type="button"
-                  variant="ghost"
-                  className="h-8 w-full justify-start gap-2 px-2 font-normal"
-                  onClick={() => {
-                    onSelect(name);
-                    onMenuOpenChange(false);
-                  }}
-                >
-                  <KeyRound className="size-3.5 text-muted-foreground" aria-hidden />
-                  {name}
-                </Button>
-              ))
-            : null}
-          {!isLoading && options.length === 0 && !canCreate ? (
-            <p className="px-2 py-1.5 text-sm text-muted-foreground">No organization secrets</p>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+          <CommandList className="max-h-60 overflow-y-auto">
+            {isLoading ? (
+              <p className="px-2 py-1.5 text-sm text-muted-foreground">Loading secrets…</p>
+            ) : (
+              <CommandEmpty>No matching secrets.</CommandEmpty>
+            )}
+            <CommandGroup>
+              {!isLoading
+                ? options
+                    .filter((name) => name.toLowerCase().includes(search.trim().toLowerCase()))
+                    .map((name) => (
+                      <CommandItem
+                        key={name}
+                        value={name}
+                        onSelect={() => {
+                          onSelect(name);
+                          closeMenu();
+                        }}
+                      >
+                        <KeyRound className="size-3.5 text-muted-foreground" aria-hidden />
+                        {name}
+                      </CommandItem>
+                    ))
+                : null}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
   );
 }

@@ -2,12 +2,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
+import userEvent from "@testing-library/user-event";
 
 import type { FactoriesWorkOrderSummary } from "@/api-client";
 
 import { FactoriesLayoutContext, type FactoriesLayoutContextValue } from "../layout/factoriesLayoutContext";
 import type { WorkOrderCardContext } from "../workOrders/WorkOrderCard";
 import { LineBoardOrderCard } from "./LineBoardOrderCard";
+import { BOARD_IMPLEMENT_NOTIFY_ORDER } from "../__fixtures__/lineMetricsBoardOrders";
 
 const layout: FactoriesLayoutContextValue = {
   organizationId: "org-1",
@@ -22,7 +24,6 @@ const cardContext: WorkOrderCardContext = {
   organizationId: "org-1",
   factoryId: "factory-1",
   factoryKey: "RF",
-  factoryLines: [{ id: "line-a", name: "hotfix" }],
   canDispatch: true,
   canAssign: true,
   dispatchingOrderIds: new Set(),
@@ -44,7 +45,11 @@ const draft: FactoriesWorkOrderSummary = {
 
 function renderCard(
   order: FactoriesWorkOrderSummary = draft,
-  options: { isAnalyzing?: boolean; creditLabel?: string; showMergeConfidence?: boolean } = {},
+  options: {
+    isAnalyzing?: boolean;
+    creditLabel?: string;
+    showMergeConfidence?: boolean;
+  } = {},
 ) {
   const onOpenWorkOrder = vi.fn();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -65,7 +70,7 @@ function renderCard(
     </QueryClientProvider>
   );
   const view = render(card(order));
-  return { rerenderOrder: (nextOrder: FactoriesWorkOrderSummary) => view.rerender(card(nextOrder)) };
+  return { onOpenWorkOrder, rerenderOrder: (nextOrder: FactoriesWorkOrderSummary) => view.rerender(card(nextOrder)) };
 }
 
 function planningSessionRequests(fetchMock: ReturnType<typeof vi.spyOn>): string[] {
@@ -82,6 +87,39 @@ function planningSessionRequests(fetchMock: ReturnType<typeof vi.spyOn>): string
 describe("LineBoardOrderCard", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("opens the task without task-level automation actions", async () => {
+    const dispatch = BOARD_IMPLEMENT_NOTIFY_ORDER.lineDispatches![0];
+    const order = {
+      ...BOARD_IMPLEMENT_NOTIFY_ORDER,
+      id: "board-manual-task",
+      lineDispatches: [
+        {
+          ...dispatch,
+          currentStageKey: "custom-qa",
+          steps: [
+            { appId: "qa", stageKey: "custom-qa", manualStart: true },
+            { appId: "docs", stageKey: "custom-qa", manualStart: true },
+            { appId: "async", stageKey: "custom-qa" },
+          ],
+          stepExecutions: [
+            {
+              ...dispatch.stepExecutions![0],
+              stepIndex: 2,
+              stageKey: "custom-qa",
+              state: "STATE_STARTED" as const,
+              run: { id: "async-run", appId: "async" },
+            },
+          ],
+        },
+      ],
+    };
+    const { onOpenWorkOrder } = renderCard(order);
+    expect(screen.queryByRole("button", { name: "Run automation" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: `Open ${order.title}` }));
+    expect(onOpenWorkOrder).toHaveBeenCalledWith(order.id, order);
   });
 
   it("does not load a planning session for a draft on the board", () => {
@@ -222,7 +260,7 @@ describe("LineBoardOrderCard", () => {
     });
 
     const chip = screen.getByRole("img", {
-      name: "Merge confidence. Blast radius: Passed. Drift from Specification: Passed",
+      name: "Merge confidence. Correctness: Passed. Blast radius: Passed",
     });
     expect(chip).toHaveTextContent("Confidence");
     expect(chip).not.toHaveTextContent(/\d/);
@@ -242,7 +280,7 @@ describe("LineBoardOrderCard", () => {
     });
 
     expect(
-      screen.getByRole("img", { name: "Merge confidence. Blast radius: Needs review. Performance: Passed" }),
+      screen.getByRole("img", { name: "Merge confidence. Performance: Passed. Blast radius: Needs review" }),
     ).not.toHaveTextContent("Merge");
   });
 

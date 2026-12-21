@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 
-import { useIntegrationResources } from "@/hooks/useIntegrations";
+import { useIntegration, useIntegrationResources } from "@/hooks/useIntegrations";
+import { githubHostFromIntegration } from "@/lib/githubHost";
 
 import { useGitHubOnboarding } from "../onboarding/useGitHubOnboarding";
 import type { VcsHostId } from "../onboarding/onboardingFixtures";
@@ -25,8 +26,8 @@ type CatalogRepository = {
 
 /**
  * The API serializes int64 repository IDs as strings with EmitUnpopulated,
- * so an unset ID arrives as "0", which is truthy in JavaScript. Only a
- * non-zero ID means the workspace uses the version-control catalog.
+ * so an unset ID arrives as "0", which is truthy in JavaScript. Enterprise
+ * workspaces can also store IDs, so check the connection before using the catalog.
  */
 function hasCatalogRepositoryId(id: string | null | undefined): boolean {
   return Boolean(id && id !== "0");
@@ -51,6 +52,14 @@ function workspaceUsesCatalogRepository(factory: RepositoryWorkspace | null | un
   return hasCatalogRepositoryId(onboarding?.appRepositoryId) || hasCatalogRepositoryId(onboarding?.backlogRepositoryId);
 }
 
+function canGrantRepositoryAccess(
+  bitbucket: boolean,
+  isPublicGitHub: boolean,
+  integration: ReturnType<typeof useIntegration>["data"],
+) {
+  return bitbucket || (isPublicGitHub && integration?.spec?.configuration?.privateApp !== true);
+}
+
 function catalogRepositoryNames(repositories: CatalogRepository[] | undefined): string[] {
   return (repositories ?? []).map((repository) => repository.fullName ?? "");
 }
@@ -65,36 +74,29 @@ function sortedRepositoryNames(names: string[]): string[] {
     .sort((left, right) => left.localeCompare(right));
 }
 
-function repositoryListUnavailable(usesCatalog: boolean, catalogFlag: boolean, resourceFlag: boolean, count: number) {
-  const pending = usesCatalog ? catalogFlag : resourceFlag;
-  return pending && count === 0;
-}
-
 /** Repositories the workspace can choose, the same list as workspace repository settings. */
 export function useWorkspaceRepositoryChoices(organizationId: string, factory: RepositoryWorkspace | null | undefined) {
   const { integrationId, bitbucket, host } = workspaceRepositoryHost(factory);
+  const integration = useIntegration(organizationId, bitbucket ? "" : integrationId);
   const resources = useIntegrationResources(organizationId, integrationId, "repository");
   const githubOnboarding = useGitHubOnboarding(organizationId, { poll: false });
-  const usesCatalogRepository = workspaceUsesCatalogRepository(factory);
-  const catalogRepositories = githubOnboarding.data?.repositories;
+  const hasCatalogRepository = workspaceUsesCatalogRepository(factory);
+  const integrationUnresolved = Boolean(
+    !bitbucket && integrationId && hasCatalogRepository && !integration.data?.metadata?.integrationName,
+  );
+  const isPublicGitHub =
+    integration.data?.metadata?.integrationName === "github" && !githubHostFromIntegration(integration.data);
+  const usesCatalogRepository = isPublicGitHub && hasCatalogRepository;
+  const catalogRepositories = isPublicGitHub ? githubOnboarding.data?.repositories : undefined;
   const repositories = useMemo(() => {
+    if (integrationUnresolved) return [];
     const names = usesCatalogRepository
       ? catalogRepositoryNames(catalogRepositories)
       : integrationRepositoryNames(resources.data);
     return sortedRepositoryNames(names);
-  }, [catalogRepositories, resources.data, usesCatalogRepository]);
-  const isLoading = repositoryListUnavailable(
-    usesCatalogRepository,
-    githubOnboarding.isPending,
-    resources.isLoading,
-    repositories.length,
-  );
-  const isError = repositoryListUnavailable(
-    usesCatalogRepository,
-    githubOnboarding.isError,
-    resources.isError,
-    repositories.length,
-  );
+  }, [catalogRepositories, integrationUnresolved, resources.data, usesCatalogRepository]);
+  const repositoryQuery = integrationUnresolved ? integration : usesCatalogRepository ? githubOnboarding : resources;
+  const { isLoading, isError } = repositoryListStatus(integrationUnresolved, repositoryQuery, repositories.length);
 
   return {
     host,
@@ -105,5 +107,17 @@ export function useWorkspaceRepositoryChoices(organizationId: string, factory: R
     isError,
     catalogRepositories,
     usesCatalogRepository,
+    canGrantAccess: canGrantRepositoryAccess(bitbucket, isPublicGitHub, integration.data),
+    retryRepositories: () => void repositoryQuery.refetch(),
   };
+}
+
+function repositoryListStatus(
+  integrationUnresolved: boolean,
+  query: { isPending: boolean; isError: boolean; isFetching: boolean },
+  count: number,
+) {
+  if (count > 0) return { isLoading: false, isError: false };
+  const isError = integrationUnresolved ? !query.isPending : query.isError;
+  return { isLoading: query.isPending || (isError && query.isFetching), isError };
 }

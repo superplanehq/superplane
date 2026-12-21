@@ -95,6 +95,7 @@ export function ChecksPRFeedbackSetupDialog(props: ChecksPRFeedbackSetupDialogPr
         </PRFeedbackSetupWizardShell>
       )}
       <IntegrationCreateDialog
+        appearance="factories"
         open={Boolean(setup.connectName)}
         onOpenChange={(next) => {
           if (!next) {

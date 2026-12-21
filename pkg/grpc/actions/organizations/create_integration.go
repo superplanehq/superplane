@@ -307,10 +307,11 @@ func serializeIntegration(registry *registry.Registry, instance *models.Integrat
 	if instance.BrowserAction != nil {
 		browserAction := instance.BrowserAction.Data()
 		proto.Status.BrowserAction = &pb.BrowserAction{
-			Description: browserAction.Description,
-			Url:         browserAction.URL,
-			Method:      browserAction.Method,
-			FormFields:  browserAction.FormFields,
+			OpenInNewTab: browserAction.OpenInNewTab,
+			Description:  browserAction.Description,
+			Url:          browserAction.URL,
+			Method:       browserAction.Method,
+			FormFields:   browserAction.FormFields,
 		}
 	}
 

@@ -12,6 +12,7 @@ var defaultRunTitleExpressions = map[string]string{
 	"onBroadcast": "{{ root().data.app.name }}",
 	"onRun":       "App run {{ date(root().timestamp).Format(\"2006-01-02 15:04:05\") }}",
 	"onWorkOrder": "#{{ root().data.workOrder.number }} {{ root().data.workOrder.title }}",
+	"onWebhook":   "Workspace webhook {{ date(root().timestamp).Format(\"2006-01-02 15:04:05\") }}",
 
 	"aws.cloudwatch.onAlarm":            "{{ root().data.detail.alarmName }} - {{ root().data.detail.previousState.value }} -> {{ root().data.detail.state.value }}",
 	"aws.codeArtifact.onPackageVersion": "{{ root().data.detail.packageName }} {{ root().data.detail.packageVersion }}",
@@ -105,7 +106,6 @@ var defaultRunTitleExpressions = map[string]string{
 	"pagerduty.onIncident":                "{{ root().data.incident.title }}",
 	"pagerduty.onIncidentAnnotated":       "{{ root().data.incident.title }}",
 	"pagerduty.onIncidentStatusUpdate":    "{{ root().data.status_update.message }}",
-	"productive.onTask":                   "#{{ root().data.data.attributes.task_number }} - {{ root().data.data.attributes.title }}",
 	"prometheus.onAlert":                  "{{ root().data.commonLabels.alertname }}",
 	"render.onBuild":                      "{{ root().data.serviceName }} {{ root().data.status }}",
 	"render.onDeploy":                     "{{ root().data.serviceName }} {{ root().data.status }}",
@@ -114,7 +114,7 @@ var defaultRunTitleExpressions = map[string]string{
 	"semaphore.onPipelineDone":            "{{ root().data.pipeline.name }}",
 	"sendgrid.onEmailEvent":               "{{ root().data.email }}",
 	"sentry.onIssue":                      "{{ root().data.data.issue.title }}",
-	"slack.onAppMention":                  "{{ root().data.event.text }}",
+	"slack.onAppMention":                  `{{ root().data.text ?? root().data.event?.text ?? "Slack mention" }}`,
 	"teams.onMention":                     "{{ root().data.text }}",
 	"teams.onMessage":                     "{{ root().data.text }}",
 }

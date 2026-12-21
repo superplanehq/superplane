@@ -6,6 +6,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
 
+import { AutomationModalProviders } from "./AutomationModalTestProviders";
+import { CursorSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
+import { SourceEditor } from "./customAutomationEditorTestSupport";
 import { CustomAutomationSetupForm } from "./CustomAutomationSetupForm";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
 
@@ -19,10 +22,29 @@ const createAutomation = vi.fn(saveAutomation);
 const updateAutomation = vi.fn(saveAutomation);
 
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
-  useFactoryCustomAutomation: (_org: string, _factory: string, id?: string) => ({ data: id ? automation : undefined }),
+  useFactoryCustomAutomation: (_org: string, _factory: string, id?: string) => ({
+    data: id ? automation : undefined,
+    isFetchedAfterMount: true,
+  }),
   useCreateFactoryCustomAutomation: () => ({ mutateAsync: createAutomation, isPending: false }),
   useUpdateFactoryCustomAutomation: () => ({ mutateAsync: updateAutomation, isPending: false }),
 }));
+let ownerSettings: FactoriesFactory["onboarding"];
+vi.mock("@/hooks/useFactoryOwnerEligibility", () => ({
+  useFactoryOwnerEligibility: () => ({
+    isSuccess: true,
+    data: {
+      members: [
+        { userId: "former", eligible: false },
+        { userId: "current", eligible: true },
+      ],
+    },
+  }),
+}));
+vi.mock("../layout/factoriesLayoutContext", () => ({
+  useOptionalFactoriesLayout: () => ({ factory: { onboarding: ownerSettings } }),
+}));
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({ useOrganizationRunnerFleets: () => ({}) }));
 vi.mock("@/hooks/useComponentData", () => ({
   useComponent: (_org: string, component: string) => ({
     data: {
@@ -42,6 +64,21 @@ vi.mock("@/hooks/useSelectableLLMModels", () => ({
       options?.factoryId === "factory"
         ? selectableLLMModelsFromResponse(
             [
+              {
+                source: { id: "subscription" },
+                provider: { id: "cursor" },
+                model: { id: "composer::native", name: "Composer" },
+                key: "subscription::cursor::composer::native",
+                cursorVariants: [{ id: "effort-high", name: "High effort" }],
+              },
+              ...["auto-smart", "default"].map((id) => ({
+                source: { id: "subscription" },
+                provider: { id: "cursor" },
+                model: { id, name: "Auto" },
+                key: `subscription::cursor::${id}`,
+                label: "Auto",
+                cursorVariants: id === "auto-smart" ? [{ id: "effort-high", name: "High effort" }] : [],
+              })),
               {
                 source: { id: "subscription" },
                 provider: { id: "openai" },
@@ -69,6 +106,7 @@ vi.mock("@/hooks/useSelectableLLMModels", () => ({
   }),
 }));
 vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({ useOrganizationWorkspaceUsage: () => ({}) }));
+vi.mock("@/hooks/useIntegrations", () => ({ useConnectedIntegrations: () => ({}) }));
 vi.mock("@/hooks/useCanvasData", () => ({ useCanvas: () => ({ data: undefined, isPending: false }) }));
 vi.mock("@/hooks/useExperimentalFeature", () => ({ useExperimentalFeature: () => ({ has: () => false }) }));
 vi.mock("@/hooks/useFactoryAgentResources", () => ({ useFactoryAgentResources: () => ({}) }));
@@ -83,6 +121,7 @@ vi.mock("@monaco-editor/react", () => ({
 
 beforeEach(() => {
   automation = undefined;
+  ownerSettings = { codexDefaultOwnerId: "former" };
   createAutomation.mockClear();
   updateAutomation.mockClear();
 });
@@ -101,7 +140,6 @@ function Editor({ factory, editing = false }: { factory?: FactoriesFactory; edit
         name={model.name}
         icon={model.icon}
         triggers={model.triggers}
-        runsOnTask={model.runsOnTask}
         draft={model.draft}
         organizationId="org"
         factoryId="factory"
@@ -112,7 +150,6 @@ function Editor({ factory, editing = false }: { factory?: FactoriesFactory; edit
         onNameChange={model.setName}
         onIconChange={model.setIcon}
         onTriggersChange={model.setTriggers}
-        onRunsOnTaskChange={model.setRunsOnTask}
         onDraftChange={model.setDraft}
         onSave={() => void model.save()}
         onClose={() => {}}
@@ -124,6 +161,133 @@ function Editor({ factory, editing = false }: { factory?: FactoriesFactory; edit
 const subscriptionFactory: FactoriesFactory = {
   onboarding: { agentHarness: "AGENT_HARNESS_SUPERPLANE", codexSubscription: true },
 };
+
+it("explains why an unattended Grok Build trigger cannot use an ineligible workspace owner", async () => {
+  const user = userEvent.setup();
+  const factory = { onboarding: { ...subscriptionFactory.onboarding, subscriptionProvider: "cursor" } };
+  render(
+    <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+      <Editor factory={factory} />
+    </CursorSubscriptionAccessContext.Provider>,
+  );
+  expect(screen.queryByText(/default owner/i)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Add trigger" }));
+  await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
+  expect(screen.getByText(/default owner.*Grok Build/i)).toBeVisible();
+});
+
+it.each([
+  { defaultOwner: undefined, eligible: true },
+  { defaultOwner: "current", eligible: true },
+  { defaultOwner: "current", eligible: false },
+])(
+  "checks unattended Grok Build runs with default owner $defaultOwner and eligible rotation $eligible",
+  async ({ defaultOwner, eligible }) => {
+    const user = userEvent.setup();
+    ownerSettings = {
+      ...subscriptionFactory.onboarding,
+      subscriptionProvider: "cursor",
+      codexAssignmentMode: "round_robin",
+      codexAssignmentMemberIds: [eligible ? "current" : "former"],
+      codexDefaultOwnerId: defaultOwner,
+    };
+    render(
+      <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+        <Editor factory={{ onboarding: ownerSettings }} />
+      </CursorSubscriptionAccessContext.Provider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Add trigger" }));
+    await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
+    if (!defaultOwner) expect(screen.getByText(/default owner.*Grok Build/i)).toBeVisible();
+    else if (eligible) expect(screen.queryByText(/Runs without a task are disabled/i)).not.toBeInTheDocument();
+    else expect(screen.getByText(/Round robin.*Grok Build/i)).toBeVisible();
+  },
+);
+
+it.each([
+  { label: "Composer", model: "composer::native", variant: "effort-high" },
+  { label: "Auto", model: "auto-smart", variant: undefined },
+])("saves and reopens a native Grok Build model and selects $label", async ({ label, model, variant }) => {
+  const user = userEvent.setup();
+  const factory = { onboarding: { ...subscriptionFactory.onboarding, subscriptionProvider: "cursor" } };
+  const view = render(
+    <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+      <Editor factory={factory} />
+    </CursorSubscriptionAccessContext.Provider>,
+  );
+  await user.click(screen.getByTestId("field-model-hosted-model"));
+  expect(screen.queryByRole("menuitem", { name: "gpt-5.4" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("menuitem", { name: "Composer" }));
+  await user.click(screen.getByTestId("field-model-hosted-model"));
+  expect(screen.queryByRole("menuitem", { name: /^Variant/ })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Add step" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Commands" }), { target: { value: "make lint" } });
+  await user.click(screen.getByRole("button", { name: /Trigger Manual/ }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(createAutomation).toHaveBeenCalledTimes(1));
+  expect(automation?.settings?.agent).toEqual({
+    component: "runnerCursor",
+    model: "composer::native",
+    credentialSource: "subscription",
+  });
+  view.unmount();
+  automation!.settings!.agent!.cursorVariant = "effort-high";
+  render(
+    <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+      <Editor factory={factory} editing />
+    </CursorSubscriptionAccessContext.Provider>,
+  );
+  expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("Composer");
+  await user.click(screen.getByTestId("field-model-hosted-model"));
+  await user.click(screen.getByRole("menuitem", { name: label }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(updateAutomation).toHaveBeenCalledTimes(1));
+  expect(automation?.settings?.agent?.model).toBe(model);
+  expect(automation?.settings?.agent?.cursorVariant).toBe(variant);
+});
+
+it("saves a GitHub trigger that is only available in YAML", async () => {
+  const source = [
+    "apiVersion: v2",
+    "kind: Automation",
+    "name: Review",
+    "triggers: [{uses: github_pull_request, config: {repository: acme/app}}]",
+    "steps: [{name: Review, prompt: Review the changes.}]",
+  ].join("\n");
+  const save = vi.fn();
+  render(
+    <AutomationModalProviders>
+      <SourceEditor source={source} save={save} stage="verify" />
+    </AutomationModalProviders>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ triggers: [{ uses: "github_pull_request", config: { repository: "acme/app" } }] }),
+  );
+});
+
+it("saves command-only YAML with a thinking level in a Grok Build workspace", async () => {
+  automation = { settings: { agent: { component: "runnerCursor", credentialSource: "subscription" } } };
+  const source = [
+    "apiVersion: v2",
+    "kind: Automation",
+    "name: Check",
+    "agent: {thinking_level: high}",
+    "triggers: [{uses: manual}]",
+    "steps: [{name: Check, bash: make lint}]",
+  ].join("\n");
+  const save = vi.fn();
+  render(
+    <AutomationModalProviders>
+      <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+        <SourceEditor source={source} save={save} automationId="saved" />
+      </CursorSubscriptionAccessContext.Provider>
+    </AutomationModalProviders>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(save).toHaveBeenCalled();
+});
 
 for (const delayedSubscription of [false, true]) {
   it(`creates and reopens a subscription automation (${delayedSubscription ? "updated" : "initial"} onboarding)`, async () => {
@@ -198,4 +362,66 @@ it("changes a saved subscription model without applying workspace agent defaults
   render(<Editor factory={subscriptionFactory} editing />);
   expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("gpt-5.4");
   expect(createAutomation).not.toHaveBeenCalled();
+});
+
+it.each([
+  { agent: "{harness: cursor, model: 'openai::native'}", yaml: false, component: "runnerCodex" },
+  { agent: "{harness: cursor, model: 'openai::native'}", yaml: true, component: "runnerCodex" },
+  { agent: "{model: 'openai::native', cursor_variant: effort=high}", yaml: false, component: "runnerCodex" },
+  { agent: "{thinking_level: high}", yaml: true, component: "runnerCursor" },
+])("blocks unsupported settings for $component: $agent, YAML $yaml", async ({ agent, yaml, component }) => {
+  automation = { settings: { agent: { component, credentialSource: "subscription" } } };
+  const source = [
+    "apiVersion: v2",
+    "kind: Automation",
+    "name: Review",
+    `agent: ${agent}`,
+    "triggers: [{uses: manual}]",
+    "steps: [{name: Review, prompt: Review the changes.}]",
+  ].join("\n");
+  const save = vi.fn();
+  const user = userEvent.setup();
+  render(
+    <AutomationModalProviders>
+      <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+        <SourceEditor
+          source={yaml ? source.replace(`agent: ${agent}\n`, "") : source}
+          save={save}
+          automationId="saved"
+        />
+      </CursorSubscriptionAccessContext.Provider>
+    </AutomationModalProviders>,
+  );
+  if (yaml) {
+    await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Automation YAML" }), { target: { value: source } });
+  }
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toBeVisible();
+  if (component === "runnerCursor")
+    expect(screen.getByRole("alert")).toHaveTextContent(/does not support a thinking level/i);
+  if (!yaml) await user.click(screen.getByRole("button", { name: "Edit YAML" }));
+  expect(screen.getByRole("textbox", { name: "Automation YAML" })).toHaveValue(source);
+});
+
+it("blocks saving a Claude harness that inherits disabled subscription credentials", async () => {
+  automation = { settings: { agent: { component: "runnerClaudeCode", credentialSource: "subscription" } } };
+  const source = [
+    "apiVersion: v2",
+    "kind: Automation",
+    "name: Review",
+    "agent: {harness: claude-code}",
+    "triggers: [{uses: manual}]",
+    "steps: [{name: Review, prompt: Review the changes.}]",
+  ].join("\n");
+  const save = vi.fn();
+  render(
+    <AutomationModalProviders>
+      <SourceEditor source={source} save={save} automationId="saved" />
+    </AutomationModalProviders>,
+  );
+  await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toBeVisible();
 });
