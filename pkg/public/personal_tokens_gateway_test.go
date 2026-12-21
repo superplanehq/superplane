@@ -65,7 +65,7 @@ func TestPersonalTokenGatewayRejectsScopedCredentials(t *testing.T) {
 
 	db := database.DB(t.Context())
 	legacyHash := crypto.HashToken("existing legacy token")
-	require.NoError(t, r.UserModel.UpdateTokenHash(legacyHash))
+	require.NoError(t, r.UserModel.UpdateTokenHash(db, legacyHash))
 	personal := models.NewUserAPIToken(r.User, "existing named token", crypto.HashToken("existing named token"))
 	require.NoError(t, models.CreateUserAPIToken(db, personal))
 	before, err := models.ListUserAPITokens(db, r.User)
