@@ -5,10 +5,25 @@ import type { ReactNode } from "react";
 
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrderCheck } from "@/api-client";
 
+import { TooltipProvider } from "@/ui/tooltip";
+
 import { OPEN_WORK_ORDER } from "../../../__fixtures__/factoryPageResponses";
 import { splitRunFixtureForWorkOrder } from "../splitRunMocks";
 import { outcomeSummary } from "./automationsViewModel";
 import { ConsoleSummaryPanel } from "./ConsoleSummaryPanel";
+import { TaskRunsContext, type TaskRunsValue } from "../taskRuns/taskRunsContext";
+
+const STAGE_BOARD: TaskRunsValue = {
+  organizationId: "org-1",
+  factoryId: "factory-1",
+  runs: [],
+  loadFailed: false,
+  refreshing: false,
+  canRetry: false,
+  openRun: () => {},
+  runDetailsHref: () => undefined,
+  refresh: async () => {},
+};
 
 const pullRequest: FactoriesFactoryPullRequest = {
   id: "pr-482",
@@ -29,6 +44,26 @@ function renderPanel(checks: FactoriesWorkOrderCheck[], pr = pullRequest) {
   render(<ConsoleSummaryPanel fixture={fixture} outcome={outcomeSummary(fixture)} stages={[]} pullRequests={[pr]} />);
 }
 
+describe("ConsoleSummaryPanel start time", () => {
+  it("announces the start time with the person who started the task on the stage board", () => {
+    const fixture = {
+      ...splitRunFixtureForWorkOrder(OPEN_WORK_ORDER, { demoArtifacts: false }),
+      startedLabel: "Started 14:20",
+      startedBy: { id: "user-1", name: "Ada Lovelace", initials: "AL" },
+      autoStarted: false,
+    };
+    render(
+      <TaskRunsContext.Provider value={STAGE_BOARD}>
+        <TooltipProvider>
+          <ConsoleSummaryPanel fixture={fixture} outcome={outcomeSummary(fixture)} stages={[]} />
+        </TooltipProvider>
+      </TaskRunsContext.Provider>,
+    );
+
+    expect(screen.getByRole("img", { name: "14:20, started by Ada Lovelace" })).toBeInTheDocument();
+  });
+});
+
 describe("ConsoleSummaryPanel empty assessments", () => {
   it("shows failure without scores", () => {
     renderPanel([], {
@@ -43,7 +78,7 @@ describe("ConsoleSummaryPanel empty assessments", () => {
       ],
     });
     expect(screen.getByText(/Assessment failed/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Merge confidence" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Merge confidence" })).toBeDisabled();
   });
   for (const scenario of ["stale revision", "newer assessment", "unrelated automation"]) {
     it(`does not show an empty failure for ${scenario}`, () => {
@@ -165,6 +200,42 @@ describe("ConsoleSummaryPanel pull requests in several repositories", () => {
     const section = within(screen.getByTestId("redesign-console-pull-requests"));
     expect(section.getByText("acme/payments #482")).toBeInTheDocument();
     expect(section.getByText("acme/docs #5")).toBeInTheDocument();
+  });
+
+  it("gives each reviewed repository its own merge confidence section on the stage board", () => {
+    const pullRequests = [paymentsPullRequest, docsPullRequest];
+    const checks = [
+      {
+        ...check("risk-review", 4),
+        id: "payments-risk",
+        repository: "acme/payments",
+        level: "LEVEL_CRITICAL" as const,
+      },
+      { ...check("risk-review", 1), id: "docs-risk", repository: "acme/docs", level: "LEVEL_POSITIVE" as const },
+    ];
+    const fixture = splitRunFixtureForWorkOrder({ ...OPEN_WORK_ORDER, pullRequests }, { checks, demoArtifacts: false });
+    render(
+      <TaskRunsContext.Provider value={STAGE_BOARD}>
+        <ConsoleSummaryPanel
+          fixture={fixture}
+          outcome={outcomeSummary(fixture)}
+          stages={[]}
+          pullRequests={pullRequests}
+          panelReview={<div>Review strip</div>}
+        />
+      </TaskRunsContext.Provider>,
+    );
+
+    const sections = within(screen.getByTestId("redesign-console-review-confidence")).getAllByRole("button", {
+      name: "Merge confidence",
+    });
+    expect(sections).toHaveLength(2);
+    expect(sections[0]).toHaveAccessibleDescription("acme/payments #482 · 1 check needs review");
+    expect(sections[1]).toHaveAccessibleDescription("acme/docs #5 · All checks passed");
+
+    fireEvent.click(sections[1]!);
+    expect(within(screen.getByTestId("split-run-check-docs-risk")).getByRole("img", { name: "Passed" })).toBeVisible();
+    expect(screen.queryByTestId("split-run-check-payments-risk")).not.toBeInTheDocument();
   });
 });
 

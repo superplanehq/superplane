@@ -26,7 +26,8 @@ export function cardMove(
 }
 
 export function supportsCard(stage: LineBoardStage, card: ColumnAutomation) {
-  if (card.executionKey?.startsWith("custom-")) return stage.kind === "STAGE_KIND_CUSTOM";
+  if (card.kind !== "intake") return stage.kind !== "STAGE_KIND_BACKLOG";
+  if (card.executionKey?.startsWith("custom-")) return stage.key.startsWith("custom-") || stage.key.startsWith("new-");
   return !card.taskStageTargets || card.taskStageTargets.includes(stage.key);
 }
 
@@ -36,4 +37,10 @@ export function savedCardStage(card: ColumnAutomation, originKey: string, saved:
       ? saved.find((stage) => stage.key === originKey)?.agentDisplayKey
       : card.displayColumnKey;
   return key && saved.some((stage) => stage.key === key) ? key : originKey;
+}
+
+export function stageMoveDirection(key: string, vertical: boolean) {
+  if (key === (vertical ? "ArrowUp" : "ArrowLeft")) return -1;
+  if (key === (vertical ? "ArrowDown" : "ArrowRight")) return 1;
+  return 0;
 }

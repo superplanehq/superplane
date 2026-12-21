@@ -26,3 +26,24 @@ export const Current: Story = {
     />
   ),
 };
+
+export const YamlManaged: Story = {
+  render: () => (
+    <FactoriesHarness
+      pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/workspace/general`}
+      factoriesFixture={{
+        ...defaultFactoriesFixture,
+        factories: defaultFactoriesFixture.factories.map((factory) => ({
+          ...factory,
+          onboarding: { ...factory.onboarding, appRepository: "acme/app", defaultBranch: "main" },
+          configurationSource: {
+            enabled: true,
+            status: "successful",
+            source: { repository: "acme/config", branch: "main", manifestPath: ".superplane/main.yml" },
+          },
+        })),
+      }}
+      experimentalFeatures={[FEATURE_WORKSPACE_SKILLS]}
+    />
+  ),
+};

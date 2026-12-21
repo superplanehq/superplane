@@ -32,6 +32,11 @@ func (a *AutomationSource) Delete(tx *gorm.DB) error {
 	return tx.Delete(a).Error
 }
 
+func (c *Canvas) DeleteAutomationSource(tx *gorm.DB) error {
+	return tx.Where("organization_id = ? AND artifact_id = ?", c.OrganizationID, c.ID.String()).
+		Delete(&AutomationSource{}).Error
+}
+
 func FindAutomationSource(tx *gorm.DB, organizationID, id uuid.UUID) (*AutomationSource, error) {
 	var source AutomationSource
 	err := tx.Where("organization_id = ? AND id = ?", organizationID, id).Take(&source).Error
@@ -42,6 +47,16 @@ func FindAutomationSourceByArtifact(tx *gorm.DB, organizationID uuid.UUID, artif
 	var source AutomationSource
 	err := tx.Where("organization_id = ? AND artifact_id = ?", organizationID, artifactID).Take(&source).Error
 	return &source, err
+}
+
+// FindAutomationSourcesByArtifacts loads authored definitions for a set of artifacts.
+func FindAutomationSourcesByArtifacts(tx *gorm.DB, organizationID uuid.UUID, artifactIDs []string) ([]AutomationSource, error) {
+	if len(artifactIDs) == 0 {
+		return nil, nil
+	}
+	var sources []AutomationSource
+	err := tx.Where("organization_id = ? AND artifact_id IN ?", organizationID, artifactIDs).Find(&sources).Error
+	return sources, err
 }
 
 // ListAutomationSources loads only the fields needed to build automation summaries.
@@ -73,4 +88,13 @@ func IsAutomationManagedArtifact(tx *gorm.DB, organizationID uuid.UUID, artifact
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func FindAutomationSourcesByIDs(tx *gorm.DB, organizationID uuid.UUID, ids []uuid.UUID) ([]AutomationSource, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var sources []AutomationSource
+	err := tx.Where("organization_id = ? AND id IN ?", organizationID, ids).Find(&sources).Error
+	return sources, err
 }

@@ -1,3 +1,4 @@
+import { TeamUpgradeAction } from "@/pages/organization/settings/TeamUpgradeAction";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -30,6 +31,20 @@ function sourceOptions(settings: Settings) {
       visible: settings.subscription.offered || settings.source === "subscription",
       disabled: !settings.subscription.offered && settings.source !== "subscription",
     },
+    {
+      value: "claude-subscription",
+      label: "Claude subscriptions",
+      description: "Use each task owner’s personal Claude subscription for Claude Code.",
+      visible: settings.subscription.claudeEnabled && settings.subscription.offered,
+      disabled: !settings.subscription.offered && settings.source !== "claude-subscription",
+    },
+    {
+      value: "cursor-subscription",
+      label: "Grok Build subscriptions",
+      description: "Use each task owner’s personal Grok Build subscription.",
+      visible: settings.subscription.cursorEnabled && settings.subscription.offered,
+      disabled: !settings.subscription.offered || settings.switcher.revokedCursorSetup,
+    },
   ].filter((option) => option.visible);
 }
 
@@ -43,7 +58,7 @@ export function WorkspaceModelSourceSelector({ settings }: { settings: Settings 
     <div
       role="group"
       aria-label="Model source"
-      className={cn("grid gap-3 sm:grid-cols-2", options.length > 2 && "lg:grid-cols-3")}
+      className={cn("grid gap-3 sm:grid-cols-2", options.length >= 3 && "lg:grid-cols-3")}
     >
       {options.map((option) => {
         const active = settings.source === option.value;
@@ -61,6 +76,24 @@ export function WorkspaceModelSourceSelector({ settings }: { settings: Settings 
           />
         );
       })}
+      {!settings.planRestrictsKeys &&
+        settings.planRestrictsCustom &&
+        settings.canUpdate &&
+        settings.canCreateIntegration && (
+          <TeamUpgradeAction
+            organizationId={settings.organizationId}
+            feature="byo_key"
+            label="Connect a custom provider with Team"
+            resumeAction="connect-custom-provider"
+          />
+        )}
+      {settings.planRestrictsKeys && settings.canUpdate && settings.canCreateIntegration && (
+        <TeamUpgradeAction
+          organizationId={settings.organizationId}
+          feature="byo_key"
+          label="Connect your API key with Team"
+        />
+      )}
     </div>
   );
 }
@@ -99,6 +132,7 @@ function SourceOptionCard({
         type="button"
         variant={active ? "outline" : "default"}
         size="sm"
+        className="h-auto min-h-7 whitespace-normal"
         aria-label={active ? undefined : `Select ${option.label}`}
         disabled={disabled}
         onClick={onChoose}

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { http, HttpResponse } from "msw";
 import { Button } from "@/components/ui/button";
+import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import { MobileDraftStartModelSelect } from "../../mobile/MobileDraftStartModelSelect";
 import { DraftStartModelSelect } from "./DraftStartModelSelect";
 import type { DraftStartSelection } from "./draftStartModel";
@@ -37,16 +38,19 @@ function Preview({
   mobile = false,
   loading = false,
   failed = false,
+  cursor = false,
   initialSelection = {},
   appearance = "labeled",
 }: {
   mobile?: boolean;
   loading?: boolean;
   failed?: boolean;
+  cursor?: boolean;
   initialSelection?: DraftStartSelection;
   appearance?: "labeled" | "ghost" | "icon";
 }) {
   const [selection, onChange] = useState<DraftStartSelection>(initialSelection);
+  const { data: catalog } = useFactoryLineRunnerModels("org-preview", "factory-preview", "ship");
   const [ready, setReady] = useState(!loading && !failed);
   const defaults = {
     values: ready ? { model, thinkingLevel: "high" } : undefined,
@@ -58,9 +62,19 @@ function Preview({
     ...selection,
     onChange,
     defaults,
-    organizationId: "org-preview",
-    factoryId: "factory-preview",
-    lineName: "ship",
+    catalog: cursor
+      ? {
+          catalogStatus: "ready",
+          effectiveDefaultModelId: "auto-smart",
+          models: [
+            { id: "default" },
+            {
+              id: "auto-smart",
+              cursorVariants: [{ id: "optimize_for=balanced", isDefault: true }, { id: "optimize_for=cost" }],
+            },
+          ],
+        }
+      : catalog,
   };
   return (
     <div className="p-6">
@@ -98,3 +112,4 @@ export const MobileOverrides: Story = {
 };
 export const RefineStrip: Story = { decorators, render: () => <Preview appearance="ghost" /> };
 export const Icon: Story = { decorators, render: () => <Preview appearance="icon" /> };
+export const GrokBuild: Story = { decorators, render: () => <Preview cursor failed mobile /> };

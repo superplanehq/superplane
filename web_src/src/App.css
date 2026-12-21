@@ -1470,6 +1470,16 @@
   --workflow-done-vivid-header: #8ac9b0;
   --workflow-done-soft: #f6fbf9;
   --workflow-done-soft-header: #f0f8f5;
+  --workflow-teal-accent: #48b8ae;
+  --workflow-teal-vivid: #65c8c0;
+  --workflow-teal-vivid-header: #65c8c0;
+  --workflow-teal-soft: #f2fbfa;
+  --workflow-teal-soft-header: #e6f6f4;
+  --workflow-purple-accent: #a48ad8;
+  --workflow-purple-vivid: #b8a5e5;
+  --workflow-purple-vivid-header: #b8a5e5;
+  --workflow-purple-soft: #faf7fd;
+  --workflow-purple-soft-header: #f2ecfa;
 }
 
 .theme-factories.dark,
@@ -1500,6 +1510,16 @@
   --workflow-done-vivid-header: #496a5e;
   --workflow-done-soft: #24302c;
   --workflow-done-soft-header: #33453e;
+  --workflow-teal-accent: #64c6bc;
+  --workflow-teal-vivid: #2b5654;
+  --workflow-teal-vivid-header: #336865;
+  --workflow-teal-soft: #1f3232;
+  --workflow-teal-soft-header: #284542;
+  --workflow-purple-accent: #b4a0e2;
+  --workflow-purple-vivid: #504263;
+  --workflow-purple-vivid-header: #62517a;
+  --workflow-purple-soft: #302839;
+  --workflow-purple-soft-header: #40344e;
 }
 
 .workflow-board {
@@ -1546,6 +1566,24 @@
   --board-column-vivid-header: var(--workflow-done-vivid-header);
   --board-column-soft: var(--workflow-done-soft);
   --board-column-header: var(--workflow-done-soft-header);
+  --board-column-border: color-mix(in srgb, var(--board-column-accent) var(--workflow-soft-border-opacity), transparent);
+}
+
+.line-board-color-teal {
+  --board-column-accent: var(--workflow-teal-accent);
+  --board-column-vivid: var(--workflow-teal-vivid);
+  --board-column-vivid-header: var(--workflow-teal-vivid-header);
+  --board-column-soft: var(--workflow-teal-soft);
+  --board-column-header: var(--workflow-teal-soft-header);
+  --board-column-border: color-mix(in srgb, var(--board-column-accent) var(--workflow-soft-border-opacity), transparent);
+}
+
+.line-board-color-purple {
+  --board-column-accent: var(--workflow-purple-accent);
+  --board-column-vivid: var(--workflow-purple-vivid);
+  --board-column-vivid-header: var(--workflow-purple-vivid-header);
+  --board-column-soft: var(--workflow-purple-soft);
+  --board-column-header: var(--workflow-purple-soft-header);
   --board-column-border: color-mix(in srgb, var(--board-column-accent) var(--workflow-soft-border-opacity), transparent);
 }
 

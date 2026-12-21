@@ -5,6 +5,24 @@
 import type { ConfigurationField } from "../api-client";
 import { THINKING_LEVEL_KEY } from "./thinkingLevel";
 
+// Use six-field positions: second, minute, hour, day, month, day of week.
+const CRON_FIELD_RANGES = [
+  { min: 0, max: 59, error: "Invalid minute/second value" },
+  { min: 0, max: 59, error: "Invalid minute/second value" },
+  { min: 0, max: 23, error: "Invalid hour value" },
+  { min: 1, max: 31, error: "Invalid day value" },
+  { min: 1, max: 12, error: "Invalid month value" },
+  { min: 0, max: 6, error: "Invalid day of week value" },
+];
+
+function validateCronFieldRange(value: number, fieldIndex: number): string | null {
+  const { min, max, error } = CRON_FIELD_RANGES[fieldIndex];
+  if (value < min || value > max) {
+    return error;
+  }
+  return null;
+}
+
 /**
  * Validates a cron expression
  */
@@ -47,25 +65,9 @@ function validateCronExpression(cronExpression: string): string | null {
     if (!isNaN(num)) {
       const fieldIndex = parts.length === 5 ? i + 1 : i;
 
-      // Basic range validation with early exit. Use 6-field positions internally:
-      // second, minute, hour, day, month, dayofweek.
-      switch (fieldIndex) {
-        case 0:
-        case 1:
-          if (num < 0 || num > 59) return "Invalid minute/second value";
-          break;
-        case 2:
-          if (num < 0 || num > 23) return "Invalid hour value";
-          break;
-        case 3:
-          if (num < 1 || num > 31) return "Invalid day value";
-          break;
-        case 4:
-          if (num < 1 || num > 12) return "Invalid month value";
-          break;
-        case 5:
-          if (num < 0 || num > 6) return "Invalid day of week value";
-          break;
+      const rangeError = validateCronFieldRange(num, fieldIndex);
+      if (rangeError) {
+        return rangeError;
       }
     }
   }

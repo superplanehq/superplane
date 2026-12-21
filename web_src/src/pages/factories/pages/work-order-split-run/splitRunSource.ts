@@ -1,4 +1,5 @@
 import type { FactoriesAutomationRef, FactoriesWorkOrder, FactoriesWorkOrderArtifact } from "@/api-client";
+import automationIcon from "@/assets/icons/automation.svg";
 import bitbucketIcon from "@/assets/icons/integrations/bitbucket.svg";
 import claudeIcon from "@/assets/icons/integrations/claude.svg";
 import cursorIcon from "@/assets/icons/integrations/cursor.svg";
@@ -8,9 +9,9 @@ import githubIcon from "@/assets/icons/integrations/github.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import linearIcon from "@/assets/icons/integrations/linear.svg";
 import pagerdutyIcon from "@/assets/icons/integrations/pagerduty.svg";
-import productiveIcon from "@/assets/icons/integrations/productive.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import slackIcon from "@/assets/icons/integrations/slack.svg";
+import webhookIcon from "@/assets/icons/webhook.svg";
 import superplaneMark from "@/assets/superplane-mark.svg";
 import { isGitHubWebHostname } from "@/lib/githubHost";
 import {
@@ -19,7 +20,9 @@ import {
   type OrgUserDisplay,
   type OrgUserDisplayLookup,
 } from "@/lib/orgUserDisplay";
+import { workspaceMCPClientDisplayName } from "@/lib/workspaceMCPClientConfig";
 
+import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../../lib/customAutomation";
 import { extractArtifactUrl, toArtifactDataRecord } from "../../lib/workOrderArtifact";
 import { reviewCandidateForWorkOrderId } from "../onboarding/first-run/reviewCandidates";
 import { canvasKeyForAutomation } from "./splitRunCanvases";
@@ -33,18 +36,22 @@ export type SplitRunIntakeKind =
   | "jira-issues"
   | "sentry-exceptions"
   | "pagerduty-incidents"
-  | "productive-tasks"
   | "datadog"
   | "linear-issues"
+  | "webhook"
   | "slack";
 
 export type SplitRunAddedBy =
   | { kind: "intake"; name: string }
+  | { kind: "automation"; name: string }
   | { kind: "manual" }
   | { kind: "imported"; personName: string }
   | { kind: "mcp"; name: string };
 
-export type SplitRunSource =
+/** The run that created the task, with the automation that owns it. */
+export type SplitRunRunRef = { appId: string; runId: string };
+
+type SplitRunSourceKind =
   | {
       kind: "intake";
       name: string;
@@ -60,11 +67,21 @@ export type SplitRunSource =
       iconAlt: string;
     }
   | {
+      kind: "automation";
+      name: string;
+      iconSrc: string;
+      iconAlt: string;
+      ticket?: { label: string; href: string };
+      addedBy?: SplitRunAddedBy;
+    }
+  | {
       kind: "manual";
       person: OrgUserDisplay;
       detail: typeof CREATED_MANUALLY;
       addedBy?: SplitRunAddedBy;
     };
+
+export type SplitRunSource = SplitRunSourceKind & { run?: SplitRunRunRef };
 
 export function addedByForSource(source: SplitRunSource): SplitRunAddedBy {
   if (source.kind === "mcp") {
@@ -96,9 +113,9 @@ export const INTAKE_PRESENTATION: Record<SplitRunIntakeKind, { name: string; ico
   "jira-issues": { name: "Jira issues", iconSrc: jiraIcon, iconAlt: "Jira" },
   "sentry-exceptions": { name: "Sentry exceptions", iconSrc: sentryIcon, iconAlt: "Sentry" },
   "pagerduty-incidents": { name: "PagerDuty incidents", iconSrc: pagerdutyIcon, iconAlt: "PagerDuty" },
-  "productive-tasks": { name: "Productive tasks", iconSrc: productiveIcon, iconAlt: "Productive" },
   datadog: { name: "Datadog errors", iconSrc: datadogIcon, iconAlt: "Datadog" },
   "linear-issues": { name: "Linear", iconSrc: linearIcon, iconAlt: "Linear" },
+  webhook: { name: "Webhook", iconSrc: webhookIcon, iconAlt: "Webhook" },
   slack: { name: "Slack", iconSrc: slackIcon, iconAlt: "Slack" },
 };
 
@@ -111,10 +128,10 @@ const INTAKE_KIND_HINTS: Array<{ pattern: RegExp; kind: SplitRunIntakeKind }> = 
   { pattern: /dependabot/i, kind: "dependabot-alerts" },
   { pattern: /bitbucket/i, kind: "bitbucket-prs" },
   { pattern: /jira/i, kind: "jira-issues" },
-  { pattern: /productive/i, kind: "productive-tasks" },
   { pattern: /pagerduty/i, kind: "pagerduty-incidents" },
   { pattern: /datadog|ddog-gov\.com/i, kind: "datadog" },
   { pattern: /linear/i, kind: "linear-issues" },
+  { pattern: /webhook/i, kind: "webhook" },
 ];
 
 export function sourceTicketLabel(url: string): string {
@@ -139,11 +156,6 @@ export function sourceTicketLabel(url: string): string {
     return linear;
   }
   const id = hostTicketId(parsed);
-  // Productive.io links carry the organization id where other hosts carry a
-  // name. A number says nothing to a reader, so the task id stands alone.
-  if (parsed.hostname.endsWith("productive.io")) {
-    return id ? `#${id}` : parsed.hostname;
-  }
   const org = parsed.hostname.split(".")[0] ?? parsed.hostname;
   if (id) {
     return `${org}#${id}`;
@@ -156,14 +168,26 @@ export function splitRunIntakeSource(href: string, intakeKind?: SplitRunIntakeKi
 }
 
 export function splitRunSourceForOrder(order: FactoriesWorkOrder, resolveUser?: OrgUserDisplayLookup): SplitRunSource {
+  const source = splitRunSourceWithoutRun(order, resolveUser);
+  const run = creatorRunForOrder(order);
+  return run ? { ...source, run } : source;
+}
+
+/** Links the task to the run that created it. Needs the run and its automation. */
+function creatorRunForOrder(order: FactoriesWorkOrder): SplitRunRunRef | undefined {
+  const runId = order.sourceRunId?.trim();
+  const appId = order.createdBy?.automation?.appId?.trim();
+  if (!runId || !appId) {
+    return undefined;
+  }
+  return { appId, runId };
+}
+
+function splitRunSourceWithoutRun(order: FactoriesWorkOrder, resolveUser?: OrgUserDisplayLookup): SplitRunSourceKind {
   const originHref = order.origin?.url?.trim();
+  const automation = order.createdBy?.automation;
   if (originHref) {
-    const source = intakeSourceFromHref(
-      originHref,
-      intakeKindFromHref(originHref),
-      order.origin?.label?.trim() || sourceTicketLabel(originHref),
-    );
-    return { ...source, addedBy: addedByForIntakeOrder(order, source.name) };
+    return sourceForOrigin(order, originHref);
   }
 
   const candidate = reviewCandidateForWorkOrderId(order.id);
@@ -172,17 +196,15 @@ export function splitRunSourceForOrder(order: FactoriesWorkOrder, resolveUser?: 
     return { ...source, addedBy: addedByForIntakeOrder(order, source.name) };
   }
 
-  const automation = order.createdBy?.automation;
   if (automation) {
-    const source = intakeSourceFromKind(intakeKindForAutomation(automation));
-    return { ...source, addedBy: { kind: "intake", name: source.name } };
+    return sourceForAutomation(automation);
   }
 
   const mcpName = order.mcpClient?.name?.trim();
   if (mcpName) {
     return {
       kind: "mcp",
-      name: mcpName,
+      name: workspaceMCPClientDisplayName(mcpName),
       ...mcpSourceIcon(mcpName),
     };
   }
@@ -195,10 +217,21 @@ export function splitRunSourceForOrder(order: FactoriesWorkOrder, resolveUser?: 
   };
 }
 
+function sourceForOrigin(order: FactoriesWorkOrder, href: string): SplitRunSourceKind {
+  const automation = order.createdBy?.automation;
+  const intakeKind = knownIntakeKindFromHref(href) ?? originIntakeKindForAutomation(automation);
+  const label = order.origin?.label?.trim() || sourceTicketLabel(href);
+  if (automation && !intakeKind) {
+    return { ...sourceForAutomation(automation), ticket: { label, href } };
+  }
+  const source = intakeSourceFromHref(href, intakeKind, label);
+  return { ...source, addedBy: addedByForIntakeOrder(order, source.name) };
+}
+
 function mcpSourceIcon(name: string): { iconSrc: string; iconAlt: string } {
   const normalized = name.trim().toLowerCase();
-  if (matchesClientName(normalized, "cursor")) {
-    return { iconSrc: cursorIcon, iconAlt: "Cursor" };
+  if (matchesClientName(normalized, "cursor") || matchesClientName(normalized, "grok build")) {
+    return { iconSrc: cursorIcon, iconAlt: "Grok Build" };
   }
   if (matchesClientName(normalized, "claude")) {
     return { iconSrc: claudeIcon, iconAlt: "Claude" };
@@ -211,7 +244,11 @@ function matchesClientName(normalizedName: string, client: string): boolean {
 }
 
 function addedByForIntakeOrder(order: FactoriesWorkOrder, intakeName: string): SplitRunAddedBy {
-  if (order.createdBy?.automation) {
+  const automation = order.createdBy?.automation;
+  if (automation?.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID) {
+    return { kind: "automation", name: automationName(automation) };
+  }
+  if (automation) {
     return { kind: "intake", name: intakeName };
   }
   const personName = order.createdBy?.user?.name?.trim();
@@ -225,7 +262,7 @@ export function isOriginTicketArtifact(artifact: FactoriesWorkOrderArtifact, sou
   if (artifact.id?.endsWith("-issue-link")) {
     return true;
   }
-  if (source?.kind !== "intake" || !source.ticket) {
+  if ((source?.kind !== "intake" && source?.kind !== "automation") || !source.ticket) {
     return false;
   }
   return extractArtifactUrl(toArtifactDataRecord(artifact.data)) === source.ticket.href;
@@ -245,7 +282,38 @@ function intakeSourceFromHref(
   };
 }
 
-function intakeKindForAutomation(automation: FactoriesAutomationRef): SplitRunIntakeKind {
+const AUTOMATION_FALLBACK_NAME = "Automation";
+
+function automationName(automation: FactoriesAutomationRef): string {
+  return automation.appName?.trim() || AUTOMATION_FALLBACK_NAME;
+}
+
+/**
+ * Automations that are not intakes name themselves. Only ingest-style
+ * automations without a known ticket type keep the GitHub issues default.
+ */
+function sourceForAutomation(
+  automation: FactoriesAutomationRef,
+): Extract<SplitRunSourceKind, { kind: "intake" | "automation" }> {
+  const intakeKind = intakeKindForAutomation(automation);
+  if (intakeKind) {
+    const source = intakeSourceFromKind(intakeKind);
+    return { ...source, addedBy: { kind: "intake", name: source.name } };
+  }
+  const name = automationName(automation);
+  return {
+    kind: "automation",
+    name,
+    iconSrc: automationIcon,
+    iconAlt: "Automation",
+    addedBy: { kind: "automation", name },
+  };
+}
+
+function intakeKindForAutomation(automation: FactoriesAutomationRef): SplitRunIntakeKind | undefined {
+  if (automation.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID) {
+    return undefined;
+  }
   const key = canvasKeyForAutomation({ id: automation.appId, name: automation.appName });
   if (key === "sentry") {
     return "sentry-exceptions";
@@ -253,11 +321,23 @@ function intakeKindForAutomation(automation: FactoriesAutomationRef): SplitRunIn
   if (key === "slack") {
     return "slack";
   }
-  return intakeKindFromLabel(`${automation.appId ?? ""} ${automation.appName ?? ""}`);
+  const label = `${automation.appId ?? ""} ${automation.appName ?? ""}`;
+  const hinted = INTAKE_KIND_HINTS.find((hint) => hint.pattern.test(label))?.kind;
+  if (hinted) {
+    return hinted;
+  }
+  return key === "intake" ? "github-issues" : undefined;
 }
 
-function intakeKindFromLabel(label: string): SplitRunIntakeKind {
-  return INTAKE_KIND_HINTS.find((hint) => hint.pattern.test(label))?.kind ?? "github-issues";
+/** Source of a task link on a host that names no source. */
+function originIntakeKindForAutomation(automation: FactoriesAutomationRef | undefined): SplitRunIntakeKind | undefined {
+  if (!automation) {
+    return "github-issues";
+  }
+  if (automation.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID) {
+    return undefined;
+  }
+  return intakeKindForAutomation(automation);
 }
 
 function intakeSourceFromKind(intakeKind: SplitRunIntakeKind): SplitRunIntakeSource {
@@ -268,6 +348,10 @@ function intakeSourceFromKind(intakeKind: SplitRunIntakeKind): SplitRunIntakeSou
 }
 
 function intakeKindFromHref(href: string): SplitRunIntakeKind {
+  return knownIntakeKindFromHref(href) ?? "github-issues";
+}
+
+function knownIntakeKindFromHref(href: string): SplitRunIntakeKind | undefined {
   const parsed = parseUrl(href);
   const host = parsed?.hostname ?? "";
   if (host === "bitbucket.org") {
@@ -288,7 +372,11 @@ function intakeKindFromHref(href: string): SplitRunIntakeKind {
   if (isGitHubDependabotAlertHref(parsed)) {
     return "dependabot-alerts";
   }
-  return intakeKindFromLabel(host);
+  const hinted = INTAKE_KIND_HINTS.find((hint) => hint.pattern.test(host))?.kind;
+  if (hinted) {
+    return hinted;
+  }
+  return isGitHubWebHostname(host) ? "github-issues" : undefined;
 }
 
 function isGitHubDependabotAlertHref(parsed: URL | undefined): boolean {

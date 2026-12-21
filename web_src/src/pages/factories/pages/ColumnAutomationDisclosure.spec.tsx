@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { useColumnAutomationCollapsePreference } from "@/hooks/useColumnAutomationCollapsePreference";
 import type { ColumnAutomation } from "../lib/columnAutomations";
 import { WorkOrderBoardLane } from "../workOrders/WorkOrderBoardChrome";
-import { ColumnAutomationToggle } from "./ColumnAutomationDisclosure";
 import { columnAutomationRowsSubheader } from "./columnAutomationRowsSubheader";
 
 const automations: ColumnAutomation[] = [0, 1, 2].map((index) => ({
@@ -40,8 +39,8 @@ function Lane({
       count={1}
       emptyDescription="No tasks"
       subheaderOwnSpacing
-      actions={names && count > 0 ? <ColumnAutomationToggle title={title} disclosure={disclosure} /> : undefined}
       subheader={columnAutomationRowsSubheader({
+        stageKey: title,
         title,
         automations: list,
         rowCount: names ? Math.max(1, count) : undefined,
@@ -159,7 +158,7 @@ describe("column automation disclosure", () => {
     const user = userEvent.setup();
     const view = render(<Lane count={3} />);
     view.rerender(<Lane count={0} />);
-    expect(screen.queryByRole("button", { name: /automations for/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Collapse automations for Backlog" })).toBeDisabled();
     await user.click(within(screen.getByRole("list")).getByRole("button", { name: "Add automation for Backlog" }));
   });
 });

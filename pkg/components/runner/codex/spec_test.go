@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -10,6 +11,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/runners/api"
+	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
 func TestDecodeRunCodexSpecAllowsBashOnly(t *testing.T) {
@@ -60,6 +63,32 @@ func TestValidateCodexConfigurationAcceptsSubscription(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+}
+
+func TestCodexReviewerUsesTheTaskSubscription(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret")
+	tasks := &contexts.RunnerTaskContext{}
+	err := (&RunCodex{}).Execute(core.ExecutionContext{
+		OrganizationID: uuid.NewString(),
+		BaseURL:        "https://superplane.example.com",
+		Configuration: map[string]any{
+			"machineType":    "e1-large-amd64",
+			"enableReviewer": true,
+			"model":          "gpt-5.4",
+			"thinkingLevel":  "xhigh",
+			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review"}},
+			"credentials":    map[string]any{"source": runner.CredentialsSourceSubscription},
+		},
+		RunnerTasks:       tasks,
+		ExecutionState:    &contexts.ExecutionStateContext{KVs: map[string]string{}},
+		Requests:          &contexts.RequestContext{},
+		CodexSubscription: subscriptionLease{},
+	})
+	require.NoError(t, err)
+	var req api.TaskPayload
+	require.NoError(t, json.Unmarshal(tasks.Payload, &req))
+	requireTaskFile(t, req.Files, "codex_subscription.js")
+	require.JSONEq(t, `{"harness":"codex","source":"subscription","model":"gpt-5.4","thinking_level":"xhigh"}`, requireTaskFile(t, req.Files, "reviewer.json").Content)
 }
 
 func TestInjectSubscriptionCredentialsPreservesPlanningEnvironment(t *testing.T) {
@@ -148,22 +177,26 @@ func TestBuildCodexTaskRunsOrderedSteps(t *testing.T) {
 func TestBuildCodexTaskRestoresSubscriptionWithSelectedModel(t *testing.T) {
 	t.Parallel()
 
-	spec := RunCodexSpec{
-		Credentials: runner.AgentCredentials{Source: runner.CredentialsSourceSubscription},
-		Model:       "gpt-5.4",
-		Steps: []runner.AgentStep{
-			{Name: "Fix panic", Type: runner.AgentStepPrompt, Prompt: strPtr("Fix it")},
-		},
+	for _, model := range []string{"gpt-5.4", "gpt-6.2-sol", "gpt-6.2-astra"} {
+		t.Run(model, func(t *testing.T) {
+			spec := RunCodexSpec{
+				Credentials: runner.AgentCredentials{Source: runner.CredentialsSourceSubscription},
+				Model:       model,
+				Steps: []runner.AgentStep{
+					{Name: "Fix panic", Type: runner.AgentStepPrompt, Prompt: strPtr("Fix it")},
+				},
+			}
+			task := buildCodexTask(spec, "", nil, nil, nil, false)
+			require.GreaterOrEqual(t, len(task.Commands), 4)
+			assert.Equal(t, "Prepare Codex", task.Commands[0].Name)
+			assert.Equal(t, "Restore ChatGPT sign-in", task.Commands[1].Name)
+			assert.Equal(t, "Save ChatGPT usage", task.Commands[len(task.Commands)-1].Name)
+			assert.Contains(t, task.Commands[len(task.Commands)-1].Command, "usage")
+			assert.Contains(t, task.Commands[2].Command, `node "$SUPERPLANE_TASK_DIR/run.js"`)
+			assert.Contains(t, task.Commands[2].Command, "'"+model+"'")
+			assert.Contains(t, requireTaskFile(t, task.Files, "codex_subscription.js").Content, "auth.json")
+		})
 	}
-	task := buildCodexTask(spec, "", nil, nil, nil, false)
-	require.GreaterOrEqual(t, len(task.Commands), 4)
-	assert.Equal(t, "Prepare Codex", task.Commands[0].Name)
-	assert.Equal(t, "Restore ChatGPT sign-in", task.Commands[1].Name)
-	assert.Equal(t, "Save ChatGPT usage", task.Commands[len(task.Commands)-1].Name)
-	assert.Contains(t, task.Commands[len(task.Commands)-1].Command, "usage")
-	assert.Contains(t, task.Commands[2].Command, `node "$SUPERPLANE_TASK_DIR/run.js"`)
-	assert.Contains(t, task.Commands[2].Command, "gpt-5.4")
-	assert.Contains(t, requireTaskFile(t, task.Files, "codex_subscription.js").Content, "auth.json")
 }
 
 func TestBuildCodexTaskPassesThinking(t *testing.T) {

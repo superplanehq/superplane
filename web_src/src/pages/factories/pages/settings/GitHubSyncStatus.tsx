@@ -1,0 +1,175 @@
+import type { FactoriesFactoryConfigurationDiagnostic, FactoriesFactoryConfigurationSource } from "@/api-client";
+import {
+  factoryConfigurationSourceFileUrl,
+  factoryConfigurationCommitUrl,
+  factoryConfigurationFailure,
+  factoryConfigurationWebhookError,
+  factoryConfigurationWebhookStatus,
+  type FactoryConfigurationSourceState,
+} from "../../lib/factoryConfigurationSource";
+
+type SyncStatusProps = { source?: FactoryConfigurationSourceState };
+
+export function GitHubSyncStatus({ source }: SyncStatusProps) {
+  const status = source?.enabled ? (source.status ?? "pending") : "disabled";
+  const failure = factoryConfigurationFailure(source);
+  return (
+    <div className="space-y-3">
+      <GitHubAutomaticSyncStatus source={source} />
+      {failure ? (
+        <div role="alert" className="space-y-2">
+          <p className="text-destructive">
+            The last sync failed. The workspace keeps its current configuration, including manual changes.
+          </p>
+          <p>
+            Fix the errors below, then select Sync now. To use a different file, open Configuration source and change
+            the Factory YAML path. Then select Save source.
+          </p>
+        </div>
+      ) : null}
+      <SyncDiagnostics source={failure ?? source} />
+      <SuccessfulSyncCheck source={source} />
+      <LatestAttemptedCommit source={source} />
+      <SyncOutcomeNotes source={source} status={status} />
+    </div>
+  );
+}
+
+export function GitHubAutomaticSyncStatus({ source, compact = false }: SyncStatusProps & { compact?: boolean }) {
+  const status = factoryConfigurationWebhookStatus(source);
+  const error = factoryConfigurationWebhookError(source);
+  const labels: Record<string, string> = {
+    disabled: "Disabled",
+    missing: "Not configured",
+    pending: "Setup pending",
+    provisioning: "Setup in progress",
+    ready: "Ready",
+    failed: "Setup failed",
+  };
+  return (
+    <div className="space-y-1">
+      <p role="status" className={error ? "text-destructive" : "text-muted-foreground"}>
+        Automatic sync: {labels[status] ?? labels.missing}
+      </p>
+      {!compact && error ? (
+        <div role="alert" className="space-y-1 text-destructive">
+          <p>{error}</p>
+          <p>Select Sync now to retry setup. Manual YAML sync remains available.</p>
+        </div>
+      ) : null}
+      {!compact && status === "missing" ? (
+        <p className="text-muted-foreground">Automatic sync is not configured. Select Sync now to set it up.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function SuccessfulSyncCheck({ source }: SyncStatusProps) {
+  if (!source?.successfulCommit)
+    return (
+      <p className="text-muted-foreground">No successful sync yet. The workspace retains its existing configuration.</p>
+    );
+  const href = factoryConfigurationCommitUrl(source.successfulSource ?? source.source, source.successfulCommit);
+  return (
+    <p>
+      Last successful check:{" "}
+      <a href={href} target="_blank" rel="noreferrer" className="font-mono underline">
+        {source.successfulCommit.slice(0, 8)}
+      </a>
+      {source.successfulAt ? (
+        <>
+          {" "}
+          · <time dateTime={source.successfulAt}>{new Date(source.successfulAt).toLocaleString()}</time>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
+function LatestAttemptedCommit({ source }: SyncStatusProps) {
+  if (!source) return null;
+  const commit = source.latestAttempt?.commit || source.attemptedCommit;
+  if (!commit) return null;
+  const href = factoryConfigurationCommitUrl(source.latestAttempt?.source ?? source.source, commit);
+  return (
+    <p>
+      Latest attempted commit:{" "}
+      <a href={href} target="_blank" rel="noreferrer" className="font-mono underline">
+        {commit.slice(0, 8)}
+      </a>
+    </p>
+  );
+}
+
+function SyncDiagnostics({ source }: { source?: FactoriesFactoryConfigurationSource }) {
+  const diagnostics = source?.diagnostics?.length ? source.diagnostics : (source?.latestAttempt?.diagnostics ?? []);
+  if (!diagnostics.length) return null;
+  return (
+    <ul
+      aria-label="Sync diagnostics"
+      tabIndex={0}
+      className="max-h-60 space-y-2 overflow-y-auto rounded-md bg-muted p-3"
+    >
+      {diagnostics.map((diagnostic, index) => (
+        <SyncDiagnostic key={index} source={source} diagnostic={diagnostic} />
+      ))}
+    </ul>
+  );
+}
+
+function diagnosticCoordinates(diagnostic: FactoriesFactoryConfigurationDiagnostic): string {
+  if (!diagnostic.line) return "";
+  if (!diagnostic.column) return `:${diagnostic.line}`;
+  return `:${diagnostic.line}:${diagnostic.column}`;
+}
+
+function diagnosticLocation(
+  source: FactoriesFactoryConfigurationSource | undefined,
+  diagnostic: FactoriesFactoryConfigurationDiagnostic,
+) {
+  const context = source ?? {};
+  const snapshot = context.latestAttempt?.source || context.source;
+  const path = diagnostic.path || snapshot?.manifestPath || "";
+  const commit = context.latestAttempt?.commit || context.attemptedCommit;
+  const fileUrl = commit ? factoryConfigurationSourceFileUrl({ ...snapshot, manifestPath: path }, commit) : undefined;
+  const lineAnchor = diagnostic.line
+    ? snapshot?.provider === "bitbucket"
+      ? `#lines-${diagnostic.line}`
+      : `#L${diagnostic.line}`
+    : "";
+  return {
+    label: `${path}${diagnosticCoordinates(diagnostic)}`,
+    href: fileUrl ? `${fileUrl}${lineAnchor}` : undefined,
+  };
+}
+
+function SyncDiagnostic({
+  source,
+  diagnostic,
+}: {
+  source?: FactoriesFactoryConfigurationSource;
+  diagnostic: FactoriesFactoryConfigurationDiagnostic;
+}) {
+  const location = diagnosticLocation(source, diagnostic);
+  return (
+    <li>
+      <p className="font-mono text-[12px]">
+        {location.href ? (
+          <a className="underline" target="_blank" rel="noreferrer" href={location.href}>
+            {location.label}
+          </a>
+        ) : (
+          location.label
+        )}
+        {diagnostic.field && diagnostic.field !== "$" ? ` · ${diagnostic.field}` : ""}
+      </p>
+      <p className="whitespace-pre-wrap break-words">{diagnostic.message}</p>
+    </li>
+  );
+}
+
+function SyncOutcomeNotes({ source, status }: SyncStatusProps & { status: string }) {
+  const noConfigurationChanges =
+    status === "successful" && source?.latestAttempt?.outcome === "successful" && !source.latestAttempt.changes?.length;
+  return noConfigurationChanges ? <p>No configuration changes were needed.</p> : null;
+}

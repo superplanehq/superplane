@@ -125,6 +125,98 @@ describe("components visibility helpers", () => {
 });
 
 describe("components value parsing and validation", () => {
+  describe("cron submission validation", () => {
+    const field = buildField({ type: "cron" });
+    const invalidCharacters = "Invalid characters. Use only: numbers, *, ,, -, / and day names";
+
+    it.each([
+      "0 * * * *",
+      "59 * * * *",
+      "* 0 * * *",
+      "* 23 * * *",
+      "* * 1 * *",
+      "* * 31 * *",
+      "* * * 1 *",
+      "* * * 12 *",
+      "* * * * 0",
+      "* * * * 6",
+      "0 * * * * *",
+      "59 * * * * *",
+      "* 0 * * * *",
+      "* 59 * * * *",
+      "* * 0 * * *",
+      "* * 23 * * *",
+      "* * * 1 * *",
+      "* * * 31 * *",
+      "* * * * 1 *",
+      "* * * * 12 *",
+      "* * * * * 0",
+      "* * * * * 6",
+    ])("accepts inclusive numeric boundaries in %s", (expression) => {
+      expect(validateFieldForSubmission(field, expression)).toEqual([]);
+    });
+
+    it.each([
+      ["60 * * * *", "Invalid minute/second value"],
+      ["* 24 * * *", "Invalid hour value"],
+      ["* * 0 * *", "Invalid day value"],
+      ["* * 32 * *", "Invalid day value"],
+      ["* * * 0 *", "Invalid month value"],
+      ["* * * 13 *", "Invalid month value"],
+      ["* * * * 7", "Invalid day of week value"],
+      ["60 * * * * *", "Invalid minute/second value"],
+      ["* 60 * * * *", "Invalid minute/second value"],
+      ["* * 24 * * *", "Invalid hour value"],
+      ["* * * 0 * *", "Invalid day value"],
+      ["* * * 32 * *", "Invalid day value"],
+      ["* * * * 0 *", "Invalid month value"],
+      ["* * * * 13 *", "Invalid month value"],
+      ["* * * * * 7", "Invalid day of week value"],
+    ])("rejects the numeric boundary in %s", (expression, error) => {
+      expect(validateFieldForSubmission(field, expression)).toEqual([error]);
+    });
+
+    it.each([
+      "* * * * *",
+      "* * * * * *",
+      "1,90 * * * *",
+      "0-99 * * * *",
+      "*/5 * * * *",
+      "60/2 * * * *",
+      "0 9 * JAN MON",
+      "UPPER * * * *",
+      "59A * * * *",
+      "0 0X10 * * *",
+      "-1 -1 -1 -1 -1",
+      "-1 -1 -1 -1 -1 -1",
+      " \t0   9  31 * *\n",
+    ])("preserves accepted syntax in %s", (expression) => {
+      expect(validateFieldForSubmission(field, expression)).toEqual([]);
+    });
+
+    it.each([undefined, null, ""])("skips validation for an absent or empty value: %s", (value) => {
+      expect(validateFieldForSubmission(field, value)).toEqual([]);
+    });
+
+    it.each([
+      [" \t\n ", "Cron expression cannot be empty"],
+      ["x", "Cron expression too short"],
+      ["* * * *", "Expected 5 or 6 fields, got 4"],
+      ["* * * * * * *", "Expected 5 or 6 fields, got 7"],
+      ["0 9 * jan mon", invalidCharacters],
+      ["0 9 * * ?", invalidCharacters],
+      ["60A * * * *", "Invalid minute/second value"],
+      ["60 x * * *", "Invalid minute/second value"],
+      ["60 x * * * *", "Invalid minute/second value"],
+      ["x 24 * * *", invalidCharacters],
+      ["0 24 0 * *", "Invalid hour value"],
+      ["0 0 24 0 * *", "Invalid hour value"],
+      ["60 x * *", "Expected 5 or 6 fields, got 4"],
+    ])("preserves the first validation error for %s", (expression, error) => {
+      expect(validateFieldForSubmission(field, expression)).toEqual([error]);
+    });
+  });
+
   it("validates cron and number submission values", () => {
     expect(validateFieldForSubmission(buildField({ type: "cron" }), "bad")).toEqual(["Cron expression too short"]);
     expect(validateFieldForSubmission(buildField({ type: "cron" }), "0 9 31 * *")).toEqual([]);

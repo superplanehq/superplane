@@ -79,6 +79,7 @@ func PlanningSessionReviewProtocolMarkdownFile() TaskFile {
 // publisher. The planning tools run on the global runner MCP server.
 func PlanningSessionMCPFiles() []TaskFile {
 	return []TaskFile{
+		RunnerCredentialFile(),
 		AgentMessageFile(),
 		AttachmentLimitFile(),
 		PlanningSessionProtocolFile(),

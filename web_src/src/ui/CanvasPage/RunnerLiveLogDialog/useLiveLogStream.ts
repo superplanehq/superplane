@@ -15,9 +15,9 @@ import type { ExecutionInfo } from "../../../pages/app/mappers/types";
 import { applyLiveLogActivityRecord } from "./liveLogActivity";
 import {
   appendLineToLatestSection,
-  closeOpenTool,
   completeCommandSection,
   endToolOnLatestSection,
+  finalizeRunningCommandSections,
   shouldSkipUnindexedLiveLogReplay,
   startCommandSection,
   startToolOnLatestSection,
@@ -25,7 +25,7 @@ import {
 } from "./liveLogSections";
 import { isBenignLiveLogWait, isBrowserTransportFailure } from "./liveLogErrors";
 import { LiveLogStream, type LiveLogStreamHandlers } from "./liveLogStream";
-import type { CommandSection, LogState } from "./types";
+import type { LogState } from "./types";
 import { useScrollToBottom } from "./useScrollToBottom";
 
 const RECONNECT_DELAY_MS = 2000;
@@ -45,18 +45,14 @@ const initialLogState: LogState = {
 };
 
 function liveLogSessionKey(session: {
-  organizationId: string;
-  canvasId: string;
+  organizationId: string | null;
+  canvasId: string | null;
   executionId: string;
   executionInFlight: boolean;
   terminalCommandStatus: "passed" | "failed" | null;
   terminalAtMs: number | null;
 }): string {
   return `${session.organizationId}:${session.canvasId}:${session.executionId}:${session.executionInFlight}:${session.terminalCommandStatus}:${session.terminalAtMs}`;
-}
-
-function hasRunningCommand(state: LogState): boolean {
-  return state.sections.some((section) => section.status === "running");
 }
 
 function hasFinishedCommandSection(state: LogState): boolean {
@@ -79,40 +75,6 @@ export function terminalTimeMsForExecution(execution: ExecutionInfo): number | n
   const timestamp = execution.updatedAt || execution.createdAt;
   const parsed = Date.parse(timestamp);
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-export function finalizeRunningCommandSections(
-  state: LogState,
-  status: "passed" | "failed",
-  endedAtMs: number | null,
-): LogState {
-  if (!hasRunningCommand(state)) {
-    return state;
-  }
-
-  return {
-    ...state,
-    sections: state.sections.map((section) => {
-      if (section.status !== "running") {
-        return section;
-      }
-
-      return {
-        ...closeOpenTool(section, status),
-        status,
-        duration_ms: commandSectionFinalDuration(section, endedAtMs),
-        collapsed: status === "passed",
-      };
-    }),
-  };
-}
-
-function commandSectionFinalDuration(section: CommandSection, endedAtMs: number | null): number {
-  if (section.started_at === null || endedAtMs === null) {
-    return section.duration_ms ?? 0;
-  }
-
-  return Math.max(0, endedAtMs - section.started_at);
 }
 
 function applyStreamFailure(state: LogState, message: string): LogState {
@@ -404,7 +366,7 @@ async function pumpLiveLogConnection(
   return sessionAbort.signal.aborted ? "aborted" : "open";
 }
 
-async function runLiveLogSession(params: LiveLogSessionParams): Promise<void> {
+async function runLiveLogSession(params: LiveLogSessionParams): Promise<boolean> {
   const {
     organizationId,
     canvasId,
@@ -420,21 +382,21 @@ async function runLiveLogSession(params: LiveLogSessionParams): Promise<void> {
 
   while (!sessionAbort.signal.aborted) {
     const result = await pumpLiveLogConnection(params, reconnecting, reportFailure);
-    if (result === "aborted" || result === "final") {
-      return;
-    }
+    if (result === "final") return true;
+    if (result === "aborted") return false;
     if (!executionInFlight) {
       if (terminalCommandStatus) {
         setState((prev) => finalizeRunningCommandSections(prev, terminalCommandStatus, terminalAtMs));
       }
-      return;
+      return false;
     }
 
     reconnecting = true;
     if (!(await waitForLiveLogReconnect(sessionAbort, setState))) {
-      return;
+      return false;
     }
   }
+  return false;
 }
 
 export function liveLogScrollTrigger(state: Pick<LogState, "sections" | "orphanLines">): string {
@@ -447,6 +409,7 @@ export function liveLogScrollTrigger(state: Pick<LogState, "sections" | "orphanL
 }
 
 export type LiveLogStreamSession = { organizationId?: string; canvasId?: string };
+export type LiveLogSnapshotStatus = "pending" | "complete" | "unavailable";
 
 export function useLiveLogStream(
   executionId: string,
@@ -463,6 +426,16 @@ export function useLiveLogStream(
   const [usage, setUsage] = useState(emptyPromptUsageState);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const sessionKeyRef = useRef<string | null>(null);
+  const [resolvedSnapshot, setResolvedSnapshot] = useState<{ key: string; archived: boolean }>();
+  const sessionKey = liveLogSessionKey({
+    organizationId,
+    canvasId,
+    executionId,
+    executionInFlight,
+    terminalCommandStatus,
+    terminalAtMs,
+  });
+  const snapshotKey = `${sessionKey}:${sessionAttempt}`;
 
   const scrollTrigger = useMemo(
     () => liveLogScrollTrigger({ sections: state.sections, orphanLines: state.orphanLines }),
@@ -503,14 +476,6 @@ export function useLiveLogStream(
 
     const sessionAbort = new AbortController();
     let activeStream: LiveLogStream | null = null;
-    const sessionKey = liveLogSessionKey({
-      organizationId,
-      canvasId,
-      executionId,
-      executionInFlight,
-      terminalCommandStatus,
-      terminalAtMs,
-    });
     const resetParsedLogs = sessionKeyRef.current !== sessionKey;
     sessionKeyRef.current = sessionKey;
     setState((prev) => ({
@@ -534,8 +499,9 @@ export function useLiveLogStream(
       setActiveStream: (stream) => {
         activeStream = stream;
       },
-    }).finally(() => {
+    }).then((archived) => {
       if (!sessionAbort.signal.aborted) {
+        setResolvedSnapshot({ key: snapshotKey, archived });
         setState((prev) => ({ ...prev, isLoading: false, isStreaming: false }));
       }
     });
@@ -544,9 +510,23 @@ export function useLiveLogStream(
       sessionAbort.abort();
       activeStream?.stop();
     };
-  }, [organizationId, canvasId, executionId, executionInFlight, terminalCommandStatus, terminalAtMs, sessionAttempt]);
+  }, [
+    organizationId,
+    canvasId,
+    executionId,
+    executionInFlight,
+    terminalCommandStatus,
+    terminalAtMs,
+    sessionKey,
+    snapshotKey,
+  ]);
 
+  // Only a consumed archive completes a snapshot. Opening the connection and polling active logs do not.
+  let snapshotStatus: LiveLogSnapshotStatus = "pending";
+  if (!organizationId || !canvasId || !executionId) snapshotStatus = "unavailable";
+  else if (resolvedSnapshot?.key === snapshotKey)
+    snapshotStatus = resolvedSnapshot.archived ? "complete" : "unavailable";
   const usageSeries = useMemo(() => promptUsageSeries(usage), [usage]);
   const telemetry = usageSeries.at(-1)?.telemetry ?? emptyAgentRunTelemetry();
-  return { ...state, telemetry, usageSeries, retry, toggleSection, scrollRef };
+  return { ...state, snapshotStatus, telemetry, usageSeries, retry, toggleSection, scrollRef };
 }
