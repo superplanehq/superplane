@@ -12,9 +12,11 @@ import type {
 } from "../types";
 import type { MetadataItem } from "@/ui/metadataList";
 import statuspageIcon from "@/assets/icons/integrations/statuspage.svg";
-import type { StatuspageIncident, StatuspageNodeMetadata } from "./types";
+import { getDetailsForIncident, type StatuspageIncident } from "@/lib/statuspageIncidentDetails";
+import { truncateForDisplay } from "@/lib/truncateForDisplay";
+import type { StatuspageNodeMetadata } from "./types";
 import { renderTimeAgo } from "@/components/TimeAgo";
-import { baseEventSections, getDetailsForIncident, truncateForDisplay } from "./utils";
+import { baseEventSections } from "./event-sections";
 
 export const updateIncidentMapper: ComponentBaseMapper = {
   props(context: ComponentBaseContext): ComponentBaseProps {
