@@ -605,7 +605,7 @@ func TestFactoryConfigurationServiceActorCannotReceiveCredentials(t *testing.T) 
 	assert.Nil(t, actor.AccountID)
 	assert.Empty(t, actor.TokenHash)
 	assert.False(t, actor.IsOwner)
-	assert.ErrorIs(t, actor.UpdateTokenHash("ordinary-token"), ErrManagedServiceCredentials)
+	assert.ErrorIs(t, actor.UpdateTokenHash(db, "ordinary-token"), ErrManagedServiceCredentials)
 	assert.ErrorIs(t, CreateUserAPIToken(db, NewUserAPIToken(actor.ID, "impersonate", "personal-token")), ErrManagedServiceCredentials)
 	_, err = FindActiveUserByTokenHashInTransaction(db, "")
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
@@ -659,5 +659,5 @@ func configurationSourceGrantFixture(t *testing.T) *FactoryConfigurationSource {
 // Existing queue regressions exercise the shared batching and locking behavior.
 func enqueueConfigurationPush(tx *gorm.DB, installationID, repositoryID int64, branch string, now time.Time) error {
 	selection := tx.Model(&FactoryConfigurationSource{}).Where("enabled = TRUE AND installation_id = ? AND repository_id = ? AND branch = ?", installationID, repositoryID, branch)
-	return enqueueFactoryConfigurationSources(tx, selection, FactoryConfigurationSyncTriggerPush, now)
+	return enqueueFactoryConfigurationSources(tx, selection, FactoryConfigurationSyncTriggerPush, now, nil)
 }

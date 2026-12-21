@@ -1,6 +1,13 @@
+import { useSubscriptionAccessBlock } from "./subscriptions/subscriptionActionContext";
+import { ClaudeSubscriptionAccessNotice } from "./subscriptions/ClaudeSubscriptionAccessNotice";
 import { Avatar } from "@/components/Avatar/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  configuredWorkspaceSubscription,
+  subscriptionName,
+  workspaceSubscriptionProvider,
+} from "@/lib/subscriptionAssignment";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useOrganizationUsers } from "@/hooks/useOrganizationData";
 import {
@@ -32,29 +39,36 @@ interface WorkOrderAssigneePickerProps {
 
 export function WorkOrderAssigneePicker(props: WorkOrderAssigneePickerProps) {
   const layout = useOptionalFactoriesLayout();
+  const subscription = configuredWorkspaceSubscription(layout?.factory?.onboarding);
+  const accessBlock = useSubscriptionAccessBlock(subscription);
   const task = useFactoryTaskIdentity();
   const factoryId = props.factoryId ?? task.factoryId ?? layout?.factoryId;
-  if (factoryId && layout?.factory?.onboarding?.codexSubscription === true)
+  if (accessBlock)
+    return (
+      <div className="p-3">
+        <ClaudeSubscriptionAccessNotice {...accessBlock} />
+      </div>
+    );
+  if (factoryId && subscription)
     return <ScopedWorkOrderAssigneePicker {...props} orderId={props.orderId ?? task.orderId} factoryId={factoryId} />;
   return <OwnerPickerOptions {...props} />;
 }
 
 function ScopedWorkOrderAssigneePicker(props: WorkOrderAssigneePickerProps & { factoryId: string }) {
   const eligibility = useFactoryOwnerEligibility(props.organizationId, props.factoryId, props.orderId);
-  return (
-    <>
-      {eligibility.isError ? (
-        <p role="alert" className="p-3 text-sm">
-          Could not load eligible owners. Close and reopen the picker.
-        </p>
-      ) : null}
-      <OwnerPickerOptions
-        {...props}
-        eligibility={eligibility.data}
-        disabled={props.disabled || eligibility.isPending || eligibility.isError}
-      />
-    </>
-  );
+  if (eligibility.isError)
+    return (
+      <p role="alert" className="p-3 text-sm">
+        Could not load eligible owners. Close and reopen the picker.
+      </p>
+    );
+  if (!eligibility.data)
+    return (
+      <p role="status" className="p-3 text-sm">
+        Loading eligible owners…
+      </p>
+    );
+  return <OwnerPickerOptions {...props} eligibility={eligibility.data} />;
 }
 
 function OwnerPickerOptions({
@@ -65,6 +79,8 @@ function OwnerPickerOptions({
   disabled = false,
 }: WorkOrderAssigneePickerProps) {
   const { data: users = [], isLoading } = useOrganizationUsers(organizationId);
+  const layout = useOptionalFactoriesLayout();
+  const providerName = subscriptionName[workspaceSubscriptionProvider(layout?.factory?.onboarding)];
   const { currentUserId } = usePermissions();
 
   disabled = disabled || eligibility?.ownershipChangeAllowed === false;
@@ -147,10 +163,14 @@ function OwnerPickerOptions({
                     disabled={disabled}
                     unavailableReason={
                       ineligible && !isCurrentUser
-                        ? "This user must connect a ChatGPT subscription in this workspace to be eligible."
+                        ? `This user must connect a ${providerName} subscription in this workspace to be eligible.`
                         : undefined
                     }
-                    hint={ineligible && isCurrentUser ? member?.reason || "Connect a ChatGPT subscription." : undefined}
+                    hint={
+                      ineligible && isCurrentUser
+                        ? member?.reason || `Connect a ${providerName} subscription.`
+                        : undefined
+                    }
                     onSelect={selectUser}
                   />
                 );

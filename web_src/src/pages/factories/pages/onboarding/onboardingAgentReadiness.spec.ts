@@ -23,20 +23,20 @@ const noHostedModels = {
 };
 
 describe("isAgentStepReady", () => {
-  it("is ready when remaining hosted credit is greater than zero", () => {
-    expect(isAgentStepReady(connected(), 4124)).toBe(true);
+  it("is ready when the server offers hosted models", () => {
+    expect(isAgentStepReady(connected(), true)).toBe(true);
   });
 
   it("is ready when Anthropic, OpenAI, or OpenRouter is connected", () => {
-    expect(isAgentStepReady(connected("claude"), 0)).toBe(true);
-    expect(isAgentStepReady(connected("openai"), 0)).toBe(true);
-    expect(isAgentStepReady(connected("openrouter"), 0)).toBe(true);
-    expect(isAgentStepReady(connected("customLlm"), 0)).toBe(true);
+    expect(isAgentStepReady(connected("claude"), false)).toBe(true);
+    expect(isAgentStepReady(connected("openai"), false)).toBe(true);
+    expect(isAgentStepReady(connected("openrouter"), false)).toBe(true);
+    expect(isAgentStepReady(connected("customLlm"), false)).toBe(true);
   });
 
-  it("is not ready when credit is empty and no provider is connected", () => {
-    expect(isAgentStepReady(connected(), 0)).toBe(false);
-    expect(isAgentStepReady(connected("github"), 0)).toBe(false);
+  it("requires a model provider when there are no hosted models", () => {
+    expect(isAgentStepReady(connected(), false)).toBe(false);
+    expect(isAgentStepReady(connected("github"), false)).toBe(false);
   });
 });
 
@@ -155,8 +155,7 @@ describe("resolveOnboardingAgent", () => {
       resolveOnboardingAgent({
         connected: connected(),
         hostedModels: { ...noHostedModels, openrouter: ["openai/gpt-4.1"] },
-        defaultHostedProvider: "openrouter",
-        defaultHostedModel: "openai/gpt-4.1",
+        hostedAvailable: true,
       }),
     ).toEqual({
       component: "runnerSuperPlane",
@@ -190,8 +189,7 @@ describe("resolveOnboardingAgent", () => {
       resolveOnboardingAgent({
         connected: connected("claude"),
         hostedModels: noHostedModels,
-        defaultHostedProvider: "anthropic",
-        defaultHostedModel: "claude-sonnet-4-6",
+        hostedAvailable: true,
         preferOwnKey: true,
       }),
     ).toMatchObject({
@@ -206,8 +204,7 @@ describe("resolveOnboardingAgent", () => {
       resolveOnboardingAgent({
         connected: connected("claude"),
         hostedModels: noHostedModels,
-        defaultHostedProvider: "anthropic",
-        defaultHostedModel: "claude-sonnet-4-6",
+        hostedAvailable: true,
       }),
     ).toEqual({
       component: "runnerSuperPlane",
@@ -288,6 +285,32 @@ describe("agentFinishReady", () => {
         hostedAgentReady: false,
       }),
     ).toBe(true);
+  });
+
+  it("finishes on a subscription only when that provider is connected", () => {
+    const subscriptions = { ...ready, providerConnected: true, agentReady: true, hostedAgentReady: true };
+    expect(
+      agentFinishReady({ ...subscriptions, credentialChoice: "claude-subscription", subscriptionReady: true }),
+    ).toBe(false);
+    expect(
+      agentFinishReady({ ...subscriptions, credentialChoice: "claude-subscription", claudeSubscriptionReady: true }),
+    ).toBe(true);
+    expect(
+      agentFinishReady({ ...subscriptions, credentialChoice: "subscription", claudeSubscriptionReady: true }),
+    ).toBe(false);
+  });
+
+  it("leaves the model to the owner for a Claude subscription", () => {
+    const args = { connected: connected("openai"), hostedModels: { anthropic: [], openai: [], openrouter: [] } };
+    expect(resolveOnboardingAgent({ ...args, subscription: { ready: true, provider: "claude" } })).toEqual({
+      component: "runnerClaudeCode",
+      credentialsSource: "subscription",
+      harness: "AGENT_HARNESS_CLAUDE_CODE",
+      model: "",
+      planningModel: "",
+    });
+    expect(resolveOnboardingAgent({ ...args, subscription: { ready: true } })?.component).toBe("runnerCodex");
+    expect(resolveOnboardingAgent({ ...args, subscription: { ready: false, provider: "claude" } })).toBeUndefined();
   });
 
   it("allows hosted models when the organization chose them", () => {

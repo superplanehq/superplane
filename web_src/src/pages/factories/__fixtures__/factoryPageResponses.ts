@@ -7,7 +7,9 @@ import type {
   OrganizationsPurchaseSeatsResponse,
   FactoriesFactory,
   FactoriesFactoryCodexConnection,
+  FactoriesWorkspaceModelSources,
   FactoriesCodexMemberUsage,
+  FactoriesCursorMemberUsage,
   FactoriesFactoryIntake,
   FactoriesFactoryIntakeRun,
   FactoriesFactoryLine,
@@ -15,6 +17,8 @@ import type {
   FactoriesFactoryPullRequest,
   FactoriesWorkOrderRunUsageRow,
   MeDescribeVcsProviderOnboardingResponse,
+  MeCursorConnection,
+  MeDescribeCursorUsageResponse,
   MeModelStatusCell,
   MeNotificationSettings,
   FactoriesWorkOrder,
@@ -325,6 +329,7 @@ export interface FactoriesFixture {
   organizationFleetManagement?: {
     fleets: SuperplaneOrganizationsFleet[];
     runners: SuperplaneOrganizationsRunner[];
+    runnerAccessEnabled?: boolean;
     error?: boolean;
     connection?: "waiting" | "connected" | "expired";
     pendingTermination?: boolean;
@@ -387,7 +392,14 @@ export interface FactoriesFixture {
   workspaceModelPolicies?: Record<string, { inheritParent: boolean; configuredModels: string[] }>;
   workspaceModelPolicyError?: string;
   workspaceModelPolicyDelayMs?: { GET?: number; PUT?: number };
+  workspaceModelSources?: FactoriesWorkspaceModelSources;
   codexConnection?: FactoriesFactoryCodexConnection;
+  cursorConnection?: MeCursorConnection;
+  cursorConnectionBeforeSignIn?: MeCursorConnection;
+  cursorUsage?: MeDescribeCursorUsageResponse;
+  cursorMembers?: FactoriesCursorMemberUsage[];
+  cursorConnectionReadError?: boolean;
+  workspaceCursorCatalogIds?: string[];
   codexMembers?: FactoriesCodexMemberUsage[];
   codexMembersError?: boolean;
   codexMembersDelayMs?: number;

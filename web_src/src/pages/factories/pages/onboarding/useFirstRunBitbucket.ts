@@ -30,7 +30,9 @@ function restoreAttempt(organizationId: string): OrganizationAttempt {
   return { organizationId, attempt: stored };
 }
 
-function installedSlugs(data: { installedWorkspaces?: Array<{ slug?: string; externalId?: string }> } | undefined) {
+export function installedSlugs(
+  data: { installedWorkspaces?: Array<{ slug?: string; externalId?: string }> } | undefined,
+) {
   return (data?.installedWorkspaces ?? [])
     .map((workspace) => workspace.slug || workspace.externalId || "")
     .filter(Boolean);

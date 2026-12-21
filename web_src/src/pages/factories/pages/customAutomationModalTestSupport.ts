@@ -15,6 +15,7 @@ export const hooks = vi.hoisted(() => ({
   run: vi.fn(),
   runtime: vi.fn(),
 }));
+vi.mock("@/hooks/useIntegrations", () => ({ useConnectedIntegrations: () => ({ data: [] }) }));
 vi.mock("@/hooks/useFactoryCustomAutomationData", () => ({
   factoryCustomAutomationKey: (...parts: string[]) => ["custom", ...parts],
   useFactoryCustomAutomation: (...args: unknown[]) => hooks.describe(...args) ?? {},
@@ -59,7 +60,6 @@ name: Preview
 agent:
   harness: codex
   model: gpt-5
-  credentials: {source: integration, name: code-review}
   skip_setup_commands: true
   skip_repository_checkout: true
 triggers:
@@ -67,7 +67,7 @@ triggers:
 steps:
   - name: Print marker
     bash: echo original
-  - {name: Review, working_directory: repo, prompt: Review the preview.}
+  - {name: Review, prompt: Review the preview.}
 `;
 export const savedAutomation = {
   id: "custom-1",

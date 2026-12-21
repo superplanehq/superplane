@@ -2,7 +2,6 @@ package public
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
-	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
@@ -43,7 +41,7 @@ func (s *Server) handleRepositoryFileDownload(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	allowed, err := s.checkRepositoryReadPermission(ctx, user, canvasID)
+	allowed, err := s.canReadCanvas(ctx, user, canvasID)
 	if err != nil {
 		log.Errorf("Failed to check permission: %v", err)
 		http.Error(w, "Unauthorized", http.StatusForbidden)
@@ -92,45 +90,6 @@ func (s *Server) handleRepositoryFileDownload(w http.ResponseWriter, r *http.Req
 		log.Errorf("Failed to copy file: %v", err)
 		http.Error(w, "Failed to copy file", http.StatusInternalServerError)
 	}
-}
-
-func (s *Server) checkRepositoryReadPermission(ctx context.Context, user *models.User, canvasID uuid.UUID) (allowed bool, err error) {
-	ctx, done := telemetry.Span(ctx, "repository.check_permission")
-	defer done(&err)
-
-	allowed, err = s.authService.CheckOrganizationPermission(ctx,
-		user.ID.String(),
-		user.OrganizationID.String(),
-		"canvases",
-		"read",
-	)
-	if err != nil || !allowed {
-		return false, err
-	}
-
-	var credentialScopes [][]string
-	if claims, ok := middleware.GetScopedTokenClaimsFromContext(ctx); ok {
-		credentialScopes = append(credentialScopes, claims.Scopes)
-	}
-	if user.HasAPIKeyCanvasScope() {
-		credentialScopes = append(credentialScopes, apiKeyCanvasScopes(user.APIKeyCanvasIDs))
-	}
-	rule := authorization.AuthorizationRule{
-		Resource: "canvases", Action: "read",
-		ResourcePathParams: []string{authorization.CanvasIDPathParam},
-	}
-	pathParams := map[string]string{authorization.CanvasIDPathParam: canvasID.String()}
-	// Each authenticated restriction must allow the download, even when both apply.
-	for _, scopes := range credentialScopes {
-		encoded, err := json.Marshal(scopes)
-		if err != nil {
-			return false, fmt.Errorf("failed to encode repository download credential scopes: %w", err)
-		}
-		if !authorization.HasRequiredScopedTokenPermissionForScopes(string(encoded), pathParams, rule) {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 func (s *Server) findFileReader(ctx context.Context, db *gorm.DB, r *http.Request, user *models.User, canvas *models.Canvas, path string) (reader io.ReadCloser, err error) {

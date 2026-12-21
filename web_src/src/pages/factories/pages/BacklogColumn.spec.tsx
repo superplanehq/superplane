@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -91,7 +91,7 @@ describe("BacklogColumn schedule start", () => {
     runAutomation.mockReset();
   });
 
-  it("opens the created run after the start request returns", async () => {
+  it("stays on the board after the start request returns", async () => {
     const user = userEvent.setup();
     let resolveRun: (value: { runId: string }) => void = () => undefined;
     runAutomation.mockReturnValue(
@@ -106,13 +106,12 @@ describe("BacklogColumn schedule start", () => {
     expect(runButton).toBeDisabled();
     expect(screen.getByTestId("url")).not.toHaveTextContent("automationRun=");
 
-    resolveRun({ runId: "run-42" });
+    await act(async () => {
+      resolveRun({ runId: "run-42" });
+    });
 
-    await waitFor(() => expect(screen.getByTestId("url")).toHaveTextContent("automationRun=run-42"));
-    const url = screen.getByTestId("url").textContent ?? "";
-    expect(url).toContain("customAutomation=canvas-1");
-    expect(url).toContain("automationColumn=backlog");
-    expect(url).toContain("automationTab=runs");
+    expect(screen.getByRole("button", { name: "Run ESLint tasks" })).toBeEnabled();
+    expect(screen.getByTestId("url")).not.toHaveTextContent("automationRun=");
     expect(runAutomation).toHaveBeenCalledWith({ automationId: "canvas-1", workOrderId: "" });
   });
 

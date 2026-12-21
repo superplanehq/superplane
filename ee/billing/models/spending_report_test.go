@@ -311,6 +311,7 @@ func TestSpendingBreakdownLabelUsesFundingSourceNames(t *testing.T) {
 	assert.Equal(t, "SuperPlane-hosted", billingmodels.SpendingBreakdownLabel("hosted", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
 	assert.Equal(t, "Bring your own key", billingmodels.SpendingBreakdownLabel("byok", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
 	assert.Equal(t, "ChatGPT subscription", billingmodels.SpendingBreakdownLabel("subscription", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
+	assert.Equal(t, "Grok Build subscription", billingmodels.SpendingBreakdownLabel("cursor_subscription", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
 }
 
 func TestSpendingBreakdownLabelStripsOpenRouterPrefix(t *testing.T) {
@@ -473,6 +474,51 @@ func TestSummarizeSpendingExplorerTreatsBlankFundingSourceAsBYOK(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), hostedExplorer.Totals.TotalTokens)
 	assert.Empty(t, hostedExplorer.Breakdown)
+}
+
+func TestSummarizeSpendingExplorerSeparatesCursorSubscription(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, runID := dispatchSpendingFactoryRun(t, r, db)
+
+	record := func(provider, model, key string) {
+		require.NoError(t, models.RecordUsage(db, models.WorkspaceUsageEventInput{
+			OrganizationID:  r.Organization.ID,
+			CanvasRunID:     runID,
+			NodeExecutionID: uuid.New(),
+			NodeID:          key,
+			Provider:        provider,
+			Model:           model,
+			FundingSource:   models.UsageFundingSourceSubscription,
+			InputTokens:     100,
+			CacheReadTokens: 40,
+			OutputTokens:    20,
+			ReasoningTokens: 5,
+			IdempotencyKey:  key + ":" + factory.ID.String(),
+		}))
+	}
+	record(models.UsageProviderCursor, "composer-2", "cursor-run")
+	record(models.UsageProviderCursor, "composer-2", "cursor-run")
+	record(models.UsageProviderOpenAI, "gpt-5.5", "codex-run")
+
+	filter := billingmodels.UsageReportFilter{
+		OrganizationID: r.Organization.ID,
+		Since:          time.Now().AddDate(0, 0, -7),
+		Until:          time.Now().Add(time.Hour),
+		UsageKind:      models.UsageKindModel,
+	}
+	grouped, err := billingmodels.SummarizeSpendingExplorer(db, filter, billingmodels.SpendingGroupByFundingSource, billingmodels.SpendingTimeGrainDay)
+	require.NoError(t, err)
+
+	tokens := map[string]int64{}
+	for _, row := range grouped.Breakdown {
+		tokens[row.ID] = row.TotalTokens
+		assert.Zero(t, row.CostMicros)
+	}
+	assert.Equal(t, map[string]int64{"cursor_subscription": 165, models.UsageFundingSourceSubscription: 165}, tokens)
+	assert.Zero(t, grouped.Totals.CostMicros)
+	assert.Zero(t, grouped.Totals.BYOKCostMicros)
+	assert.Zero(t, grouped.Totals.HostedCostMicros)
 }
 
 func dispatchSpendingFactoryRun(t *testing.T, r *support.ResourceRegistry, db *gorm.DB) (*models.Factory, uuid.UUID) {

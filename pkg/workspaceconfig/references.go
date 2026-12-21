@@ -9,55 +9,60 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type configurationManifestConnection struct {
-	IntegrationID   *string `yaml:"integration_id"`
-	IntegrationName *string `yaml:"integration_name"`
+type ManifestFieldError struct {
+	Field, Message string
+	Line, Column   int
 }
 
-type configurationManifestRepository struct {
-	Repository string `yaml:"repository"`
-	Ref        string `yaml:"ref"`
+func (e *ManifestFieldError) Error() string {
+	return fmt.Sprintf("invalid Factory manifest: %s at %d:%d: %s", e.Field, e.Line, e.Column, e.Message)
 }
 
-type configurationManifestRepositories struct {
-	Binding           *configurationManifestConnection `yaml:"binding"`
-	Primary           *configurationManifestRepository `yaml:"primary"`
-	BacklogRepository string                           `yaml:"backlog_repository"`
-	Additional        []struct {
-		Repository string `yaml:"repository"`
-		Ref        string `yaml:"ref"`
-		Access     string `yaml:"access"`
-		Enabled    *bool  `yaml:"enabled"`
-		Provider   string `yaml:"provider"`
-	} `yaml:"additional"`
+func manifestError(prefix, field, message string, mapping *yaml.Node) error {
+	node := manifestField(mapping, field)
+	if node == nil {
+		node = mapping
+	}
+	return &ManifestFieldError{Field: prefix + field, Message: message, Line: node.Line, Column: node.Column}
 }
 
 // ManifestReferences validates bundle structure and returns unique automation files.
 // Live stage kinds, built-in aliases, and settings are validated by the plan engine.
 func ManifestReferences(content, manifestPath string) ([]string, error) {
 	var manifest struct {
-		APIVersion   string                             `yaml:"apiVersion"`
-		Kind         string                             `yaml:"kind"`
-		Name         string                             `yaml:"name"`
-		Repositories *configurationManifestRepositories `yaml:"repositories"`
-		Stages       []struct {
-			ID          string `yaml:"id"`
-			Name        string `yaml:"name"`
-			Run         string `yaml:"run"`
-			AutoAdvance *bool  `yaml:"auto_advance"`
-			Automations []struct {
-				ID      string `yaml:"id"`
-				Name    string `yaml:"name"`
-				Uses    string `yaml:"uses"`
-				Binding *struct {
-					IntegrationID   *string `yaml:"integration_id"`
-					IntegrationName *string `yaml:"integration_name"`
-					ResourceID      string  `yaml:"resource_id"`
-					TeamID          string  `yaml:"team_id"`
+		APIVersion string `yaml:"apiVersion"`
+		Kind       string `yaml:"kind"`
+		Name       string `yaml:"name"`
+		Stages     []struct {
+			ID                string  `yaml:"id"`
+			Name              string  `yaml:"name"`
+			Run               string  `yaml:"run"`
+			AutoAdvance       *bool   `yaml:"auto_advance"`
+			AgentDisplayStage *string `yaml:"agent_display_stage"`
+			Automations       []struct {
+				ID           string  `yaml:"id"`
+				Name         string  `yaml:"name"`
+				Uses         string  `yaml:"uses"`
+				DisplayStage *string `yaml:"display_stage"`
+				Binding      *struct {
+					ResourceID string `yaml:"resource_id"`
+					TeamID     string `yaml:"team_id"`
 				} `yaml:"binding"`
 				With map[string]any `yaml:"with"`
 			} `yaml:"automations"`
 		} `yaml:"stages"`
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(content), &document); err != nil {
+		return nil, fmt.Errorf("invalid Factory manifest: %w", err)
+	}
+	if configurationYAMLHasAliasOrMerge(&document) {
+		return nil, fmt.Errorf("invalid Factory manifest: YAML aliases, anchors, and merge keys are not supported")
+	}
+	if len(document.Content) == 1 {
+		if field := RestrictedSettingsField(document.Content[0]); field != nil {
+			return nil, field
+		}
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(content))
 	decoder.KnownFields(true)
@@ -68,58 +73,66 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("invalid Factory manifest: expected one YAML document")
 	}
-	var document yaml.Node
-	if err := yaml.Unmarshal([]byte(content), &document); err != nil {
-		return nil, fmt.Errorf("invalid Factory manifest: %w", err)
-	}
-	if configurationYAMLHasAlias(&document) {
-		return nil, fmt.Errorf("invalid Factory manifest: YAML aliases are not supported")
-	}
-	if manifest.APIVersion != "v2" || manifest.Kind != "Factory" || strings.TrimSpace(manifest.Name) == "" || len(manifest.Stages) == 0 {
-		return nil, fmt.Errorf("invalid Factory manifest: expected a named v2 Factory with stages")
-	}
-	if repositories := manifest.Repositories; repositories != nil {
-		if repositories.Binding == nil || repositories.Binding.IntegrationID == nil && repositories.Binding.IntegrationName == nil {
-			return nil, fmt.Errorf("invalid Factory manifest: repositories.binding requires an integration_name or integration_id")
-		}
-		if err := validateConfigurationConnection(repositories.Binding.IntegrationID, repositories.Binding.IntegrationName); err != nil {
-			return nil, fmt.Errorf("invalid Factory manifest: repositories.binding: %w", err)
-		}
-		if repositories.Primary == nil || strings.TrimSpace(repositories.Primary.Repository) == "" {
-			return nil, fmt.Errorf("invalid Factory manifest: repositories.primary.repository is required")
-		}
-		for index, repository := range repositories.Additional {
-			if strings.TrimSpace(repository.Repository) == "" || repository.Access != "read" && repository.Access != "write" {
-				return nil, fmt.Errorf("invalid Factory manifest: repositories.additional[%d] requires a repository and access of read or write", index)
-			}
-		}
+	root := document.Content[0]
+	switch {
+	case manifest.APIVersion != "v2":
+		return nil, manifestError("", "apiVersion", "use v2", root)
+	case manifest.Kind != "Factory":
+		return nil, manifestError("", "kind", "use Factory", root)
+	case strings.TrimSpace(manifest.Name) == "":
+		return nil, manifestError("", "name", "workspace name is required", root)
+	case len(manifest.Stages) == 0:
+		return nil, manifestError("", "stages", "use a nonempty stage list", root)
 	}
 	var references []string
 	seenReferences := map[string]bool{}
 	seenStages := map[string]bool{}
 	seenAutomations := map[string]bool{}
-	for _, stage := range manifest.Stages {
-		if stage.ID == "" || strings.TrimSpace(stage.Name) == "" || seenStages[stage.ID] || stage.Automations == nil {
-			return nil, fmt.Errorf("invalid Factory manifest: stages require unique IDs, names, and an automations list")
+	stageNodes := manifestField(root, "stages").Content
+	// The YAML decoder skips null sequence entries when decoding structs.
+	// Reject them before matching decoded entries to their source locations.
+	for i, stage := range stageNodes {
+		stagePath := fmt.Sprintf("stages[%d]", i)
+		if stage.Kind != yaml.MappingNode {
+			return nil, manifestError("", stagePath, "use a stage mapping", stage)
+		}
+		if automations := manifestField(stage, "automations"); automations != nil && automations.Kind == yaml.SequenceNode {
+			for j, automation := range automations.Content {
+				if automation.Kind != yaml.MappingNode {
+					return nil, manifestError("", fmt.Sprintf("%s.automations[%d]", stagePath, j), "use an automation mapping", automation)
+				}
+			}
+		}
+	}
+	for i, stage := range manifest.Stages {
+		prefix, node := fmt.Sprintf("stages[%d].", i), stageNodes[i]
+		if stage.ID == "" || strings.TrimSpace(stage.ID) != stage.ID || seenStages[stage.ID] {
+			return nil, manifestError(prefix, "id", "use a unique stage ID without surrounding spaces", node)
+		}
+		if strings.TrimSpace(stage.Name) == "" {
+			return nil, manifestError(prefix, "name", "stage name is required", node)
+		}
+		if stage.Automations == nil {
+			return nil, manifestError(prefix, "automations", "stage requires an automations list", node)
 		}
 		seenStages[stage.ID] = true
 
-		for _, automation := range stage.Automations {
-			if automation.ID == "" || seenAutomations[automation.ID] || automation.Uses == "" {
-				return nil, fmt.Errorf("invalid Factory manifest: automations require unique IDs and uses")
+		for j, automation := range stage.Automations {
+			prefix := fmt.Sprintf("%sautomations[%d].", prefix, j)
+			node := manifestField(node, "automations").Content[j]
+			if automation.ID == "" || strings.TrimSpace(automation.ID) != automation.ID || seenAutomations[automation.ID] {
+				return nil, manifestError(prefix, "id", "use a unique automation ID without surrounding spaces", node)
+			}
+			if strings.TrimSpace(automation.Uses) == "" {
+				return nil, manifestError(prefix, "uses", "automation requires uses", node)
 			}
 			seenAutomations[automation.ID] = true
-			if binding := automation.Binding; binding != nil {
-				if err := validateConfigurationConnection(binding.IntegrationID, binding.IntegrationName); err != nil {
-					return nil, fmt.Errorf("invalid Factory manifest: automation %q binding: %w", automation.ID, err)
-				}
-			}
 			if strings.HasPrefix(automation.Uses, "@superplane/") {
 				continue
 			}
 			resolved, err := ResolveAutomationPath(manifestPath, automation.Uses)
 			if err != nil {
-				return nil, fmt.Errorf("unsafe custom automation path %q: %w", automation.Uses, err)
+				return nil, manifestError(prefix, "uses", fmt.Sprintf("unsafe custom automation path %q: %v", automation.Uses, err), node)
 			}
 			if !seenReferences[resolved] {
 				seenReferences[resolved] = true
@@ -127,9 +140,9 @@ func ManifestReferences(content, manifestPath string) ([]string, error) {
 			}
 		}
 	}
-	for _, stage := range manifest.Stages {
+	for i, stage := range manifest.Stages {
 		if stage.Run != "" && !seenAutomations[stage.Run] {
-			return nil, fmt.Errorf("invalid Factory manifest: phase run must identify a declared workspace automation")
+			return nil, manifestError(fmt.Sprintf("stages[%d].", i), "run", "phase run must identify a declared workspace automation", stageNodes[i])
 		}
 	}
 	return references, nil
@@ -159,22 +172,12 @@ func invalidManifestYAMLError(err error) error {
 	return fmt.Errorf("Invalid workspace YAML:\n%s", strings.Join(messages, "\n"))
 }
 
-func validateConfigurationConnection(id, name *string) error {
-	if id != nil && name != nil {
-		return fmt.Errorf("use either integration_name or integration_id")
-	}
-	if id != nil && strings.TrimSpace(*id) == "" || name != nil && strings.TrimSpace(*name) == "" {
-		return fmt.Errorf("use a nonempty integration_name or integration_id")
-	}
-	return nil
-}
-
-func configurationYAMLHasAlias(node *yaml.Node) bool {
-	if node.Kind == yaml.AliasNode || node.Anchor != "" {
+func configurationYAMLHasAliasOrMerge(node *yaml.Node) bool {
+	if node.Kind == yaml.AliasNode || node.Anchor != "" || node.ShortTag() == "!!merge" {
 		return true
 	}
 	for _, child := range node.Content {
-		if configurationYAMLHasAlias(child) {
+		if configurationYAMLHasAliasOrMerge(child) {
 			return true
 		}
 	}

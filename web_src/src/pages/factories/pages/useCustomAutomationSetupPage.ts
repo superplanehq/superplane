@@ -4,6 +4,7 @@ import {
   useUpdateFactoryCustomAutomation,
 } from "@/hooks/useFactoryCustomAutomationData";
 import { getApiErrorMessage } from "@/lib/errors";
+import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
 import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEditorAgent";
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 
@@ -16,6 +17,8 @@ import {
   customAutomationColumn,
   customAutomationCredentials,
   customAutomationDraft,
+  validAutomationRunLimit,
+  RUN_LIMIT_ERROR,
   customAutomationSettingsForTriggers,
   customAutomationTriggers,
   DEFAULT_CUSTOM_AUTOMATION_ICON,
@@ -48,9 +51,8 @@ export function useCustomAutomationSetupPage(args: {
   const [baseline, setBaseline] = useState<FactoriesFactoryCustomAutomation>();
   const automation = described.data;
   const editorAutomation = baseline ?? automation;
-  const hasNewerConfiguration = dirty && baseline && JSON.stringify(automation) !== JSON.stringify(baseline);
-  const conflictMessage = "This automation changed. Your draft is kept. Reopen the automation before saving.";
-  const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
+  const conflictMessage = automationDraftConflict(dirty, baseline, automation);
+  const { agent, customProvider, ready, blockedAccess } = useCustomAutomationEditorAgent(
     args.organizationId,
     args.factory?.onboarding,
     args.automationId,
@@ -87,7 +89,8 @@ export function useCustomAutomationSetupPage(args: {
   const validationError = useMemo(() => validateDraft(name, draft), [draft, name]);
 
   const save = async () => {
-    if (hasNewerConfiguration) {
+    if (blockedAccess) return false;
+    if (conflictMessage) {
       setSaveError(conflictMessage);
       return false;
     }
@@ -101,10 +104,11 @@ export function useCustomAutomationSetupPage(args: {
       return;
     }
     setSaveError("");
-    const input = {
-      name: name.trim(),
-      settings: customAutomationSettingsForTriggers(triggers, draft, icon),
-    };
+    const settings = customAutomationSettingsForTriggers(triggers, draft, icon);
+    if (draft.components[0]?.concurrency.max === (editorAutomation?.settings?.maxSimultaneousRuns?.toString() ?? "")) {
+      delete settings.maxSimultaneousRuns;
+    }
+    const input = { name: name.trim(), settings };
     try {
       if (args.automationId) {
         await update.mutateAsync({ ...input, expectedLiveVersionId: args.expectedLiveVersionId });
@@ -129,6 +133,7 @@ export function useCustomAutomationSetupPage(args: {
     columnKey,
     described,
     showModel: ready,
+    accessMessage: blockedAccess?.message,
     name,
     setName: edit(setName),
     triggers,
@@ -137,10 +142,21 @@ export function useCustomAutomationSetupPage(args: {
     setIcon: edit(setIcon),
     draft,
     setDraft: edit(setDraft),
-    saveError: saveError || (hasNewerConfiguration ? conflictMessage : ""),
+    saveError: blockedAccess?.enabled === false ? MODEL_SOURCE_UNAVAILABLE : saveError || conflictMessage,
     saving: create.isPending || update.isPending,
     save,
   };
+}
+
+function automationDraftConflict(
+  dirty: boolean,
+  baseline: FactoriesFactoryCustomAutomation | undefined,
+  current: FactoriesFactoryCustomAutomation | undefined,
+): string {
+  if (dirty && baseline && JSON.stringify(current) !== JSON.stringify(baseline)) {
+    return "This automation changed. Your draft is kept. Reopen the automation before saving.";
+  }
+  return "";
 }
 
 function withAgent(
@@ -176,6 +192,8 @@ function validateDraft(name: string, draft: PlanningReviewDraft): string {
   if (!name.trim()) {
     return "Enter an automation name.";
   }
+  const limit = draft.components[0]?.concurrency.max;
+  if (limit && !validAutomationRunLimit(Number(limit))) return RUN_LIMIT_ERROR;
   const rawSteps = draft.components[0]?.configuration.steps;
   const steps = Array.isArray(rawSteps) ? (rawSteps as PlanningReviewStep[]) : [];
   if (steps.length === 0) {

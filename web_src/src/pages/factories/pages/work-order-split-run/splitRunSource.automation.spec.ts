@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import superplaneMark from "@/assets/superplane-mark.svg";
+import automationIcon from "@/assets/icons/automation.svg";
 
 import { DRAFT_WORK_ORDER } from "../../__fixtures__/factoryPageResponses";
 import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../../lib/customAutomation";
@@ -20,8 +20,8 @@ describe("splitRunSourceForOrder automations", () => {
       expect.objectContaining({
         kind: "automation",
         name: "ESLint AutoFix",
-        iconAlt: "SuperPlane",
-        iconSrc: superplaneMark,
+        iconAlt: "Automation",
+        iconSrc: automationIcon,
         addedBy: { kind: "automation", name: "ESLint AutoFix" },
       }),
     );
@@ -49,13 +49,18 @@ describe("splitRunSourceForOrder automations", () => {
     ).toEqual(expect.objectContaining({ kind: "automation", name: "Alert intake" }));
   });
 
-  it("shows a custom automation link on an unknown host as a webhook, not a GitHub issue", () => {
+  it("attributes an unknown origin host to its custom automation and keeps recognized ticket sources", () => {
     const automation = { appId: "app-requests", appName: "Request intake", templateId: CUSTOM_AUTOMATION_TEMPLATE_ID };
     const order = { ...DRAFT_WORK_ORDER, createdBy: { automation } };
     expect(
       splitRunSourceForOrder({ ...order, origin: { url: "https://requests.example.com/REQ-1", label: "REQ-1" } }),
     ).toEqual(
-      expect.objectContaining({ kind: "intake", name: "Webhook", ticket: expect.objectContaining({ label: "REQ-1" }) }),
+      expect.objectContaining({
+        kind: "automation",
+        name: "Request intake",
+        iconSrc: automationIcon,
+        ticket: { label: "REQ-1", href: "https://requests.example.com/REQ-1" },
+      }),
     );
     expect(
       splitRunSourceForOrder({ ...order, origin: { url: "https://github.com/acme/app/issues/7", label: "" } }),

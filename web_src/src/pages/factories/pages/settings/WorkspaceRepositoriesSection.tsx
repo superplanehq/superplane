@@ -227,13 +227,12 @@ export function WorkspaceRepositoriesCard({
   const choices = useWorkspaceRepositoryChoices(organizationId, factory);
 
   const added = (contextRepos.data ?? []).map(contextRepoName).filter(Boolean);
-  const mainRepository = factory?.onboarding?.appRepository;
-  const primaryRepository = mainRepository?.trim() ?? "";
+  const primaryRepository = factory?.onboarding?.appRepository?.trim() ?? "";
   const otherRepos = (contextRepos.data ?? []).filter(
-    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), mainRepository),
+    (resource) => !isWorkspaceMainRepository(contextRepoName(resource), primaryRepository),
   );
   const available = choices.repositories.filter(
-    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, mainRepository),
+    (name) => !added.includes(name) && !isWorkspaceMainRepository(name, primaryRepository),
   );
   const isSaving = createResource.isPending || edits.isSaving;
 
@@ -317,7 +316,7 @@ export function WorkspaceRepositoriesCard({
         choices={choices}
         catalog={available}
         added={added}
-        mainRepository={mainRepository}
+        mainRepository={primaryRepository}
         disabled={!canUpdate || createResource.isPending}
         onAdd={create}
       />
@@ -407,8 +406,7 @@ function AddRepositoryDialog(props: {
             ) : null}
             <RepositoryChoice
               organizationId={props.organizationId}
-              host={choices.host}
-              bitbucket={choices.bitbucket}
+              {...choices}
               connected={Boolean(choices.integrationId)}
               loading={choices.isLoading}
               error={choices.isError}
@@ -479,6 +477,8 @@ export function RepositoryChoice({
   connected,
   loading,
   error,
+  canGrantAccess,
+  retryRepositories,
   catalog,
   disabled,
   onSelect,
@@ -489,6 +489,8 @@ export function RepositoryChoice({
   connected: boolean;
   loading: boolean;
   error: boolean;
+  canGrantAccess: boolean;
+  retryRepositories: () => void;
   catalog: string[];
   disabled: boolean;
   onSelect: (name: string) => void;
@@ -500,21 +502,29 @@ export function RepositoryChoice({
       </p>
     );
   }
-  if (loading) {
-    return <p className="text-[13px] text-muted-foreground">{AGENT_RESOURCES_COPY.crossRepoLoading}</p>;
-  }
+  if (loading) return <p className="text-[13px] text-muted-foreground">{AGENT_RESOURCES_COPY.crossRepoLoading}</p>;
   return (
     <div className="flex flex-col gap-6">
-      <RepositoryPicker
-        host={host}
-        repos={catalog}
-        selectedRepo={null}
-        onSelect={onSelect}
-        disabled={disabled}
-        listClassName="max-h-96 min-h-72"
-      />
-      <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
-      {error ? <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p> : null}
+      {error ? (
+        <p className="text-[13px] text-destructive">{AGENT_RESOURCES_COPY.crossRepoLoadError}</p>
+      ) : (
+        <RepositoryPicker
+          host={host}
+          repos={catalog}
+          selectedRepo={null}
+          onSelect={onSelect}
+          disabled={disabled}
+          listClassName="max-h-96 min-h-72"
+        />
+      )}
+      {error && (
+        <Button type="button" variant="outline" onClick={retryRepositories}>
+          Retry repository list
+        </Button>
+      )}
+      {canGrantAccess && (
+        <RepositoryAccessFooter organizationId={organizationId} bitbucket={bitbucket} disabled={disabled} />
+      )}
     </div>
   );
 }

@@ -163,23 +163,14 @@ func TestFactoryConfigurationResetKeepsReboundIntakeTrigger(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			f := configurationCatalogFixture(t)
 			templateID := intakeTemplateID(source)
-			automation := configurationCatalogEntry(t, f, templateID)
-			bundle := configurationCatalogBundle(t, f, automation, templateID)
-			plan := f.plan(t, bundle)
-			require.Empty(t, plan.Diagnostics)
-			_, err := f.apply(bundle, plan.BaseStateToken)
-			require.NoError(t, err)
+			automation, _ := configurationCatalogInstalledIntake(t, f, templateID)
+			bundle := f.export(t)
 			canvas, err := models.FindCanvasByName(database.DB(t.Context()), f.factory.OrganizationID, &f.factory.ID, automation.Name)
 			require.NoError(t, err)
 			binding := *automation.Binding
-			if source == models.FactoryIntakeSourceDatadog {
-				binding.IntegrationID = createReadyOnboardingIntegration(t, f.r.Organization.ID, "datadog")
-				configureConfigurationCatalogIntegration(t, f, binding.IntegrationID, "datadog")
-			} else {
-				binding.ResourceID = "second"
-			}
+			binding.ResourceID = "second"
 			configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(candidate *factoryConfigurationAutomation) { candidate.Binding = &binding })
-			plan = f.plan(t, bundle)
+			plan := f.plan(t, bundle)
 			require.Empty(t, plan.Diagnostics)
 			_, err = f.apply(bundle, plan.BaseStateToken)
 			require.NoError(t, err)
@@ -227,4 +218,16 @@ func TestFactoryConfigurationRestoresLegacyPublicationSetting(t *testing.T) {
 	require.NoError(t, resetTestOrganization(t, f.r))
 	live := resetTestLiveVersion(t, restored)
 	require.Equal(t, false, findIntakeNode(live.Nodes, "publish-merge-confidence").Configuration["enabled"])
+}
+
+func TestSuperPlaneReviewFixesRequireDiscussionOptIn(t *testing.T) {
+	discussion := models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion
+	section := map[string]any{"fix_superplane_reviews": true, "allowed_bots": []any{"greptile-apps"}}
+	settings, err := parseFactoryConfigurationPRFeedbackSettings(discussion, section)
+	require.NoError(t, err)
+	exported := exportFactoryConfigurationPRFeedbackSettings(discussion, settings)
+	require.Equal(t, true, exported["fix_superplane_reviews"])
+	require.Equal(t, section["allowed_bots"], exported["allowed_bots"])
+	_, err = parseFactoryConfigurationPRFeedbackSettings(models.FactoryPRFeedbackHandlerSourcePullRequestChecks, map[string]any{"fix_superplane_reviews": true})
+	require.Error(t, err)
 }

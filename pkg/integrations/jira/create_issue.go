@@ -197,14 +197,22 @@ func (c *CreateIssue) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateIssue) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "jira.issue", []any{result})
+}
+
+func (c *CreateIssue) Call(ctx core.ActionCallContext) (any, error) {
 	spec := CreateIssueSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
 	req := &CreateIssueRequest{
@@ -221,25 +229,21 @@ func (c *CreateIssue) Execute(ctx core.ExecutionContext) error {
 
 	created, err := client.CreateIssue(req)
 	if err != nil {
-		return fmt.Errorf("failed to create issue: %v", err)
+		return nil, fmt.Errorf("failed to create issue: %w", err)
 	}
 
 	if status := strings.TrimSpace(spec.Status); status != "" {
 		if err := applyStatus(client, created.Key, status); err != nil {
-			return fmt.Errorf("issue %s created, but failed to apply status %q: %v", created.Key, status, err)
+			return nil, fmt.Errorf("issue %s created, but failed to apply status %q: %w", created.Key, status, err)
 		}
 	}
 
 	issue, err := client.GetIssue(created.Key)
 	if err != nil {
-		return fmt.Errorf("failed to fetch created issue: %v", err)
+		return nil, fmt.Errorf("failed to fetch created issue: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		CreateIssuePayloadType,
-		[]any{issue},
-	)
+	return issue, nil
 }
 
 func (c *CreateIssue) Cancel(ctx core.ExecutionContext) error {

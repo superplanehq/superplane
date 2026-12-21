@@ -25,6 +25,32 @@ describe("searchFactorySettings", () => {
     expect(results[0]?.section).toBe("integrations");
   });
 
+  it("ranks Grok Build account settings first for a Grok Build query", () => {
+    const [firstResult] = searchFactorySettings(index, "Grok Build");
+    expect(firstResult).toMatchObject({ title: "Grok Build", scope: "account", section: "cursor" });
+  });
+
+  it("finds the Cursor integration for a Cursor query", () => {
+    const results = searchFactorySettings(index, "Cursor");
+    expect(results[0]).toMatchObject({
+      title: "Cursor",
+      scope: "organization",
+      section: "integrations",
+      anchor: "integration-cursor",
+    });
+    expect(results.map((result) => result.title)).not.toContain("Grok Build");
+  });
+
+  it("lists the provider pages under Subscriptions", () => {
+    const results = searchFactorySettings(index, "subscriptions");
+    const pages = results.filter((result) => result.breadcrumb[0] === "Subscriptions");
+    expect(pages.map((result) => `${result.scope}/${result.section}`).sort()).toEqual([
+      "account/claude-code",
+      "account/codex-usage",
+      "account/cursor",
+    ]);
+  });
+
   it("returns Models under Workspace for your keys", () => {
     const results = searchFactorySettings(index, "your keys");
     expect(

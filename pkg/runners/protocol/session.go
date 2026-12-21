@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 const (
@@ -30,6 +31,7 @@ var (
 )
 
 type SessionConfig struct {
+	CursorSDKReady   bool
 	BaseURL          string
 	Registration     Registration
 	Version          string
@@ -60,6 +62,7 @@ type Session struct {
 	currentTask string
 	completion  *pendingCompletion
 	shutdown    *shutdownRequestMessage
+	pendingTask json.RawMessage // Run retains the payload until the server confirms start.
 
 	tasks             chan json.RawMessage
 	cancellations     chan string
@@ -263,7 +266,11 @@ func (s *Session) runConnection(ctx context.Context) error {
 		}
 		switch envelope.Type {
 		case messageTypeTask:
-			if err := s.receiveTask(ctx, raw); err != nil {
+			if err := s.receiveTask(ctx, raw, outgoing); err != nil {
+				return err
+			}
+		case messageTypeTaskStarted:
+			if err := s.receiveTaskStarted(ctx, raw); err != nil {
 				return err
 			}
 		case messageTypeCancel:
@@ -362,7 +369,7 @@ func (s *Session) writeLoop(
 	}
 }
 
-func (s *Session) receiveTask(ctx context.Context, raw []byte) error {
+func (s *Session) receiveTask(ctx context.Context, raw []byte, outgoing chan<- any) error {
 	var message taskMessage
 	if err := json.Unmarshal(raw, &message); err != nil {
 		return fmt.Errorf("decode runner task: %w", err)
@@ -395,10 +402,37 @@ func (s *Session) receiveTask(ctx context.Context, raw []byte) error {
 	}
 	s.mu.Unlock()
 
+	if message.ConfirmReceipt {
+		s.pendingTask = message.Task
+		return queueMessage(ctx, outgoing, taskControlMessage{Type: messageTypeTaskReceived, TaskID: identity.ID})
+	}
+	return s.deliverTask(ctx, message.Task)
+}
+
+func (s *Session) receiveTaskStarted(ctx context.Context, raw []byte) error {
+	if s.pendingTask == nil {
+		return nil
+	}
+	var message taskControlMessage
+	if err := json.Unmarshal(raw, &message); err != nil {
+		return fmt.Errorf("decode task start: %w", err)
+	}
+	s.mu.Lock()
+	currentTask := s.currentTask
+	s.mu.Unlock()
+	if message.TaskID != currentTask {
+		return fmt.Errorf("received start for task %q while task %q is pending", message.TaskID, currentTask)
+	}
+	task := s.pendingTask
+	s.pendingTask = nil
+	return s.deliverTask(ctx, task)
+}
+
+func (s *Session) deliverTask(ctx context.Context, task json.RawMessage) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case s.tasks <- message.Task:
+	case s.tasks <- task:
 		return nil
 	}
 }
@@ -480,12 +514,17 @@ func (s *Session) receiveProtocolError(raw []byte) error {
 func (s *Session) hello() helloMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	capabilities := []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability, api.ClaudeSubscriptionProxyCapability, api.RefinementEnvironmentCapability, api.CodexRefinementCapability}
+	if s.config.CursorSDKReady {
+		capabilities = append(capabilities, api.CursorSubscriptionCapability)
+	}
 	return helloMessage{
 		Type:          messageTypeHello,
 		RunnerID:      s.config.Registration.RunnerID,
 		FleetID:       s.config.Registration.FleetID,
 		Version:       s.config.Version,
 		CurrentTaskID: s.currentTask,
+		Capabilities:  capabilities,
 	}
 }
 

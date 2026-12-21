@@ -1,4 +1,6 @@
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
+import { useAccount } from "@/contexts/useAccount";
+import { TeamUpgradeAction } from "./TeamUpgradeAction";
 import { useState, type ChangeEvent, type FocusEvent, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,10 +40,23 @@ export function InviteMemberDialog({
   rolesLoading,
   onCreated,
 }: InviteMemberDialogProps) {
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState("org_operator");
+  const [params] = useSearchParams();
+  const draftKey = "superplane.team-invitation." + organizationId;
+  const [draft] = useState(() => {
+    if (params.get("team_action") !== "members") return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      if (typeof saved?.email === "string" && typeof saved.role === "string")
+        return saved as { email: string; role: string };
+    } catch {
+      /* The invitation can still be entered manually. */
+    }
+  });
+  const [email, setEmail] = useState(draft?.email ?? "");
+  const [role, setRole] = useState(draft?.role ?? "org_operator");
   const selectedRole = manager.canAssignRoles ? role : "org_operator";
   const duration = manager.invitations.data?.invitationDurationDays ?? 7;
+  const emailDeliveryEnabled = isInvitationEmailDeliveryEnabled(manager);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (rolesLoading || !email.trim()) return;
@@ -55,7 +70,7 @@ export function InviteMemberDialog({
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Invite member</DialogTitle>
-          <DialogDescription>Send an invitation by email, then copy its link to share it.</DialogDescription>
+          <DialogDescription>{invitationDialogDescription(emailDeliveryEnabled)}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex min-w-0 flex-col gap-5">
           <div className="flex flex-col gap-2">
@@ -100,7 +115,18 @@ export function InviteMemberDialog({
           <p className="text-sm text-muted-foreground">
             Invitations expire after {duration} {duration === 1 ? "day" : "days"}.
           </p>
-          <InvitationCapacityNotice manager={manager} organizationId={organizationId} />
+          {!emailDeliveryEnabled && <InvitationEmailNotice />}
+          <InvitationCapacityNotice
+            manager={manager}
+            organizationId={organizationId}
+            onCheckoutStart={() => {
+              try {
+                sessionStorage.setItem(draftKey, JSON.stringify({ email, role: selectedRole }));
+              } catch {
+                /* Storage is optional. */
+              }
+            }}
+          />
           <InvitationErrors manager={manager} />
           <DialogFooter>
             <DialogClose asChild>
@@ -113,13 +139,47 @@ export function InviteMemberDialog({
               className="h-11 sm:h-8"
               disabled={manager.sendingBlocked || manager.busy || rolesLoading || !email.trim()}
             >
-              {manager.createPending ? "Sending invitation..." : "Send invitation"}
+              {invitationSubmitLabel(emailDeliveryEnabled, manager.createPending)}
             </Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
   );
+}
+
+const invitationEmailSettingsPath = "/admin/settings?tab=email";
+
+function isInvitationEmailDeliveryEnabled(manager: InvitationManager) {
+  return manager.invitations.data?.invitationEmailEnabled !== false;
+}
+
+function invitationDialogDescription(emailEnabled: boolean) {
+  if (emailEnabled) return "Send an invitation by email, then copy its link to share it.";
+  return "Create the invitation, then copy the link. The member must accept it.";
+}
+
+function InvitationEmailNotice() {
+  const { account } = useAccount();
+  return (
+    <p role="status" aria-label="Email delivery" className="text-sm text-amber-700 dark:text-amber-400">
+      {account?.installation_admin ? (
+        <>
+          SuperPlane cannot send invitation email.{" "}
+          <Link to={invitationEmailSettingsPath} className="font-medium underline underline-offset-2">
+            Configure email
+          </Link>
+        </>
+      ) : (
+        "The member must accept the invitation link."
+      )}
+    </p>
+  );
+}
+
+function invitationSubmitLabel(emailEnabled: boolean, pending: boolean): string {
+  if (!emailEnabled) return pending ? "Creating invitation..." : "Create invitation";
+  return pending ? "Sending invitation..." : "Send invitation";
 }
 
 export function InvitationErrors({ manager }: { manager: InvitationManager }) {
@@ -143,7 +203,9 @@ type InvitationCapacityNoticeManager = Pick<
 export function InvitationCapacityNotice({
   manager,
   organizationId,
+  onCheckoutStart,
 }: {
+  onCheckoutStart?: () => void;
   manager: InvitationCapacityNoticeManager;
   organizationId: string;
 }) {
@@ -156,6 +218,16 @@ export function InvitationCapacityNotice({
   return (
     <div role="status" aria-label="Invitation capacity" className="text-sm text-amber-700 dark:text-amber-400">
       {message}
+      {capacity.state === "memberLimit" && (
+        <TeamUpgradeAction
+          organizationId={organizationId}
+          feature="members"
+          seatsForInvitation={capacity.seatsForInvitation}
+          label="Review Team seats"
+          fallback="Remove a member or contact a site admin to increase the limit."
+          onCheckoutStart={onCheckoutStart}
+        />
+      )}{" "}
       {action && (
         <>
           {" "}
@@ -186,7 +258,7 @@ function capacityMessage(capacity: InvitationCapacity, manager: InvitationCapaci
     case "planMaximum":
       return "Remove a member or cancel a pending invitation to free a seat.";
     case "memberLimit":
-      return "The member limit is reached. Remove a member or contact a site admin to increase the limit.";
+      return "The organization has reached its member limit. ";
     case "available":
     case "unlimited":
       return null;
@@ -225,6 +297,7 @@ export function InvitationLinkDialog({
           <DialogTitle>Invitation link</DialogTitle>
           <DialogDescription className="break-all">Only {link?.email} can accept this invitation.</DialogDescription>
         </DialogHeader>
+        {!isInvitationEmailDeliveryEnabled(manager) && <InvitationEmailNotice />}
         <Label htmlFor="invitation-link" className="sr-only">
           Invitation link for {link?.email}
         </Label>

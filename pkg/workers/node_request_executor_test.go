@@ -142,7 +142,7 @@ func Test__NodeRequestExecutor_CustomScheduleLifecycle(t *testing.T) {
 			{StartMode: factorypb.FactoryCustomAutomation_START_MODE_MANUAL, RunContext: []string{"task"}},
 		},
 		Agent: &factorypb.FactoryAppTemplateAgent{Component: "runnerClaudeCode", Model: "claude-sonnet-4-6", CredentialSource: "integration", CredentialIntegrationName: claudeIntegration.InstallationName},
-		Steps: []*factorypb.FactoryCustomAutomation_Step{{Name: "Test", Type: factorypb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the repository.", WorkingDirectory: "repo"}},
+		Steps: []*factorypb.FactoryCustomAutomation_Step{{Name: "Test", Type: factorypb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the repository."}},
 	}
 	created, err := factoryactions.CreateFactoryCustomAutomation(ctx, deps, r.Organization.ID.String(), &factorypb.CreateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), Name: "Scheduled tests", Settings: settings})
 	require.NoError(t, err)

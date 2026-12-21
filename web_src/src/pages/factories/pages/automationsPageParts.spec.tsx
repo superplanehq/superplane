@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
@@ -194,17 +195,19 @@ describe("AutomationDetail tabs", () => {
 
   function renderDetail(workOrders: FactoriesWorkOrder[] = []) {
     return render(
-      <MemoryRouter>
-        <AutomationDetail
-          organizationId="org-1"
-          factoryKey="SP"
-          app={app}
-          actions={actions}
-          factory={{ id: "factory-1", name: "Refunds", key: "SP" }}
-          workOrders={workOrders}
-          workOrderCardContext={workOrderCardContext}
-        />
-      </MemoryRouter>,
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <AutomationDetail
+            organizationId="org-1"
+            factoryKey="SP"
+            app={app}
+            actions={actions}
+            factory={{ id: "factory-1", name: "Refunds", key: "SP" }}
+            workOrders={workOrders}
+            workOrderCardContext={workOrderCardContext}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
     );
   }
 

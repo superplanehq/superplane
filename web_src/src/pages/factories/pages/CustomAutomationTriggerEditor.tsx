@@ -1,3 +1,5 @@
+import { CursorTriggerOwnerNotice } from "./CursorTriggerOwnerNotice";
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -8,6 +10,7 @@ import {
   AlarmClock,
   ChevronDown,
   GitCommitHorizontal,
+  GitPullRequest,
   LogOut,
   MousePointerClick,
   Plus,
@@ -15,11 +18,13 @@ import {
   Webhook,
 } from "lucide-react";
 import { useId, useState } from "react";
+import { CustomAutomationPROpenedFields } from "./CustomAutomationPROpenedFields";
 
 import {
   AUTOMATION_ICONS,
   customAutomationColumnLabel,
   customAutomationTriggerContexts,
+  supportsBoardManual,
   newCustomAutomationTrigger,
   type CustomAutomationColumn,
   type CustomAutomationMode,
@@ -77,7 +82,7 @@ export function TriggerEditor({
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-8 py-10">
       <section className="flex flex-col gap-8">
         <h3 className="text-base font-semibold text-foreground">Automation</h3>
-        <div className="flex flex-col gap-2">
+        <FactoryConfigurationReadOnlyFields className="flex flex-col gap-2">
           <Label htmlFor="automation-name">Automation name</Label>
           <div className="flex items-center gap-2">
             <AutomationIconPicker icon={icon} onChange={onIconChange} />
@@ -89,12 +94,16 @@ export function TriggerEditor({
               className="min-w-0 flex-1 shadow-none"
             />
           </div>
-        </div>
+        </FactoryConfigurationReadOnlyFields>
       </section>
       <section className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <h3 className="text-base font-semibold text-foreground">Triggers</h3>
         </div>
+        {draft.components[0]?.component === "runnerCursor" &&
+          triggers.some((trigger) => customAutomationTriggerContexts(trigger).includes("workspace")) && (
+            <CursorTriggerOwnerNotice organizationId={organizationId} factoryId={factoryId} />
+          )}
         {triggers.map((trigger) => (
           <TriggerCard
             key={trigger.id}
@@ -111,32 +120,37 @@ export function TriggerEditor({
             }}
             onScheduleChange={(schedule) => updateTrigger(trigger.id, { ...trigger, schedule })}
             onWebhookChange={(webhookId) => updateTrigger(trigger.id, { ...trigger, webhookId })}
+            onIncludeDraftsChange={(includeDrafts) => updateTrigger(trigger.id, { ...trigger, includeDrafts })}
+            onOnlyOrgMembersChange={(onlyOrgMembers) => updateTrigger(trigger.id, { ...trigger, onlyOrgMembers })}
             onContextsChange={(runContext) => updateTrigger(trigger.id, { ...trigger, runContext })}
             organizationId={organizationId}
             factoryId={factoryId}
             factoryKey={factoryKey}
           />
         ))}
-        <AddTriggerMenu modes={triggerModes} triggers={triggers} columnKey={columnKey} onAdd={addTrigger} />
+        <FactoryConfigurationReadOnlyFields>
+          <AddTriggerMenu modes={triggerModes} triggers={triggers} columnKey={columnKey} onAdd={addTrigger} />
+        </FactoryConfigurationReadOnlyFields>
       </section>
       <section className="flex flex-col gap-8">
         <h3 className="text-base font-semibold text-foreground">Agent</h3>
-        <PlanningReviewForm
-          draft={draft}
-          onChange={onDraftChange}
-          organizationId={organizationId}
-          factoryId={factoryId}
-          factoryKey={factoryKey}
-          appearance="fields"
-          view="implementation"
-          showConcurrency={false}
-          showResources={false}
-          showSteps={false}
-          modelOnly
-          applyModelDefault={false}
-          showModel={showModel}
-          modelDescription="The model used for this automation."
-        />
+        <FactoryConfigurationReadOnlyFields>
+          <PlanningReviewForm
+            draft={draft}
+            onChange={onDraftChange}
+            organizationId={organizationId}
+            factoryId={factoryId}
+            factoryKey={factoryKey}
+            appearance="fields"
+            view="implementation"
+            showResources={false}
+            showSteps={false}
+            modelOnly
+            applyModelDefault={false}
+            showModel={showModel}
+            modelDescription="The model used for this automation."
+          />
+        </FactoryConfigurationReadOnlyFields>
       </section>
     </div>
   );
@@ -167,7 +181,7 @@ function AddTriggerMenu({
           <DropdownMenuItem
             key={mode}
             className="py-2.5"
-            disabled={!repeatableTriggerMode(mode) && triggers.some((trigger) => trigger.mode === mode)}
+            disabled={hasNonRepeatableTrigger(mode, columnKey, triggers)}
             onSelect={() => onAdd(mode)}
           >
             <TriggerOption mode={mode} columnKey={columnKey} />
@@ -187,6 +201,8 @@ function TriggerCard({
   onRemove,
   onScheduleChange,
   onWebhookChange,
+  onIncludeDraftsChange,
+  onOnlyOrgMembersChange,
   onContextsChange,
   organizationId,
   factoryId,
@@ -200,6 +216,8 @@ function TriggerCard({
   onRemove: () => void;
   onScheduleChange: (schedule: CustomAutomationTrigger["schedule"]) => void;
   onWebhookChange: (webhookId: string) => void;
+  onIncludeDraftsChange: (includeDrafts: boolean) => void;
+  onOnlyOrgMembersChange: (onlyOrgMembers: boolean) => void;
   onContextsChange: (contexts: CustomAutomationRunContext[]) => void;
   organizationId: string;
   factoryId: string;
@@ -229,22 +247,33 @@ function TriggerCard({
             <TriggerOption mode={trigger.mode} columnKey={columnKey} />
           </div>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="text-muted-foreground hover:text-destructive"
-          aria-label={removeTriggerLabel(triggers, trigger, columnKey, stageLabel)}
-          onClick={onRemove}
-        >
-          <Trash2 className="size-4" aria-hidden />
-        </Button>
+        <FactoryConfigurationReadOnlyFields>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-destructive"
+            aria-label={removeTriggerLabel(triggers, trigger, columnKey, stageLabel)}
+            onClick={onRemove}
+          >
+            <Trash2 className="size-4" aria-hidden />
+          </Button>
+        </FactoryConfigurationReadOnlyFields>
       </div>
       {trigger.mode === "manual" ? (
-        <ManualTriggerContexts trigger={trigger} columnKey={columnKey} onChange={onContextsChange} />
+        <FactoryConfigurationReadOnlyFields>
+          <ManualTriggerContexts trigger={trigger} columnKey={columnKey} onChange={onContextsChange} />
+        </FactoryConfigurationReadOnlyFields>
+      ) : null}
+      {trigger.mode === "pr_opened" ? (
+        <CustomAutomationPROpenedFields
+          trigger={trigger}
+          onIncludeDraftsChange={onIncludeDraftsChange}
+          onOnlyOrgMembersChange={onOnlyOrgMembersChange}
+        />
       ) : null}
       {configurable && expanded ? (
-        <div className="border-t border-border px-4 py-4">
+        <FactoryConfigurationReadOnlyFields className="border-t border-border px-4 py-4">
           {trigger.mode === "webhook" ? (
             <CustomAutomationWebhookFields
               idPrefix={trigger.id}
@@ -270,7 +299,7 @@ function TriggerCard({
               onChange={onScheduleChange}
             />
           )}
-        </div>
+        </FactoryConfigurationReadOnlyFields>
       ) : null}
     </div>
   );
@@ -287,10 +316,9 @@ function ManualTriggerContexts({
 }) {
   const id = useId();
   const contexts = customAutomationTriggerContexts(trigger);
-  const supportsBoard = columnKey === "backlog" || columnKey === "verify";
   const choices: Array<{ context: CustomAutomationRunContext; label: string }> = [
     { context: "task", label: "From a task" },
-    ...(supportsBoard ? [{ context: "workspace" as const, label: "From the board" }] : []),
+    ...(supportsBoardManual(columnKey) ? [{ context: "workspace" as const, label: "With no task" }] : []),
   ];
   return (
     <div className="flex flex-wrap gap-4 border-t border-border px-4 py-3">
@@ -364,13 +392,26 @@ function AutomationIconPicker({ icon, onChange }: { icon: string; onChange: (ico
 }
 
 function availableTriggerModes(columnKey: CustomAutomationColumn): CustomAutomationMode[] {
-  if (columnKey.startsWith("custom-")) return ["manual", "automatic", "webhook"];
-  return ["manual", "automatic", "leave", "scheduled", "webhook"];
+  if (columnKey.startsWith("custom-")) return ["manual", "automatic", "pr_opened", "pr_updated", "webhook"];
+  if (columnKey === "verify") return ["manual", "pr_opened", "automatic", "leave", "scheduled", "webhook"];
+  return ["manual", "automatic", "pr_opened", "pr_updated", "leave", "scheduled", "webhook"];
 }
 
 /** Schedules and webhooks can repeat with different settings. Event triggers cannot. */
 function repeatableTriggerMode(mode: CustomAutomationMode): boolean {
   return mode === "scheduled" || mode === "webhook";
+}
+
+function hasNonRepeatableTrigger(
+  mode: CustomAutomationMode,
+  columnKey: CustomAutomationColumn,
+  triggers: CustomAutomationTrigger[],
+): boolean {
+  if (repeatableTriggerMode(mode)) return false;
+
+  // In Verify, both modes run after each new pull request commit.
+  const isVerifyCommitTrigger = columnKey === "verify" && mode === "automatic";
+  return triggers.some((trigger) => trigger.mode === mode || (isVerifyCommitTrigger && trigger.mode === "pr_updated"));
 }
 
 function removeTriggerLabel(
@@ -394,6 +435,8 @@ function triggerTitle(
 ): string {
   if (mode === "scheduled") return "Schedule";
   if (mode === "webhook") return "Webhook";
+  if (mode === "pr_opened") return "On PR opened";
+  if (mode === "pr_updated") return "Every pull request commit";
   if (mode === "leave") return `When a task leaves ${stageLabel}`;
   if (mode === "automatic") {
     return columnKey === "verify" ? "Every pull request commit" : `When a task enters ${stageLabel}`;
@@ -401,19 +444,20 @@ function triggerTitle(
   return "Manual";
 }
 
+const triggerOptionIcons = {
+  automatic: GitCommitHorizontal,
+  leave: LogOut,
+  manual: MousePointerClick,
+  pr_opened: GitPullRequest,
+  pr_updated: GitCommitHorizontal,
+  scheduled: AlarmClock,
+  webhook: Webhook,
+};
+
 function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; columnKey: CustomAutomationColumn }) {
-  const automatic = mode === "automatic" || mode === "leave";
+  const automatic = mode === "automatic" || mode === "leave" || mode === "pr_opened" || mode === "pr_updated";
   const stageLabel = useCustomAutomationStageLabel(columnKey);
-  const Icon =
-    mode === "scheduled"
-      ? AlarmClock
-      : mode === "webhook"
-        ? Webhook
-        : mode === "leave"
-          ? LogOut
-          : automatic
-            ? GitCommitHorizontal
-            : MousePointerClick;
+  const Icon = triggerOptionIcons[mode];
   return (
     <span className="flex min-w-0 items-center gap-3 text-left">
       <span
@@ -437,11 +481,15 @@ function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; column
                 : "Runs on the repository default branch."
               : mode === "leave"
                 ? `Runs when a task leaves ${stageLabel}.`
-                : automatic
-                  ? columnKey === "verify"
-                    ? "Runs after each new commit."
-                    : `Runs when a task enters ${stageLabel}.`
-                  : "Choose where a person can start a run."}
+                : mode === "pr_opened"
+                  ? "Starts a workspace run when a pull request opens."
+                  : mode === "pr_updated"
+                    ? `Runs for new commits when the task is in ${stageLabel}.`
+                    : automatic
+                      ? columnKey === "verify"
+                        ? "Runs after each new commit."
+                        : `Runs when a task enters ${stageLabel}.`
+                      : "Choose where a person can start a run."}
         </span>
       </span>
     </span>

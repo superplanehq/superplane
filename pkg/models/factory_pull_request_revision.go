@@ -29,12 +29,17 @@ func (FactoryPullRequestRevision) TableName() string {
 }
 
 func (p *FactoryPullRequest) LockForUpdate(tx *gorm.DB) error {
-	return p.lock(tx)
+	return p.lock(tx, "")
 }
 
-func (p *FactoryPullRequest) lock(tx *gorm.DB) error {
+// TryLockForUpdate locks the pull request without waiting.
+func (p *FactoryPullRequest) TryLockForUpdate(tx *gorm.DB) error {
+	return p.lock(tx, "NOWAIT")
+}
+
+func (p *FactoryPullRequest) lock(tx *gorm.DB, options string) error {
 	var locked FactoryPullRequest
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: options}).
 		Where("id = ?", p.ID).
 		First(&locked).
 		Error
@@ -46,7 +51,7 @@ func (p *FactoryPullRequest) lock(tx *gorm.DB) error {
 }
 
 func (p *FactoryPullRequest) ObserveRevision(tx *gorm.DB, sha string) (*FactoryPullRequestObserveResult, error) {
-	if err := p.lock(tx); err != nil {
+	if err := p.LockForUpdate(tx); err != nil {
 		return nil, err
 	}
 

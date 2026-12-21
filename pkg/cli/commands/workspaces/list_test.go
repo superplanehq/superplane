@@ -47,7 +47,7 @@ func TestListCommandRendersText(t *testing.T) {
 	out := stdout.String()
 	require.Contains(t, out, "KEY")
 	require.Contains(t, out, "NAME")
-	require.Contains(t, out, "ID")
+	require.NotContains(t, out, "11111111-1111-1111-1111-111111111111")
 	require.Contains(t, out, "SUPER")
 	require.Contains(t, out, "SuperPlane")
 	require.Contains(t, out, "SHIP")

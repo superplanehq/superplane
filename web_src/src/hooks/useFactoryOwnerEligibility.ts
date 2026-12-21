@@ -12,19 +12,27 @@ export function useFactoryOwnerEligibility(
   factoryId: string,
   orderId?: string,
   prospectiveSubscription = false,
+  /** The subscription of a planned switch: codex, claude or cursor. Used only with prospectiveSubscription. */
+  options: { subscriptionProvider?: string; refreshOnReturn?: boolean } = {},
 ) {
   const { currentUserId } = usePermissions();
+  const prospectiveSubscriptionProvider = prospectiveSubscription ? (options.subscriptionProvider ?? "") : "";
   return useQuery({
     queryKey: [
       ...factoryOwnerEligibilityKey(organizationId, factoryId, orderId, currentUserId),
       prospectiveSubscription,
+      prospectiveSubscriptionProvider,
     ],
     queryFn: async () => {
       const response = await factoriesListFactoryOwnerEligibility(
         withOrganizationHeader({
           organizationId,
           path: { factoryId },
-          query: { orderId, prospectiveSubscription },
+          query: {
+            orderId,
+            prospectiveSubscription,
+            ...(prospectiveSubscriptionProvider ? { prospectiveSubscriptionProvider } : {}),
+          },
         }),
       );
       if (!response.data) throw new Error("Could not load owner eligibility.");
@@ -32,5 +40,7 @@ export function useFactoryOwnerEligibility(
     },
     enabled: Boolean(organizationId && factoryId),
     staleTime: 15000,
+    refetchOnWindowFocus: options.refreshOnReturn ? "always" : undefined,
+    refetchOnReconnect: options.refreshOnReturn ? "always" : undefined,
   });
 }

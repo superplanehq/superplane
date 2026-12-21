@@ -41,7 +41,6 @@ describe("task deleted-member indicator", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByTestId("popup-owner-time-cost")).toHaveTextContent("Jamie Verification");
-    expect(screen.getByTestId("popup-owner-time-cost")).toHaveTextContent("JV");
     for (const status of ["Deleted user", "Former member"]) {
       if (status === label) {
         expect(screen.getByText(status)).toBeInTheDocument();

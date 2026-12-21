@@ -39,15 +39,17 @@ export function LinesBoardSpecHarness({
   factory = REFUND_FACTORY,
   previewFlags = null,
   navigateTo,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   path?: string;
   openCreateWorkOrder?: () => void;
   factory?: FactoriesFactory;
   previewFlags?: FactoryPreviewFlags | null;
   navigateTo?: string;
+  queryClient?: QueryClient;
 }) {
   return (
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <TooltipProvider>
           <MemoryRouter initialEntries={[path]}>
@@ -65,6 +67,7 @@ export function LinesBoardSpecHarness({
               >
                 <Routes>
                   <Route path="/org-1/workspaces/:factoryKey" element={<LinesPage />} />
+                  <Route path="/org-1/workspaces/:factoryKey/settings/workspace/models" element={<h1>Models</h1>} />
                   <Route path="/org-1/workspaces/:factoryKey/line/edit" element={<div>Edit line</div>} />
                   <Route
                     path="/org-1/workspaces/:factoryKey/line/setup/comments"

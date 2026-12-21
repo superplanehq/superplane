@@ -1,52 +1,90 @@
 package factories
 
 import (
-	"strconv"
-	"strings"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
+	"gopkg.in/yaml.v3"
 )
 
-func TestFactoryConfigurationDiagnosesRepositoryFieldsBeforeWrites(t *testing.T) {
+func TestFactoryConfigurationRejectsCurrentSelectionsBeforeWrites(t *testing.T) {
 	f := newConfigurationFixture(t)
-	original := f.export(t)
 	db := database.DB(t.Context())
-	before, err := models.FindFactory(db, f.r.Organization.ID, f.factory.ID)
+	config := f.factory.OnboardingConfigValue()
+	created, err := CreateFactoryPRFeedbackHandler(f.ctx, testIntakeDependencies(f.r), f.factory.OrganizationID.String(), &pb.CreateFactoryPRFeedbackHandlerRequest{
+		FactoryId: f.factory.ID.String(), Name: "Selected checks", Source: pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_CHECKS,
+		Settings: &pb.FactoryPRFeedbackHandler_Settings{Checks: &pb.FactoryPRFeedbackHandler_CheckSettings{
+			Names: []string{"lint"}, RunnerIntegrationIds: []string{config.VCSIntegrationID},
+		}},
+	})
 	require.NoError(t, err)
-	for _, test := range []struct{ name, section, field string }{
-		{"missing connection", "binding: {}\n  primary: {repository: acme/app, ref: main}", "repositories.binding"},
-		{"missing primary", "binding: {integration_name: github}", "repositories.primary"},
-		{"missing name", "binding: {integration_name: Missing}\n  primary: {repository: acme/app, ref: main}", "repositories"},
-		{"unavailable backlog", "binding: {integration_name: github}\n  primary: {repository: acme/app, ref: main}\n  backlog_repository: acme/unavailable", "repositories"},
-		{"both connection references", "binding: {integration_name: github, integration_id: old}\n  primary: {repository: acme/app}", "repositories.binding.integration_name"},
-		{"missing access", "binding: {integration_name: github}\n  primary: {repository: acme/app, ref: main}\n  additional: [{repository: acme/docs}]", "repositories.additional[0].access"},
-		{"invalid access", "binding: {integration_name: github}\n  primary: {repository: acme/app, ref: main}\n  additional: [{repository: acme/docs, access: admin}]", "repositories.additional[0].access"},
-		{"invalid enabled", "binding: {integration_name: github}\n  primary: {repository: acme/app, ref: main}\n  additional: [{repository: acme/docs, access: read, enabled: 'false'}]", "repositories.additional[0].enabled"},
-		{"diagnostic preserves order", "binding: {integration_name: github}\n  primary: {repository: acme/app, ref: main}\n  additional: [{repository: z/docs, access: read}, {repository: invalid, access: read}]", "repositories"},
-		{"duplicate repository", "binding: {integration_name: github}\n  primary: {repository: acme/app, ref: main}\n  additional: [{repository: acme/docs, access: read}, {repository: ACME/DOCS, access: write}]", "repositories"},
+	original := f.export(t)
+	unchanged := f.plan(t, original)
+	require.Empty(t, unchanged.Diagnostics)
+	require.Empty(t, unchanged.Changes)
+	before := configurationResourceCounts(t)
+	integration := integrationName(t, f.factory.OrganizationID, config.VCSIntegrationID)
+	repositories := map[string]any{
+		"binding":            map[string]string{"integration_name": integration},
+		"primary":            map[string]string{"repository": config.AppRepository, "ref": config.DefaultBranch},
+		"backlog_repository": config.BacklogRepository,
+	}
+	for _, tc := range []struct {
+		field    string
+		value    any
+		settings string
+	}{
+		{"repositories", repositories, "workspace settings"},
+		{"binding.integration_name", integration, "workspace settings"},
+		{"binding.integration_id", config.VCSIntegrationID, "workspace settings"},
+		{"binding.resource_id", created.Handler.GetSettings().GetSubject().GetRepository(), "settings"},
+		{"with.pr_feedback.runner_integration_ids", created.Handler.GetSettings().GetChecks().GetRunnerIntegrationIds(), "PR checks settings"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		t.Run(tc.field, func(t *testing.T) {
 			bundle := proto.Clone(original).(*pb.FactoryConfigurationBundle)
-			// Replace the exported section with the exact input shape under validation.
-			start := strings.Index(bundle.Files[0].Content, "repositories:")
-			end := strings.Index(bundle.Files[0].Content, "stages:")
-			require.Greater(t, end, start)
-			test.section = strings.ReplaceAll(test.section, "integration_name: github", "integration_name: "+strconv.Quote(integrationName(t, f.r.Organization.ID, f.factory.OnboardingConfigValue().VCSIntegrationID)))
-			bundle.Files[0].Content = bundle.Files[0].Content[:start] + "repositories:\n  " + test.section + "\n" + bundle.Files[0].Content[end:]
+			var manifest map[string]any
+			require.NoError(t, yaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
+			manifest["name"] = "Must not apply"
+			expected := tc.field
+			if tc.field == "repositories" {
+				manifest[tc.field] = tc.value
+			} else {
+				for i, stage := range manifest["stages"].([]any) {
+					for j, entry := range stage.(map[string]any)["automations"].([]any) {
+						automation := entry.(map[string]any)
+						if automation["uses"] != "@superplane/pr-checks" {
+							continue
+						}
+						if tc.field == "with.pr_feedback.runner_integration_ids" {
+							automation["with"] = map[string]any{"pr_feedback": map[string]any{"runner_integration_ids": tc.value}}
+						} else {
+							automation["binding"] = map[string]any{tc.field[len("binding."):]: tc.value}
+						}
+						expected = fmt.Sprintf("stages[%d].automations[%d].%s", i, j, tc.field)
+					}
+				}
+			}
+			data, err := yaml.Marshal(manifest)
+			require.NoError(t, err)
+			bundle.Files[0].Content = string(data)
 			plan := f.plan(t, bundle)
 			require.Len(t, plan.Diagnostics, 1)
-			require.Equal(t, test.field, plan.Diagnostics[0].Field)
+			require.Equal(t, expected, plan.Diagnostics[0].Field)
+			require.Contains(t, plan.Diagnostics[0].Message, tc.settings)
 			require.Empty(t, plan.BaseStateToken)
-			_, err := f.apply(bundle, "invalid")
-			require.Error(t, err)
-			after, err := models.FindFactory(db, f.r.Organization.ID, f.factory.ID)
+			_, err = f.apply(bundle, unchanged.BaseStateToken)
+			require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+			require.Equal(t, before, configurationResourceCounts(t))
+			factory, err := models.FindFactory(db, f.factory.OrganizationID, f.factory.ID)
 			require.NoError(t, err)
-			require.Equal(t, before.OnboardingConfig, after.OnboardingConfig)
+			require.Equal(t, f.factory.Name, factory.Name)
 		})
 	}
 }

@@ -1,17 +1,20 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "bun:test";
+import { render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
+import automationIcon from "@/assets/icons/automation.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 
 import type { SplitRunSource } from "./splitRunSource";
 import { WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
 
+beforeEach(() => {});
+
 const AUTOMATION_SOURCE: SplitRunSource = {
   kind: "automation",
   name: "ESLint AutoFix",
-  iconSrc: "/superplane.svg",
-  iconAlt: "SuperPlane",
+  iconSrc: automationIcon,
+  iconAlt: "Automation",
   run: { appId: "canvas-eslint", runId: "run-eslint-1" },
 };
 
@@ -108,28 +111,55 @@ describe("WorkOrderSplitRunSource", () => {
     expect(screen.getByRole("img", { name: "Sentry" })).toHaveClass("dark:brightness-0", "dark:invert");
   });
 
-  it("names an automation source with its name and the SuperPlane mark", () => {
-    renderInFactory(AUTOMATION_SOURCE);
+  it.each([false, true])("preserves an automation's origin link with compact=%s", (compact) => {
+    renderInFactory(
+      {
+        ...AUTOMATION_SOURCE,
+        run: undefined,
+        ticket: { label: "SDK demo", href: "https://example.com/sdk-demo" },
+      },
+      compact,
+    );
 
     expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "SuperPlane" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Automation" })).toHaveClass("dark:invert");
+    expect(screen.getByRole("link", { name: "SDK demo" }).getAttribute("href")).toBe("https://example.com/sdk-demo");
   });
 
-  for (const compact of [false, true]) {
-    it(`links the task to the run that created it (compact: ${compact})`, () => {
-      renderInFactory(AUTOMATION_SOURCE, compact);
+  it("links the task to the run that created it", () => {
+    renderInFactory(AUTOMATION_SOURCE);
 
-      const link = screen.getByRole("link", { name: "View run" });
-      expect(link.getAttribute("href")).toBe(
+    const row = screen.getByTestId("split-run-source-run-row");
+    expect(row).toHaveTextContent("Source run");
+    const link = within(row).getByRole("link", { name: "View run" });
+    expect(link.getAttribute("href")).toBe("/org-1/workspaces/sp?stageRun=run-eslint-1&lineId=line-1");
+  });
+
+  it("leaves the run link out of the compact source header", () => {
+    renderInFactory(AUTOMATION_SOURCE, true);
+
+    expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+  });
+
+  it("shows no run link when the task has no source run", () => {
+    renderInFactory({ ...AUTOMATION_SOURCE, run: undefined });
+
+    expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the run history link on phones", () => {
+    const desktopWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    try {
+      renderInFactory(AUTOMATION_SOURCE);
+
+      expect(screen.getByRole("link", { name: "View run" }).getAttribute("href")).toBe(
         "/org-1/workspaces/sp?customAutomation=canvas-eslint&automationColumn=backlog&automationTab=runs&automationRun=run-eslint-1",
       );
-    });
-
-    it(`shows no run link when the task has no source run (compact: ${compact})`, () => {
-      renderInFactory({ ...AUTOMATION_SOURCE, run: undefined }, compact);
-
-      expect(screen.getByText("ESLint AutoFix")).toBeInTheDocument();
-      expect(screen.queryByRole("link", { name: "View run" })).not.toBeInTheDocument();
-    });
-  }
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: desktopWidth });
+    }
+  });
 });

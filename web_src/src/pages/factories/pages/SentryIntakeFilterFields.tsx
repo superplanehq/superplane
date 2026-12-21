@@ -15,12 +15,14 @@ const SENTRY_INTAKE_SETTINGS_COPY = {
 } as const;
 
 export function SentryIntakeFilterFields({
+  disabled = false,
   sourceId,
   settings,
   onSettingsChange,
   organizationId,
   integrationId,
 }: {
+  disabled?: boolean;
   sourceId: LineIntakeSourceId;
   settings: IntakeSourceSettings;
   onSettingsChange: Dispatch<SetStateAction<IntakeSourceSettings>>;
@@ -54,6 +56,7 @@ export function SentryIntakeFilterFields({
         <legend className="workspace-section-title">{SENTRY_INTAKE_SETUP_COPY.projectsLabel}</legend>
         <div className="mt-2">
           <SentryProjectPicker
+            disabled={disabled}
             projects={projectsQuery.data ?? []}
             selectedIds={settings.sentryProjectIds}
             loading={projectsQuery.isLoading}
@@ -63,7 +66,7 @@ export function SentryIntakeFilterFields({
           />
         </div>
       </fieldset>
-      <fieldset className="min-w-0">
+      <fieldset disabled={disabled} className="min-w-0">
         <legend className="workspace-section-title">{SENTRY_INTAKE_SETTINGS_COPY.intakeSection}</legend>
         <div className="mt-2 flex flex-col gap-2">
           <IntakeSettingsCheckbox

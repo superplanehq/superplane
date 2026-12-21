@@ -79,6 +79,10 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/app/build/superplane"]
           envFrom:
+            {{- if .Values.bitbucketApp.secretName }}
+            - secretRef:
+                name: {{ .Values.bitbucketApp.secretName }}
+            {{- end }}
             {{- if .Values.githubApp.secretName }}
             - secretRef:
                 name: {{ .Values.githubApp.secretName }}
@@ -178,6 +182,10 @@ spec:
             - name: REDIRECT_HTTP_REQUESTS
               value: "yes"
             {{- end }}
+            {{- if .Values.ingress.trustedProxies }}
+            - name: TRUSTED_PROXIES
+              value: {{ .Values.ingress.trustedProxies | quote }}
+            {{- end }}
             - name: OWNER_SETUP_ENABLED
 {{- if .Values.api.ownerSetupEnabled }}
               value: "yes"
@@ -190,6 +198,8 @@ spec:
               value: {{ ternary "yes" "no" .Values.installation.beaconEnabled | quote }}
             - name: SUPERPLANE_INSTALLATION_TYPE
               value: {{ .Values.installation.type | quote }}
+            - name: SUPERPLANE_SELF_HOSTED
+              value: "yes"
             - name: SUPERPLANE_VERSION
               value: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
             {{- include "superplane.billingEnabledEnv" . | nindent 12 }}

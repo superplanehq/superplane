@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useAccount } from "@/contexts/useAccount";
 import { getApiErrorMessage } from "@/lib/errors";
 import {
   activateOnboardingPlan,
@@ -7,11 +8,13 @@ import {
   type OnboardingCardSession,
 } from "./onboardingCardPlan";
 import type { OnboardingCardStep } from "./useOnboardingCardStep";
+import { setOnboardingCreditPurchase, type OnboardingCreditPurchase } from "./onboardingStepPath";
 
 export type CardStepFlow = {
   busy: boolean;
   cardStep: OnboardingCardStep;
   finishSetup: () => Promise<unknown>;
+  reviewedPurchase?: OnboardingCreditPurchase;
 };
 
 export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow) {
@@ -26,36 +29,32 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
   const checkoutReturn = useRef(returnParams.get("subscribed") === "1");
   const inFlight = useRef(false);
   const { cardStep } = flow;
-  const [chosenPlanKey, setSelectedPlanKey] = useState(() => returnParams.get("plan") ?? "pay_as_you_go");
-  const selectedPlanKey = cardStep.planActive ? (cardStep.activePlanKey ?? chosenPlanKey) : chosenPlanKey;
-  // An organization on a plan outside the starter list, for example Team, can
-  // still restore its card. The active plan key is enough to resume setup.
-  const plan = useMemo(
-    () =>
-      cardStep.plans.find((candidate) => candidate.key === selectedPlanKey) ??
-      (cardStep.planActive && selectedPlanKey ? { key: selectedPlanKey } : undefined),
-    [cardStep.plans, cardStep.planActive, selectedPlanKey],
-  );
+  const { refreshAccount } = useAccount();
+  const planKey = cardStep.planActive ? (cardStep.activePlanKey ?? "pay_as_you_go") : cardStep.payAsYouGo?.key;
+  const needsCard = Boolean(planKey && !cardStep.hasPaymentMethod);
 
   const continueSetup = useCallback(
     async (resume: boolean) => {
-      if (inFlight.current || !cardStep.ready || !cardStep.available) return;
+      if (inFlight.current || flow.busy || !cardStep.ready || !cardStep.available) return;
       inFlight.current = true;
       setWorking(true);
       setError("");
       try {
-        if (!plan?.key) throw new Error("The selected plan is unavailable. Choose another plan.");
-        const returnPath = onboardingCardReturnPath(plan.key);
+        // In-progress checkouts still return with the original subscription plan.
+        const key = resume && checkoutReturn.current ? returnParams.get("plan") : planKey;
+        if (!key) throw new Error("Pay-as-you-go is unavailable. Try again or contact your organization admin.");
+        const returnPath = onboardingCardReturnPath(key, flow.reviewedPurchase);
         if (resume) {
-          if (await resumeOnboardingPlan(organizationId, plan.key, returnPath, checkoutReturn.current)) return;
-        } else if (!cardStep.planActive || cardStep.required) {
-          if (!cardStep.hasPaymentMethod && (cardStep.planActive || !plan.subscriptionRequired)) {
-            setSession(await createOnboardingCardSession(organizationId));
-            return;
-          }
-          if (await activateOnboardingPlan(organizationId, plan.key, { returnPath })) return;
+          if (await resumeOnboardingPlan(organizationId, key, returnPath, checkoutReturn.current)) return;
+        } else if (needsCard) {
+          setSession(await createOnboardingCardSession(organizationId));
+          return;
+        } else if (!cardStep.planActive) {
+          if (await activateOnboardingPlan(organizationId, key, { returnPath })) return;
         }
         await cardStep.refetch();
+        // Activation can consume this account’s one-time signup credit.
+        void refreshAccount().catch(() => undefined);
         await flow.finishSetup();
       } catch (cause) {
         setError(getApiErrorMessage(cause, "SuperPlane could not finish setup. Try again."));
@@ -64,14 +63,14 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
         setWorking(false);
       }
     },
-    [plan, organizationId, cardStep, flow],
+    [planKey, needsCard, organizationId, cardStep, flow, returnParams, refreshAccount],
   );
 
   useEffect(() => {
-    if (!returned || !cardStep.ready || autoStarted.current) return;
+    if ((!returned && !needsCard) || flow.busy || !cardStep.ready || !cardStep.available || autoStarted.current) return;
     autoStarted.current = true;
-    void continueSetup(true);
-  }, [returned, cardStep.ready, continueSetup]);
+    void continueSetup(returned);
+  }, [returned, needsCard, flow.busy, cardStep.ready, cardStep.available, continueSetup]);
 
   const cardSaved = useCallback(() => {
     autoStarted.current = false;
@@ -86,14 +85,10 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
     returned,
     error,
     working,
-    plan,
+    planKey,
     continueSetup,
     cardSaved,
-    selectPlan: (key: string) => {
-      setSelectedPlanKey(key);
-      setError("");
-    },
-    backToPlans: () => {
+    backToCardSetup: () => {
       setSession(undefined);
       setReturned(false);
       setError("");
@@ -105,9 +100,14 @@ export function useOnboardingCardFlow(organizationId: string, flow: CardStepFlow
   };
 }
 
-function onboardingCardReturnPath(planKey: string): string {
+function onboardingCardReturnPath(planKey: string, purchase?: OnboardingCreditPurchase): string {
   const url = new URL(window.location.href);
-  url.searchParams.set("step", "card");
+  if (purchase) {
+    setOnboardingCreditPurchase(url.searchParams, purchase);
+    url.searchParams.set("step", "credit-card");
+  } else if (url.searchParams.get("step") !== "credit-card") {
+    url.searchParams.set("step", "card");
+  }
   url.searchParams.set("plan", planKey);
   url.searchParams.set("card_setup", "1");
   url.searchParams.delete("subscribed");

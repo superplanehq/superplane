@@ -7,6 +7,10 @@ import (
 )
 
 func Test__Get(t *testing.T) {
+	t.Run("stage runs are released under the existing ID", func(t *testing.T) {
+		assert.True(t, IsReleased("factory_stage_runs"))
+	})
+
 	t.Run("factory as code is released", func(t *testing.T) {
 		f, ok := Get("factory-as-code")
 		assert.True(t, ok)
@@ -100,7 +104,7 @@ func Test__Get(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, FeatureSuperPlaneMCPServer, f.ID)
 		assert.Equal(t, "MCP Server", f.Label)
-		assert.Equal(t, "Allow Cursor and other MCP clients to connect to workspaces in this organization", f.Description)
+		assert.Equal(t, "Allow Grok Build and other MCP clients to connect to workspaces in this organization", f.Description)
 		assert.True(t, IsReleased(FeatureSuperPlaneMCPServer))
 	})
 

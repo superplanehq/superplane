@@ -4,7 +4,13 @@ manager:
 superplane:
   url: https://superplane.example.com
 
+# Empty organization selects installation fleets.
+organization: ""
+apiToken: ""
+# Compatibility input for existing installation deployments.
 installationAdminToken: ""
+
+daytona: {}
 
 runner:
   releaseBaseUrl: https://github.com/superplanehq/superplane/releases/download/runner%2F{version}

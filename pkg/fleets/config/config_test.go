@@ -63,6 +63,38 @@ func TestLoadRejectsUnknownFields(t *testing.T) {
 	}
 }
 
+func TestLoadDaytonaFleetWithImageAndExplicitLifetime(t *testing.T) {
+	body := `{
+		"id": "manager",
+		"superplaneUrl": "https://superplane.example",
+		"installationAdminToken": "token",
+		"fleets": [{
+			"id": "sandbox",
+			"provider": "daytona",
+			"daytona": {
+				"imageId": "img_runner",
+				"architecture": "amd64",
+				"region": "us-east",
+				"lifetimeSeconds": 7200
+			}
+		}]
+	}`
+	config, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := config.Fleets[0].Daytona; got != (Daytona{
+		ImageID: "img_runner", Architecture: "amd64", Region: "us-east", LifetimeSeconds: 7200,
+	}) {
+		t.Fatalf("Daytona config = %+v", got)
+	}
+
+	noLifetime := strings.Replace(body, "7200", "0", 1)
+	if _, err := Load(writeConfig(t, noLifetime)); err == nil || !strings.Contains(err.Error(), "daytona.lifetimeSeconds") {
+		t.Fatalf("expected invalid Daytona lifetime, got %v", err)
+	}
+}
+
 func TestLoadRejectsSnakeCaseFields(t *testing.T) {
 	_, err := Load(writeConfig(t, `{"superplane_url":"https://superplane.example"}`))
 	if err == nil || !strings.Contains(err.Error(), `unknown field "superplane_url"`) {
@@ -465,6 +497,7 @@ func TestLoadAppliesAzureDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 				"subnetId":"/subnets/runners",
 				"networkSecurityGroupId":"/nsgs/runners",
 				"identityId":"/identities/runner",
+				"dataCollectionRuleId":"/subscriptions/sub/resourceGroups/logs/providers/Microsoft.Insights/dataCollectionRules/runners",
 				"zones":["1","2"]
 			}
 		}]
@@ -474,7 +507,7 @@ func TestLoadAppliesAzureDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	if config.Fleets[0].Azure.VMSize != defaultAzureVMSize ||
-		config.Fleets[0].Azure.DiskSizeGB != defaultVolumeSizeGB {
+		config.Fleets[0].Azure.DiskSizeGB != defaultVolumeSizeGB || config.Fleets[0].Azure.DataCollectionRuleID == "" {
 		t.Fatalf("defaults were not applied: %#v", config.Fleets[0].Azure)
 	}
 	if config.Fleets[0].Provider != ProviderAzure {
@@ -548,10 +581,12 @@ func TestLoadAcceptsAzureFleetWithoutZones(t *testing.T) {
 }
 
 func TestExampleConfigsLoad(t *testing.T) {
+	t.Setenv("FLEET_MANAGER_API_TOKEN", "example-token")
 	for _, name := range []string{
 		"config.example.json",
 		"config.azure.example.json",
 		"config.gcp.example.json",
+		"config.organization.example.yaml",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Load(filepath.Join("..", name)); err != nil {
@@ -573,6 +608,8 @@ func TestLoadAppliesGCPDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 				"provider":"gcp",
 				"gcp":{
 					"projectId":"my-project",
+					"cloudLogging":true,
+					"serviceAccountEmail":"runner@my-project.iam.gserviceaccount.com",
 					"zones":[" us-central1-a ",""],
 					"image":"projects/my-project/global/images/family/superplane-runner-amd64",
 					"architecture":"AMD64",
@@ -601,7 +638,7 @@ func TestLoadAppliesGCPDefaultsAndRejectsMutableReleaseURL(t *testing.T) {
 	if amd64.MachineType != "e2-standard-4" ||
 		amd64.DiskSizeGB != defaultVolumeSizeGB ||
 		amd64.DiskType != "pd-balanced" ||
-		amd64.Architecture != "amd64" {
+		amd64.Architecture != "amd64" || !amd64.CloudLogging {
 		t.Fatalf("amd64 defaults were not applied: %#v", amd64)
 	}
 	if len(amd64.Zones) != 1 || amd64.Zones[0] != "us-central1-a" {
@@ -629,6 +666,11 @@ func TestLoadRejectsInvalidGCPFleets(t *testing.T) {
 		gcp            string
 		expected       string
 	}{
+		"logging without identity": {
+			fleetManagerID: "gke", fleetID: "e1-large-amd64",
+			gcp:      `"projectId":"p","zones":["us-central1-a"],"image":"img","architecture":"amd64","subnetwork":"subnet","cloudLogging":true`,
+			expected: "gcp.serviceAccountEmail is required",
+		},
 		"missing project": {
 			fleetManagerID: "gke",
 			fleetID:        "e1-large-amd64",
@@ -722,4 +764,44 @@ func writeConfigWithExtension(t *testing.T, body, extension string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestLoadOrganizationScope(t *testing.T) {
+	for _, organization := range []string{"", "acme", "16cdb689-0b81-4b91-a417-cc0aa11eaa72"} {
+		t.Run(organization, func(t *testing.T) {
+			config, err := Load(writeConfig(t, validDockerConfig(`"organization":"  `+organization+`  ",`)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config.Organization != organization {
+				t.Fatalf("organization = %q", config.Organization)
+			}
+		})
+	}
+	if _, err := Load(writeConfig(t, validDockerConfig(`"organizationId":"16cdb689-0b81-4b91-a417-cc0aa11eaa72",`))); err == nil {
+		t.Fatal("old organizationId field must be rejected")
+	}
+}
+
+func TestResourceOwnershipUsesResolvedOrganization(t *testing.T) {
+	config := &Config{ID: "manager", Organization: "acme"}
+	const organizationID = "16cdb689-0b81-4b91-a417-cc0aa11eaa72"
+	owner := config.ResourceOwnerID(organizationID)
+	if owner == config.ID || len(owner) > 63 || !gcpLabelValuePattern.MatchString(owner) {
+		t.Fatalf("invalid owner %q", owner)
+	}
+	config.Organization = organizationID
+	if config.ResourceOwnerID(organizationID) != owner {
+		t.Fatal("slug and UUID must keep the same ownership")
+	}
+	if config.ResourceOwnerID("") != config.ID {
+		t.Fatal("installation ownership changed")
+	}
+	if config.ResourceOwnerID("26cdb689-0b81-4b91-a417-cc0aa11eaa72") == owner {
+		t.Fatal("organization ownership collided")
+	}
+	config.ID = "another-manager"
+	if config.ResourceOwnerID(organizationID) == owner {
+		t.Fatal("manager ownership collided")
+	}
 }

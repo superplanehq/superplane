@@ -1,7 +1,6 @@
 package deployments
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"net/url"
@@ -217,19 +216,27 @@ func normalizeGitHubDeploymentsAPIURL(raw string) (string, error) {
 }
 
 func (c *CreateDeploymentStatus) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.deploymentStatus", []any{result})
+}
+
+func (c *CreateDeploymentStatus) Call(ctx core.ActionCallContext) (any, error) {
 	var config CreateDeploymentStatusConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	deploymentID, err := parseDeploymentID(config.DeploymentID)
 	if err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	req := &github.DeploymentStatusRequest{
@@ -242,14 +249,14 @@ func (c *CreateDeploymentStatus) Execute(ctx core.ExecutionContext) error {
 	if strings.TrimSpace(config.EnvironmentURL) != "" {
 		envURL, err := normalizeGitHubDeploymentsAPIURL(config.EnvironmentURL)
 		if err != nil {
-			return fmt.Errorf("environment URL: %w", err)
+			return nil, &core.ActionInputError{Err: fmt.Errorf("environment URL: %w", err)}
 		}
 		req.EnvironmentURL = github.Ptr(envURL)
 	}
 	if strings.TrimSpace(config.LogURL) != "" {
 		logURL, err := normalizeGitHubDeploymentsAPIURL(config.LogURL)
 		if err != nil {
-			return fmt.Errorf("log URL: %w", err)
+			return nil, &core.ActionInputError{Err: fmt.Errorf("log URL: %w", err)}
 		}
 		req.LogURL = github.Ptr(logURL)
 	}
@@ -257,16 +264,12 @@ func (c *CreateDeploymentStatus) Execute(ctx core.ExecutionContext) error {
 		req.Environment = github.Ptr(strings.TrimSpace(config.Environment))
 	}
 
-	status, _, err := client.CreateDeploymentStatus(context.Background(), config.Repository, deploymentID, req)
+	status, _, err := client.CreateDeploymentStatus(ctx.Context, config.Repository, deploymentID, req)
 	if err != nil {
-		return fmt.Errorf("failed to create deployment status: %w", err)
+		return nil, fmt.Errorf("failed to create deployment status: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.deploymentStatus",
-		[]any{status},
-	)
+	return status, nil
 }
 
 func (c *CreateDeploymentStatus) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

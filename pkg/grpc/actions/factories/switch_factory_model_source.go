@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -12,7 +13,10 @@ import (
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
+	"github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -32,15 +36,19 @@ import (
 const planningAgentNodeID = "planner-agent-no-issue"
 
 const (
-	modelSourceHosted       = "hosted"
-	modelSourceSubscription = "subscription"
-	modelSourceAnthropic    = "anthropic"
-	modelSourceOpenAI       = "openai"
-	modelSourceOpenRouter   = "openrouter"
-	modelSourceCustom       = "custom"
+	modelSourceCursorSubscription = "cursor-subscription"
+	modelSourceHosted             = "hosted"
+	modelSourceSubscription       = "subscription"
+	// modelSourceClaudeSubscription runs Claude Code on Claude subscriptions.
+	modelSourceClaudeSubscription = "claude-subscription"
+	modelSourceAnthropic          = "anthropic"
+	modelSourceOpenAI             = "openai"
+	modelSourceOpenRouter         = "openrouter"
+	modelSourceCustom             = "custom"
 )
 
 type workspaceAgentRewrite struct {
+	ModelOwnerID      uuid.UUID
 	Component         string
 	Model             string
 	PlanningModel     string
@@ -52,8 +60,12 @@ type workspaceAgentRewrite struct {
 
 func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string) (workspaceAgentRewrite, error) {
 	switch strings.TrimSpace(source) {
+	case modelSourceCursorSubscription:
+		return workspaceAgentRewrite{Component: models.CursorRunnerComponent, CredentialsSource: runner.CredentialsSourceSubscription, Harness: models.FactoryOnboardingAgentHarnessCursor}, nil
 	case modelSourceSubscription:
 		return workspaceAgentRewrite{Component: "runnerCodex", CredentialsSource: "subscription", Harness: models.FactoryOnboardingAgentHarnessCodex}, nil
+	case modelSourceClaudeSubscription:
+		return claudeSubscriptionAgentRewrite(), nil
 	case modelSourceHosted:
 		return workspaceAgentRewrite{
 			Component: models.SuperPlaneRunnerComponent,
@@ -109,12 +121,56 @@ func workspaceAgentRewriteFor(source, integrationName string, modelIDs []string)
 	}
 }
 
-func isWorkspaceAgentComponent(name string) bool {
-	switch name {
-	case models.SuperPlaneRunnerComponent, "runnerClaudeCode", "runnerCodex", "runnerOpenRouter":
-		return true
+// claudeSubscriptionAgentRewrite runs workspace agents with Claude Code on
+// the task owner's Claude subscription.
+func claudeSubscriptionAgentRewrite() workspaceAgentRewrite {
+	return workspaceAgentRewrite{
+		Component:         "runnerClaudeCode",
+		CredentialsSource: "subscription",
+		Harness:           models.FactoryOnboardingAgentHarnessClaudeCode,
+	}
+}
+
+// modelSourceSubscriptionProvider names the member subscription of a model
+// source, or is empty for sources that use an API key or hosted models.
+func modelSourceSubscriptionProvider(source string) models.SubscriptionProvider {
+	switch strings.TrimSpace(source) {
+	case modelSourceCursorSubscription:
+		return models.SubscriptionProviderCursor
+	case modelSourceSubscription:
+		return models.SubscriptionProviderCodex
+	case modelSourceClaudeSubscription:
+		return models.SubscriptionProviderClaude
 	default:
+		return ""
+	}
+}
+
+func isWorkspaceAgentComponent(name string) bool {
+	return models.IsAgentRunnerComponent(name)
+}
+
+func keepWorkspaceThinkingLevel(previousComponent, previousSource string, rewrite workspaceAgentRewrite, level string) bool {
+	if rewrite.Component == models.CursorRunnerComponent {
 		return false
+	}
+	if previousComponent == "runnerClaudeCode" && previousSource == runner.CredentialsSourceSubscription {
+		switch strings.ToLower(strings.TrimSpace(level)) {
+		case runner.ThinkingLevelXHigh, runner.ThinkingLevelMax:
+			_, err := normalizeFactoryAgentThinking(rewrite.Component, rewrite.CredentialsSource, level)
+			return err == nil
+		}
+	}
+	switch rewrite.Component {
+	case "runnerClaudeCode":
+		// A Codex effort does not carry over to a Claude subscription model.
+		_, err := runner.NormalizeThinkingLevel(level)
+		return err == nil
+	case "runnerCodex":
+		_, err := runner.NormalizeCodexThinkingLevel(level)
+		return err == nil
+	default:
+		return true
 	}
 }
 
@@ -122,12 +178,19 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 	if node == nil || !isWorkspaceAgentComponent(node.ComponentName()) {
 		return false
 	}
+	credentials, _ := node.Configuration["credentials"].(map[string]any)
+	if !keepWorkspaceThinkingLevel(node.ComponentName(), configString(credentials, "source"), rewrite, configString(node.Configuration, runner.ThinkingLevelKey)) {
+		delete(node.Configuration, runner.ThinkingLevelKey)
+	}
 	if node.Ref.Component == nil {
 		node.Ref.Component = &models.ComponentRef{}
 	}
 	node.Ref.Component.Name = rewrite.Component
 	if node.Configuration == nil {
 		node.Configuration = map[string]any{}
+	}
+	if rewrite.Component != models.CursorRunnerComponent {
+		delete(node.Configuration, "cursorVariant")
 	}
 	if rewrite.Component == models.SuperPlaneRunnerComponent {
 		delete(node.Configuration, "credentials")
@@ -143,8 +206,15 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 		delete(node.Configuration, "llmProvider")
 	}
 	if rewrite.CredentialsSource == "subscription" {
+		if rewrite.Component == models.CursorRunnerComponent {
+			delete(node.Configuration, "hostedProvider")
+			delete(node.Configuration, "maxTurns")
+		}
 		node.Configuration["credentials"] = map[string]any{"source": "subscription"}
-		node.Configuration["model"] = ""
+		node.Configuration["model"] = rewrite.Model
+		if node.ID == planningAgentNodeID && rewrite.PlanningModel != "" {
+			node.Configuration["model"] = rewrite.PlanningModel
+		}
 		return true
 	}
 	node.Configuration["credentials"] = map[string]any{
@@ -158,6 +228,41 @@ func rewriteWorkspaceAgentNode(node *models.Node, rewrite workspaceAgentRewrite)
 		node.Configuration["model"] = rewrite.PlanningModel
 	}
 	return true
+}
+
+func cursorAffectedAutomations(tx *gorm.DB, factory *models.Factory) ([]string, error) {
+	canvases, err := factory.ListCanvases(tx)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := models.FindLiveCanvasVersions(tx, canvases)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := subscriptionIntakeSources(tx, factory)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, canvas := range canvases {
+		if canvas.LiveVersionID == nil {
+			continue
+		}
+		version := versions[canvas.ID]
+		if version == nil {
+			return nil, gorm.ErrRecordNotFound
+		}
+		// The switch also replaces intake owners on automations without an agent.
+		_, intake := sources[canvas.ID]
+		scheduled := models.FactoryAppTemplateID(version.Nodes) == scheduledIntakeTemplateID
+		if intake || scheduled || slices.ContainsFunc(version.Nodes, func(n models.Node) bool {
+			return isWorkspaceAgentComponent(n.ComponentName()) && !models.IsScriptOnlyRunner(n.ComponentName(), n.Configuration)
+		}) {
+			names = append(names, canvas.Name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 func rewriteFactoryCanvases(
@@ -201,9 +306,42 @@ func rewriteCanvasAgents(
 	nodes := slices.Clone(live.Nodes)
 	rewritten := make([]models.Node, 0)
 	for i := range nodes {
-		if rewriteWorkspaceAgentNode(&nodes[i], rewrite) {
-			rewritten = append(rewritten, nodes[i])
+		node := &nodes[i]
+		if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+			continue
 		}
+		if !preserveWorkspaceModel(*node, live.Nodes, rewrite) {
+			node.Configuration = maps.Clone(node.Configuration)
+			if node.Ref.Component != nil {
+				component := *node.Ref.Component
+				node.Ref.Component = &component
+			}
+			if rewriteWorkspaceAgentNode(node, rewrite) {
+				rewritten = append(rewritten, *node)
+			}
+			continue
+		}
+		requested, err := requestedWorkspaceAutomationModel(tx, canvas, live, *node)
+		if err != nil {
+			return false, err
+		}
+		node.Configuration = maps.Clone(node.Configuration)
+		if node.Ref.Component != nil {
+			component := *node.Ref.Component
+			node.Ref.Component = &component
+		}
+		if !rewriteWorkspaceAgentNode(node, rewrite) {
+			continue
+		}
+		node.Configuration[models.AutomationRequestedModelKey] = requested
+		if requested != "" {
+			route, err := models.ResolveAutomationModel(tx, canvas.OrganizationID, canvas.FactoryID, rewrite.ModelOwnerID, node.ComponentName(), node.Configuration, requested)
+			if err != nil {
+				return false, err
+			}
+			node.Configuration["model"] = automationRouteModel(route)
+		}
+		rewritten = append(rewritten, *node)
 	}
 	if len(rewritten) == 0 {
 		return false, nil
@@ -229,7 +367,7 @@ func rewriteCanvasAgents(
 	}
 
 	if models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID {
-		if err := refreshSwitchedAutomationSource(tx, canvas, live.ID, version); err != nil {
+		if err := refreshSwitchedAutomationSource(tx, canvas, live, version, rewrite); err != nil {
 			return false, err
 		}
 	}
@@ -255,12 +393,12 @@ func rewriteCanvasAgents(
 	return true, nil
 }
 
-func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previous uuid.UUID, version *models.CanvasVersion) error {
+func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previous, version *models.CanvasVersion, rewrite workspaceAgentRewrite) error {
 	source, err := findLegacyAutomationSource(tx, canvas)
 	if err != nil || source == nil {
 		return err
 	}
-	if source.ArtifactRevision != previous.String() {
+	if source.ArtifactRevision != previous.ID.String() {
 		// Preserve the revision check for edits made directly on the canvas.
 		return nil
 	}
@@ -268,7 +406,15 @@ func refreshSwitchedAutomationSource(tx *gorm.DB, canvas *models.Canvas, previou
 	if err != nil {
 		return err
 	}
-	updated, err := automationspec.ReplaceExplicitAgent(source.Source, agent)
+	var previousComponent, previousSource string
+	if previousAgent := selectCustomAutomationAgent(previous.Nodes); previousAgent != nil {
+		previousComponent = previousAgent.ComponentName()
+		credentials, _ := previousAgent.Configuration["credentials"].(map[string]any)
+		previousSource = configString(credentials, "source")
+	}
+	updated, err := automationspec.ReplaceExplicitAgent(source.Source, agent, func(level string) bool {
+		return keepWorkspaceThinkingLevel(previousComponent, previousSource, rewrite, level)
+	})
 	if err != nil {
 		return err
 	}
@@ -527,6 +673,14 @@ func nextInstallationName(tx *gorm.DB, orgID uuid.UUID, appName string) (string,
 	return "", fmt.Errorf("could not choose an installation name for %s", appName)
 }
 
+func requireModelSourceSwitchAccess(tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider) error {
+	// Cloud requires opt-in for a new switch even if the hosted default is missing.
+	if provider == models.SubscriptionProviderClaude && factory.SubscriptionProvider() != provider && !config.IsSelfHosted() {
+		return models.RequireClaudeCodeBYOS(tx, factory.OrganizationID)
+	}
+	return requireWorkspaceSubscriptionAccess(tx, factory.OrganizationID, provider)
+}
+
 func switchFactoryModelSource(
 	ctx context.Context,
 	tx *gorm.DB,
@@ -539,23 +693,30 @@ func switchFactoryModelSource(
 	defaultOwnerID string,
 ) ([]uuid.UUID, string, error) {
 	source = strings.TrimSpace(source)
-	subscription := source == modelSourceSubscription
+	provider := modelSourceSubscriptionProvider(source)
+	if err := requireModelSourceSwitchAccess(tx, factory, provider); err != nil {
+		return nil, "", err
+	}
+	subscription := provider != ""
 	if subscription {
 		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, versionOwnerID(ctx)); err != nil {
 			return nil, "", err
 		}
 		ownerID, err := uuid.Parse(strings.TrimSpace(defaultOwnerID))
 		if err != nil || ownerID == uuid.Nil {
-			return nil, "", factoryErrorToStatus(invalidArgument("Select a default task owner with Codex connected"), "failed to switch model source")
+			return nil, "", factoryErrorToStatus(invalidArgument(subscriptionDefaultOwnerRequired(provider)), "failed to switch model source")
 		}
 		defaultOwnerID = ownerID.String()
-		eligible, err := models.SubscriptionOwnerEligible(tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{}), factory.OrganizationID, factory.ID, ownerID)
+		eligible, err := models.SubscriptionOwnerEligibleFor(tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{}), provider, factory.OrganizationID, factory.ID, ownerID)
 		if err != nil {
 			return nil, "", err
 		}
 		if !eligible {
-			return nil, "", factoryErrorToStatus(invalidArgument("The default task owner is unavailable. Select an active member with Codex connected."), "failed to switch model source")
+			return nil, "", factoryErrorToStatus(invalidArgument("The default task owner is unavailable. "+subscriptionDefaultOwnerRequired(provider)+"."), "failed to switch model source")
 		}
+	}
+	if provider == models.SubscriptionProviderCursor && provider == factory.SubscriptionProvider() && factory.OnboardingConfigValue().CodexDefaultOwnerID == defaultOwnerID {
+		return nil, "", nil
 	}
 	var integration *models.Integration
 	if source != modelSourceHosted && !subscription {
@@ -575,7 +736,7 @@ func switchFactoryModelSource(
 	if integration != nil {
 		integrationName = integration.InstallationName
 		integrationID = integration.ID.String()
-		ids, err := organizations.ListConnectedBYOKModelIDs(tx, reg, integration)
+		ids, err := organizations.ListConnectedBYOKModelIDs(ctx, tx, reg, integration)
 		if err == nil {
 			if err := models.CreateOrganizationBYOKModelAllowlistIfAbsent(tx, factory.OrganizationID, source, datatypes.JSONSlice[string](ids)); err != nil {
 				return nil, "", err
@@ -605,7 +766,25 @@ func switchFactoryModelSource(
 		}
 	}
 
-	patch := models.FactoryOnboardingPatch{AgentHarness: &rewrite.Harness, CodexSubscription: &subscription}
+	modelOwnerID := versionOwnerID(ctx)
+	if subscription {
+		modelOwnerID = uuid.MustParse(defaultOwnerID)
+	}
+	rewrite.ModelOwnerID = modelOwnerID
+	if err := validateWorkspaceAutomationModels(tx, factory, modelOwnerID, rewrite); err != nil {
+		return nil, "", err
+	}
+
+	memberProvider := string(provider)
+	if provider == models.SubscriptionProviderCodex {
+		memberProvider = ""
+	}
+	patch := models.FactoryOnboardingPatch{AgentHarness: &rewrite.Harness, CodexSubscription: &subscription, MemberSubscriptionProvider: &memberProvider}
+	if current := factory.SubscriptionProvider(); current != "" && provider != current {
+		// The saved member pool was validated for the previous provider.
+		mode, members := "", []string{}
+		patch.CodexAssignmentMode, patch.CodexAssignmentMemberIDs = &mode, &members
+	}
 	if subscription {
 		patch.CodexDefaultOwnerID = &defaultOwnerID
 	}
@@ -638,6 +817,87 @@ func switchFactoryModelSource(
 		}
 	}
 	return changed, integrationID, nil
+}
+
+func preserveWorkspaceModel(node models.Node, nodes []models.Node, rewrite workspaceAgentRewrite) bool {
+	// A legacy Cursor canvas can store an explicit model without requestedModel.
+	// Changing the funding member must revalidate that choice on the new account.
+	if node.ComponentName() == models.CursorRunnerComponent && rewrite.Component == models.CursorRunnerComponent {
+		return true
+	}
+	_, marked := node.Configuration[models.AutomationRequestedModelKey]
+	return marked || models.FactoryAppTemplateID(nodes) != ""
+}
+
+func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, rewrite workspaceAgentRewrite) error {
+	canvases, err := factory.ListCanvases(tx)
+	if err != nil {
+		return err
+	}
+	var cursorModels models.CursorModelSelection
+	if rewrite.Component == models.CursorRunnerComponent {
+		cursorModels, err = models.SelectableCursorModels(tx, factory.OrganizationID, factory, ownerID, "")
+		if err != nil {
+			return err
+		}
+	}
+	var incompatible []string
+	for _, canvas := range canvases {
+		if canvas.LiveVersionID == nil {
+			continue
+		}
+		version, err := models.FindLiveCanvasVersionInTransaction(tx, canvas.ID)
+		if err != nil {
+			return err
+		}
+		seen := map[string]bool{}
+		for _, node := range version.Nodes {
+			if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
+				continue
+			}
+			if !preserveWorkspaceModel(node, version.Nodes, rewrite) {
+				continue
+			}
+			requested, err := requestedWorkspaceAutomationModel(tx, &canvas, version, node)
+			if err != nil {
+				return err
+			}
+			if rewrite.Component == models.CursorRunnerComponent {
+				variant := configString(node.Configuration, "cursorVariant")
+				if requested == "" && variant == "" {
+					continue
+				}
+				if _, err := cursorModels.Choice(requested, variant); err != nil {
+					incompatible = append(incompatible, fmt.Sprintf("%s (%s): %s", canvas.Name, requested, err))
+				}
+				continue
+			}
+			if requested == "" || seen[requested] {
+				continue
+			}
+			seen[requested] = true
+			node.Configuration = maps.Clone(node.Configuration)
+			if node.Ref.Component != nil {
+				component := *node.Ref.Component
+				node.Ref.Component = &component
+			}
+			rewriteWorkspaceAgentNode(&node, rewrite)
+			if _, err := models.ResolveAutomationModel(tx, factory.OrganizationID, &factory.ID, ownerID, node.ComponentName(), node.Configuration, requested); err != nil {
+				if !isAutomationModelValidationError(err) {
+					return err
+				}
+				incompatible = append(incompatible, fmt.Sprintf("%s (%s): %s", canvas.Name, requested, err))
+			}
+		}
+	}
+	if len(incompatible) > 0 {
+		return invalidArgument("The model source does not support these automation models: " + strings.Join(incompatible, "; "))
+	}
+	return nil
+}
+
+func requestedWorkspaceAutomationModel(tx *gorm.DB, canvas *models.Canvas, version *models.CanvasVersion, node models.Node) (string, error) {
+	return automations.RequestedWorkflowModel(tx, canvas, version.ID, node.ComponentName(), node.Configuration)
 }
 
 func applyWorkspaceModelPolicyToRewrite(tx *gorm.DB, factory *models.Factory, rewrite workspaceAgentRewrite, catalog []string) (workspaceAgentRewrite, error) {

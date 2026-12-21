@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -53,6 +54,9 @@ type handOffPullRequest struct {
 	State          string
 	HeadBranch     string
 	HeadRepository string
+
+	// Linked GitHub account IDs have no host namespace.
+	GitHubDotComParticipantIDs []string
 }
 
 type parsedHandOffPullRequestURL struct {
@@ -220,7 +224,7 @@ func HandOffWorkOrder(
 		if err := order.SetMCPClient(tx, req.MCPClientID, clientName); err != nil {
 			return err
 		}
-		if err := order.StorePlanningSpec(tx, plan); err != nil {
+		if err := order.StorePlanningSpec(tx, plan, actor); err != nil {
 			return err
 		}
 		result, bindErr := storedfiles.BindDescriptionFiles(
@@ -240,7 +244,7 @@ func HandOffWorkOrder(
 			return order.SetPendingHandOff(tx, models.NewPendingHandOff(line.ID, column, pullRequestURLs))
 		}
 		if column == HandOffColumnImplement {
-			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementStartIndex, false, "", "")
+			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementStartIndex, false, models.FactoryLineStartOptions{})
 			if err != nil {
 				return err
 			}
@@ -504,7 +508,7 @@ func loadGitHubHandOffPullRequest(
 	if repository == "" {
 		repository = parsed.Repository
 	}
-	return &handOffPullRequest{
+	pr := &handOffPullRequest{
 		Provider:       models.FactoryPullRequestProviderGitHub,
 		ExternalID:     strconv.FormatInt(githubPR.GetID(), 10),
 		Repository:     repository,
@@ -516,7 +520,26 @@ func loadGitHubHandOffPullRequest(
 		State:          githubPR.GetState(),
 		HeadBranch:     githubPR.GetHead().GetRef(),
 		HeadRepository: githubPR.GetHead().GetRepo().GetFullName(),
-	}, nil
+	}
+	if parsed.Host.IsDotCom() {
+		pr.GitHubDotComParticipantIDs = githubPullRequestParticipantIDs(githubPR)
+	}
+	return pr, nil
+}
+
+func githubPullRequestParticipantIDs(pr *github.PullRequest) []string {
+	var ids []string
+	seen := make(map[int64]bool)
+	for _, participant := range append([]*github.User{pr.GetUser()}, pr.Assignees...) {
+		id := participant.GetID()
+		if id <= 0 || seen[id] || strings.EqualFold(participant.GetType(), "Bot") ||
+			strings.HasSuffix(strings.ToLower(strings.TrimSpace(participant.GetLogin())), "[bot]") {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	return ids
 }
 
 func loadBitbucketHandOffPullRequest(

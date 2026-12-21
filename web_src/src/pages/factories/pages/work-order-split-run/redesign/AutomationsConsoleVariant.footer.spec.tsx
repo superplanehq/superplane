@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, spyOn, mock } from "bun:test";
 import * as toast from "@/lib/toast";
@@ -7,6 +7,7 @@ import { factoryQueryKeys } from "@/hooks/useFactoryData";
 import type { FactoriesFactoryPullRequestActivity } from "@/api-client";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { TooltipProvider } from "@/ui/tooltip";
+import { planLineDispatch, planLineExecution } from "../../../__fixtures__/factoryPagePlanLine";
 import { OPEN_WORK_ORDER } from "../../../__fixtures__/factoryPageResponses";
 import { formatWorkOrderDateTime } from "../../../lib/workOrderDateTime";
 import { prFeedbackLogRunsFromPullRequests } from "../../useWorkOrderPRFeedbackRunHref";
@@ -43,7 +44,38 @@ function feedbackActivity(
   };
 }
 
+function openChecksCard() {
+  const toggle = screen.getByRole("button", { name: "Toggle Fix pull request checks details" });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+}
+
+function showRunDetails() {
+  fireEvent.click(screen.getByRole("button", { name: "Show run details" }));
+}
+
 describe("AutomationsConsoleVariant run footer", () => {
+  it("shows Grok Build spend and tokens without a separate run history in the task summary", () => {
+    const execution = planLineExecution("implement", {
+      executedModels: ["composer"],
+      usageMeasured: true,
+      totalTokens: "1500000",
+      costCents: "3",
+    });
+    const dispatch = planLineDispatch([execution], {
+      steps: [{ name: "Implement", stepIndex: 0, provider: "cursor", requestedModels: ["default"] }],
+    });
+    renderConsole(
+      splitRunFixtureForWorkOrder(
+        { ...OPEN_WORK_ORDER, lineDispatches: [dispatch], totalTokens: execution.totalTokens, totalCostCents: "3" },
+        { demoArtifacts: false },
+      ),
+    );
+
+    const summary = screen.getByTestId("redesign-console-context");
+    expect(summary).toHaveTextContent("$0.03 · 1.5M tokens");
+    expect(within(summary).queryByRole("region", { name: "Grok Build subscription" })).not.toBeInTheDocument();
+  });
+
   it("restarts a failed pull request run without agent steps and recovers from a request error", async () => {
     const now = Date.now();
     const failed = feedbackActivity("failed", 1, {
@@ -100,7 +132,7 @@ describe("AutomationsConsoleVariant run footer", () => {
         onRerunStep,
       });
       const invalidate = spyOn(view.client, "invalidateQueries");
-      fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+      openChecksCard();
       const retry = () => screen.getByRole("button", { name: "Retry" });
       await screen.findByRole("button", { name: "Retry" });
       fireEvent.click(retry());
@@ -155,6 +187,7 @@ describe("AutomationsConsoleVariant run footer", () => {
         ]),
       );
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      showRunDetails();
       expect(
         screen.getAllByRole("button", { name: "Toggle Fix failing checks", expanded: false }).length,
       ).toBeGreaterThan(0);
@@ -210,8 +243,7 @@ describe("AutomationsConsoleVariant run footer", () => {
           organizationId: "org-1",
           canStopRun: guard !== "read-only",
         });
-        const toggle = screen.getByRole("button", { name: "Toggle Fix pull request checks details" });
-        if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+        openChecksCard();
         if (guard.startsWith("missing") || guard === "described-active") {
           await waitFor(() => expect(describedRequests).toHaveLength(1));
           await waitFor(() => expect(view.client.isFetching({ queryKey: ["canvases", "runs"] })).toBe(0));
@@ -242,7 +274,8 @@ describe("AutomationsConsoleVariant run footer", () => {
         }),
       ]),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-passed");
     expect(footer).toHaveTextContent("$0.36");
     expect(footer).toHaveTextContent("3.5k");
@@ -264,7 +297,8 @@ describe("AutomationsConsoleVariant run footer", () => {
       {},
       ["pr-feedback-latest:agent", 4000, 45],
     );
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-latest");
     expect(footer).toHaveTextContent(usage.expectedCost);
     expect(footer).toHaveTextContent(usage.expectedTokens);
@@ -272,7 +306,8 @@ describe("AutomationsConsoleVariant run footer", () => {
 
   it("omits empty usage for a single run", () => {
     renderConsole(feedbackFooterFixture([feedbackActivity("empty", 1)]));
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Fix pull request checks details" }));
+    openChecksCard();
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-pr-feedback-empty");
     expect(footer).not.toHaveTextContent("$");
   });
@@ -287,6 +322,7 @@ describe("AutomationsConsoleVariant run footer", () => {
       ),
     });
 
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-implement");
     expect(footer).toHaveTextContent(formatWorkOrderDateTime(new Date("2026-09-30T00:59:00.000Z")));
     expect(footer).not.toHaveTextContent("Started");
@@ -322,6 +358,7 @@ describe("AutomationsConsoleVariant run footer", () => {
       </QueryClientProvider>,
     );
 
+    showRunDetails();
     const footer = screen.getByTestId("redesign-console-run-footer-implement");
     expect(footer).toHaveTextContent("$0.45");
     expect(footer).toHaveTextContent("2.1k");

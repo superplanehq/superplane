@@ -12,6 +12,7 @@ const (
 	ThinkingLevelMedium  = "medium"
 	ThinkingLevelHigh    = "high"
 	ThinkingLevelXHigh   = "xhigh"
+	ThinkingLevelMax     = "max"
 	// DispatchThinkingDefault is the Start override that uses runner Default
 	// instead of the saved agent thinking level. Empty dispatch thinking means Auto.
 	DispatchThinkingDefault = "default"
@@ -37,13 +38,23 @@ func NormalizeCodexThinkingLevel(value string) (string, error) {
 	}
 }
 
+func NormalizeClaudeThinkingLevel(value string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	switch trimmed {
+	case "", ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXHigh, ThinkingLevelMax:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("thinkingLevel must be empty, low, medium, high, xhigh, or max")
+	}
+}
+
 func NormalizeDispatchThinkingLevel(value string) (string, error) {
 	trimmed := strings.ToLower(strings.TrimSpace(value))
 	switch trimmed {
-	case "", DispatchThinkingDefault, ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXHigh:
+	case "", DispatchThinkingDefault, ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXHigh, ThinkingLevelMax:
 		return trimmed, nil
 	default:
-		return "", fmt.Errorf("thinking_level must be empty, default, minimal, low, medium, high, or xhigh")
+		return "", fmt.Errorf("thinking_level must be empty, default, minimal, low, medium, high, xhigh, or max")
 	}
 }
 

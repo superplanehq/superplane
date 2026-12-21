@@ -138,7 +138,7 @@
           "stage": { "type": "string", "pattern": "^(backlog|implement|verify|done|custom-.+)$", "description": "A built-in board stage or the key of a custom stage in this factory." },
           "yaml": {
             "type": "string",
-            "example": "apiVersion: v2\nkind: Automation\nname: Inspect task\ntriggers: [{use: manual}]\nsteps: [{name: Inspect, bash: pwd}]\n"
+            "example": "apiVersion: v2\nkind: Automation\nname: Inspect task\ntriggers: [{uses: manual}]\nsteps: [{name: Inspect, bash: pwd}]\n"
           }
         }
       }
@@ -161,51 +161,56 @@
       ]
     },
     "AutomationV2Definition": {
-      "type": "object", "required": ["apiVersion", "kind", "name", "icon", "timeout_seconds", "triggers", "steps"],
+      "type": "object", "required": ["apiVersion", "kind", "name", "icon", "triggers", "steps"],
       "properties": {
         "apiVersion": { "type": "string", "enum": ["v2"] },
         "kind": { "type": "string", "enum": ["Automation"] },
         "name": { "type": "string" },
         "icon": { "type": "string", "default": "sparkles" },
-        "timeout_seconds": { "type": "integer", "default": 3600 },
-        "runs_on_task": { "type": "boolean" },
-        "skip_repository_checkout": { "type": "boolean" },
-        "skip_setup_commands": { "type": "boolean" },
+        "timeout": { "type": "string" },
+        "fleet": { "type": "string" },
+        "max_simultaneous_runs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
         "agent": {
           "type": "object",
           "description": "Choose a model from the configured source. New automations use the workspace source. Existing automations use their current source.",
           "properties": {
             "harness": { "type": "string", "enum": ["superplane", "claude-code", "codex", "openrouter"], "description": "If specified, the harness must match the configured agent." },
-            "model": { "type": "string", "description": "Use the model ID, for example anthropic/claude-sonnet-4-6. If multiple hosted providers offer the same ID, use provider::model to select one. Omit this field to use the default." },
+            "model": { "type": "string", "description": "Use a portable model ID, for example gpt-6.2-sol. The workspace supplies the model source and credentials. Legacy provider-qualified IDs are accepted. Omit this field to use the workspace default." },
+            "additional_instructions": { "type": "string" },
+            "thinking_level": { "type": "string" },
+            "timeout": { "type": "string" },
+            "skip_repository_checkout": { "type": "boolean" },
+            "skip_setup_commands": { "type": "boolean" },
             "credentials": {
               "type": "object", "required": ["source"],
-              "description": "If specified, the credentials must match the configured source and connection.",
+              "description": "If specified, the credentials must match the configured source. Open Models in workspace settings to change the model source.",
+              "additionalProperties": false,
               "properties": {
-                "source": { "type": "string", "enum": ["integration", "subscription", "hosted"] },
-                "name": { "type": "string" }
+                "source": { "type": "string", "enum": ["subscription", "hosted"] }
               }
             }
           }
         },
         "triggers": {
           "type": "array", "items": {
-            "type": "object", "required": ["use"],
+            "type": "object", "required": ["uses"],
             "properties": {
-              "use": { "type": "string", "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "schedule", "webhook"] },
+              "uses": { "type": "string", "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "pull_request_opened", "schedule", "webhook"] },
               "id": { "type": "string" },
+              "run_context": { "type": "array", "items": { "type": "string", "enum": ["task", "workspace"] } },
               "config": {
                 "type": "object",
-                "description": "A schedule uses cron and utc_offset. A webhook uses webhook_id.",
-                "properties": { "cron": { "type": "string" }, "utc_offset": { "type": "number" }, "webhook_id": { "type": "string" } }
+                "description": "A schedule uses cron and timezone. A webhook uses webhook_id. A pull_request_opened trigger can include drafts.",
+                "properties": { "cron": { "type": "string" }, "timezone": { "type": "string" }, "webhook_id": { "type": "string" }, "include_drafts": { "type": "boolean", "default": false }, "only_org_members": { "type": "boolean", "default": false } }
               }
             }
           }
         },
         "steps": {
           "type": "array", "items": {
-            "type": "object", "required": ["name"],
+            "type": "object", "additionalProperties": false, "required": ["name"],
             "properties": {
-              "name": { "type": "string" }, "working_directory": { "type": "string" },
+              "name": { "type": "string" },
               "bash": { "type": "string" }, "prompt": { "type": "string" },
               "secrets": { "type": "array", "items": { "type": "string" } }
             }

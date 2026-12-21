@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -188,44 +187,35 @@ func (c *AddReaction) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddReaction) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.addReaction", c.perform)
+}
+
+func (c *AddReaction) perform(ctx core.ActionCallContext) (any, error) {
 	var config AddReactionConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	if config.Target != ReactionTargetMergeRequest && config.Target != ReactionTargetNote {
-		return fmt.Errorf("invalid target: %s", config.Target)
+		return nil, invalidGitLabInput("invalid target: select a merge request or comment")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitLab client: %w", err)
+		return nil, err
 	}
 
 	req := &CreateAwardEmojiRequest{Name: config.Content}
 
-	var awardEmoji *AwardEmoji
-	switch config.Target {
-	case ReactionTargetMergeRequest:
-		awardEmoji, err = client.CreateMergeRequestAwardEmoji(context.Background(), config.Project, config.MergeRequestIID, req)
-		if err != nil {
-			return fmt.Errorf("failed to create merge request reaction: %w", err)
-		}
-	case ReactionTargetNote:
-		if strings.TrimSpace(config.NoteID) == "" {
-			return errors.New("note ID is required when target is a comment")
-		}
-		awardEmoji, err = client.CreateMergeRequestNoteAwardEmoji(context.Background(), config.Project, config.MergeRequestIID, config.NoteID, req)
-		if err != nil {
-			return fmt.Errorf("failed to create comment reaction: %w", err)
-		}
+	if config.Target == ReactionTargetMergeRequest {
+		award, err := client.CreateMergeRequestAwardEmoji(ctx.Context, config.Project, config.MergeRequestIID, req)
+		return describeGitLabResult(award, err, "create merge request reaction")
 	}
-
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"gitlab.addReaction",
-		[]any{awardEmoji},
-	)
+	if strings.TrimSpace(config.NoteID) == "" {
+		return nil, invalidGitLabInput("note ID is required when target is a comment")
+	}
+	award, err := client.CreateMergeRequestNoteAwardEmoji(ctx.Context, config.Project, config.MergeRequestIID, config.NoteID, req)
+	return describeGitLabResult(award, err, "create comment reaction")
 }
 
 func (c *AddReaction) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
