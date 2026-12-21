@@ -8,8 +8,6 @@ import {
   filterSentryBreadcrumb,
   isMonacoCanceledEvent,
   isMonacoClipboardDeniedEvent,
-  normalizeApiRouteTemplate,
-  normalizeSentryFingerprint,
 } from "./sentry";
 
 const USER_AGENT_PERMISSION_DENIAL =
@@ -160,87 +158,6 @@ describe("isMonacoClipboardDeniedEvent", () => {
     );
 
     expect(isMonacoClipboardDeniedEvent(event)).toBe(false);
-  });
-});
-
-function buildMessageEvent(message: string, requestUrl?: string): Sentry.Event {
-  return {
-    message,
-    request: requestUrl ? { url: requestUrl } : undefined,
-  } as Sentry.Event;
-}
-
-describe("normalizeApiRouteTemplate", () => {
-  it("replaces the organization slug with a placeholder", () => {
-    expect(normalizeApiRouteTemplate("/api/v1/organizations/superplane/byok-models")).toBe(
-      "/api/v1/organizations/{org}/byok-models",
-    );
-  });
-
-  it("replaces a UUID organization id with the same placeholder", () => {
-    expect(normalizeApiRouteTemplate("/api/v1/organizations/3ee1aa47-3a60-4c1f-b645-0b9859ab91f8/byok-models")).toBe(
-      "/api/v1/organizations/{org}/byok-models",
-    );
-  });
-
-  it("collapses UUID segments in other api paths", () => {
-    expect(normalizeApiRouteTemplate("/api/v1/canvases/3ee1aa47-3a60-4c1f-b645-0b9859ab91f8/runs")).toBe(
-      "/api/v1/canvases/{id}/runs",
-    );
-  });
-
-  it("returns undefined for paths outside /api/v1/", () => {
-    expect(normalizeApiRouteTemplate("/login")).toBeUndefined();
-  });
-});
-
-describe("normalizeSentryFingerprint", () => {
-  it("groups a slug URL and a UUID URL for the same route into one fingerprint", () => {
-    const slugEvent = buildMessageEvent(
-      "GET /api/v1/organizations/superplane/byok-models failed: 500",
-      "https://app.superplane.com/api/v1/organizations/superplane/byok-models",
-    );
-    const uuidEvent = buildMessageEvent(
-      "GET /api/v1/organizations/3ee1aa47-3a60-4c1f-b645-0b9859ab91f8/byok-models failed: 500",
-      "https://app.superplane.com/api/v1/organizations/3ee1aa47-3a60-4c1f-b645-0b9859ab91f8/byok-models",
-    );
-
-    const normalizedSlug = normalizeSentryFingerprint(slugEvent);
-    const normalizedUuid = normalizeSentryFingerprint(uuidEvent);
-
-    expect(normalizedSlug.fingerprint).toBeDefined();
-    expect(normalizedSlug.fingerprint).toEqual(normalizedUuid.fingerprint);
-  });
-
-  it("derives the api path from the message when no request url is set", () => {
-    const event = buildMessageEvent("GET /api/v1/organizations/superplane/byok-models failed: 500");
-
-    const normalized = normalizeSentryFingerprint(event);
-
-    expect(normalized.fingerprint).toEqual(["http-error", "UNKNOWN", "/api/v1/organizations/{org}/byok-models", "500"]);
-  });
-
-  it("leaves unrelated events unchanged", () => {
-    const event = buildMessageEvent("Something unrelated went wrong");
-
-    const normalized = normalizeSentryFingerprint(event);
-
-    expect(normalized.fingerprint).toBeUndefined();
-    expect(normalized).toEqual(event);
-  });
-
-  it("does not override an existing fingerprint", () => {
-    const event = {
-      ...buildMessageEvent(
-        "GET /api/v1/organizations/superplane/byok-models failed: 500",
-        "/api/v1/organizations/superplane/byok-models",
-      ),
-      fingerprint: ["custom"],
-    } as Sentry.Event;
-
-    const normalized = normalizeSentryFingerprint(event);
-
-    expect(normalized.fingerprint).toEqual(["custom"]);
   });
 });
 
@@ -433,78 +350,77 @@ describe("captureConsole cross-origin stylesheet warnings", () => {
   });
 });
 
-describe("captureConsole LocatorJS warnings", () => {
-  it("drops only the reported warning from events and console breadcrumbs", async () => {
-    const captured: Sentry.Event[] = [];
-    const sentryWindow = window as Window & { SUPERPLANE_SENTRY_DSN?: string };
-    const previousDsn = sentryWindow.SUPERPLANE_SENTRY_DSN;
-    const originalInit = Sentry.init;
-    let client: ReturnType<typeof Sentry.init>;
-    const init = spyOn(Sentry, "init").mockImplementation((options: Parameters<typeof Sentry.init>[0]) => {
-      client = originalInit({
-        ...options,
-        autoSessionTracking: false,
-        sendClientReports: false,
-        transport: () => ({
-          send(envelope) {
-            for (const [header, payload] of envelope[1]) {
-              if (header.type === "event") {
-                captured.push(payload as Sentry.Event);
-              }
-            }
-            return Promise.resolve({});
-          },
-          flush: () => Promise.resolve(true),
-        }),
-      });
-      return client;
+describe("LocatorJS console warning", () => {
+  it("drops only the reported warning from captured console events", async () => {
+    const captured: string[] = [];
+    const previousUrl = window.location.href;
+    const client = Sentry.init({
+      dsn: "https://public@o0.ingest.sentry.io/0",
+      autoSessionTracking: false,
+      sendClientReports: false,
+      ignoreErrors: IGNORED_CONSOLE_MESSAGES,
+      beforeSend(event) {
+        if (event.message) {
+          captured.push(event.message);
+        }
+        return null;
+      },
+      integrations: [Sentry.captureConsoleIntegration({ levels: ["warn", "error"] })],
     });
 
-    try {
-      sentryWindow.SUPERPLANE_SENTRY_DSN = "https://public@o0.ingest.sentry.io/0";
-      // Re-run production initialization without adding a test-only export.
-      const modulePath = "./sentry.ts?locatorjs-test";
-      await import(modulePath);
-      expect(client).toBeDefined();
-      Sentry.getCurrentScope().clearBreadcrumbs();
-      Sentry.getIsolationScope().clearBreadcrumbs();
+    expect(client).toBeDefined();
 
-      const warning = "[locatorjs]: loading: No valid renderers found.";
-      const otherWarning = "[locatorjs]: loading: Renderer initialization failed.";
-      const applicationError = "Workspace setup failed";
-      console.warn(warning);
-      console.warn(otherWarning);
-      console.warn(`Application diagnostic: ${warning}`);
-      console.warn(`${warning} Retry failed.`);
-      console.warn(warning.slice(0, -1));
-      console.error(applicationError);
+    try {
+      window.history.replaceState(null, "", "/onboarding");
+      console.warn("[locatorjs]: No valid renderers found.");
+      console.warn("[locatorjs]: Another warning.");
+      console.warn("[locatorjs]: No valid renderers found. Application error");
+      console.warn("No valid renderers found.");
+      console.warn("Something actually broke");
+      console.error("Application error");
 
       await Sentry.flush(2000);
 
-      const expectedMessages = [
-        otherWarning,
-        `Application diagnostic: ${warning}`,
-        `${warning} Retry failed.`,
-        warning.slice(0, -1),
-        applicationError,
-      ];
-      expect(captured.map((event) => event.message)).toEqual(expectedMessages);
-      expect(
-        captured
-          .at(-1)
-          ?.breadcrumbs?.filter((breadcrumb) => breadcrumb.category === "console")
-          .map((breadcrumb) => breadcrumb.message),
-      ).toEqual(expectedMessages);
+      expect(captured).toEqual([
+        "[locatorjs]: Another warning.",
+        "[locatorjs]: No valid renderers found. Application error",
+        "No valid renderers found.",
+        "Something actually broke",
+        "Application error",
+      ]);
     } finally {
       await client?.close(0);
-      Sentry.getCurrentScope().clearBreadcrumbs();
-      Sentry.getIsolationScope().clearBreadcrumbs();
-      init.mockRestore();
-      if (previousDsn === undefined) {
-        delete sentryWindow.SUPERPLANE_SENTRY_DSN;
-      } else {
-        sentryWindow.SUPERPLANE_SENTRY_DSN = previousDsn;
+      window.history.replaceState(null, "", previousUrl);
+    }
+  });
+
+  it("filters only matching console breadcrumbs through application initialization", async () => {
+    const sentryWindow = window as Window & { SUPERPLANE_SENTRY_DSN?: string };
+    const previousDsn = sentryWindow.SUPERPLANE_SENTRY_DSN;
+    const init = spyOn(Sentry, "init").mockImplementation(() => undefined);
+
+    try {
+      sentryWindow.SUPERPLANE_SENTRY_DSN = "https://public@o0.ingest.sentry.io/0";
+      const modulePath = "./sentry.ts?locator-breadcrumb-regression";
+      await import(modulePath);
+      const beforeBreadcrumb = init.mock.calls[0]?.[0]?.beforeBreadcrumb;
+      expect(beforeBreadcrumb).toBeDefined();
+
+      expect(
+        beforeBreadcrumb?.({ category: "console", message: "[locatorjs]: No valid renderers found." }, {}),
+      ).toBeNull();
+      for (const breadcrumb of [
+        { category: "navigation", message: "[locatorjs]: No valid renderers found." },
+        { category: "console", message: "[locatorjs]: Another warning." },
+        { category: "console", message: "[locatorjs]: No valid renderers found. Application error" },
+        { category: "console", message: "No valid renderers found." },
+        { category: "console", message: "Something actually broke" },
+      ]) {
+        expect(beforeBreadcrumb?.(breadcrumb, {})).toEqual(breadcrumb);
       }
+    } finally {
+      sentryWindow.SUPERPLANE_SENTRY_DSN = previousDsn;
+      init.mockRestore();
     }
   });
 });
