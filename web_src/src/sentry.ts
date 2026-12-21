@@ -17,6 +17,7 @@ export const IGNORED_CONSOLE_MESSAGES = [
   /^@polkadot\/util-crypto has multiple versions, ensure that there is only one installed\./,
   /^@polkadot\/util requires direct dependencies exactly matching version \d+\.\d+\.\d+\./,
   // LocatorJS renderer discovery can log third-party browser-tool noise.
+  /^\[locatorjs\]: loading: No valid renderers found\.$/,
   /^\[locatorjs\]: No valid renderers found\.$/,
   // Monaco's gesture tracker logs these when a touch id was not seen at
   // touchstart, then skips that touch. Sentry appends " [object Touch]".
