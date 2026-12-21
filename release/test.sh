@@ -31,6 +31,7 @@ bash release/superplane-single-host-tarball/test.sh
 bash release/generate_sbom_test.sh
 bash release/superplane/verify_prepared_archive_test.sh
 bash release/superplane/verify_image_test.sh
+bash release/prepare_cache_test.sh
 
 bash -n \
   release/generate-sbom.sh \
