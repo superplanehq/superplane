@@ -15,15 +15,12 @@ import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryAgentPath, factoryRouteSegment } from "../../lib/factoryPagePaths";
 import type { AgentResourceConnectionDraft } from "./AgentResourceConnectionDialog";
 import { AGENT_RESOURCES_COPY } from "./agentResourceCopy";
-import { catalogEntryForResource, type MCPCatalogEntry } from "./mcpCatalog";
 import { mcpConnectionDisplayName } from "./mcpConnectionDisplay";
 import {
   confirmMCPDelete,
   disconnectMCPResource,
-  saveCatalogToken,
   saveMCPConnection,
   startMCPOAuthRedirect,
-  startCatalogOAuth,
   toggleMCPEnabled,
   toggleMCPTools,
 } from "./useMCPPage";
@@ -50,7 +47,6 @@ export function useMCPConnectionPage() {
   const resource = connections.data?.find((entry) => entry.id === resourceId);
   const mutations = useMCPMutations(organizationId, factoryId);
   const [connectionOpen, setConnectionOpen] = useState(false);
-  const [catalogEntry, setCatalogEntry] = useState<MCPCatalogEntry | undefined>();
   const [pendingDelete, setPendingDelete] = useState(false);
 
   const listPath = factoryAgentPath(organizationId, factoryKey);
@@ -59,19 +55,11 @@ export function useMCPConnectionPage() {
     if (!resource) {
       return;
     }
-    const catalog = catalogEntryForResource(resource);
-    if (catalog?.auth === "AUTH_OAUTH") {
-      setConnectionOpen(false);
-      setCatalogEntry(catalog);
-      return;
-    }
-    setCatalogEntry(undefined);
     setConnectionOpen(true);
   };
 
   const closeEdit = () => {
     setConnectionOpen(false);
-    setCatalogEntry(undefined);
   };
 
   return {
@@ -84,24 +72,14 @@ export function useMCPConnectionPage() {
     displayName: resource ? mcpConnectionDisplayName(resource) : AGENT_RESOURCES_COPY.unnamedResource,
     isLoading: connections.isLoading,
     connectionOpen,
-    catalogSetupOpen: Boolean(catalogEntry),
-    catalogEntry,
     pendingDelete,
     isSaving: mutations.updateResource.isPending || mutations.createSecret.isPending,
     isDeleting: mutations.deleteResource.isPending,
     navigateToList: () => navigate(listPath),
     openEdit,
     closeEdit,
-    closeCatalogSetup: () => setCatalogEntry(undefined),
     saveConnection: (draft: AgentResourceConnectionDraft) =>
       resource ? saveMCPConnection(mutations, connections.data ?? [], resource, draft, closeEdit) : Promise.resolve(),
-    startCatalogOAuth: (entry: MCPCatalogEntry) =>
-      startCatalogOAuth(mutations, entry, resource, {
-        rememberResource: () => undefined,
-        onRedirecting: () => setCatalogEntry(undefined),
-      }),
-    saveCatalogToken: (entry: MCPCatalogEntry, token: string) =>
-      saveCatalogToken(mutations, connections.data ?? [], entry, token, () => setCatalogEntry(undefined)),
     startOAuthRedirect: () => {
       if (resource) {
         void startMCPOAuthRedirect(mutations, resource);

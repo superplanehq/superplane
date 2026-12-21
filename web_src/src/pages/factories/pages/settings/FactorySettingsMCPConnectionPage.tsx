@@ -15,7 +15,6 @@ import {
   connectionStatusLabel,
 } from "./agentResourceDisplay";
 import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettingsCard";
-import { MCPCatalogSetupDialog } from "./MCPCatalogSetupDialog";
 import { MCPToolsList } from "./MCPToolsList";
 import { useMCPConnectionPage } from "./useMCPConnectionPage";
 import { useMCPDisabledTools } from "./useMCPDisabledTools";
@@ -145,15 +144,6 @@ function MCPConnectionContent({
         isSaving={page.isSaving}
         onClose={page.closeEdit}
         onSave={page.saveConnection}
-      />
-      <MCPCatalogSetupDialog
-        open={page.catalogSetupOpen}
-        entry={page.catalogEntry}
-        resource={resource}
-        isSaving={page.isSaving}
-        onClose={page.closeCatalogSetup}
-        onSignIn={page.startCatalogOAuth}
-        onSaveToken={page.saveCatalogToken}
       />
       <FactoryDeleteDialog
         open={page.pendingDelete}
