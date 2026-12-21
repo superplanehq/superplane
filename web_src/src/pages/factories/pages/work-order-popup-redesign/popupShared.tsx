@@ -15,7 +15,7 @@ import {
   type WorkOrderUsageByMachineType,
   type WorkOrderUsageByModel,
 } from "../../lib/workOrderUsage";
-import { OrgUserReference, EmptyOwnerMark } from "../../OrgUserReference";
+import { EmptyOwnerMark, OrgUserReference } from "../../OrgUserReference";
 import { WorkOrderArtifactInline } from "../../WorkOrderArtifactInline";
 import { OwnerAssignTrigger } from "../../WorkOrderAssigneesPopover";
 import { WorkOrderStatusNote } from "../../WorkOrderStatusNote";
@@ -120,8 +120,8 @@ export function PopupHeader({
         busy={titleBusy}
         testId={titleTestId}
         ariaLabel={titleAriaLabel}
-        className="max-w-full text-[16px] font-semibold tracking-[-0.02em]"
-        inputClassName="text-[16px] font-semibold tracking-[-0.02em]"
+        className="max-w-full text-[18px] font-semibold tracking-[-0.02em]"
+        inputClassName="text-[18px] font-semibold tracking-[-0.02em]"
       />
     ) : (
       title
@@ -133,23 +133,9 @@ export function PopupHeader({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-3">
             {leading}
-            <h2
-              className={cn(
-                "min-w-0 flex-1 text-[16px] font-semibold tracking-[-0.02em] text-foreground",
-                prefix ? "flex items-center gap-2" : "truncate",
-              )}
-              aria-label={prefix ? `${prefix} ${title}` : undefined}
-            >
-              {prefix ? (
-                <span
-                  className="shrink-0 font-mono text-[13px] font-normal text-muted-foreground"
-                  data-testid="popup-work-order-key"
-                >
-                  {prefix}
-                </span>
-              ) : null}
-              {prefix ? <span className="min-w-0 truncate">{titleControl}</span> : titleControl}
-            </h2>
+            <PopupHeaderTitle title={title} prefix={prefix}>
+              {titleControl}
+            </PopupHeaderTitle>
           </div>
           {children}
         </div>
@@ -165,6 +151,27 @@ export function PopupHeader({
         </div>
       </div>
     </header>
+  );
+}
+
+function PopupHeaderTitle({ title, prefix, children }: { title: string; prefix?: string; children: ReactNode }) {
+  if (!prefix) {
+    return (
+      <h2 className="min-w-0 flex-1 truncate text-[18px] font-semibold tracking-[-0.02em] text-foreground">
+        {children}
+      </h2>
+    );
+  }
+  return (
+    <h2
+      className="flex min-w-0 flex-1 items-center gap-2 text-[18px] font-semibold tracking-[-0.02em] text-foreground"
+      aria-label={`${prefix} ${title}`}
+    >
+      <span className="shrink-0 text-[13px] font-normal text-muted-foreground" data-testid="popup-work-order-key">
+        {prefix}
+      </span>
+      <span className="min-w-0 truncate">{children}</span>
+    </h2>
   );
 }
 
@@ -198,19 +205,18 @@ export function OwnerTimeCostRow({
 }) {
   const spend = overlayHeaderSpend(fixture.costUsd, fixture.tokensLabel, liveSpend);
   const hasOwner = assigneeIds === undefined || assigneeIds.length > 0;
-  const ownerMark = (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      {hasOwner ? (
-        <OrgUserReference display={fixture.owner} size="xs" nameClassName="truncate text-[13px]" />
-      ) : (
-        <EmptyOwnerMark />
-      )}
-    </span>
+  const ownerMark = hasOwner ? (
+    <OrgUserReference display={fixture.owner} usePersonIcon nameClassName="text-muted-foreground" />
+  ) : (
+    <EmptyOwnerMark />
   );
 
   return (
     <div
-      className={cn("mt-2 flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-foreground", className)}
+      className={cn(
+        "mt-2 flex w-full flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted-foreground",
+        className,
+      )}
       data-testid="popup-owner-time-cost"
     >
       {canEditOwner && organizationId && onOwnerSave ? (
@@ -229,7 +235,8 @@ export function OwnerTimeCostRow({
       ) : (
         ownerMark
       )}
-      <span className="text-foreground">
+      <span aria-hidden>·</span>
+      <span>
         <OwnerSpendValue costUsd={spend.costUsd} usageByModel={usageByModel} usageByMachineType={usageByMachineType} />{" "}
         <span className="text-muted-foreground">·</span> {spend.tokensLabel}
       </span>
@@ -256,7 +263,7 @@ export function OwnerSpendValue({
     <HoverCard openDelay={0} closeDelay={80}>
       <HoverCardTrigger asChild>
         <span
-          className="cursor-default underline underline-offset-2"
+          className="cursor-default underline-offset-2 hover:underline focus-visible:underline"
           data-testid="popup-spend-breakdown-trigger"
           tabIndex={0}
         >

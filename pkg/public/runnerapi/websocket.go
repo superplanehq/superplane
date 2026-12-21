@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,13 +16,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
+	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	"github.com/superplanehq/superplane/pkg/telemetry"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -42,8 +46,10 @@ var runnerUpgrader = websocket.Upgrader{
 }
 
 type runnerConnection struct {
-	socket *websocket.Conn
-	mu     sync.Mutex
+	socket       *websocket.Conn
+	mu           sync.Mutex
+	capabilities []string
+	offeredTask  string
 }
 
 func (c *runnerConnection) write(message any) error {
@@ -92,6 +98,7 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var fleetScope string
+	connection.capabilities = hello.Capabilities
 	if telemetry.MetricsEnabled() {
 		fleetScope, err = fleet.MetricScope(database.DB(r.Context()))
 		if err != nil {
@@ -146,6 +153,17 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch envelope.Type {
+		case messageTypeTaskReceived:
+			var receipt taskControlMessage
+			if err := json.Unmarshal(raw, &receipt); err != nil || connection.offeredTask == "" || receipt.TaskID != connection.offeredTask {
+				s.writeConnectionError(connection, errInvalidRunnerMessage, "")
+				return
+			}
+			if err := s.reconcileRunnerConnection(r.Context(), connection, authenticatedRunner, connectionID, receipt.TaskID, fleet.Slug, fleetScope); err != nil {
+				s.writeConnectionError(connection, err, "")
+				return
+			}
+			connection.offeredTask = ""
 		case messageTypePong:
 			if err := authenticatedRunner.TouchConnection(
 				database.DB(r.Context()),
@@ -153,6 +171,9 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 				time.Now(),
 			); err != nil {
 				return
+			}
+			if connection.offeredTask != "" {
+				continue
 			}
 			if authenticatedRunner.State == models.RunnerStateBusy {
 				active, err := authenticatedRunner.FindActiveTask(database.DB(r.Context()))
@@ -288,13 +309,11 @@ func (s *Server) requestRunnerShutdown(
 			shouldShutdown = true
 			return nil
 		}
-		if runner.State != models.RunnerStateBusy || !runner.Ephemeral {
+		if reportedTaskID == nil || !runner.Ephemeral {
 			return errRunnerStateMismatch
 		}
 		task, err := runner.FindActiveTask(tx)
-		if err != nil ||
-			reportedTaskID == nil ||
-			task.ID != *reportedTaskID {
+		if err != nil || task.ID != *reportedTaskID {
 			return errRunnerStateMismatch
 		}
 		if err := task.RequestCancel(tx, time.Now()); err != nil {
@@ -307,8 +326,9 @@ func (s *Server) requestRunnerShutdown(
 }
 
 var (
-	errInvalidRunnerMessage = errors.New("runner message is invalid")
-	errRunnerStateMismatch  = errors.New("runner state does not match durable state")
+	errInvalidRunnerMessage  = errors.New("runner message is invalid")
+	errRunnerUpgradeRequired = errors.New("runner upgrade required")
+	errRunnerStateMismatch   = errors.New("runner state does not match durable state")
 )
 
 func (s *Server) reconcileRunnerConnection(
@@ -322,6 +342,7 @@ func (s *Server) reconcileRunnerConnection(
 	var task *models.RunnerTask
 	var shouldSendTask bool
 	var shouldStartTask bool
+	var shouldConfirmStart bool
 	var shouldShutdown bool
 	var shouldCancel bool
 	var reservedTask *models.RunnerTask
@@ -372,6 +393,7 @@ func (s *Server) reconcileRunnerConnection(
 			if active.State == models.RunnerTaskStateReserved {
 				shouldStartTask = true
 			}
+			shouldConfirmStart = slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability)
 			task = active
 			shouldCancel = active.CancelRequestedAt != nil
 			return nil
@@ -412,6 +434,38 @@ func (s *Server) reconcileRunnerConnection(
 		}
 	}
 
+	var payload []byte
+	var spec api.TaskPayload
+	if shouldSendTask || shouldStartTask || shouldConfirmStart {
+		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
+		if err != nil {
+			return fmt.Errorf("decrypt runner task payload: %w", err)
+		}
+		var stored runneraction.StoredRunnerTaskPayload
+		if json.Unmarshal(payload, &stored) != nil {
+			return errors.New("runner task payload is invalid")
+		}
+		spec = stored.TaskPayload
+		if shouldSendTask && len(stored.CodexRefinementCredentials) > 0 {
+			// A retry must never send the server's historical redaction values.
+			payload, err = json.Marshal(spec)
+			if err != nil {
+				return err
+			}
+		}
+		lease, err := models.FindCursorRunLease(database.DB(ctx), task.ID)
+		if err != nil {
+			return err
+		}
+		if spec.CursorSubscription != (lease != nil) || (spec.CursorSubscription && !validCursorTask(spec, task.ID)) {
+			return models.ErrCursorRunIneligible
+		}
+		if spec.CursorSubscription && (!slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability)) {
+			return errRunnerUpgradeRequired
+		}
+	}
 	if shouldStartTask {
 		if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 			return err
@@ -424,31 +478,78 @@ func (s *Server) reconcileRunnerConnection(
 		return connection.write(typedMessage{Type: messageTypeShutdown})
 	}
 	if shouldCancel {
-		return connection.write(taskControlMessage{Type: messageTypeCancel, TaskID: task.ID.String()})
+		if err := connection.write(taskControlMessage{Type: messageTypeCancel, TaskID: task.ID.String()}); err != nil {
+			return err
+		}
+	}
+	if shouldConfirmStart {
+		return connection.write(taskControlMessage{Type: messageTypeTaskStarted, TaskID: task.ID.String()})
 	}
 	if !shouldSendTask {
 		return nil
 	}
 
+	if spec.CursorSubscription {
+		err = cursorTransaction(database.DB(ctx), func(tx *gorm.DB) error {
+			lease, err := models.FindCursorRunLease(tx, task.ID)
+			if err != nil {
+				return err
+			}
+			if lease == nil {
+				return models.ErrCursorRunIneligible
+			}
+			return lease.RequireDelivery(tx, task, runner)
+		})
+	} else {
+		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	}
+	if models.IsPermanentSubscriptionAdmissionError(err) {
+		db := database.DB(ctx)
+		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
+		if err != nil {
+			return err
+		}
+		messages.PublishRunnerTaskRejections(db, rejected)
+		if s.nodeRequestExecutor != nil && len(rejected.FailedTasks) > 0 {
+			go s.waitForTaskExecutionRequest(context.WithoutCancel(ctx), rejected.FailedTasks[0])
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription || spec.CursorSubscription
+	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
+	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if managedCredentials && !slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if spec.ClaudeSubscription && !slices.Contains(connection.capabilities, api.ClaudeSubscriptionProxyCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if spec.IsolateRefinementEnv && !slices.Contains(connection.capabilities, api.RefinementEnvironmentCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if spec.IsolateRefinementEnv && runneraction.UsesCodexSubscription(spec.Environment) &&
+		!slices.Contains(connection.capabilities, api.CodexRefinementCapability) {
+		return errRunnerUpgradeRequired
+	}
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
-	payload, err := s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
-	if err != nil {
-		return fmt.Errorf("decrypt runner task payload: %w", err)
-	}
-	if !json.Valid(payload) {
-		return errors.New("runner task payload is invalid")
-	}
-	payload, err = s.refreshCodexSubscriptionTaskToken(ctx, task, payload)
-	if err != nil {
-		return err
-	}
 	if err := connection.write(taskMessage{
-		Type: messageTypeTask,
-		Task: json.RawMessage(payload),
+		Type:           messageTypeTask,
+		Task:           json.RawMessage(payload),
+		ConfirmReceipt: confirmReceipt,
 	}); err != nil {
 		return err
+	}
+	if confirmReceipt {
+		// Keep the task reserved until receipt so runner callbacks see a running task.
+		connection.offeredTask = task.ID.String()
+		return nil
 	}
 
 	return s.startRunnerTask(ctx, runner, task.ID, connectionID)
@@ -462,7 +563,7 @@ func (s *Server) startRunnerTask(
 ) error {
 	var startedTask *models.RunnerTask
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		currentRunner, err := models.FindRunner(tx, runner.ID)
+		currentRunner, err := models.FindRunner(tx.Clauses(clause.Locking{Strength: "UPDATE"}), runner.ID)
 		if err != nil {
 			return err
 		}
@@ -535,6 +636,9 @@ func (s *Server) completeRunnerTask(
 		if err != nil {
 			return err
 		}
+		if task.RunnerID == nil || *task.RunnerID != currentRunner.ID {
+			return models.ErrRunnerTaskNotCompletable
+		}
 		lease, err := models.FindCodexLeaseByTask(tx, task.ID)
 		if err != nil {
 			return err
@@ -545,6 +649,9 @@ func (s *Server) completeRunnerTask(
 				return err
 			}
 			loginConnections = append(loginConnections, *connection)
+		}
+		if !task.IsTerminal() && !lease.Login() {
+			complete.Result, complete.Error = s.redactTaskCompletion(tx, task, complete)
 		}
 		completedNow, err = task.Complete(
 			tx,
@@ -672,6 +779,9 @@ func (s *Server) writeConnectionError(
 	code := "internal_error"
 	message := "runner operation failed"
 	switch {
+	case errors.Is(err, errRunnerUpgradeRequired):
+		code = "runner_upgrade_required"
+		message = "Upgrade the runner to support short-lived tool credentials"
 	case errors.Is(err, errInvalidRunnerMessage):
 		code = "invalid_message"
 		message = "runner message is invalid"

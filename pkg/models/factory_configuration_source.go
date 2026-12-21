@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -37,6 +37,9 @@ type FactoryConfigurationSource struct {
 	LineID                  uuid.UUID
 	IntegrationID           uuid.UUID
 	InstallationID          int64
+	Provider                string
+	InstallationExternalID  string
+	RepositoryExternalID    string
 	RepositoryID            int64
 	Repository              string
 	Branch                  string
@@ -89,6 +92,13 @@ func (FactoryConfigurationSyncAttempt) TableName() string {
 	return "factory_configuration_sync_attempts"
 }
 
+func (s *FactoryConfigurationSource) ProviderName() string {
+	if s.Provider == "" {
+		return ProviderGitHub
+	}
+	return s.Provider
+}
+
 func FindFactoryConfigurationSource(tx *gorm.DB, organizationID, factoryID uuid.UUID) (*FactoryConfigurationSource, error) {
 	var source FactoryConfigurationSource
 	err := tx.Where("organization_id = ? AND factory_id = ?", organizationID, factoryID).First(&source).Error
@@ -134,6 +144,7 @@ func (s *FactoryConfigurationSource) SaveConfiguration(tx *gorm.DB, now time.Tim
 			return err
 		}
 		desired := *s
+		desired.Provider = s.ProviderName()
 		existing, err := FindFactoryConfigurationSource(tx.Clauses(clause.Locking{Strength: "UPDATE"}), s.OrganizationID, s.FactoryID)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
@@ -196,7 +207,7 @@ func (s *FactoryConfigurationSource) Disable(tx *gorm.DB, now time.Time) error {
 			return err
 		}
 		*s = *current
-		return nil
+		return RetireUnusedFactoryConfigurationSyncWebhooks(tx, s.IntegrationID)
 	})
 }
 
@@ -223,7 +234,7 @@ func (s *FactoryConfigurationSource) Retire(tx *gorm.DB, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		return SyncVCSProviderBindingRepositories(tx, s.IntegrationID, ProviderGitHub)
+		return SyncVCSProviderBindingRepositories(tx, s.IntegrationID, s.ProviderName())
 	})
 }
 
@@ -241,36 +252,6 @@ func (s *FactoryConfigurationSource) Enqueue(tx *gorm.DB, trigger string, userID
 		}
 		*s = *current
 		return nil
-	})
-}
-
-func EnqueueFactoryConfigurationPush(tx *gorm.DB, installationID, repositoryID int64, branch string, now time.Time) error {
-	return tx.Transaction(func(tx *gorm.DB) error {
-		// Lock every workspace in ID order before updating sources, matching claims
-		// and source edits without a round trip for each workspace.
-		var factoryIDs []string
-		err := tx.Model(&Factory{}).
-			Joins("JOIN factory_configuration_sources AS source ON source.factory_id = factories.id AND source.organization_id = factories.organization_id").
-			Where("source.enabled = TRUE AND source.installation_id = ? AND source.repository_id = ? AND source.branch = ?", installationID, repositoryID, branch).
-			Order("factories.id").
-			Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "factories"}}).
-			Pluck("factories.id", &factoryIDs).Error
-		if err != nil || len(factoryIDs) == 0 {
-			return err
-		}
-		// Recheck the selection after waiting for workspace locks. Preserve claims
-		// and history while advancing retries and retaining the oldest queued work.
-		return tx.Model(&FactoryConfigurationSource{}).
-			Where("factory_id = ANY(?::uuid[])", pq.Array(factoryIDs)).
-			Where("enabled = TRUE AND installation_id = ? AND repository_id = ? AND branch = ?", installationID, repositoryID, branch).
-			Updates(map[string]any{
-				"run_at":             gorm.Expr("LEAST(run_at, ?)", now),
-				"trigger":            FactoryConfigurationSyncTriggerPush,
-				"initiating_user_id": nil,
-				"retry_count":        0,
-				"status":             gorm.Expr("CASE WHEN claim_expires_at > ? THEN status ELSE ? END", now, FactoryConfigurationSyncStatusPending),
-				"updated_at":         now,
-			}).Error
 	})
 }
 
@@ -307,15 +288,18 @@ func ClaimFactoryConfigurationSync(tx *gorm.DB, now time.Time, lease time.Durati
 			return err
 		}
 		snapshot, err := json.Marshal(struct {
-			LineID             uuid.UUID  `json:"line_id"`
-			IntegrationID      uuid.UUID  `json:"integration_id"`
-			InstallationID     int64      `json:"installation_id"`
-			RepositoryID       int64      `json:"repository_id"`
-			Repository         string     `json:"repository"`
-			Branch             string     `json:"branch"`
-			ManifestPath       string     `json:"manifest_path"`
-			ConfiguredByUserID *uuid.UUID `json:"configured_by_user_id,omitempty"`
-		}{LineID: source.LineID, IntegrationID: source.IntegrationID, InstallationID: source.InstallationID, RepositoryID: source.RepositoryID, Repository: source.Repository, Branch: source.Branch, ManifestPath: source.ManifestPath, ConfiguredByUserID: source.ConfiguredByUserID})
+			LineID                 uuid.UUID  `json:"line_id"`
+			IntegrationID          uuid.UUID  `json:"integration_id"`
+			InstallationID         int64      `json:"installation_id"`
+			Provider               string     `json:"provider"`
+			InstallationExternalID string     `json:"installation_external_id,omitempty"`
+			RepositoryExternalID   string     `json:"repository_external_id,omitempty"`
+			RepositoryID           int64      `json:"repository_id"`
+			Repository             string     `json:"repository"`
+			Branch                 string     `json:"branch"`
+			ManifestPath           string     `json:"manifest_path"`
+			ConfiguredByUserID     *uuid.UUID `json:"configured_by_user_id,omitempty"`
+		}{Provider: source.ProviderName(), InstallationExternalID: source.InstallationExternalID, RepositoryExternalID: source.RepositoryExternalID, LineID: source.LineID, IntegrationID: source.IntegrationID, InstallationID: source.InstallationID, RepositoryID: source.RepositoryID, Repository: source.Repository, Branch: source.Branch, ManifestPath: source.ManifestPath, ConfiguredByUserID: source.ConfiguredByUserID})
 		if err != nil {
 			return err
 		}
@@ -420,7 +404,14 @@ func (c *FactoryConfigurationSyncClaim) Fail(tx *gorm.DB, commit string, diagnos
 
 // ValidateAccess holds dependency state until the transaction commits. The
 // binding lock is shared with grant reconciliation, including task settings.
+
 func (s *FactoryConfigurationSource) ValidateAccess(tx *gorm.DB) error {
+	if s.ProviderName() == ProviderBitbucket {
+		return s.validateBitbucketAccess(tx)
+	}
+	if s.ProviderName() != ProviderGitHub {
+		return ErrFactoryConfigurationSourceUnavailable
+	}
 	locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
 	installation, err := FindVCSProviderInstallation(locked, ProviderGitHub, s.InstallationID)
 	if err != nil {
@@ -463,6 +454,58 @@ func (s *FactoryConfigurationSource) ValidateAccess(tx *gorm.DB) error {
 	}
 	if actor.OrganizationID != s.OrganizationID || !actor.IsManagedService() || actor.AccountID != nil || actor.TokenHash != "" || actor.IsOwner {
 		return fmt.Errorf("%w: service actor is not authorized", ErrFactoryConfigurationSourceUnavailable)
+	}
+	return nil
+}
+
+// The source row is the repository grant for a Forge connection. Live user
+// permissions are also checked by the sync action before fetch and apply.
+func (s *FactoryConfigurationSource) validateBitbucketAccess(tx *gorm.DB) error {
+	locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+	integration, err := FindIntegrationInTransaction(locked, s.OrganizationID, s.IntegrationID)
+	if err != nil {
+		return configurationSourceAccessError(err)
+	}
+	metadata := integration.Metadata.Data()
+	if integration.AppName != ProviderBitbucket || integration.State != IntegrationStateReady || metadata["authType"] != "forgeApp" || metadata["forgeInstallationId"] != s.InstallationExternalID {
+		return fmt.Errorf("%w: Bitbucket connection does not match the source", ErrFactoryConfigurationSourceUnavailable)
+	}
+	installation, err := FindBitbucketForgeInstallation(locked, s.InstallationExternalID)
+	if err != nil {
+		return configurationSourceAccessError(err)
+	}
+	if installation.Stale(time.Now()) || s.RepositoryExternalID == "" {
+		return ErrFactoryConfigurationSourceUnavailable
+	}
+	workspace, _, ok := strings.Cut(s.Repository, "/")
+	installedWorkspace := installation.WorkspaceSlug
+	// Forge lifecycle deliveries can identify the workspace only by UUID.
+	if installedWorkspace == "" {
+		selectedWorkspace, _ := metadata["workspace"].(map[string]any)
+		installedWorkspace, _ = selectedWorkspace["slug"].(string)
+	}
+	if !ok || !strings.EqualFold(workspace, installedWorkspace) && strings.Trim(workspace, "{}") != strings.Trim(installation.WorkspaceUUID, "{}") {
+		return fmt.Errorf("%w: source repository is outside the installed workspace", ErrFactoryConfigurationSourceUnavailable)
+	}
+	if s.ConfiguredByUserID == nil {
+		return ErrFactoryConfigurationSourceUnavailable
+	}
+	editor, err := FindActiveUserByIDAnyOrg(locked, *s.ConfiguredByUserID)
+	if err != nil {
+		return configurationSourceAccessError(err)
+	}
+	if editor.OrganizationID != s.OrganizationID || editor.AccountID == nil || editor.IsManagedService() {
+		return ErrFactoryConfigurationSourceUnavailable
+	}
+	if _, err := FindAccountLinkedAccount(locked, *editor.AccountID, ProviderBitbucket); err != nil {
+		return configurationSourceAccessError(err)
+	}
+	actor, err := FindActiveUserByIDAnyOrg(locked, s.ServiceActorID)
+	if err != nil {
+		return configurationSourceAccessError(err)
+	}
+	if actor.OrganizationID != s.OrganizationID || !actor.IsManagedService() || actor.AccountID != nil || actor.TokenHash != "" || actor.IsOwner {
+		return ErrFactoryConfigurationSourceUnavailable
 	}
 	return nil
 }

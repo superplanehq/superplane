@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	runneractions "github.com/superplanehq/superplane/pkg/grpc/actions/runners"
@@ -69,7 +70,8 @@ func (s *RunnerService) ListManagedRunnerFleets(ctx context.Context, req *pb.Lis
 	if err != nil {
 		return nil, err
 	}
-	fleets, err := models.ListOrganizationRunnerFleets(database.DB(ctx), organizationID)
+	db := database.DB(ctx)
+	fleets, err := models.ListOrganizationRunnerFleets(db, organizationID)
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to list fleets")
 	}
@@ -77,6 +79,12 @@ func (s *RunnerService) ListManagedRunnerFleets(ctx context.Context, req *pb.Lis
 	for i := range fleets {
 		out.Fleets = append(out.Fleets, managedFleet(&fleets[i]))
 	}
+	allowed, err := models.OrganizationRunnerAccess(db, organizationID)
+	if err != nil {
+		log.WithError(err).WithField("organization_id", organizationID).Warn("could not resolve organization runner access")
+		return out, nil
+	}
+	out.RunnerAccessEnabled = new(allowed)
 	return out, nil
 }
 
@@ -111,6 +119,9 @@ func (s *RunnerService) CreateRunnerFleet(ctx context.Context, req *pb.CreateRun
 	if errors.Is(err, models.ErrRunnerFleetIDConflict) {
 		return nil, grpcerrors.AlreadyExists(err, "fleet ID already exists")
 	}
+	if errors.Is(err, models.ErrRunnerFleetIDReserved) {
+		return nil, grpcerrors.InvalidArgument(err, "This fleet ID uses a prefix reserved for installation fleets. Choose a different fleet ID.")
+	}
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to create fleet")
 	}
@@ -123,6 +134,27 @@ func (s *RunnerService) DescribeRunnerFleet(ctx context.Context, req *pb.Describ
 		return nil, err
 	}
 	return &pb.DescribeRunnerFleetResponse{Fleet: managedFleet(fleet)}, nil
+}
+
+func (s *RunnerService) DeleteRunnerFleet(ctx context.Context, req *pb.DeleteRunnerFleetRequest) (*pb.DeleteRunnerFleetResponse, error) {
+	fleet, err := s.fleet(ctx, req.GetId(), req.GetFleetId())
+	if err != nil {
+		return nil, err
+	}
+	err = fleet.DeleteOrganizationFleet(database.DB(ctx))
+	if errors.Is(err, models.ErrRunnerFleetHasTasks) {
+		return nil, grpcerrors.FailedPrecondition(err, "Finish or cancel all fleet tasks before deleting the fleet.")
+	}
+	if errors.Is(err, models.ErrRunnerFleetInUse) {
+		return nil, grpcerrors.FailedPrecondition(err, "Terminate all fleet runners before deleting the fleet.")
+	}
+	if errors.Is(err, models.ErrRunnerFleetNotFound) {
+		return nil, grpcerrors.NotFound(err, "fleet not found")
+	}
+	if err != nil {
+		return nil, grpcerrors.Internal(err, "failed to delete fleet")
+	}
+	return &pb.DeleteRunnerFleetResponse{}, nil
 }
 
 func (s *RunnerService) UpdateRunnerFleet(ctx context.Context, req *pb.UpdateRunnerFleetRequest) (*pb.UpdateRunnerFleetResponse, error) {

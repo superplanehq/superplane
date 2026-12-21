@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/automationspec"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -31,7 +32,7 @@ type configurationQueryCountKey struct{}
 
 func countConfigurationQueries(ctx context.Context, run func(context.Context)) configurationQueryCounts {
 	counts := configurationQueryCounters{}
-	for _, category := range []string{"sources", "versions", "metadata", "ownership", "integrations", "policy", "secrets", "locks"} {
+	for _, category := range []string{"sources", "versions", "metadata", "ownership", "integrations", "policy", "secrets", "locks", "attempts", "cursor"} {
 		counts[category] = &atomic.Int64{}
 	}
 	run(context.WithValue(ctx, configurationQueryCountKey{}, counts))
@@ -67,11 +68,48 @@ func TestFactoryConfigurationBatchesSharedReads(t *testing.T) {
 			counts["integrations"].Add(1)
 		case "hosted_llm_providers", "installation_llm_settings", "organization_byok_model_allowlists", "organization_hosted_model_allowlists", "factory_llm_model_allowlists", "factory_codex_connections":
 			counts["policy"].Add(1)
+		case "cursor_connections":
+			counts["cursor"].Add(1)
 		case "secrets":
 			counts["secrets"].Add(1)
 		}
 	}))
 	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+
+	t.Run("Grok Build variants", func(t *testing.T) {
+		f := newConfigurationFixture(t)
+		orgID := f.r.Organization.ID
+		require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+		variant := cursor.Variant{Name: "High", Params: []cursor.Parameter{{ID: "thinking", Value: "high"}}}
+		connectCursorForTest(t, db, orgID, f.r.User, cursor.Model{ID: "grok-model", Default: true, Variants: []cursor.Variant{variant}})
+		_, _, err := SwitchFactoryModelSourceInTransaction(f.ctx, f.r.Registry, orgID.String(), f.factory.ID.String(), "cursor-subscription", "", "", "", f.r.User.String())
+		require.NoError(t, err)
+		bundle := f.export(t)
+		measure := func(automations int) int {
+			t.Helper()
+			desired := proto.Clone(bundle).(*pb.FactoryConfigurationBundle)
+			editConfigurationManifest(t, desired, func(manifest *factoryConfigurationManifest) {
+				for i := range automations {
+					manifest.Stages[0].Automations = append(manifest.Stages[0].Automations, factoryConfigurationAutomation{
+						ID: fmt.Sprintf("analysis-%d", i), Name: fmt.Sprintf("Analysis %d", i), Uses: "@superplane/task-analysis",
+						With: map[string]any{"agent": map[string]any{"model": "grok-model", "cursor_variant": variant.Key()}},
+					})
+				}
+			})
+			counts := countConfigurationQueries(f.ctx, func(ctx context.Context) {
+				plan, err := PlanFactoryConfiguration(ctx, testIntakeDependencies(f.r), orgID.String(), &pb.PlanFactoryConfigurationRequest{
+					FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(), Bundle: desired,
+				})
+				require.NoError(t, err)
+				require.Empty(t, plan.Diagnostics)
+				require.Len(t, plan.Changes, automations)
+			})
+			return counts["cursor"]
+		}
+		single := measure(1)
+		require.Positive(t, single)
+		require.Equal(t, single, measure(3), "variant validation must reuse the catalog across built-in automations")
+	})
 
 	for _, source := range []string{"hosted", "custom provider", "subscription"} {
 		t.Run(source, func(t *testing.T) {
@@ -237,7 +275,7 @@ func TestFactoryConfigurationBatchesSharedReads(t *testing.T) {
 			}
 			if source == "hosted" {
 				_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-					Provider: models.UsageProviderAnthropic, Enabled: true, APIKey: []byte("test-hosted-key"),
+					Provider: models.UsageProviderOpenRouter, Enabled: true, APIKey: []byte("test-hosted-key"), ManagementKey: []byte("test-provisioning-key"),
 					AllowedModels: datatypes.JSONSlice[string]{"sonnet", "opus"},
 				})
 				require.NoError(t, err)
@@ -258,7 +296,7 @@ func TestFactoryConfigurationBatchesSharedReads(t *testing.T) {
 				result, err := f.apply(desired, planned.BaseStateToken)
 				require.NoError(t, err)
 				require.True(t, result.Changed)
-				for i, expectedModel := range []string{"hosted::anthropic::opus", ""} {
+				for i, expectedModel := range []string{"hosted::openrouter::opus", ""} {
 					canvas, err := models.FindCanvasByName(db, f.r.Organization.ID, &f.factory.ID, fmt.Sprintf("Audit %d", i))
 					require.NoError(t, err)
 					agent := selectCustomAutomationAgent(resetTestLiveVersion(t, canvas).Nodes)

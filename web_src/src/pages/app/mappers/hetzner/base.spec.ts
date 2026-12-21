@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { hetznerBaseMapper } from "./base";
-import type { ComponentBaseContext, ExecutionInfo, NodeInfo } from "../types";
+import type { ComponentBaseContext, ExecutionDetailsContext, ExecutionInfo, NodeInfo } from "../types";
 
 function buildContext(
   configuration?: NodeInfo["configuration"],
@@ -146,4 +146,88 @@ describe("Hetzner metadata", () => {
       expect(hetznerBaseMapper.props(buildContext({ sshKeys })).metadata).toEqual([]);
     },
   );
+});
+
+function buildDetailsContext(componentName: string, execution: Partial<ExecutionInfo> = {}): ExecutionDetailsContext {
+  const { nodes, node } = buildContext();
+  return {
+    nodes,
+    node: { ...node, componentName },
+    execution: { ...buildExecution(), createdAt: "", updatedAt: "", ...execution },
+  };
+}
+
+describe("Hetzner execution details", () => {
+  describe.each([
+    { component: "hetzner.createServer", idKey: "serverId", resource: "server", label: "Server ID" },
+    {
+      component: "hetzner.createLoadBalancer",
+      idKey: "loadBalancerId",
+      resource: "loadBalancer",
+      label: "Load Balancer ID",
+    },
+    { component: "hetzner.createSnapshot", idKey: "imageId", resource: "image", label: "Image ID" },
+  ])("$label", ({ component, idKey, resource, label }) => {
+    it.each([
+      { source: "resource output", outputId: 0, genericId: 12, metadataId: 13, nestedId: 14, expected: "0" },
+      { source: "generic output", outputId: null, genericId: 0, metadataId: 13, nestedId: 14, expected: "0" },
+      { source: "metadata", outputId: null, genericId: null, metadataId: 0, nestedId: 14, expected: "0" },
+      { source: "nested metadata", outputId: null, genericId: null, metadataId: null, nestedId: 0, expected: "0" },
+      { source: "terminal null", nestedId: null, expected: "null" },
+    ])("resolves the ID from $source", ({ outputId, genericId, metadataId, nestedId, expected }) => {
+      const context = buildDetailsContext(component, {
+        outputs: { default: [{ data: { [idKey]: outputId, id: genericId } }] },
+        metadata: { [idKey]: metadataId, [resource]: { id: nestedId } },
+      });
+
+      expect(hetznerBaseMapper.getExecutionDetails(context)).toEqual({ [label]: expected });
+    });
+
+    it("ignores both output IDs when the component does not match", () => {
+      const context = buildDetailsContext("hetzner.other", {
+        outputs: { default: [{ data: { [idKey]: 11, id: 12 } }] },
+        metadata: { [idKey]: 13 },
+      });
+
+      expect(hetznerBaseMapper.getExecutionDetails(context)).toEqual({ [label]: "13" });
+    });
+  });
+
+  it.each([
+    undefined,
+    { default: [{ data: {} }] },
+    { default: [{}, { data: { serverId: 11 } }], other: [{ data: { id: 12 } }] },
+  ])("omits IDs and timestamps when they are absent: %j", (outputs) => {
+    const context = buildDetailsContext("hetzner.createServer", { outputs, metadata: undefined });
+
+    expect(hetznerBaseMapper.getExecutionDetails(context)).toEqual({});
+  });
+
+  it("keeps resource details, image name, and timestamps in order", () => {
+    const execution = buildExecution({ default: [{ data: { serverId: 11, imageName: "Ubuntu" } }] });
+    const finishedAt = new Date(Date.parse(execution.createdAt) + 120_000);
+    const context = buildDetailsContext("hetzner.createServer", {
+      ...execution,
+      updatedAt: finishedAt.toISOString(),
+      metadata: { loadBalancerId: 22, image: { id: 33 } },
+    });
+
+    expect(Object.entries(hetznerBaseMapper.getExecutionDetails(context))).toEqual([
+      ["Server ID", "11"],
+      ["Load Balancer ID", "22"],
+      ["Image ID", "33"],
+      ["Image", "Ubuntu"],
+      ["Started at", new Date(execution.createdAt).toLocaleString()],
+      ["Finished at", finishedAt.toLocaleString()],
+    ]);
+  });
+
+  it("omits the finish timestamp while the execution is running", () => {
+    const execution = buildExecution();
+    const context = buildDetailsContext("hetzner.createServer", { ...execution, state: "STATE_STARTED" });
+
+    expect(hetznerBaseMapper.getExecutionDetails(context)).toEqual({
+      "Started at": new Date(execution.createdAt).toLocaleString(),
+    });
+  });
 });

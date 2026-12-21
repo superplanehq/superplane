@@ -14,17 +14,41 @@ const (
 
 func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 	return map[HTTPRoute]AuthorizationRule{
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/configuration/source"}: {
+			Resource: "factories", Action: "read", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/configuration/source/branches"}: {
+			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "PUT", Pattern: "/api/v1/factories/{factory_id}/configuration/source"}: {
+			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration/source:disable"}: {
+			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration/source:sync"}: {
+			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
 		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/configuration"}: {
 			Resource: "factories", Action: "read", DomainType: models.DomainTypeOrganization,
-			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryAsCode},
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
 		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:plan"}: {
 			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
-			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryAsCode},
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:openPullRequest"}: {
+			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryEditor},
 		},
 		{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:apply"}: {
 			Resource: "factories", Action: "update", DomainType: models.DomainTypeOrganization,
-			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryAsCode},
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
 		{Method: "GET", Pattern: AutomationsPath}: {
 			Resource: "factories", Action: "read", DomainType: models.DomainTypeOrganization,
@@ -55,6 +79,7 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		{Method: "GET", Pattern: "/api/v1/organizations/{id}/fleets"}:                                {Resource: "org", Action: "read", DomainType: models.DomainTypeOrganization},
 		{Method: "POST", Pattern: "/api/v1/organizations/{id}/fleets"}:                               {Resource: "org", Action: "update", DomainType: models.DomainTypeOrganization},
 		{Method: "GET", Pattern: "/api/v1/organizations/{id}/fleets/{fleet_id}"}:                     {Resource: "org", Action: "read", DomainType: models.DomainTypeOrganization},
+		{Method: "DELETE", Pattern: "/api/v1/organizations/{id}/fleets/{fleet_id}"}:                  {Resource: "org", Action: "update", DomainType: models.DomainTypeOrganization},
 		{Method: "PATCH", Pattern: "/api/v1/organizations/{id}/fleets/{fleet_id}"}:                   {Resource: "org", Action: "update", DomainType: models.DomainTypeOrganization},
 		{Method: "GET", Pattern: "/api/v1/organizations/{id}/fleets/{fleet_id}/capacity"}:            {Resource: "org", Action: "read", DomainType: models.DomainTypeOrganization},
 		{Method: "GET", Pattern: "/api/v1/organizations/{id}/runners"}:                               {Resource: "org", Action: "read", DomainType: models.DomainTypeOrganization},
@@ -284,6 +309,30 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			DomainType:         models.DomainTypeOrganization,
 			ResourcePathParams: []string{IDPathParam},
 		},
+		{Method: "GET", Pattern: "/api/v1/workspace-setups/model-sources"}: {
+			Resource:                     "factories",
+			Action:                       "update",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/workspace-setups/repositories"}: {
+			Resource:                     "factories",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/workspace-templates"}: {
+			Resource:                     "factories",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/workspace-templates/resolve"}: {
+			Resource:                     "factories",
+			Action:                       "read",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
 		{Method: "GET", Pattern: "/api/v1/factories"}: {
 			Resource:                     "factories",
 			Action:                       "read",
@@ -301,7 +350,9 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		// Self-scoped: members read their own notification settings.
 		// Note: /api/v1/me, /api/v1/me/token, /api/v1/me/tokens*,
 		// /api/v1/me/last-location, /api/v1/me/codex-usage,
-		// /api/v1/me/codex-connection and its cancel action,
+		// /api/v1/me/codex-connection, /api/v1/me/claude-connection,
+		// /api/v1/me/cursor-connection and their sign-in actions,
+		// the Cursor catalog refresh action, /api/v1/me/cursor-usage,
 		// /api/v1/me/vcs/*, and POST /api/v1/me/feedback have no
 		// entry here on purpose. They only ever act on the calling user's
 		// own record, so GatewayAuthorizer.AuthorizeHTTP's no-rule-found
@@ -309,6 +360,8 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		// behavior. Authenticated handlers already require a valid session
 		// or personal token before reaching them. Feedback also rejects
 		// API keys in the HTTP handler.
+		// Cursor handlers reject support sessions, scoped tokens, and nonhuman
+		// identities on every operation, and recheck active account membership.
 		{Method: "GET", Pattern: "/api/v1/me/notification-settings"}: {
 			Resource:                     "notifications",
 			Action:                       "read",
@@ -343,6 +396,18 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Resource:                     "factories",
 			Action:                       "read",
 			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/stage-runs"}: {
+			Resource: "canvases", Action: "read", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/stage-runs/summary"}: {
+			Resource: "canvases", Action: "read", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/stage-runs/{run_id}"}: {
+			Resource: "canvases", Action: "read", DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
 		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/intakes/{intake_id}/runs"}: {
@@ -821,6 +886,18 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			DomainType:         models.DomainTypeOrganization,
 			ResourcePathParams: []string{CanvasIDPathParam},
 		},
+		{Method: "GET", Pattern: "/api/v1/workspace-setups/check"}: {
+			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "POST", Pattern: "/api/v1/workspace-setups:preview"}: {
+			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "POST", Pattern: "/api/v1/workspace-setups"}: {
+			Resource: "factories", Action: "create", RequiredActions: []string{"update"}, DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
 		{Method: "POST", Pattern: "/api/v1/factories"}: {
 			Resource:                     "factories",
 			Action:                       "create",
@@ -859,7 +936,15 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			Resource: "work_orders", Action: "update", DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/claude-usage"}: {
+			Resource: "factories", Action: "read", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
 		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/codex-usage"}: {
+			Resource: "factories", Action: "read", DomainType: models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories},
+		},
+		{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/cursor-usage"}: {
 			Resource: "factories", Action: "read", DomainType: models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
@@ -1214,6 +1299,71 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		},
 		{Method: "PUT", Pattern: "/api/v1/secrets/{id_or_name}/keys/{key_name}"}: {
 			Resource:   "secrets",
+			Action:     "update",
+			DomainType: models.DomainTypeOrganization,
+		},
+		{Method: "GET", Pattern: "/api/v1/sso/connection"}: {
+			Resource:   "sso",
+			Action:     "read",
+			DomainType: models.DomainTypeOrganization,
+		},
+		{Method: "PUT", Pattern: "/api/v1/sso/connection"}: {
+			Resource:                "sso",
+			Action:                  "update",
+			DomainType:              models.DomainTypeOrganization,
+			RequiredLicenseFeatures: []licensing.Feature{licensing.FeatureSSO},
+		},
+		{Method: "POST", Pattern: "/api/v1/sso/connection/activate"}: {
+			Resource:                "sso",
+			Action:                  "update",
+			DomainType:              models.DomainTypeOrganization,
+			RequiredLicenseFeatures: []licensing.Feature{licensing.FeatureSSO},
+		},
+		{Method: "POST", Pattern: "/api/v1/sso/connection/disable"}: {
+			Resource:   "sso",
+			Action:     "update",
+			DomainType: models.DomainTypeOrganization,
+		},
+		{Method: "DELETE", Pattern: "/api/v1/sso/connection"}: {
+			Resource:   "sso",
+			Action:     "update",
+			DomainType: models.DomainTypeOrganization,
+		},
+		{Method: "GET", Pattern: "/api/v1/sso/domains"}: {
+			Resource:   "sso",
+			Action:     "read",
+			DomainType: models.DomainTypeOrganization,
+		},
+		{Method: "POST", Pattern: "/api/v1/sso/domains"}: {
+			Resource:                "sso",
+			Action:                  "update",
+			DomainType:              models.DomainTypeOrganization,
+			RequiredLicenseFeatures: []licensing.Feature{licensing.FeatureSSO},
+		},
+		{Method: "POST", Pattern: "/api/v1/sso/domains/{id}/verify"}: {
+			Resource:                "sso",
+			Action:                  "update",
+			DomainType:              models.DomainTypeOrganization,
+			RequiredLicenseFeatures: []licensing.Feature{licensing.FeatureSSO},
+		},
+		{Method: "DELETE", Pattern: "/api/v1/sso/domains/{id}"}: {
+			Resource:   "sso",
+			Action:     "update",
+			DomainType: models.DomainTypeOrganization,
+		},
+		{Method: "GET", Pattern: "/api/v1/sso/scim-tokens"}: {
+			Resource:   "sso",
+			Action:     "read",
+			DomainType: models.DomainTypeOrganization,
+		},
+		{Method: "POST", Pattern: "/api/v1/sso/scim-tokens"}: {
+			Resource:                "sso",
+			Action:                  "update",
+			DomainType:              models.DomainTypeOrganization,
+			RequiredLicenseFeatures: []licensing.Feature{licensing.FeatureSSO},
+		},
+		{Method: "DELETE", Pattern: "/api/v1/sso/scim-tokens/{id}"}: {
+			Resource:   "sso",
 			Action:     "update",
 			DomainType: models.DomainTypeOrganization,
 		},

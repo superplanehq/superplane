@@ -30,7 +30,7 @@ type reviewerWithdrawal struct {
 	AssessedSHA string           `json:"assessedSha"`
 }
 
-type ensureReviewersOutcome struct {
+type ReviewersOutcome struct {
 	Requests       []observedReviewRequest `json:"requests,omitempty"`
 	Withdrawals    []reviewerWithdrawal    `json:"withdrawals"`
 	ExecutionID    string                  `json:"executionId"`
@@ -42,6 +42,8 @@ type ensureReviewersOutcome struct {
 	Selected       []ReviewerIdentity      `json:"selected"`
 	Removed        []ReviewerIdentity      `json:"removed"`
 }
+
+type ensureReviewersOutcome = ReviewersOutcome
 
 func (c *EnsurePullRequestReviewers) Name() string  { return "github.ensurePullRequestReviewers" }
 func (c *EnsurePullRequestReviewers) Label() string { return "Ensure Pull Request Reviewers" }
@@ -94,7 +96,7 @@ func (c *EnsurePullRequestReviewers) Setup(ctx core.SetupContext) error {
 	}
 	return (&ListPullRequestReviewCandidates{}).Setup(ctx)
 }
-func validateDesiredReviewers(reviewers []ReviewerIdentity) error {
+func ValidateDesiredReviewers(reviewers []ReviewerIdentity) error {
 	if len(reviewers) == 0 {
 		return fmt.Errorf("at least one reviewer is required")
 	}
@@ -131,12 +133,20 @@ func (c *EnsurePullRequestReviewers) Execute(ctx core.ExecutionContext) error {
 	if config.Managed {
 		return reconcileManagedReviewers(ctx, client, config, number)
 	}
-	read := func() (*github.PullRequest, error) {
-		pr, _, err := client.GetPullRequest(context.Background(), config.Repository, number)
-		return pr, err
+	outcome, err := EnsureMissingReviewers(context.Background(), client, config.Repository, number, config.Reviewers, config.ExpectedHeadSHA)
+	if err != nil {
+		return err
 	}
-	emit := func(outcome ensureReviewersOutcome) error {
-		return ctx.ExecutionState.Emit("default", "github.pullRequestReviewersEnsured", []any{outcome})
+	outcome.ExecutionID = ctx.ID.String()
+	return ctx.ExecutionState.Emit("default", "github.pullRequestReviewersEnsured", []any{*outcome})
+}
+
+// EnsureMissingReviewers adds eligible missing requests without managing withdrawals.
+func EnsureMissingReviewers(ctx context.Context, client *common.Client, repository string, number int, reviewers []ReviewerIdentity, expectedHead string) (*ReviewersOutcome, error) {
+	config := ensureReviewersConfiguration{Repository: repository, Reviewers: reviewers, ExpectedHeadSHA: expectedHead}
+	read := func() (*github.PullRequest, error) {
+		pr, _, err := client.GetPullRequest(ctx, repository, number)
+		return pr, err
 	}
 	skipped := func(pr *github.PullRequest) string {
 		if pr.GetState() != "open" || pr.GetMerged() {
@@ -149,29 +159,37 @@ func (c *EnsurePullRequestReviewers) Execute(ctx core.ExecutionContext) error {
 	}
 	pr, err := read()
 	if err != nil {
-		return fmt.Errorf("read pull request: %w", err)
+		return nil, fmt.Errorf("read pull request: %w", err)
 	}
-	outcome := ensureReviewersOutcome{ExecutionID: ctx.ID.String(), Requested: []ReviewerIdentity{}, AlreadyCovered: []ReviewerIdentity{}, Removed: []ReviewerIdentity{}}
+	outcome := &ensureReviewersOutcome{Requested: []ReviewerIdentity{}, AlreadyCovered: []ReviewerIdentity{}, Removed: []ReviewerIdentity{}}
 	if reason := skipped(pr); reason != "" {
 		outcome.Status, outcome.Reason, outcome.HeadSHA = "skipped", reason, pr.GetHead().GetSHA()
-		return emit(outcome)
+		return outcome, nil
 	}
-	if err := validateReviewerEligibility(context.Background(), client, config, pr); err != nil {
-		return err
+	initialHead := pr.GetHead().GetSHA()
+	if initialHead == "" {
+		return nil, fmt.Errorf("pull request head is missing")
 	}
-	reviews, err := client.ListReviews(context.Background(), config.Repository, number)
+	if err := validateReviewerEligibility(ctx, client, config, pr); err != nil {
+		return nil, err
+	}
+	reviews, err := client.ListReviews(ctx, repository, number)
 	if err != nil {
-		return fmt.Errorf("read pull request reviews: %w", err)
+		return nil, fmt.Errorf("read pull request reviews: %w", err)
 	}
 	// Keep this as the last provider read: eligibility checks can outlive a push.
 	pr, err = read()
 	if err != nil {
-		return fmt.Errorf("recheck pull request: %w", err)
+		return nil, fmt.Errorf("recheck pull request: %w", err)
 	}
 	outcome.HeadSHA = pr.GetHead().GetSHA()
 	if reason := skipped(pr); reason != "" {
 		outcome.Status, outcome.Reason = "skipped", reason
-		return emit(outcome)
+		return outcome, nil
+	}
+	if outcome.HeadSHA != initialHead {
+		outcome.Status, outcome.Reason = "skipped", "head_mismatch"
+		return outcome, nil
 	}
 	logins := []string{}
 	for _, reviewer := range config.Reviewers {
@@ -192,12 +210,12 @@ func (c *EnsurePullRequestReviewers) Execute(ctx core.ExecutionContext) error {
 	outcome.Selected = config.Reviewers
 	outcome.Status = "already_covered"
 	if len(logins) > 0 {
-		if _, _, err := client.AddPullRequestReviewers(context.Background(), config.Repository, number, github.ReviewersRequest{Reviewers: logins}); err != nil {
-			return fmt.Errorf("request pull request reviewers: %w", err)
+		if _, _, err := client.AddPullRequestReviewers(ctx, repository, number, github.ReviewersRequest{Reviewers: logins}); err != nil {
+			return nil, fmt.Errorf("request pull request reviewers: %w", err)
 		}
 		outcome.Status = "requested"
 	}
-	return emit(outcome)
+	return outcome, nil
 }
 func validateReviewerSelection(config ensureReviewersConfiguration) error {
 	if config.WithdrawalExplanationExecutionID != "" && (!config.Managed || len(config.Reviewers) > 0) {
@@ -206,7 +224,7 @@ func validateReviewerSelection(config ensureReviewersConfiguration) error {
 	if len(config.Reviewers) == 0 && config.Managed {
 		return nil
 	}
-	return validateDesiredReviewers(config.Reviewers)
+	return ValidateDesiredReviewers(config.Reviewers)
 }
 
 func validateReviewerEligibility(providerContext context.Context, client *common.Client, config ensureReviewersConfiguration, pr *github.PullRequest) error {

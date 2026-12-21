@@ -31,6 +31,125 @@ const env = {
   SUPERPLANE_RUNNER_TOKEN: "token",
 };
 
+test("integration commands discover permissions and preserve JSON inputs and results", async (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sp-actions-")), "input.json");
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  const input = { project: "ENG", issueKey: "ENG-1", labels: [], notifyUsers: false };
+  fs.writeFileSync(file, JSON.stringify(input));
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith("/tools")) return new Response(JSON.stringify({ tools: ["jira_update_issue"] }));
+    calls.push({ url, body: JSON.parse(options.body) });
+    return new Response(JSON.stringify({ key: "ENG-1" }));
+  };
+  let output = "";
+  let errors = "";
+  const out = { write: (value) => { output += value; } };
+  const err = { write: (value) => { errors += value; } };
+  assert.equal(await main(["integrations", "list"], env, fetchImpl, out, err), 0);
+  assert.deepEqual(JSON.parse(output).map((action) => action.name), ["jira.updateIssue"]);
+  output = "";
+  assert.equal(await main(["integrations", "describe", "jira.updateIssue"], env, fetchImpl, out, err), 0);
+  assert.equal(JSON.parse(output).inputSchema.properties.notifyUsers.type, "boolean");
+  for (const flags of [["--file", file], ["--json", JSON.stringify(input)]]) {
+    output = "";
+    assert.equal(await main(["integrations", "call", "jira.updateIssue", ...flags], env, fetchImpl, out, err), 0);
+    assert.deepEqual(JSON.parse(output), { key: "ENG-1" });
+    assert.deepEqual(calls.at(-1), { url: "https://app.example/api/v1/runner/integrations/jira/actions/updateIssue", body: input });
+  }
+  for (const args of [
+    ["call", "github.createIssue", "--json", "{}"],
+    ["call", "jira.updateIssue", "--json", "null"],
+    ["call", "jira.updateIssue", "--json", "{}", "--file", file],
+  ]) assert.equal(await main(["integrations", ...args], env, fetchImpl, out, err), 1);
+  assert.equal(calls.length, 2);
+  assert.ok(errors);
+});
+
+async function assertIntegrationDispatch(provider, cases) {
+  const toolNames = cases.map(([, name]) => name);
+  const calls = [];
+  const resultForMethod = new Map(cases.map(([method, , , result]) => [method, result]));
+  const fetchImpl = async (url, options) => {
+    assert.equal(options.headers.Authorization, "Bearer token");
+    if (url.endsWith("/tools")) return new Response(JSON.stringify({ tools: toolNames }));
+    calls.push({ url, body: JSON.parse(options.body) });
+    return new Response(JSON.stringify(resultForMethod.get(url.split("/").at(-1))));
+  };
+  const { sdk } = require("./superplane_mcp/modules/integrations");
+  const { createHandler } = require("./superplane_mcp/server");
+  const client = createClient(env, fetchImpl);
+  const superplane = sdk(() => client);
+  const mcp = createHandler({ client });
+  const replies = [];
+  const transport = {
+    sendResult: (_id, result) => replies.push(result),
+    sendError: (_id, _code, message) => assert.fail(message),
+  };
+  await mcp({ id: 1, method: "tools/list" }, transport);
+  assert.deepEqual(replies.pop().tools.map(({ name }) => name).sort(), [...toolNames].sort());
+  let output = "";
+  const stdout = { write: (value) => { output += value; } };
+  const stderr = { write: (value) => assert.fail(value) };
+  assert.equal(await main(["integrations", "list"], env, fetchImpl, stdout, stderr), 0);
+  assert.deepEqual(JSON.parse(output).map(({ name }) => name).sort(), cases.map(([method]) => `${provider}.${method}`).sort());
+  for (const [method, name, input, expected] of cases) {
+    const action = `${provider}.${method}`;
+    output = "";
+    assert.equal(await main(["integrations", "describe", action], env, fetchImpl, stdout, stderr), 0);
+    assert.equal(JSON.parse(output).toolName, name);
+    output = "";
+    const sdkResult = await superplane[provider][method](input);
+    assert.equal(await main(["integrations", "call", action, "--json", JSON.stringify(input)], env, fetchImpl, stdout, stderr), 0);
+    await mcp({ id: 2, method: "tools/call", params: { name, arguments: input } }, transport);
+    assert.deepEqual(sdkResult, expected);
+    assert.deepEqual(JSON.parse(output), sdkResult);
+    assert.deepEqual(replies.pop().structuredContent, { result: sdkResult });
+    assert.deepEqual(calls.splice(0), Array(3).fill({ url: `https://app.example/api/v1/runner/integrations/${provider}/actions/${method}`, body: input }));
+  }
+}
+
+test("Slack SDK, CLI, and MCP use the same action inputs and results", async () => {
+  await assertIntegrationDispatch("slack", [
+    ["sendTextMessage", "slack_send_text_message", { channel: "C42", text: "Ready" }, { channel: "C42", ts: "1700.000001", message: { text: "Ready" } }],
+    ["waitForButtonClick", "slack_wait_for_button_click", { channel: "C42", message: "Approve?", buttons: [{ name: "Yes", value: "yes" }] }, { operationId: "handoff", state: "pending", channel: "C42", ts: "1700.000002" }],
+    ["getInteraction", "slack_get_interaction", { operationId: "handoff" }, { operationId: "handoff", state: "completed", value: "yes" }],
+  ]);
+});
+
+test("GitLab SDK, CLI, and MCP use the same action inputs and results", async () => {
+  await assertIntegrationDispatch("gitlab", [
+    ["updateIssue", "gitlab_update_issue", { project: "42", issueIid: "7", body: "", assignees: [] }, { iid: 7, description: "", assignees: [] }],
+    ["deleteRelease", "gitlab_delete_release", { project: "42", tagName: "v1", deleteTag: false }, { tag_name: "v1", tag_deleted: false }],
+    ["runPipeline", "gitlab_run_pipeline", { project: "42", ref: "main" }, { project: "42", pipeline: "8", web_url: "https://gitlab.example/p/-/pipelines/8", status: "pending" }],
+    ["getPipeline", "gitlab_get_pipeline", { project: "42", pipeline: "8" }, { id: 8, status: "failed" }],
+    ["cancelJob", "gitlab_cancel_job", { project: "42", jobId: "8" }, { id: 8, status: "canceling" }],
+  ]);
+});
+
+test("task PR commands use guarded endpoints and keep reviewer identities", async (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sp-pr-")), "reviewers.json");
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  fs.writeFileSync(file, JSON.stringify([{ id: 7, login: "reviewer" }]));
+  const cases = [
+    { args: ["review-candidates"], route: "review-candidates", input: {} },
+    { args: ["ensure-reviewers", "--reviewers-file", file, "--expected-head-sha", "head"], route: "reviewers", input: { reviewers: [{ id: 7, login: "reviewer" }], expected_head_sha: "head" } },
+    { args: ["close", "--pull-request-id", "pr-1"], route: "close", input: { pull_request_id: "pr-1" } },
+    { args: ["merge", "--method", "squash", "--expected-head-sha", "head"], route: "merge", input: { method: "squash", expected_head_sha: "head" } },
+  ];
+  for (const { args, route, input } of cases) {
+    let calls = 0;
+    const code = await main(["task", "pr", ...args], env, async (url, options) => {
+      calls++;
+      assert.equal(url, `https://app.example/api/v1/runner/task/pull-requests/${route}`);
+      assert.deepEqual(JSON.parse(options.body), input);
+      return new Response(JSON.stringify({ status: "ok" }));
+    }, { write() {} }, { write(message) { assert.fail(message); } });
+    assert.equal(code, 0);
+    assert.equal(calls, 1);
+  }
+});
+
 
 test("superplane task artifact add-link attaches the url and label", async () => {
   const requests = [];
@@ -397,7 +516,6 @@ test("each global tool command calls that tool", async () => {
   const taskEnv = {
     ...env,
     SUPERPLANE_TASK_DIR: taskDir,
-    SUPERPLANE_ANALYSIS_SPEC_FILE: path.join(taskDir, "written-spec.md"),
   };
   const calls = [];
   const fetchImpl = async (url, options) => {
@@ -439,10 +557,28 @@ test("each global tool command calls that tool", async () => {
       body: { title: "Slow query", description: "The daily report query." },
     },
     {
+      argv: ["task", "import-pull-request", "--pull-request", "https://github.com/acme/app/pull/42", "--line", "line-1"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/tasks/import-pull-request",
+      body: { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1" },
+    },
+    {
+      argv: ["task", "import-pull-request", "--pull-request", "https://github.com/acme/app/pull/42", "--line", "line-1", "--owner-from-pr"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/tasks/import-pull-request",
+      body: { pull_request_url: "https://github.com/acme/app/pull/42", line_id: "line-1", owner_from_pr: true },
+    },
+    {
       argv: ["task", "close", "--result", "rejected"],
       method: "POST",
       url: "https://app.example/api/v1/runner/task/close",
       body: { result: "rejected" },
+    },
+    {
+      argv: ["task", "close", "--task", "SP-7", "--result", "archived"],
+      method: "POST",
+      url: "https://app.example/api/v1/runner/task/close",
+      body: { task: "SP-7", result: "archived" },
     },
     {
       argv: ["task", "plan", "--file", specFile, "--scores", scoresFile],

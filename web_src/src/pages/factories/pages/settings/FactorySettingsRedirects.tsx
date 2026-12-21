@@ -33,6 +33,7 @@ const LEGACY_WORKSPACE_SETTINGS: Record<string, FactorySettingsDestination> = {
   "linked-accounts": { scope: "account", section: "profile" },
   notifications: { scope: "account", section: "notifications" },
   members: { scope: "organization", section: "members" },
+  sso: { scope: "organization", section: "sso" },
   integrations: { scope: "organization", section: "integrations" },
   secrets: { scope: "organization", section: "secrets" },
 };
@@ -41,6 +42,7 @@ const LEGACY_ORGANIZATION_SETTINGS: Record<string, FactorySettingsDestination> =
   models: { scope: "workspace", section: "models" },
   general: { scope: "organization", section: "general" },
   members: { scope: "organization", section: "members" },
+  sso: { scope: "organization", section: "sso" },
   "api-keys": { scope: "organization", section: "api-keys" },
   integrations: { scope: "organization", section: "integrations" },
   spending: { scope: "organization", section: "spending" },
@@ -128,6 +130,18 @@ export function WorkspaceAgentSettingsRedirect() {
   }
 
   return <Navigate to={`${factoryAgentPath(organizationId, factoryKey)}${location.search}`} replace />;
+}
+
+/** Preserve bookmarks for GitHub sync after its move to Agent. */
+export function WorkspaceGitHubSyncSettingsRedirect() {
+  const { organizationId, factoryKey } = useParams<{ organizationId: string; factoryKey: string }>();
+  const location = useLocation();
+
+  if (!organizationId || !factoryKey) {
+    return <Navigate to="/" replace />;
+  }
+
+  return <Navigate to={`${factoryAgentPath(organizationId, factoryKey)}${location.search}#github-sync`} replace />;
 }
 
 /** Old `/settings/workspace/mcp/:resourceId` URLs. Send the user to the Agent MCP page. */

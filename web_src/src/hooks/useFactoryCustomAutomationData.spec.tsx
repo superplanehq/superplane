@@ -21,28 +21,28 @@ import {
 } from "./useFactoryCustomAutomationData";
 
 describe("useRunFactoryCustomAutomation", () => {
-  it.each([{ runId: "run-1" }, { queueItemId: "queue-1" }])(
-    "accepts admitted work and refreshes task data: %j",
-    async (data) => {
-      runAutomation.mockResolvedValue({ data });
-      const client = new QueryClient();
-      const detailKey = factoryQueryKeys.workOrderDetail("org-1", "factory-1", "task-1");
-      const listKey = factoryQueryKeys.workOrders("org-1", "factory-1");
-      client.setQueryData(detailKey, { id: "task-1" });
-      client.setQueryData(listKey, [{ id: "task-1" }]);
-      const { result } = renderHook(() => useRunFactoryCustomAutomation("org-1", "factory-1"), {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={client}>{children}</QueryClientProvider>
-        ),
-      });
+  it.each([
+    { data: { runId: "run-1" }, workOrderId: "task-1", body: { workOrderId: "task-1" } },
+    { data: { queueItemId: "queue-1" }, workOrderId: "task-1", body: { workOrderId: "task-1" } },
+    { data: { runId: "board-run" }, workOrderId: "", body: {} },
+  ])("starts admitted work with its launch context: %j", async ({ data, workOrderId, body }) => {
+    runAutomation.mockResolvedValue({ data });
+    const client = new QueryClient();
+    const detailKey = factoryQueryKeys.workOrderDetail("org-1", "factory-1", "task-1");
+    const listKey = factoryQueryKeys.workOrders("org-1", "factory-1");
+    client.setQueryData(detailKey, { id: "task-1" });
+    client.setQueryData(listKey, [{ id: "task-1" }]);
+    const { result } = renderHook(() => useRunFactoryCustomAutomation("org-1", "factory-1"), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
 
-      await expect(
-        result.current.mutateAsync({ automationId: "automation-1", workOrderId: "task-1" }),
-      ).resolves.toEqual(data);
-      expect(client.getQueryState(detailKey)?.isInvalidated).toBe(true);
-      expect(client.getQueryState(listKey)?.isInvalidated).toBe(true);
-    },
-  );
+    await expect(result.current.mutateAsync({ automationId: "automation-1", workOrderId })).resolves.toEqual(data);
+    expect(runAutomation.mock.calls.at(-1)?.[0].body).toEqual(body);
+    expect(client.getQueryState(detailKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(listKey)?.isInvalidated).toBe(true);
+  });
 
   it.each([{ data: {} }, { error: { message: "Start failed" } }])("rejects failed starts: %j", async (response) => {
     runAutomation.mockResolvedValue(response);

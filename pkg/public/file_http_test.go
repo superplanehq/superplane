@@ -35,7 +35,7 @@ func TestFileContentUploadCredentialScopes(t *testing.T) {
 	t.Cleanup(func() { blob.SetCurrent(nil) })
 	signer := jwt.NewSigner("test")
 	server, err := NewServer(r.Encryptor, r.Registry, signer, support.NewOIDCProvider(), "",
-		"http://localhost", "http://localhost", "test", "/app/templates", r.AuthService, false)
+		"http://localhost", "http://localhost", "test", "/app/templates", r.AuthService, false, nil)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
@@ -53,7 +53,7 @@ func TestFileContentUploadCredentialScopes(t *testing.T) {
 		require.NoError(t, err)
 		token, err := crypto.Base64String(32)
 		require.NoError(t, err)
-		require.NoError(t, key.UpdateTokenHash(crypto.HashToken(token)))
+		require.NoError(t, key.UpdateTokenHash(db, crypto.HashToken(token)))
 		require.NoError(t, r.AuthService.AssignRole(key.ID.String(), models.RoleOrgOperator,
 			r.Organization.ID.String(), models.DomainTypeOrganization))
 		return key, token
@@ -211,7 +211,8 @@ func (b *countingUploadBody) Close() error { return nil }
 
 func TestFileContentUploadAndPublicDownload(t *testing.T) {
 	r := support.Setup(t)
-	t.Setenv("BLOB_STORAGE_SIGNING_KEY", "test-signing-key")
+	signingKey := []byte("test-signing-key")
+	t.Setenv("BLOB_STORAGE_SIGNING_KEY", string(signingKey))
 	t.Setenv("BASE_URL", "http://files.test")
 	store, err := filesystem.New(t.TempDir())
 	require.NoError(t, err)
@@ -229,7 +230,7 @@ func TestFileContentUploadAndPublicDownload(t *testing.T) {
 		"http://localhost",
 		"test",
 		"/app/templates",
-		r.AuthService, false,
+		r.AuthService, false, nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
@@ -260,7 +261,7 @@ func TestFileContentUploadAndPublicDownload(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.FileStateReady, ready.State)
 
-	downloadURL, err := blob.FileAccessURL(file.ID, time.Hour, []byte("test-signing-key"))
+	downloadURL, err := blob.FileAccessURL(file.ID, time.Hour, signingKey)
 	require.NoError(t, err)
 	parsed, err := url.Parse(downloadURL)
 	require.NoError(t, err)
@@ -271,6 +272,7 @@ func TestFileContentUploadAndPublicDownload(t *testing.T) {
 	assert.Equal(t, "image/png", getRec.Header().Get("Content-Type"))
 	assert.Equal(t, "png-bytes", getRec.Body.String())
 	assert.Equal(t, "bytes", getRec.Header().Get("Accept-Ranges"))
+	assert.Equal(t, "private, no-store", getRec.Result().Header.Get("Cache-Control"))
 
 	rangeReq := httptest.NewRequest(http.MethodGet, parsed.RequestURI(), nil)
 	rangeReq.Header.Set("Range", "bytes=4-6")
@@ -278,12 +280,16 @@ func TestFileContentUploadAndPublicDownload(t *testing.T) {
 	server.Router.ServeHTTP(rangeRec, rangeReq)
 	assert.Equal(t, http.StatusPartialContent, rangeRec.Code)
 	assert.Equal(t, "byt", rangeRec.Body.String())
-	assert.Contains(t, rangeRec.Header().Get("Content-Range"), "bytes 4-6/")
+	assert.Equal(t, "bytes 4-6/9", rangeRec.Header().Get("Content-Range"))
+	assert.Equal(t, "private, no-store", rangeRec.Result().Header.Get("Cache-Control"))
 
-	badReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/public/files/%s?expires=1&sig=deadbeef&sp_file=1", file.ID), nil)
-	badRec := httptest.NewRecorder()
-	server.Router.ServeHTTP(badRec, badReq)
-	assert.Equal(t, http.StatusForbidden, badRec.Code)
+	expires := time.Now().Add(-time.Hour).Unix()
+	expiredSignature, err := blob.SignFileAccess(file.ID, expires, signingKey)
+	require.NoError(t, err)
+	expiredReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s?expires=%d&sig=%s&sp_file=1", parsed.Path, expires, expiredSignature), nil)
+	expiredRec := httptest.NewRecorder()
+	server.Router.ServeHTTP(expiredRec, expiredReq)
+	assert.Equal(t, http.StatusForbidden, expiredRec.Code)
 }
 
 func TestWorkspaceFileContentUploadUsesWorkOrderCreatePermission(t *testing.T) {
@@ -323,7 +329,7 @@ func TestWorkspaceFileContentUploadUsesWorkOrderCreatePermission(t *testing.T) {
 		"http://localhost",
 		"test",
 		"/app/templates",
-		r.AuthService, false,
+		r.AuthService, false, nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
@@ -370,7 +376,7 @@ func TestFileContentUploadRejectsOversizedContentLength(t *testing.T) {
 		"http://localhost",
 		"test",
 		"/app/templates",
-		r.AuthService, false,
+		r.AuthService, false, nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
@@ -417,7 +423,7 @@ func TestFileContentUploadAcceptsExactMaxContentLength(t *testing.T) {
 		"http://localhost",
 		"test",
 		"/app/templates",
-		r.AuthService, false,
+		r.AuthService, false, nil,
 	)
 	require.NoError(t, err)
 	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())

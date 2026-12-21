@@ -1,4 +1,5 @@
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useIntegration } from "@/hooks/useIntegrations";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Navigate, useNavigate } from "react-router";
@@ -9,6 +10,7 @@ import { RiskScoreSetupDialog } from "./RiskScoreSetupDialog";
 import { RISK_SCORE_SETUP_COPY } from "./riskScoreSetupCopy";
 
 export function RiskScoreSetupPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const { canAct } = usePermissions();
   const lineId = firstFactoryLineId(factory);
@@ -23,7 +25,7 @@ export function RiskScoreSetupPage() {
   const githubIntegration = useIntegration(organizationId, setupValues.githubIntegrationId);
   const githubInstallationName = githubIntegration.data?.metadata?.name?.trim() ?? "";
 
-  if (!canAct("factories", "update") || !lineId || (factory && !line)) {
+  if (configurationReadOnly || !canAct("factories", "update") || !lineId || (factory && !line)) {
     return <Navigate to={boardHref} replace />;
   }
 

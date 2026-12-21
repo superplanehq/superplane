@@ -10,11 +10,12 @@ import { newFactoryPath } from "../lib/factoryPagePaths";
 import { organizationPlanLabel } from "../lib/hostedCreditEmpty";
 import { FactoriesSidebarNav } from "./FactoriesSidebarNav";
 import { isWorkspaceAgentNavVisible } from "./factoriesRail";
+import { SidebarSubscriptionUsage } from "./SidebarSubscriptionUsage";
 import { SidebarUserMenu } from "./SidebarUserMenu";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 const factoriesSidebarClassName =
-  "sticky top-0 flex h-screen w-[var(--workspace-navigation-width)] shrink-0 flex-col items-center border-r border-sidebar-border bg-sidebar text-sidebar-foreground";
+  "relative flex h-screen w-[var(--workspace-navigation-width)] shrink-0 flex-col items-center border-r border-sidebar-border bg-sidebar text-sidebar-foreground";
 
 interface FactoriesSidebarProps {
   organizationId: string;
@@ -62,10 +63,11 @@ export function FactoriesSidebar({ organizationId, factoryKey, factory, factorie
         factoryKey={factoryKey}
         showAgent={isWorkspaceAgentNavVisible({
           permissionsLoading,
-          canUpdateFactories: hasPermission("factories", "update"),
+          canReadFactories: hasPermission("factories", "read"),
         })}
       />
       <div className="flex-1" />
+      <SidebarSubscriptionUsage organizationId={organizationId} factoryId={factory.id ?? ""} factoryKey={factoryKey} />
       <SidebarUserMenu
         organizationId={organizationId}
         factoryKey={factoryKey}

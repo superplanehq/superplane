@@ -14,21 +14,23 @@ import (
 // These inputs live for one configuration operation and one transaction only.
 // Publication and row locking still read through their existing model paths.
 type factoryAutomationReadInputs struct {
-	connection          gorm.ConnPool
-	factory             *models.Factory
-	canvases            []models.Canvas
-	versions            map[uuid.UUID]*models.CanvasVersion
-	lines               []models.FactoryLine
-	integrations        []models.Integration
-	integrationsByID    map[uuid.UUID]*models.Integration
-	integrationsByName  map[string]*models.Integration
-	agent               *intakeAgent
-	agentResolved       bool
-	hostedAgent         *intakeAgent
-	hostedAgentResolved bool
-	vcsName             string
-	vcsResolved         bool
-	policies            map[string]any
+	connection            gorm.ConnPool
+	readOnly              bool
+	factory               *models.Factory
+	canvases              []models.Canvas
+	versions              map[uuid.UUID]*models.CanvasVersion
+	configurationMetadata map[uuid.UUID]factoryConfigurationAutomationMetadata
+	lines                 []models.FactoryLine
+	integrations          []models.Integration
+	integrationsByID      map[uuid.UUID]*models.Integration
+	integrationsByName    map[string]*models.Integration
+	agent                 *intakeAgent
+	agentResolved         bool
+	hostedAgent           *intakeAgent
+	hostedAgentResolved   bool
+	vcsName               string
+	vcsResolved           bool
+	policies              map[string]any
 }
 
 type factoryAutomationReadInputsKey struct{}
@@ -150,6 +152,12 @@ func factoryAutomationPolicy[T any](tx *gorm.DB, factory *models.Factory, operat
 		reads.policies[key] = result
 	}
 	return result, err
+}
+
+func factoryAutomationCursorCatalog(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID) (models.CursorModelSelection, error) {
+	return factoryAutomationPolicy(tx, factory, "cursor-model-catalog", []any{ownerID}, func() (models.CursorModelSelection, error) {
+		return models.SelectableCursorModels(tx, factory.OrganizationID, factory, ownerID, "")
+	})
 }
 
 func factoryAutomationVCSBinding(tx *gorm.DB, factory *models.Factory, integrationID uuid.UUID) (*models.VCSProviderIntegrationBinding, error) {

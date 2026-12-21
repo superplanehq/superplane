@@ -8,6 +8,7 @@
  */
 
 const MODULES = [
+  require("./modules/integrations"),
   require("./modules/members"),
   require("./modules/tasks"),
   require("./modules/checks"),

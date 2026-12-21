@@ -97,7 +97,8 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 		if err != nil {
 			return err
 		}
-		if _, err := models.FindFactory(tx, organizationID, record.FactoryID); err != nil {
+		factory, err := models.FindFactory(tx, organizationID, record.FactoryID)
+		if err != nil {
 			return factoryError(err)
 		}
 		placement, err := s.artifactPlacement(tx, record, legacy)
@@ -105,7 +106,9 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 			return err
 		}
 		if legacy == nil {
-			if _, parseErr := automationspec.Parse(record.Source); parseErr != nil {
+			var parseErr error
+			_, record.Source, parseErr = automationspec.ParseStored(record.Source)
+			if parseErr != nil {
 				importer, ok := s.Backend.(LegacyImporter)
 				if !ok {
 					return parseErr
@@ -133,6 +136,10 @@ func (s Service) Read(ctx context.Context, organizationID, id uuid.UUID) (Automa
 					return err
 				}
 			}
+		}
+		record.Source, err = NormalizeModelSelection(record.Source, factory.SubscriptionProvider())
+		if err != nil {
+			return err
 		}
 		result = fromRecord(record, placement.Stage)
 		return nil
@@ -163,11 +170,11 @@ func (s Service) Validate(ctx context.Context, placement Placement, source strin
 }
 
 func (s Service) Create(ctx context.Context, placement Placement, actor uuid.UUID, source string) (Automation, error) {
-	return s.save(ctx, actor, uuid.New(), placement, source, false)
+	return s.save(ctx, actor, uuid.New(), placement, source, false, nil)
 }
 
-func (s Service) Update(ctx context.Context, organizationID, id, actor uuid.UUID, source string) (Automation, error) {
-	return s.save(ctx, actor, id, Placement{OrganizationID: organizationID}, source, true)
+func (s Service) Update(ctx context.Context, organizationID, id, actor uuid.UUID, source string, expectedRevision *int64) (Automation, error) {
+	return s.save(ctx, actor, id, Placement{OrganizationID: organizationID}, source, true, expectedRevision)
 }
 
 func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error {
@@ -175,7 +182,7 @@ func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error
 		if err := requireFeatures(tx, organizationID); err != nil {
 			return nil, err
 		}
-		record, legacy, err := s.lockExisting(ctx, tx, organizationID, id)
+		record, legacy, _, err := s.lockExisting(ctx, tx, organizationID, id)
 		if err != nil {
 			return nil, err
 		}
@@ -194,7 +201,7 @@ func (s Service) Delete(ctx context.Context, organizationID, id uuid.UUID) error
 	})
 }
 
-func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placement, source string, updating bool) (Automation, error) {
+func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placement, source string, updating bool, expectedRevision *int64) (Automation, error) {
 	record := &models.AutomationSource{ID: id, OrganizationID: placement.OrganizationID, FactoryID: placement.FactoryID}
 	err := write(ctx, func(tx *gorm.DB) (func(), error) {
 		if err := requireFeatures(tx, record.OrganizationID); err != nil {
@@ -204,11 +211,15 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 		if err != nil {
 			return nil, err
 		}
+		var factory *models.Factory
 		if updating {
 			var legacy *LegacyAutomation
-			record, legacy, err = s.lockExisting(ctx, tx, record.OrganizationID, record.ID)
+			record, legacy, factory, err = s.lockExisting(ctx, tx, record.OrganizationID, record.ID)
 			if err != nil {
 				return nil, err
+			}
+			if expectedRevision != nil && *expectedRevision != record.Revision {
+				return nil, grpcerrors.Conflict(nil, "The automation changed. Reload the current revision before saving your draft.")
 			}
 			placement, err = s.artifactPlacement(tx, record, legacy)
 			if err != nil {
@@ -219,7 +230,7 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 					return nil, err
 				}
 			}
-		} else if _, err := models.LockAutomationFactory(tx, record.OrganizationID, record.FactoryID); err != nil {
+		} else if factory, err = models.LockAutomationFactory(tx, record.OrganizationID, record.FactoryID); err != nil {
 			return nil, factoryError(err)
 		}
 
@@ -232,7 +243,10 @@ func (s Service) save(ctx context.Context, actor, id uuid.UUID, placement Placem
 		}
 
 		record.Name = strings.TrimSpace(doc.Name)
-		record.Source = source
+		record.Source, err = NormalizeModelSelection(source, factory.SubscriptionProvider())
+		if err != nil {
+			return nil, err
+		}
 		record.Revision++
 		record.ArtifactID = artifact.ID
 		record.ArtifactRevision = artifact.Revision
@@ -295,17 +309,19 @@ func checkAutomationReferences(tx *gorm.DB, placement Placement, doc *automation
 	return nil
 }
 
-func (s Service) lockExisting(ctx context.Context, tx *gorm.DB, organizationID, id uuid.UUID) (*models.AutomationSource, *LegacyAutomation, error) {
+func (s Service) lockExisting(ctx context.Context, tx *gorm.DB, organizationID, id uuid.UUID) (*models.AutomationSource, *LegacyAutomation, *models.Factory, error) {
 	record, _, err := s.find(ctx, tx, organizationID, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	if _, err := models.LockAutomationFactory(tx, organizationID, record.FactoryID); err != nil {
-		return nil, nil, factoryError(err)
+	factory, err := models.LockAutomationFactory(tx, organizationID, record.FactoryID)
+	if err != nil {
+		return nil, nil, nil, factoryError(err)
 	}
 	// Re-read after obtaining the lock. A competing save can adopt a legacy
 	// automation or publish a new revision while this transaction waits.
-	return s.find(ctx, tx, organizationID, id)
+	record, legacy, err := s.find(ctx, tx, organizationID, id)
+	return record, legacy, factory, err
 }
 
 func (s Service) find(ctx context.Context, tx *gorm.DB, organizationID, id uuid.UUID) (*models.AutomationSource, *LegacyAutomation, error) {
@@ -362,8 +378,8 @@ func requireFeatures(tx *gorm.DB, organizationID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if !organization.HasExperimentalFeature(features.FeatureFactoryAsCode) {
-		return grpcerrors.NotFound(gorm.ErrRecordNotFound, "Enable Factory as code for this organization.")
+	if !organization.HasExperimentalFeature(features.FeatureFactories) {
+		return grpcerrors.NotFound(gorm.ErrRecordNotFound, "Factories is not enabled for this organization.")
 	}
 	return nil
 }

@@ -2,7 +2,6 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "bun:test";
 
 import { IntegrationChoiceIcon } from "../onboardingSteps";
-import { FIRST_RUN_COPY } from "./firstRunCopy";
 import { FirstRunHostScreen } from "./FirstRunHostScreen";
 import { FirstRunModelSourceChoice } from "./FirstRunModelSourceChoice";
 import { FirstRunShell } from "./FirstRunShell";
@@ -26,25 +25,19 @@ function expectColoredMark(image: HTMLImageElement) {
 }
 
 describe("FirstRunHostScreen", () => {
-  it("enables GitHub Enterprise Cloud when licensed", () => {
+  it("does not show a license badge when GitHub Enterprise Cloud is licensed", () => {
     render(<FirstRunHostScreen selectedHost={null} githubEnterpriseLicensed onChooseHost={vi.fn()} />);
 
-    const option = screen.getByTestId("first-run-host-github-enterprise");
-    expect(option).toHaveTextContent("GitHub Enterprise Cloud");
-    expect(option.querySelector("[data-testid='connect-option-badge']")).toBeNull();
-    expect(within(option).getByRole("button")).toBeEnabled();
+    const option = screen.getByRole("button", { name: /GitHub Enterprise Cloud/ });
+    expect(within(option).queryByText(/^Enterprise$/)).not.toBeInTheDocument();
   });
 
-  it("shows GitHub Enterprise Cloud disabled with an Enterprise badge when unlicensed", () => {
+  it("explains the license requirement on the disabled GitHub Enterprise Cloud option", () => {
     render(<FirstRunHostScreen selectedHost={null} onChooseHost={vi.fn()} />);
 
-    const option = screen.getByTestId("first-run-host-github-enterprise");
-    expect(option).toHaveTextContent("GitHub Enterprise Cloud");
-    expect(option).toHaveTextContent(FIRST_RUN_COPY.host.githubEnterpriseRequiresLicense);
-    expect(within(option).getByTestId("connect-option-badge")).toHaveTextContent(
-      FIRST_RUN_COPY.host.githubEnterpriseBadge,
-    );
-    expect(within(option).getByRole("button")).toBeDisabled();
+    const option = screen.getByRole("button", { name: /GitHub Enterprise Cloud.*SuperPlane Enterprise license/ });
+    expect(within(option).getByText(/^Enterprise$/)).toBeVisible();
+    expect(option).toBeDisabled();
   });
 
   it("shows a light GitHub mark on the dark host card without a dark ancestor", () => {

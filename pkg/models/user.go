@@ -33,6 +33,7 @@ type User struct {
 	APIKeyExpiresAt *time.Time                  `gorm:"column:api_key_expires_at"`
 	APIKeyCanvasIDs datatypes.JSONSlice[string] `gorm:"column:api_key_canvas_ids"`
 	IsOwner         bool
+	ProvisionedBy   *string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	DeletedAt       gorm.DeletedAt
@@ -100,6 +101,13 @@ func (u *User) SoftDelete(tx *gorm.DB, now time.Time, tombstoneEmail string) err
 		if err := u.RevokeCodexConnections(tx, now); err != nil {
 			return err
 		}
+		if err := u.RevokeCursorConnection(tx, now); err != nil {
+			return err
+		}
+
+		if err := u.RevokeClaudeConnections(tx, now); err != nil {
+			return err
+		}
 
 		return tx.Where("user_id = ?", u.ID).Delete(&UserAPIToken{}).Error
 	})
@@ -116,17 +124,32 @@ func (u *User) RestoreInTransaction(tx *gorm.DB) error {
 		Error
 }
 
+func (u *User) SetProvisionedBy(tx *gorm.DB, provisionedBy string) error {
+	u.ProvisionedBy = &provisionedBy
+	return tx.Model(u).Update("provisioned_by", provisionedBy).Error
+}
+
 func PreloadRemovedMember(db *gorm.DB) *gorm.DB {
 	return db.Unscoped().Preload("Account", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() })
 }
 
-func (u *User) UpdateTokenHash(tokenHash string) error {
+func (u *User) UpdateTokenHash(tx *gorm.DB, tokenHash string) error {
 	if u.IsManagedService() {
 		return ErrManagedServiceCredentials
 	}
-	u.UpdatedAt = time.Now()
-	u.TokenHash = tokenHash
-	return database.Conn().Save(u).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if _, err := LockOrganization(tx, u.OrganizationID); err != nil {
+			return err
+		}
+		result := tx.Model(u).Where("id = ? AND organization_id = ?", u.ID, u.OrganizationID).Update("token_hash", tokenHash)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
 }
 
 // ClearTokenHashesForAccountInTransaction wipes the API token hash on every
@@ -410,6 +433,8 @@ func ListActiveHumanUsersForAccount(tx *gorm.DB, accountID uuid.UUID) ([]User, e
 	return users, err
 }
 
+// FindActiveHumanUserByAccountAndOrganization relies on GORM's soft-delete scope.
+// Do not pass an unscoped transaction.
 func FindActiveHumanUserByAccountAndOrganization(tx *gorm.DB, orgID, accountID uuid.UUID) (*User, error) {
 	var user User
 
@@ -713,4 +738,11 @@ func FindUserAccountProviders(users []User) ([]UserAccountProvider, error) {
 	}
 
 	return accountProviders, nil
+}
+
+func clearTokenHashesForOrganization(tx *gorm.DB, orgID uuid.UUID) error {
+	return tx.Unscoped().Model(&User{}).
+		Where("organization_id = ?", orgID).
+		Update("token_hash", "").
+		Error
 }

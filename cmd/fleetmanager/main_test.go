@@ -27,54 +27,67 @@ func TestPrintVersion(t *testing.T) {
 }
 
 func TestSyncConfiguredFleetsCreatesAndUpdatesFleets(t *testing.T) {
-	requests := make([]string, 0, 7)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		if r.Header.Get("Authorization") != "Bearer personal-token" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
+	for _, organizationID := range []string{"", "16cdb689-0b81-4b91-a417-cc0aa11eaa72"} {
+		t.Run(organizationID, func(t *testing.T) {
+			prefix := "/admin/api/installation/fleets"
+			if organizationID != "" {
+				prefix = "/api/v1/organizations/" + organizationID + "/fleets"
+			}
+			requests := make([]string, 0, 7)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				if r.Header.Get("Authorization") != "Bearer personal-token" {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
 
-		switch r.Method + " " + r.URL.Path {
-		case "GET /admin/api/installation/fleets/new":
-			http.NotFound(w, r)
-		case "POST /admin/api/installation/fleets":
-			_, _ = w.Write([]byte(`{"fleet":{"id":"new"}}`))
-		case "GET /admin/api/installation/fleets/existing":
-			_, _ = w.Write([]byte(`{"fleet":{"id":"existing"}}`))
-		case "PATCH /admin/api/installation/fleets/existing":
-			_, _ = w.Write([]byte(`{"fleet":{"id":"existing"}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/organizations/" + organizationID:
+					_, _ = w.Write([]byte(`{"organization":{"metadata":{"id":"` + organizationID + `"}}}`))
+				case "GET " + prefix + "/new":
+					http.NotFound(w, r)
+				case "POST " + prefix:
+					_, _ = w.Write([]byte(`{"fleet":{"id":"new"}}`))
+				case "GET " + prefix + "/existing":
+					_, _ = w.Write([]byte(`{"fleet":{"id":"existing"}}`))
+				case "PATCH " + prefix + "/existing":
+					_, _ = w.Write([]byte(`{"fleet":{"id":"existing"}}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
 
-	client, err := adminclient.New(server.URL, "personal-token", server.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	fleets := []fleetconfig.Fleet{
-		{ID: "new", RunnerVersion: "v1.2.3", Spec: fleetconfig.FleetSpec{OperatingSystem: "linux"}},
-		{ID: "existing", RunnerVersion: "v1.2.3", Spec: fleetconfig.FleetSpec{OperatingSystem: "linux"}},
-	}
-	if err := syncConfiguredFleets(context.Background(), client, fleets); err != nil {
-		t.Fatal(err)
-	}
+			client, err := newFleetClient(t.Context(), &fleetconfig.Config{SuperPlaneURL: server.URL, InstallationAdminToken: "personal-token", Organization: organizationID}, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			fleets := []fleetconfig.Fleet{
+				{ID: "new", RunnerVersion: "v1.2.3", Spec: fleetconfig.FleetSpec{OperatingSystem: "linux"}},
+				{ID: "existing", RunnerVersion: "v1.2.3", Spec: fleetconfig.FleetSpec{OperatingSystem: "linux"}},
+			}
+			if err := syncConfiguredFleets(context.Background(), client, fleets); err != nil {
+				t.Fatal(err)
+			}
 
-	want := []string{
-		"GET /admin/api/installation/fleets/new",
-		"POST /admin/api/installation/fleets",
-		"GET /admin/api/installation/fleets/existing",
-		"PATCH /admin/api/installation/fleets/existing",
-	}
-	if len(requests) != len(want) {
-		t.Fatalf("requests = %#v, want %#v", requests, want)
-	}
-	for index := range want {
-		if requests[index] != want[index] {
-			t.Fatalf("requests = %#v, want %#v", requests, want)
-		}
+			want := []string{
+				"GET " + prefix + "/new",
+				"POST " + prefix,
+				"GET " + prefix + "/existing",
+				"PATCH " + prefix + "/existing",
+			}
+			if organizationID != "" {
+				want = append([]string{"GET /api/v1/organizations/" + organizationID}, want...)
+			}
+			if len(requests) != len(want) {
+				t.Fatalf("requests = %#v, want %#v", requests, want)
+			}
+			for index := range want {
+				if requests[index] != want[index] {
+					t.Fatalf("requests = %#v, want %#v", requests, want)
+				}
+			}
+		})
 	}
 }
 

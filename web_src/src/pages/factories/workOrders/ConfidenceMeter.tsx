@@ -50,20 +50,49 @@ function MeterBars({ value, max, size }: { value: number; max: number; size: Met
   );
 }
 
+/** One square per score point in the text color: filled when earned, outlined otherwise. */
+export function ScoreSquares({
+  score,
+  max,
+  squareClassName,
+  testId,
+}: {
+  score: number;
+  max: number;
+  squareClassName: string;
+  testId?: string;
+}) {
+  return (
+    <span aria-hidden="true" data-testid={testId} className="inline-flex shrink-0 items-center gap-[2.5px]">
+      {Array.from({ length: max }, (_, index) => (
+        <span
+          key={index}
+          data-filled={index < score ? "true" : "false"}
+          className={cn(squareClassName, index < score ? "bg-current" : "border border-current")}
+        />
+      ))}
+    </span>
+  );
+}
+
 /** One filled bar per check, ordered like the details below it. */
 export function CheckStatusBars({
   checks,
   className,
   testId,
+  barClassName = BAR_CLASS.sm,
+  tone = CHECK_TONE,
 }: {
   checks: readonly { id: string; level: WorkOrderCheckLevel }[];
   className?: string;
   testId?: string;
+  barClassName?: string;
+  tone?: Record<WorkOrderCheckLevel, string>;
 }) {
   return (
     <span aria-hidden="true" data-testid={testId} className={cn("inline-flex items-center gap-0.5", className)}>
       {checks.map((check) => (
-        <span key={check.id} className={cn("sp-meter-bar", BAR_CLASS.sm, CHECK_TONE[check.level])} />
+        <span key={check.id} className={cn("sp-meter-bar", barClassName, tone[check.level])} />
       ))}
     </span>
   );

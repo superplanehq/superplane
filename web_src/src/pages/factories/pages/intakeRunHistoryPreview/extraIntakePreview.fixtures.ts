@@ -29,6 +29,12 @@ const SOURCES: Record<ExtraSource, { prefix: string; offset: number; url: string
     url: "https://app.datadoghq.com/error-tracking/issue/",
     event: "Error alert triggered",
   },
+  "slack-mentions": {
+    prefix: "p",
+    offset: 1700000000000000,
+    url: "https://example.slack.com/archives/C42/",
+    event: "App mentioned",
+  },
   webhook: {
     prefix: "Webhook",
     offset: 0,
@@ -124,6 +130,16 @@ function extraPayload(sourceId: ExtraSource, source: SourceItem, index: number):
           issue_id: datadogIssueId(index),
           issue_url: source.url,
           alert_transition: "Triggered",
+        },
+      };
+    case "slack-mentions":
+      return {
+        type: "slack.app.mention",
+        data: {
+          channel: "C42",
+          user: "U42",
+          ts: `1700000000.${String(index).padStart(6, "0")}`,
+          text: `<@UBOT> ${source.title}`,
         },
       };
     case "webhook":

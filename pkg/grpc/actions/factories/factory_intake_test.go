@@ -82,6 +82,30 @@ func Test__FactoryIntakeActions(t *testing.T) {
 		assert.Equal(t, r.User.String(), updated.Intake.Settings.GetDefaultOwnerId())
 	})
 
+	t.Run("rotation intake does not inherit a removed workspace default owner", func(t *testing.T) {
+		db := database.DB(t.Context())
+		f := newFactory(t)
+		removed := support.CreateUser(t, r, r.Organization.ID)
+		member := support.CreateUser(t, r, r.Organization.ID)
+		connection, err := models.CreateCodexConnection(db, r.Organization.ID, member.ID, time.Now())
+		require.NoError(t, err)
+		require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+		subscription, owner := true, removed.ID.String()
+		mode, members := models.FactoryCodexAssignmentModeRoundRobin, []string{member.ID.String()}
+		require.NoError(t, f.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+			CodexSubscription: &subscription, CodexDefaultOwnerID: &owner,
+			CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members,
+		}))
+		require.NoError(t, db.Delete(removed).Error)
+		for _, settings := range []*pb.FactoryIntake_Settings{nil, {Labels: []string{"urgent"}}} {
+			intake := create(t, f, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES, Settings: settings})
+			assert.Empty(t, intake.GetSettings().GetDefaultOwnerId())
+		}
+		reloaded, err := models.FindFactory(db, r.Organization.ID, f.ID)
+		require.NoError(t, err)
+		assert.Equal(t, owner, reloaded.OnboardingConfigValue().CodexDefaultOwnerID)
+	})
+
 	t.Run("default owner survives API saves and explicit clearing", func(t *testing.T) {
 		f := newFactory(t)
 		intake := create(t, f, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES, Settings: &pb.FactoryIntake_Settings{
