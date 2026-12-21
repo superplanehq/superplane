@@ -105,7 +105,7 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 						request := httptest.NewRequest(http.MethodPost, "/signup?redirect="+url.QueryEscape(redirect), strings.NewReader(form.Encode()))
 						request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 						handler.handlePasswordSignup(denied, request)
-						_, err = models.FindAccountByEmail(email)
+						_, err = models.FindAccountByEmail(database.DB(t.Context()), email)
 						require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 						require.Empty(t, cookieValue(denied, "account_token"))
 						require.NotEqual(t, http.StatusSeeOther, denied.Code)
@@ -134,7 +134,7 @@ func TestInvitationSignupWithRegistrationDisabled(t *testing.T) {
 					handler.completeProviderAuth(recorder, request, goth.User{UserID: "invited-person", Email: strings.ToUpper(email), Name: "Invited person", Provider: models.ProviderGoogle})
 				}
 
-				account, err := models.FindAccountByEmail(email)
+				account, err := models.FindAccountByEmail(database.DB(t.Context()), email)
 				if !scenario.allowed {
 					require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 					require.Empty(t, cookieValue(recorder, "account_token"))
@@ -217,13 +217,13 @@ func TestInvitationPasswordSignupEmailSettings(t *testing.T) {
 				require.Equal(t, expected, recorder.Code, recorder.Body.String())
 				require.Empty(t, cookieValue(recorder, "account_token"))
 				if scenario != "existing account" {
-					_, err := models.FindAccountByEmail(email)
+					_, err := models.FindAccountByEmail(database.DB(t.Context()), email)
 					require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 				}
 				return
 			}
 			require.Equal(t, http.StatusSeeOther, recorder.Code, recorder.Body.String())
-			account, err := models.FindAccountByEmail(email)
+			account, err := models.FindAccountByEmail(database.DB(t.Context()), email)
 			require.NoError(t, err)
 			require.Equal(t, account.ID.String(), sessionAccountID(t, recorder, handler.jwtSigner))
 			location, err := url.Parse(recorder.Header().Get("Location"))

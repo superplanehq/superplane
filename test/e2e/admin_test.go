@@ -294,7 +294,7 @@ func (s *adminSetupSteps) waitForSetupToComplete() {
 }
 
 func (s *adminSetupSteps) assertAccountIsInstallationAdmin() {
-	account, err := models.FindAccountByEmail("admin-test@superplane.local")
+	account, err := models.FindAccountByEmail(database.DB(s.t.Context()), "admin-test@superplane.local")
 	require.NoError(s.t, err)
 	assert.True(s.t, account.IsInstallationAdmin(), "owner account should be an installation admin")
 }
