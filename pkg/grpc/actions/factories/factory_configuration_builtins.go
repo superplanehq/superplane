@@ -48,6 +48,7 @@ func factoryConfigurationBuiltInAlias(templateID string) (string, bool) {
 // These agent options map directly to node configuration. Fleet and concurrency
 // use separate logic to preserve installed values when older manifests omit them.
 var factoryConfigurationAgentFields = map[string]string{
+	"cursor_variant":           "cursorVariant",
 	"additional_instructions":  "additionalInstructions",
 	"model":                    "model",
 	"thinking_level":           "thinkingLevel",
@@ -325,12 +326,12 @@ func validateFactoryConfigurationAgentField(node *models.Node, field string, val
 		if !ok {
 			return &factoryConfigurationSettingError{Field: field, Message: "Use an explicit string value."}
 		}
+		if field == "cursor_variant" && (node.ComponentName() != models.CursorRunnerComponent || text == "") {
+			return configurationSettingError(field, models.ErrCursorVariantUnavailable.Error())
+		}
 		if field == "thinking_level" {
-			normalize := runner.NormalizeThinkingLevel
-			if node.ComponentName() == "runnerCodex" {
-				normalize = runner.NormalizeCodexThinkingLevel
-			}
-			if _, err := normalize(text); err != nil {
+			credentials, _ := node.Configuration["credentials"].(map[string]any)
+			if _, err := normalizeFactoryAgentThinking(node.ComponentName(), configString(credentials, "source"), text); err != nil {
 				return &factoryConfigurationSettingError{Field: field, Message: err.Error()}
 			}
 		}
@@ -349,11 +350,27 @@ func validateFactoryConfigurationBuiltInNodes(tx *gorm.DB, deps IntakeDependenci
 		if err != nil {
 			return configurationSettingError("agent.model", err.Error())
 		}
+		if variant := configString(node.Configuration, "cursorVariant"); variant != "" {
+			if node.ComponentName() != models.CursorRunnerComponent || requested == "" {
+				return configurationSettingError("agent.cursor_variant", models.ErrCursorVariantUnavailable.Error())
+			}
+			selection, err := factoryAutomationCursorCatalog(tx, factory, ownerID)
+			if err != nil {
+				return err
+			}
+			if _, err := selection.Choice(requested, variant); err != nil {
+				return configurationSettingError("agent.cursor_variant", err.Error())
+			}
+		}
 		credentials, _ := node.Configuration["credentials"].(map[string]any)
-		inheritsSubscription := requested == "" && node.ComponentName() == "runnerCodex" && credentials["source"] == "subscription"
+		inheritsSubscription := requested == "" && models.SubscriptionProviderForRunner(node.ComponentName()) != "" && credentials["source"] == "subscription"
 		var route models.AutomationModelRoute
 		if !inheritsSubscription {
 			route, err = resolveFactoryAutomationModel(tx, factory, node.ComponentName(), node.Configuration, requested, ownerID)
+			// A newly installed workspace may have no default yet. Keep checking policies for configured models.
+			if requested == "" && node.ComponentName() == models.SuperPlaneRunnerComponent && errors.Is(err, models.ErrSuperPlaneRunnerNoModel) {
+				err = nil
+			}
 			if isAutomationModelValidationError(err) {
 				return configurationSettingError("agent.model", err.Error())
 			}
@@ -372,7 +389,7 @@ func validateFactoryConfigurationBuiltInNodes(tx *gorm.DB, deps IntakeDependenci
 		if err := validateBuiltInResetNode(yaml.Node{
 			ID: node.ID, Name: node.Name, Type: yaml.NodeTypeAction,
 			Component: node.ComponentName(), Configuration: node.Configuration,
-		}, deps.Registry); err != nil {
+		}, deps.automationRegistry()); err != nil {
 			return configurationSettingError("agent", err.Error())
 		}
 	}

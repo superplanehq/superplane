@@ -1,7 +1,9 @@
 import type { FactoriesFactoryPullRequest } from "@/api-client";
+import { useCachedFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import { formatRelative } from "@/lib/datetime";
 import { cn } from "@/lib/utils";
 import { Link } from "react-router";
+import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../lib/customAutomation";
 import {
   getWorkOrderAttentionReasons,
   getWorkOrderFailedAttentionLabel,
@@ -129,6 +131,7 @@ export interface WorkOrderCardProps extends WorkOrderCardContext {
 export function WorkOrderCard({
   entry,
   organizationId,
+  factoryId,
   factoryKey,
   addressingFeedbackOrderIds = EMPTY_ADDRESSING_FEEDBACK_IDS,
   addressingFeedbackLabels = EMPTY_ADDRESSING_FEEDBACK_LABELS,
@@ -165,6 +168,11 @@ export function WorkOrderCard({
   );
   const cardPullRequest = selectWorkOrderCardPullRequest(pullRequests, entry.id);
   const source = workOrderCardSource(entry.order);
+  const customAutomationIcon = useCreatorAutomationIcon(
+    entry.order,
+    organizationId,
+    interactive ? factoryId : undefined,
+  );
   const mergeConfidenceChecks = mergeConfidence ? mergeConfidence.checks : entry.order.checkScores;
   const pullRequestMerge = useExperimentalFeature(organizationId ? organizationId : null);
   const showPullRequestMerge = pullRequestMerge.has(FEATURE_FACTORY_PULL_REQUEST_MERGE);
@@ -200,7 +208,6 @@ export function WorkOrderCard({
           displayStatus={entry.displayStatus}
           statusLabel={meta.label}
           title={entry.title}
-          showOwnerCorner
           organizationId={organizationId}
           entry={entry}
           canAssign={canAssign}
@@ -228,6 +235,7 @@ export function WorkOrderCard({
         <WorkOrderCardMetaRow
           entryId={entry.id}
           source={source}
+          customAutomationIcon={customAutomationIcon}
           updatedAt={updatedAt}
           createdByRun={createdByRun}
           clarityScore={clarityScore}
@@ -241,6 +249,13 @@ export function WorkOrderCard({
       </div>
     </article>
   );
+}
+
+function useCreatorAutomationIcon(order: WorkOrderListEntry["order"], organizationId: string, factoryId = "") {
+  const creator = order.createdBy?.automation;
+  const automationId = creator?.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID ? creator.appId?.trim() : undefined;
+  const { data: automation } = useCachedFactoryCustomAutomation(organizationId, factoryId, automationId ?? "");
+  return automation?.settings?.icon;
 }
 
 function cardPlanningState(entry: WorkOrderListEntry, isAnalyzing: boolean, hasAgentQuestion: boolean) {
@@ -260,7 +275,6 @@ function WorkOrderCardTitleRow({
   displayStatus,
   statusLabel,
   title,
-  showOwnerCorner,
   organizationId,
   entry,
   canAssign,
@@ -271,7 +285,6 @@ function WorkOrderCardTitleRow({
   displayStatus: WorkOrderListEntry["displayStatus"];
   statusLabel: string;
   title: string;
-  showOwnerCorner: boolean;
   organizationId: string;
   entry: WorkOrderListEntry;
   canAssign: boolean;
@@ -282,17 +295,15 @@ function WorkOrderCardTitleRow({
     <div className="flex min-w-0 items-center gap-2">
       <WorkOrderStatusIcon status={displayStatus} title={statusLabel} aria-label={statusLabel} />
       <h3 className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-foreground">{title}</h3>
-      {showOwnerCorner ? (
-        <div className="flex shrink-0 items-center gap-0.5" data-testid={`work-order-card-title-trailing-${entryId}`}>
-          <CardOwnerMark
-            entry={entry}
-            organizationId={organizationId}
-            canAssign={canAssign}
-            isAssigneesSaving={isAssigneesSaving}
-            onAssigneesSave={onAssigneesSave}
-          />
-        </div>
-      ) : null}
+      <div className="flex shrink-0 items-center gap-0.5" data-testid={`work-order-card-title-trailing-${entryId}`}>
+        <CardOwnerMark
+          entry={entry}
+          organizationId={organizationId}
+          canAssign={canAssign}
+          isAssigneesSaving={isAssigneesSaving}
+          onAssigneesSave={onAssigneesSave}
+        />
+      </div>
     </div>
   );
 }
@@ -385,6 +396,7 @@ function attentionChipLabel(
 function WorkOrderCardMetaRow({
   entryId,
   source,
+  customAutomationIcon,
   updatedAt,
   createdByRun,
   clarityScore,
@@ -397,6 +409,7 @@ function WorkOrderCardMetaRow({
 }: {
   entryId: string;
   source: ReturnType<typeof workOrderCardSource>;
+  customAutomationIcon?: string;
   updatedAt: Date | null;
   createdByRun?: string;
   clarityScore?: number;
@@ -416,7 +429,9 @@ function WorkOrderCardMetaRow({
   return (
     <div className="mt-2 flex items-center justify-between gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2" data-testid={`work-order-card-footer-leading-${entryId}`}>
-        {source ? <WorkOrderSourceIcon entryId={entryId} source={source} /> : null}
+        {source ? (
+          <WorkOrderSourceIcon entryId={entryId} source={source} customAutomationIcon={customAutomationIcon} />
+        ) : null}
         <span
           className="truncate text-xs leading-[0.875rem] text-muted-foreground"
           title={updatedAt ? `Updated ${updatedAt.toLocaleString()}` : undefined}

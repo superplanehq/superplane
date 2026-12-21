@@ -1,6 +1,7 @@
 package github
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"testing"
@@ -47,6 +48,10 @@ func TestGitHub__ResolveSecrets__PAT(t *testing.T) {
 	assert.Contains(t, secrets.Setup, "gh auth setup-git --hostname github.com --force")
 	assert.NotContains(t, secrets.Setup, "x-access-token")
 	assert.NotContains(t, secrets.Setup, "ghp_test_token")
+	_, err = (&GitHub{}).ResolveSecrets(core.IntegrationSecretContext{
+		HTTP: &contexts.HTTPContext{}, Integration: integrationCtx, ReadOnlyRepositoryAccess: true,
+	})
+	require.ErrorContains(t, err, "requires a GitHub App connection")
 }
 
 func TestGitHub__ResolveSecrets__HostedBinding(t *testing.T) {
@@ -91,7 +96,18 @@ func TestGitHub__ResolveSecrets__HostedBinding(t *testing.T) {
 	assert.Equal(t, "/app/installations/501/access_tokens", httpCtx.Requests[0].URL.Path)
 	body, err := io.ReadAll(httpCtx.Requests[0].Body)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"repository_ids":[601]}`, string(body))
+	assertHostedTaskTokenRequest(t, []int64{601}, string(body))
+
+	readHTTP := &contexts.HTTPContext{Responses: []*http.Response{
+		mocks.GitHubResponse(http.StatusCreated, `{"token":"ghs_read_only","expires_at":"2030-01-01T00:00:00Z"}`),
+	}}
+	secrets, err = (&GitHub{}).ResolveSecrets(core.IntegrationSecretContext{
+		HTTP: readHTTP, Integration: integrationCtx, ReadOnlyRepositoryAccess: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("ghs_read_only"), secrets.Values[integrationSecretGitHubToken])
+	require.Len(t, readHTTP.Requests, 1)
+	assert.JSONEq(t, `{"repository_ids":[601],"permissions":{"contents":"read","metadata":"read"}}`, readRequestBody(t, readHTTP.Requests[0]))
 }
 
 func TestGitHub__ResolveSecrets__HostedTokensFollowContextRepositoryAccess(t *testing.T) {
@@ -185,7 +201,7 @@ func TestGitHub__ResolveSecrets__HostedTokensFollowContextRepositoryAccess(t *te
 	assert.Equal(t, []byte("ghs_write"), secrets.Values[integrationSecretGitHubToken])
 	assert.Equal(t, []byte("ghs_read"), secrets.Values[integrationSecretGitHubContextToken])
 	require.Len(t, httpCtx.Requests, 2)
-	assert.JSONEq(t, `{"repository_ids":[601,602]}`, readRequestBody(t, httpCtx.Requests[0]))
+	assertHostedTaskTokenRequest(t, []int64{601, 602}, readRequestBody(t, httpCtx.Requests[0]))
 	assert.JSONEq(t, `{"repository_ids":[606],"permissions":{"contents":"read","metadata":"read"}}`, readRequestBody(t, httpCtx.Requests[1]))
 
 	// Selecting the source repository for tasks also grants ordinary task access.
@@ -208,7 +224,7 @@ func TestGitHub__ResolveSecrets__HostedTokensFollowContextRepositoryAccess(t *te
 	})
 	require.NoError(t, err)
 	require.Len(t, httpCtx.Requests, 2)
-	assert.JSONEq(t, `{"repository_ids":[601,607,602]}`, readRequestBody(t, httpCtx.Requests[0]))
+	assertHostedTaskTokenRequest(t, []int64{601, 607, 602}, readRequestBody(t, httpCtx.Requests[0]))
 }
 
 func TestGitHub__ResolveSecrets__HostedWriteTokenCoversContextRepositoriesWithoutGrants(t *testing.T) {
@@ -257,7 +273,7 @@ func TestGitHub__ResolveSecrets__HostedWriteTokenCoversContextRepositoriesWithou
 
 	require.NoError(t, err)
 	require.Len(t, httpCtx.Requests, 1)
-	assert.JSONEq(t, `{"repository_ids":[601,602]}`, readRequestBody(t, httpCtx.Requests[0]))
+	assertHostedTaskTokenRequest(t, []int64{601, 602}, readRequestBody(t, httpCtx.Requests[0]))
 	var jobs int64
 	require.NoError(t, database.Conn().Model(&models.VCSProviderInstallationReconcileJob{}).
 		Where("provider = ? AND installation_id = ?", models.ProviderGitHub, int64(501)).
@@ -285,4 +301,18 @@ func readRequestBody(t *testing.T, request *http.Request) string {
 	body, err := io.ReadAll(request.Body)
 	require.NoError(t, err)
 	return string(body)
+}
+
+func assertHostedTaskTokenRequest(t *testing.T, repositories []int64, body string) {
+	t.Helper()
+	var request struct {
+		RepositoryIDs []int64           `json:"repository_ids"`
+		Permissions   map[string]string `json:"permissions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &request))
+	assert.ElementsMatch(t, repositories, request.RepositoryIDs)
+	assert.Equal(t, map[string]string{
+		"contents": "write", "pull_requests": "write", "issues": "write",
+		"actions": "read", "checks": "read", "statuses": "read", "metadata": "read",
+	}, request.Permissions)
 }

@@ -78,7 +78,7 @@ variable "machine_type" {
 variable "claude_code_version" {
   type        = string
   description = "Claude Code version installed in the image."
-  default     = "2.1.282"
+  default     = "2.1.341"
 }
 
 variable "opencode_version" {
@@ -90,7 +90,7 @@ variable "opencode_version" {
 variable "codex_version" {
   type        = string
   description = "Codex version installed in the image."
-  default     = "0.171.0"
+  default     = "0.177.1"
 }
 
 variable "playwright_version" {
@@ -175,6 +175,24 @@ build {
       "PLAYWRIGHT_VERSION=${var.playwright_version}",
     ]
     execute_command = "chmod +x {{ .Path }}; sudo -E sh -c '{{ .Vars }} {{ .Path }}'"
+  }
+
+  provisioner "shell" {
+    inline = ["mkdir -m 0700 /tmp/superplane-cursor-sdk"]
+  }
+
+  provisioner "file" {
+    sources = [
+      "${path.root}/../../../cursor-login/package.json",
+      "${path.root}/../../../cursor-login/package-lock.json",
+      "${path.root}/../../../../scripts/check-cursor-sdk.cjs",
+    ]
+    destination = "/tmp/superplane-cursor-sdk/"
+  }
+
+  provisioner "shell" {
+    script          = "${path.root}/../aws/scripts/install-cursor-sdk.sh"
+    execute_command = "sudo bash '{{ .Path }}'"
   }
 
   provisioner "shell" {

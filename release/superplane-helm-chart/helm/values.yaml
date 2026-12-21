@@ -15,6 +15,7 @@ image:
 workers:
   # Requires the same GitHub App, database, messaging, and encryption configuration as the API.
   startFactoryConfigurationSyncWorker: true
+  codexSubscriptionPlanning: false
   replicas: 1
   dbPoolSize: 5
   resources:
@@ -251,6 +252,12 @@ ingress:
   # - traefik: when deploying on VM with k3s
   #
   className: "gce"
+
+  #
+  # Comma-separated IPs/CIDRs of the proxies in front of the API (e.g. the Ingress
+  # source range). X-Forwarded-For is only used when the peer is in this list.
+  #
+  trustedProxies: ""
 
   #
   # SSL Configuration

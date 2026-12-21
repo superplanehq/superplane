@@ -165,6 +165,23 @@ func TestModelSourceRouteAllowsHostedRecoveryWithoutBYOK(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestCursorUsageRequiresWorkspaceReadAccess(t *testing.T) {
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("cursor-usage-"+uuid.NewString()[:8], "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+	route := HTTPRoute{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/cursor-usage"}
+	authorize := func(read bool) error {
+		request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+		checker := actionPermissionChecker{"factories:read": read}
+		_, err := NewGatewayAuthorizer(checker).AuthorizeHTTP(t.Context(), request, route, nil)
+		return err
+	}
+	require.Equal(t, codes.NotFound, status.Code(authorize(false)))
+	require.NoError(t, authorize(true))
+}
+
 func TestModelStatusRouteRequiresExperimentalFeature(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
@@ -224,11 +241,12 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
 
-	routes := []struct {
+	type routeAccess struct {
 		method string
 		path   string
 		action string
-	}{
+	}
+	routes := []routeAccess{
 		{"GET", "/api/v1/factories/{factory_id}/configuration", "read"},
 		{"PUT", "/api/v1/factories/{factory_id}/configuration/source", "update"},
 		{"GET", "/api/v1/factories/{factory_id}/configuration/source/branches", "update"},
@@ -248,6 +266,15 @@ func TestFactoryConfigurationAndWebhookRouteAccess(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+
+	pullRequestRoute := HTTPRoute{Method: "POST", Pattern: "/api/v1/factories/{factory_id}/configuration:openPullRequest"}
+	request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+	_, err = NewGatewayAuthorizer(allowingPermissionChecker{}).AuthorizeHTTP(t.Context(), request, pullRequestRoute, nil)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactoryEditor))
+	clearOrgExperimentalFeatureCacheForTest()
+	routes = append(routes, routeAccess{pullRequestRoute.Method, pullRequestRoute.Pattern, "update"})
 
 	for _, route := range routes {
 		t.Run(route.method+route.path+" permissions", func(t *testing.T) {

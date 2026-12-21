@@ -32,7 +32,10 @@ export function OrganizationSettingsBillingPage() {
   useReportPageReady(!model.isLoading, { failed: Boolean(model.error) });
 
   if (!billingProductEnabled) {
-    return <Navigate to={factorySettingsSectionPath(organizationId, factoryKey, "organization", "general")} replace />;
+    const settingsPath = factoryKey
+      ? factorySettingsSectionPath(organizationId, factoryKey, "organization", "general")
+      : `/${organizationId}/settings`;
+    return <Navigate to={settingsPath} replace />;
   }
 
   return (

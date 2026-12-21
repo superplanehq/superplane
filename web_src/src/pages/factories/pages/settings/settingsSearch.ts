@@ -68,8 +68,19 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "comments",
   ]),
 
-  // Account · Cursor
-  entry("account", "cursor", "Cursor", undefined, ["personal connection", "subscription", "sign-in"]),
+  // Subscriptions · Codex
+  entry("account", "codex-usage", "Codex", undefined, ["chatgpt", "subscription", "quota", "remaining", "limits"]),
+
+  // Subscriptions · Claude Code
+  entry("account", "claude-code", "Claude Code", undefined, [
+    "personal connection",
+    "subscription",
+    "sign-in",
+    "usage",
+  ]),
+
+  // Subscriptions · Grok Build
+  entry("account", "cursor", "Grok Build", undefined, ["personal connection", "subscription", "sign-in"]),
 
   // Workspace · General
   entry("workspace", "general", "General", "factory-settings-general-form", ["name", "workspace key", "description"]),
@@ -103,6 +114,7 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
   entry("workspace", "superplane-mcp-server", "MCP Server", undefined, [
     "superplane mcp",
     "mcp client",
+    "grok build",
     "cursor",
     "claude code",
     "vscode",
@@ -204,11 +216,12 @@ function entry(
   anchor: string | undefined,
   keywords: string[],
 ): FactorySettingsSearchResult {
-  const pageLabel =
-    FACTORY_SETTINGS_NAV_GROUPS.find((group) => group.id === scope)?.items.find((item) => item.section === section)
-      ?.label ?? title;
+  const navGroup = FACTORY_SETTINGS_NAV_GROUPS.find((group) =>
+    group.items.some((item) => item.scope === scope && item.section === section),
+  );
+  const pageLabel = navGroup?.items.find((item) => item.scope === scope && item.section === section)?.label ?? title;
 
-  const groupLabel = GROUP_LABEL[scope];
+  const groupLabel = navGroup?.id === "subscriptions" ? "Subscriptions" : GROUP_LABEL[scope];
   const showPageLabel = pageLabel !== title && pageLabel !== groupLabel;
 
   return {

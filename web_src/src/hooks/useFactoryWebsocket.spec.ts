@@ -327,51 +327,49 @@ describe("useFactoryWebsocket", () => {
     expect(queryClient.getQueryData(factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1"))).toBeUndefined();
   });
 
-  it("stays quiet when a live refresh hits an expired session", async () => {
-    vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockRejectedValue(new Error("Unauthorized"));
+  it.each([
+    { failure: new Error("Unauthorized"), quiet: true },
+    { failure: new TypeError("Load failed"), quiet: true },
+    { failure: new TypeError("Failed to fetch"), quiet: true },
+    { failure: new TypeError("Network request failed"), quiet: true },
+    { failure: new TypeError("NetworkError when attempting to fetch resource."), quiet: true },
+    { failure: new TypeError("  LOAD FAILED  "), quiet: true },
+    { failure: new Error("network down"), quiet: false },
+    { failure: new Error("Load failed"), quiet: false },
+    { failure: new TypeError("Cannot read properties of undefined"), quiet: false },
+    { failure: Object.assign(new TypeError("Load failed"), { status: 500 }), quiet: false },
+    { failure: Object.assign(new TypeError("Load failed"), { response: { status: 503 } }), quiet: false },
+  ])("preserves task caches and recovers after a live refresh failure: %j", async ({ failure, quiet }) => {
+    const updated = { id: "order-1", title: "Updated", checks: [] };
+    vi.spyOn(apiClient, "factoriesDescribeWorkOrder")
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce(describeResponse(updated));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { queryClient } = renderFactoryWebsocket();
-    queryClient.setQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"), [
-      { id: "order-1", title: "Still here" },
+    const listKey = factoryQueryKeys.workOrders("org-1", "factory-1");
+    const detailKey = factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1");
+    const cached = { id: "order-1", title: "Still here" };
+    const other = { id: "order-2", title: "Other" };
+    queryClient.setQueryData(listKey, [cached, other]);
+    queryClient.setQueryData(detailKey, cached);
+    const update = { event: "work_order_updated", payload: { factoryId: "factory-1", orderId: "order-1" } };
+
+    await emit(update);
+
+    expect(queryClient.getQueryData(listKey)).toEqual([cached, other]);
+    expect(queryClient.getQueryData(detailKey)).toEqual(cached);
+    if (quiet) expect(warn).not.toHaveBeenCalled();
+    else expect(warn).toHaveBeenCalledWith("factory ws: failed to refresh work order", failure);
+    warn.mockClear();
+
+    await emit(update);
+
+    expect(queryClient.getQueryData(listKey)).toEqual([
+      expect.objectContaining({ id: "order-1", title: "Updated" }),
+      other,
     ]);
-    queryClient.setQueryData(factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1"), {
-      id: "order-1",
-      title: "Still here",
-    });
-
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
-
+    expect(queryClient.getQueryData(detailKey)).toEqual(updated);
     expect(warn).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"))).toEqual([
-      { id: "order-1", title: "Still here" },
-    ]);
-    expect(queryClient.getQueryData(factoryQueryKeys.workOrderDetail("org-1", "factory-1", "order-1"))).toEqual({
-      id: "order-1",
-      title: "Still here",
-    });
-  });
-
-  it("warns when a live refresh fails for another reason", async () => {
-    const failure = new Error("network down");
-    vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockRejectedValue(failure);
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { queryClient } = renderFactoryWebsocket();
-    queryClient.setQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"), [
-      { id: "order-1", title: "Still here" },
-    ]);
-
-    await emit({
-      event: "work_order_updated",
-      payload: { factoryId: "factory-1", orderId: "order-1" },
-    });
-
-    expect(warn).toHaveBeenCalledWith("factory ws: failed to refresh work order", failure);
-    expect(queryClient.getQueryData(factoryQueryKeys.workOrders("org-1", "factory-1"))).toEqual([
-      { id: "order-1", title: "Still here" },
-    ]);
   });
 
   it("keeps a newer task when an older refresh is not found", async () => {

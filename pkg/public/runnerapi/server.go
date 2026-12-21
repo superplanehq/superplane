@@ -13,14 +13,17 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	runnercontrol "github.com/superplanehq/superplane/pkg/runners/control"
 	"github.com/superplanehq/superplane/pkg/workers"
 )
 
 type Server struct {
+	cursorProvider      cursor.Provider
 	router              *mux.Router
 	signer              *jwt.Signer
 	encryptor           crypto.Encryptor
@@ -70,6 +73,12 @@ func (s *Server) registerRoutes() {
 		w.WriteHeader(http.StatusOK)
 	}).Methods(http.MethodGet)
 	s.router.HandleFunc("/runner/v1/register", s.registerRunner).Methods(http.MethodPost)
+	s.router.Handle("/runner/v1/tasks/{task_id}/access-token", s.authenticateRunner(http.HandlerFunc(s.issueTaskAccessToken))).Methods(http.MethodPost)
+	s.registerClaudeSubscriptionRoutes(http.DefaultTransport)
+	s.cursorProvider.Transport = http.DefaultTransport
+	for _, path := range []string{cursor.Exchange, cursor.Catalog, cursor.Privacy, cursor.Config, cursor.Team, cursor.TeamRepos, cursor.Stream, cursor.Bidi} {
+		s.router.HandleFunc(api.CursorSubscriptionPath+path, s.cursorProxy(path)).Methods(cursor.Method(path))
+	}
 	s.router.Handle(
 		"/runner/v1/connect",
 		s.authenticateRunner(http.HandlerFunc(s.connectRunner)),
@@ -178,7 +187,7 @@ func (s *Server) wakeConnections(notification runnercontrol.Notification) {
 			continue
 		}
 		task, taskErr := runner.FindActiveTask(database.Conn())
-		if taskErr == nil && task.CancelRequestedAt != nil {
+		if taskErr == nil && task.State == models.RunnerTaskStateRunning && task.CancelRequestedAt != nil {
 			_ = connection.write(taskControlMessage{
 				Type:   messageTypeCancel,
 				TaskID: task.ID.String(),

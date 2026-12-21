@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
 	mocks "github.com/superplanehq/superplane/test/support/mocks/github"
@@ -146,7 +147,8 @@ func TestRunnerGitHubPullRequestGrants(t *testing.T) {
 	call := func(operation, body string) *httptest.ResponseRecorder {
 		return runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/pull-requests/"+operation, body)
 	}
-	assert.NotContains(t, listRunnerTools(t, server, token), "close_pull_request", "pending executions cannot use the tool")
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", models.CanvasNodeExecutionStatePending).Error)
+	assert.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "").Code, "pending executions cannot discover tools")
 	assert.Equal(t, http.StatusForbidden, call("close", "{}").Code)
 	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
 	assert.Contains(t, listRunnerTools(t, server, token), "close_pull_request")
@@ -214,6 +216,10 @@ func TestRunnerTaskPullRequests(t *testing.T) {
 	assert.Equal(t, []runnerPullRequestView{{
 		ID: pr.ID, Repository: "acme/api", Number: 7, URL: "https://github.com/acme/api/pull/7", Title: "Change the API", State: "open",
 	}}, listed.PullRequests)
+	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/pull-requests",
+		`{"repository":"acme/api","head":"feature","base":"main","title":"Change","body":"Provider output"}`)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "an unbound token cannot publish a pull request")
+	token = bindPublicationTask(t, r, token, api.TaskPayload{})
 
 	rec = runnerRequest(t, server, http.MethodPost, token, "/api/v1/runner/task/pull-requests",
 		`{"repository":"acme/other","head":"feature","base":"main","title":"Change other"}`)

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import { PermissionsContext } from "@/contexts/permissionsContextState";
@@ -11,13 +11,14 @@ import { usePermissions } from "@/contexts/usePermissions";
 import type * as ApiClient from "@/api-client";
 import type { FactoriesFactoryStageRun } from "@/api-client";
 import type * as FactoryData from "@/hooks/useFactoryData";
+import { useDispatchWorkOrder } from "@/hooks/useFactoryData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
 import { canvasKeys } from "@/hooks/useCanvasData";
 
 import { APPROVAL_WORK_ORDER, DRAFT_WORK_ORDER, REFUND_FACTORY_LINES } from "../../__fixtures__/factoryPageResponses";
 import { INTENT_DOCUMENT_TITLE } from "../../lib/intentDocument";
-import { WorkOrderSplitRunPopup } from "./WorkOrderSplitRunPopup";
+import { WorkOrderSplitRunPopup, type WorkOrderSplitRunPopupProps } from "./WorkOrderSplitRunPopup";
 import { splitRunFixtureForWorkOrder } from "./splitRunMocks";
 import { WORK_ORDER_FULL_PAGE_STORAGE_KEY } from "./workOrderFullPagePreference";
 
@@ -31,6 +32,7 @@ const lookupState = vi.hoisted(() => ({
   artifactsLoading: false,
   artifactsError: null as Error | null,
   ready: false,
+  claudeThinkingLevels: undefined as string[] | undefined,
 }));
 
 vi.mock("@/hooks/useFactoryData", () => {
@@ -55,7 +57,20 @@ vi.mock("@monaco-editor/react", () => ({
 
 vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
   useFactoryLineRunnerModels: () => ({
-    data: { models: [{ id: "task-model", name: "Task model" }] },
+    data: {
+      models: [
+        { id: "task-model", name: "Task model" },
+        { id: "opus", name: "Claude Opus" },
+        { id: "sonnet", name: "Claude Sonnet" },
+      ],
+      ...(lookupState.claudeThinkingLevels && {
+        defaultThinking: { supportedEffortLevels: lookupState.claudeThinkingLevels },
+        thinkingByModel: {
+          opus: { supportedEffortLevels: ["high", "max"] },
+          sonnet: { supportedEffortLevels: ["low", "medium", "high"] },
+        },
+      }),
+    },
     isLoading: false,
   }),
 }));
@@ -115,6 +130,23 @@ function TaskReaderPermissions({ canReadCanvases, children }: { canReadCanvases:
   );
 }
 
+function DispatchPopup(props: WorkOrderSplitRunPopupProps) {
+  const dispatch = useDispatchWorkOrder("organization-1", "factory-1");
+  return (
+    <WorkOrderSplitRunPopup
+      {...props}
+      onDispatch={async (model, thinkingLevel) => {
+        await dispatch.mutateAsync({
+          orderId: "work-order-1",
+          lineName: props.fixture.lineName!,
+          model,
+          thinkingLevel,
+        });
+      }}
+    />
+  );
+}
+
 function renderPopup(
   onClose?: () => void,
   fixture = splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
@@ -122,13 +154,15 @@ function renderPopup(
   canReadCanvases = true,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const Popup = lookupState.claudeThinkingLevels ? DispatchPopup : WorkOrderSplitRunPopup;
   client.setQueryData(canvasKeys.detail("organization-1", "app-refund-implementer"), {
     spec: {
       nodes: [
         {
           id: "implementation-agent-no-issue",
-          component: "runnerOpenRouter",
-          configuration: { model: "openai/gpt-6.1-sol", thinkingLevel: "high" },
+          ...(lookupState.claudeThinkingLevels
+            ? { component: "runnerClaudeCode", configuration: { model: "opus", thinkingLevel: "max" } }
+            : { component: "runnerOpenRouter", configuration: { model: "openai/gpt-6.1-sol", thinkingLevel: "high" } }),
         },
       ],
     },
@@ -141,7 +175,7 @@ function renderPopup(
           <TooltipProvider>
             {open && (
               <TaskReaderPermissions canReadCanvases={canReadCanvases}>
-                <WorkOrderSplitRunPopup
+                <Popup
                   organizationId="organization-1"
                   factoryId="factory-1"
                   orderId="work-order-1"
@@ -168,6 +202,30 @@ function renderPopup(
   });
 }
 
+function recordDispatchRequests() {
+  const requests: unknown[] = [];
+  const fetch = globalThis.fetch.bind(globalThis);
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "PATCH" && new URL(request.url).pathname.endsWith("/orders/work-order-1/dispatch")) {
+      requests.push(await request.json());
+      return Response.json({ order: { id: "work-order-1" } });
+    }
+    return fetch(input, init);
+  });
+  return requests;
+}
+
+async function startTask(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Start" }));
+  await user.click(screen.getByRole("button", { name: "Start anyway" }));
+}
+
+async function expectSelectedThinking(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.hover(screen.getByTestId("split-run-draft-thinking"));
+  expect((await screen.findByRole("menuitem", { name })).querySelector("svg.lucide-check")).not.toBeNull();
+}
+
 describe("WorkOrderSplitRunPopup loading mode", () => {
   const refineWidth = "has-[[data-refine-chat-solo]]:w-[min(48rem,calc(100vw-5rem))]";
   const consoleWidth = "w-[min(72rem,calc(100vw-5rem))]";
@@ -185,8 +243,10 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     lookupState.artifactsLoading = false;
     lookupState.artifactsError = null;
     lookupState.ready = false;
+    lookupState.claudeThinkingLevels = undefined;
     window.localStorage.removeItem(WORK_ORDER_FULL_PAGE_STORAGE_KEY);
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it("shows a task automation run without an experimental feature setting", async () => {
     listTaskRuns.mockResolvedValueOnce({
@@ -264,6 +324,49 @@ describe("WorkOrderSplitRunPopup loading mode", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Start" }));
     await userEvent.setup().click(screen.getByRole("button", { name: "Start anyway" }));
     expect(onDispatch).toHaveBeenCalledWith(undefined, undefined);
+  });
+
+  it.each([false, true])("keeps the right Claude effort after a model round trip (explicit High: %s)", async (high) => {
+    lookupState.ready = true;
+    lookupState.claudeThinkingLevels = ["high", "max"];
+    const requests = recordDispatchRequests();
+    const user = userEvent.setup();
+    renderPopup();
+
+    const trigger = screen.getByTestId("split-run-draft-model");
+    await user.click(trigger);
+    if (high) {
+      await user.hover(screen.getByTestId("split-run-draft-thinking"));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "High" }));
+    }
+    await user.hover(screen.getByTestId("split-run-draft-model-list"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Claude Sonnet" }));
+    await expectSelectedThinking(user, high ? "High" : "Default");
+    await user.hover(screen.getByTestId("split-run-draft-model-list"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Default (Claude Opus)" }));
+    await expectSelectedThinking(user, high ? "High" : "Default (Max)");
+    await user.keyboard("{Escape}");
+
+    await startTask(user);
+    await waitFor(() =>
+      expect(requests).toEqual([{ lineName: "plan-and-implement", ...(high && { thinkingLevel: "high" }) }]),
+    );
+  });
+
+  it("sends model-default thinking from untouched Start when the inherited model rejects Max", async () => {
+    lookupState.ready = true;
+    lookupState.claudeThinkingLevels = ["low", "medium", "high"];
+    const requests = recordDispatchRequests();
+    const user = userEvent.setup();
+    renderPopup();
+
+    const trigger = screen.getByTestId("split-run-draft-model");
+    await startTask(user);
+    await waitFor(() => expect(requests).toEqual([{ lineName: "plan-and-implement", thinkingLevel: "default" }]));
+
+    expect(trigger).toHaveAccessibleName(/Thinking: Default$/);
+    await user.click(trigger);
+    await expectSelectedThinking(user, "Default");
   });
 
   it.each(["model", "thinking"])(

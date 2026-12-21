@@ -104,6 +104,10 @@ type pullRequestImportCreator struct {
 }
 
 func (creator pullRequestImportCreator) creationAssignees(tx *gorm.DB, factory *models.Factory, pr *handOffPullRequest) ([]uuid.UUID, error) {
+	// PR participants cannot opt a member into funding a Cursor automation.
+	if creator.sourceRun != nil && factory.SubscriptionProvider() == models.SubscriptionProviderCursor {
+		return creator.assignees(tx, factory)
+	}
 	if creator.ownerFromPR && len(pr.GitHubDotComParticipantIDs) > 0 {
 		owner, err := findPullRequestParticipantOwner(tx, factory, pr.GitHubDotComParticipantIDs)
 		if err != nil {
@@ -146,12 +150,12 @@ func (creator pullRequestImportCreator) assignees(tx *gorm.DB, factory *models.F
 	if creator.sourceRun != nil {
 		return factory.TasklessCreationAssignees(tx, *creator.sourceRun)
 	}
-	if err := requireCallerCodexConnection(tx, factory, *creator.actor); err != nil {
+	if err := requireCallerSubscriptionConnection(tx, factory, *creator.actor); err != nil {
 		return nil, err
 	}
 	assignees, err := factory.DefaultSubscriptionAssignees(tx, creator.actor)
-	if err == nil && factory.OnboardingConfigValue().CodexSubscription && len(assignees) == 0 {
-		return nil, errCodexConnectionRequired
+	if provider := factory.SubscriptionProvider(); err == nil && provider != "" && len(assignees) == 0 {
+		return nil, subscriptionConnectionRequired(provider)
 	}
 	return assignees, err
 }

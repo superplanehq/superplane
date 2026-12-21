@@ -44,7 +44,7 @@ endif
 
 COMPOSE=docker compose $(COMPOSE_FILES)
 COMPOSE_RUNNER=$(COMPOSE) --profile local-runner --profile local-runner-image
-GENERATED_ARTIFACT_PATHS := pkg/components/runner/superplane_mcp/generated pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
+GENERATED_ARTIFACT_PATHS := pkg/components/runner/superplane_mcp/generated pkg/automationspec/generated pkg/protos pkg/openapi_client web_src/src/api-client api/swagger/superplane.swagger.json
 OPENAPI_GENERATOR_IMAGE := openapitools/openapi-generator-cli:v7.13.0
 
 #
@@ -224,6 +224,10 @@ ci.setup.e2e:
 test.sharding:
 	$(COMPOSE) exec -T app bash scripts/test_sharding_test.sh
 
+.PHONY: test.ci.failure.intake
+test.ci.failure.intake:
+	bash scripts/notify_ci_failure_test.sh
+
 .PHONY: test.dev.disk
 test.dev.disk:
 	bash scripts/check_dev_disk_space_test.sh
@@ -343,6 +347,7 @@ doctor-local:
 	  echo "playwright=$$(playwright --version 2>/dev/null | head -n1)"; \
 	  playwright cli --help >/dev/null 2>&1 || missing=1; \
 	  echo "node=$$(node --version 2>/dev/null)"; \
+	  check-cursor-sdk || missing=1; \
 	  echo "gh=$$(gh --version 2>/dev/null | head -n1)"; \
 	  echo "ffmpeg=$$(ffmpeg -version 2>/dev/null | head -n1)"; \
 	  echo "ffprobe=$$(ffprobe -version 2>/dev/null | head -n1)"; \
@@ -519,6 +524,12 @@ db.migrate.all:
 	$(MAKE) db.migrate DB_NAME=superplane_dev
 	$(MAKE) db.migrate DB_NAME=superplane_test
 
+# Put a stdlib Git checkout in .local/stdlib. The seed uses its HEAD offline.
+# Replaces the stdlib catalog in superplane_dev.
+.PHONY: db.seed.workspace.templates
+db.seed.workspace.templates: dev.test.is.running
+	@$(COMPOSE) exec -T -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/app/.local/stdlib app go run ./scripts/seed_workspace_templates.go
+
 # Local only. Writes this worktree's superplane_dev to
 # .local/superplane_dev.dump so a later restore can skip owner setup
 # and GitHub connection. Postgres in this stack is db:5432.
@@ -586,6 +597,7 @@ gen:
 	$(MAKE) format.go
 	$(MAKE) format.js
 	$(MAKE) gen.components.docs
+	$(MAKE) gen.integration.actions.docs
 
 gen.components.docs:
 	rm -rf docs/components
@@ -595,6 +607,17 @@ check.components.docs:
 	rm -rf docs/components
 	$(COMPOSE) run --rm app bash -c "go run scripts/generate_components_docs.go"
 	git diff --exit-code docs/components
+
+.PHONY: gen.integration.actions.docs check.integration.actions.docs
+gen.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d docs/.integration-actions.XXXXXX); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp/reference"; \
+		rm -rf docs/integration-actions; mv "$$tmp/reference" docs/integration-actions'
+
+check.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp"; \
+		diff -ru docs/integration-actions "$$tmp"'
 
 MODULES := \
 	authorization, \
@@ -617,6 +640,7 @@ MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
@@ -640,6 +664,7 @@ REST_API_MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso

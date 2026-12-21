@@ -13,8 +13,9 @@ func validateCodexAssignmentSettings(tx *gorm.DB, factory *models.Factory, confi
 		return nil
 	}
 	if !config.CodexSubscription {
-		return invalidArgument("Round robin requires Codex subscriptions")
+		return invalidArgument("Round robin requires member subscriptions")
 	}
+	provider := config.SubscriptionProvider()
 	seen := make(map[uuid.UUID]bool, len(config.CodexAssignmentMemberIDs))
 	eligible := false
 	for _, member := range config.CodexAssignmentMemberIDs {
@@ -29,14 +30,19 @@ func validateCodexAssignmentSettings(tx *gorm.DB, factory *models.Factory, confi
 			}
 			return err
 		}
-		connected, err := models.HasReadyCodexConnection(tx, factory.OrganizationID, id)
+		if eligible {
+			continue
+		}
+		eligible, err = factory.HasReadySubscriptionConnection(tx, provider, id)
 		if err != nil {
 			return err
 		}
-		eligible = eligible || connected
 	}
 	if !eligible {
-		return invalidArgument("Select at least one member with Codex connected")
+		if provider == models.SubscriptionProviderCursor {
+			return invalidArgument("Select at least one member with Grok Build connected and an available model")
+		}
+		return invalidArgument("Select at least one member with a connected subscription")
 	}
 	return nil
 }

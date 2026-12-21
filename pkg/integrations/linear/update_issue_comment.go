@@ -138,18 +138,24 @@ func (c *UpdateIssueComment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateIssueComment) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, CommentPayloadType, func(call core.ActionCallContext) (any, error) {
+		return c.update(call, false)
+	})
+}
+
+func (c *UpdateIssueComment) Call(ctx core.ActionCallContext) (any, error) {
+	return c.update(ctx, true)
+}
+
+func (c *UpdateIssueComment) update(ctx core.ActionCallContext, validateScope bool) (any, error) {
 	spec := UpdateIssueCommentSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid comment input")
 	}
 
-	//
-	// The picker yields a comment ID directly, and an expression resolves to one
-	// before Execute runs, so neither path needs a lookup here.
-	//
 	commentID := strings.TrimSpace(spec.Comment)
 	if commentID == "" {
-		return fmt.Errorf("comment is required")
+		return nil, inputError("comment is required")
 	}
 
 	//
@@ -158,24 +164,26 @@ func (c *UpdateIssueComment) Execute(ctx core.ExecutionContext) error {
 	//
 	body := strings.TrimSpace(spec.Body)
 	if body == "" {
-		return fmt.Errorf("body is required")
+		return nil, inputError("body is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
+	if validateScope {
+		if err := client.requireChildIssue(commentResource, commentID, spec.Issue); err != nil {
+			return nil, err
+		}
+	}
+	// Linear enforces that the author can edit the comment.
 	comment, err := client.UpdateComment(commentID, map[string]any{"body": body})
 	if err != nil {
-		return fmt.Errorf("failed to update comment: %v", err)
+		return nil, fmt.Errorf("failed to update comment: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		CommentPayloadType,
-		[]any{comment},
-	)
+	return comment, nil
 }
 
 func (c *UpdateIssueComment) Cancel(ctx core.ExecutionContext) error {

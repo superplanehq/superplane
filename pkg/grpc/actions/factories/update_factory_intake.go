@@ -114,7 +114,7 @@ func intakeSourceSupportsPause(source string) bool {
 		source == models.FactoryIntakeSourceSentryExceptions ||
 		source == models.FactoryIntakeSourceJiraIssues ||
 		source == models.FactoryIntakeSourceDependabotAlerts ||
-		source == models.FactoryIntakeSourceLinearIssues
+		source == models.FactoryIntakeSourceLinearIssues || source == models.FactoryIntakeSourceSlackMentions
 }
 
 func resolveUpdatedIntakeBinding(
@@ -309,6 +309,17 @@ func applyIntakeGraphUpdate(
 		if err != nil {
 			return err
 		}
+		if intake.Source == models.FactoryIntakeSourceSlackMentions && graph.TriggerIntegrationID(spec) != binding.integrationRef().ID {
+			trigger := findIntakeNode(nodes, graph.TriggerNodeID)
+			// Slack must create a subscription and validate the channel on the new connection.
+			trigger.Metadata = maps.Clone(trigger.Metadata)
+			delete(trigger.Metadata, "appSubscriptionID")
+			delete(trigger.Metadata, "channel")
+			nodes, edges, err = replaceIntakeTrigger(tx, canvas.ID, graph.TriggerNodeID, nodes, edges)
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	if err := canvases.PublishGeneratedCanvasNodes(
@@ -322,6 +333,10 @@ func applyIntakeGraphUpdate(
 		intakePublisherOptions(deps, canvas.OrganizationID),
 	); err != nil {
 		return err
+	}
+
+	if binding != nil && intake.Source == models.FactoryIntakeSourceSlackMentions {
+		return validateSlackIntakeSetup(tx, canvas.ID)
 	}
 
 	// A save with the same settings does not set the trigger up again.
@@ -502,7 +517,7 @@ func applyIntakeBindingToGraph(
 
 	boundID := binding.integrationRef().ID
 	for i := range nodes {
-		if nodes[i].ID != graph.TriggerNodeID && nodes[i].ID != graph.EnrichIssueNodeID &&
+		if nodes[i].ID != graph.TriggerNodeID && nodes[i].ID != graph.PrepareSlackMentionNodeID && nodes[i].ID != graph.EnrichIssueNodeID &&
 			nodes[i].ID != graph.SentryIssueRequestNodeID && nodes[i].ID != graph.SentryEventRequestNodeID && nodes[i].ID != graph.SentryRecommendedEventRequestNodeID {
 			continue
 		}
@@ -522,6 +537,11 @@ func applyIntakeBindingToGraph(
 		configuration := maps.Clone(nodes[i].Configuration)
 		if configuration == nil {
 			configuration = map[string]any{}
+		}
+		if graph.PrepareSlackMentionNodeID != "" {
+			delete(configuration, "channel")
+			delete(configuration, "channels")
+			delete(configuration, "allChannels")
 		}
 		for name, value := range binding.configuration() {
 			configuration[name] = value
@@ -545,7 +565,7 @@ func intakeGraphUpdateMessage(settings *pb.FactoryIntake_Settings, binding *inta
 
 func intakePublisherOptions(deps IntakeDependencies, orgID uuid.UUID) changesets.CanvasPublisherOptions {
 	return changesets.CanvasPublisherOptions{
-		Registry:       deps.Registry,
+		Registry:       deps.automationRegistry(),
 		OrgID:          orgID,
 		Encryptor:      deps.Encryptor,
 		AuthService:    deps.AuthService,

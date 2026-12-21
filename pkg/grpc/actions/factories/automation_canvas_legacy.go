@@ -169,6 +169,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 			definition.Agent.AdditionalInstructions = &value
 		}
 		definition.Agent.ThinkingLevel = configString(node.Configuration, "thinkingLevel")
+		definition.Agent.EnableReviewer = runner.ReviewerEnabled(node.Configuration)
 	}
 	definition.Agent.SkipSetupCommands = settings.SkipSetupCommands
 	definition.Agent.SkipRepositoryCheckout = settings.SkipRepositoryCheckout
@@ -192,7 +193,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 		return "", unrepresentableAutomationCanvas()
 	}
 	if legacyCustomStageGraph(canvas, version) {
-		// This graph has no event subscription. Keep its dispatch-owned start.
+		// The line-owned branch can keep canvas settings that the form cannot edit.
 		return source, nil
 	}
 
@@ -228,7 +229,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 		if agent.RequestedModel == nil && (definition.Agent.Model == workspaceModel || definition.Agent.Model == workspaceDefault) {
 			definition.Agent.Model = ""
 		}
-		if definition.Agent.Model == "" && definition.Agent.SkipSetupCommands == nil && definition.Agent.SkipRepositoryCheckout == nil && definition.Agent.AdditionalInstructions == nil && definition.Agent.ThinkingLevel == "" && definition.Agent.Timeout == "" {
+		if *definition.Agent == (automationspec.Agent{}) {
 			definition.Agent = nil
 		}
 	}
@@ -262,6 +263,8 @@ func legacyAutomationTriggers(stage string, nodes []models.Node, edges []models.
 				opened.Config = &automationspec.TriggerConfig{IncludeDrafts: trigger.includeDrafts, OnlyOrgMembers: trigger.onlyOrgMembers}
 			}
 			result = append(result, opened)
+		case pb.FactoryCustomAutomation_START_MODE_PR_UPDATED:
+			result = append(result, automationspec.Trigger{Uses: automationspec.PullRequestUpdated})
 		case pb.FactoryCustomAutomation_START_MODE_SCHEDULED:
 			result = append(result, automationspec.Trigger{
 				Uses:   automationspec.Scheduled,
@@ -336,8 +339,14 @@ func generatedTriggerKey(node models.Node) string {
 		return fmt.Sprintf("schedule-%d", configInt(template, "triggerIndex"))
 	case "github.onPullRequest", "bitbucket.onPullRequest":
 		template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+		if node.Configuration["workspaceActivity"] == true {
+			return node.ComponentName() + ":activity"
+		}
 		if template["startMode"] == models.FactoryCustomAutomationPROpenedMode {
 			return node.ComponentName() + ":opened"
+		}
+		if template["startMode"] == models.FactoryCustomAutomationPRUpdatedMode {
+			return node.ComponentName() + ":updated"
 		}
 		return node.ComponentName()
 	default:
@@ -381,14 +390,14 @@ func executionNode(node models.Node) models.Node {
 		}
 	}
 	// An explicit false uses the same runner behavior as an omitted option.
-	for _, field := range []string{runner.SkipSetupCommandsField, runner.SkipRepositoryCheckoutField} {
+	for _, field := range []string{models.EnableReviewerField, runner.SkipSetupCommandsField, runner.SkipRepositoryCheckoutField} {
 		if node.Configuration[field] == false {
 			delete(node.Configuration, field)
 		}
 	}
 	// A workspace switch stores a blank model for subscriptions. The form omits it.
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
-	if node.ComponentName() == "runnerCodex" && credentials["source"] == runner.CredentialsSourceSubscription && node.Configuration["model"] == "" {
+	if models.SubscriptionProviderForRunner(node.ComponentName()) != "" && credentials["source"] == runner.CredentialsSourceSubscription && node.Configuration["model"] == "" {
 		delete(node.Configuration, "model")
 	}
 

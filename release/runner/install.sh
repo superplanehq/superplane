@@ -6,7 +6,8 @@ IFS=$'\n\t'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER_BINARY="${SCRIPT_DIR}/runner"
 RUNNER_API_URL="${RUNNER_API_URL:-}"
-RUNNER_REGISTRATION_TOKEN="${RUNNER_REGISTRATION_TOKEN:-}"
+registration_token="${RUNNER_REGISTRATION_TOKEN:-}"
+unset RUNNER_REGISTRATION_TOKEN
 RUNNER_TAGS="${RUNNER_TAGS:-}"
 RUNNER_TAGS_FROM_EC2_METADATA="${RUNNER_TAGS_FROM_EC2_METADATA:-}"
 RUNNER_TAGS_FROM_GCP_METADATA="${RUNNER_TAGS_FROM_GCP_METADATA:-}"
@@ -38,7 +39,7 @@ quote_environment_value() {
 [ -f "${RUNNER_BINARY}" ] || fail "runner binary is missing from the release bundle"
 command -v systemctl >/dev/null 2>&1 || fail "systemd is required"
 validate_environment_value "RUNNER_API_URL" "${RUNNER_API_URL}"
-validate_environment_value "RUNNER_REGISTRATION_TOKEN" "${RUNNER_REGISTRATION_TOKEN}"
+validate_environment_value "RUNNER_REGISTRATION_TOKEN" "${registration_token}"
 if [ -n "${RUNNER_TAGS}" ]; then
   validate_environment_value "RUNNER_TAGS" "${RUNNER_TAGS}"
 fi
@@ -65,8 +66,6 @@ install -d -m 0700 /var/lib/superplane-runner
 {
   printf 'RUNNER_API_URL='
   quote_environment_value "${RUNNER_API_URL}"
-  printf '\nRUNNER_REGISTRATION_TOKEN='
-  quote_environment_value "${RUNNER_REGISTRATION_TOKEN}"
   printf '\nRUNNER_TAGS='
   quote_environment_value "${RUNNER_TAGS}"
   printf '\nRUNNER_TAGS_FROM_EC2_METADATA='
@@ -76,6 +75,14 @@ install -d -m 0700 /var/lib/superplane-runner
   printf '\n'
 } > /etc/default/superplane-runner
 chmod 0600 /etc/default/superplane-runner
+
+install -d -m 0700 -o ubuntu -g ubuntu /run/superplane-runner
+token_file=$(mktemp /run/superplane-runner-registration.XXXXXX)
+trap 'rm -f -- "$token_file" /run/superplane-runner/registration-token' EXIT
+printf '%s' "${registration_token}" > "${token_file}"
+unset registration_token
+chown ubuntu:ubuntu "${token_file}"
+mv -fT -- "${token_file}" /run/superplane-runner/registration-token
 
 cat > /etc/systemd/system/superplane-runner.service <<'UNITEOF'
 [Unit]
@@ -89,7 +96,9 @@ User=ubuntu
 Group=ubuntu
 EnvironmentFile=/etc/default/superplane-runner
 WorkingDirectory=/home/ubuntu
-ExecStart=/usr/local/bin/superplane-runner
+RuntimeDirectory=superplane-runner
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/bin/superplane-runner --registration-token-file /run/superplane-runner/registration-token
 Restart=no
 ExecStopPost=+/bin/sh -c 'sleep 5; /usr/sbin/poweroff'
 
@@ -98,4 +107,7 @@ WantedBy=multi-user.target
 UNITEOF
 
 systemctl daemon-reload
-systemctl enable --now superplane-runner.service
+systemctl enable superplane-runner.service
+# Type=simple reports started before the runner reads its token file.
+systemctl start superplane-runner.service
+trap - EXIT

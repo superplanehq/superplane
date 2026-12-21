@@ -1,3 +1,4 @@
+import { CursorTriggerOwnerNotice } from "./CursorTriggerOwnerNotice";
 import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +24,7 @@ import {
   AUTOMATION_ICONS,
   customAutomationColumnLabel,
   customAutomationTriggerContexts,
+  supportsBoardManual,
   newCustomAutomationTrigger,
   type CustomAutomationColumn,
   type CustomAutomationMode,
@@ -98,6 +100,10 @@ export function TriggerEditor({
         <div className="flex flex-col gap-1.5">
           <h3 className="text-base font-semibold text-foreground">Triggers</h3>
         </div>
+        {draft.components[0]?.component === "runnerCursor" &&
+          triggers.some((trigger) => customAutomationTriggerContexts(trigger).includes("workspace")) && (
+            <CursorTriggerOwnerNotice organizationId={organizationId} factoryId={factoryId} />
+          )}
         {triggers.map((trigger) => (
           <TriggerCard
             key={trigger.id}
@@ -175,7 +181,7 @@ function AddTriggerMenu({
           <DropdownMenuItem
             key={mode}
             className="py-2.5"
-            disabled={!repeatableTriggerMode(mode) && triggers.some((trigger) => trigger.mode === mode)}
+            disabled={hasNonRepeatableTrigger(mode, columnKey, triggers)}
             onSelect={() => onAdd(mode)}
           >
             <TriggerOption mode={mode} columnKey={columnKey} />
@@ -310,10 +316,9 @@ function ManualTriggerContexts({
 }) {
   const id = useId();
   const contexts = customAutomationTriggerContexts(trigger);
-  const supportsBoard = columnKey === "backlog" || columnKey === "verify";
   const choices: Array<{ context: CustomAutomationRunContext; label: string }> = [
     { context: "task", label: "From a task" },
-    ...(supportsBoard ? [{ context: "workspace" as const, label: "From the board" }] : []),
+    ...(supportsBoardManual(columnKey) ? [{ context: "workspace" as const, label: "With no task" }] : []),
   ];
   return (
     <div className="flex flex-wrap gap-4 border-t border-border px-4 py-3">
@@ -387,14 +392,26 @@ function AutomationIconPicker({ icon, onChange }: { icon: string; onChange: (ico
 }
 
 function availableTriggerModes(columnKey: CustomAutomationColumn): CustomAutomationMode[] {
-  if (columnKey.startsWith("custom-")) return ["manual", "automatic", "webhook"];
+  if (columnKey.startsWith("custom-")) return ["manual", "automatic", "pr_opened", "pr_updated", "webhook"];
   if (columnKey === "verify") return ["manual", "pr_opened", "automatic", "leave", "scheduled", "webhook"];
-  return ["manual", "automatic", "leave", "scheduled", "webhook"];
+  return ["manual", "automatic", "pr_opened", "pr_updated", "leave", "scheduled", "webhook"];
 }
 
 /** Schedules and webhooks can repeat with different settings. Event triggers cannot. */
 function repeatableTriggerMode(mode: CustomAutomationMode): boolean {
   return mode === "scheduled" || mode === "webhook";
+}
+
+function hasNonRepeatableTrigger(
+  mode: CustomAutomationMode,
+  columnKey: CustomAutomationColumn,
+  triggers: CustomAutomationTrigger[],
+): boolean {
+  if (repeatableTriggerMode(mode)) return false;
+
+  // In Verify, both modes run after each new pull request commit.
+  const isVerifyCommitTrigger = columnKey === "verify" && mode === "automatic";
+  return triggers.some((trigger) => trigger.mode === mode || (isVerifyCommitTrigger && trigger.mode === "pr_updated"));
 }
 
 function removeTriggerLabel(
@@ -419,6 +436,7 @@ function triggerTitle(
   if (mode === "scheduled") return "Schedule";
   if (mode === "webhook") return "Webhook";
   if (mode === "pr_opened") return "On PR opened";
+  if (mode === "pr_updated") return "Every pull request commit";
   if (mode === "leave") return `When a task leaves ${stageLabel}`;
   if (mode === "automatic") {
     return columnKey === "verify" ? "Every pull request commit" : `When a task enters ${stageLabel}`;
@@ -431,12 +449,13 @@ const triggerOptionIcons = {
   leave: LogOut,
   manual: MousePointerClick,
   pr_opened: GitPullRequest,
+  pr_updated: GitCommitHorizontal,
   scheduled: AlarmClock,
   webhook: Webhook,
 };
 
 function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; columnKey: CustomAutomationColumn }) {
-  const automatic = mode === "automatic" || mode === "leave" || mode === "pr_opened";
+  const automatic = mode === "automatic" || mode === "leave" || mode === "pr_opened" || mode === "pr_updated";
   const stageLabel = useCustomAutomationStageLabel(columnKey);
   const Icon = triggerOptionIcons[mode];
   return (
@@ -464,11 +483,13 @@ function TriggerOption({ mode, columnKey }: { mode: CustomAutomationMode; column
                 ? `Runs when a task leaves ${stageLabel}.`
                 : mode === "pr_opened"
                   ? "Starts a workspace run when a pull request opens."
-                  : automatic
-                    ? columnKey === "verify"
-                      ? "Runs after each new commit."
-                      : `Runs when a task enters ${stageLabel}.`
-                    : "Choose where a person can start a run."}
+                  : mode === "pr_updated"
+                    ? `Runs for new commits when the task is in ${stageLabel}.`
+                    : automatic
+                      ? columnKey === "verify"
+                        ? "Runs after each new commit."
+                        : `Runs when a task enters ${stageLabel}.`
+                      : "Choose where a person can start a run."}
         </span>
       </span>
     </span>

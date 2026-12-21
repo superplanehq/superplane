@@ -9,6 +9,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -16,6 +17,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/registry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
 
@@ -293,6 +295,16 @@ func (s *CanvasService) ListRuns(ctx context.Context, req *pb.ListRunsRequest) (
 		return nil, err
 	}
 
+	if req.GetIncludeTask() {
+		allowed, err := s.canReadRunTask(ctx, db, canvas.OrganizationID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			req = proto.CloneOf(req)
+			req.IncludeTask = nil
+		}
+	}
 	return canvases.ListRuns(ctx, db, canvas, req)
 }
 
@@ -303,7 +315,27 @@ func (s *CanvasService) DescribeRun(ctx context.Context, req *pb.DescribeRunRequ
 		return nil, err
 	}
 
-	return canvases.DescribeRun(ctx, db, canvas, req.RunId, req.GetIncludeTask())
+	includeTask := req.GetIncludeTask()
+	if includeTask {
+		includeTask, err = s.canReadRunTask(ctx, db, canvas.OrganizationID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return canvases.DescribeRun(ctx, db, canvas, req.RunId, includeTask)
+}
+
+func (s *CanvasService) canReadRunTask(ctx context.Context, db *gorm.DB, orgID uuid.UUID) (bool, error) {
+	allowed, err := canReadOptionalFields(ctx, s.authService, orgID.String(), "work_orders")
+	if err != nil || !allowed {
+		return false, err
+	}
+
+	enabled, err := models.OrganizationHasExperimentalFeatures(db, orgID, features.FeatureFactories)
+	if err != nil {
+		return false, grpcerrors.Internal(err, "failed to check the Factories feature")
+	}
+	return enabled, nil
 }
 
 func (s *CanvasService) CancelRun(ctx context.Context, req *pb.CancelRunRequest) (*pb.CancelRunResponse, error) {

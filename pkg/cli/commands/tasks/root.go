@@ -60,14 +60,16 @@ Examples:
 	taskListCmd.Flags().StringSliceVar(&taskListResults, "result", nil, "filter by task result (repeatable, e.g. completed or RESULT_COMPLETED)")
 	taskListCmd.Flags().BoolVar(&taskListUnassigned, "unassigned", false, "only show tasks with no assignees")
 	taskListCmd.Flags().BoolVar(&taskListAll, "all", false, "show every matching task")
-	core.Bind(taskListCmd, &taskListCommand{
+	list := &taskListCommand{
 		workspace:  &taskListWorkspace,
 		user:       &taskListUser,
 		states:     &taskListStates,
 		results:    &taskListResults,
 		unassigned: &taskListUnassigned,
 		all:        &taskListAll,
-	}, options)
+	}
+	taskListCmd.Flags().BoolVar(&list.full, "full", false, "show state, result, and other details in text output")
+	core.Bind(taskListCmd, list, options)
 
 	var (
 		taskDescribeWorkspace string
@@ -76,9 +78,8 @@ Examples:
 
 	taskDescribeCmd := &cobra.Command{
 		Use:   "describe",
-		Short: "Show a task's details, comments, and event timeline",
-		Long: `Show a task's title, assignees, description, comments, and
-timeline of events.
+		Short: "Show task details and links",
+		Long: `Show task details and links. Pass --full to show assignees, comments, and events in text output.
 
 --workspace is a workspace key or UUID. When omitted, the active workspace
 from "superplane workspace active" is used. --task is the task number, key, or UUID
@@ -90,10 +91,12 @@ Example:
 	}
 	taskDescribeCmd.Flags().StringVar(&taskDescribeWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
 	bindTaskIDFlag(taskDescribeCmd, &taskDescribeTaskID)
-	core.Bind(taskDescribeCmd, &taskDescribeCommand{
+	describe := &taskDescribeCommand{
 		workspace: &taskDescribeWorkspace,
 		taskID:    &taskDescribeTaskID,
-	}, options)
+	}
+	taskDescribeCmd.Flags().BoolVar(&describe.full, "full", false, "show assignees, comments, and events in text output")
+	core.Bind(taskDescribeCmd, describe, options)
 
 	var (
 		taskCreateWorkspace   string

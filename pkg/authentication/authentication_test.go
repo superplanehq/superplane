@@ -633,7 +633,7 @@ func TestGetPostLogoutRedirectURL(t *testing.T) {
 
 func TestHandleLogout_ClearsSupportSessionCookie(t *testing.T) {
 	handler := &Handler{}
-	req := httptest.NewRequest(http.MethodGet, "/logout", nil)
+	req := httptest.NewRequest(http.MethodPost, "/logout", nil)
 	req.AddCookie(&http.Cookie{Name: supportsession.CookieName, Value: "session-token"})
 	res := httptest.NewRecorder()
 

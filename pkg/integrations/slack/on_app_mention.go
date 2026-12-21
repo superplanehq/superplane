@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -11,10 +12,6 @@ import (
 )
 
 type OnAppMention struct{}
-
-type OnAppMentionConfiguration struct {
-	Channel string `json:"channel" mapstructure:"channel"`
-}
 
 type AppMentionMetadata struct {
 	Channel           *ChannelMetadata `json:"channel,omitempty" mapstructure:"channel,omitempty"`
@@ -45,7 +42,9 @@ func (t *OnAppMention) Documentation() string {
 
 ## Configuration
 
-- **Channel**: Optional channel filter - if specified, only mentions in this channel will trigger (leave empty to listen to all channels)
+- **Channels**: Select one or more channels that the Slack app has joined.
+- **All channels**: Accept mentions from any channel where Slack delivers mentions to the app. Invite the app to each channel you want to use.
+- **Channel (legacy)**: Existing single-channel triggers continue to use this field. An unfiltered standalone trigger continues to receive all mentions.
 
 ## Event Data
 
@@ -69,19 +68,7 @@ func (t *OnAppMention) Color() string {
 }
 
 func (t *OnAppMention) Configuration() []configuration.Field {
-	return []configuration.Field{
-		{
-			Name:     "channel",
-			Label:    "Channel",
-			Type:     configuration.FieldTypeIntegrationResource,
-			Required: false,
-			TypeOptions: &configuration.TypeOptions{
-				Resource: &configuration.ResourceTypeOptions{
-					Type: "channel",
-				},
-			},
-		},
-	}
+	return mentionChannelFields("channel")
 }
 
 func (t *OnAppMention) Setup(ctx core.TriggerContext) error {
@@ -97,12 +84,20 @@ func (t *OnAppMention) Setup(ctx core.TriggerContext) error {
 	//
 	// Validate channel configuration
 	//
-	var config OnAppMentionConfiguration
+	var config MentionChannelScope
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
 		return fmt.Errorf("failed to decode configuration: %w", err)
 	}
+	if err := config.validate(true); err != nil {
+		return err
+	}
+	if len(config.Channels) > 0 {
+		if err := validateJoinedMentionChannels(ctx.Integration, ctx.HTTP, config.Channels); err != nil {
+			return err
+		}
+	}
 
-	channel, err := t.validateChannel(ctx, config, metadata)
+	channel, err := t.validateChannel(ctx, config.Channel, metadata)
 	if err != nil {
 		return fmt.Errorf("failed to validate channel: %w", err)
 	}
@@ -138,24 +133,26 @@ func (t *OnAppMention) subscribe(ctx core.TriggerContext, metadata AppMentionMet
 	return &s, nil
 }
 
-func (t *OnAppMention) validateChannel(ctx core.TriggerContext, config OnAppMentionConfiguration, metadata AppMentionMetadata) (*ChannelMetadata, error) {
-	var channelInfo *ChannelInfo
-	if config.Channel == "" {
+func (t *OnAppMention) validateChannel(ctx core.TriggerContext, channel string, metadata AppMentionMetadata) (*ChannelMetadata, error) {
+	if channel == "" {
 		return nil, nil
 	}
 
-	if metadata.Channel != nil && config.Channel == metadata.Channel.ID {
+	if metadata.Channel != nil && channel == metadata.Channel.ID {
 		return metadata.Channel, nil
 	}
 
-	client, err := NewClient(ctx.Integration)
+	client, err := NewClient(context.Background(), ctx.Integration, ctx.HTTP)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Slack client: %w", err)
 	}
 
-	channelInfo, err = client.GetChannelInfo(config.Channel)
+	channelInfo, err := client.GetChannelInfo(channel)
 	if err != nil {
 		return nil, fmt.Errorf("channel validation failed: %w", err)
+	}
+	if channelInfo == nil {
+		return nil, fmt.Errorf("Slack did not return the selected channel")
 	}
 
 	return &ChannelMetadata{
@@ -177,26 +174,22 @@ func (t *OnAppMention) HandleWebhook(ctx core.WebhookRequestContext) (int, *core
 }
 
 func (t *OnAppMention) OnIntegrationMessage(ctx core.IntegrationMessageContext) error {
-	config := OnAppMentionConfiguration{}
+	var config MentionChannelScope
 	err := mapstructure.Decode(ctx.Configuration, &config)
 	if err != nil {
 		return fmt.Errorf("failed to decode configuration: %w", err)
 	}
+	if err := config.validate(true); err != nil {
+		return err
+	}
 
-	message := ctx.Message.(map[string]any)
-	channel := message["channel"].(string)
-
-	//
-	// If channel configuration is set and does not match the message channel, ignore the message.
-	//
-	if config.Channel != "" && config.Channel != channel {
-		ctx.Logger.Infof("message channel %s does not match configuration channel %s, ignoring", channel, config.Channel)
+	message, _ := ctx.Message.(map[string]any)
+	channel, _ := message["channel"].(string)
+	channelType, _ := message["channel_type"].(string)
+	if channel == "" || ((config.AllChannels || len(config.selectedChannels()) > 0) && !config.matches(channel, channelType)) {
 		return nil
 	}
 
-	//
-	// Othewise, emit message.
-	//
 	return ctx.Events.Emit("slack.app.mention", ctx.Message)
 }
 

@@ -41,12 +41,13 @@ func configurationCLI(t *testing.T, handler http.HandlerFunc) (*cobra.Command, *
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	ctx, stdout := clitest.NewCommandContext(t, server, "text")
-	root := NewCommand(core.BindOptions{
+	options := core.BindOptions{
 		NewAPIClient: func() *openapi_client.APIClient { return ctx.API },
 		NewConfigContext: func() core.ConfigContext {
 			return &clitest.FakeConfig{ActiveWorkspace: "active-workspace"}
 		},
-	})
+	}
+	root := NewCommand(options, InitOptions{BindOptions: options})
 	root.SetOut(stdout)
 	root.SetErr(stdout)
 	root.SetIn(strings.NewReader(""))
@@ -290,7 +291,7 @@ func TestApplyConfigurationSubmitsCapturedPlanInput(t *testing.T) {
 		case "/api/v1/factories/example/configuration:plan":
 			planned = body
 			require.NoError(t, os.WriteFile(path, []byte("changed after preview"), 0600))
-			_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"implementation/implement","fieldPath":"with.agent.additional_instructions","previousValue":"old","requestedValue":"Follow AGENTS.md."}]}`)
+			_, _ = fmt.Fprint(w, `{"coverage":"Workspace name, stages, and automations","baseStateToken":"preview-token","changes":[{"resource":"stages.implementation.automations.implement","fieldPath":"stages[0].automations[0].with.agent.additional_instructions","previousValue":"old\nsecond line","requestedValue":"Follow AGENTS.md."}]}`)
 		case "/api/v1/factories/example/configuration:apply":
 			assert.Equal(t, "preview-token", body["baseStateToken"])
 			assert.Equal(t, planned["bundle"], body["bundle"])
@@ -303,11 +304,11 @@ func TestApplyConfigurationSubmitsCapturedPlanInput(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	root.SetArgs([]string{"apply", "--workspace", "example", "-f", path, "--yes"})
+	root.SetArgs([]string{"apply", "--workspace", "example", "-f", path, "--yes", "--diff"})
 	require.NoError(t, root.Execute())
 	assert.Len(t, requests, 2)
-	assert.Contains(t, stdout.String(), "old")
-	assert.Contains(t, stdout.String(), "Follow AGENTS.md.")
+	assert.Contains(t, stdout.String(), "- second line\n")
+	assert.Contains(t, stdout.String(), "+ Follow AGENTS.md.\n")
 }
 
 func TestConfigurationRoundTripsCustomFilesAcrossStages(t *testing.T) {
@@ -540,11 +541,11 @@ func TestConfigurationPlanAndApplyStopBeforePublishing(t *testing.T) {
 				assert.Equal(t, "/api/v1/factories/example/configuration:plan", r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
 				response := map[string]any{"coverage": "Workspace name, stages, and automations", "baseStateToken": "token"}
-				if scenario != "unchanged" {
+				if scenario != "unchanged" && scenario != "diagnostics" {
 					response["changes"] = []map[string]string{{"resource": "implementation/implement", "fieldPath": "with.agent.additional_instructions", "previousValue": "old", "requestedValue": "new"}}
 				}
 				if scenario == "diagnostics" {
-					response["diagnostics"] = []map[string]string{{"path": ".superplane/main.yml", "field": "stages", "message": "Unsupported stage."}}
+					response["diagnostics"] = []map[string]string{{"path": "main.yml", "field": "stages", "message": "Unsupported stage."}}
 				}
 				if scenario == "missing token" {
 					delete(response, "baseStateToken")
@@ -555,15 +556,21 @@ func TestConfigurationPlanAndApplyStopBeforePublishing(t *testing.T) {
 			if scenario == "plan" {
 				operation = "plan"
 			}
-			root.SetArgs([]string{operation, "--workspace", "example", "-f", writeConfigurationInput(t)})
+			manifestPath := writeConfigurationInput(t)
+			root.SetArgs([]string{operation, "--workspace", "example", "-f", manifestPath})
 			err := root.Execute()
 			switch scenario {
 			case "plan", "unchanged":
 				require.NoError(t, err)
+				if scenario == "unchanged" {
+					assert.Contains(t, stdout.String(), "No changes.")
+					assert.NotContains(t, stdout.String(), "Apply these changes?")
+				}
 			case "diagnostics":
-				require.Error(t, err)
-				assert.Contains(t, stdout.String(), ".superplane/main.yml")
-				assert.Contains(t, stdout.String(), "stages")
+				var reported *core.ReportedError
+				require.ErrorAs(t, err, &reported)
+				assert.Contains(t, stdout.String(), manifestPath+": stages: Unsupported stage.")
+				assert.NotContains(t, stdout.String(), "Apply these changes?")
 			case "confirmation unavailable":
 				require.ErrorContains(t, err, "--yes")
 			case "missing token":
@@ -720,6 +727,63 @@ func TestConfigurationReadsStdinAndFilesystemRoot(t *testing.T) {
 			root.SetArgs(args)
 			require.NoError(t, root.Execute())
 			assert.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestValidateConfigurationReportsLocalFileDiagnostics(t *testing.T) {
+	for _, test := range []struct{ name, adjustment, file, field string }{
+		{name: "valid file"},
+		{name: "duplicate ID", adjustment: "  - id: implementation\n    name: Duplicate\n    automations: []\n", file: "main.yml", field: "stages[1].id"},
+		{name: "null stage", adjustment: "  - null\n", file: "main.yml", field: "stages[1]"},
+		{name: "missing reference", file: "review.yml", field: "stages.automations.uses"},
+		{name: "symlink escape", file: "review.yml", field: "stages.automations.uses"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := writeConfigurationInput(t)
+			manifest := configurationManifest + test.adjustment
+			if test.file == "review.yml" {
+				manifest = strings.Replace(manifest, `"@superplane/implement"`, "review.yml", 1)
+			}
+			if test.name == "symlink escape" {
+				outside := filepath.Join(t.TempDir(), "outside.yml")
+				require.NoError(t, os.WriteFile(outside, []byte(customAutomationSource), 0600))
+				require.NoError(t, os.Symlink(outside, filepath.Join(filepath.Dir(input), "review.yml")))
+			}
+			require.NoError(t, os.WriteFile(input, []byte(manifest), 0600))
+			root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient {
+				t.Fatal("offline validation constructed an API client")
+				return nil
+			}}, InitOptions{})
+			var stdout bytes.Buffer
+			root.SetOut(&stdout)
+			root.SilenceUsage, root.SilenceErrors = true, true
+			root.PersistentFlags().StringP("output", "o", "", "Output format")
+			root.SetArgs([]string{"validate", "-f", input, "-o", "json"})
+			err := root.Execute()
+			var result struct {
+				Valid       bool
+				Diagnostics []struct {
+					File, Field, Message string
+					Line, Column         int
+				}
+			}
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+			if test.field == "" {
+				require.NoError(t, err)
+				require.True(t, result.Valid)
+				return
+			}
+			require.Error(t, err)
+			require.False(t, result.Valid)
+			require.Len(t, result.Diagnostics, 1)
+			diagnostic := result.Diagnostics[0]
+			require.Equal(t, test.file, filepath.Base(diagnostic.File))
+			require.Equal(t, test.field, diagnostic.Field)
+			if test.name == "duplicate ID" {
+				require.Positive(t, diagnostic.Line)
+				require.Positive(t, diagnostic.Column)
+			}
 		})
 	}
 }

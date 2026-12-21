@@ -278,8 +278,6 @@ func TestValidateStagePointsAtTheTriggerType(t *testing.T) {
 		validStage   automationspec.Stage
 		invalidStage automationspec.Stage
 	}{
-		{"pull_request_updated", automationspec.Verify, automationspec.Backlog},
-		{"pull_request_opened", automationspec.Verify, automationspec.Backlog},
 		{"task_enters_stage", automationspec.Backlog, automationspec.Verify},
 	} {
 		t.Run(test.use, func(t *testing.T) {
@@ -475,13 +473,14 @@ func TestValidateStageKeepsTriggerRestrictions(t *testing.T) {
 	}{
 		{"Backlog board manual", "[{uses: manual, run_context: [workspace]}]", "", automationspec.Backlog},
 		{"Verify dual manual", "[{uses: manual, run_context: [task, workspace]}]", "", automationspec.Verify},
-		{"Implement board manual", "[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context", automationspec.Implement},
+		{"Implement board manual", "[{uses: manual, run_context: [workspace]}]", "", automationspec.Implement},
 		{"Done dual manual", "[{uses: manual, run_context: [task, workspace]}]", "triggers[0].run_context", automationspec.Done},
 		{"mixed Backlog schedule and entry", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: task_enters_stage}]", "", automationspec.Backlog},
 		{"mixed Verify schedule and PR", "[{uses: schedule, config: {cron: '0 9 * * *'}}, {uses: pull_request_updated}]", "", automationspec.Verify},
 		{"custom stage manual", "[{uses: manual}]", "", "custom-checks"},
 		{"custom stage entry and webhook", "[{uses: task_enters_stage}, {uses: webhook, config: {webhook_id: 1f0c3c55-4a8f-4a8e-9a43-2a7d8f6b6f10}}]", "", "custom-checks"},
-		{"custom stage workspace manual", "[{uses: manual, run_context: [workspace]}]", "triggers[0].run_context", "custom-checks"},
+		{"custom stage workspace manual", "[{uses: manual, run_context: [workspace]}]", "", "custom-checks"},
+		{"custom stage dual manual", "[{uses: manual, run_context: [task, workspace]}]", "", "custom-checks"},
 		{"custom stage schedule", "[{uses: schedule, config: {cron: '0 9 * * *'}}]", "triggers[0].uses", "custom-checks"},
 		{"custom stage exit", "[{uses: task_leaves_stage}]", "triggers[0].uses", "custom-checks"},
 	} {
@@ -535,7 +534,7 @@ func TestValidateDispatchRequiresOneTaskManualTrigger(t *testing.T) {
 }
 
 func TestIntegrationBindingsRoundTrip(t *testing.T) {
-	source := definitionHeader + "integrations:\n  github:\n    uses: engineering-github\n  jira:\n    uses: engineering-jira\n" + manualTrigger + bashStep
+	source := definitionHeader + "integrations:\n  github:\n    uses: engineering-github\n  jira:\n    uses: engineering-jira\n  slack:\n    uses: engineering-slack\n  gitlab:\n    uses: engineering-gitlab\n" + manualTrigger + bashStep
 	document, err := automationspec.Parse(source)
 	if err != nil {
 		t.Fatal(err)
@@ -548,7 +547,7 @@ func TestIntegrationBindingsRoundTrip(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(document.Definition, again.Definition) {
 		t.Fatalf("bindings changed: %s (%v)", encoded, err)
 	}
-	for _, invalid := range []string{"integrations: {github: {uses: ''}}\n", "integrations: {unknown: {uses: connection}}\n", "integrations: {github: {id: connection}}\n"} {
+	for _, invalid := range []string{"integrations: {github: {uses: ''}}\n", "integrations: {unknown: {uses: connection}}\n", "integrations: {discord: {uses: connection}}\n", "integrations: {slack: {id: connection}}\n", "integrations:\n  slack: {uses: first}\n  slack: {uses: second}\n"} {
 		if _, err := automationspec.Parse(definitionHeader + invalid + manualTrigger + bashStep); err == nil {
 			t.Fatalf("accepted %s", invalid)
 		}

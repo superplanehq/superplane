@@ -611,6 +611,7 @@ export function SettingsTab({
         }}
         allValues={nodeConfiguration}
         organizationId={domainId}
+        integrationName={integrationName}
         integrationId={selectedIntegration?.id}
         hasError={
           showValidation &&

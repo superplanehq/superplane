@@ -12,6 +12,14 @@ import (
 	runnermodels "github.com/superplanehq/superplane/pkg/runners/models"
 )
 
+// The host installer and the development image use different binary names.
+const reviewerCommand = `#!/bin/sh
+if [ -x /usr/local/bin/superplane-runner ]; then
+  exec /usr/local/bin/superplane-runner "$@"
+fi
+exec /usr/local/bin/runner "$@"
+`
+
 func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, error) {
 	if tasks == nil {
 		return "", fmt.Errorf("runner task context is unavailable")
@@ -48,11 +56,56 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		Commands:                runnermodels.CommandList(params.Commands),
 		SetupCommands:           params.SetupCommands,
 		Environment:             params.Environment,
+		ClaudeSubscription:      params.ClaudeSubscription,
+		CursorSubscription:      params.CursorSubscription,
+		IsolateRefinementEnv:    params.IsolateRefinementEnv,
 		Files:                   params.Files,
 		ExecutionMode:           mode,
 		DockerImage:             strings.TrimSpace(params.DockerImage),
 		ExecutionTimeoutSeconds: &timeout,
 		WebhookPayloadSizeLimit: limit,
+	}
+	if raw, ok := environmentValue(params.Environment, EnvSuperplaneRunnerAuthorization); ok {
+		var scope RunnerScope
+		if err := json.Unmarshal([]byte(raw), &scope); err != nil {
+			return "", fmt.Errorf("invalid runner authorization: %w", err)
+		}
+		if err := scope.complete(); err != nil {
+			return "", err
+		}
+		// Task and schedule runs use the same server-issued tools and published
+		// integration bindings as the other subscription agents.
+		if params.CursorSubscription && scope.Flow != RunnerFlowTask && scope.Flow != RunnerFlowSchedule {
+			scope.IntegrationBindings = nil
+			switch scope.Flow {
+			case RunnerFlowMergeConfidence:
+				scope.Scopes = []RunnerToolScope{ScopeMergeChecksWrite}
+			case RunnerFlowPlanning:
+				scope.Scopes = []RunnerToolScope{ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead, ScopePlanWrite}
+			}
+		}
+		scope.RunnerTaskID = id
+		payload.IsolateRefinementEnv = payload.IsolateRefinementEnv || scope.Flow == RunnerFlowPlanning
+		payload.Authorization, err = json.Marshal(scope)
+		if err != nil {
+			return "", err
+		}
+		for _, name := range []string{EnvSuperplaneRunnerAuthorization, EnvSuperplaneRunnerToken, EnvSuperplaneRunToken, EnvSuperplaneArtifactToken, "SUPERPLANE_RUNNER_TOKEN_FILE"} {
+			payload.Environment = withoutEnvironmentName(payload.Environment, name)
+		}
+	}
+	if params.Reviewer != nil {
+		if params.Reviewer.Model == "" {
+			return "", fmt.Errorf("select a model for code review")
+		}
+		route, err := json.Marshal(params.Reviewer)
+		if err != nil {
+			return "", fmt.Errorf("marshal reviewer route: %w", err)
+		}
+		payload.Files = append(payload.Files,
+			TaskFile{Path: "reviewer.json", Content: string(route), Mode: "0600"},
+			TaskFile{Path: "bin/runner", Content: reviewerCommand, Mode: "0755"},
+		)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

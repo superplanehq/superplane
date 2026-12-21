@@ -1,15 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Pencil } from "lucide-react";
 import type { SuperplaneOrganizationsFleet } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { useFleetConfiguration } from "@/hooks/useFleetConfiguration";
-import type { FleetSection } from "@/lib/organizationFleetConfiguration";
 import { FleetConfigurationFields } from "./FleetConfigurationFields";
-
-const sections = [
-  { id: "version", title: "Runner version", description: "Runner release used by this fleet." },
-  { id: "platform", title: "Platform", description: "Operating system and architecture required for runners." },
-  { id: "resources", title: "Runner resources", description: "Resources and capabilities that runners must provide." },
-] as const;
 
 export function FleetSettings({
   organizationId,
@@ -22,83 +16,63 @@ export function FleetSettings({
   canConfigure: boolean;
   refresh: () => void;
 }) {
-  const [editing, setEditing] = useState<FleetSection | null>(null);
+  const [editing, setEditing] = useState(false);
   useEffect(() => {
-    if (!canConfigure) setEditing(null);
+    if (!canConfigure) setEditing(false);
   }, [canConfigure]);
   const spec = fleet.spec ?? {};
   const values = {
-    version: { "Runner version": fleet.runnerVersion },
-    platform: { "Operating system": spec.operatingSystem, Architecture: spec.architecture },
-    resources: {
-      "CPU millicores": spec.cpuMillicores,
-      "Memory MB": spec.memoryMb,
-      "Disk GB": spec.diskGb,
-      Capabilities: spec.capabilities?.join(", ") || "None",
-    },
+    "Runner version": fleet.runnerVersion,
+    "Operating system": spec.operatingSystem,
+    Architecture: spec.architecture,
+    "CPU millicores": spec.cpuMillicores,
+    "Memory MB": spec.memoryMb,
+    "Disk GB": spec.diskGb,
   };
   return (
-    <div className="space-y-4">
-      {sections.map(({ id, title, description }) => (
-        <section key={id} className="rounded-lg border border-border bg-card p-4">
-          <div className="mb-4 flex items-start justify-between gap-3">
-            <div>
-              <h3 className="font-medium">{title}</h3>
-              <p className="mt-1 text-[12px] text-muted-foreground">{description}</p>
-            </div>
-            {canConfigure && editing !== id && (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={editing !== null}
-                aria-label={`Change ${title.toLowerCase()}`}
-                onClick={() => setEditing(id)}
-              >
-                Change
-              </Button>
-            )}
-          </div>
-          {editing === id && canConfigure ? (
-            <FleetSectionForm
-              organizationId={organizationId}
-              fleet={fleet}
-              section={id}
-              refresh={refresh}
-              onClose={() => setEditing(null)}
-            />
-          ) : (
-            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-              {Object.entries(values[id]).map(([label, value]) => (
-                <div key={label}>
-                  <dt className="text-[12px] text-muted-foreground">{label}</dt>
-                  <dd className="mt-1">{value ?? "Unavailable"}</dd>
-                </div>
-              ))}
-            </dl>
+    <section aria-label="Fleet metadata" className="rounded-lg border border-border bg-card p-4">
+      {editing && canConfigure ? (
+        <FleetMetadataForm
+          organizationId={organizationId}
+          fleet={fleet}
+          refresh={refresh}
+          onClose={() => setEditing(false)}
+        />
+      ) : (
+        <div className="flex items-start gap-3">
+          <dl className="grid min-w-0 flex-1 grid-cols-2 gap-4 sm:grid-cols-3">
+            {Object.entries(values).map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-[12px] text-muted-foreground">{label}</dt>
+                <dd className="mt-1">{value ?? "Unavailable"}</dd>
+              </div>
+            ))}
+          </dl>
+          {canConfigure && (
+            <Button size="icon-xs" variant="ghost" aria-label="Edit metadata" onClick={() => setEditing(true)}>
+              <Pencil className="size-3" aria-hidden="true" />
+            </Button>
           )}
-        </section>
-      ))}
-    </div>
+        </div>
+      )}
+    </section>
   );
 }
 
-function FleetSectionForm({
+function FleetMetadataForm({
   organizationId,
   fleet,
-  section,
   refresh,
   onClose,
 }: {
   organizationId: string;
   fleet: SuperplaneOrganizationsFleet;
-  section: FleetSection;
   refresh: () => void;
   onClose: () => void;
 }) {
   const { draft, setDraft, error, saving, save } = useFleetConfiguration({
     organizationId,
     fleet,
-    section,
     onSaved: onClose,
     refresh,
   });
@@ -108,7 +82,9 @@ function FleetSectionForm({
   };
   return (
     <form onSubmit={submit} className="space-y-4">
-      <FleetConfigurationFields section={section} draft={draft} onChange={setDraft} disabled={saving} />
+      {(["version", "platform", "resources"] as const).map((section) => (
+        <FleetConfigurationFields key={section} section={section} draft={draft} onChange={setDraft} disabled={saving} />
+      ))}
       {error && (
         <p role="alert" className="text-destructive">
           {error}

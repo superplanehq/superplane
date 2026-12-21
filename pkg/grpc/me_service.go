@@ -24,6 +24,8 @@ type MeService struct {
 	authService        authorization.Authorization
 	installationChecks *me.VCSProviderInstallationChecks
 	cursorLogins       *me.CursorLogins
+	cursorCatalogs     *me.CursorCatalogs
+	cursorUsage        *me.CursorUsage
 }
 
 func NewMeService(authService authorization.Authorization, encryptor crypto.Encryptor) *MeService {
@@ -32,7 +34,17 @@ func NewMeService(authService authorization.Authorization, encryptor crypto.Encr
 		authService:        authService,
 		installationChecks: me.NewVCSProviderInstallationChecks(vcsProviderInstallationCheckInterval),
 		cursorLogins:       me.NewCursorLogins(),
+		cursorCatalogs:     me.NewCursorCatalogs(nil, encryptor),
+		cursorUsage:        me.NewCursorUsage(encryptor),
 	}
+}
+
+func (s *MeService) RefreshCursorModels(ctx context.Context, req *pb.RefreshCursorModelsRequest) (*pb.RefreshCursorModelsResponse, error) {
+	return s.cursorCatalogs.Refresh(ctx)
+}
+
+func (s *MeService) DescribeCursorUsage(ctx context.Context, req *pb.DescribeCursorUsageRequest) (*pb.DescribeCursorUsageResponse, error) {
+	return s.cursorUsage.Describe(ctx)
 }
 
 func (s *MeService) DescribeCursorConnection(ctx context.Context, req *pb.DescribeCursorConnectionRequest) (*pb.DescribeCursorConnectionResponse, error) {
@@ -44,15 +56,11 @@ func (s *MeService) DescribeCursorConnection(ctx context.Context, req *pb.Descri
 }
 
 func (s *MeService) StartCursorConnection(ctx context.Context, req *pb.StartCursorConnectionRequest) (*pb.StartCursorConnectionResponse, error) {
-	connection, err := s.cursorLogins.Start(ctx, s.encryptor)
-	if err != nil {
-		return nil, err
-	}
-	return &pb.StartCursorConnectionResponse{Connection: connection}, nil
+	return s.cursorLogins.Start(ctx, s.encryptor, req.GetAttemptId())
 }
 
 func (s *MeService) CancelCursorConnection(ctx context.Context, req *pb.CancelCursorConnectionRequest) (*pb.CancelCursorConnectionResponse, error) {
-	connection, err := s.cursorLogins.Cancel(ctx)
+	connection, err := s.cursorLogins.Cancel(ctx, req.GetAttemptId())
 	if err != nil {
 		return nil, err
 	}
@@ -183,4 +191,24 @@ func (s *MeService) DisconnectCodexConnection(ctx context.Context, req *pb.Disco
 		return nil, err
 	}
 	return &pb.DisconnectCodexConnectionResponse{Connection: result.Connection}, nil
+}
+
+func (s *MeService) DescribeClaudeConnection(ctx context.Context, req *pb.DescribeClaudeConnectionRequest) (*pb.DescribeClaudeConnectionResponse, error) {
+	return me.DescribeClaudeConnection(ctx, s.encryptor)
+}
+
+func (s *MeService) StartClaudeConnection(ctx context.Context, req *pb.StartClaudeConnectionRequest) (*pb.StartClaudeConnectionResponse, error) {
+	return me.StartClaudeConnection(ctx, s.encryptor, req.GetRefreshCatalog())
+}
+
+func (s *MeService) SubmitClaudeConnectionCode(ctx context.Context, req *pb.SubmitClaudeConnectionCodeRequest) (*pb.SubmitClaudeConnectionCodeResponse, error) {
+	return me.SubmitClaudeConnectionCode(ctx, s.encryptor, req.GetCode())
+}
+
+func (s *MeService) CancelClaudeConnection(ctx context.Context, req *pb.CancelClaudeConnectionRequest) (*pb.CancelClaudeConnectionResponse, error) {
+	return me.CancelClaudeConnection(ctx, s.encryptor)
+}
+
+func (s *MeService) DisconnectClaudeConnection(ctx context.Context, req *pb.DisconnectClaudeConnectionRequest) (*pb.DisconnectClaudeConnectionResponse, error) {
+	return me.DisconnectClaudeConnection(ctx, s.encryptor)
 }

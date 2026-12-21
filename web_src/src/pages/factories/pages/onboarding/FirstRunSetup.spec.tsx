@@ -7,6 +7,7 @@ import { FIRST_RUN_COPY } from "./first-run/firstRunCopy";
 import { withFirstRunQuery } from "./firstRunTestQuery";
 import { EMPTY_LINEAR_INTAKE_SCOPE } from "../linearIntakeScope";
 import { FirstRunSetup } from "./FirstRunSetup";
+import { setupState } from "./firstRunSetup.test-support";
 import {
   clearGitHubConnectReturnVisit,
   readOnboardingGitHubConnect,
@@ -137,11 +138,9 @@ function pageModel(overrides: Partial<OnboardingPageModel> = {}): OnboardingPage
     setup: result.current,
     hostedAgentReady: true,
     hostedModelsAvailable: true,
-    hostedModelsAvailableLoading: false,
-    bringYourOwnKey: false,
-    bringYourOwnKeyLoading: false,
-    customProvider: false,
-    subscription: { offered: false, ready: false, connect: vi.fn() },
+    modelAccess: { showConnectAgent: false, ready: true, error: null, verify: async () => ({}) },
+    agentProviders: [],
+    subscription: { codex: undefined, claude: undefined },
     agentCredentialChoice: null,
     setAgentCredentialChoice: vi.fn(),
     agentLoading: false,
@@ -204,6 +203,24 @@ const runningDestination = {
   factoryKey: "PAY",
   lineId: "line-1",
 };
+
+it.each([null, new Error("Model source request failed")])(
+  "keeps the agent step while model access is unknown (%s)",
+  async (error) => {
+    github.data.identity = { userId: "1", login: "ada" };
+    const verify = vi.fn().mockRejectedValue(new Error("Model source request failed"));
+    renderSetup(
+      pageModel({ setup: setupState(), modelAccess: { ready: false, showConnectAgent: false, error, verify } }),
+      "/org-1/workspaces/PAY/setup?step=agent",
+    );
+    if (error) {
+      await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+      expect(verify).toHaveBeenCalledTimes(1);
+    } else {
+      expect(screen.getByRole("status")).toHaveTextContent("Checking model access");
+    }
+  },
+);
 
 describe("FirstRunSetup GitHub catalog", () => {
   beforeEach(() => {

@@ -547,16 +547,18 @@ func TestInstanceSuperPlaneDefaultRestoresHostedConfiguration(t *testing.T) {
 	require.NoError(t, models.AssertDefaultHostedLLMModelAllowed(db, actual))
 }
 
+const testSuperPlaneDefaultModel = "x-ai/grok-4.6"
+
 func enableInstanceSuperPlaneDefault(t *testing.T) {
 	t.Helper()
 	db := database.DB(t.Context())
 	previous, err := models.GetInstallationLLMSettings(db)
 	require.NoError(t, err)
 
-	seedHostedModels(t, db, models.UsageProviderOpenRouter, "x-ai/grok-4.6")
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, testSuperPlaneDefaultModel)
 
 	provider := models.UsageProviderOpenRouter
-	model := "x-ai/grok-4.6"
+	model := testSuperPlaneDefaultModel
 	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
 		DefaultHostedProvider: &provider,
 		DefaultHostedModel:    &model,

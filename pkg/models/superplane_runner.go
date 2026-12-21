@@ -238,62 +238,45 @@ func ResolveRunnableHostedLLMModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid
 		return defaultModel, nil
 	}
 
-	fallback, found, err := firstSelectableHostedLLMModel(tx, orgID, factoryID, defaultModel.Provider)
+	models, err := ResolveSelectableLLMModels(tx, orgID, factoryID, UsageProviderOpenRouter, UsageFundingSourceHosted)
 	if err != nil {
 		return DefaultHostedLLMModel{}, err
 	}
-	if !found {
+	if len(models) == 0 {
 		return DefaultHostedLLMModel{}, ErrSuperPlaneRunnerModelNotAllowed
 	}
-	return fallback, nil
+	return DefaultHostedLLMModel{Provider: UsageProviderOpenRouter, Model: models[0]}, nil
 }
 
-func firstSelectableHostedLLMModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, preferredProvider string) (DefaultHostedLLMModel, bool, error) {
-	for _, provider := range hostedModelProviderOrder(preferredProvider) {
-		canRun, err := hostedProviderCanRun(tx, provider)
-		if err != nil {
-			return DefaultHostedLLMModel{}, false, err
-		}
-		if !canRun {
-			continue
-		}
-		modelIDs, err := ResolveSelectableLLMModels(tx, orgID, factoryID, provider, UsageFundingSourceHosted)
-		if err != nil {
-			return DefaultHostedLLMModel{}, false, err
-		}
-		if len(modelIDs) == 0 {
-			continue
-		}
-		return DefaultHostedLLMModel{Provider: provider, Model: modelIDs[0]}, true, nil
+const EnableReviewerField = "enableReviewer"
+
+// IsScriptOnlyRunner recognizes a nonempty, fully specified sequence of script steps.
+// Unknown step types and missing steps still go through agent admission.
+func IsScriptOnlyRunner(component string, configuration map[string]any) bool {
+	if component != SuperPlaneRunnerComponent || configuration[EnableReviewerField] == true {
+		return false
 	}
-	return DefaultHostedLLMModel{}, false, nil
+	steps, _ := configuration["steps"].([]any)
+	if len(steps) == 0 {
+		return false
+	}
+	for _, raw := range steps {
+		step, _ := raw.(map[string]any)
+		stepType, _ := step["type"].(string)
+		// Match the whitespace handling in runner.NormalizeAgentStepType.
+		switch strings.TrimSpace(stepType) {
+		case "bash", "javascript":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
-func hostedProviderCanRun(tx *gorm.DB, provider string) (bool, error) {
-	row, err := FindHostedLLMProvider(tx, provider)
-	if err != nil {
-		if errors.Is(err, ErrHostedLLMProviderNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	return row.CanRunHosted(), nil
-}
-
-func hostedModelProviderOrder(preferredProvider string) []string {
-	providers := KnownHostedLLMProviders()
-	if preferredProvider == "" {
-		return providers
-	}
-	ordered := make([]string, 0, len(providers))
-	ordered = append(ordered, preferredProvider)
-	for _, provider := range providers {
-		if provider == preferredProvider {
-			continue
-		}
-		ordered = append(ordered, provider)
-	}
-	return ordered
+// HasHostedReadinessError reports whether an otherwise valid saved runner is waiting
+// for hosted billing or model configuration. Dispatch rechecks these conditions.
+func (n Node) HasHostedReadinessError() bool {
+	return n.ComponentName() == SuperPlaneRunnerComponent && n.ErrorMessage != nil && isSuperPlaneReadinessMessage(*n.ErrorMessage)
 }
 
 func AnnotateSuperPlaneRunnerNodes(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid.UUID, nodes []Node) error {
@@ -303,6 +286,12 @@ func AnnotateSuperPlaneRunnerNodes(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid
 	for i := range nodes {
 		RewriteHostedProviderRunnerToSuperPlane(&nodes[i])
 		if nodes[i].ComponentName() != SuperPlaneRunnerComponent {
+			continue
+		}
+		if IsScriptOnlyRunner(nodes[i].ComponentName(), nodes[i].Configuration) {
+			if nodes[i].HasHostedReadinessError() {
+				nodes[i].ErrorMessage = nil
+			}
 			continue
 		}
 		requested, err := requestedSuperPlaneAutomationModel(nodes[i].Configuration, managed)
@@ -403,7 +392,10 @@ func (c *CanvasNode) RefreshHostedBillingReadiness(tx *gorm.DB, orgID uuid.UUID,
 	if err != nil {
 		return err
 	}
-	readiness := superPlaneRunnerReadinessError(tx, orgID, factoryID, requested)
+	var readiness error
+	if !IsScriptOnlyRunner(c.ComponentName(), c.Configuration.Data()) {
+		readiness = superPlaneRunnerReadinessError(tx, orgID, factoryID, requested)
+	}
 	if readiness != nil && !isSuperPlaneReadinessError(readiness) && !isHostedBillingReadinessError(readiness) {
 		return readiness
 	}
@@ -454,7 +446,7 @@ func isHostedProviderRunnerComponent(name string) bool {
 // IsAgentRunnerComponent reports whether the component runs an agent. These
 // are the SuperPlane runner and the Claude Code, Codex, and OpenRouter runners.
 func IsAgentRunnerComponent(name string) bool {
-	return name == SuperPlaneRunnerComponent || isHostedProviderRunnerComponent(name)
+	return name == SuperPlaneRunnerComponent || name == CursorRunnerComponent || isHostedProviderRunnerComponent(name)
 }
 
 func hostedProviderForRunnerComponent(name string) string {

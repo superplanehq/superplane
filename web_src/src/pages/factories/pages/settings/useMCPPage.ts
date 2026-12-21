@@ -111,7 +111,9 @@ export function useMCPPage() {
         showInfoToast(AGENT_RESOURCES_COPY.urlTaken);
         return;
       }
-      setEditResource(catalogOAuthResourceForEntry(connections.data ?? [], entry));
+      if (!entry.regions) {
+        setEditResource(catalogOAuthResourceForEntry(connections.data ?? [], entry));
+      }
       setCatalogEntry(entry);
     },
     startOAuthRedirect: (resource: FactoriesFactoryAgentResource) => startMCPOAuthRedirect(mutations, resource),
@@ -119,11 +121,22 @@ export function useMCPPage() {
       saveMCPConnection(mutations, connections.data ?? [], editResource, draft, closeConnection),
     saveCatalogToken: (entry: MCPCatalogEntry, token: string) =>
       saveCatalogToken(mutations, connections.data ?? [], entry, token, closeCatalogSetup),
-    startCatalogOAuth: (entry: MCPCatalogEntry) =>
-      startCatalogOAuth(mutations, entry, editResource ?? catalogOAuthResourceForEntry(connections.data ?? [], entry), {
+    startCatalogOAuth: async (entry: MCPCatalogEntry) => {
+      const resources = connections.data ?? [];
+      const isRegionalSetup = Boolean(catalogEntry?.regions);
+      if (isRegionalSetup && connectedMCPResourceForURL(resources, entry.url)) {
+        showInfoToast(AGENT_RESOURCES_COPY.urlTaken);
+        return;
+      }
+      // A sign-in retry must not move a resource from one region to another.
+      const canReuseEditResource = !isRegionalSetup || editResource?.url === entry.url;
+      const existing =
+        (canReuseEditResource ? editResource : undefined) ?? catalogOAuthResourceForEntry(resources, entry);
+      await startCatalogOAuth(mutations, entry, existing, {
         rememberResource: setEditResource,
         onRedirecting: closeCatalogSetup,
-      }),
+      });
+    },
     disconnectResource: (resource: FactoriesFactoryAgentResource) => disconnectMCPResource(mutations, resource),
     toggleEnabled: (resource: FactoriesFactoryAgentResource, enabled: boolean) =>
       toggleMCPEnabled(mutations, resource, enabled),

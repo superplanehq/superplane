@@ -46,6 +46,24 @@ func TestRunnerToolsFollowTheTokenScopes(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
+func TestRunnerToolsRejectInactiveExecutions(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	ctx, _, _ := mustTaskLinkedAgentRun(t, r)
+	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
+	token := runnerTokenFrom(runner.AttachRunnerEnv(ctx, nil, 60))
+	db := database.DB(t.Context())
+	for _, state := range []string{models.CanvasNodeExecutionStatePending, models.CanvasNodeExecutionStateFinished} {
+		require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", state).Error)
+		require.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "").Code)
+	}
+	require.NoError(t, db.Model(&models.CanvasNodeExecution{}).Where("id = ?", ctx.ID).Update("state", models.CanvasNodeExecutionStateStarted).Error)
+	for _, state := range []string{models.CanvasRunStateCancelling, models.CanvasRunStateFinished} {
+		require.NoError(t, db.Model(&models.CanvasRun{}).Where("id = ?", ctx.RunID).Update("state", state).Error)
+		require.Equal(t, http.StatusForbidden, runnerRequest(t, server, http.MethodGet, token, "/api/v1/runner/tools", "").Code)
+	}
+}
+
 // Runs that started before the global runner MCP server still hold the
 // legacy owner token. They must finish on the legacy routes.
 func TestLegacyOwnerTokenKeepsTheLegacyRoutes(t *testing.T) {
@@ -103,7 +121,7 @@ func TestPlanningRunnerTokenOwnsTheDraftTask(t *testing.T) {
 
 	require.NoError(t, db.Model(session).Update("state", models.PlanningSessionStateEnded).Error)
 	rec = assignRunnerOwner(t, server, token, `{"user":"planning-dev","reason":"Owns pkg/payments."}`)
-	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	assert.False(t, runner.HasRunnerToken(runner.AttachRunnerEnv(ctx, env, 60)))
 }
 

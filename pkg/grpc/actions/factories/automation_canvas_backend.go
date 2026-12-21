@@ -92,7 +92,7 @@ func (b CanvasAutomationBackend) apply(
 	if canvas == nil {
 		createCtx := authentication.SetUserIdInMetadata(ctx, actor.String())
 		_, err = canvases.CreateCanvasWithIDInTransaction(
-			createCtx, tx, id, b.Deps.Registry, b.Deps.Encryptor, b.Deps.AuthService, b.Deps.WebhookBaseURL,
+			createCtx, tx, id, b.Deps.automationRegistry(), b.Deps.Encryptor, b.Deps.AuthService, b.Deps.WebhookBaseURL,
 			placement.OrganizationID, name, "Run ordered prompt and Bash automation steps.", &placement.FactoryID, nodes, edges,
 		)
 		if err != nil {
@@ -183,7 +183,7 @@ func (b CanvasAutomationBackend) compile(
 	}
 	for i, trigger := range source.Triggers {
 		if trigger.Uses == automationspec.PullRequestOpened && trigger.Config != nil && trigger.Config.OnlyOrgMembers != nil && *trigger.Config.OnlyOrgMembers {
-			if err := validatePROpenedMembershipWorkspace(tx, factory); err != nil {
+			if err := validatePROpenedRepositoryAccessWorkspace(tx, factory); err != nil {
 				return nil, nil, source.Diagnostic(fmt.Sprintf("triggers[%d].config.only_org_members", i), grpcerrors.StatusMessage(err))
 			}
 		}
@@ -224,7 +224,8 @@ func (b CanvasAutomationBackend) compile(
 		}
 	}
 	legacy := live != nil && legacyCustomStageGraph(&models.Canvas{ColumnKey: &placement.Stage}, live)
-	if legacy && !settings.hasWebhookTrigger() && len(customStageCore(live).Nodes) > 0 {
+	_, boardManual := settings.boardManualTrigger()
+	if legacy && settings.hasLineTrigger() && !boardManual && !settings.hasWebhookTrigger() && !settings.hasPullRequestTrigger() && len(customStageCore(live).Nodes) > 0 {
 		nodes, edges := editLegacyCustomStageGraph(customStageCore(live), settings)
 		setAutomationIntegrationBindings(nodes, bindings)
 		return nodes, edges, nil
@@ -242,9 +243,9 @@ func (b CanvasAutomationBackend) compile(
 	var nodes []models.Node
 	var edges []models.Edge
 	if reads := factoryAutomationReads(tx, factory); reads != nil {
-		nodes, edges, err = graph.ParseInTransactionWithIntegrations(b.Deps.Registry, placement.OrganizationID.String(), tx, reads.integrationsByID)
+		nodes, edges, err = graph.ParseInTransactionWithIntegrations(b.Deps.automationRegistry(), placement.OrganizationID.String(), tx, reads.integrationsByID)
 	} else {
-		nodes, edges, err = graph.ParseInTransaction(b.Deps.Registry, placement.OrganizationID.String(), tx)
+		nodes, edges, err = graph.ParseInTransaction(b.Deps.automationRegistry(), placement.OrganizationID.String(), tx)
 	}
 	if err != nil {
 		return nil, nil, source.Diagnostic("$", "SuperPlane cannot build this automation. Check the triggers and steps.")
@@ -257,7 +258,7 @@ func (b CanvasAutomationBackend) compile(
 		if !isFactoryAgentHarness(node.ComponentName()) {
 			continue
 		}
-		action, err := b.Deps.Registry.GetAction(node.ComponentName())
+		action, err := b.Deps.automationRegistry().GetAction(node.ComponentName())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -388,8 +389,10 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		switch trigger.Uses {
 		case automationspec.Manual:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_MANUAL
-		case automationspec.TaskEntersStage, automationspec.PullRequestUpdated:
+		case automationspec.TaskEntersStage:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_AUTOMATIC
+		case automationspec.PullRequestUpdated:
+			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_UPDATED
 		case automationspec.PullRequestOpened:
 			start.StartMode = pb.FactoryCustomAutomation_START_MODE_PR_OPENED
 			if trigger.Config != nil {
@@ -463,11 +466,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		thinking = source.Agent.ThinkingLevel
 	}
 	if thinking != "" {
-		normalize := runner.NormalizeThinkingLevel
-		if agent.Component == "runnerCodex" {
-			normalize = runner.NormalizeCodexThinkingLevel
-		}
-		thinking, err = normalize(thinking)
+		thinking, err = normalizeFactoryAgentThinking(agent.Component, configString(agent.Credentials, "source"), thinking)
 		if err != nil {
 			return nil, source.Diagnostic("agent.thinking_level", err.Error())
 		}
@@ -478,6 +477,7 @@ func automationCanvasSettings(stage string, source *automationspec.Document, age
 		AdditionalInstructions: instructions, ThinkingLevel: thinking,
 		ColumnKey: stage, StartMode: startMode, Agent: agent, Steps: steps, Icon: source.Icon,
 		ExecutionTimeoutSeconds: source.TimeoutSeconds, Schedule: schedule, Triggers: triggers,
+		EnableReviewer:    source.Agent != nil && source.Agent.EnableReviewer,
 		SkipSetupCommands: skipSetup, SkipRepositoryCheckout: skipCheckout,
 	}, nil
 }

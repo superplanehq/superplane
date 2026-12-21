@@ -45,7 +45,10 @@ describe("api-interceptor", () => {
     globalThis.fetch = originalFetch;
   });
 
-  it("sends a 401 with an SSO start header to the identity provider", async () => {
+  it("preserves the CLI approval URL when the approval requires SSO", async () => {
+    pathname = "/cli/authorize/request-1";
+    search = "";
+    locationHref = "http://localhost/cli/authorize/request-1";
     globalThis.fetch = mock().mockResolvedValue(
       new Response(JSON.stringify({ code: "sso_required", startUrl: "/auth/sso/conn/start" }), {
         status: 401,
@@ -56,8 +59,8 @@ describe("api-interceptor", () => {
 
     setupApiInterceptor();
 
-    await expect(globalThis.fetch("/api/me")).rejects.toThrow("SSO required");
-    expect(locationHref).toBe("/auth/sso/conn/start?redirect=%2Fdashboard%3Ftab%3Doverview");
+    await expect(globalThis.fetch("/account/cli/authorize/request-1")).rejects.toThrow("SSO required");
+    expect(locationHref).toBe("/auth/sso/conn/start?redirect=%2Fcli%2Fauthorize%2Frequest-1");
   });
 
   it("keeps the page fragment in the SSO return URL", async () => {
