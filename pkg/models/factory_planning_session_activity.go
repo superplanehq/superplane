@@ -26,21 +26,22 @@ type PlanningSessionActivityOutput struct {
 }
 
 type PlanningSessionActivityItem struct {
-	Type          string                          `json:"type"`
-	ID            string                          `json:"id"`
-	Kind          string                          `json:"kind,omitempty"`
-	Text          string                          `json:"text,omitempty"`
-	Name          string                          `json:"name,omitempty"`
-	Input         string                          `json:"input,omitempty"`
-	Output        string                          `json:"output,omitempty"`
-	OutputStreams []PlanningSessionActivityOutput `json:"output_streams,omitempty"`
-	Status        string                          `json:"status,omitempty"`
-	Code          string                          `json:"code,omitempty"`
-	StartedAt     int64                           `json:"started_at,omitempty"`
-	DurationMs    int64                           `json:"duration_ms,omitempty"`
-	ExitCode      *int                            `json:"exit_code,omitempty"`
-	Signal        string                          `json:"signal,omitempty"`
-	Truncated     bool                            `json:"truncated,omitempty"`
+	Type           string                          `json:"type"`
+	ID             string                          `json:"id"`
+	Kind           string                          `json:"kind,omitempty"`
+	Text           string                          `json:"text,omitempty"`
+	Name           string                          `json:"name,omitempty"`
+	Input          string                          `json:"input,omitempty"`
+	Output         string                          `json:"output,omitempty"`
+	OutputStreams  []PlanningSessionActivityOutput `json:"output_streams,omitempty"`
+	Status         string                          `json:"status,omitempty"`
+	ProviderStatus string                          `json:"provider_status,omitempty"`
+	Code           string                          `json:"code,omitempty"`
+	StartedAt      int64                           `json:"started_at,omitempty"`
+	DurationMs     int64                           `json:"duration_ms,omitempty"`
+	ExitCode       *int                            `json:"exit_code,omitempty"`
+	Signal         string                          `json:"signal,omitempty"`
+	Truncated      bool                            `json:"truncated,omitempty"`
 }
 
 type PlanningSessionActivitySnapshot struct {
