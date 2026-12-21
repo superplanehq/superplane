@@ -95,9 +95,9 @@ function CompletedActivity({
   const [open, setOpen] = useState(false);
   const label = completedActivitySummaryLabel(tools);
   const errors = entries.filter(
-    (item): item is AgentNoticeItem => item.type === "notice" && isSubscriptionErrorNotice(item),
+    (item): item is AgentNoticeItem => item.type === "notice" && isActivityErrorNotice(item),
   );
-  const details = entries.filter((item) => !isSubscriptionErrorNotice(item));
+  const details = entries.filter((item) => !isActivityErrorNotice(item));
 
   return (
     <div className="space-y-0 px-2" data-testid={`agent-activity-${activity.id}`}>
@@ -119,7 +119,7 @@ function CompletedActivity({
         </div>
       ) : null}
       {errors.map((error) => (
-        <SubscriptionErrorNotice key={error.id} notice={error} />
+        <ActivityErrorNotice key={error.id} notice={error} />
       ))}
     </div>
   );
@@ -159,8 +159,8 @@ function ActivityEntries({
           }
           return <ReasoningContent key={item.id} item={item} collapseReasoning={collapseReasoning} live={live} />;
         }
-        if (item.type === "notice" && isSubscriptionErrorNotice(item)) {
-          return <SubscriptionErrorNotice key={item.id} notice={item} />;
+        if (item.type === "notice" && isActivityErrorNotice(item)) {
+          return <ActivityErrorNotice key={item.id} notice={item} />;
         }
         return (
           <p
@@ -182,10 +182,18 @@ function ActivityEntries({
   );
 }
 
-function isSubscriptionErrorNotice(item: AgentActivityItem): boolean {
+function ActivityErrorNotice({ notice }: { notice: AgentNoticeItem }) {
+  if (notice.code !== "cursor_error") return <SubscriptionErrorNotice notice={notice} />;
+  return <p className="px-2 py-1 whitespace-pre-wrap break-words text-[13px] text-destructive">{notice.text}</p>;
+}
+
+function isActivityErrorNotice(item: AgentActivityItem): boolean {
   return (
     item.type === "notice" &&
-    (item.code === "codex_error" || item.code === "claude_reconnect_required" || item.code.startsWith("chatgpt_")) &&
+    (item.code === "cursor_error" ||
+      item.code === "codex_error" ||
+      item.code === "claude_reconnect_required" ||
+      item.code.startsWith("chatgpt_")) &&
     item.code !== "chatgpt_refreshing"
   );
 }
@@ -262,6 +270,9 @@ function ToolLine({
   expandableCommands: boolean;
 }) {
   const command = isCommandTool(tool);
+  if (!command && (tool.status === "failed" || tool.status === "interrupted")) {
+    return <ToolDiagnostics tool={tool} />;
+  }
   const line = command ? (
     <CommandLine tool={tool} expandable={expandableCommands} showOutput={tone === "log"} />
   ) : (
@@ -278,6 +289,43 @@ function ToolLine({
     <div>
       {line}
       <pre className={cn(COMMAND_CLASSNAME, "mt-1 max-h-32 overflow-auto px-1 text-muted-foreground")}>{output}</pre>
+    </div>
+  );
+}
+
+function ToolDiagnostics({ tool }: { tool: AgentToolItem }) {
+  const [open, setOpen] = useState(false);
+  const label = `${agentToolDisplayText(tool)} · ${tool.status === "failed" ? "Failed" : "Interrupted"}`;
+  const output = (stream: string) =>
+    tool.outputStreams
+      .filter((part) => part.stream === stream)
+      .map((part) => part.text)
+      .join("");
+  const fields = [
+    ["Arguments", tool.input],
+    ["Output", tool.outputStreams.length ? output("stdout") : tool.output],
+    ["Error", output("stderr")],
+    ["Provider status", tool.providerStatus],
+  ].filter(([, value]) => value?.trim());
+
+  return (
+    <div data-testid={`agent-tool-${tool.id}`} data-status={tool.status}>
+      <ActivitySummaryButton label={label} open={open} onToggle={() => setOpen(!open)} />
+      {open ? (
+        <div className="ml-2 space-y-1 border-l border-border/70 py-1 pl-2 text-[12px] text-muted-foreground">
+          {fields.length ? (
+            fields.map(([name, value]) => (
+              <div key={name}>
+                <p>{name}</p>
+                <pre className={cn(COMMAND_CLASSNAME, "max-h-48 overflow-auto")}>{value}</pre>
+              </div>
+            ))
+          ) : (
+            <p>Tool diagnostics are unavailable.</p>
+          )}
+          {tool.truncated ? <p>Some tool details were omitted.</p> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

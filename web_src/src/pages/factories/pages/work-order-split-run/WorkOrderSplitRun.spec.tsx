@@ -692,7 +692,7 @@ describe("WorkOrderSplitRunPopup", () => {
     );
   });
 
-  it("shows the current planning session run failure", async () => {
+  it("shows the current Grok Build failure and clears it when the session retries", async () => {
     findPlanningSessionMock.mockResolvedValue({
       id: "session-plan",
       state: "active",
@@ -706,7 +706,21 @@ describe("WorkOrderSplitRunPopup", () => {
       DRAFT_WORK_ORDER,
     );
     client.setQueryData(canvasKeys.run("planning-canvas", "planning-run"), {
-      run: { result: "RESULT_FAILED", errors: ["The selected model is unavailable."] },
+      run: {
+        id: "planning-run",
+        rootEvent: { id: "root-event" },
+        result: "RESULT_FAILED",
+        errors: ["The planning run failed."],
+        executions: [{ id: "planning-execution", state: "STATE_FINISHED", componentName: "runnerCursor" }],
+      },
+    });
+    client.setQueryData(canvasKeys.eventExecution("planning-canvas", "root-event"), {
+      executions: [
+        {
+          id: "planning-execution",
+          outputs: { failed: [{ type: "runnerCursor.finished", data: { error: "Provider lost the stream." } }] },
+        },
+      ],
     });
 
     renderPopup(
@@ -720,7 +734,7 @@ describe("WorkOrderSplitRunPopup", () => {
     );
 
     const alert = await screen.findByRole("alert", { name: "Planning failed" });
-    expect(alert).toHaveTextContent("The selected model is unavailable.");
+    expect(alert).toHaveTextContent("Provider lost the stream.");
     expect(alert).toHaveTextContent("Select a model below, then send a new message to continue.");
     expect(within(alert).getByRole("button", { name: /Model:/ })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /Model:/ })).toHaveLength(1);
