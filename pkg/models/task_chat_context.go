@@ -460,7 +460,7 @@ func writeTaskChatArtifacts(body *strings.Builder, tx *gorm.DB, order *FactoryWo
 }
 
 func taskChatArtifactBody(tx *gorm.DB, artifact *FactoryWorkOrderArtifact, version int64) (string, bool, string, error) {
-	data := artifact.Data
+	data := artifact.ReadableData()
 	var runID string
 	if version > 0 {
 		var stored FactoryWorkOrderArtifactVersion
@@ -468,7 +468,7 @@ func taskChatArtifactBody(tx *gorm.DB, artifact *FactoryWorkOrderArtifact, versi
 		if err != nil {
 			return "", false, "", err
 		}
-		data = stored.Data
+		data = artifact.ReadableVersionData(stored.Data)
 		if stored.RunID != nil {
 			runID = stored.RunID.String()
 		}

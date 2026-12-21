@@ -1,6 +1,7 @@
 import { ChevronRight, CircleCheck, CircleSlash, CircleX, Play } from "lucide-react";
 
 import type { FactoriesTaskChatMessage } from "@/api-client";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { taskChatFullTime, taskChatShortTime } from "./taskChatTime";
@@ -105,9 +106,10 @@ function RunFailure({ card, onRetry }: { card: TaskChatRunCard; onRetry?: (run: 
     <span className="mt-0.5 flex flex-wrap items-baseline gap-x-2" data-testid="task-chat-run-failure">
       {card.failureReason ? <span className="text-red-700 dark:text-red-400">{card.failureReason}</span> : null}
       {retry ? (
-        <button
+        <Button
           type="button"
-          className="font-medium text-foreground underline"
+          variant="link"
+          className="h-auto rounded-none p-0 text-[length:inherit] font-medium text-foreground underline"
           onClick={(event) => {
             // The entry header toggles the details. The retry must not.
             event.preventDefault();
@@ -116,7 +118,7 @@ function RunFailure({ card, onRetry }: { card: TaskChatRunCard; onRetry?: (run: 
           }}
         >
           Run it again
-        </button>
+        </Button>
       ) : null}
     </span>
   );
@@ -155,9 +157,14 @@ function RunDetails({ card, href, onOpenRun }: { card: TaskChatRunCard; href: st
         </ul>
       ) : null}
       {onOpenRun ? (
-        <button type="button" className="underline" onClick={onOpenRun}>
+        <Button
+          type="button"
+          variant="link"
+          className="h-auto rounded-none p-0 text-[length:inherit] font-normal text-inherit underline"
+          onClick={onOpenRun}
+        >
           Open the run
-        </button>
+        </Button>
       ) : href ? (
         <a href={href} className="underline">
           Open the run

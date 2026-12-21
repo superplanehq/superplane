@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -59,6 +60,49 @@ func TestListMessagesReturnsTheNewestPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, older, 1)
 	require.Equal(t, "one", older[0].Text)
+}
+
+func TestVisibleMessagesSkipHiddenRowsBeforeTheLimit(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Hidden rows", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	chat, err := models.EnsureTaskChat(db, order)
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "older", AuthorUserID: &r.User,
+	})
+	require.NoError(t, err)
+	_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageRunEvent, Text: "run started",
+	})
+	require.NoError(t, err)
+	for range 3 {
+		_, err = chat.AppendMessage(db, models.TaskChatMessageInput{
+			Kind: models.TaskChatMessageRunEvent, Text: "assistant run",
+			Data: datatypes.JSON([]byte(`{"assistant":true}`)),
+		})
+		require.NoError(t, err)
+		_, err = chat.AppendMessage(db, models.TaskChatMessageInput{Kind: models.TaskChatMessageDecision, Text: "decision"})
+		require.NoError(t, err)
+	}
+	newest, err := chat.AppendMessage(db, models.TaskChatMessageInput{
+		Kind: models.TaskChatMessageUser, Text: "newest", AuthorUserID: &r.User,
+	})
+	require.NoError(t, err)
+
+	page, err := chat.ListVisibleMessagesBeforeSequence(db, newest.Sequence, 2, true)
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	require.Equal(t, "older", page[0].Text)
+	require.Equal(t, "run started", page[1].Text)
+
+	page, err = chat.ListVisibleMessagesBeforeSequence(db, newest.Sequence, 2, false)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, "older", page[0].Text)
 }
 
 func TestActingUserForOriginRefusesAnOlderMessage(t *testing.T) {

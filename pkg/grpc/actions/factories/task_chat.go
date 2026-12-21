@@ -971,7 +971,10 @@ func PublishTaskChatEffects(factoryModel *models.Factory, order *models.FactoryW
 }
 
 func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.FactoryWorkOrder, chat *models.TaskChat, beforeSequence int64) (*pb.TaskChat, error) {
-	messages, err := chat.ListMessagesBeforeSequence(db, beforeSequence, 200)
+	// Run events are part of the task chat feature. Without it, the Backlog
+	// chat shows the conversation only.
+	showRuns := models.TaskChatFeatureEnabled(db, order.OrganizationID)
+	messages, err := chat.ListVisibleMessagesBeforeSequence(db, beforeSequence, 200, showRuns)
 	if err != nil {
 		return nil, err
 	}
@@ -1018,16 +1021,7 @@ func taskChatResponse(db *gorm.DB, factoryModel *models.Factory, order *models.F
 		body.AssistantCanvasId = chat.CanvasID.String()
 		body.AssistantExecutionId = executionID.String()
 	}
-	// Run events are part of the task chat feature. Without it, the Backlog
-	// chat shows the conversation only.
-	showRuns := models.TaskChatFeatureEnabled(db, order.OrganizationID)
 	for _, message := range messages {
-		if taskChatHiddenRunEvent(message) || message.Kind == models.TaskChatMessageDecision {
-			continue
-		}
-		if !showRuns && message.Kind == models.TaskChatMessageRunEvent {
-			continue
-		}
 		body.Messages = append(body.Messages, taskChatMessageProto(message, byMessage[message.ID]))
 	}
 	for _, message := range questions {
@@ -1079,17 +1073,6 @@ func taskChatMessageProto(message models.TaskChatMessage, attachments []*pb.Task
 		item.AuthorRunId = message.AuthorRunID.String()
 	}
 	return item
-}
-
-func taskChatHiddenRunEvent(message models.TaskChatMessage) bool {
-	if message.Kind != models.TaskChatMessageRunEvent {
-		return false
-	}
-	var payload struct {
-		Assistant bool `json:"assistant"`
-	}
-	_ = json.Unmarshal(message.Data, &payload)
-	return payload.Assistant
 }
 
 func messageState(message models.TaskChatMessage) string {

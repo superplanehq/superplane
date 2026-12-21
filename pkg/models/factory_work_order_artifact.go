@@ -73,14 +73,24 @@ func (a *FactoryWorkOrderArtifact) ReadableData() datatypes.JSON {
 }
 
 func (a *FactoryWorkOrderArtifact) ReadableDataForAgentContentAccess(allowed bool) datatypes.JSON {
+	return a.readableStoredData(a.Data, allowed)
+}
+
+// ReadableVersionData applies the ReadableData checks to the data of one
+// stored version of this artifact.
+func (a *FactoryWorkOrderArtifact) ReadableVersionData(data datatypes.JSON) datatypes.JSON {
+	return a.readableStoredData(data, true)
+}
+
+func (a *FactoryWorkOrderArtifact) readableStoredData(stored datatypes.JSON, allowed bool) datatypes.JSON {
 	if !a.isPlanningSpec() {
 		if !allowed && a.CreatedByID == nil {
 			return nil
 		}
-		return a.Data
+		return stored
 	}
 	var data map[string]any
-	if json.Unmarshal(a.Data, &data) != nil || data == nil {
+	if json.Unmarshal(stored, &data) != nil || data == nil {
 		return nil
 	}
 	filterPlanningArtifactData(data, allowed && a.PlanPublicationVerified, a.CreatedByID != nil)

@@ -677,6 +677,19 @@ func (c *TaskChat) ListMessagesBeforeSequence(tx *gorm.DB, before int64, limit i
 	return messages, nil
 }
 
+// ListVisibleMessagesBeforeSequence pages the messages that the chat shows.
+// It leaves out decisions and assistant run events before it applies the
+// limit, so a page of hidden rows cannot end the history. When
+// includeRunEvents is false, it also leaves out all run events.
+func (c *TaskChat) ListVisibleMessagesBeforeSequence(tx *gorm.DB, before int64, limit int, includeRunEvents bool) ([]TaskChatMessage, error) {
+	query := tx.Where("kind <> ?", TaskChatMessageDecision).
+		Where("NOT (kind = ? AND COALESCE(data->>'assistant', '') = 'true')", TaskChatMessageRunEvent)
+	if !includeRunEvents {
+		query = query.Where("kind <> ?", TaskChatMessageRunEvent)
+	}
+	return c.ListMessagesBeforeSequence(query, before, limit)
+}
+
 func (c *TaskChat) ListMessagesByKind(tx *gorm.DB, kind string) ([]TaskChatMessage, error) {
 	var messages []TaskChatMessage
 	err := tx.Where("chat_id = ? AND kind = ?", c.ID, kind).Order("sequence ASC").Find(&messages).Error
