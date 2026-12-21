@@ -1,14 +1,17 @@
 package contexts
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/config"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
@@ -20,6 +23,19 @@ type EventContext struct {
 	run            *models.CanvasRun
 	maxPayloadSize int
 	onNewEvents    func([]models.CanvasEvent)
+	sourceRunID    *uuid.UUID
+	accessCheck    PullRequestAccessCheck
+}
+
+func (s *EventContext) WithPullRequestAccessCheck(check PullRequestAccessCheck) *EventContext {
+	s.accessCheck = check
+	return s
+}
+
+// WithSourceRun records trusted broadcast provenance outside the message payload.
+func (s *EventContext) WithSourceRun(id *uuid.UUID) *EventContext {
+	s.sourceRunID = id
+	return s
 }
 
 func NewEventContext(tx *gorm.DB, node *models.CanvasNode, run *models.CanvasRun, onNewEvents func([]models.CanvasEvent)) *EventContext {
@@ -35,62 +51,27 @@ func (s *EventContext) EmitDeduplicated(payloadType string, payload any, dedupKe
 }
 
 func (s *EventContext) emit(payloadType string, payload any, dedupKey string) error {
-	structuredPayload := map[string]any{
-		"type":      payloadType,
-		"timestamp": time.Now(),
-		"data":      payload,
-	}
-
-	data, err := json.Marshal(structuredPayload)
-	if err != nil {
-		return fmt.Errorf("failed to marshal event payload: %w", err)
-	}
-
-	if len(data) > s.maxPayloadSize {
-		return fmt.Errorf("event payload too large: %d bytes (max %d)", len(data), s.maxPayloadSize)
-	}
-
-	now := time.Now()
-
-	//
-	// We use RawMessage here to avoid a second marshal when GORM persists the JSON value.
-	//
-	event := models.CanvasEvent{
-		WorkflowID: s.node.WorkflowID,
-		NodeID:     s.node.NodeID,
-		Channel:    "default",
-		Data:       models.NewJSONValue(json.RawMessage(data)),
-		State:      models.CanvasEventStatePending,
-		CreatedAt:  &now,
-	}
-
-	if s.run != nil {
-		event.RunID = s.run.ID
-	}
-
-	wrappedPayload := map[string]any{"data": payload}
-	customName, err := s.resolveCustomName(wrappedPayload, structuredPayload)
-	if err != nil {
-		failed := fmt.Sprintf("Failed to resolve run title: %s", err.Error())
-		event.CustomName = &failed
-	} else if customName != nil {
-		event.CustomName = customName
-	}
-
-	created := true
-	if dedupKey == "" {
+	if dedupKey == "" || s.isPullRequestOpened(payloadType) {
 		var suppress bool
-		dedupKey, suppress = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload)
-		if suppress {
-			return nil
+		var err error
+		var policyKey string
+		payload, policyKey, suppress, err = customAutomationWebhookPolicy(s.tx, s.node, payloadType, payload, s.accessCheck)
+		if err != nil || suppress {
+			return err
+		}
+		if policyKey != "" {
+			dedupKey = policyKey
 		}
 	}
+	event, err := s.buildEvent(payloadType, payload)
+	if err != nil {
+		return err
+	}
+	created := true
 	if dedupKey != "" && s.run == nil {
-		created, err = s.node.CreateDeduplicatedRootEvent(s.tx, &event, dedupKey)
-	} else if payloadType == "github.pullRequest" && s.run == nil && s.node.Type == models.NodeTypeTrigger && s.node.Ref.Data().Trigger != nil && s.node.Ref.Data().Trigger.Name == "github.onPullRequest" {
-		created, err = s.node.CreateGitHubChecksEvent(s.tx, &event)
+		created, err = s.node.CreateDeduplicatedRootEvent(s.tx, event, dedupKey)
 	} else {
-		err = s.tx.Create(&event).Error
+		err = s.tx.Create(event).Error
 	}
 	if err != nil {
 		if s.run == nil && errors.Is(err, gorm.ErrRecordNotFound) {
@@ -111,33 +92,65 @@ func (s *EventContext) emit(payloadType string, payload any, dedupKey string) er
 	}
 
 	if s.onNewEvents != nil {
-		s.onNewEvents([]models.CanvasEvent{event})
+		s.onNewEvents([]models.CanvasEvent{*event})
 	}
 
 	return nil
 }
 
-func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any) (string, bool) {
+func (s *EventContext) isPullRequestOpened(payloadType string) bool {
+	if s.node == nil || (payloadType != "github.pullRequest" && payloadType != "bitbucket.pullRequest") {
+		return false
+	}
+	template, _ := s.node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	return template["id"] == models.FactoryAppTemplateCustomAutomationID && template["startMode"] == models.FactoryCustomAutomationPROpenedMode
+}
+
+func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, accessCheck PullRequestAccessCheck) (any, string, bool, error) {
+	if payloadType == "github.prReview" {
+		// The trigger adds this key only for a verified SuperPlane App review.
+		data, _ := payload.(map[string]any)
+		if batch, _ := data["superplane_review_batch"].(string); batch != "" {
+			return payload, "superplane-review:" + batch, false, nil
+		}
+	}
+	if payloadType == "github.pullRequestActivity" {
+		key, suppress := githubPullRequestActivityPolicy(tx, node, payload)
+		return payload, key, suppress, nil
+	}
 	if node == nil || node.Type != models.NodeTypeTrigger ||
 		(payloadType != "github.pullRequest" && payloadType != "bitbucket.pullRequest") {
-		return "", false
+		return payload, "", false, nil
 	}
 
 	template, _ := node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
 	templateID, _ := template["id"].(string)
 	startMode, _ := template["startMode"].(string)
 	if templateID != models.FactoryAppTemplateCustomAutomationID {
-		return "", false
+		return payload, "", false, nil
 	}
-	if startMode != "automatic" {
-		return "", true
+	if startMode == models.FactoryCustomAutomationPROpenedMode {
+		includeDrafts, _ := template["includeDrafts"].(bool)
+		// Retain the saved key for existing automations; the filter now checks repository access.
+		onlyOrgMembers, _ := template["onlyOrgMembers"].(bool)
+		return admitPullRequestOpened(tx, node, payloadType, payload, includeDrafts, onlyOrgMembers, accessCheck)
 	}
+	if startMode != "automatic" && startMode != models.FactoryCustomAutomationPRUpdatedMode {
+		return nil, "", true, nil
+	}
+	key, suppress := customAutomationPullRequestUpdate(tx, node, payloadType, payload, startMode)
+	return payload, key, suppress, nil
+}
 
+func customAutomationPullRequestUpdate(tx *gorm.DB, node *models.CanvasNode, payloadType string, payload any, startMode string) (string, bool) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", true
 	}
 	var identity struct {
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
 		PullRequest struct {
 			ID string `json:"id"`
 		} `json:"pullRequest"`
@@ -172,11 +185,97 @@ func customAutomationWebhookPolicy(tx *gorm.DB, node *models.CanvasNode, payload
 	if err != nil {
 		return "", true
 	}
-	inVerify, err := models.WorkOrderIsWaitingAfterPassedStage(tx, workOrderID)
-	if err != nil || !inVerify {
+	canvas, err := models.FindUnscopedCanvasInTransaction(tx, node.WorkflowID)
+	if err != nil || canvas.FactoryID == nil || canvas.ColumnKey == nil || !models.ValidCanvasColumnKey(*canvas.ColumnKey) {
+		return "", true
+	}
+	stage := *canvas.ColumnKey
+	if startMode == "automatic" && stage != models.CanvasColumnKeyVerify {
+		return "", true
+	}
+	if startMode == models.FactoryCustomAutomationPRUpdatedMode {
+		provider := strings.TrimSuffix(payloadType, ".pullRequest")
+		if allowed, err := workspacePullRequestAllowed(tx, canvas, node, provider, identity.Repository.FullName); err != nil || !allowed {
+			return "", true
+		}
+	}
+	order, err := models.FindUnscopedWorkOrder(tx, workOrderID)
+	if err != nil || order.FactoryID != *canvas.FactoryID || !pullRequestUpdateTaskInStage(tx, order, stage) {
 		return "", true
 	}
 	return pullRequestID + "|" + revision, false
+}
+
+func pullRequestUpdateTaskInStage(tx *gorm.DB, order *models.FactoryWorkOrder, stage string) bool {
+	if stage == models.CanvasColumnKeyVerify {
+		waiting, err := order.IsWaitingAfterPassedStage(tx)
+		return err == nil && waiting
+	}
+	if order.IsOpen() {
+		dispatch, err := order.LatestLineDispatch(tx)
+		if err != nil && !errors.Is(err, models.ErrFactoryWorkOrderLineDispatchNotFound) {
+			return false
+		}
+		if dispatch != nil && dispatch.CurrentStageKey != "" {
+			return dispatch.CurrentStageKey == stage ||
+				(stage == models.CanvasColumnKeyImplement && dispatch.CurrentStageKey == "phase-0")
+		}
+	}
+	column, err := models.WorkOrderBoardColumn(tx, order)
+	return err == nil && column == stage
+}
+
+func githubPullRequestActivityPolicy(tx *gorm.DB, node *models.CanvasNode, payload any) (string, bool) {
+	if node == nil || node.Type != models.NodeTypeTrigger || node.ComponentName() != "github.onPullRequest" || node.AppInstallationID == nil {
+		return "", true
+	}
+	config := node.Configuration.Data()
+	template, _ := node.Metadata.Data()[models.FactoryAppTemplateMetadataKey].(map[string]any)
+	if config["workspaceActivity"] != true || template["id"] != models.FactoryAppTemplateCustomAutomationID {
+		return "", true
+	}
+	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(tx, node.WorkflowID)
+	if err != nil || canvas.FactoryID == nil {
+		return "", true
+	}
+	factory, err := models.FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
+	if err != nil {
+		return "", true
+	}
+	setup := factory.OnboardingConfigValue()
+	if setup.EffectiveVCSProvider() != models.ProviderGitHub || !strings.EqualFold(setup.VCSIntegrationID, node.AppInstallationID.String()) {
+		return "", true
+	}
+	integration, err := models.FindIntegrationInTransaction(tx, canvas.OrganizationID, *node.AppInstallationID)
+	if err != nil || integration.AppName != models.ProviderGitHub || integration.State != models.IntegrationStateReady {
+		return "", true
+	}
+	envelope, _ := payload.(map[string]any)
+	body, _ := envelope["body"].(map[string]any)
+	repo, _ := body["repository"].(map[string]any)
+	repository, _ := repo["full_name"].(string)
+	action, _ := body["action"].(string)
+	actions, _ := config["actions"].([]any)
+	if repository == "" || !strings.EqualFold(repository, fmt.Sprint(config["repository"])) || !slices.Contains(actions, any(action)) {
+		return "", true
+	}
+	if allowed, err := factory.IsWorkspaceRepository(tx, repository); err != nil || !allowed {
+		return "", true
+	}
+	pullRequest, _ := body["pull_request"].(map[string]any)
+	number, ok := pullRequest["number"].(float64)
+	if !ok || number <= 0 || number != float64(int64(number)) {
+		return "", true
+	}
+	delivery, _ := envelope["delivery"].(string)
+	if delivery == "" {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return "", true
+		}
+		delivery = fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	return fmt.Sprintf("github-pr-activity:%s:%x", action, sha256.Sum256([]byte(delivery))), false
 }
 
 func (s *EventContext) resolveCustomName(payload any, rootPayload any) (*string, error) {
@@ -215,4 +314,51 @@ func (s *EventContext) resolveCustomName(payload any, rootPayload any) (*string,
 	}
 
 	return &resolvedName, nil
+}
+
+func (s *EventContext) buildEvent(payloadType string, payload any) (*models.CanvasEvent, error) {
+	structuredPayload := map[string]any{
+		"type":      payloadType,
+		"timestamp": time.Now(),
+		"data":      payload,
+	}
+
+	data, err := json.Marshal(structuredPayload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal event payload: %w", err)
+	}
+
+	if len(data) > s.maxPayloadSize {
+		return nil, fmt.Errorf("%w: %d bytes (max %d)", core.ErrEventPayloadTooLarge, len(data), s.maxPayloadSize)
+	}
+
+	now := time.Now()
+
+	//
+	// We use RawMessage here to avoid a second marshal when GORM persists the JSON value.
+	//
+	event := models.CanvasEvent{
+		SourceRunID: s.sourceRunID,
+		WorkflowID:  s.node.WorkflowID,
+		NodeID:      s.node.NodeID,
+		Channel:     "default",
+		Data:        models.NewJSONValue(json.RawMessage(data)),
+		State:       models.CanvasEventStatePending,
+		CreatedAt:   &now,
+	}
+
+	if s.run != nil {
+		event.RunID = s.run.ID
+	}
+
+	wrappedPayload := map[string]any{"data": payload}
+	customName, err := s.resolveCustomName(wrappedPayload, structuredPayload)
+	if err != nil {
+		failed := fmt.Sprintf("Failed to resolve run title: %s", err.Error())
+		event.CustomName = &failed
+	} else if customName != nil {
+		event.CustomName = customName
+	}
+
+	return &event, nil
 }

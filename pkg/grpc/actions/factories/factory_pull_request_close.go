@@ -5,6 +5,7 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
@@ -12,10 +13,11 @@ import (
 )
 
 type factoryPullRequestCloseResult struct {
-	order     *models.FactoryWorkOrder
-	fromState string
-	result    string
-	closed    bool
+	order      *models.FactoryWorkOrder
+	fromState  string
+	result     string
+	closed     bool
+	leftColumn string
 }
 
 func closeFactoryWorkOrdersFromGitHubPullRequestClosed(
@@ -96,7 +98,7 @@ func closeFactoryWorkOrdersFromGitHubPullRequestClosed(
 		if outcome == nil || !outcome.closed {
 			continue
 		}
-		if !merged {
+		if outcome.result == models.FactoryWorkOrderResultPRClosed {
 			captureExternalFactoryProductEvent(
 				db,
 				factory,
@@ -108,7 +110,8 @@ func closeFactoryWorkOrdersFromGitHubPullRequestClosed(
 				productanalytics.Properties{"rejection_source": "pull_request_closed"},
 			)
 		}
-		publishWorkOrderClosed(
+		PublishWorkOrderClosed(
+			db,
 			factory.OrganizationID,
 			factory,
 			outcome.order,
@@ -116,6 +119,7 @@ func closeFactoryWorkOrdersFromGitHubPullRequestClosed(
 			outcome.fromState,
 			outcome.result,
 			false,
+			outcome.leftColumn,
 		)
 	}
 }
@@ -130,6 +134,13 @@ func applyGitHubPullRequestClosed(
 ) (*factoryPullRequestCloseResult, error) {
 	var outcome *factoryPullRequestCloseResult
 	err := db.Transaction(func(tx *gorm.DB) error {
+		// Startup and merge lock the task before the PR.
+		if err := models.LockFactoryWorkOrder(tx, pullRequest.WorkOrderID); err != nil {
+			return err
+		}
+		if err := pullRequest.LockForUpdate(tx); err != nil {
+			return err
+		}
 		if err := stampFactoryPullRequestClosed(tx, pullRequest, merged, mergedAt, closedAt); err != nil {
 			return err
 		}
@@ -196,6 +207,20 @@ func closeFactoryWorkOrderForPullRequest(
 		return outcome, nil
 	}
 
+	result, done, err := order.PullRequestCloseOutcome(tx)
+	if err != nil {
+		return nil, err
+	}
+	if !done {
+		return outcome, nil
+	}
+	outcome.result = result
+	leftColumn, err := models.WorkOrderBoardColumn(tx, order)
+	if err != nil {
+		return nil, err
+	}
+	outcome.leftColumn = leftColumn
+
 	if _, err := order.UpdateStatus(tx, models.FactoryWorkOrderStatusUpdate{
 		ToState:    models.FactoryWorkOrderStateClosed,
 		Result:     outcome.result,
@@ -233,7 +258,7 @@ func githubUserAutomation(user *githubWebhookUser) *factoryevents.AutomationRef 
 	}
 	htmlURL := strings.TrimSpace(user.HTMLURL)
 	if htmlURL == "" {
-		htmlURL = "https://github.com/" + login
+		htmlURL = githubcommon.DotCom().ProfileURL(login)
 	}
 	return &factoryevents.AutomationRef{
 		AppName:  login,

@@ -12,15 +12,34 @@ const stdio = require("./stdio");
 
 const SERVER_NAME = "superplane_global";
 
-function createHandler({ client = createClient(), tools = registry.allTools() } = {}) {
+// Codex stops waiting for a tool call after 300s. Claude Code and OpenCode wait
+// much longer. Every tool call must return before the shortest agent limit.
+const TOOL_CALL_TIMEOUT_MS = 270000;
+
+function createHandler({
+  client = createClient(),
+  tools = registry.allTools(),
+  prepare = (names) => registry.prepare(names, client),
+  toolCallTimeoutMs = TOOL_CALL_TIMEOUT_MS,
+} = {}) {
   let allowed;
+  let prepared = false;
 
   // A failed lookup is not cached, so the next request can retry it.
   function allowedNames() {
     if (!allowed) {
-      allowed = client
-        .request("GET", "/api/v1/runner/tools")
-        .then((result) => new Set(Array.isArray(result.tools) ? result.tools : []));
+      allowed = client.request("GET", "/api/v1/runner/tools").then((result) => {
+        const names = new Set(Array.isArray(result.tools) ? result.tools : []);
+        try {
+          if (!prepared) {
+            prepare(names);
+            prepared = true;
+          }
+        } catch (err) {
+          process.stderr.write(`prepare global runner tools: ${stdio.errorMessage(err)}\n`);
+        }
+        return names;
+      });
       allowed.catch(() => {
         allowed = undefined;
       });
@@ -28,7 +47,8 @@ function createHandler({ client = createClient(), tools = registry.allTools() } 
     return allowed;
   }
 
-  async function allowedTools() {
+  async function allowedTools(refresh = false) {
+    if (refresh) allowed = undefined;
     const names = await allowedNames();
     return tools.filter((tool) => names.has(tool.definition.name));
   }
@@ -41,11 +61,12 @@ function createHandler({ client = createClient(), tools = registry.allTools() } 
       return;
     }
     try {
-      const result = await tool.handler((params && params.arguments) || {}, client);
-      transport.sendResult(id, {
-        content: [{ type: "text", text: JSON.stringify(result) }],
-        structuredContent: result,
-      });
+      const result = await withDeadline(
+        tool.handler((params && params.arguments) || {}, client),
+        toolCallTimeoutMs,
+        `${name} did not finish in ${toolCallTimeoutMs / 1000}s and was stopped.`,
+      );
+      transport.sendResult(id, toolResult(result));
     } catch (err) {
       transport.sendResult(id, {
         content: [{ type: "text", text: stdio.errorMessage(err) }],
@@ -71,7 +92,7 @@ function createHandler({ client = createClient(), tools = registry.allTools() } 
         transport.sendResult(id, {});
         return;
       case "tools/list":
-        transport.sendResult(id, { tools: (await allowedTools()).map((tool) => tool.definition) });
+        transport.sendResult(id, { tools: (await allowedTools(true)).map((tool) => tool.definition) });
         return;
       case "tools/call":
         await callTool(id, params, transport);
@@ -82,8 +103,26 @@ function createHandler({ client = createClient(), tools = registry.allTools() } 
   };
 }
 
+function withDeadline(promise, timeoutMs, message) {
+  let timer;
+  const deadline = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([Promise.resolve(promise), deadline]).finally(() => clearTimeout(timer));
+}
+
+// Image tools return their own content blocks, so the base64 image stays out
+// of structuredContent.
+function toolResult(result) {
+  if (result && Array.isArray(result.content)) {
+    return { content: result.content, structuredContent: result.structuredContent };
+  }
+  return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+}
+
 if (require.main === module) {
   stdio.start(createHandler());
+  registry.stopOnExit(process.stdin);
 }
 
 module.exports = { SERVER_NAME, createHandler };

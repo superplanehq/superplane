@@ -1,4 +1,3 @@
-import { TaskRefinementModelSelect } from "../TaskRefinementModelSelect";
 import { FactoryTaskScope } from "../FactoryTaskScope";
 import type { FactoriesFactoryPullRequest, FactoriesWorkOrder, FactoriesWorkOrderArtifact } from "@/api-client";
 import { Button } from "@/components/ui/button";
@@ -10,15 +9,15 @@ import { useOrgUserLookup } from "@/hooks/useOrgUserLookup";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useWorkOrderCardActions } from "@/hooks/useWorkOrderCardActions";
 import { cn } from "@/lib/utils";
-import { THINKING_LEVEL_MEDIUM } from "@/lib/thinkingLevel";
 import { MarkdownContent } from "@/pages/app/Markdown";
 import { ArrowLeft } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { firstFactoryLineId, workOrderBoardLineIdFromSearch } from "../lib/factoryPagePaths";
 import { factoryHomeColumnPath } from "../lib/boardColumnSearch";
+import { latestBacklogAnalysisRun, planningRunFailure, type BacklogAnalysisRun } from "../lib/backlogAnalysis";
 import {
   boardColumnKeyFromNavigationState,
   boardLineIdFromNavigationState,
@@ -29,9 +28,10 @@ import { formatWorkOrderIdentifier } from "../lib/workspaceKey";
 import { OwnerTimeCostRow } from "../pages/work-order-popup-redesign/popupShared";
 import { SPLIT_RUN_ANALYZING_NOTE } from "../pages/work-order-split-run/splitRunFooter";
 import { ANALYSIS_PLANNING_COPY } from "../pages/work-order-split-run/useAnalysisPlanningSession";
+import { PlanningFailureAlert } from "../pages/work-order-split-run/PlanningFailureAlert";
 import type { IntentAnalysisChat } from "../pages/work-order-split-run/intentAnalysisChat";
 import { WorkOrderSplitRunOverview } from "../pages/work-order-split-run/WorkOrderSplitRunOverview";
-import { DRAFT_START_MODEL_AUTO } from "../pages/work-order-split-run/draftStartModel";
+import { useDraftStartModels } from "@/hooks/useDraftStartDefaults";
 import { factoryPlanningEnabled } from "../pages/planningSettingsModel";
 import {
   columnAppsFromFactoryApps,
@@ -41,6 +41,7 @@ import {
 import { useSplitRunFooterActions } from "../pages/work-order-split-run/useSplitRunFooterActions";
 import { useSplitRunFooterCloser } from "../pages/work-order-split-run/useSplitRunFooterCloser";
 import { useSplitRunWorkOrderEdits } from "../pages/work-order-split-run/useSplitRunWorkOrderEdits";
+import { useWorkOrderStartFooter } from "../pages/work-order-split-run/useWorkOrderStartFooter";
 import { draftStartAction, footerMutationHandlers } from "../pages/work-order-split-run/workOrderPopupActions";
 import { useColumnAppCheckRuns } from "../pages/work-order-split-run/useColumnAppCheckRuns";
 import { useWorkOrderPRFeedbackLog } from "../pages/useWorkOrderPRFeedbackRunHref";
@@ -65,11 +66,6 @@ function taskBackLineId(
   });
 }
 
-/**
- * Full-screen task view for the phone shell. Everything stacks in one
- * scrolling column so titles, notes, and the activity log stay readable on a
- * narrow screen. Actions come from the same footer model as the desktop popup.
- */
 export function MobileTaskDetailPage() {
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const { orderNumber = "" } = useParams<{ orderNumber?: string }>();
@@ -83,7 +79,7 @@ export function MobileTaskDetailPage() {
     if (!boardLineId) {
       return;
     }
-    navigate(factoryHomeColumnPath(organizationId, routeSegment, boardLineId, boardColumnKey));
+    navigate(factoryHomeColumnPath(organizationId, routeSegment, boardColumnKey));
   };
 
   usePageTitle([order?.title ?? "Task", factory?.name ?? "Workspace"]);
@@ -123,13 +119,14 @@ export function MobileTaskDetailPage() {
 type MobileTaskModel = {
   orderId: string;
   fixture: SplitRunFixture;
+  analysisRuns: BacklogAnalysisRun[];
   artifacts: FactoriesWorkOrderArtifact[];
   artifactsLoading: boolean;
   pullRequests: FactoriesFactoryPullRequest[];
   canUpdate: boolean;
   lineName?: string;
   planningEnabled: boolean;
-  dispatchDraft?: (model?: string, thinkingLevel?: string) => Promise<void>;
+  dispatchDraft?: (model?: string, thinkingLevel?: string, cursorVariant?: string) => Promise<void>;
   onArchive: ReturnType<typeof footerMutationHandlers>["onArchive"];
   onReject: ReturnType<typeof footerMutationHandlers>["onReject"];
   onContinueFixes: ReturnType<typeof footerMutationHandlers>["onContinueFixes"];
@@ -144,7 +141,6 @@ type MobileTaskModel = {
   >;
 };
 
-/** Loads everything the task screen shows and wires the footer actions. */
 function useMobileTaskModel(
   order: FactoriesWorkOrder,
   orderId: string,
@@ -168,6 +164,7 @@ function useMobileTaskModel(
   const closer = useSplitRunFooterCloser(organizationId, factoryId, order);
   const { resolveUser } = useOrgUserLookup(organizationId);
   const backlogAnalysis = useFactoryBacklogAnalysis(organizationId, factoryId);
+  const analysisRuns = backlogAnalysis.runsByWorkOrder.get(orderId) ?? [];
   const cardActions = useWorkOrderCardActions(organizationId, factoryId);
   const footerActions = useSplitRunFooterActions(organizationId, factoryId, orderId);
   const columnApps = columnAppsFromFactoryApps(apps);
@@ -178,9 +175,10 @@ function useMobileTaskModel(
     artifacts,
     lineId,
     lineName,
+    lineStages: factory?.lines?.find((line) => line.id === lineId)?.stages,
     demoArtifacts: false,
     prFeedbackRuns,
-    analysisRuns: backlogAnalysis.runsByWorkOrder.get(orderId) ?? [],
+    analysisRuns,
     columnApps,
     isAnalyzing: backlogAnalysis.analyzingOrderIds.has(orderId),
     stoppedBy: closer.actor,
@@ -201,12 +199,19 @@ function useMobileTaskModel(
   });
   const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, onDone);
   const dispatchDraft = lineName
-    ? (model?: string, thinkingLevel?: string) => cardActions.onDispatch(orderId, { lineName, model, thinkingLevel })
+    ? (model?: string, thinkingLevel?: string, cursorVariant?: string) =>
+        cardActions.onDispatch(orderId, {
+          lineName,
+          model,
+          thinkingLevel,
+          ...(cursorVariant === undefined ? {} : { cursorVariant }),
+        })
     : undefined;
 
   return {
     orderId,
     fixture,
+    analysisRuns,
     artifacts,
     artifactsLoading,
     pullRequests,
@@ -244,7 +249,7 @@ function LoadedMobileTask({
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const model = useMobileTaskModel(order, orderId, lineId, lineName, onBack);
   const { fixture, artifacts, pullRequests } = model;
-  const draftStart = useMobileDraftStart(model, lineId || lineName || "");
+  const draftStart = useMobileDraftStart(model, lineId);
   const refine = useMobileRefineChat({
     organizationId,
     factoryId,
@@ -253,9 +258,11 @@ function LoadedMobileTask({
     orderId,
     fixture,
     artifacts,
+    analysisRuns: model.analysisRuns,
     canUpdate: model.canUpdate,
     modelSelect: draftStart.modelSelect,
   });
+  const planningFailure = planningRunFailure(latestBacklogAnalysisRun(model.analysisRuns)?.run);
   const review = (withModelSelect: boolean) => (
     <PhoneTaskReview
       model={model}
@@ -285,12 +292,7 @@ function LoadedMobileTask({
           review={review(false)}
           summary={
             <div className="mb-5" data-testid="mobile-task-detail">
-              <MobileTaskHeader
-                order={order}
-                fixture={fixture}
-                organizationId={organizationId}
-                ownerEdits={model.ownerEdits}
-              />
+              <MobileTaskHeader order={order} model={model} />
             </div>
           }
         />
@@ -302,13 +304,14 @@ function LoadedMobileTask({
     <MobileTaskFrame onBack={onBack} backDisabled={backDisabled}>
       {model.columnAppRunQueries}
       <article className="flex flex-col gap-5 px-4 pt-3 pb-8" data-testid="mobile-task-detail">
-        <MobileTaskHeader
-          order={order}
-          fixture={fixture}
-          organizationId={organizationId}
-          ownerEdits={model.ownerEdits}
-        />
-        {refine.sessionMissing ? (
+        <MobileTaskHeader order={order} model={model} />
+        {refine.sessionMissing && planningFailure ? (
+          <PlanningFailureAlert
+            failure={planningFailure}
+            organizationId={organizationId}
+            canEditModel={model.canUpdate}
+          />
+        ) : refine.sessionMissing ? (
           <p className="text-[13px] text-muted-foreground" role="status">
             {MOBILE_TASK_COPY.noRefinementSession}
           </p>
@@ -340,41 +343,43 @@ function LoadedMobileTask({
 }
 
 /**
- * Start choice for a draft. The model resets when the start line changes so
- * Start never sends a model from another line.
+ * Task overrides reset when the start line changes so Start cannot carry
+ * another line's choices.
  */
-function useMobileDraftStart(model: MobileTaskModel, startLineKey: string) {
-  const { organizationId, factoryId } = useFactoriesLayout();
-  const [draftLineKey, setDraftLineKey] = useState(startLineKey);
-  const [draftModel, setDraftModel] = useState(DRAFT_START_MODEL_AUTO);
-  const [draftThinking, setDraftThinking] = useState(THINKING_LEVEL_MEDIUM);
-  if (draftLineKey !== startLineKey) {
-    setDraftLineKey(startLineKey);
-    setDraftModel(DRAFT_START_MODEL_AUTO);
-  }
-  const { fixture } = model;
+function useMobileDraftStart(model: MobileTaskModel, startLineKey?: string) {
+  const { organizationId, factoryId, factory } = useFactoriesLayout();
+  const draft = useDraftStartModels({
+    organizationId,
+    factoryId,
+    factory: factory ?? undefined,
+    orderId: model.orderId,
+    lineName: model.lineName,
+    lineId: startLineKey || undefined,
+    pendingHandoff: model.fixture.pendingHandoff,
+    ownerIds: model.fixture.assigneeIds,
+    planningEnabled: model.planningEnabled,
+    footer: model.fixture.footer,
+  });
+  const { catalog, selection } = draft;
+  const footer = useWorkOrderStartFooter(draft.footer, organizationId, factoryId, draft.startBilling);
+  const startAllowed = model.canUpdate && !footer.actions.some((action) => action.kind === "start" && action.disabled);
   const onStart = draftStartAction(
-    fixture.footer.kind,
-    model.dispatchDraft,
-    draftModel,
-    model.planningEnabled ? draftThinking : undefined,
+    footer.kind,
+    startAllowed ? model.dispatchDraft : undefined,
+    selection.model,
+    draft.startThinking,
+    catalog?.catalogStatus ? { variant: selection.cursorVariant } : undefined,
   );
-  const modelSelect = showsPhoneDraftModelSelect(model.planningEnabled, fixture.footer) ? (
+  const modelSelect = draft.showPicker ? (
     <MobileDraftStartModelSelect
-      orderId={model.orderId}
-      organizationId={organizationId}
-      factoryId={factoryId}
-      lineName={model.lineName}
-      model={draftModel}
-      thinkingLevel={draftThinking}
-      disabled={!model.canUpdate || model.startBusy}
-      onChange={({ model: nextModel, thinkingLevel }) => {
-        setDraftModel(nextModel);
-        setDraftThinking(thinkingLevel);
-      }}
+      catalog={catalog}
+      {...selection}
+      defaults={draft.defaults}
+      disabled={!startAllowed || model.startBusy}
+      onChange={draft.onChange}
     />
   ) : undefined;
-  return { onStart, modelSelect };
+  return { onStart, modelSelect, footer };
 }
 
 /**
@@ -433,23 +438,9 @@ function MobileRefineBody({
   );
 }
 
-function showsPhoneDraftModelSelect(planningEnabled: boolean, footer: SplitRunFixture["footer"]): boolean {
-  return planningEnabled && footer.kind === "draft" && footer.actions.some((action) => action.kind === "start");
-}
-
-/** Key, status, full title, and the owner/time/cost row. The title wraps instead of truncating. */
-function MobileTaskHeader({
-  order,
-  fixture,
-  organizationId,
-  ownerEdits,
-}: {
-  order: FactoriesWorkOrder;
-  fixture: SplitRunFixture;
-  organizationId: string;
-  ownerEdits: MobileTaskModel["ownerEdits"];
-}) {
-  const { factoryKey } = useFactoriesLayout();
+function MobileTaskHeader({ order, model }: { order: FactoriesWorkOrder; model: MobileTaskModel }) {
+  const { fixture, ownerEdits } = model;
+  const { factoryKey, organizationId } = useFactoriesLayout();
   const statusMeta = getWorkOrderDisplayStatusMeta(getWorkOrderDisplayStatus(order));
   const identifier = fixture.identifier?.trim() || formatWorkOrderIdentifier(factoryKey, order.number);
 
@@ -472,7 +463,6 @@ function MobileTaskHeader({
       <h1 className="text-[20px] leading-snug font-semibold tracking-[-0.02em] text-foreground break-words">
         {fixture.title}
       </h1>
-      <TaskRefinementModelSelect organizationId={organizationId} canEdit={ownerEdits.canEdit} />
       <OwnerTimeCostRow
         fixture={{ ...fixture, owner: ownerEdits.owner }}
         className="mt-0"
@@ -492,11 +482,6 @@ function MobileTaskHeader({
   );
 }
 
-/**
- * Back row and task body above the bottom bar. With `scroll` off the body
- * is a fixed-height column: the refine chat scrolls its own log and keeps
- * the composer at the bottom, also when the keyboard shrinks the shell.
- */
 function MobileTaskFrame({
   onBack,
   backDisabled = false,

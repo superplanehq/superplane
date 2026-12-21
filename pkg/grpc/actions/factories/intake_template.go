@@ -2,12 +2,17 @@ package factories
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
+	httpcomponent "github.com/superplanehq/superplane/pkg/components/http"
 	"github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/integrations/sentry"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
 )
@@ -15,12 +20,21 @@ import (
 const (
 	// Node identifiers of a generated intake graph. An intake owns its whole
 	// canvas, so the identifiers are fixed rather than derived from the source.
-	intakeTriggerNodeID = "trigger"
-	intakeFilterNodeID  = "filter"
-	intakeCreateNodeID  = "create-work-order"
+	intakeTriggerNodeID             = "trigger"
+	intakeFilterNodeID              = "filter"
+	intakeEnrichIssueNodeID         = "enrich-issue"
+	intakePrepareSlackMentionNodeID = "prepare-slack-mention"
+	// Keep these IDs compatible with existing HTTP intakes.
+	intakeSentryRecommendedEventRequestNodeID = "get-recommended-sentry-event"
+	intakeSentryIssueRequestNodeID            = "get-sentry-issue"
+	intakeSentryEventRequestNodeID            = "get-sentry-event"
+	intakeSentryEventHasStackNodeID           = "latest-sentry-event-has-stack"
+	intakeCreateNodeID                        = "create-work-order"
 
-	intakeAuthorPermissionNodeID = "get-author-permission"
-	intakeAuthorFilterNodeID     = "author-has-repository-access"
+	intakeAuthorPermissionNodeID    = "get-author-permission"
+	intakeAuthorFilterNodeID        = "author-has-repository-access"
+	intakeAuthorPermissionCondition = `previous().data.permission in ["triage", "write", "maintain", "admin"] || (previous().data.permission == "read" && previous().data.role_name == "triage")`
+	intakeAuthorFallbackUsername    = `{{ root().data.action in ["labeled", "reopened"] ? (root().data.sender?.login ?? "") : "" }}`
 
 	// Legacy node identifiers. A graph generated before intake became
 	// create-only still resolves so settings and health keep working.
@@ -34,6 +48,8 @@ const (
 	intakeAuthorPermissionComponent = "github.getRepositoryPermission"
 	intakeThresholdComponent        = intakeFilterComponent
 	intakeCreateComponent           = "createWorkOrder"
+	intakeEnrichIssueComponent      = "sentry.enrichIssue"
+	intakeHTTPRequestComponent      = "http"
 
 	intakeAddRunErrorNodeID    = "add-run-error"
 	intakeAddRunErrorNodeName  = "Record Analysis Failure"
@@ -55,6 +71,20 @@ const (
 // runner components reject a node without one, so the generated graph has to
 // name it.
 const intakeAnalysisMachineType = runner.MachineTypeE1LargeAMD64
+
+// sentryRequestAuthorization keeps the credentials current when an existing
+// HTTP-based intake is rebound to a different Sentry integration.
+func sentryRequestAuthorization(binding *intakeBinding) map[string]any {
+	integrationName := "Connect Sentry"
+	if ref := binding.integrationRef(); ref != nil && strings.TrimSpace(ref.Name) != "" {
+		integrationName = ref.Name
+	}
+	return map[string]any{
+		"type":           httpcomponent.AuthorizationTypeIntegrationBearer,
+		"integration":    map[string]any{"name": integrationName},
+		"integrationKey": sentry.IntegrationAuthTokenKey,
+	}
+}
 
 // intakeAnalysisComponents are the runners a backlog canvas can score with.
 // Creation picks the runner of the workspace agent, but a graph the user
@@ -82,6 +112,14 @@ type intakeSpec struct {
 }
 
 var intakeSpecsBySource = map[string]intakeSpec{
+	models.FactoryIntakeSourceSlackMentions: {
+		name:              "Slack mentions",
+		description:       "Create a task when someone mentions the Slack app in a channel this intake watches.",
+		triggerComponent:  "slack.onAppMention",
+		triggerName:       "On App Mention",
+		createTitle:       "{{ previous().data.title }}",
+		createDescription: "{{ previous().data.description }}",
+	},
 	models.FactoryIntakeSourceGitHubIssues: {
 		name:                 "GitHub issues",
 		description:          "Create a work order when a GitHub issue is opened.",
@@ -98,7 +136,7 @@ var intakeSpecsBySource = map[string]intakeSpec{
 		triggerName:          "On Issue Event",
 		triggerConfiguration: map[string]any{"actions": intakeSentryActionsFor(defaultSentryIntakeSettings())},
 		createTitle:          "{{ root().data.data.issue.title }}",
-		createDescription:    "{{ root().data.description }}",
+		createDescription:    sentryIntakeDescriptionExpression,
 	},
 	models.FactoryIntakeSourcePagerDutyIncidents: {
 		name:             "PagerDuty incidents",
@@ -111,15 +149,6 @@ var intakeSpecsBySource = map[string]intakeSpec{
 		},
 		createTitle:       "{{ root().data.incident.title }}",
 		createDescription: "{{ root().data.incident.html_url }}",
-	},
-	models.FactoryIntakeSourceProductiveTasks: {
-		name:                 "Productive tasks",
-		description:          "Create a work order when a Productive task is created.",
-		triggerComponent:     "productive.onTask",
-		triggerName:          "On Task",
-		triggerConfiguration: map[string]any{"actions": intakeProductiveTriggerActions(defaultProductiveIntakeSettings())},
-		createTitle:          "{{ root().data.data.attributes.title }}",
-		createDescription:    "{{ root().data.data.attributes.description }}",
 	},
 	models.FactoryIntakeSourceJiraIssues: {
 		name:             "Jira issues",
@@ -159,7 +188,7 @@ var intakeSpecsBySource = map[string]intakeSpec{
 	},
 	models.FactoryIntakeSourceLinearIssues: {
 		name:             "Linear issues",
-		description:      "Create a work order when a Linear issue is added to a selected project.",
+		description:      "Create a work order when a Linear issue is created in the selected team.",
 		triggerComponent: "linear.onIssue",
 		triggerName:      "On Issue",
 		triggerConfiguration: map[string]any{
@@ -168,7 +197,19 @@ var intakeSpecsBySource = map[string]intakeSpec{
 		createTitle:       `{{ root().data.data.identifier }}: {{ root().data.data.title }}`,
 		createDescription: `{{ root().data.data.description }}`,
 	},
+	// The task fields come from the intake settings. See
+	// webhookIntakeCreateConfiguration.
+	models.FactoryIntakeSourceWebhook: {
+		name:                 "Webhook",
+		description:          "Create a task when a workspace webhook receives a request.",
+		triggerComponent:     factorycomponent.OnWebhookTriggerName,
+		triggerName:          "On Workspace Webhook",
+		triggerConfiguration: map[string]any{},
+	},
 }
+
+// Both API errors and transport failures leave the original issue available.
+const sentryIntakeDescriptionExpression = `{{ sentryIssueDescription(root().data.data.issue, $["Get Sentry Issue"].data?.body, $["Get Sentry Event"].data?.body, $["Get Recommended Sentry Event"]?.data?.body) }}`
 
 // dependabotAlertCreateTitle names the package, not the manifest, because
 // every alert for one package lands on one task. It must match
@@ -253,18 +294,102 @@ func buildIntakeCanvas(request intakeCanvasRequest) (*yaml.Canvas, error) {
 	} else {
 		edges = append(edges, yaml.Edge{Channel: "default", SourceID: intakeTriggerNodeID, TargetID: intakeCreateNodeID})
 	}
+	if request.Source == models.FactoryIntakeSourceSentryExceptions {
+		for _, requestNode := range []struct {
+			id, name, url string
+		}{
+			{intakeSentryIssueRequestNodeID, "Get Sentry Issue", "{{ root().data.issueApiUrl }}"},
+			{intakeSentryEventRequestNodeID, "Get Sentry Event", "{{ root().data.issueApiUrl }}events/latest/"},
+			{intakeSentryRecommendedEventRequestNodeID, "Get Recommended Sentry Event", "{{ root().data.issueApiUrl }}events/recommended/"},
+		} {
+			nodes = append(nodes, yaml.Node{
+				ID:        requestNode.id,
+				Name:      requestNode.name,
+				Type:      yaml.NodeTypeAction,
+				Component: intakeHTTPRequestComponent,
+				Configuration: map[string]any{
+					"method":                 "GET",
+					"url":                    requestNode.url,
+					"authorization":          sentryRequestAuthorization(request.Binding),
+					"redactSensitiveHeaders": true,
+				},
+				Concurrency: intakeConcurrency(),
+				Position:    yaml.Position{X: 160, Y: createY},
+			})
+			createY += 180
+			if requestNode.id == intakeSentryEventRequestNodeID {
+				nodes = append(nodes, yaml.Node{
+					ID:        intakeSentryEventHasStackNodeID,
+					Name:      "Latest event has a stack?",
+					Type:      yaml.NodeTypeAction,
+					Component: intakeFilterComponent,
+					Configuration: map[string]any{
+						"expression": `sentryEventHasStack($["Get Sentry Event"].data?.body)`,
+					},
+					Concurrency: intakeConcurrency(),
+					Position:    yaml.Position{X: 160, Y: createY},
+				})
+				createY += 180
+			}
+		}
+		edges = slices.DeleteFunc(edges, func(edge yaml.Edge) bool {
+			return edge.SourceID == intakeFilterNodeID && edge.TargetID == intakeCreateNodeID
+		})
+		edges = append(edges,
+			yaml.Edge{Channel: "true", SourceID: intakeFilterNodeID, TargetID: intakeSentryIssueRequestNodeID},
+			yaml.Edge{Channel: "success", SourceID: intakeSentryIssueRequestNodeID, TargetID: intakeSentryEventRequestNodeID},
+			yaml.Edge{Channel: "failure", SourceID: intakeSentryIssueRequestNodeID, TargetID: intakeSentryEventRequestNodeID},
+			yaml.Edge{Channel: "success", SourceID: intakeSentryEventRequestNodeID, TargetID: intakeSentryEventHasStackNodeID},
+			yaml.Edge{Channel: "failure", SourceID: intakeSentryEventRequestNodeID, TargetID: intakeSentryEventHasStackNodeID},
+			yaml.Edge{Channel: "true", SourceID: intakeSentryEventHasStackNodeID, TargetID: intakeCreateNodeID},
+			yaml.Edge{Channel: "false", SourceID: intakeSentryEventHasStackNodeID, TargetID: intakeSentryRecommendedEventRequestNodeID},
+			yaml.Edge{Channel: "success", SourceID: intakeSentryRecommendedEventRequestNodeID, TargetID: intakeCreateNodeID},
+			yaml.Edge{Channel: "failure", SourceID: intakeSentryRecommendedEventRequestNodeID, TargetID: intakeCreateNodeID},
+		)
+	}
 
+	if request.Source == models.FactoryIntakeSourceSlackMentions {
+		scope := slackIntakeScopeConfiguration(slackIntakeScopeResource(nodes[0].Configuration))
+		if scope == nil {
+			return nil, invalidArgument("Select at least one Slack channel or select All channels.")
+		}
+		nodes[0].Configuration = scope
+		prepareConfiguration := maps.Clone(scope)
+		prepareConfiguration["mention"] = "{{ root().data }}"
+		nodes = append(nodes, yaml.Node{
+			ID:            intakePrepareSlackMentionNodeID,
+			Name:          "Prepare Slack Mention",
+			Type:          yaml.NodeTypeAction,
+			Component:     slack.PrepareMentionActionName,
+			Integration:   request.Binding.integrationRef(),
+			Configuration: prepareConfiguration,
+			Position:      yaml.Position{X: 160, Y: 260},
+		})
+		edges = []yaml.Edge{
+			{Channel: "default", SourceID: intakeTriggerNodeID, TargetID: intakePrepareSlackMentionNodeID},
+			{Channel: "default", SourceID: intakePrepareSlackMentionNodeID, TargetID: intakeCreateNodeID},
+		}
+		createY = 440
+	}
+
+	createConfiguration := map[string]any{
+		"title":       spec.createTitle,
+		"description": spec.createDescription,
+	}
+	if request.Source == models.FactoryIntakeSourceWebhook {
+		createConfiguration = webhookIntakeCreateConfiguration(intakeSettingsOrDefault(request.Source, request.Settings))
+	}
+	if request.Source == models.FactoryIntakeSourceSlackMentions {
+		createConfiguration["originUrl"] = "{{ previous().data.threadUrl }}"
+	}
 	nodes = append(nodes, yaml.Node{
-		ID:        intakeCreateNodeID,
-		Name:      intakeCreateNodeName,
-		Type:      yaml.NodeTypeAction,
-		Component: intakeCreateComponent,
-		Configuration: map[string]any{
-			"title":       spec.createTitle,
-			"description": spec.createDescription,
-		},
-		Concurrency: intakeConcurrency(),
-		Position:    yaml.Position{X: 160, Y: createY},
+		ID:            intakeCreateNodeID,
+		Name:          intakeCreateNodeName,
+		Type:          yaml.NodeTypeAction,
+		Component:     intakeCreateComponent,
+		Configuration: createConfiguration,
+		Concurrency:   intakeConcurrency(),
+		Position:      yaml.Position{X: 160, Y: createY},
 	})
 
 	if intakeSourceSupportsDefaultOwner(request.Source) {
@@ -383,8 +508,9 @@ func configureIntakeAuthorAccess(
 			Component: &models.ComponentRef{Name: intakeAuthorPermissionComponent},
 		},
 		Configuration: map[string]any{
-			"repository": repository,
-			"username":   "{{ root().data.issue.user.login }}",
+			"repository":       repository,
+			"username":         "{{ root().data.issue.user.login }}",
+			"fallbackUsername": intakeAuthorFallbackUsername,
 		},
 		Position:      models.Position{X: 160, Y: 440},
 		Concurrency:   intakeModelConcurrency(),
@@ -401,7 +527,7 @@ func configureIntakeAuthorAccess(
 			Component: &models.ComponentRef{Name: intakeFilterComponent},
 		},
 		Configuration: map[string]any{
-			"expression": `root().data.permission != "none"`,
+			"expression": intakeAuthorPermissionCondition,
 		},
 		Position:    models.Position{X: 160, Y: 620},
 		Concurrency: intakeModelConcurrency(),
@@ -471,17 +597,17 @@ func intakeTriggerConfiguration(spec intakeSpec, request intakeCanvasRequest) ma
 	if request.Source == models.FactoryIntakeSourceGitHubIssues {
 		configuration["actions"] = intakeTriggerActionsFor(deriveGitHubIssueListening(intakeSettingsOrDefault(request.Source, request.Settings)))
 	}
-	if request.Source == models.FactoryIntakeSourceProductiveTasks {
-		configuration["actions"] = intakeProductiveTriggerActions(request.Settings)
+	settings := intakeSettingsOrDefault(request.Source, request.Settings)
+	switch request.Source {
+	case models.FactoryIntakeSourceJiraIssues:
+		configuration["events"] = intakeTriggerEventsFor(settings)
+	case models.FactoryIntakeSourceSentryExceptions:
+		configuration["actions"] = intakeSentryActionsFor(settings)
+	case models.FactoryIntakeSourceDatadog:
+		configuration["alertTransitions"] = intakeDatadogAlertTransitions(settings)
 	}
 	if request.Source == models.FactoryIntakeSourceLinearIssues {
-		projects := request.Settings.LinearProjectIDs
-		if len(projects) == 0 {
-			projects = configurationStrings(configuration["projects"])
-		}
-		configuration["projects"] = configurationAnyStrings(projects)
-		configuration["labels"] = linearLabelPredicates(request.Settings.LinearLabels)
-		configuration["actions"] = []any{"create", "update"}
+		applyLinearTriggerConfiguration(configuration, linearTriggerSettings(request.Settings, configuration))
 	}
 	if request.Source == models.FactoryIntakeSourceSentryExceptions {
 		projects := request.Settings.SentryProjectIDs
@@ -497,14 +623,19 @@ func intakeTriggerConfiguration(spec intakeSpec, request intakeCanvasRequest) ma
 }
 
 func intakeTriggerMetadata(source string, settings intakeSettings) map[string]any {
-	if source != models.FactoryIntakeSourceJiraIssues {
-		return nil
+	settings = intakeSettingsOrDefault(source, settings)
+	metadata := map[string]any{"intakeConfidencePct": settings.ConfidencePct}
+	if settings.listeningConfigured {
+		metadata["intakeExplicitIssueEvents"] = true
 	}
-	return jiraCompletionMetadata(intakeSettingsOrDefault(source, settings))
+	if source == models.FactoryIntakeSourceJiraIssues {
+		maps.Copy(metadata, jiraCompletionMetadata(settings))
+	}
+	return metadata
 }
 
 func intakeSettingsOrDefault(source string, settings intakeSettings) intakeSettings {
-	if settings.ConfidencePct != 0 {
+	if settings.configured || settings.ConfidencePct != 0 {
 		return settings
 	}
 	if source == models.FactoryIntakeSourceJiraIssues {
@@ -512,9 +643,6 @@ func intakeSettingsOrDefault(source string, settings intakeSettings) intakeSetti
 	}
 	if source == models.FactoryIntakeSourceSentryExceptions {
 		return defaultSentryIntakeSettings()
-	}
-	if source == models.FactoryIntakeSourceProductiveTasks {
-		return defaultProductiveIntakeSettings()
 	}
 	if source == models.FactoryIntakeSourceDependabotAlerts {
 		return defaultDependabotIntakeSettings()
@@ -524,6 +652,9 @@ func intakeSettingsOrDefault(source string, settings intakeSettings) intakeSetti
 	}
 	if source == models.FactoryIntakeSourceLinearIssues {
 		return defaultLinearIntakeSettings()
+	}
+	if source == models.FactoryIntakeSourceWebhook {
+		return defaultWebhookIntakeSettings()
 	}
 	return defaultIntakeSettings()
 }
@@ -548,8 +679,9 @@ func intakeRunnerConfiguration(agent *intakeAgent, vcsName string) map[string]an
 	}
 
 	configuration := map[string]any{
-		"machineType":             intakeAnalysisMachineType,
-		"executionTimeoutSeconds": intakeAnalysisTimeoutSeconds,
+		models.AutomationRequestedModelKey: "",
+		"machineType":                      intakeAnalysisMachineType,
+		"executionTimeoutSeconds":          intakeAnalysisTimeoutSeconds,
 		"environmentFrom": []any{
 			map[string]any{
 				"source": "integration",

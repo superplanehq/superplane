@@ -12,7 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/yaml"
 )
 
-func TestPRFeedbackOmitsCommitIdentity(t *testing.T) {
+func TestPRFeedbackIncludesCommitIdentity(t *testing.T) {
 	cases := []struct {
 		name     string
 		provider string
@@ -27,16 +27,15 @@ func TestPRFeedbackOmitsCommitIdentity(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			canvas := testCase.build(prFeedbackBuildRequest{
-				Repository:         "acme/app",
-				Mention:            prFeedbackDefaultMention,
-				VCSProvider:        testCase.provider,
-				OmitCommitIdentity: true,
-				MaximumAttempts:    prFeedbackDefaultMaximumAttempts,
-				CheckNames:         []string{"lint"},
+				Repository:      "acme/app",
+				Mention:         prFeedbackDefaultMention,
+				VCSProvider:     testCase.provider,
+				MaximumAttempts: prFeedbackDefaultMaximumAttempts,
+				CheckNames:      []string{"lint"},
 			})
 			runner := findSpecNode(t, canvas, prFeedbackRunnerNodeID)
-			assert.False(t, runnerHasStep(t, runner, "Set Up Git User"))
-			assert.False(t, runnerHasStep(t, runner, "Set Up DCO Signing"))
+			assert.True(t, runnerHasStep(t, runner, "Set Up Git User"))
+			assert.True(t, runnerHasStep(t, runner, "Set Up DCO Signing"))
 			assert.True(t, runnerHasStep(t, runner, testCase.prompt))
 			assert.True(t, runnerHasStep(t, runner, "Commit and Push"))
 		})
@@ -109,6 +108,9 @@ func Test__ResolvePRFeedbackGraph(t *testing.T) {
 
 	t.Run("a missing repository binding is not healthy", func(t *testing.T) {
 		spec := prFeedbackSpecFromTemplate(t, "")
+		for i := range spec.Nodes {
+			delete(spec.Nodes[i].Configuration, "repository")
+		}
 
 		graph := resolvePRFeedbackGraph(spec)
 		assert.False(t, graph.Healthy(spec))
@@ -307,13 +309,30 @@ func Test__BuildPRFeedbackCanvas(t *testing.T) {
 			assert.NotEqual(t, "github.createIssueComment", node.Component)
 			assert.NotContains(t, node.ID, "visual-evidence")
 		}
+	})
 
-		prompt := prFeedbackPrompt()
-		assert.Contains(t, prompt, "Explain disagreements in the completion comment.")
-		assert.Contains(t, prompt, "Post one pull request comment after you address all feedback.")
-		assert.Contains(t, prompt, "Summarize the changes in this comment.")
-		assert.Contains(t, prompt, "If you upload visual evidence, include it in the same comment.")
-		assert.Contains(t, prompt, "Do not post a separate visual evidence comment.")
+	t.Run("discussion prompts receive the shared completion policy", func(t *testing.T) {
+		// This checks instruction delivery, not agent compliance.
+		assert.Contains(t, prFeedbackCompletionInstructions, "If no request needs action, finish successfully without posting a completion comment.")
+
+		for _, provider := range []string{models.ProviderGitHub, models.ProviderBitbucket} {
+			t.Run(provider, func(t *testing.T) {
+				canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{VCSProvider: provider})
+				nodeIDs := []string{prFeedbackRunnerNodeID, prFeedbackReviewRunnerNodeID, prFeedbackReplyRunnerNodeID}
+				if provider == models.ProviderBitbucket {
+					nodeIDs = []string{prFeedbackRunnerNodeID}
+				}
+				for _, nodeID := range nodeIDs {
+					t.Run(nodeID, func(t *testing.T) {
+						prompt := runnerStepPrompt(t, findSpecNode(t, canvas, nodeID), "Address PR feedback")
+						assert.Contains(t, prompt, prFeedbackCompletionInstructions)
+						if provider == models.ProviderGitHub {
+							assert.Contains(t, prompt, "Do not resolve GitHub review threads. The reviewer controls resolution.")
+						}
+					})
+				}
+			})
+		}
 	})
 
 	t.Run("an empty mention is written as an empty content filter", func(t *testing.T) {

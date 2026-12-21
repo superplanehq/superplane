@@ -1,3 +1,4 @@
+import { isSubscriptionActionCancelled } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import { useUpdateWorkOrder, useUpdateWorkOrderAssignees } from "@/hooks/useFactoryData";
 import { getApiErrorMessage } from "@/lib/errors";
 import type { OrgUserDisplay } from "@/lib/orgUserDisplay";
@@ -183,6 +184,7 @@ export function useSplitRunWorkOrderEdits(args: {
       } catch (error) {
         setAssigneeIds(previousIds);
         setOwner(previousOwner);
+        if (isSubscriptionActionCancelled(error)) return;
         showErrorToast(getApiErrorMessage(error, "Failed to update the owner"));
         throw error;
       }

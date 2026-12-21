@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/google/go-github/v84/github"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/models"
 	"golang.org/x/oauth2"
 )
 
@@ -28,11 +30,59 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.http.Do(req)
 }
 
+// HTTPRoundTripper sends GitHub SDK requests through SuperPlane HTTP checks
+// (private-address and redirect policy).
+func HTTPRoundTripper(httpCtx core.HTTPContext) (http.RoundTripper, error) {
+	if httpCtx == nil {
+		return nil, fmt.Errorf("HTTP context is required")
+	}
+	return &transport{http: httpCtx}, nil
+}
+
 type Client struct {
-	authMethod string
-	ownerType  string
-	owner      string
-	underlying *github.Client
+	authMethod   string
+	ownerType    string
+	owner        string
+	host         Host
+	underlying   *github.Client
+	app          *github.Client
+	installation *ghinstallation.Transport
+}
+
+func (c *Client) RepositoryFullName(repository string) string {
+	owner, name := c.ownerAndName(repository)
+	return owner + "/" + name
+}
+
+func (c *Client) Host() Host {
+	if c == nil {
+		return DotCom()
+	}
+	if c.host.Kind == "" && c.host.Hostname == "" {
+		return DotCom()
+	}
+	return c.host
+}
+
+func ApplyHostToGitHubClient(client *github.Client, h Host) (*github.Client, error) {
+	if h.IsDotCom() {
+		return client, nil
+	}
+	return client.WithEnterpriseURLs(h.APIURL(), h.UploadURL())
+}
+
+func ApplyHostToInstallationTransport(itr *ghinstallation.Transport, h Host) {
+	if itr == nil || h.IsDotCom() {
+		return
+	}
+	itr.BaseURL = strings.TrimSuffix(h.APIURL(), "/")
+}
+
+func ApplyHostToAppsTransport(itr *ghinstallation.AppsTransport, h Host) {
+	if itr == nil || h.IsDotCom() {
+		return
+	}
+	itr.BaseURL = strings.TrimSuffix(h.APIURL(), "/")
 }
 
 func IsNotFoundError(err error) bool {
@@ -57,13 +107,74 @@ func StatusCode(err error) int {
 }
 
 func (c *Client) FindRepository(repository string) (*github.Repository, error) {
-	owner, name := c.ownerAndName(repository)
-	repo, _, err := c.underlying.Repositories.Get(context.Background(), owner, name)
+	repo, _, err := c.GetRepository(context.Background(), repository)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get repository: %w", err)
 	}
 
 	return repo, nil
+}
+
+func (c *Client) GetRepository(ctx context.Context, repository string) (*github.Repository, *github.Response, error) {
+	owner, name := c.ownerAndName(repository)
+	return c.underlying.Repositories.Get(ctx, owner, name)
+}
+
+// FindRepositoryInScope reads a repository only if it belongs to the
+// connection's repository catalog.
+func (c *Client) FindRepositoryInScope(ctx context.Context, name string) (*github.Repository, error) {
+	owner, repository := c.ownerAndName(name)
+	allowed, err := c.repositoryInScope(ctx, owner, repository)
+	if err != nil || !allowed {
+		return nil, err
+	}
+	result, _, err := c.GetRepository(ctx, name)
+	if IsNotFoundError(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(name, result.GetFullName()) {
+		return nil, nil
+	}
+	if c.installation != nil {
+		options := c.installation.InstallationTokenOptions
+		if options != nil && !slices.Contains(options.RepositoryIDs, result.GetID()) {
+			return nil, nil
+		}
+	}
+	return result, nil
+}
+
+func (c *Client) repositoryInScope(ctx context.Context, owner, repository string) (bool, error) {
+	if c.authMethod == AuthMethodApp {
+		// A metadata request can return public repositories outside the installation.
+		installation, _, err := c.app.Apps.FindRepositoryInstallation(ctx, owner, repository)
+		if IsNotFoundError(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return installation.GetID() == c.installation.InstallationID() && installation.SuspendedAt == nil, nil
+	}
+	switch c.ownerType {
+	case OwnerTypeOrganization:
+		return strings.EqualFold(owner, c.owner), nil
+	case OwnerTypeUser:
+		user, _, err := c.underlying.Users.Get(ctx, "")
+		if err != nil {
+			return false, err
+		}
+		return strings.EqualFold(owner, user.GetLogin()), nil
+	default:
+		return false, fmt.Errorf("invalid owner type: %s", c.ownerType)
+	}
+}
+
+func (c *Client) GetOrganizationMembership(ctx context.Context, organization, login string) (*github.Membership, *github.Response, error) {
+	return c.underlying.Organizations.GetOrgMembership(ctx, login, organization)
 }
 
 // ownerAndName accepts either "repo" (scoped to the integration owner) or
@@ -87,97 +198,60 @@ func (c *Client) ownerAndName(repository string) (owner, name string) {
 	return c.owner, repository
 }
 
-func (c *Client) listAppRepositories() ([]*github.Repository, error) {
-	var allRepos []*github.Repository
-	opts := &github.ListOptions{
-		PerPage: 100,
-	}
-
-	for {
-		repos, resp, err := c.underlying.Apps.ListRepos(context.Background(), opts)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
-		}
-
-		allRepos = append(allRepos, repos.Repositories...)
-
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
-	}
-
-	return allRepos, nil
+func (c *Client) ListRepositories() ([]*github.Repository, error) {
+	return c.ListRepositoriesContext(context.Background())
 }
 
-func (c *Client) ListRepositories() ([]*github.Repository, error) {
+// ListRepositoriesContext uses the caller's context for every repository page.
+func (c *Client) ListRepositoriesContext(ctx context.Context) ([]*github.Repository, error) {
+	var allRepos []*github.Repository
+	page := 0
+	for {
+		repos, next, err := c.ListRepositoriesPage(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		allRepos = append(allRepos, repos...)
+		if next == 0 {
+			return allRepos, nil
+		}
+		page = next
+	}
+}
+
+// ListRepositoriesPage reads one page using the integration's repository scope.
+func (c *Client) ListRepositoriesPage(ctx context.Context, page int) ([]*github.Repository, int, error) {
+	opts := github.ListOptions{Page: page, PerPage: 100}
+	var repos []*github.Repository
+	var resp *github.Response
+	var err error
 	switch c.authMethod {
 	case AuthMethodApp:
-		return c.listAppRepositories()
+		var result *github.ListRepositories
+		result, resp, err = c.underlying.Apps.ListRepos(ctx, &opts)
+		if err == nil {
+			repos = result.Repositories
+		}
 	case AuthMethodPAT:
-		return c.listOwnerRepositories()
-	}
-
-	return nil, fmt.Errorf("invalid auth method: %s", c.authMethod)
-}
-
-func (c *Client) listOwnerRepositories() ([]*github.Repository, error) {
-	switch c.ownerType {
-	case OwnerTypeUser:
-		return c.listUserRepositories()
-	case OwnerTypeOrganization:
-		return c.listOrganizationRepositories()
+		switch c.ownerType {
+		case OwnerTypeUser:
+			repos, resp, err = c.underlying.Repositories.ListByAuthenticatedUser(ctx, &github.RepositoryListByAuthenticatedUserOptions{
+				Affiliation: "owner", Sort: "updated", ListOptions: opts,
+			})
+		case OwnerTypeOrganization:
+			repos, resp, err = c.underlying.Repositories.ListByOrg(ctx, c.owner, &github.RepositoryListByOrgOptions{
+				Sort: "updated", ListOptions: opts,
+			})
+		default:
+			return nil, 0, fmt.Errorf("invalid owner type: %s", c.ownerType)
+		}
 	default:
-		return nil, fmt.Errorf("invalid owner type: %s", c.ownerType)
+		return nil, 0, fmt.Errorf("invalid auth method: %s", c.authMethod)
 	}
-}
-
-func (c *Client) listUserRepositories() ([]*github.Repository, error) {
-	var allRepos []*github.Repository
-	opts := &github.RepositoryListByAuthenticatedUserOptions{
-		Affiliation: "owner",
-		Sort:        "updated",
-		ListOptions: github.ListOptions{PerPage: 100},
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
 	}
-
-	for {
-		repos, resp, err := c.underlying.Repositories.ListByAuthenticatedUser(context.Background(), opts)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
-		}
-
-		allRepos = append(allRepos, repos...)
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
-	}
-
-	return allRepos, nil
-}
-
-func (c *Client) listOrganizationRepositories() ([]*github.Repository, error) {
-	var allRepos []*github.Repository
-	opts := &github.RepositoryListByOrgOptions{
-		Sort:        "updated",
-		ListOptions: github.ListOptions{PerPage: 100},
-	}
-
-	for {
-		repos, resp, err := c.underlying.Repositories.ListByOrg(context.Background(), c.owner, opts)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list repositories from GitHub API: %w", err)
-		}
-
-		allRepos = append(allRepos, repos...)
-		if resp.NextPage == 0 {
-			break
-		}
-
-		opts.Page = resp.NextPage
-	}
-
-	return allRepos, nil
+	return repos, resp.NextPage, nil
 }
 
 func (c *Client) ListBranches(ctx context.Context, repository string, opts *github.BranchListOptions) ([]*github.Branch, *github.Response, error) {
@@ -208,6 +282,11 @@ func (c *Client) CreatePullRequest(ctx context.Context, repository string, pullR
 func (c *Client) GetPullRequest(ctx context.Context, repository string, pullNumber int) (*github.PullRequest, *github.Response, error) {
 	owner, name := c.ownerAndName(repository)
 	return c.underlying.PullRequests.Get(ctx, owner, name, pullNumber)
+}
+
+func (c *Client) GetCommit(ctx context.Context, repository, sha string) (*github.RepositoryCommit, *github.Response, error) {
+	owner, name := c.ownerAndName(repository)
+	return c.underlying.Repositories.GetCommit(ctx, owner, name, sha, nil)
 }
 
 // ListPullRequests returns one page of a repository's pull requests.
@@ -269,6 +348,12 @@ func (c *Client) ListReviews(ctx context.Context, repository string, pullNumber 
 
 		opts.Page = resp.NextPage
 	}
+}
+
+func (c *Client) GetReview(ctx context.Context, repository string, pullNumber int, reviewID int64) (*github.PullRequestReview, error) {
+	owner, name := c.ownerAndName(repository)
+	review, _, err := c.underlying.PullRequests.GetReview(ctx, owner, name, pullNumber, reviewID)
+	return review, err
 }
 
 func (c *Client) ListPullRequestComments(ctx context.Context, repository string, pullNumber int) ([]*github.PullRequestComment, error) {
@@ -377,6 +462,11 @@ func (c *Client) AddPullRequestReviewers(ctx context.Context, repository string,
 	return c.underlying.PullRequests.RequestReviewers(ctx, owner, name, pullNumber, reviewers)
 }
 
+func (c *Client) RemovePullRequestReviewers(ctx context.Context, repository string, pullNumber int, reviewers github.ReviewersRequest) (*github.Response, error) {
+	owner, name := c.ownerAndName(repository)
+	return c.underlying.PullRequests.RemoveReviewers(ctx, owner, name, pullNumber, reviewers)
+}
+
 func (c *Client) CreateStatus(ctx context.Context, repository string, sha string, status github.RepoStatus) (*github.RepoStatus, *github.Response, error) {
 	owner, name := c.ownerAndName(repository)
 	return c.underlying.Repositories.CreateStatus(ctx, owner, name, sha, status)
@@ -390,6 +480,16 @@ func (c *Client) GetCombinedStatus(ctx context.Context, repository string, ref s
 func (c *Client) ListCheckRunsForRef(ctx context.Context, repository string, ref string, opts *github.ListCheckRunsOptions) (*github.ListCheckRunsResults, *github.Response, error) {
 	owner, name := c.ownerAndName(repository)
 	return c.underlying.Checks.ListCheckRunsForRef(ctx, owner, name, ref, opts)
+}
+
+func (c *Client) CreateCheckRun(ctx context.Context, repository string, opts github.CreateCheckRunOptions) (*github.CheckRun, *github.Response, error) {
+	owner, name := c.ownerAndName(repository)
+	return c.underlying.Checks.CreateCheckRun(ctx, owner, name, opts)
+}
+
+func (c *Client) UpdateCheckRun(ctx context.Context, repository string, id int64, opts github.UpdateCheckRunOptions) (*github.CheckRun, *github.Response, error) {
+	owner, name := c.ownerAndName(repository)
+	return c.underlying.Checks.UpdateCheckRun(ctx, owner, name, id, opts)
 }
 
 // GetBranchProtection returns required status checks for a branch. A missing
@@ -440,6 +540,19 @@ func (c *Client) GetRepositoryPermissionLevel(ctx context.Context, repository st
 	return permission, response, err
 }
 
+// RepositoryPermissionAllowsTriage excludes read-only access on public repositories.
+func RepositoryPermissionAllowsTriage(permission *github.RepositoryPermissionLevel) bool {
+	switch permission.GetPermission() {
+	case "triage", "write", "maintain", "admin":
+		return true
+	case "read":
+		// GitHub maps the triage role to the legacy read permission.
+		return permission.GetRoleName() == "triage"
+	default:
+		return false
+	}
+}
+
 func (c *Client) CancelWorkflowRun(repository string, workflowRunID int64) (*github.Response, error) {
 	owner, name := c.ownerAndName(repository)
 	return c.underlying.Actions.CancelWorkflowRunByID(context.Background(), owner, name, workflowRunID)
@@ -463,6 +576,11 @@ func (c *Client) RemoveIssueAssignees(ctx context.Context, repository string, is
 func (c *Client) CreateIssueComment(ctx context.Context, repository string, issueNumber int, comment *github.IssueComment) (*github.IssueComment, *github.Response, error) {
 	owner, name := c.ownerAndName(repository)
 	return c.underlying.Issues.CreateComment(ctx, owner, name, issueNumber, comment)
+}
+
+func (c *Client) GetIssueComment(ctx context.Context, repository string, commentID int64) (*github.IssueComment, *github.Response, error) {
+	owner, name := c.ownerAndName(repository)
+	return c.underlying.Issues.GetComment(ctx, owner, name, commentID)
 }
 
 func (c *Client) EditIssueComment(ctx context.Context, repository string, commentID int64, comment *github.IssueComment) (*github.IssueComment, *github.Response, error) {
@@ -625,6 +743,11 @@ func (c *Client) DeleteHook(ctx context.Context, repository string, hookID int64
 	return c.underlying.Repositories.DeleteHook(ctx, owner, name, hookID)
 }
 
+func (c *Client) ListHooks(ctx context.Context, repository string, options *github.ListOptions) ([]*github.Hook, *github.Response, error) {
+	owner, name := c.ownerAndName(repository)
+	return c.underlying.Repositories.ListHooks(ctx, owner, name, options)
+}
+
 func (c *Client) GetOrganizationUsageReport() (*github.UsageReport, *github.Response, error) {
 	return c.underlying.Billing.GetOrganizationUsageReport(context.Background(), c.owner, nil)
 }
@@ -656,7 +779,7 @@ type graphQLResponse struct {
 // A query that reads data passes a target for the `data` object; a mutation
 // passes nil.
 func (c *Client) doGraphQL(ctx context.Context, query string, variables map[string]any, data any) error {
-	request, err := c.underlying.NewRequest(http.MethodPost, "graphql", graphQLRequest{
+	request, err := c.underlying.NewRequest(http.MethodPost, c.Host().GraphQLURL(), graphQLRequest{
 		Query:     query,
 		Variables: variables,
 	})
@@ -707,12 +830,15 @@ func (c *Client) HTTPDo(req *http.Request) (*http.Response, error) {
 	if c == nil || c.underlying == nil {
 		return nil, fmt.Errorf("github client is not configured")
 	}
-	return c.underlying.Client().Do(req)
+	if req == nil || req.URL == nil || req.URL.Scheme != "https" || !c.Host().Matches(req.URL.Hostname()) {
+		return nil, fmt.Errorf("github request URL is not allowed")
+	}
+	return c.underlying.Client().Do(req) // #nosec G704 -- the scheme and configured GitHub host are allowlisted above.
 }
 
 func NewClient(ctx core.IntegrationContext, httpCtx core.HTTPContext) (*Client, error) {
 	if !ctx.LegacySetup() {
-		return newClientFromStorageContexts(httpCtx, ctx.Properties(), ctx.Secrets())
+		return newClientFromStorageContexts(httpCtx, ctx.Properties(), ctx.Secrets(), HostFromIntegration(ctx))
 	}
 
 	var metadata Metadata
@@ -726,7 +852,7 @@ func NewClient(ctx core.IntegrationContext, httpCtx core.HTTPContext) (*Client, 
 	pem := ""
 	var repositoryIDs []int64
 	if metadata.HostedApp {
-		hosted, err := ResolveHostedAppBinding(ctx)
+		hosted, err := resolveHostedAppBinding(SetupDB(httpCtx), ctx, models.ListVCSProviderBindingRepositories)
 		if err != nil {
 			return nil, err
 		}
@@ -748,28 +874,7 @@ func NewClient(ctx core.IntegrationContext, httpCtx core.HTTPContext) (*Client, 
 		return nil, fmt.Errorf("failed to parse installation ID: %v", err)
 	}
 
-	itr, err := ghinstallation.New(
-		&transport{http: httpCtx},
-		appID,
-		ID,
-		[]byte(pem),
-	)
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to create apps transport: %v", err)
-	}
-	if metadata.HostedApp {
-		if err := RestrictHostedAppTransport(itr, repositoryIDs); err != nil {
-			return nil, err
-		}
-	}
-
-	return &Client{
-		authMethod: AuthMethodApp,
-		ownerType:  determineLegacyOwnerType(ctx),
-		owner:      owner,
-		underlying: github.NewClient(&http.Client{Transport: itr}),
-	}, nil
+	return newAppClient(httpCtx, HostFromIntegration(ctx), owner, determineLegacyOwnerType(ctx), appID, ID, []byte(pem), repositoryIDs)
 }
 
 func determineLegacyOwnerType(ctx core.IntegrationContext) string {
@@ -781,7 +886,7 @@ func determineLegacyOwnerType(ctx core.IntegrationContext) string {
 	return OwnerTypeOrganization
 }
 
-func newClientFromStorageContexts(httpCtx core.HTTPContext, properties core.IntegrationPropertyStorageReader, secrets core.IntegrationSecretStorageReader) (*Client, error) {
+func newClientFromStorageContexts(httpCtx core.HTTPContext, properties core.IntegrationPropertyStorageReader, secrets core.IntegrationSecretStorageReader, host Host) (*Client, error) {
 	authMethod, err := properties.GetString(PropertyAuthMethod)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get authentication method: %v", err)
@@ -799,41 +904,55 @@ func newClientFromStorageContexts(httpCtx core.HTTPContext, properties core.Inte
 
 	switch authMethod {
 	case AuthMethodPAT:
-		return newPATClient(owner, ownerType, httpCtx, secrets)
+		return newPATClient(owner, ownerType, httpCtx, secrets, host)
 	case AuthMethodApp:
-		return newGitHubAppClient(owner, ownerType, httpCtx, properties, secrets)
+		return newGitHubAppClient(owner, ownerType, httpCtx, properties, secrets, host)
 	default:
 		return nil, fmt.Errorf("invalid authentication method: %s", authMethod)
 	}
 }
 
-func newPATClient(owner string, ownerType string, httpCtx core.HTTPContext, secrets core.IntegrationSecretStorageReader) (*Client, error) {
+// NewTokenGitHubClient builds a go-github client that sends PAT requests
+// through SuperPlane HTTP checks (private-address and redirect policy).
+func NewTokenGitHubClient(httpCtx core.HTTPContext, token string, host Host) (*github.Client, error) {
+	if httpCtx == nil {
+		return nil, fmt.Errorf("HTTP context is required")
+	}
+
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, fmt.Errorf("PAT is required")
+	}
+
+	return ApplyHostToGitHubClient(github.NewClient(&http.Client{
+		Transport: &oauth2.Transport{
+			Base:   &transport{http: httpCtx},
+			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token}),
+		},
+	}), host)
+}
+
+func newPATClient(owner string, ownerType string, httpCtx core.HTTPContext, secrets core.IntegrationSecretStorageReader, host Host) (*Client, error) {
 	pat, err := secrets.Get(SecretPAT)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get PAT: %v", err)
 	}
 
-	pat = strings.TrimSpace(string(pat))
-	if pat == "" {
-		return nil, fmt.Errorf("PAT is required")
+	underlying, err := NewTokenGitHubClient(httpCtx, string(pat), host)
+	if err != nil {
+		return nil, fmt.Errorf("failed to configure GitHub API host: %v", err)
 	}
 
 	return &Client{
 		authMethod: AuthMethodPAT,
 		ownerType:  ownerType,
 		owner:      owner,
-		underlying: github.NewClient(&http.Client{
-			Transport: &oauth2.Transport{
-				Base: &transport{http: httpCtx},
-				Source: oauth2.StaticTokenSource(&oauth2.Token{
-					AccessToken: strings.TrimSpace(pat),
-				}),
-			},
-		}),
+		host:       host,
+		underlying: underlying,
 	}, nil
 }
 
-func newGitHubAppClient(owner string, ownerType string, httpCtx core.HTTPContext, properties core.IntegrationPropertyStorageReader, secrets core.IntegrationSecretStorageReader) (*Client, error) {
+func newGitHubAppClient(owner string, ownerType string, httpCtx core.HTTPContext, properties core.IntegrationPropertyStorageReader, secrets core.IntegrationSecretStorageReader, host Host) (*Client, error) {
 	appID, err := properties.GetString(PropertyAppID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get GitHub app ID: %v", err)
@@ -859,22 +978,40 @@ func newGitHubAppClient(owner string, ownerType string, httpCtx core.HTTPContext
 		return nil, fmt.Errorf("failed to get PEM: %v", err)
 	}
 
-	itr, err := ghinstallation.New(
-		&transport{http: httpCtx},
-		appNumber,
-		installationNumber,
-		[]byte(pem),
-	)
+	return newAppClient(httpCtx, host, owner, ownerType, appNumber, installationNumber, []byte(pem), nil)
+}
 
+func newAppClient(httpCtx core.HTTPContext, host Host, owner, ownerType string, appID, installationID int64, pem []byte, repositoryIDs []int64) (*Client, error) {
+	appTransport, err := ghinstallation.NewAppsTransport(&transport{http: httpCtx}, appID, pem)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create apps transport: %v", err)
 	}
+	ApplyHostToAppsTransport(appTransport, host)
+	app, err := ApplyHostToGitHubClient(github.NewClient(&http.Client{Transport: appTransport}), host)
+	if err != nil {
+		return nil, fmt.Errorf("failed to configure GitHub API host: %v", err)
+	}
+
+	itr := ghinstallation.NewFromAppsTransport(appTransport, installationID)
+	if repositoryIDs != nil {
+		if err := RestrictHostedAppTransport(itr, repositoryIDs); err != nil {
+			return nil, err
+		}
+	}
+	ApplyHostToInstallationTransport(itr, host)
+	underlying, err := ApplyHostToGitHubClient(github.NewClient(&http.Client{Transport: itr}), host)
+	if err != nil {
+		return nil, fmt.Errorf("failed to configure GitHub API host: %v", err)
+	}
 
 	return &Client{
-		authMethod: AuthMethodApp,
-		ownerType:  ownerType,
-		owner:      owner,
-		underlying: github.NewClient(&http.Client{Transport: itr}),
+		authMethod:   AuthMethodApp,
+		ownerType:    ownerType,
+		owner:        owner,
+		host:         host,
+		underlying:   underlying,
+		app:          app,
+		installation: itr,
 	}, nil
 }
 
@@ -892,3 +1029,6 @@ func FindSecret(ctx core.IntegrationContext, secretName string) (string, error) 
 
 	return "", fmt.Errorf("secret %s not found", secretName)
 }
+
+// GitHubClient shares the integration's authenticated transport with the workspace configuration loader.
+func (c *Client) GitHubClient() *github.Client { return c.underlying }

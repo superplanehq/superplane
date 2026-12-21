@@ -19,6 +19,15 @@ import {
   renderChecksPopup,
 } from "./PRFeedbackSettingsPopup.testHelpers";
 
+let showFleets = false;
+vi.mock("@/hooks/useOrganizationRunnerFleets", () => ({
+  useOrganizationRunnerFleets: () => ({
+    data: { fleets: showFleets ? [{ id: "e1-large-amd64" }, { id: "custom-fleet" }] : [] },
+    isLoading: false,
+    isError: false,
+  }),
+}));
+
 Element.prototype.scrollIntoView ??= () => undefined;
 
 const { useInfiniteCanvasRuns } = vi.hoisted(() => ({
@@ -86,6 +95,7 @@ useInfiniteCanvasRuns.mockReturnValue({
 });
 
 beforeEach(() => {
+  showFleets = false;
   vi.mocked(useConnectedIntegrations).mockReturnValue(mockConnectedIntegrations());
   vi.mocked(useIntegrationResources).mockReturnValue(mockIntegrationResources());
 });
@@ -173,7 +183,7 @@ describe("PRFeedbackSettingsPopup discussion", () => {
 
   it("shows a bot name field for Bitbucket instead of an empty catalog", async () => {
     const user = userEvent.setup();
-    renderChecksPopup(vi.fn(), discussionDraft(), "org-1", "gh-1", "bitbucket");
+    renderChecksPopup(vi.fn(), discussionDraft(), "org-1", "gh-1", { vcsProvider: "bitbucket" });
     await user.click(screen.getByRole("radio", { name: /Choose bots/ }));
     expect(screen.queryByTestId("discussion-setup-bots-empty")).not.toBeInTheDocument();
     expect(screen.queryByTestId("discussion-setup-bots-picker")).not.toBeInTheDocument();
@@ -183,6 +193,47 @@ describe("PRFeedbackSettingsPopup discussion", () => {
 });
 
 describe("PRFeedbackSettingsPopup check names", () => {
+  const excludedNames = ["superplane/merge-confidence", "superplane/review-request", "  SuPeRpLaNe/future-check  "];
+
+  it.each([false, true])(
+    "drops excluded saved targets while preserving missing external names (loading=%s)",
+    async (loading) => {
+      vi.mocked(useIntegrationResources).mockReturnValue(
+        mockIntegrationResources(
+          loading ? [] : excludedNames.map((name) => ({ type: "status_check", id: name, name })),
+          { isLoading: loading, isPending: loading, isFetching: loading },
+        ),
+      );
+      const user = userEvent.setup();
+      const draft = checksDraft({ checkNames: [...excludedNames, "build", "superplane-ci/build"] });
+      const { onSave } = renderChecksPopup(vi.fn(), draft, "org-1", "gh-1");
+
+      for (const name of excludedNames) {
+        expect(screen.queryByTestId(`pr-feedback-check-option-${name.trim()}`)).not.toBeInTheDocument();
+      }
+      expect(screen.getByTestId("pr-feedback-check-option-build")).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByTestId("pr-feedback-check-option-superplane-ci/build")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await user.click(screen.getByTestId("pr-feedback-settings-save"));
+      expect(onSave).toHaveBeenCalledWith({ ...draft, checkNames: ["build", "superplane-ci/build"] });
+    },
+  );
+
+  it("requires an eligible selection before saving an excluded-only draft", async () => {
+    vi.mocked(useIntegrationResources).mockReturnValue(
+      mockIntegrationResources([{ type: "status_check", id: "build", name: "build" }]),
+    );
+    const user = userEvent.setup();
+    const { onSave } = renderChecksPopup(vi.fn(), checksDraft({ checkNames: excludedNames }), "org-1", "gh-1");
+    expect(screen.getByTestId("pr-feedback-settings-save")).toBeDisabled();
+    await user.click(screen.getByTestId("pr-feedback-check-option-build"));
+    expect(screen.getByTestId("pr-feedback-settings-save")).toBeEnabled();
+    await user.click(screen.getByTestId("pr-feedback-settings-save"));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ checkNames: ["build"] }));
+  });
+
   it("does not offer name or repository fields because those come from setup", () => {
     renderChecksPopup(vi.fn(), checksDraft({ checkNames: ["lint"] }), "org-1", "gh-1");
 
@@ -287,6 +338,21 @@ describe("PRFeedbackSettingsPopup additional integrations", () => {
 
     await user.click(screen.getByTestId("pr-feedback-settings-save"));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ runnerIntegrationIds: ["int-circleci"] }));
+  });
+
+  it("saves integration access while YAML-managed check settings stay read-only", async () => {
+    const user = userEvent.setup();
+    const settings = checksDraft({ checkNames: ["lint"], maximumAttempts: 4 });
+    const { onSave } = renderChecksPopup(vi.fn(), settings, "org-1", "gh-1", { yamlManaged: true });
+
+    expect(screen.getByLabelText("Maximum automatic fix attempts")).toBeDisabled();
+    expect(screen.getByTestId("pr-feedback-check-option-lint")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Delete automation" })).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("pr-feedback-integration-int-circleci"));
+    expect(screen.getByTestId("pr-feedback-integration-int-circleci")).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByTestId("pr-feedback-settings-save"));
+
+    expect(onSave).toHaveBeenCalledWith({ ...settings, runnerIntegrationIds: ["int-circleci"] });
   });
 
   it("groups integrations of the same type next to each other", () => {
@@ -452,4 +518,17 @@ describe("PRFeedbackSettingsPopup model settings", () => {
     expect(screen.queryByRole("group", { name: "Default model" })).not.toBeInTheDocument();
     expect(screen.getByTestId("pr-feedback-settings-save")).toBeEnabled();
   });
+});
+
+describe("YAML-managed PR agent settings", () => {
+  it.each([checksDraft({ checkNames: ["lint"] }), discussionDraft()])(
+    "locks the runner fleet for $source feedback",
+    async (settings) => {
+      showFleets = true;
+      renderAgentSettingsPopup(settings, { yamlManaged: true });
+      expect(screen.getByRole("switch", { name: "Skip setup commands" })).toBeDisabled();
+      expect(await screen.findByRole("combobox", { name: "Runner fleet" })).toBeDisabled();
+      if (settings.source === "discussion") expect(screen.getByTestId("pr-feedback-settings-save")).toBeDisabled();
+    },
+  );
 });

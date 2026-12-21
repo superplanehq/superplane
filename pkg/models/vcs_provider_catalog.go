@@ -30,14 +30,15 @@ func (VCSProviderInstallation) TableName() string {
 }
 
 type VCSProviderRepository struct {
-	Provider       string `gorm:"primaryKey"`
-	RepositoryID   int64  `gorm:"primaryKey"`
-	InstallationID int64
-	FullName       string
-	Private        bool
-	DefaultBranch  string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	Provider              string `gorm:"primaryKey"`
+	RepositoryID          int64  `gorm:"primaryKey"`
+	InstallationID        int64
+	FullName              string
+	Private               bool
+	DefaultBranch         string
+	CollaboratorsSyncedAt *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 func (VCSProviderRepository) TableName() string {
@@ -152,6 +153,26 @@ func (VCSProviderReconcileJob) TableName() string {
 	return "vcs_provider_reconcile_jobs"
 }
 
+type VCSProviderCatalogScheduleKind string
+
+const (
+	VCSProviderCatalogScheduleReconcile VCSProviderCatalogScheduleKind = "reconcile"
+	VCSProviderCatalogScheduleSweep     VCSProviderCatalogScheduleKind = "sweep"
+)
+
+// VCSProviderCatalogSchedule holds the next run of each periodic catalog
+// task. Worker replicas share it, so one replica runs each task per interval.
+type VCSProviderCatalogSchedule struct {
+	Provider        string `gorm:"primaryKey"`
+	NextReconcileAt time.Time
+	NextSweepAt     time.Time
+	UpdatedAt       time.Time
+}
+
+func (VCSProviderCatalogSchedule) TableName() string {
+	return "vcs_provider_catalog_schedules"
+}
+
 type VCSProviderIntegrationBinding struct {
 	IntegrationID  uuid.UUID `gorm:"primaryKey"`
 	OrganizationID uuid.UUID
@@ -181,6 +202,12 @@ type AccessibleVCSProviderRepository struct {
 	VCSProviderRepository
 	AccountLogin string
 	AccountType  string
+}
+
+// GrantedVCSProviderRepository identifies the organization integration that grants task access.
+type GrantedVCSProviderRepository struct {
+	AccessibleVCSProviderRepository
+	IntegrationID uuid.UUID
 }
 
 func UpsertVCSProviderInstallation(tx *gorm.DB, installation *VCSProviderInstallation) error {
@@ -221,7 +248,16 @@ func FindVCSProviderInstallation(tx *gorm.DB, provider string, installationID in
 }
 
 func DeleteVCSProviderInstallation(tx *gorm.DB, provider string, installationID int64) error {
-	return tx.Where("provider = ? AND installation_id = ?", provider, installationID).Delete(&VCSProviderInstallation{}).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		_, err := FindVCSProviderInstallation(tx.Clauses(clause.Locking{Strength: "UPDATE"}), provider, installationID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return deleteLockedVCSProviderInstallations(tx, provider, []int64{installationID})
+	})
 }
 
 func DeleteVCSProviderInstallationsMissingFromSnapshot(
@@ -235,11 +271,22 @@ func DeleteVCSProviderInstallationsMissingFromSnapshot(
 		return err
 	}
 
-	query := tx.Where("provider = ? AND updated_at <= ?", provider, observedBefore)
-	if len(installationIDs) > 0 {
-		query = query.Where("installation_id NOT IN ?", installationIDs)
-	}
-	return query.Delete(&VCSProviderInstallation{}).Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("provider = ? AND updated_at <= ?", provider, observedBefore)
+		if len(installationIDs) > 0 {
+			query = query.Where("installation_id NOT IN ?", installationIDs)
+		}
+		var missing []VCSProviderInstallation
+		if err := query.Order("installation_id").Find(&missing).Error; err != nil {
+			return err
+		}
+		missingIDs := make([]int64, 0, len(missing))
+		for _, installation := range missing {
+			missingIDs = append(missingIDs, installation.InstallationID)
+		}
+		return deleteLockedVCSProviderInstallations(tx, provider, missingIDs)
+	})
 }
 
 func ReplaceVCSProviderRepositories(
@@ -712,6 +759,54 @@ func RetryVCSProviderReconciliation(
 		Error
 }
 
+// ClaimVCSProviderCatalogSchedule moves the next run of a periodic task to
+// now + interval when the task is due. It returns true only for the caller
+// that moved it, so one worker replica runs the task per interval.
+func ClaimVCSProviderCatalogSchedule(
+	tx *gorm.DB,
+	provider string,
+	kind VCSProviderCatalogScheduleKind,
+	now time.Time,
+	interval time.Duration,
+) (bool, error) {
+	provider, err := normalizeVCSProvider(provider)
+	if err != nil {
+		return false, err
+	}
+	column, err := vcsProviderCatalogScheduleColumn(kind)
+	if err != nil {
+		return false, err
+	}
+
+	schedule := VCSProviderCatalogSchedule{
+		Provider:        provider,
+		NextReconcileAt: now,
+		NextSweepAt:     now,
+		UpdatedAt:       now,
+	}
+	next := now.Add(interval)
+	if kind == VCSProviderCatalogScheduleReconcile {
+		schedule.NextReconcileAt = next
+	} else {
+		schedule.NextSweepAt = next
+	}
+
+	result := tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "provider"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			column:       next,
+			"updated_at": now,
+		}),
+		Where: clause.Where{Exprs: []clause.Expression{
+			clause.Expr{SQL: "vcs_provider_catalog_schedules." + column + " <= ?", Vars: []any{now}},
+		}},
+	}).Create(&schedule)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected > 0, nil
+}
+
 func ReplaceVCSProviderRepositoryCollaborators(
 	tx *gorm.DB,
 	provider string,
@@ -724,6 +819,12 @@ func ReplaceVCSProviderRepositoryCollaborators(
 	}
 	return tx.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("provider = ? AND repository_id = ?", provider, repositoryID).Delete(&VCSProviderRepositoryCollaborator{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&VCSProviderRepository{}).
+			Where("provider = ? AND repository_id = ?", provider, repositoryID).
+			UpdateColumn("collaborators_synced_at", time.Now()).
+			Error; err != nil {
 			return err
 		}
 
@@ -800,6 +901,158 @@ func FindInstalledVCSProviderRepositoryByName(
 		return nil, err
 	}
 	return &repository, nil
+}
+
+// SetupRepositoryCatalog selects which catalog repositories a caller may add to organization grants.
+type SetupRepositoryCatalog int
+
+const (
+	SetupRepositoryCatalogNone SetupRepositoryCatalog = iota
+	// SetupRepositoryCatalogInstalled lists every repository in an active installation.
+	SetupRepositoryCatalogInstalled
+	// SetupRepositoryCatalogAccessible lists repositories the provider user collaborates on.
+	SetupRepositoryCatalogAccessible
+)
+
+// SetupRepositoryQuery pages repository names from organization grants and the caller's catalog.
+type SetupRepositoryQuery struct {
+	OrganizationID uuid.UUID
+	Provider       string
+	Catalog        SetupRepositoryCatalog
+	ProviderUserID int64
+	Search         string
+	// Cursor is the lowercase name returned as the previous page's next cursor.
+	Cursor string
+	Limit  int
+}
+
+// ListSetupRepositoryNames returns each eligible repository name once, ordered by lowercase name.
+// The next cursor is empty on the last page.
+func ListSetupRepositoryNames(tx *gorm.DB, query SetupRepositoryQuery) ([]string, string, error) {
+	if query.Limit <= 0 {
+		return nil, "", fmt.Errorf("repository page limit must be positive")
+	}
+	sources := []*gorm.DB{
+		organizationTaskRepositoryBase(tx, query.OrganizationID, query.Provider).
+			Select("LOWER(repository.full_name) AS sort_name, repository.full_name AS full_name"),
+	}
+	switch query.Catalog {
+	case SetupRepositoryCatalogInstalled:
+		sources = append(sources, tx.Table("vcs_provider_repositories AS repository").
+			Select("LOWER(repository.full_name) AS sort_name, repository.full_name AS full_name").
+			Joins("JOIN vcs_provider_installations AS installation ON installation.provider = repository.provider AND installation.installation_id = repository.installation_id").
+			Where("repository.provider = ?", query.Provider).
+			Where("installation.suspended_at IS NULL"))
+	case SetupRepositoryCatalogAccessible:
+		sources = append(sources, tx.Table("vcs_provider_repositories AS repository").
+			Select("LOWER(repository.full_name) AS sort_name, repository.full_name AS full_name").
+			Joins("JOIN vcs_provider_repository_collaborators AS collaborator ON collaborator.provider = repository.provider AND collaborator.repository_id = repository.repository_id").
+			Joins("JOIN vcs_provider_installations AS installation ON installation.provider = repository.provider AND installation.installation_id = repository.installation_id").
+			Where("repository.provider = ?", query.Provider).
+			Where("collaborator.provider_user_id = ?", query.ProviderUserID).
+			Where("installation.suspended_at IS NULL"))
+	}
+
+	sql := "SELECT candidate.sort_name AS sort_name, MIN(candidate.full_name) AS full_name FROM ((?)"
+	args := []any{sources[0]}
+	for _, source := range sources[1:] {
+		sql += " UNION ALL (?)"
+		args = append(args, source)
+	}
+	sql += ") AS candidate WHERE candidate.sort_name LIKE ? AND candidate.sort_name > ? GROUP BY candidate.sort_name ORDER BY candidate.sort_name ASC LIMIT ?"
+	args = append(args, "%"+escapeLikePattern(strings.ToLower(strings.TrimSpace(query.Search)))+"%", strings.ToLower(query.Cursor), query.Limit+1)
+
+	var rows []struct {
+		SortName string
+		FullName string
+	}
+	if err := tx.Raw(sql, args...).Scan(&rows).Error; err != nil {
+		return nil, "", err
+	}
+	nextCursor := ""
+	if len(rows) > query.Limit {
+		rows = rows[:query.Limit]
+		nextCursor = rows[len(rows)-1].SortName
+	}
+	names := make([]string, 0, len(rows))
+	for _, row := range rows {
+		names = append(names, row.FullName)
+	}
+	return names, nextCursor, nil
+}
+
+func escapeLikePattern(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
+}
+
+func FindOrganizationTaskRepositoryByName(
+	tx *gorm.DB,
+	organizationID uuid.UUID,
+	provider, fullName string,
+) (*GrantedVCSProviderRepository, error) {
+	var repository GrantedVCSProviderRepository
+	err := organizationTaskRepositories(tx, organizationID, provider).
+		Where("LOWER(repository.full_name) = LOWER(?)", strings.TrimSpace(fullName)).
+		Take(&repository).Error
+	if err != nil {
+		return nil, err
+	}
+	return &repository, nil
+}
+
+func FindOrganizationTaskRepository(
+	tx *gorm.DB,
+	organizationID uuid.UUID,
+	provider string,
+	repositoryID int64,
+) (*GrantedVCSProviderRepository, error) {
+	var repository GrantedVCSProviderRepository
+	err := organizationTaskRepositories(tx, organizationID, provider).
+		Where("repository.repository_id = ?", repositoryID).
+		Take(&repository).Error
+	if err != nil {
+		return nil, err
+	}
+	return &repository, nil
+}
+
+// LockOrganizationTaskRepository revalidates the exact grant in the caller's transaction.
+func LockOrganizationTaskRepository(tx *gorm.DB, organizationID uuid.UUID, grant *GrantedVCSProviderRepository) (*GrantedVCSProviderRepository, error) {
+	locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+	// Installation removal locks the installation before its integrations.
+	if _, err := FindVCSProviderInstallation(locked, grant.Provider, grant.InstallationID); err != nil {
+		return nil, err
+	}
+	// Reconciliation takes this lock before replacing repository grant rows.
+	if err := lockConfigurationSyncBinding(tx, grant.IntegrationID); err != nil {
+		return nil, err
+	}
+	var current GrantedVCSProviderRepository
+	err := organizationTaskRepositories(locked, organizationID, grant.Provider).
+		Where("repository.repository_id = ? AND binding.integration_id = ?", grant.RepositoryID, grant.IntegrationID).
+		Take(&current).Error
+	if err != nil {
+		return nil, err
+	}
+	return &current, nil
+}
+
+func organizationTaskRepositories(tx *gorm.DB, organizationID uuid.UUID, provider string) *gorm.DB {
+	return organizationTaskRepositoryBase(tx, organizationID, provider).
+		Select("repository.*, installation.account_login, installation.account_type, binding.integration_id").
+		Order("binding.created_at ASC, binding.integration_id ASC")
+}
+
+func organizationTaskRepositoryBase(tx *gorm.DB, organizationID uuid.UUID, provider string) *gorm.DB {
+	return tx.Table("vcs_provider_repositories AS repository").
+		Joins("JOIN vcs_provider_installations AS installation ON installation.provider = repository.provider AND installation.installation_id = repository.installation_id").
+		Joins("JOIN vcs_provider_integration_repositories AS access ON access.provider = repository.provider AND access.repository_id = repository.repository_id").
+		Joins("JOIN vcs_provider_integration_bindings AS binding ON binding.integration_id = access.integration_id AND binding.provider = repository.provider AND binding.installation_id = repository.installation_id").
+		Joins("JOIN app_installations AS integration ON integration.id = binding.integration_id AND integration.organization_id = binding.organization_id AND integration.app_name = binding.provider").
+		Where("binding.organization_id = ? AND repository.provider = ?", organizationID, provider).
+		Where("integration.state = ? AND integration.deleted_at IS NULL", IntegrationStateReady).
+		Where("installation.suspended_at IS NULL").
+		Scopes(vcsProviderTaskRepositoryScope)
 }
 
 func ListAccessibleVCSProviderRepositories(
@@ -1060,6 +1313,168 @@ func DelayVCSProviderRepositorySync(
 	)
 }
 
+// DelayVCSProviderInstallationRepositorySyncs queues a delayed collaborator
+// sync for every repository of the installation, with the same debounce as
+// DelayVCSProviderRepositorySync.
+func DelayVCSProviderInstallationRepositorySyncs(
+	tx *gorm.DB,
+	provider string,
+	installationID int64,
+	runAt time.Time,
+	priority VCSProviderRepositorySyncPriority,
+) error {
+	provider, err := normalizeVCSProvider(provider)
+	if err != nil {
+		return err
+	}
+	var repositoryIDs []int64
+	if err := tx.Model(&VCSProviderRepository{}).
+		Where("provider = ? AND installation_id = ?", provider, installationID).
+		Pluck("repository_id", &repositoryIDs).
+		Error; err != nil {
+		return err
+	}
+	return enqueueVCSProviderRepositorySyncs(
+		tx,
+		provider,
+		repositoryIDs,
+		runAt,
+		priority,
+		vcsProviderRepositoryScheduleDelayed,
+	)
+}
+
+// EnqueueUnsyncedVCSProviderRepositories queues a collaborator sync for each
+// repository of the installation that has never been synced. It does not move
+// jobs that are already queued.
+func EnqueueUnsyncedVCSProviderRepositories(
+	tx *gorm.DB,
+	provider string,
+	installationID int64,
+	runAt time.Time,
+	priority VCSProviderRepositorySyncPriority,
+) error {
+	provider, err := normalizeVCSProvider(provider)
+	if err != nil {
+		return err
+	}
+	return tx.Exec(`
+		INSERT INTO vcs_provider_repository_sync_jobs
+			(provider, repository_id, run_at, priority, created_at, updated_at)
+		SELECT repository.provider, repository.repository_id, @run_at, @priority, @now, @now
+		FROM vcs_provider_repositories AS repository
+		WHERE repository.provider = @provider
+			AND repository.installation_id = @installation_id
+			AND repository.collaborators_synced_at IS NULL
+		ON CONFLICT (provider, repository_id) DO UPDATE
+			SET priority = EXCLUDED.priority
+			WHERE vcs_provider_repository_sync_jobs.priority < EXCLUDED.priority
+	`, map[string]any{
+		"provider":        provider,
+		"installation_id": installationID,
+		"run_at":          runAt,
+		"priority":        priority,
+		"now":             time.Now(),
+	}).Error
+}
+
+// EnqueueVCSProviderInstallationsRepositorySyncs queues a collaborator sync
+// for every repository of the installations, with the same rules as
+// EnqueueVCSProviderRepositorySync.
+func EnqueueVCSProviderInstallationsRepositorySyncs(
+	tx *gorm.DB,
+	provider string,
+	installationIDs []int64,
+	runAt time.Time,
+	priority VCSProviderRepositorySyncPriority,
+) error {
+	if len(installationIDs) == 0 {
+		return nil
+	}
+	provider, err := normalizeVCSProvider(provider)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	return tx.Exec(`
+		INSERT INTO vcs_provider_repository_sync_jobs
+			(provider, repository_id, run_at, priority, created_at, updated_at)
+		SELECT repository.provider, repository.repository_id, ?, ?, ?, ?
+		FROM vcs_provider_repositories AS repository
+		WHERE repository.provider = ? AND repository.installation_id IN ?
+		ON CONFLICT (provider, repository_id) DO UPDATE SET
+			run_at = ?,
+			priority = GREATEST(vcs_provider_repository_sync_jobs.priority, EXCLUDED.priority),
+			last_error = '',
+			updated_at = GREATEST(
+				EXCLUDED.updated_at,
+				COALESCE(vcs_provider_repository_sync_jobs.locked_at + INTERVAL '1 microsecond', EXCLUDED.updated_at)
+			)
+	`,
+		runAt, priority, now, now,
+		provider, installationIDs,
+		repositorySyncRunAtExpression(vcsProviderRepositoryScheduleEarliest, runAt),
+	).Error
+}
+
+// EnqueueStaleVCSProviderRepositorySyncs queues a background collaborator
+// sync for at most limit repositories last synced before staleBefore, oldest
+// first. It skips repositories that already have a queued job.
+func EnqueueStaleVCSProviderRepositorySyncs(
+	tx *gorm.DB,
+	provider string,
+	staleBefore time.Time,
+	limit int,
+	runAt time.Time,
+) (int64, error) {
+	provider, err := normalizeVCSProvider(provider)
+	if err != nil {
+		return 0, err
+	}
+	if limit <= 0 {
+		return 0, nil
+	}
+	result := tx.Exec(`
+		INSERT INTO vcs_provider_repository_sync_jobs
+			(provider, repository_id, run_at, priority, created_at, updated_at)
+		SELECT repository.provider, repository.repository_id, @run_at, @priority, @now, @now
+		FROM vcs_provider_repositories AS repository
+		JOIN vcs_provider_installations AS installation
+			ON installation.provider = repository.provider
+			AND installation.installation_id = repository.installation_id
+		WHERE repository.provider = @provider
+			AND repository.collaborators_synced_at < @stale_before
+			AND installation.suspended_at IS NULL
+			AND NOT EXISTS (
+				SELECT 1
+				FROM vcs_provider_repository_sync_jobs AS job
+				WHERE job.provider = repository.provider
+					AND job.repository_id = repository.repository_id
+			)
+		ORDER BY repository.collaborators_synced_at ASC
+		LIMIT @limit
+		ON CONFLICT (provider, repository_id) DO NOTHING
+	`, map[string]any{
+		"provider":     provider,
+		"stale_before": staleBefore,
+		"limit":        limit,
+		"run_at":       runAt,
+		"priority":     VCSProviderRepositorySyncPriorityBackground,
+		"now":          time.Now(),
+	})
+	return result.RowsAffected, result.Error
+}
+
+func CountVCSProviderRepositories(tx *gorm.DB, provider string) (int64, error) {
+	provider, err := normalizeVCSProvider(provider)
+	if err != nil {
+		return 0, err
+	}
+	var count int64
+	err = tx.Model(&VCSProviderRepository{}).Where("provider = ?", provider).Count(&count).Error
+	return count, err
+}
+
 type vcsProviderRepositorySchedule int
 
 const (
@@ -1079,11 +1494,28 @@ func enqueueVCSProviderRepositorySync(
 	if err != nil {
 		return err
 	}
-	job := VCSProviderRepositorySyncJob{
-		Provider:     provider,
-		RepositoryID: repositoryID,
-		RunAt:        runAt,
-		Priority:     priority,
+	return enqueueVCSProviderRepositorySyncs(tx, provider, []int64{repositoryID}, runAt, priority, schedule)
+}
+
+func enqueueVCSProviderRepositorySyncs(
+	tx *gorm.DB,
+	provider string,
+	repositoryIDs []int64,
+	runAt time.Time,
+	priority VCSProviderRepositorySyncPriority,
+	schedule vcsProviderRepositorySchedule,
+) error {
+	if len(repositoryIDs) == 0 {
+		return nil
+	}
+	jobs := make([]VCSProviderRepositorySyncJob, 0, len(repositoryIDs))
+	for _, repositoryID := range repositoryIDs {
+		jobs = append(jobs, VCSProviderRepositorySyncJob{
+			Provider:     provider,
+			RepositoryID: repositoryID,
+			RunAt:        runAt,
+			Priority:     priority,
+		})
 	}
 	updatedAt := time.Now()
 	return tx.Clauses(clause.OnConflict{
@@ -1100,7 +1532,7 @@ func enqueueVCSProviderRepositorySync(
 				updatedAt,
 			),
 		}),
-	}).Create(&job).Error
+	}).CreateInBatches(&jobs, 500).Error
 }
 
 func repositorySyncRunAtExpression(schedule vcsProviderRepositorySchedule, runAt time.Time) clause.Expr {
@@ -1323,6 +1755,24 @@ func ListVCSProviderBindingRepositories(tx *gorm.DB, integrationID uuid.UUID) ([
 	return repositories, err
 }
 
+// ListVCSProviderBindingTaskRepositories keeps configuration-only grants out
+// of task tokens. A repository selected for tasks keeps its ordinary access.
+func ListVCSProviderBindingTaskRepositories(tx *gorm.DB, integrationID uuid.UUID) ([]VCSProviderRepository, error) {
+	return ListVCSProviderBindingRepositories(tx.Scopes(vcsProviderTaskRepositoryScope), integrationID)
+}
+
+func vcsProviderTaskRepositoryScope(tx *gorm.DB) *gorm.DB {
+	subquery := tx.Session(&gorm.Session{NewDB: true})
+	configurationSources := subquery.Model(&FactoryConfigurationSource{}).
+		Select("1").
+		Where("integration_id = access.integration_id AND repository_id = repository.repository_id")
+	taskFactories := subquery.Model(&Factory{}).
+		Select("1").
+		Where("onboarding_config ->> 'vcs_integration_id' = CAST(access.integration_id AS text)").
+		Where("onboarding_config ->> 'app_repository_id' = CAST(repository.repository_id AS text) OR onboarding_config ->> 'backlog_repository_id' = CAST(repository.repository_id AS text)")
+	return tx.Where("NOT EXISTS (?) OR EXISTS (?)", configurationSources, taskFactories)
+}
+
 // SyncVCSProviderBindingRepositories limits a binding to repositories selected
 // by its active Factory workspaces. The transaction lock prevents concurrent
 // workspace updates from replacing each other's grants.
@@ -1364,6 +1814,17 @@ func SyncVCSProviderBindingRepositories(tx *gorm.DB, integrationID uuid.UUID, pr
 			if config.BacklogRepositoryID > 0 {
 				selected[config.BacklogRepositoryID] = struct{}{}
 			}
+		}
+		var sources []FactoryConfigurationSource
+		if err := tx.Model(&FactoryConfigurationSource{}).
+			Select("factory_configuration_sources.repository_id").
+			Joins("JOIN factories ON factories.id = factory_configuration_sources.factory_id AND factories.organization_id = factory_configuration_sources.organization_id").
+			Where("factory_configuration_sources.integration_id = ? AND factory_configuration_sources.enabled = TRUE AND factories.deleted_at IS NULL", integrationID).
+			Find(&sources).Error; err != nil {
+			return err
+		}
+		for _, source := range sources {
+			selected[source.RepositoryID] = struct{}{}
 		}
 
 		if err := tx.Where("integration_id = ?", integrationID).Delete(&VCSProviderIntegrationRepository{}).Error; err != nil {
@@ -1413,6 +1874,11 @@ func FindOrCreateVCSProviderBinding(
 	}
 	var integration *Integration
 	err = tx.Transaction(func(tx *gorm.DB) error {
+		// Deletion locks the installation before reading its bindings. Hold a
+		// compatible read lock until selection commits, or reject a removed app.
+		if _, err := FindVCSProviderInstallation(tx.Clauses(clause.Locking{Strength: "KEY SHARE"}), provider, installationID); err != nil {
+			return err
+		}
 		// Keep every completed historical integration during cutover, but
 		// serialize all new selections so that they reuse one existing binding.
 		lockKey := fmt.Sprintf("vcs-provider-binding:%s:%s:%d", organizationID, provider, installationID)
@@ -1492,12 +1958,54 @@ func ListVCSProviderIntegrationBindings(
 	return bindings, err
 }
 
+// MatchBindingContextRepositoryIDs returns the catalog IDs of the enabled
+// write-access GitHub context repositories that use the integration, and the names that
+// the installation catalog does not have yet.
+func MatchBindingContextRepositoryIDs(tx *gorm.DB, integrationID uuid.UUID, installationID int64) ([]int64, []string, error) {
+	names, err := ListEnabledGitHubContextRepositoryNames(tx, integrationID, FactoryContextRepoAccessWrite)
+	if err != nil || len(names) == 0 {
+		return nil, nil, err
+	}
+	return MatchVCSProviderRepositoryIDs(tx, ProviderGitHub, installationID, names)
+}
+
 func normalizeVCSProvider(provider string) (string, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider == "" {
 		return "", errors.New("VCS provider is required")
 	}
 	return provider, nil
+}
+
+func vcsProviderCatalogScheduleColumn(kind VCSProviderCatalogScheduleKind) (string, error) {
+	switch kind {
+	case VCSProviderCatalogScheduleReconcile:
+		return "next_reconcile_at", nil
+	case VCSProviderCatalogScheduleSweep:
+		return "next_sweep_at", nil
+	}
+	return "", fmt.Errorf("unknown VCS provider catalog schedule %q", kind)
+}
+
+// The caller holds installation row locks until status updates and catalog
+// deletion commit, preventing new bindings from missing the status update.
+func deleteLockedVCSProviderInstallations(tx *gorm.DB, provider string, installationIDs []int64) error {
+	if len(installationIDs) == 0 {
+		return nil
+	}
+	bindings := tx.Model(&VCSProviderIntegrationBinding{}).
+		Select("integration_id").
+		Where("provider = ? AND installation_id IN ?", provider, installationIDs)
+	if err := tx.Model(&Integration{}).
+		Where("id IN (?)", bindings).
+		Updates(map[string]any{
+			"state":             IntegrationStateError,
+			"state_description": "App was uninstalled",
+			"updated_at":        time.Now(),
+		}).Error; err != nil {
+		return err
+	}
+	return tx.Where("provider = ? AND installation_id IN ?", provider, installationIDs).Delete(&VCSProviderInstallation{}).Error
 }
 
 func findVCSProviderBinding(

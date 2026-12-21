@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -155,6 +156,16 @@ func TestHandleGitHubAppSetup(t *testing.T) {
 
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
 	})
+}
+
+func TestGitHubInstallReturnsToCLIRequest(t *testing.T) {
+	setGitHubAppEnvironment(t)
+	org, request := uuid.New(), uuid.New()
+	state, err := githubcommon.SignWorkspaceInstallState("test-webhook-secret", org, request)
+	require.NoError(t, err)
+	server := &Server{}
+	require.Equal(t, "/cli/workspace-onboarding/"+request.String(), server.githubAppSetupRedirect(githubAppSetupRequest("install", state, ""), org, state))
+	require.Equal(t, "/", server.githubAppSetupRedirect(githubAppSetupRequest("install", state+"bad", ""), uuid.Nil, state+"bad"))
 }
 
 func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
@@ -414,18 +425,69 @@ func TestApplyGitHubCatalogWebhook(t *testing.T) {
 		Count(&refreshJobs).Error)
 	assert.Equal(t, int64(1), refreshJobs)
 
-	// Uninstall removes the global installation and every local binding, but
-	// deleting a binding alone never deletes the global installation.
+	// Uninstall revokes every local binding while retaining integrations and
+	// workflow references for inspection.
 	binding, err := models.FindOrCreateVCSProviderBinding(db, r.Organization.ID, models.ProviderGitHub, installationID, "acme")
 	require.NoError(t, err)
-	require.NoError(t, applyGitHubCatalogWebhook(db, &gh.InstallationEvent{
+	otherOrganization := support.CreateOrganization(t, r, r.User)
+	otherBinding, err := models.FindOrCreateVCSProviderBinding(db, otherOrganization.ID, models.ProviderGitHub, installationID, "acme")
+	require.NoError(t, err)
+	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{
+		Provider: models.ProviderGitHub, InstallationID: installationID + 1, AccountLogin: "other",
+	}))
+	unaffected, err := models.FindOrCreateVCSProviderBinding(db, r.Organization.ID, models.ProviderGitHub, installationID+1, "other")
+	require.NoError(t, err)
+	require.NoError(t, db.First(unaffected, "id = ?", unaffected.ID).Error)
+	require.NoError(t, models.UpsertVCSProviderRepositories(db, models.ProviderGitHub, installationID, []models.VCSProviderRepository{{
+		RepositoryID: repositoryID, FullName: "acme/api",
+	}}))
+	for _, integration := range []*models.Integration{binding, otherBinding} {
+		require.NoError(t, models.GrantVCSProviderBindingRepository(db, integration.ID, models.ProviderGitHub, repositoryID))
+	}
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
+		NodeID: "github", Name: "GitHub", Type: models.NodeTypeComponent,
+	}}, nil)
+	require.NoError(t, db.Model(&models.CanvasNode{}).
+		Where("workflow_id = ? AND node_id = ?", canvas.ID, "github").
+		Update("app_installation_id", binding.ID).Error)
+	deleted := &gh.InstallationEvent{
 		Action:       gh.Ptr("deleted"),
 		Installation: installation,
-	}, installationID))
-	_, err = models.FindVCSProviderInstallation(db, models.ProviderGitHub, installationID)
-	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
-	_, err = models.FindVCSProviderIntegrationBinding(db, binding.ID)
-	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	}
+	for delivery := 0; delivery < 2; delivery++ {
+		require.NoError(t, applyGitHubCatalogWebhook(db, deleted, installationID))
+		_, err = models.FindVCSProviderInstallation(db, models.ProviderGitHub, installationID)
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		_, err = models.FindVCSProviderRepository(db, models.ProviderGitHub, repositoryID)
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		for _, original := range []*models.Integration{binding, otherBinding, unaffected} {
+			integrations, err := models.ListIntegrations(db, original.OrganizationID)
+			require.NoError(t, err)
+			index := slices.IndexFunc(integrations, func(integration models.Integration) bool { return integration.ID == original.ID })
+			require.NotEqual(t, -1, index, "integration must survive uninstall")
+			persisted := integrations[index]
+			if original.ID == unaffected.ID {
+				assert.Equal(t, models.IntegrationStateReady, persisted.State)
+				assert.Equal(t, original.StateDescription, persisted.StateDescription)
+				assert.True(t, persisted.UpdatedAt.Equal(*original.UpdatedAt))
+				_, err = models.FindVCSProviderIntegrationBinding(db, original.ID)
+				require.NoError(t, err)
+				continue
+			}
+			assert.Equal(t, models.IntegrationStateError, persisted.State)
+			assert.Contains(t, persisted.StateDescription, "uninstalled")
+			assert.True(t, persisted.UpdatedAt.After(*original.UpdatedAt))
+			_, err = models.FindVCSProviderIntegrationBinding(db, original.ID)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			var grants int64
+			require.NoError(t, db.Model(&models.VCSProviderIntegrationRepository{}).Where("integration_id = ?", original.ID).Count(&grants).Error)
+			assert.Zero(t, grants)
+		}
+		var node models.CanvasNode
+		require.NoError(t, db.First(&node, "workflow_id = ? AND node_id = ?", canvas.ID, "github").Error)
+		require.NotNil(t, node.AppInstallationID)
+		assert.Equal(t, binding.ID, *node.AppInstallationID)
+	}
 }
 
 func TestApplyGitHubCatalogWebhookRefreshesDefaultBranch(t *testing.T) {
@@ -560,4 +622,107 @@ func requireCatalogRepository(t *testing.T, db *gorm.DB, repositoryID int64) *mo
 	stored, err := models.FindVCSProviderRepository(db, models.ProviderGitHub, repositoryID)
 	require.NoError(t, err)
 	return stored
+}
+
+func TestApplyGitHubCatalogWebhookRefreshesTeamAndOrganizationAccess(t *testing.T) {
+	support.Setup(t)
+	db := database.DB(t.Context())
+	const installationID = int64(101)
+
+	require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{
+		Provider:       models.ProviderGitHub,
+		InstallationID: installationID,
+	}))
+	require.NoError(t, models.ReplaceVCSProviderRepositories(db, models.ProviderGitHub, installationID, []models.VCSProviderRepository{
+		{RepositoryID: 201, FullName: "acme/api"},
+		{RepositoryID: 202, FullName: "acme/web"},
+	}))
+	queuedJobs := func(t *testing.T) map[int64]models.VCSProviderRepositorySyncPriority {
+		t.Helper()
+		var jobs []models.VCSProviderRepositorySyncJob
+		require.NoError(t, db.Find(&jobs).Error)
+		queued := make(map[int64]models.VCSProviderRepositorySyncPriority, len(jobs))
+		for _, job := range jobs {
+			queued[job.RepositoryID] = job.Priority
+		}
+		return queued
+	}
+	clearJobs := func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, db.Where("1 = 1").Delete(&models.VCSProviderRepositorySyncJob{}).Error)
+	}
+	interactive := models.VCSProviderRepositorySyncPriorityInteractive
+	background := models.VCSProviderRepositorySyncPriorityBackground
+	repository := &gh.Repository{ID: gh.Ptr(int64(201))}
+
+	cases := []struct {
+		name  string
+		event any
+		want  map[int64]models.VCSProviderRepositorySyncPriority
+		delay time.Duration
+	}{
+		{
+			name:  "team added to a repository",
+			event: &gh.TeamAddEvent{Repo: repository},
+			want:  map[int64]models.VCSProviderRepositorySyncPriority{201: interactive},
+			delay: githubRepositoryAccessChangeDelay,
+		},
+		{
+			name:  "team removed from a repository",
+			event: &gh.TeamEvent{Action: gh.Ptr("removed_from_repository"), Repo: repository},
+			want:  map[int64]models.VCSProviderRepositorySyncPriority{201: interactive},
+			delay: githubRepositoryAccessChangeDelay,
+		},
+		{
+			name:  "team repository outside the catalog",
+			event: &gh.TeamAddEvent{Repo: &gh.Repository{ID: gh.Ptr(int64(999))}},
+			want:  map[int64]models.VCSProviderRepositorySyncPriority{},
+		},
+		{
+			name:  "team deleted",
+			event: &gh.TeamEvent{Action: gh.Ptr("deleted")},
+			want:  map[int64]models.VCSProviderRepositorySyncPriority{201: background, 202: background},
+			delay: githubInstallationAccessChangeDelay,
+		},
+		{
+			name:  "team renamed",
+			event: &gh.TeamEvent{Action: gh.Ptr("edited")},
+			want:  map[int64]models.VCSProviderRepositorySyncPriority{},
+		},
+		{
+			name:  "team member removed",
+			event: &gh.MembershipEvent{Action: gh.Ptr("removed")},
+			want:  map[int64]models.VCSProviderRepositorySyncPriority{201: background, 202: background},
+			delay: githubInstallationAccessChangeDelay,
+		},
+		{
+			name:  "organization member removed",
+			event: &gh.OrganizationEvent{Action: gh.Ptr("member_removed")},
+			want:  map[int64]models.VCSProviderRepositorySyncPriority{201: background, 202: background},
+			delay: githubInstallationAccessChangeDelay,
+		},
+		{
+			name:  "organization member invited",
+			event: &gh.OrganizationEvent{Action: gh.Ptr("member_invited")},
+			want:  map[int64]models.VCSProviderRepositorySyncPriority{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearJobs(t)
+			before := time.Now()
+			require.NoError(t, applyGitHubCatalogWebhook(db, tc.event, installationID))
+			after := time.Now()
+
+			assert.Equal(t, tc.want, queuedJobs(t))
+			var jobs []models.VCSProviderRepositorySyncJob
+			require.NoError(t, db.Find(&jobs).Error)
+			for _, job := range jobs {
+				assert.False(t, job.RunAt.Before(before.Add(tc.delay).Truncate(time.Microsecond)),
+					"repository %d must wait for GitHub to publish the change", job.RepositoryID)
+				assert.False(t, job.RunAt.After(after.Add(tc.delay)),
+					"repository %d must not wait longer than the access change delay", job.RepositoryID)
+			}
+		})
+	}
 }

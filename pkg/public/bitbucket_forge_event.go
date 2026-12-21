@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/mitchellh/mapstructure"
@@ -27,6 +28,31 @@ func (s *Server) deliverBitbucketForgeEvent(r *http.Request, installationID stri
 	}
 	var deliveryError error
 	for _, webhook := range webhooks {
+		if webhook.IsConfigurationSync() {
+			if event.EventType != "avi:bitbucket:push:repository" || event.Push == nil || event.Push.Closed || event.Push.Mainbranch == nil {
+				continue
+			}
+			configuration, err := webhook.ConfigurationSyncConfig()
+			if err != nil {
+				return err
+			}
+			if configuration.Provider != models.ProviderBitbucket || configuration.InstallationExternalID != installationID || !strings.EqualFold(configuration.RepositoryExternalID, repositoryUUID) {
+				continue
+			}
+			payload, err := json.Marshal(event)
+			if err != nil {
+				return err
+			}
+			delivery := fmt.Sprintf("%x", sha256.Sum256(payload))
+			if err := models.EnqueueFactoryConfigurationWebhookDelivery(database.DB(r.Context()), &webhook, event.Push.Ref, delivery, time.Now()); err != nil {
+				return err
+			}
+			continue
+		}
+		if event.EventType == "avi:bitbucket:push:repository" {
+			continue
+		}
+
 		var config bitbucket.WebhookConfiguration
 		if err := mapstructure.Decode(webhook.Configuration.Data(), &config); err != nil {
 			return err
@@ -38,14 +64,15 @@ func (s *Server) deliverBitbucketForgeEvent(r *http.Request, installationID stri
 		if err := mapstructure.Decode(webhook.Metadata.Data(), &metadata); err != nil {
 			return err
 		}
-		if metadata.RepositoryFullName == "" {
+		repositoryFullName := metadata.RepositoryFullNameFor(event.Repository.UUID)
+		if repositoryFullName == "" {
 			return fmt.Errorf("missing repository name for webhook %s", webhook.ID)
 		}
 		var normalized map[string]any
 		if bitbucket.IsForgeBuildEvent(event.EventType) {
-			normalized = bitbucket.ForgeBuildStatusPayload(event.Timestamp, event.Repository.UUID, metadata.RepositoryFullName, event.BuildStatus, event.Actor)
+			normalized = bitbucket.ForgeBuildStatusPayload(event.Timestamp, event.Repository.UUID, repositoryFullName, event.BuildStatus, event.Actor)
 		} else {
-			normalized = bitbucket.ForgePullRequestPayload(event.EventType, event.Timestamp, event.Repository.UUID, metadata.RepositoryFullName, event.PullRequest, event.Actor)
+			normalized = bitbucket.ForgePullRequestPayload(event.EventType, event.Timestamp, event.Repository.UUID, repositoryFullName, event.PullRequest, event.Actor)
 			if event.Comment != nil {
 				normalized["comment"] = event.Comment
 			}

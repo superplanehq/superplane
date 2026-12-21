@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -30,6 +31,7 @@ func SwitchFactoryModelSource(
 		req.GetApiKey(),
 		req.GetBaseUrl(),
 		req.GetApiType(),
+		req.GetDefaultOwnerId(),
 	)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to switch model source")
@@ -43,13 +45,23 @@ func SwitchFactoryModelSource(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to switch model source")
 	}
-	factory, err := findFactory(database.DB(ctx), orgID, req.GetId())
+	db := database.DB(ctx)
+	factory, err := findFactory(db, orgID, req.GetId())
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to switch model source")
+	}
+	if err := messages.PublishFactoryWorkOrderUpdated(factory.ID.String(), "", "model_policy"); err != nil {
+		log.WithError(err).Warn("Failed to publish workspace model source change")
+	}
+
+	serialized := serializeFactory(factory)
+	serialized.ConfigurationSource, err = loadFactoryConfigurationSourceSummary(db, factory, false)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to switch model source")
 	}
 
 	return &pb.SwitchFactoryModelSourceResponse{
-		Factory:       serializeFactory(factory),
+		Factory:       serialized,
 		IntegrationId: integrationID,
 	}, nil
 }

@@ -2,6 +2,7 @@ package factories
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
@@ -53,6 +55,7 @@ func Test__SwitchFactoryModelSource__RewritesAgentCanvases(t *testing.T) {
 
 	hosted := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
 	provider := createLineAppWithRunner(t, r, factory.ID, "runnerCodex", "integration", "gpt-5")
+	setSwitchTestRequestedModel(t, db, provider, "")
 	untouched := createTriggerOnlyCanvas(t, r, factory.ID)
 	hostedLive := *hosted.LiveVersionID
 	providerLive := *provider.LiveVersionID
@@ -216,6 +219,178 @@ func stubProviderModels(reg *registry.Registry, appName string, ids []string) {
 	})
 }
 
+func setSwitchTestRequestedModel(t *testing.T, db *gorm.DB, canvas *models.Canvas, requested string) {
+	t.Helper()
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	node := findIntakeNode(live.Nodes, "agent")
+	require.NotNil(t, node)
+	node.Configuration[models.AutomationRequestedModelKey] = requested
+	require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+}
+
+func TestSwitchFactoryModelSourceRejectsAllIncompatibleModelsAtomically(t *testing.T) {
+	r := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	compatible := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "claude-sonnet-4-6")
+	first := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "hosted::openrouter::openai/gpt-6.2-sol")
+	second := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "claude-opus-4-6")
+	canvases := []*models.Canvas{compatible, first, second}
+	for _, canvas := range canvases {
+		require.NoError(t, canvas.StampFactoryAppTemplate(db, "start", lineImplementationTemplateID, 1))
+	}
+	canvasIDs := []uuid.UUID{compatible.ID, first.ID, second.ID}
+	var originalVersions int64
+	require.NoError(t, db.Model(&models.CanvasVersion{}).Where("workflow_id IN ?", canvasIDs).Count(&originalVersions).Error)
+	originalConfig := factory.OnboardingConfigValue()
+	stubProviderModels(r.Registry, "claude", []string{"claude-sonnet-4-6"})
+
+	_, _, err = SwitchFactoryModelSourceInTransaction(t.Context(), r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceAnthropic, "sk-test", "", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), first.Name)
+	assert.Contains(t, err.Error(), "gpt-6.2-sol")
+	assert.Contains(t, err.Error(), second.Name)
+	assert.Contains(t, err.Error(), "claude-opus-4-6")
+	for _, canvas := range canvases {
+		assertCanvasLiveVersion(t, db, canvas.ID, *canvas.LiveVersionID)
+	}
+	var currentVersions int64
+	require.NoError(t, db.Model(&models.CanvasVersion{}).Where("workflow_id IN ?", canvasIDs).Count(&currentVersions).Error)
+	assert.Equal(t, originalVersions, currentVersions)
+	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	assert.Equal(t, originalConfig, saved.OnboardingConfigValue())
+	var integrationCount int64
+	require.NoError(t, db.Model(&models.Integration{}).Where("organization_id = ? AND app_name = ?", r.Organization.ID, "claude").Count(&integrationCount).Error)
+	assert.Zero(t, integrationCount)
+	parentSaved, err := models.OrganizationBYOKModelAllowlistExists(db, r.Organization.ID, "anthropic")
+	require.NoError(t, err)
+	assert.False(t, parentSaved)
+}
+
+func TestSwitchFactoryModelSourcePreservesExplicitModelAndInheritance(t *testing.T) {
+	r := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	explicit := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "hosted::openai::gpt-6.2-sol")
+	require.NoError(t, explicit.StampFactoryAppTemplate(db, "start", lineImplementationTemplateID, 1))
+	inherited := createLineAppWithRunner(t, r, factory.ID, "runnerCodex", "integration", "retired-default")
+	setSwitchTestRequestedModel(t, db, inherited, "")
+	stubProviderModels(r.Registry, "openrouter", []string{"anthropic/claude-sonnet-4-6", "openai/gpt-6.2-sol"})
+
+	changed, _, err := SwitchFactoryModelSourceInTransaction(t.Context(), r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceOpenRouter, "sk-test", "", "")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []uuid.UUID{explicit.ID, inherited.ID}, changed)
+	assertAgentNode(t, db, explicit.ID, "runnerOpenRouter", "openai/gpt-6.2-sol", "openrouter")
+	for _, test := range []struct {
+		canvas *models.Canvas
+		want   string
+	}{{explicit, "gpt-6.2-sol"}, {inherited, ""}} {
+		live, err := models.FindLiveCanvasVersionInTransaction(db, test.canvas.ID)
+		require.NoError(t, err)
+		node := findIntakeNode(live.Nodes, "agent")
+		require.NotNil(t, node)
+		assert.Equal(t, test.want, node.Configuration[models.AutomationRequestedModelKey])
+		settings, err := exportFactoryConfigurationBuiltIn(live, lineImplementationTemplateID)
+		require.NoError(t, err)
+		agent, _ := settings["agent"].(map[string]any)
+		if test.want == "" {
+			assert.NotContains(t, agent, "model")
+			continue
+		}
+		assert.Equal(t, test.want, agent["model"])
+	}
+}
+
+func TestSwitchFactoryModelSourceChecksProposedSubscriptionOwnerModels(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	canvas := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "hosted::openrouter::openai/gpt-6.2-sol")
+	require.NoError(t, canvas.StampFactoryAppTemplate(db, "start", lineImplementationTemplateID, 1))
+	proposed := &models.User{ID: uuid.New(), OrganizationID: r.Organization.ID, Type: models.UserTypeHuman, Name: support.RandomName("owner")}
+	require.NoError(t, db.Create(proposed).Error)
+	connect := func(ownerID uuid.UUID, model string) *models.FactoryCodexConnection {
+		connection, err := models.CreateCodexConnection(db, r.Organization.ID, ownerID, time.Now())
+		require.NoError(t, err)
+		require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle"), "available_models": datatypes.NewJSONSlice([]models.CodexModel{{Model: model}})}).Error)
+		return connection
+	}
+	connect(r.User, "gpt-6.2-sol")
+	proposedConnection := connect(proposed.ID, "gpt-5")
+	ctx := onboardingContext(r)
+
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceSubscription, "", "", "", proposed.ID.String())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), canvas.Name)
+	assert.Contains(t, err.Error(), "gpt-6.2-sol")
+	assertCanvasLiveVersion(t, db, canvas.ID, *canvas.LiveVersionID)
+	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	assert.False(t, saved.OnboardingConfigValue().CodexSubscription)
+	assert.Empty(t, saved.OnboardingConfigValue().CodexDefaultOwnerID)
+
+	require.NoError(t, proposedConnection.StoreUsage(db, nil, []models.CodexModel{{Model: "gpt-6.2-sol"}}, time.Now()))
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceSubscription, "", "", "", proposed.ID.String())
+	require.NoError(t, err)
+	saved, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	assert.Equal(t, proposed.ID.String(), saved.OnboardingConfigValue().CodexDefaultOwnerID)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	node := findIntakeNode(live.Nodes, "agent")
+	require.NotNil(t, node)
+	assert.Equal(t, "gpt-6.2-sol", node.Configuration["model"])
+	assert.Equal(t, "gpt-6.2-sol", node.Configuration[models.AutomationRequestedModelKey])
+}
+
+func TestSwitchFactoryModelSourceReadsLegacyCustomModelInheritance(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(map[bool]string{false: "matching source", true: "stale source"}[stale], func(t *testing.T) {
+			r := support.Setup(t)
+			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+			db := database.DB(t.Context())
+			factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+			require.NoError(t, err)
+			canvas := createLineAppWithRunner(t, r, factory.ID, "runnerCodex", "integration", "retired-default")
+			require.NoError(t, canvas.StampFactoryAppTemplate(db, "start", models.FactoryAppTemplateCustomAutomationID, 1))
+			revision := canvas.LiveVersionID.String()
+			if stale {
+				revision = uuid.NewString()
+			}
+			stored := &models.AutomationSource{
+				ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, Name: canvas.Name,
+				ArtifactID: canvas.ID.String(), ArtifactRevision: revision, Revision: 1,
+				Source: "apiVersion: v2\nkind: Automation\nname: Inspect a task\ntriggers:\n  - uses: manual\nsteps:\n  - name: Inspect\n    bash: git status --short\n",
+			}
+			require.NoError(t, stored.Save(db))
+			stubProviderModels(r.Registry, "claude", []string{"claude-sonnet-4-6"})
+
+			_, _, err = SwitchFactoryModelSourceInTransaction(t.Context(), r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceAnthropic, "sk-test", "", "")
+			if stale {
+				require.ErrorContains(t, err, "retired-default")
+				assertCanvasLiveVersion(t, db, canvas.ID, *canvas.LiveVersionID)
+				return
+			}
+			require.NoError(t, err)
+			live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+			require.NoError(t, err)
+			node := findIntakeNode(live.Nodes, "agent")
+			require.NotNil(t, node)
+			assert.Equal(t, "", node.Configuration[models.AutomationRequestedModelKey])
+			reloaded, err := models.FindAutomationSourceByArtifact(db, r.Organization.ID, canvas.ID.String())
+			require.NoError(t, err)
+			assert.Equal(t, live.ID.String(), reloaded.ArtifactRevision)
+		})
+	}
+}
+
 func Test__SwitchFactoryModelSource__StopsWhenTheKeyCannotListModels(t *testing.T) {
 	r := support.Setup(t)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
@@ -333,6 +508,70 @@ func Test__SwitchFactoryModelSource__ReusesReadyIntegration(t *testing.T) {
 	var saved models.Integration
 	require.NoError(t, db.First(&saved, "id = ?", installation.ID).Error)
 	assert.Equal(t, "kept", saved.Configuration.Data()["apiKey"])
+}
+
+func TestSwitchFactoryModelSourceKeepsPermittedAgentAndPlannerModels(t *testing.T) {
+	db := database.DB(t.Context())
+	catalog := []string{"claude-opus-5-5", "claude-sonnet-4-6", "native-permitted-model"}
+	for _, scenario := range []struct {
+		name               string
+		organizationModels []string
+		workspaceModels    []string
+		restrictWorkspace  bool
+		catalogUnavailable bool
+		want               string
+	}{
+		{name: "first connection initializes parent", want: "claude-opus-5-5"},
+		{name: "workspace subset", organizationModels: catalog, workspaceModels: []string{"native-permitted-model"}, restrictWorkspace: true, want: "native-permitted-model"},
+		{name: "organization subset", organizationModels: []string{"native-permitted-model"}, want: "native-permitted-model"},
+		{name: "saved empty organization policy", organizationModels: []string{}},
+		{name: "disabled workspace provider", organizationModels: catalog, restrictWorkspace: true},
+		{name: "unavailable catalog keeps saved restriction", organizationModels: catalog, workspaceModels: []string{"native-permitted-model"}, restrictWorkspace: true, catalogUnavailable: true, want: "native-permitted-model"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			r := support.Setup(t)
+			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+			factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+			require.NoError(t, err)
+			canvas := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+			live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+			require.NoError(t, err)
+			live.Nodes = append(live.Nodes, models.Node{ID: planningAgentNodeID, Name: "Planner", Type: models.NodeTypeComponent, Ref: models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}}, Configuration: map[string]any{}})
+			require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+			if scenario.organizationModels != nil {
+				_, err = models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string](scenario.organizationModels))
+				require.NoError(t, err)
+			}
+			if scenario.restrictWorkspace {
+				inherit := false
+				_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceBYOK, datatypes.JSONSlice[string](scenario.workspaceModels), &inherit)
+				require.NoError(t, err)
+			}
+			stubProviderModels(r.Registry, "claude", catalog)
+			if scenario.catalogUnavailable {
+				r.Registry.Integrations["claude"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{ListResources: func(string, core.ListResourcesContext) ([]core.IntegrationResource, error) {
+					return nil, core.NewProviderAPIError(503, "unavailable", errors.New("unavailable"))
+				}})
+			}
+			_, _, err = SwitchFactoryModelSourceInTransaction(t.Context(), r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceAnthropic, "sk-test", "", "")
+			require.NoError(t, err)
+			policy, err := ListFactoryLLMModels(t.Context(), r.Organization.ID.String(), &pb.ListFactoryLLMModelsRequest{FactoryId: factory.ID.String(), Provider: models.UsageProviderAnthropic, FundingSource: models.UsageFundingSourceBYOK})
+			require.NoError(t, err)
+			expectedParent := scenario.organizationModels
+			if expectedParent == nil {
+				expectedParent = catalog
+			}
+			assert.ElementsMatch(t, expectedParent, codexLineModelIDs(policy.Parent))
+			current, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+			require.NoError(t, err)
+			for _, nodeID := range []string{"agent", planningAgentNodeID} {
+				node := findIntakeNode(current.Nodes, nodeID)
+				require.NotNil(t, node)
+				assert.Equal(t, "runnerClaudeCode", node.ComponentName())
+				assert.Equal(t, scenario.want, node.Configuration["model"])
+			}
+		})
+	}
 }
 
 func Test__SwitchFactoryModelSource__CustomProviderRequiresBothFlags(t *testing.T) {
@@ -461,17 +700,132 @@ func Test__SwitchFactoryModelSource__CustomProviderRequiresTokenWhenURLChanges(t
 	assert.NotEqual(t, keptKey, saved.Configuration.Data()["apiKey"])
 }
 
-func TestSwitchFactoryModelSourceRejectsChatGPTSubscription(t *testing.T) {
+func TestSwitchFactoryModelSourceSubscriptionRequiresConnectionAndAllowsHostedReturn(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	enabled := true
-	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &enabled}))
-	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
-	require.NoError(t, err)
-
-	_, _, err = switchFactoryModelSource(t.Context(), db, nil, reloaded, "hosted", "", "", "")
+	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	ctx := onboardingContext(r)
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "subscription", "", "", "", r.User.String())
 	require.Error(t, err)
-	assert.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	unchanged, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	assert.False(t, unchanged.OnboardingConfigValue().CodexSubscription)
+	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "subscription", "", "", "", r.User.String())
+	require.NoError(t, err)
+	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	assert.True(t, saved.OnboardingConfigValue().CodexSubscription)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, app.ID)
+	require.NoError(t, err)
+	node := findIntakeNode(live.Nodes, "agent")
+	require.NotNil(t, node)
+	assert.Equal(t, "runnerCodex", node.ComponentName())
+	assert.Equal(t, map[string]any{"source": "subscription"}, node.Configuration["credentials"])
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "hosted", "", "", "")
+	require.NoError(t, err)
+	saved, err = models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	assert.False(t, saved.OnboardingConfigValue().CodexSubscription)
+	assertHostedAgentNode(t, db, app.ID)
+	_, err = models.FindCodexConnection(db, r.Organization.ID, r.User)
+	require.NoError(t, err)
+}
+
+func TestSubscriptionSwitchReplacesAllIntakeDefaultsAtomically(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	ctx := onboardingContext(r)
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	app := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	makeMember := func(connected bool) uuid.UUID {
+		t.Helper()
+		user := &models.User{ID: uuid.New(), OrganizationID: r.Organization.ID, Type: models.UserTypeHuman, Name: support.RandomName("member")}
+		require.NoError(t, db.Create(user).Error)
+		if connected {
+			connection, err := models.CreateCodexConnection(db, r.Organization.ID, user.ID, time.Now())
+			require.NoError(t, err)
+			require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+		}
+		return user.ID
+	}
+	connectedOwner, disconnectedOwner := makeMember(true), makeMember(false)
+	intakes := []*pb.FactoryIntake{}
+	for _, owner := range []string{"", disconnectedOwner.String(), connectedOwner.String()} {
+		response, err := CreateFactoryIntake(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryIntakeRequest{FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES, SkipInitialImport: true, Settings: &pb.FactoryIntake_Settings{DefaultOwnerId: &owner}})
+		require.NoError(t, err)
+		intakes = append(intakes, response.Intake)
+	}
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "subscription", "", "", "", connectedOwner.String())
+	require.NoError(t, err)
+	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	assert.Equal(t, connectedOwner.String(), saved.OnboardingConfigValue().CodexDefaultOwnerID)
+	for _, intake := range intakes {
+		version, err := models.FindLiveCanvasVersionInTransaction(db, uuid.MustParse(intake.CanvasId))
+		require.NoError(t, err)
+		require.NotNil(t, version.OwnerID)
+		assert.Equal(t, r.User, *version.OwnerID, "the acting admin remains the audit author")
+	}
+	// A future intake inherits the saved default; an explicit choice still wins.
+	inherited, err := CreateFactoryIntake(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryIntakeRequest{FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES, SkipInitialImport: true})
+	require.NoError(t, err)
+	assert.Equal(t, connectedOwner.String(), inherited.Intake.GetSettings().GetDefaultOwnerId())
+	explicitOwner := makeMember(true).String()
+	overridden, err := CreateFactoryIntake(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryIntakeRequest{FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES, SkipInitialImport: true, Settings: &pb.FactoryIntake_Settings{DefaultOwnerId: &explicitOwner}})
+	require.NoError(t, err)
+	assert.Equal(t, explicitOwner, overridden.Intake.GetSettings().GetDefaultOwnerId())
+	selectedConnection, err := models.FindCodexConnection(db, r.Organization.ID, connectedOwner)
+	require.NoError(t, err)
+	require.NoError(t, selectedConnection.Disconnect(db, time.Now()))
+	_, err = CreateFactoryIntake(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryIntakeRequest{FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES, SkipInitialImport: true})
+	require.ErrorContains(t, err, "Select a default task owner")
+	// A stale Models selection cannot activate a disconnected subscription.
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "subscription", "", "", "", connectedOwner.String())
+	require.Error(t, err)
+	require.NoError(t, db.Model(selectedConnection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("reconnected-bundle")}).Error)
+
+	for i, expected := range []string{connectedOwner.String(), connectedOwner.String(), connectedOwner.String()} {
+		assert.Equal(t, expected, liveIntakeNode(t, r.Organization.ID, intakes[i], intakeCreateNodeID).Configuration["defaultOwnerId"])
+	}
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "hosted", "", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, connectedOwner.String(), liveIntakeNode(t, r.Organization.ID, intakes[2], intakeCreateNodeID).Configuration["defaultOwnerId"])
+	// A malformed intake must roll back the source and every earlier rewrite.
+	intakeCanvas := uuid.MustParse(intakes[2].CanvasId)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, intakeCanvas)
+	require.NoError(t, err)
+	appLive, err := models.FindLiveCanvasVersionInTransaction(db, app.ID)
+	require.NoError(t, err)
+	originalNodes := slices.Clone(live.Nodes)
+	for _, malformed := range []string{"missing creator", "ambiguous creators"} {
+		t.Run(malformed, func(t *testing.T) {
+			nodes := []models.Node{}
+			for _, node := range originalNodes {
+				if malformed == "missing creator" && node.ComponentName() == "createWorkOrder" {
+					continue
+				}
+				nodes = append(nodes, node)
+				if malformed == "ambiguous creators" && node.ComponentName() == "createWorkOrder" {
+					duplicate := node
+					duplicate.ID = "another-task-creator"
+					nodes = append(nodes, duplicate)
+				}
+			}
+			require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(nodes)).Error)
+			_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), "subscription", "", "", "", connectedOwner.String())
+			require.Error(t, err)
+			reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+			require.NoError(t, err)
+			assert.False(t, reloaded.OnboardingConfigValue().CodexSubscription)
+			assertCanvasLiveVersion(t, db, app.ID, appLive.ID)
+			assertHostedAgentNode(t, db, app.ID)
+		})
+	}
 }

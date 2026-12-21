@@ -1,5 +1,7 @@
+import { userEvent, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
+import { FEATURE_FACTORY_EDITOR } from "@/lib/experimentalFeatures";
 import { FactoriesHarness } from "../__fixtures__/FactoriesHarness";
 import { refundLineCanvasFixture } from "../__fixtures__/factoryOwnedCanvasFixture";
 import {
@@ -63,6 +65,75 @@ export const Populated: Story = {
       />
     );
   },
+};
+
+export const WebhookFailures: Story = {
+  name: "Board — webhook setup failed",
+  render: () => (
+    <FactoriesHarness
+      mode="app"
+      pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/lines/${REFUND_FACTORY_LINES[0].id}`}
+      factoriesFixture={boardConfidenceFixture}
+      orgIntegrations={[
+        {
+          metadata: { id: "github-1", name: "GitHub", integrationName: "github" },
+          status: {
+            state: "ready",
+            webhookFailures: [
+              {
+                id: "checks-hook",
+                state: "failed",
+                repositories: ["acme/api"],
+                events: ["check_run", "check_suite", "status", "pull_request"],
+                limitEvent: "pull_request",
+                message: "GitHub allows 20 webhooks for the pull_request event in each repository.",
+              },
+              {
+                id: "pull-request-hook",
+                state: "failed",
+                repositories: ["acme/api"],
+                events: ["pull_request"],
+                limitEvent: "pull_request",
+                message: "GitHub allows 20 webhooks for the pull_request event in each repository.",
+              },
+              {
+                id: "issues-hook",
+                state: "failed",
+                repositories: ["acme/api"],
+                events: ["issues"],
+                limitEvent: "issues",
+                message: "GitHub allows 20 webhooks for the issues event in each repository.",
+              },
+              {
+                id: "review-hook",
+                state: "failed",
+                repositories: ["acme/api"],
+                events: ["pull_request_review"],
+                limitEvent: "pull_request_review",
+                message: "GitHub allows 20 webhooks for the pull_request_review event in each repository.",
+              },
+              {
+                id: "issue-comment-hook",
+                state: "failed",
+                repositories: ["acme/api"],
+                events: ["issue_comment"],
+                limitEvent: "issue_comment",
+                message: "GitHub allows 20 webhooks for the issue_comment event in each repository.",
+              },
+              {
+                id: "review-comment-hook",
+                state: "failed",
+                repositories: ["acme/api"],
+                events: ["pull_request_review_comment"],
+                limitEvent: "pull_request_review_comment",
+                message: "GitHub allows 20 webhooks for the pull_request_review_comment event in each repository.",
+              },
+            ],
+          },
+        },
+      ]}
+    />
+  ),
 };
 
 export const AcmeOnboardingEmpty: Story = {
@@ -201,6 +272,28 @@ export const LineBoardColumnAutomations: Story = {
         factoriesFixture={columnAutomationsFixture}
       />
     );
+  },
+};
+
+export const FactoryEditor: Story = {
+  render: () => (
+    <FactoriesHarness
+      mode="app"
+      experimentalFeatures={[FEATURE_FACTORY_EDITOR]}
+      pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}`}
+      factoriesFixture={{
+        ...columnAutomationsFixture,
+        factories: columnAutomationsFixture.factories.map((factory) => ({
+          ...factory,
+          onboarding: { ...factory.onboarding, appRepository: "acme/payments", defaultBranch: "main" },
+        })),
+      }}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }));
+    await canvas.findByRole("region", { name: "Factory editor" });
   },
 };
 

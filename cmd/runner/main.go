@@ -15,6 +15,7 @@ import (
 	"time"
 
 	flag "github.com/spf13/pflag"
+	"github.com/superplanehq/superplane/pkg/reviewer"
 	"github.com/superplanehq/superplane/pkg/runners/agent"
 	"github.com/superplanehq/superplane/pkg/runners/hosttags"
 	"github.com/superplanehq/superplane/pkg/runners/protocol"
@@ -23,6 +24,16 @@ import (
 var Version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "review" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := reviewer.Run(ctx, os.Args[2:], os.Stdout, os.Stderr, nil)
+		stop()
+		if err != nil {
+			slog.Error("review failed", slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
+	}
 	if printVersion(os.Args[1:], os.Stdout) {
 		return
 	}
@@ -59,9 +70,10 @@ func run() error {
 	)
 	registrationToken := flag.String(
 		"registration-token",
-		env("RUNNER_REGISTRATION_TOKEN", ""),
+		"",
 		"single-use generic or task-specific registration token",
 	)
+	registrationTokenFile := flag.String("registration-token-file", "", "read and remove a single-use registration token file")
 	spoolDirectory := flag.String(
 		"spool-directory",
 		env(
@@ -100,11 +112,6 @@ func run() error {
 	if strings.TrimSpace(*apiURL) == "" {
 		return fmt.Errorf("--url or RUNNER_API_URL is required")
 	}
-	if strings.TrimSpace(*registrationToken) == "" {
-		return fmt.Errorf(
-			"--registration-token or RUNNER_REGISTRATION_TOKEN is required",
-		)
-	}
 	if *tagsFromEC2 {
 		cloudTags, err := hosttags.FromEC2(context.Background())
 		if err != nil {
@@ -142,11 +149,12 @@ func run() error {
 
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	registrationContext, cancelRegistration := context.WithTimeout(startupContext, 30*time.Second)
-	registration, err := protocol.Register(
+	registration, err := registerRunner(
 		registrationContext,
 		httpClient,
 		*apiURL,
 		*registrationToken,
+		*registrationTokenFile,
 		details,
 	)
 	cancelRegistration()

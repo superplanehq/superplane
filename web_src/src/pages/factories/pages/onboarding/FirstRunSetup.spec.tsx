@@ -4,7 +4,10 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { FIRST_RUN_COPY } from "./first-run/firstRunCopy";
+import { withFirstRunQuery } from "./firstRunTestQuery";
+import { EMPTY_LINEAR_INTAKE_SCOPE } from "../linearIntakeScope";
 import { FirstRunSetup } from "./FirstRunSetup";
+import { setupState } from "./firstRunSetup.test-support";
 import {
   clearGitHubConnectReturnVisit,
   readOnboardingGitHubConnect,
@@ -46,6 +49,16 @@ vi.mock("@/lib/toast", () => ({
 
 vi.mock("@/lib/githubAppManifest", () => ({
   startPublicGitHubAppCreate: (...args: unknown[]) => startPublicGitHubAppCreate(...args),
+}));
+
+vi.mock("./useFirstRunGitHubEnterprise", () => ({
+  useFirstRunGitHubEnterprise: () => ({
+    connect: vi.fn(),
+    submitOwner: vi.fn(),
+    resume: vi.fn(),
+    ready: false,
+    currentStepName: "",
+  }),
 }));
 
 vi.mock("./useBitbucketOnboarding", () => ({
@@ -125,28 +138,24 @@ function pageModel(overrides: Partial<OnboardingPageModel> = {}): OnboardingPage
     setup: result.current,
     hostedAgentReady: true,
     hostedModelsAvailable: true,
-    hostedModelsAvailableLoading: false,
-    bringYourOwnKey: false,
-    bringYourOwnKeyLoading: false,
-    codexSubscriptionOffered: false,
-    codexSubscriptionLoading: false,
-    codexConnection: undefined,
-    codexSubscriptionReady: false,
-    startCodexConnection: vi.fn(),
-    cancelCodexConnection: vi.fn(),
-    codexStarting: false,
-    codexCanceling: false,
-    customProvider: false,
+    modelAccess: { showConnectAgent: false, ready: true, error: null, verify: async () => ({}) },
+    agentProviders: [],
+    subscription: { codex: undefined, claude: undefined },
     agentCredentialChoice: null,
     setAgentCredentialChoice: vi.fn(),
     agentLoading: false,
     agentModelPicker: undefined,
+    agentProviderId: undefined,
     openSection: "vcs",
     setOpenSection: vi.fn(),
     requestConnect: vi.fn(),
     selectCatalogRepository: vi.fn().mockResolvedValue(true),
     selectBitbucketRepository: vi.fn().mockResolvedValue(true),
     selectBitbucketForgeRepository: vi.fn().mockResolvedValue(true),
+    selectGitHubEnterpriseRepository: vi.fn().mockResolvedValue(true),
+    bindGitHubEnterpriseIntegration: vi.fn(),
+    githubIntegrationId: "",
+    githubHost: "",
     bitbucketIntegrationId: "",
     branchIntegrationId: "",
     defaultBranchRequired: false,
@@ -173,21 +182,19 @@ function pageModel(overrides: Partial<OnboardingPageModel> = {}): OnboardingPage
     jiraProjectsError: false,
     retryJiraProjects: vi.fn(),
     linearIntegrationId: "",
-    linearProjectIds: [],
-    toggleLinearProject: vi.fn(),
-    linearProjects: [],
-    linearProjectsLoading: false,
-    linearProjectsError: false,
-    retryLinearProjects: vi.fn(),
+    linearScope: EMPTY_LINEAR_INTAKE_SCOPE,
+    changeLinearScope: vi.fn(),
     ...overrides,
   };
 }
 
 function renderSetup(model: OnboardingPageModel, path = "/org-1/workspaces/PAY/setup?step=vcs") {
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <FirstRunSetup model={model} />
-    </MemoryRouter>,
+    withFirstRunQuery(
+      <MemoryRouter initialEntries={[path]}>
+        <FirstRunSetup model={model} />
+      </MemoryRouter>,
+    ),
   );
 }
 
@@ -196,6 +203,24 @@ const runningDestination = {
   factoryKey: "PAY",
   lineId: "line-1",
 };
+
+it.each([null, new Error("Model source request failed")])(
+  "keeps the agent step while model access is unknown (%s)",
+  async (error) => {
+    github.data.identity = { userId: "1", login: "ada" };
+    const verify = vi.fn().mockRejectedValue(new Error("Model source request failed"));
+    renderSetup(
+      pageModel({ setup: setupState(), modelAccess: { ready: false, showConnectAgent: false, error, verify } }),
+      "/org-1/workspaces/PAY/setup?step=agent",
+    );
+    if (error) {
+      await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+      expect(verify).toHaveBeenCalledTimes(1);
+    } else {
+      expect(screen.getByRole("status")).toHaveTextContent("Checking model access");
+    }
+  },
+);
 
 describe("FirstRunSetup GitHub catalog", () => {
   beforeEach(() => {
@@ -355,9 +380,11 @@ describe("FirstRunSetup GitHub catalog", () => {
     expect(await screen.findByTestId("first-run-choose")).toBeInTheDocument();
 
     view.rerender(
-      <MemoryRouter initialEntries={[path]}>
-        <FirstRunSetup model={{ ...model, setup: { ...model.setup, selectedRepo: null } }} />
-      </MemoryRouter>,
+      withFirstRunQuery(
+        <MemoryRouter initialEntries={[path]}>
+          <FirstRunSetup model={{ ...model, setup: { ...model.setup, selectedRepo: null } }} />
+        </MemoryRouter>,
+      ),
     );
 
     expect(screen.getByTestId("first-run-choose")).toBeInTheDocument();
@@ -528,9 +555,11 @@ describe("FirstRunSetup GitHub catalog", () => {
 
     github.error = { message: "Not Found" };
     view.rerender(
-      <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=vcs"]}>
-        <FirstRunSetup model={model} />
-      </MemoryRouter>,
+      withFirstRunQuery(
+        <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=vcs"]}>
+          <FirstRunSetup model={model} />
+        </MemoryRouter>,
+      ),
     );
 
     await waitFor(() => expect(github.calls.length).toBeGreaterThan(1));

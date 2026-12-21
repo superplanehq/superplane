@@ -39,17 +39,21 @@ var mergeConfidenceChecks = []mergeConfidenceCheck{
 	{name: "risk", key: "risk-review", label: "Blast radius", direction: CheckDirectionLowerIsBetter, cautionAt: 3, criticalAt: 4},
 	{name: "performance", key: "performance-review", label: "Performance", direction: CheckDirectionHigherIsBetter, cautionAt: 3, criticalAt: 2},
 	{name: "security", key: "security-review", label: "Security", direction: CheckDirectionHigherIsBetter, cautionAt: 3, criticalAt: 2},
-	{name: "drift", key: "drift-review", label: "Drift from Specification", direction: CheckDirectionLowerIsBetter, cautionAt: 3, criticalAt: 4},
+	{name: "correctness", key: "correctness-review", label: "Correctness", direction: CheckDirectionHigherIsBetter, cautionAt: 3, criticalAt: 2},
+	{name: "drift", key: "drift-review", label: "Correctness", direction: CheckDirectionLowerIsBetter, cautionAt: 3, criticalAt: 4},
 	{name: "reversibility", key: "reversibility-review", label: "Reversibility", direction: CheckDirectionHigherIsBetter, cautionAt: 3, criticalAt: 2},
 }
 
 // ReportMergeConfidenceCheck stores one merge confidence check. enabled is the
 // list from the runner token. A check that is not in that list is rejected.
+// repository is the pull request repository of the run. Each repository
+// keeps its own scores.
 func ReportMergeConfidenceCheck(
 	tx *gorm.DB,
 	order *models.FactoryWorkOrder,
 	runID uuid.UUID,
 	automation *factory.AutomationRef,
+	repository string,
 	check string,
 	score float64,
 	summary string,
@@ -68,6 +72,7 @@ func ReportMergeConfidenceCheck(
 	}
 	params.Run = &factory.RunRef{ID: runID}
 	params.Automation = automation
+	params.Repository = repository
 	return order.ReportCheck(tx, params)
 }
 

@@ -215,6 +215,7 @@ func TruncateTables() error {
 			vcs_provider_install_request_refreshes,
 			vcs_provider_installation_reconcile_jobs,
 			vcs_provider_reconcile_jobs,
+			vcs_provider_catalog_schedules,
 			vcs_provider_installations,
 			secrets,
 			account_magic_codes,
@@ -238,6 +239,8 @@ func TruncateTables() error {
 			installation_licenses,
 			installation_license_keys,
 			installation_license_revocations,
+			installation_license_activations,
+			organization_enterprise_features,
 			workflows,
 			workflow_runs,
 			workflow_nodes,
@@ -247,8 +250,6 @@ func TruncateTables() error {
 			workflow_node_queue_items,
 			workflow_node_requests,
 			webhooks,
-			agent_sessions,
-			agent_session_messages,
 			factory_planning_sessions,
 			factory_planning_session_messages,
 			factory_planning_session_work_orders,
@@ -256,9 +257,12 @@ func TruncateTables() error {
 			factories,
 			files,
 			hosted_llm_providers,
+			hosted_model_call_outcomes,
 			mcp_oauth_clients,
 			mcp_oauth_codes,
-			mcp_oauth_refresh_tokens
+			mcp_oauth_refresh_tokens,
+			sentry_webhook_receipts,
+			sentry_app_install_grants
 		restart identity cascade;
 	`).Error
 }

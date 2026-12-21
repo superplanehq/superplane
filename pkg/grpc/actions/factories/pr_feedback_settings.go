@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"gorm.io/gorm"
@@ -14,6 +15,7 @@ type prFeedbackSettings struct {
 	Mention                string
 	IgnoreBots             bool
 	AddressAllBots         bool
+	FixSuperPlaneReviews   bool
 	AllowedBots            []string
 	CheckNames             []string
 	MaximumAttempts        int
@@ -93,12 +95,14 @@ func allowedBotsNodeValue(bots []string) []any {
 
 func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSpec) prFeedbackSettings {
 	settings := defaultPRFeedbackSettings()
+	review := findIntakeNode(spec.Nodes, graph.ReviewTriggerNodeID)
+	settings.FixSuperPlaneReviews = prFeedbackNodeBool(review, "fixSuperPlaneReviews", false)
 	for _, nodeID := range graph.triggerNodeIDs() {
 		node := findIntakeNode(spec.Nodes, nodeID)
 		if node == nil {
 			continue
 		}
-		if repository := strings.TrimSpace(prFeedbackNodeString(node, "repository")); repository != "" {
+		if repository := strings.TrimSpace(prFeedbackNodeString(node, "repository")); !githubcommon.IsExpression(repository) {
 			settings.Repository = repository
 		}
 		settings.Mention = strings.TrimSpace(prFeedbackNodeString(node, "contentFilter"))
@@ -114,13 +118,24 @@ func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSp
 		if len(settings.CheckNames) == 0 {
 			settings.CheckNames = prFeedbackNodeStringSlice(wait, "buildKeys")
 		}
-		if settings.Repository == "" {
-			settings.Repository = strings.TrimSpace(prFeedbackNodeString(wait, "repository"))
+		if repository := strings.TrimSpace(prFeedbackNodeString(wait, "repository")); settings.Repository == "" && !githubcommon.IsExpression(repository) {
+			settings.Repository = repository
 		}
 		settings.RunnerIntegrationNames = runnerExtraIntegrationNames(findIntakeNode(spec.Nodes, graph.RunnerNodeID))
 	}
 
 	return settings.normalized()
+}
+
+// Workspace-scoped triggers can retain a repository pin from an older v2 manifest.
+func (s prFeedbackSettings) withRepositoryDefaults(factory *models.Factory, saved map[string]any) prFeedbackSettings {
+	if s.Repository == "" {
+		s.Repository, _ = saved["resource_id"].(string)
+	}
+	if s.Repository == "" && factory != nil {
+		s.Repository = strings.TrimSpace(factory.OnboardingConfigValue().AppRepository)
+	}
+	return s
 }
 
 func runnerExtraIntegrationNames(node *models.Node) []string {

@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -971,6 +969,37 @@ func Test__Sentry__HandleWebhook__MissingClientSecret(t *testing.T) {
 func Test__Sentry__ListResources(t *testing.T) {
 	impl := &Sentry{}
 
+	t.Run("lists projects added after the connection was created", func(t *testing.T) {
+		integrationCtx := &contexts.IntegrationContext{
+			Configuration: map[string]any{
+				"baseUrl":   "https://sentry.io",
+				"userToken": "user-token",
+			},
+			Metadata: Metadata{
+				Organization: &OrganizationSummary{Slug: "example"},
+				Projects:     []ProjectSummary{{Slug: "myt-home-app", Name: "myt-home-app"}},
+			},
+		}
+		httpContext := &contexts.HTTPContext{
+			Responses: []*http.Response{
+				sentryMockResponse(http.StatusOK, `[{"id":"1","slug":"myt-home-app","name":"myt-home-app"},{"id":"2","slug":"sentry-intake-test-project","name":"sentry-intake-test-project"}]`),
+			},
+		}
+
+		resources, err := impl.ListResources(ResourceTypeProject, core.ListResourcesContext{
+			HTTP:        httpContext,
+			Integration: integrationCtx,
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, []core.IntegrationResource{
+			{Type: ResourceTypeProject, ID: "myt-home-app", Name: "myt-home-app"},
+			{Type: ResourceTypeProject, ID: "sentry-intake-test-project", Name: "sentry-intake-test-project"},
+		}, resources)
+		require.Len(t, httpContext.Requests, 1)
+		assert.Equal(t, "https://sentry.io/api/0/organizations/example/projects/", httpContext.Requests[0].URL.String())
+	})
+
 	t.Run("lists issues from the connected organization", func(t *testing.T) {
 		integrationCtx := &contexts.IntegrationContext{
 			Configuration: map[string]any{
@@ -1367,20 +1396,6 @@ func Test__Sentry__Instructions(t *testing.T) {
 	assert.Contains(t, instructions, "project:releases")
 	assert.Contains(t, instructions, "Issue & Event -> `Read & Write`")
 	assert.Contains(t, instructions, "Settings → Integrations → Custom Integrations")
-}
-
-func Test__nextCursorPath__NoTrailingQuestionWhenQueryEmpty(t *testing.T) {
-	// Percent-encoded path so url.Parse sets RawPath; empty query must not yield a trailing "?".
-	link := `<https://sentry.io/api/0/organizations/example/alert-rules/foo%20bar>; rel="next"; results="true"`
-	parsed, err := url.Parse(strings.Trim(link, "<>"))
-	require.NoError(t, err)
-	if parsed.RawPath == "" {
-		t.Skip("url.Parse did not populate RawPath in this environment; skipping RawPath regression check")
-	}
-
-	got := nextCursorPath(link)
-	require.NotEmpty(t, got, "nextCursorPath returned empty for %q", link)
-	require.False(t, strings.HasSuffix(got, "?"), "nextCursorPath must not end with '?', got %q", got)
 }
 
 func computeWebhookSignature(secret string, body []byte) string {

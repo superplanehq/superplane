@@ -165,19 +165,27 @@ func (g *GetWorkflowUsage) Setup(ctx core.SetupContext) error {
 }
 
 func (g *GetWorkflowUsage) Execute(ctx core.ExecutionContext) error {
+	result, err := g.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.workflowUsage", []any{result})
+}
+
+func (g *GetWorkflowUsage) Call(ctx core.ActionCallContext) (any, error) {
 	var config GetWorkflowUsageConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	report, _, err := client.GetOrganizationUsageReport()
 	if err != nil {
-		return fmt.Errorf("failed to get billing usage: %w", err)
+		return nil, fmt.Errorf("failed to get billing usage: %w", err)
 	}
 
 	result := aggregateUsageData(report, config.Repositories)
@@ -190,11 +198,7 @@ func (g *GetWorkflowUsage) Execute(ctx core.ExecutionContext) error {
 		result.Repositories = reposToInclude
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.workflowUsage",
-		[]any{result},
-	)
+	return result, nil
 }
 
 func (g *GetWorkflowUsage) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
@@ -262,7 +266,7 @@ func workflowUsageRepositories(ctx core.SetupContext, metadata common.Metadata) 
 		result = append(result, common.Repository{
 			ID:   repository.RepositoryID,
 			Name: name,
-			URL:  "https://github.com/" + fullName,
+			URL:  common.DotCom().RepoURL(fullName),
 		})
 	}
 	return result, nil
@@ -273,8 +277,11 @@ func workflowUsageRepositoryMatches(repository common.Repository, requestedName 
 		return true
 	}
 
-	fullName := strings.TrimSuffix(strings.TrimPrefix(repository.URL, "https://github.com/"), "/")
-	return strings.EqualFold(fullName, requestedName)
+	owner, name, ok := common.DotCom().ParseRepoURL(repository.URL)
+	if !ok {
+		return false
+	}
+	return strings.EqualFold(owner+"/"+name, requestedName)
 }
 
 // aggregateUsageData processes the billing usage report and aggregates usage data.

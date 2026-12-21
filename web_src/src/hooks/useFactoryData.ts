@@ -1,3 +1,4 @@
+import { useSubscriptionActionGuard } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import {
   factoriesAddWorkOrderComment,
   factoriesCloseWorkOrder,
@@ -35,6 +36,7 @@ import type {
   FactoriesWorkOrderResult,
   FactoriesWorkOrderState,
   FactoryAutomation,
+  FactoryLineStageConfiguration,
   FactoriesFactoryLineStep,
   OrganizationsDescribeOrganizationBillingResponse,
 } from "@/api-client";
@@ -66,7 +68,11 @@ import {
   type WorkOrdersPageCursor,
   type WorkOrdersPageQuery,
 } from "@/pages/factories/lib/workOrderListPagination";
-import { applyWorkOrderToListCaches, cachedWorkOrderFromLists } from "./workOrderListCache";
+import {
+  applyWorkOrderToListCaches,
+  cachedWorkOrderFromLists,
+  removeWorkOrderFromListCaches,
+} from "./workOrderListCache";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
 import {
@@ -101,6 +107,8 @@ export const factoryQueryKeys = {
   pullRequestMergeability: (organizationId: string, factoryId: string, pullRequestId: string) =>
     ["factories", organizationId, factoryId, "pull-requests", pullRequestId, "mergeability"] as const,
   apps: (organizationId: string, factoryId: string) => ["factories", organizationId, factoryId, "apps"] as const,
+  configurationSource: (organizationId: string, factoryId: string) =>
+    ["factory-configuration-source", organizationId, factoryId] as const,
   velocity: (
     organizationId: string,
     factoryId: string,
@@ -156,6 +164,10 @@ function workOrderArtifactsKey(organizationId: string, factoryId: string, orderI
 
 export function factoryAppsKey(organizationId: string, factoryId: string) {
   return factoryQueryKeys.apps(organizationId, factoryId);
+}
+
+export function workOrderUpdateMutationKey(organizationId: string, factoryId: string) {
+  return ["factories", organizationId, factoryId, "workOrderUpdate"] as const;
 }
 
 export function useFactories(organizationId: string, enabled = true) {
@@ -397,11 +409,12 @@ function invalidateWorkOrderLists(
 export function useWorkOrder(organizationId: string, factoryId: string, orderId: string) {
   return useQuery({
     queryKey: workOrderDetailKey(organizationId, factoryId, orderId),
-    queryFn: async (): Promise<FactoriesWorkOrder> => {
+    queryFn: async ({ signal }): Promise<FactoriesWorkOrder | null> => {
       const response = await factoriesDescribeWorkOrder(
         withOrganizationHeader({
           organizationId,
           path: { factoryId, orderId },
+          signal,
         }),
       );
       if (!response.data?.order) {
@@ -409,7 +422,8 @@ export function useWorkOrder(organizationId: string, factoryId: string, orderId:
       }
       return response.data.order;
     },
-    enabled: Boolean(organizationId && factoryId && orderId),
+    enabled: (query) => Boolean(organizationId && factoryId && orderId) && query.state.data !== null,
+    select: (order) => order ?? undefined,
     staleTime: 0,
   });
 }
@@ -594,6 +608,7 @@ export function useDeleteFactory(organizationId: string) {
 
 export function useCreateWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
+  const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
 
   return useMutation({
     mutationFn: async (input: {
@@ -603,23 +618,25 @@ export function useCreateWorkOrder(organizationId: string, factoryId: string) {
       unassigned?: boolean;
       model?: string;
     }) => {
-      const response = await factoriesCreateWorkOrder(
-        withOrganizationHeader({
-          organizationId,
-          path: { factoryId },
-          body: {
-            title: input.title,
-            description: input.description,
-            assigneeIds: input.assigneeIds,
-            ...(input.unassigned ? { unassigned: true } : {}),
-            ...(input.model ? { model: input.model } : {}),
-          },
-        }),
-      );
-      if (!response.data?.order) {
-        throw new Error("Failed to create task");
-      }
-      return response.data.order;
+      return guardSubscriptionAction(async () => {
+        const response = await factoriesCreateWorkOrder(
+          withOrganizationHeader({
+            organizationId,
+            path: { factoryId },
+            body: {
+              title: input.title,
+              description: input.description,
+              assigneeIds: input.assigneeIds,
+              ...(input.unassigned ? { unassigned: true } : {}),
+              ...(input.model ? { model: input.model } : {}),
+            },
+          }),
+        );
+        if (!response.data?.order) {
+          throw new Error("Failed to create task");
+        }
+        return response.data.order;
+      });
     },
     onSuccess: (order) => {
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
@@ -646,6 +663,7 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: workOrderUpdateMutationKey(organizationId, factoryId),
     mutationFn: async (input: { orderId: string; title?: string; description?: string; refinementModel?: string }) => {
       const response = await factoriesUpdateWorkOrder(
         withOrganizationHeader({
@@ -663,8 +681,9 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
       }
       return response.data.order;
     },
-    onSuccess: (_data, variables) => {
+    onSuccess: (order, variables) => {
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
+      queryClient.setQueryData(workOrderDetailKey(organizationId, factoryId, variables.orderId), order);
       void queryClient.invalidateQueries({
         queryKey: workOrderDetailKey(organizationId, factoryId, variables.orderId),
       });
@@ -674,28 +693,37 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
       void queryClient.invalidateQueries({
         queryKey: factoryQueryKeys.workOrderArtifacts(organizationId, factoryId, variables.orderId),
       });
+      if (variables.refinementModel !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: ["backlog-analysis-runs", organizationId] });
+        void queryClient.invalidateQueries({
+          queryKey: factoryQueryKeys.planningSession(organizationId, factoryId, variables.orderId),
+        });
+      }
     },
   });
 }
 
 export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
+  const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
 
   return useMutation({
     mutationFn: async (input: { orderId: string; assigneeIds: string[] }) => {
-      const response = await factoriesUpdateWorkOrderAssignees(
-        withOrganizationHeader({
-          organizationId,
-          path: { factoryId, orderId: input.orderId },
-          body: {
-            assigneeIds: input.assigneeIds,
-          },
-        }),
-      );
-      if (!response.data?.order) {
-        throw new Error("Failed to update task assignees");
-      }
-      return response.data.order;
+      return guardSubscriptionAction(async () => {
+        const response = await factoriesUpdateWorkOrderAssignees(
+          withOrganizationHeader({
+            organizationId,
+            path: { factoryId, orderId: input.orderId },
+            body: {
+              assigneeIds: input.assigneeIds,
+            },
+          }),
+        );
+        if (!response.data?.order) {
+          throw new Error("Failed to update task assignees");
+        }
+        return response.data.order;
+      });
     },
     onSuccess: (order, variables) => {
       void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "owner-eligibility"] });
@@ -717,6 +745,7 @@ export function useUpdateWorkOrderAssignees(organizationId: string, factoryId: s
 
 export function useDispatchWorkOrder(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
+  const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
 
   return useMutation({
     mutationFn: async (input: {
@@ -726,38 +755,42 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
       replaceActive?: boolean;
       model?: string;
       thinkingLevel?: string;
+      cursorVariant?: string;
     }) => {
-      const current =
-        queryClient.getQueryData<FactoriesWorkOrder>(workOrderDetailKey(organizationId, factoryId, input.orderId)) ??
-        cachedWorkOrderFromLists(queryClient, organizationId, factoryId, input.orderId);
-      if (current?.pendingHandoff) {
-        const response = await factoriesResumeHandOffWorkOrder(
+      return guardSubscriptionAction(async () => {
+        const current =
+          queryClient.getQueryData<FactoriesWorkOrder>(workOrderDetailKey(organizationId, factoryId, input.orderId)) ??
+          cachedWorkOrderFromLists(queryClient, organizationId, factoryId, input.orderId);
+        if (current?.pendingHandoff) {
+          const response = await factoriesResumeHandOffWorkOrder(
+            withOrganizationHeader({
+              organizationId,
+              path: { factoryId, orderId: input.orderId },
+              body: { model: input.model, thinkingLevel: input.thinkingLevel, cursorVariant: input.cursorVariant },
+            }),
+          );
+          if (!response.data?.order) throw new Error("Could not start the pending handoff.");
+          return response.data.order;
+        }
+        const response = await factoriesDispatchWorkOrder(
           withOrganizationHeader({
             organizationId,
             path: { factoryId, orderId: input.orderId },
-            body: { model: input.model, thinkingLevel: input.thinkingLevel },
+            body: {
+              lineName: input.lineName,
+              startStepIndex: input.startStepIndex,
+              replaceActive: input.replaceActive,
+              model: input.model,
+              thinkingLevel: input.thinkingLevel,
+              cursorVariant: input.cursorVariant,
+            },
           }),
         );
-        if (!response.data?.order) throw new Error("Could not start the pending handoff.");
+        if (!response.data?.order) {
+          throw new Error("Failed to dispatch task");
+        }
         return response.data.order;
-      }
-      const response = await factoriesDispatchWorkOrder(
-        withOrganizationHeader({
-          organizationId,
-          path: { factoryId, orderId: input.orderId },
-          body: {
-            lineName: input.lineName,
-            startStepIndex: input.startStepIndex,
-            replaceActive: input.replaceActive,
-            model: input.model,
-            thinkingLevel: input.thinkingLevel,
-          },
-        }),
-      );
-      if (!response.data?.order) {
-        throw new Error("Failed to dispatch task");
-      }
-      return response.data.order;
+      });
     },
     // Dispatch is synchronous on the server, but the UI would otherwise wait
     // for the whole-factory ListWorkOrders refetch triggered by onSuccess
@@ -952,7 +985,24 @@ export function useCloseWorkOrder(organizationId: string, factoryId: string) {
       }
       return response.data.order;
     },
-    onSuccess: (_data, variables) => {
+    onSuccess: (order, variables) => {
+      if (variables.result === "RESULT_ARCHIVED") {
+        // Remember that both detail addresses are unavailable while the popup leaves its route.
+        for (const id of new Set([variables.orderId, order.id, order.number])) {
+          if (!id) continue;
+          const queryKey = workOrderDetailKey(organizationId, factoryId, id);
+          void queryClient.cancelQueries({ queryKey });
+          queryClient.setQueryData(queryKey, null);
+        }
+        removeWorkOrderFromListCaches(queryClient, organizationId, factoryId, order.id ?? variables.orderId);
+        void queryClient.invalidateQueries({ queryKey: workOrdersKey(organizationId, factoryId), exact: true });
+        void queryClient.invalidateQueries({
+          queryKey: factoryQueryKeys.historicalWorkOrders(organizationId, factoryId),
+          exact: true,
+        });
+        void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
+        return;
+      }
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
       void queryClient.invalidateQueries({
         queryKey: workOrderDetailKey(organizationId, factoryId, variables.orderId),
@@ -1011,6 +1061,8 @@ export function useCreateFactoryAutomation(organizationId: string, factoryId: st
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: factoryDetailKey(organizationId, factoryId) });
     },
   });
 }
@@ -1029,6 +1081,8 @@ export function useDeleteFactoryAutomation(organizationId: string, factoryId: st
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: factoryDetailKey(organizationId, factoryId) });
     },
   });
 }
@@ -1068,6 +1122,7 @@ export function useUpdateFactoryLine(organizationId: string, factoryId: string) 
       name?: string;
       steps?: FactoriesFactoryLineStep[];
       columnColors?: Record<string, string>;
+      stageConfiguration?: FactoryLineStageConfiguration;
     }) => {
       const response = await factoriesUpdateFactoryLine(
         withOrganizationHeader({
@@ -1077,6 +1132,7 @@ export function useUpdateFactoryLine(organizationId: string, factoryId: string) 
             name: input.name,
             steps: input.steps,
             columnColors: input.columnColors,
+            stageConfiguration: input.stageConfiguration,
           },
         }),
       );
@@ -1085,7 +1141,17 @@ export function useUpdateFactoryLine(organizationId: string, factoryId: string) 
       }
       return response.data.line;
     },
-    onSuccess: (line) => {
+    onSuccess: (line, input) => {
+      if (input.stageConfiguration) {
+        void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
+        void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+        void queryClient.invalidateQueries({
+          queryKey: ["factories", organizationId, factoryId, "custom-automations"],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ["factories", organizationId, factoryId, "pr-feedback-handlers"],
+        });
+      }
       queryClient.setQueryData<FactoriesFactory>(factoryDetailKey(organizationId, factoryId), (current) => {
         if (!current?.lines) {
           return current;
@@ -1101,6 +1167,13 @@ export function useUpdateFactoryLine(organizationId: string, factoryId: string) 
 }
 
 export type { FactoryAutomation, FactoriesFactoryLine, FactoriesFactoryLineStep as FactoryLineStep };
+
+export {
+  useFactoryConfigurationSource,
+  useConfigureFactoryConfigurationSource,
+  useSyncFactoryConfigurationNow,
+  useDisableFactoryConfigurationSource,
+} from "./useFactoryConfigurationSource";
 
 export function useFactorySchedulePreview(
   organizationId: string,

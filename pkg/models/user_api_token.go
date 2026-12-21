@@ -35,9 +35,21 @@ func (t *UserAPIToken) TableName() string {
 
 func CreateUserAPIToken(tx *gorm.DB, token *UserAPIToken) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
-		// Serialize token creation with member removal so tokens cannot outlive membership.
-		if _, err := FindActiveUserByIDAnyOrg(tx.Clauses(clause.Locking{Strength: "UPDATE"}), token.UserID); err != nil {
+		user, err := FindActiveUserByIDAnyOrg(tx, token.UserID)
+		if err != nil {
 			return err
+		}
+		// Organization deletion locks the organization before it updates users.
+		if _, err := LockOrganization(tx, user.OrganizationID); err != nil {
+			return err
+		}
+		// Serialize token creation with member removal so tokens cannot outlive membership.
+		user, err = FindActiveUserByIDAnyOrg(tx.Clauses(clause.Locking{Strength: "UPDATE"}), token.UserID)
+		if err != nil {
+			return err
+		}
+		if user.IsManagedService() {
+			return ErrManagedServiceCredentials
 		}
 		return tx.Create(token).Error
 	})
@@ -117,4 +129,9 @@ func DeleteUserAPITokensForAccount(tx *gorm.DB, accountID uuid.UUID) error {
 		Where("user_id IN (?)", userIDs).
 		Delete(&UserAPIToken{}).
 		Error
+}
+
+func deleteUserAPITokensForOrganization(tx *gorm.DB, orgID uuid.UUID) error {
+	userIDs := tx.Unscoped().Model(&User{}).Select("id").Where("organization_id = ?", orgID)
+	return tx.Where("user_id IN (?)", userIDs).Delete(&UserAPIToken{}).Error
 }

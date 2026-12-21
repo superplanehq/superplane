@@ -74,6 +74,66 @@ func TestRunnerReservationCannotClaimPendingTasks(t *testing.T) {
 	assert.Nil(t, reservation.Task)
 }
 
+func TestRunnerReservationRejectsQueuedPaidTaskAfterCreditExpires(t *testing.T) {
+	f := newRunnerCapacityTest(t, new(1))
+	fleet := f.fleet(models.RunnerFleetE1LargeAMD64)
+	task := f.task(f.organizationID, fleet.ID)
+	scheduled, err := models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 1)
+	require.NoError(t, err)
+	require.Len(t, scheduled, 1)
+	require.NoError(t, f.db.Model(&billingmodels.OrganizationLLMCreditGrant{}).
+		Where("organization_id = ?", f.organizationID).
+		Update("expires_at", time.Now().Add(-time.Minute)).Error)
+
+	result, err := f.runner(fleet.ID).ReserveNextTask(f.db)
+	require.NoError(t, err)
+	assert.Nil(t, result.Task)
+	require.Len(t, result.FailedTasks, 1)
+	assert.Equal(t, task.ID, result.FailedTasks[0].ID)
+	stored, err := models.FindRunnerTask(f.db, task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerTaskStateFailed, stored.State)
+}
+
+func TestRunnerSchedulingFailsPaidTasksWithoutCredit(t *testing.T) {
+	f := newRunnerCapacityTest(t, new(2))
+	paid := f.fleet(models.RunnerFleetE1LargeAMD64)
+	unbilled := f.fleet("unbilled-amd64")
+	queued := f.task(f.organizationID, paid.ID)
+	_, err := models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 1)
+	require.NoError(t, err)
+	pending := f.task(f.organizationID, paid.ID)
+	free := f.task(f.organizationID, unbilled.ID)
+	withCredit, err := models.FailRunnerTasksWithoutComputeCredit(f.db, f.organizationID, 100)
+	require.NoError(t, err)
+	assert.Empty(t, withCredit.FailedTasks)
+	require.NoError(t, f.db.Model(&billingmodels.OrganizationLLMCreditGrant{}).
+		Where("organization_id = ?", f.organizationID).
+		Update("expires_at", time.Now().Add(-time.Minute)).Error)
+
+	organizations, err := models.ListRunnerTaskSchedulingOrganizations(f.db, uuid.Nil, 100)
+	require.NoError(t, err)
+	assert.Contains(t, organizations, f.organizationID)
+	result, err := models.FailRunnerTasksWithoutComputeCredit(f.db, f.organizationID, 100)
+	require.NoError(t, err)
+	failed := make([]uuid.UUID, 0, len(result.FailedTasks))
+	for _, task := range result.FailedTasks {
+		failed = append(failed, task.ID)
+	}
+	assert.ElementsMatch(t, []uuid.UUID{queued.ID, pending.ID}, failed)
+	for _, task := range []*models.RunnerTask{queued, pending} {
+		stored, err := models.FindRunnerTask(f.db, task.ID)
+		require.NoError(t, err)
+		assert.Equal(t, models.RunnerTaskStateFailed, stored.State)
+	}
+
+	// The released slot goes to work on the unbilled fleet.
+	scheduled, err := models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 100)
+	require.NoError(t, err)
+	require.Len(t, scheduled, 1)
+	assert.Equal(t, free.ID, scheduled[0].ID)
+}
+
 func TestRunnerReservationSkipsLockedQueuedTask(t *testing.T) {
 	f := newRunnerCapacityTest(t, new(2))
 	fleet := f.fleet("locked-task-amd64")
@@ -217,18 +277,36 @@ func TestRunnerSchedulingSkipsUnavailableFleetsAndSeparatesOrganizations(t *test
 	f := newRunnerCapacityTest(t, new(1))
 	disabled := f.fleet("disabled-amd64")
 	fleet := f.fleet("enabled-amd64")
+	queued := f.task(f.organizationID, disabled.ID)
+	idle := f.runner(disabled.ID)
+	scheduled, err := models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 100)
+	require.NoError(t, err)
+	require.Len(t, scheduled, 1)
+	require.Equal(t, queued.ID, scheduled[0].ID)
+	blocked := f.task(f.organizationID, disabled.ID)
 	require.NoError(t, disabled.SetEnabled(f.db, false))
-	f.task(f.organizationID, disabled.ID)
+	reservation, err := idle.ReserveNextTask(f.db)
+	require.NoError(t, err)
+	assert.Nil(t, reservation.Task)
+	storedQueued, err := models.FindRunnerTask(f.db, queued.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerTaskStateQueued, storedQueued.State)
+	// The queued task still holds its slot. Cancel it before checking that the
+	// scheduler does not promote the other pending task in the disabled fleet.
+	require.NoError(t, queued.RequestCancel(f.db, time.Now()))
 	eligible := f.task(f.organizationID, fleet.ID)
 	legacy := f.task(f.organizationID, fleet.ID)
 	require.NoError(t, f.db.Model(legacy).Updates(map[string]any{"backend": models.RunnerTaskBackendLegacy, "state": models.RunnerTaskStateRunning}).Error)
 	for range 3 {
 		f.runner(fleet.ID)
 	}
-	scheduled, err := models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 100)
+	scheduled, err = models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 100)
 	require.NoError(t, err)
 	require.Len(t, scheduled, 1)
 	assert.Equal(t, eligible.ID, scheduled[0].ID)
+	stored, err := models.FindRunnerTask(f.db, blocked.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.RunnerTaskStatePending, stored.State)
 	other := support.CreateOrganization(t, f.resource, f.resource.User)
 	_, err = billingmodels.SetAdminOrganizationPlan(f.db, other.ID, f.plan.Key, nil)
 	require.NoError(t, err)

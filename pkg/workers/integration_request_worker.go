@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -57,7 +59,7 @@ func (w *IntegrationRequestWorker) Start(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			requests, err := models.ListIntegrationRequests()
+			requests, err := models.ListIntegrationRequests(database.DB(ctx), slices.Collect(maps.Keys(w.registry.Integrations)))
 			if err != nil {
 				w.log("Error finding app installation requests: %v", err)
 			}
@@ -107,7 +109,7 @@ func (w *IntegrationRequestWorker) claimRequest(request models.IntegrationReques
 	var claimed *models.IntegrationRequest
 
 	err := database.Conn().Transaction(func(tx *gorm.DB) error {
-		r, err := models.LeaseIntegrationRequest(tx, request.ID, requestLeaseDuration)
+		r, err := models.LeaseIntegrationRequest(tx, request.ID, requestLeaseDuration, slices.Collect(maps.Keys(w.registry.Integrations)))
 		if err != nil {
 			return err
 		}
@@ -218,21 +220,32 @@ func (w *IntegrationRequestWorker) invokeIntegrationAction(request *models.Integ
 		HTTP:            w.registry.HTTPContext(),
 	}
 
-	if err := hookProvider.HandleHook(hookCtx); err != nil {
-		logger.Errorf("error handling action: %v", err)
+	hookErr := hookProvider.HandleHook(hookCtx)
+	if hookErr != nil {
+		logger.Errorf("error handling action: %v", hookErr)
 	}
 
 	//
 	// Phase 3: persist instance state and complete the claimed request.
 	//
-	return database.Conn().Transaction(func(tx *gorm.DB) error {
+	err = database.Conn().Transaction(func(tx *gorm.DB) error {
 		if err := tx.Save(integration).Error; err != nil {
 			logger.Errorf("failed to save integration %s: %v", integration.ID, err)
 			return fmt.Errorf("failed to save integration: %w", err)
 		}
 
+		if hookErr != nil {
+			return request.Retry(tx, hookErr)
+		}
 		return request.Complete(tx)
 	})
+	if err != nil {
+		return err
+	}
+	if hookErr != nil {
+		return fmt.Errorf("integration hook failed: %w", hookErr)
+	}
+	return nil
 }
 
 func (w *IntegrationRequestWorker) log(format string, v ...any) {

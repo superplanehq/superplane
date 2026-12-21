@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import githubIcon from "@/assets/icons/integrations/github.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import pagerdutyIcon from "@/assets/icons/integrations/pagerduty.svg";
-import productiveIcon from "@/assets/icons/integrations/productive.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import type * as CanvasDataModule from "@/hooks/useCanvasData";
@@ -18,7 +17,6 @@ import { TooltipProvider } from "@/ui/tooltip";
 import { IntakeSourceSettingsPopup } from "./IntakeSourceSettingsPopup";
 import {
   DEFAULT_GITHUB_INTAKE_SETTINGS,
-  DEFAULT_PRODUCTIVE_INTAKE_SETTINGS,
   DEFAULT_SENTRY_INTAKE_SETTINGS,
   INTAKE_SETTINGS_COPY,
   type IntakeSettingsTab,
@@ -139,6 +137,7 @@ function renderPopup(
     onClose?: () => void;
     canvasId?: string;
     agent?: PlanningReviewAgentSlot;
+    canEdit?: boolean;
     initialTab?: IntakeSettingsTab;
     page?: boolean;
     labelOptions?: string[];
@@ -158,6 +157,8 @@ function renderPopup(
         <ThemeProvider>
           <TooltipProvider>
             <IntakeSourceSettingsPopup
+              canEdit={props.canEdit ?? true}
+              accessLoading={false}
               settings={
                 props.settings ??
                 (props.sourceId === "sentry-exceptions"
@@ -166,9 +167,7 @@ function renderPopup(
                     ? { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Jira issues" }
                     : props.sourceId === "pagerduty-incidents"
                       ? { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "PagerDuty incidents" }
-                      : props.sourceId === "productive-tasks"
-                        ? DEFAULT_PRODUCTIVE_INTAKE_SETTINGS
-                        : DEFAULT_GITHUB_INTAKE_SETTINGS)
+                      : DEFAULT_GITHUB_INTAKE_SETTINGS)
               }
               sourceId={props.sourceId}
               organizationId={props.organizationId}
@@ -267,7 +266,6 @@ describe("IntakeSourceSettingsPopup", () => {
     ["jira-issues", "Jira issues", jiraIcon],
     ["sentry-exceptions", "Sentry exceptions", sentryIcon],
     ["pagerduty-incidents", "PagerDuty incidents", pagerdutyIcon],
-    ["productive-tasks", "Productive tasks", productiveIcon],
   ] as const)("shows the %s picture left of the title", (sourceId, name, iconSrc) => {
     renderPopup({ sourceId });
 
@@ -346,6 +344,18 @@ describe("IntakeSourceSettingsPopup", () => {
     expect(screen.queryByTestId("planning-review-automation-note")).not.toBeInTheDocument();
   });
 
+  it("does not expose the agent editor in read-only settings", () => {
+    renderPopup({
+      canEdit: false,
+      initialTab: "agent",
+      agent: { draft: PLANNING_REVIEW_DRAFT, organizationId: "org-1", onSave: vi.fn() },
+    });
+
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["General", "Runs"]);
+    expect(screen.queryByTestId("planning-review-editor")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Include reopened issues" })).toBeDisabled();
+  });
+
   it("saves the edited configuration", async () => {
     const onSave = vi.fn();
     const onClose = vi.fn();
@@ -358,7 +368,11 @@ describe("IntakeSourceSettingsPopup", () => {
     await user.click(screen.getByRole("combobox", { name: "Search or add a label" }));
     await user.click(screen.getByRole("option", { name: "bug" }));
     await user.click(screen.getByRole("checkbox", { name: "Include reopened issues" }));
-    await user.click(screen.getByRole("checkbox", { name: "Only authors with repository access" }));
+    const authorRestriction = screen.getByRole("checkbox", { name: "Only authors with repository access" });
+    expect(authorRestriction).toHaveAccessibleDescription(
+      "Only issues from people with triage or higher access create tasks. Someone with access can approve an issue by labeling or reopening it. Turning this off rechecks recently skipped issues.",
+    );
+    await user.click(authorRestriction);
     await user.click(screen.getByTestId("intake-source-settings-save"));
 
     await waitFor(() =>
@@ -379,7 +393,6 @@ describe("IntakeSourceSettingsPopup", () => {
     "dependabot-alerts",
     "sentry-exceptions",
     "jira-issues",
-    "productive-tasks",
     "datadog",
     "linear-issues",
   ] as const)("hides connection and unavailable automatic intake controls for a %s intake", (sourceId) => {
@@ -394,7 +407,6 @@ describe("IntakeSourceSettingsPopup", () => {
     "dependabot-alerts",
     "sentry-exceptions",
     "jira-issues",
-    "productive-tasks",
     "datadog",
     "linear-issues",
   ] as const)("deletes a %s intake after confirmation", async (sourceId) => {
@@ -458,20 +470,78 @@ describe("IntakeSourceSettingsPopup", () => {
     );
   });
 
-  it("does not save a Linear intake with no project", async () => {
+  it("does not save a Linear intake with no team and no projects", async () => {
     const onSave = vi.fn();
     const user = userEvent.setup();
     renderPopup({
       sourceId: "linear-issues",
-      settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Linear issues", linearProjectIds: [] },
+      settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Linear issues", linearTeamId: "", linearProjectIds: [] },
       onSave,
     });
 
-    expect(screen.getByText(LINEAR_INTAKE_SETUP_COPY.projectsRequired)).toBeInTheDocument();
+    expect(screen.getByText(LINEAR_INTAKE_SETUP_COPY.teamRequired)).toBeInTheDocument();
     const save = screen.getByTestId("intake-source-settings-save");
     expect(save).toBeDisabled();
     await user.click(save);
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("saves a Linear intake that has a team and no projects", async () => {
+    const onSave = vi.fn();
+    const user = userEvent.setup();
+    renderPopup({
+      sourceId: "linear-issues",
+      settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Linear issues", linearTeamId: "team-1" },
+      onSave,
+    });
+
+    expect(screen.queryByText(LINEAR_INTAKE_SETUP_COPY.teamRequired)).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("intake-source-settings-save"));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        linearTeamId: "team-1",
+        linearProjectIds: [],
+        linearIncludeIssuesWithoutProject: true,
+      }),
+    );
+  });
+
+  it.each([
+    ["Only issues in selected projects", "All projects"],
+    ["Only issues with selected labels", "All issues"],
+  ] as const)("requires a selection for %s, also after a tab change", async (choice, allChoice) => {
+    const user = userEvent.setup();
+    renderPopup({
+      sourceId: "linear-issues",
+      settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Linear issues", linearTeamId: "team-1" },
+    });
+
+    const save = () => screen.getByTestId("intake-source-settings-save");
+    expect(save()).toBeEnabled();
+    await user.click(screen.getByRole("radio", { name: choice }));
+    expect(save()).toBeDisabled();
+    await user.click(screen.getByRole("tab", { name: "Runs" }));
+    await user.click(screen.getByRole("tab", { name: "General" }));
+    expect(screen.getByRole("radio", { name: choice })).toBeChecked();
+    expect(save()).toBeDisabled();
+    await user.click(screen.getByRole("radio", { name: allChoice }));
+    expect(save()).toBeEnabled();
+  });
+
+  it("saves an older Linear intake that has projects and no team unchanged", async () => {
+    const onSave = vi.fn();
+    const user = userEvent.setup();
+    renderPopup({
+      sourceId: "linear-issues",
+      settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Linear issues", linearProjectIds: ["project-1"] },
+      onSave,
+    });
+
+    expect(screen.queryByText(LINEAR_INTAKE_SETUP_COPY.teamRequired)).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("intake-source-settings-save"));
+
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ linearTeamId: "", linearProjectIds: ["project-1"] }));
   });
 
   it("does not save a Sentry intake with no project", async () => {

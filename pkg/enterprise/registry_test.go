@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	pbGroups "github.com/superplanehq/superplane/pkg/protos/groups"
 	pbRoles "github.com/superplanehq/superplane/pkg/protos/roles"
@@ -17,6 +18,14 @@ func TestNewRegistryReturnsCommunityRbac(t *testing.T) {
 
 	_, err = rbac.CreateRole(t.Context(), "organization", "org", nil)
 	require.Error(t, err)
+}
+
+func TestNewRegistryReturnsCommunityGitHubEnterprise(t *testing.T) {
+	registry := NewRegistry()
+
+	githubEnterprise, err := Get[GitHubEnterprise](registry, GitHubEnterpriseCapability)
+	require.NoError(t, err)
+	require.Error(t, githubEnterprise.AuthorizeHost(t.Context(), uuid.New(), "acme.ghe.com"))
 }
 
 func TestGetRejectsAMissingOrWrongCapability(t *testing.T) {

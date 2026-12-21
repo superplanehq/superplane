@@ -20,6 +20,7 @@ import {
   CONFIDENCE_ANALYZING_LABEL,
   CONFIDENCE_ANALYZING_TOOLTIP,
   ConfidenceMeter,
+  ScoreSquares,
 } from "./ConfidenceMeter";
 
 const ITEM_CLASS = "inline-flex h-7 items-center gap-1.5 px-1.5 text-[12px] leading-none";
@@ -40,6 +41,12 @@ export type ScoreEvidenceDetails = {
   controlsId: string;
   onToggle: () => void;
   checks: readonly WorkOrderCheckPresentation[];
+};
+
+/** Label and squares share one tone per band, in place of the meter and number. */
+export type ScoreBandTone = {
+  band: Record<ConfidenceBand, string>;
+  squareClassName: string;
 };
 
 const SCORE_LABEL: Record<ScoreKind, { short: string; name: string }> = {
@@ -64,6 +71,7 @@ export function ScoreEvidenceRow({
   showClarity = true,
   showConfidence = true,
   confidenceDetails,
+  bandTone,
   testIds,
   className,
 }: {
@@ -74,6 +82,7 @@ export function ScoreEvidenceRow({
   showConfidence?: boolean;
   /** Hands the confidence chip over to inline checks in the plan card. */
   confidenceDetails?: ScoreEvidenceDetails;
+  bandTone?: ScoreBandTone;
   testIds?: Partial<Record<ScoreKind, string>>;
   className?: string;
 }) {
@@ -98,6 +107,7 @@ export function ScoreEvidenceRow({
             isAnalyzing={isAnalyzing}
             testId={testIds?.[kind]}
             details={kind === "confidence" ? confidenceDetails : undefined}
+            bandTone={bandTone}
           />
         );
       })}
@@ -111,12 +121,14 @@ export function ScoreEvidence({
   isAnalyzing = false,
   testId,
   details,
+  bandTone,
 }: {
   kind: ScoreKind;
   value?: ScoreEvidenceValue;
   isAnalyzing?: boolean;
   testId?: string;
   details?: ScoreEvidenceDetails;
+  bandTone?: ScoreBandTone;
 }) {
   const label = SCORE_LABEL[kind];
   const score = value?.score;
@@ -146,12 +158,15 @@ export function ScoreEvidence({
 
   const max = value?.maxScore || CONFIDENCE_SCORE_MAX;
   if (details) {
-    return <ScoreEvidenceDetailsChip testId={testId} details={details} />;
+    const toned = bandTone ? { score, max, tone: bandTone } : undefined;
+    return <ScoreEvidenceDetailsChip testId={testId} details={details} toned={toned} />;
   }
 
   const chipLabel = `${label.short} ${score}/${max}`;
 
-  const content = (
+  const content = bandTone ? (
+    <TonedScore label={label.short} score={score} max={max} tone={bandTone} testId={testId} />
+  ) : (
     <>
       <ScoreEvidenceLabel>{label.short}</ScoreEvidenceLabel>
       <ConfidenceMeter
@@ -176,7 +191,15 @@ export function ScoreEvidence({
 /**
  * The plan card score is a disclosure control with an explicit action.
  */
-function ScoreEvidenceDetailsChip({ testId, details }: { testId?: string; details: ScoreEvidenceDetails }) {
+function ScoreEvidenceDetailsChip({
+  testId,
+  details,
+  toned,
+}: {
+  testId?: string;
+  details: ScoreEvidenceDetails;
+  toned?: { score: number; max: number; tone: ScoreBandTone };
+}) {
   const checkLabels = details.checks.map((check) => `${check.name} ${workOrderCheckStatus(check).label.toLowerCase()}`);
   return (
     <Button
@@ -197,15 +220,50 @@ function ScoreEvidenceDetailsChip({ testId, details }: { testId?: string; detail
         details.onToggle();
       }}
     >
-      <span className="inline-flex items-center gap-1.5 text-[12px] leading-4 font-medium text-muted-foreground">
-        Confidence
-        <CheckStatusBars checks={details.checks} testId={testId ? `${testId}-meter` : undefined} />
-      </span>
+      {toned ? (
+        <TonedScore label="Confidence" {...toned} testId={testId} />
+      ) : (
+        <span className="inline-flex items-center gap-1.5 text-[12px] leading-4 font-medium text-muted-foreground">
+          Confidence
+          <CheckStatusBars checks={details.checks} testId={testId ? `${testId}-meter` : undefined} />
+        </span>
+      )}
       <span className="inline-flex items-center gap-1 border-l border-border/70 pl-2 text-[11px] font-medium text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground">
         {details.open ? "Hide checks" : "Show checks"}
         <ChevronDown className={cn("size-3 transition-transform", details.open && "rotate-180")} aria-hidden="true" />
       </span>
     </Button>
+  );
+}
+
+function TonedScore({
+  label,
+  score,
+  max,
+  tone,
+  testId,
+}: {
+  label: string;
+  score: number;
+  max: number;
+  tone: ScoreBandTone;
+  testId?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 text-[12px] leading-4",
+        tone.band[confidenceBandForScore(score, max)],
+      )}
+    >
+      {label}
+      <ScoreSquares
+        score={score}
+        max={max}
+        squareClassName={tone.squareClassName}
+        testId={testId ? `${testId}-meter` : undefined}
+      />
+    </span>
   );
 }
 

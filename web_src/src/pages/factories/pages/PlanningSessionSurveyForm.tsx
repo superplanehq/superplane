@@ -8,6 +8,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { CREATE_WITH_AGENT_COPY } from "./createWithAgentCopy";
 import type { CreateWithAgentSurvey } from "./createWithAgentTypes";
 import { formatPlanningSurveyReply } from "./planningSessionSurvey";
+import { DEFAULT_SURVEY_STYLE, type SurveyFormStyle } from "./planningSurveyFormStyle";
 
 const SKIPPED_ANSWER = Symbol("skipped answer");
 type SurveyAnswer = string | typeof SKIPPED_ANSWER | null;
@@ -15,9 +16,11 @@ type SurveyAnswer = string | typeof SKIPPED_ANSWER | null;
 export function PlanningSessionSurveyForm({
   survey,
   onSubmit,
+  formStyle = DEFAULT_SURVEY_STYLE,
 }: {
   survey: CreateWithAgentSurvey;
   onSubmit: (text: string) => void;
+  formStyle?: SurveyFormStyle;
 }) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<SurveyAnswer[]>(() => survey.questions.map(() => null));
@@ -63,26 +66,21 @@ export function PlanningSessionSurveyForm({
   }
 
   return (
-    <div className="sp-survey-enter mt-3 mb-1" data-testid="create-with-agent-survey">
-      <div className="rounded-xl border bg-card p-3.5 shadow-xs" data-testid="create-with-agent-survey-card">
+    <div className={formStyle.wrapper} data-testid="create-with-agent-survey">
+      <div className={formStyle.card} data-testid="create-with-agent-survey-card">
         {questionCount > 1 ? (
-          <p className="text-xs font-medium text-muted-foreground">
+          <p className={formStyle.counter}>
             Question {currentIndex + 1} of {questionCount}
           </p>
         ) : null}
         <div key={question.prompt} className="sp-survey-page">
-          <p
-            ref={questionRef}
-            tabIndex={-1}
-            className={cn(
-              "flex items-start gap-2 text-sm font-semibold text-foreground",
-              questionCount > 1 && "mt-1.5",
-            )}
-          >
-            <CircleHelp className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <p ref={questionRef} tabIndex={-1} className={cn(formStyle.question, questionCount > 1 && "mt-1.5")}>
+            {formStyle.questionIcon ? (
+              <CircleHelp className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            ) : null}
             {question.prompt}
           </p>
-          <div className="mt-3 divide-y divide-border/70 overflow-hidden rounded-lg border border-border">
+          <div className={formStyle.options}>
             {question.options.map((option, index) => (
               <SurveyOptionButton
                 key={option}
@@ -91,6 +89,7 @@ export function PlanningSessionSurveyForm({
                 recommended={question.recommendedOption === option}
                 selected={answers[currentIndex] === option}
                 onSelect={() => selectAnswer(option)}
+                formStyle={formStyle}
               />
             ))}
             <SurveyOptionButton
@@ -98,6 +97,7 @@ export function PlanningSessionSurveyForm({
               option={CREATE_WITH_AGENT_COPY.skipSurvey}
               selected={answers[currentIndex] === SKIPPED_ANSWER}
               onSelect={() => selectAnswer(SKIPPED_ANSWER)}
+              formStyle={formStyle}
             />
           </div>
           <SurveyAnswerComposer
@@ -113,6 +113,7 @@ export function PlanningSessionSurveyForm({
               handleSurveyEnter(event, isLast, hasCurrentAnswer, () => setCurrentIndex((index) => index + 1), sendReply)
             }
             onSend={sendReply}
+            formStyle={formStyle}
           />
         </div>
         {questionCount > 1 ? (
@@ -124,6 +125,7 @@ export function PlanningSessionSurveyForm({
             onPrevious={() => setCurrentIndex((index) => index - 1)}
             onNext={() => setCurrentIndex((index) => index + 1)}
             onSend={sendReply}
+            formStyle={formStyle}
           />
         ) : null}
       </div>
@@ -139,6 +141,7 @@ function SurveyAnswerComposer({
   onChange,
   onKeyDown,
   onSend,
+  formStyle,
 }: {
   prompt: string;
   value: string;
@@ -147,6 +150,7 @@ function SurveyAnswerComposer({
   onChange: (value: string) => void;
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   onSend: () => void;
+  formStyle: SurveyFormStyle;
 }) {
   const inputId = useId();
 
@@ -155,7 +159,7 @@ function SurveyAnswerComposer({
       <Label htmlFor={inputId} className="sr-only">
         {CREATE_WITH_AGENT_COPY.otherAnswer}
       </Label>
-      <InputGroup className="h-10 rounded-lg border-border bg-background shadow-none dark:bg-background">
+      <InputGroup className={formStyle.input}>
         <InputGroupInput
           id={inputId}
           name="planning-survey-answer"
@@ -163,7 +167,7 @@ function SurveyAnswerComposer({
           value={value}
           placeholder={CREATE_WITH_AGENT_COPY.otherAnswer}
           aria-label={`${prompt} ${CREATE_WITH_AGENT_COPY.otherAnswer}`}
-          className="h-10 min-w-0 px-3 text-sm text-foreground placeholder:text-muted-foreground"
+          className={formStyle.inputControl}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={onKeyDown}
         />
@@ -193,12 +197,14 @@ function SurveyOptionButton({
   recommended = false,
   selected,
   onSelect,
+  formStyle,
 }: {
   badge: string;
   option: string;
   recommended?: boolean;
   selected: boolean;
   onSelect: () => void;
+  formStyle: SurveyFormStyle;
 }) {
   return (
     <Button
@@ -206,14 +212,13 @@ function SurveyOptionButton({
       variant="ghost"
       size="sm"
       aria-pressed={selected}
-      className={cn(
-        "h-auto min-h-10 w-full justify-between gap-2 whitespace-normal rounded-none px-3 py-2 text-left text-sm font-normal shadow-none",
-        selected ? "bg-muted/70 text-foreground hover:bg-muted/70" : "bg-background text-foreground hover:bg-muted/50",
-      )}
+      className={cn(formStyle.option, selected ? formStyle.optionSelected : formStyle.optionIdle)}
       onClick={onSelect}
     >
-      <span className="flex min-w-0 items-center gap-2.5">
-        <SurveyChoiceBadge label={badge} />
+      <span className={formStyle.optionLabel}>
+        <span aria-hidden className={formStyle.badge}>
+          {badge}
+        </span>
         <span>
           {option}
           {recommended ? (
@@ -223,17 +228,6 @@ function SurveyOptionButton({
       </span>
       {selected ? <Check className="size-4 shrink-0" aria-hidden /> : null}
     </Button>
-  );
-}
-
-function SurveyChoiceBadge({ label }: { label: string }) {
-  return (
-    <span
-      aria-hidden
-      className="flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-[13px] font-bold text-foreground"
-    >
-      {label}
-    </span>
   );
 }
 
@@ -257,8 +251,6 @@ function handleSurveyEnter(
   }
 }
 
-const quietActionClassName = "h-8 text-sm text-foreground/75";
-
 function SurveyFormPager({
   questionCount,
   isFirst,
@@ -267,6 +259,7 @@ function SurveyFormPager({
   onPrevious,
   onNext,
   onSend,
+  formStyle,
 }: {
   questionCount: number;
   isFirst: boolean;
@@ -275,6 +268,7 @@ function SurveyFormPager({
   onPrevious: () => void;
   onNext: () => void;
   onSend: () => void;
+  formStyle: SurveyFormStyle;
 }) {
   return (
     <div className="mt-2 flex items-center justify-between gap-2">
@@ -283,7 +277,7 @@ function SurveyFormPager({
           type="button"
           variant="ghost"
           size="sm"
-          className={quietActionClassName}
+          className={formStyle.previous}
           disabled={isFirst}
           onClick={onPrevious}
         >
@@ -294,9 +288,9 @@ function SurveyFormPager({
         <span />
       )}
       {isLast ? (
-        <LastPageActionButton questionCount={questionCount} canSend={canSend} onSend={onSend} />
+        <LastPageActionButton questionCount={questionCount} canSend={canSend} onSend={onSend} formStyle={formStyle} />
       ) : (
-        <Button type="button" variant="ghost" size="sm" className={quietActionClassName} onClick={onNext}>
+        <Button type="button" variant="ghost" size="sm" className={formStyle.next} onClick={onNext}>
           {CREATE_WITH_AGENT_COPY.nextQuestion}
           <ChevronRight size={12} className="ml-1" />
         </Button>
@@ -309,17 +303,19 @@ function LastPageActionButton({
   questionCount,
   canSend,
   onSend,
+  formStyle,
 }: {
   questionCount: number;
   canSend: boolean;
   onSend: () => void;
+  formStyle: SurveyFormStyle;
 }) {
   return (
     <Button
       type="button"
-      variant="default"
+      variant={formStyle.sendVariant}
       size="sm"
-      className="h-8 shrink-0 text-sm"
+      className={formStyle.send}
       disabled={!canSend}
       onClick={onSend}
     >

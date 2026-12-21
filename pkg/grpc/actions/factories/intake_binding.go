@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
 	"gorm.io/gorm"
@@ -12,10 +13,10 @@ import (
 
 const intakeGitHubAppName = "github"
 const intakeJiraAppName = "jira"
-const intakeProductiveAppName = "productive"
 const intakeSentryAppName = "sentry"
 const intakeDatadogAppName = "datadog"
 const intakeLinearAppName = "linear"
+const intakeSlackAppName = "slack"
 
 // intakeBinding points the generated trigger at a concrete integration and
 // resource. A trigger without one registers no webhook, so the intake would
@@ -55,16 +56,15 @@ func (b *intakeBinding) installation() *models.Integration {
 // setup records the connected version control integration and the backlog
 // repository, which is what a GitHub intake listens on. A source that setup
 // says nothing about stays unbound, and the user finishes it in the canvas.
+// Only a Linear intake reads linearTeamID. The other sources ignore it.
 func resolveIntakeBinding(
 	tx *gorm.DB,
 	factory *models.Factory,
 	source string,
 	integrationID string,
 	resourceID string,
+	linearTeamID string,
 ) (*intakeBinding, error) {
-	if source == models.FactoryIntakeSourceProductiveTasks {
-		return resolveProductiveIntakeBinding(tx, factory, integrationID, resourceID)
-	}
 	if source == models.FactoryIntakeSourceSentryExceptions {
 		return resolveSentryIntakeBinding(tx, factory, integrationID, resourceID)
 	}
@@ -75,7 +75,13 @@ func resolveIntakeBinding(
 		return resolveDatadogIntakeBinding(tx, factory, integrationID, resourceID)
 	}
 	if source == models.FactoryIntakeSourceLinearIssues {
-		return resolveLinearIntakeBinding(tx, factory, integrationID, resourceID)
+		return resolveLinearIntakeBinding(tx, factory, integrationID, resourceID, linearTeamID)
+	}
+	if source == models.FactoryIntakeSourceSlackMentions {
+		return resolveSlackIntakeBinding(tx, factory, integrationID, resourceID)
+	}
+	if source == models.FactoryIntakeSourceWebhook {
+		return resolveWebhookIntakeBinding(tx, factory, resourceID)
 	}
 	if source != models.FactoryIntakeSourceGitHubIssues && source != models.FactoryIntakeSourceDependabotAlerts {
 		return nil, nil
@@ -95,6 +101,9 @@ func resolveIntakeBinding(
 			return nil, invalidArgument("workspace GitHub integration is not ready")
 		}
 		return nil, nil
+	}
+	if source == models.FactoryIntakeSourceDependabotAlerts && githubcommon.HostFromModel(integration).IsGHES() {
+		return nil, invalidArgument("Dependabot alerts are not available on GitHub Enterprise Server")
 	}
 
 	return &intakeBinding{
@@ -127,7 +136,7 @@ func resolveJiraIntakeBinding(
 		return nil, invalidArgument("Jira integration is invalid")
 	}
 
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil {
 		return nil, invalidArgument("Jira integration was not found")
 	}
@@ -144,47 +153,6 @@ func resolveJiraIntakeBinding(
 			Name: integration.InstallationName,
 		},
 		Configuration: map[string]any{"project": projectKey},
-		Installation:  integration,
-	}, nil
-}
-
-func resolveProductiveIntakeBinding(
-	tx *gorm.DB,
-	factory *models.Factory,
-	integrationID string,
-	projectID string,
-) (*intakeBinding, error) {
-	integrationID = strings.TrimSpace(integrationID)
-	projectID = strings.TrimSpace(projectID)
-	if integrationID == "" && projectID == "" {
-		return nil, nil
-	}
-	if integrationID == "" || projectID == "" {
-		return nil, invalidArgument("Productive integration and project are required")
-	}
-
-	id, err := uuid.Parse(integrationID)
-	if err != nil {
-		return nil, invalidArgument("Productive integration is invalid")
-	}
-
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
-	if err != nil {
-		return nil, invalidArgument("Productive integration was not found")
-	}
-	if integration.AppName != intakeProductiveAppName {
-		return nil, invalidArgument("selected integration is not Productive")
-	}
-	if integration.State != models.IntegrationStateReady {
-		return nil, invalidArgument("Productive integration is not ready")
-	}
-
-	return &intakeBinding{
-		Integration: &yaml.IntegrationRef{
-			ID:   integration.ID.String(),
-			Name: integration.InstallationName,
-		},
-		Configuration: map[string]any{"project": projectID},
 		Installation:  integration,
 	}, nil
 }
@@ -209,7 +177,7 @@ func resolveDatadogIntakeBinding(
 		return nil, invalidArgument("Datadog integration is invalid")
 	}
 
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil {
 		return nil, invalidArgument("Datadog integration was not found")
 	}
@@ -230,19 +198,25 @@ func resolveDatadogIntakeBinding(
 	}, nil
 }
 
+// resolveLinearIntakeBinding binds a Linear intake to its integration. The
+// scope is a team, or projects for an older intake. resourceID is the
+// comma-separated project list.
 func resolveLinearIntakeBinding(
 	tx *gorm.DB,
 	factory *models.Factory,
 	integrationID string,
 	resourceID string,
+	teamID string,
 ) (*intakeBinding, error) {
 	integrationID = strings.TrimSpace(integrationID)
+	teamID = strings.TrimSpace(teamID)
 	projectIDs := linearProjectIDsFromResource(resourceID)
-	if integrationID == "" && len(projectIDs) == 0 {
+	hasScope := teamID != "" || len(projectIDs) > 0
+	if integrationID == "" && !hasScope {
 		return nil, nil
 	}
-	if integrationID == "" || len(projectIDs) == 0 {
-		return nil, invalidArgument("Linear integration and project are required")
+	if integrationID == "" || !hasScope {
+		return nil, invalidArgument("Linear integration and team are required")
 	}
 
 	id, err := uuid.Parse(integrationID)
@@ -250,7 +224,7 @@ func resolveLinearIntakeBinding(
 		return nil, invalidArgument("Linear integration is invalid")
 	}
 
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil {
 		return nil, invalidArgument("Linear integration was not found")
 	}
@@ -266,9 +240,20 @@ func resolveLinearIntakeBinding(
 			ID:   integration.ID.String(),
 			Name: integration.InstallationName,
 		},
-		Configuration: map[string]any{"projects": configurationAnyStrings(projectIDs)},
+		Configuration: linearBindingConfiguration(teamID, projectIDs),
 		Installation:  integration,
 	}, nil
+}
+
+// linearBindingConfiguration names the scope that the binding points at. A team
+// intake keeps its projects as an intake filter, and the trigger's own
+// projects stay empty. A project list here would turn the filter into a
+// trigger project filter that drops issues without a project.
+func linearBindingConfiguration(teamID string, projectIDs []string) map[string]any {
+	if teamID != "" {
+		return map[string]any{"team": teamID}
+	}
+	return map[string]any{"projects": configurationAnyStrings(projectIDs)}
 }
 
 func resolveSentryIntakeBinding(
@@ -291,7 +276,7 @@ func resolveSentryIntakeBinding(
 		return nil, invalidArgument("Sentry integration is invalid")
 	}
 
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil {
 		return nil, invalidArgument("Sentry integration was not found")
 	}
@@ -324,7 +309,7 @@ func findIntakeGitHubIntegration(tx *gorm.DB, factory *models.Factory, integrati
 		return nil
 	}
 
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil {
 		log.Warnf("factory %s: intake left unbound, integration %s not found: %v", factory.ID, id, err)
 		return nil

@@ -23,7 +23,7 @@ vi.mock("@/lib/toast", () => ({
 import { showErrorToast } from "@/lib/toast";
 import type { OnboardingSetupApi } from "./useOnboardingSetupState";
 import { useFinishOnboarding } from "./useFinishOnboarding";
-import { CODEX_SUBSCRIPTION_PLAN, resolveOnboardingAgent } from "./onboardingAgentReadiness";
+import { resolveOnboardingAgent } from "./onboardingAgentReadiness";
 
 const refetchBilling = vi.fn<() => Promise<{ data: OrganizationsDescribeOrganizationBillingResponse; error: null }>>(
   async () => ({ data: { billingEnabled: false }, error: null }),
@@ -31,12 +31,9 @@ const refetchBilling = vi.fn<() => Promise<{ data: OrganizationsDescribeOrganiza
 vi.mock("@/hooks/useOrganizationBilling", () => ({ useOrganizationBilling: () => ({ refetch: refetchBilling }) }));
 
 let byokAllowed = true;
-vi.mock("@/hooks/useBYOKAccess", () => ({ useBYOKAccess: () => ({ verify: async () => byokAllowed }) }));
-vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
-  useOrganizationWorkspaceUsage: () => ({
-    refetch: async () => ({ data: { defaultHostedProvider: "openrouter", defaultHostedModel: "openai/gpt-5" } }),
-  }),
-}));
+async function verifyModelSources() {
+  return { showConnectAgent: byokAllowed, ready: [{ id: "hosted" }, ...(byokAllowed ? [{ id: "anthropic" }] : [])] };
+}
 
 const readyPlan = {
   component: "runnerSuperPlane",
@@ -69,10 +66,10 @@ describe("useFinishOnboarding", () => {
     vi.mocked(showErrorToast).mockReset();
   });
 
-  it.each(["pending", "connected", "hosted", "denied", "subscription"] as const)(
+  it.each(["pending", "connected", "hosted", "denied"] as const)(
     "honors the model source when the Anthropic connection is %s",
     async (connection) => {
-      byokAllowed = connection !== "denied" && connection !== "subscription";
+      byokAllowed = connection !== "denied";
       organizationsDescribeIntegration.mockResolvedValue({
         data: { integration: { metadata: { name: "github-acme" } } },
       });
@@ -83,14 +80,14 @@ describe("useFinishOnboarding", () => {
       const providerPlan = resolveOnboardingAgent({
         connected: new Set(connection === "pending" ? [] : ["claude"]),
         hostedModels: { anthropic: ["claude-sonnet-4-6", "claude-opus-5-5"], openai: [], openrouter: [] },
-        defaultHostedProvider: "openrouter",
-        defaultHostedModel: "openai/gpt-5",
+        hostedAvailable: true,
         preferOwnKey: connection !== "hosted",
       });
-      const plan = connection === "subscription" ? CODEX_SUBSCRIPTION_PLAN : providerPlan;
+      const plan = providerPlan;
       const { result } = renderHook(
         () =>
           useFinishOnboarding({
+            verifyModelSources,
             organizationId: "org-1",
             factoryId: "factory-1",
             factoryKey: "web",
@@ -133,14 +130,9 @@ describe("useFinishOnboarding", () => {
       expect(showErrorToast).not.toHaveBeenCalled();
       expect(updateOnboarding).toHaveBeenCalledWith(
         expect.objectContaining({
-          agentHarness:
-            connection === "connected"
-              ? "AGENT_HARNESS_CLAUDE_CODE"
-              : connection === "subscription"
-                ? "AGENT_HARNESS_CODEX"
-                : "AGENT_HARNESS_SUPERPLANE",
+          agentHarness: connection === "connected" ? "AGENT_HARNESS_CLAUDE_CODE" : "AGENT_HARNESS_SUPERPLANE",
           agentIntegrationId: connection === "connected" ? "claude-1" : "",
-          codexSubscription: connection === "subscription",
+          codexSubscription: false,
         }),
       );
       expect(installFactory).toHaveBeenCalled();
@@ -157,14 +149,7 @@ describe("useFinishOnboarding", () => {
                 planningModel: "claude-opus-5-5",
                 credentials: { source: "integration", name: "my-anthropic-key" },
               }
-            : connection === "subscription"
-              ? {
-                  component: "runnerCodex",
-                  model: "",
-                  planningModel: "",
-                  credentials: { source: "subscription" },
-                }
-              : { component: "runnerSuperPlane", model: "", planningModel: "" },
+            : { component: "runnerSuperPlane", model: "", planningModel: "" },
         );
       }
     },
@@ -194,6 +179,7 @@ describe("useFinishOnboarding", () => {
       const { result } = renderHook(
         () =>
           useFinishOnboarding({
+            verifyModelSources,
             organizationId: "org-1",
             factoryId: "factory-1",
             factoryKey: "web",

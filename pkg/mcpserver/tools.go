@@ -8,11 +8,13 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -85,6 +87,15 @@ func Tools() []Tool {
 			},
 		},
 		{
+			Name:        "run_merge_confidence",
+			Description: "Assess tracked open pull requests for an existing task in Verify with its saved Merge confidence settings. Every call starts new assessments, even when the current revision already has an assessment. The tool returns immediately without waiting for completion. Call get_task_report to follow run status.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
+				"required":   []string{"task"},
+			},
+		},
+		{
 			Name:        "get_task",
 			Description: "Return one task by id, number, or key.",
 			InputSchema: map[string]any{
@@ -137,7 +148,7 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "hand_off_task",
-			Description: "Create an open task from this MCP client and move it to Implement or Verify. Store plan as the spec the implement agent reads. Implement starts the implementation stage. Verify tracks an open pull request and does not start an agent. It does not wait for an agent.",
+			Description: "Create an open task from this MCP client and move it to Implement or Verify. Store plan as the spec the implement agent reads. Implement starts the implementation stage. Verify tracks one or more open pull requests and does not start an agent. Each pull request must be in a workspace repository. It does not wait for an agent.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -145,8 +156,13 @@ func Tools() []Tool {
 					"description":      map[string]any{"type": "string", "description": "Task description in markdown."},
 					"plan":             map[string]any{"type": "string", "description": "Implementation plan stored as the task spec."},
 					"column":           map[string]any{"type": "string", "enum": []string{"implement", "verify"}, "description": "Board column to hand the task to."},
-					"pull_request_url": map[string]any{"type": "string", "description": "Open pull request URL (GitHub or Bitbucket). Required when column is verify."},
-					"line":             map[string]any{"type": "string", "description": "Line name. Required when the workspace has more than one line."},
+					"pull_request_url": map[string]any{"type": "string", "description": "Open pull request URL (GitHub or Bitbucket). Verify needs this value or pull_request_urls."},
+					"pull_request_urls": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Open pull request URLs, one for each changed workspace repository. Use this when the change has more than one pull request.",
+					},
+					"line": map[string]any{"type": "string", "description": "Line name. Required when the workspace has more than one line."},
 				},
 				"required": []string{"title", "plan", "column"},
 			},
@@ -198,17 +214,31 @@ func withWorkspaceArgument(tool Tool) Tool {
 	return tool
 }
 
-func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name string, args map[string]any) (ToolResult, error) {
+func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name string, args map[string]any) (result ToolResult, err error) {
+	defer func() {
+		outcome := "success"
+		if err != nil || result.IsError {
+			outcome = "failure"
+		}
+		logging.AddRequestLogFields(ctx, log.Fields{"outcome": outcome})
+	}()
 	if rt == nil || rt.Auth == nil || claims == nil {
 		return ToolResult{}, ToolError("Not found")
 	}
+	logging.AddRequestLogFields(ctx, log.Fields{
+		"action": name,
+		"object": "task",
+	})
 	switch name {
 	case "list_workspaces":
+		logging.AddRequestLogFields(ctx, log.Fields{"object": "workspace"})
 		return rt.listWorkspaces(ctx, claims, args)
 	case "list_tasks":
 		return rt.listTasks(ctx, claims, args)
 	case "get_task":
 		return rt.getTask(ctx, claims, args)
+	case "run_merge_confidence":
+		return rt.runMergeConfidence(ctx, claims, args)
 	case "get_task_report":
 		return rt.getTaskReport(ctx, claims, args)
 	case "list_task_artifacts":
@@ -224,14 +254,19 @@ func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name stri
 	case "assign_task":
 		return rt.assignTask(ctx, claims, args)
 	case "list_members":
+		logging.AddRequestLogFields(ctx, log.Fields{"object": "member"})
 		return rt.listMembers(ctx, claims, args)
 	default:
+		logging.AddRequestLogFields(ctx, log.Fields{
+			"action": "unknown_mcp_tool",
+			"object": "mcp",
+		})
 		return ToolResult{}, ToolError("Unknown tool: " + name)
 	}
 }
 
 func (rt *Runtime) listWorkspaces(ctx context.Context, claims *AccessClaims, _ map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:read"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
@@ -257,7 +292,7 @@ func (rt *Runtime) listWorkspaces(ctx context.Context, claims *AccessClaims, _ m
 }
 
 func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -322,7 +357,7 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 }
 
 func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -339,6 +374,10 @@ func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[s
 	}
 	links := newTaskLinks(rt.BaseURL, factory)
 	order := resp.GetOrder()
+	logging.AddRequestLogFields(ctx, log.Fields{
+		"object":    "task",
+		"object_id": order.GetId(),
+	})
 	return TextResult(mustJSON(map[string]any{
 		"id":          order.GetId(),
 		"key":         order.GetKey(),
@@ -351,7 +390,7 @@ func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[s
 }
 
 func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -362,10 +401,14 @@ func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, 
 	resp, err := factories.ListWorkOrderArtifacts(toolContext(ctx, claims), claims.OrgID.String(), &pb.ListWorkOrderArtifactsRequest{
 		FactoryId: factory.ID.String(),
 		OrderId:   task,
-	})
+	}, false)
 	if err != nil {
 		return ToolResult{}, actionError(err)
 	}
+	logging.AddRequestLogFields(ctx, log.Fields{
+		"object":    "task",
+		"object_id": task,
+	})
 	artifacts := make([]map[string]any, 0, len(resp.GetArtifacts()))
 	for _, artifact := range resp.GetArtifacts() {
 		row := map[string]any{
@@ -390,7 +433,7 @@ func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, 
 }
 
 func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -416,7 +459,7 @@ func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args 
 }
 
 func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:update")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -459,7 +502,7 @@ func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, ar
 }
 
 func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:create")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeCreate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -478,6 +521,10 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 	}
 	links := newTaskLinks(rt.BaseURL, factory)
 	order := resp.GetOrder()
+	logging.AddRequestLogFields(ctx, log.Fields{
+		"object":    "task",
+		"object_id": order.GetId(),
+	})
 	return TextResult(mustJSON(map[string]any{
 		"id":    order.GetId(),
 		"key":   order.GetKey(),
@@ -488,10 +535,10 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:create"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeCreate); err != nil {
 		return ToolResult{}, err
 	}
-	if err := rt.authorize(ctx, claims, "work_orders:update"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeUpdate); err != nil {
 		return ToolResult{}, err
 	}
 	factory, err := rt.resolveGrantedWorkspace(ctx, claims, args)
@@ -512,25 +559,34 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 	}
 	description, _ := args["description"].(string)
 	pullRequestURL, _ := args["pull_request_url"].(string)
+	pullRequestURLs, err := optionalStringListArg(args, "pull_request_urls")
+	if err != nil {
+		return ToolResult{}, err
+	}
 	line, _ := args["line"].(string)
 
 	clientName := ClientDisplayName(database.DB(ctx), claims.ClientID)
 	result, err := factories.HandOffWorkOrder(toolContext(ctx, claims), rt.Intake, claims.OrgID.String(), factories.HandOffWorkOrderRequest{
-		FactoryID:      factory.ID.String(),
-		Title:          title,
-		Description:    strings.TrimSpace(description),
-		Plan:           plan,
-		Column:         column,
-		PullRequestURL: strings.TrimSpace(pullRequestURL),
-		LineName:       strings.TrimSpace(line),
-		MCPClientID:    claims.ClientID,
-		MCPClientName:  clientName,
+		FactoryID:       factory.ID.String(),
+		Title:           title,
+		Description:     strings.TrimSpace(description),
+		Plan:            plan,
+		Column:          column,
+		PullRequestURL:  strings.TrimSpace(pullRequestURL),
+		PullRequestURLs: pullRequestURLs,
+		LineName:        strings.TrimSpace(line),
+		MCPClientID:     claims.ClientID,
+		MCPClientName:   clientName,
 	})
 	if err != nil {
 		return ToolResult{}, actionError(err)
 	}
 	links := newTaskLinks(rt.BaseURL, factory)
 	order := result.Order
+	logging.AddRequestLogFields(ctx, log.Fields{
+		"object":    "task",
+		"object_id": order.GetId(),
+	})
 	payload := map[string]any{
 		"id":     order.GetId(),
 		"key":    order.GetKey(),
@@ -539,16 +595,24 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 		"url":    links.url(order.GetNumber()),
 	}
 	if pending := order.GetPendingHandoff(); pending != nil {
-		payload["pending_handoff"] = map[string]any{"line_id": pending.GetLineId(), "column": pending.GetColumn(), "pull_request_url": pending.GetPullRequestUrl()}
+		payload["pending_handoff"] = map[string]any{
+			"line_id":           pending.GetLineId(),
+			"column":            pending.GetColumn(),
+			"pull_request_url":  pending.GetPullRequestUrl(),
+			"pull_request_urls": pending.GetPullRequestUrls(),
+		}
 	}
 	if result.PullRequestURL != "" {
 		payload["pull_request_url"] = result.PullRequestURL
+	}
+	if len(result.PullRequestURLs) > 0 {
+		payload["pull_request_urls"] = result.PullRequestURLs
 	}
 	return TextResult(mustJSON(payload)), nil
 }
 
 func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:update")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -587,6 +651,10 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 	}
 	links := newTaskLinks(rt.BaseURL, factory)
 	order := resp.GetOrder()
+	logging.AddRequestLogFields(ctx, log.Fields{
+		"object":    "task",
+		"object_id": order.GetId(),
+	})
 	return TextResult(mustJSON(map[string]any{
 		"id":        order.GetId(),
 		"key":       order.GetKey(),
@@ -596,7 +664,7 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) listMembers(ctx context.Context, claims *AccessClaims, _ map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:read"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
 	if err := rt.authorizeMembersRead(ctx, claims); err != nil {
@@ -687,6 +755,26 @@ func optionalStringArg(args map[string]any, name string) (string, error) {
 	return strings.TrimSpace(value), nil
 }
 
+func optionalStringListArg(args map[string]any, name string) ([]string, error) {
+	raw, ok := args[name]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, ToolError(name + " must be a list of text values.")
+	}
+	values := make([]string, 0, len(items))
+	for _, item := range items {
+		value, ok := item.(string)
+		if !ok {
+			return nil, ToolError(name + " must be a list of text values.")
+		}
+		values = append(values, strings.TrimSpace(value))
+	}
+	return values, nil
+}
+
 func optionalBoolArg(args map[string]any, name string) (bool, error) {
 	raw, ok := args[name]
 	if !ok || raw == nil {
@@ -763,15 +851,19 @@ func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scope st
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
 		return ToolError("Not found")
 	}
-	resource, action, ok := strings.Cut(scope, ":")
-	if !ok {
-		return ToolError("Not found")
-	}
-	allowed, err := rt.Auth.CheckOrganizationPermission(ctx, claims.UserID.String(), claims.OrgID.String(), resource, action)
+	allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
 	if err != nil || !allowed {
 		return ToolError("Not found")
 	}
 	return nil
+}
+
+func checkScopePermission(ctx context.Context, auth authorization.PermissionChecker, userID, orgID uuid.UUID, scope string) (bool, error) {
+	resource, action, ok := strings.Cut(scope, ":")
+	if !ok {
+		return false, nil
+	}
+	return auth.CheckOrganizationPermission(ctx, userID.String(), orgID.String(), resource, action)
 }
 
 func toolContext(ctx context.Context, claims *AccessClaims) context.Context {
@@ -788,6 +880,10 @@ func resolveTaskID(ctx context.Context, claims *AccessClaims, factoryID uuid.UUI
 	if err != nil {
 		return "", actionError(err)
 	}
+	logging.AddRequestLogFields(ctx, log.Fields{
+		"object":    "task",
+		"object_id": resp.GetOrder().GetId(),
+	})
 	return resp.GetOrder().GetId(), nil
 }
 
@@ -891,6 +987,7 @@ func (rt *Runtime) resolveGrantedWorkspace(ctx context.Context, claims *AccessCl
 	if !OrganizationAllowsPublicMCP(factory.OrganizationID) || !organizationAllowsFactories(factory.OrganizationID) {
 		return nil, ToolError("Not found")
 	}
+	logging.AddRequestLogFields(ctx, log.Fields{"workspace_id": factory.ID.String()})
 	return factory, nil
 }
 

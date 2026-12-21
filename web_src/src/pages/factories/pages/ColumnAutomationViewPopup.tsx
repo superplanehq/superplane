@@ -1,3 +1,8 @@
+import { ReviewRequestSettingsHost } from "./ReviewRequestSettingsPopup";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { REVIEW_REQUEST_TRIGGER_NODE_ID } from "./useReviewRequestSettingsDraft";
+import { ScheduledIntakeOwnerSettings } from "./ScheduledIntakeOwnerSettings";
+import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { useFactoryAutomationNavigation } from "@/hooks/useFactoryAutomationNavigation";
 import { FactoryAutomationSettingsTabs } from "./FactoryAutomationSettingsTabs";
 import type { RunHistoryIntakeSource } from "./automationRunHistory/intakeRunData";
@@ -53,16 +58,19 @@ export function ColumnAutomationViewPopup({
   loading = false,
   error = false,
   onRetry,
-  editHref,
+  editHref: editableHref,
   canvasId,
   runHrefFor,
   onClose,
   general,
   agent,
   initialTab,
-  onDelete,
+  onDelete: deleteAutomation,
   deletePending = false,
 }: ColumnAutomationViewPopupProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const editHref = configurationReadOnly ? undefined : editableHref;
+  const onDelete = configurationReadOnly ? undefined : deleteAutomation;
   const hasGeneral = Boolean(general);
   const hasAgent = Boolean(agent);
   const history = useFactoryAutomationNavigation({
@@ -146,7 +154,7 @@ export function ColumnAutomationViewPopup({
   );
 }
 
-function ColumnAutomationViewFooter({
+export function ColumnAutomationViewFooter({
   confirmDelete,
   deletePending,
   onDelete,
@@ -157,8 +165,9 @@ function ColumnAutomationViewFooter({
   deletePending: boolean;
   onDelete: () => Promise<void> | void;
   onConfirmDelete: (next: boolean) => void;
-  onActionsSlot: (slot: HTMLDivElement | null) => void;
+  onActionsSlot?: (slot: HTMLDivElement | null) => void;
 }) {
+  const [deleteError, setDeleteError] = useState<string>();
   return (
     <footer
       className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-5 py-3"
@@ -167,7 +176,7 @@ function ColumnAutomationViewFooter({
       {confirmDelete ? (
         <>
           <p className="workspace-body-text text-destructive" role="alert">
-            {COLUMN_AUTOMATIONS_COPY.confirmDelete}
+            {deleteError || COLUMN_AUTOMATIONS_COPY.confirmDelete}
           </p>
           <div className="flex items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => onConfirmDelete(false)}>
@@ -178,7 +187,14 @@ function ColumnAutomationViewFooter({
               variant="destructive"
               size="sm"
               disabled={deletePending}
-              onClick={() => void onDelete()}
+              onClick={async () => {
+                setDeleteError(undefined);
+                try {
+                  await onDelete();
+                } catch {
+                  setDeleteError("Could not delete automation. Try again.");
+                }
+              }}
               data-testid="column-automation-view-delete-confirm"
             >
               {deletePending ? COLUMN_AUTOMATIONS_COPY.deletingLabel : COLUMN_AUTOMATIONS_COPY.deleteLabel}
@@ -308,6 +324,33 @@ export function ColumnAutomationViewHost({
   const agent = useColumnCanvasAgentEditor(organizationId, canvasId);
   const nodeIds = automation.graph?.specNodes?.map((node) => node.id) ?? [];
   const intakeSource = scheduledIntakeHistorySource(automation.graph);
+  const generalSettings = useScheduledOwnerSettings({
+    organizationId,
+    factoryId,
+    intakeSource,
+    graph: automation.graph,
+    saveNode: agent.saveNode,
+    general,
+  });
+
+  if (nodeIds.includes(REVIEW_REQUEST_TRIGGER_NODE_ID)) {
+    return (
+      <ReviewRequestSettingsHost
+        organizationId={organizationId}
+        factoryId={factoryId}
+        canvasId={canvasId}
+        graph={automation.graph}
+        loading={automation.isLoading}
+        error={automation.isError}
+        onRetry={() => void automation.refetch()}
+        onSaveNode={(update) => agent.saveNode(update, { notify: false })}
+        onDelete={onDelete}
+        deletePending={deletePending}
+        initialTab={initialTab}
+        onClose={onClose}
+      />
+    );
+  }
   if (columnAutomationUsesSplitConfig(nodeIds)) {
     return (
       <MergeConfidenceConfigModal
@@ -345,25 +388,26 @@ export function ColumnAutomationViewHost({
       canvasId={canvasId}
       runHrefFor={(runId) => factoryAppRunPath(organizationId, factoryKey, canvasId, runId, { from: "lines", lineId })}
       onClose={onClose}
-      general={general}
-      agent={
-        agent.agentNode
-          ? {
-              draft: agent.draft ?? undefined,
-              isLoading: agent.isLoading || !agent.draft,
-              organizationId,
-              factoryId,
-              factoryKey,
-              automationId: canvasId,
-              onSave: agent.save,
-            }
-          : undefined
-      }
+      general={generalSettings}
+      agent={columnAutomationAgentSlot(agent, { organizationId, factoryId, factoryKey, automationId: canvasId })}
       initialTab={initialTab}
       onDelete={onDelete}
       deletePending={deletePending}
     />
   );
+}
+
+function columnAutomationAgentSlot(
+  agent: ReturnType<typeof useColumnCanvasAgentEditor>,
+  scope: Pick<PlanningReviewAgentSlot, "organizationId" | "factoryId" | "factoryKey" | "automationId">,
+): PlanningReviewAgentSlot | undefined {
+  if (!agent.agentNode) return undefined;
+  return {
+    ...scope,
+    draft: agent.draft ?? undefined,
+    isLoading: agent.isLoading || !agent.draft,
+    onSave: agent.save,
+  };
 }
 
 function scheduledIntakeHistorySource(graph: IntakeAutomationGraph): RunHistoryIntakeSource | undefined {
@@ -433,4 +477,34 @@ function viewEmptyMessage(loading: boolean, error: boolean): string {
     return COLUMN_AUTOMATIONS_COPY.viewLoading;
   }
   return error ? COLUMN_AUTOMATIONS_COPY.viewError : COLUMN_AUTOMATIONS_COPY.viewEmpty;
+}
+
+function useScheduledOwnerSettings({
+  organizationId,
+  factoryId,
+  intakeSource,
+  graph,
+  saveNode,
+  general,
+}: {
+  organizationId: string;
+  factoryId: string;
+  intakeSource: RunHistoryIntakeSource | undefined;
+  graph: IntakeAutomationGraph;
+  saveNode: ReturnType<typeof useColumnCanvasAgentEditor>["saveNode"];
+  general?: ReactNode;
+}) {
+  const layout = useOptionalFactoriesLayout();
+  if (general) return general;
+  const node = graph.specNodes?.find((node) => node.component === "createWorkOrder");
+  if (!layout?.factory?.onboarding?.codexSubscription) return undefined;
+  if (intakeSource !== "scheduled-intake" || !node) return undefined;
+  return (
+    <ScheduledIntakeOwnerSettings
+      organizationId={organizationId}
+      factoryId={factoryId}
+      node={node}
+      onSave={(update) => saveNode(update, { notify: false })}
+    />
+  );
 }

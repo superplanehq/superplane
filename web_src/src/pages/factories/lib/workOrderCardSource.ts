@@ -1,6 +1,5 @@
 import type { FactoriesWorkOrder } from "@/api-client";
 import superplaneMark from "@/assets/superplane-mark.svg";
-import superplaneIcon from "@/assets/superplane.svg";
 
 import {
   CREATED_MANUALLY,
@@ -28,11 +27,12 @@ export function workOrderCardSource(order: FactoriesWorkOrder): WorkOrderCardSou
       ...(creatorName ? { creatorName } : {}),
     };
   }
-  if (source.kind === "mcp") {
+  if (source.kind === "mcp" || source.kind === "automation") {
     return {
       name: source.name,
-      iconSrc: source.iconSrc === superplaneIcon ? superplaneMark : source.iconSrc,
+      iconSrc: source.iconSrc,
       iconAlt: source.iconAlt,
+      ...(source.kind === "automation" && source.ticket ? { ticket: source.ticket } : {}),
     };
   }
   if (source.kind !== "intake") {
@@ -50,13 +50,18 @@ export function workOrderCardSource(order: FactoriesWorkOrder): WorkOrderCardSou
 export const MANUAL_FILTER_VALUE = "manual";
 export const MCP_SOURCE_FILTER_PREFIX = "mcp:";
 
+/** Group old and new MCP tasks under the original saved filter. */
+export function canonicalSourceFilterId(id: string): string {
+  return /^mcp:(cursor|grok build)$/i.test(id) ? "mcp:Cursor" : id;
+}
+
 export function workOrderListSource(order: FactoriesWorkOrder): { id: string; label: string } {
   const source = splitRunSourceForOrder(order);
   if (source.kind === "manual") {
     return { id: MANUAL_FILTER_VALUE, label: CREATED_MANUALLY };
   }
   if (source.kind === "mcp") {
-    return { id: `${MCP_SOURCE_FILTER_PREFIX}${source.name}`, label: source.name };
+    return { id: canonicalSourceFilterId(`${MCP_SOURCE_FILTER_PREFIX}${source.name}`), label: source.name };
   }
   const intakeKind = intakeKindForPresentationName(source.name);
   return {

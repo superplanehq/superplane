@@ -7,7 +7,28 @@ spec:
   edges:
     - channel: default
       sourceId: on-pr-risk
+      targetId: start-assessment-check
+    - channel: default
+      sourceId: start-assessment-check
       targetId: assess-risk
+    - channel: passed
+      sourceId: assess-risk
+      targetId: publish-merge-confidence
+    - channel: failed
+      sourceId: assess-risk
+      targetId: publish-merge-confidence
+    - channel: default
+      sourceId: publish-merge-confidence
+      targetId: comment-merge-confidence
+    - channel: default
+      sourceId: comment-merge-confidence
+      targetId: complete-merge-confidence
+    - channel: default
+      sourceId: comment-merge-confidence
+      targetId: finish-assessment-check
+    - channel: default
+      sourceId: complete-merge-confidence
+      targetId: broadcast-merge-confidence
   nodes:
     - id: on-pr-risk
       name: On Pull Request
@@ -21,9 +42,28 @@ spec:
           - ready_for_review
         ignoreDrafts: true
         onlyFactoryPullRequests: true
-        repository: '{{ install_params.appRepository }}'
+        repository: '{{ workspace().repositories }}'
       position:
         x: 80
+        "y": 80
+      isCollapsed: true
+    - id: start-assessment-check
+      name: Start Assessment Check
+      type: TYPE_ACTION
+      component: github.setPullRequestCheckRun
+      configuration:
+        repository: '{{ root().data.repository.full_name }}'
+        pullNumber: '{{ root().data.pull_request.number }}'
+        assessedSha: '{{ root().data.pull_request.head.sha }}'
+        activationNodeId: start-assessment-check
+        context: superplane/merge-confidence
+        enabled: false
+        activationGeneration: 1
+        state: pending
+        reason: Merge confidence assessment is running.
+        resultUrl: '{{ run().url }}'
+      position:
+        x: 360
         "y": 80
       isCollapsed: true
     - id: assess-risk
@@ -33,8 +73,10 @@ spec:
       concurrency:
         max: 5
       configuration:
+        publishPRCheck: false
         executionTimeoutSeconds: 1800
         includeVisualEvidence: false
+        skipSetupCommands: true
         machineType: e1-large-amd64
         model: sonnet
         credentials:
@@ -190,11 +232,11 @@ spec:
               If no security practice applies, report the check with 5.
               Say that no security practice in this repository applies.
               Do not skip the check.
-          - name: Drift from Specification
+          - name: Correctness
             type: prompt
             workingDirectory: repo
             prompt: |-
-              Merge check: drift.
+              Merge check: correctness.
               The repository is checked out at the pull request head.
               The pull request diff is in /tmp/pr.diff. Review that file.
               It is the difference between the base branch and the head.
@@ -213,21 +255,24 @@ spec:
 
               Report this check with the report_merge_check tool.
               Call the tool once.
-              check is drift.
+              check is correctness.
               score is an integer from 1 to 5.
               summary is one sentence.
               Do not write a file.
 
-              score is an integer from 1 to 5. A higher score means the change moved farther from the original task.
+              score is an integer from 1 to 5. A lower score means a more serious problem with correctness or task fit.
               Compare the diff with the task title and the task description.
-              1 means the change does what the task asks.
-              2 means the change does the task and also makes a small extra change.
-              3 means the change does the task and also adds work that raises risk past the task.
-              4 means the change does most of the task and also does something the task did not ask for.
-              5 means the change does something different from the task, or raises risk far past the task.
-              If the task title and the task description are empty, use 1.
+              Review the changed code, callers, and relevant tests for plausible failures. Check whether the code or tests address each plausible failure.
+              The pull request description and passing checks alone do not establish correctness.
+              Match the review to the risk. Style preferences and unsupported speculation do not affect the score.
+              Use 4 or 5 only when the implementation appears correct and no material concern remains.
+              5 means the change does what the task asks.
+              4 means the change does the task and also makes a small extra change in behavior. Use 4 only if the diff shows that behavior and it does not conflict with the task.
+              3 means a specific, plausible failure remains unresolved.
+              1 or 2 means the evidence shows a defect or a material conflict with the task. Use 1 if it prevents the main outcome.
+              If the task title and the task description are empty, assess correctness with the available evidence.
               summary is one sentence.
-              Say what the task asked for and what the change did.
+              Name the specific behavior that works, could fail, or fails.
               Do not repeat the score. Do not write a second sentence.
           - name: Reversibility
             type: prompt
@@ -268,5 +313,108 @@ spec:
               Do not repeat the score. Do not write a second sentence.
       position:
         x: 640
+        "y": 80
+      isCollapsed: true
+    - id: publish-merge-confidence
+      name: Publish Merge Confidence
+      type: TYPE_ACTION
+      component: github.updatePullRequestBodySection
+      configuration:
+        repository: '{{ root().data.repository.full_name }}'
+        pullNumber: '{{ root().data.pull_request.number }}'
+        sectionKey: merge-confidence
+        body: |-
+          ## SuperPlane merge confidence
+
+          {{ let report = $["Assess Merge Confidence"].data.mergeConfidence;
+             let indicators = {positive: "✅", neutral: "➖", caution: "⚠️", critical: "❌"};
+             (!report.complete ? "➖ **Incomplete**\n\n" : "")
+             + (len(report.checks) == 0
+               ? "No checks are enabled.\n\n"
+               : "| Check | Status | Summary |\n| --- | :---: | --- |\n"
+                 + join(map(report.checks, { "| " + markdownText(#.label) + " | " +
+                     (#.missing ? "➖ | No result was reported." : (indicators[#.level] ?? "➖") + " | " + markdownText(#.summary))
+                     + " |\n" }), "")
+                 + "\n")
+             + "Reviewed commit: " + markdownText(report.reviewedCommit) + "\n\n[View task](<" + markdownLink(report.taskUrl) + ">)" }}
+        expectedHeadSha: '{{ $["Assess Merge Confidence"].data.mergeConfidence.reviewedCommit }}'
+        enabled: true
+        ordered: true
+        activationGeneration: 1
+      position:
+        x: 1200
+        "y": 80
+      isCollapsed: true
+    - id: comment-merge-confidence
+      name: Comment Merge Confidence
+      type: TYPE_ACTION
+      component: github.publishPullRequestComment
+      configuration:
+        repository: '{{ root().data.repository.full_name }}'
+        pullNumber: '{{ root().data.pull_request.number }}'
+        commentKey: merge-confidence
+        body: |-
+          ## SuperPlane merge confidence
+
+          {{ let report = $["Assess Merge Confidence"].data.mergeConfidence;
+             let indicators = {positive: "✅", neutral: "➖", caution: "⚠️", critical: "❌"};
+             (!report.complete ? "➖ **Incomplete**\n\n" : "")
+             + (len(report.checks) == 0
+               ? "No checks are enabled.\n\n"
+               : "| Check | Status | Summary |\n| --- | :---: | --- |\n"
+                 + join(map(report.checks, { "| " + markdownText(#.label) + " | " +
+                     (#.missing ? "➖ | No result was reported." : (indicators[#.level] ?? "➖") + " | " + markdownText(#.summary))
+                     + " |\n" }), "")
+                 + "\n")
+             + "Reviewed commit: " + markdownText(report.reviewedCommit) + "\n\n[View task](<" + markdownLink(report.taskUrl) + ">)" }}
+        expectedHeadSha: '{{ $["Assess Merge Confidence"].data.mergeConfidence.reviewedCommit }}'
+        enabled: false
+        activationGeneration: 1
+      position:
+        x: 1520
+        "y": 80
+      isCollapsed: true
+    - id: finish-assessment-check
+      name: Finish Assessment Check
+      type: TYPE_ACTION
+      component: github.setPullRequestCheckRun
+      configuration:
+        repository: '{{ root().data.repository.full_name }}'
+        pullNumber: '{{ root().data.pull_request.number }}'
+        assessedSha: '{{ root().data.pull_request.head.sha }}'
+        activationNodeId: start-assessment-check
+        context: superplane/merge-confidence
+        state: '{{ $["Assess Merge Confidence"].data.mergeConfidence.complete == true && $["Publish Merge Confidence"].data.status in ["published", "unchanged", "disabled"] && ($["Comment Merge Confidence"].data.status in ["published", "unchanged", "disabled"] || ($["Comment Merge Confidence"].data.status == "skipped" && $["Comment Merge Confidence"].config.enabled == false)) ? "success" : "failure" }}'
+        reason: '{{ $["Assess Merge Confidence"].data.mergeConfidence.complete == true && $["Publish Merge Confidence"].data.status in ["published", "unchanged", "disabled"] && ($["Comment Merge Confidence"].data.status in ["published", "unchanged", "disabled"] || ($["Comment Merge Confidence"].data.status == "skipped" && $["Comment Merge Confidence"].config.enabled == false)) ? "Merge confidence assessment completed. Scores are advisory." : "Merge confidence assessment or report publication did not complete." }}'
+        resultUrl: '{{ run().url }}'
+      position:
+        x: 1840
+        "y": 400
+      isCollapsed: true
+    - id: complete-merge-confidence
+      name: Complete Merge Confidence
+      type: TYPE_ACTION
+      component: filter
+      configuration:
+        expression: '$["Assess Merge Confidence"].data.mergeConfidence.complete == true && $["Publish Merge Confidence"].data.status in ["published", "unchanged", "disabled"] && ($["Comment Merge Confidence"].data.status in ["published", "unchanged", "disabled"] || ($["Comment Merge Confidence"].data.status == "skipped" && $["Comment Merge Confidence"].config.enabled == false))'
+      position:
+        x: 1840
+        "y": 80
+      isCollapsed: true
+    - id: broadcast-merge-confidence
+      name: Broadcast Merge Confidence
+      type: TYPE_ACTION
+      component: broadcastMessage
+      configuration:
+        payload:
+          type: merge-confidence.completed
+          reportId: '{{ run().id }}'
+          pullRequestId: '{{ $["Assess Merge Confidence"].data.mergeConfidence.pullRequestId }}'
+          repository: '{{ $["Assess Merge Confidence"].data.mergeConfidence.repository }}'
+          pullNumber: '{{ $["Assess Merge Confidence"].data.mergeConfidence.pullNumber }}'
+          reviewedCommit: '{{ $["Assess Merge Confidence"].data.mergeConfidence.reviewedCommit }}'
+          mergeConfidence: '{{ $["Assess Merge Confidence"].data.mergeConfidence }}'
+      position:
+        x: 2160
         "y": 80
       isCollapsed: true

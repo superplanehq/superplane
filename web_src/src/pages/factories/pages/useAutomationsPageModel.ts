@@ -1,4 +1,5 @@
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useFactoryAutomations, useFactoryWorkOrders } from "@/hooks/useFactoryData";
 import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
@@ -9,14 +10,15 @@ import { factoryAppConfigurePath } from "../lib/factoryPagePaths";
 import { useAutomationCardMutations } from "./useAutomationCardMutations";
 
 export function useAutomationsPageModel() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const { appId: routeAppId } = useParams<{ appId: string }>();
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const { data: apps = [], isLoading: appsLoading } = useFactoryAutomations(organizationId, factoryId);
   const { data: workOrders = [] } = useFactoryWorkOrders(organizationId, factoryId);
-  const canCreateApp = canAct("canvases", "create");
-  const canUpdateApp = canAct("canvases", "update");
-  const canDeleteApp = canAct("canvases", "delete");
+  const canCreateApp = canAct("canvases", "create") && !configurationReadOnly;
+  const canUpdateApp = canAct("canvases", "update") && !configurationReadOnly;
+  const canDeleteApp = canAct("canvases", "delete") && !configurationReadOnly;
   const canUpdateWorkOrders = canAct("work_orders", "update");
 
   const [createOpen, setCreateOpen] = useState(false);

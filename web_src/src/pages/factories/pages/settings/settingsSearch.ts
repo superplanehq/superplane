@@ -68,6 +68,20 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "comments",
   ]),
 
+  // Subscriptions · Codex
+  entry("account", "codex-usage", "Codex", undefined, ["chatgpt", "subscription", "quota", "remaining", "limits"]),
+
+  // Subscriptions · Claude Code
+  entry("account", "claude-code", "Claude Code", undefined, [
+    "personal connection",
+    "subscription",
+    "sign-in",
+    "usage",
+  ]),
+
+  // Subscriptions · Grok Build
+  entry("account", "cursor", "Grok Build", undefined, ["personal connection", "subscription", "sign-in"]),
+
   // Workspace · General
   entry("workspace", "general", "General", "factory-settings-general-form", ["name", "workspace key", "description"]),
   entry("workspace", "general", "Workspace key", "factory-settings-key", [
@@ -100,12 +114,21 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
   entry("workspace", "superplane-mcp-server", "MCP Server", undefined, [
     "superplane mcp",
     "mcp client",
+    "grok build",
     "cursor",
     "claude code",
     "vscode",
     "editor",
     "ide",
     "connect client",
+  ]),
+  entry("workspace", "webhooks", "Webhooks", undefined, [
+    "webhook url",
+    "secret",
+    "signature",
+    "bearer token",
+    "jira",
+    "intake",
   ]),
 
   // Workspace · Models
@@ -118,6 +141,13 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "openrouter",
     "byok",
     "use your keys",
+    "your keys",
+    "your api key",
+    "chatgpt",
+    "subscription",
+    "superplane",
+    "select models",
+    "use all available models",
   ]),
 
   // Workspace · Usage
@@ -140,16 +170,14 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
   // Organization · Integrations (page-level; providers are added dynamically)
   entry("organization", "integrations", "Integrations", undefined, ["connect", "filter integrations", "integration"]),
 
-  // Organization · LLM Models
-  entry("organization", "models", "LLM Models", undefined, [
-    "llm",
-    "byok",
-    "openrouter",
-    "claude",
+  // Organization · Model status
+  entry("organization", "model-status", "Model status", undefined, [
+    "availability",
+    "hosted models",
+    "score",
+    "anthropic",
     "openai",
-    "your keys",
-    "custom provider",
-    "select models",
+    "openrouter",
   ]),
 
   // Organization · API keys / Secrets / Billing / Spending
@@ -188,11 +216,12 @@ function entry(
   anchor: string | undefined,
   keywords: string[],
 ): FactorySettingsSearchResult {
-  const pageLabel =
-    FACTORY_SETTINGS_NAV_GROUPS.find((group) => group.id === scope)?.items.find((item) => item.section === section)
-      ?.label ?? title;
+  const navGroup = FACTORY_SETTINGS_NAV_GROUPS.find((group) =>
+    group.items.some((item) => item.scope === scope && item.section === section),
+  );
+  const pageLabel = navGroup?.items.find((item) => item.scope === scope && item.section === section)?.label ?? title;
 
-  const groupLabel = GROUP_LABEL[scope];
+  const groupLabel = navGroup?.id === "subscriptions" ? "Subscriptions" : GROUP_LABEL[scope];
   const showPageLabel = pageLabel !== title && pageLabel !== groupLabel;
 
   return {

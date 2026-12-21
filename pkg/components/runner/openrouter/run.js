@@ -17,6 +17,9 @@ const TOOL_RESULT_MAX_LINES = 24;
 const DEFAULT_WAIT_CAP_MS = 3_600_000;
 const MODEL_CATALOG_REFRESH_TIMEOUT_MS = 30_000;
 const MODEL_CATALOG_REFRESH_MAX_BUFFER = 32 * 1024 * 1024;
+const MODEL_ENDPOINT_LOOKUP_TIMEOUT_MS = 5_000;
+const DEFAULT_OPENROUTER_API_BASE = "https://openrouter.ai/api/v1";
+const AVAILABLE_ENDPOINT_STATUS = 0;
 const SESSION_FILE = "opencode_session";
 
 function loadActivityStreamModule() {
@@ -198,26 +201,12 @@ function planningAnalysisEnabled(env = process.env) {
 }
 
 function artifactEnabled(env = process.env) {
-  return envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN");
+  return (envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN") || envFlag(env, "SUPERPLANE_VISUAL_EVIDENCE"));
 }
 
 function visualEvidenceEnabled(env = process.env) {
   if (envFlag(env, "SUPERPLANE_VISUAL_EVIDENCE")) return true;
   return artifactEnabled(env) && !envFlag(env, "SUPERPLANE_PUBLISH_LINKS");
-}
-
-function mergeConfidenceEnabled(env = process.env) {
-  return envFlag(env, "SUPERPLANE_MERGE_CONFIDENCE_TOKEN");
-}
-
-function superplaneMCPScript(taskDir, env = process.env, planning = planningEnabled(env)) {
-  if (planning) {
-    return path.join(taskDir, "planning_session_mcp.js");
-  }
-  if (mergeConfidenceEnabled(env)) {
-    return path.join(taskDir, "merge_confidence_mcp.js");
-  }
-  return path.join(taskDir, "task_artifact_mcp.js");
 }
 
 function planningSystemPrompt(env = process.env) {
@@ -274,6 +263,13 @@ function classifyOpenRouterError(text) {
   const raw = String(text || "");
   const lower = raw.toLowerCase();
   if (
+    /configinvaliderror|configjsonerror|configuration is invalid|config file at .* is not valid json|v2 permissions are not supported/.test(
+      lower,
+    )
+  ) {
+    return "configuration";
+  }
+  if (
     /invalid api key|incorrect api key|unauthorized|authentication|insufficient credit|insufficient credits|unknown model|model not found|context (length|window|overflow)|maximum context|prompt is too long/.test(
       lower,
     )
@@ -327,6 +323,54 @@ function isRetryableKind(kind) {
   return kind === "rate_limit" || kind === "retryable";
 }
 
+function attemptOutcome(attempt) {
+  const n = Math.min(MAX_ATTEMPTS, Math.max(1, Math.floor(Number(attempt) || 1)));
+  return `attempt_${n}`;
+}
+
+function occurredAtStamp(value) {
+  if (typeof value === "string" && value.trim()) {
+    return value.trim();
+  }
+  const n = Number(value);
+  if (Number.isFinite(n) && n > 0) {
+    const date = n < 1e12 ? new Date(n * 1000) : new Date(n);
+    if (!Number.isNaN(date.getTime())) {
+      return date.toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+function appendModelCallOutcomes(outcomes, model, outcome, count, occurredAt) {
+  const id = catalogModelId(model);
+  const n = Math.max(0, Number(count) || 0);
+  if (!id || !outcome || n < 1) {
+    return;
+  }
+  const stamp = occurredAtStamp(occurredAt);
+  for (let i = 0; i < n; i += 1) {
+    outcomes.push({ model: id, outcome, occurredAt: stamp });
+  }
+}
+
+function appendSpawnRoundtripOutcomes(outcomes, model, attempt, count, times) {
+  const id = catalogModelId(model);
+  const n = Math.max(0, Number(count) || 0);
+  if (!id || n < 1) {
+    return;
+  }
+  const stamps = Array.isArray(times) ? times : [];
+  for (let i = 0; i < n; i += 1) {
+    const callAttempt = Number(attempt) > 1 && i === 0 ? attempt : 1;
+    outcomes.push({
+      model: id,
+      outcome: attemptOutcome(callAttempt),
+      occurredAt: occurredAtStamp(stamps[i]),
+    });
+  }
+}
+
 function uniqueCatalogModels(ids) {
   const seen = new Set();
   const out = [];
@@ -340,6 +384,229 @@ function uniqueCatalogModels(ids) {
     out.push(id);
   }
   return out;
+}
+
+function uniqueNonEmptyStrings(values) {
+  const seen = new Set();
+  const out = [];
+  const list = Array.isArray(values) ? values : [];
+  for (const raw of list) {
+    const value = String(raw || "").trim();
+    if (!value || seen.has(value)) {
+      continue;
+    }
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
+function openRouterAPIBaseURL(env) {
+  const configured = String((env && env.OPENROUTER_BASE_URL) || "").trim();
+  if (configured) {
+    return configured.replace(/\/+$/, "");
+  }
+  return DEFAULT_OPENROUTER_API_BASE;
+}
+
+function modelEndpointsPath(model) {
+  const id = catalogModelId(model);
+  if (!id) {
+    return "";
+  }
+  return id
+    .split("/")
+    .map((part) => encodeURIComponent(part))
+    .join("/");
+}
+
+function numericPrice(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function recentUptime(endpoint) {
+  for (const key of ["uptime_last_5m", "uptime_last_30m", "uptime_last_1d"]) {
+    const value = Number(endpoint && endpoint[key]);
+    if (Number.isFinite(value)) {
+      return value;
+    }
+  }
+  return 0;
+}
+
+function recentThroughput(endpoint) {
+  const stats = endpoint && endpoint.throughput_last_30m;
+  const value = Number(stats && stats.p50);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function isAvailableEndpoint(endpoint) {
+  if (!endpoint || endpoint.status == null || endpoint.status === "") {
+    return true;
+  }
+  return Number(endpoint.status) === AVAILABLE_ENDPOINT_STATUS;
+}
+
+function hasServiceTier(endpoint) {
+  const tier = endpoint && endpoint.service_tier;
+  if (tier == null) {
+    return false;
+  }
+  return String(tier).trim() !== "";
+}
+
+function shuffleTagList(tags) {
+  const out = [...tags];
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+function isSurchargeEndpoint(item, minPrompt, minCompletion) {
+  if (item.promptPrice == null) {
+    return false;
+  }
+  if (item.promptPrice > minPrompt) {
+    return true;
+  }
+  if (item.promptPrice < minPrompt) {
+    return false;
+  }
+  if (item.completionPrice == null || minCompletion == null) {
+    return false;
+  }
+  return item.completionPrice > minCompletion;
+}
+
+function splitSurchargeEndpoints(members) {
+  const priced = members.filter((item) => item.promptPrice != null);
+  if (!priced.length) {
+    return { surcharge: [], standard: members };
+  }
+  const minPrompt = Math.min(...priced.map((item) => item.promptPrice));
+  const cheapestPrompt = priced.filter((item) => item.promptPrice === minPrompt);
+  const completions = cheapestPrompt
+    .map((item) => item.completionPrice)
+    .filter((price) => price != null);
+  const minCompletion = completions.length ? Math.min(...completions) : null;
+  const surcharge = [];
+  const standard = [];
+  for (const item of members) {
+    if (isSurchargeEndpoint(item, minPrompt, minCompletion)) {
+      surcharge.push(item);
+    } else {
+      standard.push(item);
+    }
+  }
+  return { surcharge, standard };
+}
+
+function orderProviderTags(endpoints, shuffleTags = shuffleTagList) {
+  const usable = [];
+  const seen = new Set();
+  const list = Array.isArray(endpoints) ? endpoints : [];
+  for (const endpoint of list) {
+    const tag = String((endpoint && endpoint.tag) || "").trim();
+    if (!tag || seen.has(tag) || !isAvailableEndpoint(endpoint) || hasServiceTier(endpoint)) {
+      continue;
+    }
+    seen.add(tag);
+    usable.push({
+      tag,
+      provider: tag.split("/")[0],
+      promptPrice: numericPrice(endpoint.pricing && endpoint.pricing.prompt),
+      completionPrice: numericPrice(endpoint.pricing && endpoint.pricing.completion),
+      uptime: recentUptime(endpoint),
+      throughput: recentThroughput(endpoint),
+    });
+  }
+  if (!usable.length) {
+    return [];
+  }
+
+  const groups = new Map();
+  for (const endpoint of usable) {
+    const members = groups.get(endpoint.provider) || [];
+    members.push(endpoint);
+    groups.set(endpoint.provider, members);
+  }
+
+  const rankedGroups = [...groups.entries()].sort((left, right) => {
+    const leftBest = Math.max(...left[1].map((item) => item.uptime));
+    const rightBest = Math.max(...right[1].map((item) => item.uptime));
+    if (rightBest !== leftBest) {
+      return rightBest - leftBest;
+    }
+    return left[0].localeCompare(right[0]);
+  });
+
+  const shuffle = typeof shuffleTags === "function" ? shuffleTags : shuffleTagList;
+  const order = [];
+  for (const [, members] of rankedGroups) {
+    const { surcharge, standard } = splitSurchargeEndpoints(members);
+    order.push(...shuffle(surcharge.map((item) => item.tag)));
+    const standardTags = [...standard]
+      .sort((left, right) => {
+        if (right.uptime !== left.uptime) {
+          return right.uptime - left.uptime;
+        }
+        return right.throughput - left.throughput;
+      })
+      .map((item) => item.tag);
+    order.push(...standardTags);
+  }
+  return order;
+}
+
+function openRouterProviderRouting(providerOrder) {
+  const routing = { allow_fallbacks: true };
+  const order = uniqueNonEmptyStrings(providerOrder);
+  if (order.length) {
+    routing.order = order;
+    return routing;
+  }
+  routing.sort = "throughput";
+  return routing;
+}
+
+function providerOrderLogLine(order) {
+  const tags = uniqueNonEmptyStrings(order);
+  if (!tags.length) {
+    return "";
+  }
+  return `OpenRouter provider order: ${tags.join(", ")}`;
+}
+
+async function listModelEndpoints(model, env, fetchImpl) {
+  const apiKey = String((env && env.OPENROUTER_API_KEY) || "").trim();
+  const encodedModel = modelEndpointsPath(model);
+  const request = fetchImpl || globalThis.fetch;
+  if (!apiKey || !encodedModel || typeof request !== "function") {
+    return [];
+  }
+  const url = `${openRouterAPIBaseURL(env)}/models/${encodedModel}/endpoints`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MODEL_ENDPOINT_LOOKUP_TIMEOUT_MS);
+  try {
+    const response = await request(url, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    if (!response || !response.ok) {
+      return [];
+    }
+    const body = await response.json();
+    return body && body.data && Array.isArray(body.data.endpoints)
+      ? body.data.endpoints
+      : [];
+  } catch (_err) {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function clearSession(taskDir) {
@@ -446,11 +713,159 @@ function opencodeRunArgs({ model, sessionID, prompt, cwd, thinking, env }) {
   return args;
 }
 
+// Match V1 instruction selection: AGENTS.md wins over CONTEXT.md, and all
+// ancestors of that name are included up to the repository boundary. Claude
+// compatibility stays disabled. OpenCode still loads nested instructions on read.
+function repositoryInstructions(cwd) {
+  if (!cwd) return [];
+  const directories = [];
+  let current = path.resolve(cwd);
+  while (true) {
+    directories.push(current);
+    if (fs.existsSync(path.join(current, ".git"))) break;
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  for (const name of ["AGENTS.md", "CONTEXT.md"]) {
+    const matches = directories
+      .map((dir) => path.join(dir, name))
+      .filter((file) => fs.existsSync(file));
+    if (matches.length) return matches;
+  }
+  return [];
+}
+
+function repositoryNameFromURL(rawURL) {
+  const match = String(rawURL || "")
+    .trim()
+    .replace(/\.git$/, "")
+    .match(/[/:]([^/:]+\/[^/:]+)$/);
+  return match ? match[1] : "";
+}
+
+function workspaceReferenceAlias(repository, references) {
+  const base =
+    String(repository || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^[-.]+|[-.]+$/g, "") || "repository";
+  let alias = base;
+  for (let suffix = 2; Object.hasOwn(references, alias); suffix += 1) {
+    alias = `${base}-${suffix}`;
+  }
+  return alias;
+}
+
+function pathIsInside(parent, child) {
+  const relative = path.relative(parent, child);
+  return (
+    relative !== "" &&
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+function workspaceRepositoryReferences(taskDir, env) {
+  if (!taskDir) return {};
+  const contextFile = path.join(taskDir, "workspace_context.json");
+  if (!fs.existsSync(contextFile)) return {};
+
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(contextFile, "utf8"));
+  } catch (error) {
+    throw new Error(`workspace_context.json is invalid: ${error.message}`);
+  }
+  if (!manifest || !Array.isArray(manifest.repositories)) {
+    throw new Error("workspace_context.json must contain a repositories array");
+  }
+
+  const primaryRepository = String(
+    (env && env.REPO) || repositoryNameFromURL(env && env.REPO_URL),
+  )
+    .trim()
+    .toLowerCase();
+  const repositories = manifest.repositories.filter((entry) => {
+    const repository = String((entry && entry.repository) || "")
+      .trim()
+      .toLowerCase();
+    return !primaryRepository || repository !== primaryRepository;
+  });
+  if (repositories.length === 0) return {};
+
+  const taskCwdFile = path.join(taskDir, "task_cwd");
+  let workspaceRoot;
+  try {
+    workspaceRoot = fs.readFileSync(taskCwdFile, "utf8").trim();
+  } catch (error) {
+    throw new Error(`workspace_context.json requires task_cwd: ${error.message}`);
+  }
+  if (!path.isAbsolute(workspaceRoot)) {
+    throw new Error("workspace_context.json requires an absolute task_cwd");
+  }
+
+  const contextRoot = path.join(workspaceRoot, "context");
+  const references = {};
+  for (const entry of repositories) {
+    const repository = String((entry && entry.repository) || "").trim();
+    const directory = String((entry && entry.directory) || "").trim();
+    if (!repository || !directory) {
+      throw new Error("workspace_context.json contains a repository without a name or directory");
+    }
+
+    const checkout = path.resolve(workspaceRoot, directory);
+    if (!pathIsInside(contextRoot, checkout)) {
+      throw new Error(`workspace_context.json directory escapes context/: ${directory}`);
+    }
+    if (!fs.existsSync(checkout) || !fs.statSync(checkout).isDirectory()) {
+      continue;
+    }
+    const realContextRoot = fs.realpathSync(contextRoot);
+    const realCheckout = fs.realpathSync(checkout);
+    if (!pathIsInside(realContextRoot, realCheckout)) {
+      throw new Error(`workspace_context.json directory resolves outside context/: ${directory}`);
+    }
+
+    const access = entry.readOnly ? "read only" : "read and write";
+    references[workspaceReferenceAlias(repository, references)] = {
+      path: realCheckout,
+      description:
+        `Workspace repository ${repository} (${access}). ` +
+        "Inspect this checkout when the task involves this repository.",
+    };
+  }
+  return references;
+}
+
+function writeWorkspaceRepositoryInstructions(taskDir, references) {
+  const instructionFile = path.join(taskDir, "workspace_repositories.md");
+  const repositories = Object.entries(references).map(
+    ([alias, reference]) =>
+      `- @${alias}: ${reference.path}\n  ${reference.description}`,
+  );
+  const content = [
+    "# Workspace repositories",
+    "",
+    "The primary repository is the current working directory. The repositories below are also part of this task workspace.",
+    "Inspect the listed path before you conclude that a workspace repository is unavailable.",
+    "",
+    ...repositories,
+    "",
+  ].join("\n");
+  fs.writeFileSync(instructionFile, content);
+  return instructionFile;
+}
+
 function buildOpenCodeConfig({
   taskDir,
+  cwd,
   env = process.env,
   planning = false,
   models = [],
+  providerOrder = [],
 } = {}) {
   const config = {
     $schema: "https://opencode.ai/config.json",
@@ -500,10 +915,7 @@ function buildOpenCodeConfig({
           input: ["text", "image"],
         },
         options: {
-          provider: {
-            allow_fallbacks: true,
-            sort: "throughput",
-          },
+          provider: openRouterProviderRouting(providerOrder),
         },
       };
     }
@@ -517,18 +929,8 @@ function buildOpenCodeConfig({
       }
     }
   }
-  if ((planning || artifactEnabled(env) || mergeConfidenceEnabled(env)) && taskDir) {
+  if ((envFlag(env, "SUPERPLANE_RUNNER_TOKEN") || envFlag(env, "SUPERPLANE_RUNNER_TOKEN_FILE")) && taskDir) {
     config.mcp = {
-      superplane: {
-        type: "local",
-        command: ["node", superplaneMCPScript(taskDir, env, planning)],
-        enabled: true,
-      },
-    };
-  }
-  if (envFlag(env, "SUPERPLANE_RUNNER_TOKEN") && taskDir) {
-    config.mcp = {
-      ...(config.mcp || {}),
       [GLOBAL_MCP_SERVER]: {
         type: "local",
         command: ["node", path.join(taskDir, "superplane_mcp", "server.js")],
@@ -536,7 +938,13 @@ function buildOpenCodeConfig({
       },
     };
   }
+  const references = workspaceRepositoryReferences(taskDir, env);
+  if (Object.keys(references).length > 0) config.references = references;
   applyWorkspaceMCPDenylist(config, workspaceMCPServers(env));
+  const instructions = repositoryInstructions(cwd);
+  if (Object.keys(references).length > 0) {
+    instructions.push(writeWorkspaceRepositoryInstructions(taskDir, references));
+  }
   const protocol = planningSystemPrompt(env);
   if (protocol && taskDir) {
     const protocolPath = path.join(taskDir, "analysis_protocol.md");
@@ -545,17 +953,20 @@ function buildOpenCodeConfig({
     } catch (_err) {
       // Tests pass a fake task dir. The runner writes this file when the dir exists.
     }
-    config.instructions = [protocolPath];
+    instructions.push(protocolPath);
   }
+  if (instructions.length) config.instructions = instructions;
   return config;
 }
 
-function writeOpenCodeConfig(taskDir, env, models) {
+function writeOpenCodeConfig(taskDir, env, models, cwd, providerOrder) {
   const config = buildOpenCodeConfig({
     taskDir,
+    cwd,
     env,
     planning: planningEnabled(env),
     models,
+    providerOrder,
   });
   fs.writeFileSync(
     path.join(taskDir, "opencode.json"),
@@ -565,9 +976,10 @@ function writeOpenCodeConfig(taskDir, env, models) {
 
 function openCodeProcessEnv(taskDir, baseEnv = process.env) {
   const xdg = path.join(taskDir, "xdg");
-  return {
+  const env = {
     ...baseEnv,
     OPENCODE_CONFIG: path.join(taskDir, "opencode.json"),
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
@@ -577,6 +989,14 @@ function openCodeProcessEnv(taskDir, baseEnv = process.env) {
     XDG_CONFIG_HOME: path.join(xdg, "config"),
     XDG_CACHE_HOME: path.join(xdg, "cache"),
   };
+  for (const key of [
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_PERMISSION",
+  ]) {
+    delete env[key];
+  }
+  return env;
 }
 
 function openCodeModelCatalogPath(taskDir) {
@@ -743,7 +1163,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
   const recordAgentMessage =
     helpers.recordAgentMessage ||
     ((text) =>
-      require(path.join(sp, "planning_session_mcp.js")).recordAgentMessage(
+      require(path.join(sp, "agent_message.js")).recordAgentMessage(
         text,
       ));
   const planning = planningEnabled(env);
@@ -775,12 +1195,13 @@ async function runPrompt(promptFile, model, helpers = {}) {
       `Model catalog refresh unavailable. Using bundled metadata for ${currentModel}.`,
     );
   }
-  if (catalogSource === "unavailable") {
-    printLiveLogLine(
-      `Model catalog refresh unavailable. Continuing with OpenCode configuration for ${currentModel}.`,
-    );
+  let providerOrder = [];
+  if (!customLLMFromEnv(env) && currentModel) {
+    const endpoints = await listModelEndpoints(currentModel, env, helpers.fetch);
+    providerOrder = orderProviderTags(endpoints);
+    printLiveLogLine(providerOrderLogLine(providerOrder));
   }
-  writeOpenCodeConfig(sp, env, currentModel ? [currentModel] : []);
+  writeOpenCodeConfig(sp, env, currentModel ? [currentModel] : [], cwd, providerOrder);
 
   const deadline = waitDeadlineMs(env, now);
   let lastResult = {};
@@ -820,6 +1241,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
   let lastErrorText = "";
   let attempt = 1;
   let pendingSuccessfulRoundtrips = 0;
+  const modelCallOutcomes = [];
 
   while (true) {
     printLiveLogLine(callingOpenCodeLine(currentModel, attempt, env));
@@ -855,7 +1277,15 @@ async function runPrompt(promptFile, model, helpers = {}) {
     }
     lastErrorText = spawnResult.errorText || "";
     const spawnFailed = spawnTurnFailed(spawnResult, formatter, planning);
-    pendingSuccessfulRoundtrips += Number(spawnResult.successfulRoundtrips) || 0;
+    const successfulRoundtrips = Number(spawnResult.successfulRoundtrips) || 0;
+    appendSpawnRoundtripOutcomes(
+      modelCallOutcomes,
+      currentModel,
+      attempt,
+      successfulRoundtrips,
+      spawnResult.successfulRoundtripTimes,
+    );
+    pendingSuccessfulRoundtrips += successfulRoundtrips;
     const resetHappened =
       pendingSuccessfulRoundtrips >= SUCCESSFUL_ROUNDTRIPS_TO_RESET;
     if (resetHappened) {
@@ -882,6 +1312,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
     if (attempt >= MAX_ATTEMPTS) {
       failed = true;
       exitCode = failedExit;
+      appendModelCallOutcomes(modelCallOutcomes, currentModel, "error", 1);
       printRetryOutcome(
         lastErrorText,
         stoppedAfterAttemptsLine(classKind, currentModel),
@@ -893,6 +1324,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
     if (remaining < waitMs || remaining <= 0) {
       failed = true;
       exitCode = 1;
+      appendModelCallOutcomes(modelCallOutcomes, currentModel, "error", 1);
       printRetryOutcome(lastErrorText, waitExceededTimeoutLine(classKind));
       break;
     }
@@ -935,6 +1367,9 @@ async function runPrompt(promptFile, model, helpers = {}) {
     model: catalogModelId(currentModel) || catalogModelId(model),
     usage,
   };
+  if (modelCallOutcomes.length > 0) {
+    payload.modelCallOutcomes = modelCallOutcomes;
+  }
   if (lastCost) {
     payload.total_cost_usd = lastCost;
   }
@@ -1018,7 +1453,12 @@ function spawnTurnFailed(spawnResult, formatter, allowSoftExitWithReply) {
     return false;
   }
   const kind = classifyOpenRouterError(spawnResult.errorText || "");
-  if (kind === "rate_limit" || kind === "hard" || kind === "retryable") {
+  if (
+    kind === "configuration" ||
+    kind === "rate_limit" ||
+    kind === "hard" ||
+    kind === "retryable"
+  ) {
     return true;
   }
   if (!allowSoftExitWithReply) {
@@ -1109,6 +1549,9 @@ async function spawnOpenCodeTurn(args, env, cwd, formatter, helpers) {
     lastEvent: snapshot.lastEvent,
     roundOpen: Boolean(snapshot.roundOpen),
     successfulRoundtrips: Number(snapshot.successfulRoundtrips) || 0,
+    successfulRoundtripTimes: Array.isArray(snapshot.successfulRoundtripTimes)
+      ? snapshot.successfulRoundtripTimes
+      : [],
   };
 }
 
@@ -1612,6 +2055,19 @@ function collectErrorText(value, parts, depth) {
 }
 
 function errorTextFromEvent(event) {
+  const error = event && event.error;
+  if (error && ["ConfigInvalidError", "ConfigJsonError"].includes(error.name)) {
+    const details = error.data || {};
+    const source = details.path ? ` at ${details.path}` : "";
+    const issues = Array.isArray(details.issues) ? details.issues : [];
+    const reasons = issues.map((issue) => {
+      const field = Array.isArray(issue.path) ? issue.path.join(".") : "";
+      return `${issue.message || "Invalid setting"}${field ? ` (${field})` : ""}`;
+    });
+    return [`Configuration is invalid${source}`, details.message, ...reasons]
+      .filter(Boolean)
+      .join("\n");
+  }
   const parts = [];
   collectErrorText(event, parts, 0);
   return [...new Set(parts)].join(" ");
@@ -1730,6 +2186,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
   let roundOpen = false;
   let announcedStart = false;
   let successfulRoundtrips = 0;
+  let successfulRoundtripTimes = [];
 
   function rememberSession(event) {
     const id = String(
@@ -1762,6 +2219,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
       roundOpen = false;
       sessionID = "";
       successfulRoundtrips = 0;
+      successfulRoundtripTimes = [];
     },
     handleLine(raw) {
       const line = String(raw || "").trim();
@@ -1858,6 +2316,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
           }
           if (isSuccessfulRoundtrip(part)) {
             successfulRoundtrips += 1;
+            successfulRoundtripTimes.push(new Date().toISOString());
           }
           roundOpen = false;
           break;
@@ -1865,7 +2324,9 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
         case "error": {
           const text = errorTextFromEvent(event);
           errorText = text;
-          if (classifyOpenRouterError(text) === "hard") {
+          if (
+            ["hard", "configuration"].includes(classifyOpenRouterError(text))
+          ) {
             resultFailed = true;
           }
           break;
@@ -1890,6 +2351,7 @@ function createOpenCodeFormatter(telemetry, onSession, activityOverride) {
         lastEvent,
         roundOpen,
         successfulRoundtrips,
+        successfulRoundtripTimes,
       };
     },
     lastText() {
@@ -2210,6 +2672,10 @@ if (require.main === module) {
 }
 
 module.exports = {
+  catalogModelId,
+  openRouterAPIBaseURL,
+  customLLMFromEnv,
+  openRouterProviderRouting,
   runPrompt,
   formatOpenCodeJsonLines,
   formatTurnResult,
@@ -2217,8 +2683,13 @@ module.exports = {
   thinkingArgs,
   planningEnabled,
   classifyOpenRouterError,
+  attemptOutcome,
+  appendModelCallOutcomes,
+  appendSpawnRoundtripOutcomes,
   openRouterModelId,
   buildOpenCodeConfig,
+  orderProviderTags,
+  listModelEndpoints,
   retryWaitMs,
   waitDeadlineMs,
   openCodeProcessEnv,

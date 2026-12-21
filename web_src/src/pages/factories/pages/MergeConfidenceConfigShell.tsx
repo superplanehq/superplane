@@ -3,20 +3,21 @@ import type { RunsSidebarHrefForRun } from "@/components/CanvasToolSidebar/runsS
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { History, Settings } from "lucide-react";
-import { MergeConfidenceCanvasProvider } from "@/lib/mergeConfidenceCanvas";
+import { prepareMergeConfidenceDisplayGraph } from "./mergeConfidenceDisplayGraph";
 import { cn } from "@/lib/utils";
-import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
+import { useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 
 import { FactoryAutomationRunHistory } from "./automationRunHistory/FactoryAutomationRunHistory";
+import { ColumnAutomationFooterSlotProvider } from "./columnAutomationFooterSlot";
 import { ImplementConfiguration } from "./ImplementConfiguration";
 import { MergeConfidenceConfiguration } from "./MergeConfidenceConfiguration";
 import { useMergeConfidenceSettingsDraft } from "./mergeConfidenceSettingsDraft";
 import { isAgentHarnessComponent } from "@/lib/agentRunnerSteps";
-import { useImplementSettingsDraft } from "./implementSettingsDraft";
+import { implementPullRequestDraft, useImplementSettingsDraft } from "./implementSettingsDraft";
 import { IMPLEMENT_AGENT_NODE_ID, columnAutomationUsesSplitConfig } from "../lib/columnAutomationHeadline";
 import { COLUMN_AUTOMATIONS_COPY } from "../lib/columnAutomations";
 import { MERGE_CONFIDENCE_CONFIG_COPY } from "./mergeConfidenceCopy";
-import { MergeConfidenceActionsMenu, MergeConfidenceDeleteDialog } from "./MergeConfidenceConfigActions";
+import { MergeConfidenceDeleteDialog } from "./MergeConfidenceConfigActions";
 import { type SplitConfigDeleteCopy } from "./splitConfigDeleteCopy";
 import { NodeConfigPanel } from "./NodeConfigPanel";
 import type { NodeConfigurationSave } from "./nodeConfigurationCanvas";
@@ -72,7 +73,7 @@ interface MergeConfidenceConfigShellProps {
 
 export function MergeConfidenceConfigShell(props: MergeConfidenceConfigShellProps) {
   return (
-    <MergeConfidenceCanvasProvider>
+    <>
       {props.page ? (
         <section
           className="flex h-full min-h-0 flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] dark:bg-gray-900"
@@ -86,25 +87,18 @@ export function MergeConfidenceConfigShell(props: MergeConfidenceConfigShellProp
           <MergeConfidenceConfigContent {...props} />
         </PopupShell>
       )}
-    </MergeConfidenceCanvasProvider>
+    </>
   );
 }
 
 function MergeConfidenceConfigContent(props: MergeConfidenceConfigShellProps) {
+  const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
   const simplifiedImplement = Boolean(props.graph?.specNodes?.some((node) => node.id === IMPLEMENT_AGENT_NODE_ID));
   const simplifiedConfiguration = simplifiedImplement || Boolean(mergeConfidenceSettingsNode(props.graph));
   const showAutomationTab = props.showAutomationTab ?? true;
   return (
-    <>
-      <PopupHeader
-        title={props.title}
-        onClose={props.onClose}
-        actions={
-          props.onDelete ? (
-            <MergeConfidenceActionsMenu label={props.deleteCopy.menuLabel} onDelete={props.onConfirmDelete} />
-          ) : null
-        }
-      >
+    <ColumnAutomationFooterSlotProvider slot={props.onDelete ? footerSlot : undefined}>
+      <PopupHeader title={props.title} onClose={props.onClose}>
         {showAutomationTab ? (
           <SettingsAutomationHeaderRow
             tabs={
@@ -121,6 +115,20 @@ function MergeConfidenceConfigContent(props: MergeConfidenceConfigShellProps) {
       </PopupHeader>
       <MergeConfidenceConfigBody {...configBodyProps(props)} />
       {props.onDelete ? (
+        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-5 py-3">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={props.onConfirmDelete}
+            data-testid="merge-confidence-config-delete"
+          >
+            Delete
+          </Button>
+          <div ref={setFooterSlot} className="flex items-center gap-3" />
+        </footer>
+      ) : null}
+      {props.onDelete ? (
         <MergeConfidenceDeleteDialog
           open={props.confirmDelete}
           pending={props.deletePending}
@@ -130,7 +138,7 @@ function MergeConfidenceConfigContent(props: MergeConfidenceConfigShellProps) {
           onConfirm={props.onDelete}
         />
       ) : null}
-    </>
+    </ColumnAutomationFooterSlotProvider>
   );
 }
 
@@ -231,7 +239,7 @@ function ImplementSettingsScreen(props: {
       factoryKey={props.body.factoryKey}
       controller={{
         agentDraft: draft.agentDraft,
-        pullRequest: draft.pullRequestNode,
+        pullRequestDraft: implementPullRequestDraft(draft),
         durationMinutes: draft.durationMinutes,
         durationInvalid: draft.durationInvalid,
         saving: props.settings.saving,
@@ -274,11 +282,17 @@ function MergeConfidenceConfigBody(props: ReturnType<typeof configBodyProps>) {
   } = props;
   const implementSettings = useImplementSettingsDraft(graph?.specNodes);
   const mergeConfidenceAgent = mergeConfidenceSettingsNode(graph);
-  const mergeConfidenceSettings = useMergeConfidenceSettingsDraft(mergeConfidenceAgent, {
-    organizationId,
-    factoryId,
-    canvasId,
-  });
+  const publishing = graph?.specNodes?.find(isMergeConfidencePublisher);
+  const mergeConfidenceSettings = useMergeConfidenceSettingsDraft(
+    mergeConfidenceAgent,
+    {
+      organizationId,
+      factoryId,
+      canvasId,
+    },
+    publishing,
+    graph?.specNodes,
+  );
   const implementAgent = implementSettingsNode(props);
   if (implementAgent && implementSettings.draft) {
     return <ImplementSettingsScreen settings={implementSettings} body={props} />;
@@ -287,6 +301,7 @@ function MergeConfidenceConfigBody(props: ReturnType<typeof configBodyProps>) {
     return (
       <MergeConfidenceConfiguration
         agent={mergeConfidenceAgent}
+        publishing={publishing}
         settings={mergeConfidenceSettings}
         organizationId={organizationId}
         factoryId={factoryId}
@@ -441,6 +456,7 @@ function MergeConfidenceCanvas({
   return (
     <SettingsAutomationWorkspace
       graph={graph}
+      prepareDisplayGraph={prepareMergeConfidenceDisplayGraph}
       testId="merge-confidence-config-canvas"
       canvasId={canvasId}
       runHrefFor={runHrefFor}
@@ -466,4 +482,14 @@ function viewEmptyMessage(loading: boolean, error: boolean): string {
     return COLUMN_AUTOMATIONS_COPY.viewLoading;
   }
   return error ? COLUMN_AUTOMATIONS_COPY.viewError : COLUMN_AUTOMATIONS_COPY.viewEmpty;
+}
+
+function isMergeConfidencePublisher(node: { component?: string; configuration?: Record<string, unknown> }): boolean {
+  return (
+    [
+      "updatePullRequestBodySection",
+      "github.updatePullRequestBodySection",
+      "bitbucket.updatePullRequestBodySection",
+    ].includes(node.component ?? "") && node.configuration?.sectionKey === "merge-confidence"
+  );
 }

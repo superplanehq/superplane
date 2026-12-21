@@ -37,7 +37,7 @@ blocks:
   - name: "Backend Tests"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       prologue:
         commands:
@@ -45,30 +45,31 @@ blocks:
           # See scripts/ci_cache_store_go.sh.
           - "cache restore go-mod-$(checksum go.sum),go-mod"
           - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
-          - make dev.up
-          - make dev.setup
       jobs:
         - name: Lint
           commands:
+            - make ci.setup.go
             - make lint
 
         - name: Unit Tests
-          parallelism: 4
+          parallelism: 5
           commands:
+            - make ci.setup.unit
             - make test.coverage.autoparallel SHARD_INDEX=$SEMAPHORE_JOB_INDEX SHARD_COUNT=$SEMAPHORE_JOB_COUNT
-
-        - name: E2E Tests
-          parallelism: 10
-          commands:
-            - make test.e2e.autoparallel SHARD_INDEX=$SEMAPHORE_JOB_INDEX SHARD_COUNT=$SEMAPHORE_JOB_COUNT
 
         - name: Checks
           commands:
+            - make ci.setup.unit
+            - make check.build.app
             - make test.release
             - make test.image
+            - make test.sharding
+            - make test.ci.failure.intake
+            - make test.dev.disk
             - make check.db.structure
             - make check.db.migrations
             - make check.components.docs
+            - make check.integration.actions.docs
             - make check.format.go
             - make check.example.payloads
             - make check.proto.field.numbers
@@ -76,12 +77,36 @@ blocks:
             - make check.grpc.actions.status
             - make check.ee.imports
             - make check.models.tx.debt
+            - make check.admin.routes
             - make check.generated.artifacts
 
       epilogue:
         always:
           commands:
-            - "[ -f junit-report.xml ] && test-results publish junit-report.xml"
+            - "if [ -f junit-report.xml ]; then test-results publish junit-report.xml; fi"
+            - "if [ -d tmp/screenshots ] && ls tmp/screenshots/**/*.png >/dev/null 2>&1; then artifact push job tmp/screenshots; fi"
+            - bash scripts/ci_cache_store_go.sh
+
+  - name: "E2E Tests"
+    dependencies: []
+    # Run full workflow tests after merge to reduce feature-branch CI cost.
+    run:
+      when: "branch = 'main' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
+    task:
+      prologue:
+        commands:
+          - "cache restore go-mod-$(checksum go.sum),go-mod"
+          - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
+      jobs:
+        - name: E2E Tests
+          parallelism: 8
+          commands:
+            - make ci.setup.e2e
+            - make test.e2e.autoparallel SHARD_INDEX=$SEMAPHORE_JOB_INDEX SHARD_COUNT=$SEMAPHORE_JOB_COUNT
+      epilogue:
+        always:
+          commands:
+            - "if [ -f junit-report.xml ]; then test-results publish junit-report.xml; fi"
             - "if [ -d tmp/screenshots ] && ls tmp/screenshots/**/*.png >/dev/null 2>&1; then artifact push job tmp/screenshots; fi"
             - bash scripts/ci_cache_store_go.sh
 
@@ -90,10 +115,14 @@ blocks:
     run:
       when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
     task:
-      prologue:
-        commands:
-          - make dev.up
       jobs:
+        - name: Go SAST (gosec)
+          commands:
+            - "cache restore go-mod-$(checksum go.sum),go-mod"
+            - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
+            - make ci.setup.go
+            - make check.gosec
+
         - name: Tool configs
           commands:
             - make check.tool.configs
@@ -112,27 +141,41 @@ blocks:
 
         - name: Licenses
           commands:
-            - bash scripts/license-check-test.sh
+            - make ci.app.up
+            - make test.license.scanner
             - make test.license.check
+
+        - name: Dependency vulnerabilities (OSV-Scanner)
+          commands:
+            - "cache restore go-mod-$(checksum go.sum),go-mod"
+            - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
+            - make ci.setup.go
+            - make check.vulnerabilities
 
         - name: npm audit
           commands:
+            - make ci.app.up
             - make check.npm.audit.critical
+
+      epilogue:
+        always:
+          commands:
+            - "if [ -f tmp/gosec/report.json ]; then artifact push job tmp/gosec/report.json; fi"
 
   - name: "Frontend Tests"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       prologue:
         commands:
           - "cache restore go-mod-$(checksum go.sum),go-mod"
           - "cache restore go-build-$(awk '/^go / {print $2}' go.mod)-$(checksum go.sum),go-build-$(awk '/^go / {print $2}' go.mod)"
-          - make dev.up
-          - make dev.setup
+          - make ci.setup.ui
       jobs:
         - name: Storybook Build
           commands:
+            - make ci.setup.modules
             - make check.tool.configs
             - make check.build.storybook
             - make check.test.ui.browser
@@ -166,7 +209,7 @@ blocks:
   - name: "Build Image"
     dependencies: []
     run:
-      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"
     task:
       secrets:
         - name: ghcr-push-token
@@ -184,10 +227,23 @@ blocks:
 
 after_pipeline:
   task:
+    env_vars:
+      - name: SUPERPLANE_CI_WEBHOOK_URL
+        value: "https://app.superplane.com/api/v1/webhooks/17061215-c1dc-4afe-9a8c-ce5953750a10"
+    secrets:
+      - name: superplane-ci-failures
     jobs:
       - name: Submit Reports
         commands:
           - test-results gen-pipeline-report
+      - name: Send CI failure to SuperPlane
+        commands:
+          - |
+            set -euo pipefail
+            if [ "$SEMAPHORE_GIT_REF" = refs/heads/main ] && [ "$SEMAPHORE_PIPELINE_RESULT" = failed ]; then
+              checkout
+              bash scripts/notify_ci_failure.sh
+            fi
 
 promotions:
   - name: Prepare Runner Release
@@ -238,4 +294,4 @@ promotions:
     pipeline_file: promote.yml
     deployment_target: production
     auto_promote:
-      when: "branch = 'main' AND result = 'passed' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx'], default_branch: 'main'})"
+      when: "branch = 'main' AND result = 'passed' AND change_in('/', {exclude: ['/docs/**', '**/*.md', '**/*.mdx', '/.superplane'], default_branch: 'main'})"

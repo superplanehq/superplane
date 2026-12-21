@@ -1,16 +1,21 @@
 package workers
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func Test__NodeRequestCleanupWorker_DeletesExpiredCompletedRequests(t *testing.T) {
@@ -85,6 +90,100 @@ func Test__NodeRequestCleanupWorker_RespectsPerTickBudget(t *testing.T) {
 	assert.Equal(t, int64(2), remaining)
 }
 
+func Test__NodeRequestCleanupWorker_DeletesExpiredHostedModelCallOutcomes(t *testing.T) {
+	support.Setup(t)
+	db := database.DB(t.Context())
+	t.Cleanup(func() {
+		_ = db.Where("runner_task_id IN ?", []string{"model-status-old", "model-status-new"}).
+			Delete(&models.HostedModelCallOutcome{}).Error
+	})
+
+	now := time.Now()
+	inputs := make([]models.HostedModelCallOutcomeInput, 0, expiredRecordCleanupBatch+2)
+	for sequence := 1; sequence <= expiredRecordCleanupBatch+1; sequence++ {
+		inputs = append(inputs, models.HostedModelCallOutcomeInput{
+			Provider:     models.UsageProviderOpenAI,
+			Model:        "gpt-5",
+			Outcome:      models.HostedModelCallOutcomeAttempt1,
+			OccurredAt:   now.Add(-26 * time.Hour),
+			RunnerTaskID: "model-status-old",
+			Sequence:     sequence,
+		})
+	}
+	inputs = append(inputs, models.HostedModelCallOutcomeInput{
+		Provider:     models.UsageProviderOpenAI,
+		Model:        "gpt-5",
+		Outcome:      models.HostedModelCallOutcomeAttempt1,
+		OccurredAt:   now.Add(-time.Hour),
+		RunnerTaskID: "model-status-new",
+		Sequence:     1,
+	})
+	require.NoError(t, models.InsertHostedModelCallOutcomes(db, inputs))
+
+	previous := deleteExpiredHostedModelCallOutcomesBatch
+	var batches []int64
+	deleteExpiredHostedModelCallOutcomesBatch = func(tx *gorm.DB, before time.Time, limit int) (int64, error) {
+		deleted, err := previous(tx, before, limit)
+		batches = append(batches, deleted)
+		return deleted, err
+	}
+	t.Cleanup(func() { deleteExpiredHostedModelCallOutcomesBatch = previous })
+
+	worker := NewNodeRequestCleanupWorker()
+	worker.pauseBetweenBatches = 0
+	worker.tick(context.Background())
+	assert.Equal(t, []int64{int64(expiredRecordCleanupBatch), 1}, batches)
+
+	var oldCount int64
+	require.NoError(t, db.Model(&models.HostedModelCallOutcome{}).Where("runner_task_id = ?", "model-status-old").Count(&oldCount).Error)
+	assert.Zero(t, oldCount)
+
+	var newCount int64
+	require.NoError(t, db.Model(&models.HostedModelCallOutcome{}).Where("runner_task_id = ?", "model-status-new").Count(&newCount).Error)
+	assert.Equal(t, int64(1), newCount)
+}
+
+func Test__NodeRequestCleanupWorker_ContinuesAfterHostedModelCallOutcomeCleanupFails(t *testing.T) {
+	support.Setup(t)
+	previous := deleteExpiredHostedModelCallOutcomesBatch
+	t.Cleanup(func() { deleteExpiredHostedModelCallOutcomesBatch = previous })
+
+	failures := []struct {
+		name string
+		fn   func(*gorm.DB, time.Time, int) (int64, error)
+	}{
+		{
+			name: "error",
+			fn: func(*gorm.DB, time.Time, int) (int64, error) {
+				return 0, errors.New("model status cleanup failed")
+			},
+		},
+		{
+			name: "panic",
+			fn: func(*gorm.DB, time.Time, int) (int64, error) {
+				panic("model status cleanup panic")
+			},
+		},
+	}
+	for _, failure := range failures {
+		t.Run(failure.name, func(t *testing.T) {
+			expired := createSentryReceiptForCleanup(t, time.Now().UTC().Add(-models.SentryWebhookReceiptRetention-time.Hour))
+			calls := 0
+			deleteExpiredHostedModelCallOutcomesBatch = func(tx *gorm.DB, before time.Time, limit int) (int64, error) {
+				calls++
+				return failure.fn(tx, before, limit)
+			}
+
+			worker := NewNodeRequestCleanupWorker()
+			worker.pauseBetweenBatches = 0
+			worker.tick(context.Background())
+
+			assert.Equal(t, 1, calls)
+			assert.Zero(t, countSentryReceiptsByID(t, expired))
+		})
+	}
+}
+
 func Test__NodeRequestCleanupWorker_DeletesExpiredSentryWebhookReceipts(t *testing.T) {
 	support.Setup(t)
 	now := time.Now().UTC()
@@ -128,6 +227,40 @@ func Test__NodeRequestCleanupWorker_DeletesExpiredDatadogWebhookReceipts(t *test
 
 	assert.Equal(t, int64(0), countDatadogReceiptsByID(t, expired))
 	assert.Equal(t, int64(1), countDatadogReceiptsByID(t, recent))
+}
+
+func Test__NodeRequestCleanupWorker_DeletesSlackOperationsAfterRetention(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	integration := models.NewIntegration(uuid.New(), r.Organization.ID, "slack", "slack-retention", nil)
+	require.NoError(t, db.Create(integration).Error)
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		key      string
+		deadline time.Time
+	}{
+		{"slack-runner-operation:expired", now.Add(-48 * time.Hour)},
+		{"slack-runner-operation:recent", now.Add(-time.Hour)},
+		{"slack-runner-operation:active", now.Add(time.Hour)},
+		{"review-check:other", now.Add(-48 * time.Hour)},
+	} {
+		payload, err := json.Marshal(map[string]time.Time{"deadline": tc.deadline})
+		require.NoError(t, err)
+		require.NoError(t, models.UpdateOrderedPublication(db, integration.ID, tc.key, func(record *core.OrderedPublication) error {
+			record.Payload = payload
+			return nil
+		}))
+	}
+
+	NewNodeRequestCleanupWorker().tick(t.Context())
+
+	records, err := models.ListOrderedPublications(db, integration.ID, "")
+	require.NoError(t, err)
+	var keys []string
+	for _, record := range records {
+		keys = append(keys, record.Key)
+	}
+	require.ElementsMatch(t, []string{"slack-runner-operation:recent", "slack-runner-operation:active", "review-check:other"}, keys)
 }
 
 func Test__NodeRequestCleanupWorker_DeletesExpiredOrganizationInvitationSends(t *testing.T) {

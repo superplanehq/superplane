@@ -23,6 +23,7 @@ const (
 )
 
 type prCommentTriggerConfiguration struct {
+	FixSuperPlaneReviews     bool     `json:"fixSuperPlaneReviews" mapstructure:"fixSuperPlaneReviews"`
 	Repository               string   `json:"repository" mapstructure:"repository"`
 	ContentFilter            string   `json:"contentFilter" mapstructure:"contentFilter"`
 	IgnoreBots               bool     `json:"ignoreBots" mapstructure:"ignoreBots"`
@@ -49,7 +50,11 @@ func (c prCommentTriggerConfiguration) commentScope() string {
 }
 
 func prCommentConfigurationFields() []configuration.Field {
-	return append(prCommentBaseConfigurationFields(), ignoreBotsConfigurationField(), allowedBotsConfigurationField())
+	return append(
+		prCommentBaseConfigurationFields(),
+		ignoreBotsConfigurationField(),
+		allowedBotsConfigurationField(),
+	)
 }
 
 func prReviewCommentConfigurationFields() []configuration.Field {
@@ -163,7 +168,7 @@ func setupPRCommentTrigger(ctx core.TriggerContext, webhookConfig common.Webhook
 	}
 
 	webhookConfig.Repository = config.Repository
-	return ctx.Integration.RequestWebhook(webhookConfig)
+	return common.RequestWorkspaceWebhook(ctx, webhookConfig)
 }
 
 func extractGitHubEventType(headers http.Header) (string, error) {
@@ -209,7 +214,7 @@ func isExpectedPRCommentAction(eventType string, data map[string]any) bool {
 		return action == "submitted"
 	}
 
-	return action == "created"
+	return action == "created" || action == "edited"
 }
 
 func applyPRCommentContentFilter(filter, eventType string, data map[string]any) (bool, int, error) {
@@ -429,20 +434,6 @@ func authorUser(eventType string, data map[string]any) map[string]any {
 	}
 
 	return nil
-}
-
-func webhookRepositoryFullName(data map[string]any, fallback string) string {
-	repository, ok := data["repository"].(map[string]any)
-	if !ok {
-		return fallback
-	}
-
-	fullName, _ := repository["full_name"].(string)
-	if fullName != "" {
-		return fullName
-	}
-
-	return fallback
 }
 
 func int64FromJSON(value any) (int64, bool) {

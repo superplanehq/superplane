@@ -1,15 +1,33 @@
-import {
-  compareModelLabels,
-  concreteClaudeModelId,
-  hostedLLMTechnicalName,
-  parseHostedLLMModelKey,
-  pickHostedModel,
-  specificModelId,
-} from "./hostedLLMModels";
+import type { OrganizationsSelectableLlmModel, OrganizationsSelectableLlmThinking } from "@/api-client";
+import { compareModelLabels, hostedLLMTechnicalName, parseHostedLLMModelKey, specificModelId } from "./hostedLLMModels";
 
 export const SELECTABLE_LLM_SOURCE_HOSTED = "hosted";
 export const SELECTABLE_LLM_SOURCE_BYOK = "byok";
 export const SELECTABLE_LLM_SOURCE_SUBSCRIPTION = "subscription";
+
+const cursorSettings = "Settings → Subscriptions → Grok Build";
+
+export function cursorCatalogMessage(status: string | undefined, ownerOnly = false, owner = "task owner"): string {
+  switch (status) {
+    case "owner_refresh_required":
+    case "refresh_required":
+      return ownerOnly || status === "owner_refresh_required"
+        ? `Only the ${owner} can refresh these models. Ask them to select Refresh models in ${cursorSettings}.`
+        : `Select Refresh models in ${cursorSettings}.`;
+    case "refreshing":
+      return "Grok Build is updating the model list. Try again shortly.";
+    case "retry_later":
+      return ownerOnly
+        ? `Grok Build could not update the model list. Ask the ${owner} to refresh it again later.`
+        : `Grok Build could not update the model list. Try Refresh models again later in ${cursorSettings}.`;
+    case "unavailable":
+      return ownerOnly
+        ? `Ask the ${owner} to connect their account in ${cursorSettings}.`
+        : `Connect your account in ${cursorSettings}.`;
+    default:
+      return `No Grok Build models are available. Check the workspace model policy or refresh models in ${cursorSettings}.`;
+  }
+}
 
 export type SelectableLLMSourceID =
   | typeof SELECTABLE_LLM_SOURCE_HOSTED
@@ -27,7 +45,24 @@ export type SelectableLLMModel = {
   model: SelectableLLMNamedID;
   key: string;
   label: string;
+  portableId?: string;
+  thinkingLevels?: string[];
+  cursorVariants?: OrganizationsSelectableLlmModel["cursorVariants"];
 };
+
+export function cursorVariantSelection(variants: SelectableLLMModel["cursorVariants"], selected = "") {
+  const reported = (variants ?? []).flatMap(({ id, name }) => (id ? [{ value: id, label: name || id }] : []));
+  const fallback = variants?.find(({ isDefault }) => isDefault);
+  const options = [{ value: "", label: fallback?.name ? `Default (${fallback.name})` : "Default" }, ...reported];
+  const match = options.find(({ value }) => value === selected);
+  return {
+    value: selected,
+    label: match?.label ?? "Unavailable variant",
+    unavailable: !match,
+    visible: reported.length > 0,
+    options,
+  };
+}
 
 export function selectableLLMModelKey(source: string, provider: string, model: string): string {
   const trimmedSource = source.trim();
@@ -85,9 +120,6 @@ export function selectableLLMModelsForProvider(models: SelectableLLMModel[], pro
 }
 
 const LEGACY_CLAUDE_MODEL_ALIASES = new Set(["haiku", "opus", "sonnet"]);
-const CLAUDE_OPUS_55 = "claude-opus-5-5";
-/** Versioned ids written by the previous Claude default. */
-const PREVIOUS_CLAUDE_DEFAULTS = new Set(["claude-opus-4-6", "claude-sonnet-4-6"]);
 
 function modelLeaf(id: string): string {
   const trimmed = id.trim().toLowerCase();
@@ -95,67 +127,25 @@ function modelLeaf(id: string): string {
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
 }
 
-/** Allowlisted model that replaces an empty value, a Claude alias, or the previous Claude default. */
+/** Permitted model that replaces an empty value or a Claude alias. */
 export function defaultByokRunnerModel(current: string, provider: string, modelIds: string[]): string | undefined {
   const selected = current.trim();
-  const leaf = modelLeaf(selected);
-  const opus55 = modelIds.find((id) => modelLeaf(id) === CLAUDE_OPUS_55 || modelLeaf(id) === "claude-opus-5.5");
-  const replaceAliasOrEmpty =
-    provider === "anthropic" && Boolean(opus55) && (selected === "" || LEGACY_CLAUDE_MODEL_ALIASES.has(leaf));
-  if (replaceAliasOrEmpty && opus55 && opus55 !== selected) {
-    return opus55;
-  }
+  const usesClaudeAliases = provider === "anthropic" || provider === "openrouter";
   if (modelIds.includes(selected)) {
     return undefined;
   }
-  // A previous default that the key no longer offers can move to Opus 5.5.
-  // An id that is still allowed stays, even when Opus 5.5 is also allowed.
-  if (provider === "anthropic" && opus55 && PREVIOUS_CLAUDE_DEFAULTS.has(leaf) && opus55 !== selected) {
-    return opus55;
+  if (selected !== "") {
+    return usesClaudeAliases ? specificModelId(selected, modelIds) : undefined;
   }
-  if (selected !== "" && !LEGACY_CLAUDE_MODEL_ALIASES.has(leaf)) {
-    return undefined;
-  }
-  const specific = specificModelId(selected, modelIds);
-  if (specific && specific !== selected) {
-    return specific;
-  }
-  if (LEGACY_CLAUDE_MODEL_ALIASES.has(leaf)) {
-    if (provider === "anthropic" && modelIds.length === 0) {
-      return CLAUDE_OPUS_55;
-    }
-    const concrete = concreteClaudeModelId(selected, modelIds);
-    if (concrete !== selected) {
-      return concrete;
-    }
-  }
-  const picked = pickHostedModel(provider, modelIds);
-  if (!picked || picked === selected) {
-    return undefined;
-  }
-  return picked;
+  return modelIds.filter((id) => !usesClaudeAliases || !LEGACY_CLAUDE_MODEL_ALIASES.has(modelLeaf(id))).sort()[0];
 }
 
-export function byokRunnerModelOptions(
-  models: SelectableLLMModel[],
-  current: string,
-): Array<{ value: string; label: string }> {
-  const options = models.map((model) => ({ value: model.model.id, label: model.label }));
-  const selected = concreteClaudeModelId(current.trim());
-  if (selected === "" || options.some((option) => option.value === selected)) {
-    return options;
-  }
-  return [{ value: selected, label: selected }, ...options];
+export function byokRunnerModelOptions(models: SelectableLLMModel[]): Array<{ value: string; label: string }> {
+  return models.map((model) => ({ value: model.model.id, label: model.label }));
 }
 
 export function selectableLLMModelsFromResponse(
-  items: Array<{
-    source?: { id?: string; name?: string };
-    provider?: { id?: string; name?: string };
-    model?: { id?: string; name?: string };
-    key?: string;
-    label?: string;
-  }>,
+  items: OrganizationsSelectableLlmModel[],
   sources?: SelectableLLMSourceID[],
 ): SelectableLLMModel[] {
   const listed = items.flatMap((item) => {
@@ -165,7 +155,22 @@ export function selectableLLMModelsFromResponse(
   const filtered = sources
     ? listed.filter((item) => sources.includes(item.source.id as SelectableLLMSourceID))
     : listed;
-  return sortSelectableLLMModels(filtered);
+  return sortSelectableLLMModels(distinguishCursorModels(filtered));
+}
+
+function distinguishCursorModels(models: SelectableLLMModel[]): SelectableLLMModel[] {
+  const counts = new Map<string, number>();
+  for (const { model } of selectableLLMModelsForProvider(models, "cursor")) {
+    counts.set(model.name, (counts.get(model.name) ?? 0) + 1);
+  }
+  if (!counts.size) return models;
+
+  return models.map((entry) => {
+    const { model, provider } = entry;
+    if (provider.id !== "cursor" || counts.get(model.name) === 1) return entry;
+    const name = `${model.name} (${model.id})`;
+    return { ...entry, model: { ...model, name }, label: name };
+  });
 }
 
 export function hostedSelectableLLMModelKey(provider: string, model: string): string {
@@ -180,13 +185,11 @@ function selectableNamedID(value: { id?: string; name?: string } | undefined): S
   return { id, name: value?.name?.trim() || id };
 }
 
-function selectableLLMModelFromResponse(item: {
-  source?: { id?: string; name?: string };
-  provider?: { id?: string; name?: string };
-  model?: { id?: string; name?: string };
-  key?: string;
-  label?: string;
-}): SelectableLLMModel | undefined {
+export function selectableThinkingLevels(thinking?: OrganizationsSelectableLlmThinking): string[] | undefined {
+  return thinking && (thinking.supportedEffortLevels ?? []);
+}
+
+function selectableLLMModelFromResponse(item: OrganizationsSelectableLlmModel): SelectableLLMModel | undefined {
   const key = item.key?.trim() ?? "";
   const source = selectableNamedID(item.source);
   const provider = selectableNamedID(item.provider);
@@ -200,6 +203,9 @@ function selectableLLMModelFromResponse(item: {
     model,
     key,
     label: item.label?.trim() || model.id,
+    ...(item.portableId ? { portableId: item.portableId.trim() } : {}),
+    ...(item.cursorVariants?.length ? { cursorVariants: item.cursorVariants } : {}),
+    ...(item.thinking ? { thinkingLevels: selectableThinkingLevels(item.thinking) } : {}),
   };
 }
 

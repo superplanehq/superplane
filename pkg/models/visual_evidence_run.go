@@ -15,12 +15,11 @@ const customAutomationRunTitle = "Custom automation"
 // factory pull request in the root event. The task Verify list shows a column
 // app only after that link exists.
 func MaybeLinkVisualEvidenceRun(tx *gorm.DB, canvas *Canvas, event *CanvasEvent, run *CanvasRun) error {
-	return maybeLinkFactoryColumnAppRun(tx, canvas, event, run, FactoryAppTemplateVisualEvidenceID, visualEvidenceRunTitle)
+	return LinkFactoryColumnAppRun(tx, canvas, event, run, FactoryAppTemplateVisualEvidenceID, visualEvidenceRunTitle)
 }
 
-// MaybeLinkCustomAutomationRun attaches a custom Verify automation run to
-// the factory pull request in the root event. The task log shows that
-// automation only after that link exists.
+// MaybeLinkCustomAutomationRun stores task authority for a custom automation.
+// Task events use a task link. Verify pull-request events use pull-request activity.
 func MaybeLinkCustomAutomationRun(tx *gorm.DB, canvas *Canvas, event *CanvasEvent, run *CanvasRun) error {
 	title := customAutomationRunTitle
 	if canvas != nil {
@@ -28,15 +27,81 @@ func MaybeLinkCustomAutomationRun(tx *gorm.DB, canvas *Canvas, event *CanvasEven
 			title = name
 		}
 	}
-	return maybeLinkFactoryColumnAppRun(tx, canvas, event, run, FactoryAppTemplateCustomAutomationID, title)
+	if customAutomationUsesTaskLink(canvas, event) {
+		return maybeLinkTaskCustomAutomationRun(tx, canvas, event, run, title)
+	}
+	return LinkFactoryColumnAppRun(tx, canvas, event, run, FactoryAppTemplateCustomAutomationID, title)
 }
 
-// MaybeLinkMergeConfidenceRun records task authority before agent admission.
-func MaybeLinkMergeConfidenceRun(tx *gorm.DB, canvas *Canvas, event *CanvasEvent, run *CanvasRun) error {
-	return maybeLinkFactoryColumnAppRun(tx, canvas, event, run, "risk-score", "Merge confidence")
+func customAutomationUsesTaskLink(canvas *Canvas, event *CanvasEvent) bool {
+	if canvasUsesTaskCustomAutomationLink(canvas) {
+		return true
+	}
+	if canvas == nil || canvas.ColumnKey == nil || *canvas.ColumnKey != CanvasColumnKeyVerify || event == nil {
+		return false
+	}
+	if visualEvidencePullRequestID(event.Data.Data()) != uuid.Nil {
+		return false
+	}
+	payload, ok := objectMap(RootEventSourcePayload(event.Data.Data()))
+	if !ok {
+		return false
+	}
+	_, ok = objectMap(payload["workOrder"])
+	return ok
 }
 
-func maybeLinkFactoryColumnAppRun(
+func canvasUsesTaskCustomAutomationLink(canvas *Canvas) bool {
+	if canvas == nil || canvas.ColumnKey == nil {
+		return false
+	}
+	switch *canvas.ColumnKey {
+	case CanvasColumnKeyBacklog, CanvasColumnKeyImplement, CanvasColumnKeyDone:
+		return true
+	default:
+		return false
+	}
+}
+
+func maybeLinkTaskCustomAutomationRun(tx *gorm.DB, canvas *Canvas, event *CanvasEvent, run *CanvasRun, title string) error {
+	if event == nil || run == nil || canvas.FactoryID == nil || event.WorkflowID != canvas.ID || run.WorkflowID != canvas.ID {
+		return nil
+	}
+	matches, err := CanvasHasFactoryAppTemplate(tx, canvas.ID, FactoryAppTemplateCustomAutomationID)
+	if err != nil || !matches {
+		return err
+	}
+	payload, ok := objectMap(RootEventSourcePayload(event.Data.Data()))
+	if !ok {
+		return nil
+	}
+	task, ok := objectMap(payload["workOrder"])
+	if !ok {
+		return nil
+	}
+	raw, _ := task["id"].(string)
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return err
+	}
+	factory, err := FindFactory(tx, canvas.OrganizationID, *canvas.FactoryID)
+	if err != nil {
+		return err
+	}
+	order, err := factory.FindWorkOrder(tx, id)
+	if err != nil {
+		return err
+	}
+	if err := order.RequireExecutionOwner(tx, true); err != nil {
+		return recordColumnAppRejection(tx, order, title, err)
+	}
+	if err := order.ValidateSubscriptionCanvasModels(tx, canvas.ID, ""); err != nil {
+		return recordColumnAppRejection(tx, order, title, err)
+	}
+	return order.RecordRefinementRun(tx, run.ID)
+}
+
+func LinkFactoryColumnAppRun(
 	tx *gorm.DB,
 	canvas *Canvas,
 	event *CanvasEvent,

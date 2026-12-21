@@ -1,3 +1,4 @@
+import { IntakeSetupDefaultOwner } from "./IntakeDefaultOwnerField";
 import type { OrganizationsIntegration } from "@/api-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -72,8 +73,10 @@ export function JiraIntakeSetupDialog(props: JiraIntakeSetupDialogProps) {
             ) : null}
           </div>
         )}
+        <IntakeSetupDefaultOwner owner={setup.owner} disabled={setup.createIntake.isPending} />
       </IntakeSetupWizard>
       <IntegrationCreateDialog
+        appearance="factories"
         open={setup.connectOpen}
         onOpenChange={setup.setConnectOpen}
         integrationDefinition={setup.jiraDefinition}
@@ -327,7 +330,7 @@ function SetupFooter({ setup, onCreated }: { setup: JiraIntakeSetupModel; onCrea
       <Button
         type="button"
         className="w-full"
-        disabled={!setup.projectId || setup.createIntake.isPending}
+        disabled={!setup.projectId || setup.owner.ownerMissing || setup.createIntake.isPending}
         onClick={() => {
           void setup.createBoundIntake().then((created) => {
             if (created) {

@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -36,11 +37,6 @@ func PublishFactoryWorkOrderUpdated(factoryID, orderID, reason string) error {
 	return NewFactoryWorkOrderUpdatedMessage(factoryID, orderID, reason).Publish()
 }
 
-// PublishFactoryCodexConnectionUpdated contains no personal account data.
-func PublishFactoryCodexConnectionUpdated(factoryID string) error {
-	return PublishFactoryWorkOrderUpdated(factoryID, "", "codex_connection")
-}
-
 // PublishCodexConnectionChanges runs after commit. Login completion can change
 // eligibility and catalogs even when it does not change a task's state.
 func PublishCodexConnectionChanges(db *gorm.DB, previous []models.FactoryCodexConnection) {
@@ -54,13 +50,36 @@ func PublishCodexConnectionChanges(db *gorm.DB, previous []models.FactoryCodexCo
 		if current.Status == before.Status && current.ReservationGeneration == before.ReservationGeneration {
 			continue
 		}
-		factoryID := current.FactoryID.String()
-		if published[factoryID] {
+		organizationID := current.OrganizationID.String()
+		if published[organizationID] {
 			continue
 		}
-		if err := PublishFactoryCodexConnectionUpdated(factoryID); err != nil {
+		if err := PublishOrganizationCodexConnectionUpdated(db, current.OrganizationID); err != nil {
 			log.WithError(err).Warn("Failed to publish ChatGPT connection change")
 		}
-		published[factoryID] = true
+		published[organizationID] = true
 	}
+}
+
+// PublishOrganizationCodexConnectionUpdated carries no personal account details.
+func PublishOrganizationCodexConnectionUpdated(db *gorm.DB, organizationID uuid.UUID) error {
+	return publishOrganizationSubscriptionUpdated(db, organizationID, "codex_connection")
+}
+
+// PublishOrganizationClaudeConnectionUpdated invalidates member, usage and model views.
+func PublishOrganizationClaudeConnectionUpdated(db *gorm.DB, organizationID uuid.UUID) error {
+	return publishOrganizationSubscriptionUpdated(db, organizationID, "claude_connection")
+}
+
+func publishOrganizationSubscriptionUpdated(db *gorm.DB, organizationID uuid.UUID, reason string) error {
+	factories, err := models.ListFactories(db, organizationID)
+	if err != nil {
+		return err
+	}
+	for _, factory := range factories {
+		if err := PublishFactoryWorkOrderUpdated(factory.ID.String(), "", reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }

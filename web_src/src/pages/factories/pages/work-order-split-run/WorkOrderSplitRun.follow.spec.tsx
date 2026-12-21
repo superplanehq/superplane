@@ -58,14 +58,6 @@ vi.mock("@monaco-editor/react", () => ({
   default: ({ value }: { value?: string }) => <pre data-testid="monaco-stub">{value}</pre>,
 }));
 
-vi.mock("@/hooks/useExperimentalFeature", () => ({
-  useExperimentalFeature: () => ({
-    has: () => true,
-    enabledExperimentalFeatures: [],
-    isLoading: false,
-  }),
-}));
-
 function renderPopup(props: ComponentProps<typeof WorkOrderSplitRunPopup>) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -80,7 +72,11 @@ function renderPopup(props: ComponentProps<typeof WorkOrderSplitRunPopup>) {
   );
 }
 
-function runningStepLog() {
+/** The task-runs layout opens a running card on its short log. The step log is in the full details. */
+async function runningStepLog(user: ReturnType<typeof userEvent.setup>) {
+  for (const button of screen.queryAllByRole("button", { name: "Show run details" })) {
+    await user.click(button);
+  }
   const node = document.querySelector("[data-testid^='redesign-step-log-']");
   if (!(node instanceof HTMLElement)) {
     throw new Error("running step log not found");
@@ -94,6 +90,20 @@ describe("WorkOrderSplitRunPopup jump-to-latest", () => {
 
     expect(screen.queryByRole("switch", { name: "Follow" })).not.toBeInTheDocument();
     expect(screen.getByTestId("redesign-console-variant")).toBeInTheDocument();
+  });
+
+  it("opens the running card on its short log and shows the step log on request", async () => {
+    const user = userEvent.setup();
+    renderPopup({ fixture: RUNNING_WITH_AGENT_NOTES });
+
+    const log = screen
+      .getAllByTestId(/^redesign-compact-agent-log-/)
+      .find((node) => node.textContent?.includes("Write the reconciliation fix"));
+    expect(log).toHaveTextContent("12:26:45Edits reconciliation_worker_test.go");
+    expect(document.querySelector("[data-testid^='redesign-step-log-']")).toBeNull();
+
+    await runningStepLog(user);
+    expect(screen.queryByTestId(/^redesign-compact-agent-log-/)).not.toBeInTheDocument();
   });
 
   it("hides the pill while the log follows the latest line", () => {
@@ -114,7 +124,7 @@ describe("WorkOrderSplitRunPopup jump-to-latest", () => {
     const user = userEvent.setup();
     renderPopup({ fixture: RUNNING_WITH_AGENT_NOTES });
 
-    const scroller = runningStepLog();
+    const scroller = await runningStepLog(user);
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 400 });
     Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 100 });
     await new Promise<void>((resolve) => {
@@ -131,9 +141,10 @@ describe("WorkOrderSplitRunPopup jump-to-latest", () => {
   });
 
   it("turns following back on when the user scrolls to the latest line", async () => {
+    const user = userEvent.setup();
     renderPopup({ fixture: RUNNING_WITH_AGENT_NOTES });
 
-    const scroller = runningStepLog();
+    const scroller = await runningStepLog(user);
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 400 });
     Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 100 });
     await new Promise<void>((resolve) => {

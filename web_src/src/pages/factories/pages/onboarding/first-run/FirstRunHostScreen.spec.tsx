@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "bun:test";
 
 import { IntegrationChoiceIcon } from "../onboardingSteps";
@@ -25,6 +25,21 @@ function expectColoredMark(image: HTMLImageElement) {
 }
 
 describe("FirstRunHostScreen", () => {
+  it("does not show a license badge when GitHub Enterprise Cloud is licensed", () => {
+    render(<FirstRunHostScreen selectedHost={null} githubEnterpriseLicensed onChooseHost={vi.fn()} />);
+
+    const option = screen.getByRole("button", { name: /GitHub Enterprise Cloud/ });
+    expect(within(option).queryByText(/^Enterprise$/)).not.toBeInTheDocument();
+  });
+
+  it("explains the license requirement on the disabled GitHub Enterprise Cloud option", () => {
+    render(<FirstRunHostScreen selectedHost={null} onChooseHost={vi.fn()} />);
+
+    const option = screen.getByRole("button", { name: /GitHub Enterprise Cloud.*SuperPlane Enterprise license/ });
+    expect(within(option).getByText(/^Enterprise$/)).toBeVisible();
+    expect(option).toBeDisabled();
+  });
+
   it("shows a light GitHub mark on the dark host card without a dark ancestor", () => {
     render(<FirstRunHostScreen selectedHost={null} onChooseHost={vi.fn()} />);
 

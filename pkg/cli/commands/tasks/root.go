@@ -7,8 +7,12 @@ import (
 
 func NewCommand(options core.BindOptions) *cobra.Command {
 	root := &cobra.Command{
-		Use:     "tasks",
-		Short:   "Create, inspect, and manage tasks",
+		Use:   "tasks",
+		Short: "Create, inspect, and manage tasks",
+		Long: `Create, inspect, and manage tasks.
+
+Commands that take --task use $` + TaskIDEnv + ` when --task is empty.
+SuperPlane sets ` + TaskIDEnv + ` in each task run.`,
 		Aliases: []string{"task"},
 	}
 
@@ -56,14 +60,16 @@ Examples:
 	taskListCmd.Flags().StringSliceVar(&taskListResults, "result", nil, "filter by task result (repeatable, e.g. completed or RESULT_COMPLETED)")
 	taskListCmd.Flags().BoolVar(&taskListUnassigned, "unassigned", false, "only show tasks with no assignees")
 	taskListCmd.Flags().BoolVar(&taskListAll, "all", false, "show every matching task")
-	core.Bind(taskListCmd, &taskListCommand{
+	list := &taskListCommand{
 		workspace:  &taskListWorkspace,
 		user:       &taskListUser,
 		states:     &taskListStates,
 		results:    &taskListResults,
 		unassigned: &taskListUnassigned,
 		all:        &taskListAll,
-	}, options)
+	}
+	taskListCmd.Flags().BoolVar(&list.full, "full", false, "show state, result, and other details in text output")
+	core.Bind(taskListCmd, list, options)
 
 	var (
 		taskDescribeWorkspace string
@@ -72,9 +78,8 @@ Examples:
 
 	taskDescribeCmd := &cobra.Command{
 		Use:   "describe",
-		Short: "Show a task's details, comments, and event timeline",
-		Long: `Show a task's title, assignees, description, comments, and
-timeline of events.
+		Short: "Show task details and links",
+		Long: `Show task details and links. Pass --full to show assignees, comments, and events in text output.
 
 --workspace is a workspace key or UUID. When omitted, the active workspace
 from "superplane workspace active" is used. --task is the task number, key, or UUID
@@ -86,10 +91,12 @@ Example:
 	}
 	taskDescribeCmd.Flags().StringVar(&taskDescribeWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
 	bindTaskIDFlag(taskDescribeCmd, &taskDescribeTaskID)
-	core.Bind(taskDescribeCmd, &taskDescribeCommand{
+	describe := &taskDescribeCommand{
 		workspace: &taskDescribeWorkspace,
 		taskID:    &taskDescribeTaskID,
-	}, options)
+	}
+	taskDescribeCmd.Flags().BoolVar(&describe.full, "full", false, "show assignees, comments, and events in text output")
+	core.Bind(taskDescribeCmd, describe, options)
 
 	var (
 		taskCreateWorkspace   string
@@ -254,7 +261,6 @@ Example:
 	taskCloseCmd.Flags().StringVar(&taskCloseWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
 	bindTaskIDFlag(taskCloseCmd, &taskCloseTaskID)
 	taskCloseCmd.Flags().StringVar(&taskCloseResult, "result", "completed", "completed, rejected, or failed")
-	_ = taskCloseCmd.MarkFlagRequired("task")
 	core.Bind(taskCloseCmd, &taskCloseCommand{
 		workspace: &taskCloseWorkspace,
 		taskID:    &taskCloseTaskID,
@@ -276,6 +282,7 @@ Example:
 		artifactAddFile      string
 		artifactAddURL       string
 		artifactAddName      string
+		artifactAddFileID    string
 	)
 
 	artifactAddCmd := &cobra.Command{
@@ -285,7 +292,11 @@ Example:
 
 --workspace is a workspace key or UUID. When omitted, the active workspace
 from "superplane workspace active" is used. --task is the task number, key, or UUID.
---type is one of: markdown, branch, link.
+--type is one of: markdown, branch, link, file.
+
+For type file, -f is the file to upload (PNG, JPEG, WebP, WebM, or MP4).
+If the upload succeeds but the attach fails, pass --file-id to attach that
+file without a new upload.
 
 Examples:
   superplane tasks artifacts list --workspace super --task 1823
@@ -313,18 +324,24 @@ Examples:
     --task 1823 \
     --type link \
     --url https://preview.example.com/pr-42 \
-    --title Preview`,
+    --title Preview
+
+  superplane tasks artifacts add \
+    --task 1823 \
+    --type file \
+    --title "Login screen" \
+    -f ./login.png`,
 		Args: cobra.NoArgs,
 	}
 	artifactAddCmd.Flags().StringVar(&artifactAddWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
-	artifactAddCmd.Flags().StringVar(&artifactAddTaskID, "task", "", "task number, key, or UUID (for example 1823 or SUPER-1823)")
-	artifactAddCmd.Flags().StringVar(&artifactAddTypeName, "type", "", "artifact type: markdown, branch, or link")
+	bindTaskIDFlag(artifactAddCmd, &artifactAddTaskID)
+	artifactAddCmd.Flags().StringVar(&artifactAddTypeName, "type", "", "artifact type: markdown, branch, link, or file")
 	artifactAddCmd.Flags().StringVar(&artifactAddTitle, "title", "", "artifact title")
 	artifactAddCmd.Flags().StringVar(&artifactAddBody, "body", "", "markdown body (inline)")
-	artifactAddCmd.Flags().StringVarP(&artifactAddFile, "file", "f", "", "read markdown body from file (or - for stdin)")
+	artifactAddCmd.Flags().StringVarP(&artifactAddFile, "file", "f", "", "markdown body file (or - for stdin), or the file to upload for type file")
 	artifactAddCmd.Flags().StringVar(&artifactAddURL, "url", "", "artifact URL (required for link)")
 	artifactAddCmd.Flags().StringVar(&artifactAddName, "name", "", "branch name (required for branch)")
-	_ = artifactAddCmd.MarkFlagRequired("task")
+	artifactAddCmd.Flags().StringVar(&artifactAddFileID, "file-id", "", "id of an uploaded file to attach (type file)")
 	_ = artifactAddCmd.MarkFlagRequired("type")
 	core.Bind(artifactAddCmd, &artifactAddCommand{
 		workspace: &artifactAddWorkspace,
@@ -335,6 +352,7 @@ Examples:
 		file:      &artifactAddFile,
 		url:       &artifactAddURL,
 		name:      &artifactAddName,
+		fileID:    &artifactAddFileID,
 	}, options)
 
 	var (
@@ -354,8 +372,7 @@ Example:
 		Args: cobra.NoArgs,
 	}
 	artifactListCmd.Flags().StringVar(&artifactListWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
-	artifactListCmd.Flags().StringVar(&artifactListTaskID, "task", "", "task number, key, or UUID (for example 1823 or SUPER-1823)")
-	_ = artifactListCmd.MarkFlagRequired("task")
+	bindTaskIDFlag(artifactListCmd, &artifactListTaskID)
 	core.Bind(artifactListCmd, &artifactListCommand{
 		workspace: &artifactListWorkspace,
 		taskID:    &artifactListTaskID,
@@ -384,10 +401,9 @@ Example:
 		Args: cobra.NoArgs,
 	}
 	artifactRemoveCmd.Flags().StringVar(&artifactRemoveWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
-	artifactRemoveCmd.Flags().StringVar(&artifactRemoveTaskID, "task", "", "task number, key, or UUID (for example 1823 or SUPER-1823)")
+	bindTaskIDFlag(artifactRemoveCmd, &artifactRemoveTaskID)
 	artifactRemoveCmd.Flags().StringVar(&artifactRemoveKey, "key", "", "artifact key")
 	artifactRemoveCmd.Flags().StringVar(&artifactRemoveTitle, "title", "", "artifact title, when the artifact has no key")
-	_ = artifactRemoveCmd.MarkFlagRequired("task")
 	core.Bind(artifactRemoveCmd, &artifactRemoveCommand{
 		workspace: &artifactRemoveWorkspace,
 		taskID:    &artifactRemoveTaskID,
@@ -395,9 +411,41 @@ Example:
 		title:     &artifactRemoveTitle,
 	}, options)
 
+	var (
+		artifactGetWorkspace string
+		artifactGetTaskID    string
+		artifactGetID        string
+		artifactGetKey       string
+	)
+	artifactGetCmd := &cobra.Command{
+		Use:   "get",
+		Short: "Show one artifact on a task",
+		Long: `Show one artifact on a task. Markdown artifacts print their body.
+Link and file artifacts print their URL.
+
+Pass --id or --key.
+
+Example:
+  superplane tasks artifacts get --task 1823 --key plan`,
+		Args: cobra.NoArgs,
+	}
+	artifactGetCmd.Flags().StringVar(&artifactGetWorkspace, "workspace", "", "workspace key or UUID (default: active workspace)")
+	bindTaskIDFlag(artifactGetCmd, &artifactGetTaskID)
+	artifactGetCmd.Flags().StringVar(&artifactGetID, "id", "", "artifact id")
+	artifactGetCmd.Flags().StringVar(&artifactGetKey, "key", "", "artifact key")
+	core.Bind(artifactGetCmd, &artifactGetCommand{
+		workspace: &artifactGetWorkspace,
+		taskID:    &artifactGetTaskID,
+		id:        &artifactGetID,
+		key:       &artifactGetKey,
+	}, options)
+
 	artifactCmd.AddCommand(artifactAddCmd)
+	artifactCmd.AddCommand(artifactGetCmd)
 	artifactCmd.AddCommand(artifactListCmd)
 	artifactCmd.AddCommand(artifactRemoveCmd)
+
+	root.AddCommand(newChecksCommand(options))
 
 	root.AddCommand(taskListCmd)
 	root.AddCommand(taskDescribeCmd)
@@ -412,5 +460,5 @@ Example:
 }
 
 func bindTaskIDFlag(cmd *cobra.Command, dest *string) {
-	cmd.Flags().StringVar(dest, "task", "", "task number, key, or UUID (for example 1823 or SUPER-1823)")
+	cmd.Flags().StringVar(dest, "task", "", "task number, key, or UUID (for example 1823 or SUPER-1823; default: $"+TaskIDEnv+")")
 }

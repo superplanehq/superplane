@@ -249,13 +249,15 @@ func (d *RunCallbackDispatcher) dispatchActionHook(
 		return fmt.Errorf("find parent canvas: %w", err)
 	}
 
+	network := d.registry.HTTPContextInTransaction(d.tx)
 	err = action.HandleHook(core.ActionHookContext{
 		Name:           callback.Hook,
 		Logger:         logging.ForNode(*node),
 		Configuration:  node.Configuration.Data(),
-		HTTP:           d.registry.HTTPContextInTransaction(d.tx),
+		HTTP:           network,
+		DialTCP:        network.DialTCP,
 		Metadata:       contexts.NewExecutionMetadataContext(d.tx, execution),
-		ExecutionState: contexts.NewExecutionStateContext(d.tx, execution, d.eventCollector),
+		ExecutionState: contexts.NewFactoryExecutionStateContext(d.tx, execution, d.eventCollector),
 		Requests:       contexts.NewExecutionRequestContext(d.tx, execution),
 		Runs:           contexts.NewRunExecutionContext(d.tx, parentCanvas, node, execution),
 		Usage:          contexts.NewUsageContext(parentCanvas.OrganizationID, execution),

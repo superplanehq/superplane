@@ -2,9 +2,11 @@ package factories
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
 )
@@ -42,6 +44,15 @@ const (
 	prFeedbackMaximumAttemptsMin     = 1
 	prFeedbackMaximumAttemptsMax     = 10
 
+	prFeedbackCompletionInstructions = `If no request needs action, finish successfully without posting a completion comment.
+A clean bot summary, an approval, or feedback already handled without a new request needs no action.
+If you address at least one request, post exactly one pull request completion comment after processing all current feedback.
+If you decline an invalid or unsafe request, briefly explain why in the completion comment.
+In that comment, briefly summarize the requests addressed and changes made.
+Do not post comments that only report that no requests, changes, commits, or test runs were needed.
+If you upload visual evidence, include it in the same comment.
+Do not post a separate visual evidence comment.`
+
 	bitbucketPRCommentAcknowledgement = `Sure, looking into this. Follow along: [{{ $["Find Pull Request"].data.workOrder.key }}]({{ $["Find Pull Request"].data.workOrder.url }})`
 
 	prFeedbackDiscussionTemplateID = "pr-feedback:discussion"
@@ -75,6 +86,7 @@ type prFeedbackBuildRequest struct {
 	Mention                string
 	IgnoreBots             bool
 	AddressAllBots         bool
+	FixSuperPlaneReviews   bool
 	IncludeVisualEvidence  bool
 	AllowedBots            []string
 	CheckNames             []string
@@ -86,9 +98,6 @@ type prFeedbackBuildRequest struct {
 	TriggerSettings        map[string]*factoryTriggerSettings
 	// VCSProvider selects the Git host. Empty means GitHub.
 	VCSProvider string
-	// OmitCommitIdentity drops the git user and DCO steps. The factory git
-	// wrapper already sets the agent identity and the sign-off hook.
-	OmitCommitIdentity bool
 }
 
 // prFeedbackVCSProvider normalizes the request host. Bitbucket canvases use
@@ -126,7 +135,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Name:          "On PR Comment",
 			Type:          yaml.NodeTypeTrigger,
 			Component:     "github.onPRComment",
-			Configuration: prFeedbackTriggerConfiguration(request.Repository, mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
+			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
 			Integration:   request.Binding.integrationRef(),
 		},
 		FindID:       prFeedbackFindNodeID,
@@ -152,7 +161,7 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Name:          "On PR Review",
 			Type:          yaml.NodeTypeTrigger,
 			Component:     "github.onPRReview",
-			Configuration: prFeedbackTriggerConfiguration(request.Repository, mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
+			Configuration: prFeedbackTriggerConfiguration(mention, request.IgnoreBots, request.AllowedBots, request.AddressAllBots),
 			Integration:   request.Binding.integrationRef(),
 		},
 		FindID:       prFeedbackReviewFindNodeID,
@@ -179,7 +188,6 @@ func buildDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *yaml.Canva
 			Type:      yaml.NodeTypeTrigger,
 			Component: "github.onPRReviewComment",
 			Configuration: prFeedbackReplyTriggerConfiguration(
-				request.Repository,
 				mention,
 				request.IgnoreBots,
 				request.AllowedBots,
@@ -407,6 +415,10 @@ func prFeedbackDiscussionFlowNodes(
 	request prFeedbackBuildRequest,
 ) prFeedbackDiscussionFlowSpec {
 	flow.Trigger = request.TriggerSettings[flow.Trigger.ID].configure(flow.Trigger)
+	request.FixSuperPlaneReviews = request.FixSuperPlaneReviews && flow.Trigger.ID == prFeedbackReviewTriggerNodeID
+	if request.FixSuperPlaneReviews {
+		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
+	}
 	flow.Trigger.Position = yaml.Position{X: 80, Y: flow.Y}
 	return prFeedbackDiscussionFlowSpec{
 		findID: flow.FindID,
@@ -455,20 +467,18 @@ func prFeedbackDiscussionFlowNodes(
 	}
 }
 
-func prFeedbackReplyTriggerConfiguration(repository, mention string, ignoreBots bool, allowedBots []string, addressAllBots bool, includeReviewSubmissions bool) map[string]any {
-	configuration := prFeedbackTriggerConfiguration(repository, mention, ignoreBots, allowedBots, addressAllBots)
+func prFeedbackReplyTriggerConfiguration(mention string, ignoreBots bool, allowedBots []string, addressAllBots bool, includeReviewSubmissions bool) map[string]any {
+	configuration := prFeedbackTriggerConfiguration(mention, ignoreBots, allowedBots, addressAllBots)
 	configuration["includeReviewSubmissions"] = includeReviewSubmissions
 	configuration["commentScope"] = prFeedbackCommentScopeReplies
 	return configuration
 }
 
-func prFeedbackTriggerConfiguration(repository, mention string, ignoreBots bool, allowedBots []string, addressAllBots bool) map[string]any {
+func prFeedbackTriggerConfiguration(mention string, ignoreBots bool, allowedBots []string, addressAllBots bool) map[string]any {
 	configuration := map[string]any{
+		"repository":    models.WorkspaceRepositoriesExpression,
 		"contentFilter": mention,
 		"ignoreBots":    ignoreBots,
-	}
-	if strings.TrimSpace(repository) != "" {
-		configuration["repository"] = repository
 	}
 	if len(allowedBots) > 0 {
 		configuration["allowedBots"] = allowedBotsNodeValue(allowedBots)
@@ -477,6 +487,14 @@ func prFeedbackTriggerConfiguration(repository, mention string, ignoreBots bool,
 		configuration["addressAllBots"] = true
 	}
 	return configuration
+}
+
+// prFeedbackWorkspaceScope reports whether a node listens on every
+// workspace repository: a trigger uses the workspace expression and a wait
+// node takes its repository from the event.
+func prFeedbackWorkspaceScope(configuration map[string]any) bool {
+	repository, _ := configuration["repository"].(string)
+	return githubcommon.IsExpression(repository)
 }
 
 func prFeedbackCommentAcknowledgeCommentIDExpression() string {
@@ -585,6 +603,14 @@ func prFeedbackRunnerConfiguration(request prFeedbackBuildRequest) map[string]an
 		},
 	}
 
+	if request.FixSuperPlaneReviews {
+		configuration["environment"] = append(configuration["environment"].([]any),
+			map[string]any{"name": "REVIEW_BATCH", "value": `{{ root().data.superplane_review_batch ?? "" }}`, "valueSource": "literal"},
+			map[string]any{"name": "REVIEW_SHA", "value": `{{ root().data.review.commit_id ?? "" }}`, "valueSource": "literal"},
+			map[string]any{"name": "REVIEW_ID", "value": "{{ string(int(root().data.review.id)) }}", "valueSource": "literal"},
+		)
+	}
+
 	if credentials := request.Agent.credentials(); credentials != nil {
 		configuration["credentials"] = credentials
 	}
@@ -655,12 +681,17 @@ func prFeedbackCommitIdentitySteps() []any {
 }
 
 func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
-	steps := []any{}
-	if !request.OmitCommitIdentity {
-		steps = append(steps, prFeedbackCommitIdentitySteps()...)
-	}
+	steps := prFeedbackCommitIdentitySteps()
 	if prFeedbackVCSProvider(request) == models.ProviderBitbucket {
 		return append(steps, prFeedbackBitbucketWorkSteps(request)...)
+	}
+	publish := strings.Join(append([]string{"set -euo pipefail"},
+		prFeedbackCommitPushLines("fix: address PR #${PR_NUMBER} feedback", "git push origin HEAD")...), "\n")
+	if request.FixSuperPlaneReviews {
+		steps = append(steps, map[string]any{
+			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": prepareSuperPlaneReview,
+		})
+		publish = publishSuperPlaneReviewFix + publish + "\nfi"
 	}
 	return append(steps,
 		map[string]any{
@@ -673,16 +704,22 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 			"name":             "Commit and Push",
 			"type":             "bash",
 			"workingDirectory": "repo",
-			"command": strings.Join([]string{
-				"set -euo pipefail",
-				"git add -A",
-				"if ! git diff --cached --quiet; then",
-				`  git commit -s -m "fix: address PR #${PR_NUMBER} feedback"`,
-				"  git push origin HEAD",
-				"fi",
-			}, "\n"),
+			"command":          publish,
 		},
 	)
+}
+
+func prFeedbackCommitPushLines(message, push string) []string {
+	return []string{
+		"git add -A",
+		"if ! git diff --cached --quiet; then",
+		`  git commit -s -m "` + message + `"`,
+		"fi",
+		`FACTORY_CHECKOUT_HEAD=$(cat "$(git rev-parse --git-path superplane-checkout-head)")`,
+		`if [ "$(git rev-parse HEAD)" != "${FACTORY_CHECKOUT_HEAD}" ]; then`,
+		"  " + push,
+		"fi",
+	}
 }
 
 // prFeedbackBitbucketWorkSteps pushes to the pull request source
@@ -729,22 +766,22 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 			"- Explain disagreements in the completion comment. Do not make unsafe changes.",
 			"",
 			"Do not report a work-order check or add a work-order comment.",
-			"Post one pull request comment after you address all feedback.",
-			"Summarize the changes in this comment.",
-			"If you upload visual evidence, include it in the same comment.",
-			"Do not post a separate visual evidence comment.",
+			prFeedbackCompletionInstructions,
 			"Stop after current feedback is addressed.",
 			"Keep the change focused. Add tests where they are needed.",
 			runner.FactoryCommitIdentityPrompt,
 		}, "\n")
 	}
-	return strings.Join([]string{
+	target := "Repository: {{ root().data.repository.full_name }}\nPull request: #{{ root().data.pull_request?.number ?? root().data.issue?.number }}"
+	if request.FixSuperPlaneReviews {
+		target = "Read the repository name from REPO and the pull request number from PR_NUMBER."
+	}
+	prompt := strings.Join([]string{
 		"You address current pull request feedback for a SuperPlane work order.",
 		"The repository is already checked out in the current working directory.",
 		"Stay on this branch. Push commits to this branch. Do not create a new branch.",
 		"",
-		"Repository: {{ root().data.repository.full_name }}",
-		"Pull request: #{{ root().data.pull_request?.number ?? root().data.issue?.number }}",
+		target,
 		"",
 		"Use the GitHub token in GITHUB_TOKEN.",
 		strings.Join(prFeedbackGitHubReadInstructions(request), "\n"),
@@ -756,14 +793,15 @@ func prFeedbackPromptFor(request prFeedbackBuildRequest) string {
 		"",
 		"Do not resolve GitHub review threads. The reviewer controls resolution.",
 		"Do not report a work-order check or add a work-order comment.",
-		"Post one pull request comment after you address all feedback.",
-		"Summarize the changes in this comment.",
-		"If you upload visual evidence, include it in the same comment.",
-		"Do not post a separate visual evidence comment.",
+		prFeedbackCompletionInstructions,
 		"Stop after current feedback is addressed.",
 		"Keep the change focused. Add tests where they are needed.",
 		runner.FactoryCommitIdentityPrompt,
 	}, "\n")
+	if request.FixSuperPlaneReviews {
+		return `{{ (root().data.superplane_review_batch ?? "") != "" ? ` + strconv.Quote(superPlaneReviewFixPrompt) + " : " + strconv.Quote(prompt) + " }}"
+	}
+	return prompt
 }
 
 func prFeedbackGitHubReadInstructions(request prFeedbackBuildRequest) []string {

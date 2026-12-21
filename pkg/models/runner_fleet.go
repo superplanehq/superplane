@@ -2,12 +2,15 @@ package models
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -23,8 +26,13 @@ const (
 )
 
 var (
-	ErrRunnerFleetNotFound   = errors.New("runner fleet not found")
-	ErrRunnerFleetIDConflict = errors.New("runner fleet ID conflicts with an existing fleet")
+	ErrRunnerFleetNotFound         = errors.New("runner fleet not found")
+	ErrRunnerFleetIDConflict       = errors.New("runner fleet ID conflicts with an existing fleet")
+	ErrRunnerFleetIDReserved       = errors.New("runner fleet ID uses a prefix reserved for installation fleets")
+	ErrRunnerFleetInUse            = errors.New("fleet has active runners")
+	ErrRunnerFleetHasTasks         = errors.New("fleet has unfinished tasks")
+	ErrRunnerFleetDisabled         = errors.New("fleet is disabled")
+	ErrOrganizationRunnersDisabled = errors.New("self-hosted runners are unavailable for this organization")
 )
 
 type RunnerFleetSpec struct {
@@ -160,6 +168,7 @@ func defaultInstallationRunnerFleet(
  * - Organization fleet IDs are unique within each organization.
  * - Different organizations can reuse the same fleet ID.
  * - Organization fleet IDs cannot match any installation fleet ID.
+ * - Prefixes with one ASCII letter, digits, and a dash belong to installation fleets.
  *
  * Create serializes fleet creation by slug before checking scope conflicts.
  * The transaction-scoped advisory lock prevents concurrent installation
@@ -195,6 +204,9 @@ func (f *RunnerFleet) Create(tx *gorm.DB) error {
 		if count > 0 {
 			return ErrRunnerFleetIDConflict
 		}
+		if f.ScopeType == RunnerFleetScopeOrganization && hasReservedInstallationFleetPrefix(f.Slug) {
+			return ErrRunnerFleetIDReserved
+		}
 
 		return tx.Create(f).Error
 	})
@@ -211,9 +223,14 @@ func ListInstallationRunnerFleets(tx *gorm.DB) ([]RunnerFleet, error) {
 }
 
 func ListEnabledRunnerFleetsForOrganization(tx *gorm.DB, organizationID uuid.UUID) ([]RunnerFleet, error) {
+	allowed, err := OrganizationRunnerAccess(tx, organizationID)
+	if err != nil {
+		return nil, err
+	}
 	var fleets []RunnerFleet
-	err := tx.
+	err = tx.
 		Where("enabled = ?", true).
+		Where("scope_type = ? OR ?", RunnerFleetScopeInstallation, allowed).
 		Where(
 			"(scope_type = ? AND scope_id IS NULL) OR (scope_type = ? AND scope_id = ?)",
 			RunnerFleetScopeInstallation,
@@ -263,7 +280,139 @@ func FindEnabledRunnerFleetForOrganization(
 	if err != nil {
 		return nil, err
 	}
+	if fleet.ScopeType == RunnerFleetScopeOrganization {
+		enabled, err := OrganizationRunnerAccess(tx, organizationID)
+		if err != nil {
+			return nil, err
+		}
+		if !enabled {
+			return nil, ErrOrganizationRunnersDisabled
+		}
+	}
 	return &fleet, nil
+}
+
+func ListOrganizationRunnerFleets(tx *gorm.DB, organizationID uuid.UUID) ([]RunnerFleet, error) {
+	var fleets []RunnerFleet
+	err := tx.Where("scope_type = ? AND scope_id = ?", RunnerFleetScopeOrganization, organizationID).
+		Order("slug ASC").Find(&fleets).Error
+	return fleets, err
+}
+
+func FindOrganizationRunnerFleet(tx *gorm.DB, organizationID uuid.UUID, slug string) (*RunnerFleet, error) {
+	var fleet RunnerFleet
+	err := tx.Where("scope_type = ? AND scope_id = ? AND slug = ?", RunnerFleetScopeOrganization, organizationID, slug).
+		First(&fleet).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrRunnerFleetNotFound
+	}
+	return &fleet, err
+}
+
+// DeleteOrganizationFleet locks the fleet against new admissions until deletion commits.
+func (f *RunnerFleet) DeleteOrganizationFleet(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var current RunnerFleet
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND scope_type = ? AND scope_id = ?", f.ID, RunnerFleetScopeOrganization, f.ScopeID).
+			First(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrRunnerFleetNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		tasks, err := countFleetRecords(tx, &RunnerTask{}, current.ID, []string{
+			RunnerTaskStatePending, RunnerTaskStateQueued, RunnerTaskStateReserved, RunnerTaskStateRunning,
+		})
+		if err != nil {
+			return err
+		}
+		if tasks > 0 {
+			return ErrRunnerFleetHasTasks
+		}
+
+		var runners int64
+		err = tx.Model(&Runner{}).Where("fleet_id = ? AND state <> ?", current.ID, RunnerStateTerminated).
+			Count(&runners).Error
+		if err != nil {
+			return err
+		}
+		if runners > 0 {
+			return ErrRunnerFleetInUse
+		}
+		return tx.Delete(&current).Error
+	})
+}
+
+// LockAdmission establishes organization -> fleet ordering. The locks last
+// until the caller's transaction commits, including nested transactions.
+// Disabled errors follow locking so active reservations can still continue.
+func (f *RunnerFleet) LockAdmission(tx *gorm.DB) error {
+	var featureErr error
+	if f.ScopeType == RunnerFleetScopeOrganization {
+		if f.ScopeID == nil {
+			return ErrRunnerFleetNotFound
+		}
+		featureErr = RequireOrganizationRunnerFeature(tx, *f.ScopeID)
+		if featureErr != nil && !errors.Is(featureErr, ErrOrganizationRunnersDisabled) {
+			return featureErr
+		}
+	}
+	current, err := FindRunnerFleet(tx.Clauses(clause.Locking{Strength: "SHARE"}), f.ID)
+	if err != nil {
+		return err
+	}
+	*f = *current
+	return featureErr
+}
+
+func RequireOrganizationRunnerFeature(tx *gorm.DB, organizationID uuid.UUID) error {
+	var organization Organization
+	// Feature checks can proceed together while feature updates wait for commit.
+	// Callers that also write the organization must acquire a write lock first.
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		First(&organization, "id = ?", organizationID).Error; err != nil {
+		return err
+	}
+	allowed, err := OrganizationRunnerAccess(tx, organizationID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrOrganizationRunnersDisabled
+	}
+	return nil
+}
+
+func (f *RunnerFleet) RequireAdmission(tx *gorm.DB) error {
+	if err := f.LockAdmission(tx); err != nil {
+		return err
+	}
+	if !f.Enabled {
+		return ErrRunnerFleetDisabled
+	}
+	return nil
+}
+
+// RequireComputeCredit checks the wallet only when this fleet bills VM time.
+func (f *RunnerFleet) RequireComputeCredit(tx *gorm.DB, organizationID uuid.UUID) error {
+	if !billing.Enabled() {
+		return nil
+	}
+	price, err := billing.PriceCompute(billing.ComputeUsage{MachineType: f.Slug, FleetID: f.Slug, DurationSeconds: 1})
+	if err != nil || price.CostMicros <= 0 {
+		return err
+	}
+	credit, err := billing.DescribeCredit(tx, organizationID)
+	if err != nil {
+		return err
+	}
+	if credit.RemainingMicros <= 0 {
+		return billing.ErrHostedCreditEmpty
+	}
+	return nil
 }
 
 func FindRunnerFleet(tx *gorm.DB, id uuid.UUID) (*RunnerFleet, error) {
@@ -351,6 +500,13 @@ func (f *RunnerFleet) ListRunners(tx *gorm.DB, page ListPage) (RunnerListPage, e
 }
 
 func (f *RunnerFleet) ListTasks(tx *gorm.DB, page ListPage) (TaskListPage, error) {
+	if f.ScopeType == RunnerFleetScopeOrganization {
+		if f.ScopeID == nil {
+			return TaskListPage{}, ErrRunnerFleetNotFound
+		}
+		// Clone the scoped statement for counts, cursors, and page queries.
+		tx = tx.Where("organization_id = ?", *f.ScopeID).Session(&gorm.Session{})
+	}
 	total, err := countFleetRecords(tx, &RunnerTask{}, f.ID, page.States)
 	if err != nil {
 		return TaskListPage{}, err
@@ -466,6 +622,22 @@ func (f *RunnerFleet) SetEnabled(tx *gorm.DB, enabled bool) error {
 	f.Enabled = enabled
 	f.UpdatedAt = now
 	return nil
+}
+
+// OrganizationRunnerAccess reports plan and grant access without locking the organization.
+func OrganizationRunnerAccess(tx *gorm.DB, organizationID uuid.UUID) (bool, error) {
+	if !billing.Enabled() {
+		return true, nil
+	}
+	resolved, err := billing.ResolveProductFeatures(tx, organizationID)
+	return resolved[billing.FeatureOrganizationRunners], err
+}
+
+// List both ASCII cases explicitly because Go's case folding also matches some Unicode letters.
+var reservedInstallationFleetPrefix = regexp.MustCompile(`^[a-zA-Z][0-9]+-`)
+
+func hasReservedInstallationFleetPrefix(slug string) bool {
+	return reservedInstallationFleetPrefix.MatchString(slug)
 }
 
 func (f *RunnerFleet) runnerListCursor(tx *gorm.DB, id uuid.UUID) (*Runner, bool, error) {

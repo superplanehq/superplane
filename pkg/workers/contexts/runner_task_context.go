@@ -21,6 +21,10 @@ type RunnerTaskContext struct {
 	tx             *gorm.DB
 	encryptor      crypto.Encryptor
 	organizationID uuid.UUID
+	snapshotID     string
+	snapshot       *core.RunnerTask
+	snapshotError  error
+	cursor         *CursorSubscriptionContext
 }
 
 func NewRunnerTaskContext(
@@ -43,53 +47,72 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 	if err != nil {
 		return fmt.Errorf("invalid runner task ID: %w", err)
 	}
-	payload, err = withDefaultLogUploadPolicy(payload)
-	if err != nil {
-		return err
+	var spec runnerapi.TaskPayload
+	if err := json.Unmarshal(payload, &spec); err != nil {
+		return fmt.Errorf("runner task payload must be valid JSON: %w", err)
 	}
-	fleet, err := models.FindEnabledRunnerFleetForOrganization(c.tx, c.organizationID, fleetID)
-	if err != nil {
-		return err
+	if spec.CursorSubscription != (c.cursor != nil) || (spec.CursorSubscription && (spec.ExecutionMode != "host" || spec.DockerImage != "" || spec.ClaudeSubscription)) {
+		return models.ErrCursorRunIneligible
 	}
-	encrypted, err := c.encryptor.Encrypt(
-		context.Background(),
-		payload,
-		[]byte(id.String()),
-	)
-	if err != nil {
-		return fmt.Errorf("encrypt runner task payload: %w", err)
-	}
-
-	now := time.Now()
-	task := &models.RunnerTask{
-		ID:                id,
-		OrganizationID:    c.organizationID,
-		FleetID:           fleet.ID,
-		Backend:           models.RunnerTaskBackendIntegrated,
-		State:             models.RunnerTaskStatePending,
-		PayloadCiphertext: encrypted,
-		QueuedAt:          now,
-		CreatedAt:         now,
-		UpdatedAt:         now,
-	}
-	return c.tx.Create(task).Error
-}
-
-func withDefaultLogUploadPolicy(payload []byte) ([]byte, error) {
-	var task runnerapi.TaskPayload
-	if err := json.Unmarshal(payload, &task); err != nil {
-		return nil, fmt.Errorf("runner task payload must be valid JSON: %w", err)
+	for _, entry := range spec.Environment {
+		if entry.Name == "SUPERPLANE_CURSOR_CREDENTIAL_SOCKET" || entry.Name == runnerapi.CursorSubscriptionProxyEnvironment {
+			return models.ErrCursorRunIneligible
+		}
 	}
 	policy := runnerapi.DefaultLogUploadPolicy()
-	task.LogUploadPolicy = &policy
-	payload, err := json.Marshal(task)
+	spec.LogUploadPolicy = &policy
+	payload, err = json.Marshal(spec)
 	if err != nil {
-		return nil, fmt.Errorf("marshal runner task payload: %w", err)
+		return err
 	}
-	return payload, nil
+	return c.tx.Transaction(func(tx *gorm.DB) error {
+		fleet, err := models.FindEnabledRunnerFleetForOrganization(tx, c.organizationID, fleetID)
+		if err != nil {
+			return err
+		}
+		if err := fleet.RequireAdmission(tx); err != nil {
+			return err
+		}
+		if c.cursor != nil {
+			if err := fleet.RequireCursorSupport(); err != nil {
+				return err
+			}
+			if err := c.cursor.Reserve(tx, id, fleet.RunnerVersion, spec.Authorization); err != nil {
+				return err
+			}
+		}
+		if err := fleet.RequireComputeCredit(tx, c.organizationID); err != nil {
+			return err
+		}
+		encrypted, err := encryption.ForDB(tx, c.encryptor).Encrypt(
+			context.Background(),
+			payload,
+			[]byte(id.String()),
+		)
+		if err != nil {
+			return fmt.Errorf("encrypt runner task payload: %w", err)
+		}
+
+		now := time.Now()
+		task := &models.RunnerTask{
+			ID:                id,
+			OrganizationID:    c.organizationID,
+			FleetID:           fleet.ID,
+			Backend:           models.RunnerTaskBackendIntegrated,
+			State:             models.RunnerTaskStatePending,
+			PayloadCiphertext: encrypted,
+			QueuedAt:          now,
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}
+		return tx.Create(task).Error
+	})
 }
 
 func (c *RunnerTaskContext) Find(rawID string) (*core.RunnerTask, error) {
+	if c.snapshotID != "" && rawID == c.snapshotID {
+		return c.snapshot, c.snapshotError
+	}
 	task, err := c.find(rawID)
 	if err != nil {
 		return nil, err
@@ -121,6 +144,11 @@ func (c *RunnerTaskContext) Find(rawID string) (*core.RunnerTask, error) {
 }
 
 func (c *RunnerTaskContext) RequestCancel(rawID string) error {
+	if rawID == c.snapshotID {
+		c.snapshotID = ""
+		c.snapshot = nil
+		c.snapshotError = nil
+	}
 	task, err := c.find(rawID)
 	if err != nil {
 		return err
@@ -152,3 +180,13 @@ func (c *RunnerTaskContext) find(rawID string) (*models.RunnerTask, error) {
 }
 
 var _ core.RunnerTaskContext = (*RunnerTaskContext)(nil)
+
+// WithSnapshot keeps task status and dependent completion data consistent within one hook.
+func (c *RunnerTaskContext) WithSnapshot(rawID string) *RunnerTaskContext {
+	if rawID == "" {
+		return c
+	}
+	c.snapshot, c.snapshotError = c.Find(rawID)
+	c.snapshotID = rawID
+	return c
+}

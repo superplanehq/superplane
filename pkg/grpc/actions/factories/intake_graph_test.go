@@ -107,23 +107,9 @@ func Test__jiraWebhookHasRemoteID(t *testing.T) {
 	assert.True(t, jiraWebhookHasRemoteID(map[string]any{"webhookId": int64(1000)}))
 }
 
-func Test__productiveWebhookHasRemoteID(t *testing.T) {
-	assert.False(t, productiveWebhookHasRemoteID(nil))
-	assert.False(t, productiveWebhookHasRemoteID(map[string]any{}))
-	assert.False(t, productiveWebhookHasRemoteID(map[string]any{"ids": []any{}}))
-	assert.True(t, productiveWebhookHasRemoteID(map[string]any{"ids": []any{"555"}}))
-	assert.True(t, productiveWebhookHasRemoteID(map[string]any{"ids": []string{"555", "556"}}))
-	assert.True(t, productiveWebhookHasRemoteID(map[string]any{"id": "555"}))
-}
-
 func Test__jiraIntakeWebhookHealth(t *testing.T) {
 	assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_NOT_READY, jiraIntakeWebhookHealth(nil, uuid.Nil, intakeTriggerNodeID))
 	assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_NOT_READY, jiraIntakeWebhookHealth(nil, uuid.New(), ""))
-}
-
-func Test__productiveIntakeWebhookHealth(t *testing.T) {
-	assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_NOT_READY, productiveIntakeWebhookHealth(nil, uuid.Nil, intakeTriggerNodeID))
-	assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_NOT_READY, productiveIntakeWebhookHealth(nil, uuid.New(), ""))
 }
 
 func Test__IntakeTriggerBinding(t *testing.T) {
@@ -139,6 +125,30 @@ func Test__IntakeTriggerBinding(t *testing.T) {
 	graph := resolveIntakeGraph(models.FactoryIntakeSourceSentryExceptions, spec)
 	assert.Equal(t, integrationID, graph.TriggerIntegrationID(spec))
 	assert.Equal(t, "payments", graph.TriggerResourceID(spec))
+}
+
+func TestSentryIntakeConnectionUpdatesRequestCredentials(t *testing.T) {
+	nodes := []models.Node{
+		triggerNode(intakeTriggerNodeID, "sentry.onIssue"),
+		componentNode(intakeSentryIssueRequestNodeID, intakeHTTPRequestComponent),
+		componentNode(intakeSentryEventRequestNodeID, intakeHTTPRequestComponent),
+		componentNode(intakeSentryRecommendedEventRequestNodeID, intakeHTTPRequestComponent),
+		componentNode(intakeEnrichIssueNodeID, intakeEnrichIssueComponent),
+		componentNode(intakeCreateNodeID, intakeCreateComponent),
+	}
+	graph := resolveIntakeGraph(models.FactoryIntakeSourceSentryExceptions, models.LiveCanvasSpec{Nodes: nodes})
+	updated, err := applyIntakeBindingToGraph(graph, &intakeBinding{
+		Integration: &yaml.IntegrationRef{ID: "new-sentry", Name: "New Sentry"},
+	}, nodes)
+	require.NoError(t, err)
+	assert.Equal(t, "new-sentry", *findModelNode(t, updated, intakeTriggerNodeID).IntegrationID)
+	assert.Equal(t, "new-sentry", *findModelNode(t, updated, intakeEnrichIssueNodeID).IntegrationID)
+	for _, id := range []string{intakeSentryIssueRequestNodeID, intakeSentryEventRequestNodeID, intakeSentryRecommendedEventRequestNodeID} {
+		request := findModelNode(t, updated, id)
+		authorization, ok := request.Configuration["authorization"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, map[string]any{"name": "New Sentry"}, authorization["integration"])
+	}
 }
 
 func Test__IntakeTriggerBinding_DatadogService(t *testing.T) {
@@ -228,22 +238,6 @@ func Test__IntakeHealth(t *testing.T) {
 			t,
 			pb.FactoryIntake_HEALTH_MISSING_INTEGRATION,
 			intakeHealth(nil, intake, graph, unbound, nil),
-		)
-	})
-
-	t.Run("an unbound Productive.io intake needs a connection", func(t *testing.T) {
-		unbound := models.LiveCanvasSpec{
-			Nodes: []models.Node{
-				triggerNode(intakeTriggerNodeID, "productive.onTask"),
-				componentNode(intakeCreateNodeID, intakeCreateComponent),
-			},
-			Edges: []models.Edge{{SourceID: intakeTriggerNodeID, TargetID: intakeCreateNodeID}},
-		}
-		graph := resolveIntakeGraph(models.FactoryIntakeSourceProductiveTasks, unbound)
-		assert.Equal(
-			t,
-			pb.FactoryIntake_HEALTH_MISSING_INTEGRATION,
-			intakeHealth(nil, &models.FactoryIntake{Source: models.FactoryIntakeSourceProductiveTasks}, graph, unbound, nil),
 		)
 	})
 

@@ -6,11 +6,10 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 import type { ConfigurationField } from "@/api-client";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
 import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
-import { useFactoryCodexConnection } from "@/pages/factories/pages/onboarding/useFactoryCodexConnection";
 import { HostedModelFieldRenderer } from "./HostedModelFieldRenderer";
 
 const useCanvasMock = vi.hoisted(() =>
-  vi.fn((): { data: { metadata?: { factoryId?: string } } | undefined; isPending: boolean } => ({
+  vi.fn((): { data: { metadata?: { factoryId?: string } } | undefined; isPending: boolean; isError?: boolean } => ({
     data: undefined,
     isPending: false,
   })),
@@ -27,51 +26,6 @@ vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
 vi.mock("@/hooks/useCanvasData", () => ({
   useCanvas: useCanvasMock,
 }));
-
-vi.mock("@/pages/factories/pages/onboarding/useFactoryCodexConnection", () => ({
-  useFactoryCodexConnection: vi.fn(),
-}));
-
-describe("subscription model picker", () => {
-  it("shows Default for an unset model and saves an explicit subscription selection", async () => {
-    vi.mocked(useFactoryCodexConnection).mockReturnValue({
-      query: {
-        data: { status: "ready", availableModels: ["gpt-5.4", "gpt-5.3"] },
-        isLoading: false,
-        isError: false,
-      },
-    } as unknown as ReturnType<typeof useFactoryCodexConnection>);
-    mockSelectableModels([selectableModel("byok", "openai", "gpt-4o")]);
-    const onChange = vi.fn();
-    const field = createField("openai");
-    const picker = (value: string) => (
-      <MemoryRouter>
-        <HostedModelFieldRenderer
-          field={field}
-          value={value}
-          onChange={onChange}
-          organizationId="org-1"
-          factoryId="factory-1"
-          modelOnly
-          allValues={{ credentials: { source: "subscription" } }}
-        />
-      </MemoryRouter>
-    );
-    const view = render(picker(""));
-    expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("Default");
-    expect(screen.getByTestId("field-model-hosted-model")).not.toHaveTextContent("gpt-5.4");
-    expect(onChange).not.toHaveBeenCalled();
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId("field-model-hosted-model"));
-    expect(screen.getByRole("menuitem", { name: "gpt-5.4" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "gpt-5.3" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: /gpt-4o/ })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("menuitem", { name: "gpt-5.3" }));
-    expect(onChange).toHaveBeenCalledWith("gpt-5.3");
-    view.rerender(picker("gpt-5.3"));
-    expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("gpt-5.3");
-  });
-});
 
 function createField(provider = "anthropic"): ConfigurationField {
   return {
@@ -105,7 +59,9 @@ function mockSelectableModels(
 ) {
   vi.mocked(useSelectableLLMModels).mockImplementation((_organizationId, queryOptions) => {
     const sources = queryOptions?.sources;
-    const listed = sources ? data.filter((item) => sources.includes(item.source.id as "hosted" | "byok")) : data;
+    const listed = sources
+      ? data.filter((item) => sources.includes(item.source.id as "hosted" | "byok" | "subscription"))
+      : data;
     return {
       data: listed,
       isLoading: options.isLoading ?? false,
@@ -115,7 +71,7 @@ function mockSelectableModels(
 }
 
 function selectableModel(
-  source: "hosted" | "byok",
+  source: "hosted" | "byok" | "subscription",
   provider: string,
   id: string,
 ): {
@@ -125,7 +81,8 @@ function selectableModel(
   key: string;
   label: string;
 } {
-  const label = provider === "openrouter" || provider === "custom" ? id : `${provider}/${id}`;
+  const label =
+    source === "subscription" || provider === "openrouter" || provider === "custom" ? id : `${provider}/${id}`;
   return {
     source: { id: source, name: source === "hosted" ? "SuperPlane" : "Your keys" },
     provider: { id: provider, name: provider },
@@ -197,6 +154,22 @@ describe("HostedModelFieldRenderer", () => {
     });
   });
 
+  it("keeps the model and thinking menu closed when the field is read-only", () => {
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        organizationId="org-1"
+        readOnly
+        onChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.pointerDown(screen.getByText("sonnet 4-6"), { button: 0, ctrlKey: false });
+
+    expect(screen.queryAllByRole("menu")).toHaveLength(0);
+  });
+
   it("shows organization BYOK models for a provider runner without waiting for credentials", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -252,7 +225,7 @@ describe("HostedModelFieldRenderer", () => {
 
     expect(
       screen.getByText(
-        "No models are selected for this provider. Select models on Organization LLM Models, or connect a provider on Integrations.",
+        "No models are available for this provider. Select models in Workspace Models or connect a provider in Integrations.",
       ),
     ).toBeInTheDocument();
   });
@@ -271,6 +244,20 @@ describe("HostedModelFieldRenderer", () => {
       sources: ["byok"],
       enabled: false,
     });
+  });
+
+  it("does not offer organization-wide models after a canvas lookup fails", () => {
+    useCanvasMock.mockReturnValue({ data: undefined, isPending: false, isError: true });
+    mockSelectableModels([selectableModel("byok", "anthropic", "not-in-workspace")]);
+
+    renderField(
+      <HostedModelFieldRenderer field={createField()} value="" onChange={vi.fn()} organizationId="org-1" />,
+      "/org-1/apps/canvas-1",
+    );
+
+    expect(screen.getByText("Unable to load models. Try again.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(useSelectableLLMModels).toHaveBeenCalledWith("org-1", expect.objectContaining({ enabled: false }));
   });
 
   it("uses an explicit factory when the route has no canvas", () => {

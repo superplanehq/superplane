@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +19,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/datadog"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
-	"github.com/superplanehq/superplane/pkg/integrations/productive"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -310,82 +308,6 @@ func jiraEventIssueKey(t *testing.T, event map[string]any) string {
 	return key
 }
 
-func Test__ProductiveSeedAsksForThreeNewestTasks(t *testing.T) {
-	httpContext := &contexts.HTTPContext{Responses: []*http.Response{
-		{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"data":[]}`)),
-		},
-	}}
-	client, err := productive.NewClient(httpContext, &contexts.IntegrationContext{
-		Configuration: map[string]any{
-			"apiToken":       "token-1",
-			"organizationId": "org-1",
-		},
-	})
-	require.NoError(t, err)
-
-	documents, err := newestProductiveSeedDocuments(client, "42", false, []string{"list-a", "list-b"})
-	require.NoError(t, err)
-	assert.Empty(t, documents)
-
-	require.Len(t, httpContext.Requests, 1)
-	query := httpContext.Requests[0].URL.Query()
-	assert.Equal(t, "42", query.Get("filter[project_id]"))
-	assert.Equal(t, "3", query.Get("page[size]"))
-	assert.Equal(t, "list-a,list-b", query.Get("filter[task_list_id]"))
-}
-
-func Test__ProductiveTaskEvents(t *testing.T) {
-	t.Run("the newest task ends up on top of the intake", func(t *testing.T) {
-		events := productiveTaskEvents(productiveTaskPage([]string{"Newest task", "Older task"}), "")
-		require.Len(t, events, 2)
-
-		// Events are emitted oldest first, so the newest task ends up on top
-		// of the intake list.
-		assert.Equal(t, "Older task", taskEventTitle(t, events[0]))
-		assert.Equal(t, "Newest task", taskEventTitle(t, events[1]))
-	})
-
-	t.Run("an event carries what the graph reads", func(t *testing.T) {
-		document := map[string]any{
-			"id":   "91",
-			"type": "tasks",
-			"attributes": map[string]any{
-				"title":       "Fix payment retries",
-				"description": "Retries fail silently after the third attempt.",
-			},
-		}
-
-		events := productiveTaskEvents([]map[string]any{document}, "12345")
-		require.Len(t, events, 1)
-
-		// The graph reads root().data.data.attributes, and a created task is
-		// what the intake filters on.
-		assert.Equal(t, map[string]any{"event": "task.created"}, events[0]["meta"])
-		assert.Equal(t, document, events[0]["data"])
-		assert.Equal(t, "https://app.productive.io/12345/tasks/91", events[0]["url"])
-	})
-}
-
-// productiveTaskPage builds a page as the API returns it, so the titles are
-// given newest first.
-func productiveTaskPage(titles []string) []map[string]any {
-	documents := make([]map[string]any, 0, len(titles))
-	for i, title := range titles {
-		documents = append(documents, map[string]any{
-			"id":   strconv.Itoa(len(titles) - i),
-			"type": "tasks",
-			"attributes": map[string]any{
-				"title":       title,
-				"description": fmt.Sprintf("Description of %s", title),
-			},
-		})
-	}
-
-	return documents
-}
-
 func taskEventTitle(t *testing.T, event map[string]any) string {
 	t.Helper()
 
@@ -432,7 +354,7 @@ func Test__SentryIssueEvents(t *testing.T) {
 		{ID: "2", Title: "Older null pointer", LastSeen: now.Add(-time.Hour).Format(time.RFC3339)},
 	}
 
-	events := sentryIssueEvents(nil, issues)
+	events := sentryIssueEvents(issues, func(id string) string { return "https://sentry.io/api/0/organizations/acme/issues/" + id + "/" })
 	require.Len(t, events, 2)
 	assert.Equal(t, "created", events[0]["action"])
 	assert.Equal(t, "issue", events[0]["resource"])
@@ -443,6 +365,7 @@ func Test__SentryIssueEvents(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "Older null pointer", firstIssue["title"])
 	assert.Equal(t, sentry.IssueDescription(firstIssue, nil), events[0]["description"])
+	assert.Equal(t, "https://sentry.io/api/0/organizations/acme/issues/2/", events[0]["issueApiUrl"])
 
 	secondData, ok := events[1]["data"].(map[string]any)
 	require.True(t, ok)
@@ -510,7 +433,8 @@ func Test__SentrySeedSkipsKnownIssues(t *testing.T) {
 		Title:     "Queued timeout",
 		Permalink: "https://acme.sentry.io/issues/44/",
 	}}
-	first, err := seedKnownSentryIssues(tx, canvasID, nil, queued)
+	issueAPIURL := func(id string) string { return "https://sentry.io/api/0/organizations/acme/issues/" + id + "/" }
+	first, err := seedKnownSentryIssues(tx, canvasID, queued, issueAPIURL)
 	require.NoError(t, err)
 	assert.Equal(t, 1, first.itemCount)
 
@@ -518,13 +442,13 @@ func Test__SentrySeedSkipsKnownIssues(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, before, 1)
 
-	result, err := seedKnownSentryIssues(tx, canvasID, nil, []sentry.Issue{
+	result, err := seedKnownSentryIssues(tx, canvasID, []sentry.Issue{
 		{ID: "11", Title: "Draft timeout", Permalink: "https://acme.sentry.io/issues/11/"},
 		{ID: "22", Title: "Closed timeout", Permalink: "https://acme.sentry.io/issues/22/"},
 		{ID: "33", Title: "Archived timeout", Permalink: "https://acme.sentry.io/issues/33/"},
 		{ID: "44", Title: "Queued timeout", Permalink: "https://acme.sentry.io/issues/44/"},
 		{ID: "55", Title: "Fresh timeout", Permalink: "https://acme.sentry.io/issues/55/"},
-	})
+	}, issueAPIURL)
 	require.NoError(t, err)
 	assert.Equal(t, 1, result.itemCount)
 
@@ -540,13 +464,13 @@ func Test__SentrySeedSkipsKnownIssues(t *testing.T) {
 	}
 	assert.Equal(t, map[string]bool{"44": true, "55": true}, freshIDs)
 
-	repeat, err := seedKnownSentryIssues(tx, canvasID, nil, []sentry.Issue{
+	repeat, err := seedKnownSentryIssues(tx, canvasID, []sentry.Issue{
 		{ID: "11", Title: "Draft timeout"},
 		{ID: "22", Title: "Closed timeout"},
 		{ID: "33", Title: "Archived timeout"},
 		{ID: "44", Title: "Queued timeout"},
 		{ID: "55", Title: "Fresh timeout"},
-	})
+	}, issueAPIURL)
 	require.NoError(t, err)
 	assert.Equal(t, 0, repeat.itemCount)
 

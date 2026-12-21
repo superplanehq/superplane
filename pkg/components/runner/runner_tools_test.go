@@ -7,15 +7,49 @@ import (
 )
 
 func TestAllowedRunnerTools(t *testing.T) {
-	assert.Equal(t, []string{"suggest_owners", "assign_owner"}, AllowedRunnerTools([]RunnerToolScope{ScopeOwnerWrite, ScopeOwnerRead}))
-	assert.Equal(t, []string{"suggest_owners"}, AllowedRunnerTools([]RunnerToolScope{ScopeOwnerRead}))
-	assert.Empty(t, AllowedRunnerTools(nil))
+	assert.Equal(t,
+		[]string{"assign_task_owner", "suggest_task_owner"},
+		AllowedRunnerTools(RunnerFlowTask, []RunnerToolScope{ScopeOwnerWrite, ScopeOwnerRead}),
+	)
+	assert.Equal(t, []string{"suggest_task_owner"}, AllowedRunnerTools(RunnerFlowTask, []RunnerToolScope{ScopeOwnerRead}))
+	assert.Empty(t, AllowedRunnerTools(RunnerFlowTask, nil))
 }
 
-func TestEveryFlowCanUseEveryGlobalTool(t *testing.T) {
-	want := []string{"suggest_owners", "assign_owner", "list_tasks", "create_task", "close_task", "remove_artifact"}
-	for _, flow := range []RunnerFlow{RunnerFlowPlanning, RunnerFlowTask, RunnerFlowMergeConfidence} {
-		assert.Equal(t, want, AllowedRunnerTools(ScopesForFlow(flow)), flow)
+func TestFlowTools(t *testing.T) {
+	// The agent tools docs page lists these tools for every run.
+	shared := []string{
+		"list_members", "assign_task_owner", "suggest_task_owner", "list_tasks", "get_task", "create_task", "close_task",
+		"list_checks", "add_checks", "remove_checks",
+		"list_artifacts", "get_artifact", "add_artifact", "remove_artifact",
+	}
+	for flow, extra := range map[RunnerFlow][]string{
+		RunnerFlowPlanning:        {"propose_plan"},
+		RunnerFlowTask:            {"move_task"},
+		RunnerFlowMergeConfidence: {"report_merge_check", "move_task"},
+	} {
+		assert.Equal(t, append(append([]string{}, shared...), extra...), AllowedRunnerTools(flow, ScopesForFlow(flow)), flow)
 	}
 	assert.Empty(t, ScopesForFlow("deploy"))
+	assert.Equal(t, []string{"list_tasks", "get_task", "create_task", "import_pull_request", "close_task", "move_task", "attach_task"}, AllowedRunnerTools(RunnerFlowSchedule, ScopesForFlow(RunnerFlowSchedule)))
+}
+
+func TestTaskCapabilityScopes(t *testing.T) {
+	artifactToken := TaskEnvironmentVariable{Name: EnvSuperplaneArtifactToken, Value: "token"}
+	visualEvidence := TaskEnvironmentVariable{Name: EnvSuperplaneVisualEvidence, Value: "yes"}
+	publishLinks := TaskEnvironmentVariable{Name: EnvSuperplanePublishLinks, Value: "yes"}
+
+	for name, test := range map[string]struct {
+		environment []TaskEnvironmentVariable
+		want        []RunnerToolScope
+	}{
+		"no artifact settings":          {nil, []RunnerToolScope{}},
+		"visual evidence":               {[]TaskEnvironmentVariable{artifactToken, visualEvidence}, []RunnerToolScope{ScopeEvidenceWrite}},
+		"artifact token without links":  {[]TaskEnvironmentVariable{artifactToken}, []RunnerToolScope{ScopeEvidenceWrite}},
+		"links only":                    {[]TaskEnvironmentVariable{artifactToken, publishLinks}, []RunnerToolScope{}},
+		"visual evidence and the links": {[]TaskEnvironmentVariable{artifactToken, visualEvidence, publishLinks}, []RunnerToolScope{ScopeEvidenceWrite}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, TaskCapabilityScopes(test.environment))
+		})
+	}
 }

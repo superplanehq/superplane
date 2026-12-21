@@ -1,3 +1,4 @@
+import { updatePullRequestBodySectionMapper } from "../updatePullRequestBodySection";
 import type { ComponentBaseMapper, EventStateRegistry, TriggerRenderer } from "../types";
 import { onPushTriggerRenderer } from "./on_push";
 import { onPullRequestTriggerRenderer } from "./on_pull_request";
@@ -19,6 +20,10 @@ import {
   waitForPullRequestChecksMapper,
 } from "./wait_for_pull_request_checks";
 import { publishCommitStatusMapper } from "./publish_commit_status";
+import {
+  SET_PULL_REQUEST_REVIEW_CHECK_STATE_REGISTRY,
+  setPullRequestReviewCheckMapper,
+} from "./set_pull_request_review_check";
 import { createDeploymentMapper } from "./create_deployment";
 import { createDeploymentStatusMapper } from "./create_deployment_status";
 import { createIssueCommentMapper } from "./create_issue_comment";
@@ -58,6 +63,9 @@ export const eventStateRegistry: Record<string, EventStateRegistry> = {
   updatePullRequest: buildActionStateRegistry("updated"),
   findPullRequest: FIND_PULL_REQUEST_STATE_REGISTRY,
   publishCommitStatus: buildActionStateRegistry("published"),
+  setPullRequestReviewCheck: SET_PULL_REQUEST_REVIEW_CHECK_STATE_REGISTRY,
+  setPullRequestCheck: SET_PULL_REQUEST_REVIEW_CHECK_STATE_REGISTRY,
+  setPullRequestCheckRun: SET_PULL_REQUEST_REVIEW_CHECK_STATE_REGISTRY,
   createDeployment: buildActionStateRegistry("created"),
   createDeploymentStatus: buildActionStateRegistry("created"),
   createRelease: buildActionStateRegistry("created"),
@@ -87,10 +95,15 @@ export const componentMappers: Record<string, ComponentBaseMapper> = {
   markPullRequestReadyForReview: markPullRequestReadyForReviewMapper,
   addPullRequestReviewers: addPullRequestReviewersMapper,
   updatePullRequest: updatePullRequestMapper,
+  updatePullRequestBodySection: updatePullRequestBodySectionMapper,
+  publishPullRequestComment: updatePullRequestBodySectionMapper,
   findPullRequest: findPullRequestMapper,
   runWorkflow: runWorkflowMapper,
   waitForPullRequestChecks: waitForPullRequestChecksMapper,
   publishCommitStatus: publishCommitStatusMapper,
+  setPullRequestReviewCheck: setPullRequestReviewCheckMapper,
+  setPullRequestCheck: setPullRequestReviewCheckMapper,
+  setPullRequestCheckRun: setPullRequestReviewCheckMapper,
   createDeployment: createDeploymentMapper,
   createDeploymentStatus: createDeploymentStatusMapper,
   createRelease: createReleaseMapper,

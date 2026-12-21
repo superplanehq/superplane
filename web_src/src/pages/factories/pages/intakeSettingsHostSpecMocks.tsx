@@ -12,6 +12,7 @@ export const {
   useTriggers,
   useComponents,
   useAvailableIntegrations,
+  useConnectedIntegrations,
   useIntegrationResources,
   updateIntake,
   deleteIntake,
@@ -23,6 +24,7 @@ export const {
   useTriggers: vi.fn(),
   useComponents: vi.fn(),
   useAvailableIntegrations: vi.fn(),
+  useConnectedIntegrations: vi.fn(),
   useIntegrationResources: vi.fn(),
   updateIntake: vi.fn(),
   deleteIntake: vi.fn(),
@@ -30,6 +32,8 @@ export const {
   useDescribeRun: vi.fn(),
   useEventExecutions: vi.fn(),
 }));
+
+export const permissions = vi.hoisted(() => ({ canUpdate: true, canReadIntegrations: true, isLoading: false }));
 
 vi.mock("@monaco-editor/react", () => {
   function MockMonacoEditor({ value, onChange }: { value?: string; onChange?: (value: string | undefined) => void }) {
@@ -55,6 +59,7 @@ vi.mock("@/hooks/useComponentData", () => ({
 vi.mock("@/hooks/useIntegrations", () => ({
   ...unmockedSrc<typeof IntegrationsModule>("hooks/useIntegrations"),
   useAvailableIntegrations,
+  useConnectedIntegrations,
   useIntegrationResources,
 }));
 
@@ -74,5 +79,21 @@ vi.mock("@/hooks/useOrganizationData", () => ({
 }));
 
 vi.mock("@/contexts/usePermissions", () => ({
-  usePermissions: () => ({ currentUserId: "alice", canAct: () => false }),
+  usePermissions: () => ({
+    currentUserId: "alice",
+    isLoading: permissions.isLoading,
+    canAct: (resource: string, action: string) => {
+      if (resource === "factories" && action === "update") return permissions.canUpdate;
+      if (resource === "integrations" && action === "read") return permissions.canReadIntegrations;
+      return false;
+    },
+  }),
+}));
+
+vi.mock("@/hooks/useFactoryOwnerEligibility", () => ({
+  useFactoryOwnerEligibility: () => ({
+    data: { members: [{ userId: "alice", eligible: true }] },
+    isPending: false,
+    isError: false,
+  }),
 }));

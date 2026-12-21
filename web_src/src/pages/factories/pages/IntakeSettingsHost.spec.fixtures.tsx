@@ -1,6 +1,8 @@
+import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
+import { Toaster } from "sonner";
 import { vi } from "bun:test";
 
 import { ThemeProvider } from "@/contexts/ThemeProvider";
@@ -12,10 +14,12 @@ import {
   useAvailableIntegrations,
   useCanvas,
   useComponents,
+  useConnectedIntegrations,
   useDescribeRun,
   useEventExecutions,
   useInfiniteCanvasRuns,
   useIntegrationResources,
+  permissions,
   useTriggers,
 } from "./intakeSettingsHostSpecMocks";
 import { IntakeSettingsHost } from "./IntakeSettingsHost";
@@ -99,15 +103,6 @@ export const SENTRY_INTAKE_CANVAS = {
   },
 };
 
-export const PRODUCTIVE_INTAKE: ConfiguredLineIntakeSource = {
-  intakeId: "intake-productive",
-  appId: "app-productive-intake",
-  healthy: true,
-  paused: false,
-  settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Productive tasks" },
-  source: lineIntakeSourceById("productive-tasks")!,
-};
-
 export const DEPENDABOT_INTAKE: ConfiguredLineIntakeSource = {
   intakeId: "intake-dependabot",
   appId: "app-dependabot-intake",
@@ -150,6 +145,16 @@ export const DATADOG_INTAKE: ConfiguredLineIntakeSource = {
   resourceId: "checkout",
 };
 
+export const LINEAR_INTAKE: ConfiguredLineIntakeSource = {
+  intakeId: "intake-linear",
+  appId: "app-linear-intake",
+  healthy: true,
+  paused: false,
+  settings: { ...DEFAULT_GITHUB_INTAKE_SETTINGS, name: "Linear issues", linearTeamId: "team-1" },
+  source: lineIntakeSourceById("linear-issues")!,
+  integrationId: "linear-1",
+};
+
 export function connectedJiraIntake(overrides: Partial<ConfiguredLineIntakeSource> = {}): ConfiguredLineIntakeSource {
   return {
     ...JIRA_INTAKE,
@@ -160,11 +165,15 @@ export function connectedJiraIntake(overrides: Partial<ConfiguredLineIntakeSourc
 }
 
 export function resetHostMocks() {
+  permissions.canUpdate = true;
+  permissions.canReadIntegrations = true;
+  permissions.isLoading = false;
   resetIntakeSettingsHostMocks({
     useCanvas,
     useTriggers,
     useComponents,
     useAvailableIntegrations,
+    useConnectedIntegrations,
     useIntegrationResources,
     useDescribeRun,
     useEventExecutions,
@@ -174,13 +183,14 @@ export function resetHostMocks() {
   });
 }
 
-export { deleteIntake, updateIntake, useCanvas, useInfiniteCanvasRuns };
+export { deleteIntake, permissions, updateIntake, useCanvas, useInfiniteCanvasRuns };
 
 export function resetIntakeSettingsHostMocks(mocks: {
   useCanvas: ReturnType<typeof vi.fn>;
   useTriggers: ReturnType<typeof vi.fn>;
   useComponents: ReturnType<typeof vi.fn>;
   useAvailableIntegrations: ReturnType<typeof vi.fn>;
+  useConnectedIntegrations: ReturnType<typeof vi.fn>;
   useIntegrationResources: ReturnType<typeof vi.fn>;
   useDescribeRun: ReturnType<typeof vi.fn>;
   useEventExecutions: ReturnType<typeof vi.fn>;
@@ -213,6 +223,7 @@ export function resetIntakeSettingsHostMocks(mocks: {
     data: [{ name: "jira", label: "Jira", hostedAppInstall: true }],
     isLoading: false,
   });
+  mocks.useConnectedIntegrations.mockReturnValue({ data: [], isLoading: false });
   mocks.useIntegrationResources.mockImplementation(integrationResourceResult);
   mocks.useDescribeRun.mockReturnValue({ data: undefined, isLoading: false, isFetched: true });
   mocks.useEventExecutions.mockReturnValue({ data: { executions: [] }, isLoading: false });
@@ -235,6 +246,9 @@ function integrationResourceResult(_organizationId: string, integrationId: strin
       { id: "qa", name: "QA" },
       { id: "done", name: "Done" },
     ]);
+  }
+  if (resourceType === "team") {
+    return resourceResult([{ id: "team-1", name: "Platform (PLT)" }]);
   }
   if (resourceType === "service") {
     return resourceResult([
@@ -308,24 +322,45 @@ export function renderHost(
     initialTab?: IntakeSettingsTab;
     onClose?: () => void;
     path?: string;
+    subscription?: boolean;
+    yamlManaged?: boolean;
   } = {},
 ) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[props.path ?? "/org-1/workspaces/rf/lines/line-plan"]}>
+      <MemoryRouter initialEntries={[props.path ?? "/org-1/workspaces/rf"]}>
         <ThemeProvider>
           <TooltipProvider>
-            <IntakeSettingsHost
-              organizationId="org-1"
-              factoryId="factory-1"
-              factoryKey="RF"
-              lineId="line-plan"
-              intake={props.intake ?? GITHUB_INTAKE}
-              repository={props.repository}
-              vcsIntegrationId={props.vcsIntegrationId}
-              initialTab={props.initialTab}
-              onClose={props.onClose ?? vi.fn()}
-            />
+            <FactoriesLayoutContext.Provider
+              value={
+                props.subscription || props.yamlManaged
+                  ? {
+                      organizationId: "org-1",
+                      factoryId: "factory-1",
+                      factoryKey: "RF",
+                      factory: {
+                        onboarding: { codexSubscription: props.subscription },
+                        configurationSource: { enabled: props.yamlManaged },
+                      },
+                      factories: [],
+                      openCreateWorkOrder: () => {},
+                    }
+                  : null
+              }
+            >
+              <IntakeSettingsHost
+                organizationId="org-1"
+                factoryId="factory-1"
+                factoryKey="RF"
+                lineId="line-plan"
+                intake={props.intake ?? GITHUB_INTAKE}
+                repository={props.repository}
+                vcsIntegrationId={props.vcsIntegrationId}
+                initialTab={props.initialTab}
+                onClose={props.onClose ?? vi.fn()}
+              />
+            </FactoriesLayoutContext.Provider>
+            <Toaster />
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>

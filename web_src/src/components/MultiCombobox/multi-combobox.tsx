@@ -15,8 +15,10 @@ export function MultiCombobox<T extends { id: string }>({
   className,
   placeholder,
   autoFocus,
+  disabled = false,
   "aria-label": ariaLabel,
   showButton = false,
+  inline = false,
   children,
   value = [],
   onChange,
@@ -33,8 +35,11 @@ export function MultiCombobox<T extends { id: string }>({
   className?: string;
   placeholder?: string;
   autoFocus?: boolean;
+  disabled?: boolean;
   "aria-label"?: string;
   showButton?: boolean;
+  /** Keep options inside a modal's focus and pointer boundary. */
+  inline?: boolean;
   children: (value: T, isSelected: boolean) => React.ReactElement;
   value?: T[];
   onChange?: (values: T[]) => void;
@@ -59,6 +64,13 @@ export function MultiCombobox<T extends { id: string }>({
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const optionsPortalRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (disabled) {
+      setIsOpen(false);
+      setQuery("");
+    }
+  }, [disabled]);
 
   const updateDropdownPosition = useCallback(() => {
     if (!containerRef.current) {
@@ -88,7 +100,7 @@ export function MultiCombobox<T extends { id: string }>({
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || inline) {
       return;
     }
 
@@ -100,7 +112,7 @@ export function MultiCombobox<T extends { id: string }>({
       window.removeEventListener("resize", updateDropdownPosition);
       window.removeEventListener("scroll", updateDropdownPosition, true);
     };
-  }, [isOpen, updateDropdownPosition]);
+  }, [inline, isOpen, updateDropdownPosition]);
 
   const filteredOptions =
     query === ""
@@ -128,7 +140,7 @@ export function MultiCombobox<T extends { id: string }>({
     allowCustomValues && query.trim() !== "" && !hasMatches && customEmailSuggestion.length === 0 && createCustomValue;
 
   const handleSelect = (selectedOption: T) => {
-    if (!selectedOption) return;
+    if (disabled || !selectedOption) return;
 
     const newValues = [...value, selectedOption];
     onChange?.(newValues);
@@ -141,7 +153,7 @@ export function MultiCombobox<T extends { id: string }>({
   };
 
   const handleCreateCustomValue = () => {
-    if (!canCreateCustomValue) return;
+    if (disabled || !canCreateCustomValue) return;
 
     if (validateInput && !validateInput(query.trim())) {
       return;
@@ -159,16 +171,19 @@ export function MultiCombobox<T extends { id: string }>({
   };
 
   const handleRemove = (option: T) => {
+    if (disabled) return;
     const newValues = value.filter((v) => v.id !== option.id);
     onChange?.(newValues);
     onRemove?.(option);
   };
 
   const handleInputClick = () => {
+    if (disabled) return;
     setIsOpen(true);
   };
 
   const handleInputFocus = () => {
+    if (disabled) return;
     if (value.length === 0 || !justAddedTag) {
       setIsOpen(true);
     }
@@ -176,6 +191,7 @@ export function MultiCombobox<T extends { id: string }>({
   };
 
   const handleInputBlur = () => {
+    if (disabled) return;
     setTimeout(() => {
       if (canCreateCustomValue && query.trim() !== "") {
         if (!validateInput || validateInput(query.trim())) {
@@ -186,6 +202,7 @@ export function MultiCombobox<T extends { id: string }>({
   };
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (disabled) return;
     if (event.key === "Backspace" && query === "" && value.length > 0) {
       handleRemove(value[value.length - 1]);
     }
@@ -202,6 +219,7 @@ export function MultiCombobox<T extends { id: string }>({
     <div ref={containerRef} className="w-full relative">
       <Headless.Combobox
         {...props}
+        disabled={disabled}
         multiple={false}
         value={null}
         onChange={(selectedOption: T | null) => {
@@ -238,7 +256,7 @@ export function MultiCombobox<T extends { id: string }>({
               "data-invalid:border-red-500 data-invalid:hover:border-red-500 dark:data-invalid:border-red-500 dark:data-invalid:hover:border-red-500",
               "data-disabled:border-gray-950/20 dark:data-disabled:border-white/15 dark:data-disabled:bg-white/2.5",
               "dark:scheme-dark",
-              "cursor-text",
+              disabled ? "cursor-default" : "cursor-text",
             ])}
             onClick={handleInputClick}
           >
@@ -260,6 +278,7 @@ export function MultiCombobox<T extends { id: string }>({
                     {!isValid && <Icon name="warning" size="sm" className="text-red-500 dark:text-red-400" />}
                     <button
                       type="button"
+                      disabled={disabled}
                       data-testid={`remove-${option.id}`}
                       aria-label={`Remove ${displayValue(option)}`}
                       onClick={(e) => {
@@ -277,11 +296,13 @@ export function MultiCombobox<T extends { id: string }>({
             <Headless.ComboboxInput
               ref={inputRef}
               autoFocus={autoFocus}
+              disabled={disabled}
               data-slot="control"
               aria-label={ariaLabel}
               value={query}
               displayValue={() => ""}
               onChange={(event) => {
+                if (disabled) return;
                 setQuery(event.target.value);
                 if (event.target.value.length > 0) {
                   setIsOpen(true);
@@ -299,48 +320,49 @@ export function MultiCombobox<T extends { id: string }>({
             />
           </div>
           {showButton && (
-            <Headless.ComboboxButton className="group absolute inset-y-0 right-0 flex items-center px-2">
+            <Headless.ComboboxButton
+              disabled={disabled}
+              className="group absolute inset-y-0 right-0 flex items-center px-2"
+            >
               <Icon name="expand_more" size="sm" />
             </Headless.ComboboxButton>
           )}
         </span>
 
         {isOpen &&
+          !disabled &&
           (query === "" || hasMatches) &&
-          createPortal(
-            <div
-              ref={optionsPortalRef}
-              className="fixed z-[9999]"
-              style={{
-                ...(dropdownPosition.top !== undefined ? { top: `${dropdownPosition.top}px` } : {}),
-                ...(dropdownPosition.bottom !== undefined ? { bottom: `${dropdownPosition.bottom}px` } : {}),
-                left: `${dropdownPosition.left}px`,
-                width: `${dropdownPosition.width}px`,
-              }}
-            >
-              <Headless.ComboboxOptions
-                static
-                style={{ maxHeight: `${dropdownPosition.maxHeight}px` }}
-                className={clsx(
-                  "scroll-py-1 rounded-xl p-1 select-none empty:invisible w-full",
-                  "outline outline-transparent focus:outline-hidden",
-                  "overflow-y-auto overscroll-contain",
-                  "bg-white dark:bg-gray-800",
-                  "shadow-lg ring-1 ring-gray-950/10 dark:ring-white/10",
-                  "transition-opacity duration-100 ease-in",
-                )}
+          (() => {
+            const optionsList = (
+              <div
+                ref={optionsPortalRef}
+                className={inline ? "absolute inset-x-0 top-full z-10" : "fixed z-[9999]"}
+                style={inline ? undefined : dropdownPosition}
               >
-                {allOptions
-                  .filter((option) => option && option.id)
-                  .map((option) => (
-                    <MultiComboboxOption key={option.id} value={option}>
-                      {children(option, false)}
-                    </MultiComboboxOption>
-                  ))}
-              </Headless.ComboboxOptions>
-            </div>,
-            document.body,
-          )}
+                <Headless.ComboboxOptions
+                  static
+                  style={{ maxHeight: inline ? 180 : dropdownPosition.maxHeight }}
+                  className={clsx(
+                    "scroll-py-1 rounded-xl p-1 select-none empty:invisible w-full",
+                    "outline outline-transparent focus:outline-hidden",
+                    "overflow-y-auto overscroll-contain",
+                    "bg-white dark:bg-gray-800",
+                    "shadow-lg ring-1 ring-gray-950/10 dark:ring-white/10",
+                    "transition-opacity duration-100 ease-in",
+                  )}
+                >
+                  {allOptions
+                    .filter((option) => option && option.id)
+                    .map((option) => (
+                      <MultiComboboxOption key={option.id} value={option}>
+                        {children(option, false)}
+                      </MultiComboboxOption>
+                    ))}
+                </Headless.ComboboxOptions>
+              </div>
+            );
+            return inline ? optionsList : createPortal(optionsList, document.body);
+          })()}
       </Headless.Combobox>
     </div>
   );

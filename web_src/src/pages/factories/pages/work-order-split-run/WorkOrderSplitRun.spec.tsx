@@ -1,22 +1,35 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { ThemeProvider } from "@/contexts/ThemeProvider";
 import type * as FactoryData from "@/hooks/useFactoryData";
-import { factoryQueryKeys } from "@/hooks/useFactoryData";
+import { factoryQueryKeys, useDispatchWorkOrder } from "@/hooks/useFactoryData";
+import { canvasKeys } from "@/hooks/useCanvasData";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { TooltipProvider } from "@/ui/tooltip";
+import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import { factoryLineRunnerModelsQueryKey } from "@/hooks/useFactoryLineRunnerModels";
+import type { FactoriesFactory, OrganizationsDescribeOrganizationBillingResponse } from "@/api-client";
+import { CursorSubscriptionAccessContext } from "../../subscriptions/subscriptionActionContext";
 
 import type { PlanningSessionPayload } from "../planningSessionView";
 
 const factoryPlanning = { current: { enabled: true, clarity: true, confidence: true } };
+const factoryOnboarding: { current?: FactoriesFactory["onboarding"] } = {};
+const factoryLines: { current?: FactoriesFactory["lines"] } = {};
 const billingProductEnabled = { current: true };
+const refinementModels = {
+  current: [] as Array<{ value: string; label: string }>,
+};
+
+vi.mock("../../useWorkOrderRefinementModels", () => ({
+  useWorkOrderRefinementModels: () => ({ defaultModel: "", options: refinementModels.current, isLoading: false }),
+}));
 
 vi.mock("@/hooks/useBillingProductEnabled", () => ({
   useBillingProductEnabled: () => billingProductEnabled.current,
@@ -37,14 +50,18 @@ const mergeability = {
     headSha: string;
   },
 };
-const mergeMutate = vi.fn();
 
 vi.mock("@/hooks/useFactoryData", () => {
   const actual = unmockedSrc<typeof FactoryData>("hooks/useFactoryData");
   return {
     ...actual,
     useFactory: () => ({
-      data: { id: "factory-1", planning: factoryPlanning.current },
+      data: {
+        id: "factory-1",
+        planning: factoryPlanning.current,
+        onboarding: factoryOnboarding.current,
+        lines: factoryLines.current,
+      },
       isPending: false,
     }),
     useCloseWorkOrder: () => ({ mutateAsync: closeMutateAsync, isPending: false }),
@@ -56,9 +73,8 @@ vi.mock("@/lib/toast", () => ({
   showErrorToast: vi.fn(),
 }));
 
-vi.mock("@/hooks/useFactoryPullRequestMerge", () => ({
+vi.mock("@/hooks/useFactoryPullRequestMergeability", () => ({
   useFactoryPullRequestMergeability: () => ({ data: mergeability.current }),
-  useMergeFactoryPullRequest: () => ({ mutate: mergeMutate, isPending: false }),
 }));
 
 const useLiveLogStreamMock = vi.fn();
@@ -66,7 +82,7 @@ const findPlanningSessionMock = vi.fn<(...args: unknown[]) => Promise<PlanningSe
 
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
-    has: () => true,
+    has: (feature: string) => feature === FEATURE_FACTORY_PULL_REQUEST_MERGE,
     enabledExperimentalFeatures: [],
     isLoading: false,
   }),
@@ -96,6 +112,9 @@ import {
   OPEN_WORK_ORDER,
   PRIMARY_FACTORY_ID,
   PRIMARY_FACTORY_KEY,
+  REFUND_FACTORY_LINES,
+  REFUND_LINE_HOTFIX_ID,
+  REFUND_LINE_PLAN_ID,
   RUNNING_WORK_ORDER,
 } from "../../__fixtures__/factoryPageResponses";
 import {
@@ -110,6 +129,7 @@ import {
 import { OPEN_WORK_ORDER_CHECKS, VERIFY_STEP_CHECKS } from "../../__fixtures__/workOrderCheckFixtures";
 import { factorySettingsSectionPath } from "../../lib/factoryPagePaths";
 import { SPEC_ARTIFACT_NAME } from "../../lib/intentDocument";
+import type { BacklogAnalysisRun } from "../../lib/backlogAnalysis";
 import { REVIEW_CANDIDATE_WORK_ORDERS } from "../onboarding/first-run/reviewCandidates";
 import { idleLiveLogStream } from "./PhaseLogCard.testHelpers";
 import { LiveHeaderSpendProvider } from "./liveHeaderSpendContext";
@@ -179,7 +199,9 @@ function renderPopup(
       <MemoryRouter>
         <ThemeProvider>
           <TooltipProvider>
-            <WorkOrderSplitRunPopup {...next} />
+            <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+              <WorkOrderSplitRunPopup {...next} />
+            </CursorSubscriptionAccessContext.Provider>
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>
@@ -277,22 +299,539 @@ function runningImplementWithZeroSavedSpend(): SplitRunFixture {
 }
 
 describe("WorkOrderSplitRunPopup", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   beforeEach(() => {
     window.localStorage.clear();
     billingProductEnabled.current = true;
     factoryPlanning.current = { enabled: true, clarity: true, confidence: true };
+    factoryOnboarding.current = undefined;
+    factoryLines.current = undefined;
+    refinementModels.current = [];
     useLiveLogStreamMock.mockReset();
     useLiveLogStreamMock.mockReturnValue(idleLiveLogStream(vi.fn()));
     findPlanningSessionMock.mockReset();
     findPlanningSessionMock.mockResolvedValue(null);
     closeMutateAsync.mockReset().mockResolvedValue({});
     vi.mocked(showSuccessToast).mockReset();
-    mergeMutate.mockReset();
     mergeability.current = {
       canMerge: true,
       allowedMethods: ["MERGE_METHOD_SQUASH", "MERGE_METHOD_REBASE"],
       headSha: "abc123",
     };
+  });
+
+  it.each([undefined, "inspect-task", "other-automation"])(
+    "starts an eligible Backlog automation from a draft popup with previous automation=%s",
+    async (previousAutomationId) => {
+      const originalFetch = globalThis.fetch.bind(globalThis);
+      const requests: unknown[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = new URL(request.url).pathname;
+        if (path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${DRAFT_WORK_ORDER.id}/artifacts`) {
+          return Response.json({ artifacts: [] });
+        }
+        if (path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${DRAFT_WORK_ORDER.id}`) {
+          return Response.json({ order: DRAFT_WORK_ORDER });
+        }
+        if (
+          request.method === "POST" &&
+          path === `/api/v1/factories/${PRIMARY_FACTORY_ID}/custom-automations/inspect-task:run`
+        ) {
+          requests.push(await request.json());
+          return Response.json({ runId: "first-run" });
+        }
+        return originalFetch(input, init);
+      });
+      const props = {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId: DRAFT_WORK_ORDER.id,
+        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER, {
+          demoArtifacts: false,
+          backlogCustomRuns: previousAutomationId
+            ? [
+                {
+                  canvasId: previousAutomationId,
+                  workOrderId: DRAFT_WORK_ORDER.id!,
+                  run: { id: "previous-run", state: "STATE_FINISHED", result: "RESULT_PASSED" },
+                },
+              ]
+            : [],
+        }),
+        manualCustomAutomations: [
+          { id: "inspect-task", name: "Inspect task", columnKey: "backlog" as const },
+          { id: "inspect-pr", name: "Inspect pull request", columnKey: "verify" as const },
+        ],
+        canUpdate: true,
+      };
+      const popup = renderPopup(props);
+      const backlog = await screen.findByRole("region", { name: "Backlog automations" });
+      await userEvent.click(within(backlog).getByRole("button", { name: /Backlog automations/ }));
+      expect(within(backlog).queryByText("Inspect pull request")).not.toBeInTheDocument();
+      await userEvent.click(within(backlog).getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(requests).toEqual([{ workOrderId: DRAFT_WORK_ORDER.id }]));
+
+      popup.rerenderPopup({ ...props, canUpdate: false });
+      expect(screen.queryByRole("button", { name: "Run" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("shows a failed Backlog run before a planning session exists and clears it for a newer run", async () => {
+    const failed: BacklogAnalysisRun = {
+      canvasId: "backlog-canvas",
+      workOrderId: DRAFT_WORK_ORDER.id!,
+      run: {
+        id: "backlog-failed",
+        createdAt: "2026-11-02T10:00:00Z",
+        state: "STATE_FINISHED",
+        result: "RESULT_FAILED",
+        errors: [
+          'model "gpt-5.4": the selected model is unavailable for this task owner; select another model or clear the override',
+        ],
+      },
+    };
+    const props = {
+      organizationId: FACTORIES_ORGANIZATION_ID,
+      factoryId: PRIMARY_FACTORY_ID,
+      orderId: DRAFT_WORK_ORDER.id,
+      fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
+      analysisRuns: [failed],
+    };
+    const popup = renderPopup(props);
+
+    const alert = await screen.findByRole("alert", { name: "Planning failed" });
+    expect(alert).toHaveTextContent('Model "gpt-5.4" is not available for the current task owner.');
+    expect(alert).toHaveTextContent(
+      "Change the model in Planning settings, or select another model for this task below.",
+    );
+    expect(screen.queryByRole("button", { name: "Try planning again" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("split-run-intent-thinking")).not.toBeInTheDocument();
+
+    popup.rerenderPopup({
+      ...props,
+      analysisRuns: [
+        failed,
+        {
+          ...failed,
+          run: { id: "backlog-new", createdAt: "2026-11-02T10:01:00Z", state: "STATE_STARTED" },
+        },
+      ],
+    });
+
+    expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("split-run-intent-thinking")).toBeInTheDocument();
+  });
+
+  it.each([true, false])("offers the execution owner's Start models when assigned=%s", async (assigned) => {
+    const originalFetch = globalThis.fetch.bind(globalThis);
+    const order = { ...DRAFT_WORK_ORDER, assignees: assigned ? [{ id: "owner", name: "Task Owner" }] : [] };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${order.id}`) {
+        return Response.json({ order });
+      }
+      if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${order.id}/artifacts`) {
+        return Response.json({
+          artifacts: [{ id: "spec", type: "TYPE_MARKDOWN", data: { name: SPEC_ARTIFACT_NAME, body: "# Plan" } }],
+        });
+      }
+      if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/line-runner-models`) {
+        const model = url.searchParams.get("orderId") === order.id ? "owner-model" : "caller-model";
+        return Response.json({ models: [{ id: model, name: model }] });
+      }
+      return originalFetch(input, init);
+    });
+    renderPopup({
+      organizationId: FACTORIES_ORGANIZATION_ID,
+      factoryId: PRIMARY_FACTORY_ID,
+      orderId: order.id,
+      fixture: withPublishedSpec(splitRunFixtureForWorkOrder(order)),
+      canDispatch: true,
+      onDispatch: vi.fn(),
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("split-run-draft-model"));
+    await user.hover(screen.getByTestId("split-run-draft-model-list"));
+    expect(await screen.findByRole("menuitem", { name: assigned ? "owner-model" : "caller-model" })).toBeVisible();
+  });
+
+  it.each([false, true])(
+    "shares the assigned Grok Build catalog with billing when planning is %s",
+    async (planning) => {
+      factoryPlanning.current.enabled = planning;
+      factoryOnboarding.current = { codexSubscription: true, subscriptionProvider: "cursor" };
+      const order = { ...DRAFT_WORK_ORDER, assignees: [{ id: "owner", name: "Task Owner" }] };
+      const catalogOrders: Array<string | null> = [];
+      const originalFetch = globalThis.fetch.bind(globalThis);
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(request.url);
+        if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${order.id}`) {
+          return Response.json({ order });
+        }
+        if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${order.id}/artifacts`) {
+          return Response.json({
+            artifacts: [{ id: "spec", type: "TYPE_MARKDOWN", data: { name: SPEC_ARTIFACT_NAME, body: "# Plan" } }],
+          });
+        }
+        if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/line-runner-models`) {
+          const catalogOrder = url.searchParams.get("orderId");
+          catalogOrders.push(catalogOrder);
+          return Response.json(
+            catalogOrder === order.id
+              ? {
+                  catalogStatus: "ready",
+                  models: [{ id: "composer", name: "Composer" }],
+                  effectiveDefaultModelId: "composer",
+                  usesHostedFunding: false,
+                }
+              : { usesHostedFunding: true },
+          );
+        }
+        return originalFetch(input, init);
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      client.setQueryData(organizationBillingQueryKey(FACTORIES_ORGANIZATION_ID), {
+        hostedExecutionAllowed: true,
+        hostedCreditAvailable: false,
+      });
+      renderPopup(
+        {
+          organizationId: FACTORIES_ORGANIZATION_ID,
+          factoryId: PRIMARY_FACTORY_ID,
+          orderId: order.id,
+          fixture: withPublishedSpec(splitRunFixtureForWorkOrder(order)),
+          canDispatch: true,
+          onDispatch: vi.fn(),
+        },
+        client,
+      );
+
+      const model = await screen.findByTestId("split-run-draft-model");
+      expect(model).toHaveTextContent("Composer");
+      expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+      expect(catalogOrders).toEqual([order.id]);
+    },
+  );
+
+  function renderGrokHandoff(
+    column: "implement" | "verify",
+    billing: OrganizationsDescribeOrganizationBillingResponse = {
+      hostedExecutionAllowed: true,
+      hostedCreditAvailable: false,
+    },
+  ) {
+    factoryPlanning.current.enabled = false;
+    factoryOnboarding.current = { codexSubscription: true, subscriptionProvider: "cursor" };
+    factoryLines.current = REFUND_FACTORY_LINES;
+    const orderId = DRAFT_WORK_ORDER.id!;
+    const order = {
+      ...DRAFT_WORK_ORDER,
+      assignees: [{ id: "owner", name: "Task Owner" }],
+      pendingHandoff: { column, lineId: REFUND_LINE_PLAN_ID },
+    };
+    const requests: unknown[] = [];
+    const originalFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${orderId}`) {
+        return Response.json({ order });
+      }
+      if (url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/line-runner-models`) {
+        if (column === "verify") return Response.json({ catalogStatus: "unavailable", models: [] });
+        const lineName = url.searchParams.get("lineName");
+        const variants =
+          lineName === "plan-and-implement"
+            ? [{ id: "effort-high", name: "High effort" }]
+            : [{ id: "effort-low", name: "Low effort" }];
+        return Response.json({
+          catalogStatus: "ready",
+          effectiveDefaultModelId: "composer",
+          models: [{ id: "composer", name: "Composer", cursorVariants: variants }],
+          usesHostedFunding: false,
+        });
+      }
+      if (
+        request.method === "POST" &&
+        url.pathname === `/api/v1/factories/${PRIMARY_FACTORY_ID}/work-orders/${orderId}:resume-handoff`
+      ) {
+        requests.push(await request.json());
+        return Response.json({ order: { ...order, pendingHandoff: undefined, state: "STATE_OPEN" } });
+      }
+      return originalFetch(input, init);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(organizationBillingQueryKey(FACTORIES_ORGANIZATION_ID), billing);
+    client.setQueryData(
+      factoryQueryKeys.workOrderDetail(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, orderId),
+      order,
+    );
+    const { result: dispatch } = renderHook(() => useDispatchWorkOrder(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    renderPopup(
+      {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId,
+        lineId: REFUND_LINE_HOTFIX_ID,
+        fixture: splitRunFixtureForWorkOrder(order, { lineName: "hotfix" }),
+        canDispatch: true,
+        onDispatch: async (model, thinkingLevel, cursorVariant) => {
+          await dispatch.current.mutateAsync({ orderId, lineName: "hotfix", model, thinkingLevel, cursorVariant });
+        },
+      },
+      client,
+    );
+
+    return { dispatch, requests };
+  }
+
+  it("resumes a Verify handoff without a model when billing is paused and the board catalog is unavailable", async () => {
+    const { dispatch, requests } = renderGrokHandoff("verify", {
+      hostedExecutionAllowed: false,
+      hostedCreditAvailable: false,
+      polarSubscriptionStatus: "paused",
+    });
+    const start = await screen.findByRole("button", { name: "Start" });
+    expect(start).toBeEnabled();
+    await userEvent.setup().click(start);
+    await waitFor(() => expect(dispatch.current.isSuccess).toBe(true));
+    expect(requests).toEqual([{}]);
+    expect(screen.queryByTestId("split-run-draft-model")).not.toBeInTheDocument();
+  });
+
+  it("starts an implementation handoff with a Grok Build variant from its saved line", async () => {
+    const { dispatch, requests } = renderGrokHandoff("implement");
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("split-run-draft-model"));
+    await user.hover(screen.getByTestId("split-run-draft-variant"));
+    expect(await screen.findByRole("menuitem", { name: "High effort" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Low effort" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "High effort" }));
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: "Start" }));
+    await waitFor(() => expect(dispatch.current.isSuccess).toBe(true));
+    expect(requests).toEqual([{ model: "composer", cursorVariant: "effort-high" }]);
+  });
+
+  it("saves a new planning model from the failure alert and shows a save error inline", async () => {
+    const orderId = DRAFT_WORK_ORDER.id!;
+    const originalFetch = globalThis.fetch.bind(globalThis);
+    const requests: Array<{ refinementModel?: string }> = [];
+    let rejectSave = true;
+    refinementModels.current = [
+      { value: "gpt-5.6-luna", label: "gpt-5.6-luna" },
+      { value: "gpt-6.1-sol", label: "gpt-6.1-sol" },
+    ];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path !== `/api/v1/factories/${PRIMARY_FACTORY_ID}/orders/${orderId}`) {
+        return originalFetch(input, init);
+      }
+      if (request.method === "GET") {
+        return Response.json({ order: { ...DRAFT_WORK_ORDER, refinementModel: "gpt-5.6-luna" } });
+      }
+      if (request.method === "PATCH") {
+        requests.push(await request.json());
+        if (rejectSave) {
+          return Response.json({ message: "Could not save the planning model." }, { status: 500 });
+        }
+        return Response.json({ order: { ...DRAFT_WORK_ORDER, refinementModel: "gpt-6.1-sol" } });
+      }
+      return originalFetch(input, init);
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    renderPopup(
+      {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId,
+        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
+        analysisRuns: [
+          {
+            canvasId: "backlog-canvas",
+            workOrderId: orderId,
+            run: {
+              id: "backlog-failed",
+              createdAt: "2026-11-02T10:00:00Z",
+              state: "STATE_FINISHED",
+              result: "RESULT_FAILED",
+              errors: ['model "gpt-6.1-terra" is unavailable'],
+            },
+          },
+        ],
+      },
+      queryClient,
+    );
+
+    const alert = await screen.findByRole("alert", { name: "Planning failed" });
+    const modelSelect = within(alert).getByRole("button", { name: "Model: gpt-5.6-luna" });
+    await userEvent.click(modelSelect);
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "gpt-6.1-sol" }));
+    expect(requests).toEqual([{ refinementModel: "gpt-6.1-sol" }]);
+    expect(await within(alert).findByText("Could not save the planning model.")).toBeInTheDocument();
+
+    rejectSave = false;
+    await userEvent.click(modelSelect);
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "gpt-6.1-sol" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toEqual({ refinementModel: "gpt-6.1-sol" });
+    await waitFor(() =>
+      expect(within(alert).queryByText("Could not save the planning model.")).not.toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["backlog-analysis-runs", FACTORIES_ORGANIZATION_ID] }),
+    );
+  });
+
+  it("shows the current planning session run failure", async () => {
+    findPlanningSessionMock.mockResolvedValue({
+      id: "session-plan",
+      state: "active",
+      canvasId: "planning-canvas",
+      canvasRunId: "planning-run",
+      executionId: "planning-execution",
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    client.setQueryData(
+      factoryQueryKeys.workOrderDetail(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, DRAFT_WORK_ORDER.id!),
+      DRAFT_WORK_ORDER,
+    );
+    client.setQueryData(canvasKeys.run("planning-canvas", "planning-run"), {
+      run: { result: "RESULT_FAILED", errors: ["The selected model is unavailable."] },
+    });
+
+    renderPopup(
+      {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId: DRAFT_WORK_ORDER.id,
+        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
+      },
+      client,
+    );
+
+    const alert = await screen.findByRole("alert", { name: "Planning failed" });
+    expect(alert).toHaveTextContent("The selected model is unavailable.");
+    expect(alert).toHaveTextContent("Select a model below, then send a new message to continue.");
+    expect(within(alert).getByRole("button", { name: /Model:/ })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /Model:/ })).toHaveLength(1);
+    expect(screen.queryByTestId("split-run-intent-thinking")).not.toBeInTheDocument();
+
+    act(() => {
+      client.setQueryData(
+        workOrderPlanningSessionQueryKey(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, DRAFT_WORK_ORDER.id!),
+        {
+          id: "session-plan",
+          state: "active",
+          canvasId: "planning-canvas",
+          canvasRunId: "planning-retry",
+          executionId: "planning-retry-execution",
+        },
+      );
+      client.setQueryData(canvasKeys.run("planning-canvas", "planning-retry"), {
+        run: { result: "RESULT_UNKNOWN", state: "STATE_STARTED" },
+      });
+    });
+
+    await waitFor(() => expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument());
+  });
+
+  it("shows a newer failed Backlog run when an older session has no run", async () => {
+    findPlanningSessionMock.mockResolvedValue({
+      id: "session-plan",
+      state: "active",
+      canvasId: "backlog-canvas",
+    });
+    const failed: BacklogAnalysisRun = {
+      canvasId: "backlog-canvas",
+      workOrderId: DRAFT_WORK_ORDER.id!,
+      run: {
+        id: "backlog-failed",
+        createdAt: "2026-11-02T10:00:00Z",
+        state: "STATE_FINISHED",
+        result: "RESULT_FAILED",
+        errors: ['model "gpt-6.1-terra": the selected model is unavailable for this task owner'],
+      },
+    };
+    const props = {
+      organizationId: FACTORIES_ORGANIZATION_ID,
+      factoryId: PRIMARY_FACTORY_ID,
+      orderId: DRAFT_WORK_ORDER.id,
+      fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
+      analysisRuns: [failed],
+    };
+    const popup = renderPopup(props);
+
+    const alert = await screen.findByRole("alert", { name: "Planning failed" });
+    expect(alert).toHaveTextContent('model "gpt-6.1-terra"');
+    expect(screen.queryByTestId("split-run-intent-thinking")).not.toBeInTheDocument();
+
+    popup.rerenderPopup({
+      ...props,
+      analysisRuns: [
+        failed,
+        {
+          ...failed,
+          run: { id: "backlog-retry", createdAt: "2026-11-02T10:01:00Z", state: "STATE_STARTED" },
+        },
+      ],
+    });
+
+    expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument();
+  });
+
+  it("hides an older session failure when a newer Backlog run starts", async () => {
+    findPlanningSessionMock.mockResolvedValue({
+      id: "session-plan",
+      state: "active",
+      canvasId: "backlog-canvas",
+      canvasRunId: "session-failed",
+      executionId: "session-execution",
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    client.setQueryData(canvasKeys.run("backlog-canvas", "session-failed"), {
+      run: {
+        id: "session-failed",
+        createdAt: "2026-11-02T10:00:00Z",
+        state: "STATE_FINISHED",
+        result: "RESULT_FAILED",
+        errors: ["The earlier planning run failed."],
+      },
+    });
+    renderPopup(
+      {
+        organizationId: FACTORIES_ORGANIZATION_ID,
+        factoryId: PRIMARY_FACTORY_ID,
+        orderId: DRAFT_WORK_ORDER.id,
+        fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER),
+        analysisRuns: [
+          {
+            canvasId: "backlog-canvas",
+            workOrderId: DRAFT_WORK_ORDER.id!,
+            run: { id: "backlog-retry", createdAt: "2026-11-02T10:01:00Z", state: "STATE_STARTED" },
+          },
+        ],
+      },
+      client,
+    );
+
+    await waitFor(() =>
+      expect(
+        client.getQueryData(
+          workOrderPlanningSessionQueryKey(FACTORIES_ORGANIZATION_ID, PRIMARY_FACTORY_ID, DRAFT_WORK_ORDER.id!),
+        ),
+      ).toMatchObject({ id: "session-plan" }),
+    );
+    expect(screen.queryByRole("alert", { name: "Planning failed" })).not.toBeInTheDocument();
   });
 
   it("does not poll a missing session when Planning is off", async () => {
@@ -550,6 +1089,8 @@ describe("WorkOrderSplitRunPopup", () => {
     if (!within(verify).queryByRole("button", { name: "Toggle Address new review comment" })) {
       await user.click(within(verify).getByRole("button", { name: "Toggle Address PR feedback details" }));
     }
+    const showDetails = within(verify).queryByRole("button", { name: "Show run details" });
+    if (showDetails) await user.click(showDetails);
     // The runs list is the card's only page, so it renders without a tab bar.
     expect(within(verify).queryByRole("tab")).not.toBeInTheDocument();
     expect(within(verify).getByRole("button", { name: "Toggle Address new review comment" })).toBeInTheDocument();
@@ -1000,13 +1541,16 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByText("Factory Lines")).not.toBeInTheDocument();
   });
 
-  it("shows Intake with the original task before Backlog", () => {
+  it("shows Intake as one line before Backlog and opens the original task", async () => {
+    const user = userEvent.setup();
     renderSplitRun();
 
     const intake = screen.getByTestId("redesign-console-column-intake");
     expect(within(intake).getByText("Intake")).toBeInTheDocument();
-    expect(within(intake).getByTestId("redesign-console-column-marker-intake")).toHaveTextContent("GitHub");
+    expect(within(intake).getByTestId("redesign-console-column-marker-intake")).toHaveTextContent("Completed");
     const description = within(intake).getByTestId("redesign-console-task-description");
+    expect(description).not.toHaveTextContent("Users see duplicate refund entries");
+    await user.click(within(intake).getByRole("button", { name: "Toggle task description" }));
     expect(description).toHaveTextContent("Users see duplicate refund entries");
     expect(within(description).getByTestId("split-run-source-ticket")).toHaveTextContent("acme/payments-service#103");
     expect(within(description).getByTestId("redesign-console-intake-added-by")).toHaveTextContent(
@@ -1033,6 +1577,7 @@ describe("WorkOrderSplitRunPopup", () => {
     const card = screen
       .getByRole("button", { name: "Toggle Implementation details" })
       .closest("[data-testid^='redesign-console-automation-']") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: "Show run details" }));
     const logTab = within(card).getByRole("tab", { name: "Agent runs 1" });
     expect(logTab).toHaveAttribute("aria-selected", "true");
     expect(within(card).queryByRole("link", { name: /feature\/refund-retry/ })).not.toBeInTheDocument();
@@ -1100,8 +1645,13 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByTestId("split-run-header-actions")).not.toBeInTheDocument();
 
     // The tab shows the check count. The page lists every score.
+    for (const button of screen.getAllByRole("button", { name: "Show run details" })) {
+      await user.click(button);
+    }
     await user.click(screen.getByRole("tab", { name: "Checks 2" }));
-    expect(screen.getByText(/Moderate risk: retry policy/)).toBeInTheDocument();
+    const summary = screen.getByTestId("redesign-console-summary");
+    const onChecksPage = screen.getAllByText(/Moderate risk: retry policy/).filter((node) => !summary.contains(node));
+    expect(onChecksPage).toHaveLength(1);
   });
 
   it("pins the pull request review to the waiting implement log", () => {
@@ -1188,7 +1738,6 @@ describe("WorkOrderSplitRunPopup", () => {
     const heading = within(note).getByRole("heading", { name: "The pull request is ready for review" });
     const reviewLink = within(note).getByRole("link", { name: "Review PR #6812" });
     expect(reviewLink).toHaveAttribute("href", "https://github.com/superplanehq/superplane/pull/6812");
-    expect(reviewLink).not.toHaveClass("w-full");
     const closing = within(note).getByText("This task closes when the pull request is merged or closed.");
     expect(closing.parentElement).toBe(heading.parentElement);
     expect(note.querySelector(".lucide-git-pull-request")).toBeNull();
@@ -1226,46 +1775,16 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(within(note).queryByText("Blast radius")).not.toBeInTheDocument();
   });
 
-  it("enables merge on the pull request review strip when mergeability is true", async () => {
-    const user = userEvent.setup();
+  it("keeps provider review available without manual merge on the production review strip", () => {
     renderPopup({ fixture: fixtureWithReviewPullRequest("STATE_OPEN") });
 
     const note = within(screen.getByTestId("redesign-console-summary")).getByTestId("split-run-attention-note");
-    expect(within(note).getByTestId("split-run-merge-button")).toBeEnabled();
-    await user.click(within(note).getByTestId("split-run-merge-method"));
-    const menu = await screen.findByRole("menu");
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent),
-    ).toEqual(["✓ Squash and merge", "Rebase and merge"]);
-    await user.keyboard("{Escape}");
-    await user.click(within(note).getByTestId("split-run-merge-button"));
-    expect(mergeMutate).toHaveBeenCalledTimes(1);
-    expect(mergeMutate.mock.calls[0]?.[0]).toEqual({
-      pullRequestId: "pr-open",
-      mergeMethod: "MERGE_METHOD_SQUASH",
-      expectedHeadSha: "abc123",
-    });
-  });
-
-  it("disables merge and shows the reason on hover when automation is running", async () => {
-    const user = userEvent.setup();
-    mergeability.current = {
-      canMerge: false,
-      blockedReason: "BLOCKED_REASON_ACTIVE_RUN",
-      message: "Automation is still running.",
-      allowedMethods: ["MERGE_METHOD_SQUASH"],
-      headSha: "abc123",
-    };
-    renderPopup({ fixture: fixtureWithReviewPullRequest("STATE_OPEN") });
-
-    const note = within(screen.getByTestId("redesign-console-summary")).getByTestId("split-run-attention-note");
-    expect(within(note).getByTestId("split-run-merge-button")).toBeDisabled();
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-
-    await user.hover(within(note).getByTestId("split-run-merge-reason"));
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Automation is still running.");
+    expect(within(note).getByRole("link", { name: "Review PR #6812" })).toHaveAttribute(
+      "href",
+      "https://github.com/superplanehq/superplane/pull/6812",
+    );
+    expect(within(note).queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
+    expect(within(note).queryByRole("button", { name: "Merge method" })).not.toBeInTheDocument();
   });
 
   it("lists the reviewed pull request once, on the review strip only", () => {
@@ -1712,44 +2231,17 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByTestId("popup-work-order-archive-button")).not.toBeInTheDocument();
   });
 
-  it("opens a draft refine view without Automations", () => {
+  it("opens a draft planning chat without a Start action", () => {
     renderPopup({ fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER) });
 
+    const dialog = screen.getByRole("dialog");
     expect(screen.queryByRole("tab", { name: "Task" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Automations" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("split-run-work-order-tab")).toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-overview-sidebar")).not.toBeInTheDocument();
-    const description = screen.getByTestId("split-run-description");
-    expect(description).toHaveClass("justify-end");
-    expect(within(description).getByTestId("split-run-source")).toHaveTextContent("Leonardo DiCaprio");
-    expect(within(description).queryByText("Created manually")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-log-tab-dot")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-header-actions")).not.toBeInTheDocument();
-    const card = screen.getByTestId("split-run-intent-status-card");
-    expect(card).toHaveAttribute("data-slot", "frame");
-    expect(screen.queryByTestId("split-run-intent-composer-score-copy")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("split-run-intent-plan-updated")).toBeInTheDocument();
-    expect(screen.getByTestId("split-run-intent-verdict-analyzing").querySelector(".t-matrix")).not.toBeNull();
-    expect(screen.queryByTestId("split-run-intent-plan-chip-analyzing")).not.toBeInTheDocument();
-    const archive = screen.getByTestId("popup-work-order-archive-button");
-    const share = screen.getByTestId("popup-work-order-copy-link-button");
-    expect(archive).toHaveAttribute("aria-label", "Archive");
-    expect(archive.compareDocumentPosition(share) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: "Refine" })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-intent-decision-tip")).not.toBeInTheDocument();
-    expect(screen.getByTestId("split-run-intent-result")).toHaveAttribute("data-state", "closed");
-    expect(screen.getByTestId("work-order-split-run").className).toContain("w-[min(70rem");
-    expect(screen.getByTestId("work-order-split-run").className).toContain(
-      "has-[[data-refine-chat-solo]]:w-[min(48rem",
-    );
-    expect(screen.getByTestId("work-order-split-run").className).toContain(
-      "has-[[data-refine-plan-open]]:w-[min(80rem",
-    );
-    expect(screen.getByTestId("split-run-intent-document").hasAttribute("data-refine-chat-solo")).toBe(true);
-    expect(screen.queryByRole("button", { name: "Open plan" })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-log-pane")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("split-run-checks")).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId("split-run-intent-chat")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("split-run-source")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Open plan" })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Archive" })).toBeInTheDocument();
   });
 
   it("hides Refine on a backlog draft", () => {
@@ -1758,9 +2250,11 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByRole("button", { name: "Refine" })).toBeNull();
   });
 
-  it("shows the console with a Start note on a Planning-off draft", () => {
+  it("shows the console with a Start note on a Planning-off draft", async () => {
+    const user = userEvent.setup();
     factoryPlanning.current = { enabled: false, clarity: true, confidence: true };
     renderPopup({ fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER) });
+    await user.click(screen.getByRole("button", { name: "Toggle task description" }));
 
     expect(screen.queryByRole("tablist", { name: "Task views" })).not.toBeInTheDocument();
     expect(screen.getByTestId("redesign-console-variant")).toBeInTheDocument();
@@ -2013,7 +2507,7 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(onDispatch).toHaveBeenCalledTimes(1);
   });
 
-  it("tells a draft is under analysis and keeps Archive in the header", () => {
+  it("keeps Archive available while a draft is under analysis", () => {
     renderPopup({
       fixture: splitRunFixtureForWorkOrder(DRAFT_WORK_ORDER, {
         analysisRuns: [
@@ -2036,11 +2530,6 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByRole("tab", { name: "Automations" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("split-run-intent-decision-tip")).not.toBeInTheDocument();
     expect(screen.queryByTestId("split-run-intent-confidence")).not.toBeInTheDocument();
-    const card = screen.getByTestId("split-run-intent-status-card");
-    expect(card).toHaveAttribute("data-slot", "frame");
-    expect(screen.queryByTestId("split-run-intent-composer-score-copy")).not.toBeInTheDocument();
-    expect(screen.getByTestId("split-run-intent-verdict-analyzing").querySelector(".t-matrix")).not.toBeNull();
-    expect(screen.queryByTestId("split-run-intent-plan-chip-analyzing")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Refine" })).not.toBeInTheDocument();
     expect(screen.getByTestId("popup-work-order-archive-button")).toHaveAttribute("aria-label", "Archive");
   });
@@ -2123,7 +2612,7 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(within(tab).getByTestId("split-run-intent-status-card")).toHaveAttribute("data-slot", "frame");
     expect(within(tab).getByTestId("split-run-intent-document")).toBeInTheDocument();
     expect(within(tab).getByRole("button", { name: "Start" })).toBeInTheDocument();
-    expect(within(tab).getByRole("button", { name: /^Model/ })).toBeInTheDocument();
+    expect(within(tab).getByTestId("split-run-draft-model")).toBeDisabled();
   });
 
   it("opens and closes a check with details and summary", async () => {
@@ -2200,10 +2689,10 @@ describe("WorkOrderSplitRunPopup", () => {
     expect(screen.queryByText(/fit for an agent on this factory line/)).toBeNull();
     const summary = screen.getByTestId("redesign-console-summary");
     const header = within(summary).getByRole("button", { name: "Merge confidence" });
-    expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(within(summary).queryByText("Blast radius")).not.toBeInTheDocument();
     fireEvent.click(header);
     expect(within(summary).getByText("Blast radius")).toBeInTheDocument();
+    fireEvent.click(header);
+    expect(within(summary).queryByText("Blast radius")).not.toBeInTheDocument();
   });
 
   it("shows the console when a GitHub automation created the draft", () => {

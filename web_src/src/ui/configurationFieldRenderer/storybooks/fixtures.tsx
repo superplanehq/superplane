@@ -746,7 +746,7 @@ export const rendererExamples: RendererExample[] = [
       name: "model",
       label: "Model",
       type: "hosted-model",
-      description: "Select a model from Organization LLM Models.",
+      description: "Select a model from Workspace Models.",
       placeholder: "Select a model",
       typeOptions: {
         hostedModel: {
@@ -982,14 +982,12 @@ export function seedConfigurationStoryQueryCache(queryClient: QueryClient) {
     storybookHostedLlmModels("anthropic"),
   );
   const selectableModels = storybookSelectableLlmModels();
-  queryClient.setQueryData(
-    selectableLLMModelsQueryKey(STORY_DOMAIN_ID, undefined, SELECTABLE_LLM_SOURCE_HOSTED),
-    selectableModels.filter((model) => model.source.id === SELECTABLE_LLM_SOURCE_HOSTED),
-  );
-  queryClient.setQueryData(
-    selectableLLMModelsQueryKey(STORY_DOMAIN_ID, undefined, SELECTABLE_LLM_SOURCE_BYOK),
-    selectableModels.filter((model) => model.source.id === SELECTABLE_LLM_SOURCE_BYOK),
-  );
+  queryClient.setQueryData(selectableLLMModelsQueryKey(STORY_DOMAIN_ID, undefined, SELECTABLE_LLM_SOURCE_HOSTED), {
+    models: selectableModels.filter((model) => model.source.id === SELECTABLE_LLM_SOURCE_HOSTED),
+  });
+  queryClient.setQueryData(selectableLLMModelsQueryKey(STORY_DOMAIN_ID, undefined, SELECTABLE_LLM_SOURCE_BYOK), {
+    models: selectableModels.filter((model) => model.source.id === SELECTABLE_LLM_SOURCE_BYOK),
+  });
 
   Object.entries(mockSecretDetails).forEach(([secretRef, secret]) => {
     queryClient.setQueryData(secretKeys.detail(STORY_DOMAIN_ID, STORY_DOMAIN_TYPE, secretRef), secret);

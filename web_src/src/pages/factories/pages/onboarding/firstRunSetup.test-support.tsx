@@ -1,5 +1,6 @@
 import { renderHook } from "@testing-library/react";
 import { vi } from "bun:test";
+import { EMPTY_LINEAR_INTAKE_SCOPE } from "../linearIntakeScope";
 
 import { useOnboardingSetupState, type OnboardingSetupApi } from "./useOnboardingSetupState";
 import type { useOnboardingPageModel } from "./useOnboardingPageModel";
@@ -22,28 +23,29 @@ export function pageModel(overrides: Partial<OnboardingPageModel> = {}): Onboard
     setup: setupState(),
     hostedAgentReady: false,
     hostedModelsAvailable: false,
-    hostedModelsAvailableLoading: false,
-    bringYourOwnKey: false,
-    bringYourOwnKeyLoading: false,
-    codexSubscriptionOffered: false,
-    codexSubscriptionLoading: false,
-    codexConnection: undefined,
-    codexSubscriptionReady: false,
-    startCodexConnection: vi.fn(),
-    cancelCodexConnection: vi.fn(),
-    codexStarting: false,
-    codexCanceling: false,
-    customProvider: false,
+    modelAccess: {
+      showConnectAgent: Boolean(overrides.agentProviders?.length),
+      ready: true,
+      error: null,
+      verify: async () => ({ showConnectAgent: Boolean(overrides.agentProviders?.length) }),
+    },
+    agentProviders: [],
+    subscription: { codex: undefined, claude: undefined },
     agentCredentialChoice: null,
     setAgentCredentialChoice: vi.fn(),
     agentLoading: false,
     agentModelPicker: undefined,
+    agentProviderId: undefined,
     openSection: "issues",
     setOpenSection: vi.fn(),
     requestConnect: vi.fn(),
     selectCatalogRepository: vi.fn().mockResolvedValue(true),
     selectBitbucketRepository: vi.fn().mockResolvedValue(true),
     selectBitbucketForgeRepository: vi.fn().mockResolvedValue(true),
+    selectGitHubEnterpriseRepository: vi.fn().mockResolvedValue(true),
+    bindGitHubEnterpriseIntegration: vi.fn(),
+    githubIntegrationId: "",
+    githubHost: "",
     bitbucketIntegrationId: "",
     branchIntegrationId: "",
     defaultBranchRequired: false,
@@ -70,12 +72,8 @@ export function pageModel(overrides: Partial<OnboardingPageModel> = {}): Onboard
     jiraProjectsError: false,
     retryJiraProjects: vi.fn(),
     linearIntegrationId: "",
-    linearProjectIds: [],
-    toggleLinearProject: vi.fn(),
-    linearProjects: [],
-    linearProjectsLoading: false,
-    linearProjectsError: false,
-    retryLinearProjects: vi.fn(),
+    linearScope: EMPTY_LINEAR_INTAKE_SCOPE,
+    changeLinearScope: vi.fn(),
     ...overrides,
   };
 }

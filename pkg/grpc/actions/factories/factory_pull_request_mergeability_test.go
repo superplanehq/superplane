@@ -1,0 +1,797 @@
+package factories
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"testing"
+
+	"github.com/bradleyfalzon/ghinstallation/v2"
+	"github.com/getsentry/sentry-go"
+	"github.com/google/go-github/v84/github"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/models"
+	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
+)
+
+type fakeFactoryGitHub struct {
+	pullRequest *github.PullRequest
+	// pullRequests returns a pull request by "owner/name#number" when set.
+	pullRequests  map[string]*github.PullRequest
+	combined      *github.CombinedStatus
+	combinedPages []*github.CombinedStatus
+	checkRuns     *github.ListCheckRunsResults
+	checkRunPages []*github.ListCheckRunsResults
+	repository    *github.Repository
+	editErr       error
+	editFailAfter int
+	editCalls     int
+	onEdit        func()
+	getPullErr    error
+	combinedErr   error
+	checkRunsErr  error
+	repositoryErr error
+}
+
+func (f *fakeFactoryGitHub) GetPullRequest(_ context.Context, repository string, number int) (*github.PullRequest, *github.Response, error) {
+	if f.getPullErr != nil {
+		return nil, nil, f.getPullErr
+	}
+	if f.pullRequests != nil {
+		return f.pullRequests[repository+"#"+strconv.Itoa(number)], nil, nil
+	}
+	return f.pullRequest, nil, nil
+}
+
+func (f *fakeFactoryGitHub) GetCombinedStatus(_ context.Context, _ string, _ string, opts *github.ListOptions) (*github.CombinedStatus, *github.Response, error) {
+	if f.combinedErr != nil {
+		return nil, nil, f.combinedErr
+	}
+	if len(f.combinedPages) > 0 {
+		page, next := fakeGitHubPage(opts, len(f.combinedPages))
+		return f.combinedPages[page], &github.Response{NextPage: next}, nil
+	}
+	return f.combined, &github.Response{}, nil
+}
+
+func (f *fakeFactoryGitHub) ListCheckRunsForRef(_ context.Context, _ string, _ string, opts *github.ListCheckRunsOptions) (*github.ListCheckRunsResults, *github.Response, error) {
+	if f.checkRunsErr != nil {
+		return nil, nil, f.checkRunsErr
+	}
+	if len(f.checkRunPages) > 0 {
+		listOpts := github.ListOptions{}
+		if opts != nil {
+			listOpts = opts.ListOptions
+		}
+		page, next := fakeGitHubPage(&listOpts, len(f.checkRunPages))
+		return f.checkRunPages[page], &github.Response{NextPage: next}, nil
+	}
+	return f.checkRuns, &github.Response{}, nil
+}
+
+func fakeGitHubPage(opts *github.ListOptions, pageCount int) (index int, nextPage int) {
+	index = 0
+	if opts != nil && opts.Page > 1 {
+		index = opts.Page - 1
+	}
+	if index < 0 {
+		index = 0
+	}
+	if index >= pageCount {
+		return pageCount - 1, 0
+	}
+	if index+1 < pageCount {
+		return index, index + 2
+	}
+	return index, 0
+}
+
+func (f *fakeFactoryGitHub) FindRepository(string) (*github.Repository, error) {
+	if f.repositoryErr != nil {
+		return nil, f.repositoryErr
+	}
+	return f.repository, nil
+}
+
+func (f *fakeFactoryGitHub) EditPullRequest(_ context.Context, _ string, _ int, pullRequest *github.PullRequest) (*github.PullRequest, *github.Response, error) {
+	f.editCalls++
+	if f.onEdit != nil {
+		f.onEdit()
+	}
+	if f.editFailAfter > 0 {
+		if f.editCalls > f.editFailAfter {
+			return nil, nil, f.editErr
+		}
+		return pullRequest, nil, nil
+	}
+	if f.editErr != nil {
+		return nil, nil, f.editErr
+	}
+	return pullRequest, nil, nil
+}
+
+func githubRateLimitedResponse() *http.Response {
+	request, err := http.NewRequest(http.MethodGet, "https://api.github.com/rate_limit", nil)
+	if err != nil {
+		panic(err)
+	}
+	return &http.Response{StatusCode: http.StatusForbidden, Request: request}
+}
+
+func mergeableGitHubPullRequest(sha string) *github.PullRequest {
+	return &github.PullRequest{
+		Mergeable:      github.Ptr(true),
+		MergeableState: github.Ptr("clean"),
+		Draft:          github.Ptr(false),
+		Head:           &github.PullRequestBranch{SHA: github.Ptr(sha)},
+	}
+}
+
+func allMethodsRepository() *github.Repository {
+	return &github.Repository{
+		AllowSquashMerge: github.Ptr(true),
+		AllowMergeCommit: github.Ptr(true),
+		AllowRebaseMerge: github.Ptr(true),
+	}
+}
+
+func successChecks() (*github.CombinedStatus, *github.ListCheckRunsResults) {
+	return emptyCombinedStatus(), &github.ListCheckRunsResults{}
+}
+
+func emptyCombinedStatus() *github.CombinedStatus {
+	return &github.CombinedStatus{
+		State:      github.Ptr("pending"),
+		TotalCount: github.Ptr(0),
+	}
+}
+
+// Merge tests need a stored pull request, not the attachment handler's background jobs.
+func createMergeTestPullRequest(t *testing.T, db *gorm.DB, order *models.FactoryWorkOrder) *pb.FactoryPullRequest {
+	t.Helper()
+	pullRequest, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{
+		Provider:   models.FactoryPullRequestProviderGitHub,
+		Repository: "acme/app",
+		Number:     42,
+		URL:        "https://github.com/acme/app/pull/42",
+		Title:      "Ready",
+		State:      models.FactoryPullRequestStateOpen,
+	})
+	require.NoError(t, err)
+	return &pb.FactoryPullRequest{Id: pullRequest.ID.String()}
+}
+
+func Test__FactoryPullRequestMergeability(t *testing.T) {
+	r := support.Setup(t)
+	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
+	orgID := r.Organization.ID.String()
+	db := database.DB(t.Context())
+	deps := IntakeDependencies{}
+	const headSHA = "abc123def456"
+
+	err := models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryPullRequestMerge)
+	require.NoError(t, err)
+
+	newFactory := func(t *testing.T) *models.Factory {
+		t.Helper()
+		factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+		require.NoError(t, err)
+		return factory
+	}
+
+	createPR := func(t *testing.T, factory *models.Factory) *pb.FactoryPullRequest {
+		t.Helper()
+		order, err := factory.CreateWorkOrder(db, "Tracked", "", &r.User, nil, nil)
+		require.NoError(t, err)
+		return createMergeTestPullRequest(t, db, order)
+	}
+
+	useGitHub := func(t *testing.T, api *fakeFactoryGitHub) {
+		t.Helper()
+		original := newFactoryGitHubAPI
+		newFactoryGitHubAPI = func(*gorm.DB, IntakeDependencies, *models.Factory) (factoryGitHubAPI, error) {
+			return api, nil
+		}
+		t.Cleanup(func() { newFactoryGitHubAPI = original })
+	}
+
+	describe := func(t *testing.T, factory *models.Factory, pr *pb.FactoryPullRequest) *pb.FactoryPullRequestMergeability {
+		t.Helper()
+		resp, err := DescribeFactoryPullRequestMergeability(ctx, deps, orgID, &pb.DescribeFactoryPullRequestMergeabilityRequest{
+			FactoryId: factory.ID.String(),
+			PrId:      pr.GetId(),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp.GetMergeability())
+		return resp.GetMergeability()
+	}
+
+	for _, test := range []struct {
+		name      string
+		configure func(*fakeFactoryGitHub)
+	}{
+		{"pull request forbidden", func(api *fakeFactoryGitHub) {
+			api.getPullErr = &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}}
+		}},
+		{"check listing unavailable", func(api *fakeFactoryGitHub) {
+			api.checkRunsErr = &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusBadGateway}}
+		}},
+		{"combined status unavailable", func(api *fakeFactoryGitHub) {
+			api.combinedErr = &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}}
+		}},
+		{"repository lookup failed", func(api *fakeFactoryGitHub) {
+			api.repositoryErr = fmt.Errorf("failed to get repository: %w", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusNotFound}})
+		}},
+		{"network timeout", func(api *fakeFactoryGitHub) {
+			api.getPullErr = &net.DNSError{Err: "timeout", IsTimeout: true}
+		}},
+		{"installation rejected", func(api *fakeFactoryGitHub) {
+			api.getPullErr = &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusUnauthorized}}
+		}},
+		{"primary rate limit", func(api *fakeFactoryGitHub) {
+			api.getPullErr = &github.RateLimitError{Response: githubRateLimitedResponse(), Message: "rate limit exceeded"}
+		}},
+		{"secondary rate limit", func(api *fakeFactoryGitHub) {
+			api.getPullErr = &github.AbuseRateLimitError{Response: githubRateLimitedResponse(), Message: "secondary rate limit"}
+		}},
+	} {
+		t.Run("reports unavailable without caching for "+test.name, func(t *testing.T) {
+			factory := newFactory(t)
+			pr := createPR(t, factory)
+			combined, checks := successChecks()
+			api := &fakeFactoryGitHub{pullRequest: mergeableGitHubPullRequest(headSHA), combined: combined, checkRuns: checks, repository: allMethodsRepository()}
+			test.configure(api)
+			useGitHub(t, api)
+
+			got := describe(t, factory, pr)
+			assert.False(t, got.GetCanMerge())
+			assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_UNAVAILABLE, got.GetBlockedReason())
+			assert.Equal(t, "Merge status is unavailable right now.", got.GetMessage())
+			stored, err := factory.FindPullRequest(db, models.FactoryPullRequestLookup{ID: parseUUID(t, pr.GetId())})
+			require.NoError(t, err)
+			assert.False(t, stored.HasCachedMergeability())
+
+			api.getPullErr, api.combinedErr, api.checkRunsErr, api.repositoryErr = nil, nil, nil, nil
+			assert.True(t, describe(t, factory, pr).GetCanMerge())
+		})
+	}
+
+	t.Run("keeps database failures internal", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		cause := errors.New("database unavailable")
+		const callback = "test:mergeability_database_failure"
+		require.NoError(t, database.Conn().Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+			tx.AddError(cause)
+		}))
+		t.Cleanup(func() { require.NoError(t, database.Conn().Callback().Query().Remove(callback)) })
+
+		_, err := DescribeFactoryPullRequestMergeability(ctx, deps, orgID, &pb.DescribeFactoryPullRequestMergeabilityRequest{FactoryId: factory.ID.String(), PrId: pr.GetId()})
+		require.ErrorIs(t, err, cause)
+		code, _, ok := grpcerrors.HandlerStatus(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.Internal, code)
+	})
+
+	t.Run("reports installation setup failure with its cause", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		cause := &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusForbidden}}
+		original := newFactoryGitHubAPI
+		newFactoryGitHubAPI = func(*gorm.DB, IntakeDependencies, *models.Factory) (factoryGitHubAPI, error) {
+			return nil, cause
+		}
+		t.Cleanup(func() { newFactoryGitHubAPI = original })
+		var captured *sentry.Event
+		client, err := sentry.NewClient(sentry.ClientOptions{
+			Dsn: "https://public@localhost/1",
+			BeforeSend: func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+				captured = event
+				assert.ErrorIs(t, hint.OriginalException.(error), cause)
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		requestCtx := sentry.SetHubOnContext(ctx, sentry.NewHub(client, sentry.NewScope()))
+		resp, err := DescribeFactoryPullRequestMergeability(requestCtx, deps, orgID, &pb.DescribeFactoryPullRequestMergeabilityRequest{FactoryId: factory.ID.String(), PrId: pr.GetId()})
+		require.NoError(t, err)
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_UNAVAILABLE, resp.GetMergeability().GetBlockedReason())
+		require.NotNil(t, captured)
+		assert.NotEmpty(t, captured.Exception)
+		assert.Equal(t, factory.ID.String(), captured.Tags["factory_id"])
+		assert.Equal(t, pr.GetId(), captured.Tags["pull_request_id"])
+		assert.Equal(t, "acme/app", captured.Tags["repository"])
+	})
+
+	t.Run("preserves request cancellation", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{getPullErr: context.Canceled})
+		_, err := DescribeFactoryPullRequestMergeability(ctx, deps, orgID, &pb.DescribeFactoryPullRequestMergeabilityRequest{FactoryId: factory.ID.String(), PrId: pr.GetId()})
+		require.ErrorIs(t, err, context.Canceled)
+		ok, statusErr := grpcerrors.StatusFromContextError(ctx, err)
+		require.True(t, ok)
+		assert.Equal(t, codes.Canceled, status.Code(statusErr))
+	})
+
+	t.Run("ignores a cached unavailable snapshot", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		stored, err := factory.FindPullRequest(db, models.FactoryPullRequestLookup{ID: parseUUID(t, pr.GetId())})
+		require.NoError(t, err)
+		require.NoError(t, stored.SetMergeability(db, models.FactoryPullRequestMergeabilitySnapshot{BlockedReason: "UNAVAILABLE", HeadSHA: headSHA}))
+		combined, checks := successChecks()
+		useGitHub(t, &fakeFactoryGitHub{pullRequest: mergeableGitHubPullRequest(headSHA), combined: combined, checkRuns: checks, repository: allMethodsRepository()})
+		assert.True(t, describe(t, factory, pr).GetCanMerge())
+	})
+
+	t.Run("reports exclusive mutation access", func(t *testing.T) {
+		factory := newFactory(t)
+		order, err := factory.CreateWorkOrder(db, "Tracked", "", &r.User, nil, nil)
+		require.NoError(t, err)
+		pr := createMergeTestPullRequest(t, db, order)
+		grantExclusivePullRequestAccess(t, db, r, factory, pr)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			repository:  allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_ACTIVE_RUN, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedActiveRun, got.GetMessage())
+	})
+
+	t.Run("reports an active run", func(t *testing.T) {
+		factory := newFactory(t)
+		order, err := factory.CreateWorkOrder(db, "Tracked", "", &r.User, nil, nil)
+		require.NoError(t, err)
+		pr := createMergeTestPullRequest(t, db, order)
+		app, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "step-one", "start-one")
+		line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{
+			{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entrypoint},
+		})
+		require.NoError(t, err)
+		_, err = DispatchWorkOrder(ctx, orgID, &pb.DispatchWorkOrderRequest{
+			FactoryId: factory.ID.String(),
+			OrderId:   order.ID.String(),
+			LineName:  line.Name,
+		})
+		require.NoError(t, err)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			repository:  allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_ACTIVE_RUN, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedActiveRun, got.GetMessage())
+	})
+
+	t.Run("reports unfinished checks", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		combined, _ := successChecks()
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    combined,
+			checkRuns: &github.ListCheckRunsResults{
+				CheckRuns: []*github.CheckRun{{Status: github.Ptr("queued")}},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECKS_UNFINISHED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedChecksUnfinished, got.GetMessage())
+	})
+
+	t.Run("allows merge when GitHub has no commit statuses", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    emptyCombinedStatus(),
+			checkRuns:   &github.ListCheckRunsResults{},
+			repository:  allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.True(t, got.GetCanMerge())
+		assert.Equal(t, headSHA, got.GetHeadSha())
+	})
+
+	t.Run("allows merge when only check runs passed", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    emptyCombinedStatus(),
+			checkRuns: &github.ListCheckRunsResults{
+				CheckRuns: []*github.CheckRun{{
+					Status:     github.Ptr("completed"),
+					Conclusion: github.Ptr("success"),
+				}},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.True(t, got.GetCanMerge())
+	})
+
+	t.Run("reports unfinished when a commit status is pending", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined: &github.CombinedStatus{
+				State:      github.Ptr("pending"),
+				TotalCount: github.Ptr(1),
+				Statuses: []*github.RepoStatus{{
+					Context: github.Ptr("ci"),
+					State:   github.Ptr("pending"),
+				}},
+			},
+			checkRuns:  &github.ListCheckRunsResults{},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECKS_UNFINISHED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedChecksUnfinished, got.GetMessage())
+	})
+
+	t.Run("reports a failed check on a later page", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combinedPages: []*github.CombinedStatus{
+				{State: github.Ptr("success"), Statuses: []*github.RepoStatus{{Context: github.Ptr("lint"), State: github.Ptr("success")}}},
+				{State: github.Ptr("failure"), Statuses: []*github.RepoStatus{{Context: github.Ptr("e2e"), State: github.Ptr("failure")}}},
+			},
+			checkRuns:  &github.ListCheckRunsResults{},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+	})
+
+	t.Run("reports an unfinished check on a later page", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    &github.CombinedStatus{State: github.Ptr("success")},
+			checkRunPages: []*github.ListCheckRunsResults{
+				{CheckRuns: []*github.CheckRun{{Status: github.Ptr("completed"), Conclusion: github.Ptr("success")}}},
+				{CheckRuns: []*github.CheckRun{{Status: github.Ptr("in_progress")}}},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECKS_UNFINISHED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedChecksUnfinished, got.GetMessage())
+	})
+
+	t.Run("reports an action_required check as failed", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    &github.CombinedStatus{State: github.Ptr("success")},
+			checkRuns: &github.ListCheckRunsResults{
+				CheckRuns: []*github.CheckRun{{
+					Status:     github.Ptr("completed"),
+					Conclusion: github.Ptr("action_required"),
+				}},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+	})
+
+	t.Run("reports an error check as failed", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    &github.CombinedStatus{State: github.Ptr("success")},
+			checkRuns: &github.ListCheckRunsResults{
+				CheckRuns: []*github.CheckRun{{
+					Status:     github.Ptr("completed"),
+					Conclusion: github.Ptr("error"),
+				}},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+	})
+
+	t.Run("reports an unknown check conclusion as unfinished", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    &github.CombinedStatus{State: github.Ptr("success")},
+			checkRuns: &github.ListCheckRunsResults{
+				CheckRuns: []*github.CheckRun{{
+					Status:     github.Ptr("completed"),
+					Conclusion: github.Ptr("stale"),
+				}},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECKS_UNFINISHED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedChecksUnfinished, got.GetMessage())
+	})
+
+	t.Run("reports a cancelled check as failed", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    &github.CombinedStatus{State: github.Ptr("success")},
+			checkRuns: &github.ListCheckRunsResults{
+				CheckRuns: []*github.CheckRun{{
+					Status:     github.Ptr("completed"),
+					Conclusion: github.Ptr("cancelled"),
+				}},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+	})
+
+	t.Run("reports a failed check", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    &github.CombinedStatus{State: github.Ptr("success")},
+			checkRuns: &github.ListCheckRunsResults{
+				CheckRuns: []*github.CheckRun{{
+					Status:     github.Ptr("completed"),
+					Conclusion: github.Ptr("timed_out"),
+				}},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECK_FAILED, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedCheckFailed, got.GetMessage())
+	})
+
+	t.Run("reports a draft pull request", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: &github.PullRequest{
+				Mergeable:      github.Ptr(true),
+				MergeableState: github.Ptr("draft"),
+				Draft:          github.Ptr(true),
+				Head:           &github.PullRequestBranch{SHA: github.Ptr(headSHA)},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_DRAFT, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedDraft, got.GetMessage())
+	})
+
+	t.Run("reports a conflicting pull request", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: &github.PullRequest{
+				Mergeable:      github.Ptr(false),
+				MergeableState: github.Ptr("dirty"),
+				Draft:          github.Ptr(false),
+				Head:           &github.PullRequestBranch{SHA: github.Ptr(headSHA)},
+			},
+			repository: allMethodsRepository(),
+		})
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CONFLICTING, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedConflicting, got.GetMessage())
+	})
+
+	t.Run("reports a missing integration", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+
+		got := describe(t, factory, pr)
+		assert.False(t, got.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_MISSING_INTEGRATION, got.GetBlockedReason())
+		assert.Equal(t, mergeBlockedMissingIntegration, got.GetMessage())
+	})
+
+	t.Run("lists allowed methods from repository flags", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		combined, checks := successChecks()
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    combined,
+			checkRuns:   checks,
+			repository: &github.Repository{
+				AllowSquashMerge: github.Ptr(false),
+				AllowMergeCommit: github.Ptr(true),
+				AllowRebaseMerge: github.Ptr(true),
+			},
+		})
+
+		got := describe(t, factory, pr)
+		assert.True(t, got.GetCanMerge())
+		assert.Equal(t, []pb.FactoryPullRequestMergeability_MergeMethod{
+			pb.FactoryPullRequestMergeability_MERGE_METHOD_MERGE,
+			pb.FactoryPullRequestMergeability_MERGE_METHOD_REBASE,
+		}, got.GetAllowedMethods())
+		assert.Equal(t, headSHA, got.GetHeadSha())
+	})
+
+	t.Run("reuses a stored mergeable snapshot", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		combined, checks := successChecks()
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    combined,
+			checkRuns:   checks,
+			repository:  allMethodsRepository(),
+		})
+		first := describe(t, factory, pr)
+		assert.True(t, first.GetCanMerge())
+		assert.Equal(t, []pb.FactoryPullRequestMergeability_MergeMethod{
+			pb.FactoryPullRequestMergeability_MERGE_METHOD_SQUASH,
+			pb.FactoryPullRequestMergeability_MERGE_METHOD_MERGE,
+			pb.FactoryPullRequestMergeability_MERGE_METHOD_REBASE,
+		}, first.GetAllowedMethods())
+
+		useGitHub(t, &fakeFactoryGitHub{})
+		second := describe(t, factory, pr)
+		assert.True(t, second.GetCanMerge())
+		assert.Equal(t, headSHA, second.GetHeadSha())
+		assert.Equal(t, first.GetAllowedMethods(), second.GetAllowedMethods())
+	})
+
+	t.Run("returns an error when GitHub omits the pull request", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		useGitHub(t, &fakeFactoryGitHub{})
+
+		_, err := DescribeFactoryPullRequestMergeability(ctx, deps, orgID, &pb.DescribeFactoryPullRequestMergeabilityRequest{
+			FactoryId: factory.ID.String(),
+			PrId:      pr.GetId(),
+		})
+		require.Error(t, err)
+		require.ErrorIs(t, err, errFactoryPullRequestMissing)
+	})
+
+	t.Run("reuses stored allowed merge methods", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		combined, checks := successChecks()
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    combined,
+			checkRuns:   checks,
+			repository: &github.Repository{
+				AllowSquashMerge: github.Ptr(true),
+				AllowMergeCommit: github.Ptr(false),
+				AllowRebaseMerge: github.Ptr(false),
+			},
+		})
+		first := describe(t, factory, pr)
+		assert.True(t, first.GetCanMerge())
+		assert.Equal(t, []pb.FactoryPullRequestMergeability_MergeMethod{
+			pb.FactoryPullRequestMergeability_MERGE_METHOD_SQUASH,
+		}, first.GetAllowedMethods())
+
+		useGitHub(t, &fakeFactoryGitHub{})
+		second := describe(t, factory, pr)
+		assert.Equal(t, first.GetAllowedMethods(), second.GetAllowedMethods())
+
+	})
+
+	t.Run("ignores a snapshot after the head revision moves", func(t *testing.T) {
+		factory := newFactory(t)
+		pr := createPR(t, factory)
+		combined, checks := successChecks()
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest(headSHA),
+			combined:    combined,
+			checkRuns:   checks,
+			repository:  allMethodsRepository(),
+		})
+		first := describe(t, factory, pr)
+		assert.True(t, first.GetCanMerge())
+
+		stored, err := factory.FindPullRequest(db, models.FactoryPullRequestLookup{ID: parseUUID(t, pr.GetId())})
+		require.NoError(t, err)
+		_, err = stored.ObserveRevision(db, "newheadsha")
+		require.NoError(t, err)
+
+		useGitHub(t, &fakeFactoryGitHub{
+			pullRequest: mergeableGitHubPullRequest("newheadsha"),
+			combined: &github.CombinedStatus{
+				State:      github.Ptr("pending"),
+				TotalCount: github.Ptr(1),
+				Statuses: []*github.RepoStatus{{
+					Context: github.Ptr("ci"),
+					State:   github.Ptr("pending"),
+				}},
+			},
+			checkRuns:  &github.ListCheckRunsResults{},
+			repository: allMethodsRepository(),
+		})
+		second := describe(t, factory, pr)
+		assert.False(t, second.GetCanMerge())
+		assert.Equal(t, pb.FactoryPullRequestMergeability_BLOCKED_REASON_CHECKS_UNFINISHED, second.GetBlockedReason())
+		assert.Equal(t, "newheadsha", second.GetHeadSha())
+	})
+}
+
+func grantExclusivePullRequestAccess(
+	t *testing.T,
+	db *gorm.DB,
+	r *support.ResourceRegistry,
+	factory *models.Factory,
+	pr *pb.FactoryPullRequest,
+) {
+	t.Helper()
+	canvas, entrypoint := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, support.RandomName("feedback"), "start")
+	run, err := models.CreateCanvasRunInTransaction(db, canvas.ID, entrypoint, models.CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	stored, err := factory.FindPullRequest(db, models.FactoryPullRequestLookup{ID: parseUUID(t, pr.GetId())})
+	require.NoError(t, err)
+	result, err := stored.CreateActivity(db, models.FactoryPullRequestActivityParams{
+		RunID:       run.ID,
+		Access:      models.FactoryPullRequestAccessExclusive,
+		Description: "Address review comment",
+	})
+	require.NoError(t, err)
+	require.Equal(t, models.FactoryPullRequestActivityOutcomeReady, result.Outcome)
+}

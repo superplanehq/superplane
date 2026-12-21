@@ -71,6 +71,17 @@ The AWS integration uses OpenID Connect. When running locally, AWS IAM needs an 
 3. **Verify:** Open `https://<tunnel-url>/.well-known/openid-configuration` in a browser; the JSON `issuer` must match the tunnel URL.
 4. **IAM:** In AWS IAM → Identity providers → Add provider (OpenID Connect), set **Provider URL** to the tunnel URL and **Audience** to your SuperPlane AWS integration ID (shown in the app when configuring the integration).
 
+## GitHub Enterprise Cloud (local)
+
+GitHub Enterprise Cloud needs a SuperPlane Enterprise license that grants
+`github_enterprise`. Local development grants every Enterprise feature by
+default. Set `SUPERPLANE_GITHUB_ENTERPRISE_ALLOWED_HOSTS` in `.env` if you
+want to limit hostnames. Empty allows any hostname that SuperPlane accepts.
+
+First-run then offers GitHub Enterprise Cloud. Create a GitHub App on the
+enterprise organization. SuperPlane does not use the hosted GitHub App for
+that host. The local tunnel must still reach GitHub webhooks.
+
 ## Factory GitHub App (local workspace setup)
 
 Factory workspace setup installs a GitHub App. Cloud holds the public
@@ -132,7 +143,7 @@ installation row.
 5. Grant repository permissions that match the workspace GitHub App manifest:
    - Issues: Read and write
    - Actions: Read and write
-   - Checks: Read-only
+   - Checks: Read and write
    - Contents: Read and write
    - Pull requests: Read and write
    - Repository hooks: Read and write
@@ -146,9 +157,19 @@ installation row.
    members with team or base-permission access then do not see the
    repositories in SuperPlane.
 
-   Subscribe the app to the **Member** event. SuperPlane uses this event to
-   refresh cached push access after repository membership changes. Do not
-   subscribe to installation or installation_repositories events.
+   Subscribe the app to the **Member**, **Membership**, **Organization**,
+   **Team**, **Team add**, **Repository**, and **Create** events.
+   SuperPlane uses the membership events to refresh cached push access.
+   SuperPlane uses the repository and create events to keep the default
+   branch current. Do not subscribe to installation or
+   installation_repositories events.
+
+   An app that you created before these events existed can receive only
+   the **Member** event. Open the app settings, select **Permissions &
+   events**, select the other events, and save. The Members permission is
+   already granted, so installations do not have to approve a change.
+   Without the membership events, SuperPlane refreshes team access only
+   during the periodic catalog refresh.
 
 6. Create the app.
 7. Make the app public. Other GitHub accounts can then install it.
@@ -222,6 +243,34 @@ If Connect cannot create the app, confirm `BASE_URL` and
 
 CI sets dummy GitHub App values so factory E2E can skip create-app.
 Local `make test.e2e` needs the same dummy values or a real app.
+
+### 7. Enable workspace GitHub sync
+
+In workspace agent settings, open **GitHub sync**. Choose the source repository,
+branch, and YAML file, then enable sync. The source repository can differ from
+the workspace task repositories.
+
+SuperPlane creates a Push webhook on the source repository. The callback uses
+`{WEBHOOKS_BASE_URL}/api/v1/webhooks/{id}` and a separate signing secret.
+Workspaces and branches that use the same integration and repository share one
+sync webhook. GitHub App-level Push subscriptions are not required.
+
+**Automatic sync** reports webhook readiness separately from the last YAML sync.
+Initial and manual YAML sync continue if webhook setup fails. Select **Sync now**
+to create a missing hook or retry failed setup. Existing sources receive their
+hook when saved or when **Sync now** is selected. When setup completes,
+SuperPlane checks the source again to recover pushes missed during setup.
+
+Keep `WEBHOOKS_BASE_URL` publicly reachable. The API and regular workers need the
+same GitHub App credentials and encryption keys. Workers must run the webhook
+provisioner, webhook cleanup worker, and configuration sync worker. No runner
+configuration or additional GitHub permission is required. Repository hooks
+already require read and write access.
+
+Apply database migrations, then deploy compatible API and workers before enabling sync. Select **Sync now** and
+confirm **Automatic sync: Ready**. Confirm the repository webhook exists in
+GitHub, then push a YAML change and verify that SuperPlane applies it. This check
+must succeed with the GitHub App-level Push subscription disabled.
 
 ## Bitbucket Forge local development
 

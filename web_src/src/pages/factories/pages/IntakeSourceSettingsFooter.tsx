@@ -1,3 +1,5 @@
+import { usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
+import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,17 +16,22 @@ import { useState } from "react";
 
 import {
   INTAKE_SETTINGS_COPY,
-  intakeSupportsDelete,
+  intakeSourceSupportsDefaultOwner,
+  linearIntakeScopeMissing,
   normalizeIntakeSourceSettings,
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
 import { LINEAR_INTAKE_SETUP_COPY } from "./linearIntakeSetupCopy";
 import { SENTRY_INTAKE_SETUP_COPY } from "./sentryIntakeSetupCopy";
 import type { LineIntakeSourceId } from "./lineIntakeModel";
+import { slackBindingMissing } from "./slackIntakeScope";
 
 type IntakeSourceSettingsFooterProps = {
   sourceId: LineIntakeSourceId;
   draft: IntakeSourceSettings;
+  linearLabelsRequired?: boolean;
+  linearProjectsRequired?: boolean;
+  canEdit?: boolean;
   getDraft: () => IntakeSourceSettings;
   savePending?: boolean;
   saveError?: string;
@@ -33,11 +40,15 @@ type IntakeSourceSettingsFooterProps = {
   onDelete?: () => Promise<void> | void;
   onSave: (next: IntakeSourceSettings) => Promise<void> | void;
   onClose: () => void;
+  historyOnly?: boolean;
 };
 
 export function IntakeSourceSettingsFooter({
   sourceId,
   draft,
+  linearLabelsRequired = false,
+  linearProjectsRequired = false,
+  canEdit = true,
   savePending,
   saveError,
   deletePending,
@@ -46,17 +57,25 @@ export function IntakeSourceSettingsFooter({
   getDraft,
   onSave,
   onClose,
+  historyOnly = false,
 }: IntakeSourceSettingsFooterProps) {
-  const deleteControls = intakeSupportsDelete(sourceId);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const linearProjectsMissing = sourceId === "linear-issues" && draft.linearProjectIds.length === 0;
+  if (!canEdit) {
+    return (
+      <footer className="flex shrink-0 justify-end border-t border-border px-5 py-3">
+        <Button type="button" variant="outline" onClick={onClose}>
+          Close
+        </Button>
+      </footer>
+    );
+  }
+
+  const deleteControls = Boolean(onDelete);
+  const linearScopeMissing = sourceId === "linear-issues" && linearIntakeScopeMissing(draft);
   const sentryProjectsMissing = sourceId === "sentry-exceptions" && draft.sentryProjectIds.length === 0;
-  const projectsMissing = linearProjectsMissing || sentryProjectsMissing;
-  const footerError =
-    saveError ??
-    (deleteOpen ? undefined : deleteError) ??
-    (linearProjectsMissing ? LINEAR_INTAKE_SETUP_COPY.projectsRequired : undefined) ??
-    (sentryProjectsMissing ? SENTRY_INTAKE_SETUP_COPY.projectsRequired : undefined);
+  const slackScopeMissing = sourceId === "slack-mentions" && slackBindingMissing(draft.slackBinding);
+  const scopeMissing = linearScopeMissing || sentryProjectsMissing || slackScopeMissing;
+  const footerError = intakeFooterError(saveError, deleteError, deleteOpen, linearScopeMissing, sentryProjectsMissing);
 
   return (
     <>
@@ -81,16 +100,20 @@ export function IntakeSourceSettingsFooter({
             </p>
           ) : null}
         </div>
-        <IntakeSaveButtons
-          sourceId={sourceId}
-          draft={draft}
-          savePending={savePending}
-          deletePending={deletePending}
-          projectsMissing={projectsMissing}
-          getDraft={getDraft}
-          onSave={onSave}
-          onClose={onClose}
-        />
+        {!historyOnly ? (
+          <IntakeSaveButtons
+            sourceId={sourceId}
+            draft={draft}
+            linearLabelsRequired={linearLabelsRequired}
+            linearProjectsRequired={linearProjectsRequired}
+            savePending={savePending}
+            deletePending={deletePending}
+            scopeMissing={scopeMissing}
+            getDraft={getDraft}
+            onSave={onSave}
+            onClose={onClose}
+          />
+        ) : null}
       </footer>
       {deleteControls ? (
         <IntakeDeleteConfirmDialog
@@ -105,20 +128,60 @@ export function IntakeSourceSettingsFooter({
   );
 }
 
+function intakeFooterError(
+  saveError: string | undefined,
+  deleteError: string | undefined,
+  deleteOpen: boolean,
+  linearScopeMissing: boolean,
+  sentryProjectsMissing: boolean,
+): string | undefined {
+  return (
+    saveError ??
+    (deleteOpen ? undefined : deleteError) ??
+    (linearScopeMissing ? LINEAR_INTAKE_SETUP_COPY.teamRequired : undefined) ??
+    (sentryProjectsMissing ? SENTRY_INTAKE_SETUP_COPY.projectsRequired : undefined)
+  );
+}
+
 function IntakeSaveButtons({
   sourceId,
   draft,
+  linearLabelsRequired,
+  linearProjectsRequired,
   savePending,
   deletePending,
-  projectsMissing,
+  scopeMissing,
   getDraft,
   onSave,
   onClose,
 }: Pick<
   IntakeSourceSettingsFooterProps,
-  "sourceId" | "draft" | "savePending" | "deletePending" | "getDraft" | "onSave" | "onClose"
-> & { projectsMissing: boolean }) {
+  | "sourceId"
+  | "draft"
+  | "linearLabelsRequired"
+  | "linearProjectsRequired"
+  | "savePending"
+  | "deletePending"
+  | "getDraft"
+  | "onSave"
+  | "onClose"
+> & { scopeMissing: boolean }) {
+  const layout = useOptionalFactoriesLayout();
+  const onboarding = layout?.factory?.onboarding;
+  const ownerMissing =
+    onboarding?.codexSubscription &&
+    !usesSubscriptionRoundRobin(onboarding) &&
+    intakeSourceSupportsDefaultOwner(sourceId) &&
+    !draft.defaultOwnerId;
   const labelsMissing = sourceId === "github-issues" && draft.filterByLabel && draft.labels.length === 0;
+  const saveDisabled = [
+    savePending,
+    scopeMissing,
+    labelsMissing,
+    linearLabelsRequired,
+    linearProjectsRequired,
+    ownerMissing,
+  ].some(Boolean);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-3">
       {sourceId === "github-issues" ? (
@@ -128,7 +191,7 @@ function IntakeSaveButtons({
       ) : null}
       <Button
         type="button"
-        disabled={savePending || projectsMissing || labelsMissing}
+        disabled={saveDisabled}
         onClick={async () => {
           try {
             await onSave(normalizeIntakeSourceSettings(getDraft(), sourceId));

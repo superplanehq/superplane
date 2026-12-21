@@ -20,6 +20,12 @@ describe("onboardingModelSource", () => {
     expect(readOnboardingModelSource("factory-1")).toBeNull();
   });
 
+  it("restores a saved subscription choice", () => {
+    writeOnboardingModelSource("factory-1", "subscription");
+
+    expect(readOnboardingModelSource("factory-1")).toBe("subscription");
+  });
+
   it("does nothing without a factory", () => {
     writeOnboardingModelSource("", "own-key");
 

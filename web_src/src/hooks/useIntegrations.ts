@@ -12,6 +12,7 @@ import {
   organizationsUpdateIntegrationSecret,
   organizationsUpdateIntegrationProperty,
   organizationsUpdateIntegrationCapabilities,
+  organizationsRetryIntegrationWebhook,
 } from "@/api-client/sdk.gen";
 import type {
   IntegrationCapabilityState,
@@ -26,6 +27,9 @@ export const integrationKeys = {
   all: ["integrations"] as const,
   available: (organizationId?: string) => [...integrationKeys.all, "available", organizationId ?? ""] as const,
   connected: (organizationId: string) => [...integrationKeys.all, "connected", organizationId] as const,
+  workspaces: (organizationId: string) => [...integrationKeys.connected(organizationId), "workspace"] as const,
+  workspace: (organizationId: string, factoryId: string) =>
+    [...integrationKeys.workspaces(organizationId), factoryId] as const,
   integration: (organizationId: string, integrationId: string) =>
     [...integrationKeys.connected(organizationId), integrationId] as const,
   resources: (
@@ -77,22 +81,30 @@ export const useAvailableIntegrations = (options?: { enabled?: boolean; organiza
   };
 };
 
-// Hook to fetch connected integrations for an organization
-export const useConnectedIntegrations = (organizationId: string, options?: { enabled?: boolean }) => {
+// Fetch organization connections, optionally scoped to workspace usage.
+export const useConnectedIntegrations = (
+  organizationId: string,
+  options?: { enabled?: boolean; factoryId?: string },
+) => {
   return useQuery({
-    queryKey: integrationKeys.connected(organizationId),
+    queryKey:
+      options?.factoryId === undefined
+        ? integrationKeys.connected(organizationId)
+        : integrationKeys.workspace(organizationId, options.factoryId),
     queryFn: async () => {
       const response = await organizationsListIntegrations(
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId },
+          query: { factoryId: options?.factoryId },
         }),
       );
       return response.data?.integrations || [];
     },
     staleTime: 2 * 60 * 1000, // 2 minutes
     gcTime: 5 * 60 * 1000, // 5 minutes
-    enabled: !!organizationId && (options?.enabled ?? true),
+    enabled:
+      !!organizationId && (options?.factoryId === undefined || !!options.factoryId) && (options?.enabled ?? true),
   });
 };
 
@@ -100,11 +112,13 @@ export const useConnectedIntegrations = (organizationId: string, options?: { ena
 export const useIntegration = (organizationId: string, integrationId: string) => {
   return useQuery({
     queryKey: integrationKeys.integration(organizationId, integrationId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await organizationsDescribeIntegration(
         withOrganizationHeader({
           organizationId,
           path: { id: organizationId, integrationId },
+          signal,
+          throwOnError: true,
         }),
       );
       return response.data?.integration || null;
@@ -114,6 +128,45 @@ export const useIntegration = (organizationId: string, integrationId: string) =>
     enabled: !!organizationId && !!integrationId,
   });
 };
+
+export function useRetryIntegrationWebhook(organizationId: string, integrationId: string, webhookId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      organizationsRetryIntegrationWebhook(
+        withOrganizationHeader({
+          organizationId,
+          path: { id: organizationId, integrationId, webhookId },
+          body: {},
+          throwOnError: true,
+        }),
+      ),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: integrationKeys.connected(organizationId) }),
+  });
+}
+
+export function useRetryIntegrationWebhooks(organizationId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (webhooks: { integrationId: string; webhookId: string }[]) => {
+      const results = await Promise.allSettled(
+        webhooks.map(({ integrationId, webhookId }) =>
+          organizationsRetryIntegrationWebhook(
+            withOrganizationHeader({
+              organizationId,
+              path: { id: organizationId, integrationId, webhookId },
+              body: {},
+              throwOnError: true,
+            }),
+          ),
+        ),
+      );
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: integrationKeys.connected(organizationId) }),
+  });
+}
 
 /**
  * Reads the default branch a repository reports. Missing inputs and an empty
@@ -139,14 +192,14 @@ export async function resolveRepositoryDefaultBranch(
   return response.data?.resources?.[0]?.name?.trim() ?? "";
 }
 
-export const useIntegrationResources = (
+export const integrationResourcesQueryOptions = (
   organizationId: string,
   integrationId: string,
   resourceType: string,
   parameters?: Record<string, string>,
   options?: { enabled?: boolean },
 ) => {
-  return useQuery({
+  return {
     queryKey: integrationKeys.resources(organizationId, integrationId, resourceType, parameters),
     queryFn: async () => {
       const query: Record<string, string> = {
@@ -162,6 +215,7 @@ export const useIntegrationResources = (
           organizationId,
           path: { id: organizationId, integrationId },
           query,
+          throwOnError: true,
         }),
       );
       return response.data?.resources || [];
@@ -169,8 +223,16 @@ export const useIntegrationResources = (
     staleTime: 2 * 60 * 1000, // 2 minutes
     gcTime: 5 * 60 * 1000, // 5 minutes
     enabled: Boolean(organizationId && integrationId && resourceType) && (options?.enabled ?? true),
-  });
+  };
 };
+
+export const useIntegrationResources = (
+  organizationId: string,
+  integrationId: string,
+  resourceType: string,
+  parameters?: Record<string, string>,
+  options?: { enabled?: boolean },
+) => useQuery(integrationResourcesQueryOptions(organizationId, integrationId, resourceType, parameters, options));
 
 export type IntegrationSource = "integrations_page" | "node_configuration" | "install_wizard";
 
@@ -213,6 +275,7 @@ export const useNextIntegrationSetupStep = (organizationId: string) => {
     mutationFn: async (data: { integrationId: string; inputs?: Record<string, unknown>; capabilities?: string[] }) => {
       return await organizationsNextIntegrationSetupStep(
         withOrganizationHeader({
+          organizationId,
           path: { id: organizationId, integrationId: data.integrationId },
           body: {
             inputs: data.inputs,
@@ -242,6 +305,7 @@ export const usePreviousIntegrationSetupStep = (organizationId: string) => {
     mutationFn: async (data: { integrationId: string }) => {
       return await organizationsPreviousIntegrationSetupStep(
         withOrganizationHeader({
+          organizationId,
           path: { id: organizationId, integrationId: data.integrationId },
           body: {},
         }),
@@ -296,6 +360,7 @@ export const useUpdateIntegrationCapabilities = (organizationId: string, integra
     mutationFn: async (capabilities: IntegrationCapabilityState[]) => {
       return await organizationsUpdateIntegrationCapabilities(
         withOrganizationHeader({
+          organizationId,
           path: { id: organizationId, integrationId },
           body: { capabilities },
         }),
@@ -344,6 +409,7 @@ export const useUpdateIntegrationProperty = (organizationId: string, integration
     mutationFn: async (body: { propertyName: string; value: string }) => {
       const response = await organizationsUpdateIntegrationProperty(
         withOrganizationHeader({
+          organizationId,
           path: { id: organizationId, integrationId },
           body: { propertyName: body.propertyName, value: body.value },
         }),
@@ -363,6 +429,7 @@ export const useUpdateIntegrationSecret = (organizationId: string, integrationId
     mutationFn: async (body: { secretName: string; value: string }) => {
       const response = await organizationsUpdateIntegrationSecret(
         withOrganizationHeader({
+          organizationId,
           path: { id: organizationId, integrationId },
           body: { secretName: body.secretName, value: body.value },
         }),
@@ -398,6 +465,7 @@ export const useDeleteIntegration = (organizationId: string, integrationId: stri
     mutationFn: async (data: { integrationName: string }) => {
       await organizationsDeleteIntegration(
         withOrganizationHeader({
+          organizationId,
           path: { id: organizationId, integrationId },
         }),
       );

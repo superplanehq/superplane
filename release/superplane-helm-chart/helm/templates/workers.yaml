@@ -41,6 +41,10 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/app/build/superplane"]
           envFrom:
+            {{- if .Values.githubApp.secretName }}
+            - secretRef:
+                name: {{ .Values.githubApp.secretName }}
+            {{- end }}
             - configMapRef:
                 name: {{ .Values.domain.configMapName }}
             - secretRef:
@@ -61,6 +65,10 @@ spec:
                 name: {{ include "secrets.feedback.name" . }}
             - secretRef:
                 name: {{ include "secrets.sentry.name" . }}
+            {{- if .Values.sentryApp.secretName }}
+            - secretRef:
+                name: {{ include "secrets.sentryApp.name" . }}
+            {{- end }}
             {{- if .Values.polar.enabled }}
             - secretRef:
                 name: {{ include "secrets.polar.name" . }}
@@ -80,6 +88,8 @@ spec:
               value: "yes"
             - name: START_NODE_EXECUTOR
               value: "yes"
+            - name: SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING
+              value: {{ ternary "yes" "no" .Values.workers.codexSubscriptionPlanning | quote }}
             - name: START_EXECUTION_TERMINATOR
               value: "yes"
             - name: START_NODE_QUEUE_WORKER
@@ -112,6 +122,10 @@ spec:
               value: "yes"
             - name: START_NODE_REQUEST_CLEANUP_WORKER
               value: "yes"
+            - name: START_VCS_PROVIDER_CATALOG_WORKER
+              value: "yes"
+            - name: START_FACTORY_CONFIGURATION_SYNC_WORKER
+              value: {{ ternary "yes" "no" .Values.workers.startFactoryConfigurationSyncWorker | quote }}
             - name: RBAC_MODEL_PATH
               value: /app/rbac/rbac_model.conf
             - name: PUBLIC_API_BASE_PATH
@@ -153,11 +167,13 @@ spec:
             - name: START_FILE_CLEANUP_WORKER
               value: "yes"
             {{- include "superplane.billingEnabledEnv" . | nindent 12 }}
+            {{- include "superplane.githubEnterpriseEnv" . | nindent 12 }}
 
           volumeMounts:
             - name: oidc-keys
               mountPath: /app/oidc-keys
               readOnly: true
+            {{- include "superplane.githubEnterpriseVolumeMount" . | nindent 12 }}
 {{- if eq .Values.blobStorage.provider "filesystem" }}
             - name: blob-data
               mountPath: {{ .Values.blobStorage.localPath }}
@@ -174,6 +190,7 @@ spec:
         - name: oidc-keys
           secret:
             secretName: {{ include "secrets.oidc.name" . }}
+        {{- include "superplane.githubEnterpriseVolume" . | nindent 8 }}
 {{- if eq .Values.blobStorage.provider "filesystem" }}
         - name: blob-data
           emptyDir: {}

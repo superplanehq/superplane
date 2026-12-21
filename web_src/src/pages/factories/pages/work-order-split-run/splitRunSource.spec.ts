@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
+import type { FactoriesWorkOrder } from "@/api-client";
 import claudeIcon from "@/assets/icons/integrations/claude.svg";
 import cursorIcon from "@/assets/icons/integrations/cursor.svg";
 import dependabotIcon from "@/assets/icons/integrations/dependabot.svg";
-import superplaneIcon from "@/assets/superplane.svg";
+import superplaneMark from "@/assets/superplane-mark.svg";
+import { buildOrgUserDisplayMap, createOrgUserDisplayLookup } from "@/lib/orgUserDisplay";
 
 import { PRIMARY_FACTORY_ID, STORYBOOK_ME_USER_ID } from "../../__fixtures__/factoryPageIds";
 import {
@@ -23,6 +25,9 @@ import { addedByForSource, sourceTicketLabel, splitRunSourceForOrder } from "./s
 describe("sourceTicketLabel", () => {
   it("uses owner/repo#number for GitHub issues", () => {
     expect(sourceTicketLabel("https://github.com/acme/payments-service/issues/842")).toBe("acme/payments-service#842");
+    expect(sourceTicketLabel("https://acme.ghe.com/acme/payments-service/issues/842")).toBe(
+      "acme/payments-service#842",
+    );
   });
 
   it("uses org#id for Sentry, PagerDuty, and Slack hosts", () => {
@@ -31,10 +36,6 @@ describe("sourceTicketLabel", () => {
     );
     expect(sourceTicketLabel("https://acme.pagerduty.com/incidents/P123ABC")).toBe("acme#P123ABC");
     expect(sourceTicketLabel("https://acme.slack.com/archives/C0REFUNDS/p1710000000000000")).toBe("acme#C0REFUNDS");
-  });
-
-  it("uses the task id alone for Productive.io, whose link holds an organization id", () => {
-    expect(sourceTicketLabel("https://app.productive.io/48521/tasks/19976991")).toBe("#19976991");
   });
 
   it("uses the issue key for Jira browse links", () => {
@@ -52,6 +53,94 @@ describe("sourceTicketLabel", () => {
 });
 
 describe("splitRunSourceForOrder", () => {
+  const creatorFallbackCases: Array<{
+    label: string;
+    createdBy?: FactoriesWorkOrder["createdBy"];
+    person: { id: string; name: string; deleted?: boolean; formerMember?: boolean };
+  }> = [
+    { label: "missing creator", person: { id: "unknown", name: "Unknown member" } },
+    { label: "empty creator", createdBy: {}, person: { id: "unknown", name: "Unknown member" } },
+    { label: "empty user", createdBy: { user: {} }, person: { id: "unknown", name: "Unknown member" } },
+    { label: "empty name", createdBy: { user: { name: "" } }, person: { id: "unknown", name: "Unknown member" } },
+    { label: "blank name", createdBy: { user: { name: " \t " } }, person: { id: "unknown", name: "Unknown member" } },
+    { label: "ID only", createdBy: { user: { id: "creator" } }, person: { id: "creator", name: "Unknown member" } },
+    { label: "name only", createdBy: { user: { name: " Alex Chen " } }, person: { id: "unknown", name: "Alex Chen" } },
+    {
+      label: "known name",
+      createdBy: { user: { id: "creator", name: " Alex Chen " } },
+      person: { id: "creator", name: "Alex Chen" },
+    },
+    {
+      label: "deleted user without details",
+      createdBy: { user: { deleted: true } },
+      person: { id: "unknown", name: "Unknown member", deleted: true },
+    },
+    {
+      label: "former member without details",
+      createdBy: { user: { name: " ", formerMember: true } },
+      person: { id: "unknown", name: "Unknown member", formerMember: true },
+    },
+  ];
+
+  it.each(creatorFallbackCases)(
+    "keeps neutral creator attribution for $label without a roster",
+    ({ createdBy, person }) => {
+      const source = splitRunSourceForOrder(
+        {
+          id: "production-task",
+          createdBy,
+          assignees: [{ id: "owner", name: "Task Owner" }],
+        },
+        () => null,
+      );
+      expect(source.kind).toBe("manual");
+      if (source.kind !== "manual") return;
+      expect(source.person).toMatchObject(person);
+      expect(source.person.avatarUrl).toBeUndefined();
+      expect(source.person.initials).toBeTruthy();
+    },
+  );
+
+  it.each([undefined, " \t "])("resolves an ID-only creator with name=%s from the organization roster", (name) => {
+    const resolveUser = createOrgUserDisplayLookup(
+      buildOrgUserDisplayMap([
+        {
+          metadata: { id: "creator" },
+          spec: { displayName: "Alex Chen" },
+          status: { accountProviders: [{ avatarUrl: "https://example.com/alex.jpg" }] },
+        },
+        { metadata: { id: "owner" }, spec: { displayName: "Task Owner" } },
+      ]),
+    );
+    const source = splitRunSourceForOrder(
+      {
+        id: "production-task",
+        createdBy: { user: { id: "creator", name } },
+        assignees: [{ id: "owner", name: "Task Owner" }],
+      },
+      resolveUser,
+    );
+    expect(source).toMatchObject({
+      kind: "manual",
+      person: { id: "creator", name: "Alex Chen", avatarUrl: "https://example.com/alex.jpg" },
+    });
+  });
+
+  it.each(["deleted", "formerMember"] as const)(
+    "preserves %s for an unnamed creator even when the roster contains them",
+    (flag) => {
+      const resolveUser = createOrgUserDisplayLookup(
+        buildOrgUserDisplayMap([{ metadata: { id: "creator" }, spec: { displayName: "Alex Chen" } }]),
+      );
+      expect(
+        splitRunSourceForOrder(
+          { id: "production-task", createdBy: { user: { id: "creator", [flag]: true } } },
+          resolveUser,
+        ),
+      ).toMatchObject({ kind: "manual", person: { id: "creator", name: "Unknown member", [flag]: true } });
+    },
+  );
+
   it("uses the GitHub issue for a review candidate even when a person created the draft", () => {
     const source = splitRunSourceForOrder(REVIEW_CANDIDATE_WORK_ORDERS[0]!);
     expect(source).toEqual(
@@ -119,6 +208,22 @@ describe("splitRunSourceForOrder", () => {
     );
   });
 
+  it("names the webhook intake for a link on a host that names no source", () => {
+    expect(
+      splitRunSourceForOrder({
+        ...DRAFT_WORK_ORDER,
+        origin: { url: "https://tracker.example.com/items/42" },
+        createdBy: { automation: { appId: "intake-webhook", appName: "Webhook" } },
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        kind: "intake",
+        name: "Webhook",
+        ticket: { label: "tracker#42", href: "https://tracker.example.com/items/42" },
+      }),
+    );
+  });
+
   it("maps automation-created orders without origin to the intake source", () => {
     const sentry = splitRunSourceForOrder({ ...OPEN_WORK_ORDER_SECONDARY, origin: undefined });
     expect(sentry).toEqual(expect.objectContaining({ kind: "intake", name: "Sentry exceptions" }));
@@ -152,28 +257,6 @@ describe("splitRunSourceForOrder", () => {
         ticket: { label: expect.stringMatching(/^acme#/), href: expect.stringContaining("slack.com") },
       }),
     );
-  });
-
-  // A Productive.io webhook carries no link to the task, so the order has no
-  // origin and the automation is the only evidence of where it came from.
-  // Naming the source after the automation keeps it from reading as GitHub.
-  it("names the Productive.io intake when the order has no origin", () => {
-    expect(
-      splitRunSourceForOrder({
-        ...DRAFT_WORK_ORDER,
-        origin: undefined,
-        createdBy: { automation: { appId: "app-productive-intake", appName: "Productive tasks" } },
-      }),
-    ).toEqual(expect.objectContaining({ kind: "intake", name: "Productive tasks", iconAlt: "Productive" }));
-  });
-
-  it("names the Productive.io intake from a task link", () => {
-    expect(
-      splitRunSourceForOrder({
-        ...DRAFT_WORK_ORDER,
-        origin: { url: "https://app.productive.io/1-acme/tasks/task/19976991" },
-      }),
-    ).toEqual(expect.objectContaining({ kind: "intake", name: "Productive tasks" }));
   });
 
   it("names the Jira intake from a browse link", () => {
@@ -309,7 +392,7 @@ describe("splitRunSourceForOrder", () => {
     );
   });
 
-  it("uses the Cursor logo for a Cursor MCP client", () => {
+  it("shows Grok Build as the source of a legacy MCP task", () => {
     const source = splitRunSourceForOrder({
       ...DRAFT_WORK_ORDER,
       mcpClient: { id: "superplane-local", name: "Cursor" },
@@ -317,12 +400,12 @@ describe("splitRunSourceForOrder", () => {
     expect(source).toEqual(
       expect.objectContaining({
         kind: "mcp",
-        name: "Cursor",
+        name: "Grok Build",
         iconSrc: cursorIcon,
-        iconAlt: "Cursor",
+        iconAlt: "Grok Build",
       }),
     );
-    expect(addedByForSource(source)).toEqual({ kind: "mcp", name: "Cursor" });
+    expect(addedByForSource(source)).toEqual({ kind: "mcp", name: "Grok Build" });
   });
 
   it("uses the Claude logo for a Claude Code MCP client", () => {
@@ -351,7 +434,7 @@ describe("splitRunSourceForOrder", () => {
       expect.objectContaining({
         kind: "mcp",
         name: "Codex",
-        iconSrc: superplaneIcon,
+        iconSrc: superplaneMark,
         iconAlt: "SuperPlane",
       }),
     );
@@ -403,7 +486,7 @@ describe("splitRunSourceForOrder", () => {
           expect(source.ticket.href, order.id).toMatch(/^https?:/);
           expect(source.ticket.label, order.id).toBeTruthy();
         }
-      } else if (source.kind === "mcp") {
+      } else if (source.kind === "mcp" || source.kind === "automation") {
         expect(source.name, order.id).toBeTruthy();
       } else {
         expect(source.person.name, order.id).toBeTruthy();

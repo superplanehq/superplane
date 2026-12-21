@@ -49,6 +49,11 @@ type CanvasRun struct {
 	CancelledAt       *time.Time
 	CancelledBy       *uuid.UUID
 	FinishedAt        *time.Time
+	FactoryContext    *datatypes.JSONType[FactoryRunContext] `gorm:"type:jsonb"`
+
+	// Loaded by the creator so BeforeCreate does not read them again.
+	canvas  *Canvas
+	version *CanvasVersion
 }
 
 type RunDeletionSummary struct {
@@ -178,7 +183,11 @@ func CreateCanvasRunInTransaction(tx *gorm.DB, workflowID uuid.UUID, nodeID, sta
 		return nil, fmt.Errorf("node id is required")
 	}
 
-	liveVersion, err := FindLiveCanvasVersionInTransaction(tx, workflowID)
+	canvas, err := FindCanvasWithoutOrgScopeInTransaction(tx, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	liveVersion, err := FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +201,8 @@ func CreateCanvasRunInTransaction(tx *gorm.DB, workflowID uuid.UUID, nodeID, sta
 		Result:     result,
 		CreatedAt:  &now,
 		UpdatedAt:  &now,
+		canvas:     canvas,
+		version:    liveVersion,
 	}
 
 	if state == CanvasRunStateFinished {
@@ -290,8 +301,15 @@ func expiredFinishedRunsQuery(tx *gorm.DB, referenceTime time.Time) *gorm.DB {
 		Joins("JOIN organizations ON workflows.organization_id = organizations.id").
 		Where("organizations.usage_retention_window_days IS NOT NULL").
 		Where("organizations.usage_retention_window_days > 0").
-		Where("workflow_runs.state = ?", CanvasRunStateFinished).
+		// Keep the fixed state literal so generic plans can use the partial index.
+		Where("workflow_runs.state = 'finished'").
 		Where("workflow_runs.finished_at IS NOT NULL").
+		// No run can expire before the shortest enabled retention window.
+		Where(`workflow_runs.finished_at < (
+			SELECT ?::timestamp - MIN(usage_retention_window_days) * INTERVAL '1 day'
+			FROM organizations
+			WHERE usage_retention_window_days > 0
+		)`, referenceTime.UTC()).
 		Where("workflow_runs.finished_at + (organizations.usage_retention_window_days * INTERVAL '1 day') < ?", referenceTime.UTC())
 }
 
@@ -574,13 +592,17 @@ func ListExecutionsForRunsInTransaction(tx *gorm.DB, workflowID uuid.UUID, runID
 }
 
 func LockCanvasRunInTransaction(tx *gorm.DB, runID uuid.UUID) (*CanvasRun, error) {
+	return lockCanvasRun(tx, runID, "")
+}
+
+func lockCanvasRun(tx *gorm.DB, runID uuid.UUID, options string) (*CanvasRun, error) {
 	var run CanvasRun
 	err := tx.
 		// Run finalization checks for open child work before marking the run
 		// finished. Use FOR UPDATE, not FOR NO KEY UPDATE, so concurrent FK
 		// inserts for events, queue items, or executions cannot appear between
 		// the open-work check and the final state update.
-		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Clauses(clause.Locking{Strength: "UPDATE", Options: options}).
 		Where("id = ?", runID).
 		First(&run).
 		Error
@@ -933,16 +955,47 @@ type RunCancellationResult struct {
 	NewlyCancelling bool
 }
 
+type runTerminationOptions struct {
+	result      string
+	limit       int
+	lockOptions string
+}
+
 // RequestCompletion stops unfinished work while preserving a successful run result.
 func (r *CanvasRun) RequestCompletion(tx *gorm.DB, completedBy *uuid.UUID) (*RunCancellationResult, error) {
-	return r.requestTermination(tx, completedBy, CanvasRunResultPassed)
+	return r.requestTermination(tx, completedBy, runTerminationOptions{result: CanvasRunResultPassed})
 }
 
 func (r *CanvasRun) RequestCancellation(tx *gorm.DB, cancelledBy *uuid.UUID) (*RunCancellationResult, error) {
-	return r.requestTermination(tx, cancelledBy, "")
+	return r.requestTermination(tx, cancelledBy, runTerminationOptions{})
 }
 
-func (r *CanvasRun) requestTermination(tx *gorm.DB, stoppedBy *uuid.UUID, requestedResult string) (*RunCancellationResult, error) {
+// RequestUnfinishedRunCancellation fails without waiting on busy runs, including
+// descendants. Callers must roll back and retry the deletion on lock contention.
+func (c *Canvas) RequestUnfinishedRunCancellation(tx *gorm.DB, cancelledBy *uuid.UUID) ([]*RunCancellationResult, error) {
+	var runs []CanvasRun
+	if err := tx.Where("workflow_id = ? AND state <> ?", c.ID, CanvasRunStateFinished).Order("id").Find(&runs).Error; err != nil {
+		return nil, err
+	}
+	results := make([]*RunCancellationResult, 0, len(runs))
+	for i := range runs {
+		result, err := runs[i].requestTermination(tx, cancelledBy, runTerminationOptions{lockOptions: "NOWAIT"})
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// RequestCancellationBatch uses the normal lifecycle for one run. Organization
+// cancellation scans every run (including descendants) independently, avoiding
+// an unbounded recursive traversal while holding the organization lock.
+func (r *CanvasRun) RequestCancellationBatch(tx *gorm.DB) (*RunCancellationResult, error) {
+	return r.requestRunTerminationWithOptions(tx, nil, runTerminationOptions{limit: SuspensionWorkBatchSize})
+}
+
+func (r *CanvasRun) requestTermination(tx *gorm.DB, stoppedBy *uuid.UUID, options runTerminationOptions) (*RunCancellationResult, error) {
 	descendants, err := listDescendantRuns(tx, r.ID)
 	if err != nil {
 		return nil, err
@@ -960,11 +1013,11 @@ func (r *CanvasRun) requestTermination(tx *gorm.DB, stoppedBy *uuid.UUID, reques
 	var result *RunCancellationResult
 	children := make([]*RunCancellationResult, 0, len(descendants))
 	for _, run := range runs {
-		requested := ""
-		if run.ID == r.ID {
-			requested = requestedResult
+		runOptions := options
+		if run.ID != r.ID {
+			runOptions.result = ""
 		}
-		terminated, err := run.requestRunTermination(tx, stoppedBy, requested)
+		terminated, err := run.requestRunTerminationWithOptions(tx, stoppedBy, runOptions)
 		if err != nil {
 			return nil, err
 		}
@@ -1002,7 +1055,11 @@ func listDescendantRuns(tx *gorm.DB, runID uuid.UUID) ([]CanvasRun, error) {
 }
 
 func (r *CanvasRun) requestRunTermination(tx *gorm.DB, stoppedBy *uuid.UUID, requestedResult string) (*RunCancellationResult, error) {
-	locked, err := LockCanvasRunInTransaction(tx, r.ID)
+	return r.requestRunTerminationWithOptions(tx, stoppedBy, runTerminationOptions{result: requestedResult})
+}
+
+func (r *CanvasRun) requestRunTerminationWithOptions(tx *gorm.DB, stoppedBy *uuid.UUID, options runTerminationOptions) (*RunCancellationResult, error) {
+	locked, err := lockCanvasRun(tx, r.ID, options.lockOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -1012,12 +1069,13 @@ func (r *CanvasRun) requestRunTermination(tx *gorm.DB, stoppedBy *uuid.UUID, req
 		return &RunCancellationResult{Run: r}, nil
 	}
 	// Explicit cancellation has precedence once the run starts stopping.
+	requestedResult := options.result
 	cancellationHasPrecedence := r.State == CanvasRunStateCancelling && r.Result != CanvasRunResultPassed
 	if cancellationHasPrecedence && requestedResult == CanvasRunResultPassed {
 		requestedResult = ""
 	}
 
-	drain, err := r.DrainForCancellation(tx, stoppedBy)
+	drain, err := r.drainForCancellation(tx, stoppedBy, options.limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1053,7 +1111,16 @@ func (r *CanvasRun) setRequestedResult(tx *gorm.DB, requestedResult string) erro
 }
 
 func (r *CanvasRun) DrainForCancellation(tx *gorm.DB, cancelledBy *uuid.UUID) (*RunCancellationDrainResult, error) {
-	executions, err := r.ListExecutionsInStates(tx, []string{CanvasNodeExecutionStatePending, CanvasNodeExecutionStateStarted})
+	return r.drainForCancellation(tx, cancelledBy, 0)
+}
+
+func (r *CanvasRun) drainForCancellation(tx *gorm.DB, cancelledBy *uuid.UUID, limit int) (*RunCancellationDrainResult, error) {
+	var executions []CanvasNodeExecution
+	query := tx.Where("run_id = ? AND state IN ?", r.ID, []string{CanvasNodeExecutionStatePending, CanvasNodeExecutionStateStarted}).Order("id")
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	err := query.Find(&executions).Error
 	if err != nil {
 		return nil, err
 	}
@@ -1063,12 +1130,12 @@ func (r *CanvasRun) DrainForCancellation(tx *gorm.DB, cancelledBy *uuid.UUID) (*
 		return nil, err
 	}
 
-	deletedQueueItems, err := r.DeleteQueueItems(tx)
+	deletedQueueItems, err := r.deleteQueueItems(tx, limit)
 	if err != nil {
 		return nil, err
 	}
 
-	supersededEvents, err := r.SupersedePendingEvents(tx)
+	supersededEvents, err := r.supersedePendingEvents(tx, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1081,12 +1148,19 @@ func (r *CanvasRun) DrainForCancellation(tx *gorm.DB, cancelledBy *uuid.UUID) (*
 }
 
 func (r *CanvasRun) SupersedePendingEvents(tx *gorm.DB) ([]CanvasEvent, error) {
+	return r.supersedePendingEvents(tx, 0)
+}
+
+func (r *CanvasRun) supersedePendingEvents(tx *gorm.DB, limit int) ([]CanvasEvent, error) {
 	var events []CanvasEvent
-	err := tx.
+	query := tx.
 		Where("run_id = ?", r.ID).
 		Where("state = ?", CanvasEventStatePending).
-		Find(&events).
-		Error
+		Order("id")
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	err := query.Find(&events).Error
 
 	if err != nil {
 		return nil, err
@@ -1098,8 +1172,7 @@ func (r *CanvasRun) SupersedePendingEvents(tx *gorm.DB) ([]CanvasEvent, error) {
 
 	err = tx.
 		Model(&CanvasEvent{}).
-		Where("run_id = ?", r.ID).
-		Where("state = ?", CanvasEventStatePending).
+		Where("id IN ?", canvasEventIDs(events)).
 		Update("state", CanvasEventStateRouted).
 		Error
 	if err != nil {
@@ -1183,11 +1256,18 @@ func (r *CanvasRun) ListExecutionsInStates(tx *gorm.DB, states []string) ([]Canv
 }
 
 func (r *CanvasRun) DeleteQueueItems(tx *gorm.DB) ([]CanvasNodeQueueItem, error) {
+	return r.deleteQueueItems(tx, 0)
+}
+
+func (r *CanvasRun) deleteQueueItems(tx *gorm.DB, limit int) ([]CanvasNodeQueueItem, error) {
 	var deletedQueueItems []CanvasNodeQueueItem
+	ids := tx.Model(&CanvasNodeQueueItem{}).Select("id").Where("workflow_id = ? AND run_id = ?", r.WorkflowID, r.ID).Order("id")
+	if limit > 0 {
+		ids = ids.Limit(limit)
+	}
 	err := tx.
 		Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}, {Name: "node_id"}, {Name: "run_id"}, {Name: "workflow_id"}}}).
-		Where("workflow_id = ?", r.WorkflowID).
-		Where("run_id = ?", r.ID).
+		Where("id IN (?)", ids).
 		Delete(&deletedQueueItems).
 		Error
 	if err != nil {
@@ -1195,6 +1275,14 @@ func (r *CanvasRun) DeleteQueueItems(tx *gorm.DB) ([]CanvasNodeQueueItem, error)
 	}
 
 	return deletedQueueItems, nil
+}
+
+func canvasEventIDs(events []CanvasEvent) []uuid.UUID {
+	ids := make([]uuid.UUID, len(events))
+	for i := range events {
+		ids[i] = events[i].ID
+	}
+	return ids
 }
 
 func (r *CanvasRun) MarkAsCancelling(tx *gorm.DB, cancelledBy *uuid.UUID) error {

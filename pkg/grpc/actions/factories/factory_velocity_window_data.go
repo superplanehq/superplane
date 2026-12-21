@@ -1,6 +1,8 @@
 package factories
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,6 +51,8 @@ type velocityWindowData struct {
 	cohort          mergeCohort
 	repoOwner       string
 	repoName        string
+	repositories    []string
+	deliveryOrders  map[uuid.UUID]*velocityOrder
 }
 
 // ComputeFactoryVelocityWindows loads the same windows DescribeFactoryVelocity
@@ -82,14 +86,38 @@ func loadVelocityWindowData(
 	previousBuckets := buildWindowBuckets(previous, period)
 
 	repoOwner, repoName, hasRepo := parseOwnerRepo(repository)
+	if strings.TrimSpace(repository) != "" && !hasRepo {
+		return nil, models.ErrFactoryPullRequestRepositoryNotInWorkspace
+	}
+	repositories, err := factory.WorkspaceRepositories(db)
+	if err != nil {
+		return nil, err
+	}
+	scope := repositories
+	if hasRepo {
+		if len(repositories) > 0 && !slices.ContainsFunc(repositories, func(candidate string) bool {
+			return models.CanonicalContextRepo(candidate) == models.CanonicalContextRepo(repository)
+		}) {
+			return nil, models.ErrFactoryPullRequestRepositoryNotInWorkspace
+		}
+		scope = []string{repository}
+	}
 	rows, err := models.ListFactoryVelocityPullRequests(db, factory.ID, previous.start, current.end)
 	if err != nil {
 		return nil, err
 	}
-	rows = filterVelocityRowsByRepository(rows, repoOwner, repoName, hasRepo)
-
 	currentOrders := collectVelocityOrders(rows, current)
 	previousOrders := collectVelocityOrders(rows, previous)
+	filtered := make([]models.FactoryVelocityPullRequest, 0, len(rows))
+	for _, row := range rows {
+		// Workspaces without configured repositories can still report saved tasks.
+		if len(scope) == 0 || slices.ContainsFunc(scope, func(candidate string) bool {
+			return models.CanonicalContextRepo(candidate) == models.CanonicalContextRepo(row.Repository)
+		}) {
+			filtered = append(filtered, row)
+		}
+	}
+	rows = filtered
 	usage, err := models.SumUsageForWorkOrdersByKind(db, append(velocityOrderIDs(currentOrders), velocityOrderIDs(previousOrders)...))
 	if err != nil {
 		return nil, err
@@ -97,7 +125,7 @@ func loadVelocityWindowData(
 	applyVelocityOrderUsage(currentOrders, usage)
 	applyVelocityOrderUsage(previousOrders, usage)
 
-	cohort, err := loadMergeCohort(db, factory.ID, hasRepo, previous.start, current.end)
+	cohort, err := loadRepositoryMergeCohort(db, factory.ID, scope, previous.start, current.end)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +143,8 @@ func loadVelocityWindowData(
 		cohort:          cohort,
 		repoOwner:       repoOwner,
 		repoName:        repoName,
+		repositories:    repositories,
+		deliveryOrders:  collectVelocityOrders(rows, current),
 	}, nil
 }
 

@@ -164,8 +164,15 @@ describe("consumeLiveLogNdjsonLine", () => {
   });
 });
 
-describe("LiveLogStream integrated polling", () => {
+describe("LiveLogStream polling", () => {
   it("preserves the opaque cursor and stops at the archived state", async () => {
+    let archivedBody: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const archivedResponse = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        archivedBody = controller;
+        controller.enqueue(new TextEncoder().encode('{"type":"line","text":"second"}\n'));
+      },
+    });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -187,7 +194,7 @@ describe("LiveLogStream integrated polling", () => {
         }),
       )
       .mockResolvedValueOnce(
-        new Response('{"type":"line","text":"second"}\n', {
+        new Response(archivedResponse, {
           status: 200,
           headers: {
             "X-SuperPlane-Log-Cursor": "cursor-2",
@@ -197,15 +204,33 @@ describe("LiveLogStream integrated polling", () => {
       );
     vi.stubGlobal("fetch", fetchMock);
 
+    const stream = new LiveLogStream("organization-1", "canvas-1", "execution-1", 0);
     try {
-      const onLogLine = vi.fn();
-      const final = new LiveLogStream("organization-1", "canvas-1", "execution-1", 0).pump(handlers({ onLogLine }));
+      let markArchivedBodyRead: () => void = () => undefined;
+      const archivedBodyRead = new Promise<void>((resolve) => {
+        markArchivedBodyRead = resolve;
+      });
+      const onOpen = vi.fn();
+      const onLogLine = vi.fn((text: string) => {
+        if (text === "second") markArchivedBodyRead();
+      });
+      const onComplete = vi.fn();
+      const final = stream.pump(handlers({ onLogLine, onOpen }));
+      void final.then(onComplete);
+
+      await archivedBodyRead;
+      expect(onOpen).toHaveBeenCalledOnce();
+      expect(onComplete).not.toHaveBeenCalled();
+      archivedBody?.enqueue(new TextEncoder().encode('{"type":"line","text":"last"}\n'));
+      archivedBody?.close();
 
       expect(await final).toBe(true);
       expect(fetchMock.mock.calls[2]?.[0]).toBe("/runner-logs?after=cursor-1");
       expect(onLogLine).toHaveBeenNthCalledWith(1, "first");
       expect(onLogLine).toHaveBeenNthCalledWith(2, "second");
+      expect(onLogLine).toHaveBeenNthCalledWith(3, "last");
     } finally {
+      stream.stop();
       vi.unstubAllGlobals();
     }
   });
@@ -255,12 +280,10 @@ describe("LiveLogStream integrated polling", () => {
     }
   });
 
-  it("downloads an archived log from the signed URL", async () => {
+  it.each(["integrated", "legacy"])("downloads an archived %s log from the signed URL", async (backend) => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ backend: "integrated", stream_url: "/runner-logs" }), { status: 200 }),
-      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ backend, stream_url: "/runner-logs" }), { status: 200 }))
       .mockResolvedValueOnce(
         new Response(null, {
           status: 204,
@@ -281,7 +304,12 @@ describe("LiveLogStream integrated polling", () => {
       );
 
       expect(final).toBe(true);
+      expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+        credentials: "include",
+        headers: { "x-organization-id": "organization-1" },
+      });
       expect(fetchMock.mock.calls[2]?.[0]).toBe("https://storage.example/logs");
+      expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({ credentials: "omit" });
       expect(onLogLine).toHaveBeenCalledWith("from-blob");
     } finally {
       vi.unstubAllGlobals();
@@ -299,8 +327,12 @@ describe("LiveLogStream session errors", () => {
       "fetch",
       vi
         .fn()
-        .mockResolvedValueOnce(Response.json({ stream_url: "https://broker.example/live-logs", token: "test-token" }))
-        .mockResolvedValueOnce(new Response('{"type":"ping"}\n{"type":"line","text":"done"}\n')),
+        .mockResolvedValueOnce(Response.json({ backend: "legacy", stream_url: "/runner-logs" }))
+        .mockResolvedValueOnce(
+          new Response('{"type":"ping"}\n{"type":"line","text":"done"}\n', {
+            headers: { "X-SuperPlane-Log-State": "archived" },
+          }),
+        ),
     );
     const next = handlers();
     await new LiveLogStream("organization-1", "canvas-1", "execution-1").pump(next);
@@ -316,7 +348,7 @@ describe("LiveLogStream session errors", () => {
       "fetch",
       vi
         .fn()
-        .mockResolvedValueOnce(Response.json({ stream_url: "https://broker.example/live-logs", token: "test-token" }))
+        .mockResolvedValueOnce(Response.json({ backend: "legacy", stream_url: "/runner-logs" }))
         .mockResolvedValueOnce(new Response(new ReadableStream({ start: (controller) => controller.error(failure) }))),
     );
 

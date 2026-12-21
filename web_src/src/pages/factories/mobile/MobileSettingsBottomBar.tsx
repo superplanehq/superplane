@@ -1,3 +1,4 @@
+import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionProvider";
 import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useMemo } from "react";
@@ -46,14 +47,16 @@ export function MobileSettingsBottomBar({
 
   return (
     <FactoriesLayoutContext.Provider value={layoutContextValue}>
-      <MobileBottomBar />
-      {canCreateWorkOrder ? (
-        <CreateWorkOrderDialog
-          open={createWorkOrderOpen}
-          onClose={closeCreateWorkOrder}
-          onCreated={completeCreateWorkOrder}
-        />
-      ) : null}
+      <SubscriptionActionProvider>
+        <MobileBottomBar />
+        {canCreateWorkOrder ? (
+          <CreateWorkOrderDialog
+            open={createWorkOrderOpen}
+            onClose={closeCreateWorkOrder}
+            onCreated={completeCreateWorkOrder}
+          />
+        ) : null}
+      </SubscriptionActionProvider>
     </FactoriesLayoutContext.Provider>
   );
 }

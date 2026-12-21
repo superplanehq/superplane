@@ -1,22 +1,23 @@
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { LoadingButton } from "@/components/ui/loading-button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { cn, resolveIcon } from "@/lib/utils";
-import { CircleAlert, GitCommitHorizontal, MousePointerClick } from "lucide-react";
-import { useState } from "react";
+import { CircleAlert } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { reorderListItems } from "@/lib/reorderListItems";
+import { useListFieldDragReorder } from "@/ui/configurationFieldRenderer/useListFieldDragReorder";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyFields } from "../components/FactoryConfigurationNotice";
 
-import type { CustomAutomationMode } from "../lib/customAutomation";
+import { type CustomAutomationColumn, type CustomAutomationTrigger } from "../lib/customAutomation";
 import { AutomationFlow } from "./customAutomationSetupFlow";
 import { StepEditor } from "./customAutomationStepEditor";
-import { PlanningReviewForm } from "./PlanningReviewForm";
+import { TriggerEditor } from "./CustomAutomationTriggerEditor";
 import type { PlanningReviewDraft, PlanningReviewStep } from "./planningReviewMockup";
 
 type CustomAutomationSetupFormProps = {
   name: string;
   icon: string;
-  mode: CustomAutomationMode;
+  triggers: CustomAutomationTrigger[];
+  columnKey?: CustomAutomationColumn;
   draft: PlanningReviewDraft;
   organizationId: string;
   factoryId: string;
@@ -24,9 +25,12 @@ type CustomAutomationSetupFormProps = {
   saving: boolean;
   deleting: boolean;
   error: string;
+  asCode?: boolean;
+  integrationSettings?: ReactNode;
+  showModel?: boolean;
   onNameChange: (name: string) => void;
   onIconChange: (icon: string) => void;
-  onModeChange: (mode: CustomAutomationMode) => void;
+  onTriggersChange: (triggers: CustomAutomationTrigger[]) => void;
   onDraftChange: (draft: PlanningReviewDraft) => void;
   onSave: () => void;
   onDelete?: () => void;
@@ -34,10 +38,12 @@ type CustomAutomationSetupFormProps = {
 };
 
 export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const {
     name,
     icon,
-    mode,
+    triggers,
+    columnKey = "verify",
     draft,
     organizationId,
     factoryId,
@@ -45,74 +51,97 @@ export function CustomAutomationSetupForm(props: CustomAutomationSetupFormProps)
     saving,
     deleting,
     error,
+    asCode,
+    showModel,
     onNameChange,
     onIconChange,
-    onModeChange,
+    onTriggersChange,
     onDraftChange,
     onSave,
     onDelete,
     onClose,
   } = props;
   const [selectedStep, setSelectedStep] = useState<number | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const component = draft.components[0];
   const steps = (component?.configuration.steps as PlanningReviewStep[] | undefined) ?? [];
   const activeStep = selectedStep === null ? undefined : steps[selectedStep];
-  const { updateStep, addStep, removeStepAt, moveStepAt } = useStepList(
+  const { updateStep, addStep, removeStepAt, moveStepAt, reorderSteps } = useStepList(
     draft,
     component,
     selectedStep,
     setSelectedStep,
     onDraftChange,
   );
+  const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const [, setOpenItem] = useState("");
+  const { renderedItems, startDrag } = useListFieldDragReorder({
+    items: steps,
+    allowReorder: !configurationReadOnly,
+    useAccordion: false,
+    onChange: (next) => reorderSteps(next as PlanningReviewStep[]),
+    setOpenItem,
+    rowRefs,
+  });
+  const renderedSteps = renderedItems as PlanningReviewStep[];
+  // Preview positions change, but the editor continues to use the selected draft object.
+  const previewSelection = activeStep ? renderedSteps.indexOf(activeStep) : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="custom-automation-setup">
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1" inert={saving || deleting}>
         <AutomationFlow
-          mode={mode}
-          steps={steps}
-          selectedStep={selectedStep}
+          columnKey={columnKey}
+          asCode={asCode}
+          triggers={triggers}
+          steps={renderedSteps}
+          selectedStep={previewSelection}
+          rowRefs={rowRefs}
           onSelectTrigger={() => setSelectedStep(null)}
-          onSelectStep={setSelectedStep}
-          onMoveStep={moveStepAt}
-          onRemoveStep={removeStepAt}
+          onSelectStep={(index) => setSelectedStep(steps.indexOf(renderedSteps[index]))}
+          onStartDrag={(event, index) => startDrag(event, index, "")}
+          onRemoveStep={(index) => removeStepAt(steps.indexOf(renderedSteps[index]))}
           onAddStep={addStep}
         />
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-background">
           {activeStep ? (
-            <StepEditor
-              step={activeStep}
-              position={selectedStep ?? 0}
-              stepCount={steps.length}
-              onChange={updateStep}
-              onMove={(offset) => selectedStep !== null && moveStepAt(selectedStep, offset)}
-              onRemove={() => selectedStep !== null && removeStepAt(selectedStep)}
-              organizationId={organizationId}
-            />
+            <FactoryConfigurationReadOnlyFields>
+              <StepEditor
+                step={activeStep}
+                position={selectedStep ?? 0}
+                stepCount={steps.length}
+                onChange={updateStep}
+                onMove={(offset) => selectedStep !== null && moveStepAt(selectedStep, offset)}
+                onRemove={() => selectedStep !== null && removeStepAt(selectedStep)}
+                organizationId={organizationId}
+                asCode={asCode}
+              />
+            </FactoryConfigurationReadOnlyFields>
           ) : (
-            <TriggerEditor
-              name={name}
-              icon={icon}
-              mode={mode}
-              draft={draft}
-              organizationId={organizationId}
-              factoryId={factoryId}
-              factoryKey={factoryKey}
-              onNameChange={onNameChange}
-              onIconChange={onIconChange}
-              onModeChange={onModeChange}
-              onDraftChange={onDraftChange}
-            />
+            <>
+              <TriggerEditor
+                columnKey={columnKey}
+                showModel={showModel}
+                name={name}
+                icon={icon}
+                triggers={triggers}
+                onTriggersChange={onTriggersChange}
+                draft={draft}
+                organizationId={organizationId}
+                factoryId={factoryId}
+                factoryKey={factoryKey}
+                onNameChange={onNameChange}
+                onIconChange={onIconChange}
+                onDraftChange={onDraftChange}
+              />
+              {props.integrationSettings}
+            </>
           )}
         </div>
       </div>
-      <SetupFormFooter
+      <CustomAutomationSetupFooter
         error={error}
         saving={saving}
         deleting={deleting}
-        confirmDelete={confirmDelete}
-        onConfirmDeleteChange={setConfirmDelete}
         onSave={onSave}
         onDelete={onDelete}
         onClose={onClose}
@@ -138,7 +167,15 @@ function useStepList(
       ),
     });
   };
+  const reorderSteps = (nextSteps: PlanningReviewStep[]) => {
+    if (nextSteps.every((step, index) => step === steps[index])) return;
+    updateSteps(nextSteps);
+    if (selectedStep !== null) {
+      setSelectedStep(nextSteps.indexOf(steps[selectedStep]));
+    }
+  };
   return {
+    reorderSteps,
     updateStep: (nextStep: PlanningReviewStep) => {
       if (selectedStep === null) return;
       updateSteps(steps.map((step, index) => (index === selectedStep ? nextStep : step)));
@@ -156,26 +193,15 @@ function useStepList(
       }
     },
     moveStepAt: (position: number, offset: -1 | 1) => {
-      const destination = position + offset;
-      if (destination < 0 || destination >= steps.length) return;
-      const nextSteps = [...steps];
-      [nextSteps[position], nextSteps[destination]] = [nextSteps[destination], nextSteps[position]];
-      updateSteps(nextSteps);
-      if (selectedStep === position) {
-        setSelectedStep(destination);
-      } else if (selectedStep === destination) {
-        setSelectedStep(position);
-      }
+      reorderSteps(reorderListItems(steps, position, position + offset));
     },
   };
 }
 
-function SetupFormFooter({
+export function CustomAutomationSetupFooter({
   error,
   saving,
   deleting,
-  confirmDelete,
-  onConfirmDeleteChange,
   onSave,
   onDelete,
   onClose,
@@ -183,12 +209,11 @@ function SetupFormFooter({
   error: string;
   saving: boolean;
   deleting: boolean;
-  confirmDelete: boolean;
-  onConfirmDeleteChange: (value: boolean) => void;
   onSave: () => void;
   onDelete?: () => void;
   onClose: () => void;
 }) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   return (
     <footer className="flex shrink-0 flex-col gap-3 border-t border-border bg-popover px-6 py-4">
       {error ? (
@@ -197,11 +222,11 @@ function SetupFormFooter({
           role="alert"
         >
           <CircleAlert className="size-4 shrink-0" aria-hidden />
-          <p>{error}</p>
+          <p className="whitespace-pre-line">{error}</p>
         </div>
       ) : null}
       <div className="flex w-full items-center justify-between gap-3">
-        <div>
+        <FactoryConfigurationReadOnlyFields className="flex">
           {onDelete ? (
             confirmDelete ? (
               <div className="flex items-center gap-2">
@@ -211,7 +236,7 @@ function SetupFormFooter({
                   variant="outline"
                   size="sm"
                   disabled={deleting}
-                  onClick={() => onConfirmDeleteChange(false)}
+                  onClick={() => setConfirmDelete(false)}
                 >
                   Keep
                 </Button>
@@ -227,240 +252,30 @@ function SetupFormFooter({
                 </LoadingButton>
               </div>
             ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={saving}
-                onClick={() => onConfirmDeleteChange(true)}
-              >
+              <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => setConfirmDelete(true)}>
                 Delete
               </Button>
             )
           ) : null}
-        </div>
+        </FactoryConfigurationReadOnlyFields>
         <div className="flex gap-3">
           <Button type="button" variant="outline" onClick={onClose} disabled={saving || deleting}>
             Cancel
           </Button>
-          <LoadingButton
-            type="button"
-            loading={saving}
-            loadingText="Saving…"
-            disabled={deleting}
-            onClick={onSave}
-            data-testid="custom-automation-save"
-          >
-            Save
-          </LoadingButton>
+          <FactoryConfigurationReadOnlyFields className="flex">
+            <LoadingButton
+              type="button"
+              loading={saving}
+              loadingText="Saving…"
+              disabled={deleting}
+              onClick={onSave}
+              data-testid="custom-automation-save"
+            >
+              Save
+            </LoadingButton>
+          </FactoryConfigurationReadOnlyFields>
         </div>
       </div>
     </footer>
-  );
-}
-
-function TriggerEditor({
-  name,
-  icon,
-  mode,
-  draft,
-  organizationId,
-  factoryId,
-  factoryKey,
-  onNameChange,
-  onIconChange,
-  onModeChange,
-  onDraftChange,
-}: {
-  name: string;
-  icon: string;
-  mode: CustomAutomationMode;
-  draft: PlanningReviewDraft;
-  organizationId: string;
-  factoryId: string;
-  factoryKey: string;
-  onNameChange: (name: string) => void;
-  onIconChange: (icon: string) => void;
-  onModeChange: (mode: CustomAutomationMode) => void;
-  onDraftChange: (draft: PlanningReviewDraft) => void;
-}) {
-  return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-8 py-10">
-      <h3 className="text-base font-semibold text-foreground">Edit Trigger</h3>
-      <div>
-        <Label htmlFor="custom-automation-mode" className="sr-only">
-          Trigger
-        </Label>
-        <Select value={mode} onValueChange={(value) => onModeChange(value === "automatic" ? "automatic" : "manual")}>
-          <SelectTrigger id="custom-automation-mode" className="min-h-14 w-full !h-auto py-2.5">
-            <SelectValue>
-              <TriggerOption mode={mode} />
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent className="min-w-[var(--radix-select-trigger-width)]">
-            <SelectItem value="manual" className="py-2.5">
-              <TriggerOption mode="manual" />
-            </SelectItem>
-            <SelectItem value="automatic" className="py-2.5">
-              <TriggerOption mode="automatic" />
-            </SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-      <div className="flex flex-col gap-2">
-        <Label htmlFor="automation-name">Automation name</Label>
-        <div className="flex items-center gap-2">
-          <AutomationIconPicker icon={icon} onChange={onIconChange} />
-          <Input
-            id="automation-name"
-            value={name}
-            onChange={(event) => onNameChange(event.target.value)}
-            placeholder="Automation name"
-            className="min-w-0 flex-1 shadow-none"
-          />
-        </div>
-      </div>
-      <PlanningReviewForm
-        draft={draft}
-        onChange={onDraftChange}
-        organizationId={organizationId}
-        factoryId={factoryId}
-        factoryKey={factoryKey}
-        appearance="fields"
-        view="implementation"
-        showConcurrency={false}
-        showResources={false}
-        showSteps={false}
-        modelOnly
-      />
-    </div>
-  );
-}
-
-const AUTOMATION_ICONS = [
-  "sparkles",
-  "shield-check",
-  "search",
-  "bug",
-  "file-code",
-  "code",
-  "terminal",
-  "eye",
-  "gauge",
-  "git-pull-request",
-  "cpu",
-  "circle-check",
-  "activity",
-  "alarm-clock",
-  "archive",
-  "bell",
-  "bolt",
-  "book",
-  "box",
-  "boxes",
-  "braces",
-  "calendar",
-  "camera",
-  "chart-line",
-  "check",
-  "clock",
-  "cloud",
-  "cog",
-  "component",
-  "container",
-  "database",
-  "factory",
-  "file-json",
-  "file-text",
-  "fingerprint",
-  "flag",
-  "folder",
-  "git-branch",
-  "git-commit",
-  "git-merge",
-  "globe",
-  "key",
-  "layers",
-  "lock",
-  "message-square",
-  "network",
-  "package",
-  "rocket",
-] as const;
-
-function AutomationIconPicker({ icon, onChange }: { icon: string; onChange: (icon: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const Icon = resolveIcon(icon);
-  return (
-    <div className="relative">
-      <Button
-        type="button"
-        variant="outline"
-        size="icon-sm"
-        className="size-8 shrink-0 rounded-md border-[#e5e5e5] shadow-none dark:border-gray-600/70"
-        aria-label="Choose automation icon"
-        aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
-      >
-        <Icon className="size-4 text-muted-foreground" aria-hidden />
-      </Button>
-      {open ? (
-        <div className="absolute top-full left-0 z-30 mt-1.5 w-56 rounded-md border bg-popover p-2 text-popover-foreground shadow-sm">
-          <div className="grid grid-cols-6 gap-1">
-            {AUTOMATION_ICONS.map((option) => {
-              const OptionIcon = resolveIcon(option);
-              const selected = option === icon;
-              return (
-                <Button
-                  key={option}
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  className={cn(
-                    "size-7 text-muted-foreground hover:text-foreground",
-                    selected && "bg-muted text-foreground",
-                  )}
-                  aria-label={option.replace(/-/g, " ")}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    onChange(option);
-                    setOpen(false);
-                  }}
-                >
-                  <OptionIcon className="size-3.5" aria-hidden />
-                </Button>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function TriggerOption({ mode }: { mode: CustomAutomationMode }) {
-  const automatic = mode === "automatic";
-  const Icon = automatic ? GitCommitHorizontal : MousePointerClick;
-  return (
-    <span className="flex min-w-0 items-center gap-3 text-left">
-      <span
-        className={cn(
-          "flex size-8 shrink-0 items-center justify-center rounded-lg",
-          automatic
-            ? "bg-violet-500/10 text-violet-700 dark:text-violet-400"
-            : "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-        )}
-      >
-        <Icon className="size-4" aria-hidden />
-      </span>
-      <span className="flex min-w-0 flex-col">
-        <span className="text-sm font-medium text-foreground">
-          {automatic ? "Every pull request commit" : "Manual"}
-        </span>
-        <span className="text-xs font-normal text-muted-foreground">
-          {automatic ? "Runs after each new commit." : "Runs only when you start it."}
-        </span>
-      </span>
-    </span>
   );
 }

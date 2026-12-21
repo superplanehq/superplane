@@ -2,6 +2,7 @@ import awsIcon from "@/assets/icons/integrations/aws.svg";
 import awsLambdaIcon from "@/assets/icons/integrations/aws.lambda.svg";
 import awsSqsIcon from "@/assets/icons/integrations/aws.sqs.svg";
 import bitbucketIcon from "@/assets/icons/integrations/bitbucket.svg";
+import brontoIcon from "@/assets/icons/integrations/bronto.svg";
 import awsEcsIcon from "@/assets/icons/integrations/aws.ecs.svg";
 import circleciIcon from "@/assets/icons/integrations/circleci.svg";
 import awsCloudwatchIcon from "@/assets/icons/integrations/aws.cloudwatch.svg";
@@ -24,12 +25,12 @@ import digitaloceanIcon from "@/assets/icons/integrations/digitalocean.svg";
 import discordIcon from "@/assets/icons/integrations/discord.svg";
 import figmaIcon from "@/assets/icons/integrations/figma.svg";
 import firehydrantIcon from "@/assets/icons/integrations/firehydrant.svg";
-import telegramIcon from "@/assets/icons/integrations/telegram.svg";
 import githubIcon from "@/assets/icons/integrations/github.svg";
 import gitlabIcon from "@/assets/icons/integrations/gitlab.svg";
 import grafanaIcon from "@/assets/icons/integrations/grafana.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import linearIcon from "@/assets/icons/integrations/linear.svg";
+import logbrewIcon from "@/assets/icons/integrations/logbrew.png";
 import mobbinIcon from "@/assets/icons/integrations/mobbin.svg";
 import mongodbIcon from "@/assets/icons/integrations/mongodb.svg";
 import neonIcon from "@/assets/icons/integrations/neon.svg";
@@ -53,7 +54,6 @@ import perplexityIcon from "@/assets/icons/integrations/perplexity.svg";
 import pagerDutyIcon from "@/assets/icons/integrations/pagerduty.svg";
 import postmanIcon from "@/assets/icons/integrations/postman.svg";
 import prismaIcon from "@/assets/icons/integrations/prisma.svg";
-import productiveIcon from "@/assets/icons/integrations/productive.svg";
 import rootlyIcon from "@/assets/icons/integrations/rootly.svg";
 import incidentIcon from "@/assets/icons/integrations/incident.svg";
 import slackIcon from "@/assets/icons/integrations/slack.svg";
@@ -85,6 +85,7 @@ import graphqlIcon from "@/assets/icons/graphql.svg";
 export const INTEGRATION_APP_LOGO_MAP: Record<string, string> = {
   aws: awsIcon,
   bitbucket: bitbucketIcon,
+  bronto: brontoIcon,
   circleci: circleciIcon,
   azure: azureIcon,
   cloudflare: cloudflareIcon,
@@ -97,7 +98,6 @@ export const INTEGRATION_APP_LOGO_MAP: Record<string, string> = {
   discord: discordIcon,
   firehydrant: firehydrantIcon,
   figma: figmaIcon,
-  telegram: telegramIcon,
   github: githubIcon,
   gitlab: gitlabIcon,
   hetzner: hetznerIcon,
@@ -105,6 +105,7 @@ export const INTEGRATION_APP_LOGO_MAP: Record<string, string> = {
   grafana: grafanaIcon,
   jira: jiraIcon,
   linear: linearIcon,
+  logbrew: logbrewIcon,
   mobbin: mobbinIcon,
   mongodb: mongodbIcon,
   neon: neonIcon,
@@ -119,7 +120,6 @@ export const INTEGRATION_APP_LOGO_MAP: Record<string, string> = {
   pagerduty: pagerDutyIcon,
   postman: postmanIcon,
   prisma: prismaIcon,
-  productive: productiveIcon,
   rootly: rootlyIcon,
   incident: incidentIcon,
   semaphore: SemaphoreLogo,
@@ -162,7 +162,6 @@ export const APP_LOGO_MAP: Record<string, string | Record<string, string>> = {
   discord: discordIcon,
   firehydrant: firehydrantIcon,
   figma: figmaIcon,
-  telegram: telegramIcon,
   github: githubIcon,
   gitlab: gitlabIcon,
   hetzner: hetznerIcon,
@@ -183,7 +182,6 @@ export const APP_LOGO_MAP: Record<string, string | Record<string, string>> = {
   pagerduty: pagerDutyIcon,
   postman: postmanIcon,
   prisma: prismaIcon,
-  productive: productiveIcon,
   rootly: rootlyIcon,
   incident: incidentIcon,
   semaphore: SemaphoreLogo,

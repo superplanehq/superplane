@@ -1,5 +1,7 @@
 import type { FactoriesWorkOrder } from "@/api-client";
-import { useAutoLoadMoreOnScroll } from "@/components/CanvasToolSidebar/useAutoLoadMoreOnScroll";
+import { useColumnAutomationRun } from "@/hooks/useColumnAutomationRun";
+import { useColumnAutomationCollapsePreference } from "@/hooks/useColumnAutomationCollapsePreference";
+import { useAutoLoadMoreOnScroll } from "@/hooks/useAutoLoadMoreOnScroll";
 import { usePermissions } from "@/contexts/usePermissions";
 import { factoryBoardLaneScrollKey, useFactoryBoardLaneScroll } from "@/hooks/useFactoryBoardLaneScroll";
 import { type RefreshBacklogResult, useFactoryIntakes, useRefreshBacklog } from "@/hooks/useFactoryIntakeData";
@@ -53,9 +55,10 @@ export type BacklogColumnProps = {
   intakePanel?: BacklogIntakePanel;
   /** Opens the Add intake picker from the overflow menu. Hidden when unset. */
   onAddIntake?: () => void;
+  onAddAutomation?: () => void;
   /** Column automations for the header icons. Hidden when unset. */
   automations?: ColumnAutomation[];
-  /** Rows the automation subheader reserves. Shared across the board. Hidden when unset. */
+  /** Rows the automation subheader reserves. Hidden when unset. */
   automationRowCount?: number;
   onAutomationRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   paging?: {
@@ -99,6 +102,7 @@ export function BacklogColumn({
   creditFailureLabels,
   intakePanel,
   onAddIntake,
+  onAddAutomation,
   automations,
   automationRowCount,
   onAutomationRowAction,
@@ -106,19 +110,20 @@ export function BacklogColumn({
   cardsPending = false,
 }: BacklogColumnProps) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
+  const disclosure = useColumnAutomationCollapsePreference(
+    JSON.stringify([organizationId, factoryId, lineId, "backlog"]),
+    automations?.length ?? 0,
+  );
   const atCapacity = size != null && orders.length >= size;
   const canAdd = canCreateWorkOrder && !atCapacity;
   const createMenu = useBacklogCreateMenu(organizationId, factoryId, onOpenWorkOrder);
   const { canAct } = usePermissions();
   const canUpdateWorkOrders = canAct("work_orders", "update");
+  const scheduleRun = useColumnAutomationRun(organizationId, factoryId, lineId);
   const intakesQuery = useFactoryIntakes(organizationId, factoryId);
   const refreshBacklog = useRefreshBacklog(organizationId, factoryId);
-  const createPopover = backlogCreatePopoverProps({
-    canAdd,
-    atCapacity,
-    createMenu,
-    onCreateWorkOrder,
-  });
+  const onRefreshBacklog = () => void runBacklogRefresh(refreshBacklog.mutateAsync);
+  const createPopover = backlogCreatePopoverProps({ canAdd, atCapacity, createMenu, onCreateWorkOrder });
 
   return (
     <>
@@ -144,23 +149,23 @@ export function BacklogColumn({
             onAutomationRowAction={onAutomationRowAction}
             onOpenSettings={onOpenSettings}
             onAddIntake={onAddIntake}
-            onRefreshBacklog={
-              canRefreshBacklog(intakesQuery.data, canUpdateWorkOrders)
-                ? () => {
-                    void runBacklogRefresh(refreshBacklog.mutateAsync);
-                  }
-                : undefined
-            }
+            onAddAutomation={onAddAutomation}
+            onRefreshBacklog={canRefreshBacklog(intakesQuery.data, canUpdateWorkOrders) ? onRefreshBacklog : undefined}
             refreshBacklogPending={refreshBacklog.isPending}
             colorId={colorId}
             onColorChange={onColorChange}
           />
         }
+        subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
+          stageKey: "backlog",
+          disclosure,
           title,
           automations,
           rowCount: automationRowCount,
           onRowAction: onAutomationRowAction,
+          onRun: canUpdateWorkOrders ? scheduleRun.onRun : undefined,
+          isRunPending: scheduleRun.isRunPending,
           testId: "lines-backlog-automation-rows",
         })}
         banner={<BacklogColumnBanner panel={intakePanel} />}
@@ -198,6 +203,7 @@ function BacklogColumnHeaderActions({
   onAutomationRowAction,
   onOpenSettings,
   onAddIntake,
+  onAddAutomation,
   onRefreshBacklog,
   refreshBacklogPending,
   colorId,
@@ -210,6 +216,7 @@ function BacklogColumnHeaderActions({
   | "onAutomationRowAction"
   | "onOpenSettings"
   | "onAddIntake"
+  | "onAddAutomation"
   | "colorId"
   | "onColorChange"
 > & {
@@ -233,6 +240,7 @@ function BacklogColumnHeaderActions({
         testId="lines-backlog-menu"
         onEdit={onOpenSettings}
         onAddIntake={onAddIntake}
+        onAddAutomation={onAddAutomation}
         onRefreshBacklog={onRefreshBacklog}
         refreshBacklogPending={refreshBacklogPending}
         colorId={colorId}

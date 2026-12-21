@@ -7,6 +7,7 @@ import { factoryAppViewPath, parseFactoryAppNavFrom } from "../lib/factoryPagePa
 import { useFactoryAppCanvasEditActions } from "./useFactoryAppCanvasEditActions";
 import { useFactoryAppCanvasRoute } from "./useFactoryAppCanvasRoute";
 import { useFactoryAppConfigureTitle } from "./useFactoryAppConfigureTitle";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 
 export function resolveCanUpdateFactoryAutomation(
   permissionsLoading: boolean,
@@ -16,12 +17,13 @@ export function resolveCanUpdateFactoryAutomation(
 }
 
 export function useFactoryAppCanvasPageModel() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const route = useFactoryAppCanvasRoute();
   const navigate = useNavigate();
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const configureActionsRef = useRef<FactoryConfigureActions | null>(null);
   const [configureBusy, setConfigureBusy] = useState(false);
-  const canUpdateCanvas = resolveCanUpdateFactoryAutomation(permissionsLoading, canAct);
+  const canUpdateCanvas = resolveCanUpdateFactoryAutomation(permissionsLoading, canAct) && !configurationReadOnly;
   const navigateDone = useCallback(() => {
     navigate(
       factoryAppViewPath(route.organizationId, route.factoryKey, route.appId, {
@@ -85,7 +87,6 @@ export function useFactoryAppCanvasPageModel() {
     orderNumber: route.orderNumber,
     runId: route.runId,
     isConfigure: route.isConfigure,
-    agentOpen: route.agentOpen,
     componentsOpen: route.componentsOpen,
     canvas: route.canvas,
     canUpdateCanvas,
@@ -122,7 +123,6 @@ export function useFactoryAppCanvasPageModel() {
     orderNumber: route.orderNumber,
     agentPromptOpen: route.agentPromptOpen,
     yamlViewOpen: route.yamlViewOpen,
-    agentOpen: route.agentOpen,
     componentsOpen: route.componentsOpen,
     ...editActions,
     handleSelectRun,

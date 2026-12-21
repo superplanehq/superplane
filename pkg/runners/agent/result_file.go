@@ -19,9 +19,10 @@ func applyCmdEnv(cmd *exec.Cmd, env []string, hostPath string) {
 	if cmd == nil {
 		return
 	}
-	if env != nil {
-		cmd.Env = env
+	if env == nil {
+		env = runtimeEnvironment(nil)
 	}
+	cmd.Env = env
 	setResultEnv(cmd, hostPath)
 }
 
@@ -37,18 +38,16 @@ func setProcessEnv(cmd *exec.Cmd, name, hostPath string) {
 	if cmd == nil || strings.TrimSpace(hostPath) == "" {
 		return
 	}
-	pair := name + "=" + strings.TrimSpace(hostPath)
-	if len(cmd.Env) > 0 {
-		cmd.Env = append(cmd.Env, pair)
-		return
+	if cmd.Env == nil {
+		cmd.Env = runtimeEnvironment(nil)
 	}
-	cmd.Env = append(os.Environ(), pair)
+	cmd.Env = append(cmd.Env, name+"="+strings.TrimSpace(hostPath))
 }
 
 // readTaskResultFile reads and validates the result JSON file written by the task.
 // Returns (result, tooLarge): tooLarge is true when the file exists but exceeds maxBytes.
 func readTaskResultFile(path string, maxBytes int, log *slog.Logger) (json.RawMessage, bool) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- the path is generated for the current runner task.
 	if err != nil || len(bytes.TrimSpace(b)) == 0 {
 		return nil, false
 	}

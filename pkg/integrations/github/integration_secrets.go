@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
-	githubauth "github.com/google/go-github/v75/github"
+	githubauth "github.com/google/go-github/v84/github"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -24,16 +24,13 @@ const (
 	githubSetupName                     = "Set up GitHub"
 )
 
-const githubSecretUsage = `A GitHub token is available in the GITHUB_TOKEN environment variable.
-The gh CLI is already installed on this runner. Use gh. Do not download or install gh.
-gh reads GITHUB_TOKEN.
-Use normal HTTPS repository URLs such as https://github.com/<owner>/<repo>.git.
-Do not put the token in URLs, commands, Git configuration, or output.`
+func githubSecretUsage(host common.Host) string {
+	return host.SecretUsage()
+}
 
-const githubSetupScript = `set -euo pipefail
-: "${GITHUB_TOKEN:?GITHUB_TOKEN is required}"
-gh auth setup-git --hostname github.com --force
-`
+func githubSetupScript(host common.Host) string {
+	return host.SetupGitScript()
+}
 
 type httpContextTransport struct {
 	http core.HTTPContext
@@ -43,9 +40,10 @@ func (t *httpContextTransport) RoundTrip(req *http.Request) (*http.Response, err
 	return t.http.Do(req)
 }
 
-func resolveAccessToken(httpCtx core.HTTPContext, integrationCtx core.IntegrationContext) (string, error) {
+func resolveAccessToken(ctx core.IntegrationSecretContext) (string, error) {
+	integrationCtx := ctx.Integration
 	if integrationCtx.LegacySetup() {
-		return legacyAccessToken(httpCtx, integrationCtx)
+		return legacyAccessToken(ctx.HTTP, integrationCtx, ctx.ReadOnlyRepositoryAccess)
 	}
 
 	authMethod, err := integrationCtx.Properties().GetString(common.PropertyAuthMethod)
@@ -55,6 +53,9 @@ func resolveAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integratio
 
 	switch authMethod {
 	case common.AuthMethodPAT:
+		if ctx.ReadOnlyRepositoryAccess {
+			return "", fmt.Errorf("refinement requires a GitHub App connection for read-only repository access")
+		}
 		pat, err := integrationCtx.Secrets().Get(common.SecretPAT)
 		if err != nil {
 			return "", fmt.Errorf("failed to get PAT: %v", err)
@@ -68,14 +69,14 @@ func resolveAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integratio
 		return pat, nil
 
 	case common.AuthMethodApp:
-		return appInstallationAccessToken(httpCtx, integrationCtx.Properties(), integrationCtx.Secrets())
+		return appInstallationAccessToken(ctx.HTTP, integrationCtx.Properties(), integrationCtx.Secrets(), ctx.ReadOnlyRepositoryAccess)
 
 	default:
 		return "", fmt.Errorf("invalid authentication method: %s", authMethod)
 	}
 }
 
-func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.IntegrationContext) (string, error) {
+func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.IntegrationContext, readOnly bool) (string, error) {
 	var metadata common.Metadata
 	if err := mapstructure.Decode(integrationCtx.GetMetadata(), &metadata); err != nil {
 		return "", fmt.Errorf("failed to decode metadata: %v", err)
@@ -86,7 +87,7 @@ func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integration
 	pem := ""
 	var repositoryIDs []int64
 	if metadata.HostedApp {
-		hosted, err := common.ResolveHostedAppBinding(integrationCtx)
+		hosted, err := common.ResolveHostedAppTaskBinding(integrationCtx)
 		if err != nil {
 			return "", err
 		}
@@ -115,10 +116,21 @@ func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integration
 	if err != nil {
 		return "", fmt.Errorf("failed to create apps transport: %v", err)
 	}
+	common.ApplyHostToInstallationTransport(itr, common.HostFromIntegration(integrationCtx))
 	if metadata.HostedApp {
 		if err := common.RestrictHostedAppTransport(itr, repositoryIDs); err != nil {
 			return "", err
 		}
+		read, write := "read", "write"
+		// Factory tasks push branches and update pull requests and backlog issues.
+		// They inspect CI results, but do not administer CI or repository hooks.
+		itr.InstallationTokenOptions.Permissions = &githubauth.InstallationPermissions{
+			Actions: &read, Checks: &read, Statuses: &read, Metadata: &read,
+			Contents: &write, PullRequests: &write, Issues: &write,
+		}
+	}
+	if readOnly {
+		restrictToRepositoryRead(itr)
 	}
 
 	token, err := itr.Token(context.Background())
@@ -130,8 +142,8 @@ func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integration
 }
 
 // resolveContextAccessToken mints a contents:read installation token for
-// enabled GitHub context repositories on workspaces that use this integration.
-// The write token stays limited to the workspace and backlog repositories.
+// enabled read-access GitHub context repositories on workspaces that use this
+// integration. Write-access context repositories use the write token.
 // Names the catalog does not know yet schedule a full installation refresh.
 func resolveContextAccessToken(httpCtx core.HTTPContext, integrationCtx core.IntegrationContext) (string, error) {
 	if !integrationCtx.LegacySetup() {
@@ -145,7 +157,7 @@ func resolveContextAccessToken(httpCtx core.HTTPContext, integrationCtx core.Int
 	if err != nil {
 		return "", err
 	}
-	names, err := models.ListEnabledGitHubContextRepositoryNames(database.Conn(), integrationCtx.ID())
+	names, err := models.ListEnabledGitHubContextRepositoryNames(database.Conn(), integrationCtx.ID(), models.FactoryContextRepoAccessRead)
 	if err != nil {
 		return "", fmt.Errorf("failed to list context repositories: %w", err)
 	}
@@ -199,14 +211,11 @@ func mintReadOnlyInstallationToken(
 	if err != nil {
 		return "", fmt.Errorf("failed to create apps transport: %v", err)
 	}
-	read := "read"
+	common.ApplyHostToInstallationTransport(transport, common.DotCom())
 	transport.InstallationTokenOptions = &githubauth.InstallationTokenOptions{
 		RepositoryIDs: repositoryIDs,
-		Permissions: &githubauth.InstallationPermissions{
-			Contents: &read,
-			Metadata: &read,
-		},
 	}
+	restrictToRepositoryRead(transport)
 	token, err := transport.Token(context.Background())
 	if err != nil {
 		return "", fmt.Errorf("failed to create read-only installation access token: %v", err)
@@ -214,10 +223,19 @@ func mintReadOnlyInstallationToken(
 	return token, nil
 }
 
+func restrictToRepositoryRead(transport *ghinstallation.Transport) {
+	if transport.InstallationTokenOptions == nil {
+		transport.InstallationTokenOptions = &githubauth.InstallationTokenOptions{}
+	}
+	read := "read"
+	transport.InstallationTokenOptions.Permissions = &githubauth.InstallationPermissions{Contents: &read, Metadata: &read}
+}
+
 func appInstallationAccessToken(
 	httpCtx core.HTTPContext,
 	properties core.IntegrationPropertyStorageReader,
 	secrets core.IntegrationSecretStorageReader,
+	readOnly bool,
 ) (string, error) {
 	appID, err := properties.GetString(common.PropertyAppID)
 	if err != nil {
@@ -252,6 +270,10 @@ func appInstallationAccessToken(
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to create apps transport: %v", err)
+	}
+	common.ApplyHostToInstallationTransport(itr, common.HostFromProperties(properties))
+	if readOnly {
+		restrictToRepositoryRead(itr)
 	}
 
 	token, err := itr.Token(context.Background())

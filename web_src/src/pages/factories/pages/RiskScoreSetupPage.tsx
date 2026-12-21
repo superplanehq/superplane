@@ -1,29 +1,31 @@
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useIntegration } from "@/hooks/useIntegrations";
 import { usePageTitle } from "@/hooks/usePageTitle";
-import { Navigate, useNavigate, useParams } from "react-router";
+import { Navigate, useNavigate } from "react-router";
 
-import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
-import { factoryHomePath, factoryLineDetailPath, firstFactoryLineId } from "../lib/factoryPagePaths";
+import { useFactoriesLayout, type ResolvedFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { factoryHomePath, firstFactoryLineId } from "../lib/factoryPagePaths";
 import { RiskScoreSetupDialog } from "./RiskScoreSetupDialog";
 import { RISK_SCORE_SETUP_COPY } from "./riskScoreSetupCopy";
 
 export function RiskScoreSetupPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const { canAct } = usePermissions();
-  const { lineId } = useParams<{ lineId?: string }>();
+  const lineId = firstFactoryLineId(factory);
   const navigate = useNavigate();
 
   usePageTitle([RISK_SCORE_SETUP_COPY.pageTitle, factory?.name ?? "Workspace"]);
 
-  const boardHref = factoryHomePath(organizationId, routeSegment, firstFactoryLineId(factory));
+  const boardHref = factoryHomePath(organizationId, routeSegment);
   const line = factory?.lines?.find((entry) => entry.id === lineId);
-  const returnHref = line?.id ? factoryLineDetailPath(organizationId, routeSegment, line.id) : boardHref;
-  const githubIntegrationId = factory?.onboarding?.vcsIntegrationId?.trim() ?? "";
-  const githubIntegration = useIntegration(organizationId, githubIntegrationId);
+  const returnHref = boardHref;
+  const setupValues = riskScoreSetupValues(factory);
+  const githubIntegration = useIntegration(organizationId, setupValues.githubIntegrationId);
   const githubInstallationName = githubIntegration.data?.metadata?.name?.trim() ?? "";
 
-  if (!canAct("factories", "update") || !lineId || (factory && !line)) {
+  if (configurationReadOnly || !canAct("factories", "update") || !lineId || (factory && !line)) {
     return <Navigate to={boardHref} replace />;
   }
 
@@ -32,14 +34,29 @@ export function RiskScoreSetupPage() {
       <RiskScoreSetupDialog
         organizationId={organizationId}
         factoryId={factoryId}
-        githubIntegrationId={githubIntegrationId}
+        githubIntegrationId={setupValues.githubIntegrationId}
         githubInstallationName={githubInstallationName}
-        appRepository={factory?.onboarding?.appRepository?.trim() ?? ""}
-        backlogRepository={factory?.onboarding?.backlogRepository?.trim() ?? ""}
-        defaultBranch={factory?.onboarding?.defaultBranch?.trim() ?? ""}
+        appRepository={setupValues.appRepository}
+        backlogRepository={setupValues.backlogRepository}
+        defaultBranch={setupValues.defaultBranch}
         onClose={() => navigate(returnHref)}
         onCreated={() => navigate(returnHref)}
       />
     </div>
   );
+}
+
+function riskScoreSetupValues(factory: ResolvedFactoriesLayout["factory"]): {
+  githubIntegrationId: string;
+  appRepository: string;
+  backlogRepository: string;
+  defaultBranch: string;
+} {
+  const onboarding = factory?.onboarding;
+  return {
+    githubIntegrationId: onboarding?.vcsIntegrationId?.trim() ?? "",
+    appRepository: onboarding?.appRepository?.trim() ?? "",
+    backlogRepository: onboarding?.backlogRepository?.trim() ?? "",
+    defaultBranch: onboarding?.defaultBranch?.trim() ?? "",
+  };
 }

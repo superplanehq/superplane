@@ -1,10 +1,10 @@
 import { useCanvas } from "@/hooks/useCanvasData";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useFactoryWorkOrders } from "@/hooks/useFactoryData";
 import { useMemo } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import {
-  isFactoryAppAgentPanelOpen,
   isFactoryAppAgentPromptOpen,
   isFactoryAppComponentsOpen,
   isFactoryAppConfigureMode,
@@ -21,6 +21,7 @@ function readFactoryAppOrderRef(searchParams: URLSearchParams): string | null {
 }
 
 export function useFactoryAppCanvasRoute() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const params = useParams<{ appId?: string; automationId?: string }>();
   const appId = params.automationId ?? params.appId ?? "";
@@ -36,10 +37,9 @@ export function useFactoryAppCanvasRoute() {
   const lineId = searchParams.get("lineId");
   const runId = searchParams.get("run");
   const orderNumber = readFactoryAppOrderRef(searchParams);
-  const isConfigure = isFactoryAppConfigureMode(searchParams);
+  const isConfigure = isFactoryAppConfigureMode(searchParams) && !configurationReadOnly;
   const agentPromptOpen = isFactoryAppAgentPromptOpen(searchParams);
   const yamlViewOpen = isFactoryAppYamlViewOpen(searchParams);
-  const agentOpen = isFactoryAppAgentPanelOpen(searchParams);
   const componentsOpen = isFactoryAppComponentsOpen(searchParams);
   const lineName = useMemo(() => resolveFactoryLineName(factory?.lines, lineId), [factory?.lines, lineId]);
   const { data: workOrders = [] } = useFactoryWorkOrders(organizationId, factoryId);
@@ -86,7 +86,6 @@ export function useFactoryAppCanvasRoute() {
     isConfigure,
     agentPromptOpen,
     yamlViewOpen,
-    agentOpen,
     componentsOpen,
     back,
     shouldRedirect,

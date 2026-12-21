@@ -1,62 +1,51 @@
 import { Check, ChevronDown } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
-import {
-  THINKING_LEVEL_HIGH,
-  THINKING_LEVEL_LOW,
-  THINKING_LEVEL_MEDIUM,
-  modelNameWithThinking,
-} from "@/lib/thinkingLevel";
+import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/ui/dropdownMenu";
 
-import { DRAFT_START_MODEL_AUTO } from "../pages/work-order-split-run/draftStartModel";
-
-const THINKING_OPTIONS = [
-  { value: THINKING_LEVEL_LOW, label: "Low" },
-  { value: THINKING_LEVEL_MEDIUM, label: "Medium" },
-  { value: THINKING_LEVEL_HIGH, label: "High" },
-];
+import {
+  draftStartThinkingOptions,
+  resolveDraftStartSelection,
+  selectDraftStartModel,
+  type DraftStartSelection,
+} from "../pages/work-order-split-run/draftStartModel";
+import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
+import { DraftStartSelectionLabel } from "../pages/work-order-split-run/DraftStartSelectionLabel";
+import { CursorModelListDropdownContent, CursorModelMenu } from "@/ui/CursorModelMenu";
 
 const MENU_ITEM_CLASS = "cursor-pointer text-[13px]";
 
-type StartChoice = {
-  model: string;
-  thinkingLevel: string;
-};
-
 export function MobileDraftStartModelSelect({
-  organizationId,
-  factoryId,
-  orderId,
-  lineName,
+  catalog,
   model,
   thinkingLevel,
+  cursorVariant,
+  defaults,
   onChange,
   disabled = false,
 }: {
-  organizationId?: string;
-  factoryId?: string;
-  orderId?: string;
-  lineName?: string;
-  model: string;
-  thinkingLevel: string;
-  onChange: (next: StartChoice) => void;
+  catalog?: FactoryLineRunnerModels;
+  model?: string;
+  thinkingLevel?: string;
+  cursorVariant?: string;
+  defaults: DraftStartDefaults;
+  onChange: (next: DraftStartSelection) => void;
   disabled?: boolean;
 }) {
-  const models = useFactoryLineRunnerModels(organizationId, factoryId, lineName, Boolean(lineName), orderId);
-  const modelOptions = lineName
-    ? runnerModelOptions(models.data?.models)
-    : [{ value: DRAFT_START_MODEL_AUTO, label: "Auto" }];
-  const selectedName = modelOptions.find((option) => option.value === model)?.label || model;
-  const closedLabel = modelNameWithThinking(selectedName, thinkingLevel);
+  const savedThinking = defaults.values?.thinkingLevel;
+  const resolved = resolveDraftStartSelection(
+    { model, thinkingLevel, cursorVariant },
+    defaults.values ?? {},
+    defaults.values ? undefined : draftStartDefaultsStatus(defaults),
+    catalog,
+  );
 
   return (
     <DropdownMenu>
@@ -65,54 +54,76 @@ export function MobileDraftStartModelSelect({
           type="button"
           size="sm"
           variant="outline"
-          aria-label={`Model: ${closedLabel}`}
+          aria-label={resolved.accessibleLabel}
           data-testid="split-run-draft-model"
           disabled={disabled}
           className="h-7 max-w-36 min-w-0 shrink gap-1.5 overflow-hidden !rounded-none border-0 bg-background px-2 text-xs shadow-none"
         >
-          <span className="min-w-0 truncate">{closedLabel}</span>
+          <DraftStartSelectionLabel resolved={resolved} />
           <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
+      <CursorModelListDropdownContent
         align="end"
+        searchOnEntry={Boolean(resolved.cursor)}
         side="bottom"
         collisionPadding={8}
         className="w-[min(18rem,var(--radix-dropdown-menu-content-available-width))] max-w-[calc(100vw-1rem)]"
       >
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Model</DropdownMenuLabel>
-        <div className="max-h-52 overflow-y-auto" data-testid="mobile-task-model-list">
-          {modelOptions.map((option) => (
-            <ChoiceItem
-              key={option.value}
-              label={option.label}
-              selected={option.value === model}
-              onSelect={() => onChange({ model: option.value, thinkingLevel })}
-            />
-          ))}
-        </div>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Thinking</DropdownMenuLabel>
-        {THINKING_OPTIONS.map((option) => (
-          <ChoiceItem
-            key={option.value}
-            label={option.label}
-            selected={option.value === thinkingLevel}
-            onSelect={() => onChange({ model, thinkingLevel: option.value })}
+        {!defaults.values && !resolved.cursor ? (
+          <DropdownMenuItem onSelect={defaults.retry}>Retry Implementation defaults</DropdownMenuItem>
+        ) : null}
+        {resolved.cursor ? (
+          <CursorModelMenu
+            picker={resolved.cursor}
+            layout="mobile"
+            inheritsStageDefaults={!model}
+            onChange={onChange}
           />
-        ))}
-      </DropdownMenuContent>
+        ) : (
+          <>
+            <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
+              Model — {resolved.modelLabel}
+            </DropdownMenuLabel>
+            <div className="max-h-52 overflow-y-auto" data-testid="mobile-task-model-list">
+              {resolved.modelOptions.map((option) => (
+                <ChoiceItem
+                  key={option.value}
+                  label={option.label}
+                  selected={option.value === (model ?? "")}
+                  onSelect={() =>
+                    onChange(selectDraftStartModel({ model: option.value || undefined, thinkingLevel }, catalog))
+                  }
+                />
+              ))}
+            </div>
+          </>
+        )}
+        {resolved.showThinking && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="break-words text-xs text-muted-foreground">
+              Thinking — {resolved.thinkingLabel}
+            </DropdownMenuLabel>
+            {draftStartThinkingOptions(model, savedThinking, catalog).map((option) => (
+              <ChoiceItem
+                key={option.value}
+                label={option.label}
+                selected={option.value === resolved.thinkingOption}
+                onSelect={() => onChange({ model, thinkingLevel: option.value || undefined })}
+              />
+            ))}
+          </>
+        )}
+        {resolved.canReset ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
+          </>
+        ) : null}
+      </CursorModelListDropdownContent>
     </DropdownMenu>
   );
-}
-
-function runnerModelOptions(models: Array<{ id?: string; name?: string }> | undefined) {
-  return [
-    { value: DRAFT_START_MODEL_AUTO, label: "Auto" },
-    ...(models ?? [])
-      .filter((item) => (item.id ?? "") !== "")
-      .map((item) => ({ value: item.id ?? "", label: item.name || item.id || "" })),
-  ];
 }
 
 function ChoiceItem({ label, selected, onSelect }: { label: string; selected: boolean; onSelect: () => void }) {

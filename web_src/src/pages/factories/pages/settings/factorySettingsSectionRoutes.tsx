@@ -2,7 +2,7 @@ import { Navigate, Route } from "react-router";
 
 import { RequireAnyPermission, RequirePermission } from "@/components/PermissionGate";
 import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
-import { FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
+import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
 import {
   FactorySettingsAccountNotificationsPage,
   FactorySettingsAccountProfilePage,
@@ -11,7 +11,6 @@ import {
   FactorySettingsConnectPage,
   FactorySettingsMCPPage,
   FactorySettingsSkillsPage,
-  FactorySettingsRepositoryPage,
   OrganizationSettingsOverviewPage,
 } from "@/pages/factories";
 import {
@@ -24,8 +23,10 @@ import { OrganizationSettingsBillingPage } from "@/pages/factories/pages/organiz
 import { OrganizationSettingsUsagePage } from "@/pages/factories/pages/organizationSettings/OrganizationSettingsUsagePage";
 import {
   FactoryOrganizationApiKeyDetailPage,
+  FactoryOrganizationFleetsPage,
   FactoryOrganizationApiKeysPage,
   FactoryOrganizationLLMModelsPage,
+  FactoryOrganizationModelStatusPage,
   FactoryOrganizationMembersPage,
   FactoryOrganizationSecretDetailPage,
   FactoryOrganizationSecretsPage,
@@ -34,9 +35,11 @@ import {
   AccountLinkedAccountsRedirect,
   LegacyFactorySettingsRedirect,
   OrganizationUsageRedirect,
+  OrganizationModelsRedirect,
   WorkspaceAgentMcpConnectionRedirect,
   WorkspaceAgentSettingsRedirect,
   WorkspaceAgentSkillRedirect,
+  WorkspaceGitHubSyncSettingsRedirect,
   WorkspaceAutomationsSettingsRedirect,
   WorkspaceSpendingRedirect,
 } from "@/pages/factories/pages/settings/FactorySettingsRedirects";
@@ -44,18 +47,50 @@ import { BillingProductSettingsRoute } from "@/pages/factories/pages/settings/Bi
 import { LegacyAgentResourcesRedirect } from "@/pages/factories/pages/settings/LegacyAgentResourcesRedirect";
 import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/MobileSettingsIndexPage";
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
-import { FEATURE_CODEX_SUBSCRIPTIONS } from "@/lib/experimentalFeatures";
+import { CursorAccountRoute } from "./FactorySettingsAccountCursorPage";
+import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
+import { ClaudeAccountRoute } from "./FactorySettingsAccountClaudePage";
+import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
+import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
 export const factorySettingsSectionRoutes = [
   <Route
-    key="factory-settings-account-codex-usage"
-    path="account/codex-usage"
+    key="factory-settings-workspace-github-sync"
+    path="workspace/github-sync"
+    element={<WorkspaceGitHubSyncSettingsRedirect />}
+  />,
+  ...(
+    [
+      ["organization/fleets", "catalog"],
+      ["organization/fleets/:fleetId", "fleet"],
+    ] as const
+  ).map(([path, detail]) => (
+    <Route
+      key={path}
+      path={path}
+      element={
+        <RequirePermission resource="org" action="read">
+          <FactoryOrganizationFleetsPage detail={detail} />
+        </RequirePermission>
+      }
+    />
+  )),
+  <Route
+    key="factory-settings-runner-redirect"
+    path="organization/fleets/:fleetId/runners/:runnerId"
     element={
-      <RequireExperimentalFeature featureId={FEATURE_CODEX_SUBSCRIPTIONS}>
-        <FactorySettingsAccountCodexUsagePage />
-      </RequireExperimentalFeature>
+      <RequirePermission resource="org" action="read">
+        <Navigate to="../.." relative="path" replace />
+      </RequirePermission>
     }
   />,
+  <Route
+    key="factory-settings-account-codex-usage"
+    path="account/codex-usage"
+    element={<FactorySettingsAccountCodexUsagePage />}
+  />,
+  <Route key="factory-settings-account-claude-code" path="account/claude-code" element={<ClaudeAccountRoute />} />,
+  <Route key="factory-settings-account-cursor" path="account/cursor" element={<CursorAccountRoute />} />,
   <Route key="factory-settings-index" index element={<FactorySettingsIndexRoute />} />,
   <Route
     key="factory-settings-account-general"
@@ -96,7 +131,7 @@ export const factorySettingsSectionRoutes = [
     path="workspace/repository"
     element={
       <RequirePermission resource="factories" action="update">
-        <FactorySettingsRepositoryPage />
+        <LegacyRepositorySettingsRoute />
       </RequirePermission>
     }
   />,
@@ -128,6 +163,15 @@ export const factorySettingsSectionRoutes = [
         <RequireExperimentalFeature featureId={FEATURE_SUPERPLANE_MCP_SERVER}>
           <FactorySettingsConnectPage />
         </RequireExperimentalFeature>
+      </RequirePermission>
+    }
+  />,
+  <Route
+    key="factory-settings-workspace-webhooks"
+    path="workspace/webhooks"
+    element={
+      <RequirePermission resource="factories" action="read">
+        <FactorySettingsWebhooksPage />
       </RequirePermission>
     }
   />,
@@ -181,6 +225,15 @@ export const factorySettingsSectionRoutes = [
     }
   />,
   <Route
+    key="factory-settings-organization-sso"
+    path="organization/sso"
+    element={
+      <RequirePermission resource="sso" action="read">
+        <FactorySettingsSsoPage />
+      </RequirePermission>
+    }
+  />,
+  <Route
     key="factory-settings-organization-members"
     path="organization/members"
     element={
@@ -199,13 +252,29 @@ export const factorySettingsSectionRoutes = [
     }
   />,
   <Route
-    key="factory-settings-organization-models"
-    path="organization/models"
+    key="factory-settings-workspace-models"
+    path="workspace/models"
     element={
-      <RequirePermission resource="org" action="read">
+      <RequirePermission resource="factories" action="read">
         <FactoryOrganizationLLMModelsPage />
       </RequirePermission>
     }
+  />,
+  <Route
+    key="factory-settings-organization-model-status"
+    path="organization/model-status"
+    element={
+      <RequirePermission resource="org" action="read">
+        <RequireExperimentalFeature featureId={FEATURE_MODEL_STATUS}>
+          <FactoryOrganizationModelStatusPage />
+        </RequireExperimentalFeature>
+      </RequirePermission>
+    }
+  />,
+  <Route
+    key="factory-settings-organization-models"
+    path="organization/models"
+    element={<OrganizationModelsRedirect />}
   />,
   <Route
     key="factory-settings-organization-integration-setup"

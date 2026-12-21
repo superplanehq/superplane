@@ -32,6 +32,9 @@ func SetUserOwner(ctx context.Context, orgID, userID string, isOwner bool) (*pb.
 		if user.IsAPIKey() {
 			return grpcerrors.InvalidArgument(nil, "API keys cannot be organization owners")
 		}
+		if user.IsManagedService() {
+			return grpcerrors.InvalidArgument(nil, "Managed service users cannot be organization owners.")
+		}
 
 		if !isOwner && user.IsOwner {
 			if err := models.RefuseIfLastOrganizationOwner(tx, orgUUID, user.ID); err != nil {

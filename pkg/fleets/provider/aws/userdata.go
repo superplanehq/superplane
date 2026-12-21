@@ -35,11 +35,13 @@ type cloudWatchAgentSettings struct {
 }
 
 type cloudWatchLogs struct {
-	LogsCollected cloudWatchLogsCollected `json:"logs_collected"`
+	LogsCollected      cloudWatchLogsCollected `json:"logs_collected"`
+	ForceFlushInterval int                     `json:"force_flush_interval"`
 }
 
 type cloudWatchLogsCollected struct {
-	Files cloudWatchLogFiles `json:"files"`
+	Files    cloudWatchLogFiles `json:"files"`
+	Journald cloudWatchJournal  `json:"journald"`
 }
 
 type cloudWatchLogFiles struct {
@@ -50,6 +52,16 @@ type cloudWatchLogFile struct {
 	FilePath      string `json:"file_path"`
 	LogGroupName  string `json:"log_group_name"`
 	LogStreamName string `json:"log_stream_name"`
+}
+
+type cloudWatchJournal struct {
+	CollectList []cloudWatchJournalSource `json:"collect_list"`
+}
+
+type cloudWatchJournalSource struct {
+	LogGroupName  string `json:"log_group_name"`
+	LogStreamName string `json:"log_stream_name"`
+	Priority      string `json:"priority"`
 }
 
 func buildUserData(
@@ -82,12 +94,28 @@ func buildUserData(
 		config := cloudWatchAgentConfig{
 			Agent: cloudWatchAgentSettings{Region: cloudWatchRegion},
 			Logs: cloudWatchLogs{
+				ForceFlushInterval: 1,
 				LogsCollected: cloudWatchLogsCollected{
 					Files: cloudWatchLogFiles{
 						CollectList: []cloudWatchLogFile{{
 							FilePath:      "/var/log/superplane-runner.log",
 							LogGroupName:  cloudWatchLogGroup,
 							LogStreamName: "{instance_id}",
+						}, {
+							FilePath:      "/var/log/cloud-init.log",
+							LogGroupName:  cloudWatchLogGroup,
+							LogStreamName: "{instance_id}/cloud-init",
+						}, {
+							FilePath:      "/var/log/cloud-init-output.log",
+							LogGroupName:  cloudWatchLogGroup,
+							LogStreamName: "{instance_id}/cloud-init-output",
+						}},
+					},
+					Journald: cloudWatchJournal{
+						CollectList: []cloudWatchJournalSource{{
+							LogGroupName:  cloudWatchLogGroup,
+							LogStreamName: "{instance_id}/system",
+							Priority:      "info",
 						}},
 					},
 				},

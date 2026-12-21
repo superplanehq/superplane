@@ -4,6 +4,9 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { FIRST_RUN_COPY } from "./first-run/firstRunCopy";
+import { withFirstRunQuery } from "./firstRunTestQuery";
+import { EMPTY_LINEAR_INTAKE_SCOPE } from "../linearIntakeScope";
+import { selectLinearProject } from "../linearScopeFields.testHelpers";
 import { FirstRunSetup } from "./FirstRunSetup";
 import { useOnboardingSetupState, type OnboardingSetupApi } from "./useOnboardingSetupState";
 import type { useOnboardingPageModel } from "./useOnboardingPageModel";
@@ -44,13 +47,30 @@ vi.mock("@/hooks/useMe", () => ({
 
 vi.mock("@/posthog", () => ({ posthog: { reset: vi.fn() } }));
 
+vi.mock("./useFirstRunGitHubEnterprise", () => ({
+  useFirstRunGitHubEnterprise: () => ({
+    connect: vi.fn(),
+    submitOwner: vi.fn(),
+    resume: vi.fn(),
+    ready: false,
+    currentStepName: "",
+  }),
+}));
+
 vi.mock("@/hooks/useIntegrations", () => ({
-  useIntegrationResources: () => ({
-    data: [
-      { id: "todo", name: "To Do" },
-      { id: "qa", name: "QA" },
-      { id: "done", name: "Done" },
-    ],
+  useIntegrationResources: (_organizationId: string, _integrationId: string, resourceType: string) => ({
+    data:
+      resourceType === "team"
+        ? [{ id: "team-1", name: "Platform (PLT)" }]
+        : resourceType === "project"
+          ? [{ id: "project-1", name: "Checkout" }]
+          : resourceType === "label"
+            ? [{ id: "label-1", name: "bug" }]
+            : [
+                { id: "todo", name: "To Do" },
+                { id: "qa", name: "QA" },
+                { id: "done", name: "Done" },
+              ],
     isLoading: false,
     isError: false,
     isPending: false,
@@ -122,28 +142,24 @@ function pageModel(overrides: Partial<OnboardingPageModel> = {}): OnboardingPage
     setup: setupState(),
     hostedAgentReady: false,
     hostedModelsAvailable: false,
-    hostedModelsAvailableLoading: false,
-    bringYourOwnKey: false,
-    bringYourOwnKeyLoading: false,
-    codexSubscriptionOffered: false,
-    codexSubscriptionLoading: false,
-    codexConnection: undefined,
-    codexSubscriptionReady: false,
-    startCodexConnection: vi.fn(),
-    cancelCodexConnection: vi.fn(),
-    codexStarting: false,
-    codexCanceling: false,
-    customProvider: false,
+    modelAccess: { showConnectAgent: false, ready: true, error: null, verify: async () => ({}) },
+    agentProviders: [],
+    subscription: { codex: undefined, claude: undefined },
     agentCredentialChoice: null,
     setAgentCredentialChoice: vi.fn(),
     agentLoading: false,
     agentModelPicker: undefined,
+    agentProviderId: undefined,
     openSection: "issues",
     setOpenSection: vi.fn(),
     requestConnect: vi.fn(),
     selectCatalogRepository: vi.fn().mockResolvedValue(true),
     selectBitbucketRepository: vi.fn().mockResolvedValue(true),
     selectBitbucketForgeRepository: vi.fn().mockResolvedValue(true),
+    selectGitHubEnterpriseRepository: vi.fn().mockResolvedValue(true),
+    bindGitHubEnterpriseIntegration: vi.fn(),
+    githubIntegrationId: "",
+    githubHost: "",
     bitbucketIntegrationId: "",
     branchIntegrationId: "",
     defaultBranchRequired: false,
@@ -170,12 +186,8 @@ function pageModel(overrides: Partial<OnboardingPageModel> = {}): OnboardingPage
     jiraProjectsError: false,
     retryJiraProjects: vi.fn(),
     linearIntegrationId: "",
-    linearProjectIds: [],
-    toggleLinearProject: vi.fn(),
-    linearProjects: [],
-    linearProjectsLoading: false,
-    linearProjectsError: false,
-    retryLinearProjects: vi.fn(),
+    linearScope: EMPTY_LINEAR_INTAKE_SCOPE,
+    changeLinearScope: vi.fn(),
     ...overrides,
   };
 }
@@ -183,9 +195,11 @@ function pageModel(overrides: Partial<OnboardingPageModel> = {}): OnboardingPage
 function renderLiveSetup(model: OnboardingPageModel, setupOptions: SetupOptions) {
   const setupRef = { current: null as OnboardingSetupApi | null };
   const view = render(
-    <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=issues"]}>
-      <LiveJiraSetup model={model} setupOptions={setupOptions} setupRef={setupRef} />
-    </MemoryRouter>,
+    withFirstRunQuery(
+      <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=issues"]}>
+        <LiveJiraSetup model={model} setupOptions={setupOptions} setupRef={setupRef} />
+      </MemoryRouter>,
+    ),
   );
   return { ...view, setupRef };
 }
@@ -226,10 +240,11 @@ describe("FirstRunSetup Jira intake", () => {
     expect(model.saveIssues).toHaveBeenCalledWith("jira");
   });
 
-  it("keeps a saved Jira choice when the organization lookup fails", async () => {
-    feature.organizationReady = false;
+  it("keeps a saved Jira choice when the organization model lookup fails", async () => {
+    const error = new Error("Model sources unavailable");
     const user = userEvent.setup();
     const model = pageModel({
+      modelAccess: { showConnectAgent: false, ready: false, error, verify: vi.fn().mockRejectedValue(error) },
       hostedAgentReady: true,
       hostedModelsAvailable: true,
       jiraIntegrationId: "jira-1",
@@ -273,8 +288,7 @@ describe("FirstRunSetup Jira intake", () => {
       hostedAgentReady: true,
       hostedModelsAvailable: true,
       linearIntegrationId: "linear-1",
-      linearProjectIds: ["project-1"],
-      linearProjects: [{ id: "project-1", name: "Platform" }],
+      linearScope: { ...EMPTY_LINEAR_INTAKE_SCOPE, teamId: "team-1" },
     });
 
     const { setupRef } = renderLiveSetup(model, {
@@ -285,11 +299,15 @@ describe("FirstRunSetup Jira intake", () => {
 
     expect(screen.queryByText(FIRST_RUN_COPY.tickets.linearSoonHelper)).not.toBeInTheDocument();
     expect(screen.queryByTestId("first-run-linear-choice-notice")).not.toBeInTheDocument();
-    expect(screen.getByTestId("first-run-linear-projects")).toBeInTheDocument();
+    expect(screen.getByTestId("first-run-linear-scope")).toBeInTheDocument();
     expect(setupRef.current?.issuesChoice).toBe("linear");
 
-    await user.click(screen.getByTestId("linear-project-project-1"));
-    expect(model.toggleLinearProject).toHaveBeenCalledWith("project-1");
+    await selectLinearProject(user, "Checkout");
+    expect(model.changeLinearScope).toHaveBeenCalledWith({
+      ...EMPTY_LINEAR_INTAKE_SCOPE,
+      teamId: "team-1",
+      projectIds: ["project-1"],
+    });
   });
 
   it("keeps setup available after Connect GitHub selects a saved connection", async () => {
@@ -317,8 +335,7 @@ describe("FirstRunSetup Jira intake", () => {
       hostedAgentReady: true,
       hostedModelsAvailable: true,
       linearIntegrationId: "linear-1",
-      linearProjectIds: ["project-1"],
-      linearProjects: [{ id: "project-1", name: "Platform" }],
+      linearScope: { ...EMPTY_LINEAR_INTAKE_SCOPE, teamId: "team-1" },
     });
 
     const { setupRef } = renderLiveSetup(model, {
@@ -328,7 +345,7 @@ describe("FirstRunSetup Jira intake", () => {
     });
 
     expect(screen.queryByTestId("first-run-linear-choice-notice")).not.toBeInTheDocument();
-    expect(screen.getByTestId("first-run-linear-projects")).toBeInTheDocument();
+    expect(screen.getByTestId("first-run-linear-scope")).toBeInTheDocument();
     expect(screen.getByTestId("first-run-confirm-projects")).toBeEnabled();
     expect(setupRef.current?.issuesChoice).toBe("linear");
   });

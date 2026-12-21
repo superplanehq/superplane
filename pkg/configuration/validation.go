@@ -20,12 +20,7 @@ func ValidateConfiguration(fields []Field, config map[string]any) error {
 		value, exists := config[field.Name]
 
 		// Check if field is required (either always or conditionally)
-		isRequired := field.Required
-		if !isRequired && len(field.RequiredConditions) > 0 {
-			isRequired = isRequiredByCondition(field, config)
-		}
-
-		if isRequired && (!exists || value == nil) {
+		if IsFieldRequired(field, config) && (!exists || value == nil) {
 			return fmt.Errorf("field '%s' is required", field.Name)
 		}
 
@@ -40,6 +35,11 @@ func ValidateConfiguration(fields []Field, config map[string]any) error {
 	}
 
 	return nil
+}
+
+// IsFieldRequired includes conditional requirements from the field definition.
+func IsFieldRequired(field Field, config map[string]any) bool {
+	return field.Required || isRequiredByCondition(field, config)
 }
 
 func validateNumber(field Field, value any) error {
@@ -308,6 +308,12 @@ func validateObject(field Field, value any) error {
 }
 
 func validateList(field Field, value any) error {
+	if expression, ok := value.(string); ok {
+		expression = strings.TrimSpace(expression)
+		if match := ExpressionPlaceholderRegex.FindString(expression); match != "" && match == expression {
+			return nil // List values are available after expression resolution.
+		}
+	}
 	list, ok := value.([]any)
 	if !ok {
 		return fmt.Errorf("must be a list of values")

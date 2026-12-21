@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -15,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
@@ -30,7 +32,10 @@ const (
 	lineImplementationTemplateID = "line-implementation"
 	prClosureTemplateID          = "pr-closure"
 
-	handOffPullRequestURLInvalid = "pull_request_url must be a GitHub or Bitbucket pull request URL"
+	handOffPullRequestURLInvalid   = "pull_request_url must be a GitHub or Bitbucket pull request URL"
+	handOffPullRequestHostMismatch = "The pull request URL is not on this workspace GitHub host."
+
+	errPullRequestRepositoryNotInWorkspace = "The pull request repository is not in this workspace."
 )
 
 var bitbucketHandOffPullRequestURLPattern = regexp.MustCompile(
@@ -38,6 +43,8 @@ var bitbucketHandOffPullRequestURLPattern = regexp.MustCompile(
 )
 
 type handOffPullRequest struct {
+	Description    string
+	Draft          bool
 	Provider       string
 	ExternalID     string
 	Repository     string
@@ -47,12 +54,16 @@ type handOffPullRequest struct {
 	State          string
 	HeadBranch     string
 	HeadRepository string
+
+	// Linked GitHub account IDs have no host namespace.
+	GitHubDotComParticipantIDs []string
 }
 
 type parsedHandOffPullRequestURL struct {
 	Provider   string
 	Repository string
 	Number     int
+	Host       githubcommon.Host
 }
 
 type HandOffWorkOrderRequest struct {
@@ -62,15 +73,23 @@ type HandOffWorkOrderRequest struct {
 	Plan           string
 	Column         string
 	PullRequestURL string
-	LineName       string
-	MCPClientID    string
-	MCPClientName  string
+	// PullRequestURLs adds pull requests in other workspace repositories.
+	PullRequestURLs []string
+	LineName        string
+	MCPClientID     string
+	MCPClientName   string
+}
+
+// pullRequestURLs returns every requested pull request URL, first URL first.
+func (r HandOffWorkOrderRequest) pullRequestURLs() []string {
+	return models.NormalizeHandOffPullRequestURLs(append([]string{r.PullRequestURL}, r.PullRequestURLs...))
 }
 
 type HandOffWorkOrderResult struct {
-	Order          *pb.WorkOrder
-	Column         string
-	PullRequestURL string
+	Order           *pb.WorkOrder
+	Column          string
+	PullRequestURL  string
+	PullRequestURLs []string
 }
 
 type handOffStage struct {
@@ -105,7 +124,8 @@ func HandOffWorkOrder(
 	if column != HandOffColumnImplement && column != HandOffColumnVerify {
 		return nil, factoryErrorToStatus(invalidArgument("column must be implement or verify"), "failed to hand off work order")
 	}
-	if column == HandOffColumnVerify && strings.TrimSpace(req.PullRequestURL) == "" {
+	pullRequestURLs := req.pullRequestURLs()
+	if column == HandOffColumnVerify && len(pullRequestURLs) == 0 {
 		return nil, factoryErrorToStatus(invalidArgument("pull_request_url is required"), "failed to hand off work order")
 	}
 
@@ -124,8 +144,10 @@ func HandOffWorkOrder(
 		return nil, factoryErrorToStatus(err, "failed to hand off work order")
 	}
 	if column == HandOffColumnVerify {
-		if _, err := validateHandOffPullRequestURL(factory, req.PullRequestURL); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to hand off work order")
+		for _, rawURL := range pullRequestURLs {
+			if _, err := validateHandOffPullRequestURL(factory, rawURL); err != nil {
+				return nil, factoryErrorToStatus(err, "failed to hand off work order")
+			}
 		}
 	}
 
@@ -143,9 +165,14 @@ func HandOffWorkOrder(
 	}
 
 	var implementIndex int
+	var implementStartIndex int
 	var verifyIndex int
 	if column == HandOffColumnImplement {
 		implementIndex, err = resolveImplementationStageIndex(stages)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to hand off work order")
+		}
+		implementStartIndex, err = executionPlanIndexForLineStep(db, line, implementIndex)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to hand off work order")
 		}
@@ -161,9 +188,9 @@ func HandOffWorkOrder(
 		return nil, factoryErrorToStatus(err, "failed to choose task owner")
 	}
 	deferred := factory.OnboardingConfigValue().CodexSubscription && len(assigneeIDs) == 0
-	var pullRequest *handOffPullRequest
+	var pullRequests []*handOffPullRequest
 	if column == HandOffColumnVerify && !deferred {
-		pullRequest, err = loadHandOffPullRequest(ctx, db, deps, factory, strings.TrimSpace(req.PullRequestURL))
+		pullRequests, err = loadHandOffPullRequests(ctx, db, deps, factory, pullRequestURLs)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to hand off work order")
 		}
@@ -177,7 +204,7 @@ func HandOffWorkOrder(
 
 	var order *models.FactoryWorkOrder
 	var bound storedfiles.BindResult
-	var trackedPR *models.FactoryPullRequest
+	var trackedPRs []models.FactoryPullRequest
 	var dispatched *workOrderLineDispatchResult
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if !deferred {
@@ -197,7 +224,7 @@ func HandOffWorkOrder(
 		if err := order.SetMCPClient(tx, req.MCPClientID, clientName); err != nil {
 			return err
 		}
-		if err := order.StorePlanningSpec(tx, plan); err != nil {
+		if err := order.StorePlanningSpec(tx, plan, actor); err != nil {
 			return err
 		}
 		result, bindErr := storedfiles.BindDescriptionFiles(
@@ -214,10 +241,10 @@ func HandOffWorkOrder(
 			return bindErr
 		}
 		if deferred {
-			return order.SetPendingHandOff(tx, &models.PendingHandOff{LineID: line.ID, Column: column, PullRequestURL: strings.TrimSpace(req.PullRequestURL)})
+			return order.SetPendingHandOff(tx, models.NewPendingHandOff(line.ID, column, pullRequestURLs))
 		}
 		if column == HandOffColumnImplement {
-			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementIndex, false, "", "")
+			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementStartIndex, false, models.FactoryLineStartOptions{})
 			if err != nil {
 				return err
 			}
@@ -226,7 +253,7 @@ func HandOffWorkOrder(
 			order = started.order
 			return nil
 		}
-		return recordVerifyHandOff(tx, factory, order, line, &actor, pullRequest, verifyIndex, models.FactoryLineStartOptions{})
+		return recordVerifyHandOff(tx, factory, order, line, &actor, pullRequests, verifyIndex, models.FactoryLineStartOptions{})
 	})
 	if delErr := storedfiles.ApplyBindResult(ctx, db, blob.Current(), orgID, factory.ID, bound, err); delErr != nil {
 		log.WithError(delErr).Warn("Failed to delete file objects after bind")
@@ -267,10 +294,15 @@ func HandOffWorkOrder(
 			dispatched.fromState,
 			dispatched.startedSteps,
 		)
+		startColumnLeaveAfterDispatch(db, dispatched)
+		startImplementColumnAutomations(db, dispatched.logger, dispatched.factory, dispatched.order, implementIndex)
 	} else if !deferred {
-		trackedPR, err = publishVerificationHandOff(ctx, deps, db, factory, order)
+		trackedPRs, err = publishVerificationHandOff(ctx, deps, db, factory, order)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to hand off work order")
+		}
+		if err := StartColumnLeaveCustomAutomations(db, factory, order, models.CanvasColumnKeyBacklog, ""); err != nil {
+			log.WithError(err).Warnf("Failed to start Backlog leave automation for order %s", order.ID)
 		}
 	} else {
 		if err := messages.PublishFactoryWorkOrderUpdated(factory.ID.String(), order.ID.String(), factoryevents.EventTypeOrderUpdated); err != nil {
@@ -287,10 +319,13 @@ func HandOffWorkOrder(
 	result := &HandOffWorkOrderResult{Order: serialized, Column: column}
 	if deferred {
 		result.Column = "backlog"
-		result.PullRequestURL = strings.TrimSpace(req.PullRequestURL)
+		result.PullRequestURLs = pullRequestURLs
 	}
-	if trackedPR != nil {
-		result.PullRequestURL = trackedPR.URL
+	for i := range trackedPRs {
+		result.PullRequestURLs = append(result.PullRequestURLs, trackedPRs[i].URL)
+	}
+	if len(result.PullRequestURLs) > 0 {
+		result.PullRequestURL = result.PullRequestURLs[0]
 	}
 	return result, nil
 }
@@ -301,56 +336,17 @@ func recordVerifyHandOff(
 	order *models.FactoryWorkOrder,
 	line *models.FactoryLine,
 	actor *uuid.UUID,
-	pullRequest *handOffPullRequest,
+	pullRequests []*handOffPullRequest,
 	verifyIndex int,
 	options models.FactoryLineStartOptions,
 ) error {
-	if pullRequest == nil {
+	if len(pullRequests) == 0 {
 		return invalidArgument("pull_request_url is required")
 	}
-	taskRepo := ""
-	if order.Repository != nil {
-		taskRepo = strings.TrimSpace(*order.Repository)
-	}
-	if taskRepo == "" {
-		return invalidArgument("This workspace has no repository.")
-	}
-	if !strings.EqualFold(pullRequest.Repository, taskRepo) {
-		return invalidArgument("The pull request repository does not match the task repository.")
-	}
-	if !strings.EqualFold(strings.TrimSpace(pullRequest.State), models.FactoryPullRequestStateOpen) {
-		return grpcerrors.FailedPrecondition(errFactoryPullRequestNotOpen, "The pull request is not open.")
-	}
-
-	headRef := strings.TrimPrefix(strings.TrimSpace(pullRequest.HeadBranch), "refs/heads/")
-	if headRef == "" {
-		return invalidArgument("The pull request has no head branch.")
-	}
-	headRepo := strings.TrimSpace(pullRequest.HeadRepository)
-	if headRepo == "" {
-		headRepo = taskRepo
-	}
-
-	if _, err := order.CreatePullRequest(tx, models.FactoryPullRequestParams{
-		Provider:   pullRequest.Provider,
-		ExternalID: pullRequest.ExternalID,
-		Repository: pullRequest.Repository,
-		Number:     pullRequest.Number,
-		URL:        pullRequest.URL,
-		Title:      pullRequest.Title,
-		State:      models.FactoryPullRequestStateOpen,
-	}); err != nil {
-		return err
-	}
-
-	if _, err := order.CreateArtifact(tx, models.FactoryWorkOrderArtifactParams{
-		Type: models.FactoryWorkOrderArtifactTypeBranch,
-		Data: map[string]any{
-			"name":       headRef,
-			"repository": headRepo,
-		},
-	}); err != nil {
-		return err
+	for _, pullRequest := range pullRequests {
+		if err := attachVerifyHandOffPullRequest(tx, factory, order, pullRequest); err != nil {
+			return err
+		}
 	}
 
 	if err := order.TransitionOnDispatch(tx, actor); err != nil {
@@ -368,6 +364,84 @@ func recordVerifyHandOff(
 	return err
 }
 
+// attachVerifyHandOffPullRequest stores one open pull request and its head
+// branch on the task. The pull request must be in a workspace repository.
+func attachVerifyHandOffPullRequest(
+	tx *gorm.DB,
+	factory *models.Factory,
+	order *models.FactoryWorkOrder,
+	pullRequest *handOffPullRequest,
+) error {
+	if pullRequest == nil {
+		return invalidArgument("pull_request_url is required")
+	}
+	repositories, err := factory.WorkspaceRepositories(tx)
+	if err != nil {
+		return err
+	}
+	if len(repositories) == 0 {
+		return invalidArgument("This workspace has no repository.")
+	}
+	inWorkspace, err := factory.IsTaskRepository(tx, order, pullRequest.Repository)
+	if err != nil {
+		return err
+	}
+	if !inWorkspace {
+		return invalidArgument(errPullRequestRepositoryNotInWorkspace)
+	}
+	if !strings.EqualFold(strings.TrimSpace(pullRequest.State), models.FactoryPullRequestStateOpen) {
+		return grpcerrors.FailedPrecondition(errFactoryPullRequestNotOpen, "The pull request is not open.")
+	}
+
+	headRef := strings.TrimPrefix(strings.TrimSpace(pullRequest.HeadBranch), "refs/heads/")
+	if headRef == "" {
+		return invalidArgument("The pull request has no head branch.")
+	}
+	headRepo := strings.TrimSpace(pullRequest.HeadRepository)
+	if headRepo == "" {
+		headRepo = pullRequest.Repository
+	}
+
+	if _, err := order.CreatePullRequest(tx, models.FactoryPullRequestParams{
+		Provider:   pullRequest.Provider,
+		ExternalID: pullRequest.ExternalID,
+		Repository: pullRequest.Repository,
+		Number:     pullRequest.Number,
+		URL:        pullRequest.URL,
+		Title:      pullRequest.Title,
+		State:      models.FactoryPullRequestStateOpen,
+	}); err != nil {
+		return err
+	}
+
+	_, err = order.CreateArtifact(tx, models.FactoryWorkOrderArtifactParams{
+		Type: models.FactoryWorkOrderArtifactTypeBranch,
+		Data: map[string]any{
+			"name":       headRef,
+			"repository": headRepo,
+		},
+	})
+	return err
+}
+
+func loadHandOffPullRequests(
+	ctx context.Context,
+	db *gorm.DB,
+	deps IntakeDependencies,
+	factory *models.Factory,
+	rawURLs []string,
+) ([]*handOffPullRequest, error) {
+	pullRequests := make([]*handOffPullRequest, 0, len(rawURLs))
+	for _, rawURL := range rawURLs {
+		pullRequest, err := loadHandOffPullRequest(ctx, db, deps, factory, rawURL)
+		if err != nil {
+			return nil, err
+		}
+		pullRequests = append(pullRequests, pullRequest)
+	}
+	return pullRequests, nil
+}
+
 func loadHandOffPullRequest(
 	ctx context.Context,
 	db *gorm.DB,
@@ -381,6 +455,13 @@ func loadHandOffPullRequest(
 	}
 	if parsed.Provider == models.FactoryPullRequestProviderBitbucket {
 		return loadBitbucketHandOffPullRequest(db, deps, factory, rawURL, parsed)
+	}
+	workspaceHost, err := githubcommon.HostFromFactoryOnboarding(db, factory.OrganizationID, factory.OnboardingConfigValue())
+	if err != nil {
+		return nil, err
+	}
+	if !workspaceHost.IsWebHostname(parsed.Host.WebHostname()) {
+		return nil, invalidArgument(handOffPullRequestHostMismatch)
 	}
 	return loadGitHubHandOffPullRequest(ctx, db, deps, factory, rawURL, parsed)
 }
@@ -427,17 +508,38 @@ func loadGitHubHandOffPullRequest(
 	if repository == "" {
 		repository = parsed.Repository
 	}
-	return &handOffPullRequest{
+	pr := &handOffPullRequest{
 		Provider:       models.FactoryPullRequestProviderGitHub,
 		ExternalID:     strconv.FormatInt(githubPR.GetID(), 10),
 		Repository:     repository,
 		Number:         int64(githubPR.GetNumber()),
 		URL:            handOffPullRequestURL(githubPR.GetHTMLURL(), rawURL),
 		Title:          githubPR.GetTitle(),
+		Description:    githubPR.GetBody(),
+		Draft:          githubPR.GetDraft(),
 		State:          githubPR.GetState(),
 		HeadBranch:     githubPR.GetHead().GetRef(),
 		HeadRepository: githubPR.GetHead().GetRepo().GetFullName(),
-	}, nil
+	}
+	if parsed.Host.IsDotCom() {
+		pr.GitHubDotComParticipantIDs = githubPullRequestParticipantIDs(githubPR)
+	}
+	return pr, nil
+}
+
+func githubPullRequestParticipantIDs(pr *github.PullRequest) []string {
+	var ids []string
+	seen := make(map[int64]bool)
+	for _, participant := range append([]*github.User{pr.GetUser()}, pr.Assignees...) {
+		id := participant.GetID()
+		if id <= 0 || seen[id] || strings.EqualFold(participant.GetType(), "Bot") ||
+			strings.HasSuffix(strings.ToLower(strings.TrimSpace(participant.GetLogin())), "[bot]") {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	return ids
 }
 
 func loadBitbucketHandOffPullRequest(
@@ -470,6 +572,8 @@ func loadBitbucketHandOffPullRequest(
 		Number:         number,
 		URL:            handOffPullRequestURL(pullRequest.HTMLURL, rawURL),
 		Title:          pullRequest.Title,
+		Description:    pullRequest.Description,
+		Draft:          pullRequest.Draft,
 		State:          pullRequest.State,
 		HeadBranch:     pullRequest.SourceBr,
 		HeadRepository: pullRequest.SourceRepository,
@@ -609,6 +713,32 @@ func resolveImplementationStageIndex(stages []handOffStage) (int, error) {
 	return 0, invalidArgument("Cannot choose an implementation stage. Stages: " + joinStageNames(stages))
 }
 
+func executionPlanIndexForLineStep(tx *gorm.DB, line *models.FactoryLine, lineStepIndex int) (int, error) {
+	if lineStepIndex < 0 || lineStepIndex >= len(line.Steps) {
+		return 0, models.ErrFactoryLineStepOutOfRange
+	}
+	steps, err := line.ExecutionPlan(tx)
+	if err != nil {
+		return 0, err
+	}
+	stageKey := fmt.Sprintf("phase-%d", lineStepIndex)
+	if len(line.Stages) > 0 {
+		stageKey = ""
+		for _, stage := range line.StagesValue() {
+			if stage.StepIndex != nil && *stage.StepIndex == lineStepIndex {
+				stageKey = stage.Key
+				break
+			}
+		}
+	}
+	for index, step := range steps {
+		if step.StageKey == stageKey && step.AppID == line.Steps[lineStepIndex].AppID {
+			return index, nil
+		}
+	}
+	return 0, invalidArgument("The implementation stage is not active on this line.")
+}
+
 func resolveVerifyStageIndex(stages []handOffStage) (int, error) {
 	last := -1
 	for _, stage := range stages {
@@ -632,11 +762,12 @@ func joinStageNames(stages []handOffStage) string {
 }
 
 func parseHandOffPullRequestURL(rawURL string) (parsedHandOffPullRequestURL, bool) {
-	if repository, number, ok := parseGitHubPullRequestURL(rawURL); ok {
+	if host, repository, number, ok := parseGitHubPullRequestURL(rawURL); ok {
 		return parsedHandOffPullRequestURL{
 			Provider:   models.FactoryPullRequestProviderGitHub,
 			Repository: repository,
 			Number:     number,
+			Host:       host,
 		}, true
 	}
 	return parseBitbucketPullRequestURL(rawURL)
@@ -658,37 +789,46 @@ func parseBitbucketPullRequestURL(rawURL string) (parsedHandOffPullRequestURL, b
 	}, true
 }
 
-func parseGitHubPullRequestURL(rawURL string) (repository string, number int, ok bool) {
+func parseGitHubPullRequestURL(rawURL string) (host githubcommon.Host, repository string, number int, ok bool) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || !strings.EqualFold(parsed.Hostname(), "github.com") {
-		return "", 0, false
+	if err != nil || !githubcommon.IsKnownGitHubWebHostname(parsed.Hostname()) {
+		return githubcommon.Host{}, "", 0, false
+	}
+	host, err = githubcommon.ParseHost(parsed.Hostname())
+	if err != nil {
+		return githubcommon.Host{}, "", 0, false
 	}
 
 	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
 	if len(parts) < 4 || parts[0] == "" || parts[1] == "" || parts[2] != "pull" {
-		return "", 0, false
+		return githubcommon.Host{}, "", 0, false
 	}
 
 	number, err = strconv.Atoi(parts[3])
 	if err != nil || number <= 0 {
-		return "", 0, false
+		return githubcommon.Host{}, "", 0, false
 	}
-	return parts[0] + "/" + parts[1], number, true
+	return host, parts[0] + "/" + parts[1], number, true
 }
 
-func latestTrackedPullRequest(tx *gorm.DB, orderID uuid.UUID) (*models.FactoryPullRequest, error) {
+func trackedPullRequests(tx *gorm.DB, orderID uuid.UUID) ([]models.FactoryPullRequest, error) {
 	grouped, err := models.ListPullRequestsByWorkOrderIDs(tx, []uuid.UUID{orderID})
 	if err != nil {
 		return nil, err
 	}
-	prs := grouped[orderID]
-	if len(prs) == 0 {
-		return nil, nil
-	}
-	return &prs[0], nil
+	return grouped[orderID], nil
 }
 
-func publishVerificationHandOff(ctx context.Context, deps IntakeDependencies, db *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder) (*models.FactoryPullRequest, error) {
+func firstOpenPullRequest(pullRequests []models.FactoryPullRequest) *models.FactoryPullRequest {
+	for i := range pullRequests {
+		if pullRequests[i].State == models.FactoryPullRequestStateOpen {
+			return &pullRequests[i]
+		}
+	}
+	return nil
+}
+
+func publishVerificationHandOff(ctx context.Context, deps IntakeDependencies, db *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder) ([]models.FactoryPullRequest, error) {
 
 	if err := messages.PublishFactoryWorkOrderUpdated(
 		factory.ID.String(),
@@ -697,29 +837,14 @@ func publishVerificationHandOff(ctx context.Context, deps IntakeDependencies, db
 	); err != nil {
 		log.WithError(err).Warnf("Failed to publish factory work order updated for order %s", order.ID)
 	}
-	tracked, err := latestTrackedPullRequest(db, order.ID)
+	tracked, err := trackedPullRequests(db, order.ID)
 	if err != nil {
 		return nil, err
 	}
-	trackedPR := tracked
-	if trackedPR != nil && trackedPR.Provider == models.FactoryPullRequestProviderGitHub {
-		ScheduleFactoryPullRequestMergeabilityRefresh(
-			ctx,
-			deps,
-			factory.OrganizationID,
-			factory.ID,
-			trackedPR.ID,
-		)
-		StartPullRequestChecks(ctx, deps, trackedPR.ID)
-		StartVisualEvidenceCapture(
-			ctx,
-			deps,
-			factory.OrganizationID,
-			factory.ID,
-			trackedPR.ID,
-		)
+	for i := range tracked {
+		startPullRequestFollowUps(ctx, deps, factory, &tracked[i])
 	}
-	if trackedPR != nil {
+	if len(tracked) > 0 {
 		if err := StartAutomaticCustomAutomations(ctx, deps, factory, order); err != nil {
 			log.WithError(err).Warnf("Failed to start custom automation for order %s", order.ID)
 		}
@@ -731,5 +856,27 @@ func publishVerificationHandOff(ctx context.Context, deps IntakeDependencies, db
 	); err != nil {
 		log.WithError(err).Warnf("Failed to publish factory work order updated for order %s", order.ID)
 	}
-	return trackedPR, nil
+	return tracked, nil
+}
+
+// startPullRequestFollowUps starts the mergeability refresh, visual evidence,
+// and pull request checks for one pull request on the task.
+func startPullRequestFollowUps(ctx context.Context, deps IntakeDependencies, factory *models.Factory, pullRequest *models.FactoryPullRequest) {
+	if pullRequest.Provider == models.FactoryPullRequestProviderGitHub {
+		ScheduleFactoryPullRequestMergeabilityRefresh(
+			ctx,
+			deps,
+			factory.OrganizationID,
+			factory.ID,
+			pullRequest.ID,
+		)
+		StartVisualEvidenceCapture(
+			ctx,
+			deps,
+			factory.OrganizationID,
+			factory.ID,
+			pullRequest.ID,
+		)
+	}
+	StartPullRequestChecks(ctx, deps, pullRequest.ID)
 }

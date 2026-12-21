@@ -1,12 +1,14 @@
 import { useMemo, type ReactNode } from "react";
 
-import type { FilesFile } from "@/api-client";
+import type { FactoriesFactoryStageRun, FilesFile } from "@/api-client";
+import { Button } from "@/components/ui/button";
 import { useWorkOrder } from "@/hooks/useFactoryData";
 
 import type { ManualCustomAutomation } from "../../lib/customAutomation";
 import type { IntentAnalysisChat } from "./WorkOrderIntentDocument";
 import { phasesWithRunArtifacts } from "./attachStreamArtifacts";
 import { AutomationsConsoleVariant } from "./redesign/AutomationsConsoleVariant";
+import { BacklogCustomRunCards } from "./BacklogCustomRunCards";
 import { ANALYSIS_PLANNING_COPY } from "./useAnalysisPlanningSession";
 import { useSplitRunStreamArtifacts } from "./useSplitRunStreamArtifacts";
 import { SPLIT_RUN_ANALYZING_NOTE } from "./splitRunFooter";
@@ -16,6 +18,10 @@ import type { SplitRunFooterActions } from "./useSplitRunFooterActions";
 import type { useSplitRunPopupData } from "./useSplitRunPopupData";
 import type { useSplitRunWorkOrderEdits } from "./useSplitRunWorkOrderEdits";
 import { WorkOrderSplitRunOverview } from "./WorkOrderSplitRunOverview";
+import { consoleColumnList } from "./redesign/consoleColumns";
+import { phasesWithoutTaskRuns, placedTaskRuns } from "./taskRuns/taskRuns";
+import { TaskRunsLoadError } from "./taskRuns/TaskRunsLoadError";
+import { TaskRunsProvider } from "./taskRuns/TaskRunsProvider";
 
 type SplitRunPopupTabsProps = {
   fixture: SplitRunFixture;
@@ -29,6 +35,7 @@ type SplitRunPopupTabsProps = {
   lineId?: string;
   canUpdate: boolean;
   manualCustomAutomations?: readonly ManualCustomAutomation[];
+  backlogCustomRunsStatus?: { isError: boolean; isFetching: boolean; retry: () => void };
   footerActions: SplitRunFooterActions;
   resultFooter?: ReactNode;
   sidebarNote?: ReactNode;
@@ -54,6 +61,7 @@ function SplitRunPopupOverview({
   sidebarNote,
   analysis,
   sourceOnly,
+  automationRuns,
 }: Pick<
   SplitRunPopupTabsProps,
   | "fixture"
@@ -68,7 +76,7 @@ function SplitRunPopupOverview({
   | "sidebarNote"
   | "analysis"
   | "sourceOnly"
-> & { files?: FilesFile[] }) {
+> & { files?: FilesFile[]; automationRuns?: ReactNode }) {
   return (
     <WorkOrderSplitRunOverview
       title={edits.title}
@@ -96,6 +104,7 @@ function SplitRunPopupOverview({
       descriptionBusy={sourceOnly ? edits.descriptionBusy : undefined}
       onDescriptionSave={sourceOnly ? edits.saveDescription : undefined}
       sidebarNote={sidebarNote}
+      automationRuns={automationRuns}
     />
   );
 }
@@ -106,7 +115,43 @@ function SplitRunPopupOverview({
  * summary panel carries status, owner, spend, outputs, and the decision
  * actions. A draft with Planning on keeps the refinement view instead.
  */
-export function SplitRunPopupTabs({
+export function SplitRunPopupTabs(props: SplitRunPopupTabsProps) {
+  const { organizationId, factoryId, factoryKey, orderId, orderNumber, lineId, canUpdate, fixture } = props;
+  return (
+    <TaskRunsProvider
+      organizationId={organizationId}
+      factoryId={factoryId}
+      factoryKey={factoryKey}
+      orderId={orderId}
+      orderNumber={orderNumber}
+      lineId={lineId}
+      phases={fixture.phases}
+      canRetry={canUpdate}
+    >
+      {(taskRuns) => <SplitRunPopupTabsContent {...props} taskRuns={taskRuns} />}
+    </TaskRunsProvider>
+  );
+}
+
+/** Phases with their stream artifacts. A run row replaces the card of a run that has a column. */
+function useConsoleFixture(
+  fixture: SplitRunFixture,
+  taskRuns: FactoriesFactoryStageRun[],
+  organizationId?: string,
+  factoryId?: string,
+  orderId?: string,
+) {
+  const artifactIndex = useSplitRunStreamArtifacts(organizationId, factoryId, orderId);
+  return useMemo(() => {
+    const withArtifacts = phasesWithRunArtifacts(fixture.phases, artifactIndex);
+    const columnIds = consoleColumnList(fixture.stageColumns).map((column) => column.id);
+    const placed = placedTaskRuns(taskRuns, columnIds);
+    const phases = placed.length ? phasesWithoutTaskRuns(withArtifacts, placed) : withArtifacts;
+    return phases === fixture.phases ? fixture : { ...fixture, phases };
+  }, [artifactIndex, fixture, taskRuns]);
+}
+
+function SplitRunPopupTabsContent({
   fixture,
   edits,
   popupData,
@@ -118,6 +163,7 @@ export function SplitRunPopupTabs({
   lineId,
   canUpdate,
   manualCustomAutomations,
+  backlogCustomRunsStatus,
   footerActions,
   resultFooter,
   sidebarNote,
@@ -126,22 +172,22 @@ export function SplitRunPopupTabs({
   sessionLookupError,
   panelReview,
   header,
-}: SplitRunPopupTabsProps) {
+  taskRuns,
+}: SplitRunPopupTabsProps & { taskRuns: FactoriesFactoryStageRun[] }) {
   const liveWorkOrder = useWorkOrder(organizationId ?? "", factoryId ?? "", orderId ?? "");
   const files = liveWorkOrder.isSuccess ? liveWorkOrder.data?.files : undefined;
-  const artifactIndex = useSplitRunStreamArtifacts(organizationId, factoryId, orderId);
-  const consoleFixture = useMemo(() => {
-    const phases = phasesWithRunArtifacts(fixture.phases, artifactIndex);
-    return phases === fixture.phases ? fixture : { ...fixture, phases };
-  }, [artifactIndex, fixture]);
+  const consoleFixture = useConsoleFixture(fixture, taskRuns, organizationId, factoryId, orderId);
   const showAutomations = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
   const lookupErrorNote = sessionLookupErrorNote(sessionLookupError);
+  const historyErrorNote = backlogHistoryErrorNote(backlogCustomRunsStatus);
   if (!showAutomations) {
     return (
       <>
         {header(null)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {lookupErrorNote}
+          {historyErrorNote}
+          <TaskRunsLoadError />
           <SplitRunPopupOverview
             fixture={fixture}
             edits={edits}
@@ -156,6 +202,19 @@ export function SplitRunPopupTabs({
             sidebarNote={sidebarNote}
             analysis={analysis}
             sourceOnly={sourceOnly}
+            automationRuns={
+              <BacklogCustomRunCards
+                fixture={consoleFixture}
+                organizationId={organizationId}
+                factoryId={factoryId}
+                factoryKey={factoryKey}
+                orderId={orderId}
+                orderNumber={orderNumber}
+                canUpdate={canUpdate}
+                footerActions={footerActions}
+                manualCustomAutomations={manualCustomAutomations}
+              />
+            }
           />
         </div>
       </>
@@ -167,6 +226,8 @@ export function SplitRunPopupTabs({
       {header(null)}
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
         {lookupErrorNote}
+        {historyErrorNote}
+        <TaskRunsLoadError />
         <AutomationsConsoleVariant
           fixture={consoleFixture}
           organizationId={organizationId}
@@ -214,5 +275,17 @@ function sessionLookupErrorNote(error?: string) {
     <p className="shrink-0 px-8 pt-4 text-[13px] text-destructive" role="alert">
       {ANALYSIS_PLANNING_COPY.failedLoadRefinement}
     </p>
+  );
+}
+
+function backlogHistoryErrorNote(status: SplitRunPopupTabsProps["backlogCustomRunsStatus"]) {
+  if (!status?.isError) return null;
+  return (
+    <div role="alert" className="flex shrink-0 items-center justify-between gap-3 px-5 py-3 text-sm text-destructive">
+      <span>Could not load Backlog automation runs. Retry to update the run history.</span>
+      <Button variant="outline" size="sm" disabled={status.isFetching} onClick={status.retry}>
+        {status.isFetching ? "Retrying…" : "Retry"}
+      </Button>
+    </div>
   );
 }

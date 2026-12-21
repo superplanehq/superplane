@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	factorycomponent "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
@@ -208,6 +210,9 @@ func UpdateFactoryRepository(
 		}
 		return nil, factoryErrorToStatus(err, "failed to update factory repository")
 	}
+	// Workspace-scope triggers keep the same expression, so only a new Setup
+	// moves their webhooks to the new primary repository.
+	refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
 
 	lines, err := factory.ListLines(db)
 	if err != nil {
@@ -289,6 +294,12 @@ func reconcileFactoryRepository(
 	}
 	config := factory.OnboardingConfigValue()
 	nextBranch := strings.TrimSpace(config.DefaultBranch)
+	backlogRepository := config.BacklogRepository
+	if backlogRepository == "" {
+		backlogRepository = repository
+	}
+	previousGitHubHost := githubHostForVCSIntegration(tx, factory.OrganizationID, previousVCSIntegrationID)
+	nextGitHubHost := githubHostForVCSIntegration(tx, factory.OrganizationID, vcsIntegrationID)
 	if retargetTasks {
 		if err := factory.RetargetUnfinishedWorkOrderBranches(
 			tx,
@@ -322,19 +333,31 @@ func reconcileFactoryRepository(
 		previousIntegrationName, integrationName = previousIntegration.InstallationName, integration.InstallationName
 	}
 
-	intakeCanvasIDs := make(map[uuid.UUID]struct{}, len(intakes))
+	intakeSourcesByCanvas := make(map[uuid.UUID]string, len(intakes))
 	for _, intake := range intakes {
-		if intake.Source == models.FactoryIntakeSourceGitHubIssues {
-			intakeCanvasIDs[intake.CanvasID] = struct{}{}
+		if intake.Source == models.FactoryIntakeSourceGitHubIssues || intake.Source == models.FactoryIntakeSourceDependabotAlerts {
+			intakeSourcesByCanvas[intake.CanvasID] = intake.Source
 		}
 	}
 	handlerCanvasIDs := make(map[uuid.UUID]struct{}, len(handlers))
 	for _, handler := range handlers {
 		handlerCanvasIDs[handler.CanvasID] = struct{}{}
 	}
+	bindings, err := factoryConfigurationSavedBindings(tx, factory)
+	if err != nil {
+		return err
+	}
 
 	for i := range canvasesForFactory {
 		canvas := &canvasesForFactory[i]
+		binding := bindings[canvas.ID]
+		_, pinnedRepository := binding["resource_id"]
+		_, pinnedIntegration := binding["integration_id"]
+		previousApp, previousBacklog := previousAppRepository, previousBacklogRepository
+		if pinnedRepository {
+			// Explicit automation repositories do not follow workspace defaults.
+			previousApp, previousBacklog = "", ""
+		}
 		liveVersion, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
 		if err != nil {
 			return err
@@ -352,41 +375,80 @@ func reconcileFactoryRepository(
 			case "line-implementation":
 				managedRunnerNodeIDs[implementationAgentNodeID] = true
 				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{
-					{from: previousAppRepository, to: orderRepositoryExpression},
+					{from: previousApp, to: orderRepositoryExpression},
 					{from: previousDefaultBranch, to: orderDefaultBranchExpression},
 					{from: legacyAppRepositoryExpression, to: orderRepositoryExpression},
 					{from: legacyDefaultBranchExpression, to: orderDefaultBranchExpression},
 				}) || changed
 			case "pr-closure":
-				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{{from: previousAppRepository, to: repository}}) || changed
+				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{{from: previousApp, to: repository}}) || changed
 			case "issue-intake":
-				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{{from: previousBacklogRepository, to: repository}}) || changed
+				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{{from: previousBacklog, to: backlogRepository}}) || changed
 			case "risk-score":
 				managedRunnerNodeIDs["assess-risk"] = true
-				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{{from: previousAppRepository, to: repository}}) || changed
+				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{{from: previousApp, to: repository}}) || changed
 			case "visual-evidence":
 				managedRunnerNodeIDs["capture-visual-evidence"] = true
-				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{{from: previousAppRepository, to: repository}}) || changed
+				changed = replaceNodeConfigurationValues(nodes, []configurationReplacement{{from: previousApp, to: repository}}) || changed
 			case scheduledIntakeTemplateID:
-				changed = replaceWorkspaceCheckoutTarget(nodes, config.EffectiveVCSProvider(), previousAppRepository, repository, previousDefaultBranch, nextBranch) || changed
+				if !pinnedRepository {
+					changed = replaceWorkspaceCheckoutTarget(nodes, config.EffectiveVCSProvider(), previousApp, repository, previousDefaultBranch, nextBranch, previousGitHubHost, nextGitHubHost) || changed
+				}
 			}
 			if template.id == "line-implementation" {
 				changed = replaceLegacyCheckoutBaseToken(nodes, managedRunnerNodeIDs) || changed
 			}
 		}
-		if models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID {
-			changed = replaceWorkspaceCheckoutTarget(nodes, config.EffectiveVCSProvider(), previousAppRepository, repository, previousDefaultBranch, nextBranch) || changed
+		isCustomAutomation := models.FactoryAppTemplateID(nodes) == models.FactoryAppTemplateCustomAutomationID
+		if isCustomAutomation {
+			for _, node := range nodes {
+				if config.EffectiveVCSProvider() == models.ProviderGitHub && node.ComponentName() == "github.onPullRequest" && node.Configuration["workspaceActivity"] == true {
+					managedVCSNodeIDs[node.ID] = true
+					continue
+				}
+				template, _ := node.Metadata[models.FactoryAppTemplateMetadataKey].(map[string]any)
+				if node.Type != models.NodeTypeTrigger {
+					continue
+				}
+				var runnerID string
+				switch template["startMode"] {
+				case models.FactoryCustomAutomationPROpenedMode:
+					runnerID = customAutomationPROpenedRunnerID
+				case models.FactoryCustomAutomationPRUpdatedMode:
+					runnerID = customAutomationPRUpdatedRunnerID
+				default:
+					continue
+				}
+				managedVCSNodeIDs[node.ID] = true
+				if agent := customAutomationAgentForRunner(nodes, runnerID); agent != nil {
+					managedRunnerNodeIDs[agent.ID] = true
+				}
+			}
 		}
-		if _, ok := intakeCanvasIDs[canvas.ID]; ok {
-			graph := resolveIntakeGraph(models.FactoryIntakeSourceGitHubIssues, models.LiveCanvasSpec{
+		if isCustomAutomation && !pinnedRepository {
+			changed = replaceWorkspaceCheckoutTarget(nodes, config.EffectiveVCSProvider(), previousApp, repository, previousDefaultBranch, nextBranch, previousGitHubHost, nextGitHubHost) || changed
+		}
+		if isCustomAutomation && !pinnedRepository && slices.ContainsFunc(nodes, func(node models.Node) bool {
+			return node.ComponentName() == "schedule" || node.ComponentName() == factorycomponent.OnWebhookTriggerName || node.Configuration["workspaceActivity"] == true
+		}) {
+			for i := range nodes {
+				if !isFactoryAgentHarness(nodes[i].ComponentName()) {
+					continue
+				}
+				managedRunnerNodeIDs[nodes[i].ID] = true
+				changed = refreshCustomAutomationCheckout(&nodes[i], factory, nextGitHubHost) || changed
+			}
+		}
+		if source, ok := intakeSourcesByCanvas[canvas.ID]; ok {
+			graph := resolveIntakeGraph(source, models.LiveCanvasSpec{
 				Nodes: nodes,
 				Edges: liveVersion.Edges,
 			})
 			managedVCSNodeIDs[graph.TriggerNodeID] = true
 			managedVCSNodeIDs[graph.AuthorPermissionNodeID] = true
 			managedRunnerNodeIDs[graph.AnalysisNodeID] = true
-			changed = replaceTriggerRepository(nodes, "github.onIssue", previousBacklogRepository, repository) || changed
-			changed = replaceTriggerRepository(nodes, "github.onDependabotAlert", previousBacklogRepository, repository) || changed
+			changed = replaceTriggerRepository(nodes, "github.onIssue", previousBacklog, backlogRepository) || changed
+			changed = replaceTriggerRepository(nodes, "github.onDependabotAlert", previousBacklog, backlogRepository) || changed
 		}
 		if _, ok := handlerCanvasIDs[canvas.ID]; ok {
 			spec := models.LiveCanvasSpec{
@@ -400,18 +462,20 @@ func reconcileFactoryRepository(
 			} else {
 				maps.Copy(managedRunnerNodeIDs, graph.discussionRunnerNodeIDs(spec))
 			}
-			changed = replaceGitHubTriggerRepository(nodes, previousAppRepository, repository) || changed
+			changed = replaceGitHubTriggerRepository(nodes, previousApp, repository) || changed
 		}
-		changed = replaceVCSNodeIntegration(
-			nodes,
-			managedVCSNodeIDs,
-			previousVCSIntegrationID,
-			vcsIntegrationID,
-			previousAppRepository,
-			previousBacklogRepository,
-			repository,
-		) || changed
-		changed = replaceRunnerVCSIntegration(nodes, managedRunnerNodeIDs, previousIntegrationName, integrationName) || changed
+		if !pinnedIntegration {
+			changed = replaceVCSNodeIntegration(
+				nodes,
+				managedVCSNodeIDs,
+				previousVCSIntegrationID,
+				vcsIntegrationID,
+				previousAppRepository,
+				previousBacklogRepository,
+				repository,
+			) || changed
+			changed = replaceRunnerVCSIntegration(nodes, managedRunnerNodeIDs, previousIntegrationName, integrationName) || changed
+		}
 		if !changed {
 			continue
 		}
@@ -425,7 +489,7 @@ func reconcileFactoryRepository(
 			nodes,
 			slices.Clone(liveVersion.Edges),
 			changesets.CanvasPublisherOptions{
-				Registry:       deps.Registry,
+				Registry:       deps.automationRegistry(),
 				OrgID:          canvas.OrganizationID,
 				Encryptor:      deps.Encryptor,
 				AuthService:    deps.AuthService,
@@ -434,9 +498,66 @@ func reconcileFactoryRepository(
 		); err != nil {
 			return fmt.Errorf("publish %q repository update: %w", canvas.Name, err)
 		}
+		if isCustomAutomation {
+			published, err := models.FindLiveCanvasVersionInTransaction(tx, canvas.ID)
+			if err != nil {
+				return err
+			}
+			if err := models.RefreshAutomationArtifactRevision(tx, canvas.OrganizationID, canvas.ID.String(), liveVersion.ID.String(), published.ID.String()); err != nil {
+				return err
+			}
+		}
 	}
 
 	return ensureFactoryMergeabilityWebhook(ctx, tx, deps, factory)
+}
+
+func sharedTaskCheckout(environment []any) bool {
+	for _, value := range environment {
+		entry, ok := value.(map[string]any)
+		if ok && configString(entry, "name") == "REPO" && strings.Contains(configString(entry, "value"), "workOrder?.repository") {
+			return true
+		}
+	}
+	return false
+}
+
+func checkoutNamesUseExpressions(environment []any, names ...string) bool {
+	for _, value := range environment {
+		entry, ok := value.(map[string]any)
+		if !ok || !slices.Contains(names, configString(entry, "name")) {
+			continue
+		}
+		if strings.Contains(configString(entry, "value"), "{{") {
+			return true
+		}
+	}
+	return false
+}
+
+func refreshCustomAutomationCheckout(node *models.Node, factory *models.Factory, githubHost string) bool {
+	current, _ := node.Configuration["environment"].([]any)
+	shared := sharedTaskCheckout(current)
+	// A task trigger checks out the task repository. Keep those expressions.
+	if checkoutNamesUseExpressions(current, "REPO", "BASE") && !shared {
+		return false
+	}
+	checkout := customAutomationCheckoutEnvironment(factory, pb.FactoryCustomAutomation_START_MODE_SCHEDULED, githubHost, false)
+	if shared {
+		checkout = backlogSharedCheckoutEnvironment(factory, githubHost)
+	}
+	// Only checkout variables belong to the workspace. Preserve user-added values.
+	updated := slices.DeleteFunc(slices.Clone(current), func(value any) bool {
+		entry, ok := value.(map[string]any)
+		return ok && slices.Contains([]string{"REPO", "REPO_URL", "SOURCE_REPO", "BASE"}, configString(entry, "name"))
+	})
+	updated = append(updated, checkout...)
+	if reflect.DeepEqual(current, updated) {
+		return false
+	}
+	node.Configuration = maps.Clone(node.Configuration)
+	node.Configuration["environment"] = updated
+	return true
 }
 
 func factoryTemplateVCSNodeIDs(templateID string) []string {
@@ -608,6 +729,9 @@ type configurationReplacement struct {
 func replaceNodeConfigurationValues(nodes []models.Node, replacements []configurationReplacement) bool {
 	changed := false
 	for i := range nodes {
+		if nodes[i].ComponentName() == "github.onPullRequest" && nodes[i].Configuration["workspaceActivity"] == true {
+			continue // The authored trigger repository does not follow the workspace default.
+		}
 		configuration, nodeChanged := replaceConfigurationValues(nodes[i].Configuration, replacements)
 		if !nodeChanged {
 			continue
@@ -656,7 +780,7 @@ func replaceConfigurationValues(value any, replacements []configurationReplaceme
 // replaceWorkspaceCheckoutTarget keeps a baked checkout on the workspace
 // repository and branch together. A repository change rewrites the repository
 // slug and its clone URL. A branch change rewrites only BASE.
-func replaceWorkspaceCheckoutTarget(nodes []models.Node, provider, previousRepository, nextRepository, previousBranch, nextBranch string) bool {
+func replaceWorkspaceCheckoutTarget(nodes []models.Node, provider, previousRepository, nextRepository, previousBranch, nextBranch, previousGitHubHost, nextGitHubHost string) bool {
 	changed := replaceLiteralCheckoutBase(nodes, previousBranch, nextBranch)
 	previousRepository = strings.TrimSpace(previousRepository)
 	nextRepository = strings.TrimSpace(nextRepository)
@@ -665,7 +789,7 @@ func replaceWorkspaceCheckoutTarget(nodes []models.Node, provider, previousRepos
 	}
 	return replaceNodeConfigurationValues(nodes, []configurationReplacement{
 		{from: previousRepository, to: nextRepository},
-		{from: runner.WorkspaceContextRepoURL(provider, previousRepository), to: runner.WorkspaceContextRepoURL(provider, nextRepository)},
+		{from: runner.WorkspaceContextRepoURL(provider, previousRepository, previousGitHubHost), to: runner.WorkspaceContextRepoURL(provider, nextRepository, nextGitHubHost)},
 	}) || changed
 }
 

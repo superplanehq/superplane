@@ -10,7 +10,8 @@ import (
 )
 
 const (
-	APIVersion = "v1"
+	APIVersion                = "v1"
+	OrganizationSelectionHint = "Run superplane organizations list to see your organizations, then superplane context <organization>."
 )
 
 // OrganizationDomainType returns the authorization domain type used for all

@@ -83,12 +83,14 @@ type PropertyUpdateContext struct {
 }
 
 type SecretUpdateContext struct {
-	SecretName   string
-	Value        string
-	Logger       *log.Entry
-	HTTP         HTTPContext
-	Secrets      IntegrationSecretStorage
-	Properties   IntegrationPropertyStorage
+	SecretName string
+	Value      string
+	Logger     *log.Entry
+	HTTP       HTTPContext
+	Secrets    interface {
+		Update(name, value string) error
+	}
+	Properties   IntegrationPropertyStorageReader
 	Capabilities CapabilityContext
 }
 
@@ -118,6 +120,7 @@ type SetupStepContext struct {
 	Secrets         IntegrationSecretStorage
 	Properties      IntegrationPropertyStorage
 	Capabilities    CapabilityContext
+	Configuration   map[string]any
 }
 
 type StepInfo struct {

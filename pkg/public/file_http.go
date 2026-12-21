@@ -1,7 +1,9 @@
 package public
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/blob"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -73,17 +76,50 @@ func (s *Server) handleFileContentUpload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if r.ContentLength > models.MaxFileBytes {
-		http.Error(w, fmt.Sprintf("file exceeds %d bytes", models.MaxFileBytes), http.StatusRequestEntityTooLarge)
+	var credentialScopes [][]string
+	if claims, ok := middleware.GetScopedTokenClaimsFromContext(r.Context()); ok {
+		credentialScopes = append(credentialScopes, claims.Scopes)
+	}
+	if user.HasAPIKeyCanvasScope() {
+		credentialScopes = append(credentialScopes, apiKeyCanvasScopes(user.APIKeyCanvasIDs))
+	}
+	// Each authenticated restriction must allow the upload, even when both apply.
+	rule := authorization.AuthorizationRule{Resource: resource, Action: action}
+	for _, scopes := range credentialScopes {
+		encoded, err := json.Marshal(scopes)
+		if err != nil {
+			log.Errorf("Failed to encode file upload credential scopes: %v", err)
+			http.Error(w, "Failed to encode credential scopes", http.StatusInternalServerError)
+			return
+		}
+		if !authorization.HasRequiredScopedTokenPermissionForScopes(string(encoded), nil, rule) {
+			http.Error(w, "Unauthorized", http.StatusForbidden)
+			return
+		}
+	}
+
+	if r.ContentLength > file.MaxBytes() {
+		http.Error(w, fmt.Sprintf("file exceeds %d bytes", file.MaxBytes()), http.StatusRequestEntityTooLarge)
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
 	defer cancel()
 	r = r.WithContext(ctx)
-	r.Body = http.MaxBytesReader(w, r.Body, models.MaxFileBytes)
+	var body io.Reader = http.MaxBytesReader(w, r.Body, file.MaxBytes())
+	if file.Purpose == models.FilePurposeArtifact {
+		// Anyone with the link can download an artifact file, so its bytes
+		// must match the content type that the task shows.
+		reader := bufio.NewReader(body)
+		prefix, _ := reader.Peek(16)
+		if !artifactFilenameMatchesContentType(file.Filename, file.ContentType) || !artifactSignatureMatches(file.ContentType, prefix) {
+			http.Error(w, "Artifact content does not match its content type", http.StatusUnsupportedMediaType)
+			return
+		}
+		body = reader
+	}
 
-	if err := storedfiles.CompleteUpload(r.Context(), db, blob.Current(), file, r.Body); err != nil {
+	if err := storedfiles.CompleteUpload(r.Context(), db, blob.Current(), file, body); err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, models.ErrFileQuotaExceeded) || isMaxBytesError(err) {
 			status = http.StatusRequestEntityTooLarge
@@ -130,7 +166,7 @@ func (s *Server) handlePublicFileDownload(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Failed to download file", http.StatusInternalServerError)
 		return
 	}
-	if file.State != models.FileStateReady {
+	if file.State != models.FileStateReady || (file.Purpose == models.FilePurposeArtifact && file.CreatedByID == nil) {
 		http.Error(w, "File not found", http.StatusNotFound)
 		return
 	}

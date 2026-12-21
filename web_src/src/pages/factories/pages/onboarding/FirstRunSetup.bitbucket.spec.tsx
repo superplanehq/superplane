@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 
+import { EMPTY_LINEAR_INTAKE_SCOPE } from "../linearIntakeScope";
+import { withFirstRunQuery } from "./firstRunTestQuery";
 import { FirstRunSetup } from "./FirstRunSetup";
 import type { IntegrationId } from "./onboardingFixtures";
 import { useOnboardingSetupState, type OnboardingSetupApi } from "./useOnboardingSetupState";
@@ -42,6 +44,20 @@ vi.mock("@/hooks/useIntegrations", () => ({
       isError: false,
     };
   },
+}));
+
+vi.mock("./useFirstRunGitHubEnterprise", () => ({
+  useFirstRunGitHubEnterprise: () => ({
+    connect: vi.fn(),
+    submitOwner: vi.fn(),
+    resume: vi.fn(),
+    ready: false,
+    currentStepName: "",
+  }),
+}));
+
+vi.mock("@/hooks/useExperimentalFeature", () => ({
+  useExperimentalFeature: () => ({ has: () => false, isLoading: false, organizationReady: true }),
 }));
 
 vi.mock("./useBitbucketOnboarding", () => ({
@@ -113,28 +129,24 @@ function pageModel(setup: OnboardingSetupApi, overrides: Partial<OnboardingPageM
     setup,
     hostedAgentReady: true,
     hostedModelsAvailable: true,
-    hostedModelsAvailableLoading: false,
-    bringYourOwnKey: false,
-    bringYourOwnKeyLoading: false,
-    codexSubscriptionOffered: false,
-    codexSubscriptionLoading: false,
-    codexConnection: undefined,
-    codexSubscriptionReady: false,
-    startCodexConnection: vi.fn(),
-    cancelCodexConnection: vi.fn(),
-    codexStarting: false,
-    codexCanceling: false,
-    customProvider: false,
+    modelAccess: { showConnectAgent: false, ready: true, error: null, verify: async () => ({}) },
+    agentProviders: [],
+    subscription: { codex: undefined, claude: undefined },
     agentCredentialChoice: null,
     setAgentCredentialChoice: vi.fn(),
     agentLoading: false,
     agentModelPicker: undefined,
+    agentProviderId: undefined,
     openSection: "vcs",
     setOpenSection: vi.fn(),
     requestConnect: vi.fn(),
     selectCatalogRepository: vi.fn().mockResolvedValue(true),
     selectBitbucketRepository: vi.fn().mockResolvedValue(true),
     selectBitbucketForgeRepository: vi.fn().mockResolvedValue(true),
+    selectGitHubEnterpriseRepository: vi.fn().mockResolvedValue(true),
+    bindGitHubEnterpriseIntegration: vi.fn(),
+    githubIntegrationId: "",
+    githubHost: "",
     bitbucketIntegrationId: "",
     branchIntegrationId: "",
     defaultBranchRequired: false,
@@ -161,12 +173,8 @@ function pageModel(setup: OnboardingSetupApi, overrides: Partial<OnboardingPageM
     jiraProjectsError: false,
     retryJiraProjects: vi.fn(),
     linearIntegrationId: "",
-    linearProjectIds: [],
-    toggleLinearProject: vi.fn(),
-    linearProjects: [],
-    linearProjectsLoading: false,
-    linearProjectsError: false,
-    retryLinearProjects: vi.fn(),
+    linearScope: EMPTY_LINEAR_INTAKE_SCOPE,
+    changeLinearScope: vi.fn(),
     ...overrides,
   };
 }
@@ -187,9 +195,11 @@ function StatefulSetup({
 
 function renderSetup(connected: Set<IntegrationId>, overrides: Partial<OnboardingPageModel> = {}) {
   return render(
-    <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=welcome"]}>
-      <StatefulSetup connected={connected} overrides={overrides} />
-    </MemoryRouter>,
+    withFirstRunQuery(
+      <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=welcome"]}>
+        <StatefulSetup connected={connected} overrides={overrides} />
+      </MemoryRouter>,
+    ),
   );
 }
 
@@ -290,9 +300,11 @@ describe("FirstRunSetup Bitbucket", () => {
     bitbucketOnboarding.installedWorkspaces = [{ slug: "acme-team" }];
     bitbucketOnboarding.repositories = [{ fullName: "acme-team/api" }];
     rerender(
-      <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=welcome"]}>
-        <StatefulSetup connected={new Set()} overrides={{}} />
-      </MemoryRouter>,
+      withFirstRunQuery(
+        <MemoryRouter initialEntries={["/org-1/workspaces/PAY/setup?step=welcome"]}>
+          <StatefulSetup connected={new Set()} overrides={{}} />
+        </MemoryRouter>,
+      ),
     );
 
     await user.click(await screen.findByRole("button", { name: "Use acme-team" }));

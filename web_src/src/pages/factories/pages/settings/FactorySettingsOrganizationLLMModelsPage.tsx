@@ -1,205 +1,156 @@
-import { useState } from "react";
-
-import { Badge } from "@/components/ui/badge";
-import { usePermissions } from "@/contexts/usePermissions";
-import { useBYOKAccess } from "@/hooks/useBYOKAccess";
-import { useBYOKLLMModels, useSwitchFactoryModelSource } from "@/hooks/useLLMModelAllowlists";
+import { Link } from "react-router";
+import { factoryRouteSegment, factorySettingsSectionPath } from "../../lib/factoryPagePaths";
+import { isSubscriptionTarget } from "./useModelSourceSwitch";
 import { usePageTitle } from "@/hooks/usePageTitle";
-import { getApiErrorMessage } from "@/lib/errors";
-import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
-import { showErrorToast, showSuccessToast } from "@/lib/toast";
+import { Button } from "@/components/ui/button";
 
+import { ClaudeSubscriptionAccessNotice } from "../../subscriptions/ClaudeSubscriptionAccessNotice";
 import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettingsCard";
-import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
-import {
-  type LLMModelsSwitchDialog,
-  type LLMModelsSwitchProvider,
-  type LLMModelsSwitchTarget,
-  SwitchDialog,
-} from "./FactorySettingsLLMModelsSwitchPreview";
 import { ModelSourceBody } from "./llmModelSourceBody";
-import { byokProviderProductName, ORGANIZATION_LLM_MODELS_COPY as COPY } from "./organizationLLMModelsCopy";
-import { workspaceModelSource } from "./workspaceModelSource";
-import { FactoryCodexSubscriptionConnection } from "./FactoryCodexSubscriptionConnection";
-import { useFactoryCodexConnection } from "../onboarding/useFactoryCodexConnection";
-
-type BYOKQuery = ReturnType<typeof useBYOKLLMModels>;
-
-const NAMED_BYOK_PROVIDERS = ["anthropic", "openai", "openrouter"] as const;
+import { ORGANIZATION_LLM_MODELS_COPY as COPY } from "./organizationLLMModelsCopy";
+import { useWorkspaceModelSettings } from "./useWorkspaceModelSettings";
+import { workspaceModelSourceLabel } from "./workspaceModelSource";
+import { WorkspaceModelSourceDialog } from "./workspaceModelSourceSwitch";
+import { WorkspaceClaudeMembers } from "./WorkspaceClaudeMembers";
+import { WorkspaceCodexMembers } from "./WorkspaceCodexMembers";
+import { WorkspaceCursorMembers } from "./WorkspaceCursorMembers";
 
 export function FactorySettingsOrganizationLLMModelsPage() {
-  const { organizationId, factoryId, factory } = useFactorySettingsLayout();
-  const { canAct, isLoading: permissionsLoading } = usePermissions();
-  const canUpdate = canAct("org", "update") && !permissionsLoading;
-  const integrationsHref = useIntegrationsBasePath(organizationId);
-  const { allowed: byokAllowed, customProviderAllowed: customProviderEnabled } = useBYOKAccess(organizationId);
-  const providers: LLMModelsSwitchProvider[] = !byokAllowed
-    ? []
-    : customProviderEnabled
-      ? [...NAMED_BYOK_PROVIDERS, "custom"]
-      : [...NAMED_BYOK_PROVIDERS];
-
-  const anthropic = useBYOKLLMModels(organizationId, "anthropic", true);
-  const openai = useBYOKLLMModels(organizationId, "openai", true);
-  const openrouter = useBYOKLLMModels(organizationId, "openrouter", true);
-  const custom = useBYOKLLMModels(organizationId, "custom", customProviderEnabled);
-  const byokQueries: Record<string, BYOKQuery> = { anthropic, openai, openrouter, custom };
-  const connected = providers.filter((provider) => {
-    const query = byokQueries[provider];
-    return query.data?.connected || (query.isError && !query.isLoading);
-  });
-  const byokLoading = providers.some((provider) => byokQueries[provider].isLoading);
-
-  const subscription = useCodexSubscriptionCatalog(
-    organizationId,
-    factoryId,
-    factory.onboarding?.codexSubscription === true,
-  );
-
-  const source = workspaceModelSource(factory.onboarding?.agentHarness, connected.length > 0);
-  const currentProvider = subscription.selected
-    ? null
-    : resolveCurrentProvider(factory.onboarding, connected, byokQueries);
-  const [dialog, setDialog] = useState<LLMModelsSwitchDialog>(null);
-  const [switchedNotice, setSwitchedNotice] = useState<string | null>(null);
-  const switchSource = useSwitchFactoryModelSource(organizationId, factoryId);
-
-  usePageTitle([COPY.pageTitle, "Settings", factory.name ?? "Workspace"]);
-
-  const saveSwitch = async (
-    target: LLMModelsSwitchTarget,
-    connection?: { apiKey?: string; baseUrl?: string; apiType?: string },
-  ) => {
-    try {
-      await switchSource.mutateAsync({
-        source: target,
-        apiKey: connection?.apiKey,
-        ...(target === "custom" ? { baseUrl: connection?.baseUrl, apiType: connection?.apiType } : {}),
-      });
-      setDialog(null);
-      setSwitchedNotice(
-        target === "hosted"
-          ? "Automations in this workspace now use the SuperPlane agent."
-          : target === "custom"
-            ? "Automations in this workspace now use your custom provider."
-            : `Automations in this workspace now use the ${byokProviderProductName(target)} agent.`,
-      );
-      showSuccessToast("Model source saved.");
-    } catch (switchError) {
-      showErrorToast(getApiErrorMessage(switchError, "Unable to switch the model source."));
-    }
-  };
-
+  const settings = useWorkspaceModelSettings();
+  usePageTitle([COPY.pageTitle, "Settings", settings.factory.name ?? "Workspace"]);
   return (
     <FactorySettingsPageFrame title={COPY.pageTitle} subtitle={COPY.pageSubtitle}>
-      <div data-testid="factory-settings-llm-models" className="flex flex-col gap-5">
-        {subscription.selected ? <FactoryCodexSubscriptionConnection codex={subscription.codex} /> : null}
-        <FactorySettingsCard
-          title={COPY.modelsTitle}
-          data-testid="llm-models-list"
-          action={
-            <Badge variant="outline" data-testid="llm-models-source-badge">
-              {modelSourceBadge(source, subscription.selected)}
-            </Badge>
-          }
-        >
-          <ModelSourceBody
-            source={source}
-            switchedNotice={switchedNotice}
-            providers={providers}
-            currentProvider={currentProvider}
-            organizationId={organizationId}
-            byokQueries={byokQueries}
-            byokLoading={byokLoading}
-            canUpdate={canUpdate}
-            integrationsHref={integrationsHref}
-            {...subscription.body}
-            onChoose={(target) => setDialog({ target, step: "warn" })}
-          />
-        </FactorySettingsCard>
-      </div>
-      <SwitchDialog
-        source={source === "hosted" ? "hosted" : (currentProvider ?? "anthropic")}
-        dialog={dialog}
-        onCancel={() => setDialog(null)}
-        onContinueToKey={() => {
-          if (!dialog || dialog.target === "hosted") {
-            return;
-          }
-          if (connected.includes(dialog.target)) {
-            void saveSwitch(dialog.target);
-            return;
-          }
-          setDialog({ target: dialog.target, step: "key" });
-        }}
-        onBackToWarning={() => {
-          if (dialog) {
-            setDialog({ target: dialog.target, step: "warn" });
-          }
-        }}
-        onSaveKey={(apiKey) => {
-          if (dialog && dialog.target !== "hosted") {
-            void saveSwitch(dialog.target, { apiKey });
-          }
-        }}
-        onSaveCustom={(connection) => {
-          void saveSwitch("custom", connection);
-        }}
-        onSwitchToHosted={() => {
-          void saveSwitch("hosted");
-        }}
-      />
+      {settings.canRead ? (
+        <WorkspaceModelSettings settings={settings} />
+      ) : (
+        <p role="status" className="text-[13px] text-muted-foreground">
+          {settings.permissionsLoading
+            ? "Loading permissions..."
+            : "You do not have permission to view workspace models."}
+        </p>
+      )}
+      <WorkspaceModelSourceDialog settings={settings} />
     </FactorySettingsPageFrame>
   );
 }
 
-function useCodexSubscriptionCatalog(organizationId: string, factoryId: string, selected: boolean) {
-  const codex = useFactoryCodexConnection(organizationId, factoryId, selected);
-  const connection = codex.query.data;
-  const models = connection?.availableModels ?? [];
-  const loading =
-    selected && (codex.query.isLoading || connection?.reservationHeld === true || codex.refreshCatalog.isPending);
-  const reconnectRequired = connection?.status === "reconnect_required" || connection?.status === "disconnected";
+function WorkspaceModelSettings({ settings }: { settings: ReturnType<typeof useWorkspaceModelSettings> }) {
+  const accessNotice = settings.sourceAccess?.message;
+  if (accessNotice && settings.source === "claude-subscription") {
+    return <ClaudeSubscriptionAccessNotice {...settings.sourceAccess} />;
+  }
+  const sourceUnavailable = settings.switchFrom === "unavailable";
+  const showControls = !sourceUnavailable && !accessNotice;
+  return (
+    <div className="flex flex-col gap-4" data-testid="factory-settings-llm-models">
+      <ModelSourceCard
+        settings={settings}
+        sourceUnavailable={sourceUnavailable && !accessNotice}
+        active={showControls}
+      />
+      <FactorySettingsCard data-testid="llm-models-list">
+        {showControls && settings.switcher.switchedNotice ? (
+          <p role="status" className="mb-4 text-xs text-muted-foreground">
+            {settings.switcher.switchedNotice}
+          </p>
+        ) : null}
+        {accessNotice ? (
+          <ClaudeSubscriptionAccessNotice {...settings.sourceAccess} />
+        ) : sourceUnavailable ? (
+          <p>
+            Select another model source to run tasks.{" "}
+            {settings.source === "cursor-subscription" && <CursorAccountLink settings={settings} />}
+          </p>
+        ) : (
+          <ModelSourceBody
+            {...settings}
+            canUpdate={
+              settings.canUpdate &&
+              !settings.switcher.saving &&
+              (!settings.subscriptionSelected || settings.subscription.offered)
+            }
+          />
+        )}
+      </FactorySettingsCard>
+      {showControls && <SubscriptionMembers settings={settings} />}
+    </div>
+  );
+}
 
-  return {
-    selected,
-    codex,
-    body: {
-      subscriptionModels: selected ? models : undefined,
-      subscriptionLoading: loading,
-      subscriptionReconnectRequired: reconnectRequired,
-    },
+function ModelSourceCard({
+  settings,
+  sourceUnavailable,
+  active,
+}: {
+  settings: ReturnType<typeof useWorkspaceModelSettings>;
+  sourceUnavailable: boolean;
+  active: boolean;
+}) {
+  const sourceLabel = sourceUnavailable ? "Model source unavailable" : workspaceModelSourceLabel(settings.source);
+  return (
+    <FactorySettingsCard>
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0 space-y-1">
+          <p className="text-xs text-muted-foreground">Model source</p>
+          <p
+            role="status"
+            aria-label={active ? `${sourceLabel} is active` : sourceLabel}
+            className="text-sm font-medium"
+          >
+            {sourceLabel}
+          </p>
+        </div>
+        <Button
+          ref={settings.changeSourceButtonRef}
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+          aria-label="Change model source"
+          disabled={!settings.canUpdate || settings.switcher.saving}
+          onClick={() => settings.switcher.openDialog()}
+        >
+          Change
+        </Button>
+      </div>
+    </FactorySettingsCard>
+  );
+}
+
+function SubscriptionMembers({ settings }: { settings: ReturnType<typeof useWorkspaceModelSettings> }) {
+  const source = settings.source;
+  if (!isSubscriptionTarget(source)) return null;
+  const props = {
+    onboarding: settings.factory.onboarding,
+    organizationId: settings.organizationId,
+    factoryId: settings.factoryId,
+    canUpdate:
+      settings.canUpdate &&
+      !settings.switcher.saving &&
+      !(source === "cursor-subscription" && settings.switcher.revokedCursorSetup) &&
+      settings.subscription.offered,
+    defaultOwnerId: settings.factory.onboarding?.codexDefaultOwnerId,
+    onChangeDefaultOwner: (ownerId: string) => settings.switcher.openDialog(source, ownerId),
   };
+  if (source === "cursor-subscription") {
+    return <WorkspaceCursorMembers {...props} accountLink={<CursorAccountLink settings={settings} />} />;
+  }
+  const Members = source === "claude-subscription" ? WorkspaceClaudeMembers : WorkspaceCodexMembers;
+  return <Members {...props} />;
 }
 
-function modelSourceBadge(source: "hosted" | "own-key", usesCodexSubscription: boolean): string {
-  if (usesCodexSubscription) return COPY.subscriptionBadge;
-  return source === "hosted" ? COPY.hostedBadge : COPY.ownKeyBadge;
-}
-
-function resolveCurrentProvider(
-  onboarding: { agentHarness?: string; agentIntegrationId?: string } | undefined,
-  connected: string[],
-  queries: Record<string, BYOKQuery>,
-): LLMModelsSwitchProvider | null {
-  const integrationId = onboarding?.agentIntegrationId;
-  if (integrationId) {
-    const match = connected.find((provider) => queries[provider]?.data?.integrationId === integrationId);
-    if (isSwitchProvider(match)) {
-      return match;
-    }
-  }
-  if (onboarding?.agentHarness === "AGENT_HARNESS_CODEX" && connected.includes("openai")) {
-    return "openai";
-  }
-  if (onboarding?.agentHarness === "AGENT_HARNESS_CLAUDE_CODE") {
-    if (connected.includes("anthropic")) return "anthropic";
-    if (connected.includes("openrouter")) return "openrouter";
-  }
-  const first = connected.find(isSwitchProvider);
-  return first ?? null;
-}
-
-function isSwitchProvider(value: string | undefined): value is LLMModelsSwitchProvider {
-  return value === "anthropic" || value === "openai" || value === "openrouter" || value === "custom";
+function CursorAccountLink({ settings }: { settings: ReturnType<typeof useWorkspaceModelSettings> }) {
+  return (
+    <Link
+      className="underline underline-offset-2"
+      to={factorySettingsSectionPath(
+        settings.organizationId,
+        factoryRouteSegment(settings.factory) || settings.factoryId,
+        "account",
+        "cursor",
+      )}
+    >
+      Manage your Grok Build connection
+    </Link>
+  );
 }

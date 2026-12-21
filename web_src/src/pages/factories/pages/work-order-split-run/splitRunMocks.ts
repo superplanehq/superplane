@@ -7,14 +7,19 @@ import type {
   FactoriesWorkOrderArtifact,
   FactoriesWorkOrderCheck,
   FactoriesWorkOrderExecution,
+  FactoriesWorkOrderLineDispatch,
+  FactoryLineStage,
 } from "@/api-client";
 import { formatMinutesSecondsDuration } from "@/lib/duration";
 import {
   UNKNOWN_ORG_USER_NAME,
+  createOrgUserDisplayLookup,
   getUserInitials,
   type OrgUserDisplay,
   type OrgUserDisplayLookup,
 } from "@/lib/orgUserDisplay";
+import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../../lib/customAutomation";
+import type { ManualAutomationTask } from "../../lib/customAutomationEligibility";
 import { workOrderOwnerDisplay } from "../../lib/workOrderCreator";
 import { latestDispatchForLine } from "../../lib/workOrderNumberResolution";
 import { clockLabel, providerForName } from "./splitRunFormat";
@@ -171,16 +176,19 @@ export interface SplitRunPhase {
   stepIndex?: number;
   /** Run from an earlier dispatch. Console run history; hidden in the classic tabs. */
   historyRun?: boolean;
+  /** Run with no task that attached to the task while it waited in the run's stage. */
+  attachedRun?: boolean;
   /** Ledger cost for this phase, in USD cents. Hidden when zero. */
   costCents?: string;
   /** Ledger token count for this phase. Hidden when zero. */
   totalTokens?: string;
   /** Runner model this automation used. Hidden when empty. */
   model?: string;
+  provider?: string;
   /** Start thinking level from the dispatch that owns this run. Hidden when empty or Auto. */
   thinkingLevel?: string;
   /** Board column this app sits on, when it is a column automation. */
-  columnKey?: SplitRunBoardColumn;
+  columnKey?: string;
   /** Pull request and revision that started this activity. */
   pullRequestActivity?: {
     pullRequest?: FactoriesFactoryPullRequest;
@@ -232,6 +240,8 @@ export interface SplitRunFixture {
   assigneeIds?: string[];
   elapsed: string;
   startedLabel: string;
+  startedBy?: OrgUserDisplay;
+  autoStarted?: boolean;
   costUsd: string;
   tokensLabel: string;
   savedTokens?: number;
@@ -239,8 +249,16 @@ export interface SplitRunFixture {
   usageByModel?: WorkOrderUsageByModel[];
   usageByMachineType?: WorkOrderUsageByMachineType[];
   lineName: string;
+  pendingHandoff?: FactoriesWorkOrder["pendingHandoff"];
   currentStepIndex: number;
   lineStatus: SplitRunPhaseStatus;
+  /** Verify eligibility remains independent of the review strip. */
+  canRunVerifyCustomAutomation?: boolean;
+  /** Task authority for actions, independent of selected logs and historical runs. */
+  manualAutomationTask?: ManualAutomationTask;
+  currentStageKey?: string;
+  manualStageAppIds?: string[];
+  queuedStageAppId?: string;
   currentPhaseId: SplitRunPhaseId;
   /** When set, the popup opens this phase even if it already passed. */
   openPhaseId?: SplitRunPhaseId | null;
@@ -250,6 +268,8 @@ export interface SplitRunFixture {
   footer: SplitRunFooter;
   footerTone: SplitRunFooterTone;
   source?: SplitRunSource;
+  /** Ordered board stages snapshotted when the active dispatch started. */
+  stageColumns?: Array<{ id: string; title: string }>;
 }
 
 export { SPLIT_RUN_RUNNING };
@@ -259,6 +279,15 @@ const UNKNOWN_OWNER: OrgUserDisplay = {
   name: UNKNOWN_ORG_USER_NAME,
   initials: getUserInitials(UNKNOWN_ORG_USER_NAME) || "U",
 };
+
+function splitRunStarterDisplay(
+  order: FactoriesWorkOrder,
+  resolveUser?: OrgUserDisplayLookup,
+): OrgUserDisplay | undefined {
+  const starter = order.startedBy;
+  const lookup = resolveUser ?? createOrgUserDisplayLookup(new Map());
+  return lookup(starter?.id, starter?.name, starter?.deleted, starter?.formerMember) ?? undefined;
+}
 
 function splitRunOwnerDisplay(order: FactoriesWorkOrder, resolveUser?: OrgUserDisplayLookup): OrgUserDisplay {
   const assignee = order.assignees?.[0];
@@ -355,7 +384,8 @@ function draftSourceSentence(order: FactoriesWorkOrder): string {
   const automation = order.createdBy?.automation;
   if (automation) {
     const { componentName } = lineAutomationPresentation({ id: automation.appId, name: automation.appName });
-    return `${componentName} created this task.`;
+    const customName = automation.templateId === CUSTOM_AUTOMATION_TEMPLATE_ID ? automation.appName?.trim() : "";
+    return `${customName || componentName} created this task.`;
   }
   const creator = order.createdBy?.user?.name?.trim();
   if (creator) {
@@ -415,6 +445,8 @@ export type SplitRunFixtureOptions = {
   checks?: FactoriesWorkOrderCheck[];
   lineId?: string | null;
   lineName?: string;
+  /** Live line stages. Backlog tasks show these columns before Start saves them. */
+  lineStages?: FactoryLineStage[];
   /** Storybook keeps invented files and pull requests. Live orders do not. */
   demoArtifacts?: boolean;
   /** PR-feedback canvas runs for this task, shown as extra Log phases. */
@@ -425,6 +457,8 @@ export type SplitRunFixtureOptions = {
   closer?: SplitRunFooterCloser;
   /** Backlog analysis runs for this task, shown as extra Log phases. */
   analysisRuns?: BacklogAnalysisRun[];
+  /** Custom task-entry runs, independent of Backlog score analysis. */
+  backlogCustomRuns?: BacklogAnalysisRun[];
   /**
    * Factory apps on board columns. A related run becomes a console card
    * in that column, under the app name.
@@ -505,6 +539,7 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
     ...closurePhaseForOrder(order, displayStatus, options?.closer),
   ];
   const activeAutomationId = activeAutomationPhaseId(phases);
+  const visibleDispatch = visibleDispatchForLine(order, options?.lineId);
   const fixture: SplitRunFixture = {
     title: order.title ?? "Task",
     identifier: order.key?.trim() ?? "",
@@ -513,6 +548,8 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
     assigneeIds: (order.assignees ?? []).map((assignee) => assignee.id).filter((id): id is string => Boolean(id)),
     elapsed: elapsedForDisplay(displayStatus, order),
     startedLabel: startedLabelForOrder(order),
+    startedBy: splitRunStarterDisplay(order, options?.resolveUser),
+    autoStarted: order.autoStarted,
     costUsd: costUsdForDisplay(order),
     tokensLabel: tokensLabelForDisplay(order),
     savedTokens: parseWorkOrderMetric(order.totalTokens),
@@ -523,12 +560,25 @@ function mappedWorkOrderFixture(order: FactoriesWorkOrder, options?: SplitRunFix
       options?.lineName?.trim() ||
       visibleDispatchForLine(order, options?.lineId)?.line?.name ||
       SPLIT_RUN_RUNNING.lineName,
+    pendingHandoff: order.pendingHandoff,
     currentStepIndex: current?.stepIndex ?? 0,
+    manualAutomationTask: order,
+    currentStageKey: order.state === "STATE_OPEN" ? visibleDispatch?.currentStageKey : undefined,
+    manualStageAppIds: visibleDispatch?.steps?.flatMap((step) => (step.manualStart && step.appId ? [step.appId] : [])),
+    queuedStageAppId: visibleDispatch?.queueItem?.appId,
     lineStatus: lineStatusForDisplay(displayStatus),
+    canRunVerifyCustomAutomation:
+      displayStatus === "waiting" &&
+      current?.state === "STATE_FINISHED" &&
+      current.result === "RESULT_PASSED" &&
+      Boolean(trackedPullRequestReviewNote(order.pullRequests, order.id)),
     currentPhaseId: activeAutomationId ?? (current ? phaseIdForExecution(current, executions) : (phases[0]?.id ?? "")),
     openPhaseId: activeAutomationId,
     phases,
     source: splitRunSourceForOrder(order, options?.resolveUser),
+    stageColumns: stageColumnsForStages(
+      taskHistoryStages(order, visibleDispatch, options?.lineStages, options?.lineId),
+    ),
     ...reviewSurfaces(order, displayStatus, {
       lineId: options?.lineId,
       phases,
@@ -797,27 +847,38 @@ function phasesForOrder(
   options: SplitRunFixtureOptions | undefined,
   demoArtifacts: boolean,
 ): SplitRunPhase[] {
-  const apiChecks = options?.checks;
+  const { checks: apiChecks, artifacts, analysisRuns = [], prFeedbackRuns = [], columnApps = [] } = options ?? {};
   const prior = priorLineExecutions(order, options?.lineId, executions);
   const peers = [...prior, ...executions];
-  const columnApps = options?.columnApps ?? [];
   const knownPhases = [
     ...sourcePhasesForOrder(order, executions.length > 0, demoArtifacts),
-    ...phasesForAnalysisRuns(options?.analysisRuns ?? [], apiChecks, options?.artifacts),
+    ...phasesForAnalysisRuns(analysisRuns, apiChecks, artifacts),
+    ...phasesForBacklogCustomRuns(options, columnApps),
     ...prior.map((execution) => ({
       ...executionToPhase(order, execution, apiChecks, demoArtifacts, peers),
       historyRun: true,
     })),
     ...executions.map((execution) => executionToPhase(order, execution, apiChecks, demoArtifacts, executions)),
-    ...phasesForPRFeedbackRuns(options?.prFeedbackRuns ?? [], columnApps),
+    ...attachedRunPhases(order, apiChecks),
+    ...phasesForPRFeedbackRuns(prFeedbackRuns, columnApps),
   ];
   return [
     ...knownPhases,
-    ...phasesForColumnAppChecks(columnApps, apiChecks, options?.artifacts, knownPhases, {
+    ...phasesForColumnAppChecks(columnApps, apiChecks, artifacts, knownPhases, {
       pullRequests: options?.pullRequests ?? order.pullRequests,
       canvasRuns: options?.columnAppRuns,
     }),
   ];
+}
+
+/** Runs with no task, such as webhook runs, that attached to the task while it waited in their stage. */
+function attachedRunPhases(order: FactoriesWorkOrder, apiChecks?: FactoriesWorkOrderCheck[]): SplitRunPhase[] {
+  const runs = order.attachedRuns ?? [];
+  // No step index: line-step retry would restart the task line, not this run.
+  return runs.map((execution) => {
+    const phase = executionToPhase(order, execution, apiChecks, false, runs);
+    return { ...phase, name: phase.componentName, stepIndex: undefined, attachedRun: true };
+  });
 }
 
 export const SPLIT_RUN_CLOSURE_PHASE_ID = "done-closure";
@@ -894,6 +955,42 @@ function priorLineExecutions(
 }
 
 const ANALYSIS_PHASE_ID_PREFIX = "backlog-analysis-";
+
+function phasesForBacklogCustomRuns(
+  options: SplitRunFixtureOptions | undefined,
+  apps: SplitRunColumnApp[],
+): SplitRunPhase[] {
+  return [...(options?.backlogCustomRuns ?? [])]
+    .sort((left, right) => Date.parse(left.run.createdAt ?? "") - Date.parse(right.run.createdAt ?? ""))
+    .flatMap(({ canvasId, run }) => {
+      const app = apps.find((entry) => entry.id === canvasId);
+      if (!app || !run.id) return [];
+      const componentName = app.name?.trim() || "Custom automation";
+      const status = statusForCanvasRun(run);
+      const duration = durationForCanvasRun(run, status);
+      const line = columnAppCheckLine(run.id, componentName, run.createdAt, { run, status, duration });
+      return [
+        {
+          id: `backlog-custom-${run.id}`,
+          name: componentName,
+          componentName,
+          columnKey: "backlog" as const,
+          status,
+          duration,
+          durationRunning: status === "running",
+          startedAt: run.createdAt,
+          endedAt: run.finishedAt,
+          appId: canvasId,
+          runId: run.id,
+          artifacts: artifactsForCanvasRun(options?.artifacts, run.id),
+          checks: presentWorkOrderChecks((options?.checks ?? []).filter((check) => check.runId === run.id)),
+          stream: [line],
+          canvasSteps: [streamLineToCanvasStep(line, providerForName(componentName))],
+          ...recordedRunLedger(run),
+        },
+      ];
+    });
+}
 
 /** One task analysis can span multiple canvas runs. Present those attempts as one phase. */
 function phasesForAnalysisRuns(
@@ -1736,25 +1833,13 @@ function executionToPhase(
 ): SplitRunPhase {
   const status = statusForExecution(execution);
   const presentation = lineAutomationPresentation(execution.run, execution.step);
-  const name = presentation.name;
+  const stage = stageForExecution(order, execution);
+  const name = stage?.name?.trim() || presentation.name;
   const componentName = automationCardName(execution.run?.appName, presentation.componentName);
   const duration = durationForExecution(execution, status);
   const artifacts = demoArtifacts ? artifactsForLineExecution(order, execution) : [];
   const pullRequest = demoArtifacts ? pullRequestForLineExecution(order, execution) : undefined;
-  const line: SplitRunStreamLine = {
-    id: execution.id ?? name,
-    at: clockLabel(execution.updatedAt ?? execution.createdAt),
-    componentName,
-    status,
-    duration,
-    detail: execution.step,
-    artifact: artifacts[0],
-    pullRequest,
-    kind: "action",
-    componentType: componentName,
-    action: status === "passed" ? "passed" : status === "failed" ? "failed" : status === "running" ? "running" : "—",
-    iconSlug: "box",
-  };
+  const line = executionToStreamLine(execution, { name, componentName, status, duration, artifacts, pullRequest });
   return {
     id: phaseIdForExecution(execution, peers),
     name,
@@ -1772,9 +1857,57 @@ function executionToPhase(
     stepIndex: execution.stepIndex,
     costCents: execution.costCents,
     totalTokens: execution.totalTokens,
-    model: modelsForExecution(order, execution),
+    ...executionPhaseModel(order, execution),
     thinkingLevel: thinkingLevelForExecution(order, execution),
+    columnKey: execution.stageKey?.trim() || undefined,
   };
+}
+
+function executionPhaseModel(order: FactoriesWorkOrder, execution: FactoriesWorkOrderExecution) {
+  const provider = dispatchForExecution(order, execution)?.steps?.find(
+    (step) => (step.stepIndex ?? 0) === (execution.stepIndex ?? 0),
+  )?.provider;
+  const model =
+    provider === "cursor"
+      ? joinRunnerModels(execution.executedModels ?? []) || undefined
+      : modelsForExecution(order, execution);
+  return { provider, model };
+}
+
+function executionToStreamLine(
+  execution: FactoriesWorkOrderExecution,
+  context: {
+    name: string;
+    componentName: string;
+    status: SplitRunPhaseStatus;
+    duration: string;
+    artifacts: FactoriesWorkOrderArtifact[];
+    pullRequest: FactoriesFactoryPullRequest | undefined;
+  },
+): SplitRunStreamLine {
+  const { name, componentName, status, duration, artifacts, pullRequest } = context;
+  return {
+    id: execution.id ?? name,
+    at: clockLabel(execution.updatedAt ?? execution.createdAt),
+    componentName,
+    status,
+    duration,
+    detail: execution.step,
+    artifact: artifacts[0],
+    pullRequest,
+    kind: "action",
+    componentType: componentName,
+    action: status === "passed" ? "passed" : status === "failed" ? "failed" : status === "running" ? "running" : "—",
+    iconSlug: "box",
+  };
+}
+
+function stageForExecution(order: FactoriesWorkOrder, execution: FactoriesWorkOrderExecution) {
+  const stageKey = execution.stageKey?.trim();
+  if (!stageKey) return undefined;
+  return (order.lineDispatches ?? [])
+    .find((dispatch) => dispatch.stepExecutions?.some((item) => item.id === execution.id))
+    ?.stages?.find((stage) => stage.key === stageKey);
 }
 
 function checksForLineExecution(
@@ -1783,13 +1916,22 @@ function checksForLineExecution(
   demoArtifacts = true,
 ): WorkOrderCheckPresentation[] | undefined {
   if (!(execution.step ?? "").toLowerCase().includes("verify")) {
-    return undefined;
+    return checksReportedByRun(execution.run?.id, apiChecks);
   }
   const source = demoArtifacts ? (apiChecks ?? VERIFY_STEP_CHECKS) : (apiChecks ?? []);
   const verifyChecks = demoArtifacts
     ? source.filter((check) => VERIFY_STEP_KEYS.has(check.key ?? ""))
     : source.filter((check) => !isScoreCheckName(check.name));
   return presentWorkOrderChecks(verifyChecks);
+}
+
+/** Checks that the agent of a step reported with add_checks carry its run id. */
+function checksReportedByRun(
+  runId: string | undefined,
+  apiChecks?: FactoriesWorkOrderCheck[],
+): WorkOrderCheckPresentation[] | undefined {
+  const reported = runId ? (apiChecks ?? []).filter((check) => check.runId === runId) : [];
+  return reported.length > 0 ? presentWorkOrderChecks(reported) : undefined;
 }
 
 function artifactsForLineExecution(
@@ -1965,6 +2107,58 @@ function phaseIdForExecution(
     return base;
   }
   return `${base}-${execution.id ?? String(sameStep.indexOf(execution))}`;
+}
+
+/** Backlog tasks follow the live line. Started tasks keep the stages saved at Start. */
+function taskHistoryStages(
+  order: FactoriesWorkOrder,
+  dispatch: FactoriesWorkOrderLineDispatch | undefined,
+  lineStages: FactoryLineStage[] = [],
+  lineId?: string | null,
+): FactoryLineStage[] {
+  const saved = dispatch?.stages ?? [];
+  if (order.state !== "STATE_DRAFT" && saved.length > 0) {
+    return withEarlierDispatchStages(saved, order, lineId);
+  }
+  return withEarlierDispatchStages(lineStages.length > 0 ? lineStages : saved, order, lineId);
+}
+
+// Earlier runs keep their saved stage keys. Keep a column for each stage they
+// ran in, even after the stage was deleted from the line.
+function withEarlierDispatchStages(
+  stages: FactoryLineStage[],
+  order: FactoriesWorkOrder,
+  lineId?: string | null,
+): FactoryLineStage[] {
+  const keys = new Set(stages.map((stage) => stage.key));
+  const earlier: FactoryLineStage[] = [];
+  for (const dispatch of order.lineDispatches ?? []) {
+    if (lineId && dispatch.line?.id !== lineId) {
+      continue;
+    }
+    const ranKeys = new Set((dispatch.stepExecutions ?? []).map((execution) => execution.stageKey));
+    for (const stage of dispatch.stages ?? []) {
+      if (stage.key && ranKeys.has(stage.key) && !keys.has(stage.key)) {
+        keys.add(stage.key);
+        earlier.push(stage);
+      }
+    }
+  }
+  if (earlier.length === 0) {
+    return stages;
+  }
+  const doneIndex = stages.findIndex((stage) => stage.key === "done");
+  const insertAt = doneIndex >= 0 ? doneIndex : stages.length;
+  return [...stages.slice(0, insertAt), ...earlier, ...stages.slice(insertAt)];
+}
+
+function stageColumnsForStages(stages: FactoryLineStage[]): SplitRunFixture["stageColumns"] {
+  const columns = stages.flatMap((stage) => {
+    const id = stage.key?.trim();
+    const title = stage.name?.trim();
+    return id && title ? [{ id, title }] : [];
+  });
+  return columns.length > 0 ? columns : undefined;
 }
 
 function visibleDispatchForLine(order: FactoriesWorkOrder, lineId?: string | null) {

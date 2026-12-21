@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
+	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -16,6 +17,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -25,10 +27,12 @@ func TestReconcileFactoryRepositoryPublishesManagedRunnerCredentials(t *testing.
 		provider             string
 		runnerID             string
 		repositoryExpression string
+		pinnedBinding        bool
 	}{
-		{"line-implementation", models.ProviderBitbucket, implementationAgentNodeID, orderRepositoryExpression},
-		{"risk-score", models.ProviderGitHub, "assess-risk", "new-workspace/api"},
-		{"visual-evidence", models.ProviderGitHub, "capture-visual-evidence", "new-workspace/api"},
+		{"line-implementation", models.ProviderBitbucket, implementationAgentNodeID, orderRepositoryExpression, false},
+		{"risk-score", models.ProviderGitHub, "assess-risk", "new-workspace/api", false},
+		{"visual-evidence", models.ProviderGitHub, "capture-visual-evidence", "new-workspace/api", false},
+		{"risk-score", models.ProviderGitHub, "assess-risk", "old-workspace/api", true},
 	} {
 		t.Run(testCase.templateID, func(t *testing.T) {
 			r := support.Setup(t)
@@ -47,6 +51,16 @@ func TestReconcileFactoryRepositoryPublishesManagedRunnerCredentials(t *testing.
 				AppRepository: &repository, BacklogRepository: &repository, DefaultBranch: &branch,
 			}))
 			canvas := support.CreateFactoryCanvas(t, r, factory.ID, "Implement")
+			if testCase.pinnedBinding {
+				line, err := factory.CreateLine(db, "Delivery", nil)
+				require.NoError(t, err)
+				owner := models.FactoryConfigurationAutomation{
+					OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID,
+					StageKey: "verify", ManifestID: "risk", CanvasID: canvas.ID,
+					Binding: datatypes.JSONMap{"resource_id": "old-workspace/api", "integration_id": previousID},
+				}
+				require.NoError(t, owner.Save(db))
+			}
 			nodes := []models.Node{
 				{
 					ID: "find-pr", Name: "Find Pull Request", Type: models.NodeTypeComponent,
@@ -102,10 +116,14 @@ func TestReconcileFactoryRepositoryPublishesManagedRunnerCredentials(t *testing.
 			require.NotNil(t, findPR)
 			require.NotNil(t, managedRunner)
 			require.NotNil(t, custom)
-			assert.Equal(t, selectedID, *findPR.IntegrationID)
+			expectedIntegrationID, expectedIntegrationName := selectedID, selectedName
+			if testCase.pinnedBinding {
+				expectedIntegrationID, expectedIntegrationName = previousID, previousName
+			}
+			assert.Equal(t, expectedIntegrationID, *findPR.IntegrationID)
 			assert.Equal(t, testCase.repositoryExpression, findPR.Configuration["repository"])
 			assert.Equal(t, []any{
-				map[string]any{"source": "integration", "integration": map[string]any{"name": selectedName}},
+				map[string]any{"source": "integration", "integration": map[string]any{"name": expectedIntegrationName}},
 				map[string]any{"source": "integration", "integration": map[string]any{"name": unrelatedName}},
 			}, managedRunner.Configuration["environmentFrom"])
 			assert.Equal(t, "echo "+previousName, managedRunner.Configuration["script"])
@@ -317,8 +335,8 @@ func TestReplaceLegacyCheckoutBaseToken(t *testing.T) {
 }
 
 func TestReplaceWorkspaceCheckoutTargetKeepsRepositoryAndBranchTogether(t *testing.T) {
-	previousURL := runner.WorkspaceContextRepoURL(models.ProviderGitHub, "acme/api")
-	nextURL := runner.WorkspaceContextRepoURL(models.ProviderGitHub, "acme/web")
+	previousURL := runner.WorkspaceContextRepoURL(models.ProviderGitHub, "acme/api", "")
+	nextURL := runner.WorkspaceContextRepoURL(models.ProviderGitHub, "acme/web", "")
 	nodes := []models.Node{
 		{
 			ID: "scheduled-agent",
@@ -344,7 +362,7 @@ func TestReplaceWorkspaceCheckoutTargetKeepsRepositoryAndBranchTogether(t *testi
 		},
 	}
 
-	assert.True(t, replaceWorkspaceCheckoutTarget(nodes, models.ProviderGitHub, "acme/api", "acme/web", "main", "develop"))
+	assert.True(t, replaceWorkspaceCheckoutTarget(nodes, models.ProviderGitHub, "acme/api", "acme/web", "main", "develop", "", ""))
 	environment := nodes[0].Configuration["environment"].([]any)
 	assert.Equal(t, "acme/web", environment[0].(map[string]any)["value"])
 	assert.Equal(t, "acme/web", environment[1].(map[string]any)["value"])
@@ -355,9 +373,236 @@ func TestReplaceWorkspaceCheckoutTargetKeepsRepositoryAndBranchTogether(t *testi
 	assert.Equal(t, "acme/other", nodes[1].Configuration["repository"])
 	assert.Equal(t, "release", nodes[1].Configuration["environment"].([]any)[0].(map[string]any)["value"])
 
-	assert.True(t, replaceWorkspaceCheckoutTarget(nodes, models.ProviderGitHub, "acme/web", "acme/web", "develop", "trunk"))
+	assert.True(t, replaceWorkspaceCheckoutTarget(nodes, models.ProviderGitHub, "acme/web", "acme/web", "develop", "trunk", "", ""))
 	assert.Equal(t, nextURL, nodes[0].Configuration["environment"].([]any)[2].(map[string]any)["value"])
 	assert.Equal(t, "trunk", nodes[0].Configuration["environment"].([]any)[3].(map[string]any)["value"])
+}
+
+func TestReplaceWorkspaceCheckoutTargetRewritesGitHubEnterpriseHost(t *testing.T) {
+	gheHost := "acme.ghe.com"
+	otherHost := "other.ghe.com"
+	previousURL := runner.WorkspaceContextRepoURL(models.ProviderGitHub, "acme/api", gheHost)
+	nextGHEURL := runner.WorkspaceContextRepoURL(models.ProviderGitHub, "acme/web", gheHost)
+	nextDotComURL := runner.WorkspaceContextRepoURL(models.ProviderGitHub, "acme/web", "")
+	otherGHEURL := runner.WorkspaceContextRepoURL(models.ProviderGitHub, "acme/web", otherHost)
+
+	t.Run("rewrites a repository on the same GitHub Enterprise host", func(t *testing.T) {
+		nodes := checkoutTargetNodes(previousURL, "main")
+		assert.True(t, replaceWorkspaceCheckoutTarget(nodes, models.ProviderGitHub, "acme/api", "acme/web", "main", "develop", gheHost, gheHost))
+		assert.Equal(t, "acme/web", checkoutEnvironmentValue(t, nodes[0], "REPO"))
+		assert.Equal(t, nextGHEURL, checkoutEnvironmentValue(t, nodes[0], "REPO_URL"))
+		assert.Equal(t, "develop", checkoutEnvironmentValue(t, nodes[0], "BASE"))
+		assert.NotEqual(t, nextDotComURL, checkoutEnvironmentValue(t, nodes[0], "REPO_URL"))
+	})
+
+	t.Run("rewrites a GitHub Enterprise clone URL onto github.com", func(t *testing.T) {
+		nodes := checkoutTargetNodes(previousURL, "main")
+		assert.True(t, replaceWorkspaceCheckoutTarget(nodes, models.ProviderGitHub, "acme/api", "acme/web", "main", "develop", gheHost, ""))
+		assert.Equal(t, nextDotComURL, checkoutEnvironmentValue(t, nodes[0], "REPO_URL"))
+		assert.NotEqual(t, otherGHEURL, checkoutEnvironmentValue(t, nodes[0], "REPO_URL"))
+	})
+
+	t.Run("rewrites only BASE when the repository is unchanged", func(t *testing.T) {
+		nodes := checkoutTargetNodes(previousURL, "main")
+		assert.True(t, replaceWorkspaceCheckoutTarget(nodes, models.ProviderGitHub, "acme/api", "acme/api", "main", "develop", gheHost, gheHost))
+		assert.Equal(t, "acme/api", checkoutEnvironmentValue(t, nodes[0], "REPO"))
+		assert.Equal(t, previousURL, checkoutEnvironmentValue(t, nodes[0], "REPO_URL"))
+		assert.Equal(t, "develop", checkoutEnvironmentValue(t, nodes[0], "BASE"))
+	})
+}
+
+func TestReconcileFactoryRepositoryRewritesGitHubEnterpriseCheckoutURLs(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	integrationID := createReadyGitHubEnterpriseIntegration(t, r.Organization.ID, "acme.ghe.com")
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	provider, previousRepo, nextRepo, branch := models.ProviderGitHub, "acme/old", "acme/new", "main"
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		VCSProvider: &provider, VCSIntegrationID: &integrationID,
+		AppRepository: &nextRepo, BacklogRepository: &nextRepo, DefaultBranch: &branch,
+	}))
+	previousURL := runner.WorkspaceContextRepoURL(provider, previousRepo, "acme.ghe.com")
+	nextURL := runner.WorkspaceContextRepoURL(provider, nextRepo, "acme.ghe.com")
+	deps := IntakeDependencies{Registry: r.Registry, Encryptor: r.Encryptor, AuthService: r.AuthService, WebhookBaseURL: "http://localhost:8000"}
+
+	scheduledCanvas := support.CreateFactoryCanvas(t, r, factory.ID, "Scheduled intake")
+	customCanvas := support.CreateFactoryCanvas(t, r, factory.ID, "Custom automation")
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := canvases.PublishGeneratedCanvasNodes(t.Context(), tx, scheduledCanvas, r.User, "Install scheduled intake", []models.Node{
+			checkoutTemplateNode("scheduled-agent", scheduledIntakeTemplateID, previousRepo, previousURL, branch),
+		}, nil, changesets.CanvasPublisherOptions{
+			Registry: r.Registry, OrgID: r.Organization.ID, Encryptor: r.Encryptor,
+			AuthService: r.AuthService, WebhookBaseURL: deps.WebhookBaseURL,
+		}); err != nil {
+			return err
+		}
+		return canvases.PublishGeneratedCanvasNodes(t.Context(), tx, customCanvas, r.User, "Install custom automation", []models.Node{
+			checkoutTemplateNode(customAutomationRunnerID, models.FactoryAppTemplateCustomAutomationID, previousRepo, previousURL, branch),
+		}, nil, changesets.CanvasPublisherOptions{
+			Registry: r.Registry, OrgID: r.Organization.ID, Encryptor: r.Encryptor,
+			AuthService: r.AuthService, WebhookBaseURL: deps.WebhookBaseURL,
+		})
+	}))
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return reconcileFactoryRepository(t.Context(), tx, deps, factory, r.User,
+			integrationID, integrationID, previousRepo, previousRepo, branch, nextRepo, true)
+	}))
+
+	for _, canvas := range []*models.Canvas{scheduledCanvas, customCanvas} {
+		reloaded, err := models.FindCanvasInTransaction(db, r.Organization.ID, canvas.ID)
+		require.NoError(t, err)
+		version, err := models.FindLiveCanvasVersionByCanvasInTransaction(db, reloaded)
+		require.NoError(t, err)
+		require.Len(t, version.Nodes, 1)
+		assert.Equal(t, nextRepo, checkoutEnvironmentValue(t, version.Nodes[0], "REPO"))
+		assert.Equal(t, nextURL, checkoutEnvironmentValue(t, version.Nodes[0], "REPO_URL"))
+		assert.NotContains(t, checkoutEnvironmentValue(t, version.Nodes[0], "REPO_URL"), "github.com")
+	}
+}
+
+func TestReconcileFactoryRepositoryPreservesPinnedCheckoutTargets(t *testing.T) {
+	for _, templateID := range []string{scheduledIntakeTemplateID, models.FactoryAppTemplateCustomAutomationID} {
+		for _, repository := range []string{"acme/old", "acme/new"} {
+			t.Run(templateID+"/"+repository, func(t *testing.T) {
+				r := support.Setup(t)
+				db := database.DB(t.Context())
+				integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
+				factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+				require.NoError(t, err)
+				provider, branch := models.ProviderGitHub, "develop"
+				require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+					VCSProvider: &provider, VCSIntegrationID: &integrationID,
+					AppRepository: &repository, BacklogRepository: &repository, DefaultBranch: &branch,
+				}))
+				canvas := support.CreateFactoryCanvas(t, r, factory.ID, "Pinned automation")
+				line, err := factory.CreateLine(db, "Delivery", nil)
+				require.NoError(t, err)
+				owner := models.FactoryConfigurationAutomation{
+					OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID,
+					StageKey: "plan", ManifestID: "pinned", CanvasID: canvas.ID,
+					Binding: datatypes.JSONMap{"resource_id": "acme/old"},
+				}
+				require.NoError(t, owner.Save(db))
+				deps := IntakeDependencies{Registry: r.Registry, Encryptor: r.Encryptor, AuthService: r.AuthService, WebhookBaseURL: "http://localhost:8000"}
+				const repoURL = "https://github.com/acme/old.git"
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					return canvases.PublishGeneratedCanvasNodes(t.Context(), tx, canvas, r.User, "Install pinned automation", []models.Node{
+						checkoutTemplateNode("scheduled-agent", templateID, "acme/old", repoURL, "main"),
+					}, nil, changesets.CanvasPublisherOptions{
+						Registry: r.Registry, OrgID: r.Organization.ID, Encryptor: r.Encryptor,
+						AuthService: r.AuthService, WebhookBaseURL: deps.WebhookBaseURL,
+					})
+				}))
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					return reconcileFactoryRepository(t.Context(), tx, deps, factory, r.User,
+						integrationID, integrationID, "acme/old", "acme/old", "main", repository, true)
+				}))
+				live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+				require.NoError(t, err)
+				require.Len(t, live.Nodes, 1)
+				assert.Equal(t, "main", checkoutEnvironmentValue(t, live.Nodes[0], "BASE"))
+				assert.Equal(t, "acme/old", checkoutEnvironmentValue(t, live.Nodes[0], "REPO"))
+				assert.Equal(t, repoURL, checkoutEnvironmentValue(t, live.Nodes[0], "REPO_URL"))
+			})
+		}
+	}
+}
+
+func TestReconcileFactoryRepositoryPreservesIndependentCanvasEdit(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	upsertHostedOnboardingProvider(t, db)
+	ctx, deps := onboardingContext(r), onboardingDeps(r)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
+	const source = `apiVersion: v2
+kind: Automation
+name: Inspect repository
+triggers: [{uses: schedule, config: {cron: "0 9 * * *"}}]
+steps: [{name: Inspect, bash: pwd}]
+`
+	created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyDone}, r.User, source)
+	require.NoError(t, err)
+
+	moveRepository := func(repository string) {
+		t.Helper()
+		previous := factory.OnboardingConfigValue()
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			if err := factory.UpdateOnboarding(tx, models.FactoryOnboardingPatch{AppRepository: &repository}); err != nil {
+				return err
+			}
+			return reconcileFactoryRepository(ctx, tx, deps, factory, r.User, vcsID, vcsID, previous.AppRepository, previous.BacklogRepository, previous.DefaultBranch, repository, false)
+		}))
+	}
+	moveRepository("acme/second")
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
+	require.NoError(t, err)
+
+	edit, err := models.CreateCommitVersionWithSpecInTransaction(db, created.ID, r.User, "Edit timeout", nil, nil)
+	require.NoError(t, err)
+	selectCustomAutomationAgent(edit.Nodes).Configuration["executionTimeoutSeconds"] = 900
+	require.NoError(t, models.PromoteToLiveInTransaction(db, edit, edit.Nodes, edit.Edges))
+	moveRepository("acme/third")
+	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "acme/third", checkoutEnvironmentValue(t, *selectCustomAutomationAgent(live.Nodes), "REPO"))
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
+	require.ErrorContains(t, err, "automation changed")
+}
+
+func checkoutTargetNodes(repoURL, branch string) []models.Node {
+	return []models.Node{
+		{
+			ID: "scheduled-agent",
+			Configuration: map[string]any{
+				"environment": []any{
+					map[string]any{"name": "REPO", "value": "acme/api"},
+					map[string]any{"name": "SOURCE_REPO", "value": "acme/api"},
+					map[string]any{"name": "REPO_URL", "value": repoURL},
+					map[string]any{"name": "BASE", "value": branch},
+				},
+			},
+		},
+	}
+}
+
+func checkoutTemplateNode(id, templateID, repository, repoURL, branch string) models.Node {
+	return models.Node{
+		ID:   id,
+		Name: id,
+		Type: models.NodeTypeComponent,
+		Ref:  models.NodeRef{Component: &models.ComponentRef{Name: "runnerClaudeCode"}},
+		Configuration: map[string]any{
+			"environment": []any{
+				map[string]any{"name": "REPO", "value": repository},
+				map[string]any{"name": "SOURCE_REPO", "value": repository},
+				map[string]any{"name": "REPO_URL", "value": repoURL},
+				map[string]any{"name": "BASE", "value": branch},
+			},
+		},
+		Metadata: models.FactoryAppTemplateMetadataFor(templateID, 1, models.ProviderGitHub),
+	}
+}
+
+func checkoutEnvironmentValue(t *testing.T, node models.Node, name string) string {
+	t.Helper()
+	environment, ok := node.Configuration["environment"].([]any)
+	require.True(t, ok)
+	for _, item := range environment {
+		entry, ok := item.(map[string]any)
+		if !ok || entry["name"] != name {
+			continue
+		}
+		value, _ := entry["value"].(string)
+		return value
+	}
+	t.Fatalf("environment %s not found", name)
+	return ""
 }
 
 func TestReplaceTriggerRepository(t *testing.T) {
@@ -491,8 +736,8 @@ func TestUpdateFactoryRepositoryKeepsRequestedGitHubBranch(t *testing.T) {
 	implementVersion := liveRepositoryCanvas(t, db, r.Organization.ID, implement)
 	assert.Equal(t, orderDefaultBranchExpression, findIntakeNode(implementVersion.Nodes, "create-pr").Configuration["base"])
 	assert.Len(t, canvasVersions(t, implement.ID), 3)
-	assert.Equal(t, "acme/api", findIntakeNode(liveRepositoryCanvas(t, db, r.Organization.ID, closure).Nodes, "on-pr-closed").Configuration["repository"])
-	assert.Len(t, canvasVersions(t, closure.ID), 2)
+	assert.Equal(t, models.WorkspaceRepositoriesExpression, findIntakeNode(liveRepositoryCanvas(t, db, r.Organization.ID, closure).Nodes, "on-pr-closed").Configuration["repository"])
+	assert.Len(t, canvasVersions(t, closure.ID), 3)
 
 	_, err = UpdateFactoryRepository(ctx, deps, r.Organization.ID.String(), &pb.UpdateFactoryRepositoryRequest{
 		Id:            factory.ID.String(),
@@ -501,7 +746,7 @@ func TestUpdateFactoryRepositoryKeepsRequestedGitHubBranch(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Len(t, canvasVersions(t, implement.ID), 3)
-	assert.Len(t, canvasVersions(t, closure.ID), 2)
+	assert.Len(t, canvasVersions(t, closure.ID), 3)
 }
 
 func TestUpdateFactoryRepositoryCanKeepTasksOnThePreviousBranch(t *testing.T) {

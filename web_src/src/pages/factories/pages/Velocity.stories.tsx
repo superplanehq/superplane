@@ -61,6 +61,25 @@ export const Default: Story = {
   render: () => renderVelocity({ [PRIMARY_FACTORY_ID]: DEFAULT_FACTORY_VELOCITY }),
 };
 
+export const MultiRepository: Story = {
+  render: () => (
+    <FactoriesHarness
+      pathSuffix={velocityPath}
+      factoriesFixture={{
+        ...factoriesFixtureWithSetupAnswers(velocityWorkspaceSetup),
+        velocityByFactoryId: {
+          [PRIMARY_FACTORY_ID]: {
+            ...DEFAULT_FACTORY_VELOCITY,
+            repository: "",
+            repositories: [VELOCITY_REPOSITORY, "example/web"],
+          },
+        },
+      }}
+      orgIntegrations={GITHUB_SETUP_INTEGRATIONS}
+    />
+  ),
+};
+
 /** New workspace with no merges and no spend — empty state that points at the board. */
 export const ZeroState: Story = {
   name: "Zero state",

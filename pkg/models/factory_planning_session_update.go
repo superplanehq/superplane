@@ -43,9 +43,10 @@ type PlanningReviewScores struct {
 // PlanningSessionUpdate is one atomic plan-turn publish: scores, spec, and
 // an optional survey. At least one field is required.
 type PlanningSessionUpdate struct {
-	Scores *PlanningReviewScores
-	Spec   string
-	Survey *PlanningSessionSurvey
+	Scores     *PlanningReviewScores
+	Spec       string
+	Survey     *PlanningSessionSurvey
+	RedactSpec func(string) string
 }
 
 func (u PlanningSessionUpdate) hasField() bool {
@@ -93,8 +94,8 @@ func (s *FactoryPlanningSession) ProposeUpdate(tx *gorm.DB, update PlanningSessi
 				}
 			}
 		}
-		if spec := unwrapPlanningMarkdown(update.Spec); spec != "" {
-			if err := s.ProposeSpec(inner, spec); err != nil {
+		if strings.TrimSpace(update.Spec) != "" {
+			if err := s.PublishSpec(inner, update.Spec, update.RedactSpec); err != nil {
 				return err
 			}
 		}
@@ -105,7 +106,7 @@ func (s *FactoryPlanningSession) ProposeUpdate(tx *gorm.DB, update PlanningSessi
 	})
 }
 
-// validatePlanningSessionUpdate checks one propose_update call. Review
+// validatePlanningSessionUpdate checks one propose_plan call. Review
 // scoring is not optional: the first plan turn must publish all three
 // sub-parameters, and any scores sent later must be complete and valid.
 func validatePlanningSessionUpdate(update PlanningSessionUpdate, checks []FactoryWorkOrderCheck) error {

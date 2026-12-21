@@ -21,6 +21,7 @@ var builtInAutomations = []BuiltInAutomation{
 	{ID: "issue-intake", Name: "Issue label intake"},
 	{ID: "pr-closure", Name: "Pull request closure"},
 	{ID: "risk-score", Name: "Merge confidence"},
+	{ID: reviewRequestTemplateID, Name: "Review request"},
 	{ID: "visual-evidence", Name: "Visual Evidence"},
 	{ID: prFeedbackDiscussionTemplateID, Name: "Pull request discussion"},
 	{ID: prFeedbackChecksTemplateID, Name: "Pull request checks"},
@@ -29,9 +30,10 @@ var builtInAutomations = []BuiltInAutomation{
 	{ID: intakeTemplateID(models.FactoryIntakeSourceJiraIssues), Name: "Jira issues"},
 	{ID: intakeTemplateID(models.FactoryIntakeSourceSentryExceptions), Name: "Sentry exceptions"},
 	{ID: intakeTemplateID(models.FactoryIntakeSourcePagerDutyIncidents), Name: "PagerDuty incidents"},
-	{ID: intakeTemplateID(models.FactoryIntakeSourceProductiveTasks), Name: "Productive tasks"},
 	{ID: intakeTemplateID(models.FactoryIntakeSourceDatadog), Name: "Datadog errors"},
 	{ID: intakeTemplateID(models.FactoryIntakeSourceLinearIssues), Name: "Linear issues"},
+	{ID: intakeTemplateID(models.FactoryIntakeSourceWebhook), Name: "Webhook"},
+	{ID: intakeTemplateID(models.FactoryIntakeSourceSlackMentions), Name: "Slack mentions"},
 }
 
 func intakeTemplateID(source string) string {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -20,11 +21,9 @@ import (
 	factorycomp "github.com/superplanehq/superplane/pkg/components/factory"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	ghdependabot "github.com/superplanehq/superplane/pkg/integrations/github/dependabot"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
-	"github.com/superplanehq/superplane/pkg/integrations/productive"
 	"github.com/superplanehq/superplane/pkg/models"
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
@@ -737,229 +736,6 @@ func TestFactoryContext_CreateWorkOrder_SkipsDuplicateGitHubIssue(t *testing.T) 
 	})
 }
 
-func TestFactoryContext_CreateWorkOrder_SkipsDuplicateProductiveTask(t *testing.T) {
-	r := support.Setup(t)
-	defer r.Close()
-
-	productivePayload := func(taskID string, pageURL string) map[string]any {
-		envelope := map[string]any{
-			"type": productive.TaskPayloadType,
-			"data": map[string]any{
-				"meta": map[string]any{"event": productive.TaskUpdatedEvent},
-				"data": map[string]any{"id": taskID, "type": "tasks"},
-			},
-		}
-		if pageURL != "" {
-			data, ok := envelope["data"].(map[string]any)
-			require.True(t, ok)
-			data["url"] = pageURL
-		}
-		return envelope
-	}
-
-	countOrders := func(factoryModel *models.Factory) int {
-		t.Helper()
-		orders, err := factoryModel.ListWorkOrders(database.Conn(), models.ListFactoryWorkOrdersFilters{Limit: 100})
-		require.NoError(t, err)
-		return len(orders)
-	}
-
-	t.Run("skips a Productive task that already has a task", func(t *testing.T) {
-		factoryModel, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-		_, err = factoryModel.CreateWorkOrderWithOrigin(
-			database.Conn(),
-			"Existing productive task",
-			"",
-			nil,
-			nil,
-			nil,
-			models.WorkOrderOrigin{URL: "https://app.productive.io/12345/tasks/91", Label: "91"},
-		)
-		require.NoError(t, err)
-
-		canvas, nodeExecution, _ := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("91", "https://app.productive.io/12345/tasks/91"),
-		)
-		ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
-
-		order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: "Existing productive task"})
-		require.NoError(t, err)
-		assert.False(t, created)
-		assert.Nil(t, order)
-		assert.Equal(t, 1, countOrders(factoryModel))
-	})
-
-	t.Run("skips when the existing task has no origin URL", func(t *testing.T) {
-		factoryModel, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-
-		_, _, sourceRun := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("91", ""),
-		)
-		_, err = factoryModel.CreateWorkOrder(database.Conn(), "Existing productive task", "", nil, nil, &sourceRun.ID)
-		require.NoError(t, err)
-
-		canvas, nodeExecution, _ := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("91", "https://app.productive.io/12345/tasks/91"),
-		)
-		ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
-
-		order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: "Moved onto Bugs"})
-		require.NoError(t, err)
-		assert.False(t, created)
-		assert.Nil(t, order)
-		assert.Equal(t, 1, countOrders(factoryModel))
-	})
-
-	t.Run("does not skip task 9 when task 91 already has a task", func(t *testing.T) {
-		factoryModel, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-		_, err = factoryModel.CreateWorkOrderWithOrigin(
-			database.Conn(),
-			"Task 91",
-			"",
-			nil,
-			nil,
-			nil,
-			models.WorkOrderOrigin{URL: "https://app.productive.io/12345/tasks/91", Label: "91"},
-		)
-		require.NoError(t, err)
-
-		canvas, nodeExecution, _ := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("9", "https://app.productive.io/12345/tasks/9"),
-		)
-		ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
-
-		order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: "Task 9"})
-		require.NoError(t, err)
-		require.True(t, created)
-		require.NotNil(t, order)
-		assert.Equal(t, 2, countOrders(factoryModel))
-	})
-
-	t.Run("creates a task when the same id belongs to another organization", func(t *testing.T) {
-		factoryModel, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-		_, err = factoryModel.CreateWorkOrderWithOrigin(
-			database.Conn(),
-			"Org A task",
-			"",
-			nil,
-			nil,
-			nil,
-			models.WorkOrderOrigin{URL: "https://app.productive.io/111/tasks/91", Label: "91"},
-		)
-		require.NoError(t, err)
-
-		canvas, nodeExecution, _ := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("91", "https://app.productive.io/222/tasks/91"),
-		)
-		ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
-
-		order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: "Org B task"})
-		require.NoError(t, err)
-		require.True(t, created)
-		require.NotNil(t, order)
-		assert.Equal(t, 2, countOrders(factoryModel))
-	})
-
-	t.Run("skips a slug URL for the same organization", func(t *testing.T) {
-		factoryModel, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-		_, err = factoryModel.CreateWorkOrderWithOrigin(
-			database.Conn(),
-			"Existing productive task",
-			"",
-			nil,
-			nil,
-			nil,
-			models.WorkOrderOrigin{URL: "https://app.productive.io/12345-acme/tasks/91", Label: "91"},
-		)
-		require.NoError(t, err)
-
-		canvas, nodeExecution, _ := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("91", "https://app.productive.io/12345/tasks/91"),
-		)
-		ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
-
-		order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: "Same organization"})
-		require.NoError(t, err)
-		assert.False(t, created)
-		assert.Nil(t, order)
-		assert.Equal(t, 1, countOrders(factoryModel))
-	})
-
-	t.Run("creates a task when an origin-less task belongs to another organization", func(t *testing.T) {
-		factoryModel, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-
-		_, _, sourceRun := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("91", "https://app.productive.io/111/tasks/91"),
-		)
-		_, err = factoryModel.CreateWorkOrder(database.Conn(), "Org A task", "", nil, nil, &sourceRun.ID)
-		require.NoError(t, err)
-
-		canvas, nodeExecution, _ := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("91", "https://app.productive.io/222/tasks/91"),
-		)
-		ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
-
-		order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: "Org B task"})
-		require.NoError(t, err)
-		require.True(t, created)
-		require.NotNil(t, order)
-		assert.Equal(t, 2, countOrders(factoryModel))
-	})
-
-	t.Run("creates a task when the Productive task has none", func(t *testing.T) {
-		factoryModel, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
-		require.NoError(t, err)
-		pageURL := "https://app.productive.io/12345/tasks/77"
-		canvas, nodeExecution, _ := setupFactoryAppExecutionWithPayload(
-			t,
-			r,
-			factoryModel.ID,
-			productivePayload("77", pageURL),
-		)
-		_, err = factoryModel.CreateIntake(database.Conn(), canvas.ID, models.FactoryIntakeSourceProductiveTasks)
-		require.NoError(t, err)
-		ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
-
-		order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: "New productive task"})
-		require.NoError(t, err)
-		require.True(t, created)
-		require.NotNil(t, order)
-		require.NotNil(t, order.Origin)
-		assert.Equal(t, pageURL, order.Origin.URL)
-		assert.Equal(t, 1, countOrders(factoryModel))
-	})
-}
-
 func TestFactoryContext_UpdateWorkOrderStatus(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -1030,6 +806,104 @@ func TestFactoryContext_UpdateWorkOrderStatus_NoopSkipsEmit(t *testing.T) {
 	// Creation ("" → draft) + one real draft → open transition = 2.
 	// A second event would indicate the no-op leaked into the timeline.
 	assert.Len(t, statusEvents, 2, "no-op must not record a second status.updated event")
+}
+
+func multiRepoPullRequestParams(provider, repository string, number int64, state string) models.FactoryPullRequestParams {
+	url := fmt.Sprintf("https://github.com/%s/pull/%d", repository, number)
+	if provider == models.FactoryPullRequestProviderBitbucket {
+		url = fmt.Sprintf("https://bitbucket.org/%s/pull-requests/%d", repository, number)
+	}
+	return models.FactoryPullRequestParams{Provider: provider, Repository: repository, Number: number, URL: url, State: state}
+}
+
+func TestFactoryContext_UpdateWorkOrderStatus_WhenAllPullRequestsDone(t *testing.T) {
+	for _, provider := range []string{models.FactoryPullRequestProviderGitHub, models.FactoryPullRequestProviderBitbucket} {
+		t.Run(provider, func(t *testing.T) { testUpdateWorkOrderStatusWhenAllPullRequestsDone(t, provider) })
+	}
+}
+
+func testUpdateWorkOrderStatusWhenAllPullRequestsDone(t *testing.T, provider string) {
+	r := support.Setup(t)
+	defer r.Close()
+
+	factory, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+
+	canvas, nodeExecution, run := setupFactoryAppExecution(t, r, factory.ID)
+	order, err := factory.CreateWorkOrder(database.Conn(), "Multi-repo task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	linkRunToWorkOrder(t, r, factory, order.ID, run.ID)
+
+	ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
+	_, _, err = ctx.UpdateWorkOrderStatus(core.UpdateWorkOrderStatusParams{
+		OrderID: order.ID.String(),
+		State:   models.FactoryWorkOrderStateOpen,
+	})
+	require.NoError(t, err)
+
+	api, err := order.CreatePullRequest(database.Conn(), multiRepoPullRequestParams(provider, "acme/api", 1, models.FactoryPullRequestStateMerged))
+	require.NoError(t, err)
+	require.NotNil(t, api)
+	web, err := order.CreatePullRequest(database.Conn(), multiRepoPullRequestParams(provider, "acme/web", 2, models.FactoryPullRequestStateOpen))
+	require.NoError(t, err)
+
+	closeWhenDone := core.UpdateWorkOrderStatusParams{
+		OrderID:                 order.ID.String(),
+		State:                   models.FactoryWorkOrderStateClosed,
+		Result:                  models.FactoryWorkOrderResultCompleted,
+		WhenAllPullRequestsDone: true,
+	}
+	updated, changed, err := ctx.UpdateWorkOrderStatus(closeWhenDone)
+	require.NoError(t, err)
+	assert.False(t, changed, "an open pull request must keep the task open")
+	assert.Equal(t, models.FactoryWorkOrderStateOpen, updated.State)
+
+	closedState := models.FactoryPullRequestStateClosed
+	require.NoError(t, web.Update(database.Conn(), models.FactoryPullRequestPatch{State: &closedState}))
+
+	closeWhenDone.Result = models.FactoryWorkOrderResultPRClosed
+	updated, changed, err = ctx.UpdateWorkOrderStatus(closeWhenDone)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, models.FactoryWorkOrderStateClosed, updated.State)
+	assert.Equal(t, models.FactoryWorkOrderResultCompleted, updated.Result, "one merged pull request completes the task")
+}
+
+func TestFactoryContext_UpdateWorkOrderStatus_ExplicitCloseDoesNotWaitForPullRequests(t *testing.T) {
+	for _, provider := range []string{models.FactoryPullRequestProviderGitHub, models.FactoryPullRequestProviderBitbucket} {
+		t.Run(provider, func(t *testing.T) { testUpdateWorkOrderStatusExplicitClose(t, provider) })
+	}
+}
+
+func testUpdateWorkOrderStatusExplicitClose(t *testing.T, provider string) {
+	r := support.Setup(t)
+	defer r.Close()
+
+	factory, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	canvas, nodeExecution, run := setupFactoryAppExecution(t, r, factory.ID)
+	order, err := factory.CreateWorkOrder(database.Conn(), "Task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	linkRunToWorkOrder(t, r, factory, order.ID, run.ID)
+	_, err = order.CreatePullRequest(database.Conn(), multiRepoPullRequestParams(provider, "acme/web", 2, models.FactoryPullRequestStateOpen))
+	require.NoError(t, err)
+
+	ctx := NewFactoryContext(database.Conn(), canvas, nodeExecution)
+	_, _, err = ctx.UpdateWorkOrderStatus(core.UpdateWorkOrderStatusParams{
+		OrderID: order.ID.String(),
+		State:   models.FactoryWorkOrderStateOpen,
+	})
+	require.NoError(t, err)
+	updated, changed, err := ctx.UpdateWorkOrderStatus(core.UpdateWorkOrderStatusParams{
+		OrderID:                 order.ID.String(),
+		State:                   models.FactoryWorkOrderStateClosed,
+		Result:                  models.FactoryWorkOrderResultPRClosed,
+		WhenAllPullRequestsDone: false,
+	})
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, models.FactoryWorkOrderStateClosed, updated.State)
+	assert.Equal(t, models.FactoryWorkOrderResultPRClosed, updated.Result)
 }
 
 func TestFactoryContext_UpdateWorkOrderStatus_CloseReportsRunCancellations(t *testing.T) {
@@ -1544,6 +1418,38 @@ func TestFactoryContext_FindPullRequest_IncludesWorkOrderOrigin(t *testing.T) {
 	})
 }
 
+func TestFactoryContext_FindPullRequest_IgnoresArchivedTasks(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	canvas, execution, _ := setupFactoryAppExecution(t, r, factory.ID)
+	ctx := NewFactoryContext(db, canvas, execution)
+
+	for _, result := range []string{models.FactoryWorkOrderResultArchived, models.FactoryWorkOrderResultRejected} {
+		t.Run(result, func(t *testing.T) {
+			order, err := factory.CreateWorkOrder(db, "Deleted task", "", &r.User, nil, nil)
+			require.NoError(t, err)
+			_, err = order.UpdateStatus(db, models.FactoryWorkOrderStatusUpdate{ToState: models.FactoryWorkOrderStateOpen, Actor: &r.User})
+			require.NoError(t, err)
+			pr, err := order.CreatePullRequest(db, models.FactoryPullRequestParams{
+				URL: fmt.Sprintf("https://github.com/acme/app/pull/%d", order.Number),
+			})
+			require.NoError(t, err)
+			lookup := core.FindPullRequestParams{ID: pr.ID.String()}
+			_, err = ctx.FindPullRequest(lookup)
+			require.NoError(t, err)
+
+			_, err = order.Close(db, result, &r.User)
+			require.NoError(t, err)
+			match, err := ctx.FindPullRequest(lookup)
+			assert.ErrorIs(t, err, core.ErrPullRequestNotFound)
+			assert.Nil(t, match)
+		})
+	}
+}
+
 func TestFactoryContext_AddWorkOrderComment(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -1560,12 +1466,17 @@ func TestFactoryContext_AddWorkOrderComment(t *testing.T) {
 
 	require.NoError(t, ctx.AddWorkOrderComment(core.AddWorkOrderCommentParams{
 		OrderID: order.ID.String(),
-		Body:    "Ready for review",
+		Body:    "Ready for review. Bearer fixture-opaque-credential",
 	}))
+	comments, err := order.ListComments(database.Conn())
+	require.NoError(t, err)
+	require.Len(t, comments, 1)
+	assert.Equal(t, "Ready for review. Bearer [REDACTED]", comments[0].Body)
 
 	commentEvent := findWorkOrderEvent(t, order, "order.comment.added")
 
 	var payload struct {
+		Body   string `json:"body"`
 		Author struct {
 			Kind       string `json:"kind"`
 			Automation struct {
@@ -1577,6 +1488,7 @@ func TestFactoryContext_AddWorkOrderComment(t *testing.T) {
 		} `json:"author"`
 	}
 	require.NoError(t, json.Unmarshal(commentEvent.Data, &payload))
+	assert.Equal(t, comments[0].Body, payload.Body)
 	assert.Equal(t, "automation", payload.Author.Kind)
 	assert.Equal(t, nodeExecution.NodeID, payload.Author.Automation.NodeID)
 	assert.NotEmpty(t, payload.Author.Automation.AppName)
@@ -2026,89 +1938,6 @@ func TestFactoryContext_CreateWorkOrderIngestsGitHubImagesBeforeEmit(t *testing.
 	assert.Contains(t, url, "/api/v1/public/files/"+files[0].ID.String())
 }
 
-func TestFactoryContext_CreateWorkOrderStoresProductiveAttachments(t *testing.T) {
-	r := support.Setup(t)
-	defer r.Close()
-
-	t.Setenv("BLOB_STORAGE_SIGNING_KEY", "test-signing-key")
-	t.Setenv("BASE_URL", "http://files.test")
-	store, err := filesystem.New(t.TempDir())
-	require.NoError(t, err)
-	blob.SetCurrent(store)
-	t.Cleanup(func() { blob.SetCurrent(nil) })
-
-	db := database.Conn()
-	factoryModel, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
-	require.NoError(t, err)
-
-	onWorkOrderCanvas, _ := support.CreateCanvas(
-		t,
-		r.Organization.ID,
-		r.User,
-		[]models.CanvasNode{{
-			NodeID: "on-work-order",
-			Type:   models.NodeTypeTrigger,
-			Ref: datatypes.NewJSONType(models.NodeRef{
-				Trigger: &models.TriggerRef{Name: factorycomp.OnWorkOrderTriggerName},
-			}),
-		}},
-		nil,
-	)
-	require.NoError(t, db.Model(onWorkOrderCanvas).Update("factory_id", factoryModel.ID).Error)
-
-	inline := "https://files.productive.io/attachments/files/1/original/shot.png"
-	canvas, nodeExecution, _ := setupFactoryAppExecutionWithPayload(t, r, factoryModel.ID, map[string]any{
-		"type": productive.TaskPayloadType,
-		"data": map[string]any{
-			"meta": map[string]any{"event": productive.TaskCreatedEvent},
-			"data": map[string]any{"id": "20305431", "type": "tasks"},
-		},
-	})
-
-	ctx := NewFactoryContext(db, canvas, nodeExecution).WithProductiveTaskFiles(
-		func(context.Context, string, string) ([]productive.TaskFile, error) {
-			return []productive.TaskFile{
-				{
-					Name:        "shot.png",
-					ContentType: "image/png",
-					Body:        []byte("png-bytes"),
-					ReplaceURLs: []string{inline},
-				},
-				{
-					Name:        "notes.pdf",
-					ContentType: "application/pdf",
-					Body:        []byte("pdf-bytes"),
-				},
-			}, nil
-		},
-	)
-	created, inserted, err := ctx.CreateWorkOrder(core.WorkOrderParams{
-		Title:       "From Productive.io task",
-		Description: "See ![shot](" + inline + ")",
-	})
-	require.True(t, inserted)
-	require.NoError(t, err)
-
-	persisted, err := factoryModel.FindWorkOrder(db, uuid.MustParse(created.ID))
-	require.NoError(t, err)
-	assert.NotContains(t, persisted.Description, inline)
-	assert.Contains(t, persisted.Description, "![shot]("+blob.FileRefScheme+"://")
-	assert.Contains(t, persisted.Description, "[notes.pdf]("+blob.FileRefScheme+"://")
-
-	files, err := models.ListReadyTaskFiles(db, persisted.ID)
-	require.NoError(t, err)
-	require.Len(t, files, 2)
-
-	events, err := models.ListCanvasEvents(db, onWorkOrderCanvas.ID, "on-work-order", 10, nil)
-	require.NoError(t, err)
-	require.NotEmpty(t, events)
-	payload := onWorkOrderEventWorkOrder(t, events[0])
-	assert.Equal(t, persisted.Description, payload["description"])
-	listed, ok := payload["files"].([]any)
-	require.True(t, ok)
-	require.Len(t, listed, 2)
-}
-
 func TestFactoryContext_CreateWorkOrderIngestsJiraIssueFiles(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -2427,7 +2256,8 @@ func setupFactoryAppExecutionWithPayload(
 func TestFactoryContextDefaultOwner(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
-	f, err := models.CreateFactory(database.Conn(), r.Organization.ID, support.RandomName("factory"), "", "")
+	db := database.DB(t.Context())
+	f, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	key, err := models.CreateAPIKey(database.Conn(), r.Organization.ID, support.RandomName("key"), nil, r.User, nil, nil)
 	require.NoError(t, err)
@@ -2436,14 +2266,15 @@ func TestFactoryContextDefaultOwner(t *testing.T) {
 	member, err := models.CreateUser(r.Organization.ID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)
 	require.NoError(t, database.Conn().Delete(member).Error)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCodexSubscriptions))
-	connection, err := models.CreateFactoryCodexConnection(database.Conn(), r.Organization.ID, f.ID, r.User, time.Now())
+	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 	require.NoError(t, err)
-	require.NoError(t, database.Conn().Model(connection).Updates(map[string]any{"credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+	require.NoError(t, db.Model(connection).Updates(map[string]any{"credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
 	for _, tc := range []struct {
-		name, owner  string
-		assigned     bool
-		subscription bool
+		name, owner, requestOwner string
+		assigned, subscription    bool
+		disconnected, untrusted   bool
+		ambiguous                 bool
+		wantErr                   error
 	}{
 		{name: "active member", owner: r.User.String(), assigned: true},
 		{name: "missing member", owner: uuid.NewString()},
@@ -2451,29 +2282,121 @@ func TestFactoryContextDefaultOwner(t *testing.T) {
 		{name: "non human", owner: key.ID.String()},
 		{name: "old configuration"},
 		{name: "connected subscriber", owner: r.User.String(), assigned: true, subscription: true},
-		{name: "disconnected subscriber", owner: r.User.String(), subscription: true},
+		{name: "disconnected subscriber", owner: r.User.String(), assigned: true, subscription: true, disconnected: true},
+		{name: "persisted default overrides component parameters", owner: r.User.String(), requestOwner: uuid.NewString(), assigned: true, subscription: true},
+		{name: "missing subscription default", requestOwner: r.User.String(), subscription: true, wantErr: models.ErrSubscriptionOwnerRequired},
+		{name: "missing subscription member", owner: uuid.NewString(), subscription: true, wantErr: models.ErrSubscriptionOwnerInvalid},
+		{name: "removed subscription member", owner: member.ID.String(), subscription: true, wantErr: models.ErrSubscriptionOwnerInvalid},
+		{name: "non human subscription owner", owner: key.ID.String(), subscription: true, wantErr: models.ErrSubscriptionOwnerInvalid},
+		{name: "untrusted automation cannot supply an owner", owner: r.User.String(), subscription: true, untrusted: true, wantErr: gorm.ErrRecordNotFound},
+		{name: "ambiguous creation nodes", owner: r.User.String(), subscription: true, ambiguous: true, wantErr: models.ErrSubscriptionTaskAssociation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.NoError(t, f.UpdateOnboarding(database.Conn(), models.FactoryOnboardingPatch{CodexSubscription: &tc.subscription}))
+			require.NoError(t, f.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &tc.subscription}))
 			status := models.CodexConnectionStatusDisconnected
-			if tc.assigned {
+			if tc.assigned && !tc.disconnected {
 				status = models.CodexConnectionStatusReady
 			}
-			require.NoError(t, database.Conn().Model(connection).Update("status", status).Error)
-			canvas, execution, _ := setupFactoryAppExecution(t, r, f.ID)
-			ctx := NewFactoryContext(database.Conn(), canvas, execution)
-			order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: tc.name, DefaultOwnerID: tc.owner})
+			require.NoError(t, db.Model(connection).Update("status", status).Error)
+			canvas, execution, run := setupFactoryAppExecution(t, r, f.ID)
+			if tc.subscription {
+				version, err := models.FindCanvasVersionInTransaction(db, canvas.ID, run.VersionID)
+				require.NoError(t, err)
+				version.Nodes = datatypes.JSONSlice[models.Node]{{
+					ID: "create-work-order", Type: models.NodeTypeComponent,
+					Ref:           models.NodeRef{Component: &models.ComponentRef{Name: "createWorkOrder"}},
+					Configuration: map[string]any{"defaultOwnerId": tc.owner},
+				}}
+				if tc.ambiguous {
+					duplicate := version.Nodes[0]
+					duplicate.ID = "another-create-work-order"
+					version.Nodes = append(version.Nodes, duplicate)
+				}
+				require.NoError(t, models.SaveCanvasVersionInTransaction(db, version))
+				if !tc.untrusted {
+					_, err = f.CreateIntake(db, canvas.ID, models.FactoryIntakeSourceGitHubIssues)
+					require.NoError(t, err)
+				}
+			}
+			requestOwner := tc.owner
+			if tc.requestOwner != "" {
+				requestOwner = tc.requestOwner
+			}
+			ctx := NewFactoryContext(db, canvas, execution)
+			order, created, err := ctx.CreateWorkOrder(core.WorkOrderParams{Title: tc.name, DefaultOwnerID: requestOwner})
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.False(t, created)
+				orders, err := models.ListWorkOrdersBySourceRunIDs(db, f.ID, []uuid.UUID{run.ID})
+				require.NoError(t, err)
+				assert.Empty(t, orders, "invalid intake ownership must not create an ownerless task")
+				return
+			}
 			require.NoError(t, err)
 			require.True(t, created)
-			persisted, err := f.FindWorkOrder(database.Conn(), uuid.MustParse(order.ID))
+			persisted, err := f.FindWorkOrder(db, uuid.MustParse(order.ID))
 			require.NoError(t, err)
 			assert.Nil(t, persisted.CreatedBy)
 			if tc.assigned {
 				require.Len(t, persisted.Assignees, 1)
 				assert.Equal(t, r.User, persisted.Assignees[0].UserID)
+				if tc.disconnected {
+					assert.ErrorIs(t, persisted.RequireExecutionOwner(db, false), models.ErrSubscriptionOwnerInvalid)
+				}
 				return
 			}
 			assert.Empty(t, persisted.Assignees)
+		})
+	}
+}
+
+func TestFactoryContextCreateWorkOrderKeepsRunStartedBeforeSubscriptionSwitch(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	db := database.DB(t.Context())
+	f, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name       string
+		superseded bool
+		wantErr    error
+	}{
+		{name: "run on a replaced version creates its task", superseded: true},
+		{name: "run on the live version still needs an owner", wantErr: models.ErrSubscriptionOwnerRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subscription := false
+			require.NoError(t, f.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+			canvas, execution, run := setupFactoryAppExecution(t, r, f.ID)
+			version, err := models.FindCanvasVersionInTransaction(db, canvas.ID, run.VersionID)
+			require.NoError(t, err)
+			version.Nodes = datatypes.JSONSlice[models.Node]{{
+				ID: "create-work-order", Type: models.NodeTypeComponent,
+				Ref: models.NodeRef{Component: &models.ComponentRef{Name: "createWorkOrder"}},
+			}}
+			require.NoError(t, models.SaveCanvasVersionInTransaction(db, version))
+			_, err = f.CreateIntake(db, canvas.ID, models.FactoryIntakeSourceGitHubIssues)
+			require.NoError(t, err)
+
+			subscription = true
+			require.NoError(t, f.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+			if tc.superseded {
+				next, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Switch model source", nil, nil)
+				require.NoError(t, err)
+				require.NoError(t, models.PromoteToLiveInTransaction(db, next, next.Nodes, next.Edges))
+			}
+
+			order, created, err := NewFactoryContext(db, canvas, execution).CreateWorkOrder(core.WorkOrderParams{Title: tc.name})
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.False(t, created)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, created)
+			_, err = f.FindWorkOrder(db, uuid.MustParse(order.ID))
+			require.NoError(t, err)
 		})
 	}
 }

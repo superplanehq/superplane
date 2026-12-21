@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/go-github/v84/github"
@@ -40,26 +41,28 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		return nil, grpcFailedPrecondition("This task has no pending handoff.")
 	}
 	intent := order.PendingHandOff.Data()
-	var pullRequest *handOffPullRequest
+	var pullRequests []*handOffPullRequest
 	if intent.Column == HandOffColumnVerify {
-		pullRequest, err = loadHandOffPullRequest(ctx, db, deps, factory, intent.PullRequestURL)
-		if isHandOffPullRequestGone(err) {
-			return discardStaleHandOff(ctx, factory, order, intent)
-		}
+		pullRequests, err = loadOpenPendingHandOffPullRequests(ctx, db, deps, factory, intent)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to load pull request")
 		}
-		if !strings.EqualFold(strings.TrimSpace(pullRequest.State), models.FactoryPullRequestStateOpen) {
+		if len(pullRequests) == 0 {
 			return discardStaleHandOff(ctx, factory, order, intent)
 		}
 	}
 	var dispatched *workOrderLineDispatchResult
+	var startIndex int
+	var implementIndex int
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := order.LockForUpdate(tx); err != nil {
 			return err
 		}
-		if order.PendingHandOff == nil || !order.IsDispatchable() || order.PendingHandOff.Data() != intent {
+		if order.PendingHandOff == nil || !order.IsDispatchable() || !order.PendingHandOff.Data().Equal(intent) {
 			return grpcFailedPrecondition("This handoff changed. Reload the task and try again.")
+		}
+		if err := assignWorkOrderStarter(tx, factory, order, &actor); err != nil {
+			return err
 		}
 		if err := order.RequireExecutionOwner(tx, false); err != nil {
 			return err
@@ -72,12 +75,14 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		if err != nil {
 			return err
 		}
-		index := 0
 		switch intent.Column {
 		case HandOffColumnImplement:
-			index, err = resolveImplementationStageIndex(stages)
+			implementIndex, err = resolveImplementationStageIndex(stages)
+			if err == nil {
+				startIndex, err = executionPlanIndexForLineStep(tx, line, implementIndex)
+			}
 		case HandOffColumnVerify:
-			index, err = resolveVerifyStageIndex(stages)
+			startIndex, err = resolveVerifyStageIndex(stages)
 		default:
 			return invalidArgument("The pending handoff stage is invalid.")
 		}
@@ -88,29 +93,35 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 			return err
 		}
 		if intent.Column == HandOffColumnImplement {
-			dispatched, err = dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, index, false, req.GetModel(), req.GetThinkingLevel())
+			dispatched, err = dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, startIndex, false, models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: req.GetThinkingLevel(), CursorVariant: req.GetCursorVariant()})
 			if err == nil {
 				order = dispatched.order
 			}
 			return err
 		}
-		if err := validateHandOffOverrides(tx, factory, order, line, req.GetModel(), req.GetThinkingLevel()); err != nil {
+		if err := validateHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
 			return err
 		}
+		// Verify records a passed stage without running any line steps.
 		normalizedThinking, err := runner.NormalizeDispatchThinkingLevel(req.GetThinkingLevel())
 		if err != nil {
-			return err
+			return invalidArgument(err.Error())
 		}
-		return recordVerifyHandOff(tx, factory, order, line, &actor, pullRequest, index, models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: normalizedThinking})
+		return recordVerifyHandOff(tx, factory, order, line, &actor, pullRequests, startIndex, models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: normalizedThinking})
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to resume handoff")
 	}
 	if dispatched != nil {
 		publishDispatchedWorkOrder(dispatched.logger, orgID, factory.ID, order, &actor, dispatched.fromState, dispatched.startedSteps)
+		startColumnLeaveAfterDispatch(db, dispatched)
+		startImplementColumnAutomations(db, dispatched.logger, dispatched.factory, dispatched.order, implementIndex)
 	} else {
 		if _, err := publishVerificationHandOff(ctx, deps, db, factory, order); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to refresh pull request")
+		}
+		if err := StartColumnLeaveCustomAutomations(db, factory, order, models.CanvasColumnKeyBacklog, ""); err != nil {
+			log.WithError(err).Warnf("Failed to start Backlog leave automation for order %s", order.ID)
 		}
 	}
 	serialized, err := loadAndSerializeWorkOrder(ctx, factory, order)
@@ -118,6 +129,33 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		return nil, factoryErrorToStatus(err, "failed to load task")
 	}
 	return &pb.ResumeHandOffWorkOrderResponse{Order: serialized, Column: intent.Column}, nil
+}
+
+// loadOpenPendingHandOffPullRequests loads the saved pull requests and keeps
+// the open ones. A pull request that was deleted or closed after the handoff
+// was saved is skipped.
+func loadOpenPendingHandOffPullRequests(
+	ctx context.Context,
+	db *gorm.DB,
+	deps IntakeDependencies,
+	factory *models.Factory,
+	intent models.PendingHandOff,
+) ([]*handOffPullRequest, error) {
+	open := []*handOffPullRequest{}
+	for _, rawURL := range intent.URLs() {
+		pullRequest, err := loadHandOffPullRequest(ctx, db, deps, factory, rawURL)
+		if isHandOffPullRequestGone(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(strings.TrimSpace(pullRequest.State), models.FactoryPullRequestStateOpen) {
+			continue
+		}
+		open = append(open, pullRequest)
+	}
+	return open, nil
 }
 
 // isHandOffPullRequestGone reports whether the provider confirmed that the
@@ -153,7 +191,7 @@ func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *mo
 		if err := order.LockForUpdate(tx); err != nil {
 			return err
 		}
-		if order.PendingHandOff == nil || !order.IsDispatchable() || order.PendingHandOff.Data() != intent {
+		if order.PendingHandOff == nil || !order.IsDispatchable() || !order.PendingHandOff.Data().Equal(intent) {
 			return grpcFailedPrecondition("This handoff changed. Reload the task and try again.")
 		}
 		return order.SetPendingHandOff(tx, nil)
@@ -171,26 +209,17 @@ func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *mo
 	return &pb.ResumeHandOffWorkOrderResponse{Order: serialized, Column: "backlog"}, nil
 }
 
-func validateHandOffOverrides(tx *gorm.DB, f *models.Factory, o *models.FactoryWorkOrder, line *models.FactoryLine, model, thinking string) error {
-	if strings.TrimSpace(model) != "" {
-		allowed, _, err := listLineRunnerModels(tx, f.OrganizationID, f.ID, line.Name, subscriptionOrderOwnerID(tx, o))
-		if err != nil {
-			return err
-		}
-		found := false
-		for _, id := range allowed {
-			if id == strings.TrimSpace(model) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return invalidArgument("The selected model is unavailable for this task owner.")
-		}
+func validateHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return nil
 	}
-	normalized, err := runner.NormalizeDispatchThinkingLevel(thinking)
+	allowed, _, err := listLineRunnerModels(tx, factory.OrganizationID, factory.ID, line.Name, subscriptionOrderOwnerID(tx, order))
 	if err != nil {
-		return invalidArgument(err.Error())
+		return err
 	}
-	return validateLineThinkingLevel(tx, line, normalized)
+	if !slices.Contains(allowed, model) {
+		return invalidArgument("The selected model is unavailable for this task owner.")
+	}
+	return nil
 }

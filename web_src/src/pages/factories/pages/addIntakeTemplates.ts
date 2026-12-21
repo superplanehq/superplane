@@ -4,13 +4,10 @@ import githubIcon from "@/assets/icons/integrations/github.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import linearIcon from "@/assets/icons/integrations/linear.svg";
 import notionIcon from "@/assets/icons/integrations/notion.svg";
-import productiveIcon from "@/assets/icons/integrations/productive.svg";
+import slackIcon from "@/assets/icons/integrations/slack.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
-import {
-  FEATURE_FACTORY_DATADOG_INTAKE,
-  FEATURE_FACTORY_PRODUCTIVE_INTAKE,
-  FEATURE_FACTORY_SCHEDULED_INTAKE,
-} from "@/lib/experimentalFeatures";
+import webhookIcon from "@/assets/icons/webhook.svg";
+import { FEATURE_FACTORY_DATADOG_INTAKE, FEATURE_FACTORY_SCHEDULED_INTAKE } from "@/lib/experimentalFeatures";
 
 export interface AddIntakeTemplate {
   id: string;
@@ -37,6 +34,12 @@ export const ADD_INTAKE_COPY = {
  * Coming-soon sources stay visible and disabled.
  */
 export const ADD_INTAKE_TEMPLATES: AddIntakeTemplate[] = [
+  {
+    id: "custom-verification",
+    iconName: "sparkles",
+    name: "Build your own",
+    description: "Run prompt and Bash steps, or create tasks on a schedule.",
+  },
   {
     id: "scheduled-intake",
     iconName: "alarm-clock",
@@ -69,13 +72,6 @@ export const ADD_INTAKE_TEMPLATES: AddIntakeTemplate[] = [
     iconSrc: sentryIcon,
   },
   {
-    id: "productive-tasks",
-    name: "Productive tasks",
-    description: "Creates tasks from Productive tasks.",
-    iconSrc: productiveIcon,
-    featureId: FEATURE_FACTORY_PRODUCTIVE_INTAKE,
-  },
-  {
     id: "datadog",
     name: "Datadog errors",
     description: "Creates tasks from Datadog Error Tracking alerts.",
@@ -85,8 +81,20 @@ export const ADD_INTAKE_TEMPLATES: AddIntakeTemplate[] = [
   {
     id: "linear-issues",
     name: "Linear issues",
-    description: "Create a task when a Linear issue is added to a selected project.",
+    description: "Create a task when a Linear issue is created in the selected team.",
     iconSrc: linearIcon,
+  },
+  {
+    id: "slack-mentions",
+    name: "Slack mentions",
+    description: "Creates tasks when someone mentions the Slack app.",
+    iconSrc: slackIcon,
+  },
+  {
+    id: "webhook",
+    name: "Webhook",
+    description: "Creates tasks from requests that other tools send.",
+    iconSrc: webhookIcon,
   },
   {
     id: "notion",
@@ -108,8 +116,13 @@ export function isAddIntakeSoon(template: AddIntakeTemplate, hasFeature: (featur
 }
 
 /** Catalog with Coming soon applied when the organization feature is off. */
-export function addIntakeTemplatesForOrg(hasFeature: (featureId: string) => boolean): AddIntakeTemplate[] {
+export function addIntakeTemplatesForOrg(
+  hasFeature: (featureId: string) => boolean,
+  options?: { hideDependabot?: boolean },
+): AddIntakeTemplate[] {
   return ADD_INTAKE_TEMPLATES.filter(
-    (template) => template.id !== "scheduled-intake" || hasFeature(FEATURE_FACTORY_SCHEDULED_INTAKE),
+    (template) =>
+      (template.id !== "scheduled-intake" || hasFeature(FEATURE_FACTORY_SCHEDULED_INTAKE)) &&
+      (!options?.hideDependabot || template.id !== "dependabot-alerts"),
   ).map((template) => (isAddIntakeSoon(template, hasFeature) ? { ...template, soon: true } : template));
 }

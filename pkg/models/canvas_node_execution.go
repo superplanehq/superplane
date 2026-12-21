@@ -114,6 +114,32 @@ func (e *CanvasNodeExecution) FrozenComponentName() string {
 	return strings.TrimSpace(name)
 }
 
+// ComponentName returns the component this execution runs.
+// A model-source switch stores that name on the execution.
+// Other executions use the component saved in the run version.
+func (e *CanvasNodeExecution) ComponentName(tx *gorm.DB) (string, error) {
+	if e == nil {
+		return "", nil
+	}
+	if name := e.FrozenComponentName(); name != "" {
+		return name, nil
+	}
+	run, err := FindCanvasRunInTransaction(tx, e.WorkflowID, e.RunID)
+	if err != nil {
+		return "", err
+	}
+	version, err := FindCanvasVersionInTransaction(tx, e.WorkflowID, run.VersionID)
+	if err != nil {
+		return "", err
+	}
+	for _, node := range version.Nodes {
+		if node.ID == e.NodeID {
+			return node.ComponentName(), nil
+		}
+	}
+	return "", nil
+}
+
 func (e *CanvasNodeExecution) ExistingTaskID() string {
 	id, _ := e.Metadata.Data()[CanvasNodeExecutionExistingTaskIDKey].(string)
 	return id
@@ -160,7 +186,7 @@ func ListCancellingNodeExecutions(db *gorm.DB) ([]CanvasNodeExecution, error) {
 		Where("workflow_node_executions.cancelled_at IS NOT NULL").
 		Order("workflow_node_executions.cancelled_at ASC")
 
-	err := withActiveCanvas(query, "workflow_node_executions.workflow_id").
+	err := query.
 		Find(&executions).
 		Error
 	if err != nil {
@@ -170,7 +196,7 @@ func ListCancellingNodeExecutions(db *gorm.DB) ([]CanvasNodeExecution, error) {
 	return executions, nil
 }
 
-func LockCancellingNodeExecutionInActiveCanvas(tx *gorm.DB, id uuid.UUID) (*CanvasNodeExecution, error) {
+func LockCancellingNodeExecution(tx *gorm.DB, id uuid.UUID) (*CanvasNodeExecution, error) {
 	var execution CanvasNodeExecution
 
 	query := tx.
@@ -184,7 +210,7 @@ func LockCancellingNodeExecutionInActiveCanvas(tx *gorm.DB, id uuid.UUID) (*Canv
 		Where("workflow_node_executions.id = ?", id).
 		Where("workflow_node_executions.state = ?", CanvasNodeExecutionStateCancelling)
 
-	err := withActiveCanvas(query, "workflow_node_executions.workflow_id").
+	err := query.
 		First(&execution).
 		Error
 	if err != nil {
@@ -378,6 +404,11 @@ func FindNodeExecutionInTransaction(tx *gorm.DB, workflowID, id uuid.UUID) (*Can
 	}
 
 	return &execution, nil
+}
+
+// LockNodeExecution serializes state changes during a short request transaction.
+func LockNodeExecution(tx *gorm.DB, workflowID, id uuid.UUID) (*CanvasNodeExecution, error) {
+	return FindNodeExecutionInTransaction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), workflowID, id)
 }
 
 func FindNodeExecutionWithNodeID(workflowID, id uuid.UUID, nodeID string) (*CanvasNodeExecution, error) {
@@ -626,23 +657,30 @@ func (e *CanvasNodeExecution) FailInTransaction(tx *gorm.DB, reason, message str
 func (e *CanvasNodeExecution) RequestCancellation(tx *gorm.DB, cancelledBy *uuid.UUID) error {
 	now := time.Now()
 
-	e.State = CanvasNodeExecutionStateCancelling
-	e.CancelledBy = cancelledBy
-	e.CancelledAt = &now
-	e.UpdatedAt = &now
-
-	err := tx.Model(e).
+	result := tx.Model(e).
+		Where("state IN ?", []string{CanvasNodeExecutionStatePending, CanvasNodeExecutionStateStarted}).
 		Updates(map[string]any{
 			"state":        CanvasNodeExecutionStateCancelling,
 			"cancelled_by": cancelledBy,
 			"cancelled_at": &now,
 			"updated_at":   &now,
-		}).Error
+		})
 
-	if err != nil {
-		return err
+	if result.Error != nil {
+		return result.Error
 	}
-
+	if result.RowsAffected == 0 {
+		current, err := FindNodeExecutionInTransaction(tx, e.WorkflowID, e.ID)
+		if err != nil {
+			return err
+		}
+		*e = *current
+		return nil
+	}
+	e.State = CanvasNodeExecutionStateCancelling
+	e.CancelledBy = cancelledBy
+	e.CancelledAt = &now
+	e.UpdatedAt = &now
 	return nil
 }
 

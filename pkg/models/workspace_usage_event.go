@@ -23,6 +23,7 @@ const (
 
 	UsageProviderAnthropic  = "anthropic"
 	UsageProviderOpenAI     = "openai"
+	UsageProviderCursor     = "cursor"
 	UsageProviderOpenRouter = "openrouter"
 	UsageProviderCustom     = "custom"
 	UsageProviderPerplexity = "perplexity"
@@ -96,6 +97,7 @@ type ComputeUsageEventInput struct {
 	CanvasRunID     uuid.UUID
 	NodeExecutionID uuid.UUID
 	NodeID          string
+	Provider        string
 	MachineType     string
 	FleetID         string
 	DurationSeconds int64
@@ -108,7 +110,9 @@ type ComputeUsageEventInput struct {
 // still persist. Org canvases are skipped. Each billed call gets its own
 // row, including retries of the same node execution.
 func RecordUsage(tx *gorm.DB, in WorkspaceUsageEventInput) error {
-	in.Model = modelid.CatalogModelID(in.Model)
+	if in.Provider != UsageProviderCursor {
+		in.Model = modelid.CatalogModelID(in.Model)
+	}
 	if in.Provider == "" || in.Model == "" || in.NodeExecutionID == uuid.Nil || in.CanvasRunID == uuid.Nil {
 		return fmt.Errorf("workspace usage event requires provider, model, node execution, and canvas run")
 	}
@@ -197,6 +201,10 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 	}
 
 	fleetID := strings.TrimSpace(in.FleetID)
+	provider := in.Provider
+	if provider == "" {
+		provider = UsageProviderRunner
+	}
 	price, err := billing.PriceCompute(billing.ComputeUsage{MachineType: machineType, FleetID: fleetID, DurationSeconds: in.DurationSeconds})
 	if err != nil {
 		return err
@@ -214,7 +222,7 @@ func RecordComputeUsage(tx *gorm.DB, in ComputeUsageEventInput) error {
 		CanvasRunID:          in.CanvasRunID,
 		NodeExecutionID:      in.NodeExecutionID,
 		NodeID:               in.NodeID,
-		Provider:             UsageProviderRunner,
+		Provider:             provider,
 		Model:                machineType,
 		UsageKind:            UsageKindCompute,
 		FundingSource:        UsageFundingSourceHosted,
@@ -567,7 +575,9 @@ type usageByMachineTypeRow struct {
 }
 
 func formatUsageModelName(provider, model string) string {
-	model = modelid.CatalogModelID(model)
+	if provider != UsageProviderCursor {
+		model = modelid.CatalogModelID(model)
+	}
 	if model == "" {
 		return ""
 	}

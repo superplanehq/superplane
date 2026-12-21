@@ -1,17 +1,19 @@
 import { FactoryTaskScope } from "../../FactoryTaskScope";
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 
 import type { FactoriesFactory, FactoriesFactoryPullRequest } from "@/api-client";
 import { useFactory } from "@/hooks/useFactoryData";
 import { useWorkOrderFileUpload } from "@/hooks/useWorkOrderFileUpload";
 
 import { analysisFirstResultDelivered, hasAnalysisPlan, hasAnalysisScore } from "../../lib/analysisOutcome";
+import { currentPlanningRunFailure, latestBacklogAnalysisRun } from "../../lib/backlogAnalysis";
 import { formatWorkOrderIdentifier } from "../../lib/workspaceKey";
 import { LiveHeaderSpendProvider } from "./liveHeaderSpendContext";
 import { planningHeaderSpendActive } from "./planningHeaderSpend";
 import { DraftStartModelSelect } from "./DraftStartModelSelect";
-import { DRAFT_START_MODEL_AUTO } from "./draftStartModel";
-import { THINKING_LEVEL_MEDIUM } from "@/lib/thinkingLevel";
+import type { DraftStartSelection } from "./draftStartModel";
+import { useDraftStartModels, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
+import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 import { SplitRunPopupTabs } from "./SplitRunPopupTabs";
 import { SplitRunReview } from "./SplitRunReview";
 import { draftStripAnalysis } from "./draftStripAnalysis";
@@ -23,6 +25,7 @@ import { useSplitRunFooterActions } from "./useSplitRunFooterActions";
 import { useSplitRunWorkOrderEdits } from "./useSplitRunWorkOrderEdits";
 import { useCurrentPopupDismiss } from "./useCurrentPopupDismiss";
 import { useAnalysisPlanningSession, planningSessionCanStart } from "./useAnalysisPlanningSession";
+import { useBacklogPlanningRunRefresh } from "./useBacklogPlanningRunRefresh";
 import { useWorkOrderFullPagePreference } from "./workOrderFullPagePreference";
 import type { WorkOrderSplitRunPopupProps } from "./WorkOrderSplitRunBody";
 import { draftStartAction, footerMutationHandlers } from "./workOrderPopupActions";
@@ -46,12 +49,14 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
     orderNumber,
     orderId,
     fixture,
+    analysisRuns,
     fixed = false,
     onClose,
     canUpdate = true,
   } = props;
   const titlePrefix = popupTitlePrefix(fixture, factoryKey, orderNumber);
   const factoryQuery = useFactory(organizationId ?? "", factoryId ?? "");
+  const { fullPage, toggleFullPage } = useWorkOrderFullPagePreference();
   const refinementEnabled = factoryPlanningEnabled(factoryQuery.data);
   const refinementFeature = { isLoading: factoryQuery.isPending };
   const isAnalyzing = fixture.footer.note?.headline === SPLIT_RUN_ANALYZING_NOTE.headline;
@@ -82,9 +87,18 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
       artifacts: popupData.artifacts,
     }),
   });
+  const planningFailure = currentPlanningRunFailure(analysis.run, analysisRuns);
+  useBacklogPlanningRunRefresh({
+    organizationId,
+    factoryId,
+    orderId,
+    isDraft: refinementEnabled && fixture.footer.kind === "draft",
+    hasSession: Boolean(analysis.session),
+    latestRun: latestBacklogAnalysisRun(analysisRuns ?? [])?.run,
+  });
   const mode = workOrderPopupMode({
     hasPlanningSession: Boolean(analysis.session),
-    hasAnalysisResult: hasAnalysisScore(fixture.checks) || hasAnalysisPlan(popupData.artifacts),
+    hasAnalysisResult: popupHasAnalysisResult(fixture, popupData, planningFailure),
     refinementEnabled,
     refinementLoading: refinementFeature.isLoading,
     sessionLoading: analysis.isLoading,
@@ -95,10 +109,58 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
     isDraft: fixture.footer.kind === "draft",
   });
 
-  if (mode === "loading") {
-    return <LoadingWorkOrderPopup title={fixture.title} titlePrefix={titlePrefix} fixed={fixed} onClose={onClose} />;
-  }
-  return <AnalysisWorkOrderPopup {...props} titlePrefix={titlePrefix} analysis={analysis} popupData={popupData} />;
+  const sourceOnly = popupSourceOnly(fixture.footer.kind, factoryQuery.isPending, refinementEnabled);
+  const unified = refinePopupShowsAutomations({ footerKind: fixture.footer.kind, sourceOnly });
+  const dismissCurrentPopup = useCurrentPopupDismiss(orderId, onClose);
+  const footerActions = useSplitRunFooterActions(organizationId, factoryId, orderId);
+  return (
+    <PopupShell
+      testId="work-order-split-run"
+      fixed={fixed}
+      fullPage={fullPage}
+      className={analysisPopupClassName(fullPage, unified, sourceOnly)}
+      onDismiss={onClose}
+    >
+      {mode === "loading" ? (
+        <LoadingWorkOrderPopup
+          title={fixture.title}
+          titlePrefix={titlePrefix}
+          onClose={onClose}
+          fullPage={fullPage}
+          toggleFullPage={toggleFullPage}
+          chatSolo={!unified}
+        />
+      ) : (
+        <AnalysisWorkOrderPopup
+          {...props}
+          onArchived={props.onArchived ?? dismissCurrentPopup}
+          footerActions={footerActions}
+          titlePrefix={titlePrefix}
+          analysis={analysis}
+          popupData={popupData}
+          planningFailure={planningFailure}
+          fullPage={fullPage}
+          toggleFullPage={toggleFullPage}
+        />
+      )}
+    </PopupShell>
+  );
+}
+
+function popupSourceOnly(
+  footerKind: WorkOrderSplitRunPopupProps["fixture"]["footer"]["kind"],
+  factoryPending: boolean,
+  refinementEnabled: boolean,
+): boolean {
+  return footerKind === "draft" && !factoryPending && !refinementEnabled;
+}
+
+function popupHasAnalysisResult(
+  fixture: WorkOrderSplitRunPopupProps["fixture"],
+  popupData: ReturnType<typeof useSplitRunPopupData>,
+  planningFailure?: string,
+): boolean {
+  return Boolean(planningFailure) || hasAnalysisScore(fixture.checks) || hasAnalysisPlan(popupData.artifacts);
 }
 
 function AnalysisWorkOrderPopup({
@@ -110,37 +172,63 @@ function AnalysisWorkOrderPopup({
   lineId,
   fixture,
   onClose,
-  fixed = false,
+  onArchived,
+  footerActions,
   onDispatch,
   isDispatching = false,
   canDispatch = false,
   canUpdate = true,
   manualCustomAutomations,
+  backlogCustomRunsStatus,
   analysis,
   popupData,
   titlePrefix,
+  planningFailure,
+  fullPage,
+  toggleFullPage,
 }: WorkOrderSplitRunPopupProps & {
+  footerActions: ReturnType<typeof useSplitRunFooterActions>;
   analysis: ReturnType<typeof useAnalysisPlanningSession>;
   popupData: ReturnType<typeof useSplitRunPopupData>;
   titlePrefix?: string;
+  planningFailure?: string;
+  fullPage: boolean;
+  toggleFullPage: () => void;
 }) {
-  const footerActions = useSplitRunFooterActions(organizationId, factoryId, orderId);
-  const dismissCurrentPopup = useCurrentPopupDismiss(orderId, onClose);
-  const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, dismissCurrentPopup);
+  const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, onArchived);
   const edits = useAnalysisPopupEdits({ organizationId, factoryId, orderId, canUpdate, fixture, popupData });
-  const { fullPage, toggleFullPage } = useWorkOrderFullPagePreference();
-  const [draftModel, setDraftModel] = useState(DRAFT_START_MODEL_AUTO);
-  const [draftThinking, setDraftThinking] = useState(THINKING_LEVEL_MEDIUM);
   const factory = useFactory(organizationId ?? "", factoryId ?? "").data;
   const { sourceOnly, viewFixture: originalViewFixture } = analysisPopupView(fixture, factory);
-  const footer = useWorkOrderStartFooter(originalViewFixture.footer, organizationId, factoryId, fixture.lineName);
+  const {
+    selection,
+    onChange,
+    defaults,
+    catalog,
+    startBilling,
+    footer: draftFooter,
+    showPicker,
+    startThinking,
+  } = useDraftStartModels({
+    organizationId,
+    factoryId,
+    factory,
+    orderId,
+    lineId,
+    lineName: fixture.lineName,
+    pendingHandoff: fixture.pendingHandoff,
+    ownerIds: fixture.assigneeIds,
+    planningEnabled: factoryPlanningEnabled(factory),
+    footer: originalViewFixture.footer,
+  });
+  const footer = useWorkOrderStartFooter(draftFooter, organizationId, factoryId, startBilling);
   const viewFixture = { ...originalViewFixture, footer };
   const startAllowed = canDispatch && !footer.actions.some((action) => action.kind === "start" && action.disabled);
   const draftStart = draftStartAction(
     fixture.footer.kind,
     startAllowed ? onDispatch : undefined,
-    draftModel,
-    factoryPlanningEnabled(factory) ? draftThinking : undefined,
+    selection.model,
+    startThinking,
+    catalog?.catalogStatus ? { variant: selection.cursorVariant } : undefined,
   );
   const showPullRequestReview = isPullRequestReviewFooter(fixture.footer);
   const showSidebarNote = showPullRequestReview || isTaskResultFooter(fixture.footer);
@@ -154,12 +242,13 @@ function AnalysisWorkOrderPopup({
     lineId,
     fixture: viewFixture,
     analysis,
-    draftModel,
-    draftThinking,
-    onDraftStartChange: ({ model, thinkingLevel }) => {
-      setDraftModel(model);
-      setDraftThinking(thinkingLevel);
-    },
+    planningFailure,
+    canUpdate,
+    selection,
+    catalog,
+    defaults,
+    showPicker,
+    onDraftStartChange: onChange,
     disabled: isDispatching || !startAllowed,
   });
   const reviewArgs = analysisReviewArgs({
@@ -187,56 +276,49 @@ function AnalysisWorkOrderPopup({
   const descriptionReview = !unified && !showSidebarNote ? review : undefined;
 
   return (
-    <PopupShell
-      testId="work-order-split-run"
-      fixed={fixed}
-      fullPage={fullPage}
-      className={analysisPopupClassName(fullPage, unified, sourceOnly)}
-      onDismiss={onClose}
-    >
-      <LiveHeaderSpendProvider>
-        <SplitRunPopupTabs
-          fixture={viewFixture}
-          edits={edits}
-          popupData={popupData}
-          organizationId={organizationId}
-          factoryId={factoryId}
-          factoryKey={factoryKey}
-          orderId={orderId}
-          orderNumber={orderNumber}
-          lineId={lineId}
-          canUpdate={canUpdate}
-          manualCustomAutomations={manualCustomAutomations}
-          footerActions={footerActions}
-          resultFooter={descriptionReview}
-          sidebarNote={!unified && showSidebarNote ? review : undefined}
-          analysis={stripAnalysis}
-          sourceOnly={sourceOnly}
-          sessionLookupError={analysis.queryError?.message}
-          panelReview={panelReview}
-          header={(views) => (
-            <AnalysisPopupHeader
-              edits={edits}
-              fixture={fixture}
-              titlePrefix={titlePrefix}
-              organizationId={organizationId}
-              factoryKey={factoryKey}
-              orderNumber={orderNumber}
-              lineId={lineId}
-              onClose={onClose}
-              fullPage={fullPage}
-              toggleFullPage={toggleFullPage}
-              onArchive={mutations.onArchive}
-              footerBusy={footerActions.busy}
-              reviewActions={reviewActions}
-              showOwnerRow={!unified}
-              planningSpend={draftPlanningHeaderSpend(fixture, analysis.view)}
-              views={views}
-            />
-          )}
-        />
-      </LiveHeaderSpendProvider>
-    </PopupShell>
+    <LiveHeaderSpendProvider>
+      <SplitRunPopupTabs
+        fixture={viewFixture}
+        edits={edits}
+        popupData={popupData}
+        organizationId={organizationId}
+        factoryId={factoryId}
+        factoryKey={factoryKey}
+        orderId={orderId}
+        orderNumber={orderNumber}
+        lineId={lineId}
+        canUpdate={canUpdate}
+        manualCustomAutomations={manualCustomAutomations}
+        backlogCustomRunsStatus={backlogCustomRunsStatus}
+        footerActions={footerActions}
+        resultFooter={descriptionReview}
+        sidebarNote={!unified && showSidebarNote ? review : undefined}
+        analysis={stripAnalysis}
+        sourceOnly={sourceOnly}
+        sessionLookupError={analysis.queryError?.message}
+        panelReview={panelReview}
+        header={(views) => (
+          <AnalysisPopupHeader
+            edits={edits}
+            fixture={fixture}
+            titlePrefix={titlePrefix}
+            organizationId={organizationId}
+            factoryKey={factoryKey}
+            orderNumber={orderNumber}
+            lineId={lineId}
+            onClose={onClose}
+            fullPage={fullPage}
+            toggleFullPage={toggleFullPage}
+            onArchive={mutations.onArchive}
+            footerBusy={footerActions.busy}
+            reviewActions={reviewActions}
+            showOwnerRow={!unified}
+            planningSpend={draftPlanningHeaderSpend(fixture, analysis.view)}
+            views={views}
+          />
+        )}
+      />
+    </LiveHeaderSpendProvider>
   );
 }
 
@@ -380,29 +462,30 @@ type AnalysisDraftChromeArgs = {
   lineId?: string;
   fixture: WorkOrderSplitRunPopupProps["fixture"];
   analysis: ReturnType<typeof useAnalysisPlanningSession>;
-  draftModel: string;
-  draftThinking: string;
-  onDraftStartChange: (next: { model: string; thinkingLevel: string }) => void;
+  planningFailure?: string;
+  canUpdate: boolean;
+  selection: DraftStartSelection;
+  catalog?: FactoryLineRunnerModels;
+  defaults: DraftStartDefaults;
+  showPicker: boolean;
+  onDraftStartChange: (next: DraftStartSelection) => void;
   disabled: boolean;
 };
 
 function analysisDraftChrome(args: AnalysisDraftChromeArgs) {
-  if (!factoryPlanningEnabled(args.factory)) {
-    return { footerModelSelect: undefined, stripAnalysis: undefined };
-  }
-  const modelSelects = draftModelSelects({
-    organizationId: args.organizationId,
-    factoryId: args.factoryId,
-    orderId: args.orderId,
-    fixture: args.fixture,
-    model: args.draftModel,
-    thinkingLevel: args.draftThinking,
+  const select = {
+    catalog: args.catalog,
+    ...args.selection,
+    defaults: args.defaults,
     onChange: args.onDraftStartChange,
     disabled: args.disabled,
-  });
+  };
+
   return {
-    footerModelSelect: modelSelects.footer,
-    stripAnalysis: draftStripAnalysis(args, modelSelects.strip),
+    footerModelSelect: args.showPicker ? <DraftStartModelSelect {...select} appearance="labeled" /> : undefined,
+    stripAnalysis: factoryPlanningEnabled(args.factory)
+      ? draftStripAnalysis(args, args.showPicker ? <DraftStartModelSelect {...select} appearance="ghost" /> : undefined)
+      : undefined,
   };
 }
 
@@ -434,31 +517,6 @@ function analysisPopupView(fixture: WorkOrderSplitRunPopupProps["fixture"], fact
   return {
     sourceOnly,
     viewFixture: sourceOnly ? { ...fixture, footer: classicSplitRunFooter(fixture.footer) } : fixture,
-  };
-}
-
-/**
- * One model select per surface: `labeled` for the footer capsule under the
- * plan, `ghost` for the refine strip settings row. Only a draft with Start
- * gets one.
- */
-function draftModelSelects(args: {
-  organizationId?: string;
-  factoryId?: string;
-  orderId?: string;
-  fixture: WorkOrderSplitRunPopupProps["fixture"];
-  model: string;
-  thinkingLevel: string;
-  onChange: (next: { model: string; thinkingLevel: string }) => void;
-  disabled: boolean;
-}): { footer?: ReactNode; strip?: ReactNode } {
-  const { fixture, ...select } = args;
-  if (fixture.footer.kind !== "draft" || !fixture.footer.actions.some((action) => action.kind === "start")) {
-    return {};
-  }
-  return {
-    footer: <DraftStartModelSelect {...select} lineName={fixture.lineName} appearance="labeled" />,
-    strip: <DraftStartModelSelect {...select} lineName={fixture.lineName} appearance="ghost" />,
   };
 }
 

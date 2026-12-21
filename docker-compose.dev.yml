@@ -2,7 +2,7 @@ services:
   app:
     build:
       context: .
-      target: dev-base
+      target: dev
       cache_from:
         - ghcr.io/superplanehq/superplane-dev-base:app-latest
     tty: true
@@ -53,6 +53,7 @@ services:
       START_EVENT_ROUTER: "yes"
       START_RUN_FINALIZER: "yes"
       START_NODE_EXECUTOR: "yes"
+      SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING: ${SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING:-no}
       START_EXECUTION_TERMINATOR: "yes"
       START_NODE_QUEUE_WORKER: "yes"
       START_NODE_REQUEST_WORKER: "yes"
@@ -71,6 +72,8 @@ services:
       START_SEAT_RENEWAL_SYNC_WORKER: "yes"
       START_PLANNING_SESSION_CLEANUP_WORKER: "yes"
       START_EVENT_RETENTION_WORKER: "yes"
+      START_VCS_PROVIDER_CATALOG_WORKER: "yes"
+      START_FACTORY_CONFIGURATION_SYNC_WORKER: "yes"
       WEB_BASE_PATH: ""
       SENTRY_DSN: ""
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
@@ -100,20 +103,12 @@ services:
       # Default reaches this app from containers on the Compose network.
       # Tunnel example: ngrok http 8000 then set WEBHOOKS_BASE_URL in .env (no trailing slash).
       WEBHOOKS_BASE_URL: ${WEBHOOKS_BASE_URL:-http://app:8000}
-      # Legacy broker settings remain available for old executions during the
-      # hosted rollout. The default local stack uses integrated runners.
-      TASK_BROKER_BASE_URL: ${TASK_BROKER_BASE_URL:-}
-      TASK_BROKER_PUBLIC_URL: ${TASK_BROKER_PUBLIC_URL:-}
-      TASK_BROKER_FLEET_ID: ${TASK_BROKER_FLEET_ID:-}
-      TASK_BROKER_AUTH_TOKEN: ${TASK_BROKER_AUTH_TOKEN:-}
       ALLOWED_WS_ORIGINS: ${ALLOWED_WS_ORIGINS:-http://localhost:8000}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      ANTHROPIC_AGENT_ID: ${ANTHROPIC_AGENT_ID:-}
-      ANTHROPIC_ENVIRONMENT_ID: ${ANTHROPIC_ENVIRONMENT_ID:-}
       SUPERPLANE_GITHUB_APP_ID: ${SUPERPLANE_GITHUB_APP_ID:-}
       SUPERPLANE_GITHUB_APP_SLUG: ${SUPERPLANE_GITHUB_APP_SLUG:-}
       SUPERPLANE_GITHUB_APP_PRIVATE_KEY: ${SUPERPLANE_GITHUB_APP_PRIVATE_KEY:-}
       SUPERPLANE_GITHUB_APP_WEBHOOK_SECRET: ${SUPERPLANE_GITHUB_APP_WEBHOOK_SECRET:-}
+      SUPERPLANE_GITHUB_ENTERPRISE_ALLOWED_HOSTS: ${SUPERPLANE_GITHUB_ENTERPRISE_ALLOWED_HOSTS:-}
       SUPERPLANE_SENTRY_APP_SLUG: ${SUPERPLANE_SENTRY_APP_SLUG:-}
       SUPERPLANE_SENTRY_APP_CLIENT_ID: ${SUPERPLANE_SENTRY_APP_CLIENT_ID:-}
       SUPERPLANE_SENTRY_APP_CLIENT_SECRET: ${SUPERPLANE_SENTRY_APP_CLIENT_SECRET:-}
@@ -152,6 +147,7 @@ services:
       OWNER_SETUP_ENABLED: "yes"
       SUPERPLANE_BEACON_ENABLED: ${SUPERPLANE_BEACON_ENABLED:-no}
       SUPERPLANE_INSTALLATION_TYPE: ${SUPERPLANE_INSTALLATION_TYPE:-development}
+      SUPERPLANE_SELF_HOSTED: ${SUPERPLANE_SELF_HOSTED:-no}
       SUPERPLANE_VERSION: ${SUPERPLANE_VERSION:-}
       POLAR_ACCESS_TOKEN: ${POLAR_ACCESS_TOKEN:-}
       POLAR_BUSINESS_PRODUCT_ID: ${POLAR_BUSINESS_PRODUCT_ID:-}
@@ -182,7 +178,7 @@ services:
       - ${VITE_PREVIEW_PORT:-4173}:${VITE_PREVIEW_PORT:-4173}
       - ${STORYBOOK_PORT:-6006}:${STORYBOOK_PORT:-6006}
       - ${PUBLIC_API_PORT:-8000}:${PUBLIC_API_PORT:-8000}
-      - ${PPROF_PORT:-6060}:${PPROF_PORT:-6060}
+      - 127.0.0.1:${PPROF_PORT:-6060}:${PPROF_PORT:-6060}
 
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -282,6 +278,8 @@ services:
       dockerfile: release/fleet-manager/Dockerfile
       target: local
     environment:
+      DAYTONA_API_KEY: ${DAYTONA_API_KEY:-}
+      DAYTONA_V2_API_URL: ${DAYTONA_V2_API_URL:-}
       FLEET_MANAGER_CONFIG: ${FLEET_MANAGER_CONFIG:-}
       FLEET_MANAGER_CONFIG_FILE: /etc/superplane/fleet-manager.yaml
       INSTALLATION_ADMIN_TOKEN: ${INSTALLATION_ADMIN_TOKEN:-}

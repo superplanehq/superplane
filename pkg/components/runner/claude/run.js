@@ -15,6 +15,7 @@ const { spawn, spawnSync } = require("child_process");
 const TOOL_RESULT_MAX_CHARS = 800;
 const TOOL_RESULT_MAX_LINES = 24;
 const SESSION_FILE = "claude_session";
+const MAX_STATUS_ATTEMPTS = 4;
 
 function loadActivityStreamModule() {
   const taskDir = process.env.SUPERPLANE_TASK_DIR || "";
@@ -101,29 +102,17 @@ const BASE_ALLOWED_TOOLS = "Bash,Read,Edit,Write";
 // changes while drafting a task.
 const PLANNING_READONLY_TOOLS = "Read,Bash";
 
-function analysisAllowedTools() {
-  return [
-    "mcp__superplane__propose_update",
-    "mcp__superplane__inspect_attachment",
-  ];
-}
-
 // The global runner MCP server lists only the tools that the run token
 // allows, and the backend checks the scope on every call.
 const GLOBAL_MCP_SERVER = "superplane_global";
 
 function globalMCPEnabled(env = process.env) {
-  return envFlag(env, "SUPERPLANE_RUNNER_TOKEN");
+  return (envFlag(env, "SUPERPLANE_RUNNER_TOKEN") || envFlag(env, "SUPERPLANE_RUNNER_TOKEN_FILE"));
 }
 
 function globalAllowedTools(env = process.env) {
   return globalMCPEnabled(env) ? [`mcp__${GLOBAL_MCP_SERVER}`] : [];
 }
-const ARTIFACT_ALLOWED_TOOLS = [
-  "mcp__superplane__inspect_screenshot",
-  "mcp__superplane__upload_artifact",
-  "mcp__superplane__report_visual_evidence_unavailable",
-];
 
 function envFlag(env, name) {
   return Boolean(String((env && env[name]) || "").trim());
@@ -142,31 +131,8 @@ function allowedClaudeTools(env = process.env) {
     (name) => `mcp__${name}`,
   );
   const globalAllow = globalAllowedTools(env);
-  if (planningMCPEnabled(env)) {
-    return [
-      PLANNING_READONLY_TOOLS,
-      "mcp__superplane",
-      ...globalAllow,
-      ...workspaceAllow,
-      ...analysisAllowedTools(env),
-    ].join(",");
-  }
-  if (mergeConfidenceMCPEnabled(env)) {
-    return [
-      BASE_ALLOWED_TOOLS,
-      "mcp__superplane",
-      ...globalAllow,
-      ...workspaceAllow,
-      "mcp__superplane__report_merge_check",
-    ].join(",");
-  }
-  if (taskToolsEnabled(env)) {
-    const tools = [BASE_ALLOWED_TOOLS, "mcp__superplane", ...globalAllow, ...workspaceAllow];
-    if (artifactMCPEnabled(env)) tools.push(...ARTIFACT_ALLOWED_TOOLS);
-    if (publishLinksEnabled(env)) tools.push("mcp__superplane__publish_link");
-    return tools.join(",");
-  }
-  return [BASE_ALLOWED_TOOLS, ...globalAllow, ...workspaceAllow].join(",");
+  const baseTools = planningMCPEnabled(env) ? PLANNING_READONLY_TOOLS : BASE_ALLOWED_TOOLS;
+  return [baseTools, ...globalAllow, ...workspaceAllow].join(",");
 }
 
 function disallowedClaudeTools(env = process.env) {
@@ -198,14 +164,6 @@ function claudePermissionMode(env = process.env) {
   return "acceptEdits";
 }
 
-function mcpToolsEnabled(env = process.env) {
-  return (
-    planningMCPEnabled(env) ||
-    taskToolsEnabled(env) ||
-    mergeConfidenceMCPEnabled(env)
-  );
-}
-
 function planningMCPEnabled(env = process.env) {
   return (
     planningAnalysisEnabled(env) &&
@@ -215,7 +173,7 @@ function planningMCPEnabled(env = process.env) {
 
 function visualEvidenceEnabled(env = process.env) {
   if (envFlag(env, "SUPERPLANE_VISUAL_EVIDENCE")) return true;
-  return envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN") && !publishLinksEnabled(env);
+  return (envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN") || envFlag(env, "SUPERPLANE_VISUAL_EVIDENCE")) && !publishLinksEnabled(env);
 }
 
 function publishLinksEnabled(env = process.env) {
@@ -224,24 +182,6 @@ function publishLinksEnabled(env = process.env) {
 
 function artifactMCPEnabled(env = process.env) {
   return visualEvidenceEnabled(env);
-}
-
-function taskToolsEnabled(env = process.env) {
-  return artifactMCPEnabled(env) || publishLinksEnabled(env);
-}
-
-function mergeConfidenceMCPEnabled(env = process.env) {
-  return envFlag(env, "SUPERPLANE_MERGE_CONFIDENCE_TOKEN");
-}
-
-function artifactMCPPath(taskDir, env = process.env) {
-  if (planningMCPEnabled(env)) {
-    return path.join(taskDir, "planning_session_mcp.js");
-  }
-  if (mergeConfidenceMCPEnabled(env)) {
-    return path.join(taskDir, "merge_confidence_mcp.js");
-  }
-  return path.join(taskDir, "task_artifact_mcp.js");
 }
 
 function configureArtifactOutput(taskDir, env = process.env) {
@@ -299,19 +239,13 @@ function workspaceMCPServers(env = process.env) {
   }
 }
 
-function writeClaudeMCPConfig(taskDir, env = process.env, includeSuperplane = false) {
+function writeClaudeMCPConfig(taskDir, env = process.env) {
   const mcpServers = {};
   for (const [name, server] of Object.entries(workspaceMCPServers(env))) {
     mcpServers[name] = {
       type: server.type,
       url: server.url,
       headers: server.headers,
-    };
-  }
-  if (includeSuperplane) {
-    mcpServers.superplane = {
-      command: "node",
-      args: [artifactMCPPath(taskDir, env)],
     };
   }
   if (globalMCPEnabled(env)) {
@@ -344,6 +278,85 @@ function writeSessionID(taskDir, sessionID) {
   }
 }
 
+// A Claude subscription token (CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`)
+// only works without --bare, which never reads OAuth. In that mode the task gets
+// the isolation --bare would give some other way: a fresh config dir inside the
+// task (no user settings, hooks, plugins, memory or credentials from the runner),
+// no settings files, and only the MCP servers SuperPlane configures.
+const CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
+const CLAUDE_SUBSCRIPTION_PROXY_ENV = "SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY";
+
+function subscriptionAuthEnabled(env = process.env) {
+  return (
+    Boolean(env[CLAUDE_SUBSCRIPTION_PROXY_ENV]) ||
+    (Boolean(String(env[CLAUDE_OAUTH_TOKEN_ENV] || "").trim()) &&
+      !String(env.ANTHROPIC_API_KEY || "").trim())
+  );
+}
+
+function claudeIsolationArgs(env = process.env) {
+  if (!subscriptionAuthEnabled(env)) {
+    return ["--bare"];
+  }
+  return ["--setting-sources", "", "--strict-mcp-config"];
+}
+
+function claudeChildEnv(taskDir, env = process.env) {
+  if (!subscriptionAuthEnabled(env)) {
+    return env;
+  }
+  const configDir = path.join(taskDir, "claude-config");
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const childEnv = {
+    ...env,
+    // Stable across the task's prompt steps, so --resume finds the session.
+    CLAUDE_CONFIG_DIR: configDir,
+    DISABLE_AUTOUPDATER: "1",
+  };
+  delete childEnv.ANTHROPIC_API_KEY;
+  delete childEnv.ANTHROPIC_AUTH_TOKEN;
+  delete childEnv.SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN;
+  const proxy = env[CLAUDE_SUBSCRIPTION_PROXY_ENV];
+  if (proxy) {
+    // Keep Claude Code in OAuth mode. The real credential stays upstream.
+    childEnv[CLAUDE_OAUTH_TOKEN_ENV] = "superplane-proxy";
+    childEnv.ANTHROPIC_BASE_URL = proxy;
+    childEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+    childEnv.NO_PROXY = [env.NO_PROXY || env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
+    childEnv.no_proxy = childEnv.NO_PROXY;
+    delete childEnv[CLAUDE_SUBSCRIPTION_PROXY_ENV];
+  }
+  return childEnv;
+}
+
+function claudeSubscriptionAuthFailure(text) {
+  const lower = String(text || "").toLowerCase();
+  return (
+    /oauth token (has )?(expired|been revoked|revoked)/.test(lower) ||
+    /api error:\s*401\b.*authentication_error/.test(lower) ||
+    /invalid (api key|oauth token).*please run \/login/.test(lower)
+  );
+}
+
+// Save observations from an actual prompt. Reading Settings never spends a member's quota.
+async function reportSubscriptionUsage(usage, env = process.env) {
+  const proxy = env[CLAUDE_SUBSCRIPTION_PROXY_ENV];
+  if (!proxy || (!usage.model && !usage.windows.length)) return;
+  try {
+    const response = await fetch(`${proxy}/usage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(usage),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.ok) return;
+  } catch {
+    // Usage reporting is best effort after a completed CLI turn.
+  }
+  process.stderr.write("Claude subscription usage could not be saved.\n");
+}
+
 function claudeContinuationArgs(promptCount, sessionID, env = process.env) {
   if (planningAnalysisEnabled(env) && envFlag(env, "SUPERPLANE_ANALYSIS_REWIND")) {
     return [];
@@ -366,7 +379,7 @@ function thinkingArgs(thinking) {
   const level = String(thinking || "")
     .trim()
     .toLowerCase();
-  if (level === "low" || level === "medium" || level === "high") {
+  if (["low", "medium", "high", "xhigh", "max"].includes(level)) {
     return ["--effort", level];
   }
   return [];
@@ -410,11 +423,10 @@ async function runPrompt(promptFile, model, thinking) {
     prompt = withoutEmbeddedAnalysisProtocol(prompt);
   }
   const planningToolsEnabled = planningMCPEnabled();
-  const toolsEnabled = mcpToolsEnabled();
   configureArtifactOutput(sp);
 
   const claudeArgs = [
-    "--bare",
+    ...claudeIsolationArgs(),
     "-p",
     "--output-format",
     "stream-json",
@@ -433,7 +445,7 @@ async function runPrompt(promptFile, model, thinking) {
     claudeArgs[claudeArgs.length - 1] =
       SYSTEM_PROMPT + planningSystemPrompt();
   }
-  const mcpConfigPath = writeClaudeMCPConfig(sp, process.env, toolsEnabled);
+  const mcpConfigPath = writeClaudeMCPConfig(sp);
   if (mcpConfigPath) {
     claudeArgs.push("--mcp-config", mcpConfigPath);
   }
@@ -470,9 +482,14 @@ async function runPrompt(promptFile, model, thinking) {
     promptFile,
     (id) => writeSessionID(sp, id),
     activity,
+    model,
   );
+  if (subscriptionAuthEnabled()) {
+    println("Using Claude subscription credentials");
+  }
   const child = spawn(command, args, {
     stdio: ["ignore", "pipe", "pipe"],
+    env: claudeChildEnv(sp),
   });
   const stderrDone = pipeRedactedStderr(child.stderr);
 
@@ -498,15 +515,22 @@ async function runPrompt(promptFile, model, thinking) {
   // everything downstream that reads it — actually fails.
   const failed = exitCode !== 0 || formatter.resultFailed();
   formatter.flush(failed);
+  const resultJSON = formatter.resultWithTelemetry({ failed, model });
+  await reportSubscriptionUsage(formatter.subscriptionUsage());
+  if (failed && process.env[CLAUDE_SUBSCRIPTION_PROXY_ENV] &&
+      claudeSubscriptionAuthFailure(claudeErrorText(JSON.parse(resultJSON)))) {
+    const message = "Claude rejected the subscription token. Reconnect Claude in Settings > Claude Code.";
+    activity.notice("claude_reconnect_required", message);
+    println(message);
+  }
   activity.end(failed ? "failed" : "passed");
   await activity.flush();
-  const resultJSON = formatter.resultWithTelemetry();
   fs.writeFileSync(resultFile, `${resultJSON}\n`);
   accumulateLLMUsage(resultJSON, model);
   fs.writeFileSync(promptCountPath, `${promptCount + 1}\n`);
   if (planningMCPEnabled()) {
     const result = JSON.parse(resultJSON);
-    await require(path.join(sp, "planning_session_mcp.js")).recordAgentMessage(
+    await require(path.join(sp, "agent_message.js")).recordAgentMessage(
       result.result,
     );
   }
@@ -542,6 +566,7 @@ function accumulateLLMUsage(raw, fallbackModel) {
     model: parsed.model || fallbackModel,
     usage: parsed.usage,
     total_cost_usd: parsed.total_cost_usd,
+    modelCallOutcomes: parsed.modelCallOutcomes,
   });
 }
 
@@ -577,7 +602,7 @@ function promptSeriesName(promptFile) {
     .join(" ");
 }
 
-function createFormatter(promptFile, onSession, activityOverride) {
+function createFormatter(promptFile, onSession, activityOverride, model) {
   let streamedText = false;
   let inText = false;
   let textBuf = "";
@@ -585,6 +610,13 @@ function createFormatter(promptFile, onSession, activityOverride) {
   let resultLine = "";
   let streamMessageId = "";
   let resultFailed = false;
+  let apiRetryCount = 0;
+  let sawRateLimit = false;
+  let errorText = "";
+  let lastRecordedMessageId = "";
+  const successfulCalls = [];
+  const subscriptionWindows = new Map();
+  let subscriptionModel = "";
   const telemetry = loadTurnTelemetry();
   const tools = createToolTracker(telemetry);
   const activity =
@@ -617,8 +649,10 @@ function createFormatter(promptFile, onSession, activityOverride) {
 
       switch (event.type) {
         case "system":
+          if (event.subtype === "init" && typeof event.model === "string") subscriptionModel = event.model;
           formatSystem(event);
           if (event.subtype === "api_retry") {
+            apiRetryCount += 1;
             activity.notice("retry", "Claude API request retry");
           }
           break;
@@ -654,8 +688,9 @@ function createFormatter(promptFile, onSession, activityOverride) {
             event.message && typeof event.message === "object"
               ? event.message
               : {};
+          const messageId = String(message.id || event.uuid || "");
           telemetry.beginTurn(message.usage || event.usage, {
-            messageId: message.id || event.uuid || "",
+            messageId,
             message: assistantTextFromMessage(message),
             hasTools:
               Array.isArray(message.content) &&
@@ -663,6 +698,15 @@ function createFormatter(promptFile, onSession, activityOverride) {
                 (block) => block && block.type === "tool_use",
               ),
           });
+          if (!messageId || messageId !== lastRecordedMessageId) {
+            lastRecordedMessageId = messageId;
+            const occurredAt = new Date().toISOString();
+            successfulCalls.push({
+              apiRetryCount,
+              occurredAt,
+            });
+            apiRetryCount = 0;
+          }
           formatAssistant(event, streamedText, tools, activity);
           streamedText = false;
           break;
@@ -681,13 +725,31 @@ function createFormatter(promptFile, onSession, activityOverride) {
           telemetry.applyBilledUsage(event);
           resultLine = line;
           resultFailed = Boolean(event.is_error);
+          errorText = claudeErrorText(event);
           formatResult(event);
           break;
         }
-        case "rate_limit_event":
+        case "rate_limit_event": {
+          const info = event.rate_limit_info;
+          for (const id of ["five_hour", "seven_day"]) {
+            const window = info?.unifiedWindows?.[id] ?? (info?.rateLimitType === id ? info : undefined);
+            if (!Number.isFinite(window?.utilization)) continue;
+            subscriptionWindows.set(id, {
+              id,
+              usedPercent: Math.max(0, Math.min(100, window.utilization * 100)),
+              resetsAt: Number.isSafeInteger(window.resetsAt) && window.resetsAt > 0 ? window.resetsAt : undefined,
+            });
+          }
+          if (info?.status === "allowed") break;
+          if (info?.status === "allowed_warning") {
+            activity.notice("rate_limit", "Approaching a Claude usage limit");
+            break;
+          }
+          sawRateLimit = true;
           activity.notice("rate_limit", "Claude rate limit notice");
           println("Rate limit notice — waiting to continue…");
           break;
+        }
       }
     },
     flush(failed) {
@@ -696,6 +758,9 @@ function createFormatter(promptFile, onSession, activityOverride) {
       textBuf = ended.textBuf;
       flushClaudeActivityToolInputs(activity, activityBlocks);
       tools.flush(Boolean(failed));
+    },
+    subscriptionUsage() {
+      return { model: subscriptionModel, windows: [...subscriptionWindows.values()] };
     },
     resultJSON() {
       if (resultLine) {
@@ -706,7 +771,7 @@ function createFormatter(promptFile, onSession, activityOverride) {
       }
       return "{}";
     },
-    resultWithTelemetry() {
+    resultWithTelemetry(options) {
       let parsed;
       try {
         parsed = JSON.parse(this.resultJSON());
@@ -715,6 +780,41 @@ function createFormatter(promptFile, onSession, activityOverride) {
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         parsed = {};
+      }
+      const failed = Boolean(options && options.failed);
+      const model = (options && options.model) || parsed.model || "";
+      const occurredAt = new Date().toISOString();
+      const outcomes = [];
+      for (const call of successfulCalls) {
+        outcomes.push(
+          ...claudeModelCallOutcomes({
+            failed: false,
+            apiRetryCount: call.apiRetryCount,
+            model,
+            occurredAt: call.occurredAt,
+          }),
+        );
+      }
+      if (failed) {
+        const failedOutcomes = claudeModelCallOutcomes({
+          failed: true,
+          sawRateLimit,
+          errorText,
+          model,
+          occurredAt,
+        });
+        outcomes.push(...failedOutcomes);
+      } else if (outcomes.length === 0) {
+        const fallback = claudeModelCallOutcomes({
+          failed: false,
+          apiRetryCount,
+          model,
+          occurredAt,
+        });
+        outcomes.push(...fallback);
+      }
+      if (outcomes.length > 0) {
+        parsed.modelCallOutcomes = outcomes;
       }
       telemetry.attachToResult(parsed, { name: promptSeriesName(promptFile) });
       const activity = loadActivityStreamModule();
@@ -839,6 +939,76 @@ function createToolTracker(telemetry) {
       }
     },
   };
+}
+
+function classifyClaudeProviderError(text) {
+  const raw = String(text || "");
+  const lower = raw.toLowerCase();
+  if (
+    /invalid api key|incorrect api key|unauthorized|authentication|insufficient credit|insufficient credits|unknown model|model not found|context (length|window|overflow)|maximum context|prompt is too long/.test(
+      lower,
+    )
+  ) {
+    return "hard";
+  }
+  if (
+    /rate limit exceeded|rate limit reached|please retry shortly|\b429\b/.test(
+      lower,
+    ) ||
+    /too many requests/.test(lower)
+  ) {
+    return "rate_limit";
+  }
+  if (
+    /\b(502|503|504|529)\b/.test(lower) ||
+    /overloaded|unavailable|temporarily|capacity|timeout|econnreset|fetch failed|server error|bad gateway|service unavailable/.test(
+      lower,
+    )
+  ) {
+    return "retryable";
+  }
+  return "other";
+}
+
+function claudeErrorText(event) {
+  if (!event || typeof event !== "object") {
+    return "";
+  }
+  if (typeof event.result === "string" && event.result.trim()) {
+    return event.result;
+  }
+  if (typeof event.error === "string" && event.error.trim()) {
+    return event.error;
+  }
+  return "";
+}
+
+function claudeModelCallOutcomes({
+  failed,
+  apiRetryCount,
+  sawRateLimit,
+  errorText,
+  model,
+  occurredAt,
+}) {
+  const id = String(model || "").trim();
+  if (!id) {
+    return [];
+  }
+  const stamp = String(occurredAt || "").trim() || new Date().toISOString();
+  if (!failed) {
+    const attempt = Math.min(
+      MAX_STATUS_ATTEMPTS,
+      Math.max(1, (Number(apiRetryCount) || 0) + 1),
+    );
+    return [{ model: id, outcome: `attempt_${attempt}`, occurredAt: stamp }];
+  }
+  const kind = classifyClaudeProviderError(errorText);
+  if (sawRateLimit || kind === "rate_limit" || kind === "retryable") {
+    return [{ model: id, outcome: "error", occurredAt: stamp }];
+  }
+  // Auth and context-length failures are not provider availability.
+  return [];
 }
 
 function formatSystem(event) {
@@ -1347,14 +1517,30 @@ function truncateText(text) {
   return text;
 }
 
-function formatStreamJsonLines(rawLines) {
-  const formatter = createFormatter();
+function formatStreamJsonLines(rawLines, options) {
+  const formatter = createFormatter(
+    undefined,
+    undefined,
+    undefined,
+    options && options.model,
+  );
   for (const line of rawLines) {
     formatter.handleLine(line);
   }
   const failed = formatter.resultFailed();
   formatter.flush(failed);
-  return { failed };
+  let result = {};
+  try {
+    result = JSON.parse(
+      formatter.resultWithTelemetry({
+        failed,
+        model: options && options.model,
+      }),
+    );
+  } catch (_err) {
+    result = {};
+  }
+  return { failed, result };
 }
 
 if (require.main === module) {
@@ -1362,14 +1548,20 @@ if (require.main === module) {
 }
 
 module.exports = {
+  reportSubscriptionUsage,
+  thinkingArgs,
   allowedClaudeTools,
+  claudeSubscriptionAuthFailure,
+  claudeChildEnv,
+  claudeIsolationArgs,
+  subscriptionAuthEnabled,
   disallowedClaudeTools,
   claudeContinuationArgs,
   claudePermissionMode,
   claudeSessionIDFromEvent,
+  claudeModelCallOutcomes,
   formatStreamJsonLines,
   planningSystemPrompt,
-  thinkingArgs,
   workspaceMCPServers,
   writeClaudeMCPConfig,
 };

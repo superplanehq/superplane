@@ -15,6 +15,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/grpc"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/logging"
 )
 
 func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
@@ -65,7 +66,7 @@ func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
 func handledRequestFields(r *http.Request, status int, duration time.Duration) log.Fields {
 	fields := log.Fields{
 		"method":      r.Method,
-		"path":        r.URL.Path,
+		"path":        redactPathCredentials(r.URL.Path),
 		"duration_ms": durationMilliseconds(duration),
 		"status":      status,
 	}
@@ -75,35 +76,59 @@ func handledRequestFields(r *http.Request, status int, duration time.Duration) l
 		fields["user_agent"] = r.UserAgent()
 	}
 
-	if clientIP := clientIP(r); clientIP != "" {
+	if clientIP := ClientIP(r); clientIP != "" {
 		fields["client_ip"] = clientIP
+	}
+	if forwardedIP := untrustedForwardedIP(r); forwardedIP != "" {
+		fields["untrusted_forwarded_ip"] = forwardedIP
 	}
 
 	if traceID := cloudTraceID(r); traceID != "" {
 		fields["trace_id"] = traceID
 	}
 
-	appendRequestIdentity(fields, requestLogFieldsFrom(r.Context()))
+	for key, value := range logging.RequestLogFields(r.Context()) {
+		if text, ok := value.(string); ok && text == "" {
+			continue
+		}
+		fields[key] = value
+	}
+	if _, ok := fields["action"]; !ok {
+		fields["action"] = r.Method
+	}
+	if _, ok := fields["object"]; !ok {
+		fields["object"] = fields["path"]
+	}
+	if _, ok := fields["outcome"]; !ok {
+		fields["outcome"] = "success"
+	}
+	if status >= http.StatusBadRequest {
+		fields["outcome"] = "failure"
+	}
 	return fields
 }
 
-func appendRequestIdentity(fields log.Fields, logged *requestLogFields) {
-	if logged == nil {
-		return
+// Public links and invitations carry credentials in the path, not just the query.
+func redactPathCredentials(path string) string {
+	root, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	if rest != "" && (strings.EqualFold(root, "invite") || strings.EqualFold(root, "invitations")) {
+		return "/" + root + "/[redacted]"
 	}
-
-	setLogField(fields, "request_id", logged.requestID)
-	setLogField(fields, "organization_id", logged.organizationID)
-	setLogField(fields, "user_id", logged.userID)
-	setLogField(fields, "account_id", logged.accountID)
-	setLogField(fields, "support_admin_account_id", logged.supportAdminAccountID)
-}
-
-func setLogField(fields log.Fields, key string, value string) {
-	if value == "" {
-		return
+	for _, prefix := range []string{
+		"/api/v1/invitations/", "/api/v1/invite-links/",
+		"/api/v1/public/badges/", "/api/v1/public/artifacts/",
+	} {
+		suffix, ok := strings.CutPrefix(path, prefix)
+		if !ok {
+			continue
+		}
+		_, tail, hasTail := strings.Cut(suffix, "/")
+		if hasTail {
+			return prefix + "[redacted]/" + tail
+		}
+		return prefix + "[redacted]"
 	}
-	fields[key] = value
+	return path
 }
 
 func logHandledRequest(logger *log.Logger, r *http.Request, fields log.Fields, status int) {
@@ -116,6 +141,9 @@ func logHandledRequest(logger *log.Logger, r *http.Request, fields log.Fields, s
 
 	if noted, ok := grpc.NotedServerErrorFrom(r.Context()); ok {
 		entry = entry.WithError(noted.Cause)
+		for key, value := range noted.Tags {
+			entry = entry.WithField(key, value)
+		}
 	}
 	entry.Error(message)
 }
@@ -132,16 +160,26 @@ func durationMilliseconds(duration time.Duration) float64 {
 	return float64(duration) / float64(time.Millisecond)
 }
 
-// clientIP uses the same trust order as hosted credit billing.
-// Proxy-set headers win. For X-Forwarded-For, the rightmost address is the
-// one a trusted proxy appended. The leftmost address is caller-supplied.
-func clientIP(r *http.Request) string {
+// ClientIP records the connection peer. Forwarding headers are caller-controlled
+// unless a deployment verifies the proxy; they are logged separately as hints.
+func ClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func untrustedForwardedIP(r *http.Request) string {
 	for _, header := range []string{"CF-Connecting-IP", "True-Client-IP", "X-Real-IP"} {
-		if ip := strings.TrimSpace(r.Header.Get(header)); ip != "" {
-			return ip
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(header))); ip != nil {
+			return ip.String()
 		}
 	}
-	return rightMostForwardedIP(r.Header.Get("X-Forwarded-For"))
+	if ip := net.ParseIP(rightMostForwardedIP(r.Header.Get("X-Forwarded-For"))); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 func rightMostForwardedIP(forwarded string) string {
@@ -173,7 +211,7 @@ func captureHTTPPanic(r *http.Request, status int, recovered any) {
 	}
 
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetRequest(r)
+		scope.SetRequest(requestForSentry(r))
 		scope.SetTag("status", strconv.Itoa(status))
 		hub.Recover(recovered)
 		hub.Flush(2 * time.Second)
@@ -197,9 +235,10 @@ func captureHTTPError(r *http.Request, status int) {
 
 	noted, hasCause := grpc.NotedServerErrorFrom(r.Context())
 	hub.WithScope(func(scope *sentry.Scope) {
-		request := r
+		request := requestForSentry(r)
 		if noted.OmitRequestBody {
-			request = requestWithoutBody(r)
+			request = requestWithoutBody(request)
+			scope.SetRequestBody(nil)
 		}
 		scope.SetRequest(request)
 		scope.SetTag("status", strconv.Itoa(status))
@@ -207,13 +246,76 @@ func captureHTTPError(r *http.Request, status int) {
 			scope.SetTag(key, value)
 		}
 		if !hasCause {
-			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, r.URL.Path))
+			hub.CaptureMessage(fmt.Sprintf("HTTP %d %s", status, request.URL.Path))
 			return
 		}
 
 		setHandlerMessage(scope, noted.Source)
 		hub.CaptureException(noted.Cause)
 	})
+}
+
+func requestForSentry(r *http.Request) *http.Request {
+	path := r.URL.Path
+	redactedPath := redactPathCredentials(path)
+	redactPath := redactedPath != path
+	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
+	isIntegrationCallback := isIntegrationEventCallback(path)
+	isForge := isForgeCallback(path)
+	if !redactPath && !isMCPCallback && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
+		return r
+	}
+
+	clone := r.Clone(r.Context())
+	// Referrer URLs can contain credentials in paths and redirect parameters.
+	clone.Header.Del("Referer")
+	if redactPath {
+		clone.URL.Path = redactedPath
+		clone.URL.RawPath = ""
+	}
+	if isMCPCallback {
+		// The callback query carries the authorization code.
+		clone.URL.RawQuery = ""
+		clone.URL.ForceQuery = false
+		clone.Header.Del("Authorization")
+		clone.Header.Del("Cookie")
+	}
+	if isIntegrationCallback {
+		query := clone.URL.Query()
+		query.Del("token")
+		clone.URL.RawQuery = query.Encode()
+	}
+	if isForge {
+		clone.Header.Del("X-Forge-OAuth-System")
+	}
+	if redactPath || isMCPCallback || isIntegrationCallback {
+		clone.RequestURI = clone.URL.RequestURI()
+	}
+	return clone
+}
+
+func isIntegrationEventCallback(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/v1/integrations/")
+	if !ok {
+		return false
+	}
+	// GCP dispatches these callbacks by path suffix under the integration route.
+	id, _, _ := strings.Cut(rest, "/")
+	return id != "" && (strings.HasSuffix(rest, "/events") ||
+		strings.HasSuffix(rest, "/cloud-build-events") ||
+		strings.HasSuffix(rest, "/artifact-push-events") ||
+		strings.HasSuffix(rest, "/artifact-analysis-events") ||
+		strings.HasSuffix(rest, "/pubsub-events"))
+}
+
+func isForgeCallback(path string) bool {
+	_, action, _ := strings.Cut(path, "/bitbucket/forge/")
+	switch action {
+	case "lifecycle", "events", "scheduled", "bootstrap", "uninstall":
+		return true
+	default:
+		return false
+	}
 }
 
 func requestWithoutBody(r *http.Request) *http.Request {
@@ -263,6 +365,10 @@ func ShowFullLogs() bool {
 type loggingResponseWriter struct {
 	http.ResponseWriter
 	statusCode int
+}
+
+func (lrw *loggingResponseWriter) Unwrap() http.ResponseWriter {
+	return lrw.ResponseWriter
 }
 
 func (lrw *loggingResponseWriter) WriteHeader(code int) {

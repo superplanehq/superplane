@@ -1,5 +1,8 @@
 import type { SuperplaneComponentsNode } from "@/api-client";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
+import { ColumnAutomationFooterAction } from "./columnAutomationFooterSlot";
 import { Switch } from "@/components/ui/switch";
 import { useId } from "react";
 
@@ -7,7 +10,7 @@ import { AgentAdditionalInstructions } from "./AgentAdditionalInstructions";
 import { AgentRunnerSettings } from "./AgentRunnerSettings";
 import { ImplementDurationDraftProvider } from "./ImplementDurationDraft";
 import { ImplementSettingRow } from "./ImplementSettingRow";
-import { findImplementPullRequest, useImplementSettingsDraft } from "./implementSettingsDraft";
+import { implementPullRequestDraft, useImplementSettingsDraft } from "./implementSettingsDraft";
 import type { NodeConfigurationSave } from "./nodeConfigurationCanvas";
 import type { PlanningReviewDraft } from "./planningReviewMockup";
 
@@ -15,7 +18,7 @@ type SaveSettings = (update: NodeConfigurationSave) => Promise<void> | void;
 
 type ImplementSettingsController = {
   agentDraft: PlanningReviewDraft;
-  pullRequest?: SuperplaneComponentsNode;
+  pullRequestDraft?: boolean;
   durationMinutes: string;
   durationInvalid: boolean;
   saving: boolean;
@@ -50,7 +53,7 @@ export function ImplementConfiguration({
       <ImplementConfigurationView
         agent={agent}
         agentDraft={controller.agentDraft}
-        pullRequest={controller.pullRequest}
+        pullRequestDraft={controller.pullRequestDraft}
         organizationId={organizationId}
         factoryId={factoryId}
         factoryKey={factoryKey}
@@ -101,7 +104,7 @@ function OwnedImplementConfiguration({
     <ImplementConfigurationView
       agent={settings.draft.agentBase}
       agentDraft={settings.draft.agentDraft}
-      pullRequest={settings.draft.pullRequestNode ?? findImplementPullRequest(nodes)}
+      pullRequestDraft={implementPullRequestDraft(settings.draft)}
       organizationId={organizationId}
       factoryId={factoryId}
       factoryKey={factoryKey}
@@ -120,7 +123,7 @@ function OwnedImplementConfiguration({
 function ImplementConfigurationView({
   agent,
   agentDraft,
-  pullRequest,
+  pullRequestDraft,
   organizationId,
   factoryId,
   factoryKey,
@@ -135,7 +138,7 @@ function ImplementConfigurationView({
 }: {
   agent: SuperplaneComponentsNode;
   agentDraft: PlanningReviewDraft;
-  pullRequest?: SuperplaneComponentsNode;
+  pullRequestDraft?: boolean;
   organizationId?: string;
   factoryId?: string;
   factoryKey?: string;
@@ -148,50 +151,57 @@ function ImplementConfigurationView({
   onDurationStateChange: (state: { minutes: string; invalid: boolean }) => void;
   onSave: () => void;
 }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   return (
     <ImplementDurationDraftProvider
       minutes={durationMinutes}
       invalid={durationInvalid}
       onChange={onDurationStateChange}
     >
-      <div className="flex min-h-0 flex-1 flex-col bg-background">
-        <section
-          aria-label="Implement configuration"
-          inert={saving || undefined}
-          className="min-h-0 flex-1 overflow-y-auto"
-        >
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
-            <AgentRunnerSettings
-              key={agent.id}
-              node={agent}
-              draft={agentDraft}
-              organizationId={organizationId}
-              factoryId={factoryId}
-              factoryKey={factoryKey}
-              onSave={() => undefined}
-              onDraftChange={onAgentDraftChange}
-              view="implementation"
-              disabled={saving}
-            />
-            {pullRequest ? (
-              <PullRequestSettings node={pullRequest} disabled={saving} onDraftChange={onPullRequestDraftChange} />
-            ) : null}
-            <AgentAdditionalInstructions
-              draft={agentDraft}
-              disabled={saving}
-              onChange={onAgentDraftChange}
-              description="Add requirements for coding, testing, or pull request descriptions. Applies to future runs."
-              placeholder="For example: Avoid new production dependencies unless the task requires them."
-            />
-          </div>
-        </section>
-        <ImplementSettingsFooter
-          saving={saving}
-          saveError={saveError}
-          disabled={saving || durationInvalid}
-          onSave={onSave}
-        />
-      </div>
+      <FactoryConfigurationReadOnlyTooltip>
+        <div className="flex min-h-0 flex-1 flex-col bg-background">
+          <section
+            aria-label="Implement configuration"
+            inert={saving || undefined}
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
+              <AgentRunnerSettings
+                key={agent.id}
+                node={agent}
+                draft={agentDraft}
+                organizationId={organizationId}
+                factoryId={factoryId}
+                factoryKey={factoryKey}
+                onSave={() => undefined}
+                onDraftChange={onAgentDraftChange}
+                view="implementation"
+                disabled={saving}
+              />
+              {pullRequestDraft === undefined ? null : (
+                <PullRequestSettings
+                  checked={pullRequestDraft}
+                  disabled={configurationReadOnly || saving}
+                  onDraftChange={onPullRequestDraftChange}
+                />
+              )}
+              <AgentAdditionalInstructions
+                draft={agentDraft}
+                disabled={saving}
+                onChange={onAgentDraftChange}
+                description="Add requirements for coding, testing, or pull request descriptions. Applies to future runs."
+                placeholder="For example: Avoid new production dependencies unless the task requires them."
+              />
+            </div>
+          </section>
+          <ImplementSettingsFooter
+            saving={saving}
+            saveError={saveError}
+            disabled={configurationReadOnly || saving || durationInvalid}
+            onSave={onSave}
+          />
+        </div>
+      </FactoryConfigurationReadOnlyTooltip>
     </ImplementDurationDraftProvider>
   );
 }
@@ -208,25 +218,27 @@ function ImplementSettingsFooter({
   onSave: () => void;
 }) {
   return (
-    <footer className="flex shrink-0 items-center justify-end gap-3 border-t border-border px-5 py-3">
+    <ColumnAutomationFooterAction>
       {saveError ? (
         <p className="workspace-body-text mr-auto text-destructive" role="alert">
           {saveError}
         </p>
       ) : null}
-      <Button type="button" disabled={disabled} onClick={onSave} data-testid="implement-settings-save">
-        {saving ? "Saving" : "Save"}
-      </Button>
-    </footer>
+      <FactoryConfigurationReadOnlyTooltip>
+        <Button type="button" disabled={disabled} onClick={onSave} data-testid="implement-settings-save">
+          {saving ? "Saving" : "Save"}
+        </Button>
+      </FactoryConfigurationReadOnlyTooltip>
+    </ColumnAutomationFooterAction>
   );
 }
 
 function PullRequestSettings({
-  node,
+  checked,
   disabled = false,
   onDraftChange,
 }: {
-  node: SuperplaneComponentsNode;
+  checked: boolean;
   disabled?: boolean;
   onDraftChange: (draft: boolean) => void;
 }) {
@@ -240,7 +252,7 @@ function PullRequestSettings({
       <Switch
         id={id}
         aria-describedby={`${id}-help`}
-        checked={node.configuration?.draft === true}
+        checked={checked}
         disabled={disabled}
         onCheckedChange={onDraftChange}
       />

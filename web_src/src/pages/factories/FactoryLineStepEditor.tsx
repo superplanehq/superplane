@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useCanvas } from "@/hooks/useCanvasData";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { cn } from "@/lib/utils";
 import { useMemo } from "react";
 import { listTriggerNodes } from "./lib/factoryCanvasTriggers";
@@ -28,6 +29,7 @@ export function FactoryLineStepEditor({
   appById,
   onChange,
 }: FactoryLineStepEditorProps) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { data: canvas, isLoading: canvasLoading } = useCanvas(organizationId, step.appId, {
     enabled: Boolean(step.appId),
   });
@@ -40,6 +42,7 @@ export function FactoryLineStepEditor({
           <Label htmlFor={`factory-line-step-app-${index}`}>Automation</Label>
           <Select
             value={step.appId || undefined}
+            disabled={configurationReadOnly}
             onValueChange={(appId) => onChange({ ...step, appId, entrypoint: "" })}
           >
             <SelectTrigger id={`factory-line-step-app-${index}`} className={stepFieldClassName}>
@@ -60,7 +63,7 @@ export function FactoryLineStepEditor({
           <Select
             value={step.entrypoint || undefined}
             onValueChange={(entrypoint) => onChange({ ...step, entrypoint })}
-            disabled={!step.appId || canvasLoading}
+            disabled={configurationReadOnly || !step.appId || canvasLoading}
           >
             <SelectTrigger id={`factory-line-step-entrypoint-${index}`} className={stepFieldClassName}>
               <SelectValue placeholder={canvasLoading ? "Loading triggers…" : "Select trigger"} />

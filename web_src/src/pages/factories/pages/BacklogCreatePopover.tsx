@@ -1,4 +1,5 @@
-import { useAutoLoadMoreOnScroll } from "@/components/CanvasToolSidebar/useAutoLoadMoreOnScroll";
+import { configuredWorkspaceSubscription } from "@/lib/subscriptionAssignment";
+import { useAutoLoadMoreOnScroll } from "@/hooks/useAutoLoadMoreOnScroll";
 import { PermissionTooltip } from "@/components/PermissionGate";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -8,6 +9,10 @@ import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { FilePlus, Loader2, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+
+import { useOptionalFactoriesLayout } from "../layout/factoriesLayoutContext";
+import { useBacklogCreateConnection } from "./useBacklogCreateConnection";
+import { CreateGhostCard } from "./BacklogCreateGhostCard";
 
 import {
   BACKLOG_CREATE_COPY,
@@ -40,63 +45,6 @@ function CreateTriggerButton({
         )}
       >
         <Plus className="size-3.5" aria-hidden />
-      </button>
-    </PermissionTooltip>
-  );
-}
-
-function GhostCardOutline() {
-  return (
-    <svg
-      className={cn(
-        "pointer-events-none absolute inset-0 size-full text-border transition-colors group-hover/create-ghost:text-foreground/40",
-        "group-data-[open]/create-ghost:text-foreground/40",
-      )}
-      aria-hidden
-    >
-      <rect
-        x="1"
-        y="1"
-        width="calc(100% - 2px)"
-        height="calc(100% - 2px)"
-        rx="6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeDasharray="12 8"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  );
-}
-
-function CreateGhostCard({
-  canAdd,
-  atCapacity,
-  open = false,
-}: {
-  canAdd: boolean;
-  atCapacity: boolean;
-  open?: boolean;
-}) {
-  return (
-    <PermissionTooltip allowed={canAdd} message="You do not have permission to create tasks." className="w-full">
-      <button
-        type="button"
-        disabled={!canAdd}
-        aria-label={BACKLOG_CREATE_COPY.createWorkOrder}
-        title={atCapacity ? "The backlog is full." : BACKLOG_CREATE_COPY.createWorkOrder}
-        data-testid="lines-backlog-create-ghost"
-        data-open={open ? "true" : undefined}
-        className={cn(
-          "group/create-ghost relative flex min-h-[4.5rem] w-full flex-col items-center justify-center gap-1.5 rounded-md bg-muted/40 px-2.5 py-5 text-[13px] font-medium tracking-[-0.01em] text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:pointer-events-none disabled:opacity-60",
-          open && "bg-muted/70 text-foreground",
-        )}
-      >
-        <GhostCardOutline />
-        <Plus className="size-4" aria-hidden />
-        {BACKLOG_CREATE_COPY.createWorkOrder}
       </button>
     </PermissionTooltip>
   );
@@ -371,7 +319,31 @@ type BacklogCreatePopoverProps = {
   errorMessage?: string;
 };
 
-export function BacklogCreatePopover({
+export function BacklogCreatePopover(props: BacklogCreatePopoverProps) {
+  const layout = useOptionalFactoriesLayout();
+  const subscription = configuredWorkspaceSubscription(layout?.factory?.onboarding);
+  if (layout && subscription) {
+    return (
+      <SubscriptionBacklogCreatePopover
+        {...props}
+        organizationId={layout.organizationId}
+        factoryId={layout.factoryId}
+      />
+    );
+  }
+  return <BacklogCreateMenu {...props} />;
+}
+
+function SubscriptionBacklogCreatePopover({
+  organizationId,
+  factoryId,
+  ...props
+}: BacklogCreatePopoverProps & { organizationId: string; factoryId: string }) {
+  const prepareOpen = useBacklogCreateConnection(organizationId, factoryId);
+  return <BacklogCreateMenu {...props} onBeforeOpen={prepareOpen} />;
+}
+
+function BacklogCreateMenu({
   canAdd,
   atCapacity = false,
   variant = "icon",
@@ -389,8 +361,10 @@ export function BacklogCreatePopover({
   hasMore = false,
   onLoadMore,
   errorMessage,
-}: BacklogCreatePopoverProps) {
+  onBeforeOpen,
+}: BacklogCreatePopoverProps & { onBeforeOpen?: () => Promise<boolean> }) {
   const [open, setOpen] = useState(false);
+  const opening = useRef(false);
   const resultsRef = useRef<HTMLDivElement>(null);
   const loadMoreIfNeeded = useAutoLoadMoreOnScroll({
     hasMore,
@@ -408,14 +382,20 @@ export function BacklogCreatePopover({
     onQueryChange("");
   };
 
-  const openMenu = () => {
-    if (!canAdd) {
+  const openMenu = async () => {
+    if (!canAdd || opening.current) {
       return;
     }
-    setOpen(true);
-    const firstIntakeId = sources[0]?.intakeId;
-    if (firstIntakeId) {
-      onFocusedIntakeChange(firstIntakeId);
+    opening.current = true;
+    try {
+      if (onBeforeOpen && !(await onBeforeOpen())) return;
+      setOpen(true);
+      const firstIntakeId = sources[0]?.intakeId;
+      if (firstIntakeId) {
+        onFocusedIntakeChange(firstIntakeId);
+      }
+    } finally {
+      opening.current = false;
     }
   };
 
@@ -445,7 +425,7 @@ export function BacklogCreatePopover({
           return;
         }
         if (nextOpen) {
-          openMenu();
+          void openMenu();
           return;
         }
         close();

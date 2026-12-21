@@ -5,11 +5,36 @@ import { Navigate, Outlet, useLocation } from "react-router";
 import { useFactoriesLayout } from "../../layout/factoriesLayoutContext";
 import { factoryHomePath, factoryOverviewPath, factorySetupPath, firstFactoryLineId } from "../../lib/factoryPagePaths";
 import { holdSetupAfterThisVisitCompletes } from "./onboardingGateState";
-import { isFactoryOnboardingComplete } from "./onboardingStatus";
+import { needsFactoryWebOnboarding } from "./onboardingStatus";
+import { WorkspaceFirstApply } from "./WorkspaceFirstApply";
 import { useOnboardingStorybook } from "./useOnboardingStorybook";
 
 function isWorkspaceSetupRoute(pathname: string) {
-  return pathname.endsWith("/setup") || pathname.endsWith("/onboarding");
+  return /\/workspaces\/[^/]+\/(?:setup|onboarding)\/?$/.test(pathname);
+}
+
+function isWorkspaceIntegrationSetupRoute(pathname: string) {
+  return /\/workspaces\/[^/]+\/settings\/organization\/integrations(?:\/|$)/.test(pathname);
+}
+
+function incompleteWorkspaceGate(args: {
+  pathname: string;
+  isSetupRoute: boolean;
+  storybookOnboarding: boolean;
+  initial: boolean;
+  outlet: ReactNode;
+  setupPath: string;
+}) {
+  if (isWorkspaceIntegrationSetupRoute(args.pathname)) {
+    return args.outlet;
+  }
+  if (!args.storybookOnboarding && args.initial) {
+    return <Navigate to="/onboarding" replace />;
+  }
+  if (args.isSetupRoute) {
+    return args.outlet;
+  }
+  return <Navigate to={args.setupPath} replace />;
 }
 
 /**
@@ -23,7 +48,7 @@ function pathAfterSetup(organizationId: string, factoryKey: string, factory: Fac
   if (!lineId) {
     return factoryOverviewPath(organizationId, factoryKey);
   }
-  return factoryHomePath(organizationId, factoryKey, lineId);
+  return factoryHomePath(organizationId, factoryKey);
 }
 
 /**
@@ -38,7 +63,7 @@ export function OnboardingGate({ children }: { children?: ReactNode }) {
 
   const storybookPending = onboarding?.pending;
   const isSetupRoute = isWorkspaceSetupRoute(location.pathname);
-  const isIncomplete = onboarding ? storybookPending?.workspaceId === factoryId : !isFactoryOnboardingComplete(factory);
+  const isIncomplete = onboarding ? storybookPending?.workspaceId === factoryId : needsFactoryWebOnboarding(factory);
   // `complete: true` writes completedAt into the factory cache before
   // FirstRunSetup stores the analysis destination. Hold this visit on setup
   // so that write cannot unmount the analysis screen. A later open of setup
@@ -55,6 +80,10 @@ export function OnboardingGate({ children }: { children?: ReactNode }) {
     }
   }, [factoryId, isIncomplete, isSetupRoute]);
 
+  if (factory?.awaitingFirstApply) {
+    return <WorkspaceFirstApply factory={factory} />;
+  }
+
   if (!isIncomplete) {
     if (holdSetupAfterThisVisitCompletes(startedIncompleteFactoryId.current === factoryId, isSetupRoute)) {
       return outlet;
@@ -65,13 +94,12 @@ export function OnboardingGate({ children }: { children?: ReactNode }) {
     return outlet;
   }
 
-  if (!onboarding && factory?.onboarding?.initial === true) {
-    return <Navigate to="/onboarding" replace />;
-  }
-
-  if (isSetupRoute) {
-    return outlet;
-  }
-
-  return <Navigate to={factorySetupPath(organizationId, workspaceSegment)} replace />;
+  return incompleteWorkspaceGate({
+    pathname: location.pathname,
+    isSetupRoute,
+    storybookOnboarding: Boolean(onboarding),
+    initial: factory?.onboarding?.initial === true,
+    outlet,
+    setupPath: factorySetupPath(organizationId, workspaceSegment),
+  });
 }

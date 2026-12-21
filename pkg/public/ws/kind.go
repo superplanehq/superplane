@@ -1,29 +1,33 @@
 package ws
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/google/uuid"
+)
 
 const (
-	KindCanvas  = "canvas"
-	KindAgent   = "agent"
-	KindFactory = "factory"
-	KindUser    = "user"
-	KindPublic  = "public"
+	KindCanvas       = "canvas"
+	KindFactory      = "factory"
+	KindUser         = "user"
+	KindPublic       = "public"
+	KindWebhookSetup = "webhook_setup"
 
-	// AgentSessionTopicPrefix is shared with eventdistributer topic keys.
-	AgentSessionTopicPrefix = "agent-session:"
 	// FactoryTopicPrefix is shared with eventdistributer topic keys.
 	FactoryTopicPrefix = "factory:"
 	// UserTopicPrefix is shared with eventdistributer topic keys.
 	UserTopicPrefix = "user:"
 	// PublicLineTopicPrefix is the guest board socket. It carries no order payload.
-	PublicLineTopicPrefix = "public-line:"
+	PublicLineTopicPrefix   = "public-line:"
+	webhookSetupTopicPrefix = "webhook-setup:"
 )
+
+func WebhookSetupTopic(organizationID uuid.UUID) string {
+	return webhookSetupTopicPrefix + organizationID.String()
+}
 
 // KindFromTopic maps a hub subscription key to a low-cardinality kind label.
 func KindFromTopic(topic string) string {
-	if strings.HasPrefix(topic, AgentSessionTopicPrefix) {
-		return KindAgent
-	}
 	if strings.HasPrefix(topic, FactoryTopicPrefix) {
 		return KindFactory
 	}
@@ -32,6 +36,9 @@ func KindFromTopic(topic string) string {
 	}
 	if strings.HasPrefix(topic, UserTopicPrefix) {
 		return KindUser
+	}
+	if strings.HasPrefix(topic, webhookSetupTopicPrefix) {
+		return KindWebhookSetup
 	}
 	return KindCanvas
 }

@@ -41,6 +41,23 @@ func TestRewriteFactoryAgentUsesSubscriptionWithoutModel(t *testing.T) {
 	assert.False(t, hasTurns)
 }
 
+func TestCursorTemplateRewriteKeepsDerivedVariantAndClearsItForAnotherModel(t *testing.T) {
+	const model, variant = "native", "effort=high"
+	agent := deriveFactoryAgent([]models.Node{{
+		Ref:           models.NodeRef{Component: &models.ComponentRef{Name: models.CursorRunnerComponent}},
+		Configuration: map[string]any{"model": model, "cursorVariant": variant},
+	}})
+	node := &yaml.Node{Component: "runnerClaudeCode"}
+	rewriteFactoryAgent(node, agent)
+	require.Equal(t, model, node.Configuration["model"])
+	require.Equal(t, variant, node.Configuration["cursorVariant"])
+	rewriteFactoryAgent(node, &factoryTemplateAgent{
+		component: models.CursorRunnerComponent, credentialSource: runner.CredentialsSourceSubscription, model: "another",
+	})
+	require.Equal(t, "another", node.Configuration["model"])
+	require.NotContains(t, node.Configuration, "cursorVariant")
+}
+
 func TestMaterializeFactoryTemplate(t *testing.T) {
 	result, err := materializeFactoryTemplate("line-implementation", "", factoryTemplateInput{
 		appID:   "app-1",
@@ -113,38 +130,91 @@ func TestMaterializeFactoryTemplate(t *testing.T) {
 		"value":       "1",
 		"valueSource": "literal",
 	})
-	assert.Contains(t, result.canvasYAML, `title: ($title | gsub("[\\r\\n]"; "") | @base64)`)
-
-	createPR := findYAMLNode(t, canvas, "create-pr")
-	assert.Equal(t, "{{ task().repository }}", createPR.Configuration["repository"])
-	assert.Equal(t, "{{ task().default_branch }}", createPR.Configuration["base"])
-	assert.Equal(t, &yaml.IntegrationRef{ID: "github-1", Name: "acme-github"}, createPR.Integration)
-
-	body, ok := createPR.Configuration["body"].(string)
-	require.True(t, ok, "expected create-pr body to be a string")
-	assert.Contains(t, body, `task().origin != nil ? "Closes " + task().origin.label : ""`)
-	assert.Contains(t, body, "[{{ task().key }}]({{ task().url }})")
-	assert.Less(t, strings.Index(body, "Closes"), strings.Index(body, "task().key"), "body: %s", body)
-	assert.NotContains(t, body, "[Task](")
 	assert.NotContains(t, result.canvasYAML, "visualEvidence")
 	assert.NotContains(t, result.canvasYAML, "has-visual-evidence")
 	assert.NotContains(t, result.canvasYAML, "comment-visual-evidence")
 	assert.NotContains(t, result.canvasYAML, "github.createIssueComment")
 
-	attach := findYAMLNode(t, canvas, "attach-pr-artifact")
-	assert.Equal(t, "addPullRequest", attach.Component)
-	assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "create-pr", TargetID: "attach-pr-artifact", Channel: "default"})
-	assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "update-pr", TargetID: "attach-pr-artifact-updated", Channel: "default"})
-
-	updatePR := findYAMLNode(t, canvas, "update-pr")
-	updateBody, ok := updatePR.Configuration["body"].(string)
-	require.True(t, ok, "expected update-pr body to be a string")
-	assert.Contains(t, updateBody, `task().origin != nil ? "Closes " + task().origin.label : ""`)
-
 	console, err := yaml.ConsoleFromYML([]byte(result.consoleYAML))
 	require.NoError(t, err)
 	assert.Equal(t, "app-1", console.Metadata.CanvasID)
 	assert.Equal(t, "Implement refunds", console.Metadata.Name)
+
+	requireValidCanvasExpressions(t, canvas)
+}
+
+func TestMaterializeMultiRepoImplementationTemplate(t *testing.T) {
+	result, err := materializeFactoryTemplate("line-implementation", "", factoryTemplateInput{
+		appID:         "app-1",
+		appName:       "Implement refunds",
+		installParams: map[string]string{"appRepository": "acme/refunds", "defaultBranch": "develop"},
+		integrations:  map[string]factoryTemplateIntegration{"github": {id: "github-1", name: "acme-github"}},
+		agent:         &factoryTemplateAgent{component: "runnerOpenRouter", model: "anthropic/claude-sonnet-4-6", credentialSource: "integration", credentialIntegrationName: "acme-openrouter"},
+	})
+	require.NoError(t, err)
+
+	canvas, err := yaml.CanvasFromYAML([]byte(result.canvasYAML))
+	require.NoError(t, err)
+	agent := findYAMLNode(t, canvas, "implementation-agent-no-issue")
+	environment, ok := agent.Configuration["environment"].([]any)
+	require.True(t, ok, "expected the agent to declare step environment")
+	assert.Contains(t, environment, map[string]any{
+		"name":        factoryDraftPullRequestsEnv,
+		"value":       "false",
+		"valueSource": "literal",
+	})
+
+	implementationPrompt, ok := implementationStep(t, agent, "Implementation")["prompt"].(string)
+	require.True(t, ok)
+	assert.Contains(t, implementationPrompt, "../context/<owner>/<name>")
+	assert.Contains(t, implementationPrompt, "open_pull_request")
+	assert.Contains(t, implementationPrompt, "Do not add GitHub closing keywords")
+	checkCommand, _ := implementationStep(t, agent, "Check pull requests")["command"].(string)
+	assert.Contains(t, checkCommand, "superplane task pr list")
+	assert.NotContains(t, result.canvasYAML, "git push")
+	for _, component := range []string{"github.findPullRequest", "github.createPullRequest", "github.updatePullRequest", "addPullRequest", "addWorkOrderArtifact"} {
+		assert.NotContains(t, result.canvasYAML, component)
+	}
+	assert.ElementsMatch(t, []yaml.Edge{
+		{SourceID: "onrun-implement", TargetID: "implementation-agent-no-issue", Channel: "default"},
+		{SourceID: "implementation-agent-no-issue", TargetID: "add-run-error", Channel: "failed"},
+	}, canvas.Spec.Edges)
+
+	requireValidCanvasExpressions(t, canvas)
+}
+
+func TestMaterializeBitbucketMultiRepoImplementationTemplate(t *testing.T) {
+	result, err := materializeFactoryTemplate("line-implementation", models.ProviderBitbucket, factoryTemplateInput{
+		appID:         "app-1",
+		appName:       "Implement refunds",
+		installParams: map[string]string{"appRepository": "acme/refunds", "defaultBranch": "develop"},
+		integrations:  map[string]factoryTemplateIntegration{"bitbucket": {id: "bitbucket-1", name: "acme-bitbucket"}},
+		agent:         &factoryTemplateAgent{component: "runnerOpenRouter", model: "anthropic/claude-sonnet-4-6", credentialSource: "integration", credentialIntegrationName: "acme-openrouter"},
+		draftPullRequests: func() *bool {
+			draft := true
+			return &draft
+		}(),
+	})
+	require.NoError(t, err)
+
+	canvas, err := yaml.CanvasFromYAML([]byte(result.canvasYAML))
+	require.NoError(t, err)
+	agent := findYAMLNode(t, canvas, "implementation-agent-no-issue")
+	assert.Equal(t, []any{map[string]any{"source": "integration", "integration": map[string]any{"name": "acme-bitbucket"}}}, agent.Configuration["environmentFrom"])
+	environment, ok := agent.Configuration["environment"].([]any)
+	require.True(t, ok, "expected the agent to declare step environment")
+	assert.Contains(t, environment, map[string]any{
+		"name":        factoryDraftPullRequestsEnv,
+		"value":       "true",
+		"valueSource": "literal",
+	})
+	implementationPrompt, ok := implementationStep(t, agent, "Implementation")["prompt"].(string)
+	require.True(t, ok)
+	assert.Contains(t, implementationPrompt, "open_pull_request")
+	assert.NotContains(t, implementationPrompt, "GitHub")
+	for _, component := range []string{"bitbucket.findPullRequest", "bitbucket.createPullRequest", "bitbucket.updatePullRequest", "addPullRequest", "addWorkOrderArtifact"} {
+		assert.NotContains(t, result.canvasYAML, component)
+	}
 
 	requireValidCanvasExpressions(t, canvas)
 }
@@ -179,14 +249,18 @@ func TestMaterializeRiskScoreTemplate(t *testing.T) {
 	}, entrypoint.Metadata[factoryTemplateMetadataKey])
 	assert.Equal(t, "github.onPullRequest", entrypoint.Component)
 	assert.Equal(t, true, entrypoint.Configuration["onlyFactoryPullRequests"])
-	assert.Equal(t, "acme/app", entrypoint.Configuration["repository"])
+	assert.Equal(t, models.WorkspaceRepositoriesExpression, entrypoint.Configuration["repository"])
 	assert.Equal(t, true, entrypoint.Configuration["ignoreDrafts"])
 	assert.Equal(t, &yaml.IntegrationRef{ID: "github-1", Name: "acme-github"}, entrypoint.Integration)
 	assert.NotContains(t, result.canvasYAML, "should-assess")
-	assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "on-pr-risk", TargetID: "assess-risk", Channel: "default"})
+	assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "on-pr-risk", TargetID: "start-assessment-check", Channel: "default"})
+	assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "start-assessment-check", TargetID: "assess-risk", Channel: "default"})
 
 	agent := findYAMLNode(t, canvas, "assess-risk")
+	assert.Equal(t, false, agent.Configuration["publishPRCheck"])
+	assert.Equal(t, false, findYAMLNode(t, canvas, "start-assessment-check").Configuration["enabled"])
 	assert.Equal(t, models.SuperPlaneRunnerComponent, agent.Component)
+	assert.Equal(t, true, agent.Configuration["skipSetupCommands"])
 	maxRuns := 5
 	assert.Equal(t, &yaml.ConcurrencySpec{Max: &maxRuns}, agent.Concurrency)
 	assert.NotContains(t, agent.Configuration, "credentials")
@@ -197,7 +271,7 @@ func TestMaterializeRiskScoreTemplate(t *testing.T) {
 	assert.Contains(t, prompt, "Authorization changes = 4 (high).")
 	assert.Contains(t, prompt, "report_merge_check")
 	assert.Contains(t, prompt, "check is risk.")
-	for _, name := range []string{"Blast radius", "Performance", "Security", "Drift from Specification", "Reversibility"} {
+	for _, name := range []string{"Correctness", "Performance", "Security", "Blast radius", "Reversibility"} {
 		implementationStep(t, agent, name)
 	}
 	assert.NotContains(t, result.canvasYAML, "Checkout Pull Request")
@@ -209,7 +283,10 @@ func TestMaterializeRiskScoreTemplate(t *testing.T) {
 	assert.NotContains(t, result.canvasYAML, "findPullRequest")
 	assert.NotContains(t, result.canvasYAML, "reportWorkOrderCheck")
 	assert.NotContains(t, result.canvasYAML, "merge-confidence.json")
-	assert.Len(t, canvas.Spec.Nodes, 2)
+	for _, channel := range []string{"passed", "failed"} {
+		assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "assess-risk", TargetID: "publish-merge-confidence", Channel: channel})
+	}
+	assert.Equal(t, true, findYAMLNode(t, canvas, "publish-merge-confidence").Configuration["enabled"])
 
 	assert.NotContains(t, result.canvasYAML, "github.createIssueComment")
 	assert.NotContains(t, result.canvasYAML, "github.publishCommitStatus")
@@ -250,11 +327,12 @@ func TestMaterializeRiskScoreTemplateBitbucket(t *testing.T) {
 	}, entrypoint.Metadata[factoryTemplateMetadataKey])
 	assert.Equal(t, "bitbucket.onPullRequest", entrypoint.Component)
 	assert.Equal(t, true, entrypoint.Configuration["onlyFactoryPullRequests"])
-	assert.Equal(t, "acme/widgets", entrypoint.Configuration["repository"])
+	assert.Equal(t, models.WorkspaceRepositoriesExpression, entrypoint.Configuration["repository"])
 	assert.Equal(t, []any{"created", "updated"}, entrypoint.Configuration["actions"])
 	assert.Equal(t, &yaml.IntegrationRef{ID: "bitbucket-1", Name: "acme-bitbucket"}, entrypoint.Integration)
 
 	agent := findYAMLNode(t, canvas, "assess-risk")
+	assert.Equal(t, true, agent.Configuration["skipSetupCommands"])
 	maxRuns := 5
 	assert.Equal(t, &yaml.ConcurrencySpec{Max: &maxRuns}, agent.Concurrency)
 	prompt := agentPrompt(t, agent)
@@ -269,6 +347,19 @@ func TestMaterializeRiskScoreTemplateBitbucket(t *testing.T) {
 	assert.Contains(t, result.canvasYAML, "SUPERPLANE_MERGE_CONFIDENCE_ORDER_ID")
 	assert.NotContains(t, strings.ToLower(result.canvasYAML), "github")
 
+	for _, channel := range []string{"passed", "failed"} {
+		assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "assess-risk", TargetID: "publish-merge-confidence", Channel: channel})
+	}
+	publication := findYAMLNode(t, canvas, "publish-merge-confidence")
+	assert.Equal(t, "bitbucket.updatePullRequestBodySection", publication.Component)
+	assert.Equal(t, &yaml.IntegrationRef{ID: "bitbucket-1", Name: "acme-bitbucket"}, publication.Integration)
+	assert.Equal(t, "{{ root().data.repository.full_name }}", publication.Configuration["repository"])
+	assert.Equal(t, "{{ root().data.pull_request.number }}", publication.Configuration["pullNumber"])
+	assert.Equal(t, true, publication.Configuration["enabled"])
+	assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "publish-merge-confidence", TargetID: "complete-merge-confidence", Channel: "default"})
+	assert.Contains(t, canvas.Spec.Edges, yaml.Edge{SourceID: "complete-merge-confidence", TargetID: "broadcast-merge-confidence", Channel: "default"})
+	assert.Equal(t, "filter", findYAMLNode(t, canvas, "complete-merge-confidence").Component)
+	assert.Equal(t, "broadcastMessage", findYAMLNode(t, canvas, "broadcast-merge-confidence").Component)
 	requireValidCanvasExpressions(t, canvas)
 }
 
@@ -353,7 +444,7 @@ func TestMaterializeVisualEvidenceKeepsCaptureFlag(t *testing.T) {
 		"provider": models.ProviderGitHub,
 	}, entrypoint.Metadata[factoryTemplateMetadataKey])
 	assert.Equal(t, "github.onPullRequest", entrypoint.Component)
-	assert.Equal(t, "acme/app", entrypoint.Configuration["repository"])
+	assert.Equal(t, models.WorkspaceRepositoriesExpression, entrypoint.Configuration["repository"])
 	assert.Equal(t, true, entrypoint.Configuration["ignoreDrafts"])
 	assert.Equal(t, true, entrypoint.Configuration["onlyFactoryPullRequests"])
 	assert.Equal(t, []any{"synchronize", "reopened", "ready_for_review"}, entrypoint.Configuration["actions"])
@@ -582,7 +673,7 @@ func TestCanvasAgentIncludesVisualEvidenceIgnoresUnrelatedRunners(t *testing.T) 
 	assert.False(t, *input.includeVisualEvidence)
 }
 
-func TestMaterializePRFeedbackDefaultsOmitsCommitIdentity(t *testing.T) {
+func TestMaterializePRFeedbackDefaultsIncludesCommitIdentity(t *testing.T) {
 	cases := []struct {
 		name    string
 		source  string
@@ -619,8 +710,8 @@ func TestMaterializePRFeedbackDefaultsOmitsCommitIdentity(t *testing.T) {
 			require.NoError(t, err)
 			for _, nodeID := range testCase.runners {
 				runner := findYAMLNode(t, defaults, nodeID)
-				assert.False(t, runnerHasStep(t, *runner, "Set Up Git User"))
-				assert.False(t, runnerHasStep(t, *runner, "Set Up DCO Signing"))
+				assert.True(t, runnerHasStep(t, *runner, "Set Up Git User"))
+				assert.True(t, runnerHasStep(t, *runner, "Set Up DCO Signing"))
 			}
 		})
 	}
@@ -740,17 +831,35 @@ func TestMaterializePRClosureClosesGitHubOriginAfterMerge(t *testing.T) {
 
 	hasGitHubOrigin := findYAMLNode(t, canvas, "has-github-issue-origin")
 	assert.Equal(t, "if", hasGitHubOrigin.Component)
-	assert.Equal(
-		t,
-		`root().data.workOrder.origin != nil && split(root().data.workOrder.origin.url, "https://github.com/")[0] == "" && len(split(root().data.workOrder.origin.url, "/issues/")) == 2`,
-		hasGitHubOrigin.Configuration["expression"],
-	)
+	for _, tc := range []struct {
+		name, originURL, pullURL, label string
+		matches                         bool
+	}{
+		{name: "GitHub", originURL: "https://github.com/acme/api/issues/12", pullURL: "https://github.com/acme/api/pull/34", label: "acme/api#12", matches: true},
+		{name: "GitHub Enterprise", originURL: "https://acme.ghe.com/acme/api/issues/12", pullURL: "https://acme.ghe.com/acme/api/pull/34", label: "acme/api#12", matches: true},
+		{name: "different hosts", originURL: "https://github.com/acme/api/issues/12", pullURL: "https://acme.ghe.com/acme/api/pull/34", label: "acme/api#12"},
+		{name: "other provider", originURL: "https://gitlab.com/acme/api/issues/12", pullURL: "https://gitlab.com/acme/api/pull/34", label: "acme/api#12"},
+		{name: "missing origin", pullURL: "https://github.com/acme/api/pull/34"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var origin any
+			if tc.originURL != "" {
+				origin = map[string]any{"url": tc.originURL, "label": tc.label}
+			}
+			environment := map[string]any{"root": func() map[string]any {
+				return map[string]any{"data": map[string]any{"workOrder": map[string]any{"origin": origin}, "pull_request": map[string]any{"html_url": tc.pullURL}}}
+			}}
+			result, err := expr.Eval(hasGitHubOrigin.Configuration["expression"].(string), environment)
+			require.NoError(t, err)
+			require.Equal(t, tc.matches, result)
+		})
+	}
 
 	comment := findYAMLNode(t, canvas, "comment-source-issue")
 	assert.Equal(t, "github.createIssueComment", comment.Component)
 	assert.Equal(t, &yaml.IntegrationRef{ID: "github-1", Name: "acme-github"}, comment.Integration)
-	assert.Equal(t, `{{ split(split(root().data.workOrder.origin.url, "https://github.com/")[1], "/issues/")[0] }}`, comment.Configuration["repository"])
-	assert.Equal(t, `{{ split(root().data.workOrder.origin.url, "/issues/")[1] }}`, comment.Configuration["issueNumber"])
+	assert.Equal(t, `{{ split(root().data.workOrder.origin.label, "#")[0] }}`, comment.Configuration["repository"])
+	assert.Equal(t, `{{ split(root().data.workOrder.origin.label, "#")[1] }}`, comment.Configuration["issueNumber"])
 	assert.Equal(
 		t,
 		`SuperPlane completed this task in pull request [#{{ root().data.pull_request.number }}]({{ root().data.pull_request.html_url }}).`,
@@ -823,20 +932,6 @@ func TestMaterializeFactoryTemplateBitbucketImplement(t *testing.T) {
 		"integration": map[string]any{"name": "acme-bitbucket"},
 	}}, agent.Configuration["environmentFrom"])
 
-	bitbucket := &yaml.IntegrationRef{ID: "bitbucket-1", Name: "acme-bitbucket"}
-	for nodeID, component := range map[string]string{
-		"find-pr":   "bitbucket.findPullRequest",
-		"create-pr": "bitbucket.createPullRequest",
-		"update-pr": "bitbucket.updatePullRequest",
-	} {
-		node := findYAMLNode(t, canvas, nodeID)
-		assert.Equal(t, component, node.Component, nodeID)
-		assert.Equal(t, bitbucket, node.Integration, nodeID)
-	}
-
-	attach := findYAMLNode(t, canvas, "attach-pr-artifact")
-	assert.Equal(t, "bitbucket", attach.Configuration["provider"])
-	assert.Equal(t, `{{ $["Create Pull Request"].data.links.html.href }}`, attach.Configuration["url"])
 	assert.NotContains(t, agent.Configuration, "includeVisualEvidence")
 	assert.NotContains(t, result.canvasYAML, "visualEvidence")
 	assert.NotContains(t, result.canvasYAML, "bitbucket.createPullRequestComment")
@@ -869,9 +964,12 @@ func TestMaterializeFactoryTemplateBitbucketPRClosure(t *testing.T) {
 	assert.Equal(t, "bitbucket.onPullRequest", trigger.Component)
 	assert.Equal(t, []any{"merged", "declined"}, trigger.Configuration["actions"])
 	assert.Equal(t, true, trigger.Configuration["onlyFactoryPullRequests"])
-	assert.Equal(t, "acme/widgets", trigger.Configuration["repository"])
+	assert.Equal(t, models.WorkspaceRepositoriesExpression, trigger.Configuration["repository"])
 	assert.Equal(t, &yaml.IntegrationRef{ID: "bitbucket-1", Name: "acme-bitbucket"}, trigger.Integration)
 	assert.Equal(t, models.ProviderBitbucket, trigger.Metadata[factoryTemplateMetadataKey].(map[string]any)["provider"])
+	for _, nodeID := range []string{"complete-work-order", "reject-work-order"} {
+		assert.Equal(t, true, findYAMLNode(t, canvas, nodeID).Configuration["whenAllPullRequestsDone"], nodeID)
+	}
 
 	merged := findYAMLNode(t, canvas, "is-pr-merged")
 	assert.Contains(t, merged.Configuration["expression"], "pull_request.merged")

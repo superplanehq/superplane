@@ -1,6 +1,8 @@
 package models
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,7 @@ type CanvasEvent struct {
 	Data        JSONValue
 	ExecutionID *uuid.UUID
 	RunID       uuid.UUID
+	SourceRunID *uuid.UUID
 	State       string
 	CreatedAt   *time.Time
 }
@@ -67,12 +70,13 @@ func (e *CanvasEvent) BeforeCreate(tx *gorm.DB) error {
 	}
 
 	e.RunID = run.ID
-	return nil
+	return run.CaptureFactoryEventContext(tx, e.Data)
 }
 
 // CreateDeduplicatedRootEvent creates one root event for a stable external
 // identity. The advisory lock and indexed lookup keep concurrent webhook and
 // API starts idempotent without coupling deduplication to run state.
+// When reused, event receives the existing event and its run reference.
 func (n *CanvasNode) CreateDeduplicatedRootEvent(tx *gorm.DB, event *CanvasEvent, key string) (bool, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -87,13 +91,71 @@ func (n *CanvasNode) CreateDeduplicatedRootEvent(tx *gorm.DB, event *CanvasEvent
 			return err
 		}
 
-		var count int64
-		if err := inner.Model(&CanvasEvent{}).
+		var existing CanvasEvent
+		err := inner.
 			Where("workflow_id = ? AND node_id = ? AND dedup_key = ?", n.WorkflowID, n.NodeID, key).
-			Count(&count).Error; err != nil {
+			Order("created_at DESC, id DESC").First(&existing).Error
+		if err == nil {
+			*event = existing
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if count > 0 {
+		if err := inner.Create(event).Error; err != nil {
+			return err
+		}
+		created = true
+		return nil
+	})
+	return created, err
+}
+
+// RootEventScope selects the earlier root events of one subject, for example
+// one pull request.
+type RootEventScope struct {
+	// KeyPrefix is the dedup key prefix that the caller writes. The new key
+	// must start with it.
+	KeyPrefix string
+	// OtherKeyPrefixes match dedup keys that other start paths wrote for the
+	// same subject.
+	OtherKeyPrefixes []string
+	// UnkeyedPayload matches legacy events that predate deduplication keys.
+	UnkeyedPayload []EventPayloadMatch
+}
+
+type EventPayloadMatch struct {
+	Path       []string
+	Values     []string
+	IgnoreCase bool
+}
+
+// CreateRootEventUnlessLatestInScope creates a root event with the dedup key
+// unless the newest root event in the same scope makes it redundant.
+// The skip function receives that newest event and decides. Unlike
+// CreateDeduplicatedRootEvent, an older key can start again after a different
+// key in the scope, for example when a pull request returns to an earlier
+// target.
+// When skipped, event receives the latest event that made it redundant.
+func (n *CanvasNode) CreateRootEventUnlessLatestInScope(tx *gorm.DB, event *CanvasEvent, scope RootEventScope, key string, skip func(latest CanvasEvent) bool) (bool, error) {
+	if scope.KeyPrefix == "" || !strings.HasPrefix(key, scope.KeyPrefix) {
+		return false, fmt.Errorf("dedup key %q is not in scope %q", key, scope.KeyPrefix)
+	}
+
+	event.DedupKey = &key
+	created := false
+	err := tx.Transaction(func(inner *gorm.DB) error {
+		lockKey := "canvas-event-scope:" + n.WorkflowID.String() + ":" + n.NodeID + ":" + scope.KeyPrefix
+		if err := inner.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
+			return err
+		}
+
+		latest, err := n.latestRootEventInScope(inner, scope)
+		if err != nil {
+			return err
+		}
+		if latest != nil && skip(*latest) {
+			*event = *latest
 			return nil
 		}
 		if err := inner.Create(event).Error; err != nil {
@@ -103,6 +165,66 @@ func (n *CanvasNode) CreateDeduplicatedRootEvent(tx *gorm.DB, event *CanvasEvent
 		return nil
 	})
 	return created, err
+}
+
+func (n *CanvasNode) latestRootEventInScope(tx *gorm.DB, scope RootEventScope) (*CanvasEvent, error) {
+	prefixes := append([]string{scope.KeyPrefix}, scope.OtherKeyPrefixes...)
+	prefixMatch := tx.Session(&gorm.Session{NewDB: true}).Where("1 = 0")
+	for _, prefix := range prefixes {
+		if prefix == "" {
+			continue
+		}
+		prefixMatch = prefixMatch.Or("left(dedup_key, ?) = ?", len([]rune(prefix)), prefix)
+	}
+
+	var candidates []CanvasEvent
+	var keyed []CanvasEvent
+	err := tx.
+		Where("workflow_id = ? AND node_id = ? AND dedup_key IS NOT NULL", n.WorkflowID, n.NodeID).
+		Where(prefixMatch).
+		Order("created_at DESC, id DESC").
+		Limit(1).
+		Find(&keyed).Error
+	if err != nil {
+		return nil, err
+	}
+	candidates = append(candidates, keyed...)
+
+	if len(scope.UnkeyedPayload) > 0 {
+		// Legacy producers can identify their subject in the stored payload.
+		var unkeyed []CanvasEvent
+		query := tx.Where("workflow_id = ? AND node_id = ? AND dedup_key IS NULL", n.WorkflowID, n.NodeID)
+		for _, match := range scope.UnkeyedPayload {
+			expression := "data #>> ?"
+			if match.IgnoreCase {
+				expression = "lower(" + expression + ")"
+			}
+			query = query.Where(expression+" IN ?", "{"+strings.Join(match.Path, ",")+"}", match.Values)
+		}
+		err := query.Order("created_at DESC, id DESC").Limit(1).Find(&unkeyed).Error
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, unkeyed...)
+	}
+
+	var latest *CanvasEvent
+	for i := range candidates {
+		if latest == nil || newerCanvasEvent(candidates[i], *latest) {
+			latest = &candidates[i]
+		}
+	}
+	return latest, nil
+}
+
+func newerCanvasEvent(left, right CanvasEvent) bool {
+	if left.CreatedAt == nil || right.CreatedAt == nil {
+		return right.CreatedAt == nil && left.CreatedAt != nil
+	}
+	if !left.CreatedAt.Equal(*right.CreatedAt) {
+		return left.CreatedAt.After(*right.CreatedAt)
+	}
+	return left.ID.String() > right.ID.String()
 }
 
 func FindCanvasEvents(tx *gorm.DB, ids []string) ([]CanvasEvent, error) {

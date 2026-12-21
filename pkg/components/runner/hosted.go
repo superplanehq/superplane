@@ -7,6 +7,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/llm"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 type AgentCredentials struct {
@@ -64,6 +65,9 @@ func InjectIntegrationKeys(ctx core.ExecutionContext, environment []TaskEnvironm
 }
 
 func PrepareHostedRun(ctx core.ExecutionContext, provider, model string) (core.HostedLLMAccess, error) {
+	if provider != models.UsageProviderOpenRouter {
+		return core.HostedLLMAccess{}, fmt.Errorf("hosted provider %s does not support per-run credentials", provider)
+	}
 	if ctx.HostedLLM == nil {
 		return core.HostedLLMAccess{}, fmt.Errorf("hosted credentials are not available")
 	}
@@ -90,6 +94,7 @@ func PrepareHostedRun(ctx core.ExecutionContext, provider, model string) (core.H
 }
 
 func InjectHostedAPIKey(environment []TaskEnvironmentVariable, envName, apiKey string, extra ...TaskEnvironmentVariable) []TaskEnvironmentVariable {
+	environment = dropEnvironmentNames(environment, envName)
 	environment = append(environment, TaskEnvironmentVariable{Name: envName, Value: apiKey})
 	return append(environment, extra...)
 }

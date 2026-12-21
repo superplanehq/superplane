@@ -1,3 +1,5 @@
+import { markdownText, markdownLink } from "@/lib/markdownExpressions";
+
 /**
  * Client-side expression evaluator compatible with expr-lang syntax.
  * Supports path resolution, function calls, method chaining, and operators.
@@ -51,6 +53,19 @@ type ASTNode =
 // ============================================================================
 
 const OPERATORS = ["??", "||", "&&", "==", "!=", ">=", "<=", "?.", ">", "<", "+", "-", "*", "/", "%", "!"];
+
+const PUNCTUATION: ReadonlyMap<string, TokenType> = new Map([
+  ["(", "LPAREN"],
+  [")", "RPAREN"],
+  ["[", "LBRACKET"],
+  ["]", "RBRACKET"],
+  ["{", "LBRACE"],
+  ["}", "RBRACE"],
+  [".", "DOT"],
+  [",", "COMMA"],
+  ["?", "QUESTION"],
+  [":", "COLON"],
+]);
 
 function unescapeStringChar(escaped: string): string {
   if (escaped === "n") {
@@ -146,59 +161,10 @@ function tokenize(input: string): Token[] {
     }
     if (foundOp) continue;
 
-    // Single character tokens
-    if (char === "(") {
-      tokens.push({ type: "LPAREN", value: "(", pos });
-      pos++;
-      continue;
+    const punctuationType = PUNCTUATION.get(char);
+    if (punctuationType !== undefined) {
+      tokens.push({ type: punctuationType, value: char, pos });
     }
-    if (char === ")") {
-      tokens.push({ type: "RPAREN", value: ")", pos });
-      pos++;
-      continue;
-    }
-    if (char === "[") {
-      tokens.push({ type: "LBRACKET", value: "[", pos });
-      pos++;
-      continue;
-    }
-    if (char === "{") {
-      tokens.push({ type: "LBRACE", value: "{", pos });
-      pos++;
-      continue;
-    }
-    if (char === "}") {
-      tokens.push({ type: "RBRACE", value: "}", pos });
-      pos++;
-      continue;
-    }
-    if (char === "]") {
-      tokens.push({ type: "RBRACKET", value: "]", pos });
-      pos++;
-      continue;
-    }
-    if (char === ".") {
-      tokens.push({ type: "DOT", value: ".", pos });
-      pos++;
-      continue;
-    }
-    if (char === ",") {
-      tokens.push({ type: "COMMA", value: ",", pos });
-      pos++;
-      continue;
-    }
-    if (char === "?") {
-      tokens.push({ type: "QUESTION", value: "?", pos });
-      pos++;
-      continue;
-    }
-    if (char === ":") {
-      tokens.push({ type: "COLON", value: ":", pos });
-      pos++;
-      continue;
-    }
-
-    // Unknown character - skip
     pos++;
   }
 
@@ -892,6 +858,9 @@ const BUILTIN_FUNCTIONS: Record<string, (...args: unknown[]) => unknown> = {
   },
   toBase64: (v: unknown) => btoa(String(v)),
   fromBase64: (v: unknown) => atob(String(v)),
+
+  markdownText,
+  markdownLink,
 
   // Misc
   get: (obj: unknown, key: unknown) => {

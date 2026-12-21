@@ -57,6 +57,9 @@ func pollTask(ctx core.ActionHookContext, finishedEventType string) error {
 	}
 
 	if task.IsTerminal() {
+		if err := saveCursorResult(ctx.Metadata, task, finishedEventType); err != nil {
+			return err
+		}
 		err := processTaskStatus(ctx.ExecutionState, task, finishedEventType, organizationID, ctx.Logger, ctx.Usage, ctx.Configuration)
 		revokeOpenRouterChildKeyOrReschedule(ctx)
 		return err
@@ -87,6 +90,11 @@ func processTaskStatus(
 	// Record final usage even if the node finished before the runner task.
 	RecordRunnerLLMUsage(usage, logger, finishedEventType, configuration, task.Result)
 	RecordRunnerComputeUsage(usage, logger, state, configuration, task)
+	notBefore := time.Time{}
+	if task.StartedAt != nil {
+		notBefore = *task.StartedAt
+	}
+	RecordRunnerModelCallOutcomes(logger, task.ID, finishedEventType, configuration, task.Result, notBefore)
 
 	if state.IsFinished() {
 		return nil
@@ -117,6 +125,13 @@ func processTaskStatus(
 	if result != nil {
 		out["result"] = result
 	}
+	if isAnalysisSessionExecution(state) {
+		// Workflow steps read the published plan through task().spec.
+		delete(out, "result")
+		if errorMessage != "" {
+			out["error"] = "Refinement runner task failed. See the run activity."
+		}
+	}
 	if channel == FailedOutputChannel && !taskCanceled(task) && logger != nil {
 		fields := log.Fields{
 			"component":       "runner.task",
@@ -136,7 +151,7 @@ func processTaskStatus(
 
 func taskFailureMessage(task *core.RunnerTask, finishedEventType string, result any) string {
 	message := strings.TrimSpace(task.ErrorMessage)
-	if finishedEventType != "runnerCodex.finished" || !strings.EqualFold(strings.TrimSpace(task.State), "failed") {
+	if (finishedEventType != "runnerCodex.finished" && finishedEventType != "runnerCursor.finished") || !strings.EqualFold(strings.TrimSpace(task.State), "failed") {
 		return message
 	}
 	if message != "" &&
@@ -229,6 +244,9 @@ func recordTerminalTaskUsage(ctx core.ExecutionContext, taskID, finishedEventTyp
 	}
 	if !task.IsTerminal() {
 		return scheduleTaskPollAfterCancel(ctx, taskID)
+	}
+	if err := saveCursorResult(ctx.Metadata, task, finishedEventType); err != nil {
+		return err
 	}
 	return processTaskStatus(
 		ctx.ExecutionState,

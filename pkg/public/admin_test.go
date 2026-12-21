@@ -321,6 +321,41 @@ func TestAdminListOrganizationPlans(t *testing.T) {
 	assert.Equal(t, twins[1], page.Items[0].ID)
 	assert.Equal(t, int64(2), page.Total)
 	request(t, "search=PlanSort&sort_by=name&sort_direction=asc&limit=2")
+	t.Run("filters by current plan before pagination and counts", func(t *testing.T) {
+		for _, test := range []struct {
+			key       string
+			ids       []string
+			pinnedIDs []string
+		}{
+			{custom.Key, []string{twinA.ID.String(), zebra.ID.String()}, []string{pinCustom.ID.String()}},
+			{other.Key, []string{alpha.ID.String(), twinB.ID.String()}, []string{}},
+			{"trial", []string{trial.ID.String()}, []string{pinTrial.ID.String()}},
+			{"none", noneIDs, []string{}},
+			{"unknown-plan", []string{}, []string{}},
+		} {
+			t.Run(test.key, func(t *testing.T) {
+				for _, sortBy := range []string{"name", "plan_name", "remaining_credit_cents"} {
+					ids := []string{}
+					for offset := 0; offset < max(1, len(test.ids)); offset++ {
+						page := request(t, fmt.Sprintf("search=PlanSort&plan_key=%s&sort_by=%s&sort_direction=asc&limit=1&offset=%d", test.key, sortBy, offset))
+						assert.Equal(t, int64(len(test.ids)), page.Total)
+						assert.Equal(t, int64(len(test.ids)+len(test.pinnedIDs)), page.MatchTotal)
+						assert.ElementsMatch(t, test.pinnedIDs, adminOrganizationIDs(page.Pinned))
+						assert.LessOrEqual(t, len(page.Items), 1)
+						ids = append(ids, adminOrganizationIDs(page.Items)...)
+					}
+					assert.ElementsMatch(t, test.ids, ids)
+				}
+			})
+		}
+		page := request(t, "search=PlanSort%20Twin&plan_key="+custom.Key)
+		assert.Equal(t, []string{twinA.ID.String()}, adminOrganizationIDs(page.Items))
+		assert.Equal(t, int64(1), page.MatchTotal)
+		// Pins remain visible during text search, but must match the selected plan.
+		assert.Equal(t, []string{pinCustom.ID.String()}, adminOrganizationIDs(page.Pinned))
+		page = request(t, "search="+zebra.ID.String()+"&plan_key="+custom.Key)
+		assert.Equal(t, []string{zebra.ID.String()}, adminOrganizationIDs(page.Items))
+	})
 	for _, org := range []*models.Organization{none, expired, ended} {
 		stored, err := billingmodels.FindOrganizationBillingPlan(db, org.ID)
 		require.NoError(t, err)
@@ -339,7 +374,7 @@ func TestAdminListOrganizationPlanResolutionErrors(t *testing.T) {
 		}
 	}))
 	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
-	for _, query := range []string{"sort_by=name", "sort_by=plan_name"} {
+	for _, query := range []string{"sort_by=name", "sort_by=plan_name", "plan_key=trial"} {
 		response := execRequest(server, requestParams{method: http.MethodGet, path: "/admin/api/organizations?" + query, authCookie: token})
 		assert.Equal(t, http.StatusInternalServerError, response.Code)
 		assert.Equal(t, "Failed to list organizations\n", response.Body.String())
@@ -1595,8 +1630,16 @@ func TestAdminListOrgExperimentalFeatures(t *testing.T) {
 		for _, f := range body.Features {
 			id, _ := f["id"].(string)
 			ids = append(ids, id)
+			if id == features.FeatureModelStatus {
+				assert.Equal(t, false, f["released"])
+			}
 		}
 		assert.Contains(t, ids, features.FeatureFactories)
+		assert.Contains(t, ids, features.FeatureModelStatus)
+		assert.NotContains(t, ids, "factory_productive_intake")
+		assert.NotContains(t, body.Enabled, features.FeatureModelStatus)
+		assert.NotContains(t, ids, "github_enterprise")
+		assert.NotContains(t, ids, features.FeatureGitHubEnterpriseServer)
 	})
 
 	t.Run("returns an empty enabled list when none are on", func(t *testing.T) {
@@ -1631,35 +1674,53 @@ func TestAdminEnableOrgExperimentalFeature(t *testing.T) {
 	server, r, token := setupAdminTestServer(t)
 
 	t.Cleanup(func() {
-		_ = models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeManagedAgents)
+		_ = models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactories)
+		_ = models.DisableExperimentalFeature(r.Organization.ID, features.FeatureModelStatus)
 	})
 
-	t.Run("enables a known feature", func(t *testing.T) {
-		response := execRequest(server, requestParams{
-			method:     "POST",
-			path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/" + features.FeatureClaudeManagedAgents,
-			authCookie: token,
+	for _, featureID := range []string{features.FeatureFactories, features.FeatureModelStatus} {
+		t.Run("enables "+featureID, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method:     "POST",
+				path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/" + featureID,
+				authCookie: token,
+			})
+			assert.Equal(t, http.StatusOK, response.Code)
+
+			reloaded, err := models.FindOrganizationByID(r.Organization.ID.String())
+			require.NoError(t, err)
+			assert.Contains(t, []string(reloaded.EnabledExperimentalFeatures), featureID)
 		})
-		assert.Equal(t, http.StatusOK, response.Code)
+	}
 
-		reloaded, err := models.FindOrganizationByID(r.Organization.ID.String())
-		require.NoError(t, err)
-		assert.Contains(t, []string(reloaded.EnabledExperimentalFeatures), features.FeatureClaudeManagedAgents)
-	})
+	for _, featureID := range []string{"does-not-exist", "github_enterprise"} {
+		t.Run("rejects unknown feature "+featureID, func(t *testing.T) {
+			response := execRequest(server, requestParams{
+				method:     "POST",
+				path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/" + featureID,
+				authCookie: token,
+			})
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+		})
+	}
 
-	t.Run("rejects unknown feature ids", func(t *testing.T) {
+	t.Run("rejects hidden GitHub Enterprise Server", func(t *testing.T) {
 		response := execRequest(server, requestParams{
 			method:     "POST",
-			path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/does-not-exist",
+			path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/" + features.FeatureGitHubEnterpriseServer,
 			authCookie: token,
 		})
 		assert.Equal(t, http.StatusBadRequest, response.Code)
+
+		reloaded, err := models.FindOrganizationByID(r.Organization.ID.String())
+		require.NoError(t, err)
+		assert.NotContains(t, []string(reloaded.EnabledExperimentalFeatures), features.FeatureGitHubEnterpriseServer)
 	})
 
 	t.Run("returns 404 for non-existent org", func(t *testing.T) {
 		response := execRequest(server, requestParams{
 			method:     "POST",
-			path:       "/admin/api/organizations/00000000-0000-0000-0000-000000000000/experimental-features/" + features.FeatureClaudeManagedAgents,
+			path:       "/admin/api/organizations/00000000-0000-0000-0000-000000000000/experimental-features/" + features.FeatureFactories,
 			authCookie: token,
 		})
 		assert.Equal(t, http.StatusNotFound, response.Code)
@@ -1670,37 +1731,56 @@ func TestAdminDisableOrgExperimentalFeature(t *testing.T) {
 	server, r, token := setupAdminTestServer(t)
 
 	t.Run("disables a previously enabled feature", func(t *testing.T) {
-		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeManagedAgents))
+		require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 
 		response := execRequest(server, requestParams{
 			method:     "DELETE",
-			path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/" + features.FeatureClaudeManagedAgents,
+			path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/" + features.FeatureFactories,
 			authCookie: token,
 		})
 		assert.Equal(t, http.StatusOK, response.Code)
 
 		reloaded, err := models.FindOrganizationByID(r.Organization.ID.String())
 		require.NoError(t, err)
-		assert.NotContains(t, []string(reloaded.EnabledExperimentalFeatures), features.FeatureClaudeManagedAgents)
+		assert.NotContains(t, []string(reloaded.EnabledExperimentalFeatures), features.FeatureFactories)
 	})
 
 	t.Run("is idempotent for ids not currently enabled", func(t *testing.T) {
 		response := execRequest(server, requestParams{
 			method:     "DELETE",
-			path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/does-not-exist",
+			path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/" + features.FeatureFactories,
 			authCookie: token,
 		})
 		assert.Equal(t, http.StatusOK, response.Code)
 	})
 
+	t.Run("rejects unknown feature ids", func(t *testing.T) {
+		response := execRequest(server, requestParams{
+			method:     "DELETE",
+			path:       "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/does-not-exist",
+			authCookie: token,
+		})
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+	})
+
 	t.Run("returns 404 for non-existent org", func(t *testing.T) {
 		response := execRequest(server, requestParams{
 			method:     "DELETE",
-			path:       "/admin/api/organizations/00000000-0000-0000-0000-000000000000/experimental-features/" + features.FeatureClaudeManagedAgents,
+			path:       "/admin/api/organizations/00000000-0000-0000-0000-000000000000/experimental-features/" + features.FeatureFactories,
 			authCookie: token,
 		})
 		assert.Equal(t, http.StatusNotFound, response.Code)
 	})
+}
+
+func TestAdminRejectsRetiredMultiRepoToggle(t *testing.T) {
+	server, r, token := setupAdminTestServer(t)
+	path := "/admin/api/organizations/" + r.Organization.ID.String() + "/experimental-features/factory_multi_repo_tasks"
+
+	for _, method := range []string{"POST", "DELETE"} {
+		response := execRequest(server, requestParams{method: method, path: path, authCookie: token})
+		require.Equal(t, http.StatusBadRequest, response.Code)
+	}
 }
 
 func TestAdminBlockAndUnblockAccount(t *testing.T) {
@@ -1881,4 +1961,51 @@ func TestAdminDeleteAccount(t *testing.T) {
 		assert.Empty(t, events[0].OrganizationID)
 		assert.Empty(t, events[0].Properties["deleted_organization_ids"])
 	})
+}
+
+func TestAdminListInstallationAdmins(t *testing.T) {
+	server, _, token := setupAdminTestServer(t)
+	first, err := models.CreateAccount("Filter Admin A", "filter-a@example.com")
+	require.NoError(t, err)
+	second, err := models.CreateAccount("Filter Admin B", "filter-b@example.com")
+	require.NoError(t, err)
+	_, err = models.CreateAccount("Filter Admin Regular", "filter-regular@example.com")
+	require.NoError(t, err)
+	require.NoError(t, models.PromoteToInstallationAdmin(first.ID.String()))
+	require.NoError(t, models.PromoteToInstallationAdmin(second.ID.String()))
+
+	for _, test := range []struct {
+		name  string
+		query string
+		total int64
+		ids   []string
+	}{
+		{"all accounts", "search=Filter%20Admin", 3, []string{first.ID.String(), second.ID.String()}},
+		{"admins only", "search=Filter%20Admin&installation_admin=true", 2, []string{first.ID.String(), second.ID.String()}},
+		{"filtered pagination", "search=Filter%20Admin&installation_admin=true&limit=1&offset=1", 2, []string{second.ID.String()}},
+		{"email search", "search=filter-b%40example.com&installation_admin=true", 1, []string{second.ID.String()}},
+		{"no matches", "search=filter-regular%40example.com&installation_admin=true", 0, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := execRequest(server, requestParams{method: "GET", path: "/admin/api/accounts?sort_by=name&sort_direction=asc&" + test.query, authCookie: token})
+			require.Equal(t, http.StatusOK, response.Code)
+			var page struct {
+				Items []struct {
+					ID                string `json:"id"`
+					InstallationAdmin bool   `json:"installation_admin"`
+				} `json:"items"`
+				Total int64 `json:"total"`
+			}
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+			require.Equal(t, test.total, page.Total)
+			if test.name == "all accounts" {
+				return
+			}
+			require.Len(t, page.Items, len(test.ids))
+			for i, item := range page.Items {
+				assert.Equal(t, test.ids[i], item.ID)
+				assert.True(t, item.InstallationAdmin)
+			}
+		})
+	}
 }

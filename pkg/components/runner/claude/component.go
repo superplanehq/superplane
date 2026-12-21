@@ -3,11 +3,16 @@ package claude
 import (
 	"fmt"
 	"net/http"
+	"slices"
+
+	"github.com/google/uuid"
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 const (
@@ -78,7 +83,7 @@ Example:
 - **Machine type**: Runner fleet available to the organization (required).
 - **Steps**: One or more ordered bash commands or agent prompts.
 - **Anthropic API Key**: SuperPlane secret or Claude integration used as ` + "`ANTHROPIC_API_KEY`" + `.
-- **Model**: Select a model from Organization LLM Models.
+- **Model**: Select a model from Workspace Models.
 - **Working directory**: Optional starting directory.
 - **Execution timeout**: Optional wall-clock limit in seconds (1–86400). Defaults to **3600** (1 hour).
 
@@ -94,24 +99,33 @@ Prompt steps stream agent activity to **View logs**. The finished event includes
 }
 
 func (c *RunClaudeCode) Configuration() []configuration.Field {
+	return ConfigurationWithSubscription(true)
+}
+
+// ConfigurationWithSubscription scopes the credential choices shown in the action catalog.
+func ConfigurationWithSubscription(enabled bool) []configuration.Field {
 	return []configuration.Field{
 		runner.MachineTypeField("machineType"),
 		runner.AgentCredentialsField(runner.AgentCredentialsOptions{
-			SecretLabel:      "Anthropic API Key",
-			IntegrationName:  "claude",
-			IntegrationLabel: "Integration",
+			SecretLabel:       "Anthropic API Key",
+			IntegrationName:   "claude",
+			IntegrationLabel:  "Integration",
+			AllowSubscription: enabled,
+			SubscriptionLabel: "Claude subscription",
 		}),
 		runner.AgentModelField("anthropic"),
 		runner.AgentStepsField(
 			"Ordered bash commands and Claude Code prompts. Add, reorder, and mix freely.",
 			"Fix the failing tests and commit the changes.",
-			"git clone https://github.com/org/repo.git /tmp/repo",
+			"git clone "+githubcommon.DotCom().CloneURL("org/repo")+" /tmp/repo",
 		),
 		runner.AgentWorkingDirectoryField(),
 		runner.AgentAdditionalInstructionsField(),
 		runner.EnvironmentFromConfigurationField(),
 		runner.AgentEnvironmentField(envAnthropicAPIKey),
+		runner.AgentEnableReviewerField(),
 		runner.AgentSkipSetupCommandsField(),
+		runner.AgentSkipRepositoryCheckoutField(),
 		runner.AgentTimeoutField(),
 	}
 }
@@ -143,14 +157,17 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 		return err
 	}
 
-	resolved, err := runner.ResolveEnvironment(ctx.Secrets, spec.EnvironmentFrom, spec.Environment)
+	resolved, err := runner.ResolveExecutionEnvironment(ctx, spec.EnvironmentFrom, spec.Environment)
 	if err != nil {
 		return err
 	}
 
-	environment := resolved.Variables
-	if claudeStepsNeedAPIKey(spec.Steps) {
-		environment, err = c.injectCredentials(ctx, environment, spec.Credentials)
+	taskID := uuid.New()
+	environment := withoutEnvironment(resolved.Variables, api.ClaudeSubscriptionProxyEnvironment)
+	usesSubscription := false
+	if claudeStepsNeedAPIKey(spec.Steps) || runner.ReviewerEnabled(ctx.Configuration) {
+		usesSubscription = spec.Credentials.Source == runner.CredentialsSourceSubscription
+		environment, err = c.injectCredentials(ctx, environment, spec.Credentials, taskID, spec.Model)
 		if err != nil {
 			return err
 		}
@@ -158,10 +175,6 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 
 	environment = runner.AttachPlanningSessionEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
 	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence)
-	environment, err = runner.AttachMergeConfidenceEnv(ctx, environment, spec.Steps, spec.ExecutionTimeoutSeconds)
-	if err != nil {
-		return err
-	}
 
 	dispatched, err := runner.MintDispatchForRun(ctx, spec.ExecutionTimeoutSeconds, spec.Steps)
 	if err != nil {
@@ -171,41 +184,47 @@ func (c *RunClaudeCode) Execute(ctx core.ExecutionContext) error {
 	dispatched.Steps = runner.AppendPublishLinkProtocol(dispatched.Steps, runner.HasPublishLinks(environment))
 	dispatched.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatched.Steps)
 	environment = runner.AttachRunnerEnv(ctx, environment, spec.ExecutionTimeoutSeconds)
-	task := buildClaudeCodeTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasPlanningSessionToken(environment))
+	task := BuildDispatchedBrokerTask(spec, resolved.Usage, resolved.Setups, dispatched.Steps, dispatched.Attachments, runner.HasPlanningSessionToken(environment))
 	task = applyPlanningFollowUp(task, environment, spec)
 	if runner.HasPlanningSessionToken(environment) {
 		task.Files = runner.AppendPlanningSessionMCPFiles(task.Files)
 	}
 	task.Files = runner.AppendTaskArtifactMCP(environment, task.Files)
-	task.Files = runner.AppendMergeConfidenceMCP(environment, task.Files)
 	task.Files = runner.AppendGlobalMCP(environment, task.Files)
 	task.Files = runner.AppendPlanningSessionContinuation(ctx, environment, task.Files)
 	environment, task.Files = runner.AttachWorkspaceAgentResources(ctx, environment, task.Files)
-	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps)
+	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
 	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
 	params := runner.CreateTaskParams{
-		MachineType:    spec.MachineType,
-		Commands:       task.Commands,
-		Files:          task.Files,
-		Environment:    environment,
-		ExecutionMode:  runner.ExecutionModeHost,
-		TimeoutSeconds: spec.ExecutionTimeoutSeconds,
+		Reviewer: runner.ReviewerFor(ctx.Configuration, runner.ReviewerRoute{
+			Harness: "claude-code", Source: spec.Credentials.Source, Model: spec.Model, ThinkingLevel: spec.ThinkingLevel,
+		}),
+		TaskID:             taskID.String(),
+		MachineType:        spec.MachineType,
+		Commands:           task.Commands,
+		Files:              task.Files,
+		Environment:        environment,
+		ClaudeSubscription: usesSubscription,
+		ExecutionMode:      runner.ExecutionModeHost,
+		TimeoutSeconds:     spec.ExecutionTimeoutSeconds,
 	}
 
-	taskID, err := runner.CreateTask(ctx.RunnerTasks, params)
+	createdTaskID, err := runner.CreateTask(ctx.RunnerTasks, params)
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)
 	}
 
-	return runner.AfterRunnerTaskCreated(ctx, taskID)
+	return runner.AfterRunnerTaskCreated(ctx, createdTaskID)
 }
 
-func (c *RunClaudeCode) injectCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, credentials runner.AgentCredentials) ([]runner.TaskEnvironmentVariable, error) {
+func (c *RunClaudeCode) injectCredentials(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, credentials runner.AgentCredentials, taskID uuid.UUID, model string) ([]runner.TaskEnvironmentVariable, error) {
 	switch credentials.Source {
 	case runner.CredentialsSourceSecret:
 		return runner.InjectSecretAPIKey(ctx, environment, envAnthropicAPIKey, credentials.Secret)
 	case runner.CredentialsSourceIntegration:
 		return runner.InjectIntegrationKeys(ctx, environment, credentials.Integration)
+	case runner.CredentialsSourceSubscription:
+		return reserveClaudeSubscription(ctx, environment, taskID, model)
 	case runner.CredentialsSourceHosted:
 		return nil, runner.RejectHostedCredentials(credentials)
 	default:
@@ -235,3 +254,23 @@ func (c *RunClaudeCode) Cancel(ctx core.ExecutionContext) error {
 }
 
 func (c *RunClaudeCode) Cleanup(ctx core.SetupContext) error { return nil }
+
+func reserveClaudeSubscription(ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, taskID uuid.UUID, model string) ([]runner.TaskEnvironmentVariable, error) {
+	if ctx.ClaudeSubscription == nil {
+		return nil, fmt.Errorf("connect Claude before this task can run")
+	}
+	if _, err := ctx.ClaudeSubscription.Reserve(taskID, model); err != nil {
+		return nil, err
+	}
+	return withoutEnvironment(environment, envAnthropicAPIKey, envAnthropicAuthToken, envAnthropicBaseURL, envClaudeOAuthToken, runner.EnvClaudeSubscriptionToken), nil
+}
+
+func withoutEnvironment(environment []runner.TaskEnvironmentVariable, names ...string) []runner.TaskEnvironmentVariable {
+	filtered := environment[:0:0]
+	for _, variable := range environment {
+		if !slices.Contains(names, variable.Name) {
+			filtered = append(filtered, variable)
+		}
+	}
+	return filtered
+}

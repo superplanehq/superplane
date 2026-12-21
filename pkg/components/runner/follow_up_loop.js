@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { readRunnerToken } = require("./runner_credentials");
 
 /**
  * Planning-session only. After the hello prompt, wait on SuperPlane and
@@ -80,8 +81,8 @@ async function safeWaitRequest(doFetch) {
 
 async function requestJSON(method, urlPath) {
   const baseURL = readEnv("SUPERPLANE_BASE_URL").replace(/\/$/, "");
-  const token = readEnv("SUPERPLANE_RUN_TOKEN");
-  return safeWaitRequest(() =>
+  const token = readRunnerToken(process.env, "SUPERPLANE_RUN_TOKEN");
+  const send = (token) =>
     fetch(`${baseURL}${urlPath}`, {
       method,
       headers: {
@@ -90,8 +91,18 @@ async function requestJSON(method, urlPath) {
         "ngrok-skip-browser-warning": "1",
       },
       signal: AbortSignal.timeout(WAIT_FETCH_TIMEOUT_MS),
-    }),
-  );
+    });
+  return safeWaitRequest(async () => {
+    const response = await send(token);
+    if (response.status === 401 && process.env.SUPERPLANE_RUNNER_TOKEN_FILE) {
+      const currentToken = readRunnerToken(process.env, "SUPERPLANE_RUN_TOKEN");
+      if (currentToken !== token) {
+        await response.body?.cancel();
+        return send(currentToken);
+      }
+    }
+    return response;
+  });
 }
 
 function waitResponseMessage(parsed, text) {
@@ -116,7 +127,7 @@ function isTransientWaitFailure(status, parsed) {
 }
 
 function interpretWaitResponse(status, parsed, text) {
-  if (status === 409 || isPlanningSessionGone(status, parsed, text)) {
+  if (status === 403 || status === 409 || isPlanningSessionGone(status, parsed, text)) {
     return { status: "ended" };
   }
   if (status >= 200 && status < 300) {
@@ -504,7 +515,7 @@ async function materializeFollowUpAttachments(taskDir, text, fetchImpl, env = pr
   }
   if (saved.length > 0) {
     const paths = saved.map((file) => file.path).join(", ");
-    parts.push(`Call inspect_attachment on ${paths} and review the returned image.`);
+    parts.push(`Call get_artifact with each of these paths and review the returned images: ${paths}.`);
   }
   return parts.join("\n\n");
 }

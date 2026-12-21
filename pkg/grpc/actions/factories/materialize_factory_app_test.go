@@ -97,31 +97,38 @@ func Test__MaterializeFactoryAutomationDefaults(t *testing.T) {
 		assert.Nil(t, reloaded.ColumnKey)
 	})
 
-	t.Run("risk score install attaches the canvas to Verify", func(t *testing.T) {
-		factoryModel := newFactory(t)
-		canvas := support.CreateFactoryCanvas(t, r, factoryModel.ID, support.RandomName("Risk score"))
+	for _, provider := range []string{models.ProviderGitHub, models.ProviderBitbucket} {
+		t.Run(provider+" risk score install uses its provider and attaches Verify", func(t *testing.T) {
+			factoryModel := newFactory(t)
+			require.NoError(t, factoryModel.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{VCSProvider: &provider}))
+			canvas := support.CreateFactoryCanvas(t, r, factoryModel.ID, support.RandomName("Risk score"))
 
-		response, err := MaterializeFactoryAppTemplate(ctx, orgID, &pb.MaterializeFactoryAppTemplateRequest{
-			FactoryId:  factoryModel.ID.String(),
-			TemplateId: "risk-score",
-			AppId:      canvas.ID.String(),
-			InstallParams: map[string]string{
-				"appRepository": "acme/app",
-				"defaultBranch": "main",
-			},
+			response, err := MaterializeFactoryAppTemplate(ctx, orgID, &pb.MaterializeFactoryAppTemplateRequest{
+				FactoryId:    factoryModel.ID.String(),
+				TemplateId:   "risk-score",
+				Integrations: []*pb.FactoryAppTemplateIntegration{{Type: provider, Id: provider + "-1", Name: "acme-" + provider}},
+				AppId:        canvas.ID.String(),
+				InstallParams: map[string]string{
+					"appRepository": "acme/app",
+					"defaultBranch": "main",
+				},
+			})
+			require.NoError(t, err)
+
+			materialized, err := yaml.CanvasFromYAML([]byte(response.GetCanvasYaml()))
+			require.NoError(t, err)
+			publication := findYAMLNode(t, materialized, "publish-merge-confidence")
+			assert.Equal(t, provider+".updatePullRequestBodySection", publication.Component)
+			assert.Equal(t, &yaml.IntegrationRef{ID: provider + "-1", Name: "acme-" + provider}, publication.Integration)
+			_, _, err = materialized.Parse(r.Registry, orgID)
+			require.NoError(t, err)
+
+			reloaded, err := models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, canvas.ID)
+			require.NoError(t, err)
+			require.NotNil(t, reloaded.ColumnKey)
+			assert.Equal(t, models.CanvasColumnKeyVerify, *reloaded.ColumnKey)
 		})
-		require.NoError(t, err)
-
-		materialized, err := yaml.CanvasFromYAML([]byte(response.GetCanvasYaml()))
-		require.NoError(t, err)
-		_, _, err = materialized.Parse(r.Registry, orgID)
-		require.NoError(t, err)
-
-		reloaded, err := models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, canvas.ID)
-		require.NoError(t, err)
-		require.NotNil(t, reloaded.ColumnKey)
-		assert.Equal(t, models.CanvasColumnKeyVerify, *reloaded.ColumnKey)
-	})
+	}
 
 	t.Run("visual evidence install attaches Verify and keeps capture enabled", func(t *testing.T) {
 		factoryModel := newFactory(t)
@@ -254,7 +261,7 @@ func Test__MaterializeFactoryAutomationDefaults(t *testing.T) {
 		materialized, err := yaml.CanvasFromYAML([]byte(response.GetCanvasYaml()))
 		require.NoError(t, err)
 		agent := findYAMLNode(t, materialized, "assess-risk")
-		for _, name := range []string{"Blast radius", "Performance", "Security", "Drift from Specification", "Reversibility"} {
+		for _, name := range []string{"Correctness", "Performance", "Security", "Blast radius", "Reversibility"} {
 			implementationStep(t, agent, name)
 		}
 		assert.Contains(t, agentPrompt(t, agent), "Additive database changes = 3 (medium).")
@@ -434,7 +441,7 @@ func Test__MaterializeFactoryAutomationDefaults(t *testing.T) {
 		defaults, err := yaml.CanvasFromYAML([]byte(response.GetCanvasYaml()))
 		require.NoError(t, err)
 		trigger := findYAMLNode(t, defaults, prFeedbackCommentTriggerNodeID)
-		assert.Equal(t, "acme/ship", trigger.Configuration["repository"])
+		assert.Equal(t, models.WorkspaceRepositoriesExpression, trigger.Configuration["repository"])
 		assert.Equal(t, "@shipbot", trigger.Configuration["contentFilter"])
 		assert.Equal(t, map[string]any{
 			"id":      prFeedbackDiscussionTemplateID,
@@ -474,7 +481,7 @@ func Test__MaterializeFactoryAutomationDefaults(t *testing.T) {
 		defaults, err := yaml.CanvasFromYAML([]byte(response.GetCanvasYaml()))
 		require.NoError(t, err)
 		trigger := findYAMLNode(t, defaults, prFeedbackPullRequestTriggerNodeID)
-		assert.Equal(t, "acme/ship", trigger.Configuration["repository"])
+		assert.Equal(t, models.WorkspaceRepositoriesExpression, trigger.Configuration["repository"])
 		assert.NotNil(t, findYAMLNode(t, defaults, prFeedbackWaitChecksNodeID))
 		assert.Equal(t, map[string]any{
 			"id":      prFeedbackChecksTemplateID,
@@ -513,22 +520,45 @@ func createClaudeImplementationCanvas(t *testing.T, r *support.ResourceRegistry,
 	return canvas
 }
 
+func TestInstanceSuperPlaneDefaultRestoresHostedConfiguration(t *testing.T) {
+	support.Setup(t)
+	db := database.DB(t.Context())
+	previous, err := models.GetInstallationLLMSettings(db)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, database.Conn().Model(previous).Updates(map[string]any{
+			"default_hosted_provider": previous.DefaultHostedProvider,
+			"default_hosted_model":    previous.DefaultHostedModel,
+		}).Error)
+	})
+	provider, model := models.UsageProviderOpenRouter, "original-model"
+	seedHostedModels(t, db, provider, model)
+	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
+		DefaultHostedProvider: &provider,
+		DefaultHostedModel:    &model,
+	})
+	require.NoError(t, err)
+
+	t.Run("temporary default", enableInstanceSuperPlaneDefault)
+
+	actual, err := models.GetInstallationDefaultHostedLLMModel(db)
+	require.NoError(t, err)
+	assert.Equal(t, models.DefaultHostedLLMModel{Provider: provider, Model: model}, actual)
+	require.NoError(t, models.AssertDefaultHostedLLMModelAllowed(db, actual))
+}
+
+const testSuperPlaneDefaultModel = "x-ai/grok-4.6"
+
 func enableInstanceSuperPlaneDefault(t *testing.T) {
 	t.Helper()
 	db := database.DB(t.Context())
 	previous, err := models.GetInstallationLLMSettings(db)
 	require.NoError(t, err)
 
-	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderOpenRouter,
-		Enabled:       true,
-		APIKey:        []byte("encrypted"),
-		AllowedModels: datatypes.JSONSlice[string]{"x-ai/grok-4.6"},
-	})
-	require.NoError(t, err)
+	seedHostedModels(t, db, models.UsageProviderOpenRouter, testSuperPlaneDefaultModel)
 
 	provider := models.UsageProviderOpenRouter
-	model := "x-ai/grok-4.6"
+	model := testSuperPlaneDefaultModel
 	_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
 		DefaultHostedProvider: &provider,
 		DefaultHostedModel:    &model,
@@ -537,9 +567,11 @@ func enableInstanceSuperPlaneDefault(t *testing.T) {
 
 	t.Cleanup(func() {
 		conn := database.Conn()
-		_, err := models.UpdateInstallationLLMSettings(conn, *previous)
-		require.NoError(t, err)
-		_ = conn.Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{})
+		// Restore saved settings even when earlier fixtures left a stale allowlist.
+		require.NoError(t, conn.Model(previous).Updates(map[string]any{
+			"default_hosted_provider": previous.DefaultHostedProvider,
+			"default_hosted_model":    previous.DefaultHostedModel,
+		}).Error)
 	})
 }
 

@@ -1,11 +1,11 @@
 package metadata
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/google/go-github/v84/github"
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -15,8 +15,9 @@ import (
 type GetRepositoryPermission struct{}
 
 type GetRepositoryPermissionConfiguration struct {
-	Repository string `json:"repository" mapstructure:"repository"`
-	Username   string `json:"username" mapstructure:"username"`
+	Repository       string `json:"repository" mapstructure:"repository"`
+	Username         string `json:"username" mapstructure:"username"`
+	FallbackUsername string `json:"fallbackUsername" mapstructure:"fallbackUsername"`
 }
 
 func (c *GetRepositoryPermission) Name() string {
@@ -75,6 +76,12 @@ func (c *GetRepositoryPermission) Configuration() []configuration.Field {
 			Type:     configuration.FieldTypeString,
 			Required: true,
 		},
+		{
+			Name:        "fallbackUsername",
+			Label:       "Fallback username",
+			Type:        configuration.FieldTypeString,
+			Description: "Check this user if the primary user does not have confirmed repository access.",
+		},
 	}
 }
 
@@ -97,27 +104,66 @@ func (c *GetRepositoryPermission) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetRepositoryPermission) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.repositoryPermission", []any{result})
+}
+
+func (c *GetRepositoryPermission) Call(ctx core.ActionCallContext) (any, error) {
 	var config GetRepositoryPermissionConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
-	username := strings.TrimPrefix(config.Username, "@")
-	permission, _, err := client.GetRepositoryPermissionLevel(context.Background(), config.Repository, username)
-	if err != nil {
-		return fmt.Errorf("failed to get repository permission level: %w", err)
+	username := normalizePermissionUsername(config.Username)
+	fallback := normalizePermissionUsername(config.FallbackUsername)
+	candidates := []string{username}
+	if fallback != "" && fallback != username {
+		candidates = append(candidates, fallback)
+	}
+	var lookupErrors []error
+	var permission *github.RepositoryPermissionLevel
+	for _, candidate := range candidates {
+		if candidate == "" {
+			lookupErrors = append(lookupErrors, errors.New("username is required"))
+			continue
+		}
+		result, _, err := client.GetRepositoryPermissionLevel(ctx.Context, config.Repository, candidate)
+		if err != nil {
+			lookupErrors = append(lookupErrors, fmt.Errorf("failed to get repository permission level for %s: %w", candidate, err))
+			continue
+		}
+		if result == nil {
+			lookupErrors = append(lookupErrors, fmt.Errorf("missing repository permission for %s", candidate))
+			continue
+		}
+		if common.RepositoryPermissionAllowsTriage(result) {
+			return result, nil
+		}
+		access := result.GetPermission()
+		switch access {
+		case "read", "none":
+			permission = result
+		default:
+			lookupErrors = append(lookupErrors, fmt.Errorf("invalid repository permission for %s", candidate))
+		}
+	}
+	if len(lookupErrors) > 0 {
+		return nil, errors.Join(lookupErrors...)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.repositoryPermission",
-		[]any{permission},
-	)
+	return permission, nil
+}
+
+func normalizePermissionUsername(username string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@"))
 }
 
 func (c *GetRepositoryPermission) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

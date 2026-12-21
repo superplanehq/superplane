@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -65,6 +66,19 @@ func (e *NodeRequestExecutor) execute(
 	lockRequest func(*gorm.DB, uuid.UUID) (*models.CanvasNodeRequest, error),
 ) error {
 	defer e.publishExecution(request)
+	if request.Type == models.NodeRequestTypeInvokeAction && request.Spec.Data().InvokeAction != nil &&
+		factoryactions.IsPublicationHook(request.Spec.Data().InvokeAction.ActionName) {
+		events, err := factoryactions.ProcessBodySectionPublicationRequest(context.Background(), e.factoryIntakeDeps(), request.ID, lockRequest)
+		if err != nil {
+			return err
+		}
+		for i := range events {
+			if err := messages.PublishCanvasEventCreatedMessage(&events[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 
 	if request.Type == models.NodeRequestTypePullRequestChecksStart {
 		events, err := factoryactions.ProcessPullRequestChecksStartRequest(context.Background(), e.factoryIntakeDeps(), request.ID)
@@ -361,18 +375,20 @@ func (e *NodeRequestExecutor) invokeNodeComponentHook(logger *log.Entry, tx *gor
 		}
 	}
 
-	hookProvider, _, err := e.registry.FindActionHook(componentName, spec.InvokeAction.ActionName)
+	hookProvider, err := executionActionHook(e.registry, componentName, spec.InvokeAction.ActionName)
 	if err != nil {
 		return fmt.Errorf("failed to find hook: %v", err)
 	}
 
 	logger = logging.WithNode(logger, *node)
+	network := e.registry.HTTPContextInTransaction(tx)
 	hookCtx := core.ActionHookContext{
 		Name:          spec.InvokeAction.ActionName,
 		Configuration: configuration,
 		Parameters:    spec.InvokeAction.Parameters,
 		Logger:        logger,
-		HTTP:          e.registry.HTTPContextInTransaction(tx),
+		HTTP:          network,
+		DialTCP:       network.DialTCP,
 		Metadata:      contexts.NewNodeMetadataContext(tx, node),
 		Requests:      contexts.NewNodeRequestContext(tx, node),
 	}
@@ -478,7 +494,7 @@ func (e *NodeRequestExecutor) invokeExecutionComponentHook(
 	if frozen := execution.FrozenComponentName(); frozen != "" {
 		componentName = frozen
 	}
-	hookProvider, _, err := e.registry.FindActionHook(componentName, spec.InvokeAction.ActionName)
+	hookProvider, err := executionActionHook(e.registry, componentName, spec.InvokeAction.ActionName)
 	if err != nil {
 		return fmt.Errorf("component not found: %w", err)
 	}
@@ -489,31 +505,45 @@ func (e *NodeRequestExecutor) invokeExecutionComponentHook(
 	}
 
 	logger = logging.WithExecution(logger, execution)
+	taskID, _ := spec.InvokeAction.Parameters["task_id"].(string)
+	runnerTasks := contexts.NewRunnerTaskContext(tx, e.encryptor, workflow.OrganizationID)
+	prepareFactoryOutput := models.IsAgentRunnerComponent(componentName)
+	if prepareFactoryOutput {
+		runnerTasks.WithSnapshot(taskID)
+		if spec.InvokeAction.ActionName == runner.HookPoll {
+			task, err := runnerTasks.Find(taskID)
+			prepareFactoryOutput = err == nil && task.IsTerminal()
+		}
+	}
+	executionState := contexts.NewExecutionStateContext(tx, execution, onNewEvents)
+	if prepareFactoryOutput {
+		executionState = contexts.NewFactoryExecutionStateContext(tx, execution, onNewEvents)
+	}
+	network := e.registry.HTTPContextInTransaction(tx)
 	hookCtx := core.ActionHookContext{
 		Name:           spec.InvokeAction.ActionName,
 		Configuration:  execution.Configuration.Data(),
 		Parameters:     spec.InvokeAction.Parameters,
-		HTTP:           e.registry.HTTPContextInTransaction(tx),
+		HTTP:           network,
+		DialTCP:        network.DialTCP,
 		Metadata:       contexts.NewExecutionMetadataContext(tx, execution),
-		ExecutionState: contexts.NewExecutionStateContext(tx, execution, onNewEvents),
-		Requests:       contexts.NewExecutionRequestContext(tx, execution),
+		ExecutionState: executionState,
+		Publications:   contexts.NewPublicationContext(tx, workflow.OrganizationID, node, execution),
+		Requests:       contexts.NewExecutionRequestContext(tx, execution).WithCurrentRequest(request),
 		Auth:           contexts.NewAuthReader(tx, workflow.OrganizationID, e.authService, nil),
-		Secrets:        contexts.NewSecretsContext(tx, e.registry, workflow.OrganizationID, e.encryptor),
+		Secrets:        contexts.NewSecretsContext(tx, e.registry, workflow.OrganizationID, e.encryptor).WithRun(execution.RunID),
 		Runs:           runCancellations.Bind(contexts.NewRunExecutionContext(tx, workflow, node, execution)),
 		Factory: contexts.NewFactoryContext(tx, workflow, execution).
+			WithNewEvents(onNewEvents).
 			WithWorkOrderUpdated(onFactoryWorkOrderUpdated).
 			WithRunsCancelled(runCancellations.RecordRuns).
 			WithGitHubPullRequestRecorded(onGitHubPullRequestRecorded).
 			WithFileBindCleanup(onFileBindCleanup).
 			WithProductAnalytics(onProductAnalytics).
 			WithRemoteImageIngest(e.encryptor, e.registry),
-		Usage:     contexts.NewUsageContext(workflow.OrganizationID, execution),
-		HostedLLM: contexts.NewHostedLLMContext(tx, e.encryptor, workflow.OrganizationID, workflow.FactoryID),
-		RunnerTasks: contexts.NewRunnerTaskContext(
-			tx,
-			e.encryptor,
-			workflow.OrganizationID,
-		),
+		Usage:       contexts.NewUsageContext(workflow.OrganizationID, execution),
+		HostedLLM:   contexts.NewHostedLLMContext(tx, e.encryptor, workflow.OrganizationID, workflow.FactoryID),
+		RunnerTasks: runnerTasks,
 	}
 
 	if node.AppInstallationID != nil {

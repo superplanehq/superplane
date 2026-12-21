@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -110,6 +112,13 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 		return nil, err
 	}
 
+	captured, err := b.applyCursorChoice(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if captured {
+		return resolved, nil
+	}
 	if b.nodeID == "refine-task" {
 		resolved, err = b.applyRefinementModel(resolved)
 	} else {
@@ -118,7 +127,15 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	return b.replaceClaudeModelAlias(resolved)
+	resolved, err = b.resolveAutomationModel(resolved)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err = b.replaceClaudeModelAlias(resolved)
+	if err != nil {
+		return nil, err
+	}
+	return b.applyExecutionModelPolicy(resolved)
 }
 
 func WithoutRunTitleConfiguration(configuration map[string]any) map[string]any {
@@ -183,7 +200,7 @@ func (b *NodeConfigurationBuilder) resolveFieldValue(value any, field configurat
 	switch field.Type {
 	case configuration.FieldTypeObject:
 		return b.resolveObjectFieldValue(value, field)
-	case configuration.FieldTypeNumber, configuration.FieldTypeBool:
+	case configuration.FieldTypeNumber, configuration.FieldTypeBool, configuration.FieldTypeList:
 		if text, ok := value.(string); ok {
 			return b.resolveTemplatePreservingWholeValue(text)
 		}
@@ -205,19 +222,23 @@ func (b *NodeConfigurationBuilder) resolveFieldValue(value any, field configurat
 }
 
 // fieldAllowsExpressionResolution reports whether {{ }} placeholders in this
-// field should be evaluated. Text fields can opt out via
-// TypeOptions.Text.AllowExpressions=false; placeholders are then left as
-// literal text (e.g. runner scripts).
+// field should be evaluated. String and text fields can keep their literal values.
 func fieldAllowsExpressionResolution(field configuration.Field) bool {
-	if field.Type != configuration.FieldTypeText || field.TypeOptions == nil || field.TypeOptions.Text == nil {
+	if field.TypeOptions == nil {
 		return true
 	}
 
-	if field.TypeOptions.Text.AllowExpressions == nil {
-		return true
+	switch field.Type {
+	case configuration.FieldTypeString:
+		if options := field.TypeOptions.String; options != nil && options.AllowExpressions != nil {
+			return *options.AllowExpressions
+		}
+	case configuration.FieldTypeText:
+		if options := field.TypeOptions.Text; options != nil && options.AllowExpressions != nil {
+			return *options.AllowExpressions
+		}
 	}
-
-	return *field.TypeOptions.Text.AllowExpressions
+	return true
 }
 
 func (b *NodeConfigurationBuilder) resolveListItems(list []any, itemDef *configuration.ListItemDefinition) ([]any, error) {
@@ -494,6 +515,8 @@ func (b *NodeConfigurationBuilder) ResolveExpressionWithExtraVariables(expressio
 		expr.WithContext("ctx"),
 		expr.Timezone(time.UTC.String()),
 		exprruntime.DateFunctionOption(),
+		exprruntime.SentryIssueDescriptionOption(),
+		exprruntime.SentryEventHasStackOption(),
 		expr.Function("root", func(params ...any) (any, error) {
 			if len(params) != 0 {
 				return nil, fmt.Errorf("root() takes no arguments")
@@ -545,6 +568,7 @@ func (b *NodeConfigurationBuilder) ResolveExpressionWithExtraVariables(expressio
 		}),
 	}
 
+	exprOptions = append(exprOptions, exprruntime.MarkdownFunctionOptions()...)
 	vm, err := expr.Compile(expression, exprOptions...)
 	if err != nil {
 		return "", err
@@ -1025,12 +1049,17 @@ func (b *NodeConfigurationBuilder) resolveWorkspacePayload() (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workspace() could not resolve the current workspace: %w", err)
 	}
+	repositories, err := factory.WorkspaceRepositories(b.tx)
+	if err != nil {
+		return nil, fmt.Errorf("workspace() could not list the workspace repositories: %w", err)
+	}
 	config := factory.OnboardingConfigValue()
 	return map[string]any{
 		"id":                 factory.ID.String(),
 		"key":                factory.Key,
 		"name":               factory.Name,
 		"repository":         config.AppRepository,
+		"repositories":       repositories,
 		"backlog_repository": config.BacklogRepository,
 		"default_branch":     config.DefaultBranch,
 	}, nil
@@ -1108,7 +1137,7 @@ func (b *NodeConfigurationBuilder) resolveOrderPayload(expression string) (any, 
 		"state":          order.State,
 		"result":         order.Result,
 		"repository":     repository,
-		"repository_url": models.VCSRepositoryCloneURL(provider, repository),
+		"repository_url": models.VCSRepositoryCloneURL(provider, repository, githubServerURL(b.tx, owningFactory.OrganizationID, config)),
 		"default_branch": defaultBranch,
 		// Keep this compatibility value until stored canvases no longer reference it.
 		"visual_evidence_enabled": false,
@@ -1291,26 +1320,11 @@ func (b *NodeConfigurationBuilder) workOrderMatchesCanvas(order *models.FactoryW
 }
 
 func (b *NodeConfigurationBuilder) resolveOrderSpec(order *models.FactoryWorkOrder) (string, error) {
-	artifact, err := order.FindArtifactByKey(b.tx, models.PlanningSpecArtifactKey+":"+order.ID.String())
-	if errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
-		return "", nil
-	}
+	body, err := order.PlanningSpecBody(b.tx)
 	if err != nil {
 		return "", fmt.Errorf("order() could not load the refinement spec: %w", err)
 	}
-	return planningSpecArtifactBody(artifact), nil
-}
-
-func planningSpecArtifactBody(artifact *models.FactoryWorkOrderArtifact) string {
-	if artifact == nil || artifact.Type != models.FactoryWorkOrderArtifactTypeMarkdown {
-		return ""
-	}
-	var data map[string]any
-	if err := json.Unmarshal(artifact.Data, &data); err != nil {
-		return ""
-	}
-	body, _ := data["body"].(string)
-	return strings.TrimSpace(body)
+	return body, nil
 }
 
 func attachOrderFiles(tx *gorm.DB, order *models.FactoryWorkOrder, payload map[string]any) error {
@@ -1405,8 +1419,8 @@ func assigneeExpressionPayload(assignee *models.FactoryWorkOrderAssignee) map[st
 
 func artifactExpressionPayload(artifact *models.FactoryWorkOrderArtifact) (map[string]any, error) {
 	data := map[string]any{}
-	if len(artifact.Data) > 0 {
-		if err := json.Unmarshal(artifact.Data, &data); err != nil {
+	if raw := artifact.ReadableData(); len(raw) > 0 {
+		if err := json.Unmarshal(raw, &data); err != nil {
 			return nil, fmt.Errorf("order() could not decode artifact data: %w", err)
 		}
 	}
@@ -2331,12 +2345,44 @@ func (b *NodeConfigurationBuilder) listDirectUpstreamExecutions() ([]models.Canv
 	return executions, nil
 }
 
+// Cursor admission validates the saved model again when the worker reserves
+// the runner. Do not resolve a queued request using today's automation defaults.
+func (b *NodeConfigurationBuilder) applyCursorChoice(resolved map[string]any) (bool, error) {
+	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
+		return false, nil
+	}
+	// Early Cursor tasks used native model IDs without a credentials field.
+	credentials, _ := resolved["credentials"].(map[string]any)
+	if credentials["source"] != "subscription" && (credentials != nil || resolved["model"] == nil) {
+		return false, nil
+	}
+	runID, err := b.executionRunID()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil || runID == uuid.Nil {
+		return false, err
+	}
+	run, err := models.FindCanvasRunInTransaction(b.tx, b.workflowID, runID)
+	if err != nil || run.FactoryContext == nil {
+		return false, err
+	}
+	choice, ok := run.FactoryContext.Data().CursorChoices[b.nodeID]
+	if !ok {
+		return false, nil
+	}
+	resolved["model"] = choice.Model
+	resolved[models.AutomationRequestedModelKey] = choice.Model
+	resolved["cursorVariant"] = choice.Variant
+	return true, nil
+}
+
 func (b *NodeConfigurationBuilder) applyLineDispatchOverrides(resolved map[string]any) (map[string]any, error) {
 	dispatch, err := b.lineDispatch()
 	if err != nil || dispatch == nil {
 		return resolved, err
 	}
-	resolved, err = b.applyLineDispatchModel(resolved, dispatch)
+	resolved, err = b.applyModelOverride(resolved, dispatch.NonCursorModelOverride())
 	if err != nil {
 		return resolved, err
 	}
@@ -2381,16 +2427,71 @@ func (b *NodeConfigurationBuilder) applyRefinementModel(resolved map[string]any)
 	return b.applyModelOverride(resolved, *order.RefinementModel)
 }
 
-func (b *NodeConfigurationBuilder) applyLineDispatchModel(
-	resolved map[string]any,
-	dispatch *models.FactoryWorkOrderLineDispatch,
-) (map[string]any, error) {
-	return b.applyModelOverride(resolved, dispatch.Model)
-}
-
 func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, model string) (map[string]any, error) {
 	override := strings.TrimSpace(model)
 	if override == "" {
+		return resolved, nil
+	}
+	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
+		return resolved, nil
+	}
+	node, err := models.FindCanvasNode(b.tx, b.workflowID, b.nodeID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return resolved, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if node.ComponentName() == models.CursorRunnerComponent {
+		if credentials, _ := resolved["credentials"].(map[string]any); credentials["source"] == "subscription" {
+			resolved[models.AutomationRequestedModelKey] = override
+		}
+		delete(resolved, "cursorVariant")
+		resolved["model"] = override
+		return resolved, nil
+	}
+	if !isAgentModelRunner(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), resolved) {
+		return resolved, nil
+	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
+		return resolved, nil
+	}
+	credentials, _ := resolved["credentials"].(map[string]any)
+	if credentials["source"] != "subscription" && models.IsClaudeFamilyAlias(override) {
+		candidates, err := b.claudeAliasCandidates(resolved)
+		if err != nil {
+			return nil, err
+		}
+		override = models.ConcreteClaudeModelID(override, candidates)
+	}
+
+	canvas, err := b.automationModelCanvas(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if canvas != nil {
+		legacy := maps.Clone(resolved)
+		delete(legacy, models.AutomationRequestedModelKey)
+		legacy["model"] = override
+		requested, err := models.RequestedAutomationModel(node.ComponentName(), legacy)
+		if err != nil {
+			return nil, err
+		}
+		ownerID, err := b.automationModelOwner(canvas, node.ComponentName(), resolved)
+		if err != nil {
+			return nil, err
+		}
+		_, err = models.ResolveAutomationModel(b.tx, canvas.OrganizationID, canvas.FactoryID, ownerID, node.ComponentName(), resolved, requested)
+		if err != nil {
+			if credentials["source"] == "subscription" && errors.Is(err, models.ErrAutomationModelUnavailable) {
+				return nil, models.SubscriptionModelUnavailableError(override)
+			}
+			return nil, err
+		}
+		// An explicit run choice must win over inherited legacy YAML, even
+		// when it matches the model baked into the old workflow node.
+		resolved["model"] = override
+		resolved[models.AutomationRequestedModelKey] = requested
 		return resolved, nil
 	}
 
@@ -2399,9 +2500,11 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 		return nil, err
 	}
 	if !ok {
-		credentials, _ := resolved["credentials"].(map[string]any)
 		if credentials["source"] == "subscription" {
-			return nil, models.ErrSubscriptionModelUnavailable
+			return nil, models.SubscriptionModelUnavailableError(override)
+		}
+		if llmFundingSource(resolved) == models.UsageFundingSourceBYOK {
+			return nil, models.ErrSelectableLLMModelNotAllowed
 		}
 		return resolved, nil
 	}
@@ -2410,7 +2513,115 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	return resolved, nil
 }
 
+func (b *NodeConfigurationBuilder) applyExecutionModelPolicy(resolved map[string]any) (map[string]any, error) {
+	credentials, _ := resolved["credentials"].(map[string]any)
+	source, _ := credentials["source"].(string)
+	if source != "subscription" && source != "integration" && source != "secret" {
+		return resolved, nil
+	}
+	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
+		return resolved, nil
+	}
+	node, err := models.FindCanvasNode(b.tx, b.workflowID, b.nodeID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return resolved, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !isAgentModelRunner(node.ComponentName()) {
+		return resolved, nil
+	}
+	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {
+		return resolved, nil
+	}
+	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(b.tx, b.workflowID)
+	if err != nil {
+		return nil, err
+	}
+	if source == "subscription" {
+		provider := models.SubscriptionProviderForRunner(node.ComponentName())
+		if provider == "" || canvas.FactoryID == nil {
+			return nil, models.ErrSubscriptionTaskAssociation
+		}
+		runID, err := b.executionRunID()
+		if err != nil {
+			return nil, err
+		}
+		ownerID, err := models.RequireSubscriptionRunOwnerFor(b.tx, provider, canvas.OrganizationID, *canvas.FactoryID, runID)
+		if err != nil {
+			return nil, err
+		}
+		model, _ := resolved["model"].(string)
+		if provider == models.SubscriptionProviderClaude {
+			model, catalogEntry, err := models.ResolveFactoryClaudeSubscriptionModel(b.tx, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
+			if err != nil {
+				return nil, err
+			}
+			thinking, _ := resolved[runner.ThinkingLevelKey].(string)
+			if err := validateClaudeSubscriptionThinking(thinking, catalogEntry); err != nil {
+				return nil, err
+			}
+			resolved["model"] = model
+			return resolved, nil
+		}
+		model, err = models.ResolveFactorySubscriptionModel(b.tx, provider, canvas.OrganizationID, *canvas.FactoryID, ownerID, model)
+		if err != nil {
+			return nil, err
+		}
+		resolved["model"] = model
+		return resolved, nil
+	}
+	model, err := models.ResolveBYOKRunnerModel(b.tx, canvas.OrganizationID, canvas.FactoryID, node.ComponentName(), resolved)
+	if err != nil {
+		return nil, err
+	}
+	resolved["model"] = model
+	return resolved, nil
+}
+
+func validateClaudeSubscriptionThinking(value string, catalogEntry *models.ClaudeModel) error {
+	level, err := runner.NormalizeClaudeThinkingLevel(value)
+	if err != nil || level == "" {
+		return err
+	}
+	if catalogEntry == nil || catalogEntry.SupportedEffortLevels == nil {
+		if level == runner.ThinkingLevelXHigh || level == runner.ThinkingLevelMax {
+			return fmt.Errorf("Claude Code has not reported %q effort for the task owner's model. Select Default", level)
+		}
+		return nil
+	}
+	if !slices.Contains(*catalogEntry.SupportedEffortLevels, level) {
+		return fmt.Errorf("Claude Code does not support %q effort for the task owner's model. Select an available effort or Default", level)
+	}
+	return nil
+}
+
+func isAgentModelRunner(component string) bool {
+	switch component {
+	case models.SuperPlaneRunnerComponent, "runnerCodex", "runnerClaudeCode", "runnerOpenRouter":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *NodeConfigurationBuilder) executionRunID() (uuid.UUID, error) {
+	if b.runID != uuid.Nil || b.rootEventID == nil {
+		return b.runID, nil
+	}
+	run, err := models.FindCanvasRunByRootEventInTransaction(b.tx, *b.rootEventID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return run.ID, nil
+}
+
 func (b *NodeConfigurationBuilder) replaceClaudeModelAlias(resolved map[string]any) (map[string]any, error) {
+	credentials, _ := resolved["credentials"].(map[string]any)
+	if credentials["source"] == "subscription" {
+		return resolved, nil
+	}
 	model, _ := resolved["model"].(string)
 	if !models.IsClaudeFamilyAlias(model) {
 		return resolved, nil
@@ -2543,19 +2754,12 @@ func (b *NodeConfigurationBuilder) nodeAcceptsDispatchModel(
 
 	credentials, _ := resolved["credentials"].(map[string]any)
 	if credentials["source"] == "subscription" && workflow.FactoryID != nil {
-		runID := b.runID
-		if runID == uuid.Nil && b.rootEventID != nil {
-			run, err := models.FindCanvasRunByRootEventInTransaction(b.tx, *b.rootEventID)
-			if err != nil {
-				return false, err
-			}
-			runID = run.ID
-		}
-		order, err := models.FindSubscriptionWorkOrderForRun(b.tx, workflow.OrganizationID, *workflow.FactoryID, runID)
+		runID, err := b.executionRunID()
 		if err != nil {
 			return false, err
 		}
-		ownerID, err := order.RequireSubscriptionOwner(b.tx, true)
+		provider := models.SubscriptionProviderForRunner(node.ComponentName())
+		ownerID, err := models.RequireSubscriptionRunOwnerFor(b.tx, provider, workflow.OrganizationID, *workflow.FactoryID, runID)
 		if err != nil {
 			return false, err
 		}

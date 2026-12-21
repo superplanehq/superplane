@@ -1,10 +1,10 @@
 import { useState } from "react";
 
 import { agentToolDisplayText, isCommandTool } from "@/lib/agentToolLabels";
-import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert";
 import { cn } from "@/lib/utils";
 import { MarkdownContent } from "@/pages/app/Markdown";
 import { ChevronRight } from "lucide-react";
+import { SubscriptionErrorNotice } from "./SubscriptionErrorNotice";
 
 import type {
   AgentActivity,
@@ -94,8 +94,10 @@ function CompletedActivity({
 }) {
   const [open, setOpen] = useState(false);
   const label = completedActivitySummaryLabel(tools);
-  const errors = entries.filter(isCodexErrorNotice);
-  const details = entries.filter((item) => !isCodexErrorNotice(item));
+  const errors = entries.filter(
+    (item): item is AgentNoticeItem => item.type === "notice" && isSubscriptionErrorNotice(item),
+  );
+  const details = entries.filter((item) => !isSubscriptionErrorNotice(item));
 
   return (
     <div className="space-y-0 px-2" data-testid={`agent-activity-${activity.id}`}>
@@ -117,7 +119,7 @@ function CompletedActivity({
         </div>
       ) : null}
       {errors.map((error) => (
-        <CodexErrorNotice key={error.id} notice={error} />
+        <SubscriptionErrorNotice key={error.id} notice={error} />
       ))}
     </div>
   );
@@ -157,12 +159,13 @@ function ActivityEntries({
           }
           return <ReasoningContent key={item.id} item={item} collapseReasoning={collapseReasoning} live={live} />;
         }
-        if (isCodexErrorNotice(item)) {
-          return <CodexErrorNotice key={item.id} notice={item} />;
+        if (item.type === "notice" && isSubscriptionErrorNotice(item)) {
+          return <SubscriptionErrorNotice key={item.id} notice={item} />;
         }
         return (
           <p
             key={item.id}
+            role={item.code === "chatgpt_refreshing" ? "status" : undefined}
             className={cn(
               "px-2 py-1 text-[13px] leading-5",
               tone === "log" ? "text-foreground" : "text-muted-foreground",
@@ -179,16 +182,11 @@ function ActivityEntries({
   );
 }
 
-function isCodexErrorNotice(item: AgentActivityItem): item is AgentNoticeItem & { code: "codex_error" } {
-  return item.type === "notice" && item.code === "codex_error";
-}
-
-function CodexErrorNotice({ notice }: { notice: AgentNoticeItem }) {
+function isSubscriptionErrorNotice(item: AgentActivityItem): boolean {
   return (
-    <Alert variant="destructive" className="my-2">
-      <AlertTitle>Codex error</AlertTitle>
-      <AlertDescription className="whitespace-pre-wrap break-words">{notice.text}</AlertDescription>
-    </Alert>
+    item.type === "notice" &&
+    (item.code === "codex_error" || item.code === "claude_reconnect_required" || item.code.startsWith("chatgpt_")) &&
+    item.code !== "chatgpt_refreshing"
   );
 }
 
@@ -304,7 +302,68 @@ function ToolLabel({ tool, tone }: { tool: AgentToolItem; tone: "chat" | "log" }
 }
 
 function visibleActivityItems(items: AgentActivityItem[], live: boolean, keepAssistant: boolean): AgentActivityItem[] {
-  return items.filter((item, index) => isVisibleActivityItem(item, index, items, live, keepAssistant));
+  const authenticationNotices = items.filter(isAuthenticationNotice);
+  const finalNotice = [...authenticationNotices]
+    .reverse()
+    .find((item) => item.code !== "chatgpt_refreshing" && !isLegacyRefreshProgress(item.text));
+  const candidate =
+    finalNotice ||
+    (authenticationNotices.at(-1)?.code !== "chatgpt_refreshing" || live ? authenticationNotices.at(-1) : undefined);
+  const lastNotice = candidate && refreshFinished(candidate, items) ? undefined : candidate;
+  return items
+    .filter((item, index) => isVisibleActivityItem(item, index, items, live, keepAssistant))
+    .filter((item) => !isAuthenticationNotice(item) || item === lastNotice)
+    .map((item) => (item === lastNotice ? normalizeAuthenticationNotice(item, live) : item));
+}
+
+// Agent output after refresh progress means that the refresh succeeded.
+function refreshFinished(notice: AgentNoticeItem, items: AgentActivityItem[]): boolean {
+  if (notice.code !== "chatgpt_refreshing" && !isLegacyRefreshProgress(notice.text)) return false;
+  return items.slice(items.indexOf(notice) + 1).some(isAgentWork);
+}
+
+function isAgentWork(item: AgentActivityItem): boolean {
+  if (item.type === "tool") return true;
+  return item.type === "content" && Boolean(item.text.trim()) && !isThinkingPlaceholder(item.text);
+}
+
+function isLegacyRefreshProgress(text: string): boolean {
+  return /reconnecting[.…\s]*\d+\s*\/\s*\d+/i.test(text);
+}
+
+function isAuthenticationNotice(item: AgentActivityItem): item is AgentNoticeItem {
+  if (item.type !== "notice") return false;
+  if (item.code.startsWith("chatgpt_")) return true;
+  if (item.code !== "codex_error") return false;
+  return (
+    isLegacyRefreshProgress(item.text) ||
+    /chatgpt.*(?:session.*expired|refresh|unauthorized)|(?:401|unauthorized).*workspace.routing/i.test(item.text)
+  );
+}
+
+function normalizeAuthenticationNotice(item: AgentNoticeItem, live: boolean): AgentNoticeItem {
+  if (item.code.startsWith("chatgpt_")) return item;
+  if (isLegacyRefreshProgress(item.text)) {
+    return live
+      ? { ...item, code: "chatgpt_refreshing", text: "Refreshing your ChatGPT connection…" }
+      : {
+          ...item,
+          code: "chatgpt_refresh_failed",
+          text: "SuperPlane could not refresh your ChatGPT connection. Try again.",
+        };
+  }
+  if (/refresh.token.*(?:invalid|expired|reused)|invalid.grant/i.test(item.text)) {
+    return {
+      ...item,
+      code: "chatgpt_reconnect_required",
+      text: "SuperPlane could not refresh your ChatGPT connection. Reconnect ChatGPT to continue.",
+    };
+  }
+  return {
+    ...item,
+    code: "chatgpt_unauthorized",
+    text: "SuperPlane could not authorize your ChatGPT connection. Try again or reconnect ChatGPT.",
+  };
 }
 
 function isVisibleActivityItem(

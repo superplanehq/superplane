@@ -71,7 +71,8 @@ func DescribeOrganizationBilling(
 			if item.Visibility != "public" || item.Category != "paid" {
 				continue
 			}
-			checkoutEnabled = checkoutEnabled || item.PolarProductID != nil
+			linked := item.PolarProductID != nil && strings.TrimSpace(*item.PolarProductID) != ""
+			checkoutEnabled = checkoutEnabled || linked
 			maximum := entitlements.SeatMaximum(item.SeatLimit, override)
 			var seatMaximum *int32
 			if maximum != nil {
@@ -86,6 +87,7 @@ func DescribeOrganizationBilling(
 				PerSeat: item.PerSeat, SeatMaximum: seatMaximum, ParallelTaskLimit: parallelTaskLimit,
 				RequirePaymentMethod: item.RequirePaymentMethod,
 				SubscriptionRequired: item.PerSeat || item.PolarProductID != nil || item.PriceCents != 0,
+				ProductFeatures:      item.Features, CheckoutAvailable: linked,
 			})
 		}
 	}

@@ -12,9 +12,38 @@ import {
   issuesChoiceForTicketSource,
   resolveTicketSelection,
 } from "./first-run/firstRunTicketSource";
-import { type IntegrationId, type IssuesChoiceId, type VcsHostId, type WizardStepId } from "./onboardingFixtures";
+import {
+  type FirstRunHostChoice,
+  type IntegrationId,
+  type IssuesChoiceId,
+  type WizardStepId,
+} from "./onboardingFixtures";
+import {
+  FINAL_SCREENS,
+  SCREEN_FOR_STEP,
+  STEP_FOR_SCREEN,
+  URL_ONLY_SCREENS,
+  githubScreenState,
+  screenWithVcsConnection,
+  isInitialWorkspace,
+  isStartingCreditScreen,
+  type FirstRunScreen,
+} from "./firstRunScreens";
+import {
+  connectGitHubEnterpriseAction,
+  submitGitHubEnterpriseOwnerAction,
+  useGitHubEnterpriseChoice,
+} from "./useGitHubEnterpriseChoice";
+import { useFirstRunGitHubEnterprise } from "./useFirstRunGitHubEnterprise";
 import { isWizardStepId } from "./onboardingStatus";
-import { onboardingStepPath } from "./onboardingStepPath";
+import { chooseFirstRunVcsHost } from "./chooseFirstRunVcsHost";
+import {
+  onboardingAttemptParams,
+  onboardingStepPath,
+  setOnboardingCreditPurchase,
+  type OnboardingCreditPurchase,
+} from "./onboardingStepPath";
+import { useOnboardingEntryPath } from "./useOnboardingEntryPath";
 import {
   clearGitHubInstallStarted,
   githubAccessKeys,
@@ -22,6 +51,7 @@ import {
   type GitHubInstallScope,
 } from "./githubInstallReturn";
 import { githubConnectReturnPath } from "./onboardingGitHubConnect";
+import { continueFromRepositoryAction, saveSelectedRepository } from "./firstRunRepositoryActions";
 import { useFirstRunBlockingAction, type FirstRunBlocking } from "./useFirstRunBlockingAction";
 import { useFirstRunBitbucket } from "./useFirstRunBitbucket";
 import {
@@ -34,25 +64,7 @@ import {
 import type { useOnboardingPageModel } from "./useOnboardingPageModel";
 
 export type OnboardingPageModel = ReturnType<typeof useOnboardingPageModel>;
-export type FirstRunScreen = "welcome" | "host" | "connect" | "choose" | "tickets" | "card" | "agent" | "complete";
-// Screens with no wizard step of their own use their name in the URL.
-const URL_ONLY_SCREENS: ReadonlySet<string> = new Set<FirstRunScreen>(["welcome", "host", "card", "complete"]);
-// Screens after the backlog step need a repository and a complete intake choice.
-const FINAL_SCREENS: ReadonlySet<FirstRunScreen> = new Set<FirstRunScreen>(["card", "agent", "complete"]);
-const SCREEN_FOR_STEP: Record<WizardStepId, FirstRunScreen> = {
-  vcs: "connect",
-  repo: "choose",
-  issues: "tickets",
-  agent: "agent",
-  name: "agent",
-};
-const STEP_FOR_SCREEN: Partial<Record<FirstRunScreen, WizardStepId>> = {
-  host: "vcs",
-  connect: "vcs",
-  choose: "repo",
-  tickets: "issues",
-  agent: "agent",
-};
+export type { FirstRunScreen };
 
 /** Null means no step was requested, so the flow resumes from saved progress. */
 function initialFirstRunScreen(searchParams: URLSearchParams): FirstRunScreen | null {
@@ -72,82 +84,58 @@ function resumeFirstRunScreen(args: {
   githubPending: boolean;
   githubReturned: boolean;
   installationAppReady: boolean;
+  initialWorkspace: boolean;
 }): FirstRunScreen {
   if (args.savedStep !== "vcs") return SCREEN_FOR_STEP[args.savedStep];
+  if (args.initialWorkspace && !args.githubReturned) return "welcome";
   if (args.githubPending) return "connect";
   if (args.githubReturned || args.installationAppReady) return "choose";
   return "welcome";
 }
 
-// A linked GitHub identity opens repository selection. Sign-in stores that
-// identity, so a later workspace does not ask the person to connect again.
-function screenWithGitHubConnection(
-  screen: FirstRunScreen,
-  github: {
-    pending: boolean;
-    identity: boolean;
-    ready: boolean;
-    stayOnConnect: boolean;
-    appConfigured: boolean;
-    accountConnectionRequired: boolean;
-  },
-): FirstRunScreen {
-  if (github.pending) return screen;
-  if (!github.accountConnectionRequired) {
-    if (!github.appConfigured) return screen === "choose" ? "connect" : screen;
-    if (screen === "connect" && !github.stayOnConnect) return "choose";
-    return screen;
-  }
-  if (screen === "welcome") return screen;
-  if (!github.identity) return "connect";
-  if (screen === "connect" && github.ready && !github.stayOnConnect) return "choose";
-  if (screen === "choose" && !github.ready) return "connect";
-  return screen;
-}
-
-// The host screen comes before any connection. A Bitbucket workspace does not
-// need GitHub, and its repository screen connects Bitbucket itself.
-function screenWithVcsConnection(
-  screen: FirstRunScreen,
-  vcsHost: VcsHostId | null,
-  github: Parameters<typeof screenWithGitHubConnection>[1],
-): FirstRunScreen {
-  if (screen !== "connect" && screen !== "choose") return screen;
-  if (vcsHost === "bitbucket") {
-    return screen === "connect" ? "choose" : screen;
-  }
-  return screenWithGitHubConnection(screen, github);
-}
-
 function useFirstRunNavigation(
   model: OnboardingPageModel,
   connection: GitHubConnectionState,
-  github: { ready: boolean; returned: boolean },
+  github: { ready: boolean; returned: boolean; enterpriseReady: boolean },
+  githubEnterprise: boolean,
 ) {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const entryPath = useOnboardingEntryPath();
+  const [searchParams, setSearchParams] = useSearchParams(onboardingAttemptParams(entryPath));
   const { factory } = useFactoriesLayout();
   // Back from repository selection must not forward to it again.
   const [stayOnConnect, setStayOnConnect] = useState(false);
   const openedScreen =
     initialFirstRunScreen(searchParams) ??
     resumeFirstRunScreen({
+      initialWorkspace: isInitialWorkspace(factory),
       savedStep: model.openSection,
       githubPending: connection.onboarding.isPending,
       githubReturned: github.returned,
       installationAppReady: connection.appConfigured && !connection.accountConnectionRequired,
     });
 
-  const availableScreen = screenWithVcsConnection(openedScreen, model.setup.vcsHost, {
-    pending: connection.onboarding.isPending,
-    identity: Boolean(connection.identity),
-    ready: github.ready,
-    stayOnConnect,
-    appConfigured: connection.appConfigured,
-    accountConnectionRequired: connection.accountConnectionRequired,
-  });
+  const availableScreen = screenWithVcsConnection(
+    openedScreen,
+    model.setup.vcsHost,
+    githubScreenState({
+      githubEnterprise,
+      pending: connection.onboarding.isPending,
+      identity: Boolean(connection.identity),
+      ready: github.ready,
+      enterpriseReady: github.enterpriseReady,
+      stayOnConnect,
+      appConfigured: connection.appConfigured,
+      accountConnectionRequired: connection.accountConnectionRequired,
+    }),
+    githubEnterprise,
+  );
 
-  const goToScreen = (next: FirstRunScreen) => {
+  const goToScreen = (next: FirstRunScreen, purchase?: OnboardingCreditPurchase) => {
     const updated = new URLSearchParams(searchParams);
+    if (next !== "card" && next !== "credit-card") {
+      for (const param of ["card_setup", "subscribed", "checkout_id", "plan", "credit"]) updated.delete(param);
+    }
+    setOnboardingCreditPurchase(updated, isStartingCreditScreen(next) ? purchase : undefined);
     updated.set("step", urlStepFor(next));
     setSearchParams(updated);
     const step = STEP_FOR_SCREEN[next];
@@ -200,7 +188,6 @@ function ticketSelection(model: OnboardingPageModel) {
 
 function selectedIssuesChoice(model: OnboardingPageModel): IssuesChoiceId | null {
   const { ticketSource, issuesChoice } = ticketSelection(model);
-  if (issuesChoice === "linear" && (model.linearProjectsLoading || model.linearProjectsError)) return null;
   if (issuesChoice === "jira" && (model.jiraProjectsLoading || model.jiraProjectsError)) return null;
   if (
     !issuesChoice ||
@@ -210,7 +197,7 @@ function selectedIssuesChoice(model: OnboardingPageModel): IssuesChoiceId | null
       jiraConnected: model.setup.connected.has("jira"),
       jiraProjectId: model.jiraProjectId,
       linearConnected: model.setup.connected.has("linear"),
-      linearProjectIds: model.linearProjectIds,
+      linearScope: model.linearScope,
     })
   ) {
     return null;
@@ -220,36 +207,13 @@ function selectedIssuesChoice(model: OnboardingPageModel): IssuesChoiceId | null
 
 function intakeLookupPending(model: OnboardingPageModel) {
   if (model.setup.issuesChoice === "jira") return model.jiraProjectsLoading;
-  if (model.setup.issuesChoice === "linear") return model.linearProjectsLoading;
   return false;
 }
 
 function intakePrerequisitesSatisfied(model: OnboardingPageModel) {
+  if (!model.setup.issuesChoice) return false;
   if (model.setup.issuesChoice === "skip") return true;
   return selectedIssuesChoice(model) != null;
-}
-
-function repositorySaveResult(value: boolean | "needs-branch" | undefined): "failed" | "ready" | "needs-branch" {
-  if (value === "needs-branch") return "needs-branch";
-  return value ? "ready" : "failed";
-}
-
-function saveSelectedRepository(args: {
-  model: OnboardingPageModel;
-  connection: GitHubConnectionState;
-  forgeConfigured: boolean;
-}): Promise<boolean | "needs-branch"> {
-  const selectedRepo = args.model.setup.selectedRepo;
-  if (!selectedRepo) return Promise.resolve(false);
-  if (args.model.setup.vcsHost === "bitbucket") {
-    args.model.setup.commitRepoStep();
-    if (args.forgeConfigured) return args.model.selectBitbucketForgeRepository(selectedRepo);
-    return args.model.selectBitbucketRepository(selectedRepo);
-  }
-  const repository = args.connection.repositories.find((candidate) => candidate.fullName === selectedRepo);
-  if (!repository) return Promise.resolve(false);
-  args.model.setup.commitRepoStep();
-  return args.model.selectCatalogRepository(repository);
 }
 
 function continueFromTicketSource(args: {
@@ -267,40 +231,69 @@ function continueFromTicketSource(args: {
   });
 }
 
-function useFirstRunCommands(args: {
+type FirstRunCommandsArgs = {
   model: OnboardingPageModel;
   afterTickets: () => Promise<void>;
+  afterAgent: () => Promise<void>;
   connection: GitHubConnectionState;
   navigation: ReturnType<typeof useFirstRunNavigation>;
   blocking: FirstRunBlocking;
   forgeConfigured: boolean;
   installScope: GitHubInstallScope;
-}) {
+  factoryId: string;
+  githubEnterprise: boolean;
+  setGitHubEnterprise: (enabled: boolean, host?: string, integrationId?: string) => void;
+  setGitHubEnterpriseError: (message: string | undefined) => void;
+  connectGitHubEnterpriseApp: (host: string, returnTo: string) => Promise<boolean>;
+  submitGitHubEnterpriseOwner: (owner: string, returnTo: string) => Promise<boolean>;
+  resumeGitHubEnterpriseApp: (returnTo: string) => boolean;
+  currentHost?: string;
+  integrationId?: string;
+  githubEnterpriseReady?: boolean;
+  setShowGitHubEnterpriseHost: (show: boolean) => void;
+};
+
+function useFirstRunCommands(args: FirstRunCommandsArgs) {
   const { model, connection, navigation, blocking, forgeConfigured, installScope } = args;
   const location = useLocation();
-  const saveRepository = () => saveSelectedRepository({ model, connection, forgeConfigured });
-  const continueFromRepository = () =>
-    blocking.run("saving-repository", async () => {
-      if (model.defaultBranchRequired) {
-        if (!model.chosenDefaultBranch.trim()) return;
-        if (!(await model.saveChosenDefaultBranch(model.chosenDefaultBranch))) return;
-        model.clearDefaultBranchRequirement();
-        navigation.goToScreen("tickets");
-        return;
-      }
-      const result = repositorySaveResult(await saveRepository());
-      if (result === "ready") {
-        model.clearDefaultBranchRequirement();
-        navigation.goToScreen("tickets");
-        return;
-      }
-      if (result === "needs-branch") model.requireDefaultBranch();
+  const saveRepository = () =>
+    saveSelectedRepository({ model, connection, forgeConfigured, githubEnterprise: args.githubEnterprise });
+  const continueFromRepository = continueFromRepositoryAction({
+    model,
+    blocking,
+    navigation,
+    saveRepository,
+  });
+  const chooseVcsHost = (host: FirstRunHostChoice) =>
+    chooseFirstRunVcsHost({
+      host,
+      githubEnterprise: args.githubEnterprise,
+      setup: model.setup,
+      setGitHubEnterprise: args.setGitHubEnterprise,
+      goToScreen: navigation.goToScreen,
     });
-  const chooseVcsHost = (host: VcsHostId) => {
-    if (host === "gitlab") return;
-    model.setup.selectVcsHost(host);
-    navigation.goToScreen(host === "bitbucket" ? "choose" : "connect");
-  };
+  const resumeGitHubEnterpriseSetup = () =>
+    args.blocking.run("opening-github", async () => {
+      args.resumeGitHubEnterpriseApp(onboardingStepPath(location.pathname + location.search, "repo"));
+    });
+  const connectGitHubEnterprise = connectGitHubEnterpriseAction({
+    blocking,
+    locationPath: `${location.pathname}${location.search}`,
+    currentHost: args.currentHost,
+    integrationId: args.integrationId,
+    ready: args.githubEnterpriseReady,
+    setGitHubEnterprise: args.setGitHubEnterprise,
+    setGitHubEnterpriseError: args.setGitHubEnterpriseError,
+    setShowHost: args.setShowGitHubEnterpriseHost,
+    goToChoose: () => navigation.goToScreen("choose"),
+    connectGitHubEnterpriseApp: args.connectGitHubEnterpriseApp,
+  });
+  const connectGitHubEnterpriseOrganization = submitGitHubEnterpriseOwnerAction({
+    blocking,
+    locationPath: `${location.pathname}${location.search}`,
+    setGitHubEnterpriseError: args.setGitHubEnterpriseError,
+    submitGitHubEnterpriseOwner: args.submitGitHubEnterpriseOwner,
+  });
   const connectBitbucket = () => {
     void model.requestConnect("bitbucket");
   };
@@ -349,7 +342,7 @@ function useFirstRunCommands(args: {
     });
   const continueFromAgent = () =>
     blocking.run("finishing-setup", async () => {
-      await model.finish();
+      await args.afterAgent();
     });
   const selectTicketSource = (source: FirstRunTicketSource) => {
     const issuesChoice = issuesChoiceForTicketSource(source);
@@ -358,6 +351,9 @@ function useFirstRunCommands(args: {
   return {
     chooseVcsHost,
     connectBitbucket,
+    connectGitHubEnterprise,
+    connectGitHubEnterpriseOrganization,
+    resumeGitHubEnterpriseSetup,
     connectGitHub,
     connectGitHubIssues,
     createGitHubApp,
@@ -373,29 +369,70 @@ function useFirstRunCommands(args: {
 }
 
 export function useFirstRunSetupFlow(model: OnboardingPageModel) {
-  const { organizationId, factoryId } = useFactoriesLayout();
+  const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
+  const { pathname } = useLocation();
+  const enterprise = useGitHubEnterpriseChoice(factoryId, model.githubIntegrationId, model.githubHost);
+  const {
+    githubEnterprise,
+    githubEnterpriseHost,
+    githubEnterpriseError,
+    githubEnterpriseIntegrationId,
+    showGitHubEnterpriseHost,
+    setShowGitHubEnterpriseHost,
+  } = enterprise;
   const setupFinished = model.provisionedDestination != null;
   const blocking = useFirstRunBlockingAction();
-  const { connection, githubReady, githubReturned, installScope, checkingGitHub } = useFirstRunGitHub({
+  const githubEnterpriseApp = useFirstRunGitHubEnterprise({
     organizationId,
+    factoryId,
+    factoryKey: routeSegment,
+    integrationId: githubEnterpriseIntegrationId,
+    host: githubEnterpriseHost,
+    onCreated: model.bindGitHubEnterpriseIntegration,
+  });
+  const { connection, githubReady, githubReturned, installScope, checkingGitHub } = useFirstRunGitHub({
+    organizationId: githubEnterprise ? "" : organizationId,
     factoryId,
     setupFinished,
     connectedBefore: Boolean(model.setup.selectedRepo),
   });
   const bitbucketConnect = useFirstRunBitbucket({ organizationId, setupFinished, blocking });
-  const navigation = useFirstRunNavigation(model, connection, {
-    ready: githubReady,
-    returned: githubReturned,
-  });
-  const modelTransition = useOnboardingModelTransition(model, navigation, organizationId);
+  const navigation = useFirstRunNavigation(
+    model,
+    connection,
+    {
+      ready: githubReady,
+      returned: githubReturned,
+      enterpriseReady: githubEnterpriseApp.ready,
+    },
+    githubEnterprise,
+  );
+  const modelTransition = useOnboardingModelTransition(
+    model,
+    navigation,
+    organizationId,
+    isInitialWorkspace(factory) || pathname === "/onboarding",
+  );
   const commands = useFirstRunCommands({
     model,
     afterTickets: modelTransition.afterTickets,
+    afterAgent: modelTransition.afterAgent,
     connection,
     navigation,
     blocking,
     forgeConfigured: bitbucketConnect.configured,
     installScope,
+    factoryId,
+    githubEnterprise,
+    setGitHubEnterprise: enterprise.setGitHubEnterprise,
+    setGitHubEnterpriseError: enterprise.setGitHubEnterpriseError,
+    connectGitHubEnterpriseApp: githubEnterpriseApp.connect,
+    submitGitHubEnterpriseOwner: githubEnterpriseApp.submitOwner,
+    resumeGitHubEnterpriseApp: githubEnterpriseApp.resume,
+    currentHost: githubEnterpriseHost,
+    integrationId: githubEnterpriseIntegrationId,
+    githubEnterpriseReady: githubEnterpriseApp.ready,
+    setShowGitHubEnterpriseHost,
   });
   const [bitbucketSwitchFailed, setBitbucketSwitchFailed] = useState(false);
   const selectBitbucketIdentity = (providerUserId: string) =>
@@ -415,6 +452,14 @@ export function useFirstRunSetupFlow(model: OnboardingPageModel) {
     finishSetup: () => blocking.run("finishing-setup", modelTransition.continueAfterModelAccess),
     selectBitbucketIdentity,
     vcsHost: model.setup.vcsHost,
+    githubEnterprise,
+    githubEnterpriseHost,
+    githubEnterpriseError,
+    githubEnterpriseIntegrationId,
+    githubEnterpriseReady: githubEnterpriseApp.ready,
+    githubEnterpriseCurrentStepName: githubEnterpriseApp.currentStepName,
+    showGitHubEnterpriseHost,
+    returnToGitHubEnterpriseHost: () => setShowGitHubEnterpriseHost(true),
     bitbucketForgeConfigured: bitbucketConnect.configured,
     bitbucketOnboardingPending: bitbucketConnect.pending,
     bitbucketRepositories: bitbucketConnect.repositories,

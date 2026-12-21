@@ -123,6 +123,24 @@ func TestFactory_AttachAnalysisSessionKeepsEarlierRefinementRunsInTaskHistory(t 
 		ids[i] = runs[i].ID
 	}
 	assert.ElementsMatch(t, []uuid.UUID{first.ID, second.ID}, ids)
+
+	child, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(child).UpdateColumn("parent_run_id", first.ID).Error)
+	grandchild, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	require.NoError(t, db.Model(grandchild).UpdateColumn("parent_run_id", child.ID).Error)
+
+	for _, run := range []*CanvasRun{first, child, grandchild, second} {
+		restricted, err := IsAnalysisSessionRun(db, org.ID, run.ID)
+		require.NoError(t, err)
+		assert.True(t, restricted, "planning restrictions for run %s", run.ID)
+	}
+	unrelated, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	restricted, err := IsAnalysisSessionRun(db, org.ID, unrelated.ID)
+	require.NoError(t, err)
+	assert.False(t, restricted)
 }
 
 func TestFactoryPlanningSession_NeedsAnalysisRestart(t *testing.T) {
@@ -233,7 +251,7 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 		WorkOrderID: order.ID,
 	})
 	require.NoError(t, err)
-	require.NoError(t, session.ProposeSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n"))
+	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n", safeTestMarkdown))
 	_, err = order.ReportCheck(db, FactoryWorkOrderCheckParams{
 		Key:      PlanningClarityCheckKey,
 		Name:     PlanningClarityCheckName,
@@ -270,7 +288,7 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 	assert.NotContains(t, text, "Publish the specification and the scores only when this turn updates the plan")
 	assert.Contains(t, text, "End an answer, and the first plan, with how to update the plan or the scores")
 	assert.NotContains(t, text, "every turn")
-	assert.Contains(t, text, "include spec on propose_update")
+	assert.Contains(t, text, "include spec on propose_plan")
 	assert.NotContains(t, text, "propose_spec")
 	assert.NotContains(t, text, "If Clarity is still 1 or 2")
 	assert.Contains(t, text, "Stop double charges.")
@@ -283,7 +301,7 @@ func TestAnalysisContinuationTextIncludesSpecScoreAndChat(t *testing.T) {
 	require.NoError(t, factoryModel.UpdatePlanning(db, FactoryPlanning{Enabled: true, Clarity: true, Confidence: false}))
 	text, err = AnalysisContinuationText(db, session)
 	require.NoError(t, err)
-	assert.Contains(t, text, "Call propose_update with scores and any updated spec in one call")
+	assert.Contains(t, text, "Call propose_plan with scores and any updated spec in one call")
 	assert.Contains(t, text, "When every required score is 3, publish each required score on that plan turn")
 	assert.NotContains(t, text, "Publish the Clarity score when the plan changes")
 	assert.Contains(t, text, "Current Confidence: 3/5\nThis issue is a mixed fit for an agent.")
@@ -530,7 +548,7 @@ func TestFactoryPlanningSession_ProposeSpecAndConfidence(t *testing.T) {
 	require.NoError(t, err)
 
 	body := "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n"
-	require.NoError(t, session.ProposeSpec(db, body))
+	require.NoError(t, session.PublishSpec(db, body, safeTestMarkdown))
 	err = session.ProposeConfidence(db, 4, "This issue is a good fit for an agent.")
 	require.ErrorIs(t, err, ErrFactoryPlanningSessionInvalid)
 
@@ -544,7 +562,7 @@ func TestFactoryPlanningSession_ProposeSpecAndConfidence(t *testing.T) {
 	assert.Equal(t, "plan.md", data["title"])
 	assert.Contains(t, string(artifacts[0].Data), "Stop double charges.")
 
-	require.NoError(t, session.ProposeSpec(db, body+"\n## Problem\n\nThe retry is missing.\n"))
+	require.NoError(t, session.PublishSpec(db, body+"\n## Problem\n\nThe retry is missing.\n", safeTestMarkdown))
 	artifacts, err = order.ListArtifacts(db)
 	require.NoError(t, err)
 	require.Len(t, artifacts, 1)
@@ -569,7 +587,7 @@ func TestFactoryPlanningSession_ProposeSpecAndConfidence(t *testing.T) {
 		WorkOrderID: other.ID,
 	})
 	require.NoError(t, err)
-	require.NoError(t, otherSession.ProposeSpec(db, "# Retry invoices\n\n## Executive summary\n\nStop double invoices.\n"))
+	require.NoError(t, otherSession.PublishSpec(db, "# Retry invoices\n\n## Executive summary\n\nStop double invoices.\n", safeTestMarkdown))
 
 	otherArtifacts, err := other.ListArtifacts(db)
 	require.NoError(t, err)
@@ -604,7 +622,7 @@ func TestFactoryPlanningSession_ProposeSpecDoesNotOverwriteTitleOnlyArtifact(t *
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, session.ProposeSpec(db, "# Retry refunds\n\n## Executive summary\n\nFollow-up write.\n"))
+	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\n## Executive summary\n\nFollow-up write.\n", safeTestMarkdown))
 
 	artifacts, err := order.ListArtifacts(db)
 	require.NoError(t, err)
@@ -640,7 +658,7 @@ func TestFactoryPlanningSession_ProposeSpecRestoresSignedFileURLs(t *testing.T) 
 	gcsURL := "https://storage.googleapis.com/superplane-prod-global/881b70a0-5c9e-47da-a4ca-395f402f3aea/orgs/" +
 		org.ID.String() + "/workspaces/" + factoryModel.ID.String() + "/tasks/" + order.ID.String() + "/" + file.ID.String() +
 		"?X-Goog-Algorithm=GOOG4-RSA-SHA256&sp_file=1"
-	require.NoError(t, session.ProposeSpec(db, "# Retry refunds\n\n## Executive summary\n\nSee ![shot.png]("+gcsURL+")\n"))
+	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\n## Executive summary\n\nSee ![shot.png]("+gcsURL+")\n", safeTestMarkdown))
 
 	artifacts, err := order.ListArtifacts(db)
 	require.NoError(t, err)
@@ -674,7 +692,7 @@ func TestFactoryPlanningSession_ProposeSpecAppendsMissingDescriptionFileRefs(t *
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, session.ProposeSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n"))
+	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n", safeTestMarkdown))
 
 	artifacts, err := order.ListArtifacts(db)
 	require.NoError(t, err)
@@ -707,7 +725,7 @@ func TestFactoryPlanningSession_ProposeSpecEscapesMarkdownFilenames(t *testing.T
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, session.ProposeSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n"))
+	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\n## Executive summary\n\nStop double charges.\n", safeTestMarkdown))
 
 	artifacts, err := order.ListArtifacts(db)
 	require.NoError(t, err)
@@ -736,7 +754,7 @@ func TestFactoryPlanningSession_ProposeSpecDropsForeignSignedURLs(t *testing.T) 
 
 	foreign := uuid.MustParse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 	signed := "https://app.example/api/v1/public/files/" + foreign.String() + "?expires=1&sig=abc&sp_file=1"
-	require.NoError(t, session.ProposeSpec(db, "# Retry refunds\n\n## Executive summary\n\nSee ![x]("+signed+")\n"))
+	require.NoError(t, session.PublishSpec(db, "# Retry refunds\n\n## Executive summary\n\nSee ![x]("+signed+")\n", safeTestMarkdown))
 
 	artifacts, err := order.ListArtifacts(db)
 	require.NoError(t, err)
@@ -790,6 +808,79 @@ func TestFactory_MaybeAttachAnalysisSessionForSystemCreatedWorkOrder(t *testing.
 	stale, err := ListStaleOpenPlanningSessions(db, time.Now().Add(10*time.Minute), 10)
 	require.NoError(t, err)
 	assert.Empty(t, stale)
+}
+
+func TestFactory_MaybeAttachAnalysisSessionLinksRejectedModelRun(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	org, userID, factoryModel := setupFactoryWithUser(t, "plan-analysis-model-rejected")
+	db := database.DB(t.Context())
+	connection, err := CreateCodexConnection(db, org.ID, userID, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, connection.StoreUsage(db, nil, []CodexModel{{Model: "gpt-5.4"}}, time.Now()))
+	require.NoError(t, db.Model(connection).Updates(map[string]any{
+		"status": CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle"),
+	}).Error)
+	subscription := true
+	require.NoError(t, factoryModel.UpdateOnboarding(db, FactoryOnboardingPatch{CodexSubscription: &subscription}))
+	canvas := createAnalysisCanvas(t, org.ID, factoryModel.ID, userID)
+	version, err := FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	nodes := version.Nodes
+	nodes = append(nodes, Node{
+		ID:   "plan",
+		Type: NodeTypeComponent,
+		Ref:  NodeRef{Component: &ComponentRef{Name: "runnerCodex"}},
+		Configuration: map[string]any{
+			"credentials": map[string]any{"source": "subscription"},
+			"model":       "gpt-6.1-terra",
+		},
+	})
+	require.NoError(t, db.Model(version).Update("nodes", nodes).Error)
+	order, err := factoryModel.CreateWorkOrder(db, "Retry refunds", "Stop double charges.", &userID, []uuid.UUID{userID}, nil)
+	require.NoError(t, err)
+	run, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	event := analysisWorkOrderCreatedEvent(canvas.ID, run.ID, order.ID, true)
+
+	err = MaybeAttachAnalysisSession(db, canvas, event, run)
+	require.ErrorIs(t, err, ErrSubscriptionModelUnavailable)
+	assert.True(t, IsPermanentSubscriptionAdmissionError(err))
+	assert.Contains(t, err.Error(), "gpt-6.1-terra")
+	_, err = FindPlanningSessionByRun(db, run.ID)
+	assert.ErrorIs(t, err, ErrFactoryPlanningSessionNotFound)
+	runs, err := order.ListRuns(db)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.Equal(t, run.ID, runs[0].ID)
+}
+
+func TestFactory_AttachAnalysisSessionDoesNotLinkAnotherTasksRun(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	org, userID, factoryModel := setupFactoryWithUser(t, "plan-analysis-run-owner")
+	db := database.DB(t.Context())
+	canvas := createAnalysisCanvas(t, org.ID, factoryModel.ID, userID)
+	first, err := factoryModel.CreateWorkOrder(db, "First task", "", &userID, nil, nil)
+	require.NoError(t, err)
+	second, err := factoryModel.CreateWorkOrder(db, "Second task", "", &userID, nil, nil)
+	require.NoError(t, err)
+	run, err := CreateCanvasRunInTransaction(db, canvas.ID, FactoryAppBacklogTriggerID, CanvasRunStateStarted, "")
+	require.NoError(t, err)
+	_, err = factoryModel.AttachAnalysisSession(db, AttachAnalysisSessionParams{
+		CanvasID: canvas.ID, CanvasRunID: run.ID, WorkOrderID: first.ID,
+	})
+	require.NoError(t, err)
+	// Older sessions can exist without a refinement-run link.
+	require.NoError(t, db.Where("run_id = ?", run.ID).Delete(&FactoryWorkOrderRefinementRun{}).Error)
+	var links []FactoryWorkOrderRefinementRun
+	require.NoError(t, db.Where("run_id = ?", run.ID).Find(&links).Error)
+	require.Empty(t, links)
+
+	_, err = factoryModel.AttachAnalysisSession(db, AttachAnalysisSessionParams{
+		CanvasID: canvas.ID, CanvasRunID: run.ID, WorkOrderID: second.ID,
+	})
+	require.ErrorIs(t, err, ErrFactoryPlanningSessionInvalid)
+	require.NoError(t, db.Where("run_id = ?", run.ID).Find(&links).Error)
+	assert.Empty(t, links)
 }
 
 func TestFactory_MaybeAttachAnalysisSessionRequiresFeatureAtCreation(t *testing.T) {
@@ -866,7 +957,7 @@ func TestWorkOrderReadyForAutoStart(t *testing.T) {
 	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, &line.ID)
 	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 3, 3),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 	}))
 
 	ready, err := WorkOrderReadyForAutoStart(db, factoryModel, order, session)
@@ -904,7 +995,7 @@ func TestWorkOrderReadyForAutoStartIgnoresEarlierScore(t *testing.T) {
 	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, &line.ID)
 	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 3, 3),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 	}))
 
 	require.NoError(t, session.SendUserMessage(db, "The refund path changed.", userID))
@@ -957,7 +1048,7 @@ func TestWorkOrderReadyForAutoStartRequiresClarityWhenEnabled(t *testing.T) {
 	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, &line.ID)
 	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 2, 3),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 	}))
 
 	ready, err := WorkOrderReadyForAutoStart(db, factoryModel, order, session)
@@ -981,7 +1072,7 @@ func TestWorkOrderReadyForAutoStartBlocksWhenFirstScoreFallsOffRecentScores(t *t
 	order, session := mustAnalysisOrder(t, db, factoryModel, canvas.ID, userID, &line.ID)
 	require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{
 		Scores: reviewScores(3, 3, 2),
-		Spec:   "# Retry refunds\n\nStop double charges.\n",
+		Spec:   "# Retry refunds\n\nStop double charges.\n", RedactSpec: safeTestMarkdown,
 	}))
 	for range MaxFactoryWorkOrderCheckRecentScores {
 		require.NoError(t, session.ProposeUpdate(db, PlanningSessionUpdate{Scores: reviewScores(3, 3, 3)}))

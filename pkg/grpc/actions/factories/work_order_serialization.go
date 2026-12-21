@@ -2,6 +2,7 @@ package factories
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
@@ -26,6 +27,13 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 
 	g.Go(func() error {
 		return loadWorkOrderAssigneeUsers(db.WithContext(gctx), order)
+	})
+
+	var start *models.FactoryWorkOrderStart
+	g.Go(func() error {
+		var err error
+		start, err = order.StartAttribution(db.WithContext(gctx))
+		return err
 	})
 
 	var dispatchesByOrderID map[uuid.UUID][]models.FactoryWorkOrderLineDispatchRecord
@@ -82,6 +90,19 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 		return err
 	})
 
+	var refinements []models.FactoryWorkOrderExecutionRecord
+	g.Go(func() error {
+		var err error
+		refinements, err = order.ListRefinementAttempts(db.WithContext(gctx))
+		return err
+	})
+	var attachedRuns []models.FactoryWorkOrderAttachedRunRecord
+	g.Go(func() error {
+		var err error
+		attachedRuns, err = models.ListWorkOrderAttachedRuns(db.WithContext(gctx), order.ID)
+		return err
+	})
+
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
@@ -107,6 +128,16 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	if err != nil {
 		return nil, err
 	}
+	if start != nil {
+		serialized.AutoStarted = start.Automatic
+		serialized.StartedAt = timestamppb.New(start.StartedAt)
+		if starter := start.User; starter != nil {
+			serialized.StartedBy = &pb.UserRef{
+				Id: starter.ID.String(), Name: starter.Name,
+				Deleted: loadedMemberDeleted(starter), FormerMember: loadedMemberFormer(starter),
+			}
+		}
+	}
 	serialized.PullRequests = pullRequestsByOrder[order.ID]
 	if err := attachWorkOrderFiles(ctx, db, serialized, order.ID); err != nil {
 		return nil, err
@@ -117,7 +148,53 @@ func loadAndSerializeWorkOrder(ctx context.Context, factory *models.Factory, ord
 	}
 	serialized.Checks = checks
 	serialized.PlanningSession = planningByOrder[order.ID]
+	serialized.AttachedRuns = serializeAttachedRuns(attachedRuns)
+	for _, record := range refinements {
+		attempt := serializeWorkOrderExecution(record, nil)
+		attempt.State = serializeAttachedRunState(record.RunState)
+		attempt.Request = &pb.WorkOrderExecutionStep{Name: record.StepName}
+		setCursorRequest(attempt.Request, record.CursorChoices)
+		serialized.RefinementRuns = append(serialized.RefinementRuns, attempt)
+	}
 	return serialized, nil
+}
+
+func serializeAttachedRuns(records []models.FactoryWorkOrderAttachedRunRecord) []*pb.WorkOrderExecution {
+	result := make([]*pb.WorkOrderExecution, 0, len(records))
+	for _, record := range records {
+		item := &pb.WorkOrderExecution{
+			Id:        record.RunID.String(),
+			Step:      record.CanvasName,
+			StepIndex: -1,
+			State:     serializeAttachedRunState(record.RunState),
+			Result:    serializeWorkOrderExecutionResult("", record.RunResult),
+			CreatedAt: timestamppb.New(record.CreatedAt),
+			UpdatedAt: timestamppb.New(record.UpdatedAt),
+			Run:       &pb.WorkOrderExecution_RunRef{Id: record.RunID.String(), AppId: record.CanvasID.String(), AppName: record.CanvasName},
+			StageKey:  record.StageKey,
+		}
+		if record.FinishedAt != nil {
+			item.FinishedAt = timestamppb.New(*record.FinishedAt)
+			item.DurationSeconds = int64(record.FinishedAt.Sub(record.CreatedAt).Seconds())
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
+func serializeAttachedRunState(state string) pb.WorkOrderExecution_State {
+	switch state {
+	case models.CanvasRunStatePending:
+		return pb.WorkOrderExecution_STATE_PENDING
+	case models.CanvasRunStateStarted:
+		return pb.WorkOrderExecution_STATE_STARTED
+	case models.CanvasRunStateCancelling:
+		return pb.WorkOrderExecution_STATE_CANCELLING
+	case models.CanvasRunStateFinished:
+		return pb.WorkOrderExecution_STATE_FINISHED
+	default:
+		return pb.WorkOrderExecution_STATE_UNKNOWN
+	}
 }
 
 func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, orders []models.FactoryWorkOrder) ([]*pb.WorkOrderSummary, error) {
@@ -333,6 +410,9 @@ func resolveDispatchModelAliases(
 	dispatches []models.FactoryWorkOrderLineDispatchRecord,
 ) []models.FactoryWorkOrderLineDispatchRecord {
 	for i := range dispatches {
+		if slices.ContainsFunc(dispatches[i].Steps, func(step models.FactoryLineStep) bool { return len(step.CursorChoices) > 0 }) {
+			continue
+		}
 		dispatches[i].Model = models.ConcreteClaudeModelID(dispatches[i].Model, nil)
 	}
 	return dispatches
@@ -340,6 +420,9 @@ func resolveDispatchModelAliases(
 
 func resolveUsageModelAliases(rows []models.UsageByModel) []models.UsageByModel {
 	for i := range rows {
+		if rows[i].Provider == models.UsageProviderCursor {
+			continue
+		}
 		rows[i].Model = models.ConcreteClaudeModelID(rows[i].Model, nil)
 	}
 	return rows

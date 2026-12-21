@@ -161,23 +161,7 @@ export const sshMapper: ComponentBaseMapper = {
       details["Finished at"] = new Date(context.execution.updatedAt).toLocaleString();
     }
 
-    // Show connection retry progress
-    const connectionRetryAttempt = typeof metadata?.attempt === "number" ? metadata.attempt : 0;
-    const connectionRetryConfig = (
-      context.node.configuration as SSHConfiguration & { connectionRetry?: { enabled?: boolean; retries?: number } }
-    )?.connectionRetry;
-    if (connectionRetryConfig?.enabled && connectionRetryAttempt > 0) {
-      details["Connection retry"] = `${connectionRetryAttempt} / ${connectionRetryConfig.retries ?? "?"}`;
-    }
-
-    // Show execution retry progress
-    const executionRetryAttempt = typeof metadata?.executionAttempt === "number" ? metadata.executionAttempt : 0;
-    const executionRetryConfig = (
-      context.node.configuration as SSHConfiguration & { executionRetry?: { enabled?: boolean; retries?: number } }
-    )?.executionRetry;
-    if (executionRetryConfig?.enabled && executionRetryAttempt > 0) {
-      details["Execution retry"] = `${executionRetryAttempt} / ${executionRetryConfig.retries ?? "?"}`;
-    }
+    Object.assign(details, getSSHRetryDetails(context));
 
     const exitCode = getSSHExitCode(context.execution);
     if (exitCode !== undefined) {
@@ -223,6 +207,29 @@ export const sshMapper: ComponentBaseMapper = {
     return "";
   },
 };
+
+function getSSHRetryDetails(context: ExecutionDetailsContext): Record<string, string> {
+  const details: Record<string, string> = {};
+  const metadata = context.execution.metadata as Record<string, unknown> | undefined;
+
+  const connectionRetryAttempt = typeof metadata?.attempt === "number" ? metadata.attempt : 0;
+  const connectionRetryConfig = (
+    context.node.configuration as SSHConfiguration & { connectionRetry?: { enabled?: boolean; retries?: number } }
+  )?.connectionRetry;
+  if (connectionRetryConfig?.enabled && connectionRetryAttempt > 0) {
+    details["Connection retry"] = `${connectionRetryAttempt} / ${connectionRetryConfig.retries ?? "?"}`;
+  }
+
+  const executionRetryAttempt = typeof metadata?.executionAttempt === "number" ? metadata.executionAttempt : 0;
+  const executionRetryConfig = (
+    context.node.configuration as SSHConfiguration & { executionRetry?: { enabled?: boolean; retries?: number } }
+  )?.executionRetry;
+  if (executionRetryConfig?.enabled && executionRetryAttempt > 0) {
+    details["Execution retry"] = `${executionRetryAttempt} / ${executionRetryConfig.retries ?? "?"}`;
+  }
+
+  return details;
+}
 
 function getSSHMetadataList(node: NodeInfo): Array<{ icon: string; label: string }> {
   const config = node.configuration as SSHConfiguration;

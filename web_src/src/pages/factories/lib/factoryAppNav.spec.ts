@@ -26,7 +26,7 @@ describe("resolveFactoryAppBackNav", () => {
   it("returns line detail when lineId present", () => {
     expect(resolveFactoryAppBackNav("org", "fac", { from: "lines", lineId: "line-1", lineName: "poc" })).toEqual({
       label: "Back",
-      href: "/org/workspaces/fac/lines/line-1",
+      href: "/org/workspaces/fac",
     });
   });
 
@@ -69,9 +69,9 @@ describe("factoryAppPath", () => {
     );
   });
 
-  it("builds configure path with the agent panel open and components closed", () => {
+  it("builds configure path without the retired agent panel and with components closed", () => {
     expect(factoryAppConfigurePath("org", "fac", "app-1", { from: "automations" })).toBe(
-      "/org/workspaces/fac/automations/app-1?configure=1&agent=1&from=automations",
+      "/org/workspaces/fac/automations/app-1?configure=1&from=automations",
     );
   });
 });

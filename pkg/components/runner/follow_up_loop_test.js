@@ -2,11 +2,12 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { execFile, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { promisify } = require("node:util");
 const {
   FOLLOW_UP_CMD_INDEX_BASE,
   IDLE_TIMEOUT_MS,
@@ -29,6 +30,35 @@ const CLOUDFLARE_502 = {
   retryable: true,
   retry_after: 60,
 };
+
+test("the follow-up loop retries a wait rejected after token rotation", async (t) => {
+  const taskDir = fs.mkdtempSync(path.join(os.tmpdir(), "follow-up-credentials-"));
+  t.after(() => fs.rmSync(taskDir, { recursive: true, force: true }));
+  const tokenFile = path.join(taskDir, "token");
+  fs.writeFileSync(tokenFile, "initial");
+  const tokens = [];
+  const server = http.createServer((req, res) => {
+    tokens.push(req.headers.authorization);
+    if (tokens.length === 1) {
+      fs.writeFileSync(tokenFile, "rotated");
+      res.writeHead(401).end("Unauthorized");
+      return;
+    }
+    res.writeHead(200).end(JSON.stringify({ status: "ended" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  await promisify(execFile)(process.execPath, [require.resolve("./follow_up_loop.js")], {
+    timeout: 5000,
+    env: {
+      ...process.env,
+      SUPERPLANE_TASK_DIR: taskDir,
+      SUPERPLANE_RUNNER_TOKEN_FILE: tokenFile,
+      SUPERPLANE_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    },
+  });
+  assert.deepEqual(tokens, ["Bearer initial", "Bearer rotated"]);
+});
 
 test("waits while SuperPlane has no event", () => {
   assert.deepEqual(nextAction({ status: "pending" }), { type: "wait" });
@@ -458,10 +488,10 @@ test("interpretWaitResponse throws on 401", () => {
   assert.throws(() => interpretWaitResponse(401, { message: "unauthorized" }), /unauthorized/);
 });
 
-test("interpretWaitResponse retries 404 and 403 as idle pending", () => {
+test("interpretWaitResponse ends on revocation and retries transient routing failures", () => {
   assert.deepEqual(interpretWaitResponse(404, { message: "ngrok" }), { status: "pending" });
   assert.deepEqual(interpretWaitResponse(404, {}, "ERR_NGROK_3200"), { status: "pending" });
-  assert.deepEqual(interpretWaitResponse(403, { message: "forbidden" }), { status: "pending" });
+  assert.deepEqual(interpretWaitResponse(403, { message: "forbidden" }), { status: "ended" });
 });
 
 test("interpretWaitResponse ends when the planning session is gone", () => {
@@ -875,7 +905,7 @@ test("materializeFollowUpAttachments downloads signed images and rewrites the pr
     pngFetch(signed),
   );
   assert.doesNotMatch(rewritten, /sp_file=1/);
-  assert.match(rewritten, /inspect_attachment/);
+  assert.match(rewritten, /get_artifact/);
   const saved = fs.readdirSync(path.join(taskDir, "attachments"));
   assert.equal(saved.length, 1);
   assert.match(saved[0], /^01-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\.png$/);
@@ -913,7 +943,7 @@ test("materializeFollowUpAttachments notes failed downloads and strips signed UR
     async () => ({ ok: false, status: 500 }),
   );
   assert.doesNotMatch(rewritten, /sp_file=1/);
-  assert.doesNotMatch(rewritten, /inspect_attachment/);
+  assert.doesNotMatch(rewritten, /get_artifact/);
   assert.match(rewritten, /SuperPlane could not download 1 user image/);
   assert.equal(fs.existsSync(path.join(taskDir, "attachments")), true);
   assert.deepEqual(fs.readdirSync(path.join(taskDir, "attachments")), []);
@@ -997,7 +1027,7 @@ test("materializeFollowUpAttachments reuses indexed files without downloading", 
   );
   assert.equal(calls, 0);
   assert.doesNotMatch(rewritten, /sp_file=1/);
-  assert.match(rewritten, /inspect_attachment/);
+  assert.match(rewritten, /get_artifact/);
   assert.match(rewritten, new RegExp(dest.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.deepEqual(fs.readdirSync(attachments).sort(), ["01-shot.png", "manifest.json"]);
 });
@@ -1018,7 +1048,7 @@ test("materializeFollowUpAttachments allows an image at the size limit", async (
     }),
   );
   assert.doesNotMatch(rewritten, /could not download/);
-  assert.match(rewritten, /inspect_attachment/);
+  assert.match(rewritten, /get_artifact/);
   const saved = fs.readdirSync(path.join(taskDir, "attachments"));
   assert.equal(saved.length, 1);
   assert.equal(fs.statSync(path.join(taskDir, "attachments", saved[0])).size, MAX_ATTACHMENT_BYTES);
@@ -1069,7 +1099,7 @@ test("runLoop downloads follow-up images before the prompt", async () => {
   assert.equal(code, 0);
   assert.equal(prompts.length, 1);
   assert.doesNotMatch(prompts[0], /sp_file=1/);
-  assert.match(prompts[0], /inspect_attachment/);
+  assert.match(prompts[0], /get_artifact/);
   const saved = fs.readdirSync(path.join(taskDir, "attachments"));
   assert.equal(saved.length, 1);
   assert.match(prompts[0], new RegExp(saved[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));

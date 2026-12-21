@@ -1,6 +1,7 @@
 import type { FactoriesFactoryIntakeSettings } from "@/api-client";
 
 import type { LineIntakeSourceId } from "./lineIntakeModel";
+import { slackBindingFromResource, type SlackIntakeBinding } from "./slackIntakeScope";
 
 export type IntakeLabelFilterMode = "include" | "exclude";
 export type IntakeAssignmentFilter = "any" | "assigned" | "unassigned";
@@ -44,10 +45,6 @@ export interface IntakeSourceSettings {
   sentryLevels: string[];
   /** Sentry projects that still create a task. At least one is required. */
   sentryProjectIds: string[];
-  /** Skip Productive.io key tasks (milestones). Productive task intakes only. */
-  excludeKeyTasks: boolean;
-  /** Productive.io task list ids that still create a task. Empty means every task list. */
-  taskListIds: string[];
   /** Severities that still create a task. Empty means every severity. */
   dependabotSeverities: string[];
   /** Create a task when Datadog reports a Triggered Error Tracking alert. */
@@ -58,10 +55,21 @@ export interface IntakeSourceSettings {
   datadogEnvironments: string[];
   /** Datadog service the trigger watches. Saved as the intake resource, not in settings. */
   datadogService: string;
-  /** Linear projects that still create a task. At least one is required. */
+  /** Linear team that creates tasks. Empty only for an older intake that has projects and no team. */
+  linearTeamId: string;
+  /** Linear projects that still create a task. Empty means every project of the team. */
   linearProjectIds: string[];
+  /** Create a task for an issue without a project. Applies when projects are selected. */
+  linearIncludeIssuesWithoutProject: boolean;
   /** Linear labels that still create a task. Empty means every label. */
   linearLabels: string[];
+  /** Workspace webhook the trigger listens on. Saved as the intake resource, not in settings. */
+  webhookId: string;
+  slackBinding: SlackIntakeBinding;
+  /** Request body fields that fill the task. Webhook intakes only. */
+  webhookTitlePath: string;
+  webhookDescriptionPath: string;
+  webhookLinkPath: string;
 }
 
 export const DEFAULT_GITHUB_INTAKE_SETTINGS: IntakeSourceSettings = {
@@ -83,15 +91,20 @@ export const DEFAULT_GITHUB_INTAKE_SETTINGS: IntakeSourceSettings = {
   sentryAssignedIssues: false,
   sentryLevels: [],
   sentryProjectIds: [],
-  excludeKeyTasks: true,
-  taskListIds: [],
   dependabotSeverities: [],
   datadogTriggeredAlerts: true,
   datadogRetriggeredAlerts: false,
   datadogEnvironments: [],
   datadogService: "",
+  linearTeamId: "",
   linearProjectIds: [],
+  linearIncludeIssuesWithoutProject: true,
   linearLabels: [],
+  webhookId: "",
+  slackBinding: slackBindingFromResource(),
+  webhookTitlePath: "title",
+  webhookDescriptionPath: "description",
+  webhookLinkPath: "url",
 };
 
 export const SENTRY_INTAKE_LEVELS = ["fatal", "error", "warning", "info", "debug"] as const;
@@ -113,12 +126,6 @@ export const DEFAULT_SENTRY_INTAKE_SETTINGS: IntakeSourceSettings = {
   sentryRegressedIssues: false,
   sentryAssignedIssues: false,
   sentryLevels: [],
-};
-
-export const DEFAULT_PRODUCTIVE_INTAKE_SETTINGS: IntakeSourceSettings = {
-  ...DEFAULT_GITHUB_INTAKE_SETTINGS,
-  name: "Productive tasks",
-  excludeKeyTasks: true,
 };
 
 export const DEFAULT_DATADOG_INTAKE_SETTINGS: IntakeSourceSettings = {
@@ -178,9 +185,10 @@ export function intakeSupportsDelete(sourceId: LineIntakeSourceId): boolean {
     sourceId === "dependabot-alerts" ||
     sourceId === "sentry-exceptions" ||
     sourceId === "jira-issues" ||
-    sourceId === "productive-tasks" ||
     sourceId === "datadog" ||
-    sourceId === "linear-issues"
+    sourceId === "linear-issues" ||
+    sourceId === "webhook" ||
+    sourceId === "slack-mentions"
   );
 }
 
@@ -201,7 +209,6 @@ export function intakeSettingsContentKey(settings: IntakeSourceSettings): string
   return JSON.stringify({
     ...settings,
     labels: [...settings.labels].sort(),
-    taskListIds: [...settings.taskListIds].sort(),
     datadogEnvironments: [...settings.datadogEnvironments].sort(),
     linearProjectIds: [...settings.linearProjectIds].sort(),
     linearLabels: [...settings.linearLabels].sort(),
@@ -220,9 +227,9 @@ export function normalizeIntakeSourceSettings(
   const dependabotSeverities = normalizeDependabotSeverities(draft.dependabotSeverities);
   const hiddenSentryTriggers =
     sourceId === "sentry-exceptions" ? { sentryRegressedIssues: false, sentryAssignedIssues: false } : {};
-  const taskListIds = normalizeTaskListIds(draft.taskListIds);
   const datadogEnvironments = normalizeDatadogEnvironments(draft.datadogEnvironments);
   const datadogService = draft.datadogService.trim();
+  const linearTeamId = draft.linearTeamId.trim();
   const linearProjectIds = normalizeLinearValues(draft.linearProjectIds);
   const linearLabels = normalizeLinearValues(draft.linearLabels);
   const sentryProjectIds = normalizeLinearValues(draft.sentryProjectIds);
@@ -250,12 +257,16 @@ export function normalizeIntakeSourceSettings(
     labelFilterMode,
     sentryLevels,
     dependabotSeverities,
-    taskListIds,
     datadogEnvironments,
     datadogService,
+    linearTeamId,
     linearProjectIds,
     linearLabels,
     sentryProjectIds,
+    webhookId: draft.webhookId.trim(),
+    webhookTitlePath: draft.webhookTitlePath.trim(),
+    webhookDescriptionPath: draft.webhookDescriptionPath.trim(),
+    webhookLinkPath: draft.webhookLinkPath.trim(),
   };
 }
 
@@ -289,18 +300,6 @@ export function toggleDependabotSeverity(severities: string[], severity: string)
   return normalizeDependabotSeverities(next);
 }
 
-function normalizeTaskListIds(ids: string[]): string[] {
-  const normalized: string[] = [];
-  for (const id of ids) {
-    const next = id.trim();
-    if (next.length === 0 || normalized.includes(next)) {
-      continue;
-    }
-    normalized.push(next);
-  }
-  return normalized;
-}
-
 function normalizeLinearValues(values: string[]): string[] {
   const normalized: string[] = [];
   for (const value of values) {
@@ -311,6 +310,14 @@ function normalizeLinearValues(values: string[]): string[] {
     normalized.push(next);
   }
   return normalized;
+}
+
+/**
+ * A Linear intake needs a team. An older intake that has projects and no team
+ * can still save unchanged.
+ */
+export function linearIntakeScopeMissing(settings: IntakeSourceSettings): boolean {
+  return settings.linearTeamId.trim() === "" && settings.linearProjectIds.length === 0;
 }
 
 export function linearProjectIdsFromResource(resourceId: string | undefined): string[] {
@@ -381,18 +388,27 @@ export function intakeSettingsFromApi(
       settings?.datadogRetriggeredAlerts ?? DEFAULT_DATADOG_INTAKE_SETTINGS.datadogRetriggeredAlerts,
     datadogEnvironments: normalizeDatadogEnvironments(settings?.datadogEnvironments ?? []),
     datadogService: "",
-    linearProjectIds: normalizeLinearValues(settings?.linearProjectIds ?? []),
-    linearLabels: normalizeLinearValues(settings?.linearLabels ?? []),
-    ...productiveFiltersFromApi(settings),
+    ...linearScopeFromApi(settings),
+    webhookId: "",
+    slackBinding: slackBindingFromResource(),
+    webhookTitlePath: settings?.webhookTitlePath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookTitlePath,
+    webhookDescriptionPath: settings?.webhookDescriptionPath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookDescriptionPath,
+    webhookLinkPath: settings?.webhookLinkPath ?? DEFAULT_GITHUB_INTAKE_SETTINGS.webhookLinkPath,
   };
 }
 
-function productiveFiltersFromApi(
+function linearScopeFromApi(
   settings: FactoriesFactoryIntakeSettings | undefined,
-): Pick<IntakeSourceSettings, "excludeKeyTasks" | "taskListIds"> {
+): Pick<
+  IntakeSourceSettings,
+  "linearTeamId" | "linearProjectIds" | "linearIncludeIssuesWithoutProject" | "linearLabels"
+> {
   return {
-    excludeKeyTasks: settings?.excludeKeyTasks ?? DEFAULT_PRODUCTIVE_INTAKE_SETTINGS.excludeKeyTasks,
-    taskListIds: normalizeTaskListIds(settings?.taskListIds ?? []),
+    linearTeamId: settings?.linearTeamId?.trim() ?? "",
+    linearProjectIds: normalizeLinearValues(settings?.linearProjectIds ?? []),
+    linearIncludeIssuesWithoutProject:
+      settings?.linearIncludeIssuesWithoutProject ?? DEFAULT_GITHUB_INTAKE_SETTINGS.linearIncludeIssuesWithoutProject,
+    linearLabels: normalizeLinearValues(settings?.linearLabels ?? []),
   };
 }
 
@@ -404,13 +420,16 @@ export function githubIntakeLabelsForApi(settings: IntakeSourceSettings): string
 }
 
 export function intakeSourceSupportsDefaultOwner(sourceId: string | undefined): boolean {
-  return sourceId === "github-issues" || sourceId === "sentry-exceptions";
+  return sourceId !== undefined;
 }
 
 export function intakeSettingsToApi(
   settings: IntakeSourceSettings,
   sourceId?: LineIntakeSourceId,
 ): FactoriesFactoryIntakeSettings {
+  if (sourceId === "slack-mentions") {
+    return { defaultOwnerId: settings.defaultOwnerId };
+  }
   const labels =
     sourceId === "github-issues" ? githubIntakeLabelsForApi(settings) : settings.filterByLabel ? settings.labels : [];
   return {
@@ -436,13 +455,20 @@ export function intakeSettingsToApi(
     sentryLevels: SENTRY_INTAKE_LEVELS.filter((level) => settings.sentryLevels.includes(level)),
     sentryProjectIds: normalizeLinearValues(settings.sentryProjectIds),
     dependabotSeverities: normalizeDependabotSeverities(settings.dependabotSeverities),
-    excludeKeyTasks: settings.excludeKeyTasks,
-    taskListIds: normalizeTaskListIds(settings.taskListIds),
     datadogTriggeredAlerts: settings.datadogTriggeredAlerts,
     datadogRetriggeredAlerts: settings.datadogRetriggeredAlerts,
     datadogEnvironments: normalizeDatadogEnvironments(settings.datadogEnvironments),
+    linearTeamId: settings.linearTeamId.trim(),
     linearProjectIds: normalizeLinearValues(settings.linearProjectIds),
+    linearIncludeIssuesWithoutProject: settings.linearIncludeIssuesWithoutProject,
     linearLabels: normalizeLinearValues(settings.linearLabels),
+    ...(sourceId === "webhook"
+      ? {
+          webhookTitlePath: settings.webhookTitlePath.trim(),
+          webhookDescriptionPath: settings.webhookDescriptionPath.trim(),
+          webhookLinkPath: settings.webhookLinkPath.trim(),
+        }
+      : {}),
   };
 }
 

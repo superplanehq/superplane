@@ -13,6 +13,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
@@ -38,8 +39,8 @@ const (
 	// leave it off so the helper never pushes an initial commit.
 	WorkspaceCheckoutCommitSetupEnv = "CHECKOUT_COMMIT_SETUP"
 	// GitHubContextTokenEnv is the read-only installation token used to
-	// clone context repositories. The GitHub integration sets it. The
-	// write token in GITHUB_TOKEN stays on the workspace repository.
+	// clone read-access workspace repositories. The GitHub integration sets
+	// it. GITHUB_TOKEN writes to the other workspace repositories.
 	GitHubContextTokenEnv = "SUPERPLANE_GITHUB_CONTEXT_TOKEN"
 )
 
@@ -63,6 +64,12 @@ type workspaceContextRepository struct {
 	Repository string `json:"repository"`
 	URL        string `json:"url"`
 	Directory  string `json:"directory"`
+	Branch     string `json:"branch,omitempty"`
+	ReadOnly   bool   `json:"readOnly,omitempty"`
+	// PushBlocked removes the push URL of a read-only clone. A Bitbucket
+	// token reaches every repository of its workspace, so the token cannot
+	// keep the repository read-only.
+	PushBlocked bool `json:"pushBlocked,omitempty"`
 }
 
 type workspaceContextFile struct {
@@ -79,6 +86,15 @@ func AttachWorkspaceAgentResources(
 	environment []TaskEnvironmentVariable,
 	files []TaskFile,
 ) ([]TaskEnvironmentVariable, []TaskFile) {
+	return attachWorkspaceAgentResources(ctx, environment, files, true)
+}
+
+// AttachWorkspaceCheckoutResources adds checkout files without sending workspace MCP credentials.
+func AttachWorkspaceCheckoutResources(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, files []TaskFile) ([]TaskEnvironmentVariable, []TaskFile) {
+	return attachWorkspaceAgentResources(ctx, environment, files, false)
+}
+
+func attachWorkspaceAgentResources(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, files []TaskFile, includeMCP bool) ([]TaskEnvironmentVariable, []TaskFile) {
 	logger := workspaceAgentResourcesLogger(ctx)
 	orgID, err := uuid.Parse(strings.TrimSpace(ctx.OrganizationID))
 	if err != nil {
@@ -112,11 +128,6 @@ func AttachWorkspaceAgentResources(
 		skillsEnabled = false
 	}
 
-	mcpServers, err := factory.ListEnabledMCPServers(db)
-	if err != nil {
-		logger.WithError(err).Warn("skip workspace MCP: list failed")
-		mcpServers = nil
-	}
 	var skills []models.FactoryAgentResource
 	if skillsEnabled {
 		skills, err = factory.ListEnabledSkills(db)
@@ -133,21 +144,27 @@ func AttachWorkspaceAgentResources(
 	}
 
 	disabled := disabledAgentResourceIDs(ctx.Configuration)
-	disabledTools := disabledAgentResourceTools(ctx.Configuration)
-	enabledTools := enabledAgentResourceTools(ctx.Configuration)
-	mcpServers = rejectDisabledAgentResources(mcpServers, disabled)
 	skills = rejectDisabledAgentResources(skills, disabled)
 	contextRepos = rejectDisabledAgentResources(contextRepos, disabled)
 	setupCommands = rejectDisabledSetupCommands(db, factory, setupCommands, disabled)
-	if skipSetupCommands(ctx.Configuration) {
+	if skipSetupCommands(ctx.Configuration) || taskTargetsOtherRepository(environment, factory) {
 		setupCommands = nil
 	}
 
 	var mcpNames []string
-	environment, files, mcpNames = attachWorkspaceMCPServers(ctx, db, mcpServers, disabledTools, enabledTools, environment, files)
+	if includeMCP {
+		mcpServers, err := factory.ListEnabledMCPServers(db)
+		if err != nil {
+			logger.WithError(err).Warn("skip workspace MCP: list failed")
+		} else {
+			mcpServers = rejectDisabledAgentResources(mcpServers, disabled)
+			environment, files, mcpNames = attachWorkspaceMCPServers(ctx, db, mcpServers,
+				disabledAgentResourceTools(ctx.Configuration), enabledAgentResourceTools(ctx.Configuration), environment, files)
+		}
+	}
 	files = appendWorkspaceSkillFiles(skills, files)
 	files = appendWorkspaceSetupFiles(setupCommands, files)
-	files = appendWorkspaceContextFiles(factory, contextRepos, files)
+	files = appendWorkspaceContextFiles(db, factory, contextRepos, files)
 	files = appendWorkspaceAgentResourcesHint(files, mcpNames, setupCommands, contextRepos)
 	return environment, files
 }
@@ -275,7 +292,7 @@ func appendWorkspaceSetupFiles(commands []string, files []TaskFile) []TaskFile {
 	})
 }
 
-func WorkspaceContextRepoURL(provider, repository string) string {
+func WorkspaceContextRepoURL(provider, repository, githubHost string) string {
 	repository = strings.TrimSpace(repository)
 	if strings.HasPrefix(repository, "https://") {
 		return repository
@@ -283,7 +300,11 @@ func WorkspaceContextRepoURL(provider, repository string) string {
 	if strings.EqualFold(strings.TrimSpace(provider), models.ProviderBitbucket) {
 		return "https://bitbucket.org/" + repository + ".git"
 	}
-	return "https://github.com/" + repository + ".git"
+	host, err := githubcommon.ParseHost(githubHost)
+	if err != nil {
+		host = githubcommon.DotCom()
+	}
+	return host.CloneURL(repository)
 }
 
 func WorkspaceContextRepoDirectory(repository string) string {
@@ -294,15 +315,20 @@ func WorkspaceContextRepoDirectory(repository string) string {
 	return "context/" + repository
 }
 
-func appendWorkspaceContextFiles(factory *models.Factory, resources []models.FactoryAgentResource, files []TaskFile) []TaskFile {
+func appendWorkspaceContextFiles(db *gorm.DB, factory *models.Factory, resources []models.FactoryAgentResource, files []TaskFile) []TaskFile {
 	if len(resources) == 0 {
 		return files
 	}
 	factoryProvider := ""
+	githubHost := ""
 	if factory != nil {
-		factoryProvider = factory.OnboardingConfigValue().EffectiveVCSProvider()
+		onboarding := factory.OnboardingConfigValue()
+		factoryProvider = onboarding.EffectiveVCSProvider()
+		if host, err := githubcommon.HostFromFactoryOnboarding(db, factory.OrganizationID, onboarding); err == nil {
+			githubHost = host.WebHostname()
+		}
 	}
-	repos := make([]workspaceContextRepository, 0, len(resources))
+	repos := make([]workspaceContextRepository, 0, len(resources)+1)
 	for i := range resources {
 		config := resources[i].Config.Data()
 		repository := strings.TrimSpace(config.Repository)
@@ -316,15 +342,22 @@ func appendWorkspaceContextFiles(factory *models.Factory, resources []models.Fac
 		if provider == "" {
 			provider = factoryProvider
 		}
+		readOnly := !config.ContextRepoWritable()
 		repos = append(repos, workspaceContextRepository{
-			Name:       resources[i].Name,
-			Repository: repository,
-			URL:        WorkspaceContextRepoURL(provider, repository),
-			Directory:  WorkspaceContextRepoDirectory(repository),
+			Name:        resources[i].Name,
+			Repository:  repository,
+			URL:         WorkspaceContextRepoURL(provider, repository, githubHost),
+			Directory:   WorkspaceContextRepoDirectory(repository),
+			Branch:      strings.TrimSpace(config.Ref),
+			ReadOnly:    readOnly,
+			PushBlocked: readOnly && strings.EqualFold(provider, models.ProviderBitbucket),
 		})
 	}
 	if len(repos) == 0 {
 		return files
+	}
+	if primary, ok := workspacePrimaryContextRepository(factory, factoryProvider, githubHost); ok {
+		repos = append([]workspaceContextRepository{primary}, repos...)
 	}
 	payload, err := json.Marshal(workspaceContextFile{Repositories: repos})
 	if err != nil {
@@ -337,14 +370,38 @@ func appendWorkspaceContextFiles(factory *models.Factory, resources []models.Fac
 	})
 }
 
+// workspacePrimaryContextRepository lists the primary repository next to the
+// context repositories. A pull request run in another workspace repository
+// checks that repository out in repo/, so the primary still needs a clone.
+func workspacePrimaryContextRepository(factory *models.Factory, provider, githubHost string) (workspaceContextRepository, bool) {
+	if factory == nil {
+		return workspaceContextRepository{}, false
+	}
+	onboarding := factory.OnboardingConfigValue()
+	repository := strings.TrimSpace(onboarding.AppRepository)
+	if repository == "" {
+		return workspaceContextRepository{}, false
+	}
+	return workspaceContextRepository{
+		Name:       models.NormalizeContextRepoName(repository),
+		Repository: repository,
+		URL:        WorkspaceContextRepoURL(provider, repository, githubHost),
+		Directory:  WorkspaceContextRepoDirectory(repository),
+		Branch:     strings.TrimSpace(onboarding.DefaultBranch),
+	}, true
+}
+
 // WorkspaceCheckoutScript is the checkout command the runner inserts before
 // factory agent steps. It checks out the main repo to repo/, positions a
 // pull request when the task environment describes one, then clones every
 // workspace_context.json entry. Setup commands are separate steps.
-// Authentication for the main repository comes from the VCS integration
+// Authentication for every repository comes from the VCS integration
 // setup that already ran (gh auth setup-git / Bitbucket credential
-// helper). GitHub context repositories use a read-only token from
-// SUPERPLANE_GITHUB_CONTEXT_TOKEN and skip the write credential helper.
+// helper), so the agent can push to each workspace repository. Read-only
+// GitHub entries use the read-only token from SUPERPLANE_GITHUB_CONTEXT_TOKEN
+// and skip the write credential helper. An entry with a branch clones that
+// branch and makes it origin/HEAD. The entry for the repository already
+// checked out in repo/ is skipped.
 // The script uses plain HTTPS URLs and never embeds tokens. It is idempotent: directories
 // that already contain a checkout are reused, never wiped. The factory
 // commit setup (agent git identity, trailer hook, branch handling) runs
@@ -370,7 +427,7 @@ if [ -z "${REPO_URL:-}" ] && [ -n "${REPO:-}" ]; then
   if [ -n "${SOURCE_REPO:-}" ] || { [ -n "${BITBUCKET_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; }; then
     REPO_URL="https://bitbucket.org/${REPO}.git"
   else
-    REPO_URL="https://github.com/${REPO}.git"
+    REPO_URL="${GITHUB_SERVER_URL:-` + githubcommon.DotCom().WebURL() + `}/${REPO}.git"
   fi
 fi
 if [ -z "${REPO_URL:-}" ] && [ -z "${SOURCE_REPO:-}" ]; then
@@ -434,7 +491,8 @@ clone_default_branch() {
   fi
   rm -rf repo
   heads="$(git ls-remote --heads "${REPO_URL}")" || exit 1
-  if [ -n "$requested_branch" ] && printf '%s\n' "$heads" | awk '{print $2}' | grep -Fxq "refs/heads/${requested_branch}"; then
+  # Read all heads so an early match cannot cause SIGPIPE under pipefail.
+  if [ -n "$requested_branch" ] && printf '%s\n' "$heads" | awk -v ref="refs/heads/${requested_branch}" '$2 == ref {found=1} END {exit !found}'; then
     git clone --depth 1 --branch "${requested_branch}" "${REPO_URL}" repo
     branch="$requested_branch"
     return 0
@@ -529,7 +587,7 @@ checkout_github_branch() {
       echo "Could not resolve the pull request head branch." >&2
       exit 1
     fi
-    PR_HEAD=$(curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/pulls/${PR_NUMBER}" | jq -r .head.ref)
+    PR_HEAD=$(curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "${GITHUB_API_URL:-` + githubcommon.DotCom().APIURLEnv() + `}/repos/${REPO}/pulls/${PR_NUMBER}" | jq -r .head.ref)
   fi
   if [ -z "${PR_HEAD}" ] || [ "${PR_HEAD}" = "null" ]; then
     echo "Could not resolve the pull request head branch." >&2
@@ -632,20 +690,30 @@ if [ -f "$ctx" ]; then
     echo "node not found on PATH; skipping context repositories" >&2
   else
     _sp_tab="$(printf '\t')"
-    _sp_ctx_list="$(node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const r=Array.isArray(d.repositories)?d.repositories:[];for(const e of r){const u=((e&&e.url)||"").trim();const dir=((e&&e.directory)||"").trim();if(u&&dir){console.log(u+"\t"+dir);}}}catch(e){console.error("workspace_context.json parse failed: "+e.message);process.exit(1);}' "$ctx")" || exit 1
+    _sp_ctx_list="$(node -e 'const fs=require("fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const r=Array.isArray(d.repositories)?d.repositories:[];const url=(process.argv[3]||"").trim().replace(/\.git$/,"").match(/[\/:]([^\/:]+\/[^\/:]+)$/);const main=((process.argv[2]||"").trim()||(url?url[1]:"")).toLowerCase();for(const e of r){const u=((e&&e.url)||"").trim();const dir=((e&&e.directory)||"").trim();const repo=((e&&e.repository)||"").trim().toLowerCase();const b=((e&&e.branch)||"").trim()||"-";const ro=e&&e.readOnly?"1":"0";const np=e&&e.pushBlocked?"1":"0";if(main&&repo===main){continue;}if(u&&dir){console.log(u+"\t"+dir+"\t"+ro+"\t"+b+"\t"+np);}}}catch(e){console.error("workspace_context.json parse failed: "+e.message);process.exit(1);}' "$ctx" "${REPO:-}" "${REPO_URL:-}")" || exit 1
     if [ -n "$_sp_ctx_list" ]; then
       clone_context_repository() {
-        case "$1" in
-          https://github.com/*|https://www.github.com/*)
-            if [ -n "${` + GitHubContextTokenEnv + `:-}" ]; then
-              git -c credential.helper= -c 'credential.helper=!f() { echo username=superplane; echo "password=$` + GitHubContextTokenEnv + `"; }; f' clone --depth 1 "$1" "$2"
-              return
-            fi
-            ;;
-        esac
-        git clone --depth 1 "$1" "$2"
+        _sp_branch="$4"
+        if [ "$_sp_branch" = "-" ]; then
+          _sp_branch=""
+        fi
+        if [ "$3" = "1" ] && [ -n "${` + GitHubContextTokenEnv + `:-}" ]; then
+          case "$1" in
+            ` + githubcommon.DotCom().WebURL() + `/*|https://www.` + githubcommon.DotCom().WebHostname() + `/*)
+              git -c credential.helper= -c 'credential.helper=!f() { echo username=superplane; echo "password=$` + GitHubContextTokenEnv + `"; }; f' clone --depth 1 ${_sp_branch:+--branch "$_sp_branch"} "$1" "$2" || return 1
+              ;;
+            *)
+              git clone --depth 1 ${_sp_branch:+--branch "$_sp_branch"} "$1" "$2" || return 1
+              ;;
+          esac
+        else
+          git clone --depth 1 ${_sp_branch:+--branch "$_sp_branch"} "$1" "$2" || return 1
+        fi
+        if [ -n "$_sp_branch" ]; then
+          git -C "$2" remote set-head origin "$_sp_branch" || return 1
+        fi
       }
-      printf '%s\n' "$_sp_ctx_list" | while IFS="$_sp_tab" read -r url dir; do
+      printf '%s\n' "$_sp_ctx_list" | while IFS="$_sp_tab" read -r url dir readonly branch pushblocked; do
         case "$dir" in
           ""|"."|"/"|*..*)
             echo "Skipping context repository with unsafe directory: $dir" >&2
@@ -660,11 +728,17 @@ if [ -f "$ctx" ]; then
         esac
         if [ -d "$dir/.git" ]; then
           echo "$dir already checked out, reusing."
-          continue
+        else
+          mkdir -p "$(dirname "$dir")"
+          rm -rf "$dir"
+          clone_context_repository "$url" "$dir" "$readonly" "$branch" || exit 1
         fi
-        mkdir -p "$(dirname "$dir")"
-        rm -rf "$dir"
-        clone_context_repository "$url" "$dir" || exit 1
+        if [ "$pushblocked" = "1" ]; then
+          git -C "$dir" remote set-url --push origin read-only-repository || exit 1
+        fi
+        if [ "$readonly" = "0" ] && [ "${` + WorkspaceCheckoutCommitSetupEnv + `:-0}" = "1" ]; then
+          (cd "$dir" && bash -c ` + shellSingleQuoted(FactoryRepoCommitSetup()) + `) || exit 1
+        fi
       done
     fi
     unset _sp_tab _sp_ctx_list
@@ -721,6 +795,13 @@ fi
 `
 }
 
+// shellSingleQuoted quotes script as one shell word. Context repositories
+// run the commit setup with bash -c, because a subshell in an "|| exit 1"
+// list ignores set -e.
+func shellSingleQuoted(script string) string {
+	return "'" + strings.ReplaceAll(script, "'", `'\''`) + "'"
+}
+
 func appendWorkspaceCheckoutFile(files []TaskFile) []TaskFile {
 	for i := range files {
 		if files[i].Path == WorkspaceCheckoutScriptPath {
@@ -746,8 +827,8 @@ func taskShipsCheckout(files []TaskFile) bool {
 const (
 	setupHintPending   = "\nSetup commands (run in repo/ after clone, in order): "
 	setupHintDone      = "\nSetup commands already ran in repo/ after checkout, in order: "
-	contextHintPending = "\nCheckout: run `checkout` to check out repo/ and the context repositories. From repo/, read: "
-	contextHintDone    = "\nContext repositories are already checked out next to repo/. From repo/, read: "
+	contextHintPending = "\nCheckout: run `checkout` to check out repo/ and the other workspace repositories. From repo/, they are at: "
+	contextHintDone    = "\nThe other workspace repositories are already checked out next to repo/. From repo/, they are at: "
 )
 
 // ApplyFactoryCheckout inserts the checkout command after setup and before
@@ -755,11 +836,11 @@ const (
 // already clones keeps that step and does not get a second checkout.
 // Prompt hints stay on the saved-clone instructions unless this inserts
 // the command, because only then have setup and context checkout run.
-func ApplyFactoryCheckout(files []TaskFile, commands []TaskCommand, steps []AgentStep) []TaskCommand {
+func ApplyFactoryCheckout(files []TaskFile, commands []TaskCommand, steps []AgentStep, skipCheckout bool) []TaskCommand {
 	if !taskShipsCheckout(files) {
 		return commands
 	}
-	return InsertFactoryCheckoutCommand(commands, steps, files)
+	return InsertFactoryCheckoutCommand(commands, steps, files, skipCheckout)
 }
 
 // InsertFactoryCheckoutCommand inserts checkout before the first canvas
@@ -767,12 +848,17 @@ func ApplyFactoryCheckout(files []TaskFile, commands []TaskCommand, steps []Agen
 // regular commands so the task log shows them apart. Steps that already
 // run git clone, or the checkout helper, are left unchanged so saved
 // automations keep their own clone and run setup themselves.
-func InsertFactoryCheckoutCommand(commands []TaskCommand, steps []AgentStep, files []TaskFile) []TaskCommand {
+func InsertFactoryCheckoutCommand(commands []TaskCommand, steps []AgentStep, files []TaskFile, skipCheckout bool) []TaskCommand {
 	if stepsAlreadyCheckout(steps) {
 		return commands
 	}
-	markCheckoutHintsComplete(files)
-	inserted := factoryCheckoutCommands(files)
+	inserted := factoryCheckoutCommands(files, skipCheckout)
+	if len(inserted) == 0 {
+		return commands
+	}
+	if !skipCheckout {
+		markCheckoutHintsComplete(files)
+	}
 	for i, command := range commands {
 		if command.Kind == LiveLogKindSetup {
 			continue
@@ -785,13 +871,17 @@ func InsertFactoryCheckoutCommand(commands []TaskCommand, steps []AgentStep, fil
 	return append(commands, inserted...)
 }
 
-func factoryCheckoutCommands(files []TaskFile) []TaskCommand {
-	commands := []TaskCommand{{
-		Name:    "Checkout",
-		Command: WrapAgentStepCommand("checkout"),
-		Kind:    LiveLogKindBash,
-		Preview: LiveLogText("Checkout"),
-	}}
+func factoryCheckoutCommands(files []TaskFile, skipCheckout bool) []TaskCommand {
+	commands := make([]TaskCommand, 0, 2)
+	if !skipCheckout {
+		commands = append(commands, TaskCommand{
+			Name:         "Checkout",
+			Command:      WrapAgentStepCommand("checkout"),
+			Kind:         LiveLogKindBash,
+			Preview:      LiveLogText("Checkout"),
+			CheckoutOnly: true,
+		})
+	}
 	setup := setupCommandsFromFiles(files)
 	if len(setup) == 0 {
 		return commands
@@ -877,6 +967,31 @@ func skipSetupCommands(configuration any) bool {
 	}
 	enabled, ok := config[SkipSetupCommandsField].(bool)
 	return ok && enabled
+}
+
+// taskTargetsOtherRepository reports whether repo/ holds a workspace
+// repository other than the primary. Setup steps are written for the
+// primary repository, so they must not run in another repository.
+func taskTargetsOtherRepository(environment []TaskEnvironmentVariable, factory *models.Factory) bool {
+	primary := models.CanonicalContextRepo(factory.OnboardingConfigValue().AppRepository)
+	repository, _ := environmentValue(environment, "REPO")
+	repository = models.CanonicalContextRepo(repository)
+	if repository == "" {
+		url, _ := environmentValue(environment, "REPO_URL")
+		repository = repositoryFromCloneURL(url)
+	}
+	return primary != "" && repository != "" && repository != primary
+}
+
+// repositoryFromCloneURL returns the owner/name of a clone URL in lower case.
+func repositoryFromCloneURL(url string) string {
+	parts := strings.FieldsFunc(strings.TrimSuffix(strings.TrimSpace(url), ".git"), func(r rune) bool {
+		return r == '/' || r == ':'
+	})
+	if len(parts) < 2 {
+		return ""
+	}
+	return models.CanonicalContextRepo(parts[len(parts)-2] + "/" + parts[len(parts)-1])
 }
 
 func workspaceMCPAccessTokenLifetime(configuration any) time.Duration {
@@ -1120,7 +1235,11 @@ func workspaceAgentResourcesHint(mcpNames []string, setupCommands []string, cont
 			if repository == "" {
 				repository = contextRepos[i].Name
 			}
-			names = append(names, repository+" (../"+WorkspaceContextRepoDirectory(repository)+")")
+			label := repository + " (../" + WorkspaceContextRepoDirectory(repository) + ")"
+			if !contextRepos[i].Config.Data().ContextRepoWritable() {
+				label += " (read only)"
+			}
+			names = append(names, label)
 		}
 		builder.WriteString(contextHintPending)
 		builder.WriteString(strings.Join(names, ", "))

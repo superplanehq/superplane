@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -18,7 +19,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/datadog"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
-	"github.com/superplanehq/superplane/pkg/integrations/productive"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -29,42 +29,22 @@ import (
 	_ "github.com/superplanehq/superplane/pkg/registryimports"
 )
 
-func Test__ProductiveTaskItem(t *testing.T) {
-	item := productiveTaskItem(productive.Task{
-		ID:          "91",
-		Number:      "512",
-		Title:       "Fix payment retries",
-		Description: "Retries fail silently.",
-	}, "12345")
-
-	assert.Equal(t, "91", item.ID)
-	assert.Equal(t, "#512", item.Key)
-	assert.Equal(t, "Fix payment retries", item.Title)
-	assert.Equal(t, "Retries fail silently.", item.Body)
-	assert.Equal(t, "https://app.productive.io/12345/tasks/91", item.URL)
-}
-
 func TestParseGitHubIssueURL(t *testing.T) {
-	repository, number, ok := parseGitHubIssueURL("https://github.com/acme/payments/issues/12#issuecomment-1")
+	host, repository, number, ok := parseGitHubIssueURL("https://github.com/acme/payments/issues/12#issuecomment-1")
 	assert.True(t, ok)
+	assert.Equal(t, "github.com", host.WebHostname())
 	assert.Equal(t, "acme/payments", repository)
 	assert.Equal(t, 12, number)
 
-	_, _, ok = parseGitHubIssueURL("https://github.com/acme/payments/pull/12")
-	assert.False(t, ok)
-	_, _, ok = parseGitHubIssueURL("https://example.com/acme/payments/issues/12")
-	assert.False(t, ok)
-}
-
-func TestParseProductiveTaskURL(t *testing.T) {
-	organizationID, taskID, ok := parseProductiveTaskURL("https://app.productive.io/12345/tasks/91")
+	host, repository, number, ok = parseGitHubIssueURL("https://acme.ghe.com/acme/payments/issues/12")
 	assert.True(t, ok)
-	assert.Equal(t, "12345", organizationID)
-	assert.Equal(t, "91", taskID)
+	assert.Equal(t, "acme.ghe.com", host.WebHostname())
+	assert.Equal(t, "acme/payments", repository)
+	assert.Equal(t, 12, number)
 
-	_, _, ok = parseProductiveTaskURL("https://app.productive.io/12345/projects/91")
+	_, _, _, ok = parseGitHubIssueURL("https://github.com/acme/payments/pull/12")
 	assert.False(t, ok)
-	_, _, ok = parseProductiveTaskURL("https://example.com/12345/tasks/91")
+	_, _, _, ok = parseGitHubIssueURL("https://example.com/acme/payments/issues/12")
 	assert.False(t, ok)
 }
 
@@ -342,6 +322,28 @@ func Test__ImportFactoryIntakeItem(t *testing.T) {
 			return stubIntakeItemSource{items: []IntakeItem{item}}, nil
 		},
 	}
+
+	t.Run("subscription import requires the caller connection and preserves the retry", func(t *testing.T) {
+		factory := newFactory(t)
+		intake := createIntake(t, factory)
+		db := database.DB(t.Context())
+		subscription := true
+		require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
+		req := &pb.ImportFactoryIntakeItemRequest{FactoryId: factory.ID.String(), IntakeId: intake.ID.String(), ItemId: item.ID}
+		_, err := ImportFactoryIntakeItem(ctx, deps, orgID, req)
+		requireCodexConnectionRequired(t, err)
+		orders, err := factory.ListWorkOrders(db, models.ListFactoryWorkOrdersFilters{})
+		require.NoError(t, err)
+		assert.Empty(t, orders)
+		connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
+		require.NoError(t, err)
+		require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+		response, err := ImportFactoryIntakeItem(ctx, deps, orgID, req)
+		require.NoError(t, err)
+		require.Len(t, response.Order.Assignees, 1)
+		assert.Equal(t, r.User.String(), response.Order.Assignees[0].Id)
+		assert.Equal(t, item.Body, response.Order.Description)
+	})
 
 	t.Run("creates a draft work order with the ticket origin", func(t *testing.T) {
 		factory := newFactory(t)

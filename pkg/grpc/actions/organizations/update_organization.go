@@ -3,8 +3,9 @@ package organizations
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -17,6 +18,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const organizationNameMaxLength = 255 // Matches organizations.name in the database.
+
 func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Organization) (*pb.UpdateOrganizationResponse, error) {
 	if pbOrganization == nil {
 		return nil, grpcerrors.InvalidArgument(nil, "organization is required")
@@ -26,7 +29,7 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 		return nil, grpcerrors.InvalidArgument(nil, "organization metadata is required")
 	}
 
-	tx := database.Conn()
+	tx := database.DB(ctx)
 	organization, err := models.FindOrganizationByIDOrSlug(tx, orgID)
 	if err != nil {
 		return nil, grpcerrors.NotFound(err, "organization not found")
@@ -35,8 +38,15 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 	previousName := organization.Name
 	previousSlug := organization.Slug
 
-	if pbOrganization.Metadata.Name != "" {
-		organization.Name = pbOrganization.Metadata.Name
+	if pbOrganization.Metadata.Name != nil {
+		name := strings.TrimSpace(pbOrganization.Metadata.GetName())
+		if name == "" {
+			return nil, grpcerrors.InvalidArgument(nil, "organization name is required")
+		}
+		if utf8.RuneCountInString(name) > organizationNameMaxLength {
+			return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("Name must be %d characters or fewer.", organizationNameMaxLength))
+		}
+		organization.Name = name
 	}
 
 	if pbOrganization.Metadata.Description != "" {
@@ -47,9 +57,7 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 		return nil, err
 	}
 
-	now := time.Now()
-	organization.UpdatedAt = &now
-	err = tx.Save(organization).Error
+	err = organization.UpdateSettings(tx)
 	if err != nil {
 		if isTakenOrganizationIdentityError(err) {
 			// Names are not required to be unique; only the slug still has a
@@ -77,7 +85,7 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 		Organization: &pb.Organization{
 			Metadata: &pb.Organization_Metadata{
 				Id:          organization.ID.String(),
-				Name:        organization.Name,
+				Name:        &organization.Name,
 				Slug:        organization.Slug,
 				Description: organization.Description,
 				CreatedAt:   timestamppb.New(*organization.CreatedAt),

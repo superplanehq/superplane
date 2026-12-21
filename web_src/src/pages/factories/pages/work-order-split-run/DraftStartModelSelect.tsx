@@ -1,19 +1,27 @@
-import { useFactoryTaskIdentity } from "../../factoryTaskContext";
-import { Bot, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/ui/dropdownMenu";
+import { cn } from "@/lib/utils";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from "@/ui/dropdownMenu";
 import { DropdownMenuValueSub } from "@/ui/dropdownMenu/DropdownMenuValueSub";
 
-import { useFactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
-import {
-  THINKING_LEVEL_HIGH,
-  THINKING_LEVEL_LOW,
-  THINKING_LEVEL_MEDIUM,
-  modelNameWithThinking,
-} from "@/lib/thinkingLevel";
+import type { FactoryLineRunnerModels } from "@/hooks/useFactoryLineRunnerModels";
 
-import { DRAFT_START_MODEL_AUTO } from "./draftStartModel";
+import {
+  draftStartThinkingOptions,
+  resolveDraftStartSelection,
+  selectDraftStartModel,
+  type DraftStartSelection,
+} from "./draftStartModel";
+import { draftStartDefaultsStatus, type DraftStartDefaults } from "@/hooks/useDraftStartDefaults";
+import { DraftStartSelectionLabel } from "./DraftStartSelectionLabel";
+import { CursorModelMenu } from "@/ui/CursorModelMenu";
 
 type Appearance = "icon" | "labeled" | "ghost";
 
@@ -29,47 +37,42 @@ const TRIGGER_CLASS: Record<Appearance, string> = {
   ghost: "gap-1.5 text-muted-foreground hover:text-foreground",
 };
 
-const START_THINKING_LEVELS = [
-  { value: THINKING_LEVEL_LOW, label: "Low" },
-  { value: THINKING_LEVEL_MEDIUM, label: "Medium" },
-  { value: THINKING_LEVEL_HIGH, label: "High" },
-];
-
 /**
- * Picks the runner model and thinking for Start. `icon` is the chevron fused to Start,
+ * Picks the runner model and thinking for Start. Use the saved owner's
+ * catalog, or the caller's catalog when the task has no owner.
+ * `icon` is the chevron fused to Start,
  * `labeled` the capsule segment, `ghost` the quiet control on the refine
  * strip settings row. Closed labeled and ghost triggers show the model name
  * and the thinking word when one is chosen.
  */
 export function DraftStartModelSelect({
-  organizationId,
-  factoryId,
-  orderId,
-  lineName,
+  catalog,
   model,
   thinkingLevel,
+  cursorVariant,
+  defaults,
   onChange,
   disabled = false,
   appearance = "icon",
 }: {
-  organizationId?: string;
-  factoryId?: string;
-  orderId?: string;
-  lineName?: string;
-  model: string;
-  thinkingLevel: string;
-  onChange: (next: { model: string; thinkingLevel: string }) => void;
+  catalog?: FactoryLineRunnerModels;
+  model?: string;
+  thinkingLevel?: string;
+  cursorVariant?: string;
+  defaults: DraftStartDefaults;
+  onChange: (next: DraftStartSelection) => void;
   disabled?: boolean;
   appearance?: Appearance;
 }) {
-  const task = useFactoryTaskIdentity();
-  const models = useFactoryLineRunnerModels(organizationId, factoryId, lineName, true, orderId ?? task.orderId);
-  const selectedName =
-    model === DRAFT_START_MODEL_AUTO
-      ? "Auto"
-      : (models.data?.models ?? []).find((item) => item.id === model)?.name || model;
-  const closedLabel = modelNameWithThinking(selectedName, thinkingLevel);
+  const resolved = resolveDraftStartSelection(
+    { model, thinkingLevel, cursorVariant },
+    defaults.values ?? {},
+    defaults.values ? undefined : draftStartDefaultsStatus(defaults),
+    catalog,
+  );
+  const retryDefaults = retryMissingDefaults(defaults, Boolean(resolved.cursor));
   const showName = appearance !== "icon";
+  const savedThinking = defaults.values?.thinkingLevel;
 
   return (
     <DropdownMenu>
@@ -78,37 +81,58 @@ export function DraftStartModelSelect({
           type="button"
           size={showName ? "sm" : "icon-xs"}
           variant={TRIGGER_VARIANT[appearance]}
-          aria-label={`Model: ${closedLabel}`}
+          aria-label={resolved.accessibleLabel}
           data-testid="split-run-draft-model"
           disabled={disabled}
-          className={TRIGGER_CLASS[appearance]}
+          className={cn(
+            TRIGGER_CLASS[appearance],
+            appearance === "ghost" && "gap-1 text-[13px] font-normal",
+            "min-w-0 max-w-full",
+          )}
         >
-          {appearance === "ghost" ? <Bot className="size-4" aria-hidden /> : null}
-          {showName ? closedLabel : null}
+          {showName ? <DraftStartSelectionLabel resolved={resolved} /> : null}
           <ChevronDown className={showName ? "size-3 opacity-60" : "size-3.5"} aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="min-w-44">
-        <DropdownMenuValueSub
-          label="Model"
-          testId="split-run-draft-model-list"
-          value={model}
-          options={[
-            { value: DRAFT_START_MODEL_AUTO, label: "Auto" },
-            ...(models.data?.models ?? [])
-              .filter((item) => (item.id ?? "") !== "")
-              .map((item) => ({ value: item.id ?? "", label: item.name || item.id || "" })),
-          ]}
-          onValueChange={(nextModel) => onChange({ model: nextModel, thinkingLevel })}
-        />
-        <DropdownMenuValueSub
-          label="Thinking"
-          testId="split-run-draft-thinking"
-          value={thinkingLevel}
-          options={START_THINKING_LEVELS}
-          onValueChange={(nextThinking) => onChange({ model, thinkingLevel: nextThinking })}
-        />
+      <DropdownMenuContent align="end" side="top" className="min-w-44 max-w-[calc(100vw-1rem)]">
+        {retryDefaults ? (
+          <DropdownMenuItem onSelect={retryDefaults}>Retry Implementation defaults</DropdownMenuItem>
+        ) : null}
+        {resolved.cursor ? (
+          <CursorModelMenu picker={resolved.cursor} inheritsStageDefaults={!model} onChange={onChange} />
+        ) : (
+          <DropdownMenuValueSub
+            label="Model"
+            testId="split-run-draft-model-list"
+            value={model ?? ""}
+            displayedValue={resolved.modelLabel}
+            options={resolved.modelOptions}
+            onValueChange={(nextModel) =>
+              onChange(selectDraftStartModel({ model: nextModel || undefined, thinkingLevel }, catalog))
+            }
+          />
+        )}
+        {resolved.showThinking && (
+          <DropdownMenuValueSub
+            label="Thinking"
+            testId="split-run-draft-thinking"
+            value={resolved.thinkingOption}
+            displayedValue={resolved.thinkingLabel}
+            options={draftStartThinkingOptions(model, savedThinking, catalog)}
+            onValueChange={(nextThinking) => onChange({ model, thinkingLevel: nextThinking || undefined })}
+          />
+        )}
+        {resolved.canReset ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onChange({})}>Use defaults</DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+function retryMissingDefaults(defaults: DraftStartDefaults, cursor: boolean) {
+  return cursor || defaults.values ? undefined : defaults.retry;
 }

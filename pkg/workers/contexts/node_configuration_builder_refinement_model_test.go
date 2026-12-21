@@ -1,6 +1,7 @@
 package contexts
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -8,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -23,7 +23,7 @@ func TestBuildRefinementModel(t *testing.T) {
 		override  string
 		excluded  string
 	}{
-		{"hosted Claude", "runnerClaudeCode", "hosted", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-5"},
+		{"hosted OpenRouter", "runnerOpenRouter", "hosted", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-5"},
 		{"ChatGPT subscription", "runnerCodex", "subscription", "gpt-5-codex", "gpt-5.4", "gpt-4.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,15 +31,18 @@ func TestBuildRefinementModel(t *testing.T) {
 			db := database.DB(t.Context())
 			f, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 			require.NoError(t, err)
-			_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-				Provider: models.UsageProviderAnthropic, Enabled: true, APIKey: []byte("encrypted"),
-				AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"},
-			})
-			require.NoError(t, err)
-			t.Cleanup(func() { db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{}) })
+			if tc.source == "hosted" {
+				_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
+					Provider: models.UsageProviderOpenRouter, Enabled: true, APIKey: []byte("encrypted"), ManagementKey: []byte("encrypted"),
+					AllowedModels: datatypes.JSONSlice[string]{tc.stored, tc.override},
+				})
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					require.NoError(t, database.DB(context.Background()).Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{}).Error)
+				})
+			}
 			if tc.source == "subscription" {
-				require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCodexSubscriptions))
-				connection, err := models.CreateFactoryCodexConnection(db, r.Organization.ID, f.ID, r.User, time.Now())
+				connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 				require.NoError(t, err)
 				require.NoError(t, connection.StoreUsage(db, nil, []models.CodexModel{{Model: tc.override}, {Model: tc.stored}}, time.Now()))
 				require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
@@ -74,8 +77,14 @@ func TestBuildRefinementModel(t *testing.T) {
 					require.NoError(t, db.Model(dispatch).Updates(map[string]any{"model": tc.stored, "thinking_level": "high"}).Error)
 					configuration := map[string]any{"model": tc.stored, "thinkingLevel": "low", "credentials": map[string]any{"source": tc.source}}
 					resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).WithRunID(run.ID).WithNodeID("refine-task").WithRootEvent(&event.ID).Build(configuration)
-					if tc.source == "subscription" && model == tc.excluded {
-						require.ErrorIs(t, err, models.ErrSubscriptionModelUnavailable)
+					if model == tc.excluded {
+						if tc.source == "subscription" {
+							require.ErrorIs(t, err, models.ErrSubscriptionModelUnavailable)
+							assert.True(t, models.IsPermanentSubscriptionAdmissionError(err))
+						} else {
+							require.ErrorIs(t, err, models.ErrAutomationModelUnavailable)
+						}
+						assert.Contains(t, err.Error(), model)
 						require.NoError(t, models.EndPlanningSessionForFinishedRun(db, run.ID, models.CanvasRunResultPassed))
 						return
 					}

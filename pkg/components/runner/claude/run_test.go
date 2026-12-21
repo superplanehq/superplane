@@ -9,35 +9,24 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestThinkingArgsMapsEffortFlags(t *testing.T) {
-	assert.Empty(t, thinkingArgsFromScript(t, ""))
-	assert.Empty(t, thinkingArgsFromScript(t, "default"))
-	assert.Equal(t, []string{"--effort", "low"}, thinkingArgsFromScript(t, "low"))
-	assert.Equal(t, []string{"--effort", "medium"}, thinkingArgsFromScript(t, "MEDIUM"))
-	assert.Equal(t, []string{"--effort", "high"}, thinkingArgsFromScript(t, "high"))
-}
-
-func thinkingArgsFromScript(t *testing.T, thinking string) []string {
-	t.Helper()
-	script, err := filepath.Abs("run.js")
-	require.NoError(t, err)
-	cmd := exec.Command(
-		"node",
-		"-e",
-		`const { thinkingArgs } = require(process.argv[1]); process.stdout.write(JSON.stringify(thinkingArgs(process.argv[2])));`,
-		script,
-		thinking,
-	)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
-	var args []string
-	require.NoError(t, json.Unmarshal(out, &args))
-	return args
+func TestClaudePassesExplicitEffortToTheCLI(t *testing.T) {
+	for _, level := range []string{"low", "MEDIUM", "high", "xhigh", "max"} {
+		t.Run(level, func(t *testing.T) {
+			run := runClaudeWithFakeCLI(t, level)
+			expected := strings.ToLower(level)
+			assert.Equal(t, &expected, run.effort)
+		})
+	}
+	for _, level := range []string{"", "default"} {
+		run := runClaudeWithFakeCLI(t, level)
+		assert.Nil(t, run.effort)
+	}
 }
 
 func TestAllowedClaudeToolsRejectsUnknownPlanningKind(t *testing.T) {
@@ -71,9 +60,9 @@ func TestAllowedClaudeToolsAllowsAnalysisPublishTools(t *testing.T) {
 
 	assert.Contains(t, tools, "Read")
 	assert.Contains(t, tools, "Bash")
-	assert.Contains(t, tools, "mcp__superplane")
-	assert.Contains(t, tools, "mcp__superplane__propose_update")
-	assert.Contains(t, tools, "mcp__superplane__inspect_attachment")
+	assert.NotContains(t, tools, "mcp__superplane")
+	assert.NotContains(t, tools, "mcp__superplane__propose_update")
+	assert.NotContains(t, tools, "mcp__superplane__inspect_attachment")
 	assert.NotContains(t, tools, "mcp__superplane__suggest_owners")
 	assert.NotContains(t, tools, "mcp__superplane__assign_owner")
 	assert.NotContains(t, tools, "mcp__superplane_global")
@@ -82,54 +71,103 @@ func TestAllowedClaudeToolsAllowsAnalysisPublishTools(t *testing.T) {
 	assert.NotContains(t, tools, "mcp__superplane__propose_confidence")
 	assert.NotContains(t, tools, "mcp__superplane__survey")
 	assert.NotContains(t, tools, "mcp__superplane__create_task")
-	assert.Contains(t, tools, "mcp__superplane__inspect_attachment")
 	assert.NotContains(t, tools, "mcp__superplane__propose_draft")
 	assert.NotContains(t, tools, "Edit")
 	assert.NotContains(t, tools, "Write")
 }
 
-func TestClaudeAllowsAndStartsTheGlobalMCPServer(t *testing.T) {
-	for name, env := range map[string]map[string]string{
-		"task run": {"SUPERPLANE_RUNNER_TOKEN": "runner-token"},
-		"planning": {
-			"SUPERPLANE_PLANNING_SESSION_ID":   "session-1",
-			"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
-			"SUPERPLANE_RUNNER_TOKEN":          "runner-token",
-		},
-		"merge confidence": {
-			"SUPERPLANE_MERGE_CONFIDENCE_TOKEN": "merge-token",
-			"SUPERPLANE_RUNNER_TOKEN":           "runner-token",
-		},
+func TestClaudeStartsOnlyTheGlobalMCPServerWithARunnerToken(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		env   []string
+		tools string
+	}{
+		{name: "task run", env: []string{"SUPERPLANE_ARTIFACT_TOKEN=artifact-token", "SUPERPLANE_PUBLISH_LINKS=yes"}, tools: "Bash,Read,Edit,Write,mcp__superplane_global"},
+		{name: "planning", env: []string{"SUPERPLANE_PLANNING_SESSION_ID=session-1", "SUPERPLANE_PLANNING_SESSION_KIND=work_order_analysis"}, tools: "Read,Bash,mcp__superplane_global"},
+		{name: "merge confidence", env: nil, tools: "Bash,Read,Edit,Write,mcp__superplane_global"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			tools := strings.Split(allowedClaudeToolsFromScript(t, env), ",")
-			assert.Contains(t, tools, "mcp__superplane_global")
-			assert.NotContains(t, tools, "mcp__superplane__suggest_owners")
+		t.Run(tc.name, func(t *testing.T) {
+			run := runClaudeWithFakeCLI(t, "", append(tc.env, "SUPERPLANE_RUNNER_TOKEN=runner-token")...)
 
-			taskDir := t.TempDir()
-			config := claudeMCPConfigFromScript(t, taskDir, env, false)
-			servers, _ := config["mcpServers"].(map[string]any)
-			global, _ := servers["superplane_global"].(map[string]any)
-			assert.Equal(t, []any{filepath.Join(taskDir, "superplane_mcp", "server.js")}, global["args"])
+			assert.Equal(t, tc.tools, run.allowedTools)
+			assert.Equal(t, map[string]any{
+				"superplane_global": map[string]any{"command": "node", "args": []any{filepath.Join(run.taskDir, "superplane_mcp", "server.js")}},
+			}, run.mcpServers)
 		})
 	}
 }
 
-func claudeMCPConfigFromScript(t *testing.T, taskDir string, env map[string]string, includeSuperplane bool) map[string]any {
+func TestClaudeStartsTheLegacyMCPServerWithoutARunnerToken(t *testing.T) {
+	run := runClaudeWithFakeCLI(t, "")
+
+	assert.Equal(t, "Bash,Read,Edit,Write", run.allowedTools)
+	assert.Nil(t, run.mcpServers)
+}
+
+type claudeRun struct {
+	taskDir      string
+	allowedTools string
+	mcpServers   map[string]any
+	effort       *string
+}
+
+func runClaudeWithFakeCLI(t *testing.T, thinking string, env ...string) claudeRun {
 	t.Helper()
+	taskDir := t.TempDir()
+	prompt := filepath.Join(taskDir, "prompt.txt")
+	argsFile := filepath.Join(taskDir, "claude-args")
+	configCopy := filepath.Join(taskDir, "mcp-config-copy.json")
+	require.NoError(t, os.WriteFile(prompt, []byte("Do the task."), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(taskDir, "prompt_count"), []byte("0\n"), 0o600))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(taskDir, "agent_message.js"),
+		[]byte(`module.exports.recordAgentMessage = async () => {};`),
+		0o600,
+	))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(taskDir, "claude"),
+		[]byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CLAUDE_ARGS_FILE\"\n"+
+			"while [ $# -gt 0 ]; do if [ \"$1\" = \"--mcp-config\" ]; then cp \"$2\" \"$MCP_CONFIG_COPY\"; fi; shift; done\n"+
+			"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Done.\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n"),
+		0o700,
+	))
+
 	script, err := filepath.Abs("run.js")
 	require.NoError(t, err)
-	payload, err := json.Marshal(env)
+	cmd := exec.Command("node", script, prompt, "", thinking)
+	cmd.Env = append(append(os.Environ(),
+		"PATH="+taskDir+":"+os.Getenv("PATH"),
+		"SUPERPLANE_TASK_DIR="+taskDir,
+		"SUPERPLANE_RESULT_FILE="+filepath.Join(taskDir, "result.json"),
+		"CLAUDE_ARGS_FILE="+argsFile,
+		"MCP_CONFIG_COPY="+configCopy,
+	), env...)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+
+	rawArgs, err := os.ReadFile(argsFile)
 	require.NoError(t, err)
-	cmd := exec.Command("node", "-e", `const { writeClaudeMCPConfig } = require(process.argv[1]); process.stdout.write(writeClaudeMCPConfig(process.argv[2], JSON.parse(process.argv[3]), process.argv[4] === "true"));`, script, taskDir, string(payload), fmt.Sprint(includeSuperplane))
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
-	require.NotEmpty(t, string(out))
-	content, err := os.ReadFile(string(out))
-	require.NoError(t, err)
+	args := strings.Split(strings.TrimSpace(string(rawArgs)), "\n")
+	run := claudeRun{taskDir: taskDir}
+	for i, arg := range args {
+		if i+1 == len(args) {
+			break
+		}
+		switch arg {
+		case "--allowedTools":
+			run.allowedTools = args[i+1]
+		case "--effort":
+			run.effort = &args[i+1]
+		}
+	}
+	content, err := os.ReadFile(configCopy)
+	if err != nil {
+		return run
+	}
 	var config map[string]any
 	require.NoError(t, json.Unmarshal(content, &config))
-	return config
+	run.mcpServers, _ = config["mcpServers"].(map[string]any)
+	return run
 }
 
 func TestAllowedClaudeToolsUsesProposeUpdateWithoutReviewEnv(t *testing.T) {
@@ -139,7 +177,7 @@ func TestAllowedClaudeToolsUsesProposeUpdateWithoutReviewEnv(t *testing.T) {
 		"SUPERPLANE_RUN_TOKEN":             "token",
 		"SUPERPLANE_BASE_URL":              "http://localhost:8000",
 	})
-	assert.Contains(t, tools, "mcp__superplane__propose_update")
+	assert.NotContains(t, tools, "mcp__superplane__propose_update")
 	assert.NotContains(t, tools, "mcp__superplane__propose_spec")
 }
 
@@ -152,21 +190,20 @@ func TestAllowedClaudeToolsIgnoresLegacyScoreEnv(t *testing.T) {
 		"SUPERPLANE_RUN_TOKEN":             "token",
 		"SUPERPLANE_BASE_URL":              "http://localhost:8000",
 	})
-	assert.Contains(t, tools, "mcp__superplane__propose_update")
+	assert.NotContains(t, tools, "mcp__superplane__propose_update")
 	assert.NotContains(t, tools, "mcp__superplane__propose_clarity")
 	assert.NotContains(t, tools, "mcp__superplane__propose_confidence")
 }
 
 func TestAllowedClaudeToolsAllowsMergeConfidenceReport(t *testing.T) {
 	tools := allowedClaudeToolsFromScript(t, map[string]string{
-		"SUPERPLANE_MERGE_CONFIDENCE_TOKEN": "token",
-		"SUPERPLANE_BASE_URL":               "https://app.example",
+		"SUPERPLANE_BASE_URL": "https://app.example",
 	})
 
 	assert.Contains(t, tools, "Bash")
 	assert.Contains(t, tools, "Read")
-	assert.Contains(t, tools, "mcp__superplane")
-	assert.Contains(t, tools, "mcp__superplane__report_merge_check")
+	assert.NotContains(t, tools, "mcp__superplane")
+	assert.NotContains(t, tools, "mcp__superplane__report_merge_check")
 	assert.NotContains(t, tools, "mcp__superplane__propose_spec")
 	assert.NotContains(t, tools, "mcp__superplane__upload_artifact")
 }
@@ -180,7 +217,7 @@ func TestAllowedClaudeToolsIncludesWorkspaceMCPNames(t *testing.T) {
 		"SUPERPLANE_WORKSPACE_MCP_CONFIG":  configPath,
 	})
 	assert.Contains(t, tools, "mcp__docs")
-	assert.Contains(t, tools, "mcp__superplane")
+	assert.NotContains(t, tools, "mcp__superplane")
 }
 
 func TestDisallowedClaudeToolsIncludesWorkspaceMCPTools(t *testing.T) {
@@ -202,7 +239,7 @@ func TestAllowedClaudeToolsReadsWorkspaceMCPFromTaskDir(t *testing.T) {
 		"SUPERPLANE_WORKSPACE_MCP_CONFIG":  "/task/workspace_mcp.json",
 	})
 	assert.Contains(t, tools, "mcp__deepwiki")
-	assert.Contains(t, tools, "mcp__superplane")
+	assert.NotContains(t, tools, "mcp__superplane")
 }
 
 func TestPlanningSystemPromptUsesAnalysisCopy(t *testing.T) {
@@ -210,11 +247,10 @@ func TestPlanningSystemPromptUsesAnalysisCopy(t *testing.T) {
 		"SUPERPLANE_PLANNING_SESSION_ID":   "session-1",
 		"SUPERPLANE_PLANNING_SESSION_KIND": "work_order_analysis",
 	})
-	assert.Contains(t, analysis, "propose_update")
-	assert.Contains(t, analysis, "integer from 1 through 3")
+	assert.Contains(t, analysis, "propose_plan")
 	assert.NotContains(t, analysis, "Call propose_clarity")
 	assert.NotContains(t, analysis, "Call propose_confidence")
-	assert.NotContains(t, analysis, "propose_plan")
+	assert.NotContains(t, analysis, "propose_update")
 	assert.Contains(t, analysis, "Use the managed refinement guidance")
 	assert.Contains(t, analysis, "Use only the analysis tools")
 	assert.Contains(t, analysis, "Do not call propose_spec, propose_clarity, propose_confidence, or survey")
@@ -222,7 +258,7 @@ func TestPlanningSystemPromptUsesAnalysisCopy(t *testing.T) {
 	assert.Contains(t, analysis, "does not publish the specification or the scores")
 	assert.NotContains(t, analysis, "Do not leave a written plan unpublished")
 	assert.NotContains(t, analysis, "Call propose_spec when the task prompt says")
-	assert.Contains(t, analysis, "inspect_attachment")
+	assert.Contains(t, analysis, "get_artifact")
 	assert.Contains(t, analysis, "Do not curl a signed URL")
 	assert.Contains(t, analysis, "Do not use OCR")
 	assert.Contains(t, analysis, "Do not name files")
@@ -263,8 +299,8 @@ func TestAllowedClaudeToolsAddsPublishLinkWithoutScreenshotTools(t *testing.T) {
 		"SUPERPLANE_PUBLISH_LINKS":  "yes",
 	})
 
-	assert.Contains(t, tools, "Bash,Read,Edit,Write")
-	assert.Contains(t, tools, "mcp__superplane__publish_link")
+	assert.Equal(t, "Bash,Read,Edit,Write", tools)
+	assert.NotContains(t, tools, "mcp__superplane__publish_link")
 	assert.NotContains(t, tools, "mcp__superplane__upload_artifact")
 	assert.NotContains(t, tools, "mcp__superplane__inspect_screenshot")
 }
@@ -274,16 +310,17 @@ func TestAllowedClaudeToolsAddsArtifactToolsOutsidePlanning(t *testing.T) {
 		"SUPERPLANE_ARTIFACT_TOKEN": "artifact-token",
 	})
 
-	assert.Contains(t, tools, "Bash,Read,Edit,Write")
-	assert.Contains(t, tools, "mcp__superplane__inspect_screenshot")
-	assert.Contains(t, tools, "mcp__superplane__upload_artifact")
-	assert.Contains(t, tools, "mcp__superplane__report_visual_evidence_unavailable")
+	assert.Equal(t, "Bash,Read,Edit,Write", tools)
+	assert.NotContains(t, tools, "mcp__superplane__inspect_screenshot")
+	assert.NotContains(t, tools, "mcp__superplane__upload_artifact")
+	assert.NotContains(t, tools, "mcp__superplane__report_visual_evidence_unavailable")
 	assert.NotContains(t, tools, "mcp__superplane__propose_spec")
 }
 
 func TestFormatStreamJsonLinesRedactsSecretsAndSummarizesImages(t *testing.T) {
-	token := "github-token-for-claude-redaction"
-	t.Setenv("GITHUB_TOKEN", token)
+	token := "z7!"
+	t.Setenv("FIGMA_ACCESS", token)
+	t.Setenv("SUPERPLANE_SECRET_ENV_NAMES", `["FIGMA_ACCESS"]`)
 	image := strings.Repeat("a", 2048)
 	output := runClaudeFormatter(t, []string{
 		fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"text","text":%q},{"type":"thinking","thinking":%q},{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":%q}}]}}`, token, token, "git remote set-url origin https://x-access-token:"+token+"@github.com/acme/app.git"),
@@ -384,7 +421,7 @@ func TestClaudeAnalysisRunRecordsTheAgentMessage(t *testing.T) {
 	require.NoError(t, os.WriteFile(prompt, []byte("Analyze the task."), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(taskDir, "prompt_count"), []byte("0\n"), 0o600))
 	require.NoError(t, os.WriteFile(
-		filepath.Join(taskDir, "planning_session_mcp.js"),
+		filepath.Join(taskDir, "agent_message.js"),
 		[]byte(`const fs = require("fs"); module.exports.recordAgentMessage = async (text) => fs.writeFileSync(process.env.RECORDED_AGENT_MESSAGE, text);`),
 		0o600,
 	))
@@ -424,7 +461,7 @@ func TestClaudeAnalysisRunRecordsAgentMessageFromFailedTurn(t *testing.T) {
 	require.NoError(t, os.WriteFile(prompt, []byte("Analyze the task."), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(taskDir, "prompt_count"), []byte("0\n"), 0o600))
 	require.NoError(t, os.WriteFile(
-		filepath.Join(taskDir, "planning_session_mcp.js"),
+		filepath.Join(taskDir, "agent_message.js"),
 		[]byte(`const fs = require("fs"); module.exports.recordAgentMessage = async (text) => fs.writeFileSync(process.env.RECORDED_AGENT_MESSAGE, text);`),
 		0o600,
 	))
@@ -704,6 +741,124 @@ func TestFormatStreamJsonLinesWithNoResultEventIsNotFailed(t *testing.T) {
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}`,
 	})
 	assert.False(t, failed)
+}
+
+func TestClaudeModelCallOutcomesMapsRetriesAndProviderFailures(t *testing.T) {
+	stamp := time.Now().UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
+	assert.Equal(t, []any{
+		map[string]any{"model": "claude-sonnet-4-6", "outcome": "attempt_1", "occurredAt": stamp},
+	}, claudeModelCallOutcomesFromScript(t, map[string]any{
+		"failed": false, "apiRetryCount": 0, "model": "claude-sonnet-4-6", "occurredAt": stamp,
+	}))
+	assert.Equal(t, []any{
+		map[string]any{"model": "claude-sonnet-4-6", "outcome": "attempt_3", "occurredAt": stamp},
+	}, claudeModelCallOutcomesFromScript(t, map[string]any{
+		"failed": false, "apiRetryCount": 2, "model": "claude-sonnet-4-6", "occurredAt": stamp,
+	}))
+	assert.Equal(t, []any{
+		map[string]any{"model": "claude-sonnet-4-6", "outcome": "error", "occurredAt": stamp},
+	}, claudeModelCallOutcomesFromScript(t, map[string]any{
+		"failed": true, "sawRateLimit": true, "model": "claude-sonnet-4-6", "occurredAt": stamp,
+	}))
+	assert.Empty(t, claudeModelCallOutcomesFromScript(t, map[string]any{
+		"failed":     true,
+		"errorText":  "Failed to authenticate. API Error: 401 API key is invalid.",
+		"model":      "claude-sonnet-4-6",
+		"occurredAt": stamp,
+	}))
+}
+
+func TestClaudeResultRecordsOneOutcomePerAssistantCall(t *testing.T) {
+	payload := claudeResultFromStream(t, []string{
+		`{"type":"system","subtype":"init","model":"claude-sonnet-4-6"}`,
+		`{"type":"assistant","message":{"id":"msg_a","content":[{"type":"text","text":"one"}]}}`,
+		`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":3}`,
+		`{"type":"assistant","message":{"id":"msg_b","content":[{"type":"text","text":"two"}]}}`,
+		`{"type":"result","is_error":false,"result":"done"}`,
+	}, "claude-sonnet-4-6")
+	assert.Equal(t, []map[string]string{
+		{"model": "claude-sonnet-4-6", "outcome": "attempt_1"},
+		{"model": "claude-sonnet-4-6", "outcome": "attempt_2"},
+	}, modelCallOutcomePairs(t, payload["modelCallOutcomes"]))
+}
+
+func TestClaudeResultSkipsDuplicateAssistantMessageIDs(t *testing.T) {
+	payload := claudeResultFromStream(t, []string{
+		`{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"partial"}]}}`,
+		`{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"full"}]}}`,
+		`{"type":"result","is_error":false,"result":"done"}`,
+	}, "claude-sonnet-4-6")
+	assert.Equal(t, []map[string]string{
+		{"model": "claude-sonnet-4-6", "outcome": "attempt_1"},
+	}, modelCallOutcomePairs(t, payload["modelCallOutcomes"]))
+}
+
+func claudeResultFromStream(t *testing.T, lines []string, model string) map[string]any {
+	t.Helper()
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	payload, err := json.Marshal(lines)
+	require.NoError(t, err)
+	cmd := exec.Command(
+		"node",
+		"-e",
+		`const { formatStreamJsonLines } = require(process.argv[1]);
+const result = formatStreamJsonLines(JSON.parse(process.argv[2]), { model: process.argv[3] });
+process.stderr.write(JSON.stringify(result.result || {}));`,
+		script,
+		string(payload),
+		model,
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	require.NoError(t, cmd.Run(), stdout.String())
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal(stderr.Bytes(), &parsed), stderr.String())
+	return parsed
+}
+
+func modelCallOutcomePairs(t *testing.T, raw any) []map[string]string {
+	t.Helper()
+	rows, ok := raw.([]any)
+	require.True(t, ok)
+	out := make([]map[string]string, 0, len(rows))
+	for _, item := range rows {
+		row, ok := item.(map[string]any)
+		require.True(t, ok)
+		occurredAt, _ := row["occurredAt"].(string)
+		require.NotEmpty(t, occurredAt)
+		_, err := time.Parse(time.RFC3339Nano, occurredAt)
+		require.NoError(t, err)
+		out = append(out, map[string]string{
+			"model":   fmt.Sprint(row["model"]),
+			"outcome": fmt.Sprint(row["outcome"]),
+		})
+	}
+	return out
+}
+
+func claudeModelCallOutcomesFromScript(t *testing.T, input map[string]any) []any {
+	t.Helper()
+	script, err := filepath.Abs("run.js")
+	require.NoError(t, err)
+	payload, err := json.Marshal(input)
+	require.NoError(t, err)
+	cmd := exec.Command(
+		"node",
+		"-e",
+		`const { claudeModelCallOutcomes } = require(process.argv[1]); process.stdout.write(JSON.stringify(claudeModelCallOutcomes(JSON.parse(process.argv[2]))));`,
+		script,
+		string(payload),
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	var outcomes []any
+	require.NoError(t, json.Unmarshal(out, &outcomes))
+	if outcomes == nil {
+		return []any{}
+	}
+	return outcomes
 }
 
 func claudePermissionModeFromScript(t *testing.T, env map[string]string) string {

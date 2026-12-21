@@ -153,24 +153,36 @@ func (c *GetWorkflow) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetWorkflow) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, GetWorkflowPayloadType, []any{result})
+}
+
+func (c *GetWorkflow) Call(ctx core.ActionCallContext) (any, error) {
 	spec := GetWorkflowSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	issueKey := strings.TrimSpace(spec.IssueKey)
 	if issueKey == "" {
-		return fmt.Errorf("issueKey is required")
+		return nil, &core.ActionInputError{Err: fmt.Errorf("issueKey is required")}
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
 	issue, err := client.GetIssue(issueKey)
 	if err != nil {
-		return fmt.Errorf("failed to fetch issue: %v", err)
+		return nil, fmt.Errorf("failed to fetch issue: %w", err)
+	}
+
+	if err := validateIssueProject(issue, spec.Project); err != nil {
+		return nil, err
 	}
 
 	output := GetWorkflowOutput{IssueKey: issueKey}
@@ -184,7 +196,7 @@ func (c *GetWorkflow) Execute(ctx core.ExecutionContext) error {
 
 	transitions, err := client.GetIssueTransitions(issueKey)
 	if err != nil {
-		return fmt.Errorf("failed to fetch transitions: %v", err)
+		return nil, fmt.Errorf("failed to fetch transitions: %w", err)
 	}
 	output.AvailableTransitions = make([]WorkflowAvailableTransition, 0, len(transitions))
 	for _, t := range transitions {
@@ -205,7 +217,7 @@ func (c *GetWorkflow) Execute(ctx core.ExecutionContext) error {
 	if projectID != "" {
 		scheme, err := client.GetWorkflowSchemeForProject(projectID)
 		if err != nil {
-			return fmt.Errorf("failed to fetch workflow scheme for project %s: %v", projectID, err)
+			return nil, fmt.Errorf("failed to fetch workflow scheme for project %s: %v", projectID, err)
 		}
 		if scheme != nil {
 			output.WorkflowSchemeID = scheme.ID.String()
@@ -216,7 +228,7 @@ func (c *GetWorkflow) Execute(ctx core.ExecutionContext) error {
 			if workflowName != "" {
 				statuses, err := client.GetWorkflowStatusesByName(workflowName)
 				if err != nil {
-					return fmt.Errorf("failed to load statuses for workflow %q: %v", workflowName, err)
+					return nil, fmt.Errorf("failed to load statuses for workflow %q: %v", workflowName, err)
 				}
 				output.Statuses = make([]WorkflowStatus, 0, len(statuses))
 				for _, s := range statuses {
@@ -231,11 +243,7 @@ func (c *GetWorkflow) Execute(ctx core.ExecutionContext) error {
 		}
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		GetWorkflowPayloadType,
-		[]any{output},
-	)
+	return output, nil
 }
 
 // extractIssueStatus pulls the issue's current status id and name out of the

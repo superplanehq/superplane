@@ -8,6 +8,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import { OrgCanvasesTable } from "./OrgCanvasesTable";
+import { DeleteOrganizationControl } from "./DeleteOrganizationControl";
+import { OrgEnterpriseFeaturesSection } from "./OrgEnterpriseFeaturesSection";
+import { OrgSsoSection } from "./OrgSsoSection";
 import { OrgExperimentalFeaturesTable } from "./OrgExperimentalFeaturesTable";
 import { OrgIntegrationsTable } from "./OrgIntegrationsTable";
 import { OrgLLMCreditSection } from "./OrgLLMCreditSection";
@@ -211,13 +214,18 @@ const OrganizationDetail: React.FC = () => {
           <ArrowLeft size={14} />
           All organizations
         </Link>
-        {orgId ? (
-          <OrganizationPinControl
-            orgId={orgId}
-            pinned={detail.organization ? Boolean(detail.organization.pinned) : null}
-            onPinnedChange={detail.setPinned}
-          />
-        ) : null}
+        <div className="flex items-center gap-2">
+          {orgId ? (
+            <OrganizationPinControl
+              orgId={orgId}
+              pinned={detail.organization ? Boolean(detail.organization.pinned) : null}
+              onPinnedChange={detail.setPinned}
+            />
+          ) : null}
+          {detail.organization ? (
+            <DeleteOrganizationControl key={detail.organization.id} organization={detail.organization} />
+          ) : null}
+        </div>
       </div>
       <Tabs
         value={tab}
@@ -268,6 +276,8 @@ const OrganizationDetail: React.FC = () => {
           <OrgIntegrationsTable orgId={orgId!} />
         </TabsContent>
         <TabsContent value="features" className="mt-3">
+          <OrgEnterpriseFeaturesSection orgId={orgId!} />
+          <OrgSsoSection orgId={orgId!} />
           <OrgExperimentalFeaturesTable orgId={orgId!} />
         </TabsContent>
         <TabsContent

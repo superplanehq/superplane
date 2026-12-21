@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,12 +35,22 @@ func TestTaskLinkedRunOwnsTaskWithoutVisualEvidence(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test")
 	db := database.DB(t.Context())
 	ctx, factory, order := mustTaskLinkedAgentRun(t, r)
-	env := runner.AttachRunnerEnv(ctx, []runner.TaskEnvironmentVariable{{Name: runner.EnvSuperplaneRunnerToken, Value: "untrusted"}}, 60)
+	env := runner.AttachRunnerEnv(ctx, []runner.TaskEnvironmentVariable{
+		{Name: runner.EnvSuperplaneRunnerToken, Value: "untrusted"},
+		{Name: runner.EnvSuperplaneTaskID, Value: "untrusted"},
+	}, 60)
 	token := runnerTokenFrom(env)
 	require.NotEmpty(t, token)
 	require.NotEqual(t, "untrusted", token)
 	assert.False(t, runner.HasArtifactUploadToken(env))
-	assert.False(t, runner.HasMergeConfidenceToken(env))
+	var taskIDs []string
+	for _, item := range env {
+		assert.NotEqual(t, "SUPERPLANE_MERGE_CONFIDENCE_TOKEN", item.Name)
+		if item.Name == runner.EnvSuperplaneTaskID {
+			taskIDs = append(taskIDs, item.Value)
+		}
+	}
+	assert.Equal(t, []string{strconv.FormatInt(order.Number, 10)}, taskIDs, "the CLI defaults --task to the run's task")
 	server := newRunnerArtifactTestServer(t, r, jwt.NewSigner("test"))
 	t.Run("code history follows the saved task repository", func(t *testing.T) {
 		integration := models.NewIntegration(uuid.New(), r.Organization.ID, "github", support.RandomName("github"), nil)
@@ -163,10 +175,16 @@ func TestTaskLinkedRunOwnsTaskWithoutVisualEvidence(t *testing.T) {
 		rec := assignRunnerOwner(t, server, invalidToken, `{"user":"implementation-dev","reason":"Owns pkg."}`)
 		require.Equal(t, http.StatusUnauthorized, rec.Code)
 	}
-	for _, route := range []string{"/api/v1/runner/tasks/owner", "/api/v1/runner/planning-sessions/owner", "/api/v1/runner/artifacts/links", "/api/v1/runner/artifacts/markdown", "/api/v1/runner/merge-confidence/checks"} {
+	// The older owner route remains legacy-only. Planning rejects the wrong flow.
+	for _, route := range []string{"/api/v1/runner/tasks/owner", "/api/v1/runner/planning-sessions/owner"} {
+		expected := http.StatusUnauthorized
+		if strings.Contains(route, "planning-sessions") {
+			expected = http.StatusForbidden
+		}
 		rec := postPlanningRunner(t, server, token, route, `{}`)
-		require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+		require.Equal(t, expected, rec.Code, rec.Body.String())
 	}
+
 	eventsAfter, err := persisted.ListEvents(db, 0, nil)
 	require.NoError(t, err)
 	assert.Equal(t, eventsBefore, eventsAfter)
@@ -274,6 +292,7 @@ func mustTaskLinkedAgentRun(t *testing.T, r *support.ResourceRegistry) (core.Exe
 	run, err := models.FindOrCreateCanvasRunForRootEventInTransaction(db, event)
 	require.NoError(t, err)
 	execution := createExecutionForCanvasRun(t, run, event.ID, "agent")
+	require.NoError(t, db.Model(execution).Update("state", models.CanvasNodeExecutionStateStarted).Error)
 	require.NoError(t, db.Create(&models.FactoryWorkOrderExecution{
 		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID,
 		WorkOrderID: order.ID, LineID: line.ID, LineDispatchID: dispatch.ID,
@@ -286,6 +305,14 @@ func mustTaskLinkedAgentRun(t *testing.T, r *support.ResourceRegistry) (core.Exe
 
 func runnerTokenFrom(env []runner.TaskEnvironmentVariable) string {
 	for _, variable := range env {
+		if variable.Name == runner.EnvSuperplaneRunnerAuthorization {
+			var scope runner.RunnerScope
+			if json.Unmarshal([]byte(variable.Value), &scope) != nil {
+				return ""
+			}
+			token, _ := runner.MintRunnerToken(jwt.NewSigner(os.Getenv("JWT_SECRET")), scope, time.Minute)
+			return token
+		}
 		if variable.Name == runner.EnvSuperplaneRunnerToken {
 			return variable.Value
 		}

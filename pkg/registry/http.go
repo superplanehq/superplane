@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superplanehq/superplane/pkg/core"
 	"gorm.io/gorm"
 )
 
@@ -153,6 +154,21 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 	if len(via) >= 10 {
 		return fmt.Errorf("stopped after 10 redirects")
 	}
+	first := via[0]
+	if core.UsesCredentialRedirectPolicy(first.Context()) {
+		if first.Method != http.MethodGet && first.Method != http.MethodHead {
+			return http.ErrUseLastResponse
+		}
+		previous := via[len(via)-1]
+		if req.URL.Scheme != previous.URL.Scheme || !strings.EqualFold(req.URL.Host, previous.URL.Host) {
+			req.Header.Del("Referer")
+		}
+		// net/http may copy headers from the first request on each hop.
+		if req.URL.Scheme != first.URL.Scheme || !strings.EqualFold(req.URL.Host, first.URL.Host) {
+			req.Header.Del("Authorization")
+			req.Header.Del("Private-Token")
+		}
+	}
 
 	policy, err := c.activePolicy(tx)
 	if err != nil {
@@ -220,6 +236,11 @@ func (c *HTTPContextInTransaction) Do(request *http.Request) (*http.Response, er
 	return c.httpCtx.doWithTransaction(request, c.tx)
 }
 
+// DB returns the transaction this HTTP context is bound to.
+func (c *HTTPContextInTransaction) DB() *gorm.DB {
+	return c.tx
+}
+
 func (c *HTTPContext) doWithTransaction(request *http.Request, tx *gorm.DB) (*http.Response, error) {
 	policy, err := c.activePolicy(tx)
 	if err != nil {
@@ -250,7 +271,7 @@ func (c *HTTPContext) do(request *http.Request, tx *gorm.DB) (*http.Response, er
 		client = c.clientInTransaction(request, tx)
 	}
 
-	resp, err := client.Do(request)
+	resp, err := client.Do(request) // #nosec G704 -- validateURLWithPolicy rejects disallowed destinations and DNS rebinding above.
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +361,7 @@ func (c *HTTPContext) validateURLWithPolicy(policy compiledHTTPPolicy, URL *url.
 	//
 	hostLower := strings.ToLower(host)
 	for _, blocked := range policy.blockedHosts {
-		if hostLower == blocked || strings.HasSuffix(hostLower, "."+blocked) {
+		if matchesBlockedHost(hostLower, blocked) {
 			return fmt.Errorf("access to %s is not allowed", host)
 		}
 	}
@@ -356,6 +377,10 @@ func (c *HTTPContext) validateURLWithPolicy(policy compiledHTTPPolicy, URL *url.
 	}
 
 	return nil
+}
+
+func matchesBlockedHost(host, blocked string) bool {
+	return host == blocked || strings.HasSuffix(host, "."+blocked)
 }
 
 func (c *HTTPContext) validateIP(ip net.IP) error {

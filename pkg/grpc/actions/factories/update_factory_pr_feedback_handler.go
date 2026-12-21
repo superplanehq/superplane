@@ -60,7 +60,7 @@ func UpdateFactoryPRFeedbackHandler(
 		if name == "" {
 			return nil, factoryErrorToStatus(invalidArgument("handler name cannot be empty"), "failed to update factory PR feedback handler")
 		}
-		if _, err := canvases.UpdateCanvas(ctx, db, canvas, &name, nil, nil); err != nil {
+		if _, err := canvases.UpdateCanvas(ctx, db, canvas, &name, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -136,11 +136,17 @@ func applyPRFeedbackSettings(
 		if err != nil {
 			return err
 		}
-		runnerEnvironmentFrom := prFeedbackEnvironmentFrom(
-			resolvePRFeedbackBinding(tx, factory, updated.Repository),
-			updated.RunnerIntegrationNames,
-		)
+		savedBinding, err := factoryConfigurationSavedBinding(tx, canvas)
+		if err != nil {
+			return err
+		}
+		binding, err := resolveInstalledPRFeedbackBinding(tx, factory, updated.Repository, savedBinding)
+		if err != nil {
+			return err
+		}
+		runnerEnvironmentFrom := prFeedbackEnvironmentFrom(binding, updated.RunnerIntegrationNames)
 		independentDiscussionFlows := graph.hasIndependentDiscussionFlows(spec)
+		reviewFlow, _ := resolvePRFeedbackDiscussionFlow(spec, graph.ReviewTriggerNodeID)
 		provider := ""
 		if factory != nil {
 			provider = factory.OnboardingConfigValue().EffectiveVCSProvider()
@@ -153,7 +159,9 @@ func applyPRFeedbackSettings(
 				if configuration == nil {
 					configuration = map[string]any{}
 				}
-				configuration["repository"] = updated.Repository
+				if !prFeedbackWorkspaceScope(configuration) {
+					configuration["repository"] = updated.Repository
+				}
 				if !graph.isChecks() {
 					configuration["contentFilter"] = updated.Mention
 					configuration["ignoreBots"] = updated.IgnoreBots
@@ -168,7 +176,9 @@ func applyPRFeedbackSettings(
 				if configuration == nil {
 					configuration = map[string]any{}
 				}
-				configuration["repository"] = updated.Repository
+				if !prFeedbackWorkspaceScope(configuration) {
+					configuration["repository"] = updated.Repository
+				}
 				// ponytail: wait nodes name required builds per provider
 				delete(configuration, "checkNames")
 				delete(configuration, "buildKeys")
@@ -184,9 +194,10 @@ func applyPRFeedbackSettings(
 				configuration["environmentFrom"] = runnerEnvironmentFrom
 				if !graph.isChecks() {
 					refreshDiscussionRunnerPrompt(configuration, prFeedbackBuildRequest{
-						Mention:        updated.Mention,
-						AddressAllBots: updated.AddressAllBots,
-						VCSProvider:    provider,
+						Mention:              updated.Mention,
+						AddressAllBots:       updated.AddressAllBots,
+						FixSuperPlaneReviews: updated.FixSuperPlaneReviews && nodes[i].ID == reviewFlow.RunnerNodeID,
+						VCSProvider:          provider,
 					})
 				}
 				if provider == models.ProviderBitbucket {
@@ -257,7 +268,7 @@ func applyPRFeedbackSettings(
 			nodes,
 			slices.Clone(liveVersion.Edges),
 			changesets.CanvasPublisherOptions{
-				Registry:       deps.Registry,
+				Registry:       deps.automationRegistry(),
 				OrgID:          canvas.OrganizationID,
 				Encryptor:      deps.Encryptor,
 				AuthService:    deps.AuthService,

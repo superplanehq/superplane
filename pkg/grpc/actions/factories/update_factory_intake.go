@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
@@ -112,9 +113,8 @@ func intakeSourceSupportsPause(source string) bool {
 	return source == models.FactoryIntakeSourceGitHubIssues ||
 		source == models.FactoryIntakeSourceSentryExceptions ||
 		source == models.FactoryIntakeSourceJiraIssues ||
-		source == models.FactoryIntakeSourceProductiveTasks ||
 		source == models.FactoryIntakeSourceDependabotAlerts ||
-		source == models.FactoryIntakeSourceLinearIssues
+		source == models.FactoryIntakeSourceLinearIssues || source == models.FactoryIntakeSourceSlackMentions
 }
 
 func resolveUpdatedIntakeBinding(
@@ -125,6 +125,13 @@ func resolveUpdatedIntakeBinding(
 ) (*intakeBinding, error) {
 	if req.IntegrationId == nil && req.ResourceId == nil {
 		return nil, nil
+	}
+	if intake.Source == models.FactoryIntakeSourceWebhook {
+		binding, err := resolveWebhookIntakeBinding(db, factory, req.GetResourceId())
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to update factory intake")
+		}
+		return binding, nil
 	}
 	if req.IntegrationId == nil || req.ResourceId == nil {
 		return nil, factoryErrorToStatus(
@@ -145,7 +152,14 @@ func resolveUpdatedIntakeBinding(
 		)
 	}
 
-	binding, err := resolveIntakeBinding(db, factory, intake.Source, req.GetIntegrationId(), req.GetResourceId())
+	binding, err := resolveIntakeBinding(
+		db,
+		factory,
+		intake.Source,
+		req.GetIntegrationId(),
+		req.GetResourceId(),
+		updatedLinearTeamID(db, intake, req),
+	)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to update factory intake")
 	}
@@ -157,6 +171,19 @@ func resolveUpdatedIntakeBinding(
 	}
 
 	return binding, nil
+}
+
+// updatedLinearTeamID is the team a Linear intake has after the update. The
+// request wins. Otherwise the saved team stays, so a new connection does not
+// turn a team intake back into a project intake.
+func updatedLinearTeamID(db *gorm.DB, intake *models.FactoryIntake, req *pb.UpdateFactoryIntakeRequest) string {
+	if intake.Source != models.FactoryIntakeSourceLinearIssues {
+		return ""
+	}
+	if teamID := strings.TrimSpace(req.GetSettings().GetLinearTeamId()); teamID != "" {
+		return teamID
+	}
+	return liveIntakeSettings(db, intake.Source, intake.CanvasID, defaultLinearIntakeSettings()).LinearTeamID
 }
 
 // applyIntakeUpdate writes every requested change in one transaction. Settings
@@ -186,14 +213,25 @@ func applyIntakeUpdate(
 		userID = uuid.MustParse(rawID)
 	}
 
+	replay := false
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if settings != nil || binding != nil {
+			if settings != nil && intake.Source == models.FactoryIntakeSourceGitHubIssues {
+				version, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
+				if err != nil {
+					return err
+				}
+				spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
+				current := intakeSettingsFromGraph(intake.Source, resolveIntakeGraph(intake.Source, spec), spec)
+				updated := parseIntakeSettings(current, settings)
+				replay = current.AuthorsWithAccess && !updated.AuthorsWithAccess && !intakeSettingsOnlyDefaultOwner(settings)
+			}
 			if err := applyIntakeGraphUpdate(ctx, deps, tx, intake, canvas, userID, settings, binding); err != nil {
 				return err
 			}
 		}
 		if name != nil {
-			if err := canvases.UpdateCanvasInTransaction(tx, canvas, name, nil, nil); err != nil {
+			if err := canvases.UpdateCanvasInTransaction(tx, canvas, name, nil); err != nil {
 				return err
 			}
 		}
@@ -213,6 +251,17 @@ func applyIntakeUpdate(
 
 	if name != nil {
 		canvases.PublishCanvasUpdated(canvas)
+	}
+	if replay && !intake.Paused() {
+		// Recovery owns its context and connection after the settings commit.
+		recoveryIntake := *intake
+		go func() {
+			ctx := context.WithoutCancel(ctx)
+			if err := replaySkippedGitHubIssues(ctx, deps, database.DB(ctx), &recoveryIntake); err != nil {
+				log.WithError(err).WithField("intake_id", recoveryIntake.ID).WithField("factory_id", recoveryIntake.FactoryID).
+					Warn("failed to replay skipped GitHub issues after saving intake settings")
+			}
+		}()
 	}
 
 	return nil
@@ -243,7 +292,11 @@ func applyIntakeGraphUpdate(
 		if intakeSourceSupportsDefaultOwner(intake.Source) {
 			currentOwner = intakeSettingsFromGraph(intake.Source, graph, spec).DefaultOwnerID
 		}
-		if err := validateIntakeDefaultOwner(tx, canvas.OrganizationID, intake.Source, currentOwner, settings); err != nil {
+		factory, err := models.FindFactory(tx, canvas.OrganizationID, intake.FactoryID)
+		if err != nil {
+			return err
+		}
+		if err := validateIntakeDefaultOwner(tx, factory, intake.Source, currentOwner, settings); err != nil {
 			return err
 		}
 		nodes, edges, err = applyIntakeSettingsToGraph(intake.Source, graph, spec, settings, nodes, edges)
@@ -255,6 +308,17 @@ func applyIntakeGraphUpdate(
 		nodes, err = applyIntakeBindingToGraph(graph, binding, nodes)
 		if err != nil {
 			return err
+		}
+		if intake.Source == models.FactoryIntakeSourceSlackMentions && graph.TriggerIntegrationID(spec) != binding.integrationRef().ID {
+			trigger := findIntakeNode(nodes, graph.TriggerNodeID)
+			// Slack must create a subscription and validate the channel on the new connection.
+			trigger.Metadata = maps.Clone(trigger.Metadata)
+			delete(trigger.Metadata, "appSubscriptionID")
+			delete(trigger.Metadata, "channel")
+			nodes, edges, err = replaceIntakeTrigger(tx, canvas.ID, graph.TriggerNodeID, nodes, edges)
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -271,6 +335,10 @@ func applyIntakeGraphUpdate(
 		return err
 	}
 
+	if binding != nil && intake.Source == models.FactoryIntakeSourceSlackMentions {
+		return validateSlackIntakeSetup(tx, canvas.ID)
+	}
+
 	// A save with the same settings does not set the trigger up again.
 	// Reset a failed webhook so the user can try after they free a GitHub hook.
 	if settings != nil {
@@ -285,8 +353,7 @@ func retryFailedIntakeWebhook(tx *gorm.DB, canvasID uuid.UUID, triggerNodeID str
 		return nil
 	}
 
-	_, err := webhook.Reprovision(tx, webhook.Configuration.Data())
-	return err
+	return webhook.RetrySetup(tx)
 }
 
 func applyIntakeSettingsToGraph(
@@ -296,6 +363,18 @@ func applyIntakeSettingsToGraph(
 	settings *pb.FactoryIntake_Settings,
 	nodes []models.Node,
 	edges []models.Edge,
+) ([]models.Node, []models.Edge, error) {
+	return writeIntakeSettingsToGraph(source, graph, spec, settings, nodes, edges, true)
+}
+
+func writeIntakeSettingsToGraph(
+	source string,
+	graph intakeGraph,
+	spec models.LiveCanvasSpec,
+	settings *pb.FactoryIntake_Settings,
+	nodes []models.Node,
+	edges []models.Edge,
+	requireScope bool,
 ) ([]models.Node, []models.Edge, error) {
 	if settings.DefaultOwnerId != nil {
 		if !intakeSourceSupportsDefaultOwner(source) {
@@ -325,10 +404,17 @@ func applyIntakeSettingsToGraph(
 	if source == models.FactoryIntakeSourceGitHubIssues {
 		updated = deriveGitHubIssueListening(updated)
 	}
-	if source == models.FactoryIntakeSourceLinearIssues && len(updated.LinearProjectIDs) == 0 {
-		return nil, nil, invalidArgument("at least one Linear project is required")
+	if source == models.FactoryIntakeSourceWebhook {
+		var err error
+		nodes, err = applyWebhookIntakeSettingsToGraph(graph, updated, nodes)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	if source == models.FactoryIntakeSourceSentryExceptions && len(updated.SentryProjectIDs) == 0 {
+	if requireScope && source == models.FactoryIntakeSourceLinearIssues && !linearIntakeHasScope(updated) {
+		return nil, nil, invalidArgument("a Linear team is required")
+	}
+	if requireScope && source == models.FactoryIntakeSourceSentryExceptions && len(updated.SentryProjectIDs) == 0 {
 		return nil, nil, invalidArgument("at least one Sentry project is required")
 	}
 	if intakeSourceHasFilterNode(source) &&
@@ -349,6 +435,14 @@ func applyIntakeSettingsToGraph(
 	for i := range nodes {
 		switch nodes[i].ID {
 		case graph.TriggerNodeID:
+			nodes[i].Metadata = maps.Clone(nodes[i].Metadata)
+			if nodes[i].Metadata == nil {
+				nodes[i].Metadata = map[string]any{}
+			}
+			nodes[i].Metadata["intakeConfidencePct"] = updated.ConfidencePct
+			if source == models.FactoryIntakeSourceGitHubIssues && !updated.listeningConfigured {
+				delete(nodes[i].Metadata, "intakeExplicitIssueEvents")
+			}
 			configuration := maps.Clone(nodes[i].Configuration)
 			if configuration == nil {
 				configuration = map[string]any{}
@@ -359,10 +453,9 @@ func applyIntakeSettingsToGraph(
 				nodes[i].Configuration = configuration
 			case models.FactoryIntakeSourceSentryExceptions:
 				configuration["actions"] = intakeSentryActionsFor(updated)
-				applySentryProjectConfiguration(configuration, updated.SentryProjectIDs)
-				nodes[i].Configuration = configuration
-			case models.FactoryIntakeSourceProductiveTasks:
-				configuration["actions"] = intakeProductiveTriggerActions(updated)
+				if requireScope || len(updated.SentryProjectIDs) > 0 {
+					applySentryProjectConfiguration(configuration, updated.SentryProjectIDs)
+				}
 				nodes[i].Configuration = configuration
 			case models.FactoryIntakeSourceJiraIssues:
 				configuration["events"] = intakeTriggerEventsFor(updated)
@@ -372,9 +465,7 @@ func applyIntakeSettingsToGraph(
 				configuration["alertTransitions"] = intakeDatadogAlertTransitions(updated)
 				nodes[i].Configuration = configuration
 			case models.FactoryIntakeSourceLinearIssues:
-				configuration["projects"] = configurationAnyStrings(updated.LinearProjectIDs)
-				configuration["labels"] = linearLabelPredicates(updated.LinearLabels)
-				configuration["actions"] = []any{"create", "update"}
+				applyLinearTriggerConfiguration(configuration, updated)
 				nodes[i].Configuration = configuration
 			default:
 				continue
@@ -409,14 +500,48 @@ func applyIntakeBindingToGraph(
 		return nil, invalidArgument("intake automation has no trigger to update")
 	}
 
+	if binding.integrationRef() == nil {
+		for i := range nodes {
+			if nodes[i].ID != graph.TriggerNodeID {
+				continue
+			}
+			configuration := maps.Clone(nodes[i].Configuration)
+			if configuration == nil {
+				configuration = map[string]any{}
+			}
+			maps.Copy(configuration, binding.configuration())
+			nodes[i].Configuration = configuration
+		}
+		return nodes, nil
+	}
+
 	boundID := binding.integrationRef().ID
 	for i := range nodes {
-		if nodes[i].ID != graph.TriggerNodeID {
+		if nodes[i].ID != graph.TriggerNodeID && nodes[i].ID != graph.PrepareSlackMentionNodeID && nodes[i].ID != graph.EnrichIssueNodeID &&
+			nodes[i].ID != graph.SentryIssueRequestNodeID && nodes[i].ID != graph.SentryEventRequestNodeID && nodes[i].ID != graph.SentryRecommendedEventRequestNodeID {
+			continue
+		}
+		if nodes[i].ID == graph.SentryIssueRequestNodeID || nodes[i].ID == graph.SentryEventRequestNodeID || nodes[i].ID == graph.SentryRecommendedEventRequestNodeID {
+			configuration := maps.Clone(nodes[i].Configuration)
+			if configuration == nil {
+				configuration = map[string]any{}
+			}
+			configuration["authorization"] = sentryRequestAuthorization(binding)
+			nodes[i].Configuration = configuration
+			continue
+		}
+		if nodes[i].ID == graph.EnrichIssueNodeID {
+			nodes[i].IntegrationID = &boundID
 			continue
 		}
 		configuration := maps.Clone(nodes[i].Configuration)
 		if configuration == nil {
 			configuration = map[string]any{}
+		}
+		if graph.PrepareSlackMentionNodeID != "" {
+			delete(configuration, "channel")
+			delete(configuration, "channels")
+			delete(configuration, "allChannels")
 		}
 		for name, value := range binding.configuration() {
 			configuration[name] = value
@@ -440,7 +565,7 @@ func intakeGraphUpdateMessage(settings *pb.FactoryIntake_Settings, binding *inta
 
 func intakePublisherOptions(deps IntakeDependencies, orgID uuid.UUID) changesets.CanvasPublisherOptions {
 	return changesets.CanvasPublisherOptions{
-		Registry:       deps.Registry,
+		Registry:       deps.automationRegistry(),
 		OrgID:          orgID,
 		Encryptor:      deps.Encryptor,
 		AuthService:    deps.AuthService,

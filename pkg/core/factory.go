@@ -57,12 +57,22 @@ type FactoryContext interface {
 	// An empty value means GitHub. A caller that has no factory gets an
 	// empty value and keeps GitHub branch links.
 	VCSProvider() (string, error)
+	// GitHubHost returns the workspace GitHub hostname from the saved
+	// GitHub integration. Empty means github.com, or a Bitbucket workspace.
+	GitHubHost() (string, error)
+	// ListRepositories returns the repositories the workspace may change,
+	// primary repository first. A caller that has no factory gets nil.
+	ListRepositories() ([]string, error)
 }
 
 type WorkOrderParams struct {
 	DefaultOwnerID string
 	Title          string
 	Description    string
+	// OriginURL links the task to its source item. It wins over a link read
+	// from the trigger payload, and a task with the same link is not created
+	// again.
+	OriginURL string
 }
 
 // FindWorkOrderParams configures FactoryContext.FindWorkOrder. By selects
@@ -82,6 +92,10 @@ type UpdateWorkOrderStatusParams struct {
 	OrderID string
 	State   string
 	Result  string
+	// WhenAllPullRequestsDone keeps the task open while any attached pull
+	// request is open or draft. When all are done, the result is completed
+	// if one merged and pr_closed otherwise.
+	WhenAllPullRequestsDone bool
 }
 
 type AddWorkOrderCommentParams struct {
@@ -295,4 +309,9 @@ type WorkOrderCheck struct {
 	// RecentScores lists the latest report scores, oldest first and
 	// ending with Score, capped server-side.
 	RecentScores []float64 `json:"recentScores,omitempty"`
+}
+
+// FactoryPullRequestEventContext owns PR producer admission when available.
+type FactoryPullRequestEventContext interface {
+	EmitPullRequestEvent(nodeID, payloadType string, payload any) error
 }

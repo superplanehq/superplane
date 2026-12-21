@@ -36,10 +36,6 @@ const (
 	minPlanningHoldSeconds   = 1
 	maxPlanningHoldSeconds   = 60
 	maxPlanningActivityBytes = 256 * 1024
-
-	// statusClientClosedRequest mirrors the codes.Canceled mapping described in
-	// pkg/grpc/errors/grpcerrors.go.
-	statusClientClosedRequest = 499
 )
 
 type planningSurveyRequest struct {
@@ -91,6 +87,15 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
+	if strings.TrimSpace(snapshot.Provider) == "" {
+		http.Error(w, "Invalid activity provider", http.StatusBadRequest)
+		return
+	}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	redactPlanningActivity(&snapshot, redact)
 	startedAt := time.UnixMilli(snapshot.StartedAt)
 	var completedAt *time.Time
 	if snapshot.CompletedAt != nil {
@@ -102,7 +107,7 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		ID:            activityID,
 		SessionID:     session.ID,
 		SchemaVersion: snapshot.SchemaVersion,
-		Provider:      strings.TrimSpace(snapshot.Provider),
+		Provider:      snapshot.Provider,
 		Status:        snapshot.Status,
 		LastSequence:  snapshot.Sequence,
 		Snapshot:      datatypes.NewJSONType(snapshot),
@@ -110,10 +115,6 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		CompletedAt:   completedAt,
 		CreatedAt:     now,
 		UpdatedAt:     now,
-	}
-	if activity.Provider == "" {
-		http.Error(w, "Invalid activity provider", http.StatusBadRequest)
-		return
 	}
 	written, err := session.UpsertActivity(database.DB(r.Context()), activity)
 	if err != nil {
@@ -139,6 +140,18 @@ func validPlanningActivityStatus(status string) bool {
 
 func (s *Server) authenticatePlanningSessionRunner(w http.ResponseWriter, r *http.Request) (*runneraction.PlanningSessionScope, bool) {
 	token := bearerToken(r.Header.Get("Authorization"))
+	if _, err := runneraction.ParseRunnerToken(s.jwt, token); err == nil {
+		scope, ok := s.authenticateRunner(w, r, runneraction.ScopePlanWrite)
+		if !ok {
+			return nil, false
+		}
+		planning, ok := scope.PlanningSessionScope()
+		if !ok {
+			writeRunnerFlowMismatch(w)
+			return nil, false
+		}
+		return planning, true
+	}
 	if token == "" {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return nil, false
@@ -146,6 +159,23 @@ func (s *Server) authenticatePlanningSessionRunner(w http.ResponseWriter, r *htt
 	scope, err := runneraction.ParsePlanningSessionToken(s.jwt, token)
 	if err != nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return nil, false
+	}
+	db := database.DB(r.Context())
+	isPlanningWait := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/wait")
+	run, runErr := models.FindUnscopedCanvasRun(db, scope.CanvasRunID)
+	session, sessionErr := models.FindPlanningSession(db, scope.OrganizationID, scope.FactoryID, scope.SessionID)
+	if r.Context().Err() != nil && isPlanningWait {
+		_ = writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
+		return nil, false
+	}
+	if runErr != nil || sessionErr != nil || session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+		http.Error(w, "Runner execution is inactive", http.StatusForbidden)
+		return nil, false
+	}
+	// An ended session may report its terminal wait status, but cannot write more data.
+	if session.State == models.PlanningSessionStateEnded && !isPlanningWait {
+		http.Error(w, "Runner execution is inactive", http.StatusForbidden)
 		return nil, false
 	}
 	return scope, true
@@ -175,6 +205,8 @@ func (s *Server) loadAnalysisPlanningSessionForRunner(r *http.Request, scope *ru
 }
 
 func (s *Server) handleRunnerPlanningWait(w http.ResponseWriter, r *http.Request) {
+	// Authenticate once. An accepted long poll can outlive the presented token.
+	runnerScope, _ := runneraction.ParseRunnerToken(s.jwt, bearerToken(r.Header.Get("Authorization")))
 	scope, ok := s.authenticatePlanningSessionRunner(w, r)
 	if !ok {
 		return
@@ -197,6 +229,18 @@ func (s *Server) handleRunnerPlanningWait(w http.ResponseWriter, r *http.Request
 		if session.State == models.PlanningSessionStateEnded {
 			writeJSON(w, http.StatusOK, map[string]any{"status": "ended"})
 			return
+		}
+		if runnerScope != nil {
+			if err := runneraction.ValidateRunnerScope(database.DB(r.Context()), runnerScope); err != nil {
+				http.Error(w, "Runner execution is inactive", http.StatusForbidden)
+				return
+			}
+		} else {
+			run, err := models.FindUnscopedCanvasRun(database.DB(r.Context()), scope.CanvasRunID)
+			if err != nil || run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+				http.Error(w, "Runner execution is inactive", http.StatusForbidden)
+				return
+			}
 		}
 		if session.WaitState == models.PlanningWaitResolved {
 			result, consumed, err := consumeResolvedWait(session, database.DB(r.Context()))
@@ -268,6 +312,10 @@ func (s *Server) handleRunnerPlanningUpdate(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	s.runnerPlanningUpdate(w, r, scope)
+}
+
+func (s *Server) runnerPlanningUpdate(w http.ResponseWriter, r *http.Request, scope *runneraction.PlanningSessionScope) {
 	var req planningUpdateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
@@ -279,15 +327,20 @@ func (s *Server) handleRunnerPlanningUpdate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	db := database.DB(r.Context())
-	update := models.PlanningSessionUpdate{Spec: req.Spec}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	update := models.PlanningSessionUpdate{Spec: req.Spec, RedactSpec: redact}
 	if req.Scores != nil {
 		update.Scores = &models.PlanningReviewScores{
-			Clarity:       models.PlanningScoreValue{Score: req.Scores.Clarity.Score, Summary: req.Scores.Clarity.Summary},
-			Complexity:    models.PlanningScoreValue{Score: req.Scores.Complexity.Score, Summary: req.Scores.Complexity.Summary},
-			Verifiability: models.PlanningScoreValue{Score: req.Scores.Verifiability.Score, Summary: req.Scores.Verifiability.Summary},
+			Clarity:       models.PlanningScoreValue{Score: req.Scores.Clarity.Score, Summary: redact(req.Scores.Clarity.Summary)},
+			Complexity:    models.PlanningScoreValue{Score: req.Scores.Complexity.Score, Summary: redact(req.Scores.Complexity.Summary)},
+			Verifiability: models.PlanningScoreValue{Score: req.Scores.Verifiability.Score, Summary: redact(req.Scores.Verifiability.Summary)},
 		}
 	}
 	if req.Survey != nil {
+		redactPlanningSurvey(req.Survey.Questions, redact)
 		update.Survey = &models.PlanningSessionSurvey{Questions: req.Survey.Questions}
 	}
 	hadSpec := messages.HasPlanningReadyPlan(db, session)
@@ -320,7 +373,11 @@ func (s *Server) handleRunnerPlanningSpec(w http.ResponseWriter, r *http.Request
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
-	if err := proposePlanningSpecAndNotify(database.DB(r.Context()), session, req.Body); err != nil {
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if err := proposePlanningSpecAndNotify(database.DB(r.Context()), session, req.Body, redact); err != nil {
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
@@ -391,6 +448,11 @@ func (s *Server) handleRunnerPlanningSurvey(w http.ResponseWriter, r *http.Reque
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	redactPlanningSurvey(req.Questions, redact)
 	if err := session.ProposeSurvey(database.DB(r.Context()), models.PlanningSessionSurvey{
 		Questions: req.Questions,
 	}); err != nil {
@@ -420,7 +482,11 @@ func (s *Server) handleRunnerPlanningAgentMessage(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	if err := session.RecordAgentMessageForActivity(database.DB(r.Context()), req.Text, activityID); err != nil {
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if err := session.RecordAgentMessageForActivity(database.DB(r.Context()), redact(req.Text), activityID); err != nil {
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
@@ -496,7 +562,7 @@ func maybeAutoStartPlannedWorkOrder(db *gorm.DB, session *models.FactoryPlanning
 		return
 	}
 	// Auto-start is a system action and preserves the draft's owners.
-	_, dispatchedOrder, err := factoryactions.DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, "", "")
+	_, dispatchedOrder, err := factoryactions.DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, models.FactoryLineStartOptions{})
 	if err != nil {
 		log.WithError(err).Warnf("auto-start dispatch failed for order %s", order.ID)
 		return
@@ -522,9 +588,9 @@ func captureAutoStartedWorkOrder(db *gorm.DB, order *models.FactoryWorkOrder) {
 	})
 }
 
-func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string) error {
+func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string, redact func(string) string) error {
 	hadSpec := messages.HasPlanningReadyPlan(db, session)
-	if err := session.ProposeSpec(db, body); err != nil {
+	if err := session.PublishSpec(db, body, redact); err != nil {
 		return err
 	}
 	if hadSpec {
@@ -627,16 +693,6 @@ func writeJSON(w http.ResponseWriter, status int, body any) error {
 	return nil
 }
 
-func isPlanningRequestCanceled(r *http.Request, err error) bool {
-	if r == nil {
-		return false
-	}
-	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	return errors.Is(r.Context().Err(), context.Canceled)
-}
-
 func isTransientPlanningWaitDBError(err error) bool {
 	if err == nil {
 		return false
@@ -661,7 +717,7 @@ func isDroppedConnectionError(err error) bool {
 }
 
 func writePlanningWaitError(w http.ResponseWriter, r *http.Request, session *models.FactoryPlanningSession, err error) {
-	if isPlanningRequestCanceled(r, err) || isTransientPlanningWaitDBError(err) {
+	if isRunnerRequestCanceled(r, err) || isTransientPlanningWaitDBError(err) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
 		return
 	}
@@ -680,7 +736,7 @@ func writeRunnerPlanningError(w http.ResponseWriter, r *http.Request, session *m
 		http.Error(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, models.ErrFactoryPlanningSessionEnded):
 		http.Error(w, "planning session has ended", http.StatusConflict)
-	case isPlanningRequestCanceled(r, err):
+	case isRunnerRequestCanceled(r, err):
 		log.WithError(err).WithField("route", resolveCriticalHTTPRoute(r)).Info("runner planning session client disconnected")
 		w.WriteHeader(statusClientClosedRequest)
 	default:

@@ -167,13 +167,13 @@ func (w *ExecutionTerminator) LockAndCancelExecution(execution models.CanvasNode
 	finished := false
 	runCancellations := &RunCancellationNotifier{}
 	err := database.Conn().Transaction(func(tx *gorm.DB) error {
-		execution, err := models.LockCancellingNodeExecutionInActiveCanvas(tx, execution.ID)
+		execution, err := models.LockCancellingNodeExecution(tx, execution.ID)
 		if err != nil {
 			return err
 		}
 
 		logger.Info("Cancelling execution")
-		canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(tx, execution.WorkflowID)
+		canvas, err := models.FindUnscopedCanvasInTransaction(tx, execution.WorkflowID)
 		if err != nil {
 			return err
 		}
@@ -233,7 +233,11 @@ func (w *ExecutionTerminator) cancelComponent(
 		return nil
 	}
 
-	action, err := w.registry.GetAction(ref.Component.Name)
+	component := ref.Component.Name
+	if execution.FrozenComponentName() == models.CursorRunnerComponent {
+		component = models.CursorRunnerComponent
+	}
+	action, err := workerAction(w.registry, component)
 	if err != nil {
 		log.Errorf("action %s not found: %v", ref.Component.Name, err)
 		return err
@@ -252,7 +256,7 @@ func (w *ExecutionTerminator) cancelComponent(
 		Configuration:  execution.Configuration.Data(),
 		HTTP:           w.registry.HTTPContextInTransaction(tx),
 		Metadata:       contexts.NewExecutionMetadataContext(tx, execution),
-		ExecutionState: contexts.NewExecutionStateContext(tx, execution, nil),
+		ExecutionState: contexts.NewFactoryExecutionStateContext(tx, execution, nil),
 		Requests:       contexts.NewExecutionRequestContext(tx, execution),
 		Auth:           contexts.NewAuthReader(tx, orgUUID, w.authService, nil),
 		CanvasMemory:   contexts.NewCanvasMemoryContext(tx, execution.WorkflowID),

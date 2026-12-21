@@ -1,4 +1,6 @@
+import { isSubscriptionActionCancelled } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import { useDispatchWorkOrder, useUpdateWorkOrderAssignees } from "@/hooks/useFactoryData";
+import { getApiErrorMessage } from "@/lib/errors";
 import { showErrorToast } from "@/lib/toast";
 import { useCallback, useState } from "react";
 
@@ -14,17 +16,19 @@ export function useWorkOrderCardActions(organizationId: string, factoryId: strin
   const [dispatchingOrderIds, setDispatchingOrderIds] = useState<ReadonlySet<string>>(NO_ORDERS);
 
   const onDispatch = useCallback(
-    async (orderId: string, input: { lineName: string; model?: string; thinkingLevel?: string }) => {
+    async (
+      orderId: string,
+      input: { lineName: string; model?: string; thinkingLevel?: string; cursorVariant?: string },
+    ) => {
       setDispatchingOrderIds((current) => withOrderId(current, orderId));
       try {
         await dispatchWorkOrder.mutateAsync({
           orderId,
-          lineName: input.lineName,
-          model: input.model,
-          thinkingLevel: input.thinkingLevel,
+          ...input,
         });
-      } catch {
-        showErrorToast("Failed to dispatch task.");
+      } catch (error) {
+        if (isSubscriptionActionCancelled(error)) return;
+        showErrorToast(getApiErrorMessage(error, "Failed to dispatch task."));
       } finally {
         setDispatchingOrderIds((current) => withoutOrderId(current, orderId));
       }
@@ -36,7 +40,8 @@ export function useWorkOrderCardActions(organizationId: string, factoryId: strin
     async (orderId: string, assigneeIds: string[]) => {
       try {
         await updateAssignees.mutateAsync({ orderId, assigneeIds });
-      } catch {
+      } catch (error) {
+        if (isSubscriptionActionCancelled(error)) return;
         showErrorToast("Failed to update the owner.");
       }
     },

@@ -3,12 +3,8 @@ import githubIcon from "@/assets/icons/integrations/github.svg";
 
 import { LINE_INTAKE_SOURCES } from "../pages/lineIntakeModel";
 import { availablePRFeedbackSources } from "../pages/prFeedbackSettingsModel";
-import type {
-  ColumnAutomation,
-  ColumnAutomationCatalogEntry,
-  ColumnAutomationKind,
-  ColumnKey,
-} from "./columnAutomations";
+import type { ColumnAutomation, ColumnAutomationCatalogEntry, ColumnAutomationKind } from "./columnAutomations";
+import type { ColumnKey } from "./columnKeys";
 
 export const ANALYSIS_CATALOG_ID = "analysis";
 export const AGENT_STEP_CATALOG_ID = "agent-step";
@@ -17,6 +13,7 @@ export const CUSTOM_AUTOMATION_CATALOG_ID = "custom-verification";
 export const PR_CLOSURE_CATALOG_ID = "pr-closure";
 export const RISK_SCORE_CATALOG_ID = "risk-score";
 export const VISUAL_EVIDENCE_CATALOG_ID = "visual-evidence";
+export const REVIEW_REQUEST_CATALOG_ID = "review-request";
 
 export const ANALYSIS_ENTRY: ColumnAutomationCatalogEntry = {
   id: ANALYSIS_CATALOG_ID,
@@ -39,13 +36,13 @@ export const AGENT_STEP_ENTRY: ColumnAutomationCatalogEntry = {
   action: "Run the agent",
   iconSrc: "",
   iconAlt: "",
-  unique: false,
+  unique: true,
 };
 
 export const CUSTOM_ENTRY: ColumnAutomationCatalogEntry = {
   id: CUSTOM_CATALOG_ID,
   kind: "custom",
-  name: "Custom automation",
+  name: "Build your own",
   description: "Add a blank automation to this column.",
   trigger: "On task in this column",
   action: "Run the automation",
@@ -57,7 +54,7 @@ export const CUSTOM_ENTRY: ColumnAutomationCatalogEntry = {
 export const EVENT_CUSTOM_ENTRY: ColumnAutomationCatalogEntry = {
   id: CUSTOM_CATALOG_ID,
   kind: "custom",
-  name: "Custom automation",
+  name: "Build your own",
   description: "Add a blank automation. Choose a trigger and the steps to run.",
   trigger: "On a trigger you choose",
   action: "Run the automation",
@@ -69,7 +66,7 @@ export const EVENT_CUSTOM_ENTRY: ColumnAutomationCatalogEntry = {
 export const CUSTOM_AUTOMATION_ENTRY: ColumnAutomationCatalogEntry = {
   id: CUSTOM_AUTOMATION_CATALOG_ID,
   kind: "custom-verification",
-  name: "Custom automation",
+  name: "Build your own",
   description: "Run ordered prompt and Bash steps on a pull request.",
   trigger: "Manual or automatic",
   action: "Run the automation",
@@ -82,11 +79,23 @@ export const RISK_SCORE_ENTRY: ColumnAutomationCatalogEntry = {
   id: RISK_SCORE_CATALOG_ID,
   kind: "risk-score",
   name: "Merge confidence",
-  description: "Score risk, performance, security, and drift on a pull request.",
+  description: "Review a pull request for correctness, performance, security, blast radius, and reversibility.",
   trigger: "On pull request opened or updated",
   action: "Score merge confidence",
   iconSrc: "",
   iconAlt: "",
+  unique: true,
+};
+
+export const REVIEW_REQUEST_ENTRY: ColumnAutomationCatalogEntry = {
+  id: REVIEW_REQUEST_CATALOG_ID,
+  kind: "review-request",
+  name: "Review request",
+  description: "Request reviewers after Merge confidence completes.",
+  trigger: "On completed Merge confidence report",
+  action: "Select and request reviewers",
+  iconSrc: githubIcon,
+  iconAlt: "GitHub",
   unique: true,
 };
 
@@ -116,9 +125,11 @@ export const PR_CLOSURE_ENTRY: ColumnAutomationCatalogEntry = {
 
 export function catalogForColumn(
   key: ColumnKey,
-  options?: { allowCustom?: boolean; vcsProvider?: string },
+  options?: { allowReviewRequest?: boolean; vcsProvider?: string },
 ): ColumnAutomationCatalogEntry[] {
-  const allowCustom = options?.allowCustom === true;
+  if (key.startsWith("custom-")) {
+    return [CUSTOM_ENTRY];
+  }
   if (key === "backlog") {
     return [
       ...LINE_INTAKE_SOURCES.map((source) => ({
@@ -133,6 +144,7 @@ export function catalogForColumn(
         unique: true,
       })),
       ANALYSIS_ENTRY,
+      EVENT_CUSTOM_ENTRY,
     ];
   }
   if (key === "verify") {
@@ -152,8 +164,9 @@ export function catalogForColumn(
         };
       }),
       RISK_SCORE_ENTRY,
+      ...(reviewRequestAvailable(options) ? [REVIEW_REQUEST_ENTRY] : []),
       ...(options?.vcsProvider === "bitbucket" ? [] : [VISUAL_EVIDENCE_ENTRY]),
-      ...(allowCustom ? [CUSTOM_AUTOMATION_ENTRY] : []),
+      CUSTOM_AUTOMATION_ENTRY,
     ];
   }
   if (key === "done") {
@@ -161,9 +174,53 @@ export function catalogForColumn(
       options?.vcsProvider === "bitbucket"
         ? { ...PR_CLOSURE_ENTRY, iconSrc: bitbucketIcon, iconAlt: "Bitbucket" }
         : PR_CLOSURE_ENTRY;
-    return allowCustom ? [closureEntry, EVENT_CUSTOM_ENTRY] : [closureEntry];
+    return [closureEntry, CUSTOM_AUTOMATION_ENTRY];
   }
-  return allowCustom ? [AGENT_STEP_ENTRY, CUSTOM_ENTRY] : [AGENT_STEP_ENTRY];
+  return phaseCatalog(key);
+}
+
+export function pickerCatalogForColumn(
+  key: ColumnKey,
+  options?: { allowReviewRequest?: boolean; vcsProvider?: string },
+): { catalog: ColumnAutomationCatalogEntry[]; unavailableReasons: Record<string, string> } {
+  const available = catalogForColumn(key, options);
+  const groups = [
+    { label: "Backlog", catalog: [ANALYSIS_ENTRY] },
+    { label: "an app stage", catalog: phaseCatalog("phase-1") },
+    { label: "Verify", catalog: catalogForColumn("verify", options) },
+    { label: "Done", catalog: catalogForColumn("done", options) },
+  ];
+  const seen = new Set<string>();
+  let hasCustomBuilder = false;
+  const catalog = [...available, ...groups.flatMap((group) => group.catalog)].filter((entry) => {
+    if (entry.kind === "custom" || entry.kind === "custom-verification") {
+      if (hasCustomBuilder) return false;
+      hasCustomBuilder = true;
+    }
+    if (seen.has(entry.id)) return false;
+    seen.add(entry.id);
+    return true;
+  });
+  const availableIds = new Set(available.map((entry) => entry.id));
+  const unavailableReasons = Object.fromEntries(
+    catalog.flatMap((entry) => {
+      if (availableIds.has(entry.id)) return [];
+      const group = groups.find((candidate) => candidate.catalog.some((item) => item.id === entry.id));
+      return group ? [[entry.id, `Available in ${group.label}.`]] : [];
+    }),
+  );
+  return { catalog, unavailableReasons };
+}
+
+function phaseCatalog(key: ColumnKey): ColumnAutomationCatalogEntry[] {
+  if (key === "phase-0") {
+    return [AGENT_STEP_ENTRY, CUSTOM_AUTOMATION_ENTRY];
+  }
+  return [AGENT_STEP_ENTRY, CUSTOM_ENTRY];
+}
+
+function reviewRequestAvailable(options: { allowReviewRequest?: boolean; vcsProvider?: string } | undefined) {
+  return options?.allowReviewRequest === true && options.vcsProvider !== "bitbucket";
 }
 
 export function takenCatalogIds(automations: ColumnAutomation[], catalog: ColumnAutomationCatalogEntry[]): string[] {

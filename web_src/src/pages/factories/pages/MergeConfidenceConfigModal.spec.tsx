@@ -116,14 +116,20 @@ describe("MergeConfidenceConfigModal", () => {
         })),
       };
       graph.specNodes![1].concurrency = { max: 5, key: "pr" };
+      graph.specNodes!.push({
+        id: "publish-merge-confidence",
+        component: "bitbucket.updatePullRequestBodySection",
+        configuration: { sectionKey: "merge-confidence", enabled: false },
+      });
       const user = userEvent.setup();
       const view = renderModal(vi.fn(), vi.fn(), graph);
       expect(screen.getByRole("tab", { name: "Configuration" })).toHaveAttribute("aria-selected", "true");
       expect(screen.queryByTestId("merge-confidence-config-canvas")).not.toBeInTheDocument();
-      for (const label of ["Blast radius", "Performance", "Security", "Drift from Specification", "Reversibility"]) {
+      for (const label of ["Correctness", "Performance", "Security", "Blast radius", "Reversibility"]) {
         expect(screen.getByRole("switch", { name: label })).toBeChecked();
       }
       expect(screen.getByRole("group", { name: "Default model" })).toBeInTheDocument();
+      expect(screen.getByRole("switch", { name: "Publish results" })).not.toBeChecked();
       expect(screen.getByText("The model used for each run.")).toBeInTheDocument();
       expect(screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" })).toHaveValue(5);
       const duration = screen.getByRole("spinbutton", { name: "Maximum run duration (minutes)" });
@@ -238,7 +244,6 @@ describe("MergeConfidenceConfigModal", () => {
     expect(screen.queryByRole("button", { name: "Fit all components in view" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Errors" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Warnings" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "More actions" })).toBeInTheDocument();
   });
 
   it("selects the requested step when the canvas loads", () => {
@@ -475,18 +480,22 @@ describe("MergeConfidenceConfigModal", () => {
     expect(screen.getByTestId("merge-confidence-config-canvas")).toHaveAttribute("data-selected-run-id", OLDER_RUN_ID);
   });
 
-  it("asks to confirm before it deletes the automation", async () => {
-    const user = userEvent.setup();
+  it("requires confirmation, blocks pending deletion, and retains supplied error feedback", async () => {
     const onDelete = vi.fn();
-    renderModal(onDelete);
-
-    await user.click(screen.getByRole("button", { name: "More actions" }));
-    await user.click(screen.getByRole("menuitem", { name: "Delete automation" }));
-
-    expect(screen.getByRole("alertdialog", { name: "Delete automation" })).toBeInTheDocument();
-    expect(screen.getByText("Delete this automation? This cannot be undone.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Delete automation" }));
-
+    const view = renderModal(onDelete, vi.fn(), confidenceGraph(), { deletePending: true });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("alertdialog");
+    await user.click(within(dialog).getByTestId("merge-confidence-config-delete-confirm"));
+    expect(within(dialog).getByTestId("merge-confidence-config-delete-confirm")).toBeDisabled();
+    expect(onDelete).not.toHaveBeenCalled();
+    view.rerenderGraph(confidenceGraph(), {
+      deletePending: false,
+      deleteError: "Could not delete automation. Try again.",
+    });
+    expect(within(dialog).getByText("Could not delete automation. Try again.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Delete automation" })).toBeEnabled();
+    await user.click(within(dialog).getByRole("button", { name: "Delete automation" }));
     expect(onDelete).toHaveBeenCalledTimes(1);
   });
 
@@ -546,5 +555,6 @@ describe("MergeConfidenceConfigModal", () => {
 
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Automation"]);
     expect(screen.queryByTestId("merge-confidence-config-tab-runs")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
   });
 });

@@ -1,25 +1,16 @@
-import {
-  FactoryMoreRouteSwitch,
-  FactoryWorkspaceLayoutSwitch,
-  LineBoardRouteSwitch,
-} from "../factories/mobile/MobileShellSwitch";
+import { FactoryMoreRouteSwitch, FactoryWorkspaceLayoutSwitch } from "../factories/mobile/MobileShellSwitch";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useContext, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { MemoryRouter, Navigate, Outlet, Route, Routes, useParams } from "react-router";
 
-import { requestCanvasAgentSidebarOpen } from "@/components/CanvasToolSidebar/canvasAgentSidebarOpenRequest";
-import { writeCanvasAgentSidebarOpen } from "@/components/CanvasToolSidebar/useCanvasToolSidebarState";
 import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
 import { RequirePermission } from "@/components/PermissionGate";
 import { AccountProvider } from "@/contexts/AccountProvider";
 import { PermissionsProvider } from "@/contexts/PermissionsProvider";
 import { ThemeContext } from "@/contexts/themeContextState";
 import { ThemeProvider } from "@/contexts/ThemeProvider";
-import { agentChatKeys } from "@/hooks/useAgentChats";
 import { FEATURE_FACTORIES } from "@/lib/experimentalFeatures";
-import { setAgentSuggestions } from "@/lib/agentSuggestionsContext";
 import { AppPage } from "@/pages/app";
-import { STORYBOOK_AGENT_MESSAGES_UPDATED_EVENT } from "@/pages/app/__fixtures__/agentChatResponses";
 import { canvasAppIds, type CanvasAppFixture } from "@/pages/app/__fixtures__/handlers";
 import {
   AutomationsPage,
@@ -31,14 +22,13 @@ import {
   GitHubIntakeSetupPage,
   JiraIntakeSetupPage,
   LinearIntakeSetupPage,
-  ProductiveIntakeSetupPage,
   RiskScoreSetupPage,
   SentryIntakeSetupPage,
   FactoriesIndexPage,
   FactoryAppCanvasPage,
   FactoryAutomationRunPage,
   FactoryAppSplitRunPage,
-  FactoryHomeRedirect,
+  FactoryBoardIndex,
   LegacyFactoryAppRedirect,
   LegacyFactoryAppSplitRunRedirect,
   FactoryLineEditPage,
@@ -55,7 +45,7 @@ import {
   WorkOrdersPage,
 } from "@/pages/factories";
 import type { FactoriesFixture } from "@/pages/factories/__fixtures__/handlers";
-import { createFactoryLinePath, editFactoryLinePath } from "@/pages/factories/lib/factoryPagePaths";
+import { createFactoryLinePath } from "@/pages/factories/lib/factoryPagePaths";
 import {
   LegacyFactoryOrganizationSettingsRedirect,
   LegacyFactorySettingsRedirect,
@@ -65,13 +55,13 @@ import { agentSectionRoute } from "@/pages/factories/pages/settings/agentSection
 import { factorySettingsSectionRoutes } from "@/pages/factories/pages/settings/factorySettingsSectionRoutes";
 import { MissionDetailPage } from "@/pages/factories/pages/missions/MissionDetailPage";
 import { ConfigureAutomationPage } from "@/pages/factories/pages/ConfigureAutomationPage";
+import { FactoryLineAccessGate } from "@/pages/factories/pages/FactoryLineAccessGate";
 import { OnboardingGate } from "@/pages/factories/pages/onboarding/OnboardingGate";
 import { OrganizationSettingsWorkspaceUsagePage } from "@/pages/factories/pages/organizationSettings/OrganizationSettingsWorkspaceUsagePage";
 import { HomePage } from "@/pages/home";
 import { homePageIds, type HomePageFixture, type StorybookOrgIntegration } from "@/pages/home/__fixtures__/handlers";
 import { NewAppPage } from "@/pages/home/NewAppPage";
 import { OrganizationSettings } from "@/pages/organization/settings";
-import type { AgentSuggestion } from "@/ui/CanvasPage";
 import { TooltipProvider } from "@/ui/tooltip";
 
 import { createOrgWorkspaceFixtureFetch } from "./createOrgWorkspaceFixtureFetch";
@@ -113,7 +103,7 @@ export interface OrgWorkspacePageOverrides {
   velocity?: ComponentType;
   /** Storybook-only Organization Spending explorer. Live app ignores this. */
   organizationSpending?: ComponentType;
-  /** Storybook-only LLM Models page. Live app ignores this. */
+  /** Storybook-only Models page. Live app ignores this. */
   llmModels?: ComponentType;
 }
 
@@ -124,17 +114,10 @@ export interface OrgWorkspaceHarnessProps {
   pathSuffix?: string;
   /** Query string for the app route (without leading `?`). */
   appQuery?: string;
-  /**
-   * When true, opens the canvas agent sidebar via localStorage before mount.
-   * Always written (true/false) so story switches do not leak open state.
-   */
-  openAgentSidebar?: boolean;
   homeFixture?: HomePageFixture;
   appFixture?: CanvasAppFixture;
   /** Backing fixture for factory pages (list, detail, orders, lines, apps). */
   factoriesFixture?: FactoriesFixture;
-  /** Storybook-only: seed post-install Agent improvement suggestions for the canvas. */
-  agentSuggestions?: AgentSuggestion[];
   /** Organization connections the story starts with (e.g. an installed GitHub). */
   orgIntegrations?: StorybookOrgIntegration[];
   /** Storybook-only: replace selected factory page elements (e.g. wiki wireframe). */
@@ -142,24 +125,15 @@ export interface OrgWorkspaceHarnessProps {
 }
 
 interface FixtureFetchOptions {
-  canvasId: string;
-  openAgentSidebar: boolean;
   homeFixture?: HomePageFixture;
   appFixture?: CanvasAppFixture;
   factoriesFixture?: FactoriesFixture;
-  agentSuggestions?: AgentSuggestion[];
   orgIntegrations?: StorybookOrgIntegration[];
 }
 
 function useOrgWorkspaceFixtureFetch(options: FixtureFetchOptions) {
-  const { canvasId, openAgentSidebar, homeFixture, appFixture, factoriesFixture, agentSuggestions, orgIntegrations } =
-    options;
+  const { homeFixture, appFixture, factoriesFixture, orgIntegrations } = options;
   const [fixtureFetch] = useState(() => {
-    // Persist before AppPage reads the preference in useState initializers.
-    writeCanvasAgentSidebarOpen(canvasId, openAgentSidebar);
-    if (agentSuggestions?.length) {
-      setAgentSuggestions(canvasId, agentSuggestions);
-    }
     const state = fixtureFetchState();
     const impl = createOrgWorkspaceFixtureFetch(state.original, {
       homeFixture,
@@ -172,10 +146,6 @@ function useOrgWorkspaceFixtureFetch(options: FixtureFetchOptions) {
   });
 
   useEffect(() => {
-    writeCanvasAgentSidebarOpen(canvasId, openAgentSidebar);
-    if (openAgentSidebar) {
-      requestCanvasAgentSidebarOpen(canvasId);
-    }
     const state = fixtureFetchState();
     if (state.delegate === null) {
       state.delegate = fixtureFetch;
@@ -185,7 +155,7 @@ function useOrgWorkspaceFixtureFetch(options: FixtureFetchOptions) {
         state.delegate = null;
       }
     };
-  }, [canvasId, fixtureFetch, openAgentSidebar]);
+  }, [fixtureFetch]);
 
   return fixtureFetch;
 }
@@ -220,18 +190,6 @@ function HarnessLegacyAutomationsNewLineRedirect() {
   return <Navigate to={createFactoryLinePath(organizationId, factoryKey)} replace />;
 }
 
-function HarnessLegacyAutomationsLineEditRedirect() {
-  const { organizationId, factoryKey, lineId } = useParams<{
-    organizationId: string;
-    factoryKey: string;
-    lineId: string;
-  }>();
-  if (!organizationId || !factoryKey || !lineId) {
-    return <Navigate to="/" replace />;
-  }
-  return <Navigate to={editFactoryLinePath(organizationId, factoryKey, lineId)} replace />;
-}
-
 function OptionalOnboardingGate({ enabled }: { enabled: boolean }) {
   if (!enabled) {
     return <Outlet />;
@@ -253,13 +211,13 @@ function factorySettingsOrganizationSpendingRoute(OrganizationSpendingPage: Comp
   );
 }
 
-function factorySettingsOrganizationModelsRoute(LLMModelsPage: ComponentType) {
+function factorySettingsWorkspaceModelsRoute(LLMModelsPage: ComponentType) {
   return (
     <Route
-      key="factory-settings-organization-models"
-      path="organization/models"
+      key="factory-settings-workspace-models"
+      path="workspace/models"
       element={
-        <RequirePermission resource="org" action="read">
+        <RequirePermission resource="factories" action="read">
           <LLMModelsPage />
         </RequirePermission>
       }
@@ -273,10 +231,10 @@ function factorySettingsHarnessRoutes(OrganizationSpendingPage: ComponentType, L
       if (route.key === "factory-settings-organization-spending" || route.key === "factory-settings-legacy") {
         return false;
       }
-      return !(LLMModelsPage && route.key === "factory-settings-organization-models");
+      return !(LLMModelsPage && route.key === "factory-settings-workspace-models");
     }),
     factorySettingsOrganizationSpendingRoute(OrganizationSpendingPage),
-    ...(LLMModelsPage ? [factorySettingsOrganizationModelsRoute(LLMModelsPage)] : []),
+    ...(LLMModelsPage ? [factorySettingsWorkspaceModelsRoute(LLMModelsPage)] : []),
     <Route key="factory-settings-legacy" path="*" element={<LegacyFactorySettingsRedirect />} />,
   ];
 }
@@ -305,9 +263,10 @@ function OrgWorkspaceRoutes({ pageOverrides }: { pageOverrides?: OrgWorkspacePag
         <Route path="workspaces">
           <Route index element={factoryRoute(<FactoriesIndexPage />)} />
           <Route path="new" element={factoryRoute(<NewWorkspacePage />)} />
+          <Route path=":factoryKey/lines/:lineId" element={<FactoryLineAccessGate />} />
           <Route path=":factoryKey" element={factoryRoute(<FactoryWorkspaceLayoutSwitch />)}>
             <Route element={<OptionalOnboardingGate enabled={onboardingEnabled} />}>
-              <Route index element={<FactoryHomeRedirect />} />
+              <Route index element={<FactoryBoardIndex />} />
               {OnboardingRoutePage ? <Route path="setup" element={<OnboardingRoutePage />} /> : null}
               <Route path="overview" element={<OverviewRoutePage />} />
               <Route path="missions" element={<MissionsPage />} />
@@ -325,28 +284,24 @@ function OrgWorkspaceRoutes({ pageOverrides }: { pageOverrides?: OrgWorkspacePag
               {/* Back-compat for bookmarks made before `work-order(s)` was renamed to `task(s)`. */}
               <Route path="work-orders/*" element={<LegacyWorkOrdersRedirect />} />
               <Route path="work-order/:orderNumber" element={<LegacyWorkOrderPermalinkRedirect />} />
-              <Route path="lines">
-                <Route index element={<FactoryHomeRedirect />} />
-                <Route path="new" element={<FactoryLineEditPage />} />
-                <Route path=":lineId" element={<LineBoardRouteSwitch />} />
-                <Route path=":lineId/edit" element={<FactoryLineEditPage />} />
-                <Route path=":lineId/setup/comments" element={<DiscussionPRFeedbackSetupPage />} />
-                <Route path=":lineId/setup/checks" element={<ChecksPRFeedbackSetupPage />} />
-                <Route path=":lineId/setup/risk-score" element={<RiskScoreSetupPage />} />
-                <Route path=":lineId/setup/github" element={<GitHubIntakeSetupPage />} />
-                <Route path=":lineId/setup/sentry" element={<SentryIntakeSetupPage />} />
-                <Route path=":lineId/setup/datadog" element={<DatadogIntakeSetupPage />} />
-                <Route path=":lineId/setup/dependabot" element={<DependabotIntakeSetupPage />} />
-                <Route path=":lineId/setup/jira" element={<JiraIntakeSetupPage />} />
-                <Route path=":lineId/setup/linear" element={<LinearIntakeSetupPage />} />
-                <Route path=":lineId/setup/productive" element={<ProductiveIntakeSetupPage />} />
+              <Route path="line">
+                <Route path="new" element={<FactoryLineEditPage isCreate />} />
+                <Route path="edit" element={<FactoryLineEditPage />} />
+                <Route path="setup/comments" element={<DiscussionPRFeedbackSetupPage />} />
+                <Route path="setup/checks" element={<ChecksPRFeedbackSetupPage />} />
+                <Route path="setup/risk-score" element={<RiskScoreSetupPage />} />
+                <Route path="setup/github" element={<GitHubIntakeSetupPage />} />
+                <Route path="setup/sentry" element={<SentryIntakeSetupPage />} />
+                <Route path="setup/datadog" element={<DatadogIntakeSetupPage />} />
+                <Route path="setup/dependabot" element={<DependabotIntakeSetupPage />} />
+                <Route path="setup/jira" element={<JiraIntakeSetupPage />} />
+                <Route path="setup/linear" element={<LinearIntakeSetupPage />} />
                 {/* Storybook design preview: factory WorkOrderCanvas node chrome */}
-                <Route path=":lineId/phases/:phaseId/configure" element={<ConfigureAutomationPage />} />
+                <Route path="phases/:phaseId/configure" element={<ConfigureAutomationPage />} />
               </Route>
               <Route path="automations">
                 <Route index element={<AutomationsPage />} />
                 <Route path="new" element={<HarnessLegacyAutomationsNewLineRedirect />} />
-                <Route path=":lineId/edit" element={<HarnessLegacyAutomationsLineEditRedirect />} />
                 <Route path=":appId" element={<FactoryAppCanvasPage />} />
                 <Route path=":appId/runs/:runId?" element={<FactoryAutomationRunPage />} />
                 <Route path=":appId/split-run" element={<FactoryAppSplitRunPage />} />
@@ -367,12 +322,15 @@ function OrgWorkspaceRoutes({ pageOverrides }: { pageOverrides?: OrgWorkspacePag
           />
         </Route>
         <Route path="organization/*" element={factoryRoute(<LegacyOrganizationSettingsRedirect />)} />
-        <Route path="settings/llm-spend" element={<LegacyOrganizationSettingsRedirect destination="llm-spend" />} />
+        <Route
+          path="settings/llm-spend"
+          element={factoryRoute(<LegacyOrganizationSettingsRedirect destination="llm-spend" />)}
+        />
         <Route
           path="settings/integrations/:integrationName/setup"
-          element={<div data-testid="integration-setup-placeholder">Integration setup</div>}
+          element={factoryRoute(<div data-testid="integration-setup-placeholder">Integration setup</div>)}
         />
-        <Route path="settings/*" element={<OrganizationSettings />} />
+        <Route path="settings/*" element={factoryRoute(<OrganizationSettings />)} />
       </Route>
     </Routes>
   );
@@ -386,22 +344,17 @@ export function OrgWorkspaceHarness({
   startAt = "home",
   pathSuffix = "",
   appQuery = "",
-  openAgentSidebar = false,
   homeFixture,
   appFixture,
   factoriesFixture,
-  agentSuggestions,
   orgIntegrations,
   pageOverrides,
 }: OrgWorkspaceHarnessProps) {
   const { orgId, canvasId } = resolveWorkspaceIds(homeFixture, appFixture, factoriesFixture);
   useOrgWorkspaceFixtureFetch({
-    canvasId,
-    openAgentSidebar,
     homeFixture,
     appFixture,
     factoriesFixture,
-    agentSuggestions,
     orgIntegrations,
   });
 
@@ -410,14 +363,6 @@ export function OrgWorkspaceHarness({
   const initialPath = startAt === "app" ? appPath : homePath;
 
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
-
-  useEffect(() => {
-    const onMessagesUpdated = () => {
-      void queryClient.invalidateQueries({ queryKey: agentChatKeys.all });
-    };
-    window.addEventListener(STORYBOOK_AGENT_MESSAGES_UPDATED_EVENT, onMessagesUpdated);
-    return () => window.removeEventListener(STORYBOOK_AGENT_MESSAGES_UPDATED_EVENT, onMessagesUpdated);
-  }, [queryClient]);
 
   return (
     <QueryClientProvider client={queryClient}>

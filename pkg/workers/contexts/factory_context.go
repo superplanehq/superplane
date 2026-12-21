@@ -23,11 +23,11 @@ import (
 	ghissue "github.com/superplanehq/superplane/pkg/integrations/github/issue"
 	"github.com/superplanehq/superplane/pkg/integrations/jira"
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
-	"github.com/superplanehq/superplane/pkg/integrations/productive"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
+	"github.com/superplanehq/superplane/pkg/redaction"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/storedfiles"
 	"gorm.io/gorm"
@@ -53,14 +53,12 @@ type FactoryContext struct {
 	onRunsCancelled         func([]*models.RunCancellationResult)
 	onFileBindCleanup       func(FileBindCleanup)
 	onProductAnalytics      func(productanalytics.Event)
+	onNewEvents             func([]models.CanvasEvent)
 
 	encryptor crypto.Encryptor
 	registry  *registry.Registry
 	// remoteImageFetch, when set, copies remote images without a GitHub client.
 	remoteImageFetch storedfiles.FetchFunc
-	// readProductiveTaskFiles, when set, supplies Productive.io files without
-	// calling the Productive.io API.
-	readProductiveTaskFiles productiveFileRead
 	// readJiraIssueFiles, when set, supplies Jira files without calling the
 	// Jira API.
 	readJiraIssueFiles jiraFileRead
@@ -86,6 +84,12 @@ func NewFactoryContext(tx *gorm.DB, canvas *models.Canvas, execution *models.Can
 		canvas:    canvas,
 		execution: execution,
 	}
+}
+
+// WithNewEvents collects events for publication after the transaction commits.
+func (c *FactoryContext) WithNewEvents(callback func([]models.CanvasEvent)) *FactoryContext {
+	c.onNewEvents = callback
+	return c
 }
 
 func (c *FactoryContext) WithWorkOrderUpdated(callback func(factoryID, orderID, reason string)) *FactoryContext {
@@ -197,14 +201,6 @@ func (c *FactoryContext) CreateWorkOrder(params core.WorkOrderParams) (*core.Wor
 		return nil, false, nil
 	}
 
-	skip, err = c.skipDuplicateProductiveWorkOrder(f)
-	if err != nil {
-		return nil, false, err
-	}
-	if skip {
-		return nil, false, nil
-	}
-
 	skip, err = c.skipDuplicateLinearWorkOrder(f)
 	if err != nil {
 		return nil, false, err
@@ -229,6 +225,15 @@ func (c *FactoryContext) CreateWorkOrder(params core.WorkOrderParams) (*core.Wor
 		return nil, false, nil
 	}
 
+	params.OriginURL = models.NormalizeWorkOrderOriginURL(params.OriginURL)
+	skip, err = c.skipDuplicateOriginWorkOrder(f, params.OriginURL)
+	if err != nil {
+		return nil, false, err
+	}
+	if skip {
+		return nil, false, nil
+	}
+
 	sourceRunID := c.execution.RunID
 	order, err := c.createFactoryWorkOrder(f, params, sourceRunID)
 	if err != nil {
@@ -241,7 +246,13 @@ func (c *FactoryContext) CreateWorkOrder(params core.WorkOrderParams) (*core.Wor
 	c.recordSentryWebhookTask(order)
 	c.recordDatadogWebhookTask(order)
 	c.recordLinearWebhookTask(order)
-	EmitWorkOrderCreated(c.tx, f, order)
+	events, err := emitWorkOrderCreated(c.tx, f, order, uuid.Nil, nil, false)
+	if err != nil {
+		log.WithError(err).Warnf("failed to emit onWorkOrder for work order %s", order.ID)
+	}
+	if c.onNewEvents != nil {
+		c.onNewEvents(events)
+	}
 	c.captureProductAnalytics(productanalytics.Event{
 		Name:           productanalytics.EventFactoryTaskCreated,
 		EventID:        productanalytics.StableEventID(productanalytics.EventFactoryTaskCreated, order.ID.String()),
@@ -315,35 +326,6 @@ func (c *FactoryContext) skipDuplicateJiraWorkOrder(factoryModel *models.Factory
 	return hasOrder, nil
 }
 
-func (c *FactoryContext) skipDuplicateProductiveWorkOrder(factoryModel *models.Factory) (bool, error) {
-	if c.execution == nil {
-		return false, nil
-	}
-
-	event, err := models.FindRootEventForRun(c.tx, c.execution.RunID)
-	if err != nil {
-		return false, nil
-	}
-
-	ref, ok := productive.TaskRefFromEventData(event.Data.Data())
-	if !ok {
-		return false, nil
-	}
-
-	if err := productive.LockTaskWorkOrder(c.tx, factoryModel, ref); err != nil {
-		return false, err
-	}
-
-	hasOrder, err := productive.TaskHasWorkOrder(c.tx, factoryModel, ref)
-	if err != nil {
-		return false, err
-	}
-	if hasOrder {
-		log.Infof("skipping Productive task %s in organization %s: work order already exists", ref.TaskID, ref.OrganizationID)
-	}
-	return hasOrder, nil
-}
-
 func (c *FactoryContext) skipDuplicateGitHubIssueWorkOrder(factoryModel *models.Factory) (bool, error) {
 	if c.execution == nil {
 		return false, nil
@@ -379,6 +361,32 @@ func (c *FactoryContext) skipDuplicateGitHubIssueWorkOrder(factoryModel *models.
 		return false, fmt.Errorf("record existing GitHub task: %w", err)
 	}
 	log.Infof("skipping GitHub issue %s#%d: a task that is not closed already exists", ref.Repository, ref.Number)
+	return true, nil
+}
+
+// skipDuplicateOriginWorkOrder skips a task whose configured source link
+// already belongs to a task of this factory, in any state.
+func (c *FactoryContext) skipDuplicateOriginWorkOrder(factoryModel *models.Factory, originURL string) (bool, error) {
+	if originURL == "" || c.execution == nil {
+		return false, nil
+	}
+	if err := factoryModel.LockWorkOrderOriginURL(c.tx, originURL); err != nil {
+		return false, err
+	}
+	order, err := factoryModel.FindWorkOrderByOriginURL(c.tx, originURL)
+	if err != nil || order == nil {
+		return false, err
+	}
+
+	metadata := maps.Clone(c.execution.Metadata.Data())
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	metadata[models.CanvasNodeExecutionExistingTaskIDKey] = order.ID.String()
+	if err := NewExecutionMetadataContext(c.tx, c.execution).Set(metadata); err != nil {
+		return false, fmt.Errorf("record existing task: %w", err)
+	}
+	log.Infof("skipping task for %s: a task with the same link already exists", originURL)
 	return true, nil
 }
 
@@ -436,6 +444,25 @@ func (c *FactoryContext) createFactoryWorkOrder(
 	params core.WorkOrderParams,
 	sourceRunID uuid.UUID,
 ) (*models.FactoryWorkOrder, error) {
+	origin := c.originFromSourceRun(sourceRunID)
+	if params.OriginURL != "" {
+		origin = &models.WorkOrderOrigin{URL: params.OriginURL, Label: models.OriginLabelFromURL(params.OriginURL)}
+	}
+	if factoryModel.OnboardingConfigValue().CodexSubscription {
+		order, err := factoryModel.CreateIntakeWorkOrder(c.tx, params.Title, params.Description, sourceRunID, origin)
+		if !errors.Is(err, models.ErrSubscriptionOwnerRequired) {
+			return order, err
+		}
+		// A run that started before the switch to subscriptions has no saved
+		// default owner. Create its task as before the switch.
+		superseded, supersededErr := models.RunUsesSupersededVersion(c.tx, sourceRunID)
+		if supersededErr != nil {
+			return nil, supersededErr
+		}
+		if !superseded {
+			return nil, err
+		}
+	}
 	assigneeIDs := []uuid.UUID{}
 	if params.DefaultOwnerID != "" {
 		user, err := models.FindActiveUserByIDInTransaction(c.tx, factoryModel.OrganizationID.String(), params.DefaultOwnerID)
@@ -449,7 +476,7 @@ func (c *FactoryContext) createFactoryWorkOrder(
 			}
 		}
 	}
-	if origin := c.originFromSourceRun(sourceRunID); origin != nil {
+	if origin != nil {
 		return factoryModel.CreateWorkOrderWithOrigin(
 			c.tx,
 			params.Title,
@@ -525,7 +552,12 @@ func (c *FactoryContext) recordDatadogWebhookTask(order *models.FactoryWorkOrder
 }
 
 func (c *FactoryContext) originFromSourceRun(sourceRunID uuid.UUID) *models.WorkOrderOrigin {
-	if _, err := models.FindFactoryIntakeByCanvasID(c.tx, c.canvas.ID); err != nil {
+	intake, err := models.FindFactoryIntakeByCanvasID(c.tx, c.canvas.ID)
+	if err != nil {
+		return nil
+	}
+	// A webhook body is free-form, so only the configured link is an origin.
+	if intake.Source == models.FactoryIntakeSourceWebhook {
 		return nil
 	}
 
@@ -546,7 +578,6 @@ func (c *FactoryContext) originFromSourceRun(sourceRunID uuid.UUID) *models.Work
 
 func (c *FactoryContext) prepareWorkOrderFiles(order *models.FactoryWorkOrder) error {
 	c.ingestGitHubImages(order)
-	c.ingestProductiveFiles(order)
 	c.ingestJiraFiles(order)
 	c.ingestLinearFiles(order)
 	return c.bindDescriptionFiles(order)
@@ -680,6 +711,17 @@ func (c *FactoryContext) UpdateWorkOrderStatus(params core.UpdateWorkOrderStatus
 	if params.State == models.FactoryWorkOrderStateClosed && result == models.FactoryWorkOrderResultRejected {
 		result = models.FactoryWorkOrderResultManualRejected
 	}
+	if params.State == models.FactoryWorkOrderStateClosed && params.WhenAllPullRequestsDone {
+		pullRequestResult, done, err := order.PullRequestCloseOutcome(c.tx)
+		if err != nil {
+			return nil, false, err
+		}
+		if !done {
+			return workOrderToCore(order), false, nil
+		}
+		result = pullRequestResult
+	}
+	leftColumn, leftErr := models.WorkOrderBoardColumn(c.tx, order)
 	changed, err := order.UpdateStatus(c.tx, models.FactoryWorkOrderStatusUpdate{
 		ToState:         params.State,
 		Result:          result,
@@ -699,6 +741,20 @@ func (c *FactoryContext) UpdateWorkOrderStatus(params core.UpdateWorkOrderStatus
 	if !changed {
 		return workOrderToCore(order), false, nil
 	}
+	c.emitColumnLeave(order, leftColumn, leftErr)
+	if order.State == models.FactoryWorkOrderStateClosed {
+		factoryModel, findErr := models.FindFactory(c.tx, order.OrganizationID, order.FactoryID)
+		if findErr != nil {
+			log.WithError(findErr).Warnf("failed to load factory for Done custom automation on task %s", order.ID)
+		} else {
+			events, emitErr := EmitAutomaticTaskColumnCustomAutomations(c.tx, factoryModel, order, models.CanvasColumnKeyDone)
+			if emitErr != nil {
+				log.WithError(emitErr).Warnf("failed to start Done custom automation for task %s", order.ID)
+			} else if c.onNewEvents != nil {
+				c.onNewEvents(events)
+			}
+		}
+	}
 
 	c.notifyWorkOrderUpdated(order.FactoryID, order.ID, factory.EventTypeOrderStatusUpdated)
 	c.notifyWorkOrderNotification(messages.FactoryWorkOrderNotificationMessage{
@@ -713,6 +769,39 @@ func (c *FactoryContext) UpdateWorkOrderStatus(params core.UpdateWorkOrderStatus
 	})
 	c.captureAutomationClose(order)
 	return workOrderToCore(order), true, nil
+}
+
+func (c *FactoryContext) emitColumnLeave(order *models.FactoryWorkOrder, leftColumn string, leftErr error) {
+	if leftErr != nil {
+		log.WithError(leftErr).Warnf("failed to read the column for task %s", order.ID)
+		return
+	}
+	if leftColumn == "" {
+		return
+	}
+	next, err := models.WorkOrderBoardColumn(c.tx, order)
+	if err != nil || next == leftColumn {
+		if err != nil {
+			log.WithError(err).Warnf("failed to read the column for task %s", order.ID)
+		}
+		return
+	}
+	factoryModel, err := models.FindFactory(c.tx, order.OrganizationID, order.FactoryID)
+	if err != nil {
+		log.WithError(err).Warnf("failed to load factory for leave automation on task %s", order.ID)
+		return
+	}
+	events, err := EmitColumnLeaveCustomAutomations(
+		c.tx, factoryModel, order, leftColumn,
+		ColumnLeaveDedupKey(order.ID, leftColumn, order.UpdatedAt.UTC().Format(time.RFC3339Nano)),
+	)
+	if err != nil {
+		log.WithError(err).Warnf("failed to start %s leave automation for task %s", leftColumn, order.ID)
+		return
+	}
+	if c.onNewEvents != nil {
+		c.onNewEvents(events)
+	}
 }
 
 func (c *FactoryContext) captureAutomationClose(order *models.FactoryWorkOrder) {
@@ -793,7 +882,7 @@ func (c *FactoryContext) AddWorkOrderComment(params core.AddWorkOrderCommentPara
 	}
 
 	if _, err := order.RecordCommentAdded(c.tx, models.FactoryWorkOrderCommentParams{
-		Body:   body,
+		Body:   redaction.CredentialForms(body),
 		Author: author,
 		Run:    c.runRef(),
 	}); err != nil {
@@ -1143,6 +1232,9 @@ func (c *FactoryContext) pullRequestMatch(pullRequest *models.FactoryPullRequest
 	if err != nil {
 		return nil, err
 	}
+	if order.IsArchived() {
+		return nil, core.ErrPullRequestNotFound
+	}
 	workOrder := workOrderToCore(order)
 	workOrder.Key = factoryModel.WorkOrderKey(order.Number)
 	workOrder.URL = workOrderPermalink(order, factoryModel.RouteSegment())
@@ -1172,13 +1264,48 @@ func (c *FactoryContext) VCSProvider() (string, error) {
 	return factory.OnboardingConfigValue().VCSProvider, nil
 }
 
+// GitHubHost returns the hostname of the workspace GitHub integration.
+// Empty means github.com, or that the workspace does not use GitHub.
+func (c *FactoryContext) GitHubHost() (string, error) {
+	if c.canvas == nil || c.canvas.FactoryID == nil {
+		return "", nil
+	}
+	factory, err := c.currentFactory()
+	if err != nil {
+		return "", err
+	}
+	host, err := githubcommon.HostFromFactoryOnboarding(c.tx, c.canvas.OrganizationID, factory.OnboardingConfigValue())
+	if err != nil {
+		return "", err
+	}
+	if host.IsDotCom() {
+		return "", nil
+	}
+	return host.WebHostname(), nil
+}
+
+func (c *FactoryContext) ListRepositories() ([]string, error) {
+	if c.canvas == nil || c.canvas.FactoryID == nil {
+		return nil, nil
+	}
+	factory, err := c.currentFactory()
+	if err != nil {
+		return nil, err
+	}
+	return factory.WorkspaceRepositories(c.tx)
+}
+
 func (c *FactoryContext) AddPullRequest(params core.AddPullRequestParams) (*core.PullRequest, error) {
 	order, err := c.resolveWorkOrder(params.OrderID)
 	if err != nil {
 		return nil, err
 	}
+	factoryModel, err := c.currentFactory()
+	if err != nil {
+		return nil, err
+	}
 
-	pullRequest, err := order.CreatePullRequest(c.tx, models.FactoryPullRequestParams{
+	pullRequestParams := models.FactoryPullRequestParams{
 		Provider:   params.Provider,
 		ExternalID: params.ExternalID,
 		Repository: params.Repository,
@@ -1190,7 +1317,11 @@ func (c *FactoryContext) AddPullRequest(params core.AddPullRequestParams) (*core
 		ClosedAt:   params.ClosedAt,
 		Automation: c.automationRef(),
 		Run:        c.runRef(),
-	})
+	}
+	if err := factoryModel.RequireTaskPullRequest(c.tx, order, pullRequestParams); err != nil {
+		return nil, err
+	}
+	pullRequest, err := order.CreatePullRequest(c.tx, pullRequestParams)
 	if err != nil {
 		return nil, err
 	}

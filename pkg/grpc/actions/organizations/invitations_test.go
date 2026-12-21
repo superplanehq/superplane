@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/licensing"
+	"github.com/superplanehq/superplane/pkg/licensing/licensingtest"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/organizations"
 	"github.com/superplanehq/superplane/pkg/services"
@@ -364,7 +365,7 @@ func TestExpiredInvitationRequiresSeatOnResend(t *testing.T) {
 
 type invitationEntitlements bool
 
-func (e invitationEntitlements) IsEntitled(feature licensing.Feature) bool {
+func (e invitationEntitlements) IsEntitled(_ context.Context, _ uuid.UUID, feature licensing.Feature) bool {
 	return bool(e) && feature == licensing.FeatureCustomRoles
 }
 
@@ -376,6 +377,11 @@ func TestInvitationCustomRoleEntitlement(t *testing.T) {
 	s := InvitationService{AuthService: r.AuthService, BaseURL: "https://example.com"}
 	req := &pb.CreateInvitationRequest{Email: "custom@example.com", Role: "support"}
 	_, err := s.Create(context.Background(), r.Organization.ID.String(), r.User.String(), req)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	s.Entitlements = licensingtest.OrganizationEntitlements{
+		uuid.New(): {licensing.FeatureCustomRoles},
+	}
+	_, err = s.Create(context.Background(), r.Organization.ID.String(), r.User.String(), req)
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	s.Entitlements = invitationEntitlements(true)
 	resp, err := s.Create(context.Background(), r.Organization.ID.String(), r.User.String(), req)
@@ -475,4 +481,36 @@ func TestInvitationEmailRoleLabels(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInvitationListReportsEmailDelivery(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	ctx := context.Background()
+	list := func(mail services.EmailService) bool {
+		t.Helper()
+		s := InvitationService{AuthService: r.AuthService, EmailService: mail, BaseURL: "https://example.com"}
+		listed, err := s.List(ctx, r.Organization.ID.String())
+		require.NoError(t, err)
+		return listed.GetInvitationEmailEnabled()
+	}
+
+	require.False(t, list(nil))
+	require.False(t, list(services.NewNoopEmailService()))
+	require.True(t, list(services.NewResendEmailService("re_test", "SuperPlane", "noreply@example.com", t.TempDir())))
+
+	require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+	smtp := services.NewSMTPEmailService(nil, t.TempDir())
+	require.False(t, list(smtp))
+
+	require.NoError(t, models.UpsertEmailSettings(&models.EmailSettings{
+		Provider:      models.EmailProviderSMTP,
+		SMTPHost:      "smtp.example.com",
+		SMTPPort:      587,
+		SMTPFromEmail: "noreply@example.com",
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, models.DeleteEmailSettings(models.EmailProviderSMTP))
+	})
+	require.True(t, list(smtp))
 }

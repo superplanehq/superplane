@@ -24,7 +24,6 @@ function buildSoftwareFactory(): FactoryDefinition {
     integrations: factoryMeta.integrations,
     componentIntegrations: factoryMeta.componentIntegrations,
     startingTasks: factoryMeta.startingTasks,
-    agentSuggestions: factoryMeta.agentSuggestions,
     run: factoryMeta.run as FactoryDefinition["run"],
     source: factoryMeta.source as FactoryDefinition["source"],
     installParams: factoryParams.install_params as InstallParam[],
@@ -163,6 +162,14 @@ const FACTORY_BY_ID: Record<string, FactoryDefinition> = {
     title: "Merge confidence",
     description: "Score a pull request when it opens or updates.",
     triggerNodeId: "on-pr-risk",
+  }),
+  "review-request": buildOnboardingApp({
+    id: "review-request",
+    title: "Review request",
+    description: "Select human reviewers after Merge confidence completes.",
+    integrations: ["github"],
+    componentIntegrations: { "github.addPullRequestReviewers": "github" },
+    entrypointNodeId: "review-request-trigger",
   }),
   "visual-evidence": buildOnboardingApp({
     id: "visual-evidence",

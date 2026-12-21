@@ -1,16 +1,14 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 
-import type { FactoriesFactory, FactoriesWorkOrder } from "@/api-client";
-import { ThemeProvider } from "@/contexts/ThemeProvider";
-import { TooltipProvider } from "@/ui/tooltip";
+import type {
+  FactoriesFactory,
+  FactoriesWorkOrder,
+  OrganizationsDescribeOrganizationBillingResponse,
+} from "@/api-client";
 
 import {
-  PRIMARY_FACTORY_ID,
-  PRIMARY_FACTORY_KEY,
   PRIMARY_FACTORY_ROUTE_SEGMENT,
   REFUND_FACTORY,
   REFUND_LINE_HOTFIX_ID,
@@ -19,8 +17,7 @@ import {
   RUNNING_WORK_ORDER,
   factoryWithPlanning,
 } from "../__fixtures__/factoryPageResponses";
-import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
-import { MobileTaskDetailPage } from "./MobileTaskDetailPage";
+import { MobileTaskTestHarness } from "../__fixtures__/MobileTaskTestHarness";
 
 const useWorkOrder = vi.fn((): { data: FactoriesWorkOrder | undefined; isLoading: boolean; isError: boolean } => ({
   data: undefined,
@@ -32,7 +29,6 @@ const {
   onDispatch,
   dispatchingIds,
   canUpdateWorkOrder,
-  runnerModelCalls,
   updateAssignees,
   findPlanningSession,
   sendPlanningMessage,
@@ -42,7 +38,6 @@ const {
   onDispatch: vi.fn(),
   dispatchingIds: { current: new Set<string>() },
   canUpdateWorkOrder: { current: true },
-  runnerModelCalls: [] as unknown[][],
   updateAssignees: vi.fn(),
   findPlanningSession: vi.fn(),
   sendPlanningMessage: vi.fn(),
@@ -57,7 +52,7 @@ vi.mock("../pages/planningSessionClient", () => ({
 }));
 
 vi.mock("../pages/usePlanningSessionLiveRun", () => ({
-  usePlanningSessionLiveRun: (_organizationId: string, view: unknown) => view,
+  usePlanningSessionLiveRun: (_organizationId: string, view: unknown) => ({ view, run: undefined }),
 }));
 
 vi.mock("../pages/work-order-split-run/useSplitRunLiveCanvas", () => ({
@@ -66,6 +61,7 @@ vi.mock("../pages/work-order-split-run/useSplitRunLiveCanvas", () => ({
 }));
 
 vi.mock("@/hooks/useFactoryData", () => ({
+  useFactory: () => ({ data: REFUND_FACTORY, isPending: false, isError: false, refetch: vi.fn() }),
   useWorkOrder: () => useWorkOrder(),
   useWorkOrderArtifacts: () => ({ data: [] }),
   useFactoryAutomations: () => ({ data: [] }),
@@ -92,21 +88,6 @@ vi.mock("@/hooks/useWorkOrderCardActions", () => ({
 
 vi.mock("@/contexts/usePermissions", () => ({
   usePermissions: () => ({ canAct: () => canUpdateWorkOrder.current, currentUserId: "user-1", isLoading: false }),
-}));
-
-vi.mock("@/hooks/useFactoryLineRunnerModels", () => ({
-  useFactoryLineRunnerModels: (...args: unknown[]) => {
-    runnerModelCalls.push(args);
-    return {
-      data: {
-        models: [
-          { id: "claude-opus-4-6", name: "claude-opus-4-6" },
-          { id: "long-model", name: "Anthropic Claude Opus 4.6 with extended context" },
-        ],
-      },
-      isLoading: false,
-    };
-  },
 }));
 
 vi.mock("@/lib/toast", () => ({
@@ -137,55 +118,40 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};
 });
 
-function LocationProbe() {
-  const location = useLocation();
-  return <div data-testid="mobile-task-location">{`${location.pathname}${location.search}`}</div>;
+const originalFetch = globalThis.fetch.bind(globalThis);
+let cursorAccess: boolean;
+let invalidCursorDefault: boolean;
+
+function mockLineCatalog(catalog: object | ((url: URL) => object)) {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/line-runner-models")) {
+      return Response.json(typeof catalog === "function" ? catalog(url) : catalog);
+    }
+    return originalFetch(input, init);
+  });
 }
 
-function TestLineSwitch() {
-  const [, setSearchParams] = useSearchParams();
-  return (
-    <button
-      type="button"
-      data-testid="mobile-task-test-line"
-      onClick={() => setSearchParams({ lineId: REFUND_LINE_HOTFIX_ID })}
-    >
-      Switch test line
-    </button>
-  );
-}
+beforeEach(() => {
+  cursorAccess = true;
+  invalidCursorDefault = false;
+  mockLineCatalog({
+    models: [
+      { id: "claude-opus-4-6", name: "claude-opus-4-6" },
+      { id: "long-model", name: "Anthropic Claude Opus 4.6 with extended context" },
+    ],
+  });
+});
+
+afterEach(() => vi.unstubAllGlobals());
 
 function renderTask(
   entry: string | { pathname: string; search?: string; state?: unknown },
   factory: FactoriesFactory = REFUND_FACTORY,
+  billing?: OrganizationsDescribeOrganizationBillingResponse,
 ) {
-  return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <ThemeProvider>
-        <TooltipProvider>
-          <MemoryRouter initialEntries={[entry]}>
-            <FactoriesLayoutContext.Provider
-              value={{
-                organizationId: "org-1",
-                factoryId: PRIMARY_FACTORY_ID,
-                factoryKey: PRIMARY_FACTORY_KEY,
-                routeSegment: PRIMARY_FACTORY_ROUTE_SEGMENT,
-                factory,
-                factories: [factory],
-                openCreateWorkOrder: vi.fn(),
-              }}
-            >
-              <TestLineSwitch />
-              <Routes>
-                <Route path="/org-1/workspaces/:factoryKey/task/:orderNumber" element={<MobileTaskDetailPage />} />
-                <Route path="/org-1/workspaces/:factoryKey/lines/:lineId" element={<LocationProbe />} />
-              </Routes>
-            </FactoriesLayoutContext.Provider>
-          </MemoryRouter>
-        </TooltipProvider>
-      </ThemeProvider>
-    </QueryClientProvider>,
-  );
+  return render(<MobileTaskTestHarness {...{ entry, factory, billing, cursorAccess, invalidCursorDefault }} />);
 }
 
 function resetPlanningSession() {
@@ -204,53 +170,22 @@ describe("MobileTaskDetailPage back link", () => {
     onDispatch.mockReset();
     dispatchingIds.current = new Set();
     canUpdateWorkOrder.current = true;
-    runnerModelCalls.length = 0;
     updateAssignees.mockReset();
     updateAssignees.mockResolvedValue({ assignees: [] });
   });
 
-  it("returns to the clicked line when the task URL has no line id", async () => {
-    const user = userEvent.setup();
+  it.each([
+    { column: "verify", suffix: "?column=verify" },
+    { column: undefined, suffix: "" },
+  ])("returns to the selected line with column $column from navigation state", async ({ column, suffix }) => {
     renderTask({
       pathname: `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/42`,
-      state: { lineId: REFUND_LINE_HOTFIX_ID },
+      state: { lineId: REFUND_LINE_HOTFIX_ID, column },
     });
-
-    await user.click(screen.getByTestId("mobile-task-back"));
-
-    expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
-    );
-  });
-
-  it("returns to the board column carried in the navigation state", async () => {
-    const user = userEvent.setup();
-    renderTask({
-      pathname: `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/42`,
-      state: { lineId: REFUND_LINE_HOTFIX_ID, column: "verify" },
-    });
-
-    await user.click(screen.getByTestId("mobile-task-back"));
-
-    expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}?column=verify`,
-    );
-  });
-
-  it("returns to the bare line path when the navigation state has no column", async () => {
-    const user = userEvent.setup();
-    renderTask({
-      pathname: `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/42`,
-      state: { lineId: REFUND_LINE_HOTFIX_ID },
-    });
-
-    await user.click(screen.getByTestId("mobile-task-back"));
-
+    await userEvent.setup().click(screen.getByTestId("mobile-task-back"));
     const location = screen.getByTestId("mobile-task-location");
-    expect(location).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
-    );
-    expect(location).not.toHaveTextContent("column=");
+    expect(location).toHaveTextContent(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}${suffix}`);
+    if (!column) expect(location).not.toHaveTextContent("column=");
   });
 
   it("returns to the line in the task URL when that line still exists", async () => {
@@ -260,7 +195,7 @@ describe("MobileTaskDetailPage back link", () => {
     await user.click(screen.getByTestId("mobile-task-back"));
 
     expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
   });
 
@@ -295,7 +230,7 @@ describe("MobileTaskDetailPage back link", () => {
     await user.click(screen.getByTestId("mobile-task-back"));
 
     expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_HOTFIX_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
   });
 
@@ -318,12 +253,16 @@ describe("MobileTaskDetailPage back link", () => {
     await user.click(screen.getByTestId("mobile-task-back"));
 
     expect(screen.getByTestId("mobile-task-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/lines/${REFUND_LINE_PLAN_ID}`,
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`,
     );
   });
 });
 
 const PLAN_LINE_NAME = "plan-and-implement";
+
+function expectDraftDispatch(model?: string, thinkingLevel?: string) {
+  expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, { lineName: PLAN_LINE_NAME, model, thinkingLevel });
+}
 
 function renderDraft(factory: FactoriesFactory = REFUND_FACTORY, search = `?lineId=${REFUND_LINE_PLAN_ID}`) {
   useWorkOrder.mockReturnValue({ data: DRAFT_WORK_ORDER, isLoading: false, isError: false });
@@ -333,6 +272,12 @@ function renderDraft(factory: FactoriesFactory = REFUND_FACTORY, search = `?line
   );
 }
 
+const PAUSED_BILLING = {
+  hostedExecutionAllowed: false,
+  hostedCreditAvailable: false,
+  polarSubscriptionStatus: "paused",
+};
+
 describe("MobileTaskDetailPage model select", () => {
   beforeEach(() => {
     resetPlanningSession();
@@ -340,7 +285,6 @@ describe("MobileTaskDetailPage model select", () => {
     onDispatch.mockReset();
     dispatchingIds.current = new Set();
     canUpdateWorkOrder.current = true;
-    runnerModelCalls.length = 0;
     updateAssignees.mockReset();
     updateAssignees.mockResolvedValue({ assignees: [] });
   });
@@ -348,17 +292,96 @@ describe("MobileTaskDetailPage model select", () => {
   it("shows a model control next to Start on a draft when planning is on", () => {
     renderDraft();
 
-    expect(screen.getByRole("button", { name: "Model: Auto Medium" })).toBeInTheDocument();
+    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/openai\/gpt-6.1-sol.*High.*Default/);
     expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+  });
+
+  it.each([true, false])("offers and starts with the execution owner's models when assigned=%s", async (assigned) => {
+    const order = { ...DRAFT_WORK_ORDER, assignees: assigned ? [{ id: "owner", name: "Task Owner" }] : [] };
+    useWorkOrder.mockReturnValue({ data: order, isLoading: false, isError: false });
+    mockLineCatalog((url) => {
+      const model = url.searchParams.get("orderId") === order.id ? "owner-model" : "caller-model";
+      return { models: [{ id: model, name: model }] };
+    });
+    const user = userEvent.setup();
+    renderTask(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`);
+    await user.click(screen.getByTestId("split-run-draft-model"));
+    const expectedModel = assigned ? "owner-model" : "caller-model";
+    await user.click(await screen.findByRole("menuitem", { name: expectedModel }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    expect(onDispatch).toHaveBeenCalledWith(order.id, {
+      lineName: PLAN_LINE_NAME,
+      model: expectedModel,
+      thinkingLevel: undefined,
+    });
+  });
+
+  it("blocks a regular Start and shows the billing reason when the subscription is paused", async () => {
+    useWorkOrder.mockReturnValue({ data: DRAFT_WORK_ORDER, isLoading: false, isError: false });
+    renderTask(
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${DRAFT_WORK_ORDER.number}?lineId=${REFUND_LINE_PLAN_ID}`,
+      REFUND_FACTORY,
+      PAUSED_BILLING,
+    );
+
+    const start = screen.getByRole("button", { name: "Start" });
+    expect(start).toBeDisabled();
+    expect(screen.getByRole("heading", { name: "Subscription paused" })).toBeVisible();
+    expect(
+      screen.getByText("This agent run is blocked. Resume the subscription in Billing to run agents."),
+    ).toBeVisible();
+    await userEvent.setup().click(start);
+    expect(onDispatch).not.toHaveBeenCalled();
+  });
+
+  it("starts a Verify handoff without a model when the subscription is paused", async () => {
+    const order = { ...DRAFT_WORK_ORDER, pendingHandoff: { column: "verify", lineId: REFUND_LINE_PLAN_ID } };
+    useWorkOrder.mockReturnValue({ data: order, isLoading: false, isError: false });
+    mockLineCatalog({ catalogStatus: "unavailable", models: [] });
+    renderTask(
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`,
+      { ...REFUND_FACTORY, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } },
+      PAUSED_BILLING,
+    );
+
+    const start = screen.getByRole("button", { name: "Start" });
+    expect(start).toBeEnabled();
+    expect(screen.queryByRole("heading", { name: "Subscription paused" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("split-run-draft-model")).not.toBeInTheDocument();
+    await userEvent.setup().click(start);
+    expectDraftDispatch();
+  });
+
+  it("uses the assignee's funding when hosted credits are empty", async () => {
+    const order = { ...DRAFT_WORK_ORDER, assignees: [{ id: "owner", name: "Task Owner" }] };
+    useWorkOrder.mockReturnValue({ data: order, isLoading: false, isError: false });
+    mockLineCatalog((url) => ({
+      catalogStatus: "ready",
+      effectiveDefaultModelId: "composer",
+      models: [{ id: "composer", name: "Composer" }],
+      usesHostedFunding: url.searchParams.get("orderId") !== order.id,
+    }));
+    renderTask(
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`,
+      { ...REFUND_FACTORY, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } },
+      { hostedExecutionAllowed: true, hostedCreditAvailable: false },
+    );
+
+    await screen.findByTestId("split-run-draft-model");
+    const start = screen.getByRole("button", { name: "Start" });
+    expect(start).toBeEnabled();
+    await userEvent.setup().click(start);
+    expectDraftDispatch();
   });
 
   it("opens model and thinking choices in one menu and updates the closed label", async () => {
     const user = userEvent.setup();
     renderDraft();
 
-    await user.click(screen.getByRole("button", { name: "Model: Auto Medium" }));
+    await user.click(screen.getByTestId("split-run-draft-model"));
 
-    expect(screen.getByRole("menuitem", { name: "Auto" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Default (openai/gpt-6.1-sol)" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Default (High)" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "claude-opus-4-6" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Low" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Medium" })).toBeInTheDocument();
@@ -366,68 +389,90 @@ describe("MobileTaskDetailPage model select", () => {
 
     await user.click(screen.getByRole("menuitem", { name: "claude-opus-4-6" }));
 
-    expect(screen.getByRole("button", { name: "Model: claude-opus-4-6 Medium" })).toBeInTheDocument();
+    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/claude-opus-4-6.*High \(Default\)/);
   });
 
   it("keeps the full model name in the accessible label", async () => {
     const user = userEvent.setup();
     renderDraft();
 
-    await user.click(screen.getByRole("button", { name: "Model: Auto Medium" }));
+    await user.click(screen.getByTestId("split-run-draft-model"));
     await user.click(screen.getByRole("menuitem", { name: "Anthropic Claude Opus 4.6 with extended context" }));
 
     expect(
-      screen.getByRole("button", { name: "Model: Anthropic Claude Opus 4.6 with extended context Medium" }),
+      screen.getByRole("button", { name: /Anthropic Claude Opus 4.6 with extended context.*High/ }),
     ).toBeInTheDocument();
   });
 
-  it("starts on Auto without a model id and sends the thinking level", async () => {
+  it("opens the selector without creating overrides and starts with saved defaults", async () => {
     const user = userEvent.setup();
     renderDraft();
 
+    await user.click(screen.getByTestId("split-run-draft-model"));
+    await user.keyboard("{Escape}");
+
     await user.click(screen.getByRole("button", { name: "Start" }));
 
-    expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
-      lineName: PLAN_LINE_NAME,
-      model: undefined,
-      thinkingLevel: "medium",
-    });
+    expectDraftDispatch();
   });
 
   it("sends the chosen model and thinking level when Start runs", async () => {
     const user = userEvent.setup();
     renderDraft();
 
-    await user.click(screen.getByRole("button", { name: "Model: Auto Medium" }));
+    await user.click(screen.getByTestId("split-run-draft-model"));
     await user.click(screen.getByRole("menuitem", { name: "High" }));
-    await user.click(screen.getByRole("button", { name: "Model: Auto High" }));
+    await user.click(screen.getByTestId("split-run-draft-model"));
     await user.click(screen.getByRole("menuitem", { name: "claude-opus-4-6" }));
     await user.click(screen.getByRole("button", { name: "Start" }));
 
-    expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
-      lineName: PLAN_LINE_NAME,
-      model: "claude-opus-4-6",
-      thinkingLevel: "high",
-    });
+    expectDraftDispatch("claude-opus-4-6", "high");
+    await user.click(screen.getByRole("button", { name: "Save defaults" }));
+    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/claude-opus-4-6.*High$/);
+    await user.click(screen.getByTestId("split-run-draft-model"));
+    await user.click(screen.getByRole("menuitem", { name: "Default (saved-model)" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    expectDraftDispatch(undefined, "high");
   });
+
+  it.each(["model", "thinking"])(
+    "refreshes the inherited field and clears an independent %s override",
+    async (field) => {
+      const user = userEvent.setup();
+      renderDraft();
+      await user.click(screen.getByTestId("split-run-draft-model"));
+      await user.click(screen.getByRole("menuitem", { name: field === "model" ? "claude-opus-4-6" : "High" }));
+      await user.click(screen.getByRole("button", { name: "Save defaults" }));
+      expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(
+        field === "model" ? /claude-opus-4-6.*Low \(Default\)/ : /saved-model.*Default.*High$/,
+      );
+      await user.click(screen.getByRole("button", { name: "Start" }));
+      expectDraftDispatch(field === "model" ? "claude-opus-4-6" : undefined, field === "thinking" ? "high" : undefined);
+      await user.click(screen.getByTestId("split-run-draft-model"));
+      await user.click(screen.getByRole("menuitem", { name: "Use defaults" }));
+      expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/saved-model.*Default.*Low \(Default\)/);
+      await user.click(screen.getByRole("button", { name: "Start" }));
+      expectDraftDispatch();
+    },
+  );
 
   it("does not start with a model from the previous line", async () => {
     const user = userEvent.setup();
     renderDraft();
 
-    await user.click(screen.getByRole("button", { name: "Model: Auto Medium" }));
+    await user.click(screen.getByTestId("split-run-draft-model"));
     await user.click(screen.getByRole("menuitem", { name: "High" }));
-    await user.click(screen.getByRole("button", { name: "Model: Auto High" }));
+    await user.click(screen.getByTestId("split-run-draft-model"));
     await user.click(screen.getByRole("menuitem", { name: "claude-opus-4-6" }));
     await user.click(screen.getByTestId("mobile-task-test-line"));
 
-    expect(screen.getByRole("button", { name: "Model: Auto High" })).toBeInTheDocument();
+    expect(screen.getByTestId("split-run-draft-model")).toHaveAccessibleName(/High \(Default\)/);
     await user.click(screen.getByRole("button", { name: "Start" }));
 
     expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
       lineName: "hotfix",
       model: undefined,
-      thinkingLevel: "high",
+      thinkingLevel: undefined,
     });
   });
 
@@ -447,9 +492,65 @@ describe("MobileTaskDetailPage model select", () => {
     expect(screen.queryByTestId("split-run-draft-model")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Start" }));
 
-    expect(onDispatch).toHaveBeenCalledWith(DRAFT_WORK_ORDER.id, {
+    expectDraftDispatch();
+  });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, true],
+  ])("starts a script-only or Grok Build line: catalog %s, access %s", async (hasDefault, access) => {
+    const user = userEvent.setup();
+    cursorAccess = access;
+    const catalog = { catalogStatus: "ready", effectiveDefaultModelId: "composer", models: [{ id: "composer" }] };
+    mockLineCatalog(hasDefault ? catalog : { models: [] });
+    const factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: false, confidence: false });
+    renderDraft({ ...factory, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toBeEnabled());
+    expect(Boolean(screen.queryByTestId("split-run-draft-model"))).toBe(hasDefault);
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    expectDraftDispatch();
+  });
+
+  it("keeps the regular planning controls for a line without Grok Build stages", async () => {
+    cursorAccess = false;
+    renderDraft({ ...REFUND_FACTORY, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
+    const picker = await screen.findByTestId("split-run-draft-model");
+    expect(picker).toHaveAccessibleName(/Thinking: High \(Default\)/);
+    await userEvent.click(picker);
+    expect(screen.getByRole("menuitem", { name: "claude-opus-4-6" })).toBeVisible();
+  });
+
+  it("keeps Start disabled when the Grok Build catalog is unavailable", async () => {
+    mockLineCatalog({ catalogStatus: "unavailable", models: [] });
+    renderDraft({ ...REFUND_FACTORY, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
+    await screen.findByTestId("split-run-draft-model");
+    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+  });
+
+  it("allows Start without a shared Grok Build model and dispatches a chosen model when planning is off", async () => {
+    const user = userEvent.setup();
+    const factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: false, confidence: false });
+    invalidCursorDefault = true;
+    mockLineCatalog({
+      catalogStatus: "ready",
+      models: [{ id: "composer", name: "Composer", cursorVariants: [{ id: "effort-high", name: "High effort" }] }],
+    });
+    renderDraft({ ...factory, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
+    const selectModel = await screen.findByTestId("split-run-draft-model");
+    const start = screen.getByRole("button", { name: "Start" });
+    expect(start).toBeEnabled();
+    await user.click(start);
+    expect(onDispatch.mock.lastCall?.[1].model).toBeUndefined();
+    await user.click(selectModel);
+    await user.click(await screen.findByRole("menuitem", { name: "Composer" }));
+    await user.click(screen.getByTestId("split-run-draft-model"));
+    await user.click(screen.getByRole("menuitem", { name: "High effort" }));
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    expect(onDispatch).toHaveBeenLastCalledWith(DRAFT_WORK_ORDER.id, {
       lineName: PLAN_LINE_NAME,
-      model: undefined,
+      model: "composer",
+      cursorVariant: "effort-high",
       thinkingLevel: undefined,
     });
   });
@@ -458,11 +559,11 @@ describe("MobileTaskDetailPage model select", () => {
     dispatchingIds.current = new Set([DRAFT_WORK_ORDER.id ?? ""]);
     renderDraft();
 
-    expect(screen.getByRole("button", { name: "Model: Auto Medium" })).toBeDisabled();
+    expect(screen.getByTestId("split-run-draft-model")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
   });
 
-  it("keeps Start disabled and does not list models from another line when the start line has no name", () => {
+  it("keeps Start disabled and does not list models from another line when the start line has no name", async () => {
     renderDraft(
       {
         ...REFUND_FACTORY,
@@ -475,7 +576,7 @@ describe("MobileTaskDetailPage model select", () => {
     );
 
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
-    expect(runnerModelCalls.map((call) => call[2])).not.toContain("hotfix");
-    expect(runnerModelCalls.every((call) => call[2] == null || call[2] === "")).toBe(true);
+    await userEvent.setup().click(screen.getByTestId("split-run-draft-model"));
+    expect(screen.queryByRole("menuitem", { name: "claude-opus-4-6" })).not.toBeInTheDocument();
   });
 });

@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
 	"github.com/superplanehq/superplane/pkg/supportsession"
@@ -44,6 +45,10 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	// Always operate on the real account, never the support session target.
 	// An installation admin must not be able to silently rewrite the
 	// password of a user in their support session.
+	logging.AddRequestLogFields(r.Context(), log.Fields{
+		"action": "change_password",
+		"object": "account",
+	})
 	account, ok := middleware.GetAccountFromContext(r.Context())
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -106,13 +111,28 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
-	err = database.Conn().Transaction(func(tx *gorm.DB) error {
+	wrongPassword := errors.New("current password is incorrect")
+	err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		locked, err := models.LockAccount(tx, account.ID)
+		if err != nil {
+			return err
+		}
+		passwordAuth, err := models.FindAccountPasswordAuthByAccountIDInTransaction(tx, account.ID)
+		if err != nil {
+			return err
+		}
+		if !crypto.VerifyPassword(passwordAuth.PasswordHash, req.CurrentPassword) {
+			return wrongPassword
+		}
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		if locked.PasswordChangedAt != nil && !now.After(*locked.PasswordChangedAt) {
+			now = locked.PasswordChangedAt.Add(time.Microsecond)
+		}
 		if err := passwordAuth.UpdatePasswordHashInTransaction(tx, newHash); err != nil {
 			return err
 		}
 
-		if err := account.MarkPasswordChangedInTransaction(tx, now); err != nil {
+		if err := locked.MarkPasswordChangedInTransaction(tx, now); err != nil {
 			return err
 		}
 
@@ -120,14 +140,26 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 
-		return models.DeleteUserAPITokensForAccount(tx, account.ID)
+		if err := models.DeleteUserAPITokensForAccount(tx, account.ID); err != nil {
+			return err
+		}
+		return models.DeleteMCPOAuthCredentialsForAccount(tx, account.ID)
 	})
 
 	if err != nil {
+		if errors.Is(err, wrongPassword) {
+			http.Error(w, "Current password is incorrect", http.StatusBadRequest)
+			return
+		}
 		log.Errorf("Failed to rotate password for account %s: %v", account.ID, err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
+
+	logging.AddRequestLogFields(r.Context(), log.Fields{
+		"object_id":        account.ID.String(),
+		"settings_updated": []string{"password"},
+	})
 
 	// Drop any support session cookie defensively (we already refused above
 	// when one was present, but a stale cookie might still be on the wire).

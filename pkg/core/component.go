@@ -14,6 +14,8 @@ var (
 	ErrSecretKeyNotFound   = errors.New("secret or key not found")
 	ErrExecutionKVNotFound = errors.New("execution kv not found")
 	ErrQueueItemDeferred   = errors.New("queue item deferred")
+	// ErrEventPayloadTooLarge rejects an emission before any output is stored.
+	ErrEventPayloadTooLarge = errors.New("event payload too large")
 )
 
 /*
@@ -34,6 +36,7 @@ type ExecutionContext struct {
 	Configuration     any
 	Logger            *log.Entry
 	HTTP              HTTPContext
+	DialTCP           TCPDialer
 	Metadata          MetadataWriter
 	NodeMetadata      MetadataReader
 	ExecutionState    ExecutionStateContext
@@ -46,12 +49,22 @@ type ExecutionContext struct {
 	Expressions       ExpressionContext
 	OIDC              oidc.Provider
 	Apps              AppExecutionContext
+	Publications      PublicationContext
 	Runs              RunExecutionContext
 	Factory           FactoryContext
 	Usage             UsageRecorder
 	HostedLLM         HostedLLMContext
 	RunnerTasks       RunnerTaskContext
 	CodexSubscription CodexSubscriptionContext
+	// ClaudeSubscription is nil outside Factory canvases.
+	ClaudeSubscription ClaudeSubscriptionContext
+	// ResolvedEnvironment stays in this execution so startup does not resolve credentials twice.
+	ResolvedEnvironment *ResolvedEnvironment
+	// RunnerEnvironment is prepared by the trusted owner, never decoded from component configuration.
+	RunnerEnvironment       map[string]string
+	RunnerEnvironmentRemove []string
+	// RunnerPlanningReadOnly marks a planning run without its own session token.
+	RunnerPlanningReadOnly bool
 }
 
 // CodexSubscriptionLease is one run using a factory ChatGPT connection.
@@ -64,6 +77,16 @@ type CodexSubscriptionLease struct {
 // CodexSubscriptionContext reserves the factory ChatGPT connection before a task is created.
 type CodexSubscriptionContext interface {
 	Reserve(taskID uuid.UUID, model string) (CodexSubscriptionLease, error)
+}
+
+type ClaudeSubscriptionLease struct {
+	ConnectionID      uuid.UUID
+	CredentialVersion int64
+}
+
+// ClaudeSubscriptionContext reserves the run owner's connection for a task.
+type ClaudeSubscriptionContext interface {
+	Reserve(taskID uuid.UUID, model string) (ClaudeSubscriptionLease, error)
 }
 
 type AppExecutionContext interface {
@@ -91,6 +114,8 @@ type HTTPContext interface {
  * to control the state and metadata of each execution of it.
  */
 type SetupContext struct {
+	WorkflowID    string
+	NodeID        string
 	Logger        *log.Entry
 	Configuration any
 	HTTP          HTTPContext
@@ -100,6 +125,8 @@ type SetupContext struct {
 	Integration   IntegrationContext
 	Webhook       NodeWebhookContext
 	Apps          AppContext
+	// Factory is set only for apps that a factory owns.
+	Factory FactoryContext
 }
 
 type CanvasMemoryContext interface {
@@ -124,6 +151,7 @@ type ExecutionStateContext interface {
 
 	/*
 	 * Pass the execution, emitting a payload to the specified channel.
+	 * Returns ErrEventPayloadTooLarge without emitting if an event exceeds the size limit.
 	 */
 	Emit(channel, payloadType string, payloads []any) error
 
@@ -250,4 +278,10 @@ type GroupRef struct {
 
 type Node struct {
 	ID string `mapstructure:"id" json:"id"`
+}
+
+// ExecutionOutput contains owner-prepared fields for one output channel.
+type ExecutionOutput struct {
+	Fields       map[string]any
+	ErrorMessage string
 }

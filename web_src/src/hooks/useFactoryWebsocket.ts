@@ -8,6 +8,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { canvasKeys } from "./useCanvasData";
 import { factoryQueryKeys } from "./useFactoryData";
+import { isBrowserTransportError } from "./useFactoryWebsocketErrors";
+import {
+  invalidateSubscriptionState,
+  invalidateWorkspaceModelQueries,
+  invalidateTaskModelQueries,
+} from "./workspaceModelQueries";
 import {
   applyWorkOrderToListCaches,
   cachedWorkOrderIdsFromLists,
@@ -389,6 +395,7 @@ function invalidateFactoryWorkOrdersOnReconnect(
   organizationId: string,
   factoryId: string,
 ) {
+  void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId), exact: true });
   invalidateSubscriptionState(queryClient, organizationId, factoryId);
   invalidateOrdersList(queryClient, organizationId, factoryId);
   void queryClient.invalidateQueries({
@@ -411,7 +418,7 @@ export function invalidateFactoryWorkOrderQueries(
   factoryId: string,
   orderId?: string,
 ): void {
-  invalidateModelCatalogs(queryClient, organizationId, factoryId);
+  void invalidateTaskModelQueries(queryClient, organizationId, factoryId);
   invalidateOrdersList(queryClient, organizationId, factoryId);
   invalidateCachedCanvasRuns(queryClient, organizationId, factoryId, orderId);
 
@@ -442,7 +449,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
   const onMessage = useCallback(
     (event: MessageEvent<unknown>) => {
       const data = parseFactoryEvent(event);
-      if (!data || data.event !== "work_order_updated") {
+      if (!data || !["work_order_updated", "factory_stage_run_updated"].includes(data.event ?? "")) {
         return;
       }
       if (!organizationId || !factoryId) {
@@ -452,33 +459,24 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
       if (data.payload?.factoryId && data.payload.factoryId !== factoryId) {
         return;
       }
-      if (data.payload?.reason === "codex_connection") {
-        invalidateSubscriptionState(queryClient, organizationId, factoryId);
-        return;
-      }
-      if (data.payload?.reason === "runner_capacity") {
-        invalidateOrdersList(queryClient, organizationId, factoryId);
-        void queryClient.invalidateQueries({
-          queryKey: factoryQueryKeys.planningSessions(organizationId, factoryId),
-        });
-        return;
-      }
-      if (!orderId) {
-        return;
-      }
-      invalidateModelCatalogs(queryClient, organizationId, factoryId);
+      void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
+      if (data.event === "factory_stage_run_updated") return;
+      if (refreshWorkspaceEvent(queryClient, organizationId, factoryId, data.payload?.reason)) return;
+      if (!orderId) return;
+      const detailKey = factoryQueryKeys.workOrderDetail(organizationId, factoryId, orderId);
+      const archivedLocally = () => queryClient.getQueryData(detailKey) === null;
+      if (archivedLocally()) return;
+      void invalidateTaskModelQueries(queryClient, organizationId, factoryId);
       const version = (refreshVersion.current.get(orderId) ?? 0) + 1;
       refreshVersion.current.set(orderId, version);
-      const isCurrent = () => refreshVersion.current.get(orderId) === version;
+      const isCurrent = () => refreshVersion.current.get(orderId) === version && !archivedLocally();
       void refreshUpdatedWorkOrder(queryClient, organizationId, factoryId, orderId, isCurrent).catch((error) => {
-        if (isExpiredSessionError(error)) {
+        // Keep cached tasks through transport failures; later events or reconnects refresh them.
+        if (!isCurrent() || isExpiredSessionError(error) || isBrowserTransportError(error)) {
           return;
         }
         if (!isMissingWorkOrderError(error)) {
           console.warn("factory ws: failed to refresh work order", error);
-          return;
-        }
-        if (!isCurrent()) {
           return;
         }
         dropMissingWorkOrder(queryClient, organizationId, factoryId, orderId);
@@ -498,6 +496,7 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
 
     // Catch updates missed while disconnected; WS is the only push channel.
     invalidateFactoryWorkOrdersOnReconnect(queryClient, organizationId, factoryId);
+    void queryClient.invalidateQueries({ queryKey: ["factory-stage-runs", organizationId, factoryId] });
   }, [queryClient, organizationId, factoryId]);
 
   const url = organizationId && factoryId ? `${SOCKET_SERVER_URL}${factoryId}?organization_id=${organizationId}` : null;
@@ -517,16 +516,28 @@ export function useFactoryWebsocket(organizationId: string, factoryId: string, e
   );
 }
 
-function invalidateSubscriptionState(queryClient: WorkOrderQueryClient, organizationId: string, factoryId: string) {
-  invalidateModelCatalogs(queryClient, organizationId, factoryId);
-  void queryClient.invalidateQueries({ queryKey: ["factory-codex-connection", organizationId, factoryId] });
-  void queryClient.invalidateQueries({ queryKey: ["me", organizationId] });
-}
-
-function invalidateModelCatalogs(queryClient: WorkOrderQueryClient, organizationId: string, factoryId: string) {
-  void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "line-runner-models"] });
-  void queryClient.invalidateQueries({ queryKey: ["factories", organizationId, factoryId, "owner-eligibility"] });
-  void queryClient.invalidateQueries({
-    queryKey: ["organizations", organizationId, "selectable-llm-models", factoryId],
-  });
+function refreshWorkspaceEvent(
+  queryClient: WorkOrderQueryClient,
+  organizationId: string,
+  factoryId: string,
+  reason?: string,
+): boolean {
+  switch (reason) {
+    case "codex_connection":
+      invalidateSubscriptionState(queryClient, organizationId, factoryId, "codex");
+      return true;
+    case "claude_connection":
+      invalidateSubscriptionState(queryClient, organizationId, factoryId, "claude");
+      return true;
+    case "model_policy":
+      void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId) });
+      void invalidateWorkspaceModelQueries(queryClient, organizationId, factoryId);
+      return true;
+    case "runner_capacity":
+      invalidateOrdersList(queryClient, organizationId, factoryId);
+      void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.planningSessions(organizationId, factoryId) });
+      return true;
+    default:
+      return false;
+  }
 }

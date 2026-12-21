@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
 
+import { EMPTY_LINEAR_INTAKE_SCOPE } from "../linearIntakeScope";
 import {
   afterOnboardingPath,
   afterWorkspaceProvisioned,
@@ -49,7 +50,7 @@ describe("finishOnboardingError", () => {
     ).toBe("Connect Jira, then choose a project.");
   });
 
-  it("requires a Linear connection and project when the ticket source is Linear", () => {
+  it("requires a Linear connection and team when the ticket source is Linear", () => {
     expect(
       finishOnboardingError({
         appRepository: "acme/web",
@@ -60,10 +61,10 @@ describe("finishOnboardingError", () => {
         hostedModelsLoading: false,
         plan: readyPlan,
         issuesChoice: "linear",
-        linearReady: false,
-        linearProjectIds: [],
+        linearReady: true,
+        linearScope: { ...EMPTY_LINEAR_INTAKE_SCOPE, projectIds: ["project-1"] },
       }),
-    ).toBe("Connect Linear, then choose a project.");
+    ).toBe("Connect Linear, then choose a team.");
   });
 
   it("names Bitbucket when a Bitbucket workspace has no connection", () => {
@@ -146,7 +147,7 @@ describe("provisionWorkspace", () => {
           skipInitialImport: true,
           createIntake,
           jira: { integrationId: "jira-1", projectId: "project-1" },
-          linear: { integrationId: "linear-1", projectIds: ["project-1"] },
+          linear: { integrationId: "linear-1", scope: { ...EMPTY_LINEAR_INTAKE_SCOPE, teamId: "team-1" } },
         }),
       );
       expect(createIntake).toHaveBeenCalledWith(expect.objectContaining({ skipInitialImport: true }));
@@ -163,7 +164,7 @@ describe("provisionWorkspace", () => {
           paused: true,
           createIntake,
           jira: { integrationId: "jira-1", projectId: "project-1" },
-          linear: { integrationId: "linear-1", projectIds: ["project-1"] },
+          linear: { integrationId: "linear-1", scope: { ...EMPTY_LINEAR_INTAKE_SCOPE, teamId: "team-1" } },
         }),
       );
       expect(createIntake).toHaveBeenCalledWith(expect.objectContaining({ paused: true }));
@@ -252,15 +253,19 @@ describe("provisionWorkspace", () => {
         issuesChoice: "linear",
         createIntake,
         updateOnboarding,
-        linear: { integrationId: "linear-1", projectIds: ["project-1"] },
+        linear: { integrationId: "linear-1", scope: { ...EMPTY_LINEAR_INTAKE_SCOPE, teamId: "team-1" } },
       }),
     );
 
     expect(createIntake).toHaveBeenCalledWith({
       source: "SOURCE_LINEAR_ISSUES",
       integrationId: "linear-1",
-      resourceId: "project-1",
-      settings: { linearProjectIds: ["project-1"] },
+      settings: {
+        linearTeamId: "team-1",
+        linearProjectIds: [],
+        linearIncludeIssuesWithoutProject: true,
+        linearLabels: [],
+      },
     });
     const issuesSourceCalls = updateOnboarding.mock.calls
       .map(([input]) => input.issuesSource)
@@ -338,7 +343,7 @@ describe("afterWorkspaceProvisioned", () => {
       skipInitialImport: true,
     });
     expect(onProvisioned).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledWith("/org/workspaces/sp/lines/line-1", { replace: true });
+    expect(navigate).toHaveBeenCalledWith("/org/workspaces/sp", { replace: true });
   });
 
   it("renames the organization, refreshes the switcher, then opens the new slug", async () => {
@@ -360,7 +365,7 @@ describe("afterWorkspaceProvisioned", () => {
 
     expect(updateOrganization).toHaveBeenCalledWith({ name: "Acme Org", slug: "acme-org" });
     expect(invalidateAccountOrganizations).toHaveBeenCalledTimes(1);
-    expect(navigate).toHaveBeenCalledWith("/acme-org/workspaces/sp/lines/line-1", { replace: true });
+    expect(navigate).toHaveBeenCalledWith("/acme-org/workspaces/sp", { replace: true });
   });
 
   it("hands the renamed organization to onProvisioned instead of navigating", async () => {
@@ -386,7 +391,6 @@ describe("afterWorkspaceProvisioned", () => {
     expect(onProvisioned).toHaveBeenCalledWith({
       organizationId: "acme-org",
       factoryKey: "SP",
-      lineId: "line-1",
     });
   });
 });
@@ -475,13 +479,12 @@ describe("provisionWorkspace default branch", () => {
 });
 
 describe("afterOnboardingPath", () => {
-  it("opens the board of the provisioned line, where the intake sits in Backlog", () => {
+  it("opens the workspace board, where the intake sits in Backlog", () => {
     expect(
       afterOnboardingPath({
         organizationId: "org-1",
         factoryKey: "SP",
-        lineId: "line-1",
       }),
-    ).toBe("/org-1/workspaces/sp/lines/line-1");
+    ).toBe("/org-1/workspaces/sp");
   });
 });

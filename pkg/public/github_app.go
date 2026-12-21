@@ -14,6 +14,7 @@ import (
 	gh "github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/database"
 	appcatalog "github.com/superplanehq/superplane/pkg/githubapp"
 	"github.com/superplanehq/superplane/pkg/integrations/github/common"
@@ -104,7 +105,7 @@ func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to queue GitHub App reconciliation", http.StatusInternalServerError)
 			return
 		}
-		http.Redirect(w, r, redirectPath, http.StatusFound)
+		http.Redirect(w, r, redirectPath, http.StatusFound) // #nosec G710 -- redirectPath is an internal workspace setup route built by the server.
 	default:
 		http.Error(w, "invalid setup action", http.StatusBadRequest)
 	}
@@ -116,6 +117,9 @@ func (s *Server) HandleGitHubAppSetup(w http.ResponseWriter, r *http.Request) {
 // one unfinished workspace. Two unfinished workspaces return home so install
 // does not open the wrong one. This does not create a workspace.
 func (s *Server) githubAppSetupRedirect(r *http.Request, organizationID uuid.UUID, state string) string {
+	if path := cliInstallReturn(r.Context(), state); path != "" {
+		return path
+	}
 	if strings.TrimSpace(state) != "" {
 		path, err := incompleteOrganizationSetupPath(r.Context(), organizationID)
 		if err != nil {
@@ -177,7 +181,7 @@ func singleIncompleteSessionSetupPath(ctx context.Context, account *models.Accou
 			return "", err
 		}
 		for _, factory := range factories {
-			if factory.IsOnboardingComplete() {
+			if factory.IsOnboardingComplete() || factory.IsAwaitingFirstApply() {
 				continue
 			}
 			if path != "" {
@@ -195,7 +199,7 @@ func singleIncompleteSessionSetupPath(ctx context.Context, account *models.Accou
 func onlyIncompleteFactory(factories []models.Factory) *models.Factory {
 	var incomplete *models.Factory
 	for index := range factories {
-		if factories[index].IsOnboardingComplete() {
+		if factories[index].IsOnboardingComplete() || factories[index].IsAwaitingFirstApply() {
 			continue
 		}
 		if incomplete != nil {
@@ -227,7 +231,26 @@ func (s *Server) handleGitHubAppInstallRequest(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to queue GitHub App request refresh", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusFound)
+	path := cliInstallReturn(r.Context(), r.URL.Query().Get("state"))
+	if path == "" {
+		path = "/"
+	}
+	http.Redirect(w, r, path, http.StatusFound) // #nosec G710 -- fixed route with a signed UUID.
+}
+
+func cliInstallReturn(ctx context.Context, state string) string {
+	if state == "" {
+		return ""
+	}
+	cfg, err := appcatalog.ResolveProcess(ctx)
+	if err != nil || !cfg.Enabled() {
+		return ""
+	}
+	_, id, err := common.VerifyWorkspaceInstallState(cfg.WebhookSecret, state)
+	if err != nil || id == uuid.Nil {
+		return ""
+	}
+	return cliauth.OnboardingPage + id.String()
 }
 
 func githubAppSetupOrganizationID(state string) uuid.UUID {
@@ -247,9 +270,8 @@ func githubAppSetupOrganizationIDAt(ctx context.Context, state string) uuid.UUID
 }
 
 // HandleGitHubAppWebhook validates the public App signature and updates the
-// global catalog. Repository events reach nodes through the repository hook
-// that WebhookProvisioner registers for each webhook, so this endpoint does
-// not deliver them.
+// global catalog. Configuration sync uses dedicated repository hooks.
+// Repository node events use their own provisioned hooks.
 func (s *Server) HandleGitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 	app, ok := common.ResolveHostedApp(r.Context())
 	if !ok {
@@ -297,8 +319,14 @@ func applyGitHubCatalogWebhook(tx *gorm.DB, event any, installationID int64) err
 // Ignored event types return before a database transaction starts.
 func githubCatalogWebhookWrites(event any) bool {
 	switch event := event.(type) {
-	case *gh.InstallationEvent, *gh.InstallationRepositoriesEvent, *gh.MemberEvent:
+	case *gh.InstallationEvent, *gh.InstallationRepositoriesEvent, *gh.MemberEvent,
+		*gh.TeamAddEvent, *gh.MembershipEvent:
 		return true
+	case *gh.TeamEvent:
+		return event.GetRepo().GetID() > 0 || event.GetAction() == "deleted"
+	case *gh.OrganizationEvent:
+		action := event.GetAction()
+		return action == "member_added" || action == "member_removed"
 	case *gh.RepositoryEvent:
 		action := event.GetAction()
 		return action == "edited" || action == "renamed"
@@ -387,9 +415,31 @@ func applyGitHubCatalogWebhookInTransaction(tx *gorm.DB, event any, installation
 			tx,
 			models.ProviderGitHub,
 			event.GetRepo().GetID(),
-			time.Now().Add(10*time.Second),
+			time.Now().Add(githubRepositoryAccessChangeDelay),
 			models.VCSProviderRepositorySyncPriorityInteractive,
 		)
+
+	case *gh.TeamAddEvent:
+		return delayGitHubRepositoryAccessSync(tx, event.GetRepo())
+
+	case *gh.TeamEvent:
+		if event.GetRepo().GetID() > 0 {
+			return delayGitHubRepositoryAccessSync(tx, event.GetRepo())
+		}
+		if event.GetAction() == "deleted" {
+			return delayGitHubInstallationAccessSync(tx, installationID)
+		}
+		return nil
+
+	case *gh.MembershipEvent:
+		return delayGitHubInstallationAccessSync(tx, installationID)
+
+	case *gh.OrganizationEvent:
+		switch event.GetAction() {
+		case "member_added", "member_removed":
+			return delayGitHubInstallationAccessSync(tx, installationID)
+		}
+		return nil
 
 	case *gh.RepositoryEvent:
 		action := event.GetAction()
@@ -418,6 +468,46 @@ func applyGitHubCatalogWebhookInTransaction(tx *gorm.DB, event any, installation
 	}
 
 	return nil
+}
+
+// GitHub can take a few seconds to publish access changes through the
+// collaborators API, so access syncs wait before they run.
+const (
+	githubRepositoryAccessChangeDelay   = 10 * time.Second
+	githubInstallationAccessChangeDelay = 30 * time.Second
+)
+
+func delayGitHubRepositoryAccessSync(tx *gorm.DB, repository *gh.Repository) error {
+	if repository.GetID() <= 0 {
+		return nil
+	}
+	if _, err := models.FindVCSProviderRepository(tx, models.ProviderGitHub, repository.GetID()); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	return models.DelayVCSProviderRepositorySync(
+		tx,
+		models.ProviderGitHub,
+		repository.GetID(),
+		time.Now().Add(githubRepositoryAccessChangeDelay),
+		models.VCSProviderRepositorySyncPriorityInteractive,
+	)
+}
+
+// Team and organization membership changes do not say which repositories
+// they affect, so every repository of the installation is refreshed. These
+// syncs use background priority, so a large organization does not delay
+// onboarding refreshes.
+func delayGitHubInstallationAccessSync(tx *gorm.DB, installationID int64) error {
+	return models.DelayVCSProviderInstallationRepositorySyncs(
+		tx,
+		models.ProviderGitHub,
+		installationID,
+		time.Now().Add(githubInstallationAccessChangeDelay),
+		models.VCSProviderRepositorySyncPriorityBackground,
+	)
 }
 
 // refreshGitHubCatalogDefaultBranch stores the branch GitHub reports after

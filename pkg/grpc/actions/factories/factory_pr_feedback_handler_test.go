@@ -12,8 +12,10 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/yaml"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
+	"gorm.io/datatypes"
 
 	_ "github.com/superplanehq/superplane/pkg/registryimports"
 )
@@ -70,7 +72,7 @@ func Test__FactoryPRFeedbackHandlerActions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, liveVersion.Nodes, 15)
 		assert.Len(t, liveVersion.Edges, 12)
-		assertLivePRFeedbackOmitsCommitIdentity(t, liveVersion.Nodes,
+		assertLivePRFeedbackIncludesCommitIdentity(t, liveVersion.Nodes,
 			prFeedbackRunnerNodeID, prFeedbackReviewRunnerNodeID, prFeedbackReplyRunnerNodeID)
 		for _, node := range liveVersion.Nodes {
 			assert.NotEqual(t, "noop", node.ComponentName())
@@ -123,57 +125,88 @@ func Test__FactoryPRFeedbackHandlerActions(t *testing.T) {
 				found = true
 				require.NotNil(t, node.IntegrationID)
 				assert.Equal(t, integrationID, *node.IntegrationID)
-				assert.Equal(t, "acme/app", node.Configuration["repository"])
+				assert.Equal(t, models.WorkspaceRepositoriesExpression, node.Configuration["repository"])
 			}
 			assert.True(t, found, "missing trigger %s", nodeID)
 		}
 	})
 
 	t.Run("settings updates reach every trigger", func(t *testing.T) {
-		factory := newFactory(t)
-		appRepo := "acme/app"
-		require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{
-			AppRepository: &appRepo,
-		}))
-		handler := create(t, factory, &pb.CreateFactoryPRFeedbackHandlerRequest{})
+		for _, provider := range []string{models.ProviderGitHub, models.ProviderBitbucket} {
+			t.Run(provider, func(t *testing.T) {
+				factory := newFactory(t)
+				appRepo := "acme/app"
+				require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{
+					AppRepository: &appRepo,
+					VCSProvider:   &provider,
+				}))
+				handler := create(t, factory, &pb.CreateFactoryPRFeedbackHandlerRequest{})
+				canvas, err := models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, uuid.MustParse(handler.GetCanvasId()))
+				require.NoError(t, err)
+				version := resetTestLiveVersion(t, canvas)
+				spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
+				for nodeID := range resolvePRFeedbackGraph(spec).discussionRunnerNodeIDs(spec) {
+					node := findIntakeNode(version.Nodes, nodeID)
+					for _, item := range node.Configuration["steps"].([]any) {
+						step := item.(map[string]any)
+						if step["type"] == "prompt" {
+							step["prompt"] = "Post one pull request comment after you address all feedback.\nSummarize the changes in this comment."
+						}
+					}
+				}
+				require.NoError(t, database.DB(t.Context()).Model(version).Update("nodes", datatypes.NewJSONSlice(version.Nodes)).Error)
 
-		name := "Address review comments"
-		response, err := UpdateFactoryPRFeedbackHandler(ctx, deps, orgID, &pb.UpdateFactoryPRFeedbackHandlerRequest{
-			FactoryId: factory.ID.String(),
-			HandlerId: handler.GetId(),
-			Name:      &name,
-			Settings: &pb.FactoryPRFeedbackHandler_Settings{
-				Subject: &pb.FactoryPRFeedbackHandler_SubjectSettings{
-					Repository: "acme/other",
-				},
-				Discussion: &pb.FactoryPRFeedbackHandler_DiscussionSettings{
-					Mention:     "@superplaneagent",
-					IgnoreBots:  true,
-					AllowedBots: []string{"coderabbitai", "bugbot"},
-				},
-			},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "Address review comments", response.GetHandler().GetName())
-		assert.Equal(t, "acme/other", response.GetHandler().GetSettings().GetSubject().GetRepository())
-		assert.True(t, response.GetHandler().GetHealthy())
-		assert.Equal(t, []string{"coderabbitai", "bugbot"}, response.GetHandler().GetSettings().GetDiscussion().GetAllowedBots())
+				name := "Address review comments"
+				response, err := UpdateFactoryPRFeedbackHandler(ctx, deps, orgID, &pb.UpdateFactoryPRFeedbackHandlerRequest{
+					FactoryId: factory.ID.String(),
+					HandlerId: handler.GetId(),
+					Name:      &name,
+					Settings: &pb.FactoryPRFeedbackHandler_Settings{
+						Subject: &pb.FactoryPRFeedbackHandler_SubjectSettings{
+							Repository: "acme/other",
+						},
+						Discussion: &pb.FactoryPRFeedbackHandler_DiscussionSettings{
+							Mention:     "@superplaneagent",
+							IgnoreBots:  true,
+							AllowedBots: []string{"coderabbitai", "bugbot"},
+						},
+					},
+				})
+				require.NoError(t, err)
+				assert.Equal(t, "Address review comments", response.GetHandler().GetName())
+				expectedRepository := "acme/other"
+				if provider == models.ProviderGitHub {
+					expectedRepository = "acme/app"
+				}
+				assert.Equal(t, expectedRepository, response.GetHandler().GetSettings().GetSubject().GetRepository())
+				assert.True(t, response.GetHandler().GetHealthy())
+				assert.Equal(t, []string{"coderabbitai", "bugbot"}, response.GetHandler().GetSettings().GetDiscussion().GetAllowedBots())
 
-		canvas, err := models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, uuid.MustParse(handler.GetCanvasId()))
-		require.NoError(t, err)
-		liveVersion, err := models.FindLiveCanvasVersionByCanvasInTransaction(database.DB(t.Context()), canvas)
-		require.NoError(t, err)
-		for _, node := range liveVersion.Nodes {
-			if title, description, ok := prFeedbackDiscussionActivityExpressions(node.ID, ""); ok {
-				assert.Equal(t, title, node.Configuration["title"])
-				assert.Equal(t, description, node.Configuration["description"])
-			}
-			if node.ID != prFeedbackCommentTriggerNodeID && node.ID != prFeedbackReviewTriggerNodeID && node.ID != prFeedbackReplyTriggerNodeID {
-				continue
-			}
-			assert.Equal(t, "acme/other", node.Configuration["repository"])
-			assert.Equal(t, "@superplaneagent", node.Configuration["contentFilter"])
-			assert.Equal(t, []any{"coderabbitai", "bugbot"}, node.Configuration["allowedBots"])
+				canvas, err = models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, uuid.MustParse(handler.GetCanvasId()))
+				require.NoError(t, err)
+				liveVersion, err := models.FindLiveCanvasVersionByCanvasInTransaction(database.DB(t.Context()), canvas)
+				require.NoError(t, err)
+				for _, node := range liveVersion.Nodes {
+					if isFactoryAgentHarness(node.ComponentName()) {
+						prompt := runnerStepPrompt(t, yaml.Node{Configuration: node.Configuration}, "Address PR feedback")
+						assert.Contains(t, prompt, prFeedbackCompletionInstructions)
+					}
+					if title, description, ok := prFeedbackDiscussionActivityExpressions(node.ID, provider); ok {
+						assert.Equal(t, title, node.Configuration["title"])
+						assert.Equal(t, description, node.Configuration["description"])
+					}
+					if node.ID != prFeedbackCommentTriggerNodeID && node.ID != prFeedbackReviewTriggerNodeID && node.ID != prFeedbackReplyTriggerNodeID {
+						continue
+					}
+					expectedScope := "acme/other"
+					if provider == models.ProviderGitHub {
+						expectedScope = models.WorkspaceRepositoriesExpression
+					}
+					assert.Equal(t, expectedScope, node.Configuration["repository"])
+					assert.Equal(t, "@superplaneagent", node.Configuration["contentFilter"])
+					assert.Equal(t, []any{"coderabbitai", "bugbot"}, node.Configuration["allowedBots"])
+				}
+			})
 		}
 	})
 
@@ -234,7 +267,7 @@ func Test__FactoryPRFeedbackHandlerActions(t *testing.T) {
 		liveVersion, err := models.FindLiveCanvasVersionByCanvasInTransaction(database.DB(t.Context()), canvas)
 		require.NoError(t, err)
 		assert.Len(t, liveVersion.Nodes, 9)
-		assertLivePRFeedbackOmitsCommitIdentity(t, liveVersion.Nodes, prFeedbackRunnerNodeID)
+		assertLivePRFeedbackIncludesCommitIdentity(t, liveVersion.Nodes, prFeedbackRunnerNodeID)
 		var foundWait bool
 		for _, node := range liveVersion.Nodes {
 			if node.ID == prFeedbackWaitChecksNodeID {
@@ -245,6 +278,34 @@ func Test__FactoryPRFeedbackHandlerActions(t *testing.T) {
 		}
 		assert.True(t, foundWait)
 		assertLivePRFeedbackConcurrency(t, canvas.ID, liveVersion.Nodes)
+	})
+
+	t.Run("Bitbucket creation includes commit setup for both feedback sources", func(t *testing.T) {
+		for _, source := range []pb.FactoryPRFeedbackHandler_Source{
+			pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_DISCUSSION,
+			pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_CHECKS,
+		} {
+			t.Run(source.String(), func(t *testing.T) {
+				factory := newFactory(t)
+				appRepo, provider := "acme/app", models.ProviderBitbucket
+				require.NoError(t, factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{
+					AppRepository: &appRepo,
+					VCSProvider:   &provider,
+				}))
+				request := &pb.CreateFactoryPRFeedbackHandlerRequest{Source: source}
+				if source == pb.FactoryPRFeedbackHandler_SOURCE_PULL_REQUEST_CHECKS {
+					request.Settings = &pb.FactoryPRFeedbackHandler_Settings{
+						Checks: &pb.FactoryPRFeedbackHandler_CheckSettings{Names: []string{"lint"}},
+					}
+				}
+				handler := create(t, factory, request)
+				canvas, err := models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, uuid.MustParse(handler.GetCanvasId()))
+				require.NoError(t, err)
+				version, err := models.FindLiveCanvasVersionByCanvasInTransaction(database.DB(t.Context()), canvas)
+				require.NoError(t, err)
+				assertLivePRFeedbackIncludesCommitIdentity(t, version.Nodes, prFeedbackRunnerNodeID)
+			})
+		}
 	})
 
 	t.Run("checks creation rejects an invalid attempt limit", func(t *testing.T) {
@@ -326,10 +387,11 @@ func Test__FactoryPRFeedbackHandlerActions(t *testing.T) {
 		liveVersion, err := models.FindLiveCanvasVersionByCanvasInTransaction(database.DB(t.Context()), canvas)
 		require.NoError(t, err)
 		for _, node := range liveVersion.Nodes {
-			if node.ID == prFeedbackPullRequestTriggerNodeID || node.ID == prFeedbackWaitChecksNodeID {
-				assert.Equal(t, "acme/other", node.Configuration["repository"])
+			if node.ID == prFeedbackPullRequestTriggerNodeID {
+				assert.Equal(t, models.WorkspaceRepositoriesExpression, node.Configuration["repository"])
 			}
 			if node.ID == prFeedbackWaitChecksNodeID {
+				assert.Equal(t, prFeedbackEventRepositoryExpression, node.Configuration["repository"], "a workspace-scope wait reads the repository from the event")
 				assert.Equal(t, []any{"lint", "unit"}, node.Configuration["checkNames"])
 			}
 			if node.ID == prFeedbackActivityNodeID {
@@ -357,8 +419,11 @@ func Test__FactoryPRFeedbackHandlerActions(t *testing.T) {
 			AppRepository: &appRepo,
 		}))
 		handler := create(t, factory, &pb.CreateFactoryPRFeedbackHandlerRequest{})
+		canvasID := uuid.MustParse(handler.GetCanvasId())
+		run, err := models.CreateCanvasRunInTransaction(database.DB(t.Context()), canvasID, prFeedbackCommentTriggerNodeID, models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
 
-		_, err := DeleteFactoryPRFeedbackHandler(ctx, orgID, &pb.DeleteFactoryPRFeedbackHandlerRequest{
+		_, err = DeleteFactoryPRFeedbackHandler(ctx, orgID, &pb.DeleteFactoryPRFeedbackHandlerRequest{
 			FactoryId: factory.ID.String(),
 			HandlerId: handler.GetId(),
 		})
@@ -370,10 +435,13 @@ func Test__FactoryPRFeedbackHandlerActions(t *testing.T) {
 
 		_, err = models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, uuid.MustParse(handler.GetCanvasId()))
 		assert.Error(t, err)
+		run, err = models.FindCanvasRunInTransaction(database.DB(t.Context()), canvasID, run.ID)
+		require.NoError(t, err)
+		assert.Equal(t, models.CanvasRunStateCancelling, run.State)
 	})
 }
 
-func assertLivePRFeedbackOmitsCommitIdentity(t *testing.T, nodes []models.Node, nodeIDs ...string) {
+func assertLivePRFeedbackIncludesCommitIdentity(t *testing.T, nodes []models.Node, nodeIDs ...string) {
 	t.Helper()
 
 	for _, nodeID := range nodeIDs {
@@ -385,13 +453,16 @@ func assertLivePRFeedbackOmitsCommitIdentity(t *testing.T, nodes []models.Node, 
 			found = true
 			steps, ok := node.Configuration["steps"].([]any)
 			require.True(t, ok, "runner %s has no steps", nodeID)
+			var hasGitUser, hasDCOSigning bool
 			for _, item := range steps {
 				step, ok := item.(map[string]any)
 				require.True(t, ok)
 				name, _ := step["name"].(string)
-				assert.NotEqual(t, "Set Up Git User", name)
-				assert.NotEqual(t, "Set Up DCO Signing", name)
+				hasGitUser = hasGitUser || name == "Set Up Git User"
+				hasDCOSigning = hasDCOSigning || name == "Set Up DCO Signing"
 			}
+			assert.True(t, hasGitUser)
+			assert.True(t, hasDCOSigning)
 		}
 		assert.Truef(t, found, "missing runner %s", nodeID)
 	}

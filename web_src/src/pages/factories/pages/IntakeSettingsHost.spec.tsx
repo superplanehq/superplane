@@ -5,11 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "bun:test";
 import {
   connectedJiraIntake,
   GITHUB_INTAKE,
+  permissions,
   DATADOG_INTAKE,
   DEPENDABOT_INTAKE,
   DEPENDABOT_INTAKE_CANVAS,
   deleteIntake,
-  PRODUCTIVE_INTAKE,
+  LINEAR_INTAKE,
   renderHost,
   resetHostMocks,
   updateIntake,
@@ -17,8 +18,40 @@ import {
 } from "./IntakeSettingsHost.spec.fixtures";
 import { DEFAULT_GITHUB_INTAKE_SETTINGS, INTAKE_SETTINGS_COPY, intakeSettingsToApi } from "./intakeSourceSettingsModel";
 import "./intakeSettingsHostSentryCases";
+import { selectLinearProject } from "./linearScopeFields.testHelpers";
 
 describe("IntakeSettingsHost", () => {
+  it("explains YAML ownership on intake controls and keeps run history available", async () => {
+    updateIntake.mockClear();
+    deleteIntake.mockClear();
+    const user = userEvent.setup();
+    renderHost({ yamlManaged: true });
+    const reopened = screen.getByRole("checkbox", { name: "Include reopened issues" });
+    expect(reopened).toBeChecked();
+    expect(reopened).toBeDisabled();
+    expect(screen.getByTestId("intake-source-settings-automatic-intake")).toBeDisabled();
+    expect(screen.queryByTestId("intake-source-settings-save")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("intake-source-settings-delete")).not.toBeInTheDocument();
+    const message = "YAML manages these settings. Edit the YAML file in the source repository to change them.";
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    await user.hover(screen.getByText("Include reopened issues"));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.hover(screen.getByTestId("intake-source-settings"));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    await user.hover(reopened);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(message);
+    await user.unhover(reopened);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+    const allIssues = screen.getByRole("radio", { name: "All issues" });
+    expect(allIssues).toBeDisabled();
+    await user.hover(allIssues);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(message);
+    await user.unhover(allIssues);
+    await user.click(screen.getByRole("tab", { name: "Runs" }));
+    expect(screen.getByRole("button", { name: "Open run run-intake-1" })).toBeInTheDocument();
+    expect(updateIntake).not.toHaveBeenCalled();
+    expect(deleteIntake).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     resetHostMocks();
   });
@@ -45,6 +78,57 @@ describe("IntakeSettingsHost", () => {
     expect(within(dialog).getByTestId("intake-source-settings-automatic-intake")).toBeChecked();
     expect(within(dialog).getByTestId("intake-source-settings-delete")).toHaveTextContent(INTAKE_SETTINGS_COPY.delete);
     expect(screen.queryByTestId("merge-confidence-config")).not.toBeInTheDocument();
+  });
+
+  it("shows saved settings without edit actions when the user cannot update the workspace", async () => {
+    permissions.canUpdate = false;
+    updateIntake.mockClear();
+    const user = userEvent.setup();
+    renderHost({
+      intake: {
+        ...GITHUB_INTAKE,
+        settings: { ...GITHUB_INTAKE.settings, filterByLabel: true, labels: ["superplane"] },
+      },
+      repository: "operately/operately",
+      vcsIntegrationId: "github-1",
+    });
+
+    expect(
+      screen.getByText("You do not have permission to change intake settings. Ask an organization admin for access."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Include reopened issues" })).toBeDisabled();
+    expect(screen.getByTestId("intake-source-settings-automatic-intake")).toBeDisabled();
+    const labelPicker = screen.getByRole("combobox", { name: "Search or add a label" });
+    await user.click(labelPicker.parentElement!);
+    expect(screen.queryByRole("option", { name: "bug" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove superplane" })).toBeDisabled();
+    expect(screen.queryByTestId("intake-source-settings-save")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("intake-source-settings-delete")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Runs" }));
+    expect(screen.getByRole("tab", { name: "Runs" })).toHaveAttribute("data-state", "active");
+    expect(updateIntake).not.toHaveBeenCalled();
+  });
+
+  it("explains a 404 if a save loses access while the settings are open", async () => {
+    updateIntake.mockRejectedValueOnce(Object.assign(new Error("Not found"), { status: 404 }));
+    renderHost();
+
+    await userEvent.click(screen.getByTestId("intake-source-settings-save"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This intake could not be found or you do not have access. Refresh the page or ask an organization admin.",
+    );
+    expect(screen.queryByText("Intake settings saved.")).not.toBeInTheDocument();
+  });
+
+  it("confirms a successful save after closing the settings", async () => {
+    const onClose = vi.fn();
+    renderHost({ onClose });
+
+    await userEvent.click(screen.getByTestId("intake-source-settings-save"));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Intake settings saved.")).toBeInTheDocument();
   });
 
   it("pauses and resumes GitHub intake without saving or losing filter edits", async () => {
@@ -176,6 +260,47 @@ describe("IntakeSettingsHost", () => {
     });
   });
 
+  it("saves the project filter of a Linear team intake without rebinding the connection", async () => {
+    const user = userEvent.setup();
+    renderHost({ intake: LINEAR_INTAKE });
+
+    expect(screen.getByTestId("linear-team-team-1")).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByRole("radio", { name: "Only issues in selected projects" }));
+    await selectLinearProject(user, "Engineering");
+    await user.click(screen.getByRole("checkbox", { name: "Include issues without a project" }));
+    await user.click(screen.getByTestId("intake-source-settings-save"));
+
+    expect(updateIntake).toHaveBeenCalledWith({
+      intakeId: "intake-linear",
+      settings: expect.objectContaining({
+        linearTeamId: "team-1",
+        linearProjectIds: ["ENG"],
+        linearIncludeIssuesWithoutProject: false,
+      }),
+    });
+  });
+
+  it("rebinds an older Linear intake that has projects and no team when its projects change", async () => {
+    const user = userEvent.setup();
+    renderHost({
+      intake: {
+        ...LINEAR_INTAKE,
+        settings: { ...LINEAR_INTAKE.settings, linearTeamId: "", linearProjectIds: ["ENG"] },
+        resourceId: "ENG",
+      },
+    });
+
+    await selectLinearProject(user, "Operations");
+    await user.click(screen.getByTestId("intake-source-settings-save"));
+
+    expect(updateIntake).toHaveBeenCalledWith({
+      intakeId: "intake-linear",
+      settings: expect.objectContaining({ linearTeamId: "", linearProjectIds: ["ENG", "OPS"] }),
+      integrationId: "linear-1",
+      resourceId: "ENG,OPS",
+    });
+  });
+
   it("saves the Jira completion column from General settings", async () => {
     const user = userEvent.setup();
     renderHost({
@@ -230,23 +355,6 @@ describe("IntakeSettingsHost", () => {
     expect(screen.getByTestId("intake-delete-dialog")).toHaveTextContent(INTAKE_SETTINGS_COPY.deleteDescription);
     await user.click(screen.getByTestId("intake-delete-confirm"));
     expect(deleteIntake).toHaveBeenCalledWith("intake-jira");
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("deletes a Productive.io intake from settings", async () => {
-    const onClose = vi.fn();
-    const user = userEvent.setup();
-    renderHost({
-      intake: PRODUCTIVE_INTAKE,
-      onClose,
-    });
-
-    expect(screen.queryByTestId("intake-connection")).not.toBeInTheDocument();
-    await user.click(screen.getByTestId("intake-source-settings-delete"));
-    expect(screen.getByTestId("intake-delete-dialog")).toBeInTheDocument();
-    expect(screen.getByTestId("intake-delete-dialog")).toHaveTextContent(INTAKE_SETTINGS_COPY.deleteDescription);
-    await user.click(screen.getByTestId("intake-delete-confirm"));
-    expect(deleteIntake).toHaveBeenCalledWith("intake-productive");
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

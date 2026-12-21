@@ -51,14 +51,14 @@ const (
    > **Token Permissions:**  
    > ` + "`Project -> Read`" + ` · ` + "`Releases -> Read & Write (project:releases)`" + ` · ` + "`Team -> Read`" + ` · ` + "`Issue & Event -> Read & Write`" + ` · ` + "`Organization -> Read & Write`" + `
 
-2. In Sentry, go to **Settings → Integrations → Custom Integrations → Create New Integration → Internal Integration**.
+2. Click **Open Sentry**. If the form does not open, go to **Settings → Integrations → Custom Integrations**. Select **Create New Integration → Internal Integration**.
 3. Name it ` + "`%s`" + `, leave **Webhook URL** empty, and save. Copy the **Client Secret** shown on the bottom of the integration page.
 4. Fill in **Sentry URL**, **User Token**, **Integration Name**, and **Client Secret** below, then save. SuperPlane configures the webhook and subscribes to issue events automatically.
 `
 
 	manualWebhookDescription = `
 - SuperPlane connected to Sentry, but it could not automatically configure the internal integration webhook.
-- Click **Continue** to open the **Custom Integrations** page in Sentry.
+- Click **Open Sentry** to open the **Custom Integrations** page.
 - Open the ` + "`%s`" + ` integration and set:
   - **Webhook URL**: ` + "`%s`" + `
   - **Webhook Subscriptions**: ` + "`issue`" + `
@@ -66,21 +66,21 @@ const (
 
 	missingIntegrationDescription = `
 - SuperPlane connected to Sentry, but it could not find an internal integration named ` + "`%s`" + `.
-- Click **Continue** to open the **Custom Integrations** page in Sentry.
+- Click **Open Sentry** to open the **Custom Integrations** page.
 - Create an internal integration with that exact name, or update **Integration Name** in SuperPlane to match the name already in Sentry.
 - Save the integration in SuperPlane again after fixing the name so SuperPlane can configure the webhook automatically.
 `
 
 	multipleIntegrationsDescription = `
 - SuperPlane connected to Sentry, but multiple internal integrations matched the name ` + "`%s`" + `.
-- Click **Continue** to open the **Custom Integrations** page in Sentry.
+- Click **Open Sentry** to open the **Custom Integrations** page.
 - Rename one of the matching integrations in Sentry or choose a unique **Integration Name** in SuperPlane.
 - Save the integration in SuperPlane again after fixing the name so SuperPlane can configure the webhook automatically.
 `
 
 	noIntegrationsDescription = `
 - SuperPlane connected to Sentry, but there are no custom integrations in this Sentry organization yet.
-- Click **Continue** to open the **Custom Integrations** page in Sentry.
+- Click **Open Sentry** to open the **Custom Integrations** page.
 - Create the internal integration first, then save the integration in SuperPlane again so SuperPlane can configure the webhook automatically.
 `
 )
@@ -184,6 +184,86 @@ type WebhookMessage struct {
 	ReceiptID    string              `json:"superplaneReceiptId,omitempty" mapstructure:"superplaneReceiptId"`
 }
 
+// ErrWebhookNotAuthenticated means the request does not carry a valid
+// signature for the connection. SuperPlane must not store it.
+var ErrWebhookNotAuthenticated = errors.New("sentry webhook is not authenticated")
+
+// ErrUnsupportedWebhook means a verified delivery has a format that
+// SuperPlane cannot read. The webhook request must fail before admission.
+var ErrUnsupportedWebhook = errors.New("unsupported sentry webhook payload")
+
+// IsWebhookPath reports whether a connection path receives Sentry webhooks.
+// Browser setup and install paths are separate.
+func IsWebhookPath(path string) bool {
+	return strings.HasSuffix(path, "/events") || strings.HasSuffix(path, "/webhook")
+}
+
+// AuthenticateIntegrationWebhook checks a webhook sent to one connection.
+// It verifies the signature with the secret of that connection, and for a
+// public app connection it requires the installation of that connection.
+func AuthenticateIntegrationWebhook(integration core.IntegrationContext, signature string, body []byte) error {
+	config, err := (&Sentry{}).loadConfiguration(integration)
+	if err != nil {
+		return fmt.Errorf("load sentry configuration: %w", err)
+	}
+
+	secret := webhookSecretFor(integration, config)
+	if strings.TrimSpace(secret) == "" {
+		return fmt.Errorf("%w: missing client secret", ErrWebhookNotAuthenticated)
+	}
+	if err := verifyWebhookSignature(signature, body, []byte(secret)); err != nil {
+		return fmt.Errorf("%w: %v", ErrWebhookNotAuthenticated, err)
+	}
+
+	var payload struct {
+		Installation WebhookInstallation `json:"installation"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	if !hostedWebhookInstallationAllowed(integration, payload.Installation.UUID) {
+		return fmt.Errorf("%w: installation does not match this connection", ErrWebhookNotAuthenticated)
+	}
+	return nil
+}
+
+// ParseWebhookMessage reads a verified webhook body. It returns
+// ErrUnsupportedWebhook when the resource or the JSON shape is unknown.
+func ParseWebhookMessage(resource string, body []byte) (WebhookMessage, error) {
+	resource = strings.TrimSpace(resource)
+	if resource == "" {
+		return WebhookMessage{}, fmt.Errorf("%w: missing Sentry-Hook-Resource", ErrUnsupportedWebhook)
+	}
+
+	var payload struct {
+		Action       string              `json:"action"`
+		Timestamp    string              `json:"timestamp"`
+		Installation WebhookInstallation `json:"installation"`
+		Data         map[string]any      `json:"data"`
+		Actor        map[string]any      `json:"actor"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return WebhookMessage{}, fmt.Errorf("%w: %v", ErrUnsupportedWebhook, err)
+	}
+
+	return WebhookMessage{
+		Resource:     resource,
+		Action:       payload.Action,
+		Timestamp:    payload.Timestamp,
+		Installation: payload.Installation,
+		Data:         payload.Data,
+		Actor:        payload.Actor,
+	}, nil
+}
+
+// SubscriptionWantsResource reports whether a trigger subscription listens
+// to a webhook resource. An empty resource list listens to every resource.
+func SubscriptionWantsResource(configuration any, resource string) (bool, error) {
+	config := SubscriptionConfiguration{}
+	if err := mapstructure.Decode(configuration, &config); err != nil {
+		return false, fmt.Errorf("decode sentry subscription configuration: %w", err)
+	}
+	return len(config.Resources) == 0 || slices.Contains(config.Resources, resource), nil
+}
+
 func (s *Sentry) Name() string {
 	return "sentry"
 }
@@ -261,6 +341,7 @@ func (s *Sentry) Actions() []core.Action {
 		&ListAlerts{},
 		&GetAlert{},
 		&GetIssue{},
+		&EnrichIssue{},
 		&CreateRelease{},
 		&CreateDeploy{},
 		&UpdateIssue{},
@@ -312,9 +393,10 @@ func (s *Sentry) Sync(ctx core.SyncContext) error {
 			orgSlug = metadata.Organization.Slug
 		}
 		ctx.Integration.NewBrowserAction(core.BrowserAction{
-			Description: webhookBrowserActionDescription(config.IntegrationName, warning, eventsURL(ctx)),
-			URL:         developerSettingsURL(config.BaseURL, orgSlug),
-			Method:      http.MethodGet,
+			OpenInNewTab: true,
+			Description:  webhookBrowserActionDescription(config.IntegrationName, warning, eventsURL(ctx)),
+			URL:          developerSettingsURL(config.BaseURL, orgSlug),
+			Method:       http.MethodGet,
 		})
 
 		if syncWarningShouldError(warning) {
@@ -329,6 +411,7 @@ func (s *Sentry) Sync(ctx core.SyncContext) error {
 
 func (s *Sentry) createSetupPrompt(ctx core.SyncContext, config Configuration) error {
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
+		OpenInNewTab: true,
 		Description: fmt.Sprintf(
 			appSetupDescription,
 			displayIntegrationName(config.IntegrationName),
@@ -696,7 +779,7 @@ func (s *Sentry) HandleRequest(ctx core.HTTPRequestContext) {
 		s.afterHostedAppSetup(ctx)
 	case strings.HasSuffix(ctx.Request.URL.Path, "/install"):
 		s.redirectHostedAppInstall(ctx)
-	case strings.HasSuffix(ctx.Request.URL.Path, "/events"), strings.HasSuffix(ctx.Request.URL.Path, "/webhook"):
+	case IsWebhookPath(ctx.Request.URL.Path):
 		s.handleWebhook(ctx)
 	default:
 		ctx.Response.WriteHeader(http.StatusNotFound)
@@ -731,50 +814,30 @@ func (s *Sentry) handleWebhook(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	resource := strings.TrimSpace(ctx.Request.Header.Get("Sentry-Hook-Resource"))
-	if resource == "" {
-		ctx.Response.WriteHeader(http.StatusBadRequest)
-		return
-	}
-
-	var payload struct {
-		Action       string              `json:"action"`
-		Timestamp    string              `json:"timestamp"`
-		Installation WebhookInstallation `json:"installation"`
-		Data         map[string]any      `json:"data"`
-		Actor        map[string]any      `json:"actor"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	parsed, err := ParseWebhookMessage(ctx.Request.Header.Get("Sentry-Hook-Resource"), body)
+	if err != nil {
 		ctx.Logger.Errorf("failed to decode sentry webhook: %v", err)
 		ctx.Response.WriteHeader(http.StatusBadRequest)
 		return
 	}
-
-	if !hostedWebhookInstallationAllowed(ctx.Integration, payload.Installation.UUID) {
+	if !hostedWebhookInstallationAllowed(ctx.Integration, parsed.Installation.UUID) {
 		ctx.Logger.Warn("sentry webhook installation does not match this connection")
 		ctx.Response.WriteHeader(http.StatusForbidden)
 		return
 	}
 
-	// The hosted app handler logs the body before it calls this handler.
+	// The hosted app handler records the receipt before it calls this handler.
 	// A receipt header on a direct webhook is not that call.
 	if !hostedSentryWebhookLogged(ctx.Request.Context()) {
-		logging.LogSentryWebhookInfo("Sentry webhook received", logging.WithWebhookPayload(logrus.Fields{
-			"hook_resource":     resource,
-			"action":            payload.Action,
-			"installation_uuid": payload.Installation.UUID,
-		}, body))
+		logging.LogSentryWebhookInfo("Sentry webhook received", logrus.Fields{
+			"hook_resource":     parsed.Resource,
+			"action":            parsed.Action,
+			"installation_uuid": parsed.Installation.UUID,
+		})
 	}
 
-	message := WebhookMessage{
-		Resource:     resource,
-		Action:       payload.Action,
-		Timestamp:    payload.Timestamp,
-		Installation: payload.Installation,
-		Data:         payload.Data,
-		Actor:        payload.Actor,
-		ReceiptID:    strings.TrimSpace(ctx.Request.Header.Get(HeaderWebhookReceipt)),
-	}
+	message := parsed
+	message.ReceiptID = strings.TrimSpace(ctx.Request.Header.Get(HeaderWebhookReceipt))
 
 	if err := s.dispatchWebhookMessage(ctx, message); err != nil {
 		ctx.Logger.Errorf("failed to dispatch sentry webhook: %v", err)
@@ -786,25 +849,30 @@ func (s *Sentry) handleWebhook(ctx core.HTTPRequestContext) {
 }
 
 func (s *Sentry) dispatchWebhookMessage(ctx core.HTTPRequestContext, message WebhookMessage) error {
-	subscriptions, err := ctx.Integration.ListSubscriptions()
+	return DispatchWebhookMessage(ctx.Integration, message, ctx.Logger)
+}
+
+// DispatchWebhookMessage sends a verified message to the connected workflow
+// subscriptions. Callers can wrap it in a transaction with receipt creation.
+func DispatchWebhookMessage(integration core.IntegrationContext, message WebhookMessage, logger *logrus.Entry) error {
+	subscriptions, err := integration.ListSubscriptions()
 	if err != nil {
 		return fmt.Errorf("failed to list sentry subscriptions: %w", err)
 	}
 
 	sendErrors := []error{}
 	for _, subscription := range subscriptions {
-		config := SubscriptionConfiguration{}
-		if err := mapstructure.Decode(subscription.Configuration(), &config); err != nil {
-			ctx.Logger.Warnf("failed to decode sentry subscription config: %v", err)
+		wanted, err := SubscriptionWantsResource(subscription.Configuration(), message.Resource)
+		if err != nil {
+			logger.Warnf("failed to decode sentry subscription config: %v", err)
 			continue
 		}
-
-		if len(config.Resources) > 0 && !slices.Contains(config.Resources, message.Resource) {
+		if !wanted {
 			continue
 		}
 
 		if err := subscription.SendMessage(message); err != nil {
-			ctx.Logger.Errorf("failed to send sentry message to subscription: %v", err)
+			logger.Errorf("failed to send sentry message to subscription: %v", err)
 			sendErrors = append(sendErrors, err)
 		}
 	}
@@ -820,8 +888,18 @@ func (s *Sentry) ListResources(resourceType string, ctx core.ListResourcesContex
 
 	switch resourceType {
 	case ResourceTypeProject:
-		resources := make([]core.IntegrationResource, 0, len(metadata.Projects))
-		for _, project := range metadata.Projects {
+		client, err := NewClient(ctx.HTTP, ctx.Integration)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create sentry client: %w", err)
+		}
+
+		projects, err := client.ListProjects()
+		if err != nil {
+			return nil, fmt.Errorf("failed to list projects: %w", err)
+		}
+
+		resources := make([]core.IntegrationResource, 0, len(projects))
+		for _, project := range projects {
 			resources = append(resources, core.IntegrationResource{
 				Type: ResourceTypeProject,
 				ID:   project.Slug,

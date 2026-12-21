@@ -1,8 +1,9 @@
-import type { LucideIcon } from "lucide-react";
+import type { ComponentType } from "react";
+import type { LucideProps } from "lucide-react";
 import {
+  Activity,
   BarChart3,
   Bell,
-  Blocks,
   CircleDollarSign,
   CircleUser,
   Cpu,
@@ -14,9 +15,11 @@ import {
   Server,
   Settings,
   Users,
+  Webhook,
 } from "lucide-react";
 
 import type { FactorySettingsScope } from "../../lib/factoryPagePaths";
+import { ClaudeSettingsIcon, CodexSettingsIcon, CursorSettingsIcon } from "./settingsServiceIcons";
 
 export type FactorySettingsSection =
   | "general"
@@ -24,23 +27,29 @@ export type FactorySettingsSection =
   | "security"
   | "notifications"
   | "codex-usage"
+  | "claude-code"
+  | "cursor"
   | "repository"
   | "superplane-mcp-server"
   | "mcp"
   | "skills"
   | "models"
+  | "model-status"
   | "spending"
   | "usage"
   | "billing"
   | "members"
+  | "sso"
+  | "fleets"
   | "integrations"
   | "api-keys"
-  | "secrets";
+  | "secrets"
+  | "webhooks";
 
 export interface FactorySettingsNavItem {
   id: string;
   label: string;
-  Icon: LucideIcon;
+  Icon: ComponentType<LucideProps>;
   scope: FactorySettingsScope;
   section: FactorySettingsSection;
   /**
@@ -55,8 +64,10 @@ export interface FactorySettingsNavItem {
   permission?: { resource: string; action: string };
 }
 
+export type FactorySettingsNavGroupId = FactorySettingsScope | "subscriptions";
+
 export interface FactorySettingsNavGroup {
-  id: FactorySettingsScope;
+  id: FactorySettingsNavGroupId;
   label: string;
   items: FactorySettingsNavItem[];
 }
@@ -121,13 +132,35 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "selected workspaces",
         ],
       },
+    ],
+  },
+  {
+    id: "subscriptions",
+    label: "Subscriptions",
+    items: [
       {
         id: "account-codex-usage",
-        label: "Codex usage",
-        Icon: BarChart3,
+        label: "Codex",
+        Icon: CodexSettingsIcon,
         scope: "account",
         section: "codex-usage",
         keywords: ["chatgpt", "subscription", "quota", "remaining", "limits"],
+      },
+      {
+        id: "account-claude-code",
+        label: "Claude Code",
+        Icon: ClaudeSettingsIcon,
+        scope: "account",
+        section: "claude-code",
+        keywords: ["claude", "anthropic", "subscription", "setup-token", "oauth", "token"],
+      },
+      {
+        id: "account-cursor",
+        label: "Grok Build",
+        Icon: CursorSettingsIcon,
+        scope: "account",
+        section: "cursor",
+        keywords: ["personal connection", "subscription", "sign-in"],
       },
     ],
   },
@@ -155,20 +188,29 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         ],
       },
       {
-        id: "workspace-repository",
-        label: "Repository",
-        Icon: Blocks,
+        id: "workspace-models",
+        label: "Models",
+        Icon: Cpu,
         scope: "workspace",
-        section: "repository",
-        permission: { resource: "factories", action: "update" },
+        section: "models",
+        permission: { resource: "factories", action: "read" },
         keywords: [
-          "github repository",
-          "repo",
-          "git",
-          "github",
-          "issue intake",
-          "pull request automations",
-          "save repository",
+          "llm",
+          "ai",
+          "allowlist",
+          "claude",
+          "openai",
+          "openrouter",
+          "anthropic",
+          "use your keys",
+          "byok",
+          "your keys",
+          "your api key",
+          "chatgpt",
+          "subscription",
+          "superplane",
+          "inherit",
+          "select models",
         ],
       },
       {
@@ -182,6 +224,7 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "superplane mcp",
           "mcp server",
           "mcp client",
+          "grok build",
           "cursor",
           "claude code",
           "vscode",
@@ -190,6 +233,15 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
           "inbound",
           "connect client",
         ],
+      },
+      {
+        id: "workspace-webhooks",
+        label: "Webhooks",
+        Icon: Webhook,
+        scope: "workspace",
+        section: "webhooks",
+        permission: { resource: "factories", action: "read" },
+        keywords: ["webhook url", "secret", "signature", "bearer token", "jira", "intake", "trigger"],
       },
       {
         id: "workspace-usage",
@@ -225,6 +277,24 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         keywords: ["invite", "copy link", "people", "team", "role", "email", "name", "remove", "owner", "admin"],
       },
       {
+        id: "organization-sso",
+        label: "Single Sign-On",
+        Icon: KeyRound,
+        scope: "organization",
+        section: "sso",
+        permission: { resource: "sso", action: "read" },
+        keywords: ["sso", "saml", "oidc", "okta", "scim", "single sign-on", "identity provider"],
+      },
+      {
+        id: "organization-fleets",
+        label: "Fleets",
+        Icon: Server,
+        scope: "organization",
+        section: "fleets",
+        permission: { resource: "org", action: "read" },
+        keywords: ["runners", "capacity", "self-hosted", "registration", "machines"],
+      },
+      {
         id: "organization-integrations",
         label: "Integrations",
         Icon: Plug,
@@ -234,24 +304,21 @@ export const FACTORY_SETTINGS_NAV_GROUPS: FactorySettingsNavGroup[] = [
         keywords: ["connect", "filter integrations", "github", "slack", "request it"],
       },
       {
-        id: "organization-models",
-        label: "LLM Models",
-        Icon: Cpu,
+        id: "organization-model-status",
+        label: "Model status",
+        Icon: Activity,
         scope: "organization",
-        section: "models",
+        section: "model-status",
         permission: { resource: "org", action: "read" },
         keywords: [
-          "llm",
-          "ai",
-          "allowlist",
-          "claude",
+          "availability",
+          "hosted models",
+          "anthropic",
           "openai",
           "openrouter",
-          "anthropic",
-          "use your keys",
-          "byok",
-          "your keys",
-          "select models",
+          "score",
+          "degraded",
+          "unavailable",
         ],
       },
       {
