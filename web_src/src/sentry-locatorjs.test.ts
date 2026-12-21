@@ -3,7 +3,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { Sentry } from "./sentry";
 
 describe("captureConsole LocatorJS warnings", () => {
-  it("drops only the reported warning from events and console breadcrumbs", async () => {
+  it("drops both reported warnings from events and console breadcrumbs", async () => {
     const captured: Sentry.Event[] = [];
     const sentryWindow = window as Window & { SUPERPLANE_SENTRY_DSN?: string };
     const previousDsn = sentryWindow.SUPERPLANE_SENTRY_DSN;
@@ -39,31 +39,37 @@ describe("captureConsole LocatorJS warnings", () => {
       Sentry.getIsolationScope().clearBreadcrumbs();
 
       const warning = "[locatorjs]: loading: No valid renderers found.";
-      const otherWarning = "[locatorjs]: loading: Renderer initialization failed.";
+      const warningWithoutLoading = "[locatorjs]: No valid renderers found.";
+      const retainedWarnings = [
+        "[locatorjs]: loading: Renderer initialization failed.",
+        "[locatorjs]: Another warning.",
+        `Application diagnostic: ${warning}`,
+        `${warning} Retry failed.`,
+        warning.slice(0, -1),
+        `${warningWithoutLoading} Application error`,
+        "No valid renderers found.",
+        "Something actually broke",
+      ];
       const applicationError = "Workspace setup failed";
       console.warn(warning);
-      console.warn(otherWarning);
-      console.warn(`Application diagnostic: ${warning}`);
-      console.warn(`${warning} Retry failed.`);
-      console.warn(warning.slice(0, -1));
+      console.warn(warningWithoutLoading);
+      for (const retainedWarning of retainedWarnings) {
+        console.warn(retainedWarning);
+      }
+      Sentry.addBreadcrumb({ category: "navigation", message: warningWithoutLoading });
       console.error(applicationError);
 
       await Sentry.flush(2000);
 
-      const expectedMessages = [
-        otherWarning,
-        `Application diagnostic: ${warning}`,
-        `${warning} Retry failed.`,
-        warning.slice(0, -1),
-        applicationError,
-      ];
+      const expectedMessages = [...retainedWarnings, applicationError];
       expect(captured.map((event) => event.message)).toEqual(expectedMessages);
+      const breadcrumbs = captured.at(-1)?.breadcrumbs ?? [];
       expect(
-        captured
-          .at(-1)
-          ?.breadcrumbs?.filter((breadcrumb) => breadcrumb.category === "console")
-          .map((breadcrumb) => breadcrumb.message),
+        breadcrumbs.filter((breadcrumb) => breadcrumb.category === "console").map((breadcrumb) => breadcrumb.message),
       ).toEqual(expectedMessages);
+      expect(breadcrumbs.filter((breadcrumb) => breadcrumb.category === "navigation")).toEqual([
+        expect.objectContaining({ message: warningWithoutLoading }),
+      ]);
     } finally {
       await client?.close(0);
       Sentry.getCurrentScope().clearBreadcrumbs();
