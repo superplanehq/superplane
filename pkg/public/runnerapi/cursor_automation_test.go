@@ -43,9 +43,6 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 	actorConnection := readyCursorConnection(t, db, r, r.User, "test-connected-actor")
 	connection := readyCursorConnection(t, db, r, other.ID, "test-automation-owner")
 	_, _, fleet := createRegistrationFixture(t)
-	spec := fleet.Spec.Data()
-	spec.Capabilities = []string{api.CursorSubscriptionCapability}
-	require.NoError(t, db.Model(fleet).Update("spec", datatypes.NewJSONType(spec)).Error)
 	integration, err := models.CreateIntegration(uuid.New(), org, models.ProviderGitHub, "GitHub", nil)
 	require.NoError(t, err)
 	t.Setenv("JWT_SECRET", "test-cursor-run")
