@@ -3,8 +3,10 @@ package runnerapi
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -19,6 +21,53 @@ import (
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
+
+type registrationBodyProbe struct {
+	reads int
+}
+
+func (b *registrationBodyProbe) Read([]byte) (int, error) {
+	b.reads++
+	return 0, os.ErrDeadlineExceeded
+}
+
+func TestRegisterRunnerRejectsInvalidGrantWithoutReadingBody(t *testing.T) {
+	server, err := NewServer(jwt.NewSigner("registration-secret"), &crypto.NoOpEncryptor{}, runnerlogs.StoreFS, nil)
+	require.NoError(t, err)
+
+	body := &registrationBodyProbe{}
+	request := httptest.NewRequest(http.MethodPost, "/runner/v1/register", io.NopCloser(body))
+	request.Header.Set("Authorization", "Bearer invalid")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.Zero(t, body.reads)
+}
+
+func TestRegisterRunnerBodyTimeoutLeavesGrantUsable(t *testing.T) {
+	support.Setup(t)
+	signer := jwt.NewSigner("registration-secret")
+	runner, registration, fleet := createRegistrationFixture(t)
+	token, err := MintRegistrationToken(signer, runner, registration, fleet.Slug, nil)
+	require.NoError(t, err)
+	server, err := NewServer(signer, &crypto.NoOpEncryptor{}, runnerlogs.StoreFS, nil)
+	require.NoError(t, err)
+
+	request := httptest.NewRequest(http.MethodPost, "/runner/v1/register", io.NopCloser(&registrationBodyProbe{}))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+
+	assert.Equal(t, http.StatusRequestTimeout, response.Code)
+	var body registerRunnerResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.Empty(t, body.AccessToken)
+	var credentials int64
+	require.NoError(t, database.DB(t.Context()).Model(&models.RunnerCredential{}).Where("runner_id = ?", runner.ID).Count(&credentials).Error)
+	assert.Zero(t, credentials)
+	assert.Equal(t, http.StatusOK, executeRegistrationRequest(t, server, token, runner.RunnerVersion).Code)
+}
 
 func TestRegisterRunnerConsumesGrantAndReturnsCredential(t *testing.T) {
 	support.Setup(t)

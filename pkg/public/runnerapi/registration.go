@@ -45,10 +45,28 @@ func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	claims, err := ValidateRegistrationToken(s.signer, registrationToken)
+	if err != nil {
+		log.WithError(err).Warn("runner registration token validation failed")
+		writeError(w, http.StatusUnauthorized, "registration token is invalid")
+		return
+	}
+	runnerID, jti, taskID, err := registrationClaimIDs(claims)
+	if err != nil {
+		log.WithError(err).Warn("runner registration claims are invalid")
+		writeError(w, http.StatusUnauthorized, "registration token is invalid")
+		return
+	}
+
 	var request registerRunnerRequest
 	decoder := json.NewDecoder(io.LimitReader(r.Body, maxRegistrationRequestBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
+		var readError net.Error
+		if errors.As(err, &readError) && readError.Timeout() {
+			writeError(w, http.StatusRequestTimeout, "request body read timed out")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "request body is invalid")
 		return
 	}
@@ -72,19 +90,6 @@ func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
 		request.Tags = map[string]string{}
 	}
 	ip := registrationIP(r)
-
-	claims, err := ValidateRegistrationToken(s.signer, registrationToken)
-	if err != nil {
-		log.WithError(err).Warn("runner registration token validation failed")
-		writeError(w, http.StatusUnauthorized, "registration token is invalid")
-		return
-	}
-	runnerID, jti, taskID, err := registrationClaimIDs(claims)
-	if err != nil {
-		log.WithError(err).Warn("runner registration claims are invalid")
-		writeError(w, http.StatusUnauthorized, "registration token is invalid")
-		return
-	}
 
 	accessToken, err := crypto.Base64String(32)
 	if err != nil {
