@@ -516,20 +516,16 @@ describe("createWithAgentViewFromSession", () => {
           {
             id: "activity-1",
             schemaVersion: 2,
-            provider: "codex",
-            status: "passed",
+            provider: "cursor",
+            status: "failed",
             lastSequence: "4",
-            startedAt: "2026-09-15T10:00:00Z",
-            completedAt: "2026-09-15T10:00:02Z",
             items: [
               {
                 type: "tool",
                 id: "tool-1",
-                kind: "bash",
-                name: "Bash",
-                input: "rg retry pkg",
-                status: "passed",
-                durationMs: "120",
+                status: "interrupted",
+                providerStatus: "future_status",
+                outputStreams: [{ stream: "stdout", text: "Partial contents" }],
               },
             ],
           },
@@ -542,11 +538,15 @@ describe("createWithAgentViewFromSession", () => {
     expect(view.activities).toMatchObject([
       {
         id: "activity-1",
-        provider: "codex",
-        status: "passed",
+        provider: "cursor",
+        status: "failed",
         sequence: 4,
-        items: [{ id: "tool-1", input: "rg retry pkg", status: "passed", durationMs: 120 }],
       },
     ]);
+    expect(view.activities?.[0].items[0]).toMatchObject({
+      status: "interrupted",
+      providerStatus: "future_status",
+      outputStreams: [{ stream: "stdout", text: "Partial contents" }],
+    });
   });
 });

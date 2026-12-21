@@ -19,6 +19,7 @@ export type AgentToolItem = {
   input: string;
   output: string;
   outputStreams: Array<{ stream: string; text: string }>;
+  providerStatus?: string;
   status: AgentActivityStatus;
   startedAtMs?: number;
   durationMs?: number;
@@ -70,6 +71,7 @@ export type AgentActivityRecord = {
   partial_json?: string;
   complete?: boolean;
   output_stream?: string;
+  provider_status?: string;
   status?: string;
   started_at?: number;
   duration_ms?: number;
@@ -324,6 +326,7 @@ function updateToolInput(activity: AgentActivity, record: AgentActivityRecord): 
       ? {
           ...item,
           input: nextToolInput(item.input, record),
+          providerStatus: record.provider_status ?? item.providerStatus,
           truncated: item.truncated || Boolean(record.truncated),
         }
       : item,
@@ -347,6 +350,7 @@ function endTool(activity: AgentActivity, record: AgentActivityRecord): AgentAct
           durationMs: record.duration_ms,
           exitCode: record.exit_code,
           signal: record.signal,
+          providerStatus: record.provider_status ?? item.providerStatus,
           truncated: item.truncated || Boolean(record.truncated),
         }
       : item,
