@@ -28,6 +28,7 @@ fi
 
 # shellcheck source=../lib/image-build-prerequisites.sh
 source "${REPO_ROOT}/release/lib/image-build-prerequisites.sh"
+source "${REPO_ROOT}/release/lib/build-cache.sh"
 require_docker_buildx
 
 rm -rf "${OUTPUT_DIR}"
@@ -127,7 +128,9 @@ bash "${REPO_ROOT}/release/generate-component-sbom.sh" \
   fi
 )
 
+release_build_cache_flags fleet-runtime
 docker buildx build \
+  "${build_cache_flags[@]}" \
   --platform linux/amd64,linux/arm64 \
   --progress=plain \
   --provenance=mode=max \
@@ -143,7 +146,9 @@ bash "${SCRIPT_DIR}/verify-oci-archive.sh" \
   "${VERSION}" \
   "${GIT_SHA}"
 
+release_build_cache_flags fleet-docker
 docker buildx build \
+  "${build_cache_flags[@]}" \
   --platform linux/amd64,linux/arm64 \
   --progress=plain \
   --provenance=mode=max \
