@@ -177,6 +177,20 @@ describe("AccountProfileRedesignPlayground", () => {
     expect(onRemoveGithub).toHaveBeenCalledWith("202");
   });
 
+  it("keeps a linked GitHub account removable when GitHub cannot link", () => {
+    render(
+      <AccountProfileAssociatedAccountsCard
+        githubAccounts={[{ providerId: "101", username: "forestileao" }]}
+        onRemoveGithub={vi.fn()}
+      />,
+    );
+
+    expect(
+      within(screen.getByTestId("account-redesign-associated-github")).getByRole("button", { name: "Remove" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Link Bitbucket" })).not.toBeInTheDocument();
+  });
+
   it("states pull request credit for a linked Bitbucket account", async () => {
     const user = userEvent.setup();
     render(

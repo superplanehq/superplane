@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -194,6 +195,8 @@ func (c *FactoryNotificationConsumer) sendWorkOrderNotificationEmails(
 	executions []workOrderEmailExecution,
 	recipients []workOrderEmailRecipient,
 ) bool {
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	taskURL := fmt.Sprintf("%s/%s/workspaces/%s/task/%d", base, factoryModel.OrganizationID, factoryModel.RouteSegment(), order.Number)
 	contentByType := map[string]workOrderNotificationContent{}
 	sent := false
 	for _, recipient := range recipients {
@@ -206,7 +209,7 @@ func (c *FactoryNotificationConsumer) sendWorkOrderNotificationEmails(
 				actorName,
 			)
 			applyWorkOrderEmailCard(&content.Data, order, executions, time.Now())
-			content.Data.WorkOrderLink = c.BaseURL + order.URLPath(factoryModel.RouteSegment())
+			content.Data.WorkOrderLink = taskURL
 			contentByType[recipient.notificationType] = content
 		}
 		if err := c.EmailService.SendWorkOrderNotificationEmail(recipient.email, content.Subject, content.Data); err != nil {

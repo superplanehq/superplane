@@ -17,6 +17,8 @@ const apiKeyNameUniqueConstraint = "unique_api_key_in_organization"
 
 var ErrAPIKeyNameAlreadyExists = errors.New("API key name already exists")
 
+var ErrManagedServiceCredentials = errors.New("managed service users cannot hold credentials")
+
 type User struct {
 	ID              uuid.UUID `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
 	OrganizationID  uuid.UUID
@@ -31,6 +33,7 @@ type User struct {
 	APIKeyExpiresAt *time.Time                  `gorm:"column:api_key_expires_at"`
 	APIKeyCanvasIDs datatypes.JSONSlice[string] `gorm:"column:api_key_canvas_ids"`
 	IsOwner         bool
+	ProvisionedBy   *string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	DeletedAt       gorm.DeletedAt
@@ -42,6 +45,10 @@ func (u *User) IsAPIKey() bool {
 
 func (u *User) IsHuman() bool {
 	return u.Type == UserTypeHuman
+}
+
+func (u *User) IsManagedService() bool {
+	return u.Type == UserTypeManagedService
 }
 
 func (u *User) IsExpiredAPIKey() bool {
@@ -94,6 +101,13 @@ func (u *User) SoftDelete(tx *gorm.DB, now time.Time, tombstoneEmail string) err
 		if err := u.RevokeCodexConnections(tx, now); err != nil {
 			return err
 		}
+		if err := u.RevokeCursorConnection(tx, now); err != nil {
+			return err
+		}
+
+		if err := u.RevokeClaudeConnections(tx, now); err != nil {
+			return err
+		}
 
 		return tx.Where("user_id = ?", u.ID).Delete(&UserAPIToken{}).Error
 	})
@@ -110,14 +124,32 @@ func (u *User) RestoreInTransaction(tx *gorm.DB) error {
 		Error
 }
 
+func (u *User) SetProvisionedBy(tx *gorm.DB, provisionedBy string) error {
+	u.ProvisionedBy = &provisionedBy
+	return tx.Model(u).Update("provisioned_by", provisionedBy).Error
+}
+
 func PreloadRemovedMember(db *gorm.DB) *gorm.DB {
 	return db.Unscoped().Preload("Account", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() })
 }
 
-func (u *User) UpdateTokenHash(tokenHash string) error {
-	u.UpdatedAt = time.Now()
-	u.TokenHash = tokenHash
-	return database.Conn().Save(u).Error
+func (u *User) UpdateTokenHash(tx *gorm.DB, tokenHash string) error {
+	if u.IsManagedService() {
+		return ErrManagedServiceCredentials
+	}
+	return tx.Transaction(func(tx *gorm.DB) error {
+		if _, err := LockOrganization(tx, u.OrganizationID); err != nil {
+			return err
+		}
+		result := tx.Model(u).Where("id = ? AND organization_id = ?", u.ID, u.OrganizationID).Update("token_hash", tokenHash)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
 }
 
 // ClearTokenHashesForAccountInTransaction wipes the API token hash on every
@@ -187,6 +219,20 @@ func CreateAPIKey(tx *gorm.DB, orgID uuid.UUID, name string, description *string
 	}
 
 	return user, nil
+}
+
+// The source row owns this actor. It has no account, credentials, or roles.
+func CreateFactoryConfigurationServiceActor(tx *gorm.DB, organizationID, factoryID uuid.UUID) (*User, error) {
+	actor := &User{
+		ID:             uuid.New(),
+		OrganizationID: organizationID,
+		Name:           "Workspace configuration sync " + factoryID.String(),
+		Type:           UserTypeManagedService,
+	}
+	if err := tx.Create(actor).Error; err != nil {
+		return nil, err
+	}
+	return actor, nil
 }
 
 func FindAPIKeysByOrganization(db *gorm.DB, orgID string) ([]User, error) {
@@ -387,6 +433,8 @@ func ListActiveHumanUsersForAccount(tx *gorm.DB, accountID uuid.UUID) ([]User, e
 	return users, err
 }
 
+// FindActiveHumanUserByAccountAndOrganization relies on GORM's soft-delete scope.
+// Do not pass an unscoped transaction.
 func FindActiveHumanUserByAccountAndOrganization(tx *gorm.DB, orgID, accountID uuid.UUID) (*User, error) {
 	var user User
 
@@ -445,10 +493,14 @@ func FindActiveUserByTokenHash(tokenHash string) (*User, error) {
 }
 
 func FindActiveUserByTokenHashInTransaction(tx *gorm.DB, tokenHash string) (*User, error) {
+	if tokenHash == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
 	var user User
 
 	err := tx.
 		Where("token_hash = ?", tokenHash).
+		Where("type <> ?", UserTypeManagedService).
 		First(&user).
 		Error
 
@@ -504,6 +556,7 @@ func CountActiveUsersByOrganizationIDs(orgIDs []string) (map[string]int64, error
 		Table("users").
 		Select("organization_id, COUNT(*) AS count").
 		Where("deleted_at IS NULL").
+		Where("type <> ?", UserTypeManagedService).
 		Where("organization_id IN ?", orgIDs).
 		Group("organization_id").
 		Scan(&rows).
@@ -685,4 +738,11 @@ func FindUserAccountProviders(users []User) ([]UserAccountProvider, error) {
 	}
 
 	return accountProviders, nil
+}
+
+func clearTokenHashesForOrganization(tx *gorm.DB, orgID uuid.UUID) error {
+	return tx.Unscoped().Model(&User{}).
+		Where("organization_id = ?", orgID).
+		Update("token_hash", "").
+		Error
 }

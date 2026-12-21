@@ -41,7 +41,16 @@ func (s *Server) handleRepositoryFileDownload(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if !s.requireCanvasRead(ctx, w, canvasID) {
+	allowed, err := s.canReadCanvas(ctx, user, canvasID)
+	if err != nil {
+		log.Errorf("Failed to check permission: %v", err)
+		http.Error(w, "Unauthorized", http.StatusForbidden)
+		return
+	}
+
+	if !allowed {
+		log.Warnf("User %s is not authorized to read files in canvas %s", user.ID.String(), canvasID.String())
+		http.Error(w, "Unauthorized", http.StatusForbidden)
 		return
 	}
 

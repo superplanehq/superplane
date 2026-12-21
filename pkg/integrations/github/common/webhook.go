@@ -6,9 +6,12 @@ import (
 )
 
 type WebhookConfiguration struct {
-	EventType  string   `json:"eventType"`
-	EventTypes []string `json:"eventTypes"` // Multiple event types (takes precedence over EventType if set)
-	Repository string   `json:"repository"`
+	Type           string   `json:"type,omitempty" mapstructure:"type"`
+	InstallationID int64    `json:"installationID,omitempty" mapstructure:"installationID"`
+	RepositoryID   int64    `json:"repositoryID,omitempty" mapstructure:"repositoryID"`
+	EventType      string   `json:"eventType"`
+	EventTypes     []string `json:"eventTypes"` // Multiple event types (takes precedence over EventType if set)
+	Repository     string   `json:"repository"`
 	// Repositories lists every repository that delivers to this webhook.
 	// It takes precedence over Repository when set.
 	Repositories []string `json:"repositories,omitempty" mapstructure:"repositories"`

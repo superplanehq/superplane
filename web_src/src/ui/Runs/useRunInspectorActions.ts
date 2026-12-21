@@ -5,10 +5,10 @@ import {
   canvasesCancelRun,
   canvasesDeleteNodeQueueItem,
   canvasesInvokeNodeExecutionHook,
-  canvasesReemitTriggerEvent,
   type CanvasesCanvasRun,
 } from "@/api-client";
 import { useIsSupportSession } from "@/hooks/useSupportSession";
+import { useRestartRun } from "@/hooks/useRestartRun";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import type { RunInspectorNodeSection } from "./types";
@@ -61,7 +61,7 @@ export function useRunInspectorActions({
     await queryClient.invalidateQueries({ queryKey: ["canvases"] });
   }, [queryClient]);
 
-  const rerunMutation = useRerunMutation({ canvasId, run, refreshRunQueries, onRerunCreated });
+  const rerunMutation = useRestartRun({ canvasId, run, refreshRunQueries, onRerunCreated });
   const stopMutation = useStopMutation({
     canvasId,
     runId: run.id ?? null,
@@ -73,7 +73,7 @@ export function useRunInspectorActions({
 
   return {
     readOnly,
-    rerun: () => rerunMutation.mutate(),
+    rerun: rerunMutation.restart,
     rerunPending: rerunMutation.isPending,
     stop: () => stopMutation.mutate(),
     stopPending: stopMutation.isPending,
@@ -103,49 +103,6 @@ export function useRunInspectorActions({
     },
     nodeHookPending: executionHookMutation.isPending,
   };
-}
-
-function useRerunMutation({
-  canvasId,
-  run,
-  refreshRunQueries,
-  onRerunCreated,
-}: {
-  canvasId: string;
-  run: CanvasesCanvasRun;
-  refreshRunQueries: () => Promise<void>;
-  onRerunCreated?: (eventId: string) => void | Promise<void>;
-}) {
-  return useMutation({
-    mutationFn: async () => {
-      if (!run.rootEvent?.nodeId || !run.rootEvent?.id) {
-        throw new Error("Run root event is missing");
-      }
-
-      const response = await canvasesReemitTriggerEvent(
-        withOrganizationHeader({
-          path: {
-            canvasId,
-            nodeId: run.rootEvent.nodeId,
-            eventId: run.rootEvent.id,
-          },
-        }),
-      );
-
-      return response.data?.eventId;
-    },
-    onSuccess: async (eventId) => {
-      await refreshRunQueries();
-      if (eventId) {
-        await onRerunCreated?.(eventId);
-      }
-      showSuccessToast("Run restarted");
-    },
-    onError: (error) => {
-      console.error("Failed to restart run", error);
-      showErrorToast("Failed to restart run");
-    },
-  });
 }
 
 function useStopMutation({

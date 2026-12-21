@@ -5,8 +5,6 @@ import (
 	"net/http"
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
-	"github.com/superplanehq/superplane/pkg/components/runner/claude"
-	"github.com/superplanehq/superplane/pkg/components/runner/codex"
 	"github.com/superplanehq/superplane/pkg/components/runner/openrouter"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -58,11 +56,10 @@ func (c *RunSuperPlane) Description() string {
 func (c *RunSuperPlane) Documentation() string {
 	return `Runs a SuperPlane-hosted coding agent on a fleet runner.
 
-This agent uses SuperPlane-hosted models. Select a model on the node, or use the instance SuperPlane agent model. The node does not store an API key.
+This agent uses SuperPlane-hosted models through OpenRouter. Select a model on the node, or use the instance SuperPlane agent model. The node does not store an API key.
 
 ## Prerequisites
-- The organization has hosted credit.
-- An installation admin has set a SuperPlane agent model.
+Prompt steps require hosted credit and a model. Bash and JavaScript steps can run without either. Billed fleets still require compute credit.
 
 ## Steps
 Configure an ordered list of **bash** and **prompt** steps:
@@ -101,7 +98,9 @@ func (c *RunSuperPlane) Configuration() []configuration.Field {
 		runner.AgentAdditionalInstructionsField(),
 		runner.EnvironmentFromConfigurationField(),
 		runner.AgentEnvironmentField(""),
+		runner.AgentEnableReviewerField(),
 		runner.AgentSkipSetupCommandsField(),
+		runner.AgentSkipRepositoryCheckoutField(),
 		runner.AgentTimeoutField(),
 	}
 }
@@ -131,17 +130,21 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 		return err
 	}
 
-	runModel, err := resolveSuperPlaneRunModel(ctx, spec)
-	if err != nil {
-		return err
-	}
+	var runModel core.DefaultHostedLLMModel
+	var access core.HostedLLMAccess
+	if runner.HasPromptSteps(spec.Steps) || runner.ReviewerEnabled(ctx.Configuration) {
+		runModel, err = resolveSuperPlaneRunModel(ctx, spec)
+		if err != nil {
+			return err
+		}
 
-	access, err := runner.PrepareHostedRun(ctx, runModel.Provider, runModel.Model)
-	if err != nil {
-		return err
-	}
+		access, err = runner.PrepareHostedRun(ctx, runModel.Provider, runModel.Model)
+		if err != nil {
+			return err
+		}
 
-	recordSuperPlaneRunOnConfiguration(ctx.Configuration, runModel)
+		recordSuperPlaneRunOnConfiguration(ctx.Configuration, runModel)
+	}
 
 	resolved, err := runner.ResolveExecutionEnvironment(ctx, spec.EnvironmentFrom, spec.Environment)
 	if err != nil {
@@ -159,32 +162,26 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 	dispatched.Steps = runner.AppendVisualEvidenceProtocol(dispatched.Steps, runner.HasVisualEvidence(environment))
 	dispatched.Steps = runner.AppendPublishLinkProtocol(dispatched.Steps, runner.HasPublishLinks(environment))
 	dispatched.Steps = runner.AppendFactoryImaginedLimitPrompt(ctx, dispatched.Steps)
-	commands, files, err := buildSuperPlaneTask(runModel.Provider, spec, runModel.Model, resolved.Usage, resolved.Setups, environment, dispatched.Steps, dispatched.Attachments)
-	if err != nil {
-		return err
-	}
+	commands, files := buildSuperPlaneTask(spec, runModel.Model, resolved.Usage, resolved.Setups, environment, dispatched.Steps, dispatched.Attachments)
 	files = runner.AppendPlanningSessionContinuation(ctx, environment, files)
 	environment, files = runner.AttachWorkspaceAgentResources(ctx, environment, files)
-	commands = runner.ApplyFactoryCheckout(files, commands, spec.Steps)
+	commands = runner.ApplyFactoryCheckout(files, commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
 	environment, files = runner.AttachFactoryCommitIdentity(ctx, environment, files)
 	files = runner.AppendTaskArtifactMCP(environment, files)
 	files = runner.AppendGlobalMCP(environment, files)
 
-	if runModel.Provider == models.UsageProviderOpenRouter {
-		access, err = mintOpenRouterRunnerKey(ctx, access, spec.ExecutionTimeoutSeconds)
+	if runModel.IsSet() {
+		key, err := mintOpenRouterRunnerKey(ctx, access.ManagementKey, spec.ExecutionTimeoutSeconds)
 		if err != nil {
 			return err
 		}
-	}
-	environment, err = injectSuperPlaneCredentials(environment, runModel.Provider, access)
-	if err != nil {
-		if runModel.Provider == models.UsageProviderOpenRouter {
-			revokeMintedOpenRouterRunnerKey(ctx)
-		}
-		return err
+		environment = runner.InjectHostedCredentials(environment, envOpenRouterAPIKey, key, envOpenRouterBaseURL, access.BaseURL)
 	}
 
 	taskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
+		Reviewer: runner.ReviewerFor(ctx.Configuration, runner.ReviewerRoute{
+			Harness: "openrouter", Source: runner.CredentialsSourceHosted, Model: runModel.Model, ThinkingLevel: spec.ThinkingLevel,
+		}),
 		MachineType:    spec.MachineType,
 		Commands:       commands,
 		Files:          files,
@@ -193,7 +190,7 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 		TimeoutSeconds: spec.ExecutionTimeoutSeconds,
 	})
 	if err != nil {
-		if runModel.Provider == models.UsageProviderOpenRouter {
+		if runModel.IsSet() {
 			revokeMintedOpenRouterRunnerKey(ctx)
 		}
 		return fmt.Errorf("create task: %w", err)
@@ -257,25 +254,7 @@ func recordSuperPlaneRunOnConfiguration(configuration any, defaultModel core.Def
 	cfg["credentials"] = map[string]any{"source": runner.CredentialsSourceHosted}
 }
 
-func injectSuperPlaneCredentials(
-	environment []runner.TaskEnvironmentVariable,
-	provider string,
-	access core.HostedLLMAccess,
-) ([]runner.TaskEnvironmentVariable, error) {
-	switch provider {
-	case models.UsageProviderAnthropic:
-		return runner.InjectHostedCredentials(environment, envAnthropicAPIKey, access.APIKey, envAnthropicBaseURL, access.BaseURL), nil
-	case models.UsageProviderOpenAI:
-		return runner.InjectHostedCredentials(environment, envOpenAIAPIKey, access.APIKey, envOpenAIBaseURL, access.BaseURL), nil
-	case models.UsageProviderOpenRouter:
-		return runner.InjectHostedCredentials(environment, envOpenRouterAPIKey, access.APIKey, envOpenRouterBaseURL, access.BaseURL), nil
-	default:
-		return nil, fmt.Errorf("unsupported SuperPlane agent provider: %s", provider)
-	}
-}
-
 func buildSuperPlaneTask(
-	provider string,
 	spec RunSuperPlaneSpec,
 	model string,
 	usage string,
@@ -283,57 +262,34 @@ func buildSuperPlaneTask(
 	environment []runner.TaskEnvironmentVariable,
 	dispatched []runner.AgentStep,
 	attachments []runner.TaskAttachment,
-) ([]runner.TaskCommand, []runner.TaskFile, error) {
-	switch provider {
-	case models.UsageProviderAnthropic:
-		claudeSpec := claude.RunClaudeCodeSpec{
-			MachineType:             spec.MachineType,
-			Steps:                   spec.Steps,
-			Model:                   model,
-			ThinkingLevel:           spec.ThinkingLevel,
-			WorkingDirectory:        spec.WorkingDirectory,
-			ExecutionTimeoutSeconds: spec.ExecutionTimeoutSeconds,
-		}
-		task := claude.ApplyPlanningFollowUp(claude.BuildDispatchedBrokerTask(claudeSpec, usage, setups, dispatched, attachments, runner.HasPlanningSessionToken(environment)), environment, claudeSpec)
-		return withPlanningSessionFiles(task.Commands, task.Files, environment)
-	case models.UsageProviderOpenAI:
-		codexSpec := codex.RunCodexSpec{
-			MachineType:             spec.MachineType,
-			Steps:                   spec.Steps,
-			Model:                   model,
-			ThinkingLevel:           spec.ThinkingLevel,
-			WorkingDirectory:        spec.WorkingDirectory,
-			ExecutionTimeoutSeconds: spec.ExecutionTimeoutSeconds,
-		}
-		task := codex.ApplyPlanningFollowUp(codex.BuildDispatchedBrokerTask(codexSpec, usage, setups, dispatched, attachments, runner.HasPlanningSessionToken(environment)), environment, codexSpec)
-		return withPlanningSessionFiles(task.Commands, task.Files, environment)
-	case models.UsageProviderOpenRouter:
-		openRouterSpec := openrouter.RunOpenRouterSpec{
-			MachineType:             spec.MachineType,
-			Steps:                   spec.Steps,
-			Model:                   model,
-			ThinkingLevel:           spec.ThinkingLevel,
-			WorkingDirectory:        spec.WorkingDirectory,
-			ExecutionTimeoutSeconds: spec.ExecutionTimeoutSeconds,
-		}
-		task := openrouter.ApplyPlanningFollowUp(
-			openrouter.BuildDispatchedBrokerTask(openRouterSpec, usage, setups, dispatched, attachments, runner.HasPlanningSessionToken(environment)),
-			environment,
-			openRouterSpec,
-		)
-		return withPlanningSessionFiles(task.Commands, task.Files, environment)
-	default:
-		return nil, nil, fmt.Errorf("unsupported SuperPlane agent provider: %s", provider)
+) ([]runner.TaskCommand, []runner.TaskFile) {
+	if model == "" {
+		return runner.BuildAgentTask(runner.AgentTaskInput{
+			PrepareName:      "Prepare scripts",
+			PrepareScript:    runner.NodePrepareScript("", "", spec.WorkingDirectory),
+			Steps:            spec.Steps,
+			WorkingDirectory: spec.WorkingDirectory,
+			DispatchedSteps:  dispatched,
+			Setups:           setups,
+			Attachments:      attachments,
+		})
 	}
-}
-
-func withPlanningSessionFiles(
-	commands []runner.TaskCommand,
-	files []runner.TaskFile,
-	environment []runner.TaskEnvironmentVariable,
-) ([]runner.TaskCommand, []runner.TaskFile, error) {
-	if runner.HasPlanningSessionToken(environment) {
-		files = runner.AppendPlanningSessionMCPFiles(files)
+	openRouterSpec := openrouter.RunOpenRouterSpec{
+		MachineType:             spec.MachineType,
+		Steps:                   spec.Steps,
+		Model:                   model,
+		ThinkingLevel:           spec.ThinkingLevel,
+		WorkingDirectory:        spec.WorkingDirectory,
+		ExecutionTimeoutSeconds: spec.ExecutionTimeoutSeconds,
 	}
-	return commands, files, nil
+	planning := runner.HasPlanningSessionToken(environment)
+	task := openrouter.ApplyPlanningFollowUp(
+		openrouter.BuildDispatchedBrokerTask(openRouterSpec, usage, setups, dispatched, attachments, planning),
+		environment,
+		openRouterSpec,
+	)
+	if planning {
+		task.Files = runner.AppendPlanningSessionMCPFiles(task.Files)
+	}
+	return task.Commands, task.Files
 }

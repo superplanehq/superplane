@@ -87,4 +87,9 @@ describe("Implement run history data", () => {
     expect(activities.find((activity) => activity.id === "queue:queued")?.logs).toEqual({ state: "waiting" });
     expect(activities.find((activity) => activity.id === "queue:queued-filter")?.logs).toBeUndefined();
   });
+  it("lists the source event before a step recorded at the same time in the stage runs design", () => {
+    const createdAt = new Date().toISOString();
+    const run = { id: "run", createdAt, rootEvent: { id: "event" }, executions: [{ id: "step", createdAt }] };
+    expect(toRunActivities(run, [], []).map((activity) => activity.id)).toEqual(["event:event", "step"]);
+  });
 });

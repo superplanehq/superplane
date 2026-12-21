@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/gorilla/mux"
+	"github.com/markbates/goth"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -26,6 +27,18 @@ func accountLinkedAccountResponses(linked []models.AccountLinkedAccount) []Accou
 		})
 	}
 	return responses
+}
+
+// accountLinkableProviders lists the services that a member can link now.
+// A provider without an OAuth client cannot start the connect flow.
+func accountLinkableProviders() []string {
+	linkable := make([]string, 0, len(models.LinkableProviders))
+	for _, provider := range models.LinkableProviders {
+		if _, err := goth.GetProvider(provider); err == nil {
+			linkable = append(linkable, provider)
+		}
+	}
+	return linkable
 }
 
 func (s *Server) disconnectLinkedAccount(w http.ResponseWriter, r *http.Request) {

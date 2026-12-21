@@ -28,13 +28,13 @@ func canvasReadCredentials(t *testing.T, r *support.ResourceRegistry, signer *jw
 	require.NoError(t, err)
 	require.NoError(t, r.AuthService.AssignRole(key.ID.String(), models.RoleOrgOperator, r.Organization.ID.String(), models.DomainTypeOrganization))
 	const keyToken = "dummy-canvas-reader-key"
-	require.NoError(t, key.UpdateTokenHash(crypto.HashToken(keyToken)))
+	require.NoError(t, key.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(keyToken)))
 	unrestricted, err := models.CreateAPIKey(database.DB(t.Context()), r.Organization.ID, "unrestricted-reader", nil, r.User, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, r.AuthService.AssignRole(unrestricted.ID.String(), models.RoleOrgOperator, r.Organization.ID.String(), models.DomainTypeOrganization))
 	const unrestrictedToken = "dummy-unrestricted-reader-key"
-	require.NoError(t, unrestricted.UpdateTokenHash(crypto.HashToken(unrestrictedToken)))
-	account, err := models.CreateAccount(support.RandomName("no-read")+"@example.com", "No read permission")
+	require.NoError(t, unrestricted.UpdateTokenHash(database.DB(t.Context()), crypto.HashToken(unrestrictedToken)))
+	account, err := models.CreateAccount("No read permission", support.RandomName("no-read")+"@example.com")
 	require.NoError(t, err)
 	noRead, err := models.CreateUser(r.Organization.ID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)

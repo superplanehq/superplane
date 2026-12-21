@@ -104,11 +104,6 @@ export function PRFeedbackChecksFields({
         step={1}
         onChange={(value) => onUpdate("maximumAttempts", Number(value))}
       />
-      <PRFeedbackIntegrationsField
-        organizationId={organizationId}
-        value={draft.runnerIntegrationIds}
-        onChange={(value) => onUpdate("runnerIntegrationIds", value)}
-      />
     </>
   );
 }
@@ -250,7 +245,7 @@ function DiscussionBotChoices({
   );
 }
 
-function PRFeedbackIntegrationsField({
+export function PRFeedbackIntegrationsField({
   organizationId,
   value,
   onChange,

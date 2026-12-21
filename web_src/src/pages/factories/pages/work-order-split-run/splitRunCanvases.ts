@@ -14,7 +14,7 @@ import {
 } from "../../__fixtures__/factoryPageFixtureVariants";
 import { HOUR_AGO, REVIEWER_USER } from "../../__fixtures__/factoryPageResponses";
 import issueIntakeYaml from "@factory-templates/github/issue-intake.canvas.yaml?raw";
-import implementationYaml from "@factory-templates/github/line-implementation.canvas.yaml?raw";
+import implementationYaml from "@factory-templates/github/line-implementation-multi-repo.canvas.yaml?raw";
 import prClosureYaml from "@factory-templates/github/pr-closure.canvas.yaml?raw";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import slackIcon from "@/assets/icons/integrations/slack.svg";
@@ -295,6 +295,7 @@ const COMPONENT_PRESENTATION: Record<string, { title: string; iconSlug: string; 
   runnerSuperPlane: { title: "Run SuperPlane Agent", iconSlug: "code" },
   runnerClaudeCode: { title: "Run Claude Code", iconSlug: "code" },
   runnerCodex: { title: "Run Codex", iconSlug: "code" },
+  runnerCursor: { title: "Run Grok Build", iconSlug: "code" },
   runnerOpenRouter: { title: "Run OpenRouter Agent", iconSlug: "code" },
   runnerJS: { title: "Run JavaScript", iconSlug: "code" },
   if: { title: "If", iconSlug: "split" },

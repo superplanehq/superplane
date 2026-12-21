@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/go-github/v84/github"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -53,6 +54,9 @@ type handOffPullRequest struct {
 	State          string
 	HeadBranch     string
 	HeadRepository string
+
+	// Linked GitHub account IDs have no host namespace.
+	GitHubDotComParticipantIDs []string
 }
 
 type parsedHandOffPullRequestURL struct {
@@ -161,9 +165,14 @@ func HandOffWorkOrder(
 	}
 
 	var implementIndex int
+	var implementStartIndex int
 	var verifyIndex int
 	if column == HandOffColumnImplement {
 		implementIndex, err = resolveImplementationStageIndex(stages)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to hand off work order")
+		}
+		implementStartIndex, err = executionPlanIndexForLineStep(db, line, implementIndex)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to hand off work order")
 		}
@@ -215,7 +224,7 @@ func HandOffWorkOrder(
 		if err := order.SetMCPClient(tx, req.MCPClientID, clientName); err != nil {
 			return err
 		}
-		if err := order.StorePlanningSpec(tx, plan); err != nil {
+		if err := order.StorePlanningSpec(tx, plan, actor); err != nil {
 			return err
 		}
 		result, bindErr := storedfiles.BindDescriptionFiles(
@@ -235,7 +244,7 @@ func HandOffWorkOrder(
 			return order.SetPendingHandOff(tx, models.NewPendingHandOff(line.ID, column, pullRequestURLs))
 		}
 		if column == HandOffColumnImplement {
-			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementIndex, false, "", "")
+			started, err := dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, implementStartIndex, false, models.FactoryLineStartOptions{})
 			if err != nil {
 				return err
 			}
@@ -285,11 +294,15 @@ func HandOffWorkOrder(
 			dispatched.fromState,
 			dispatched.startedSteps,
 		)
+		startColumnLeaveAfterDispatch(db, dispatched)
 		startImplementColumnAutomations(db, dispatched.logger, dispatched.factory, dispatched.order, implementIndex)
 	} else if !deferred {
 		trackedPRs, err = publishVerificationHandOff(ctx, deps, db, factory, order)
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to hand off work order")
+		}
+		if err := StartColumnLeaveCustomAutomations(db, factory, order, models.CanvasColumnKeyBacklog, ""); err != nil {
+			log.WithError(err).Warnf("Failed to start Backlog leave automation for order %s", order.ID)
 		}
 	} else {
 		if err := messages.PublishFactoryWorkOrderUpdated(factory.ID.String(), order.ID.String(), factoryevents.EventTypeOrderUpdated); err != nil {
@@ -495,7 +508,7 @@ func loadGitHubHandOffPullRequest(
 	if repository == "" {
 		repository = parsed.Repository
 	}
-	return &handOffPullRequest{
+	pr := &handOffPullRequest{
 		Provider:       models.FactoryPullRequestProviderGitHub,
 		ExternalID:     strconv.FormatInt(githubPR.GetID(), 10),
 		Repository:     repository,
@@ -507,7 +520,26 @@ func loadGitHubHandOffPullRequest(
 		State:          githubPR.GetState(),
 		HeadBranch:     githubPR.GetHead().GetRef(),
 		HeadRepository: githubPR.GetHead().GetRepo().GetFullName(),
-	}, nil
+	}
+	if parsed.Host.IsDotCom() {
+		pr.GitHubDotComParticipantIDs = githubPullRequestParticipantIDs(githubPR)
+	}
+	return pr, nil
+}
+
+func githubPullRequestParticipantIDs(pr *github.PullRequest) []string {
+	var ids []string
+	seen := make(map[int64]bool)
+	for _, participant := range append([]*github.User{pr.GetUser()}, pr.Assignees...) {
+		id := participant.GetID()
+		if id <= 0 || seen[id] || strings.EqualFold(participant.GetType(), "Bot") ||
+			strings.HasSuffix(strings.ToLower(strings.TrimSpace(participant.GetLogin())), "[bot]") {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	return ids
 }
 
 func loadBitbucketHandOffPullRequest(
@@ -679,6 +711,32 @@ func resolveImplementationStageIndex(stages []handOffStage) (int, error) {
 		return matches[0].Index, nil
 	}
 	return 0, invalidArgument("Cannot choose an implementation stage. Stages: " + joinStageNames(stages))
+}
+
+func executionPlanIndexForLineStep(tx *gorm.DB, line *models.FactoryLine, lineStepIndex int) (int, error) {
+	if lineStepIndex < 0 || lineStepIndex >= len(line.Steps) {
+		return 0, models.ErrFactoryLineStepOutOfRange
+	}
+	steps, err := line.ExecutionPlan(tx)
+	if err != nil {
+		return 0, err
+	}
+	stageKey := fmt.Sprintf("phase-%d", lineStepIndex)
+	if len(line.Stages) > 0 {
+		stageKey = ""
+		for _, stage := range line.StagesValue() {
+			if stage.StepIndex != nil && *stage.StepIndex == lineStepIndex {
+				stageKey = stage.Key
+				break
+			}
+		}
+	}
+	for index, step := range steps {
+		if step.StageKey == stageKey && step.AppID == line.Steps[lineStepIndex].AppID {
+			return index, nil
+		}
+	}
+	return 0, invalidArgument("The implementation stage is not active on this line.")
 }
 
 func resolveVerifyStageIndex(stages []handOffStage) (int, error) {

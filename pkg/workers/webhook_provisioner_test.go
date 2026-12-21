@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -279,6 +280,80 @@ func assertIntegrationMetadata(t *testing.T, integrationID uuid.UUID, webhookID 
 	}
 	require.NotNil(t, data)
 	assert.Equal(t, webhookID, data["webhookId"])
+}
+
+func TestConfigurationSyncWebhookRetiredDuringSetupKeepsRemoteIDForCleanup(t *testing.T) {
+	r := support.Setup(t)
+	t.Cleanup(r.Close)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	r.Registry.Integrations["dummy"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{})
+	r.Registry.WebhookHandlers["dummy"] = impl.NewDummyWebhookHandler(impl.DummyWebhookHandlerOptions{
+		SetupFunc: func(ctx core.WebhookHandlerContext) (any, error) {
+			close(entered)
+			<-release
+			return map[string]any{"id": 456}, nil
+		},
+		CleanupFunc: func(ctx core.WebhookHandlerContext) error {
+			metadata := ctx.Webhook.GetMetadata().(map[string]any)
+			require.Equal(t, float64(456), metadata["id"])
+			return nil
+		},
+	})
+	integration := createDummyIntegration(t, r)
+	webhook := createConfigurationSyncWebhook(t, r, integration.ID)
+	logger := logrus.NewEntry(logrus.New())
+	result := make(chan error, 1)
+	go func() {
+		result <- NewWebhookProvisioner("https://example.com", r.Encryptor, r.Registry).LockAndProcessWebhook(logger, webhook)
+	}()
+	<-entered
+	require.NoError(t, database.Conn().Delete(&webhook).Error)
+	cleanup := NewWebhookCleanupWorker(r.Encryptor, r.Registry, "https://example.com")
+	require.NoError(t, cleanup.LockAndProcessWebhook(logger, webhook))
+	var pending models.Webhook
+	require.NoError(t, database.Conn().Unscoped().First(&pending, webhook.ID).Error)
+	require.Equal(t, models.WebhookStateProvisioning, pending.State)
+	close(release)
+	require.NoError(t, <-result)
+	require.NoError(t, cleanup.LockAndProcessWebhook(logger, webhook))
+	assertWebhookHardDeleted(t, webhook.ID)
+}
+
+func TestConfigurationSyncWebhookReadyQueuesCatchup(t *testing.T) {
+	r := support.Setup(t)
+	t.Cleanup(r.Close)
+	db := database.Conn()
+	r.Registry.Integrations["dummy"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{})
+	r.Registry.WebhookHandlers["dummy"] = impl.NewDummyWebhookHandler(impl.DummyWebhookHandlerOptions{SetupFunc: func(ctx core.WebhookHandlerContext) (any, error) { return map[string]any{"id": 456}, nil }})
+	integration := createDummyIntegration(t, r)
+	webhook := createConfigurationSyncWebhook(t, r, integration.ID)
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Sync workspace", "", "SYNC")
+	require.NoError(t, err)
+	line, err := factory.CreateLine(db, "Delivery", nil)
+	require.NoError(t, err)
+	source := &models.FactoryConfigurationSource{OrganizationID: r.Organization.ID, FactoryID: factory.ID, LineID: line.ID, IntegrationID: integration.ID, InstallationID: 42, RepositoryID: 99, Repository: "acme/config", Branch: "main", ManifestPath: ".superplane/main.yml"}
+	require.NoError(t, source.SaveConfiguration(db, time.Now()))
+	require.NoError(t, db.Model(source).Updates(map[string]any{"run_at": nil, "status": models.FactoryConfigurationSyncStatusSuccessful}).Error)
+	require.NoError(t, NewWebhookProvisioner("https://example.com", r.Encryptor, r.Registry).LockAndProcessWebhook(logrus.NewEntry(logrus.New()), webhook))
+	stored, err := models.FindFactoryConfigurationSource(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.RunAt)
+	require.Equal(t, models.FactoryConfigurationSyncTriggerWebhookReady, stored.Trigger)
+	require.Equal(t, models.FactoryConfigurationSyncStatusPending, stored.Status)
+	claim, err := models.ClaimFactoryConfigurationSync(db, time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	require.Equal(t, models.FactoryConfigurationSyncTriggerWebhookReady, claim.Attempt.Trigger)
+}
+
+func createConfigurationSyncWebhook(t *testing.T, r *support.ResourceRegistry, integrationID uuid.UUID) models.Webhook {
+	t.Helper()
+	webhook := createPendingWebhook(t, integrationID)
+	webhook.OrganizationID = &r.Organization.ID
+	webhook.Configuration = datatypes.NewJSONType[any](models.FactoryConfigurationSyncWebhookConfiguration{Type: models.WebhookTypeFactoryConfigurationSync, InstallationID: 42, RepositoryID: 99, Repository: "acme/config"})
+	require.NoError(t, database.Conn().Model(&webhook).Updates(map[string]any{"organization_id": webhook.OrganizationID, "configuration": webhook.Configuration}).Error)
+	return webhook
 }
 
 func Test__WebhookProvisioner_ConcurrentProcessing(t *testing.T) {

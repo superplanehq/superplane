@@ -1,3 +1,5 @@
+import { orderedLineBoardStages } from "../lib/lineBoardStages";
+import { dump } from "js-yaml";
 import { factoryModelSettingsRoutes } from "./factoryModelSettingsHandlers";
 import { organizationFleetRoutes } from "./organizationFleetHandlers";
 import {
@@ -30,6 +32,8 @@ import {
 import { DEFAULT_CHECKS_BY_ORDER_ID } from "./workOrderCheckFixtures";
 import type {
   FactoriesFactory,
+  FactoriesConfigureFactoryConfigurationSourceBody,
+  FactoriesOpenFactoryConfigurationPullRequestBody,
   FactoriesFactoryAgentResource,
   FactoriesFactoryLine,
   FactoriesFactoryMcpClient,
@@ -380,6 +384,18 @@ function applyFactoryPut(factory: FactoriesFactory, body: Record<string, unknown
 function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
   return [
     {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs/summary"),
+      resolve: () => ({ json: { stages: [] } }),
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs"),
+      resolve: () => ({ json: { runs: [], totalCount: 0, automations: [] } }),
+    },
+    {
+      pattern: re("/api/v1/factories/([^/]+)/stage-runs/([^/]+)"),
+      resolve: () => ({ status: 404, json: { message: "No stage context was recorded for this fixture run." } }),
+    },
+    {
       pattern: re("/api/v1/factories/([^/]+)"),
       resolve: (match, method, body) => {
         const factoryId = match[1];
@@ -403,6 +419,8 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
         return factory ? { json: { factory: factoryWithLineMetrics(factory) } } : { json: {} };
       },
     },
+    factoryConfigurationPullRequestRoute(fixture),
+    factoryConfigurationSourceRoute(fixture),
     ...factoryAutomationRoutes(fixture),
     ...factoryIntakeRoutes(fixture),
     ...factoryPlanningSessionRoutes(fixture),
@@ -456,24 +474,120 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
   ];
 }
 
+function factoryConfigurationPullRequestRoute(fixture: FactoriesFixture): FactoriesRoute {
+  return {
+    pattern: re("/api/v1/factories/([^/]+)/configuration:openPullRequest"),
+    resolve: (match, _method, body) => {
+      const request = body as FactoriesOpenFactoryConfigurationPullRequestBody;
+      if (!request.previewOnly) return { json: { url: "https://github.com/acme/payments/pull/7" } };
+      const factory = fixture.factories.find((item) => item.id === match[1]);
+      const line = factory?.lines?.find((item) => item.id === request.lineId);
+      if (!line) return { status: 404, json: {} };
+      const apps = fixture.appsByFactoryId[match[1]];
+      const names = new Map(line.steps?.map((step, index) => [index, automationNameForLineStep(step, apps, index)]));
+      const saved = orderedLineBoardStages(line, names);
+      const file = (stages: NonNullable<typeof request.stageConfiguration>["stages"], previous = false) => ({
+        path: ".superplane/main.yml",
+        content: dump({
+          apiVersion: "v2",
+          kind: "Factory",
+          name: factory?.name,
+          stages: stages?.map((stage) => ({
+            id: stage.key,
+            name: stage.name,
+            auto_advance: stage.autoAdvance ?? true,
+            automations:
+              request.stageConfiguration?.automationMoves
+                ?.filter((move) => (previous ? move.sourceKey : move.destinationKey) === stage.key)
+                .map((move) => ({ id: move.automationId })) ?? [],
+          })),
+        }),
+      });
+      return {
+        json: {
+          previewToken: "storybook",
+          previous: [file(saved, true)],
+          proposed: [file(request.stageConfiguration?.stages)],
+        },
+      };
+    },
+  };
+}
+
+function factoryConfigurationSourceRoute(fixture: FactoriesFixture): FactoriesRoute {
+  return {
+    pattern: re("/api/v1/factories/([^/]+)/configuration/source(:sync|:disable)?"),
+    resolve: (match, method, body) => {
+      const factory = fixture.factories.find((entry) => entry.id === match[1]);
+      if (!factory) return { status: 404, json: {} };
+      const source = factory.configurationSource ?? { enabled: false, status: "disabled" };
+      if (method === "PUT") {
+        const request = (body ?? {}) as FactoriesConfigureFactoryConfigurationSourceBody;
+        const repository = fixture.githubOnboarding?.repositories?.find(
+          (entry) => entry.repositoryId === String(request.repositoryId),
+        );
+        factory.configurationSource = {
+          ...source,
+          enabled: true,
+          status: "pending",
+          source: {
+            ...source.source,
+            repositoryId: String(request.repositoryId),
+            repository: repository?.fullName,
+            installationId: repository?.installationId,
+            branch: request.branch,
+            manifestPath: request.manifestPath,
+            lineId: request.lineId,
+          },
+        };
+      }
+      if (method === "POST" && match[2] === ":sync") factory.configurationSource = { ...source, status: "pending" };
+      if (method === "POST" && match[2] === ":disable")
+        factory.configurationSource = { ...source, enabled: false, status: "disabled" };
+      return { json: { source: factory.configurationSource ?? source } };
+    },
+  };
+}
+
 function mergedOnboarding(
   current: FactoriesFactoryOnboarding | undefined,
   request: FactoriesUpdateFactoryOnboardingBody & Partial<FactoriesFactoryOnboarding>,
 ): FactoriesFactoryOnboarding {
   const next: FactoriesFactoryOnboarding = { ...current };
   if (request.vcsIntegrationId) next.vcsIntegrationId = request.vcsIntegrationId;
-  if (request.agentIntegrationId) next.agentIntegrationId = request.agentIntegrationId;
+  applyAgentOnboarding(next, request);
+  applyAssignmentOnboarding(next, request);
   if (request.appRepository) next.appRepository = request.appRepository;
   if (request.appRepositoryId) next.appRepositoryId = request.appRepositoryId;
   if (request.backlogRepository) next.backlogRepository = request.backlogRepository;
   if (request.backlogRepositoryId) next.backlogRepositoryId = request.backlogRepositoryId;
   if (request.defaultBranch) next.defaultBranch = request.defaultBranch;
   if (request.issuesSource) next.issuesSource = request.issuesSource;
-  if (request.agentHarness) next.agentHarness = request.agentHarness;
   if (request.provisionedAppId) next.provisionedAppId = request.provisionedAppId;
   if (request.provisionedLineId) next.provisionedLineId = request.provisionedLineId;
   if (request.complete) next.completedAt = new Date().toISOString();
   return next;
+}
+
+function applyAgentOnboarding(next: FactoriesFactoryOnboarding, request: FactoriesUpdateFactoryOnboardingBody) {
+  if (request.agentIntegrationId !== undefined) next.agentIntegrationId = request.agentIntegrationId;
+  if (request.defaultOwnerId !== undefined) next.codexDefaultOwnerId = request.defaultOwnerId;
+  if (request.agentHarness === undefined && request.codexSubscription === undefined) return;
+  next.agentHarness = request.agentHarness ?? next.agentHarness;
+  next.codexSubscription = request.codexSubscription ?? next.codexSubscription;
+  next.subscriptionProvider = onboardingSubscriptionProvider(next);
+}
+
+function onboardingSubscriptionProvider(onboarding: FactoriesFactoryOnboarding) {
+  if (!onboarding.codexSubscription) return undefined;
+  if (onboarding.agentHarness === "AGENT_HARNESS_CURSOR") return "cursor";
+  if (onboarding.agentHarness === "AGENT_HARNESS_CLAUDE_CODE") return "claude";
+  return "codex";
+}
+
+function applyAssignmentOnboarding(next: FactoriesFactoryOnboarding, request: FactoriesUpdateFactoryOnboardingBody) {
+  if (request.codexAssignmentMode != null) next.codexAssignmentMode = request.codexAssignmentMode;
+  if (request.codexAssignmentMemberIds != null) next.codexAssignmentMemberIds = request.codexAssignmentMemberIds;
 }
 
 function ensureAgentResources(fixture: FactoriesFixture, factoryId: string): FactoriesFactoryAgentResource[] {
@@ -1309,31 +1423,35 @@ function workOrderRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
         return { json: { artifacts } };
       },
     },
-    {
-      pattern: re("/api/v1/factories/([^/]+)/orders/([^/]+)/comments"),
-      resolve: (match, method, body) => {
-        if (method !== "POST") return null;
-        const order = findOrder(fixture, match[1], match[2]);
-        if (!order) return { json: {} };
-        const commentBody = stringOrEmpty(((body ?? {}) as RequestBody).body);
-        const timestamp = new Date().toISOString();
-        const events: FactoriesWorkOrderEvent[] = [
-          ...orderEvents(fixture, match[2]),
-          {
-            type: "order.comment.added",
-            timestamp,
-            event: {
-              order: { id: order.id, title: order.title },
-              body: commentBody,
-              author: { kind: "user", userId: STORYBOOK_ME_USER_ID },
-            },
-          },
-        ];
-        fixture.eventsByOrderId = { ...(fixture.eventsByOrderId ?? {}), [match[2]]: events };
-        return { json: { comment: { id: `comment-${events.length}`, body: commentBody, createdAt: timestamp } } };
-      },
-    },
+    workOrderCommentsRoute(fixture),
   ];
+}
+
+function workOrderCommentsRoute(fixture: FactoriesFixture): FactoriesRoute {
+  return {
+    pattern: re("/api/v1/factories/([^/]+)/orders/([^/]+)/comments"),
+    resolve: (match, method, body) => {
+      if (method !== "POST") return null;
+      const order = findOrder(fixture, match[1], match[2]);
+      if (!order) return { json: {} };
+      const commentBody = stringOrEmpty(((body ?? {}) as RequestBody).body);
+      const timestamp = new Date().toISOString();
+      const events: FactoriesWorkOrderEvent[] = [
+        ...orderEvents(fixture, match[2]),
+        {
+          type: "order.comment.added",
+          timestamp,
+          event: {
+            order: { id: order.id, title: order.title },
+            body: commentBody,
+            author: { kind: "user", userId: STORYBOOK_ME_USER_ID },
+          },
+        },
+      ];
+      fixture.eventsByOrderId = { ...(fixture.eventsByOrderId ?? {}), [match[2]]: events };
+      return { json: { comment: { id: `comment-${events.length}`, body: commentBody, createdAt: timestamp } } };
+    },
+  };
 }
 
 function organizationWorkspaceUsageRoute(fixture: FactoriesFixture): FactoriesRoute {
@@ -1395,7 +1513,16 @@ function byokSelectedModelIds(fixture: FactoriesFixture, provider: string): stri
 function selectableLlmModelsRoute(fixture: FactoriesFixture): FactoriesRoute {
   return {
     pattern: re("/api/v1/organizations/([^/]+)/selectable-llm-models"),
-    resolve: () => {
+    resolve: (_match, _method, _body, url) => {
+      if (url.searchParams.get("provider") === "cursor") {
+        const ready = fixture.cursorConnection?.status === "ready";
+        return {
+          json: {
+            catalogStatus: ready ? "ready" : "unavailable",
+            models: ready ? [{ model: { id: "composer-2" } }] : [],
+          },
+        };
+      }
       const byokByProvider: Record<string, string[]> = {};
       for (const provider of HOSTED_LLM_PROVIDERS) {
         byokByProvider[provider] = byokSelectedModelIds(fixture, provider);
@@ -1805,6 +1932,12 @@ function buildRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
     ...organizationSecretsRoutes(),
     ...factoryLinesRoutes(fixture),
     ...workOrderRoutes(fixture),
+    {
+      pattern: re("/api/v1/workspace-setups/model-sources"),
+      resolve: () => ({
+        json: fixture.workspaceModelSources ?? { ready: [{ id: "hosted" }], showConnectAgent: false },
+      }),
+    },
     organizationWorkspaceUsageRoute(fixture),
     organizationSpendingReportRoute(fixture),
     organizationCreditGrantsRoute(fixture),

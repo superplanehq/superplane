@@ -497,8 +497,8 @@ func (m *RunnerManager) createRunner(
 			registration, err = models.FindRunnerRegistration(database.DB(ctx), runner.ID)
 		}
 	}
-	if taskID != nil && errors.Is(err, billing.ErrHostedCreditEmpty) {
-		rejectTaskWithoutComputeCredit(ctx, *taskID)
+	if taskID != nil && err != nil {
+		rejectUnavailableTask(ctx, *taskID, err)
 	}
 
 	switch {
@@ -506,13 +506,7 @@ func (m *RunnerManager) createRunner(
 		return nil, nil, grpcerrors.NotFound(err, "fleet not found")
 	case errors.Is(err, models.ErrRunnerTaskNotFound):
 		return nil, nil, grpcerrors.NotFound(err, "task not found")
-	case errors.Is(err, models.ErrCodexConnectionStale),
-		errors.Is(err, models.ErrCodexConnectionNotEligible),
-		errors.Is(err, models.ErrCodexConnectionNotReady),
-		errors.Is(err, models.ErrSubscriptionOwnerRequired),
-		errors.Is(err, models.ErrSubscriptionOwnerInvalid),
-		errors.Is(err, models.ErrSubscriptionTaskAssociation),
-		errors.Is(err, models.ErrSubscriptionModelUnavailable),
+	case models.IsPermanentSubscriptionAdmissionError(err),
 		errors.Is(err, models.ErrRunnerTaskNotReservable),
 		errors.Is(err, models.ErrRunnerTaskFleetMismatch),
 		errors.Is(err, models.ErrRunnerTaskBackendMismatch),
@@ -529,14 +523,22 @@ func (m *RunnerManager) createRunner(
 	}
 }
 
-// rejectTaskWithoutComputeCredit ends a task-bound job that lost credit while
-// queued. The runner creation transaction rolled back, so the task would
-// otherwise stay queued and keep its organization slot.
-func rejectTaskWithoutComputeCredit(ctx context.Context, taskID uuid.UUID) {
+// A failed runner creation rolls back its reservation. Recheck the admission
+// failure in a new transaction so the fleet stops retrying an ineligible task.
+func rejectUnavailableTask(ctx context.Context, taskID uuid.UUID, cause error) {
 	db := database.DB(ctx)
-	result, err := models.RejectRunnerTaskWithoutComputeCredit(db, taskID)
+	var result models.RunnerTaskReservationResult
+	var err error
+	switch {
+	case errors.Is(cause, billing.ErrHostedCreditEmpty):
+		result, err = models.RejectRunnerTaskWithoutComputeCredit(db, taskID)
+	case models.IsPermanentSubscriptionAdmissionError(cause):
+		result, err = models.RejectRunnerTaskWithInvalidSubscription(db, taskID, nil)
+	default:
+		return
+	}
 	if err != nil {
-		log.WithError(err).WithField("task_id", taskID).Warn("Failed to reject runner task without credit")
+		log.WithError(err).WithField("task_id", taskID).Warn("Failed to reject an ineligible runner task")
 		return
 	}
 	messages.PublishRunnerTaskRejections(db, result)

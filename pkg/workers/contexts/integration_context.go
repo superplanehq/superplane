@@ -83,6 +83,9 @@ func (c *IntegrationContext) RequestWebhook(configuration any) error {
 	}
 
 	for _, hook := range webhooks {
+		if hook.IsConfigurationSync() {
+			continue
+		}
 		ok, err := handler.CompareConfig(hook.Configuration.Data(), configuration)
 		if err != nil {
 			return err
@@ -109,6 +112,10 @@ func (c *IntegrationContext) replaceMismatchedWebhook(configuration any, handler
 	webhook, err := models.FindWebhookInTransaction(c.tx, *c.node.WebhookID)
 	if err != nil {
 		return err
+	}
+	if webhook.IsConfigurationSync() {
+		c.node.WebhookID = nil
+		return nil
 	}
 
 	matches, err := handler.CompareConfig(webhook.Configuration.Data(), configuration)
@@ -518,10 +525,11 @@ func (c *IntegrationContext) GetSecrets() ([]core.IntegrationSecret, error) {
 
 func (c *IntegrationContext) NewBrowserAction(action core.BrowserAction) {
 	d := datatypes.NewJSONType(models.BrowserAction{
-		URL:         action.URL,
-		Method:      action.Method,
-		FormFields:  action.FormFields,
-		Description: action.Description,
+		OpenInNewTab: action.OpenInNewTab,
+		URL:          action.URL,
+		Method:       action.Method,
+		FormFields:   action.FormFields,
+		Description:  action.Description,
 	})
 
 	c.integration.BrowserAction = &d

@@ -284,11 +284,18 @@ func TestEmitWorkOrderCreatedContinuesAfterCustomAutomationFailure(t *testing.T)
 		if i == 2 {
 			metadata = models.FactoryAppTemplateMetadata(models.FactoryAppTemplateBacklogID, 3)
 		}
-		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{{
-			NodeID: nodeID, Type: models.NodeTypeTrigger,
-			Ref:      datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: factorycomp.OnWorkOrderTriggerName}}),
-			Metadata: datatypes.NewJSONType(metadata),
-		}}, nil)
+		var edges []models.Edge
+		if i == 1 {
+			edges = []models.Edge{{SourceID: nodeID, TargetID: "run", Channel: "default"}}
+		}
+		canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, []models.CanvasNode{
+			{
+				NodeID: nodeID, Type: models.NodeTypeTrigger,
+				Ref:      datatypes.NewJSONType(models.NodeRef{Trigger: &models.TriggerRef{Name: factorycomp.OnWorkOrderTriggerName}}),
+				Metadata: datatypes.NewJSONType(metadata),
+			},
+			{NodeID: "run", Type: models.NodeTypeComponent, Ref: datatypes.NewJSONType(models.NodeRef{Component: &models.ComponentRef{Name: models.SuperPlaneRunnerComponent}})},
+		}, edges)
 		require.NoError(t, db.Model(canvas).Updates(map[string]any{"name": name, "factory_id": factoryModel.ID, "column_key": models.CanvasColumnKeyBacklog}).Error)
 		canvases = append(canvases, canvas)
 	}

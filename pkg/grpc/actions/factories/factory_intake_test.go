@@ -53,6 +53,15 @@ func Test__FactoryIntakeActions(t *testing.T) {
 		return response.GetIntake()
 	}
 
+	t.Run("rejects stale Productive setup requests", func(t *testing.T) {
+		factory := newFactory(t)
+		_, err := CreateFactoryIntake(ctx, deps, orgID, &pb.CreateFactoryIntakeRequest{
+			FactoryId: factory.ID.String(), Source: pb.FactoryIntake_Source(4),
+		})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	})
+
 	t.Run("subscription intake requires a connected default and retains it after disconnection", func(t *testing.T) {
 		db := database.DB(t.Context())
 		f := newFactory(t)
@@ -71,6 +80,30 @@ func Test__FactoryIntakeActions(t *testing.T) {
 		updated, err := UpdateFactoryIntake(ctx, deps, orgID, &pb.UpdateFactoryIntakeRequest{FactoryId: f.ID.String(), IntakeId: intake.Id, Settings: &pb.FactoryIntake_Settings{Labels: []string{"urgent"}, DefaultOwnerId: proto.String(r.User.String())}})
 		require.NoError(t, err)
 		assert.Equal(t, r.User.String(), updated.Intake.Settings.GetDefaultOwnerId())
+	})
+
+	t.Run("rotation intake does not inherit a removed workspace default owner", func(t *testing.T) {
+		db := database.DB(t.Context())
+		f := newFactory(t)
+		removed := support.CreateUser(t, r, r.Organization.ID)
+		member := support.CreateUser(t, r, r.Organization.ID)
+		connection, err := models.CreateCodexConnection(db, r.Organization.ID, member.ID, time.Now())
+		require.NoError(t, err)
+		require.NoError(t, db.Model(connection).Updates(map[string]any{"status": models.CodexConnectionStatusReady, "credential_version": 1, "bundle_ciphertext": []byte("bundle")}).Error)
+		subscription, owner := true, removed.ID.String()
+		mode, members := models.FactoryCodexAssignmentModeRoundRobin, []string{member.ID.String()}
+		require.NoError(t, f.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+			CodexSubscription: &subscription, CodexDefaultOwnerID: &owner,
+			CodexAssignmentMode: &mode, CodexAssignmentMemberIDs: &members,
+		}))
+		require.NoError(t, db.Delete(removed).Error)
+		for _, settings := range []*pb.FactoryIntake_Settings{nil, {Labels: []string{"urgent"}}} {
+			intake := create(t, f, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES, Settings: settings})
+			assert.Empty(t, intake.GetSettings().GetDefaultOwnerId())
+		}
+		reloaded, err := models.FindFactory(db, r.Organization.ID, f.ID)
+		require.NoError(t, err)
+		assert.Equal(t, owner, reloaded.OnboardingConfigValue().CodexDefaultOwnerID)
 	})
 
 	t.Run("default owner survives API saves and explicit clearing", func(t *testing.T) {
@@ -296,44 +329,6 @@ func Test__FactoryIntakeActions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, liveVersion.Nodes, 3)
 		assert.Len(t, liveVersion.Edges, 2)
-	})
-
-	t.Run("creating a Productive.io intake builds a healthy trigger to createWorkOrder canvas", func(t *testing.T) {
-		factory := newFactory(t)
-		intake := create(t, factory, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_PRODUCTIVE_TASKS})
-
-		assert.Equal(t, pb.FactoryIntake_SOURCE_PRODUCTIVE_TASKS, intake.GetSource())
-		assert.Equal(t, "Productive tasks", intake.GetName())
-		assert.False(t, intake.GetHealthy())
-		assert.Equal(t, pb.FactoryIntake_HEALTH_MISSING_INTEGRATION, intake.GetHealth())
-		assert.True(t, intake.GetSettings().GetExcludeKeyTasks())
-
-		canvas, err := models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, uuid.MustParse(intake.GetCanvasId()))
-		require.NoError(t, err)
-		liveVersion, err := models.FindLiveCanvasVersionByCanvasInTransaction(database.DB(t.Context()), canvas)
-		require.NoError(t, err)
-		assert.Len(t, liveVersion.Nodes, 3)
-		assert.Len(t, liveVersion.Edges, 2)
-
-		trigger := liveIntakeTrigger(t, r.Organization.ID, intake)
-		assert.Equal(t, "productive.onTask", trigger.ComponentName())
-	})
-
-	t.Run("a Productive.io intake listens to the selected project", func(t *testing.T) {
-		factory := newFactory(t)
-		integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "productive")
-
-		intake := create(t, factory, &pb.CreateFactoryIntakeRequest{
-			Source:        pb.FactoryIntake_SOURCE_PRODUCTIVE_TASKS,
-			IntegrationId: integrationID,
-			ResourceId:    "project-42",
-		})
-
-		trigger := liveIntakeTrigger(t, r.Organization.ID, intake)
-		require.NotNil(t, trigger.IntegrationID)
-		assert.Equal(t, integrationID, *trigger.IntegrationID)
-		assert.Equal(t, "project-42", trigger.Configuration["project"])
-		assert.Equal(t, []any{"created"}, trigger.Configuration["actions"])
 	})
 
 	t.Run("a Sentry intake listens to the selected project", func(t *testing.T) {
@@ -838,6 +833,7 @@ func Test__FactoryIntakeActions(t *testing.T) {
 		require.Len(t, response.GetIntakes(), 1)
 		assert.False(t, response.GetIntakes()[0].GetHealthy())
 		assert.Equal(t, pb.FactoryIntake_HEALTH_WEBHOOK_FAILED, response.GetIntakes()[0].GetHealth())
+		assert.Equal(t, models.WebhookStateFailed, response.GetIntakes()[0].GetWebhookSetupState())
 		assert.Contains(t, response.GetIntakes()[0].GetHealthMessage(), "20 webhooks")
 	})
 
@@ -857,6 +853,17 @@ func Test__FactoryIntakeActions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, models.WebhookStatePending, webhook.State)
 		assert.Equal(t, 0, webhook.RetryCount)
+
+		response, err := ListFactoryIntakes(ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factory.ID.String()})
+		require.NoError(t, err)
+		require.Len(t, response.GetIntakes(), 1)
+		assert.Equal(t, models.WebhookStatePending, response.GetIntakes()[0].GetWebhookSetupState())
+
+		require.NoError(t, webhook.ReadyWithMetadata(database.DB(t.Context()), map[string]any{"id": 123}))
+		response, err = ListFactoryIntakes(ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factory.ID.String()})
+		require.NoError(t, err)
+		require.Len(t, response.GetIntakes(), 1)
+		assert.Equal(t, models.WebhookStateReady, response.GetIntakes()[0].GetWebhookSetupState())
 	})
 
 	t.Run("an unbound GitHub intake stays healthy when listed", func(t *testing.T) {
@@ -910,21 +917,6 @@ func Test__FactoryIntakeActions(t *testing.T) {
 			Source:        pb.FactoryIntake_SOURCE_SENTRY_EXCEPTIONS,
 			IntegrationId: integrationID,
 			ResourceId:    "payments",
-		})
-
-		require.Error(t, err)
-		assert.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
-	})
-
-	t.Run("a Productive.io intake rejects an integration of another type", func(t *testing.T) {
-		factory := newFactory(t)
-		integrationID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
-
-		_, err := CreateFactoryIntake(ctx, deps, orgID, &pb.CreateFactoryIntakeRequest{
-			FactoryId:     factory.ID.String(),
-			Source:        pb.FactoryIntake_SOURCE_PRODUCTIVE_TASKS,
-			IntegrationId: integrationID,
-			ResourceId:    "project-42",
 		})
 
 		require.Error(t, err)
@@ -1433,21 +1425,6 @@ func Test__FactoryIntakeActions(t *testing.T) {
 		}
 	})
 
-	t.Run("a source without a filter ignores label settings", func(t *testing.T) {
-		factory := newFactory(t)
-		intake := create(t, factory, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_PRODUCTIVE_TASKS})
-
-		_, err := UpdateFactoryIntake(ctx, deps, orgID, &pb.UpdateFactoryIntakeRequest{
-			FactoryId: factory.ID.String(),
-			IntakeId:  intake.GetId(),
-			Settings: &pb.FactoryIntake_Settings{
-				Labels:     []string{"bug"},
-				Assignment: pb.FactoryIntake_Settings_ASSIGNMENT_ASSIGNED,
-			},
-		})
-		require.NoError(t, err)
-	})
-
 	t.Run("updating one setting leaves the others alone", func(t *testing.T) {
 		factory := newFactory(t)
 		intake := create(t, factory, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES})
@@ -1536,35 +1513,6 @@ func Test__FactoryIntakeActions(t *testing.T) {
 	t.Run("update sets and clears paused for a GitHub intake", func(t *testing.T) {
 		factory := newFactory(t)
 		intake := create(t, factory, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES})
-		assert.False(t, intake.GetPaused())
-
-		paused := true
-		response, err := UpdateFactoryIntake(ctx, deps, orgID, &pb.UpdateFactoryIntakeRequest{
-			FactoryId: factory.ID.String(),
-			IntakeId:  intake.GetId(),
-			Paused:    &paused,
-		})
-		require.NoError(t, err)
-		assert.True(t, response.GetIntake().GetPaused())
-
-		listed, err := ListFactoryIntakes(ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factory.ID.String()})
-		require.NoError(t, err)
-		require.Len(t, listed.GetIntakes(), 1)
-		assert.True(t, listed.GetIntakes()[0].GetPaused())
-
-		paused = false
-		response, err = UpdateFactoryIntake(ctx, deps, orgID, &pb.UpdateFactoryIntakeRequest{
-			FactoryId: factory.ID.String(),
-			IntakeId:  intake.GetId(),
-			Paused:    &paused,
-		})
-		require.NoError(t, err)
-		assert.False(t, response.GetIntake().GetPaused())
-	})
-
-	t.Run("update sets and clears paused for a Productive.io intake", func(t *testing.T) {
-		factory := newFactory(t)
-		intake := create(t, factory, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_PRODUCTIVE_TASKS})
 		assert.False(t, intake.GetPaused())
 
 		paused := true
@@ -1795,8 +1743,11 @@ func Test__FactoryIntakeActions(t *testing.T) {
 	t.Run("deleting an intake retires its canvas", func(t *testing.T) {
 		factory := newFactory(t)
 		intake := create(t, factory, &pb.CreateFactoryIntakeRequest{Source: pb.FactoryIntake_SOURCE_GITHUB_ISSUES})
+		canvasID := uuid.MustParse(intake.GetCanvasId())
+		run, err := models.CreateCanvasRunInTransaction(database.DB(t.Context()), canvasID, intakeTriggerNodeID, models.CanvasRunStateStarted, "")
+		require.NoError(t, err)
 
-		_, err := DeleteFactoryIntake(ctx, orgID, &pb.DeleteFactoryIntakeRequest{
+		_, err = DeleteFactoryIntake(ctx, orgID, &pb.DeleteFactoryIntakeRequest{
 			FactoryId: factory.ID.String(),
 			IntakeId:  intake.GetId(),
 		})
@@ -1808,6 +1759,9 @@ func Test__FactoryIntakeActions(t *testing.T) {
 
 		_, err = models.FindCanvasInTransaction(database.DB(t.Context()), r.Organization.ID, uuid.MustParse(intake.GetCanvasId()))
 		assert.Error(t, err)
+		run, err = models.FindCanvasRunInTransaction(database.DB(t.Context()), canvasID, run.ID)
+		require.NoError(t, err)
+		assert.Equal(t, models.CanvasRunStateCancelling, run.State)
 	})
 
 	t.Run("deleting an intake leaves existing work orders", func(t *testing.T) {

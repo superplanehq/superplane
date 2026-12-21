@@ -328,9 +328,9 @@ func (j *Jira) requestAuthorization(ctx core.SyncContext, app oauthApp, callback
 		url.QueryEscape(*metadata.State),
 	)
 
-	description := "Click **Continue** to authorize SuperPlane to access your Jira site."
+	description := "Click **Open Jira** to authorize SuperPlane to access your Jira site."
 	if accessToken, _ := findSecret(ctx.Integration, SecretOAuthAccessToken); accessToken != "" && !metadata.IssueWebhookScopesRequested {
-		description = "Click **Continue** to reconnect Jira. SuperPlane needs extra permission to receive issue events."
+		description = "Click **Open Jira** to reconnect Jira. SuperPlane needs extra permission to receive issue events."
 	}
 
 	ctx.Integration.NewBrowserAction(core.BrowserAction{

@@ -73,6 +73,13 @@ describe("canvasNodesForRunnerModel", () => {
 });
 
 describe("phaseWithRunnerModel", () => {
+  it("does not infer Grok Build execution from a live canvas after the workspace switched providers", () => {
+    const phase = { model: undefined, provider: "cursor" };
+    expect(
+      phaseWithRunnerModel(phase, [{ component: "runnerCodex", configuration: { model: "other" } }]).model,
+    ).toBeUndefined();
+  });
+
   it("keeps a model already on the phase", () => {
     expect(phaseWithRunnerModel({ model: "opus" }, [{ configuration: { model: "sonnet" } }]).model).toBe("opus");
   });

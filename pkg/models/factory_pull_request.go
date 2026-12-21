@@ -92,6 +92,7 @@ type FactoryPullRequest struct {
 	URL                     string
 	Title                   string
 	State                   string
+	DraftStateUpdatedAt     *time.Time
 	MergedAt                *time.Time
 	ClosedAt                *time.Time
 	CurrentRevisionID       *uuid.UUID
@@ -344,6 +345,56 @@ type FactoryPullRequestMergeabilitySnapshot struct {
 	AllowedMethods string
 }
 
+type FactoryPullRequestDraftStateSnapshot struct {
+	Draft      bool
+	UpdatedAt  time.Time
+	FromLookup bool
+}
+
+// SyncDraftState preserves terminal states and ignores stale provider snapshots.
+func (p *FactoryPullRequest) SyncDraftState(tx *gorm.DB, snapshot FactoryPullRequestDraftStateSnapshot) (bool, error) {
+	if snapshot.UpdatedAt.IsZero() {
+		return false, nil
+	}
+	state := FactoryPullRequestStateOpen
+	if snapshot.Draft {
+		state = FactoryPullRequestStateDraft
+	}
+	changed := false
+	err := tx.Transaction(func(inner *gorm.DB) error {
+		// Startup and merge lock the task before the PR.
+		if err := LockFactoryWorkOrder(inner, p.WorkOrderID); err != nil {
+			return err
+		}
+		if err := p.LockForUpdate(inner); err != nil {
+			return err
+		}
+		if !slices.Contains([]string{FactoryPullRequestStateOpen, FactoryPullRequestStateDraft}, p.State) {
+			return nil
+		}
+		if p.DraftStateUpdatedAt != nil {
+			// GitHub timestamps have second precision. A live lookup wins ties.
+			if snapshot.UpdatedAt.Before(*p.DraftStateUpdatedAt) ||
+				(snapshot.UpdatedAt.Equal(*p.DraftStateUpdatedAt) && !snapshot.FromLookup) {
+				return nil
+			}
+		}
+		if p.State != state {
+			if err := p.Update(inner, FactoryPullRequestPatch{State: &state}); err != nil {
+				return err
+			}
+			changed = true
+		}
+		// Advance ordering even when the state is unchanged.
+		if err := inner.Model(p).UpdateColumn("draft_state_updated_at", snapshot.UpdatedAt).Error; err != nil {
+			return err
+		}
+		p.DraftStateUpdatedAt = &snapshot.UpdatedAt
+		return nil
+	})
+	return changed && err == nil, err
+}
+
 func (p *FactoryPullRequest) SetMergeability(tx *gorm.DB, snapshot FactoryPullRequestMergeabilitySnapshot) error {
 	now := time.Now()
 	headSHA := strings.TrimSpace(snapshot.HeadSHA)
@@ -531,6 +582,36 @@ func (f *Factory) FindPullRequest(tx *gorm.DB, filter FactoryPullRequestLookup) 
 	}
 
 	return &pullRequest, nil
+}
+
+// ListPullRequestsByCommitSHA finds pull requests in this factory that observed
+// the commit or currently use it for mergeability checks.
+func (f *Factory) ListPullRequestsByCommitSHA(tx *gorm.DB, sha string) ([]FactoryPullRequest, error) {
+	sha = strings.TrimSpace(sha)
+	if sha == "" {
+		return nil, nil
+	}
+	var pullRequests []FactoryPullRequest
+	err := tx.Model(&FactoryPullRequest{}).
+		Select("DISTINCT factory_pull_requests.*").
+		Joins("LEFT JOIN factory_pull_request_revisions ON factory_pull_request_revisions.pull_request_id = factory_pull_requests.id").
+		Where("factory_pull_requests.organization_id = ? AND factory_pull_requests.factory_id = ?", f.OrganizationID, f.ID).
+		Where("factory_pull_request_revisions.sha = ? OR factory_pull_requests.mergeable_head_sha = ?", sha, sha).
+		Order("factory_pull_requests.created_at ASC, factory_pull_requests.id ASC").
+		Find(&pullRequests).Error
+	return pullRequests, err
+}
+
+// ListPullRequestsByNumber finds pull requests in this factory with the
+// number. An empty repository matches every repository.
+func (f *Factory) ListPullRequestsByNumber(tx *gorm.DB, repository string, number int64) ([]FactoryPullRequest, error) {
+	query := tx.Where("organization_id = ? AND factory_id = ? AND number = ?", f.OrganizationID, f.ID, number)
+	if repository = strings.TrimSpace(repository); repository != "" {
+		query = query.Where("lower(repository) = lower(?)", repository)
+	}
+	var pullRequests []FactoryPullRequest
+	err := query.Order("created_at ASC, id ASC").Find(&pullRequests).Error
+	return pullRequests, err
 }
 
 func (f *Factory) ListPullRequests(tx *gorm.DB, filter FactoryPullRequestFilter) ([]FactoryPullRequest, error) {

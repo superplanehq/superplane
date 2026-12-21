@@ -1,20 +1,49 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "bun:test";
 import type { SuperplaneComponentsNode } from "@/api-client";
 import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
+import { selectableLLMModelsQueryKey } from "@/hooks/useSelectableLLMModels";
+import { selectableLLMModelsFromResponse } from "@/lib/selectableLLMModels";
+import { FactorySettingsLayoutContext } from "./settings/factorySettingsLayoutContext";
+import { MergeConfidenceConfiguration } from "./MergeConfidenceConfiguration";
 import { ImplementConfiguration } from "./ImplementConfiguration";
+import { AgentRunnerSettings } from "./AgentRunnerSettings";
 import { implementConfigGraph } from "./MergeConfidenceConfigModal.spec.fixtures";
 import type { NodeConfigurationSave } from "./nodeConfigurationCanvas";
 
-function renderSettings(agent: SuperplaneComponentsNode, onSave: (update: NodeConfigurationSave) => void) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderSettings(
+  agent: SuperplaneComponentsNode,
+  onSave: (update: NodeConfigurationSave) => void,
+  yamlManaged = false,
+  kind: "implement" | "merge-confidence" = "implement",
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   client.setQueryData(experimentalFeaturesKeys.registry(), { features: [] });
   const settings = (node: SuperplaneComponentsNode) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ImplementConfiguration agent={node} nodes={[node]} onSave={onSave} />
+        <FactorySettingsLayoutContext.Provider
+          value={{
+            organizationId: "org",
+            factoryId: "factory",
+            factory: { configurationSource: { enabled: yamlManaged } },
+          }}
+        >
+          {kind === "implement" ? (
+            <ImplementConfiguration
+              agent={node}
+              nodes={[node]}
+              organizationId="org"
+              factoryId="factory"
+              onSave={onSave}
+            />
+          ) : (
+            <MergeConfidenceConfiguration agent={node} onSave={onSave} onClose={() => undefined} />
+          )}
+        </FactorySettingsLayoutContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -23,6 +52,121 @@ function renderSettings(agent: SuperplaneComponentsNode, onSave: (update: NodeCo
 }
 
 describe("ImplementConfiguration", () => {
+  it("saves and reopens the selected Grok Build Auto mode from the grouped default model menu", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const agent = implementConfigGraph([]).specNodes![1];
+    agent.component = "runnerCursor";
+    agent.configuration = { credentials: { source: "subscription" }, model: "default", requestedModel: "default" };
+    const models = selectableLLMModelsFromResponse(
+      [
+        { id: "default", name: "Auto" },
+        { id: "auto-smart", name: "Auto" },
+        { id: "grok-4.7", name: "Grok 4.7" },
+        { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      ].map((model) => ({
+        model,
+        key: `subscription::cursor::${model.id}`,
+        provider: { id: "cursor" },
+        source: { id: "subscription" },
+        cursorVariants:
+          model.id === "auto-smart"
+            ? [
+                { id: "optimize_for=cost", name: "Auto Cost" },
+                { id: "optimize_for=balanced", name: "Auto Balance", isDefault: true },
+              ]
+            : [],
+      })),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(selectableLLMModelsQueryKey("org", "factory", "subscription"), { models });
+    const view = renderSettings(agent, onSave, false, "implement", client);
+    await user.click(await screen.findByTestId("field-model-hosted-model"));
+    expect(within(screen.getByRole("group", { name: "Grok Build Models" })).getByText("Grok 4.7")).toBeVisible();
+    expect(within(screen.getByRole("group", { name: "Other Models" })).getByText("Claude Opus 5.5")).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: "Classic Auto Cost" })).toBeVisible();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Auto Balance" }));
+    await user.click(screen.getByTestId("field-model-hosted-model"));
+    await user.hover(screen.getByRole("menuitem", { name: /Optimize For/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Cost" }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByTestId("implement-settings-save"));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const { configuration } = onSave.mock.calls[0]![0];
+    expect(configuration).toMatchObject({
+      model: "auto-smart",
+      requestedModel: "auto-smart",
+      cursorVariant: "optimize_for=cost",
+    });
+    view.unmount();
+    renderSettings({ ...agent, configuration }, onSave, false, "implement", client);
+    expect(await screen.findByTestId("field-model-hosted-model")).toHaveTextContent("Auto Cost");
+  });
+
+  it.each(["implement", "merge-confidence"] as const)(
+    "locks the run limits for a YAML-managed %s automation",
+    (kind) => {
+      const agent = implementConfigGraph([{ name: "Implementation", type: "prompt", prompt: "Managed prompt" }])
+        .specNodes![1];
+      renderSettings(agent, vi.fn(), true, kind);
+      expect(screen.getByRole("switch", { name: "Skip setup commands" })).toBeDisabled();
+      expect(screen.getByRole("spinbutton", { name: "Maximum run duration (minutes)" })).toBeDisabled();
+      expect(screen.getByRole("spinbutton", { name: "Maximum simultaneous runs" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    },
+  );
+
+  it("saves skip setup with other agent settings and reopens the saved choice", async () => {
+    const onSave = vi.fn();
+    const agent = implementConfigGraph([{ name: "Implementation", type: "prompt", prompt: "Managed prompt" }])
+      .specNodes![1];
+    const view = renderSettings(agent, onSave);
+    const skipSetup = screen.getByRole("switch", { name: "Skip setup commands" });
+    expect(skipSetup).not.toBeChecked();
+    fireEvent.click(skipSetup);
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Maximum run duration (minutes)" }), {
+      target: { value: "120" },
+    });
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const saved = onSave.mock.calls[0]![0];
+    expect(saved.configuration).toEqual({
+      ...agent.configuration,
+      skipSetupCommands: true,
+      executionTimeoutSeconds: 7200,
+    });
+    view.unmount();
+    renderSettings({ ...agent, configuration: saved.configuration }, onSave);
+    expect(screen.getByRole("switch", { name: "Skip setup commands" })).toBeChecked();
+  });
+
+  it("saves the step agent skip setup switch immediately and can re-enable setup", async () => {
+    const onSave = vi.fn();
+    const agent = implementConfigGraph([{ name: "Implementation", type: "prompt", prompt: "Managed prompt" }])
+      .specNodes![1];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(experimentalFeaturesKeys.registry(), { features: [] });
+    const stepSettings = (node: SuperplaneComponentsNode) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AgentRunnerSettings node={node} onSave={onSave} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const view = render(stepSettings(agent));
+    fireEvent.click(screen.getByRole("switch", { name: "Skip setup commands" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const saved = onSave.mock.calls[0]![0];
+    expect(saved.configuration.skipSetupCommands).toBe(true);
+    view.unmount();
+    render(stepSettings({ ...agent, configuration: saved.configuration }));
+    expect(screen.getByRole("switch", { name: "Skip setup commands" })).toBeChecked();
+    fireEvent.click(screen.getByRole("switch", { name: "Skip setup commands" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(onSave.mock.calls[1]![0].configuration.skipSetupCommands).toBe(false);
+  });
+
   it.each([false, true])("accepts refreshed instructions unless locally edited: %s", async (hasLocalEdits) => {
     const onSave = vi.fn();
     const agent = implementConfigGraph([{ name: "Implementation", type: "prompt", prompt: "Managed prompt" }])

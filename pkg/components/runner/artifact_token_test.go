@@ -84,7 +84,7 @@ func TestAppendTaskArtifactMCPRequiresArtifactToken(t *testing.T) {
 		{Name: EnvSuperplaneArtifactToken, Value: "token"},
 		{Name: EnvSuperplanePublishLinks, Value: "yes"},
 	}, files)
-	require.Len(t, withLink, 2)
-	assert.Equal(t, "publish_markdown.js", withLink[1].Path)
-	assert.Equal(t, "0644", withLink[1].Mode)
+	require.Len(t, withLink, 3)
+	assert.Equal(t, "publish_markdown.js", withLink[2].Path)
+	assert.Equal(t, "0644", withLink[2].Mode)
 }

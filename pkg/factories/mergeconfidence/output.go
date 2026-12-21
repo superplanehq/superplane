@@ -2,6 +2,7 @@ package mergeconfidence
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -71,6 +72,10 @@ func PrepareOutputs(tx *gorm.DB, execution *models.CanvasNodeExecution) (payload
 		return payloadType, nil, err
 	}
 	activity, err := models.FindPullRequestActivityByRunID(tx, run.ID)
+	if component == models.CursorRunnerComponent && errors.Is(err, models.ErrFactoryPullRequestActivityNotFound) {
+		// A task-bound Cursor step can report checks without a pull request.
+		return payloadType, nil, nil
+	}
 	if err != nil {
 		return payloadType, nil, err
 	}

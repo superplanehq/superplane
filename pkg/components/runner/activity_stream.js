@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { readRunnerToken, hasRunnerCredentials } = require("./runner_credentials");
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -31,8 +32,17 @@ function normalizeTerminalText(value) {
 }
 
 function secretValues(env) {
+  let selectedNames = [];
+  try {
+    selectedNames = JSON.parse(env?.SUPERPLANE_SECRET_ENV_NAMES || "[]");
+  } catch (_error) {
+    // Keep credential-pattern masking when registration metadata is malformed.
+  }
+  const selected = new Set(Array.isArray(selectedNames) ? selectedNames : []);
   return Object.entries(env || {})
-    .filter(([name, value]) => SECRET_NAME_PATTERN.test(name) && String(value || "").length >= 8)
+    .filter(([name, value]) =>
+      String(value || "").length > 0 &&
+      (selected.has(name) || (SECRET_NAME_PATTERN.test(name) && String(value).length >= 8)))
     .map(([, value]) => String(value))
     .sort((left, right) => right.length - left.length);
 }
@@ -56,8 +66,8 @@ function createTextRedactor(env) {
 
 function redactText(value, secrets, redactSubscription) {
   let text = normalizeTerminalText(value);
-  for (const secret of secrets) {
-    text = text.replace(new RegExp(escapeRegExp(secret), "g"), "[REDACTED]");
+  if (secrets.length > 0) {
+    text = text.replace(new RegExp(secrets.map(escapeRegExp).join("|"), "g"), "[REDACTED]");
   }
   text = redactSubscription(text);
   text = text
@@ -574,9 +584,8 @@ function fitSnapshotToLimit(snapshot, maxBytes) {
 
 function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) {
   const baseURL = String(env.SUPERPLANE_BASE_URL || "").replace(/\/$/, "");
-  const token = String(env.SUPERPLANE_RUN_TOKEN || "");
   const request = fetchImpl || globalThis.fetch;
-  const enabled = Boolean(baseURL && token && typeof request === "function");
+  const enabled = Boolean(baseURL && (hasRunnerCredentials(env) || env.SUPERPLANE_RUN_TOKEN) && typeof request === "function");
   let timer;
   let dirty = false;
   let pending = Promise.resolve();
@@ -590,7 +599,7 @@ function createSnapshotPersistence({ env, activityId, getSnapshot, fetchImpl }) 
       {
         method: "PUT",
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${readRunnerToken(env, "SUPERPLANE_RUN_TOKEN")}`,
           Accept: "application/json",
           "Content-Type": "application/json",
           "ngrok-skip-browser-warning": "1",

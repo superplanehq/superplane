@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -21,6 +22,8 @@ const (
 	// OpenRouter wait/retry uses this so a 60s rate-limit pause cannot outlive
 	// the runner task timeout.
 	EnvExecutionTimeoutSeconds = "SUPERPLANE_EXECUTION_TIMEOUT_SECONDS"
+	// EnvSecretNames carries names only, never resolved values or prompt content.
+	EnvSecretNames = "SUPERPLANE_SECRET_ENV_NAMES"
 )
 
 // Runner tasks execute with a terminal attached, so commands like `git log`
@@ -165,10 +168,20 @@ func ResolveExecutionEnvironment(
 			return ResolvedEnvironment{}, err
 		}
 	}
-	// Read decision uses the fallback saved for this attempt, including a cleared value.
+	// Reviewer selection uses the policy and fallback saved for this attempt.
 	config, _ := ctx.Configuration.(map[string]any)
 	if fallback, ok := config["fallbackReviewer"].(string); ok {
 		resolved.Variables = upsertEnvironment(slices.Clone(resolved.Variables), "SUPERPLANE_REVIEW_REQUEST_FALLBACK", fallback)
+	}
+	if threshold, ok := config["reviewThreshold"].(string); ok {
+		resolved.Variables = upsertEnvironment(slices.Clone(resolved.Variables), "SUPERPLANE_REVIEW_REQUEST_THRESHOLD", threshold)
+	}
+	if checks, ok := config["reviewChecks"]; ok {
+		encoded, err := json.Marshal(checks)
+		if err != nil {
+			return ResolvedEnvironment{}, fmt.Errorf("encode review checks: %w", err)
+		}
+		resolved.Variables = upsertEnvironment(slices.Clone(resolved.Variables), "SUPERPLANE_REVIEW_REQUEST_CHECKS", string(encoded))
 	}
 	return resolved, nil
 }
@@ -182,6 +195,7 @@ func ResolveEnvironment(
 	seen := make(map[string]struct{})
 	usages := make([]string, 0)
 	setups := make([]IntegrationSetup, 0)
+	secretNames := make([]string, 0)
 
 	for _, entry := range environmentFrom {
 		switch strings.TrimSpace(entry.Source) {
@@ -199,16 +213,23 @@ func ResolveEnvironment(
 			if err := appendImportedEnvironmentVariables(&resolved, seen, imported.Values); err != nil {
 				return ResolvedEnvironment{}, err
 			}
+			if imported.Refinement && !imported.CheckoutOnly {
+				for name := range imported.Values {
+					if name = strings.TrimSpace(name); name != "" {
+						secretNames = append(secretNames, name)
+					}
+				}
+			}
 
-			if usage := strings.TrimSpace(imported.Usage); usage != "" {
+			if usage := strings.TrimSpace(imported.Usage); usage != "" && !imported.Refinement {
 				usages = append(usages, usage)
 			}
-			if setup := strings.TrimSpace(imported.Setup); setup != "" {
+			if setup := strings.TrimSpace(imported.Setup); setup != "" && (!imported.Refinement || imported.CheckoutOnly) {
 				setupName := strings.TrimSpace(imported.SetupName)
 				if setupName == "" {
 					setupName = "Set up " + name
 				}
-				setups = append(setups, IntegrationSetup{Name: setupName, Script: setup})
+				setups = append(setups, IntegrationSetup{Name: setupName, Script: setup, CheckoutOnly: imported.CheckoutOnly})
 			}
 
 		case EnvironmentFromSourceSecret:
@@ -224,6 +245,11 @@ func ResolveEnvironment(
 			if err := appendImportedEnvironmentVariables(&resolved, seen, keys); err != nil {
 				return ResolvedEnvironment{}, err
 			}
+			for name := range keys {
+				if name = strings.TrimSpace(name); name != "" {
+					secretNames = append(secretNames, name)
+				}
+			}
 
 		default:
 			return ResolvedEnvironment{}, fmt.Errorf("invalid environmentFrom source: %s", entry.Source)
@@ -233,6 +259,11 @@ func ResolveEnvironment(
 	explicit, err := resolveExplicitEnvironment(secrets, environment)
 	if err != nil {
 		return ResolvedEnvironment{}, err
+	}
+	for _, variable := range environment {
+		if strings.TrimSpace(variable.ValueSource) == EnvironmentValueSourceSecret {
+			secretNames = append(secretNames, strings.TrimSpace(variable.Name))
+		}
 	}
 
 	for _, variable := range explicit {
@@ -250,6 +281,11 @@ func ResolveEnvironment(
 		resolved = append(resolved, variable)
 	}
 
+	if len(secretNames) > 0 {
+		slices.Sort(secretNames)
+		names, _ := json.Marshal(slices.Compact(secretNames))
+		resolved = upsertEnvironment(resolved, EnvSecretNames, string(names))
+	}
 	return ResolvedEnvironment{
 		Variables: prependPagerDefaults(resolved),
 		Usage:     strings.Join(usages, "\n\n"),
@@ -289,6 +325,9 @@ func appendImportedEnvironmentVariables(
 		if !environmentVariableNameRegex.MatchString(name) {
 			return fmt.Errorf("invalid environment variable name: %s", name)
 		}
+		if name == EnvSecretNames || name == EnvSuperplaneRunnerAuthorization {
+			return fmt.Errorf("reserved environment variable name: %s", name)
+		}
 
 		if _, ok := seen[name]; ok {
 			return fmt.Errorf("duplicate environment variable name: %s", name)
@@ -315,6 +354,9 @@ func ValidateEnvironment(environment []EnvironmentVariable) error {
 
 		if !environmentVariableNameRegex.MatchString(name) {
 			return fmt.Errorf("invalid environment variable name: %s", variable.Name)
+		}
+		if name == EnvSuperplaneRunnerAuthorization {
+			return fmt.Errorf("reserved environment variable name: %s", name)
 		}
 
 		if _, ok := seen[name]; ok {
@@ -352,6 +394,9 @@ func resolveExplicitEnvironment(secrets core.SecretsContext, environment []Envir
 	resolved := make([]TaskEnvironmentVariable, 0, len(environment))
 	for _, variable := range environment {
 		name := strings.TrimSpace(variable.Name)
+		if name == EnvSecretNames || name == EnvSuperplaneRunnerAuthorization {
+			return nil, fmt.Errorf("reserved environment variable name: %s", name)
+		}
 
 		switch strings.TrimSpace(variable.ValueSource) {
 		case EnvironmentValueSourceLiteral:

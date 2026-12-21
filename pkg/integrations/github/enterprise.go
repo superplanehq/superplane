@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
-	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/enterprise"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -33,7 +32,6 @@ type gitHubMetaResponse struct {
 
 var (
 	gitHubEnterprise             enterprise.GitHubEnterprise
-	orgHasGitHubEnterprise       = githubEnterpriseEnabled
 	orgHasGitHubEnterpriseServer = githubEnterpriseServerEnabled
 	probeGitHubHost              = ProbeGitHubHost
 )
@@ -45,30 +43,8 @@ func SetGitHubEnterprise(impl enterprise.GitHubEnterprise) {
 	gitHubEnterprise = impl
 }
 
-type transactionalDB interface {
-	DB() *gorm.DB
-}
-
 func setupDB(httpCtx core.HTTPContext) *gorm.DB {
-	if holder, ok := httpCtx.(transactionalDB); ok {
-		if db := holder.DB(); db != nil {
-			return db
-		}
-	}
-	return database.Conn()
-}
-
-func githubEnterpriseEnabled(tx *gorm.DB, orgID uuid.UUID) bool {
-	ok, err := models.OrganizationHasExperimentalFeatures(tx, orgID, features.FeatureGitHubEnterprise)
-	return err == nil && ok
-}
-
-func githubEnterpriseEnabledForOrg(tx *gorm.DB, orgID string) bool {
-	id, err := uuid.Parse(orgID)
-	if err != nil {
-		return false
-	}
-	return orgHasGitHubEnterprise(tx, id)
+	return common.SetupDB(httpCtx)
 }
 
 func authorizeGitHubEnterpriseHost(ctx context.Context, tx *gorm.DB, orgID uuid.UUID, host common.Host) error {
@@ -79,8 +55,6 @@ func authorizeGitHubEnterpriseHost(ctx context.Context, tx *gorm.DB, orgID uuid.
 		if !orgHasGitHubEnterpriseServer(tx, orgID) {
 			return grpcerrors.FailedPrecondition(errors.New("GitHub Enterprise Server is not available"), "GitHub Enterprise Server is not available")
 		}
-	} else if !orgHasGitHubEnterprise(tx, orgID) {
-		return grpcerrors.FailedPrecondition(errors.New(gitHubEnterpriseUnavailable), gitHubEnterpriseUnavailable)
 	}
 	impl := gitHubEnterprise
 	if impl == nil {
@@ -137,12 +111,6 @@ func withGitHubEnterpriseForTest(impl enterprise.GitHubEnterprise) func() {
 // WithGitHubEnterpriseForTest replaces the GitHub Enterprise capability.
 func WithGitHubEnterpriseForTest(impl enterprise.GitHubEnterprise) func() {
 	return withGitHubEnterpriseForTest(impl)
-}
-
-func withGitHubEnterpriseFlagForTest(fn func(uuid.UUID) bool) func() {
-	previous := orgHasGitHubEnterprise
-	orgHasGitHubEnterprise = func(_ *gorm.DB, orgID uuid.UUID) bool { return fn(orgID) }
-	return func() { orgHasGitHubEnterprise = previous }
 }
 
 func withGitHubEnterpriseServerForTest(fn func(uuid.UUID) bool) func() {

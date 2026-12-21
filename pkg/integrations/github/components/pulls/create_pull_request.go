@@ -1,7 +1,6 @@
 package pulls
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -192,34 +191,42 @@ func (c *CreatePullRequest) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreatePullRequest) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.pullRequest", []any{result})
+}
+
+func (c *CreatePullRequest) Call(ctx core.ActionCallContext) (any, error) {
 	var config CreatePullRequestConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	if config.Repository == "" {
-		return errors.New("repository is required")
+		return nil, &core.ActionInputError{Err: errors.New("repository is required")}
 	}
 
 	if config.Head == "" {
-		return errors.New("head branch is required")
+		return nil, &core.ActionInputError{Err: errors.New("head branch is required")}
 	}
 
 	if config.Base == "" {
-		return errors.New("base branch is required")
+		return nil, &core.ActionInputError{Err: errors.New("base branch is required")}
 	}
 
 	if config.Title == "" {
-		return errors.New("title is required")
+		return nil, &core.ActionInputError{Err: errors.New("title is required")}
 	}
 
 	if config.Head == config.Base {
-		return errors.New("head and base branches must be different")
+		return nil, &core.ActionInputError{Err: errors.New("head and base branches must be different")}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	prRequest := &github.NewPullRequest{
@@ -236,16 +243,12 @@ func (c *CreatePullRequest) Execute(ctx core.ExecutionContext) error {
 		prRequest.Draft = &config.Draft
 	}
 
-	pr, _, err := client.CreatePullRequest(context.Background(), config.Repository, prRequest)
+	pr, _, err := client.CreatePullRequest(ctx.Context, config.Repository, prRequest)
 	if err != nil {
-		return fmt.Errorf("failed to create pull request: %w", explainGitHubError(err))
+		return nil, fmt.Errorf("failed to create pull request: %w", explainGitHubError(err))
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.pullRequest",
-		[]any{pr},
-	)
+	return pr, nil
 }
 
 func (c *CreatePullRequest) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

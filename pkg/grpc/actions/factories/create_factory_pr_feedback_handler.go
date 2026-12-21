@@ -144,7 +144,7 @@ func createPRFeedbackCanvas(
 		canvasDoc = buildDiscussionPRFeedbackCanvas(request)
 	}
 
-	nodes, edges, err := canvasDoc.ParseInTransaction(deps.Registry, factory.OrganizationID.String(), db)
+	nodes, edges, err := canvasDoc.ParseInTransaction(deps.automationRegistry(), factory.OrganizationID.String(), db)
 	if err != nil {
 		return uuid.Nil, factoryErrorToStatus(err, "failed to build PR feedback automation")
 	}
@@ -152,7 +152,7 @@ func createPRFeedbackCanvas(
 	response, err := canvases.CreateCanvasInTransaction(
 		ctx,
 		db,
-		deps.Registry,
+		deps.automationRegistry(),
 		deps.Encryptor,
 		deps.AuthService,
 		deps.WebhookBaseURL,
@@ -206,7 +206,7 @@ func findIntakeVCSIntegration(tx *gorm.DB, factory *models.Factory, integrationI
 		return nil
 	}
 
-	integration, err := models.FindIntegrationInTransaction(tx, factory.OrganizationID, id)
+	integration, err := factoryAutomationIntegrationByID(tx, factory.OrganizationID, id)
 	if err != nil {
 		log.Warnf("factory %s: feedback left unbound, integration %s not found: %v", factory.ID, id, err)
 		return nil

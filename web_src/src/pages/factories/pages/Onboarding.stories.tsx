@@ -6,11 +6,17 @@ import { FactoriesHarness } from "../__fixtures__/FactoriesHarness";
 import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../__fixtures__/factoryPageResponses";
 import {
   CONNECTED_SETUP_INTEGRATIONS,
+  CONNECT_AGENT,
+  HOSTED_AND_KEYS,
   GITHUB_SETUP_INTEGRATIONS,
   SETUP_ANSWERS,
   factoriesFixtureWithSetupAnswers,
 } from "../__fixtures__/setupStoryFixtures";
-import { NO_GRANT_USAGE_REPORT, type StorybookUsageReport } from "../__fixtures__/usageReportFixtures";
+import {
+  HOSTED_DEFAULT_USAGE_REPORT,
+  NO_GRANT_USAGE_REPORT,
+  type StorybookUsageReport,
+} from "../__fixtures__/usageReportFixtures";
 import type { WizardStepId } from "./onboarding/onboardingFixtures";
 
 /**
@@ -41,16 +47,28 @@ function SetupStep({
   answers = SETUP_ANSWERS.none,
   orgIntegrations = CONNECTED_SETUP_INTEGRATIONS,
   organizationWorkspaceUsage,
+  billingEnabled,
+  experimentalFeatures,
 }: {
   step: WizardStepId;
   answers?: FactoriesFactoryOnboarding;
   orgIntegrations?: StorybookOrgIntegration[];
   organizationWorkspaceUsage?: StorybookUsageReport;
+  billingEnabled?: boolean;
+  experimentalFeatures?: string[];
 }) {
+  const fixture = factoriesFixtureWithSetupAnswers(answers, { organizationWorkspaceUsage });
+  fixture.workspaceModelSources =
+    organizationWorkspaceUsage === NO_GRANT_USAGE_REPORT ? CONNECT_AGENT : HOSTED_AND_KEYS;
+  if (billingEnabled === false) {
+    fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: true } };
+  }
   return (
     <FactoriesHarness
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=${step}`}
-      factoriesFixture={factoriesFixtureWithSetupAnswers(answers, { organizationWorkspaceUsage })}
+      billingEnabled={billingEnabled}
+      experimentalFeatures={experimentalFeatures}
+      factoriesFixture={fixture}
       onboardingSeed={pendingSeed}
       orgIntegrations={orgIntegrations}
     />
@@ -96,10 +114,19 @@ export const Issues: Story = {
 /** The organization has hosted credit, so the user can continue without keys. */
 export const AgentWithGrant: Story = {
   name: "4a Agent (hosted credit)",
-  render: () => <SetupStep step="agent" answers={SETUP_ANSWERS.issues} orgIntegrations={GITHUB_SETUP_INTEGRATIONS} />,
+  render: () => (
+    <SetupStep
+      step="agent"
+      answers={SETUP_ANSWERS.issues}
+      orgIntegrations={GITHUB_SETUP_INTEGRATIONS}
+      organizationWorkspaceUsage={HOSTED_DEFAULT_USAGE_REPORT}
+      billingEnabled={false}
+      experimentalFeatures={["organization_byok", "claude_code_byos"]}
+    />
+  ),
 };
 
-/** No grant: the user must connect Anthropic, OpenAI, or OpenRouter. */
+/** Without a hosted default, the user can connect a subscription or provider key. */
 export const AgentWithoutGrant: Story = {
   name: "4b Agent (connect a provider)",
   render: () => (
@@ -108,6 +135,8 @@ export const AgentWithoutGrant: Story = {
       answers={SETUP_ANSWERS.issues}
       orgIntegrations={GITHUB_SETUP_INTEGRATIONS}
       organizationWorkspaceUsage={NO_GRANT_USAGE_REPORT}
+      billingEnabled={false}
+      experimentalFeatures={[]}
     />
   ),
 };

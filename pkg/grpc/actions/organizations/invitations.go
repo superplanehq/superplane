@@ -127,6 +127,11 @@ func (s *InvitationService) List(ctx context.Context, orgID string) (*pb.ListInv
 			return err
 		}
 		response.InvitationDurationDays = int32(settings.InvitationDurationDays)
+		emailEnabled, err := s.invitationEmailEnabled(tx)
+		if err != nil {
+			return err
+		}
+		response.InvitationEmailEnabled = &emailEnabled
 		response.Invitations = make([]*pb.OrganizationInvitation, 0, len(invitations))
 		for i := range invitations {
 			response.Invitations = append(response.Invitations, invitationToProto(&invitations[i]))
@@ -367,6 +372,22 @@ func prepareInvitation(tx *gorm.DB, invitation *models.OrganizationInvitation, n
 	invitation.SentAt = now
 	invitation.ExpiresAt = now.Add(time.Duration(settings.InvitationDurationDays) * 24 * time.Hour)
 	return token, nil
+}
+
+func (s *InvitationService) invitationEmailEnabled(tx *gorm.DB) (bool, error) {
+	// Noop and a missing service do not deliver mail. SMTP delivers only after settings are saved.
+	switch s.EmailService.(type) {
+	case *services.SMTPEmailService:
+		_, err := models.FindEmailSettingsInTransaction(tx, models.EmailProviderSMTP)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	case *services.ResendEmailService:
+		return true, nil
+	default:
+		return false, nil
+	}
 }
 
 func (s *InvitationService) acceptanceURL(token string) string {

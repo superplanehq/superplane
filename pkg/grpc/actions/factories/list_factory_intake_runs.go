@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/database"
 	ghdependabot "github.com/superplanehq/superplane/pkg/integrations/github/dependabot"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -83,13 +84,14 @@ func ListFactoryIntakeRuns(
 // intakeRunContext is everything the page of runs needs, loaded in batch. Every
 // map is keyed by run id.
 type intakeRunContext struct {
-	graph      intakeGraph
-	rootEvents map[uuid.UUID]models.CanvasEvent
-	analyses   map[uuid.UUID]models.CanvasNodeExecution
-	creations  map[uuid.UUID]models.CanvasNodeExecution
-	scores     map[uuid.UUID]int
-	orders     map[uuid.UUID]models.FactoryWorkOrder
-	stages     map[uuid.UUID]string
+	graph        intakeGraph
+	rootEvents   map[uuid.UUID]models.CanvasEvent
+	analyses     map[uuid.UUID]models.CanvasNodeExecution
+	preparations map[uuid.UUID]models.CanvasNodeExecution
+	creations    map[uuid.UUID]models.CanvasNodeExecution
+	scores       map[uuid.UUID]int
+	orders       map[uuid.UUID]models.FactoryWorkOrder
+	stages       map[uuid.UUID]string
 }
 
 func serializeIntakeRuns(
@@ -103,9 +105,28 @@ func serializeIntakeRuns(
 		return nil, err
 	}
 
+	runTitle := func(run models.CanvasRun) string {
+		if intake.Source == models.FactoryIntakeSourceSlackMentions {
+			if order, ok := context.orders[run.ID]; ok {
+				return order.Title
+			}
+		}
+		return intakeRunTitle(intake.Source, context.rootEvents[run.ID])
+	}
+	if intake.Source == models.FactoryIntakeSourceWebhook {
+		titlePath := liveIntakeSettings(db, intake.Source, intake.CanvasID, defaultWebhookIntakeSettings()).WebhookTitlePath
+		runTitle = func(run models.CanvasRun) string {
+			order, ok := context.orders[run.ID]
+			if !ok {
+				return webhookIntakeRunTitle(titlePath, context.rootEvents[run.ID], nil)
+			}
+			return webhookIntakeRunTitle(titlePath, context.rootEvents[run.ID], &order)
+		}
+	}
+
 	serialized := make([]*pb.FactoryIntakeRun, 0, len(runs))
 	for _, run := range runs {
-		title := intakeRunTitle(intake.Source, context.rootEvents[run.ID])
+		title := runTitle(run)
 		if title == "" {
 			continue
 		}
@@ -146,12 +167,13 @@ func loadIntakeRunContext(
 	runs []models.CanvasRun,
 ) (intakeRunContext, error) {
 	context := intakeRunContext{
-		rootEvents: map[uuid.UUID]models.CanvasEvent{},
-		analyses:   map[uuid.UUID]models.CanvasNodeExecution{},
-		creations:  map[uuid.UUID]models.CanvasNodeExecution{},
-		scores:     map[uuid.UUID]int{},
-		orders:     map[uuid.UUID]models.FactoryWorkOrder{},
-		stages:     map[uuid.UUID]string{},
+		rootEvents:   map[uuid.UUID]models.CanvasEvent{},
+		analyses:     map[uuid.UUID]models.CanvasNodeExecution{},
+		preparations: map[uuid.UUID]models.CanvasNodeExecution{},
+		creations:    map[uuid.UUID]models.CanvasNodeExecution{},
+		scores:       map[uuid.UUID]int{},
+		orders:       map[uuid.UUID]models.FactoryWorkOrder{},
+		stages:       map[uuid.UUID]string{},
 	}
 
 	specs, err := models.FindLiveCanvasSpecsByCanvasIDs(db, []uuid.UUID{intake.CanvasID})
@@ -181,6 +203,8 @@ func loadIntakeRunContext(
 		case context.graph.AnalysisNodeID:
 			context.analyses[execution.RunID] = execution
 			analysisIDs = append(analysisIDs, execution.ID)
+		case context.graph.PrepareSlackMentionNodeID:
+			context.preparations[execution.RunID] = execution
 		case context.graph.CreateNodeID:
 			context.creations[execution.RunID] = execution
 		}
@@ -280,6 +304,12 @@ func latestDispatchStage(record models.FactoryWorkOrderLineDispatchRecord) strin
 }
 
 func intakeRunPlacement(run models.CanvasRun, context intakeRunContext) pb.FactoryIntakeRun_Placement {
+	if prepared, ok := context.preparations[run.ID]; ok {
+		_, hasCreation := context.creations[run.ID]
+		if prepared.Result == models.CanvasNodeExecutionResultFailed || (run.State == models.CanvasRunStateFinished && !hasCreation) {
+			return pb.FactoryIntakeRun_PLACEMENT_REJECTED
+		}
+	}
 	if context.graph.AnalysisNodeID != "" {
 		analysis, ok := context.analyses[run.ID]
 		if !ok || analysis.State != models.CanvasNodeExecutionStateFinished {
@@ -322,14 +352,14 @@ func intakeRunTitle(source string, event models.CanvasEvent) string {
 	}
 
 	switch source {
+	case models.FactoryIntakeSourceSlackMentions:
+		return slack.MentionTaskTitle("", nestedString(payload, "text"))
 	case models.FactoryIntakeSourceGitHubIssues:
 		return nestedString(payload, "issue", "title")
 	case models.FactoryIntakeSourceSentryExceptions:
 		return nestedString(payload, "data", "issue", "title")
 	case models.FactoryIntakeSourcePagerDutyIncidents:
 		return nestedString(payload, "incident", "title")
-	case models.FactoryIntakeSourceProductiveTasks:
-		return nestedString(payload, "data", "attributes", "title")
 	case models.FactoryIntakeSourceDependabotAlerts:
 		name := nestedString(payload, "alert", "dependency", "package", "name")
 		if name == "" {

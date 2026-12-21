@@ -76,6 +76,17 @@ function metadataList(node: NodeInfo): MetadataItem[] {
   if (configuration?.summary) {
     updates.push("Summary");
   }
+  updates.push(...collectionUpdateLabels(configuration));
+
+  if (updates.length > 0) {
+    metadata.push({ icon: "funnel", label: `Updating: ${updates.join(", ")}` });
+  }
+
+  return metadata;
+}
+
+function collectionUpdateLabels(configuration: Record<string, unknown> | undefined): string[] {
+  const updates: string[] = [];
   if (Array.isArray(configuration?.services) && (configuration.services as unknown[]).length > 0) {
     updates.push(`Services (${(configuration.services as unknown[]).length})`);
   }
@@ -86,9 +97,5 @@ function metadataList(node: NodeInfo): MetadataItem[] {
     updates.push(`Labels (${(configuration.labels as unknown[]).length})`);
   }
 
-  if (updates.length > 0) {
-    metadata.push({ icon: "funnel", label: `Updating: ${updates.join(", ")}` });
-  }
-
-  return metadata;
+  return updates;
 }

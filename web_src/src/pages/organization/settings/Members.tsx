@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
+import { useEffect, useMemo, useState } from "react";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { usePermissions } from "@/contexts/usePermissions";
@@ -43,6 +44,25 @@ export function Members({ organizationId }: MembersProps) {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const invitationManager = useOrganizationInvitationManager(organizationId);
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    if (
+      params.get("team_action") !== "members" ||
+      params.has("subscribed") ||
+      !invitationManager.canInvite ||
+      invitationManager.sendingBlocked
+    )
+      return;
+    setInviteOpen(true);
+    try {
+      sessionStorage.removeItem("superplane.team-invitation." + organizationId);
+    } catch {
+      /* Storage is optional. */
+    }
+    const next = new URLSearchParams(params);
+    next.delete("team_action");
+    setParams(next, { replace: true });
+  }, [params, setParams, invitationManager.canInvite, invitationManager.sendingBlocked, organizationId]);
 
   const {
     users,
@@ -122,6 +142,7 @@ export function Members({ organizationId }: MembersProps) {
         type: "member",
         status: "active",
         isOwner: Boolean(user.status?.isOwner),
+        provisionedBy: user.status?.provisionedBy,
       };
     });
   }, [users]);
@@ -246,7 +267,7 @@ export function Members({ organizationId }: MembersProps) {
           <Button
             type="button"
             onClick={() => setInviteOpen(true)}
-            disabled={invitationManager.sendingBlocked}
+            disabled={invitationManager.sendingBlocked && !invitationManager.canUpgradeToTeam}
             className="h-11 w-full sm:h-9 sm:w-auto"
           >
             <Plus className="size-4" aria-hidden="true" />

@@ -87,6 +87,15 @@ func Tools() []Tool {
 			},
 		},
 		{
+			Name:        "run_merge_confidence",
+			Description: "Assess tracked open pull requests for an existing task in Verify with its saved Merge confidence settings. Every call starts new assessments, even when the current revision already has an assessment. The tool returns immediately without waiting for completion. Call get_task_report to follow run status.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
+				"required":   []string{"task"},
+			},
+		},
+		{
 			Name:        "get_task",
 			Description: "Return one task by id, number, or key.",
 			InputSchema: map[string]any{
@@ -228,6 +237,8 @@ func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name stri
 		return rt.listTasks(ctx, claims, args)
 	case "get_task":
 		return rt.getTask(ctx, claims, args)
+	case "run_merge_confidence":
+		return rt.runMergeConfidence(ctx, claims, args)
 	case "get_task_report":
 		return rt.getTaskReport(ctx, claims, args)
 	case "list_task_artifacts":
@@ -255,7 +266,7 @@ func (rt *Runtime) CallTool(ctx context.Context, claims *AccessClaims, name stri
 }
 
 func (rt *Runtime) listWorkspaces(ctx context.Context, claims *AccessClaims, _ map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:read"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
@@ -281,7 +292,7 @@ func (rt *Runtime) listWorkspaces(ctx context.Context, claims *AccessClaims, _ m
 }
 
 func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -346,7 +357,7 @@ func (rt *Runtime) listTasks(ctx context.Context, claims *AccessClaims, args map
 }
 
 func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -379,7 +390,7 @@ func (rt *Runtime) getTask(ctx context.Context, claims *AccessClaims, args map[s
 }
 
 func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -390,7 +401,7 @@ func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, 
 	resp, err := factories.ListWorkOrderArtifacts(toolContext(ctx, claims), claims.OrgID.String(), &pb.ListWorkOrderArtifactsRequest{
 		FactoryId: factory.ID.String(),
 		OrderId:   task,
-	})
+	}, false)
 	if err != nil {
 		return ToolResult{}, actionError(err)
 	}
@@ -422,7 +433,7 @@ func (rt *Runtime) listTaskArtifacts(ctx context.Context, claims *AccessClaims, 
 }
 
 func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:read")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeRead)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -448,7 +459,7 @@ func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args 
 }
 
 func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:update")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -491,7 +502,7 @@ func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, ar
 }
 
 func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:create")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeCreate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -524,10 +535,10 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:create"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeCreate); err != nil {
 		return ToolResult{}, err
 	}
-	if err := rt.authorize(ctx, claims, "work_orders:update"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeUpdate); err != nil {
 		return ToolResult{}, err
 	}
 	factory, err := rt.resolveGrantedWorkspace(ctx, claims, args)
@@ -601,7 +612,7 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 }
 
 func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:update")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -653,7 +664,7 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) listMembers(ctx context.Context, claims *AccessClaims, _ map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, "work_orders:read"); err != nil {
+	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
 	if err := rt.authorizeMembersRead(ctx, claims); err != nil {
@@ -840,15 +851,19 @@ func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scope st
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
 		return ToolError("Not found")
 	}
-	resource, action, ok := strings.Cut(scope, ":")
-	if !ok {
-		return ToolError("Not found")
-	}
-	allowed, err := rt.Auth.CheckOrganizationPermission(ctx, claims.UserID.String(), claims.OrgID.String(), resource, action)
+	allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
 	if err != nil || !allowed {
 		return ToolError("Not found")
 	}
 	return nil
+}
+
+func checkScopePermission(ctx context.Context, auth authorization.PermissionChecker, userID, orgID uuid.UUID, scope string) (bool, error) {
+	resource, action, ok := strings.Cut(scope, ":")
+	if !ok {
+		return false, nil
+	}
+	return auth.CheckOrganizationPermission(ctx, userID.String(), orgID.String(), resource, action)
 }
 
 func toolContext(ctx context.Context, claims *AccessClaims) context.Context {

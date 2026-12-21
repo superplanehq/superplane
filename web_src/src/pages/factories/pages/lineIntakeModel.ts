@@ -11,8 +11,9 @@ import githubIcon from "@/assets/icons/integrations/github.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import linearIcon from "@/assets/icons/integrations/linear.svg";
 import pagerdutyIcon from "@/assets/icons/integrations/pagerduty.svg";
-import productiveIcon from "@/assets/icons/integrations/productive.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
+import slackIcon from "@/assets/icons/integrations/slack.svg";
+import webhookIcon from "@/assets/icons/webhook.svg";
 import { getUserInitials } from "@/lib/orgUserDisplay";
 import type { FactoryNodeStatus } from "@/ui/factoryNodeChrome/types";
 
@@ -40,6 +41,7 @@ import {
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
 import { intakeCanvasForSource } from "./lineIntakeCanvas";
+import { slackBindingFromResource } from "./slackIntakeScope";
 import type { SplitRunCanvasModel } from "./work-order-split-run/splitRunCanvases";
 import type { SplitRunFixture, SplitRunPhase, SplitRunStreamLine } from "./work-order-split-run/splitRunMocks";
 import { splitRunIntakeSource } from "./work-order-split-run/splitRunSource";
@@ -58,9 +60,10 @@ export type LineIntakeSourceId =
   | "jira-issues"
   | "sentry-exceptions"
   | "pagerduty-incidents"
-  | "productive-tasks"
   | "datadog"
-  | "linear-issues";
+  | "linear-issues"
+  | "slack-mentions"
+  | "webhook";
 
 export type LineIntakeListenKind = "webhook" | "poll";
 
@@ -194,26 +197,6 @@ export const LINE_INTAKE_SOURCES: LineIntakeSource[] = [
     },
   },
   {
-    id: "productive-tasks",
-    name: "Productive tasks",
-    description: "Create tasks from Productive tasks.",
-    iconSrc: productiveIcon,
-    iconAlt: "Productive",
-    tabLabel: "Productive",
-    listen: {
-      kind: "webhook",
-      label: "On Productive task",
-    },
-    evaluate: {
-      label: "Create a task",
-      rule: "A matching Productive task becomes a task in Backlog. SuperPlane scores it there.",
-    },
-    accept: {
-      destination: "backlog",
-      label: "Create a task in Backlog",
-    },
-  },
-  {
     id: "datadog",
     name: "Datadog errors",
     description: "Creates tasks from Datadog Error Tracking alerts.",
@@ -247,6 +230,37 @@ export const LINE_INTAKE_SOURCES: LineIntakeSource[] = [
     evaluate: {
       label: "Create a task",
       rule: "A matching Linear issue becomes a task in Backlog. SuperPlane scores it there.",
+    },
+    accept: {
+      destination: "backlog",
+      label: "Create a task in Backlog",
+    },
+  },
+  {
+    id: "slack-mentions",
+    name: "Slack mentions",
+    description: "Creates tasks when someone mentions the Slack app.",
+    iconSrc: slackIcon,
+    iconAlt: "Slack",
+    tabLabel: "Slack",
+    listen: { kind: "webhook", label: "On app mention" },
+    evaluate: { label: "Prepare the Slack mention", rule: "Use the original message and link to the thread." },
+    accept: { destination: "backlog", label: "Create one task per thread" },
+  },
+  {
+    id: "webhook",
+    name: "Webhook",
+    description: "Creates tasks from requests that other tools send.",
+    iconSrc: webhookIcon,
+    iconAlt: "Webhook",
+    tabLabel: "Webhook",
+    listen: {
+      kind: "webhook",
+      label: "On webhook request",
+    },
+    evaluate: {
+      label: "Create a task",
+      rule: "Each webhook request becomes a task in Backlog. SuperPlane scores it there.",
     },
     accept: {
       destination: "backlog",
@@ -297,6 +311,7 @@ export interface ConfiguredLineIntakeSource {
   health?: FactoryIntakeHealth;
   /** What the user can do when the intake cannot receive items. */
   healthMessage?: string;
+  webhookSetupState?: string;
   /** Live trigger connection. Empty when the intake is unbound. */
   integrationId?: string;
   /** Live trigger resource, such as a Jira project key. */
@@ -309,9 +324,10 @@ const LINE_INTAKE_SOURCE_ID_BY_API_SOURCE: Record<string, LineIntakeSourceId> = 
   SOURCE_JIRA_ISSUES: "jira-issues",
   SOURCE_SENTRY_EXCEPTIONS: "sentry-exceptions",
   SOURCE_PAGERDUTY_INCIDENTS: "pagerduty-incidents",
-  SOURCE_PRODUCTIVE_TASKS: "productive-tasks",
   SOURCE_DATADOG: "datadog",
   SOURCE_LINEAR_ISSUES: "linear-issues",
+  SOURCE_WEBHOOK: "webhook",
+  SOURCE_SLACK_MENTIONS: "slack-mentions",
 };
 
 const API_SOURCE_BY_LINE_INTAKE_SOURCE_ID: Record<LineIntakeSourceId, FactoriesFactoryIntakeSource> = {
@@ -320,9 +336,10 @@ const API_SOURCE_BY_LINE_INTAKE_SOURCE_ID: Record<LineIntakeSourceId, FactoriesF
   "jira-issues": "SOURCE_JIRA_ISSUES",
   "sentry-exceptions": "SOURCE_SENTRY_EXCEPTIONS",
   "pagerduty-incidents": "SOURCE_PAGERDUTY_INCIDENTS",
-  "productive-tasks": "SOURCE_PRODUCTIVE_TASKS",
   datadog: "SOURCE_DATADOG",
   "linear-issues": "SOURCE_LINEAR_ISSUES",
+  webhook: "SOURCE_WEBHOOK",
+  "slack-mentions": "SOURCE_SLACK_MENTIONS",
 };
 
 export function apiIntakeSource(sourceId: LineIntakeSourceId): FactoriesFactoryIntakeSource {
@@ -368,10 +385,15 @@ export function intakeSourcesFromFactoryIntakes(intakes: FactoriesFactoryIntake[
         settings: {
           ...settings,
           datadogService: textFields.datadogService,
+          ...(source.id === "slack-mentions"
+            ? { slackBinding: slackBindingFromResource(textFields.integrationId, textFields.resourceId) }
+            : {}),
+          webhookId: source.id === "webhook" ? textFields.datadogService : "",
         },
         source: { ...source, name },
         health: intake.health,
         healthMessage: intake.healthMessage?.trim() || undefined,
+        webhookSetupState: intake.webhookSetupState,
         integrationId: textFields.integrationId,
         resourceId: textFields.resourceId,
       },

@@ -9,9 +9,10 @@
 # This script catches two failure modes:
 # 1. Branch migrations older than the newest migration already on the base branch.
 #    Production already applied main; those branch migrations are skipped on prod.
-# 2. Base-branch migrations merged in after a branch migration was introduced.
-#    Production already has those main migrations; branch migrations must be
-#    re-timestamped so they remain the newest migrations in the repository.
+# 2. A base-branch migration landed between branch migrations after they
+#    were introduced. Production can record that version and skip the older
+#    branch files. A base migration older than every branch migration does
+#    not skip them.
 #
 # Branch migrations must therefore be the newest migrations in the repository
 # at the time they are applied, and must stay newest after merges from main.
@@ -58,6 +59,21 @@ function max_timestamp_from_files() {
   done
 
   echo "$max_timestamp"
+}
+
+function min_timestamp_from_files() {
+  local min_timestamp=""
+  local file timestamp
+
+  for file in "$@"; do
+    timestamp=$(timestamp_of "$file")
+    [ -n "$timestamp" ] || continue
+    if [ -z "$min_timestamp" ] || (( timestamp < min_timestamp )); then
+      min_timestamp="$timestamp"
+    fi
+  done
+
+  echo "$min_timestamp"
 }
 
 # Print migration files as "<basename> (timestamp: <ts>)", sorted by timestamp.
@@ -128,12 +144,16 @@ function collect_branch_migrations_skipped_on_prod() {
 function collect_interleaved_base_migrations() {
   local intro_commit="$1"
   local interleaved_lines=()
+  local branch_min_timestamp
+  branch_min_timestamp=$(min_timestamp_from_files "${branch_up_migrations[@]}")
 
   while IFS= read -r file; do
     [[ "$file" == *.up.sql ]] || continue
     local timestamp
     timestamp=$(timestamp_of "$file")
     [ -n "$timestamp" ] || continue
+    # Older than every branch migration. Production still applies those files.
+    (( timestamp < branch_min_timestamp )) && continue
     (( timestamp >= branch_max_timestamp )) && continue
     if git cat-file -e "${intro_commit}:${file}" 2>/dev/null; then
       continue

@@ -9,6 +9,7 @@ import type { useConnectedIntegrations, useIntegrationResources } from "@/hooks/
 import { prepareData } from "@/pages/app/workflowPageHelpers";
 import { TooltipProvider } from "@/ui/tooltip";
 
+import { FactorySettingsLayoutContext } from "./settings/factorySettingsLayoutContext";
 import { PRFeedbackSettingsPopup } from "./PRFeedbackSettingsPopup";
 import { PLANNING_REVIEW_DRAFT } from "./planningReviewMockup";
 import type { PRFeedbackDraftSettings, PRFeedbackSettingsTab } from "./prFeedbackSettingsModel";
@@ -70,21 +71,29 @@ export function renderChecksPopup(
   settings: PRFeedbackDraftSettings = checksDraft(),
   organizationId?: string,
   githubIntegrationId?: string,
-  vcsProvider?: string,
+  { vcsProvider, yamlManaged = false }: { vcsProvider?: string; yamlManaged?: boolean } = {},
 ) {
   render(
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <PRFeedbackSettingsPopup
-          organizationId={organizationId}
-          githubIntegrationId={githubIntegrationId}
-          vcsProvider={vcsProvider}
-          settings={settings}
-          onSave={onSave}
-          onDelete={vi.fn()}
-          onClose={vi.fn()}
-          fixed={false}
-        />
+        <FactorySettingsLayoutContext.Provider
+          value={{
+            organizationId: organizationId ?? "org-1",
+            factoryId: "factory-1",
+            factory: { configurationSource: { enabled: yamlManaged } },
+          }}
+        >
+          <PRFeedbackSettingsPopup
+            organizationId={organizationId}
+            githubIntegrationId={githubIntegrationId}
+            vcsProvider={vcsProvider}
+            settings={settings}
+            onSave={onSave}
+            onDelete={vi.fn()}
+            onClose={vi.fn()}
+            fixed={false}
+          />
+        </FactorySettingsLayoutContext.Provider>
       </QueryClientProvider>
     </MemoryRouter>,
   );
@@ -164,12 +173,14 @@ export function renderAgentSettingsPopup(
     initialTab = "general",
     withAgent = true,
     agentLoading = false,
+    yamlManaged = false,
     probe,
   }: {
     initialPath?: string;
     initialTab?: PRFeedbackSettingsTab;
     withAgent?: boolean;
     agentLoading?: boolean;
+    yamlManaged?: boolean;
     probe?: ReactNode;
   } = {},
 ) {
@@ -179,24 +190,32 @@ export function renderAgentSettingsPopup(
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={[initialPath]}>
-        <PRFeedbackSettingsPopup
-          settings={settings}
-          automationGraph={automationGraph}
-          agent={
-            withAgent
-              ? {
-                  draft: agentLoading ? undefined : PLANNING_REVIEW_DRAFT,
-                  isLoading: agentLoading,
-                  organizationId: "org-1",
-                  onSave: onAgentSave,
-                }
-              : undefined
-          }
-          onSave={onSave}
-          onClose={onClose}
-          initialTab={initialTab}
-          fixed={false}
-        />
+        <FactorySettingsLayoutContext.Provider
+          value={{
+            organizationId: "org-1",
+            factoryId: "factory-1",
+            factory: { configurationSource: { enabled: yamlManaged } },
+          }}
+        >
+          <PRFeedbackSettingsPopup
+            settings={settings}
+            automationGraph={automationGraph}
+            agent={
+              withAgent
+                ? {
+                    draft: agentLoading ? undefined : PLANNING_REVIEW_DRAFT,
+                    isLoading: agentLoading,
+                    organizationId: "org-1",
+                    onSave: onAgentSave,
+                  }
+                : undefined
+            }
+            onSave={onSave}
+            onClose={onClose}
+            initialTab={initialTab}
+            fixed={false}
+          />
+        </FactorySettingsLayoutContext.Provider>
         {probe}
       </MemoryRouter>
     </QueryClientProvider>,

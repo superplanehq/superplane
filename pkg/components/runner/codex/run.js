@@ -24,8 +24,8 @@ const GLOBAL_MCP_SERVER = "superplane_global";
 const GLOBAL_MCP_ENV_VARS = [
   "SUPERPLANE_BASE_URL",
   "SUPERPLANE_RUNNER_TOKEN",
+  "SUPERPLANE_RUNNER_TOKEN_FILE",
   "SUPERPLANE_TASK_DIR",
-  "SUPERPLANE_ANALYSIS_SPEC_FILE",
 ];
 const ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CODEX_CREDENTIAL_ENV_VAR = /^(CODEX_|OPENAI_|SUPERPLANE_CODEX_)/;
@@ -155,7 +155,7 @@ function planningAnalysisEnabled(env = process.env) {
 }
 
 function artifactEnabled(env = process.env) {
-  return envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN");
+  return (envFlag(env, "SUPERPLANE_ARTIFACT_TOKEN") || envFlag(env, "SUPERPLANE_VISUAL_EVIDENCE"));
 }
 
 function visualEvidenceEnabled(env = process.env) {
@@ -265,7 +265,7 @@ function loadGlobalMCPRegistry(taskDir) {
 // every known global tool: Codex exec cannot answer an approval prompt, and the
 // backend rejects a call outside the token scope.
 function globalMCPConfigOverrides(taskDir, env = process.env) {
-  if (!envFlag(env, "SUPERPLANE_RUNNER_TOKEN")) {
+  if (!(envFlag(env, "SUPERPLANE_RUNNER_TOKEN") || envFlag(env, "SUPERPLANE_RUNNER_TOKEN_FILE"))) {
     return [];
   }
   const registry = loadGlobalMCPRegistry(taskDir);

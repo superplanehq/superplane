@@ -65,6 +65,9 @@ func MergeConfidenceChecksFromSteps(steps []runner.AgentStep) ([]string, map[str
 		}
 		ids = append(ids, id)
 		label := strings.TrimSpace(step.Name)
+		if id == "drift" && label == "Drift from Specification" {
+			label = checkLabel(id)
+		}
 		if label == "" {
 			label = id
 		}
@@ -93,6 +96,10 @@ func uniqueMergeConfidenceChecks(names []string) []string {
 // list in memory. Other agent runs are unchanged. The work order id is
 // removed from the task environment.
 func AttachMergeConfidenceEnv(tx *gorm.DB, ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, steps []runner.AgentStep) ([]runner.TaskEnvironmentVariable, *runner.MergeConfidenceScope, error) {
+	return attachMergeConfidenceEnv(tx, ctx, environment, steps, false)
+}
+
+func attachMergeConfidenceEnv(tx *gorm.DB, ctx core.ExecutionContext, environment []runner.TaskEnvironmentVariable, steps []runner.AgentStep, requirePersistedOrder bool) ([]runner.TaskEnvironmentVariable, *runner.MergeConfidenceScope, error) {
 	environment = withoutEnvironmentName(environment, legacyMergeConfidenceToken)
 	orderID, ok := environmentValue(environment, runner.EnvSuperplaneMergeConfidenceOrderID)
 	if !ok {
@@ -100,9 +107,13 @@ func AttachMergeConfidenceEnv(tx *gorm.DB, ctx core.ExecutionContext, environmen
 	}
 	environment = withoutEnvironmentName(environment, runner.EnvSuperplaneMergeConfidenceOrderID)
 
-	workOrderID, err := uuid.Parse(orderID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("merge confidence work order id is invalid")
+	workOrderID := uuid.Nil
+	if !requirePersistedOrder {
+		var err error
+		workOrderID, err = uuid.Parse(orderID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("merge confidence work order id is invalid")
+		}
 	}
 	orgID, err := uuid.Parse(strings.TrimSpace(ctx.OrganizationID))
 	if err != nil {
@@ -128,7 +139,7 @@ func AttachMergeConfidenceEnv(tx *gorm.DB, ctx core.ExecutionContext, environmen
 	if err != nil {
 		return nil, nil, fmt.Errorf("merge confidence workspace: %w", err)
 	}
-	if factory.OnboardingConfigValue().CodexSubscription {
+	if requirePersistedOrder || factory.OnboardingConfigValue().CodexSubscription {
 		order, err := models.FindSubscriptionWorkOrderForRun(tx, orgID, factory.ID, ctx.RunID)
 		if err != nil {
 			return nil, nil, err
@@ -225,6 +236,14 @@ func withoutEnvironmentName(environment []runner.TaskEnvironmentVariable, name s
 
 // PrepareRunner supplies trusted credentials as ordinary environment data.
 func PrepareRunner(tx *gorm.DB, ctx *core.ExecutionContext) error {
+	return prepareRunner(tx, ctx, false)
+}
+
+func PrepareCursorRunner(tx *gorm.DB, ctx *core.ExecutionContext) error {
+	return prepareRunner(tx, ctx, true)
+}
+
+func prepareRunner(tx *gorm.DB, ctx *core.ExecutionContext, requirePersistedOrder bool) error {
 	ctx.RunnerEnvironmentRemove = []string{legacyMergeConfidenceToken, runner.EnvSuperplaneMergeConfidenceOrderID}
 	var configuration struct {
 		EnvironmentFrom []runner.EnvironmentFromEntry `mapstructure:"environmentFrom"`
@@ -257,7 +276,7 @@ func PrepareRunner(tx *gorm.DB, ctx *core.ExecutionContext) error {
 	if len(configuration.Steps) == 0 && configuration.Prompt != "" {
 		configuration.Steps = []runner.AgentStep{{Name: "Prompt", Type: runner.AgentStepPrompt, Prompt: &configuration.Prompt}}
 	}
-	environment, merge, err := AttachMergeConfidenceEnv(tx, *ctx, resolved.Variables, configuration.Steps)
+	environment, merge, err := attachMergeConfidenceEnv(tx, *ctx, resolved.Variables, configuration.Steps, requirePersistedOrder)
 	if err != nil {
 		return err
 	}
@@ -275,7 +294,7 @@ func PrepareRunner(tx *gorm.DB, ctx *core.ExecutionContext) error {
 	ctx.RunnerEnvironment = map[string]string{}
 	for _, item := range prepared {
 		switch item.Name {
-		case runner.EnvSuperplaneBaseURL, runner.EnvSuperplaneRunnerToken, runner.EnvSuperplaneTaskID:
+		case runner.EnvSuperplaneBaseURL, runner.EnvSuperplaneRunnerAuthorization, runner.EnvSuperplaneTaskID:
 			ctx.RunnerEnvironment[item.Name] = item.Value
 		}
 	}

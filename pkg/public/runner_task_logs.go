@@ -26,18 +26,28 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+
 	vars := mux.Vars(r)
 	canvasID, err := uuid.Parse(strings.TrimSpace(vars["canvas_id"]))
 	if err != nil {
 		http.Error(w, "Invalid canvas id", http.StatusBadRequest)
 		return
 	}
+
+	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
+	if err != nil {
+		middleware.SetServerError(r.Context(), err, nil)
+		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
+		return
+	}
+	if !allowed {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
 	executionID, err := uuid.Parse(strings.TrimSpace(vars["execution_id"]))
 	if err != nil {
 		http.Error(w, "Invalid execution id", http.StatusBadRequest)
-		return
-	}
-	if !s.requireCanvasRead(r.Context(), w, canvasID) {
 		return
 	}
 	access, err := runneraction.ResolveLiveLogAccess(database.DB(r.Context()), user.OrganizationID, canvasID, executionID)

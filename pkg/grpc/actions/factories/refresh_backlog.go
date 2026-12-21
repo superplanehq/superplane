@@ -144,8 +144,7 @@ func connectedIntakeAvailabilitySources(
 
 func intakeSourceSupportsAvailability(source string) bool {
 	return source == models.FactoryIntakeSourceGitHubIssues ||
-		source == models.FactoryIntakeSourceJiraIssues ||
-		source == models.FactoryIntakeSourceProductiveTasks
+		source == models.FactoryIntakeSourceJiraIssues
 }
 
 func refreshBacklogOrder(
@@ -247,7 +246,7 @@ func archiveDraftWorkOrderIfCurrent(
 		productanalytics.StableEventID(productanalytics.EventFactoryTaskArchived, orderID.String(), models.FactoryWorkOrderResultArchived),
 		productanalytics.Properties{"archive_source": "backlog_refresh"})
 
-	publishWorkOrderClosed(
+	PublishWorkOrderClosed(
 		db,
 		orgID,
 		factory,
@@ -256,6 +255,7 @@ func archiveDraftWorkOrderIfCurrent(
 		models.FactoryWorkOrderStateDraft,
 		models.FactoryWorkOrderResultArchived,
 		false,
+		models.CanvasColumnKeyBacklog,
 	)
 	return true, false
 }

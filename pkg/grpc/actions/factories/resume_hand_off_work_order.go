@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/go-github/v84/github"
@@ -52,6 +53,7 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 	}
 	var dispatched *workOrderLineDispatchResult
 	var startIndex int
+	var implementIndex int
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := order.LockForUpdate(tx); err != nil {
 			return err
@@ -75,7 +77,10 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 		}
 		switch intent.Column {
 		case HandOffColumnImplement:
-			startIndex, err = resolveImplementationStageIndex(stages)
+			implementIndex, err = resolveImplementationStageIndex(stages)
+			if err == nil {
+				startIndex, err = executionPlanIndexForLineStep(tx, line, implementIndex)
+			}
 		case HandOffColumnVerify:
 			startIndex, err = resolveVerifyStageIndex(stages)
 		default:
@@ -88,18 +93,19 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 			return err
 		}
 		if intent.Column == HandOffColumnImplement {
-			dispatched, err = dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, startIndex, false, req.GetModel(), req.GetThinkingLevel())
+			dispatched, err = dispatchWorkOrderOnLineTx(tx, factory, order.ID, line, &actor, startIndex, false, models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: req.GetThinkingLevel(), CursorVariant: req.GetCursorVariant()})
 			if err == nil {
 				order = dispatched.order
 			}
 			return err
 		}
-		if err := validateHandOffOverrides(tx, factory, order, line, req.GetModel(), req.GetThinkingLevel()); err != nil {
+		if err := validateHandOffModel(tx, factory, order, line, req.GetModel()); err != nil {
 			return err
 		}
+		// Verify records a passed stage without running any line steps.
 		normalizedThinking, err := runner.NormalizeDispatchThinkingLevel(req.GetThinkingLevel())
 		if err != nil {
-			return err
+			return invalidArgument(err.Error())
 		}
 		return recordVerifyHandOff(tx, factory, order, line, &actor, pullRequests, startIndex, models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: normalizedThinking})
 	})
@@ -108,10 +114,14 @@ func ResumeHandOffWorkOrder(ctx context.Context, deps IntakeDependencies, organi
 	}
 	if dispatched != nil {
 		publishDispatchedWorkOrder(dispatched.logger, orgID, factory.ID, order, &actor, dispatched.fromState, dispatched.startedSteps)
-		startImplementColumnAutomations(db, dispatched.logger, dispatched.factory, dispatched.order, startIndex)
+		startColumnLeaveAfterDispatch(db, dispatched)
+		startImplementColumnAutomations(db, dispatched.logger, dispatched.factory, dispatched.order, implementIndex)
 	} else {
 		if _, err := publishVerificationHandOff(ctx, deps, db, factory, order); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to refresh pull request")
+		}
+		if err := StartColumnLeaveCustomAutomations(db, factory, order, models.CanvasColumnKeyBacklog, ""); err != nil {
+			log.WithError(err).Warnf("Failed to start Backlog leave automation for order %s", order.ID)
 		}
 	}
 	serialized, err := loadAndSerializeWorkOrder(ctx, factory, order)
@@ -199,26 +209,17 @@ func discardStaleHandOff(ctx context.Context, factory *models.Factory, order *mo
 	return &pb.ResumeHandOffWorkOrderResponse{Order: serialized, Column: "backlog"}, nil
 }
 
-func validateHandOffOverrides(tx *gorm.DB, f *models.Factory, o *models.FactoryWorkOrder, line *models.FactoryLine, model, thinking string) error {
-	if strings.TrimSpace(model) != "" {
-		allowed, _, err := listLineRunnerModels(tx, f.OrganizationID, f.ID, line.Name, subscriptionOrderOwnerID(tx, o))
-		if err != nil {
-			return err
-		}
-		found := false
-		for _, id := range allowed {
-			if id == strings.TrimSpace(model) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return invalidArgument("The selected model is unavailable for this task owner.")
-		}
+func validateHandOffModel(tx *gorm.DB, factory *models.Factory, order *models.FactoryWorkOrder, line *models.FactoryLine, model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return nil
 	}
-	normalized, err := runner.NormalizeDispatchThinkingLevel(thinking)
+	allowed, _, err := listLineRunnerModels(tx, factory.OrganizationID, factory.ID, line.Name, subscriptionOrderOwnerID(tx, order))
 	if err != nil {
-		return invalidArgument(err.Error())
+		return err
 	}
-	return validateLineThinkingLevel(tx, line, normalized)
+	if !slices.Contains(allowed, model) {
+		return invalidArgument("The selected model is unavailable for this task owner.")
+	}
+	return nil
 }

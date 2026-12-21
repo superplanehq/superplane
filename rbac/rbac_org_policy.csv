@@ -20,6 +20,7 @@ p,/roles/org_maintainer,/org/*,factories,update
 p,/roles/org_maintainer,/org/*,factories,delete
 p,/roles/org_maintainer,/org/*,integrations,create
 p,/roles/org_maintainer,/org/*,integrations,read
+p,/roles/org_maintainer,/org/*,work_order_agent_content,read
 p,/roles/org_maintainer,/org/*,integrations,update
 p,/roles/org_maintainer,/org/*,integrations,delete
 p,/roles/org_maintainer,/org/*,secrets,create
@@ -41,3 +42,5 @@ p,/roles/org_admin,/org/*,api_keys,delete
 p,/roles/org_admin,/org/*,org,update
 p,/roles/org_admin,/org/*,org,delete
 p,/roles/org_admin,/org/*,factories,publish
+p,/roles/org_admin,/org/*,sso,read
+p,/roles/org_admin,/org/*,sso,update

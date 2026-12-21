@@ -1,4 +1,5 @@
-import { useCodexActionGuard } from "@/pages/factories/codex/codexActionContext";
+import { integrationKeys } from "./useIntegrations";
+import { useSubscriptionActionGuard } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import {
   factoriesCreateFactoryIntake,
   factoriesDeleteFactoryIntake,
@@ -171,6 +172,7 @@ export function useCreateFactoryIntake(organizationId: string, factoryId: string
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: factoryIntakesKey(organizationId, factoryId) });
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
       // A new intake seeds the newest items of its source, so the Backlog
       // already holds tasks the cached list does not know about.
       void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.workOrders(organizationId, factoryId) });
@@ -194,8 +196,10 @@ export function useDeleteFactoryIntake(organizationId: string, factoryId: string
       );
     },
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.detail(organizationId, factoryId) });
       void queryClient.invalidateQueries({ queryKey: factoryIntakesKey(organizationId, factoryId) });
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
       void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.workOrders(organizationId, factoryId) });
       void queryClient.invalidateQueries({
         queryKey: factoryQueryKeys.workOrdersPagePrefix(organizationId, factoryId),
@@ -247,6 +251,7 @@ export function useUpdateFactoryIntake(organizationId: string, factoryId: string
       );
       void queryClient.invalidateQueries({ queryKey: factoryIntakesKey(organizationId, factoryId) });
       void queryClient.invalidateQueries({ queryKey: factoryAppsKey(organizationId, factoryId) });
+      void queryClient.invalidateQueries({ queryKey: integrationKeys.workspace(organizationId, factoryId) });
       void queryClient.invalidateQueries({
         queryKey: factoryIntakeQueryKeys.runs(organizationId, factoryId, variables.intakeId),
       });
@@ -327,11 +332,11 @@ export function useSearchFactoryIntakeItems({
 
 export function useImportFactoryIntakeItem(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
-  const guardCodexAction = useCodexActionGuard(organizationId, factoryId);
+  const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
 
   return useMutation({
     mutationFn: async (input: { intakeId: string; itemId: string }): Promise<FactoriesWorkOrder> => {
-      return guardCodexAction(async () => {
+      return guardSubscriptionAction(async () => {
         const response = await factoriesImportFactoryIntakeItem(
           withOrganizationHeader({
             organizationId,

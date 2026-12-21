@@ -113,9 +113,8 @@ func intakeSourceSupportsPause(source string) bool {
 	return source == models.FactoryIntakeSourceGitHubIssues ||
 		source == models.FactoryIntakeSourceSentryExceptions ||
 		source == models.FactoryIntakeSourceJiraIssues ||
-		source == models.FactoryIntakeSourceProductiveTasks ||
 		source == models.FactoryIntakeSourceDependabotAlerts ||
-		source == models.FactoryIntakeSourceLinearIssues
+		source == models.FactoryIntakeSourceLinearIssues || source == models.FactoryIntakeSourceSlackMentions
 }
 
 func resolveUpdatedIntakeBinding(
@@ -126,6 +125,13 @@ func resolveUpdatedIntakeBinding(
 ) (*intakeBinding, error) {
 	if req.IntegrationId == nil && req.ResourceId == nil {
 		return nil, nil
+	}
+	if intake.Source == models.FactoryIntakeSourceWebhook {
+		binding, err := resolveWebhookIntakeBinding(db, factory, req.GetResourceId())
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to update factory intake")
+		}
+		return binding, nil
 	}
 	if req.IntegrationId == nil || req.ResourceId == nil {
 		return nil, factoryErrorToStatus(
@@ -303,6 +309,17 @@ func applyIntakeGraphUpdate(
 		if err != nil {
 			return err
 		}
+		if intake.Source == models.FactoryIntakeSourceSlackMentions && graph.TriggerIntegrationID(spec) != binding.integrationRef().ID {
+			trigger := findIntakeNode(nodes, graph.TriggerNodeID)
+			// Slack must create a subscription and validate the channel on the new connection.
+			trigger.Metadata = maps.Clone(trigger.Metadata)
+			delete(trigger.Metadata, "appSubscriptionID")
+			delete(trigger.Metadata, "channel")
+			nodes, edges, err = replaceIntakeTrigger(tx, canvas.ID, graph.TriggerNodeID, nodes, edges)
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	if err := canvases.PublishGeneratedCanvasNodes(
@@ -316,6 +333,10 @@ func applyIntakeGraphUpdate(
 		intakePublisherOptions(deps, canvas.OrganizationID),
 	); err != nil {
 		return err
+	}
+
+	if binding != nil && intake.Source == models.FactoryIntakeSourceSlackMentions {
+		return validateSlackIntakeSetup(tx, canvas.ID)
 	}
 
 	// A save with the same settings does not set the trigger up again.
@@ -332,8 +353,7 @@ func retryFailedIntakeWebhook(tx *gorm.DB, canvasID uuid.UUID, triggerNodeID str
 		return nil
 	}
 
-	_, err := webhook.Reprovision(tx, webhook.Configuration.Data())
-	return err
+	return webhook.RetrySetup(tx)
 }
 
 func applyIntakeSettingsToGraph(
@@ -343,6 +363,18 @@ func applyIntakeSettingsToGraph(
 	settings *pb.FactoryIntake_Settings,
 	nodes []models.Node,
 	edges []models.Edge,
+) ([]models.Node, []models.Edge, error) {
+	return writeIntakeSettingsToGraph(source, graph, spec, settings, nodes, edges, true)
+}
+
+func writeIntakeSettingsToGraph(
+	source string,
+	graph intakeGraph,
+	spec models.LiveCanvasSpec,
+	settings *pb.FactoryIntake_Settings,
+	nodes []models.Node,
+	edges []models.Edge,
+	requireScope bool,
 ) ([]models.Node, []models.Edge, error) {
 	if settings.DefaultOwnerId != nil {
 		if !intakeSourceSupportsDefaultOwner(source) {
@@ -372,10 +404,17 @@ func applyIntakeSettingsToGraph(
 	if source == models.FactoryIntakeSourceGitHubIssues {
 		updated = deriveGitHubIssueListening(updated)
 	}
-	if source == models.FactoryIntakeSourceLinearIssues && !linearIntakeHasScope(updated) {
+	if source == models.FactoryIntakeSourceWebhook {
+		var err error
+		nodes, err = applyWebhookIntakeSettingsToGraph(graph, updated, nodes)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if requireScope && source == models.FactoryIntakeSourceLinearIssues && !linearIntakeHasScope(updated) {
 		return nil, nil, invalidArgument("a Linear team is required")
 	}
-	if source == models.FactoryIntakeSourceSentryExceptions && len(updated.SentryProjectIDs) == 0 {
+	if requireScope && source == models.FactoryIntakeSourceSentryExceptions && len(updated.SentryProjectIDs) == 0 {
 		return nil, nil, invalidArgument("at least one Sentry project is required")
 	}
 	if intakeSourceHasFilterNode(source) &&
@@ -396,6 +435,14 @@ func applyIntakeSettingsToGraph(
 	for i := range nodes {
 		switch nodes[i].ID {
 		case graph.TriggerNodeID:
+			nodes[i].Metadata = maps.Clone(nodes[i].Metadata)
+			if nodes[i].Metadata == nil {
+				nodes[i].Metadata = map[string]any{}
+			}
+			nodes[i].Metadata["intakeConfidencePct"] = updated.ConfidencePct
+			if source == models.FactoryIntakeSourceGitHubIssues && !updated.listeningConfigured {
+				delete(nodes[i].Metadata, "intakeExplicitIssueEvents")
+			}
 			configuration := maps.Clone(nodes[i].Configuration)
 			if configuration == nil {
 				configuration = map[string]any{}
@@ -406,10 +453,9 @@ func applyIntakeSettingsToGraph(
 				nodes[i].Configuration = configuration
 			case models.FactoryIntakeSourceSentryExceptions:
 				configuration["actions"] = intakeSentryActionsFor(updated)
-				applySentryProjectConfiguration(configuration, updated.SentryProjectIDs)
-				nodes[i].Configuration = configuration
-			case models.FactoryIntakeSourceProductiveTasks:
-				configuration["actions"] = intakeProductiveTriggerActions(updated)
+				if requireScope || len(updated.SentryProjectIDs) > 0 {
+					applySentryProjectConfiguration(configuration, updated.SentryProjectIDs)
+				}
 				nodes[i].Configuration = configuration
 			case models.FactoryIntakeSourceJiraIssues:
 				configuration["events"] = intakeTriggerEventsFor(updated)
@@ -454,9 +500,24 @@ func applyIntakeBindingToGraph(
 		return nil, invalidArgument("intake automation has no trigger to update")
 	}
 
+	if binding.integrationRef() == nil {
+		for i := range nodes {
+			if nodes[i].ID != graph.TriggerNodeID {
+				continue
+			}
+			configuration := maps.Clone(nodes[i].Configuration)
+			if configuration == nil {
+				configuration = map[string]any{}
+			}
+			maps.Copy(configuration, binding.configuration())
+			nodes[i].Configuration = configuration
+		}
+		return nodes, nil
+	}
+
 	boundID := binding.integrationRef().ID
 	for i := range nodes {
-		if nodes[i].ID != graph.TriggerNodeID && nodes[i].ID != graph.EnrichIssueNodeID &&
+		if nodes[i].ID != graph.TriggerNodeID && nodes[i].ID != graph.PrepareSlackMentionNodeID && nodes[i].ID != graph.EnrichIssueNodeID &&
 			nodes[i].ID != graph.SentryIssueRequestNodeID && nodes[i].ID != graph.SentryEventRequestNodeID && nodes[i].ID != graph.SentryRecommendedEventRequestNodeID {
 			continue
 		}
@@ -476,6 +537,11 @@ func applyIntakeBindingToGraph(
 		configuration := maps.Clone(nodes[i].Configuration)
 		if configuration == nil {
 			configuration = map[string]any{}
+		}
+		if graph.PrepareSlackMentionNodeID != "" {
+			delete(configuration, "channel")
+			delete(configuration, "channels")
+			delete(configuration, "allChannels")
 		}
 		for name, value := range binding.configuration() {
 			configuration[name] = value
@@ -499,7 +565,7 @@ func intakeGraphUpdateMessage(settings *pb.FactoryIntake_Settings, binding *inta
 
 func intakePublisherOptions(deps IntakeDependencies, orgID uuid.UUID) changesets.CanvasPublisherOptions {
 	return changesets.CanvasPublisherOptions{
-		Registry:       deps.Registry,
+		Registry:       deps.automationRegistry(),
 		OrgID:          orgID,
 		Encryptor:      deps.Encryptor,
 		AuthService:    deps.AuthService,

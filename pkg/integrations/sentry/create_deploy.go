@@ -201,12 +201,21 @@ func (c *CreateDeploy) Execute(ctx core.ExecutionContext) error {
 		return fmt.Errorf("failed to create sentry client: %w", err)
 	}
 
+	deploy, err := createDeploy(client, config)
+	if err != nil {
+		return fmt.Errorf("failed to create sentry deploy: %w", err)
+	}
+
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "sentry.deploy", []any{deploy})
+}
+
+func createDeploy(client *Client, config CreateDeployConfiguration) (*Deploy, error) {
 	projects := []string(nil)
 	if config.Project != "" {
 		projects = []string{config.Project}
 	}
 
-	deploy, err := client.CreateDeploy(config.ReleaseVersion, CreateDeployRequest{
+	return client.CreateDeploy(config.ReleaseVersion, CreateDeployRequest{
 		Environment:  config.Environment,
 		Name:         config.Name,
 		URL:          config.URL,
@@ -214,11 +223,6 @@ func (c *CreateDeploy) Execute(ctx core.ExecutionContext) error {
 		DateStarted:  config.DateStarted,
 		DateFinished: config.DateFinished,
 	})
-	if err != nil {
-		return fmt.Errorf("failed to create sentry deploy: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "sentry.deploy", []any{deploy})
 }
 
 func (c *CreateDeploy) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

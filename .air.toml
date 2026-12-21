@@ -10,7 +10,7 @@ delay = 500
 include_ext = ["go", "yaml", "yml", "js"]
 # Generated Go files change throughout pb.gen; rebuild once after it finishes.
 include_file = [".air-rebuild"]
-exclude_dir = ["web_src", "tmp", "build", "release", "api/swagger", "node_modules", "pkg/protos", "pkg/openapi_client"]
+exclude_dir = ["web_src", "tmp", "build", "release", "api/swagger", "node_modules", "forge/bitbucket/node_modules", "pkg/protos", "pkg/openapi_client"]
 stop_on_error = true
 send_interrupt = true
 kill_delay = "3s"

@@ -26,12 +26,20 @@ func (s *Server) handleRunnerLiveLogSession(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid canvas id", http.StatusBadRequest)
 		return
 	}
+
+	allowed, err := s.canReadCanvas(r.Context(), user, canvasID)
+	if err != nil {
+		http.Error(w, "Authorization check failed", http.StatusInternalServerError)
+		return
+	}
+	if !allowed {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
 	executionID, err := uuid.Parse(strings.TrimSpace(vars["execution_id"]))
 	if err != nil {
 		http.Error(w, "Invalid execution id", http.StatusBadRequest)
-		return
-	}
-	if !s.requireCanvasRead(r.Context(), w, canvasID) {
 		return
 	}
 

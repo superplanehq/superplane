@@ -1,4 +1,5 @@
 "use strict";
+const { readRunnerToken } = require("./runner_credentials");
 
 function requiredEnv(name, env) {
   const value = String((env && env[name]) || "").trim();
@@ -12,7 +13,7 @@ async function publishMarkdown(input, env = process.env, fetchImpl = fetch) {
   const title = String((input && input.title) || "").trim();
   const key = String((input && input.key) || "").trim();
   const baseURL = requiredEnv("SUPERPLANE_BASE_URL", env).replace(/\/$/, "");
-  const token = requiredEnv("SUPERPLANE_RUNNER_TOKEN", env);
+  const token = readRunnerToken(env);
   const response = await fetchImpl(`${baseURL}/api/v1/runner/task/markdown`, {
     method: "POST",
     headers: {

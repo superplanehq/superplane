@@ -34,7 +34,7 @@ vi.mock("@/hooks/useFactoryIntakeData", () => ({
 
 function renderDialog(onCreated = vi.fn()) {
   return render(
-    <MemoryRouter initialEntries={["/org-1/workspaces/sp/lines/line-plan/setup/github"]}>
+    <MemoryRouter initialEntries={["/org-1/workspaces/sp/line/setup/github"]}>
       <GitHubIntakeSetupDialog
         organizationId="org-1"
         factoryId="factory-1"
@@ -57,9 +57,7 @@ describe("GitHubIntakeSetupDialog", () => {
     mocks.subscription = true;
     const user = userEvent.setup();
     renderDialog();
-    await user.click(screen.getByTestId("github-setup-finish"));
-    expect(mocks.createIntake).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent("Select a default task owner");
+    expect(screen.getByTestId("github-setup-finish")).toBeDisabled();
     await user.click(screen.getByRole("combobox", { name: /Default task owner/ }));
     await user.click(await screen.findByRole("option", { name: "Alice" }));
     await user.click(screen.getByTestId("github-setup-finish"));
@@ -97,7 +95,7 @@ describe("GitHubIntakeSetupDialog", () => {
     const user = userEvent.setup();
     const onCreated = vi.fn();
     render(
-      <MemoryRouter initialEntries={["/org-1/workspaces/sp/lines/line-plan/setup/github"]}>
+      <MemoryRouter initialEntries={["/org-1/workspaces/sp/line/setup/github"]}>
         <GitHubIntakeSetupDialog
           organizationId="org-1"
           factoryId="factory-1"

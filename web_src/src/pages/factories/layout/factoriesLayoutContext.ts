@@ -1,4 +1,4 @@
-import type { FactoriesFactory } from "@/api-client";
+import type { FactoriesFactory, FactoriesFactoryConfigurationSource } from "@/api-client";
 import { createContext, useContext } from "react";
 
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
@@ -12,6 +12,7 @@ export interface FactoriesLayoutContextValue {
   /** Canonical workspace URL segment (`sp-k7m2xqab`) — use for building links. */
   routeSegment?: string;
   factory: FactoriesFactory | null;
+  configurationSource?: FactoriesFactoryConfigurationSource;
   factories: FactoriesFactory[];
   openCreateWorkOrder: () => void;
 }

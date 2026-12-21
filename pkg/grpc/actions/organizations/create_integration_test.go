@@ -17,6 +17,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/licensing/licensingtest"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -358,6 +359,22 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.ErrorIs(t, findErr, gorm.ErrRecordNotFound)
 	})
 
+	t.Run("Slack setup action opens a new tab after reloading the integration", func(t *testing.T) {
+		r.Registry.Integrations["slack"] = &slack.Slack{}
+		org, err := models.CreateOrganization(support.RandomName("org"), "")
+		require.NoError(t, err)
+		name := support.RandomName("integration")
+		response, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, org.ID.String(), "slack", name, nil)
+		require.NoError(t, err)
+		require.True(t, response.GetIntegration().GetStatus().GetBrowserAction().GetOpenInNewTab())
+
+		stored, err := models.FindIntegrationByName(database.Conn(), org.ID, name)
+		require.NoError(t, err)
+		serialized, err := serializeIntegration(r.Registry, stored, nil)
+		require.NoError(t, err)
+		assert.True(t, serialized.GetStatus().GetBrowserAction().GetOpenInNewTab())
+	})
+
 	t.Run("sentry uses hosted install when the public app env is set", func(t *testing.T) {
 		org, err := models.CreateOrganization(support.RandomName("org"), "")
 		require.NoError(t, err)
@@ -374,6 +391,7 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.Nil(t, response.Integration.Status.SetupState)
 		require.NotNil(t, response.Integration.Status.BrowserAction)
 		assert.Equal(t, "GET", response.Integration.Status.BrowserAction.Method)
+		assert.False(t, response.Integration.Status.BrowserAction.GetOpenInNewTab())
 		assert.Contains(t, response.Integration.Status.BrowserAction.Url, "/api/v1/sentry/app/install?state=")
 	})
 
@@ -427,29 +445,10 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.Equal(t, true, stored.Configuration.Data()["privateApp"])
 	})
 
-	t.Run("github wizard rejects a GitHub Enterprise host when the flag is off", func(t *testing.T) {
-		t.Cleanup(github.WithGitHubEnterpriseForTest(githubenterprise.NewService(
-			licensingtest.EnterpriseService(licensing.FeatureGitHubEnterprise),
-		)))
-		org, err := models.CreateOrganization(support.RandomName("org"), "")
-		require.NoError(t, err)
-		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
-
-		appConfig, err := structpb.NewStruct(map[string]any{"privateApp": true, "host": "acme.ghe.com"})
-		require.NoError(t, err)
-
-		name := support.RandomName("integration")
-		_, err = CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, org.ID.String(), "github", name, appConfig)
-		require.Error(t, err)
-		assert.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
-		assert.Equal(t, "GitHub Enterprise is not available", grpcerrors.StatusMessage(err))
-	})
-
-	t.Run("github wizard rejects a GitHub Enterprise host in Community when the flag is on", func(t *testing.T) {
+	t.Run("github wizard rejects an unlicensed GitHub Enterprise host", func(t *testing.T) {
 		t.Cleanup(github.WithGitHubEnterpriseForTest(githubenterprise.NewService(licensing.Community)))
 		org, err := models.CreateOrganization(support.RandomName("org"), "")
 		require.NoError(t, err)
-		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureGitHubEnterprise))
 		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureNewIntegrationSetupFlow))
 		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
 
@@ -463,7 +462,7 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.Equal(t, licensing.ErrNotLicensed.Error(), grpcerrors.StatusMessage(err))
 	})
 
-	t.Run("github wizard accepts GitHub Enterprise Cloud when the flag and the license are on", func(t *testing.T) {
+	t.Run("github wizard accepts licensed GitHub Enterprise Cloud without an experimental flag", func(t *testing.T) {
 		t.Cleanup(github.WithGitHubEnterpriseForTest(githubenterprise.NewService(
 			licensingtest.EnterpriseService(licensing.FeatureGitHubEnterprise),
 		)))
@@ -475,14 +474,13 @@ func Test__CreateIntegration(t *testing.T) {
 		t.Setenv("SUPERPLANE_GITHUB_APP_PRIVATE_KEY", "test-pem")
 		t.Setenv("SUPERPLANE_GITHUB_APP_WEBHOOK_SECRET", "whsec")
 		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
-		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureGitHubEnterprise))
 
 		restore := github.WithProbeGitHubHostForTest(func(core.HTTPContext, githubcommon.Host, uuid.UUID) error {
 			return nil
 		})
 		t.Cleanup(restore)
 
-		appConfig, err := structpb.NewStruct(map[string]any{"host": "acme.ghe.com"})
+		appConfig, err := structpb.NewStruct(map[string]any{"host": "https://acme.ghe.com"})
 		require.NoError(t, err)
 
 		name := support.RandomName("integration")
@@ -507,7 +505,6 @@ func Test__CreateIntegration(t *testing.T) {
 		org, err := models.CreateOrganization(support.RandomName("org"), "")
 		require.NoError(t, err)
 		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
-		require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureGitHubEnterprise))
 		t.Cleanup(github.WithProbeGitHubHostForTest(func(core.HTTPContext, githubcommon.Host, uuid.UUID) error {
 			return nil
 		}))

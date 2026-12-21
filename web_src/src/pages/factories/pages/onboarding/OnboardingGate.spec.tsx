@@ -13,10 +13,10 @@ const FACTORY_KEY = "PAY";
 const ROUTE_SEGMENT = "pay-k7m2xqab";
 const BARE_SETUP_PATH = `/org-1/workspaces/${FACTORY_KEY}/setup`;
 const BARE_OVERVIEW_PATH = `/org-1/workspaces/${FACTORY_KEY}/overview`;
-const BARE_BOARD_PATH = `/org-1/workspaces/${FACTORY_KEY}/lines/line-plan`;
+const BARE_BOARD_PATH = `/org-1/workspaces/${FACTORY_KEY}`;
 const SETUP_PATH = `/org-1/workspaces/${ROUTE_SEGMENT}/setup`;
 const OVERVIEW_PATH = `/org-1/workspaces/${ROUTE_SEGMENT}/overview`;
-const BOARD_PATH = `/org-1/workspaces/${ROUTE_SEGMENT}/lines/line-plan`;
+const BOARD_PATH = `/org-1/workspaces/${ROUTE_SEGMENT}`;
 const GITHUB_SETUP_PATH = `/org-1/workspaces/${FACTORY_KEY}/settings/organization/integrations/github/setup`;
 const GITHUB_DETAIL_PATH = `/org-1/workspaces/${FACTORY_KEY}/settings/organization/integrations/int-ghe`;
 
@@ -110,7 +110,7 @@ function CompletionHarness() {
         <Route path="/:organizationId/workspaces/:factoryKey" element={<Layout />}>
           <Route element={<OnboardingGate />}>
             <Route path="setup" element={<CurrentPath />} />
-            <Route path="lines/:lineId" element={<CurrentPath />} />
+            <Route index element={<CurrentPath />} />
           </Route>
         </Route>
       </Routes>
@@ -128,7 +128,7 @@ function renderRoute(path: string) {
             <Route path="overview" element={<CurrentPath />} />
             <Route path="setup" element={<CurrentPath />} />
             <Route path="lines" element={<CurrentPath />} />
-            <Route path="lines/:lineId" element={<CurrentPath />} />
+            <Route index element={<CurrentPath />} />
             <Route path="settings/organization/integrations/:integrationName/setup" element={<CurrentPath />} />
             <Route path="settings/organization/integrations/:integrationId" element={<CurrentPath />} />
           </Route>
@@ -148,6 +148,18 @@ describe("OnboardingGate", () => {
     renderRoute(BARE_OVERVIEW_PATH);
 
     expect(await screen.findByText(SETUP_PATH)).toBeInTheDocument();
+  });
+
+  it("copies the plan and apply commands for the workspace that awaits its first apply", async () => {
+    const user = userEvent.setup();
+    factory = { ...factory, awaitingFirstApply: true };
+    renderRoute(BOARD_PATH);
+
+    await user.click(screen.getByRole("button", { name: "Copy plan command" }));
+    expect(await navigator.clipboard.readText()).toBe("superplane workspace plan --workspace PAY");
+
+    await user.click(screen.getByRole("button", { name: "Copy apply command" }));
+    expect(await navigator.clipboard.readText()).toBe("superplane workspace apply --workspace PAY");
   });
 
   it("sends an incomplete initial workspace from the org path to account onboarding", async () => {

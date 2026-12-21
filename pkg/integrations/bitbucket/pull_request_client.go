@@ -2,6 +2,7 @@ package bitbucket
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,25 +103,11 @@ func (c *Client) RepositoryHasBranches(repository string) (bool, error) {
 
 // GetBranchHead returns the head commit SHA of a branch.
 func (c *Client) GetBranchHead(repository, branch string) (string, error) {
-	path, err := repositoryPath(repository)
-	if err != nil {
-		return "", err
-	}
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return "", fmt.Errorf("branch is required")
 	}
-
-	var response struct {
-		Target struct {
-			Hash string `json:"hash"`
-		} `json:"target"`
-	}
-	endpoint := fmt.Sprintf("%s/repositories/%s/refs/branches/%s", baseURL, path, url.PathEscape(branch))
-	if err := c.doJSON(http.MethodGet, endpoint, nil, http.StatusOK, &response); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(response.Target.Hash), nil
+	return c.ResolveBranch(context.Background(), repository, branch)
 }
 
 func (c *Client) ListPullRequests(repository string, opts PullRequestListOptions) ([]map[string]any, error) {

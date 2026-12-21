@@ -17,23 +17,33 @@ import (
 type EnsurePullRequestReviewers struct{}
 
 type ensureReviewersConfiguration struct {
-	Repository      string             `json:"repository" mapstructure:"repository"`
-	PullNumber      any                `json:"pullNumber" mapstructure:"pullNumber"`
-	Reviewers       []ReviewerIdentity `json:"reviewers" mapstructure:"reviewers"`
-	Managed         bool               `json:"managed" mapstructure:"managed"`
-	ExpectedHeadSHA string             `json:"expectedHeadSha" mapstructure:"expectedHeadSha"`
+	WithdrawalExplanationExecutionID string             `json:"withdrawalExplanationExecutionId,omitempty" mapstructure:"withdrawalExplanationExecutionId"`
+	Repository                       string             `json:"repository" mapstructure:"repository"`
+	PullNumber                       any                `json:"pullNumber" mapstructure:"pullNumber"`
+	Reviewers                        []ReviewerIdentity `json:"reviewers" mapstructure:"reviewers"`
+	Managed                          bool               `json:"managed" mapstructure:"managed"`
+	ExpectedHeadSHA                  string             `json:"expectedHeadSha" mapstructure:"expectedHeadSha"`
 }
 
-type ensureReviewersOutcome struct {
-	ExecutionID    string             `json:"executionId"`
-	Status         string             `json:"status"`
-	Reason         string             `json:"reason,omitempty"`
-	HeadSHA        string             `json:"headSha"`
-	Requested      []ReviewerIdentity `json:"requested"`
-	AlreadyCovered []ReviewerIdentity `json:"alreadyCovered"`
-	Selected       []ReviewerIdentity `json:"selected"`
-	Removed        []ReviewerIdentity `json:"removed"`
+type reviewerWithdrawal struct {
+	Reviewer    ReviewerIdentity `json:"reviewer"`
+	AssessedSHA string           `json:"assessedSha"`
 }
+
+type ReviewersOutcome struct {
+	Requests       []observedReviewRequest `json:"requests,omitempty"`
+	Withdrawals    []reviewerWithdrawal    `json:"withdrawals"`
+	ExecutionID    string                  `json:"executionId"`
+	Status         string                  `json:"status"`
+	Reason         string                  `json:"reason,omitempty"`
+	HeadSHA        string                  `json:"headSha"`
+	Requested      []ReviewerIdentity      `json:"requested"`
+	AlreadyCovered []ReviewerIdentity      `json:"alreadyCovered"`
+	Selected       []ReviewerIdentity      `json:"selected"`
+	Removed        []ReviewerIdentity      `json:"removed"`
+}
+
+type ensureReviewersOutcome = ReviewersOutcome
 
 func (c *EnsurePullRequestReviewers) Name() string  { return "github.ensurePullRequestReviewers" }
 func (c *EnsurePullRequestReviewers) Label() string { return "Ensure Pull Request Reviewers" }
@@ -47,7 +57,7 @@ By default, add missing requests and preserve all existing requests. Enable mana
 
 Request replacements before withdrawals. Preserve pre-existing requests, requests owned by other automations, team requests, and submitted reviews. Never infer ownership from old PR descriptions or current requests. Keep suitable reviewers across selections.
 
-Ordered publication state fences superseded runs and records partial writes for retry. Output includes requested, alreadyCovered, selected, and removed identities. GitHub reads and mutations are not atomic.`
+Ordered publication state fences superseded runs and records partial writes for retry. Output includes requested, alreadyCovered, selected, and removed identities. The withdrawals ledger preserves confirmed removals and their assessed commits across retries. An uncertain withdrawal that remains requested prevents an empty selection from completing. Supply withdrawalExplanationExecutionId after the managed withdrawal comment succeeds to acknowledge its ledger without changing requests. GitHub reads and mutations are not atomic.`
 }
 func (c *EnsurePullRequestReviewers) Icon() string  { return "github" }
 func (c *EnsurePullRequestReviewers) Color() string { return "gray" }
@@ -59,6 +69,7 @@ func (c *EnsurePullRequestReviewers) Configuration() []configuration.Field {
 	return append(fields,
 		reviewerConfigurationField(),
 		configuration.Field{Name: "managed", Label: "Manage reviewer requests", Type: configuration.FieldTypeBool, Description: "Reconcile requests added by this automation. An empty selection withdraws its pending requests."},
+		configuration.Field{Name: "withdrawalExplanationExecutionId", Label: "Withdrawal Explanation Execution ID", Type: configuration.FieldTypeString, Description: "A confirmed managed withdrawal comment in this attempt. Acknowledge its withdrawal ledger without changing requests."},
 		configuration.Field{Name: "expectedHeadSha", Label: "Expected Head SHA", Type: configuration.FieldTypeString, Description: "Skip the request if the current head differs from this commit."},
 	)
 }
@@ -85,7 +96,7 @@ func (c *EnsurePullRequestReviewers) Setup(ctx core.SetupContext) error {
 	}
 	return (&ListPullRequestReviewCandidates{}).Setup(ctx)
 }
-func validateDesiredReviewers(reviewers []ReviewerIdentity) error {
+func ValidateDesiredReviewers(reviewers []ReviewerIdentity) error {
 	if len(reviewers) == 0 {
 		return fmt.Errorf("at least one reviewer is required")
 	}
@@ -122,12 +133,20 @@ func (c *EnsurePullRequestReviewers) Execute(ctx core.ExecutionContext) error {
 	if config.Managed {
 		return reconcileManagedReviewers(ctx, client, config, number)
 	}
-	read := func() (*github.PullRequest, error) {
-		pr, _, err := client.GetPullRequest(context.Background(), config.Repository, number)
-		return pr, err
+	outcome, err := EnsureMissingReviewers(context.Background(), client, config.Repository, number, config.Reviewers, config.ExpectedHeadSHA)
+	if err != nil {
+		return err
 	}
-	emit := func(outcome ensureReviewersOutcome) error {
-		return ctx.ExecutionState.Emit("default", "github.pullRequestReviewersEnsured", []any{outcome})
+	outcome.ExecutionID = ctx.ID.String()
+	return ctx.ExecutionState.Emit("default", "github.pullRequestReviewersEnsured", []any{*outcome})
+}
+
+// EnsureMissingReviewers adds eligible missing requests without managing withdrawals.
+func EnsureMissingReviewers(ctx context.Context, client *common.Client, repository string, number int, reviewers []ReviewerIdentity, expectedHead string) (*ReviewersOutcome, error) {
+	config := ensureReviewersConfiguration{Repository: repository, Reviewers: reviewers, ExpectedHeadSHA: expectedHead}
+	read := func() (*github.PullRequest, error) {
+		pr, _, err := client.GetPullRequest(ctx, repository, number)
+		return pr, err
 	}
 	skipped := func(pr *github.PullRequest) string {
 		if pr.GetState() != "open" || pr.GetMerged() {
@@ -140,36 +159,48 @@ func (c *EnsurePullRequestReviewers) Execute(ctx core.ExecutionContext) error {
 	}
 	pr, err := read()
 	if err != nil {
-		return fmt.Errorf("read pull request: %w", err)
+		return nil, fmt.Errorf("read pull request: %w", err)
 	}
-	outcome := ensureReviewersOutcome{ExecutionID: ctx.ID.String(), Requested: []ReviewerIdentity{}, AlreadyCovered: []ReviewerIdentity{}, Removed: []ReviewerIdentity{}}
+	outcome := &ensureReviewersOutcome{Requested: []ReviewerIdentity{}, AlreadyCovered: []ReviewerIdentity{}, Removed: []ReviewerIdentity{}}
 	if reason := skipped(pr); reason != "" {
 		outcome.Status, outcome.Reason, outcome.HeadSHA = "skipped", reason, pr.GetHead().GetSHA()
-		return emit(outcome)
+		return outcome, nil
 	}
-	if err := validateReviewerEligibility(context.Background(), client, config, pr); err != nil {
-		return err
+	initialHead := pr.GetHead().GetSHA()
+	if initialHead == "" {
+		return nil, fmt.Errorf("pull request head is missing")
 	}
-	reviews, err := client.ListReviews(context.Background(), config.Repository, number)
+	if err := validateReviewerEligibility(ctx, client, config, pr); err != nil {
+		return nil, err
+	}
+	reviews, err := client.ListReviews(ctx, repository, number)
 	if err != nil {
-		return fmt.Errorf("read pull request reviews: %w", err)
+		return nil, fmt.Errorf("read pull request reviews: %w", err)
 	}
 	// Keep this as the last provider read: eligibility checks can outlive a push.
 	pr, err = read()
 	if err != nil {
-		return fmt.Errorf("recheck pull request: %w", err)
+		return nil, fmt.Errorf("recheck pull request: %w", err)
 	}
 	outcome.HeadSHA = pr.GetHead().GetSHA()
 	if reason := skipped(pr); reason != "" {
 		outcome.Status, outcome.Reason = "skipped", reason
-		return emit(outcome)
+		return outcome, nil
+	}
+	if outcome.HeadSHA != initialHead {
+		outcome.Status, outcome.Reason = "skipped", "head_mismatch"
+		return outcome, nil
 	}
 	logins := []string{}
 	for _, reviewer := range config.Reviewers {
 		requested := slices.ContainsFunc(pr.RequestedReviewers, func(user *github.User) bool {
 			return user.GetID() == reviewer.ID && strings.EqualFold(user.GetLogin(), reviewer.Login)
 		})
-		if requested || hasCurrentApproval(reviews, reviewer, outcome.HeadSHA) {
+		approved := hasCurrentApproval(reviews, reviewer, outcome.HeadSHA)
+		if requested || !approved {
+			outcome.Requests = append(outcome.Requests, observedReviewRequest{Reviewer: reviewer, ReviewID: reviewerSubmittedReviewID(reviews, reviewer)})
+		}
+		if requested || approved {
 			outcome.AlreadyCovered = append(outcome.AlreadyCovered, reviewer)
 			continue
 		}
@@ -179,18 +210,21 @@ func (c *EnsurePullRequestReviewers) Execute(ctx core.ExecutionContext) error {
 	outcome.Selected = config.Reviewers
 	outcome.Status = "already_covered"
 	if len(logins) > 0 {
-		if _, _, err := client.AddPullRequestReviewers(context.Background(), config.Repository, number, github.ReviewersRequest{Reviewers: logins}); err != nil {
-			return fmt.Errorf("request pull request reviewers: %w", err)
+		if _, _, err := client.AddPullRequestReviewers(ctx, repository, number, github.ReviewersRequest{Reviewers: logins}); err != nil {
+			return nil, fmt.Errorf("request pull request reviewers: %w", err)
 		}
 		outcome.Status = "requested"
 	}
-	return emit(outcome)
+	return outcome, nil
 }
 func validateReviewerSelection(config ensureReviewersConfiguration) error {
+	if config.WithdrawalExplanationExecutionID != "" && (!config.Managed || len(config.Reviewers) > 0) {
+		return fmt.Errorf("withdrawal explanation requires an empty managed selection")
+	}
 	if len(config.Reviewers) == 0 && config.Managed {
 		return nil
 	}
-	return validateDesiredReviewers(config.Reviewers)
+	return ValidateDesiredReviewers(config.Reviewers)
 }
 
 func validateReviewerEligibility(providerContext context.Context, client *common.Client, config ensureReviewersConfiguration, pr *github.PullRequest) error {
@@ -282,6 +316,6 @@ func (c *EnsurePullRequestReviewers) Cleanup(core.SetupContext) error    { retur
 
 func (c *EnsurePullRequestReviewers) ExampleOutput() map[string]any {
 	return map[string]any{"type": "github.pullRequestReviewersEnsured", "timestamp": "2026-01-01T09:00:00Z", "data": map[string]any{
-		"executionId": "11111111-1111-1111-1111-111111111111", "status": "requested", "headSha": "abc", "requested": []any{map[string]any{"id": 123, "login": "octocat"}}, "alreadyCovered": []any{}, "selected": []any{map[string]any{"id": 123, "login": "octocat"}}, "removed": []any{},
+		"withdrawals": []any{}, "executionId": "11111111-1111-1111-1111-111111111111", "status": "requested", "headSha": "abc", "requested": []any{map[string]any{"id": 123, "login": "octocat"}}, "alreadyCovered": []any{}, "selected": []any{map[string]any{"id": 123, "login": "octocat"}}, "removed": []any{},
 	}}
 }

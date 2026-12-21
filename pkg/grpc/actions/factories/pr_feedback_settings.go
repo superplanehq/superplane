@@ -15,6 +15,7 @@ type prFeedbackSettings struct {
 	Mention                string
 	IgnoreBots             bool
 	AddressAllBots         bool
+	FixSuperPlaneReviews   bool
 	AllowedBots            []string
 	CheckNames             []string
 	MaximumAttempts        int
@@ -94,6 +95,8 @@ func allowedBotsNodeValue(bots []string) []any {
 
 func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSpec) prFeedbackSettings {
 	settings := defaultPRFeedbackSettings()
+	review := findIntakeNode(spec.Nodes, graph.ReviewTriggerNodeID)
+	settings.FixSuperPlaneReviews = prFeedbackNodeBool(review, "fixSuperPlaneReviews", false)
 	for _, nodeID := range graph.triggerNodeIDs() {
 		node := findIntakeNode(spec.Nodes, nodeID)
 		if node == nil {
@@ -124,9 +127,11 @@ func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSp
 	return settings.normalized()
 }
 
-// withPrimaryRepository fills the subject repository from the workspace
-// when every node listens on the workspace repositories.
-func (s prFeedbackSettings) withPrimaryRepository(factory *models.Factory) prFeedbackSettings {
+// Workspace-scoped triggers can retain a repository pin from an older v2 manifest.
+func (s prFeedbackSettings) withRepositoryDefaults(factory *models.Factory, saved map[string]any) prFeedbackSettings {
+	if s.Repository == "" {
+		s.Repository, _ = saved["resource_id"].(string)
+	}
 	if s.Repository == "" && factory != nil {
 		s.Repository = strings.TrimSpace(factory.OnboardingConfigValue().AppRepository)
 	}

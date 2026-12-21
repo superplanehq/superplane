@@ -1,7 +1,7 @@
-import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
+import { useAccount } from "@/contexts/useAccount";
+import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useIntegrationResources } from "@/hooks/useIntegrations";
 import { useOrganization } from "@/hooks/useOrganizationData";
-import { FEATURE_FLAG_GITHUB_ENTERPRISE } from "@/lib/experimentalFeatures";
 import { FEATURE_GITHUB_ENTERPRISE, hasOrganizationEnterpriseFeature } from "@/lib/license";
 
 import { RepositoryBranchPromptLoader } from "../RepositoryBranchPromptLoader";
@@ -137,17 +137,22 @@ function FirstRunVcsChoices({
   chrome,
   branchPrompt,
 }: FirstRunVcsScreenProps & { branchPrompt?: RepositoryBranchPrompt }) {
-  const { data: organization } = useOrganization(organizationId);
-  const showGitHubEnterprise = useExperimentalFeature(organizationId).has(FEATURE_FLAG_GITHUB_ENTERPRISE);
+  const { loading: accountLoading } = useAccount();
+  const billingEnabled = useBillingProductEnabled();
+  const { data: organization, isLoading: organizationLoading } = useOrganization(organizationId);
   const githubEnterpriseLicensed = hasOrganizationEnterpriseFeature(organization, FEATURE_GITHUB_ENTERPRISE);
+  const hideGitHubEnterprise = billingEnabled && !githubEnterpriseLicensed;
+  // Billing defaults to enabled while the account loads. Wait before showing the choices.
+  const hostOptionsLoading = accountLoading || organizationLoading;
   const setup = model.setup;
   if (screen === "host") {
     return (
       <FirstRunHostScreen
         selectedHost={flow.vcsHost}
         githubEnterpriseSelected={flow.githubEnterprise}
-        showGitHubEnterprise={showGitHubEnterprise}
         githubEnterpriseLicensed={githubEnterpriseLicensed}
+        hideGitHubEnterprise={hideGitHubEnterprise}
+        loading={hostOptionsLoading}
         chrome={chrome}
         sphere={sphereFor("host", setup.selectedRepo)}
         onChooseHost={flow.chooseVcsHost}

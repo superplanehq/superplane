@@ -66,9 +66,14 @@ func Test__UpdateFactory(t *testing.T) {
 			Id:   target.ID.String(),
 			Name: &existing.Name,
 		})
+
 		code, _, ok := grpcerrors.HandlerStatus(err)
-		assert.True(t, ok)
+		require.True(t, ok)
 		assert.Equal(t, codes.AlreadyExists, code)
+		updated, err := models.FindFactory(database.DB(t.Context()), r.Organization.ID, target.ID)
+		require.NoError(t, err)
+		assert.Equal(t, target.Name, updated.Name)
+		assert.Equal(t, target.Key, updated.Key)
 	})
 
 	t.Run("not found -> error", func(t *testing.T) {

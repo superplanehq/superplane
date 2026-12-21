@@ -105,37 +105,37 @@ func (c *AddIssueComment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *AddIssueComment) Execute(ctx core.ExecutionContext) error {
+	return emitCall(ctx, CommentPayloadType, c.Call)
+}
+
+func (c *AddIssueComment) Call(ctx core.ActionCallContext) (any, error) {
 	spec := AddIssueCommentSpec{}
 	if err := mapstructure.Decode(ctx.Configuration, &spec); err != nil {
-		return fmt.Errorf("failed to decode configuration: %v", err)
+		return nil, inputError("invalid comment input")
 	}
 
 	issueID := strings.TrimSpace(spec.Issue)
 	if issueID == "" {
-		return fmt.Errorf("issue is required")
+		return nil, inputError("issue is required")
 	}
 
 	body := strings.TrimSpace(spec.Body)
 	if body == "" {
-		return fmt.Errorf("body is required")
+		return nil, inputError("body is required")
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %v", err)
+		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
 	// issueId accepts the human identifier (e.g. ENG-142), so no lookup is needed.
 	comment, err := client.CreateComment(map[string]any{"issueId": issueID, "body": body})
 	if err != nil {
-		return fmt.Errorf("failed to add comment: %v", err)
+		return nil, fmt.Errorf("failed to add comment: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		CommentPayloadType,
-		[]any{comment},
-	)
+	return comment, nil
 }
 
 func (c *AddIssueComment) Cancel(ctx core.ExecutionContext) error {

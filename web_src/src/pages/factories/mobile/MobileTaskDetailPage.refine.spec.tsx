@@ -195,7 +195,7 @@ function renderTask(
               <TestLineSwitch />
               <Routes>
                 <Route path="/org-1/workspaces/:factoryKey/task/:orderNumber" element={<MobileTaskDetailPage />} />
-                <Route path="/org-1/workspaces/:factoryKey/lines/:lineId" element={<LocationProbe />} />
+                <Route path="/org-1/workspaces/:factoryKey" element={<LocationProbe />} />
               </Routes>
             </FactoriesLayoutContext.Provider>
           </MemoryRouter>
@@ -416,6 +416,25 @@ describe("MobileTaskDetailPage phase log", () => {
     useWorkOrder.mockReset();
     canUpdateWorkOrder.current = true;
     resetPlanningSession();
+  });
+
+  it("keeps Grok Build refinement usage in the standard mobile task summary", () => {
+    const order: FactoriesWorkOrder = {
+      ...RUNNING_WORK_ORDER,
+      refinementRuns: [
+        {
+          id: "refine",
+          request: { provider: "cursor", name: "Refine" },
+          state: "STATE_FINISHED",
+          result: "RESULT_PASSED",
+        },
+      ],
+    };
+    useWorkOrder.mockReturnValue({ data: order, isLoading: false, isError: false });
+    renderTask(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`);
+
+    expect(screen.getByTestId("popup-owner-time-cost")).toHaveTextContent("$0.73 · 2.7k tokens");
+    expect(screen.queryByRole("region", { name: "Grok Build subscription" })).not.toBeInTheDocument();
   });
 
   it("shows the desktop console card for a task that is not a draft", async () => {

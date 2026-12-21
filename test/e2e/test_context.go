@@ -37,6 +37,8 @@ func NewTestContext(t *testing.M) *TestContext {
 func (s *TestContext) Start() {
 	os.Setenv("DB_NAME", "superplane_test")
 	os.Setenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq:5672/superplane_test")
+	// Tests seed their GitHub catalog. A local GitHub App must not replace these fixtures.
+	os.Setenv("START_VCS_PROVIDER_CATALOG_WORKER", "no")
 	os.Setenv("START_PUBLIC_API", "yes")
 	os.Setenv("PUBLIC_API_BASE_PATH", "/api/v1")
 	os.Setenv("START_WEB_SERVER", "yes")
@@ -51,8 +53,9 @@ func (s *TestContext) Start() {
 	os.Setenv("START_NODE_QUEUE_WORKER", "yes")
 	os.Setenv("START_NODE_REQUEST_WORKER", "yes")
 	os.Setenv("START_APP_MESSAGE_WORKER", "yes")
-	os.Setenv("START_WEBHOOK_PROVISIONER", "yes")
-	os.Setenv("START_WEBHOOK_CLEANUP_WORKER", "yes")
+	// These workers can contact real providers after a test removes its HTTP stub.
+	os.Setenv("START_WEBHOOK_PROVISIONER", "no")
+	os.Setenv("START_WEBHOOK_CLEANUP_WORKER", "no")
 	os.Setenv("ENCRYPTION_MASTER_KEYS", "env://e2e-v1:MTIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXY=")
 	os.Setenv("JWT_SECRET", "test-jwt-secret")
 	os.Setenv("OIDC_KEYS_PATH", "../../test/fixtures/oidc-keys")
@@ -87,6 +90,7 @@ func (s *TestContext) Start() {
 		licensingtest.StaticSource{Raw: issuer.License(
 			licensing.FeatureCustomRoles,
 			licensing.FeatureGroups,
+			licensing.FeatureSSO,
 		)},
 		licensing.WithGrantLookup(enterprise.DatabaseGrantLookup{}),
 	)

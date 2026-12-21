@@ -93,22 +93,21 @@ func (c *GetLatestPipeline) Setup(ctx core.SetupContext) error {
 }
 
 func (c *GetLatestPipeline) Execute(ctx core.ExecutionContext) error {
+	return emitGitLabResult(ctx, "gitlab.pipeline", c.perform)
+}
+
+func (c *GetLatestPipeline) perform(ctx core.ActionCallContext) (any, error) {
 	var config GetLatestPipelineConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, fmt.Errorf("failed to decode configuration: %w", err)
 	}
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	pipeline, err := client.GetLatestPipeline(config.Project, normalizePipelineRef(config.Ref))
-	if err != nil {
-		return fmt.Errorf("failed to get latest pipeline: %w", err)
-	}
-
-	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "gitlab.pipeline", []any{pipeline})
+	return client.GetLatestPipeline(config.Project, normalizePipelineRef(config.Ref))
 }
 
 func (c *GetLatestPipeline) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {

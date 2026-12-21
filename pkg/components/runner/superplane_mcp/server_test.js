@@ -39,6 +39,34 @@ test("tools/list shows only the tools that the backend allows", async () => {
   );
 });
 
+test("integration tools expose typed inputs and wrap array and null results", async () => {
+  const transport = recorder();
+  const calls = [];
+  const handle = createHandler({ client: {
+    request: async (method, path, body) => {
+      if (path === "/api/v1/runner/tools") return { tools: ["github_add_issue_label", "github_find_pull_request", "jira_update_issue"] };
+      calls.push({ method, path, body });
+      return path.endsWith("addIssueLabel") ? [{ id: 1, name: "ready" }] : null;
+    },
+  }});
+  await handle({ id: 1, method: "tools/list" }, transport);
+  const definitions = transport.replies[0].result.tools;
+  assert.equal(definitions.length, 3);
+  const jira = definitions.find((tool) => tool.name === "jira_update_issue");
+  assert.equal(jira.inputSchema.properties.notifyUsers.type, "boolean");
+  assert.equal(jira.inputSchema.additionalProperties, false);
+  assert.equal(jira.outputSchema.properties.result.properties.key.type, "string");
+  const input = { repository: "acme/api", issueNumber: "42", labels: ["ready"] };
+  await handle({ id: 2, method: "tools/call", params: { name: "github_add_issue_label", arguments: input } }, transport);
+  assert.deepEqual(transport.replies[1].result.structuredContent, { result: [{ id: 1, name: "ready" }] });
+  assert.deepEqual(calls[0], { method: "POST", path: "/api/v1/runner/integrations/github/actions/addIssueLabel", body: input });
+  await handle({ id: 3, method: "tools/call", params: { name: "github_find_pull_request", arguments: { repository: "acme/api", head: "topic" } } }, transport);
+  assert.deepEqual(transport.replies[2].result.structuredContent, { result: null });
+  await handle({ id: 4, method: "tools/call", params: { name: "github_create_issue" } }, transport);
+  assert.equal(transport.replies[3].error.code, -32601);
+  assert.equal(calls.length, 2);
+});
+
 test("tools/list fails on a failed lookup and retries on the next request", async () => {
   const lookups = [new Error("Service Unavailable"), ["suggest_task_owner"]];
   const client = {

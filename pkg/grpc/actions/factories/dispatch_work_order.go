@@ -66,8 +66,7 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 		actor,
 		int(req.GetStartStepIndex()),
 		req.GetReplaceActive(),
-		req.GetModel(),
-		req.GetThinkingLevel(),
+		models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: req.GetThinkingLevel(), CursorVariant: req.GetCursorVariant()},
 	)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to dispatch work order")
@@ -106,6 +105,7 @@ type workOrderLineDispatchResult struct {
 	startedSteps []*models.FactoryLineStepResult
 	planningStop *models.RunCancellationResult
 	fromState    string
+	leftColumn   string
 	logger       *log.Entry
 }
 
@@ -117,13 +117,12 @@ func DispatchWorkOrderOnLine(
 	actor *uuid.UUID,
 	startIndex int,
 	replaceActive bool,
-	model string,
-	thinkingLevel string,
+	options models.FactoryLineStartOptions,
 ) (*models.Factory, *models.FactoryWorkOrder, error) {
 	var result *workOrderLineDispatchResult
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		result, err = dispatchWorkOrderOnLineTx(tx, factory, orderID, line, actor, startIndex, replaceActive, model, thinkingLevel)
+		result, err = dispatchWorkOrderOnLineTx(tx, factory, orderID, line, actor, startIndex, replaceActive, options)
 		return err
 	})
 	if err != nil {
@@ -147,8 +146,44 @@ func DispatchWorkOrderOnLine(
 		result.fromState,
 		result.startedSteps,
 	)
+	startColumnLeaveAfterDispatch(db, result)
 	startImplementColumnAutomations(db, result.logger, result.factory, result.order, startIndex)
 	return result.factory, result.order, nil
+}
+
+func startColumnLeaveAfterDispatch(db *gorm.DB, result *workOrderLineDispatchResult) {
+	if result == nil || result.factory == nil || result.order == nil || result.leftColumn == "" {
+		return
+	}
+	next, err := models.WorkOrderBoardColumn(db, result.order)
+	if err != nil || next == result.leftColumn {
+		if err != nil && result.logger != nil {
+			result.logger.WithError(err).Warnf("Failed to read the column for order %s", result.order.ID)
+		}
+		return
+	}
+	if err := StartColumnLeaveCustomAutomations(db, result.factory, result.order, result.leftColumn, departureAttemptToken(result)); err != nil && result.logger != nil {
+		result.logger.WithError(err).Warnf("Failed to start %s leave automation for order %s", result.leftColumn, result.order.ID)
+	}
+}
+
+func departureAttemptToken(result *workOrderLineDispatchResult) string {
+	if result == nil {
+		return ""
+	}
+	for i := len(result.startedSteps) - 1; i >= 0; i-- {
+		step := result.startedSteps[i]
+		if step == nil {
+			continue
+		}
+		if step.Execution != nil {
+			return step.Execution.ID.String()
+		}
+		if step.QueueItem != nil {
+			return step.QueueItem.ID.String()
+		}
+	}
+	return ""
 }
 
 func startImplementColumnAutomations(db *gorm.DB, logger *log.Entry, factory *models.Factory, order *models.FactoryWorkOrder, startIndex int) {
@@ -168,8 +203,7 @@ func dispatchWorkOrderOnLineTx(
 	actor *uuid.UUID,
 	startIndex int,
 	replaceActive bool,
-	model string,
-	thinkingLevel string,
+	options models.FactoryLineStartOptions,
 ) (*workOrderLineDispatchResult, error) {
 	if factory == nil || line == nil || orderID == uuid.Nil {
 		return nil, invalidArgument("work order dispatch is incomplete")
@@ -218,29 +252,48 @@ func dispatchWorkOrderOnLineTx(
 		return nil, err
 	}
 
-	if len(currentLine.Steps) == 0 {
-		return nil, models.ErrFactoryLineHasNoSteps
-	}
-
-	model = strings.TrimSpace(model)
-	if model != "" {
-		allowed, _, err := listLineRunnerModels(tx, orgID, factoryID, currentLine.Name, subscriptionOrderOwnerID(tx, order))
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(allowed, model) {
-			return nil, invalidArgument("model is not available on this line")
-		}
-	}
-	normalizedThinking, err := runner.NormalizeDispatchThinkingLevel(thinkingLevel)
+	model := strings.TrimSpace(options.Model)
+	normalizedThinking, err := runner.NormalizeDispatchThinkingLevel(options.ThinkingLevel)
 	if err != nil {
 		return nil, invalidArgument(err.Error())
 	}
-	if err := validateLineThinkingLevel(tx, currentLine, normalizedThinking); err != nil {
-		return nil, err
+	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor && normalizedThinking == runner.DispatchThinkingDefault {
+		normalizedThinking = ""
 	}
-	if err := requireSavedBranchForImplementation(tx, factory, order, currentLine, startIndex); err != nil {
-		return nil, err
+	validatePlan := func(steps []models.FactoryLineStep, firstStep int, model, thinkingLevel string, saved bool) error {
+		if !saved {
+			if model != "" {
+				allowed, _, err := listLineRunnerModels(tx, orgID, factoryID, currentLine.Name, subscriptionOrderOwnerID(tx, order))
+				if err != nil {
+					return err
+				}
+				if !slices.Contains(allowed, model) {
+					return invalidArgument("model is not available on this line")
+				}
+			}
+			// A new dispatch starts from the first step in the selected stage.
+			stageKey := steps[firstStep].StageKey
+			for firstStep > 0 && steps[firstStep-1].StageKey == stageKey {
+				firstStep--
+			}
+		}
+		if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, thinkingLevel); err != nil {
+			return err
+		}
+		return requireSavedBranchForImplementation(tx, factory, order, steps, firstStep)
+	}
+	retryStep := replaceActive && startIndex > 0
+	if !retryStep {
+		steps, err := currentLine.ExecutionPlan(tx)
+		if err != nil {
+			return nil, err
+		}
+		if startIndex < 0 || startIndex >= len(steps) {
+			return nil, models.ErrFactoryLineStepOutOfRange
+		}
+		if err := validatePlan(steps, startIndex, model, normalizedThinking, false); err != nil {
+			return nil, err
+		}
 	}
 	if resolvedWorkOrderDefaultBranch(order, factory.OnboardingConfigValue()) != "" {
 		if err := order.ClearStatusNote(tx, missingImplementBranchNoteKey); err != nil {
@@ -249,6 +302,10 @@ func dispatchWorkOrderOnLineTx(
 	}
 
 	fromState := order.State
+	leftColumn, err := models.WorkOrderBoardColumn(tx, order)
+	if err != nil {
+		return nil, err
+	}
 	if err := fillMissingWorkOrderTitle(tx, order); err != nil {
 		return nil, err
 	}
@@ -259,19 +316,20 @@ func dispatchWorkOrderOnLineTx(
 		return nil, err
 	}
 
-	var startedSteps []*models.FactoryLineStepResult
-	if replaceActive && startIndex > 0 {
-		_, started, err := order.RetryLineStep(tx, currentLine, startIndex, models.FactoryLineStartOptions{Model: model, ThinkingLevel: normalizedThinking})
+	if retryStep {
+		_, started, err := order.RetryLineStep(tx, currentLine, startIndex, models.FactoryLineStartOptions{
+			Model: model, ThinkingLevel: normalizedThinking, CursorVariant: options.CursorVariant, ValidatePlan: validatePlan,
+		})
 		if err != nil {
 			return nil, err
 		}
-		startedSteps = started
 		return &workOrderLineDispatchResult{
 			factory:      factory,
 			order:        order,
-			startedSteps: startedSteps,
+			startedSteps: started,
 			planningStop: planningStop,
 			fromState:    fromState,
+			leftColumn:   leftColumn,
 			logger:       logger,
 		}, nil
 	}
@@ -290,7 +348,7 @@ func dispatchWorkOrderOnLineTx(
 		return nil, err
 	}
 
-	_, result, err := currentLine.DispatchFromWithModel(tx, order, startIndex, model, normalizedThinking)
+	_, results, err := currentLine.DispatchStageWithOptions(tx, order, startIndex, models.FactoryLineStartOptions{Model: model, ThinkingLevel: normalizedThinking, CursorVariant: options.CursorVariant})
 	if err != nil {
 		return nil, err
 	}
@@ -298,9 +356,10 @@ func dispatchWorkOrderOnLineTx(
 	return &workOrderLineDispatchResult{
 		factory:      factory,
 		order:        order,
-		startedSteps: append(abandoned, result),
+		startedSteps: append(abandoned, results...),
 		planningStop: planningStop,
 		fromState:    fromState,
+		leftColumn:   leftColumn,
 		logger:       logger,
 	}, nil
 }
@@ -315,14 +374,14 @@ func requireSavedBranchForImplementation(
 	tx *gorm.DB,
 	factory *models.Factory,
 	order *models.FactoryWorkOrder,
-	line *models.FactoryLine,
+	steps []models.FactoryLineStep,
 	startIndex int,
 ) error {
-	if line == nil || startIndex < 0 || startIndex >= len(line.Steps) {
+	if startIndex < 0 || startIndex >= len(steps) {
 		return nil
 	}
-	appIDs := make([]uuid.UUID, 0, len(line.Steps)-startIndex)
-	for _, step := range line.Steps[startIndex:] {
+	appIDs := make([]uuid.UUID, 0, len(steps)-startIndex)
+	for _, step := range steps[startIndex:] {
 		appIDs = append(appIDs, step.AppID)
 	}
 	blocked, err := implementStepsMissingSavedBranch(tx, factory, order, appIDs)
@@ -407,29 +466,6 @@ func resolvedWorkOrderDefaultBranch(order *models.FactoryWorkOrder, config model
 		return strings.TrimSpace(derefString(order.DefaultBranch))
 	}
 	return strings.TrimSpace(config.DefaultBranch)
-}
-
-func validateLineThinkingLevel(tx *gorm.DB, line *models.FactoryLine, level string) error {
-	if level != runner.ThinkingLevelMinimal && level != runner.ThinkingLevelXHigh {
-		return nil
-	}
-	for _, step := range line.Steps {
-		if step.AppID == uuid.Nil {
-			continue
-		}
-		version, err := models.FindLiveCanvasVersionInTransaction(tx, step.AppID)
-		if err != nil {
-			return err
-		}
-		for _, node := range version.Nodes {
-			component := node.ComponentName()
-			_, isRunner := runnerComponentProvider(component)
-			if component != runnerCodex && (isRunner || component == models.SuperPlaneRunnerComponent) {
-				return invalidArgument("minimal and xhigh thinking levels require a line with only Codex runners")
-			}
-		}
-	}
-	return nil
 }
 
 func publishDispatchedWorkOrder(
