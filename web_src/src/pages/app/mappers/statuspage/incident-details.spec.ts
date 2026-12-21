@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { getDetailsForIncident } from "./utils";
-import type { StatuspageIncident } from "./types";
+import { getDetailsForIncident, type StatuspageIncident } from "@/lib/statuspageIncidentDetails";
 import type { ExecutionInfo } from "../types";
 
 describe("statuspage getDetailsForIncident", () => {
