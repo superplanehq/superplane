@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/blob/filesystem"
+	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
@@ -46,32 +47,35 @@ func TestRunnerTaskLogCompactorFinalizesTaskLogs(t *testing.T) {
 	require.NoError(t, fleet.Create(db))
 
 	task := models.RunnerTask{
-		ID:                uuid.New(),
-		OrganizationID:    resource.Organization.ID,
-		FleetID:           fleet.ID,
-		Backend:           models.RunnerTaskBackendIntegrated,
-		State:             models.RunnerTaskStateSucceeded,
-		PayloadCiphertext: []byte("{}"),
-		QueuedAt:          time.Now(),
-		CreatedAt:         time.Now(),
-		UpdatedAt:         time.Now(),
+		ID:             uuid.New(),
+		OrganizationID: resource.Organization.ID,
+		FleetID:        fleet.ID,
+		Backend:        models.RunnerTaskBackendIntegrated,
+		State:          models.RunnerTaskStateSucceeded,
+		QueuedAt:       time.Now(),
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
 	}
 	require.NoError(t, db.Create(&task).Error)
+	encryptor := crypto.NewNoOpEncryptor()
+	ciphertext, err := runnerlogs.SealRedaction(t.Context(), encryptor, task.ID, []byte(`{"environment":[{"name":"SUPERPLANE_SECRET_ENV_NAMES","value":"[\"KEY\"]"},{"name":"KEY","value":"fixture-key"}]}`))
+	require.NoError(t, err)
 	require.NoError(t, db.Create(&models.RunnerTaskLogLifecycle{
-		TaskID:      task.ID,
-		ActiveStore: runnerlogs.StoreFS,
-		State:       models.RunnerTaskLogStateArchivable,
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+		TaskID:              task.ID,
+		ActiveStore:         runnerlogs.StoreFS,
+		State:               models.RunnerTaskLogStateArchivable,
+		RedactionCiphertext: ciphertext,
+		CreatedAt:           time.Now(),
+		UpdatedAt:           time.Now(),
 	}).Error)
 
 	require.NoError(t, activeStore.Initialize(t.Context(), task.ID))
 	_, err = activeStore.Append(t.Context(), task.ID, 0, []byte("first\n"))
 	require.NoError(t, err)
-	_, err = activeStore.Append(t.Context(), task.ID, 1, []byte("second\n"))
+	_, err = activeStore.Append(t.Context(), task.ID, 1, []byte(`{"type":"line","text":"second fixture-key","details":{"usage":9007199254740993,"labels":["ok","Zml4dHVyZS1rZXk="]}}`+"\n"))
 	require.NoError(t, err)
 
-	compactor := NewRunnerTaskLogCompactor(provider, activeStore, installationID, time.Second, time.Minute)
+	compactor := NewRunnerTaskLogCompactor(provider, activeStore, encryptor, installationID, time.Second, time.Minute)
 	require.NoError(t, compactor.Process(context.Background()))
 
 	var lifecycle models.RunnerTaskLogLifecycle
@@ -79,6 +83,7 @@ func TestRunnerTaskLogCompactorFinalizesTaskLogs(t *testing.T) {
 	assert.Equal(t, models.RunnerTaskLogStateArchived, lifecycle.State)
 	require.NotNil(t, lifecycle.FinalCursor)
 	require.NotNil(t, lifecycle.CleanupAfter)
+	assert.Empty(t, lifecycle.RedactionCiphertext)
 
 	_, err = provider.Head(
 		context.Background(),
@@ -97,13 +102,15 @@ func TestRunnerTaskLogCompactorFinalizesTaskLogs(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, gzipReader.Close())
 	require.NoError(t, finalReader.Close())
-	assert.Equal(t, "first\nsecond\n", string(content))
+	_, record, _ := strings.Cut(string(content), "\n")
+	assert.JSONEq(t, `{"text":"second [REDACTED]","type":"line","details":{"usage":9007199254740993,"labels":["ok","[REDACTED]"]}}`, record)
+	assert.Contains(t, record, `9007199254740993`)
 
 	require.NoError(t, db.Model(&models.RunnerTaskLogLifecycle{}).
 		Where("task_id = ?", task.ID).
 		Update("cleanup_after", time.Now().Add(-time.Second)).
 		Error)
-	cleanupCompactor := NewRunnerTaskLogCompactor(provider, activeStore, installationID, time.Second, 0)
+	cleanupCompactor := NewRunnerTaskLogCompactor(provider, activeStore, encryptor, installationID, time.Second, 0)
 	require.NoError(t, cleanupCompactor.Process(context.Background()))
 	var cleanedLifecycle models.RunnerTaskLogLifecycle
 	require.NoError(t, db.Where("task_id = ?", task.ID).First(&cleanedLifecycle).Error)
@@ -116,10 +123,10 @@ func TestRunnerTaskLogCompactorFinalizesTaskLogs(t *testing.T) {
 func TestRunnerTaskLogCompactorMeasuresUncompressedSize(t *testing.T) {
 	provider, err := filesystem.New(t.TempDir())
 	require.NoError(t, err)
-	compactor := NewRunnerTaskLogCompactor(provider, nil, "test", time.Second, time.Minute)
+	compactor := NewRunnerTaskLogCompactor(provider, nil, nil, "test", time.Second, time.Minute)
 
 	content := strings.Repeat("line\n", 200)
-	size, err := compactor.writeFinalObject(t.Context(), "test-log", strings.NewReader(content))
+	size, err := compactor.writeFinalObject(t.Context(), "test-log", strings.NewReader(content), &runnerlogs.Redactor{})
 	require.NoError(t, err)
 	assert.Equal(t, int64(len(content)), size)
 
@@ -176,6 +183,7 @@ func TestRunnerTaskLogCompactorArchivesTaskWithoutChunks(t *testing.T) {
 	compactor := NewRunnerTaskLogCompactor(
 		provider,
 		activeStore,
+		nil,
 		installationID,
 		time.Second,
 		time.Minute,
@@ -215,6 +223,7 @@ func TestRunnerTaskLogCompactorRejectsMissingActiveLogs(t *testing.T) {
 	compactor := NewRunnerTaskLogCompactor(
 		provider,
 		activeStore,
+		nil,
 		uuid.NewString(),
 		time.Second,
 		time.Minute,
@@ -284,8 +293,8 @@ func TestRunnerTaskLogCompactorSerializesWorkers(t *testing.T) {
 	t.Cleanup(func() {
 		close(provider.release)
 	})
-	first := NewRunnerTaskLogCompactor(provider, activeStore, installationID, time.Second, time.Minute)
-	second := NewRunnerTaskLogCompactor(provider, activeStore, installationID, time.Second, time.Minute)
+	first := NewRunnerTaskLogCompactor(provider, activeStore, nil, installationID, time.Second, time.Minute)
+	second := NewRunnerTaskLogCompactor(provider, activeStore, nil, installationID, time.Second, time.Minute)
 
 	firstDone := make(chan error, 1)
 	go func() {

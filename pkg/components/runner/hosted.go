@@ -50,7 +50,8 @@ func InjectSecretAPIKey(ctx core.ExecutionContext, environment []TaskEnvironment
 	if err != nil {
 		return nil, fmt.Errorf("resolve API key: %w", err)
 	}
-	return append(environment, TaskEnvironmentVariable{Name: envName, Value: string(apiKey)}), nil
+	environment = append(environment, TaskEnvironmentVariable{Name: envName, Value: string(apiKey)})
+	return markSecretEnvironment(environment, envName), nil
 }
 
 func InjectIntegrationKeys(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, integration configuration.IntegrationRef) ([]TaskEnvironmentVariable, error) {
@@ -58,10 +59,12 @@ func InjectIntegrationKeys(ctx core.ExecutionContext, environment []TaskEnvironm
 	if err != nil {
 		return nil, fmt.Errorf("resolve integration: %w", err)
 	}
+	names := make([]string, 0, len(secrets.Values))
 	for name, value := range secrets.Values {
 		environment = append(environment, TaskEnvironmentVariable{Name: name, Value: string(value)})
+		names = append(names, name)
 	}
-	return environment, nil
+	return markSecretEnvironment(environment, names...), nil
 }
 
 func PrepareHostedRun(ctx core.ExecutionContext, provider, model string) (core.HostedLLMAccess, error) {
@@ -96,7 +99,7 @@ func PrepareHostedRun(ctx core.ExecutionContext, provider, model string) (core.H
 func InjectHostedAPIKey(environment []TaskEnvironmentVariable, envName, apiKey string, extra ...TaskEnvironmentVariable) []TaskEnvironmentVariable {
 	environment = dropEnvironmentNames(environment, envName)
 	environment = append(environment, TaskEnvironmentVariable{Name: envName, Value: apiKey})
-	return append(environment, extra...)
+	return markSecretEnvironment(append(environment, extra...), envName)
 }
 
 func InjectHostedCredentials(environment []TaskEnvironmentVariable, apiKeyEnv, apiKey, baseURLEnv, baseURL string) []TaskEnvironmentVariable {
