@@ -60,10 +60,25 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 		writeRunnerLogNotReady(w)
 		return
 	}
+	cursor := r.URL.Query().Get("after")
+	if runnerTaskNeverStarted(access.Task) {
+		if cursor != "" {
+			writeRunnerLogReset(w)
+			return
+		}
+		writeRunnerLogState(w, models.RunnerTaskLogStateArchived, "")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if !s.authorizeRunnerLogs(w, r, user, access.Task) {
 		return
 	}
-	s.serveRunnerTaskLogs(w, r, access.Task, r.URL.Query().Get("after"))
+	s.serveRunnerTaskLogs(w, r, access.Task, cursor)
+}
+
+func runnerTaskNeverStarted(task *models.RunnerTask) bool {
+	return task.Backend == models.RunnerTaskBackendIntegrated && task.StartedAt == nil &&
+		(task.State == models.RunnerTaskStateCanceled || task.State == models.RunnerTaskStateFailed)
 }
 
 func (s *Server) authorizeRunnerLogs(w http.ResponseWriter, r *http.Request, user *models.User, task *models.RunnerTask) bool {
@@ -111,7 +126,6 @@ func (s *Server) serveRunnerTaskLogs(
 			writeRunnerLogNotReady(w)
 			return
 		}
-		// Tasks rejected or canceled before starting never create logs.
 		if task.Backend == models.RunnerTaskBackendIntegrated && task.StartedAt == nil {
 			writeRunnerLogState(w, models.RunnerTaskLogStateArchived, "")
 			w.WriteHeader(http.StatusNoContent)

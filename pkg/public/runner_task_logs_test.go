@@ -635,12 +635,18 @@ func TestRunnerLogReadsCanvasScopes(t *testing.T) {
 		TaskID: task.ID, ActiveStore: runnerlogs.StoreFS, State: models.RunnerTaskLogStateActive,
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}).Error)
-	for _, state := range []string{models.RunnerTaskLogStateActive, models.RunnerTaskLogStateArchived, "archived bytes", "historical"} {
+	for _, state := range []string{models.RunnerTaskLogStateActive, models.RunnerTaskLogStateArchived, "archived bytes", "never started", "historical"} {
 		t.Run(state, func(t *testing.T) {
 			historical := state == "historical"
+			neverStarted := state == "never started"
 			readers := credentials
 			archived.signUnsupported = state == "archived bytes"
-			if historical {
+			if neverStarted {
+				require.NoError(t, db.Where("task_id = ?", task.ID).Delete(&models.RunnerTaskLogLifecycle{}).Error)
+				require.NoError(t, db.Model(&task).Updates(map[string]any{
+					"state": models.RunnerTaskStateCanceled, "started_at": nil, "log_contains_secrets": nil,
+				}).Error)
+			} else if historical {
 				require.NoError(t, database.DB(t.Context()).Where("task_id = ?", task.ID).Delete(&models.RunnerTaskLogLifecycle{}).Error)
 				require.NoError(t, database.DB(t.Context()).Model(&task).Updates(map[string]any{
 					"backend": models.RunnerTaskBackendLegacy, "state": models.RunnerTaskStateSucceeded, "log_contains_secrets": nil,
@@ -680,6 +686,12 @@ func TestRunnerLogReadsCanvasScopes(t *testing.T) {
 							require.NotEmpty(t, *queries)
 							if endpoint == "runner-live-logs/session" {
 								require.Contains(t, response.Body.String(), "/runner-logs")
+								continue
+							}
+							if neverStarted {
+								require.Equal(t, http.StatusNoContent, response.Code)
+								require.Equal(t, models.RunnerTaskLogStateArchived, response.Header().Get(runnerlogs.HeaderState))
+								require.Zero(t, active.reads+archived.heads+archived.gets+archived.signs)
 								continue
 							}
 							if state == models.RunnerTaskLogStateActive {

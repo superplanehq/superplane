@@ -548,6 +548,7 @@ func (s *Server) reconcileRunnerConnection(
 	redaction := &taskLogRedaction{
 		ciphertext:      ciphertext,
 		containsSecrets: len(ciphertext) > 0 || managedCredentials,
+		wholeLines:      slices.Contains(connection.capabilities, api.RunnerWholeLogLinesCapability),
 	}
 	if err := connection.write(taskMessage{
 		Type:           messageTypeTask,
@@ -569,6 +570,7 @@ func (s *Server) reconcileRunnerConnection(
 type taskLogRedaction struct {
 	ciphertext      []byte
 	containsSecrets bool
+	wholeLines      bool
 }
 
 func (s *Server) startRunnerTask(
@@ -597,10 +599,8 @@ func (s *Server) startRunnerTask(
 		}
 		// A reconnect can acknowledge a delivery from another server. Only the
 		// server that prepared the delivered payload can classify its logs.
-		if redaction != nil {
-			if err := currentTask.ClassifyLogs(tx, redaction.ciphertext, redaction.containsSecrets); err != nil {
-				return err
-			}
+		if err := prepareStartedTaskLogs(tx, currentTask, redaction); err != nil {
+			return err
 		}
 		startedTask = currentTask
 		*runner = *currentRunner
@@ -610,6 +610,21 @@ func (s *Server) startRunnerTask(
 		return err
 	}
 	messages.PublishPlanningBoardStatusForTask(database.DB(ctx), startedTask)
+	return nil
+}
+
+func prepareStartedTaskLogs(tx *gorm.DB, task *models.RunnerTask, redaction *taskLogRedaction) error {
+	if redaction == nil {
+		return nil
+	}
+	if !redaction.containsSecrets || redaction.wholeLines {
+		return task.ClassifyLogs(tx, redaction.ciphertext, redaction.containsSecrets)
+	}
+	// Older runners can split a credential across uploads. Keep legacy access
+	// rules for these tasks, but still mask complete matches when possible.
+	if len(redaction.ciphertext) > 0 {
+		return task.SaveLogRedaction(tx, redaction.ciphertext)
+	}
 	return nil
 }
 

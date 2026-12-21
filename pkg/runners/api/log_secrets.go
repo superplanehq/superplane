@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -44,11 +46,12 @@ func (p TaskPayload) LogSecrets() ([]string, error) {
 		}
 	}
 	for _, file := range p.Files {
-		if file.Path != WorkspaceMCPConfigPath {
+		if path.Clean(file.Path) != WorkspaceMCPConfigPath {
 			continue
 		}
 		var config struct {
 			Servers []struct {
+				URL     string            `json:"url"`
 				Headers map[string]string `json:"headers"`
 			} `json:"servers"`
 		}
@@ -56,14 +59,61 @@ func (p TaskPayload) LogSecrets() ([]string, error) {
 			return nil, errors.New("invalid runner MCP configuration")
 		}
 		for _, server := range config.Servers {
+			credentials, err := MCPURLCredentials(server.URL)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, credentials...)
 			for _, value := range server.Headers {
 				if value != "" {
 					values = append(values, value)
 				}
-				if token, ok := strings.CutPrefix(value, "Bearer "); ok && token != "" {
-					values = append(values, token)
+				if scheme, credential, ok := strings.Cut(value, " "); ok && (strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
+					if credential = strings.TrimSpace(credential); credential != "" {
+						values = append(values, credential)
+					}
 				}
 			}
+		}
+	}
+	return values, nil
+}
+
+// MCPURLCredentials returns decoded and original values without exposing the URL in errors.
+func MCPURLCredentials(rawURL string) ([]string, error) {
+	endpoint, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, errors.New("invalid runner MCP URL")
+	}
+	var values []string
+	if password, ok := endpoint.User.Password(); ok && password != "" {
+		_, encoded, _ := strings.Cut(endpoint.User.String(), ":")
+		values = append(values, password, encoded)
+		// The delivered URL can use noncanonical percent escapes.
+		_, authority, _ := strings.Cut(rawURL, "//")
+		if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+			authority = authority[:end]
+		}
+		if end := strings.LastIndexByte(authority, '@'); end >= 0 {
+			_, original, _ := strings.Cut(authority[:end], ":")
+			values = append(values, original)
+		}
+	}
+	// Any query value can carry a credential under a custom name.
+	query, err := url.ParseQuery(endpoint.RawQuery)
+	if err != nil {
+		return nil, errors.New("invalid runner MCP URL query")
+	}
+	for _, entries := range query {
+		for _, value := range entries {
+			if value != "" {
+				values = append(values, value, url.QueryEscape(value))
+			}
+		}
+	}
+	for parameter := range strings.SplitSeq(endpoint.RawQuery, "&") {
+		if _, encoded, _ := strings.Cut(parameter, "="); encoded != "" {
+			values = append(values, encoded)
 		}
 	}
 	return values, nil

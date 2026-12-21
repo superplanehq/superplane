@@ -249,6 +249,7 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 					stored, err := models.FindRunnerTask(db, task.ID)
 					if assert.NoError(c, err) {
 						assert.Equal(c, models.RunnerTaskStateRunning, stored.State)
+						assert.True(c, stored.HasUnclassifiedLogs(), "credential-bearing logs from a runner that can split lines must stay restricted")
 					}
 				}, time.Second, 10*time.Millisecond)
 				chunkURL := httpServer.URL + "/runner/v1/tasks/" + task.ID.String() + "/logs/chunks/0"

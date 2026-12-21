@@ -97,13 +97,14 @@ func TestSpoolUploadsSequentialNDJSONAndWaitsForAcknowledgement(t *testing.T) {
 	}
 }
 
-func TestSpoolSplitsLargeLinesWithinUploadLimit(t *testing.T) {
+func TestSpoolKeepsLinesIntactWithinUploadLimit(t *testing.T) {
 	const targetChunkBytes int64 = 128
 	policy := runnerapi.LogUploadPolicy{TargetChunkBytes: targetChunkBytes}
 	maxUploadBytes := policy.MaxUploadBytes()
 
 	var mu sync.Mutex
 	var chunkSizes []int64
+	var messages []string
 	server := httptest.NewServer(logHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		content, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -113,6 +114,13 @@ func TestSpoolSplitsLargeLinesWithinUploadLimit(t *testing.T) {
 		}
 		mu.Lock()
 		chunkSizes = append(chunkSizes, int64(len(content)))
+		for line := range strings.SplitSeq(strings.TrimSpace(string(content)), "\n") {
+			var record struct{ Text string }
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Error(err)
+			}
+			messages = append(messages, record.Text)
+		}
 		mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})))
@@ -128,7 +136,11 @@ func TestSpoolSplitsLargeLinesWithinUploadLimit(t *testing.T) {
 		RetryDelay:  10 * time.Millisecond,
 	})
 	require.NoError(t, err)
-	_, err = spool.Write([]byte(strings.Repeat(`"`, 4096) + "\n"))
+	// The old spool split this credential at the target chunk size.
+	longLine := strings.Repeat("x", int(targetChunkBytes)-4) + "fixture-secret"
+	_, err = spool.Write([]byte(longLine + "\n" + strings.Repeat(`"`, 150) + "\n" + strings.Repeat("y", 4096)))
+	require.NoError(t, err)
+	_, err = spool.Write([]byte("oversized line tail\nafter\n"))
 	require.NoError(t, err)
 	require.NoError(t, spool.Close())
 	require.NoError(t, spool.Wait(t.Context()))
@@ -139,6 +151,10 @@ func TestSpoolSplitsLargeLinesWithinUploadLimit(t *testing.T) {
 	for _, size := range chunkSizes {
 		assert.LessOrEqual(t, size, maxUploadBytes)
 	}
+	require.Len(t, messages, 3)
+	assert.Equal(t, longLine, messages[0])
+	assert.Contains(t, messages[1], "too long")
+	assert.Equal(t, "after", messages[2])
 }
 
 func TestSpoolRetriesBeforeAdvancingSequence(t *testing.T) {
@@ -302,7 +318,7 @@ func TestSpoolBoundsDiskUseAndWritesDroppedMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	_, _ = spool.Write([]byte(strings.Repeat("large output ", 200) + "\n"))
+	_, _ = spool.Write([]byte(strings.Repeat("large output\n", 200)))
 	if err := spool.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}

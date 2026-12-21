@@ -179,10 +179,11 @@ func (r *Redactor) redactValue(value any, topLevel bool) any {
 		return value
 	case map[string]any:
 		maskedObject := make(map[string]any, len(value))
+		recordType, _ := value["type"].(string)
 		for _, name := range slices.Sorted(maps.Keys(value)) {
 			entry := value[name]
-			if topLevel && name == "type" && isLogRecordType(entry) {
-				maskedObject[name] = entry
+			if topLevel && isLogRecordField(recordType, name) {
+				maskedObject[name] = r.redactRecordField(name, entry)
 				continue
 			}
 			base := r.replace.Replace(name)
@@ -204,12 +205,29 @@ func logFieldExists(record map[string]any, name string) bool {
 	return exists
 }
 
-func isLogRecordType(value any) bool {
-	text, _ := value.(string)
-	switch text {
-	case "line", "cmd_start", "cmd_end", "tool_start", "tool_end":
-		return true
-	default:
-		return false
+func (r *Redactor) redactRecordField(name string, value any) any {
+	if name == "type" || (name == "status" && (value == "passed" || value == "failed")) {
+		return value
 	}
+	if number, ok := value.(json.Number); ok && r.replace.Replace(number.String()) != number.String() {
+		// Do not expose a matching number or make the record unreadable to the UI.
+		return 0
+	}
+	return r.redactValue(value, false)
+}
+
+func isLogRecordField(recordType, name string) bool {
+	switch recordType {
+	case "line":
+		return name == "type" || name == "text" || name == "index"
+	case "cmd_start":
+		return name == "type" || name == "text" || name == "index" || name == "kind" || name == "preview" || name == "started_at"
+	case "cmd_end":
+		return name == "type" || name == "index" || name == "status" || name == "duration_ms"
+	case "tool_start":
+		return name == "type" || name == "text" || name == "kind" || name == "id" || name == "started_at"
+	case "tool_end":
+		return name == "type" || name == "kind" || name == "id" || name == "status" || name == "duration_ms"
+	}
+	return false
 }
