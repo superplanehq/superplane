@@ -1,7 +1,6 @@
 package gitlab
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,14 +11,6 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/core"
 )
-
-type claimedOAuthCodeKey struct{}
-
-// WithClaimedOAuthCode passes a code to the callback after the server authorizes
-// the initiator and consumes the matching OAuth state.
-func WithClaimedOAuthCode(r *http.Request, code string) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), claimedOAuthCodeKey{}, code))
-}
 
 type Auth struct {
 	client core.HTTPContext
@@ -87,8 +78,7 @@ func (a *Auth) exchangeCode(baseURL, clientID, clientSecret, code, redirectURI s
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("token exchange failed: status %d, body: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("token exchange failed: status %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)

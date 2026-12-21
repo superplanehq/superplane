@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -260,25 +258,19 @@ func Test__GitLab__Sync(t *testing.T) {
 	})
 }
 
-func Test__GitLab__HandleRequest(t *testing.T) {
-	g := &GitLab{}
+func TestPrepareOAuthCallback(t *testing.T) {
 	logger := logrus.NewEntry(logrus.New())
 
 	t.Run("handle callback success", func(t *testing.T) {
-		state := "xyz"
 		ctx := &contexts.IntegrationContext{
-			Metadata: Metadata{State: &state},
 			Configuration: map[string]any{
 				"clientId":     "id",
 				"clientSecret": "secret",
 				"baseUrl":      "https://gitlab.com",
-				"authType":     AuthTypeAppOAuth,
+				"groupId":      "123",
 			},
 			CurrentSecrets: make(map[string]core.IntegrationSecret),
 		}
-
-		recorder := httptest.NewRecorder()
-		req := httptest.NewRequest("GET", "/callback?code=code123&state="+url.QueryEscape(state), nil)
 
 		// Sequence: Exchange Code -> Verify (User) -> Verify (Projects)
 		mockHTTP := &contexts.HTTPContext{
@@ -293,80 +285,25 @@ func Test__GitLab__HandleRequest(t *testing.T) {
 			},
 		}
 
-		ctx.Configuration["groupId"] = "123"
-
-		g.HandleRequest(core.HTTPRequestContext{
-			Request:     WithClaimedOAuthCode(req, "code123"),
-			Response:    recorder,
+		tokens, metadata, err := PrepareOAuthCallback(core.SyncContext{
 			Integration: ctx,
 			HTTP:        mockHTTP,
 			Logger:      logger,
-		})
+		}, "code123", "https://superplane.example/callback")
 
-		assert.Equal(t, http.StatusSeeOther, recorder.Code)
-		assert.Equal(t, "ready", ctx.State)
+		require.NoError(t, err)
+		assert.Equal(t, "access", tokens.AccessToken)
+		assert.Empty(t, ctx.CurrentSecrets)
 
 		require.Len(t, mockHTTP.Requests, 3)
 		assert.Equal(t, "https://gitlab.com/oauth/token", mockHTTP.Requests[0].URL.String())
 		assert.Equal(t, "https://gitlab.com/api/v4/user", mockHTTP.Requests[1].URL.String())
 		assert.Equal(t, "https://gitlab.com/api/v4/groups/123/projects?include_subgroups=true&per_page=100&page=1", mockHTTP.Requests[2].URL.String())
 
-		assert.Equal(t, 1, ctx.Metadata.(Metadata).User.ID)
-		assert.Equal(t, "John Doe", ctx.Metadata.(Metadata).User.Name)
-		assert.Equal(t, "johndoe", ctx.Metadata.(Metadata).User.Username)
-		assert.Len(t, ctx.Metadata.(Metadata).Projects, 1)
+		assert.Equal(t, &UserMetadata{ID: 1, Name: "John Doe", Username: "johndoe"}, metadata.User)
+		assert.Equal(t, []ProjectMetadata{{ID: 1, Name: "group/project1", URL: "https://gitlab.com/group/project1"}}, metadata.Projects)
 	})
 
-	t.Run("error cases", func(t *testing.T) {
-		t.Run("unknown path", func(t *testing.T) {
-			ctx := &contexts.IntegrationContext{}
-			recorder := httptest.NewRecorder()
-			req := httptest.NewRequest("GET", "/unknown", nil)
-
-			g.HandleRequest(core.HTTPRequestContext{
-				Request:     req,
-				Response:    recorder,
-				Integration: ctx,
-				Logger:      logger,
-			})
-
-			assert.Equal(t, http.StatusNotFound, recorder.Code)
-		})
-
-		t.Run("callback failure", func(t *testing.T) {
-			state := "valid-state"
-			ctx := &contexts.IntegrationContext{
-				Metadata: Metadata{State: &state},
-				Configuration: map[string]any{
-					"clientId":     "id",
-					"clientSecret": "secret",
-					"baseUrl":      "https://gitlab.com",
-				},
-				CurrentSecrets: make(map[string]core.IntegrationSecret),
-			}
-
-			mockHTTP := &contexts.HTTPContext{
-				Responses: []*http.Response{
-					GitlabMockResponse(http.StatusBadRequest, "{}"),
-				},
-			}
-
-			recorder := httptest.NewRecorder()
-			req := httptest.NewRequest("GET", "/callback?code=bad&state=valid-state", nil)
-
-			g.HandleRequest(core.HTTPRequestContext{
-				Request:     WithClaimedOAuthCode(req, "bad"),
-				Response:    recorder,
-				Integration: ctx,
-				HTTP:        mockHTTP,
-				Logger:      logger,
-			})
-
-			assert.Equal(t, http.StatusSeeOther, recorder.Code)
-
-			assert.NotContains(t, ctx.State, "error")
-		})
-	})
 }
 
 func Test__GitLab__BaseURLNormalization(t *testing.T) {

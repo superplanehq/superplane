@@ -2,13 +2,16 @@ package public
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/gorm"
 )
 
@@ -77,5 +80,44 @@ func (s *Server) completeGitLabOAuth(w http.ResponseWriter, r *http.Request, int
 		return
 	}
 
-	s.dispatchIntegrationRequest(w, gitlab.WithClaimedOAuthCode(r, code), claimed)
+	logger := logging.ForIntegration(*claimed)
+	redirectURI := fmt.Sprintf("%s/api/v1/integrations/%s/callback", s.BaseURL, claimed.ID)
+	tokens, oauthMetadata, err := gitlab.PrepareOAuthCallback(core.SyncContext{
+		Logger:      logger,
+		HTTP:        s.registry.HTTPContext(),
+		Integration: contexts.NewIntegrationContext(db, nil, claimed, s.encryptor, s.registry, nil),
+	}, code, redirectURI)
+	if err == nil && tokens != nil {
+		err = s.saveGitLabOAuthCallback(db, claimed, tokens, oauthMetadata)
+	}
+	if err != nil {
+		logger.WithError(err).Error("failed to complete GitLab OAuth callback")
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	http.Redirect(w, r, fmt.Sprintf("%s/%s/settings/integrations/%s", s.BaseURL, claimed.OrganizationID, claimed.ID), http.StatusSeeOther)
+}
+
+func (s *Server) saveGitLabOAuthCallback(db *gorm.DB, claimed *models.Integration, tokens *gitlab.TokenResponse, metadata *gitlab.Metadata) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		integration := contexts.NewIntegrationContext(tx, nil, claimed, s.encryptor, s.registry, nil)
+		integration.SetMetadata(metadata)
+		integration.Ready()
+
+		// Lock the claimed version before writing secrets or scheduling a sync.
+		saved, err := claimed.UpdateIfUnchanged(tx, claimed.UpdatedAt)
+		if err != nil || !saved {
+			return err
+		}
+		if err := integration.SetSecret(gitlab.OAuthAccessToken, []byte(tokens.AccessToken)); err != nil {
+			return err
+		}
+		if tokens.RefreshToken != "" {
+			if err := integration.SetSecret(gitlab.OAuthRefreshToken, []byte(tokens.RefreshToken)); err != nil {
+				return err
+			}
+		}
+		return integration.ScheduleResync(tokens.GetExpiration())
+	})
 }

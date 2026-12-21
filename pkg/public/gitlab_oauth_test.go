@@ -50,11 +50,6 @@ func TestGitLabOAuthCallbackAuthorization(t *testing.T) {
 			exchanges.Add(1)
 			assert.Equal(t, http.MethodPost, req.Method)
 			assert.Equal(t, "authorization_code", req.FormValue("grant_type"))
-			if req.FormValue("code") == "rejected-code" {
-				http.Error(w, "invalid grant", http.StatusBadRequest)
-				return
-			}
-			assert.Equal(t, "dummy-code", req.FormValue("code"))
 			select {
 			case exchanging <- struct{}{}:
 			default:
@@ -64,6 +59,11 @@ func TestGitLabOAuthCallbackAuthorization(t *testing.T) {
 			case <-req.Context().Done():
 				return
 			}
+			if req.FormValue("code") == "rejected-code" {
+				http.Error(w, "invalid grant", http.StatusBadRequest)
+				return
+			}
+			assert.Equal(t, "dummy-code", req.FormValue("code"))
 			fmt.Fprint(w, `{"access_token":"mock-access","refresh_token":"mock-refresh","expires_in":3600}`)
 		case "/api/v4/user":
 			assert.Equal(t, "Bearer mock-access", req.Header.Get("Authorization"))
@@ -222,20 +222,39 @@ func TestGitLabOAuthCallbackAuthorization(t *testing.T) {
 		return fresh
 	}
 	state = restart(state)
-	assert.Equal(t, http.StatusSeeOther, callback(initiator, "", "", state, "rejected-code").Code)
+	startCallback := func(state, code string) <-chan *httptest.ResponseRecorder {
+		t.Helper()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- callback(initiator, "", "", state, code) }()
+		select {
+		case <-exchanging:
+		case failed := <-done:
+			t.Fatalf("callback returned before exchange: %d %s", failed.Code, failed.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("callback did not reach the mock provider")
+		}
+		return done
+	}
+	for _, code := range []string{"rejected-code", "dummy-code"} {
+		done := startCallback(state, code)
+		nextState := restart(state)
+		resume <- struct{}{}
+		require.Equal(t, http.StatusSeeOther, (<-done).Code)
+		assert.Equal(t, nextState, stateFromAction())
+		assert.Equal(t, nextState, load(t).Metadata.Data()["state"])
+		secrets, err := models.ListIntegrationSecrets(id)
+		require.NoError(t, err)
+		assert.Equal(t, previousSecrets, secrets)
+		state = nextState
+	}
+
+	done := startCallback(state, "rejected-code")
+	resume <- struct{}{}
+	assert.Equal(t, http.StatusSeeOther, (<-done).Code)
 	assert.Equal(t, http.StatusBadRequest, callback(initiator, "", "", state, "dummy-code").Code)
-	require.EqualValues(t, 1, exchanges.Load())
 	state = restart(state)
 
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- callback(initiator, "", "", state, "dummy-code") }()
-	select {
-	case <-exchanging:
-	case failed := <-done:
-		t.Fatalf("callback returned before exchange: %d %s", failed.Code, failed.Body.String())
-	case <-time.After(5 * time.Second):
-		t.Fatal("callback did not reach the mock provider")
-	}
+	done = startCallback(state, "dummy-code")
 	// The provider is still waiting, so a second callback must reject without waiting for I/O.
 	replayed := make(chan *httptest.ResponseRecorder, 1)
 	go func() { replayed <- callback(initiator, "", "", state, "dummy-code") }()
@@ -249,8 +268,7 @@ func TestGitLabOAuthCallbackAuthorization(t *testing.T) {
 	completed := <-done
 	require.Equal(t, http.StatusSeeOther, completed.Code, completed.Body.String())
 	assert.Equal(t, http.StatusBadRequest, callback(initiator, "", "", state, "dummy-code").Code)
-	assert.EqualValues(t, 2, exchanges.Load()) // One failed attempt and one completed attempt.
-	assert.EqualValues(t, 4, calls.Load())
+	assert.EqualValues(t, 4, exchanges.Load()) // Two superseded attempts, one failed attempt, and one completed attempt.
 
 	saved = load(t)
 	assert.Equal(t, models.IntegrationStateReady, saved.State)

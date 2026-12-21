@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/gitlab"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/oidc"
@@ -52,7 +53,7 @@ func UpdateIntegration(
 		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("integration %s is not a legacy setup", instance.ID.String()))
 	}
 	previousUpdate := instance.UpdatedAt
-	pendingGitLabOAuth := instance.AppName == "gitlab" && instance.Metadata.Data()["state"] != nil
+	isGitLabOAuth := instance.AppName == "gitlab" && instance.Configuration.Data()["authType"] == gitlab.AuthTypeAppOAuth
 
 	if name != "" && name != instance.InstallationName {
 		existing, err := models.FindIntegrationByName(database.Conn(), org, name)
@@ -123,7 +124,7 @@ func UpdateIntegration(
 		}
 	}
 
-	if pendingGitLabOAuth {
+	if isGitLabOAuth {
 		var saved bool
 		saved, err = instance.UpdateIfUnchanged(database.DB(ctx), previousUpdate)
 		if err == nil && !saved {
