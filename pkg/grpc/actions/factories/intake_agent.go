@@ -46,6 +46,7 @@ var intakeAgentSpecs = []intakeAgentSpec{
 
 // intakeAgent is the runner a generated analysis node uses.
 type intakeAgent struct {
+	CursorVariant  string
 	Component      string
 	Credentials    map[string]any
 	Model          string
@@ -68,6 +69,7 @@ func (a *intakeAgent) credentials() map[string]any {
 }
 
 func (a *intakeAgent) model() string {
+	// Subscription models resolve against the task owner at dispatch.
 	if a != nil && a.subscription() {
 		return ""
 	}
@@ -93,9 +95,16 @@ func defaultIntakeAgentModel(component string) string {
 	return intakeAgentSpecs[index].model
 }
 
-// resolveIntakeAgent picks the workspace agent. A SuperPlane harness from
-// setup uses Run SuperPlane Agent and ignores organization BYOK keys.
-// Older workspaces with no harness still fall back to those installations.
+func (a *intakeAgent) checkSubscriptionFeature(tx *gorm.DB, factory *models.Factory) error {
+	if a.subscription() && a.Component == models.CursorRunnerComponent {
+		return models.CheckCursorFeature(tx, factory.OrganizationID)
+	}
+	if a.subscription() && models.SubscriptionProviderForRunner(a.Component) == models.SubscriptionProviderClaude {
+		return models.CheckClaudeSubscriptionAccess(tx, factory.OrganizationID)
+	}
+	return nil
+}
+
 func (a *intakeAgent) subscription() bool {
 	if a == nil {
 		return false
@@ -104,6 +113,13 @@ func (a *intakeAgent) subscription() bool {
 	return source == runner.CredentialsSourceSubscription
 }
 
+func (a *intakeAgent) usesOtherSubscriptionProvider(provider models.SubscriptionProvider) bool {
+	return a.subscription() && models.SubscriptionProviderForRunner(a.Component) != provider
+}
+
+// resolveIntakeAgent picks the workspace agent. A SuperPlane harness from
+// setup uses Run SuperPlane Agent and ignores organization BYOK keys.
+// Older workspaces with no harness still fall back to those installations.
 func resolveIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	reads := factoryAutomationReads(tx, factory)
 	if reads == nil {
@@ -118,11 +134,8 @@ func resolveIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 
 func resolveIntakeAgentUncached(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	config := factory.OnboardingConfigValue()
-	if config.CodexSubscription {
-		return &intakeAgent{
-			Component:   "runnerCodex",
-			Credentials: map[string]any{"source": runner.CredentialsSourceSubscription},
-		}
+	if agent := subscriptionIntakeAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := fillCustomProviderModel(tx, factory, intakeAgentFromSetup(tx, factory, config.AgentIntegrationID)); agent != nil {
 		return agent
@@ -161,7 +174,14 @@ func intakeAgentFromSetup(tx *gorm.DB, factory *models.Factory, integrationID st
 	if agent == nil {
 		return nil
 	}
-	appID, err := uuid.Parse(factory.OnboardingConfigValue().ProvisionedAppID)
+	config := factory.OnboardingConfigValue()
+	if config.InitialAgentModel != "" {
+		agent.Model = config.InitialAgentModel
+		if factory.IsAwaitingFirstApply() {
+			return agent
+		}
+	}
+	appID, err := uuid.Parse(config.ProvisionedAppID)
 	if err != nil {
 		return agent
 	}
@@ -215,17 +235,21 @@ func intakeAgentFromInstallations(tx *gorm.DB, factory *models.Factory) *intakeA
 		return nil
 	}
 
+	selected := preferredAgentIntegration(integrations)
+	if selected == nil {
+		return nil
+	}
+	return intakeAgentFromIntegration(selected)
+}
+
+func preferredAgentIntegration(integrations []models.Integration) *models.Integration {
 	for _, spec := range intakeAgentSpecs {
 		for i := range integrations {
-			if integrations[i].AppName != spec.integrationApp {
-				continue
-			}
-			if agent := intakeAgentFromIntegration(&integrations[i]); agent != nil {
-				return agent
+			if integrations[i].AppName == spec.integrationApp && integrations[i].State == models.IntegrationStateReady {
+				return &integrations[i]
 			}
 		}
 	}
-
 	return nil
 }
 
@@ -376,6 +400,9 @@ func intakeAgentFromIntegration(integration *models.Integration) *intakeAgent {
 func (a *intakeAgent) applyLLMProvider(configuration map[string]any) {
 	if a == nil || configuration == nil {
 		return
+	}
+	if a.CursorVariant != "" {
+		configuration["cursorVariant"] = a.CursorVariant
 	}
 	if a.RequestedModel != nil {
 		configuration[models.AutomationRequestedModelKey] = *a.RequestedModel

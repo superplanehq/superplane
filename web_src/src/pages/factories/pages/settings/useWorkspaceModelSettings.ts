@@ -1,3 +1,5 @@
+import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
+import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useEffect, useRef, useState } from "react";
 
 import { useSearchParams } from "react-router";
@@ -7,13 +9,17 @@ import { useBYOKAccess } from "@/hooks/useBYOKAccess";
 import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 
-import type { LLMModelsSwitchProvider, LLMModelsSwitchTarget } from "./FactorySettingsLLMModelsSwitchPreview";
+import type {
+  LLMModelsSwitchProvider,
+  LLMModelsSwitchTarget,
+  LLMModelsSwitchSource,
+} from "./FactorySettingsLLMModelsSwitchPreview";
 import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
 import { workspaceModelSource } from "./workspaceModelSource";
-import { useModelSourceSwitch } from "./useModelSourceSwitch";
+import { isSubscriptionTarget, useModelSourceSwitch, type SubscriptionSwitchTarget } from "./useModelSourceSwitch";
 
 type BYOKQuery = ReturnType<typeof useBYOKLLMModels>;
-type SwitchTarget = LLMModelsSwitchTarget | "subscription";
+type SwitchTarget = LLMModelsSwitchTarget | SubscriptionSwitchTarget;
 const NAMED_BYOK_PROVIDERS: LLMModelsSwitchProvider[] = ["anthropic", "openai", "openrouter"];
 
 function useModelProviderConnections(organizationId: string, factoryId: string, canRead: boolean) {
@@ -42,7 +48,7 @@ function byokProviders(allowed: boolean, customAllowed: boolean) {
 }
 
 function sourceForTarget(target: SwitchTarget) {
-  if (target === "hosted" || target === "subscription") return target;
+  if (target === "hosted" || isSubscriptionTarget(target)) return target;
   return "own-key" as const;
 }
 
@@ -50,10 +56,15 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
   const baseline = JSON.stringify(factory.onboarding);
   const [committed, setCommitted] = useState<{ baseline: string; target: SwitchTarget } | null>(null);
   const target = committed?.baseline === baseline ? committed.target : null;
-  const subscriptionSelected = target ? target === "subscription" : factory.onboarding?.codexSubscription === true;
+  const subscriptionSelected = target ? isSubscriptionTarget(target) : factory.onboarding?.codexSubscription === true;
   const source = target
     ? sourceForTarget(target)
-    : workspaceModelSource(factory.onboarding?.agentHarness, providers.connected.length > 0, subscriptionSelected);
+    : workspaceModelSource(
+        factory.onboarding?.agentHarness,
+        providers.connected.length > 0,
+        subscriptionSelected,
+        factory.onboarding?.subscriptionProvider,
+      );
   const currentProvider =
     target && sourceForTarget(target) === "own-key"
       ? (target as LLMModelsSwitchProvider)
@@ -66,6 +77,17 @@ function useCommittedModelSource(factory: FactoriesFactory, providers: ReturnTyp
   };
 }
 
+function switchFromSource(
+  selection: ReturnType<typeof useCommittedModelSource>,
+  claudeEnabled: boolean,
+  cursorEnabled: boolean,
+): LLMModelsSwitchSource {
+  if (selection.source === "cursor-subscription" && !cursorEnabled) return "unavailable";
+  if (selection.source === "claude-subscription" && !claudeEnabled) return "unavailable";
+  if (selection.source === "own-key") return selection.currentProvider ?? "anthropic";
+  return selection.source;
+}
+
 export function useWorkspaceModelSettings() {
   const changeSourceButtonRef = useRef<HTMLButtonElement>(null);
   const { organizationId, factoryId, factory } = useFactorySettingsLayout();
@@ -75,17 +97,26 @@ export function useWorkspaceModelSettings() {
   const canCreateIntegration = permissions.canAct("integrations", "create") && !permissions.isLoading;
   const providers = useModelProviderConnections(organizationId, factoryId, canRead);
   const selection = useCommittedModelSource(factory, providers);
-  const subscription = useCodexSubscriptionAccess();
+  const usesClaude = selection.source === "claude-subscription";
+  const access = useClaudeSubscriptionAccess(organizationId, usesClaude ? "use" : "switch");
+  const cursorAccess = useCursorSubscriptionAccess(organizationId);
+  const subscriptionAccess = selection.source === "cursor-subscription" ? cursorAccess : access;
+  const subscription = {
+    offered: canRead,
+    claudeEnabled: access.enabled === true,
+    cursorEnabled: cursorAccess.enabled === true,
+  };
   const switcher = useModelSourceSwitch(
     organizationId,
     factoryId,
     selection.onSaved,
+    { claudeEnabled: access.enabled, cursorEnabled: cursorAccess.enabled },
     factory.onboarding?.codexDefaultOwnerId,
   );
   const chooseSource = (target: string) => {
     if ((target === selection.source && target !== "own-key") || !canUpdate || switcher.saving) return;
-    if (target === "subscription") {
-      switcher.setDialog({ step: "subscription" });
+    if (isSubscriptionTarget(target)) {
+      switcher.openDialog(target);
       return;
     }
     if (target === "hosted") {
@@ -126,16 +157,14 @@ export function useWorkspaceModelSettings() {
     canCreateIntegration,
     ...providers,
     ...selection,
+    claudeAccess: access,
+    sourceAccess: usesClaude || selection.source === "cursor-subscription" ? subscriptionAccess : undefined,
+    switchFrom: switchFromSource(selection, subscription.claudeEnabled, subscription.cursorEnabled),
     subscription,
     switcher,
     integrationsHref: useIntegrationsBasePath(organizationId),
     chooseSource,
   };
-}
-
-function useCodexSubscriptionAccess() {
-  const { canAct } = usePermissions();
-  return { offered: canAct("factories", "read") };
 }
 
 function resolveCurrentProvider(

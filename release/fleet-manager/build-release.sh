@@ -44,6 +44,7 @@ CHART_ARCHIVE="fleet-manager-chart-${VERSION#v}.tgz"
 test "$(helm show chart "${OUTPUT_DIR}/${CHART_ARCHIVE}" | awk '$1 == "version:" {print $2}')" = "${VERSION#v}"
 test "$(helm show chart "${OUTPUT_DIR}/${CHART_ARCHIVE}" | awk '$1 == "appVersion:" {print $2}')" = "${VERSION}"
 
+cp "${SCRIPT_DIR}/install.sh" "${STAGING_DIR}/sbom-input/install.sh"
 archives=()
 package_binary() {
   local target="$1"
@@ -52,7 +53,12 @@ package_binary() {
 
   chmod 0755 "${binary_dir}/fleet-manager"
   cp "${binary_dir}/fleet-manager" "${STAGING_DIR}/sbom-input/${asset}"
-  tar -C "${binary_dir}" -czf "${OUTPUT_DIR}/${asset}.tar.gz" fleet-manager
+  local members=(fleet-manager)
+  if [[ ${target} == linux-* ]]; then
+    install -m 0755 "${SCRIPT_DIR}/install.sh" "${binary_dir}/install.sh"
+    members+=(install.sh)
+  fi
+  tar -C "${binary_dir}" -czf "${OUTPUT_DIR}/${asset}.tar.gz" "${members[@]}"
   archives+=("${asset}.tar.gz")
 }
 

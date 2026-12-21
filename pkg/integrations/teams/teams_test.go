@@ -52,7 +52,7 @@ func Test__Teams__Sync(t *testing.T) {
 		assert.Contains(t, integrationCtx.BrowserAction.URL, "portal.azure.com")
 	})
 
-	t.Run("valid credentials -> pending with manifest download", func(t *testing.T) {
+	t.Run("valid credentials offer the manifest and confirmation makes Teams ready", func(t *testing.T) {
 		withDefaultTransport(t, func(req *http.Request) (*http.Response, error) {
 			assert.Contains(t, req.URL.String(), "oauth2/v2.0/token")
 			return jsonResponse(http.StatusOK, `{
@@ -69,7 +69,8 @@ func Test__Teams__Sync(t *testing.T) {
 			},
 		}
 
-		err := s.Sync(core.SyncContext{Integration: integrationCtx})
+		ctx := core.SyncContext{Integration: integrationCtx, Configuration: integrationCtx.Configuration}
+		err := s.Sync(ctx)
 
 		require.NoError(t, err)
 
@@ -86,6 +87,11 @@ func Test__Teams__Sync(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "test-app-id", metadata.AppID)
 		assert.False(t, metadata.Installed)
+
+		integrationCtx.Configuration["installed"] = "true"
+		require.NoError(t, s.Sync(ctx))
+		assert.Equal(t, "ready", integrationCtx.State)
+		require.NotNil(t, integrationCtx.BrowserAction, "ready installations can still download the manifest")
 	})
 
 	t.Run("invalid credentials -> error", func(t *testing.T) {

@@ -1,5 +1,5 @@
 import { useBrokenIntegrationsBanner } from "../lib/useBrokenIntegrationsBanner";
-import { CodexActionProvider } from "../codex/CodexActionProvider";
+import { SubscriptionActionProvider } from "../subscriptions/SubscriptionActionProvider";
 import type { FactoriesFactory } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { usePermissions } from "@/contexts/usePermissions";
@@ -149,7 +149,7 @@ function MobileFactoryShell({
 
   return (
     <FactoriesLayoutContext.Provider value={layoutContextValue}>
-      <CodexActionProvider>
+      <SubscriptionActionProvider>
         <PinnedPhoneShell testId="mobile-factories-layout">
           {pathname.endsWith("/velocity") ? (
             <header className="flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center border-b border-border px-4 pt-[env(safe-area-inset-top)]">
@@ -175,7 +175,7 @@ function MobileFactoryShell({
             onCreated={completeCreateWorkOrder}
           />
         ) : null}
-      </CodexActionProvider>
+      </SubscriptionActionProvider>
     </FactoriesLayoutContext.Provider>
   );
 }

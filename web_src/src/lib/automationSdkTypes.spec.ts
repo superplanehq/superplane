@@ -7,6 +7,15 @@ test("SDK types enforce conditional action inputs and keep default strategies op
   const directory = fileURLToPath(new URL("../../../pkg/components/runner/superplane_mcp/", import.meta.url));
   const consumer = path.join(directory, "consumer.ts");
   const source = `import superplane from "@superplane/sdk";
+await superplane.tasks.close();
+await superplane.tasks.close({ result: "completed" });
+await superplane.tasks.close({ task: "SP-42" });
+const archivedTask = await superplane.tasks.close({ task: "SP-42", result: "archived" });
+if (archivedTask.result === "archived") archivedTask.key;
+// @ts-expect-error Archive requires a task reference.
+await superplane.tasks.close({ result: "archived" });
+// @ts-expect-error An explicit task can only be archived.
+await superplane.tasks.close({ task: "SP-42", result: "completed" });
 await superplane.github.createReview({ repository: "acme/api", pullNumber: "42", event: "APPROVE" });
 await superplane.github.createReview({ repository: "acme/api", pullNumber: "42", event: "COMMENT", body: "Ready" });
 // @ts-expect-error A conversation review requires a body.

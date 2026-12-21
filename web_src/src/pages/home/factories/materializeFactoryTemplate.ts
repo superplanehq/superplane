@@ -121,10 +121,11 @@ export type FactoryAgentRewrite = {
 export function factoryAppTemplateAgentFromRewrite(rewrite: FactoryAgentRewrite) {
   const credentials = rewrite.credentials;
   if (credentials?.source === "subscription") {
+    const claude = rewrite.component === CLAUDE_CODE_COMPONENT;
     return {
-      component: "runnerCodex",
-      model: "",
-      planningModel: "",
+      component: rewrite.component,
+      model: claude ? rewrite.model : "",
+      planningModel: claude ? (rewrite.planningModel ?? "") : "",
       credentialSource: "subscription" as const,
     };
   }
@@ -142,6 +143,7 @@ function subscriptionAgentNode(component: string | undefined): boolean {
     component === CLAUDE_CODE_COMPONENT ||
     component === "runnerSuperPlane" ||
     component === "runnerCodex" ||
+    component === "runnerCursor" ||
     component === "runnerOpenRouter"
   );
 }
@@ -165,9 +167,14 @@ function applyRewrittenAgent(
     return;
   }
   if (rewrite.credentials?.source === "subscription") {
-    node.component = "runnerCodex";
+    // Codex and Cursor resolve models from the task owner's catalog.
+    const claude = rewrite.component === CLAUDE_CODE_COMPONENT;
     configuration.credentials = { source: "subscription" };
-    delete configuration.model;
+    if (claude && rewrite.model) {
+      configuration.model = planningAgentModel(node.id, rewrite);
+    } else {
+      delete configuration.model;
+    }
     delete configuration.maxTurns;
     delete configuration.llmProvider;
     return;

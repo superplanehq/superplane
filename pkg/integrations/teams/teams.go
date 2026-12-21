@@ -28,7 +28,7 @@ const (
 ## Setup
 
 1. **Create an Azure App Registration**:
-   - Go to **Azure Portal** → **App registrations** → **New registration**
+   - In Azure Portal, go to **App registrations** → **New registration**
    - Name: "SuperPlane Bot" (or your preference)
    - Supported account types: **Accounts in any organizational directory** (multi-tenant) or single-tenant
    - Note the **Application (client) ID** — this is the **App ID** below
@@ -40,7 +40,7 @@ const (
    - Add: **Team.ReadBasic.All** and **Channel.ReadBasic.All**
    - Click **Grant admin consent**
 
-3. **Enter credentials** in the fields below and save
+3. Enter the Azure credentials in SuperPlane and save to generate the Teams manifest.
 `
 
 	installAppInstructionsTemplate = `
@@ -63,10 +63,11 @@ Open the Bot resource and go to **Settings** on the left sidebar:
 
 ### Install the Teams App
 
-Click **Continue** to download the auto-generated Teams app manifest ZIP, then:
+Click **Download Teams manifest**, then:
 
 1. Upload it to **Teams Admin Center** → **Manage apps** → **Upload new app**, or sideload it directly
 2. In the Teams app, open the target team → **Manage team** → **Apps** tab → **Get more apps** and add the newly uploaded app to the desired channel
+3. Return to SuperPlane and click **Save** to confirm installation.
 
 > **Note:** Messages won't flow until all the steps above are completed.
 `
@@ -225,8 +226,7 @@ func (t *Teams) Sync(ctx core.SyncContext) error {
 		})
 	}
 
-	// Only transition to ready once the user has downloaded the manifest
-	// (signalled by setting installed=true via the Continue button).
+	// Save after the manifest step confirms installation.
 	if installed {
 		ctx.Integration.Ready()
 	}
@@ -236,9 +236,10 @@ func (t *Teams) Sync(ctx core.SyncContext) error {
 
 func (t *Teams) createSetupPrompt(ctx core.SyncContext) error {
 	ctx.Integration.NewBrowserAction(core.BrowserAction{
-		Description: setupInstructions,
-		URL:         "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
-		Method:      "GET",
+		OpenInNewTab: true,
+		Description:  "Click **Open Azure Portal** to register the app.\n\n" + setupInstructions,
+		URL:          "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+		Method:       "GET",
 	})
 	return nil
 }
