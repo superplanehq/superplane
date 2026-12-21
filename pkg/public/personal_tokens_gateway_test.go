@@ -40,7 +40,7 @@ func TestPersonalTokenGatewayCredentialEligibility(t *testing.T) {
 	apiKey, err := models.CreateAPIKey(db, r.Organization.ID, "audit-bot", nil, r.User, nil, nil)
 	require.NoError(t, err)
 	apiBearer := "dummy-api-key-bearer"
-	require.NoError(t, apiKey.UpdateTokenHash(crypto.HashToken(apiBearer)))
+	require.NoError(t, apiKey.UpdateTokenHash(db, crypto.HashToken(apiBearer)))
 
 	request := func(method, path, body, bearer, cookie string, headers map[string]string) *httptest.ResponseRecorder {
 		return execRequest(server, requestParams{
@@ -78,7 +78,7 @@ func TestPersonalTokenGatewayCredentialEligibility(t *testing.T) {
 			} {
 				t.Run(credential.name, func(t *testing.T) {
 					legacyHash := crypto.HashToken("dummy-existing-legacy-token")
-					require.NoError(t, r.UserModel.UpdateTokenHash(legacyHash))
+					require.NoError(t, r.UserModel.UpdateTokenHash(db, legacyHash))
 					before, err := models.ListUserAPITokens(db, r.User)
 					require.NoError(t, err)
 					require.NotEmpty(t, before)
