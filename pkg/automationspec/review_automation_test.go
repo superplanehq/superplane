@@ -33,6 +33,14 @@ func testReviewAutomation(t *testing.T, document *automationspec.Document, strat
 	dir := t.TempDir()
 	script := automationspec.BindInputText(document.Steps[0].JavaScript, inputs, func(s string) string { return s })
 	require.NoError(t, os.WriteFile(dir+"/review.mjs", []byte(script), 0o600))
+	other := "indexed"
+	if strategy == "indexed" {
+		other = "classic"
+	}
+	otherInputs, inputErr := document.ResolveInputs(map[string]any{"strategy": other})
+	require.Nil(t, inputErr)
+	otherScript := automationspec.BindInputText(document.Steps[0].JavaScript, otherInputs, func(s string) string { return s })
+	require.NoError(t, os.WriteFile(dir+"/other.mjs", []byte(otherScript), 0o600))
 	fixture, err := os.ReadFile("testdata/review_automation.mjs")
 	require.NoError(t, err)
 	cmd := exec.Command("node", "--input-type=module", "-e", string(fixture), "review", dir, strategy)

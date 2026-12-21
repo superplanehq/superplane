@@ -48,6 +48,7 @@ steps:
       const scope = pr.base.repo.full_name + "#" + number;
 
       function reviewMarker(sha, verify) {
+        if (indexed) return tag + "verification=" + sha + " strategy=indexed -->";
         const batch = createHash("sha256").update(scope + ":" + sha).digest("hex");
         return tag + (verify ? "verification=" + sha : "batch=" + batch + " head=" + sha) + " -->";
       }
@@ -99,8 +100,8 @@ steps:
         const threads = new Map();
         for (const thread of nodes("reviewThreads", "id isResolved comments(first:1) { nodes { viewerDidAuthor body } }")) {
           const root = thread.comments.nodes[0];
-          const match = root?.body.match(/^<!-- superplane-reviewer:v1 finding=([a-z0-9-]+) priority=P[012] head=([a-f0-9]{40}) -->/);
-          if (root?.viewerDidAuthor && match) threads.set(match[1], { ...thread, head: match[2] });
+          const match = root?.body.match(/^<!-- superplane-reviewer:v1 finding=([a-z0-9-]+) priority=P[012] head=([a-f0-9]{40})( strategy=indexed)? -->/);
+          if (root?.viewerDidAuthor && match && Boolean(match[3]) === indexed) threads.set(match[1], { ...thread, head: match[2] });
         }
         return threads;
       }
@@ -117,7 +118,7 @@ steps:
       }
 
       function finding(f, location) {
-        return [tag + `finding=${f.root} priority=${f.priority} head=${head} -->`,
+        return [tag + `finding=${f.root} priority=${f.priority} head=${head}${indexed ? " strategy=indexed" : ""} -->`,
           `**SuperPlane Reviewer · ${f.priority}**`, "", "**" + text(f.title) + "**",
           location && text(f.file) + ":" + f.start_line, "", text(f.description),
           f.suggestion && "\n" + text(f.suggestion)].filter(line => line !== false).join("\n").trim();
@@ -233,7 +234,8 @@ steps:
           try {
             git("merge-base", "--is-ancestor", prior.head, head);
             fs.writeFileSync(state, JSON.stringify({ version: 1, scope, head: prior.head, base,
-              issues: prior.issues, skipped: prior.skipped, strategy: prior.strategy, limited: prior.limited }), { mode: 0o600 });
+              issues: prior.issues, skipped: prior.skipped, strategy: prior.strategy, limited: prior.limited,
+              pending_from: prior.pending_from }), { mode: 0o600 });
           } catch (error) {
             if (error.status !== 1 && error.status !== 128) throw error;
           }
@@ -280,7 +282,8 @@ steps:
         const limits = coverage + (snapshot.limited ? " Some changes or findings need more evidence." : "") +
           (indexed && !diagnostics?.after.length ? " No CI failure annotations were available for this review." : "");
         const confidence = score(open, limited);
-        const encoded = Buffer.from(JSON.stringify({ scope, base, head, issues, origins, skipped, strategy, limited: snapshot.limited })).toString("base64");
+        const encoded = Buffer.from(JSON.stringify({ scope, base, head, issues, origins, skipped, strategy,
+          limited: snapshot.limited, pending_from: snapshot.pending_from })).toString("base64");
         const body = [tag + "summary head=" + head + " -->", indexed ? "### SuperPlane Reviewer" : "### SuperPlane Reviewer · " + confidence + "/5",
           "", ...open.map(f => `- **${f.priority}** ${text(f.file)}:${f.start_line} — ${text(f.title)}`),
           "", `Reviewed ${head.slice(0, 7)}. Open findings: ${open.length}.${limits}`,

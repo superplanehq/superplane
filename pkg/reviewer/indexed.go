@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path"
 	"slices"
@@ -29,7 +30,13 @@ type diagnosticInput struct {
 	After      []diagnostic `json:"after"`
 }
 
-func (r *gitRepo) diagnostics(in *diagnosticInput) ([]map[string]any, error) {
+type diagnosticEvidence struct {
+	diagnostic
+	Source          string `json:"source"`
+	MatchedBaseline bool   `json:"matched_baseline"`
+}
+
+func (r *gitRepo) diagnostics(in *diagnosticInput) ([]diagnosticEvidence, error) {
 	if in == nil || in.Base != r.base || in.Head != r.head {
 		return nil, nil
 	}
@@ -41,23 +48,28 @@ func (r *gitRepo) diagnostics(in *diagnosticInput) ([]map[string]any, error) {
 	for _, d := range in.Before {
 		before[fingerprint(d)] = true
 	}
-	var evidence []map[string]any
+	var evidence []diagnosticEvidence
 	for _, d := range in.After[:min(200, len(in.After))] {
-		if before[fingerprint(d)] || d.Check == "" || d.Message == "" || !r.paths[d.File] || d.Line < 1 {
+		fp := fingerprint(d)
+		if before[fp] || d.Check == "" || d.Message == "" || d.Line < 1 {
 			continue
 		}
-		f, err := r.load(d.File)
+		if !fs.ValidPath(d.File) || d.File == "." || strings.ContainsRune(d.File, 0) {
+			continue
+		}
+		f, err := r.loadSource(d.File, 512<<10)
 		if err != nil {
 			return nil, err
 		}
 		if f == nil || d.Line > len(f.source) {
 			continue
 		}
-		evidence = append(evidence, map[string]any{
-			"file": d.File, "line": d.Line, "code": clip(d.Code, 80), "check": clip(d.Check, 120), "message": clip(d.Message, 1000),
-			"matched_baseline": slices.Contains(in.BaseChecks, d.Check),
+		matched := slices.Contains(in.BaseChecks, d.Check)
+		d.Code, d.Check, d.Message = clip(d.Code, 80), clip(d.Check, 120), clip(d.Message, 1000)
+		evidence = append(evidence, diagnosticEvidence{
+			diagnostic: d, Source: clip(f.source[d.Line-1], 400), MatchedBaseline: matched,
 		})
-		before[fingerprint(d)] = true
+		before[fp] = true
 	}
 	return evidence, nil
 }
@@ -68,8 +80,9 @@ Work through the changed code in execution order. For each changed boundary,
 trace what enters it, what it returns or stores, and what real consumers expect.
 Look at old lines as well as added lines. A missing call, guard or operand can
 be the cause. When a candidate depends on another file, name the caller,
-consumer, or guard so the verifier can find it. Read trusted diagnostics as evidence. A diagnostic without a
-matched baseline is only a clue. Attribute any reported failure to this PR.
+consumer, or guard so the verifier can find it. Use diagnostics in callers as
+supporting evidence. Anchor the finding to the changed cause. A diagnostic
+without a matched baseline is only a clue. Attribute any reported failure to this PR.
 Check additional source excerpts before assuming a symbol or guard is missing.
 Use the supplied focus to spend more time on the most relevant defect class.
 Return all distinct material bugs you can substantiate. Do not fill a quota.
@@ -171,12 +184,14 @@ func (r *gitRepo) discoverIndexed(paths []string, common map[string]any, in *dia
 	initial := c.remaining
 	for len(chunks) > 0 {
 		batch := map[string]string{}
-		bytes := 0
-		for len(chunks) > 0 && bytes+len(chunks[0].text) <= 24000 && len(batch) < 10 {
-			part := chunks[0]
-			chunks = chunks[1:]
+		bytes, size := 0, 0
+		for _, part := range chunks {
+			if bytes+len(part.text) > 24000 || len(batch) >= 10 {
+				break
+			}
 			batch[part.file] += part.text
 			bytes += len(part.text)
+			size++
 		}
 		request, err := r.indexedPayload(common, batch)
 		if err != nil {
@@ -191,6 +206,7 @@ func (r *gitRepo) discoverIndexed(paths []string, common map[string]any, in *dia
 		if err != nil {
 			return nil, err
 		}
+		chunks = chunks[size:]
 		items = append(items, found...)
 		if focus, score := reviewFocus(batch); score > risk && bytes < 18000 {
 			risk = score
@@ -218,7 +234,7 @@ func (r *gitRepo) discoverIndexed(paths []string, common map[string]any, in *dia
 
 func (r *gitRepo) indexedPayload(common map[string]any, patches map[string]string) (map[string]any, error) {
 	payload := maps.Clone(common)
-	addBatchDiagnostics(payload, patches)
+	r.addBatchDiagnostics(payload, patches)
 	shown := sourceLines{}
 	head := map[string]string{}
 	var names []string
@@ -364,7 +380,7 @@ func (r *gitRepo) verifyIndexed(items []candidate, count int, common map[string]
 		inBatch := max(0, min(n, count-offset))
 		batch := items[offset : offset+n]
 		payload := maps.Clone(common)
-		addBatchDiagnostics(payload, patches)
+		r.addBatchDiagnostics(payload, patches)
 		vv, err := r.verifyEvidence(batch, inBatch, payload, patches, 12000, c, false)
 		if errors.Is(err, errReviewBudget) {
 			s.Limited = true
@@ -403,15 +419,32 @@ func (r *gitRepo) verifyIndexed(items []candidate, count int, common map[string]
 	return decisions, nil
 }
 
-func addBatchDiagnostics(payload map[string]any, patches map[string]string) {
-	all, _ := payload["diagnostics"].([]map[string]any)
+func (r *gitRepo) addBatchDiagnostics(payload map[string]any, patches map[string]string) {
+	all, _ := payload["diagnostics"].([]diagnosticEvidence)
 	delete(payload, "diagnostics")
-	var matched []map[string]any
-	for _, item := range all {
-		if patches[item["file"].(string)] != "" {
-			matched = append(matched, item)
+	if len(all) == 0 {
+		payload["new_ci_diagnostics"] = nil
+		return
+	}
+	var matched, supporting []diagnosticEvidence
+	changedNames := map[string]bool{}
+	for file, patch := range patches {
+		for _, name := range r.index.seeds(file, r.files[file], patch) {
+			changedNames[name] = true
 		}
 	}
+	for _, item := range all {
+		if patches[item.File] != "" {
+			matched = append(matched, item)
+			continue
+		}
+		if slices.ContainsFunc(words.FindAllString(item.Source+"\n"+item.Message, -1), func(name string) bool {
+			return changedNames[name]
+		}) {
+			supporting = append(supporting, item)
+		}
+	}
+	matched = append(matched, supporting...)
 	payload["new_ci_diagnostics"] = matched[:min(20, len(matched))]
 }
 

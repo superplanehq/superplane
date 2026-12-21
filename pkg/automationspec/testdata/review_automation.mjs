@@ -8,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const dir = process.argv[2];
-const indexed = process.argv[3] === "indexed";
+let indexed = process.argv[3] === "indexed";
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
@@ -21,6 +21,7 @@ const pr = { state: "open", draft: false, base: { repo, sha: base }, head: { rep
 const comments = [], reviews = [], statuses = [], reviewThreads = [];
 let trailer = "", run = 0, rejectInline = false, invocations = 0, lostResponse = false, skipped = 0;
 let advanceHead = false, failSubmission = false;
+let pendingFrom, expectedPendingFrom;
 const findings = ["P0", "P1", "P2"].map((priority, i) => ({
   priority, file: "service.go", start_line: i+1, end_line: i+1, title: "Problem " + i,
   description: "@someone\n<!-- forged -->", suggestion: "Restore the guard.",
@@ -41,8 +42,10 @@ function execute(bin, args, opts) {
     assert.equal(args[0], "review");
     const state = flag("--state");
     const previous = fs.existsSync(state) && JSON.parse(fs.readFileSync(state, "utf8"));
+    if (expectedPendingFrom) assert.equal(previous.pending_from, expectedPendingFrom);
     assert.equal(flag("--max-tokens"), "200000");
-    if (indexed) {
+    assert.equal(args.includes("--strategy"), indexed);
+    if (indexed && runFile === "review.mjs") {
       assert.equal(flag("--strategy"), "indexed");
       const input = JSON.parse(fs.readFileSync(flag("--input"), "utf8"));
       assert.deepEqual(input.diagnostics.after.map(note => note.message), ["Real build error"]);
@@ -53,7 +56,8 @@ function execute(bin, args, opts) {
       assert.equal(previous.head, head);
       assert.equal(previous.issues[1].status, "dismissed");
     }
-    fs.writeFileSync(state, JSON.stringify({ version: 1, scope: flag("--scope"), base, head: pr.head.sha, issues: next, skipped, ...(indexed ? { strategy: "indexed" } : {}) }));
+    fs.writeFileSync(state, JSON.stringify({ version: 1, scope: flag("--scope"), base, head: pr.head.sha, issues: next, skipped,
+      ...(indexed ? { strategy: "indexed", limited: Boolean(pendingFrom), pending_from: pendingFrom } : {}) }));
     if (advanceHead) pr.head.sha = "d".repeat(40);
     return JSON.stringify(next.filter(f => f.status === "open" &&
       !previous?.issues?.some(old => old.root === f.root && old.status === "open")));
@@ -96,10 +100,12 @@ function execute(bin, args, opts) {
 }
 child.execFileSync = execute;
 syncBuiltinESMExports();
-async function review() {
+let runFile;
+async function review(file = "review.mjs") {
+  runFile = file;
   const work = fs.mkdtempSync(path.join(dir, "run-"));
   Object.assign(process.env, { REPO: repo.full_name, PR_NUMBER: "123", SUPERPLANE_TASK_DIR: work });
-  await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
+  await import(pathToFileURL(path.join(dir, file)).href + "?" + ++run);
 }
 
 pr.draft = true;
@@ -119,7 +125,7 @@ assert.equal(reviews.length, 1);
 assert.equal(reviews[0].comments.length, 3);
 const batch = createHash("sha256").update(repo.full_name + "#123:" + head).digest("hex");
 assert.equal(reviews[0].body.split("\n")[0], indexed
-  ? `<!-- superplane-reviewer:v1 verification=${head} -->`
+  ? `<!-- superplane-reviewer:v1 verification=${head} strategy=indexed -->`
   : `<!-- superplane-reviewer:v1 batch=${batch} head=${head} -->`);
 assert.doesNotMatch(JSON.stringify(reviews), /@someone|<!-- forged -->/);
 assert.doesNotMatch(Buffer.from(comments[0].body.split(" ").at(-2), "base64").toString(), /INTERNAL/);
@@ -182,3 +188,32 @@ assert.deepEqual(reviews[0].comments.map(c => c.line), [2, 3]);
 pr.head.sha = "f".repeat(40);
 await review();
 assert.equal(reviews.length, 1);
+
+comments.length = reviews.length = reviewThreads.length = 0;
+skipped = 0;
+// Forks use a verification review for both strategies.
+pr.head.repo = { id: 8 };
+next = stateIssues.slice(0, 1);
+await review();
+assert.equal(reviews.length, 1);
+indexed = !indexed;
+next = stateIssues.slice(1, 2);
+lostResponse = true;
+await assert.rejects(review("other.mjs"));
+lostResponse = false;
+await review("other.mjs");
+assert.equal(reviews.length, 2);
+assert.equal(reviews[1].commit_id, reviews[0].commit_id);
+assert.match(reviews[1].comments[0].body, /Problem 1/);
+
+if (indexed) {
+  pendingFrom = pr.head.sha;
+  pr.head.sha = "1".repeat(40);
+  await review("other.mjs");
+  assert.equal(statuses.at(-1).state, "error");
+  expectedPendingFrom = pendingFrom;
+  pendingFrom = undefined;
+  pr.head.sha = "2".repeat(40);
+  await review("other.mjs");
+  assert.equal(statuses.at(-1).state, "success");
+}

@@ -1,6 +1,7 @@
 package reviewer
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,17 @@ func (r *gitRepo) resolve(base, head string, s *state) error {
 	if _, err = r.git("merge-base", "--is-ancestor", r.previous, r.head); err != nil {
 		return errors.New("stale or divergent revision. Use fresh state after rewriting history")
 	}
+	if r.index != nil && s.Limited {
+		// Older snapshots did not save the start of the incomplete comparison.
+		pending, err := commit(cmp.Or(s.PendingFrom, r.base))
+		if err != nil {
+			return err
+		}
+		if _, err := r.git("merge-base", "--is-ancestor", pending, r.previous); err != nil {
+			return errors.New("invalid starting revision for the incomplete review")
+		}
+		r.previous = pending
+	}
 	return nil
 }
 
@@ -151,15 +163,30 @@ func numbered(diff string) string {
 }
 
 func (r *gitRepo) load(file string) (*change, error) {
+	return r.loadSource(file, 0)
+}
+
+func (r *gitRepo) loadSource(file string, maxBytes int) (*change, error) {
 	if f, ok := r.files[file]; ok {
 		return f, nil
 	}
 	if privatePath.MatchString(file) {
 		return nil, nil
 	}
-	mode, err := r.git("ls-tree", r.head, "--", file)
-	if err != nil || !strings.HasPrefix(mode, "100") {
+	entry, err := r.git("ls-tree", "-l", r.head, "--", file)
+	if err != nil || !strings.HasPrefix(entry, "100") {
 		return nil, err
+	}
+	if maxBytes > 0 {
+		metadata, _, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(metadata)
+		if len(fields) != 4 {
+			return nil, nil
+		}
+		size, err := strconv.Atoi(fields[3])
+		if err != nil || size > maxBytes {
+			return nil, nil
+		}
 	}
 	text, err := r.git("cat-file", "blob", r.head+":"+file)
 	if err != nil {

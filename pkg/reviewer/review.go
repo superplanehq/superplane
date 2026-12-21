@@ -63,14 +63,15 @@ type issue struct {
 }
 
 type state struct {
-	Strategy string  `json:"strategy,omitempty"`
-	Limited  bool    `json:"limited,omitempty"`
-	Version  int     `json:"version"`
-	Scope    string  `json:"scope"`
-	Head     string  `json:"head"`
-	Base     string  `json:"base"`
-	Skipped  int     `json:"skipped,omitempty"`
-	Issues   []issue `json:"issues"`
+	Strategy    string  `json:"strategy,omitempty"`
+	Limited     bool    `json:"limited,omitempty"`
+	Version     int     `json:"version"`
+	Scope       string  `json:"scope"`
+	Head        string  `json:"head"`
+	Base        string  `json:"base"`
+	PendingFrom string  `json:"pending_from,omitempty"`
+	Skipped     int     `json:"skipped,omitempty"`
+	Issues      []issue `json:"issues"`
 }
 
 type input struct {
@@ -185,14 +186,24 @@ func Run(ctx context.Context, args []string, out, log io.Writer, executor Execut
 			}
 		}
 		c := client{executor: executor, effort: *effort, remaining: *budget, diagnostics: log, trace: *trace}
+		s.Limited = false
 		findings, err := r.review(&s, in, &c, *threshold)
 		if err != nil {
 			return err
 		}
 		results = append(results, findings...)
+		s.PendingFrom = ""
+		if s.Limited {
+			s.PendingFrom = r.previous
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if r.index != nil {
+		if err := json.NewEncoder(log).Encode(map[string]any{"strategy": "indexed", "limited": s.Limited, "indexed_files": len(r.index.declarations), "skipped": s.Skipped}); err != nil {
+			return err
+		}
 	}
 	if err := json.NewEncoder(log).Encode(map[string]float64{"elapsed": time.Since(start).Seconds()}); err != nil {
 		return err
@@ -267,10 +278,7 @@ func (r *gitRepo) review(s *state, in input, c *client, threshold string) ([]Fin
 	if r.index == nil {
 		proposed, err = r.discover(paths, common, c)
 	} else {
-		s.Limited = false
 		proposed, err = r.discoverIndexed(paths, common, in.Diagnostics, c, s)
-	}
-	if r.index != nil {
 		s.Limited = s.Limited || r.index.degraded
 	}
 	if err != nil || len(proposed)+len(checks) == 0 {
@@ -286,9 +294,6 @@ func (r *gitRepo) review(s *state, in input, c *client, threshold string) ([]Fin
 	} else {
 		decisions, err = r.verifyIndexed(items, len(proposed), common, c, s)
 		s.Limited = s.Limited || r.index.degraded
-		if err == nil {
-			err = json.NewEncoder(c.diagnostics).Encode(map[string]any{"strategy": "indexed", "limited": s.Limited, "indexed_files": len(r.index.declarations)})
-		}
 	}
 	if err != nil {
 		return nil, err

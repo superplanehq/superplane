@@ -91,9 +91,11 @@ coverage, usage, timing, and estimated cost when available.
 - Omit `--state` for an independent review. Use `--dry-run` to read state
   without saving it. Use `--dismiss ROOT` with a root from the state file.
 - Keep one state file and scope per PR. The first run starts at the merge
-  base. Later runs check changes since the saved head. A repeat at the
-  same head returns `[]`. Keep the earlier commit available. Start fresh
-  after a history rewrite or a change to the merge base or review policy.
+  base. Later runs check changes since the saved head. After an incomplete
+  indexed review, the next head uses the earlier comparison point so it
+  can revisit missed changes. A repeat at the same head returns `[]`.
+  Keep the earlier commits available. Start fresh after a history rewrite
+  or a change to the merge base or review policy.
 - The reviewer skips private paths, binary files, empty files, deleted
   files and nonregular files. Large patches can exceed the context limit.
 
@@ -112,7 +114,8 @@ or another source. Check its origin and filter sensitive paths first.
 ```
 
 Use the full merge base ID for the first review and the saved head ID for
-later reviews. The command checks both IDs before sending the graph.
+later reviews. If the state has `pending_from`, use that ID instead of the
+saved head. The command checks both IDs before sending the graph.
 
 Go callers can inject a `reviewer.Executor` into `reviewer.Run` for offline
 replay. Run the offline suite with `make test PKG_TEST_PACKAGES=./pkg/reviewer`.
