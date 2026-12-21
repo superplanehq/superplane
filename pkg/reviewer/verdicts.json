@@ -45,11 +45,15 @@
             "enum": [
               "report",
               "reject",
+              "insufficient_context",
               "duplicate",
               "fixed",
               "open",
               "regression"
             ]
+          },
+          "support_quote": {
+            "type": "string"
           }
         },
         "required": [
@@ -61,7 +65,8 @@
           "quote",
           "reason",
           "confidence",
-          "decision"
+          "decision",
+          "support_quote"
         ],
         "additionalProperties": false
       }
