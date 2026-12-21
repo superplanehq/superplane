@@ -41,16 +41,20 @@ func TestFactoryConfigurationSanitizesInspectionDatabaseErrors(t *testing.T) {
 	var faults atomic.Int64
 	db := database.DB(t.Context())
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Context.Value(databaseFaultKey{}) == true && tx.Statement.Table == "organization_hosted_model_allowlists" {
+		if table, _ := tx.Statement.Context.Value(databaseFaultKey{}).(string); table != "" && tx.Statement.Table == table {
 			faults.Add(1)
 			tx.AddError(errors.New(privateDetail))
 		}
 	}))
 	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
-	ctx := context.WithValue(f.ctx, databaseFaultKey{}, true)
 	for _, operation := range []string{"export", "plan", "apply"} {
 		t.Run(operation, func(t *testing.T) {
 			faults.Store(0)
+			table := "organization_hosted_model_allowlists"
+			if operation == "export" {
+				table = "workflow_versions"
+			}
+			ctx := context.WithValue(f.ctx, databaseFaultKey{}, table)
 			switch operation {
 			case "export":
 				_, err = ExportFactoryConfiguration(ctx, f.r.Organization.ID.String(), &pb.ExportFactoryConfigurationRequest{FactoryId: f.factory.ID.String(), LineId: f.line.ID.String()})
@@ -59,7 +63,7 @@ func TestFactoryConfigurationSanitizesInspectionDatabaseErrors(t *testing.T) {
 			case "apply":
 				_, err = ApplyFactoryConfiguration(ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), &pb.ApplyFactoryConfigurationRequest{FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(), Bundle: bundle, BaseStateToken: planned.BaseStateToken})
 			}
-			require.Positive(t, faults.Load(), "the request must reach the failing policy read during custom export")
+			require.Positive(t, faults.Load(), "the request must reach the failing inspection read")
 			require.Error(t, err)
 			assert.Equal(t, codes.Internal, grpcerrors.Code(err))
 			assert.NotContains(t, grpcerrors.StatusMessage(err), privateDetail)

@@ -20,20 +20,23 @@ import (
 
 func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 	for _, scenario := range []struct {
-		name, component, source                  string
-		nativeSnapshot, blankSnapshot, permitted bool
+		name, component, source                                        string
+		nativeSnapshot, blankSnapshot, permitted, scriptOnly, reviewer bool
 	}{
 		{name: "BYOK", component: "runnerCodex", source: "integration"},
-		{name: "legacy Hosted", component: "runnerCodex", source: "hosted"},
-		{name: "legacy Hosted blank snapshot", component: "runnerCodex", source: "hosted", blankSnapshot: true},
+		{name: "legacy Hosted", component: "runnerOpenRouter", source: "hosted"},
+		{name: "legacy Hosted blank snapshot", component: "runnerOpenRouter", source: "hosted", blankSnapshot: true},
 		{name: "SuperPlane Hosted key", component: models.SuperPlaneRunnerComponent, source: "hosted"},
+		{name: "SuperPlane reviewer script with excluded model", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true, reviewer: true},
 		{name: "SuperPlane Hosted snapshot excluded", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true},
 		{name: "SuperPlane Hosted blank snapshot", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true, blankSnapshot: true},
 		{name: "SuperPlane Hosted snapshot permitted", component: models.SuperPlaneRunnerComponent, source: "hosted", nativeSnapshot: true, permitted: true},
+		{name: "SuperPlane scripts with padded types and no model", component: models.SuperPlaneRunnerComponent, source: "hosted", blankSnapshot: true, permitted: true, scriptOnly: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			db, connection, task, previousRunner := newReadyCodexConnection(t)
 			funding := models.UsageFundingSourceBYOK
+			provider := models.UsageProviderOpenAI
 			if scenario.source == "integration" {
 				require.NoError(t, models.EnableExperimentalFeature(connection.OrganizationID, features.FeatureOrganizationBYOK))
 				_, err := models.UpsertOrganizationBYOKModelAllowlist(db, connection.OrganizationID, models.UsageProviderOpenAI, []string{"permitted-model", "excluded-model"})
@@ -41,7 +44,8 @@ func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 			}
 			if scenario.source == "hosted" {
 				funding = models.UsageFundingSourceHosted
-				previous, err := models.FindHostedLLMProvider(db, models.UsageProviderOpenAI)
+				provider = models.UsageProviderOpenRouter
+				previous, err := models.FindHostedLLMProvider(db, provider)
 				t.Cleanup(func() {
 					cleanup := db.WithContext(context.Background())
 					if previous != nil {
@@ -49,10 +53,10 @@ func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 						require.NoError(t, restoreErr)
 						return
 					}
-					require.NoError(t, cleanup.Where("provider = ?", models.UsageProviderOpenAI).Delete(&models.HostedLLMProvider{}).Error)
+					require.NoError(t, cleanup.Where("provider = ?", provider).Delete(&models.HostedLLMProvider{}).Error)
 				})
 				require.True(t, err == nil || errors.Is(err, models.ErrHostedLLMProviderNotFound))
-				_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{Provider: models.UsageProviderOpenAI, Enabled: true, APIKey: []byte("key"), AllowedModels: []string{"permitted-model", "excluded-model"}})
+				_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{Provider: provider, Enabled: true, APIKey: []byte("key"), ManagementKey: []byte("provisioning-key"), AllowedModels: []string{"permitted-model", "excluded-model"}})
 				require.NoError(t, err)
 			}
 			require.NoError(t, db.Model(task).Updates(map[string]any{"state": models.RunnerTaskStateQueued, "runner_id": nil, "finished_at": nil}).Error)
@@ -64,21 +68,31 @@ func TestRunnerAdmissionRejectsQueuedModelRemovedFromWorkspace(t *testing.T) {
 				model = "permitted-model"
 			}
 			if scenario.component == models.SuperPlaneRunnerComponent && !scenario.nativeSnapshot {
-				model = models.FormatSelectableLLMModelKey(funding, models.UsageProviderOpenAI, model)
+				model = models.FormatSelectableLLMModelKey(funding, provider, model)
 			}
 			if scenario.blankSnapshot {
 				model = ""
 			}
 			configuration := map[string]any{"model": model, "credentials": map[string]any{"source": scenario.source}}
+			if scenario.reviewer {
+				configuration["enableReviewer"] = true
+				configuration["steps"] = []any{map[string]any{"name": "Review", "type": "bash", "command": "runner review"}}
+			}
+			if scenario.scriptOnly {
+				configuration = map[string]any{"steps": []any{
+					map[string]any{"name": "Bash", "type": " bash ", "command": "echo ok"},
+					map[string]any{"name": "JavaScript", "type": "\tjavascript\t", "command": "console.log('ok')"},
+				}}
+			}
 			if scenario.nativeSnapshot {
-				configuration["hostedProvider"] = models.UsageProviderOpenAI
+				configuration["hostedProvider"] = provider
 			}
 			require.NoError(t, db.Model(execution).Updates(map[string]any{
 				"configuration": datatypes.NewJSONType(configuration),
 				"metadata":      datatypes.NewJSONType(map[string]any{models.CanvasNodeExecutionFrozenComponentKey: scenario.component}),
 			}).Error)
 			inherit := false
-			_, err = models.UpsertFactoryLLMModelAllowlist(db, connection.OrganizationID, support.CodexWorkspaceID(t, db, connection.OrganizationID), models.UsageProviderOpenAI, funding, []string{"permitted-model"}, &inherit)
+			_, err = models.UpsertFactoryLLMModelAllowlist(db, connection.OrganizationID, support.CodexWorkspaceID(t, db, connection.OrganizationID), provider, funding, []string{"permitted-model"}, &inherit)
 			require.NoError(t, err)
 			runner := &models.Runner{ID: uuid.New(), FleetID: previousRunner.FleetID, State: models.RunnerStateIdle, RunnerVersion: previousRunner.RunnerVersion}
 			require.NoError(t, db.Create(runner).Error)

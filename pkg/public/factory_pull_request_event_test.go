@@ -46,9 +46,8 @@ func TestFactoryPullRequestWebhookReusesLoadedRecords(t *testing.T) {
 		}
 	}))
 	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
-	producer := context.(core.FactoryPullRequestEventContext)
 	for _, revision := range []string{"first", "first", "next"} {
-		require.NoError(t, producer.EmitPullRequestEvent(nodes[0].NodeID, "bitbucket.pullRequest", map[string]any{
+		require.NoError(t, context.EmitPullRequestEvent(nodes[0].NodeID, "bitbucket.pullRequest", map[string]any{
 			"pullRequest":  map[string]any{"id": pullRequest.ID.String()},
 			"repository":   map[string]any{"full_name": "acme/app"},
 			"pull_request": map[string]any{"number": 42, "head": map[string]any{"sha": revision}, "base": map[string]any{"ref": "main"}},

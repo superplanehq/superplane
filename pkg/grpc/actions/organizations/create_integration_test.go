@@ -17,6 +17,7 @@ import (
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/integrations/slack"
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/licensing/licensingtest"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -358,6 +359,22 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.ErrorIs(t, findErr, gorm.ErrRecordNotFound)
 	})
 
+	t.Run("Slack setup action opens a new tab after reloading the integration", func(t *testing.T) {
+		r.Registry.Integrations["slack"] = &slack.Slack{}
+		org, err := models.CreateOrganization(support.RandomName("org"), "")
+		require.NoError(t, err)
+		name := support.RandomName("integration")
+		response, err := CreateIntegration(ctx, r.Registry, nil, baseURL, baseURL, org.ID.String(), "slack", name, nil)
+		require.NoError(t, err)
+		require.True(t, response.GetIntegration().GetStatus().GetBrowserAction().GetOpenInNewTab())
+
+		stored, err := models.FindIntegrationByName(database.Conn(), org.ID, name)
+		require.NoError(t, err)
+		serialized, err := serializeIntegration(r.Registry, stored, nil)
+		require.NoError(t, err)
+		assert.True(t, serialized.GetStatus().GetBrowserAction().GetOpenInNewTab())
+	})
+
 	t.Run("sentry uses hosted install when the public app env is set", func(t *testing.T) {
 		org, err := models.CreateOrganization(support.RandomName("org"), "")
 		require.NoError(t, err)
@@ -374,6 +391,7 @@ func Test__CreateIntegration(t *testing.T) {
 		assert.Nil(t, response.Integration.Status.SetupState)
 		require.NotNil(t, response.Integration.Status.BrowserAction)
 		assert.Equal(t, "GET", response.Integration.Status.BrowserAction.Method)
+		assert.False(t, response.Integration.Status.BrowserAction.GetOpenInNewTab())
 		assert.Contains(t, response.Integration.Status.BrowserAction.Url, "/api/v1/sentry/app/install?state=")
 	})
 

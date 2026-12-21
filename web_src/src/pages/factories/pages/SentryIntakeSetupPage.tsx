@@ -1,4 +1,5 @@
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { Navigate, useNavigate } from "react-router";
 
@@ -8,11 +9,12 @@ import { SentryIntakeSetupDialog } from "./SentryIntakeSetupDialog";
 import { SENTRY_INTAKE_SETUP_COPY } from "./sentryIntakeSetupCopy";
 
 export function SentryIntakeSetupPage() {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const layout = useFactoriesLayout();
   const { canAct } = usePermissions();
   const lineId = firstFactoryLineId(layout.factory);
   const navigate = useNavigate();
-  const model = resolveSentryIntakeSetupModel(layout, canAct("factories", "update"), lineId);
+  const model = resolveSentryIntakeSetupModel(layout, canAct("factories", "update") && !configurationReadOnly, lineId);
 
   usePageTitle(model.titleParts);
 

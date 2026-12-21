@@ -16,6 +16,7 @@ import (
 	"time"
 
 	jwtLib "github.com/golang-jwt/jwt/v4"
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
@@ -23,9 +24,9 @@ import (
 	"github.com/markbates/goth/providers/google"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/authorization"
+	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/githubapp"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/logging"
@@ -37,7 +38,7 @@ import (
 
 const SignupDisabledError = "signup is currently disabled"
 
-var errGitHubSignInNotConfigured = errors.New("sign-in with GitHub is not configured: create the GitHub App again")
+var errGitHubSignInNotConfigured = errors.New("GitHub login is not configured: set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, then restart SuperPlane")
 
 const (
 	magicCodeLength                    = 6
@@ -57,12 +58,18 @@ const (
 type Handler struct {
 	jwtSigner            *jwt.Signer
 	authService          authorization.Authorization
-	encryptor            crypto.Encryptor
 	isDev                bool
 	templateDir          string
 	blockSignup          bool
 	passwordLoginEnabled bool
 	magicCodeEnabled     bool
+	sso                  SSOHooks
+}
+
+// SSOHooks reports installation SSO state and an optional identity-provider sign-out URL.
+type SSOHooks interface {
+	ActiveConnectionExists(ctx context.Context) (bool, error)
+	EndSession(ctx context.Context, accountID string, ssoClaim string) (url string, ok bool)
 }
 
 type ProviderConfig struct {
@@ -71,10 +78,9 @@ type ProviderConfig struct {
 	CallbackURL string
 }
 
-func NewHandler(jwtSigner *jwt.Signer, encryptor crypto.Encryptor, authService authorization.Authorization, appEnv string, templateDir string, blockSignup bool, passwordLoginEnabled bool, magicCodeEnabled bool) *Handler {
+func NewHandler(jwtSigner *jwt.Signer, authService authorization.Authorization, appEnv string, templateDir string, blockSignup bool, passwordLoginEnabled bool, magicCodeEnabled bool) *Handler {
 	return &Handler{
 		jwtSigner:            jwtSigner,
-		encryptor:            encryptor,
 		authService:          authService,
 		isDev:                appEnv == "development",
 		templateDir:          templateDir,
@@ -88,6 +94,11 @@ func NewHandler(jwtSigner *jwt.Signer, encryptor crypto.Encryptor, authService a
 // currently enabled for this installation. Used by handlers outside this
 // package (e.g. the change-password endpoint) that should refuse work
 // when the feature is disabled.
+// SetSSO connects organization SSO to the login and logout handlers.
+func (a *Handler) SetSSO(hooks SSOHooks) {
+	a.sso = hooks
+}
+
 func (a *Handler) PasswordLoginEnabled() bool {
 	return a.passwordLoginEnabled
 }
@@ -124,15 +135,16 @@ func (a *Handler) InitializeProviders(providers map[string]ProviderConfig) {
 }
 
 func (a *Handler) RegisterRoutes(router *mux.Router) {
-	router.HandleFunc("/logout", a.handleLogout).Methods("GET")
+	protectOrigin := http.NewCrossOriginProtection().Handler
+	router.Handle("/logout", protectOrigin(http.HandlerFunc(a.handleLogout)))
 	router.HandleFunc("/auth/config", a.handleAuthConfig).Methods("GET")
 	if a.passwordLoginEnabled {
-		router.HandleFunc("/login", a.handlePasswordLogin).Methods("POST")
-		router.HandleFunc("/signup", a.handlePasswordSignup).Methods("POST")
+		router.Handle("/login", protectOrigin(http.HandlerFunc(a.handlePasswordLogin))).Methods("POST")
+		router.Handle("/signup", protectOrigin(http.HandlerFunc(a.handlePasswordSignup))).Methods("POST")
 	}
 	if a.magicCodeEnabled {
-		router.HandleFunc("/auth/magic-code/request", a.handleMagicCodeRequest).Methods("POST")
-		router.HandleFunc("/auth/magic-code/verify", a.handleMagicCodeVerify).Methods("POST")
+		router.Handle("/auth/magic-code/request", protectOrigin(http.HandlerFunc(a.handleMagicCodeRequest))).Methods("POST")
+		router.Handle("/auth/magic-code/verify", protectOrigin(http.HandlerFunc(a.handleMagicCodeVerify))).Methods("POST")
 		router.HandleFunc("/auth/magic-code/verify", a.handleMagicLinkRedirect).Methods("GET")
 	}
 
@@ -152,8 +164,16 @@ func (a *Handler) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/auth/{provider}", a.handleAuth).Methods("GET")
 }
 
+func rejectReservedSSOProvider(w http.ResponseWriter, r *http.Request) bool {
+	if mux.Vars(r)["provider"] == "sso" {
+		http.NotFound(w, r)
+		return true
+	}
+	return false
+}
+
 func (a *Handler) handleAuth(w http.ResponseWriter, r *http.Request) {
-	if rejectBitbucketSignIn(w, r) {
+	if rejectReservedSSOProvider(w, r) || rejectBitbucketSignIn(w, r) {
 		return
 	}
 	if !isConnectIntent(r) {
@@ -184,7 +204,7 @@ func (a *Handler) handleAuth(w http.ResponseWriter, r *http.Request) {
 
 func (a *Handler) beginProviderAuth(w http.ResponseWriter, r *http.Request) {
 	if mux.Vars(r)["provider"] == models.ProviderGitHub {
-		if err := a.ensureGitHubOAuth(r.Context()); err != nil {
+		if err := requireGitHubOAuth(); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -203,40 +223,14 @@ func (a *Handler) beginProviderAuth(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, withAccountPicker(authURL), http.StatusTemporaryRedirect) // #nosec G710 -- authURL comes from the configured Goth provider.
 }
 
-// Cloud registers GitHub at startup from GITHUB_CLIENT_ID and
-// GITHUB_CLIENT_SECRET. A self-hosted installation does not store a login
-// client, so those variables are the only way Sign in with GitHub starts.
-func (a *Handler) ensureGitHubOAuth(ctx context.Context) error {
-	if strings.TrimSpace(os.Getenv("GITHUB_CLIENT_ID")) != "" && strings.TrimSpace(os.Getenv("GITHUB_CLIENT_SECRET")) != "" {
-		return nil
-	}
-	if a.encryptor == nil {
+// Startup registers GitHub only from GITHUB_CLIENT_ID and
+// GITHUB_CLIENT_SECRET. The GitHub App stored on a self-hosted
+// installation has no login client, so it cannot start this flow.
+func requireGitHubOAuth() error {
+	if _, err := goth.GetProvider(models.ProviderGitHub); err != nil {
 		return errGitHubSignInNotConfigured
 	}
-	cfg, err := githubapp.Resolve(ctx, database.DB(ctx), a.encryptor)
-	if err != nil {
-		return err
-	}
-	if cfg.ClientID == "" || cfg.ClientSecret == "" {
-		if _, err := goth.GetProvider(models.ProviderGitHub); err == nil {
-			return nil
-		}
-		return errGitHubSignInNotConfigured
-	}
-	goth.UseProviders(github.New(cfg.ClientID, cfg.ClientSecret, githubOAuthCallbackURL(), "user:email"))
 	return nil
-}
-
-func githubOAuthCallbackURL() string {
-	baseURL := strings.TrimSpace(os.Getenv("BASE_URL"))
-	if baseURL == "" {
-		port := os.Getenv("PORT")
-		if port == "" {
-			port = "8000"
-		}
-		baseURL = "http://localhost:" + port
-	}
-	return githubapp.OAuthCallbackURL(baseURL)
 }
 
 // GitHub and Bitbucket otherwise authorize the active browser account, so a
@@ -270,6 +264,9 @@ func useRealProviderAuthInDevelopment(r *http.Request) bool {
 }
 
 func (a *Handler) handleDevelopmentAuth(w http.ResponseWriter, r *http.Request) {
+	if rejectReservedSSOProvider(w, r) {
+		return
+	}
 	if useRealProviderAuthInDevelopment(r) {
 		a.handleAuth(w, r)
 		return
@@ -370,20 +367,14 @@ func (a *Handler) finishProviderAuth(w http.ResponseWriter, r *http.Request, got
 }
 
 func (a *Handler) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
+	if rejectReservedSSOProvider(w, r) {
+		return
+	}
 	logging.AddRequestLogFields(r.Context(), log.Fields{
 		"action":  "login",
 		"object":  "account",
 		"outcome": "failure",
 	})
-	// Login starts on one pod and the callback can land on another. Load the
-	// saved GitHub client before gothic reads it, the same way login does.
-	if mux.Vars(r)["provider"] == models.ProviderGitHub {
-		if err := a.ensureGitHubOAuth(r.Context()); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-	}
-
 	gothUser, err := gothic.CompleteUserAuth(w, r)
 	if err != nil {
 		log.WithError(err).Warn("provider authentication failed")
@@ -413,7 +404,7 @@ func (a *Handler) completeProviderAuth(w http.ResponseWriter, r *http.Request, g
 	if strings.HasPrefix(rawState, authLinkStatePrefix) {
 		state, err := a.parseLinkState(rawState)
 		if err != nil {
-			http.Error(w, "Failed to connect sign-in method", http.StatusBadRequest)
+			http.Error(w, "Could not connect the login method.", http.StatusBadRequest)
 			return
 		}
 		a.completeProviderLink(w, r, gothUser, state)
@@ -498,6 +489,12 @@ func (a *Handler) handleSuccessfulAuth(w http.ResponseWriter, r *http.Request, a
 }
 
 func (a *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		return
+	}
+
 	logging.AddRequestLogFields(r.Context(), log.Fields{
 		"action": "logout",
 		"object": "account",
@@ -512,12 +509,24 @@ func (a *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var endSessionURL string
+	if a.sso != nil {
+		if session, err := AccountSessionFromRequest(r, a.jwtSigner); err == nil {
+			if target, ok := a.sso.EndSession(r.Context(), session.AccountID, session.SSO); ok {
+				endSessionURL = target
+			}
+		}
+	}
 	gothic.Logout(w, r)
 
 	ClearAccountCookie(w, r)
 	supportsession.ClearCookie(w, r)
 
-	http.Redirect(w, r, getPostLogoutRedirectURL(r), http.StatusTemporaryRedirect) // #nosec G710 -- getPostLogoutRedirectURL returns a validated internal path.
+	if endSessionURL != "" {
+		http.Redirect(w, r, endSessionURL, http.StatusSeeOther) // #nosec G710 -- the URL comes from the identity provider discovery document.
+		return
+	}
+	http.Redirect(w, r, getPostLogoutRedirectURL(r), http.StatusSeeOther) // #nosec G710 -- getPostLogoutRedirectURL returns a validated internal path.
 }
 
 func getPostLogoutRedirectURL(r *http.Request) string {
@@ -530,12 +539,6 @@ func getPostLogoutRedirectURL(r *http.Request) string {
 }
 
 func (a *Handler) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
-	// The login page lists only providers already registered in this process.
-	// Load the saved self-hosted client first, so a restart does not hide GitHub.
-	if err := a.ensureGitHubOAuth(r.Context()); err != nil && !errors.Is(err, errGitHubSignInNotConfigured) {
-		log.Errorf("failed to load GitHub sign-in: %v", err)
-	}
-
 	providers := goth.GetProviders()
 	providerNames := make([]string, 0, len(providers))
 	for name := range providers {
@@ -543,18 +546,27 @@ func (a *Handler) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(providerNames)
 
+	ssoEnabled := false
+	if a.sso != nil {
+		enabled, err := a.sso.ActiveConnectionExists(r.Context())
+		if err == nil {
+			ssoEnabled = enabled
+		}
+	}
 	response := struct {
 		Providers                   []string `json:"providers"`
 		PasswordLoginEnabled        bool     `json:"passwordLoginEnabled"`
 		SignupEnabled               bool     `json:"signupEnabled"`
 		SignupsBlockedByEnvironment bool     `json:"signupsBlockedByEnvironment"`
 		MagicCodeEnabled            bool     `json:"magicCodeEnabled"`
+		SSOEnabled                  bool     `json:"ssoEnabled"`
 	}{
 		Providers:                   providerNames,
 		PasswordLoginEnabled:        a.passwordLoginEnabled,
 		SignupEnabled:               a.SignupsEnabled(),
 		SignupsBlockedByEnvironment: a.SignupsBlockedByEnvironment(),
 		MagicCodeEnabled:            a.magicCodeEnabled,
+		SSOEnabled:                  ssoEnabled,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -678,10 +690,17 @@ func (a *Handler) handlePasswordSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The invitation link is also returned to the sender. A password alone does
-	// not prove that this person can read the invited mailbox.
-	if invitedSignup && !a.confirmInvitationEmailProof(w, r, utils.NormalizeEmail(email)) {
-		return
+	if invitedSignup {
+		withoutSMTP, err := invitationSignupWithoutSMTP(r.Context())
+		if err != nil {
+			log.Errorf("Failed to load email settings for invitation signup: %v", err)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+			return
+		}
+		// Copied invitations authorize new accounts only when self-hosted email is unconfigured.
+		if !withoutSMTP && !a.confirmInvitationEmailProof(w, r, utils.NormalizeEmail(email)) {
+			return
+		}
 	}
 
 	tx := database.Conn().Begin()
@@ -747,7 +766,7 @@ func (a *Handler) handleMagicCodeRequest(w http.ResponseWriter, r *http.Request)
 	successResponse := func() {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{
-			"message": "If an account exists with this email, a sign-in code has been sent.",
+			"message": "If an account exists with this email address, SuperPlane sent a verification code.",
 		})
 	}
 
@@ -1087,7 +1106,7 @@ func (a *Handler) getPostAuthRedirectURL(r *http.Request, wasCreated bool) strin
 		return redirectURL
 	}
 
-	if !a.magicCodeEnabled {
+	if !a.magicCodeEnabled || isCLIAuthorizationRedirect(redirectURL) {
 		return addAuthSignupResult(redirectURL, "created")
 	}
 
@@ -1097,6 +1116,19 @@ func (a *Handler) getPostAuthRedirectURL(r *http.Request, wasCreated bool) strin
 
 	welcomeURL := fmt.Sprintf("/welcome?redirect=%s", url.QueryEscape(redirectURL))
 	return addAuthSignupResult(welcomeURL, "created")
+}
+
+func isCLIAuthorizationRedirect(redirect string) bool {
+	path, err := url.Parse(redirect)
+	if err != nil {
+		return false
+	}
+	id, ok := strings.CutPrefix(path.Path, cliauth.AuthorizePath)
+	if !ok {
+		return false
+	}
+	_, err = uuid.Parse(id)
+	return err == nil
 }
 
 func addAuthSignupResult(redirectURL string, result string) string {
@@ -1310,12 +1342,23 @@ func writeAuthStatusJSON(w http.ResponseWriter, status int, authError string) {
 	}
 }
 
+func invitationSignupWithoutSMTP(ctx context.Context) (bool, error) {
+	if os.Getenv("OWNER_SETUP_ENABLED") != "yes" {
+		return false, nil
+	}
+	_, err := models.FindEmailSettingsInTransaction(database.DB(ctx), models.EmailProviderSMTP)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return true, nil
+	}
+	return false, err
+}
+
 func (a *Handler) confirmInvitationEmailProof(w http.ResponseWriter, r *http.Request, email string) bool {
 	code := stripNonDigits(r.FormValue("email_code"))
 	if code == "" {
 		if err := a.issueInvitationEmailProof(r, email); err != nil {
 			log.Errorf("Failed to send invitation email proof for %s: %v", email, err)
-			http.Error(w, "Could not send the email code. Try again.", http.StatusInternalServerError)
+			http.Error(w, "Could not send the verification code. Try again.", http.StatusInternalServerError)
 			return false
 		}
 		writeAuthStatusJSON(w, http.StatusUnauthorized, authErrorEmailVerificationRequired)
@@ -1598,5 +1641,19 @@ func SetAccountCookie(w http.ResponseWriter, r *http.Request, token string, ttl 
 }
 
 func requestUsesHTTPS(r *http.Request) bool {
+	return RequestUsesHTTPS(r)
+}
+
+// RequestUsesHTTPS reports whether the browser connection is HTTPS.
+// A reverse proxy sets X-Forwarded-Proto.
+func RequestUsesHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
 	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// IsValidRedirectURL reports whether a post-login path stays inside this installation.
+func IsValidRedirectURL(redirectURL string) bool {
+	return isValidRedirectURL(redirectURL)
 }

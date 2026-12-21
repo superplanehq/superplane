@@ -10,7 +10,7 @@ const descriptions = [
   "Choose a stable ID for this fleet. You cannot change it after creation.",
   "Choose the runner release that machines in this fleet must use.",
   "Set the operating system and CPU architecture for this fleet.",
-  "Set the resources and capabilities that runners must provide.",
+  "Set the CPU, memory, and disk requirements for runners.",
 ];
 
 export function FleetForm({

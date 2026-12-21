@@ -41,11 +41,13 @@ import { FactorySettingsCard, FactorySettingsPageFrame } from "./FactorySettings
 import { PublicBadgeSettingsSection } from "./PublicBadgeSettingsSection";
 import { useFactorySettingsLayout } from "./factorySettingsLayoutContext";
 import { SettingsIdentityField } from "./settingsIdentityField";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 
 const MAX_NAME_LENGTH = 128;
 
 export function FactorySettingsGeneralPage() {
   const { organizationId, factoryId, factory } = useFactorySettingsLayout();
+  const nameReadOnly = useFactoryConfigurationReadOnly();
   const { account } = useAccount();
   const navigate = useNavigate();
   const { canAct, isLoading: permissionsLoading } = usePermissions();
@@ -72,10 +74,10 @@ export function FactorySettingsGeneralPage() {
   const canPublish = canAct("factories", "publish");
   const savedName = factory.name ?? "";
   const savedKey = factory.key ?? "";
-  const isDirty = name.trim() !== savedName || key !== savedKey;
+  const isDirty = (!nameReadOnly && name.trim() !== savedName) || key !== savedKey;
 
   const handleSave = async () => {
-    const trimmedName = name.trim();
+    const trimmedName = nameReadOnly ? savedName : name.trim();
     if (!trimmedName) {
       setNameError("Name is required.");
       return;
@@ -87,13 +89,11 @@ export function FactorySettingsGeneralPage() {
     try {
       const nextSettingsPath = factorySettingsGeneralPathAfterKeyChange(organizationId, savedKey, key);
       await updateFactory.mutateAsync({
-        name: trimmedName,
+        ...(!nameReadOnly ? { name: trimmedName } : {}),
         ...(key !== savedKey ? { key } : {}),
       });
       showSuccessToast("Workspace updated.");
-      if (nextSettingsPath) {
-        navigate(nextSettingsPath, { replace: true });
-      }
+      if (nextSettingsPath) navigate(nextSettingsPath, { replace: true });
     } catch (error) {
       const message = getApiErrorMessage(error, "Failed to update workspace");
       if (message.toLowerCase().includes("workspace key") || message.toLowerCase().includes("slug")) {
@@ -120,11 +120,12 @@ export function FactorySettingsGeneralPage() {
     <>
       <FactorySettingsPageFrame title="General" subtitle="Name and slug for this workspace.">
         <WorkspaceDetailsSection
-          name={name}
+          name={nameReadOnly ? savedName : name}
           factoryKey={key}
           nameError={nameError}
           keyError={keyError}
           canUpdate={canUpdate}
+          nameReadOnly={nameReadOnly}
           permissionsLoading={permissionsLoading}
           isSaving={updateFactory.isPending}
           isDirty={isDirty}
@@ -177,6 +178,7 @@ export function FactorySettingsGeneralPage() {
 }
 
 interface WorkspaceDetailsSectionProps {
+  nameReadOnly: boolean;
   name: string;
   factoryKey: string;
   nameError: string;
@@ -191,6 +193,7 @@ interface WorkspaceDetailsSectionProps {
 }
 
 function WorkspaceDetailsSection({
+  nameReadOnly,
   name,
   factoryKey,
   nameError,
@@ -217,7 +220,7 @@ function WorkspaceDetailsSection({
           nameTestId="factory-settings-name"
           avatarTestId="factory-settings-workspace-avatar"
           maxLength={MAX_NAME_LENGTH}
-          disabled={!canUpdate}
+          disabled={!canUpdate || nameReadOnly}
           error={nameError}
           helperText="This name appears in the sidebar and workspace switcher."
           onNameChange={onNameChange}
@@ -284,6 +287,12 @@ interface VisibilitySectionProps {
   permissionsLoading: boolean;
 }
 
+function visibilityDescription(isPublic: boolean): string {
+  return isPublic
+    ? "Anyone with the link can open the workspace board. Tasks, logs, and settings stay private."
+    : "Only members of this organization can open the workspace board.";
+}
+
 function VisibilitySection({
   organizationId,
   factoryId,
@@ -321,9 +330,7 @@ function VisibilitySection({
         <div className="min-w-0 space-y-0.5">
           <p className="text-[13px] font-medium text-foreground">{isPublic ? "Public" : "Private"}</p>
           <p className="text-[12px] leading-5 text-muted-foreground">
-            {isPublic
-              ? "Anyone with the link can open the line board. Tasks, logs, and settings stay private."
-              : "Only members of this organization can open the line board."}
+            {visibilityDescription(isPublic)}
             {isPublic && publicBoardPath ? (
               <>
                 {" "}
@@ -361,11 +368,7 @@ function VisibilitySection({
             <AlertDialogTitle>
               {nextPublic ? "Make this workspace public?" : "Make this workspace private?"}
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              {nextPublic
-                ? "Anyone with the link can open the line board. Tasks, logs, and settings stay private."
-                : "Only members of this organization can open the line board."}
-            </AlertDialogDescription>
+            <AlertDialogDescription>{visibilityDescription(nextPublic)}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={setVisibility.isPending} data-testid="factory-settings-visibility-cancel">
@@ -399,7 +402,7 @@ function DangerZoneSection({ canDelete, permissionsLoading, onOpenDelete }: Dang
         <div className="min-w-0 space-y-0.5">
           <p className="text-[13px] font-medium text-foreground">Delete workspace</p>
           <p className="text-[12px] text-muted-foreground">
-            SuperPlane permanently removes the tasks, lines, and apps in this workspace.
+            Deleting this workspace removes access to its board, tasks, and automations. This action cannot be undone.
           </p>
         </div>
         <PermissionTooltip

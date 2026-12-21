@@ -5,6 +5,7 @@ import type {
 } from "@/api-client";
 import { Link } from "@/components/Link/link";
 import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
 import { useFactoryAutomations } from "@/hooks/useFactoryData";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { ArrowLeft } from "lucide-react";
@@ -23,6 +24,7 @@ import { cn } from "@/lib/utils";
 
 /** Edits the workspace's one line, or creates a line when `isCreate` is set. */
 export function FactoryLineEditPage({ isCreate = false }: { isCreate?: boolean }) {
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const { canAct } = usePermissions();
   const lineId = firstFactoryLineId(factory);
@@ -45,7 +47,7 @@ export function FactoryLineEditPage({ isCreate = false }: { isCreate?: boolean }
   const pageTitleBase = resolvePageTitleBase(isCreate, line?.name);
   usePageTitle([pageTitleBase, factory?.name ?? "Workspace"]);
 
-  if (!canUpdate) {
+  if (!canUpdate || (isCreate && configurationReadOnly)) {
     return <Navigate to={boardHref} replace />;
   }
 

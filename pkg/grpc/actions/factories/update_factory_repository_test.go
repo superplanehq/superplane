@@ -12,7 +12,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases/changesets"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -517,7 +516,6 @@ func TestReconcileFactoryRepositoryPreservesIndependentCanvasEdit(t *testing.T) 
 	factory := seedHandOffFactory(t, r, db)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactoryAsCode))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	upsertHostedOnboardingProvider(t, db)
 	ctx, deps := onboardingContext(r), onboardingDeps(r)
@@ -525,8 +523,7 @@ func TestReconcileFactoryRepositoryPreservesIndependentCanvasEdit(t *testing.T) 
 	const source = `apiVersion: v2
 kind: Automation
 name: Inspect repository
-run_context: workspace
-triggers: [{uses: manual}]
+triggers: [{uses: schedule, config: {cron: "0 9 * * *"}}]
 steps: [{name: Inspect, bash: pwd}]
 `
 	created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyDone}, r.User, source)
@@ -543,7 +540,7 @@ steps: [{name: Inspect, bash: pwd}]
 		}))
 	}
 	moveRepository("acme/second")
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
 	require.NoError(t, err)
 
 	edit, err := models.CreateCommitVersionWithSpecInTransaction(db, created.ID, r.User, "Edit timeout", nil, nil)
@@ -554,7 +551,7 @@ steps: [{name: Inspect, bash: pwd}]
 	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "acme/third", checkoutEnvironmentValue(t, *selectCustomAutomationAgent(live.Nodes), "REPO"))
-	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, source, nil)
 	require.ErrorContains(t, err, "automation changed")
 }
 

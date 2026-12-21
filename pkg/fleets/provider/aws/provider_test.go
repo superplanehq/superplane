@@ -3,9 +3,11 @@ package awsprovider
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -200,7 +202,7 @@ func TestCreateRetriesNextSubnetWhenAWSCapacityIsUnavailable(t *testing.T) {
 
 func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 	awsProvider := newTestProvider(t, &fakeEC2{})
-	script, err := awsProvider.BuildBootstrap(provider.RunnerBootstrap{
+	request := provider.RunnerBootstrap{
 		RunnerID:          "runner-1",
 		FleetID:           "fleet-a",
 		RunnerAPIURL:      "https://superplane.example",
@@ -210,7 +212,8 @@ func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 			URL:    "https://downloads.example/runner/v1.2.3/runner-linux-amd64.tar.gz",
 			SHA256: strings.Repeat("a", 64),
 		},
-	})
+	}
+	script, err := awsProvider.BuildBootstrap(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,9 +226,6 @@ func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 		"StandardOutput=append:/var/log/superplane-runner.log",
 		"StandardError=append:/var/log/superplane-runner.log",
 		"amazon-cloudwatch-agent-ctl",
-		`"region":"us-east-1"`,
-		`"log_group_name":"/superplane/runners"`,
-		`"log_stream_name":"{instance_id}"`,
 		"configure_cloudwatch()",
 		"CloudWatch Agent setup failed; runner installation will continue",
 		"set +x",
@@ -239,6 +239,53 @@ func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 			t.Fatalf("bootstrap does not contain %q:\n%s", expected, body)
 		}
 	}
+	_, configBody, found := strings.Cut(body, "<<'CLOUDWATCH_AGENT_CONFIG' || return 1\n")
+	if !found {
+		t.Fatal("bootstrap is missing the CloudWatch configuration")
+	}
+	configBody, _, _ = strings.Cut(configBody, "\nCLOUDWATCH_AGENT_CONFIG\n")
+	var config struct {
+		Agent struct {
+			Region string `json:"region"`
+		} `json:"agent"`
+		Logs struct {
+			ForceFlushInterval int `json:"force_flush_interval"`
+			LogsCollected      struct {
+				Files struct {
+					CollectList []map[string]string `json:"collect_list"`
+				} `json:"files"`
+				Journald struct {
+					CollectList []map[string]any `json:"collect_list"`
+				} `json:"journald"`
+			} `json:"logs_collected"`
+		} `json:"logs"`
+	}
+	if err := json.Unmarshal([]byte(configBody), &config); err != nil {
+		t.Fatal(err)
+	}
+	if config.Agent.Region != "us-east-1" || config.Logs.ForceFlushInterval != 1 {
+		t.Fatalf("unexpected CloudWatch region or flush interval: %s", configBody)
+	}
+	wantStreams := map[string]string{
+		"/var/log/superplane-runner.log": "{instance_id}",
+		"/var/log/cloud-init.log":        "{instance_id}/cloud-init",
+		"/var/log/cloud-init-output.log": "{instance_id}/cloud-init-output",
+	}
+	for _, file := range config.Logs.LogsCollected.Files.CollectList {
+		if file["log_group_name"] != "/superplane/runners" || wantStreams[file["file_path"]] != file["log_stream_name"] {
+			t.Fatalf("unexpected CloudWatch file destination: %v", file)
+		}
+		delete(wantStreams, file["file_path"])
+	}
+	if len(wantStreams) != 0 {
+		t.Fatalf("missing CloudWatch streams: %v", wantStreams)
+	}
+	wantJournal := []map[string]any{{
+		"log_group_name": "/superplane/runners", "log_stream_name": "{instance_id}/system", "priority": "info",
+	}}
+	if !reflect.DeepEqual(config.Logs.LogsCollected.Journald.CollectList, wantJournal) {
+		t.Fatalf("journal must collect all services at info priority: %s", configBody)
+	}
 	agentStart := strings.Index(body, "amazon-cloudwatch-agent-ctl")
 	runnerStart := strings.Index(body, `"$bundle_dir/install.sh"`)
 	if agentStart == -1 || runnerStart == -1 || agentStart > runnerStart {
@@ -249,6 +296,22 @@ func TestBuildBootstrapUsesPublicArtifactAndConfiguresCloudWatch(t *testing.T) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("bootstrap shell syntax: %v\n%s", err, output)
 	}
+
+	t.Run("logging disabled", func(t *testing.T) {
+		providerConfig := awsProvider.config
+		providerConfig.CloudWatchLogGroup = ""
+		withoutLogging, err := New(&fakeEC2{}, providerConfig, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script, err := withoutLogging.BuildBootstrap(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(script), "CLOUDWATCH_AGENT_CONFIG") || strings.Contains(string(script), "amazon-cloudwatch-agent-ctl") {
+			t.Fatal("bootstrap must not configure or start CloudWatch without a log group")
+		}
+	})
 }
 
 func TestDeleteTreatsMissingAWSInstanceAsSuccess(t *testing.T) {

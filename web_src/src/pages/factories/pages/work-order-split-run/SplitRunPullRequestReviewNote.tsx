@@ -8,7 +8,8 @@ import { useFactoryPullRequestMergeability } from "@/hooks/useFactoryPullRequest
 import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
 
-import { PullRequestConfidence } from "./redesign/consoleCheckRows";
+import { ReviewLinkButton, ReviewNoteCopy } from "./pullRequestReviewParts";
+import { STAGE_REVIEW_CARD } from "./redesign/stageBoardTone";
 import { ContinueFixesButton, MultiPullRequestReviewNote } from "./SplitRunMultiPullRequestReview";
 import { SplitRunPullRequestStatus } from "./SplitRunPullRequestStatus";
 import type { SplitRunDecisionTone, SplitRunFooterAction, SplitRunFooterNote } from "./splitRunFooter";
@@ -40,7 +41,6 @@ export function SplitRunPullRequestReviewNote({
   organizationId,
   factoryId,
   compact = false,
-  stacked = false,
   ctaOnly = false,
   continueFixes,
   actionBusy = false,
@@ -55,8 +55,6 @@ export function SplitRunPullRequestReviewNote({
   continueFixes?: () => void;
   actionBusy?: boolean;
   compact?: boolean;
-  /** In a tinted panel section: no box of its own. */
-  stacked?: boolean;
   /** Pull request title, then scores, then the review action. The closing line stays off. */
   ctaOnly?: boolean;
   children?: ReactNode;
@@ -88,7 +86,6 @@ export function SplitRunPullRequestReviewNote({
         organizationId={organizationId}
         factoryId={factoryId}
         copy={copy}
-        stacked={stacked}
         continueFixes={continueFixes}
         actionBusy={actionBusy}
       />
@@ -166,7 +163,6 @@ function CompactPullRequestReviewNote({
   organizationId,
   factoryId,
   copy,
-  stacked,
   continueFixes,
   actionBusy,
 }: {
@@ -176,24 +172,13 @@ function CompactPullRequestReviewNote({
   organizationId?: string;
   factoryId?: string;
   copy: PullRequestReviewCopy;
-  stacked: boolean;
   continueFixes?: () => void;
   actionBusy: boolean;
 }) {
   return (
-    <div
-      className={
-        stacked
-          ? undefined
-          : "rounded-lg border border-[color:var(--status-completed-border)] bg-[color:var(--status-completed-bg)] p-4"
-      }
-      data-testid="split-run-attention-note"
-      data-variant="pull-request"
-    >
+    <div className={STAGE_REVIEW_CARD} data-testid="split-run-attention-note" data-variant="pull-request">
       <div className="min-w-0">
-        <h3 className="text-[14px] font-semibold leading-5 text-foreground">{copy.headline}</h3>
-        <p className="mt-1 text-[12px] leading-4 text-foreground/70">{copy.closing}</p>
-        <PullRequestConfidence repository={trackedPullRequest?.repository} className="mt-3" />
+        <ReviewNoteCopy copy={copy} />
         <div className="mt-3">
           <ReviewCallToAction
             ctaLabel={ctaLabel}
@@ -229,12 +214,7 @@ function ReviewCallToAction({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button asChild size="sm" className="bg-emerald-600 font-semibold text-white shadow-sm hover:bg-emerald-700">
-        <a href={pullRequest.href} target="_blank" rel="noreferrer" data-testid="split-run-pull-request-cta">
-          {ctaLabel}
-          <ExternalLink className="size-3.5" aria-hidden />
-        </a>
-      </Button>
+      <ReviewLinkButton href={pullRequest.href} label={ctaLabel} />
       <ContinueFixesButton onContinue={continueFixes} disabled={actionBusy} />
       <SplitRunPullRequestStatus
         organizationId={organizationId}
@@ -294,7 +274,6 @@ export function WaitingPullRequestReview({
   actions,
   actionBusy,
   compact = false,
-  stacked = false,
   actionsOnly = false,
   ctaOnly = false,
   organizationId,
@@ -308,8 +287,6 @@ export function WaitingPullRequestReview({
   actions: SplitRunFooterAction[];
   actionBusy: boolean;
   compact?: boolean;
-  /** In a tinted panel section: no box of its own. */
-  stacked?: boolean;
   actionsOnly?: boolean;
   /** Pull request title, then scores, then the review action. */
   ctaOnly?: boolean;
@@ -334,7 +311,6 @@ export function WaitingPullRequestReview({
         pullRequests={openPullRequests}
         organizationId={organizationId}
         factoryId={factoryId}
-        stacked={stacked}
         continueFixes={continueAction ? () => onAction?.(continueAction) : undefined}
         actionBusy={actionBusy}
       />
@@ -348,7 +324,6 @@ export function WaitingPullRequestReview({
       organizationId={organizationId}
       factoryId={factoryId}
       compact={compact}
-      stacked={stacked}
       ctaOnly={ctaOnly}
       continueFixes={continueAction ? () => onAction?.(continueAction) : undefined}
       actionBusy={actionBusy}

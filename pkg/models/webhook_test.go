@@ -76,6 +76,45 @@ func Test__WebhookProvisioning__PreservesUnsupportedWebhooks(t *testing.T) {
 	}
 }
 
+func TestConfigurationSyncWebhookRecoveryProtectsActiveProvisioning(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "github", "sync", nil)
+	require.NoError(t, err)
+	for _, retired := range []bool{false, true} {
+		for _, stale := range []bool{false, true} {
+			updatedAt := time.Now()
+			if stale {
+				updatedAt = updatedAt.Add(-3 * time.Minute)
+			}
+			hook := models.Webhook{
+				ID: uuid.New(), State: models.WebhookStateProvisioning, Secret: []byte("encrypted"),
+				OrganizationID: &r.Organization.ID, AppInstallationID: &integration.ID, UpdatedAt: &updatedAt,
+				Configuration: datatypes.NewJSONType[any](models.FactoryConfigurationSyncWebhookConfiguration{Type: models.WebhookTypeFactoryConfigurationSync, InstallationID: 101, RepositoryID: 201}),
+			}
+			require.NoError(t, hook.Create(db))
+			if retired {
+				require.NoError(t, db.Delete(&hook).Error)
+				_, err := models.LockDeletedWebhook(db, hook.ID)
+				if stale {
+					require.NoError(t, err, "a stale claim must allow cleanup after a crash")
+				} else {
+					require.ErrorIs(t, err, gorm.ErrRecordNotFound, "cleanup must wait for the active external call")
+				}
+			}
+			_, err := models.ResetStuckProvisioningWebhooks(db, []string{"github"})
+			require.NoError(t, err)
+			var stored models.Webhook
+			require.NoError(t, db.Unscoped().First(&stored, hook.ID).Error)
+			expected := models.WebhookStateProvisioning
+			if stale {
+				expected = models.WebhookStatePending
+			}
+			require.Equal(t, expected, stored.State)
+		}
+	}
+}
+
 func Test__SoftDeleteWebhookIfUnreferenced(t *testing.T) {
 	t.Run("soft-deletes when no active nodes remain", func(t *testing.T) {
 		r := support.Setup(t)

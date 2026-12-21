@@ -10,7 +10,7 @@ import (
 )
 
 func TestGlobalMCPNodeTests(t *testing.T) {
-	command := exec.Command("node", "--test", "server_test.js", "tasks_test.js", "checks_test.js", "artifacts_test.js", "flow_tools_test.js", "agent_message_test.js", "stdio_test.js", "pull_requests_test.js")
+	command := exec.Command("node", "--test", "server_test.js", "tasks_test.js", "checks_test.js", "artifacts_test.js", "flow_tools_test.js", "agent_message_test.js", "stdio_test.js", "pull_requests_test.js", "sdk_test.js")
 	command.Dir = "superplane_mcp"
 	output, err := command.CombinedOutput()
 	if err != nil {

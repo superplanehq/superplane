@@ -115,6 +115,8 @@ Documentation is generated based the code from the `pkg/integrations/`.
 Run `make gen.components.docs` to generate the docs after implementing the backend code. 
 This will create a doc in `docs/components/` (e.g. `Rootly.mdx`).
 
+If you change a callable action, run `make gen.integration.actions.docs` and commit the updated reference in `docs/integration-actions/`. Sync those pages in the [docs repository](https://github.com/superplanehq/docs/blob/main/CONTRIBUTING.md#refresh-the-integration-action-reference).
+
 What to do:
 
 - ✅ Write documentation in `pkg/integrations/<name>/` that is clear and comprehensive. 

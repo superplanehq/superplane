@@ -1,7 +1,7 @@
 "use strict";
 
 const TASK_STATES = new Set(["draft", "open", "closed"]);
-const CLOSE_RESULTS = new Set(["completed", "rejected", "failed"]);
+const CLOSE_RESULTS = new Set(["completed", "rejected", "failed", "archived"]);
 const MAX_LIST_LIMIT = 100;
 const MAX_STATE_VALUES = 3;
 const MAX_TITLE_LENGTH = 256;
@@ -59,10 +59,13 @@ async function createTask(input, client) {
 
 async function closeTask(input, client) {
   const result = String((input && input.result) || "").trim().toLowerCase();
+  const task = input && input.task;
   if (result && !CLOSE_RESULTS.has(result)) {
-    throw new Error("result must be completed, rejected, or failed");
+    throw new Error("result must be completed, rejected, failed, or archived");
   }
+  if (task !== undefined && (typeof task !== "string" || !task.trim())) throw new Error("task must be a task id or key");
   const body = result ? { result } : {};
+  if (task !== undefined) body.task = task.trim();
   return client.request("POST", "/api/v1/runner/task/close", body);
 }
 
@@ -313,14 +316,19 @@ const CLOSE_TASK = {
   definition: {
     name: "close_task",
     description:
-      "Close this run's task. On a planning run, this closes the session draft. result is completed, rejected, or failed. The default is completed. A draft task can be rejected. An open task can be completed, rejected, or failed. A closed or archived task cannot be closed again.",
+      "Close this run's task. On a planning run, this closes the session draft. result is completed, rejected, or failed. The default is completed. A draft task can be rejected. An open task can be completed, rejected, or failed. A closed or archived task cannot be closed again. On a run with no task, pass task and result archived to archive a task that this automation created. The task must have no running stage and no open pull request.",
     inputSchema: {
       type: "object",
       properties: {
+        task: {
+          type: "string",
+          minLength: 1,
+          description: "Task id, number, or key, for example SP-42. Only for a run with no task. Use get_task to find it.",
+        },
         result: {
           type: "string",
-          enum: ["completed", "rejected", "failed"],
-          description: "How the task ended. The default is completed.",
+          enum: ["completed", "rejected", "failed", "archived"],
+          description: "How the task ended. The default is completed. A run with no task can use only archived.",
         },
       },
     },
@@ -328,6 +336,25 @@ const CLOSE_TASK = {
   handler: closeTask,
 };
 
+const IMPORT_PULL_REQUEST = {
+  definition: {
+    name: "import_pull_request",
+    description:
+      "Import an open workspace pull request as a task in Verify on the selected line. If a task already tracks the pull request, return that task with created: false. Use this tool from a workspace run.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pull_request_url: { type: "string", minLength: 1, description: "GitHub or Bitbucket pull request URL." },
+        line_id: { type: "string", minLength: 1, description: "ID of the workspace line." },
+        owner_from_pr: { type: "boolean", description: "Try the GitHub author, then the PR assignees, as the new task owner." },
+      },
+      required: ["pull_request_url", "line_id"],
+    },
+  },
+  handler: ({ pull_request_url, line_id, owner_from_pr }, client) =>
+    client.request("POST", "/api/v1/runner/tasks/import-pull-request", { pull_request_url, line_id, owner_from_pr }),
+};
+
 module.exports = {
-  tools: [ASSIGN_TASK_OWNER, SUGGEST_TASK_OWNER, LIST_TASKS, GET_TASK, CREATE_TASK, CLOSE_TASK, MOVE_TASK, ATTACH_TASK],
+  tools: [ASSIGN_TASK_OWNER, SUGGEST_TASK_OWNER, LIST_TASKS, GET_TASK, CREATE_TASK, IMPORT_PULL_REQUEST, CLOSE_TASK, MOVE_TASK, ATTACH_TASK],
 };

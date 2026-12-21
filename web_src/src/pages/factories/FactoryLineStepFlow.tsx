@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import { ChevronDown, Plus } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
 export function LineStepArrow({ className }: { className?: string }) {
   return (
@@ -32,15 +32,18 @@ export function LineStepDisplayNode({ appName, entrypoint, className }: LineStep
   );
 }
 
-interface LineStepFlowProps {
+interface LineStepFlowProps extends ComponentProps<"div"> {
   children: ReactNode;
   className?: string;
   variant?: "compact" | "editor";
 }
 
-export function LineStepFlow({ children, className, variant = "compact" }: LineStepFlowProps) {
+export function LineStepFlow({ children, className, variant = "compact", ...props }: LineStepFlowProps) {
   return (
-    <div className={cn("flex flex-col", variant === "editor" ? "w-full items-stretch" : "items-center", className)}>
+    <div
+      className={cn("flex flex-col", variant === "editor" ? "w-full items-stretch" : "items-center", className)}
+      {...props}
+    >
       {children}
     </div>
   );

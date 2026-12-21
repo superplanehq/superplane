@@ -54,6 +54,7 @@ export function idleStream(overrides: Record<string, unknown> = {}) {
     error: null,
     isStreaming: true,
     isLoading: false,
+    snapshotStatus: "unavailable",
     usageSeries: [],
     activityState: emptyAgentActivityState,
     ...overrides,

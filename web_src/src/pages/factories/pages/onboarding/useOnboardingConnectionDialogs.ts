@@ -1,32 +1,71 @@
-import type { useBYOKAccess } from "@/hooks/useBYOKAccess";
+import { useConnectedIntegrations } from "@/hooks/useIntegrations";
+import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
+import type { OnboardingModelOptions } from "./useOnboardingModelSources";
 import { showErrorToast } from "@/lib/toast";
 import {
   selectReadyIntegrationInstance,
   type useIntegrationConnectDialog,
 } from "@/pages/home/useIntegrationConnectDialog";
-import { Fragment, createElement, useState } from "react";
+import { Fragment, createElement, useEffect, useMemo, useState } from "react";
 
-import { CodexConnectionSetupDialog } from "../../codex/CodexConnectionSetupDialog";
+import { SubscriptionConnectionSetupDialog } from "../../subscriptions/SubscriptionConnectionSetupDialog";
 import { OnboardingConnectDialogs } from "./CustomProviderConnectDialog";
 import { AGENT_PROVIDER_IDS } from "./onboardingAgentReadiness";
 import type { IntegrationId } from "./onboardingFixtures";
 import type { useOnboardingIntegrationSelections } from "./useOnboardingIntegrationSelections";
 
+/**
+ * Setup only needs the keys that make an agent run. The Anthropic admin key
+ * serves usage and cost reports, so users add it later in organization settings.
+ */
+export const ONBOARDING_HIDDEN_CONFIGURATION_FIELDS: Record<string, string[]> = {
+  claude: ["adminKey"],
+};
+
+export function useTrimmedIntegrationNames(organizationId: string) {
+  const { data: connectedIntegrations = [] } = useConnectedIntegrations(organizationId, {
+    enabled: Boolean(organizationId),
+  });
+  const existingIntegrationNames = useMemo(
+    () =>
+      new Set(
+        connectedIntegrations
+          .map((item) => item.metadata?.name?.trim())
+          .filter((name): name is string => Boolean(name)),
+      ),
+    [connectedIntegrations],
+  );
+  return { connectedIntegrations, existingIntegrationNames };
+}
+
 export function useOnboardingConnectionDialogs(args: {
   organizationId: string;
   factoryId: string;
-  bringYourOwnKey: ReturnType<typeof useBYOKAccess>;
+  options: OnboardingModelOptions;
+  cursorReady?: boolean;
+  onConnected: () => void;
   connect: ReturnType<typeof useIntegrationConnectDialog>;
   integrations: ReturnType<typeof useOnboardingIntegrationSelections>;
   connectedIntegrations: Parameters<typeof selectReadyIntegrationInstance>[0];
   existingIntegrationNames: Set<string>;
 }) {
-  const { bringYourOwnKey, connect, integrations, connectedIntegrations, existingIntegrationNames } = args;
-  const [subscriptionDialogOpen, setSubscriptionDialogOpen] = useState(false);
+  const { options, cursorReady, onConnected, connect, integrations, connectedIntegrations, existingIntegrationNames } =
+    args;
+  const [subscriptionDialog, setSubscriptionDialog] = useState<SubscriptionProvider | null>(null);
   const [customProviderDialogOpen, setCustomProviderDialogOpen] = useState(false);
+  const newConnection = options.providers.find(
+    (id) => integrations.connected.has(id) && !options.readyProviders.includes(id),
+  );
+  useEffect(() => {
+    if (newConnection) onConnected();
+  }, [newConnection, onConnected]);
+
   const requestConnect = (id: IntegrationId) => {
-    if (providerConnectionDenied(id, bringYourOwnKey)) return false;
-    if (id !== "customLlm" || !bringYourOwnKey.customProviderAllowed) return connect.requestConnect(id);
+    if (AGENT_PROVIDER_IDS.some((provider) => provider === id && !options.providers.includes(provider))) {
+      showErrorToast("Your organization does not have access to provider credentials. Contact your administrator.");
+      return false;
+    }
+    if (id !== "customLlm") return connect.requestConnect(id);
     const existing = selectReadyIntegrationInstance(connectedIntegrations, integrations.selections, "customLlm");
     if (existing) {
       integrations.setSelections(existing);
@@ -39,7 +78,14 @@ export function useOnboardingConnectionDialogs(args: {
 
   return {
     requestConnect,
-    connectSubscription: () => setSubscriptionDialogOpen(true),
+    subscription: {
+      codex: options.codex && { ...options.codex, connect: () => setSubscriptionDialog("codex") },
+      claude: options.claude && { ...options.claude, connect: () => setSubscriptionDialog("claude") },
+      cursor:
+        options.cursor && cursorReady !== undefined
+          ? { ready: cursorReady, connect: () => setSubscriptionDialog("cursor") }
+          : undefined,
+    },
     integrationDialogs: createElement(
       Fragment,
       null,
@@ -52,20 +98,21 @@ export function useOnboardingConnectionDialogs(args: {
         onSelectionsChange: integrations.setSelections,
         onCloseCustomProvider: () => setCustomProviderDialogOpen(false),
       }),
-      createElement(CodexConnectionSetupDialog, {
-        organizationId: args.organizationId,
-        factoryId: args.factoryId,
-        open: bringYourOwnKey.noHostedDefault && subscriptionDialogOpen,
-        onOpenChange: setSubscriptionDialogOpen,
-        onConnected: () => setSubscriptionDialogOpen(false),
-      }),
+      subscriptionDialog && options[subscriptionDialog]
+        ? createElement(SubscriptionConnectionSetupDialog, {
+            provider: subscriptionDialog,
+            organizationId: args.organizationId,
+            factoryId: args.factoryId,
+            open: true,
+            onOpenChange: (open) => {
+              if (!open) setSubscriptionDialog(null);
+            },
+            onConnected: () => {
+              setSubscriptionDialog(null);
+              onConnected();
+            },
+          })
+        : null,
     ),
   };
-}
-
-function providerConnectionDenied(id: IntegrationId, access: ReturnType<typeof useBYOKAccess>) {
-  const providerDenied = AGENT_PROVIDER_IDS.some((provider) => provider === id) && !access.allowed;
-  if (!providerDenied && (id !== "customLlm" || access.customProviderAllowed)) return false;
-  showErrorToast("Your organization does not have access to provider credentials. Contact your administrator.");
-  return true;
 }

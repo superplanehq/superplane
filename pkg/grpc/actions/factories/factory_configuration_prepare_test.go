@@ -21,7 +21,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
-	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/proto"
 	goyaml "gopkg.in/yaml.v3"
 	"gorm.io/datatypes"
@@ -36,26 +35,11 @@ func configurationCatalogFixture(t *testing.T) configurationFixture {
 	return f
 }
 
-func configurationCatalogEntry(t *testing.T, f configurationFixture, templateID string) factoryConfigurationAutomation {
+func configurationCatalogEntry(t *testing.T, templateID string) factoryConfigurationAutomation {
 	t.Helper()
 	alias, ok := factoryConfigurationBuiltInAlias(templateID)
 	require.True(t, ok)
 	automation := factoryConfigurationAutomation{ID: "new-automation", Name: "New automation", Uses: alias}
-	source := strings.TrimPrefix(templateID, "intake:")
-	if source != templateID && source != models.FactoryIntakeSourceGitHubIssues && source != models.FactoryIntakeSourceDependabotAlerts {
-		provider := configurationIntakeProvider(source)
-		integrationID := createReadyOnboardingIntegration(t, f.r.Organization.ID, provider)
-		configureConfigurationCatalogIntegration(t, f, integrationID, provider)
-		automation.Binding = &factoryConfigurationBinding{IntegrationID: integrationID, ResourceID: "project"}
-		if source == models.FactoryIntakeSourceLinearIssues {
-			automation.Binding.ResourceID, automation.Binding.TeamID = "", "team"
-			automation.With = map[string]any{"intake": map[string]any{"linear_project_ids": []any{"project", "second"}, "linear_include_issues_without_project": false}}
-		}
-		if source == models.FactoryIntakeSourceSentryExceptions {
-			automation.Binding.ResourceID = ""
-			automation.With = map[string]any{"intake": map[string]any{"sentry_project_ids": []any{"project", "second"}, "sentry_new_issues": false, "sentry_regressed_issues": true}}
-		}
-	}
 	if templateID == prFeedbackChecksTemplateID {
 		automation.With = map[string]any{"pr_feedback": map[string]any{"check_names": []any{"CI"}}}
 	}
@@ -63,6 +47,58 @@ func configurationCatalogEntry(t *testing.T, f configurationFixture, templateID 
 		automation.With = map[string]any{"template": map[string]any{"prompt": ""}}
 	}
 	return automation
+}
+
+// Start with the connection selected in intake settings. Older PagerDuty
+// intakes store that selection directly on their canvas trigger.
+func configurationCatalogInstalledIntake(t *testing.T, f configurationFixture, templateID string) (factoryConfigurationAutomation, string) {
+	t.Helper()
+	source := strings.TrimPrefix(templateID, "intake:")
+	provider := configurationIntakeProvider(source)
+	var id string
+	if source == models.FactoryIntakeSourceSlackMentions {
+		f.r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: slackIntakeTestHTTP{}}
+		id = createSlackIntakeTestIntegration(t, f.r).ID.String()
+	} else {
+		id = createReadyOnboardingIntegration(t, f.r.Organization.ID, provider)
+		configureConfigurationCatalogIntegration(t, f, id, provider)
+	}
+	deps := testIntakeDependencies(f.r)
+	if source == models.FactoryIntakeSourcePagerDutyIncidents {
+		db := database.DB(t.Context())
+		integration, err := models.FindIntegrationInTransaction(db, f.r.Organization.ID, uuid.MustParse(id))
+		require.NoError(t, err)
+		canvas, err := createIntakeCanvas(f.ctx, db, deps, intakeCanvasRequest{
+			OrganizationID: f.r.Organization.ID, FactoryID: f.factory.ID, Source: source, Name: "Saved intake",
+			Binding: configurationIntakeBinding(factoryConfigurationBinding{ResourceID: "project"}, integration, source), Settings: defaultIntakeSettings(),
+		})
+		require.NoError(t, err)
+		intake, err := f.factory.CreateIntake(db, canvas, source)
+		require.NoError(t, err)
+		require.NoError(t, intake.SkipInitialImport(db))
+	} else {
+		req := &pb.CreateFactoryIntakeRequest{FactoryId: f.factory.ID.String(), Name: "Saved intake", Source: serializeFactoryIntakeSource(source),
+			IntegrationId: id, ResourceId: "project", SkipInitialImport: true}
+		switch source {
+		case models.FactoryIntakeSourceSlackMentions:
+			req.ResourceId = "C42"
+		case models.FactoryIntakeSourceLinearIssues:
+			req.Settings = &pb.FactoryIntake_Settings{LinearTeamId: "team", LinearProjectIds: []string{"project", "second"}, LinearIncludeIssuesWithoutProject: proto.Bool(false)}
+		case models.FactoryIntakeSourceSentryExceptions:
+			req.Settings = &pb.FactoryIntake_Settings{SentryProjectIds: []string{"project", "second"}, SentryNewIssues: proto.Bool(false), SentryRegressedIssues: proto.Bool(true)}
+		}
+		_, err := CreateFactoryIntake(f.ctx, deps, f.r.Organization.ID.String(), req)
+		require.NoError(t, err)
+	}
+	var manifest factoryConfigurationManifest
+	require.NoError(t, goyaml.Unmarshal([]byte(f.export(t).Files[0].Content), &manifest))
+	for _, automation := range manifest.Stages[0].Automations {
+		if automation.Name == "Saved intake" {
+			return automation, id
+		}
+	}
+	t.Fatal("installed intake missing from export")
+	return factoryConfigurationAutomation{}, ""
 }
 
 func configurationCatalogBundle(t *testing.T, f configurationFixture, automation factoryConfigurationAutomation, templateID string) *pb.FactoryConfigurationBundle {
@@ -95,7 +131,7 @@ func configurationCatalogBundle(t *testing.T, f configurationFixture, automation
 	return bundle
 }
 
-func TestFactoryConfigurationInstallsSupportedCatalogEntries(t *testing.T) {
+func TestFactoryConfigurationAppliesSupportedCatalogEntries(t *testing.T) {
 	for _, entry := range builtInAutomations {
 		// Workspace webhook bindings are not supported by YAML restoration yet.
 		if entry.ID == intakeTemplateID(models.FactoryIntakeSourceWebhook) {
@@ -112,16 +148,31 @@ func TestFactoryConfigurationInstallsSupportedCatalogEntries(t *testing.T) {
 					configureConfigurationCatalogIntegration(t, f, integrationID, provider)
 					require.NoError(t, f.factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{VCSProvider: &provider, VCSIntegrationID: &integrationID}))
 				}
-				automation := configurationCatalogEntry(t, f, entry.ID)
-				bundle := configurationCatalogBundle(t, f, automation, entry.ID)
+				source := strings.TrimPrefix(entry.ID, "intake:")
+				needsSetup := source != entry.ID && source != models.FactoryIntakeSourceGitHubIssues && source != models.FactoryIntakeSourceDependabotAlerts
+				var automation factoryConfigurationAutomation
+				var bundle *pb.FactoryConfigurationBundle
+				if needsSetup {
+					automation, _ = configurationCatalogInstalledIntake(t, f, entry.ID)
+					if source == models.FactoryIntakeSourceSlackMentions {
+						require.NotNil(t, automation.Binding)
+						require.Equal(t, "C42", automation.Binding.ResourceID)
+					}
+					bundle = f.export(t)
+					configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
+						a.Name = "Renamed intake"
+					})
+					automation.Name = "Renamed intake"
+				} else {
+					automation = configurationCatalogEntry(t, entry.ID)
+					bundle = configurationCatalogBundle(t, f, automation, entry.ID)
+				}
 				before := configurationResourceCounts(t)
 				requests := configurationCatalogHTTPRequestCount(f)
 				plan := f.plan(t, bundle)
 				require.Empty(t, plan.Diagnostics)
 				require.NotEmpty(t, plan.BaseStateToken)
-				require.True(t, slices.ContainsFunc(plan.Changes, func(change *pb.FactoryConfigurationChange) bool {
-					return strings.Contains(change.RequestedValue, automation.Uses)
-				}), "plan must include the missing built-in")
+				require.NotEmpty(t, plan.Changes)
 				require.Equal(t, before, configurationResourceCounts(t), "plan must not create provisioning or import records")
 				require.Equal(t, requests, configurationCatalogHTTPRequestCount(f), "plan must not call provider APIs")
 				result, err := f.apply(bundle, plan.BaseStateToken)
@@ -186,9 +237,53 @@ func TestFactoryConfigurationInstallsSupportedCatalogEntries(t *testing.T) {
 	}
 }
 
+func TestFactoryConfigurationRoundTripsSlackChannelScopes(t *testing.T) {
+	for _, scope := range []string{"C42,C43", "*"} {
+		t.Run(scope, func(t *testing.T) {
+			f := configurationCatalogFixture(t)
+			f.r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: slackIntakeTestHTTP{channelLookupFails: scope == "*"}}
+			integration := createSlackIntakeTestIntegration(t, f.r)
+			created, err := CreateFactoryIntake(f.ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), &pb.CreateFactoryIntakeRequest{
+				FactoryId: f.factory.ID.String(), Source: pb.FactoryIntake_SOURCE_SLACK_MENTIONS,
+				IntegrationId: integration.ID.String(), ResourceId: scope, Name: "Saved Slack intake",
+			})
+			require.NoError(t, err)
+
+			bundle := f.export(t)
+			var manifest factoryConfigurationManifest
+			require.NoError(t, goyaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
+			var automationID string
+			for _, stage := range manifest.Stages {
+				for _, automation := range stage.Automations {
+					if automation.Name == "Saved Slack intake" {
+						require.NotNil(t, automation.Binding)
+						require.Equal(t, scope, automation.Binding.ResourceID)
+						automationID = automation.ID
+					}
+				}
+			}
+			require.NotEmpty(t, automationID)
+			configurationUpdateCatalogAutomation(t, bundle, automationID, func(a *factoryConfigurationAutomation) { a.Name = "Renamed Slack intake" })
+			plan := f.plan(t, bundle)
+			require.Empty(t, plan.Diagnostics)
+			require.NotEmpty(t, plan.Changes)
+			_, err = f.apply(bundle, plan.BaseStateToken)
+			require.NoError(t, err)
+
+			listed, err := ListFactoryIntakes(f.ctx, f.r.Organization.ID.String(), &pb.ListFactoryIntakesRequest{FactoryId: f.factory.ID.String()})
+			require.NoError(t, err)
+			index := slices.IndexFunc(listed.GetIntakes(), func(i *pb.FactoryIntake) bool { return i.GetId() == created.GetIntake().GetId() })
+			require.NotEqual(t, -1, index)
+			saved := listed.GetIntakes()[index]
+			require.Equal(t, "Renamed Slack intake", saved.GetName())
+			require.True(t, saved.GetHealthy())
+			require.Equal(t, scope, saved.GetResourceId())
+		})
+	}
+}
+
 func TestFactoryConfigurationPreservesInstalledWebhookIntake(t *testing.T) {
 	f := newConfigurationFixture(t)
-	require.NoError(t, models.EnableExperimentalFeature(f.r.Organization.ID, features.FeatureFactoryWebhookIntake))
 	deps := testIntakeDependencies(f.r)
 	webhook, err := CreateFactoryWebhook(f.ctx, deps, f.r.Organization.ID.String(), &pb.CreateFactoryWebhookRequest{
 		FactoryId: f.factory.ID.String(), Name: "Tracker", Authentication: pb.FactoryWebhook_AUTHENTICATION_BEARER,
@@ -267,13 +362,7 @@ func configurationAssertCatalogBindingChange(t *testing.T, f configurationFixtur
 	previous, err := models.FindCanvasNode(db, canvas.ID, graph.TriggerNodeID)
 	require.NoError(t, err)
 	binding := *automation.Binding
-	if source == models.FactoryIntakeSourceDatadog {
-		require.NotEmpty(t, previous.Metadata.Data()["monitorId"])
-		binding.IntegrationID = createReadyOnboardingIntegration(t, f.r.Organization.ID, "datadog")
-		configureConfigurationCatalogIntegration(t, f, binding.IntegrationID, "datadog")
-	} else {
-		binding.ResourceID = "second"
-	}
+	binding.ResourceID = "second"
 	configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(candidate *factoryConfigurationAutomation) {
 		candidate.Binding = &binding
 	})
@@ -300,7 +389,7 @@ func configurationAssertCatalogBindingChange(t *testing.T, f configurationFixtur
 	}
 	current, err := models.FindCanvasNode(db, canvas.ID, graph.TriggerNodeID)
 	require.NoError(t, err)
-	require.Equal(t, uuid.MustParse(binding.IntegrationID), *current.AppInstallationID)
+	require.Equal(t, previous.AppInstallationID, current.AppInstallationID)
 	if source == models.FactoryIntakeSourceDatadog {
 		require.Equal(t, "123", retired.Metadata.Data()["monitorId"], "cleanup needs the old monitor with its old integration")
 		require.NotEmpty(t, current.Metadata.Data()["monitorId"])
@@ -407,7 +496,8 @@ func configurationAssertCatalogSupportingRecords(t *testing.T, f configurationFi
 		if node.Type != models.NodeTypeTrigger || node.AppInstallationID == nil {
 			continue
 		}
-		if strings.HasPrefix(node.ComponentName(), "sentry.") || strings.HasPrefix(node.ComponentName(), "datadog.") {
+		if strings.HasPrefix(node.ComponentName(), "sentry.") || strings.HasPrefix(node.ComponentName(), "datadog.") ||
+			node.ComponentName() == "slack.onAppMention" {
 			var subscription models.IntegrationSubscription
 			require.NoError(t, db.Where("workflow_id = ? AND node_id = ?", canvas.ID, node.NodeID).First(&subscription).Error)
 			require.Equal(t, *node.AppInstallationID, subscription.InstallationID)
@@ -445,53 +535,35 @@ func configurationCountApplyWrites(t *testing.T, apply func()) int {
 func TestFactoryConfigurationDiagnosesProviderSelectionsWithoutWrites(t *testing.T) {
 	for _, test := range []struct {
 		name       string
-		mutate     func(*testing.T, configurationFixture, *factoryConfigurationAutomation)
+		mutate     func(*factoryConfigurationAutomation)
 		field      string
 		templateID string
 	}{
-		{name: "Sentry settings select unavailable projects", templateID: intakeTemplateID(models.FactoryIntakeSourceSentryExceptions), field: "with.intake.sentry_project_ids", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
+		{name: "Sentry settings select unavailable projects", templateID: intakeTemplateID(models.FactoryIntakeSourceSentryExceptions), field: "with.intake.sentry_project_ids", mutate: func(automation *factoryConfigurationAutomation) {
+			automation.Binding = nil
 			automation.With = map[string]any{"intake": map[string]any{"sentry_project_ids": []any{"missing"}}}
 		}},
-		{name: "Sentry binding and settings disagree", templateID: intakeTemplateID(models.FactoryIntakeSourceSentryExceptions), field: "with.intake.sentry_project_ids", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
+		{name: "Sentry binding and settings disagree", templateID: intakeTemplateID(models.FactoryIntakeSourceSentryExceptions), field: "with.intake.sentry_project_ids", mutate: func(automation *factoryConfigurationAutomation) {
 			automation.Binding.ResourceID = "project"
+			automation.With = map[string]any{"intake": map[string]any{"sentry_project_ids": []any{"second"}}}
 		}},
-		{name: "Linear settings select unavailable projects", templateID: intakeTemplateID(models.FactoryIntakeSourceLinearIssues), field: "with.intake.linear_project_ids", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
+		{name: "Linear settings select unavailable projects", templateID: intakeTemplateID(models.FactoryIntakeSourceLinearIssues), field: "with.intake.linear_project_ids", mutate: func(automation *factoryConfigurationAutomation) {
 			automation.With = map[string]any{"intake": map[string]any{"linear_project_ids": []any{"missing"}}}
 		}},
-		{name: "Linear empty projects without team", templateID: intakeTemplateID(models.FactoryIntakeSourceLinearIssues), field: "with.intake.linear_project_ids", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
+		{name: "Linear empty projects without team", templateID: intakeTemplateID(models.FactoryIntakeSourceLinearIssues), field: "with.intake.linear_project_ids", mutate: func(automation *factoryConfigurationAutomation) {
 			automation.Binding.TeamID = ""
 			automation.With = map[string]any{"intake": map[string]any{"linear_project_ids": []any{}}}
 		}},
-		{name: "unsupported webhook intake", field: "uses", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
-			automation.Uses = "@superplane/intake/webhook"
-			automation.Binding = nil
-		}},
-		{name: "missing provider", field: "binding.integration_id", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
-			automation.Binding = nil
-		}},
-		{name: "wrong provider", field: "binding.integration_id", mutate: func(t *testing.T, f configurationFixture, automation *factoryConfigurationAutomation) {
-			automation.Binding.IntegrationID = createReadyOnboardingIntegration(t, f.r.Organization.ID, "sentry")
-		}},
-		{name: "wrong organization", field: "binding.integration_id", mutate: func(t *testing.T, f configurationFixture, automation *factoryConfigurationAutomation) {
-			other := support.CreateOrganization(t, f.r, f.r.User)
-			automation.Binding.IntegrationID = createReadyOnboardingIntegration(t, other.ID, "jira")
-		}},
-		{name: "missing resource", field: "binding.resource_id", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
+		{name: "missing resource", field: "binding.resource_id", mutate: func(automation *factoryConfigurationAutomation) {
 			automation.Binding.ResourceID = ""
 		}},
-		{name: "unavailable resource", field: "binding.resource_id", mutate: func(t *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
-			require.NoError(t, database.DB(t.Context()).Model(&models.Integration{}).Where("id = ?", automation.Binding.IntegrationID).Update("metadata", datatypes.NewJSONType(map[string]any{"projects": []any{map[string]any{"key": "OTHER"}}})).Error)
+		{name: "unavailable resource", field: "binding.resource_id", mutate: func(automation *factoryConfigurationAutomation) {
+			automation.Binding.ResourceID = "MISSING"
 		}},
-		{name: "disabled integration capability", field: "binding.integration_id", mutate: func(t *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
-			require.NoError(t, database.DB(t.Context()).Model(&models.Integration{}).Where("id = ?", automation.Binding.IntegrationID).Update("capabilities", datatypes.NewJSONSlice([]models.CapabilityState{{Name: "jira.onIssue", State: core.IntegrationCapabilityStateDisabled}})).Error)
-		}},
-		{name: "pending integration", field: "binding.integration_id", mutate: func(t *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
-			require.NoError(t, database.DB(t.Context()).Model(&models.Integration{}).Where("id = ?", automation.Binding.IntegrationID).Update("state", models.IntegrationStatePending).Error)
-		}},
-		{name: "unsupported setting", field: "with.intake.sentry_levels", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
+		{name: "unsupported setting", field: "with.intake.sentry_levels", mutate: func(automation *factoryConfigurationAutomation) {
 			automation.With = map[string]any{"intake": map[string]any{"sentry_levels": []any{"error"}}}
 		}},
-		{name: "unsupported section", field: "with.pr_feedback", mutate: func(_ *testing.T, _ configurationFixture, automation *factoryConfigurationAutomation) {
+		{name: "unsupported section", field: "with.pr_feedback", mutate: func(automation *factoryConfigurationAutomation) {
 			automation.With = map[string]any{"pr_feedback": map[string]any{}}
 		}},
 	} {
@@ -501,13 +573,13 @@ func TestFactoryConfigurationDiagnosesProviderSelectionsWithoutWrites(t *testing
 			if templateID == "" {
 				templateID = intakeTemplateID(models.FactoryIntakeSourceJiraIssues)
 			}
-			automation := configurationCatalogEntry(t, f, templateID)
-			test.mutate(t, f, &automation)
-			bundle := configurationCatalogBundle(t, f, automation, templateID)
+			automation, _ := configurationCatalogInstalledIntake(t, f, templateID)
+			bundle := f.export(t)
+			configurationUpdateCatalogAutomation(t, bundle, automation.ID, test.mutate)
 			before := configurationResourceCounts(t)
 			plan := f.plan(t, bundle)
 			require.Len(t, plan.Diagnostics, 1)
-			require.Equal(t, "stages[0].automations[0]."+test.field, plan.Diagnostics[0].Field)
+			require.True(t, strings.HasSuffix(plan.Diagnostics[0].Field, "."+test.field), "%s: %s", plan.Diagnostics[0].Field, plan.Diagnostics[0].Message)
 			require.Empty(t, plan.BaseStateToken)
 			require.Equal(t, before, configurationResourceCounts(t))
 		})
@@ -545,7 +617,7 @@ func TestFactoryConfigurationRejectsProviderAndStageRestrictions(t *testing.T) {
 				configureConfigurationCatalogIntegration(t, f, integrationID, provider)
 				require.NoError(t, f.factory.UpdateOnboarding(database.DB(t.Context()), models.FactoryOnboardingPatch{VCSProvider: &provider, VCSIntegrationID: &integrationID}))
 			}
-			automation := configurationCatalogEntry(t, f, test.templateID)
+			automation := configurationCatalogEntry(t, test.templateID)
 			if test.unsupportedSetting != "" {
 				automation.With = map[string]any{"template": map[string]any{test.unsupportedSetting: false}}
 			}

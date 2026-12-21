@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/mitchellh/mapstructure"
@@ -27,6 +28,31 @@ func (s *Server) deliverBitbucketForgeEvent(r *http.Request, installationID stri
 	}
 	var deliveryError error
 	for _, webhook := range webhooks {
+		if webhook.IsConfigurationSync() {
+			if event.EventType != "avi:bitbucket:push:repository" || event.Push == nil || event.Push.Closed || event.Push.Mainbranch == nil {
+				continue
+			}
+			configuration, err := webhook.ConfigurationSyncConfig()
+			if err != nil {
+				return err
+			}
+			if configuration.Provider != models.ProviderBitbucket || configuration.InstallationExternalID != installationID || !strings.EqualFold(configuration.RepositoryExternalID, repositoryUUID) {
+				continue
+			}
+			payload, err := json.Marshal(event)
+			if err != nil {
+				return err
+			}
+			delivery := fmt.Sprintf("%x", sha256.Sum256(payload))
+			if err := models.EnqueueFactoryConfigurationWebhookDelivery(database.DB(r.Context()), &webhook, event.Push.Ref, delivery, time.Now()); err != nil {
+				return err
+			}
+			continue
+		}
+		if event.EventType == "avi:bitbucket:push:repository" {
+			continue
+		}
+
 		var config bitbucket.WebhookConfiguration
 		if err := mapstructure.Decode(webhook.Configuration.Data(), &config); err != nil {
 			return err

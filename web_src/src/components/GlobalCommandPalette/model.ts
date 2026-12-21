@@ -2,6 +2,7 @@ import type { CanvasesCanvasSummary } from "@/api-client";
 import { useAccount } from "@/contexts/useAccount";
 import { useCanvases, useCreateCanvas } from "@/hooks/useCanvasData";
 import { useOrganization } from "@/hooks/useOrganizationData";
+import { submitSignOut } from "@/lib/signOut";
 import { generateCanvasName } from "@/lib/canvasNameGenerator";
 import { appPath } from "@/lib/appPaths";
 import { getApiErrorMessage } from "@/lib/errors";
@@ -280,7 +281,7 @@ function buildModel({
       shortcutModifier,
       signOut: () => {
         closePalette();
-        window.location.href = "/logout";
+        submitSignOut();
       },
     }),
     search,

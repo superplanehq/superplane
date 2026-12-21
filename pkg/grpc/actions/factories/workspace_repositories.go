@@ -45,6 +45,9 @@ func refreshWorkspaceRepositoryAutomations(ctx context.Context, deps IntakeDepen
 // node of the workspace provider that listens on the workspace, so each
 // webhook covers the current workspace repositories.
 func republishWorkspaceRepositoryAutomations(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, factory *models.Factory) error {
+	if err := factory.LockForUpdate(tx); err != nil {
+		return err
+	}
 	provider := factory.OnboardingConfigValue().EffectiveVCSProvider()
 	if provider != models.ProviderGitHub && provider != models.ProviderBitbucket {
 		return nil
@@ -138,9 +141,12 @@ func workspaceScopeNodeIDs(spec models.LiveCanvasSpec, provider string, prFeedba
 	}
 	if prFeedback {
 		graph := resolvePRFeedbackGraph(spec)
-		nodeIDs = append(nodeIDs, graph.triggerNodeIDs()...)
-		if graph.isChecks() {
-			nodeIDs = append(nodeIDs, graph.WaitChecksNodeID)
+		// A repository selected in PR feedback settings stays scoped to that repository.
+		if prFeedbackSettingsFromGraph(graph, spec).Repository == "" {
+			nodeIDs = append(nodeIDs, graph.triggerNodeIDs()...)
+			if graph.isChecks() {
+				nodeIDs = append(nodeIDs, graph.WaitChecksNodeID)
+			}
 		}
 	}
 

@@ -396,6 +396,49 @@ ALTER SEQUENCE public.casbin_rule_id_seq OWNED BY public.casbin_rule.id;
 
 
 --
+-- Name: cli_device_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cli_device_sessions (
+    id uuid NOT NULL,
+    device_hash text NOT NULL,
+    user_code text NOT NULL,
+    failed_code_attempts integer DEFAULT 0 NOT NULL,
+    state text NOT NULL,
+    started_from text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    account_id uuid,
+    password_version text DEFAULT ''::text NOT NULL,
+    sso text DEFAULT ''::text NOT NULL,
+    token_hash text,
+    session_started_at timestamp with time zone,
+    session_expires_at timestamp with time zone,
+    CONSTRAINT cli_device_sessions_check CHECK (((state <> ALL (ARRAY['approved'::text, 'redeemed'::text])) OR ((account_id IS NOT NULL) AND (session_started_at IS NOT NULL)))),
+    CONSTRAINT cli_device_sessions_failed_code_attempts_check CHECK (((failed_code_attempts >= 0) AND (failed_code_attempts <= 5))),
+    CONSTRAINT cli_device_sessions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'cancelled'::text, 'redeemed'::text, 'revoked'::text])))
+);
+
+
+--
+-- Name: cli_workspace_onboardings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cli_workspace_onboardings (
+    id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    organization_id uuid,
+    repository text DEFAULT ''::text NOT NULL,
+    status text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    repository_host text DEFAULT ''::text NOT NULL,
+    CONSTRAINT cli_workspace_onboardings_check CHECK (((status <> 'ready'::text) OR (organization_id IS NOT NULL))),
+    CONSTRAINT cli_workspace_onboardings_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'ready'::text, 'cancelled'::text])))
+);
+
+
+--
 -- Name: credit_packs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -410,6 +453,53 @@ CREATE TABLE public.credit_packs (
     deleted_at timestamp with time zone,
     CONSTRAINT credit_packs_amount_cents_check CHECK (((amount_cents = 0) OR ((amount_cents >= 50) AND (amount_cents <= 99999999)))),
     CONSTRAINT credit_packs_name_check CHECK ((length(TRIM(BOTH FROM name)) > 0))
+);
+
+
+--
+-- Name: cursor_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cursor_connections (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    credential_ciphertext bytea,
+    credential_expires_at timestamp with time zone,
+    attempt_id uuid,
+    attempt_expires_at timestamp with time zone,
+    login_url text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    catalog_models jsonb,
+    catalog_observed_at timestamp with time zone,
+    catalog_refresh_id uuid,
+    catalog_refresh_until timestamp with time zone,
+    catalog_retry_at timestamp with time zone,
+    grok_models_used_percent double precision,
+    other_models_used_percent double precision,
+    model_usage_observed_at timestamp with time zone,
+    plan_used_percent double precision,
+    plan_period_end timestamp with time zone,
+    usage_observed_at timestamp with time zone,
+    usage_credential_version bytea,
+    CONSTRAINT cursor_connections_attempt CHECK (((attempt_id IS NULL) = (attempt_expires_at IS NULL))),
+    CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL))),
+    CONSTRAINT cursor_connections_grok_models_used_percent_check CHECK (((grok_models_used_percent >= (0)::double precision) AND (grok_models_used_percent <= (100)::double precision))),
+    CONSTRAINT cursor_connections_other_models_used_percent_check CHECK (((other_models_used_percent >= (0)::double precision) AND (other_models_used_percent <= (100)::double precision))),
+    CONSTRAINT cursor_connections_plan_used_percent_check CHECK (((plan_used_percent >= (0)::double precision) AND (plan_used_percent <= (100)::double precision)))
+);
+
+
+--
+-- Name: cursor_login_attempt_ids; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cursor_login_attempt_ids (
+    organization_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    attempt_id uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL
 );
 
 
@@ -530,7 +620,72 @@ CREATE TABLE public.factory_agent_resources (
     oauth_pending_state text DEFAULT ''::text NOT NULL,
     oauth_pending_expiry timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    oauth_pending_account_id uuid,
+    oauth_pending_session_id uuid
+);
+
+
+--
+-- Name: factory_assignment_rotations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_assignment_rotations (
+    factory_id uuid NOT NULL,
+    purpose text NOT NULL,
+    member_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    cursor bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT factory_assignment_rotations_cursor_check CHECK ((cursor >= 0)),
+    CONSTRAINT factory_assignment_rotations_member_ids_check CHECK ((jsonb_typeof(member_ids) = 'array'::text))
+);
+
+
+--
+-- Name: factory_claude_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_claude_connections (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    organization_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    status character varying(32) NOT NULL,
+    resume_status character varying(32) DEFAULT ''::character varying NOT NULL,
+    login_generation bigint DEFAULT 0 NOT NULL,
+    login_task_id uuid,
+    login_started_at timestamp with time zone,
+    authorize_url text DEFAULT ''::text NOT NULL,
+    login_error text DEFAULT ''::text NOT NULL,
+    code_ciphertext bytea,
+    code_submitted_at timestamp with time zone,
+    token_ciphertext bytea,
+    credential_version bigint DEFAULT 0 NOT NULL,
+    account_label text DEFAULT ''::text NOT NULL,
+    connected_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    usage_windows jsonb DEFAULT '[]'::jsonb NOT NULL,
+    usage_observed_at timestamp with time zone,
+    available_models jsonb DEFAULT '[]'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    revocation_pending_at timestamp with time zone,
+    catalog_task_id uuid,
+    catalog_loaded_at timestamp with time zone,
+    login_attempt integer DEFAULT 0 NOT NULL,
+    CONSTRAINT factory_claude_connections_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'ready'::character varying, 'reconnect_required'::character varying, 'disconnected'::character varying])::text[]))),
+    CONSTRAINT factory_claude_connections_version_check CHECK (((login_generation >= 0) AND (credential_version >= 0)))
+);
+
+
+--
+-- Name: factory_claude_run_leases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_claude_run_leases (
+    task_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    credential_version bigint NOT NULL,
+    CONSTRAINT factory_claude_run_leases_credential_version_check CHECK ((credential_version > 0))
 );
 
 
@@ -595,7 +750,104 @@ CREATE TABLE public.factory_configuration_automations (
     stage_key text NOT NULL,
     manifest_id text NOT NULL,
     canvas_id uuid NOT NULL,
-    binding jsonb DEFAULT '{}'::jsonb NOT NULL
+    binding jsonb DEFAULT '{}'::jsonb NOT NULL,
+    supplied_inputs jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+
+--
+-- Name: factory_configuration_sources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_configuration_sources (
+    factory_id uuid NOT NULL,
+    organization_id uuid NOT NULL,
+    line_id uuid NOT NULL,
+    integration_id uuid NOT NULL,
+    installation_id bigint NOT NULL,
+    repository_id bigint NOT NULL,
+    repository text NOT NULL,
+    branch text NOT NULL,
+    manifest_path text NOT NULL,
+    service_actor_id uuid NOT NULL,
+    generation bigint DEFAULT 1 NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'disabled'::text NOT NULL,
+    latest_attempt_id uuid,
+    run_at timestamp with time zone,
+    trigger text DEFAULT 'configure'::text NOT NULL,
+    initiating_user_id uuid,
+    claim_expires_at timestamp with time zone,
+    retry_count integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    configured_by_user_id uuid,
+    last_successful_attempt_id uuid,
+    diagnostic_attempt_id uuid,
+    provider text DEFAULT 'github'::text NOT NULL,
+    installation_external_id text DEFAULT ''::text NOT NULL,
+    repository_external_id text DEFAULT ''::text NOT NULL,
+    CONSTRAINT factory_configuration_sources_identity CHECK ((((provider = 'github'::text) AND (installation_id > 0) AND (repository_id > 0) AND (installation_external_id = ''::text) AND (repository_external_id = ''::text)) OR ((provider = 'bitbucket'::text) AND (installation_id = 0) AND (repository_id = 0) AND (installation_external_id <> ''::text) AND (repository_external_id <> ''::text)))),
+    CONSTRAINT factory_configuration_sources_provider CHECK ((provider = ANY (ARRAY['github'::text, 'bitbucket'::text]))),
+    CONSTRAINT factory_configuration_sources_status CHECK ((status = ANY (ARRAY['disabled'::text, 'pending'::text, 'syncing'::text, 'successful'::text, 'failed'::text]))),
+    CONSTRAINT factory_configuration_sources_trigger CHECK ((trigger = ANY (ARRAY['configure'::text, 'push'::text, 'manual'::text, 'retry'::text, 'webhook_ready'::text])))
+);
+
+
+--
+-- Name: factory_configuration_sync_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_configuration_sync_attempts (
+    id uuid NOT NULL,
+    organization_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    source_snapshot jsonb NOT NULL,
+    trigger text NOT NULL,
+    initiating_user_id uuid,
+    commit text DEFAULT ''::text NOT NULL,
+    outcome text NOT NULL,
+    diagnostics jsonb DEFAULT '[]'::jsonb NOT NULL,
+    changes jsonb DEFAULT '[]'::jsonb NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone,
+    CONSTRAINT factory_configuration_sync_attempts_outcome CHECK ((outcome = ANY (ARRAY['syncing'::text, 'successful'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: factory_configuration_webhook_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_configuration_webhook_deliveries (
+    webhook_id uuid NOT NULL,
+    delivery text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: factory_cursor_run_leases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_cursor_run_leases (
+    task_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    factory_id uuid NOT NULL,
+    execution_id uuid NOT NULL,
+    work_order_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    assigned_at timestamp with time zone NOT NULL,
+    credential_version bytea NOT NULL,
+    model text NOT NULL,
+    runner_version text NOT NULL,
+    admitted_runner_id uuid,
+    grant_expires_at timestamp with time zone,
+    stream_id uuid,
+    upstream_id uuid,
+    next_sequence bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT factory_cursor_run_leases_credential_version_check CHECK ((octet_length(credential_version) = 32))
 );
 
 
@@ -648,8 +900,7 @@ CREATE TABLE public.factory_llm_model_allowlists (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     inherit_parent boolean,
     CONSTRAINT factory_llm_model_allowlists_funding CHECK ((funding_source = ANY (ARRAY['hosted'::text, 'byok'::text, 'subscription'::text]))),
-    CONSTRAINT factory_llm_model_allowlists_known_provider CHECK ((provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text]))),
-    CONSTRAINT factory_llm_model_allowlists_subscription_provider CHECK (((funding_source <> 'subscription'::text) OR (provider = 'openai'::text)))
+    CONSTRAINT factory_llm_model_allowlists_known_provider CHECK ((((funding_source = 'subscription'::text) AND (provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'cursor'::text]))) OR ((funding_source <> 'subscription'::text) AND (provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text])))))
 );
 
 
@@ -825,6 +1076,19 @@ CREATE TABLE public.factory_pull_requests (
 
 
 --
+-- Name: factory_run_assignments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.factory_run_assignments (
+    run_id uuid NOT NULL,
+    purpose text NOT NULL,
+    factory_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    first_task_used boolean DEFAULT false NOT NULL
+);
+
+
+--
 -- Name: factory_velocity_repository_merges; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -878,7 +1142,8 @@ CREATE TABLE public.factory_work_order_artifacts (
     data jsonb DEFAULT '{}'::jsonb NOT NULL,
     created_by_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    key character varying(512)
+    key character varying(512),
+    plan_publication_verified boolean DEFAULT false NOT NULL
 );
 
 
@@ -1472,6 +1737,25 @@ CREATE TABLE public.organization_byok_model_allowlists (
 
 
 --
+-- Name: organization_domains; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.organization_domains (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id uuid NOT NULL,
+    domain text NOT NULL,
+    verification_token text NOT NULL,
+    verified_at timestamp with time zone,
+    verification_method text,
+    verified_by uuid,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT organization_domains_method_check CHECK (((verification_method IS NULL) OR (verification_method = ANY (ARRAY['dns'::text, 'admin'::text]))))
+);
+
+
+--
 -- Name: organization_enterprise_features; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1687,7 +1971,8 @@ CREATE TABLE public.organizations (
     created_by_account_id uuid,
     suspended_at timestamp with time zone,
     suspended_by_account_id uuid,
-    suspension_reason text DEFAULT ''::text NOT NULL
+    suspension_reason text DEFAULT ''::text NOT NULL,
+    cli_workspace_onboarding jsonb
 );
 
 
@@ -1875,6 +2160,22 @@ CREATE TABLE public.schema_migrations (
 
 
 --
+-- Name: scim_tokens; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.scim_tokens (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    connection_id uuid NOT NULL,
+    token_hash text NOT NULL,
+    description text,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_used_at timestamp with time zone,
+    revoked_at timestamp with time zone
+);
+
+
+--
 -- Name: secrets; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1927,6 +2228,93 @@ CREATE TABLE public.sentry_webhook_receipts (
     outcome text NOT NULL,
     integration_count integer DEFAULT 0 NOT NULL,
     task_ids text DEFAULT ''::text NOT NULL
+);
+
+
+--
+-- Name: sso_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sso_connections (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    organization_id uuid NOT NULL,
+    protocol text NOT NULL,
+    preset text DEFAULT 'generic'::text NOT NULL,
+    display_name text NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    enforcement text DEFAULT 'optional'::text NOT NULL,
+    allow_owner_bypass boolean DEFAULT true NOT NULL,
+    jit_enabled boolean DEFAULT true NOT NULL,
+    default_role text DEFAULT 'org_operator'::text NOT NULL,
+    max_session_age_seconds integer DEFAULT 86400 NOT NULL,
+    idp_logout_enabled boolean DEFAULT false NOT NULL,
+    config jsonb DEFAULT '{}'::jsonb NOT NULL,
+    client_secret bytea,
+    last_tested_at timestamp with time zone,
+    last_test_result jsonb,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sso_connections_enforcement_check CHECK ((enforcement = ANY (ARRAY['optional'::text, 'required'::text]))),
+    CONSTRAINT sso_connections_preset_check CHECK ((preset = ANY (ARRAY['okta'::text, 'entra'::text, 'generic'::text]))),
+    CONSTRAINT sso_connections_protocol_check CHECK ((protocol = 'oidc'::text)),
+    CONSTRAINT sso_connections_session_age_check CHECK (((max_session_age_seconds >= 900) AND (max_session_age_seconds <= 604800))),
+    CONSTRAINT sso_connections_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'active'::text, 'disabled'::text])))
+);
+
+
+--
+-- Name: sso_identities; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sso_identities (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    connection_id uuid NOT NULL,
+    organization_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    user_id uuid,
+    subject text,
+    idp_subject text,
+    external_id text,
+    scim_user_name text,
+    email text NOT NULL,
+    name text,
+    active boolean DEFAULT true NOT NULL,
+    provisioned_by text NOT NULL,
+    idp_session_id text,
+    id_token bytea,
+    last_login_at timestamp with time zone,
+    sessions_revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sso_identities_provisioned_by_check CHECK ((provisioned_by = ANY (ARRAY['jit'::text, 'scim'::text])))
+);
+
+
+--
+-- Name: sso_identity_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sso_identity_sessions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    connection_id uuid NOT NULL,
+    identity_id uuid NOT NULL,
+    idp_session_id text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: sso_logout_replays; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sso_logout_replays (
+    connection_id uuid NOT NULL,
+    jti text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    namespace text DEFAULT 'universal_logout'::text NOT NULL
 );
 
 
@@ -2044,7 +2432,9 @@ CREATE TABLE public.users (
     created_by uuid,
     api_key_expires_at timestamp without time zone,
     api_key_canvas_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
-    is_owner boolean DEFAULT false NOT NULL
+    is_owner boolean DEFAULT false NOT NULL,
+    provisioned_by text,
+    CONSTRAINT users_provisioned_by_check CHECK ((provisioned_by = ANY (ARRAY['jit'::text, 'scim'::text])))
 );
 
 
@@ -2390,7 +2780,8 @@ CREATE TABLE public.workflow_runs (
     parent_execution_id uuid,
     callbacks jsonb DEFAULT '[]'::jsonb NOT NULL,
     input jsonb DEFAULT '{}'::jsonb NOT NULL,
-    errors jsonb DEFAULT '[]'::jsonb NOT NULL
+    errors jsonb DEFAULT '[]'::jsonb NOT NULL,
+    factory_context jsonb
 );
 
 
@@ -2447,6 +2838,20 @@ CREATE TABLE public.workflows (
     factory_id uuid,
     column_key text,
     display_column_key text DEFAULT ''::text NOT NULL
+);
+
+
+--
+-- Name: workspace_templates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.workspace_templates (
+    handle text NOT NULL,
+    description text NOT NULL,
+    repository text NOT NULL,
+    sha text NOT NULL,
+    manifest_path text NOT NULL,
+    files jsonb NOT NULL
 );
 
 
@@ -2721,11 +3126,67 @@ ALTER TABLE ONLY public.casbin_rule
 
 
 --
+-- Name: cli_device_sessions cli_device_sessions_device_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_device_hash_key UNIQUE (device_hash);
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cli_device_sessions cli_device_sessions_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_token_hash_key UNIQUE (token_hash);
+
+
+--
+-- Name: cli_workspace_onboardings cli_workspace_onboardings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_workspace_onboardings
+    ADD CONSTRAINT cli_workspace_onboardings_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: credit_packs credit_packs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.credit_packs
     ADD CONSTRAINT credit_packs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cursor_connections cursor_connections_member; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_member UNIQUE (organization_id, owner_user_id);
+
+
+--
+-- Name: cursor_connections cursor_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_pkey PRIMARY KEY (organization_id, owner_user_id, attempt_id);
 
 
 --
@@ -2801,6 +3262,38 @@ ALTER TABLE ONLY public.factory_agent_resources
 
 
 --
+-- Name: factory_assignment_rotations factory_assignment_rotations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_assignment_rotations
+    ADD CONSTRAINT factory_assignment_rotations_pkey PRIMARY KEY (factory_id, purpose);
+
+
+--
+-- Name: factory_claude_connections factory_claude_connections_organization_owner_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_connections
+    ADD CONSTRAINT factory_claude_connections_organization_owner_key UNIQUE (organization_id, owner_user_id);
+
+
+--
+-- Name: factory_claude_connections factory_claude_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_connections
+    ADD CONSTRAINT factory_claude_connections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_pkey PRIMARY KEY (task_id);
+
+
+--
 -- Name: factory_codex_connections factory_codex_connections_organization_owner_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2838,6 +3331,54 @@ ALTER TABLE ONLY public.factory_codex_leases
 
 ALTER TABLE ONLY public.factory_configuration_automations
     ADD CONSTRAINT factory_configuration_automations_pkey PRIMARY KEY (factory_id, line_id, stage_key, manifest_id);
+
+
+--
+-- Name: factory_configuration_sources factory_configuration_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sources
+    ADD CONSTRAINT factory_configuration_sources_pkey PRIMARY KEY (factory_id);
+
+
+--
+-- Name: factory_configuration_sources factory_configuration_sources_service_actor_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sources
+    ADD CONSTRAINT factory_configuration_sources_service_actor_id_key UNIQUE (service_actor_id);
+
+
+--
+-- Name: factory_configuration_sync_attempts factory_configuration_sync_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sync_attempts
+    ADD CONSTRAINT factory_configuration_sync_attempts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: factory_configuration_webhook_deliveries factory_configuration_webhook_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_webhook_deliveries
+    ADD CONSTRAINT factory_configuration_webhook_deliveries_pkey PRIMARY KEY (webhook_id, delivery);
+
+
+--
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_pkey PRIMARY KEY (task_id);
+
+
+--
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_stream_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_stream_id_key UNIQUE (stream_id);
 
 
 --
@@ -2934,6 +3475,14 @@ ALTER TABLE ONLY public.factory_pull_request_runs
 
 ALTER TABLE ONLY public.factory_pull_requests
     ADD CONSTRAINT factory_pull_requests_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_pkey PRIMARY KEY (run_id, purpose);
 
 
 --
@@ -3249,6 +3798,14 @@ ALTER TABLE ONLY public.organization_byok_model_allowlists
 
 
 --
+-- Name: organization_domains organization_domains_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_domains
+    ADD CONSTRAINT organization_domains_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: organization_enterprise_features organization_enterprise_features_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3473,6 +4030,22 @@ ALTER TABLE ONLY public.schema_migrations
 
 
 --
+-- Name: scim_tokens scim_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scim_tokens
+    ADD CONSTRAINT scim_tokens_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: scim_tokens scim_tokens_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scim_tokens
+    ADD CONSTRAINT scim_tokens_token_hash_key UNIQUE (token_hash);
+
+
+--
 -- Name: secrets secrets_domain_id_name_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3502,6 +4075,38 @@ ALTER TABLE ONLY public.sentry_app_install_grants
 
 ALTER TABLE ONLY public.sentry_webhook_receipts
     ADD CONSTRAINT sentry_webhook_receipts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sso_connections sso_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_connections
+    ADD CONSTRAINT sso_connections_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sso_identities sso_identities_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_identities
+    ADD CONSTRAINT sso_identities_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sso_identity_sessions sso_identity_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_identity_sessions
+    ADD CONSTRAINT sso_identity_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sso_logout_replays sso_logout_replays_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_logout_replays
+    ADD CONSTRAINT sso_logout_replays_pkey PRIMARY KEY (connection_id, namespace, jti);
 
 
 --
@@ -3785,6 +4390,14 @@ ALTER TABLE ONLY public.workflows
 
 
 --
+-- Name: workspace_templates workspace_templates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_templates
+    ADD CONSTRAINT workspace_templates_pkey PRIMARY KEY (handle);
+
+
+--
 -- Name: workspace_usage_events workspace_usage_events_idempotency_key_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3829,10 +4442,45 @@ CREATE INDEX bitbucket_forge_installations_workspace_uuid_idx ON public.bitbucke
 
 
 --
+-- Name: cli_workspace_onboardings_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cli_workspace_onboardings_account ON public.cli_workspace_onboardings USING btree (account_id);
+
+
+--
+-- Name: cli_workspace_onboardings_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cli_workspace_onboardings_expiry ON public.cli_workspace_onboardings USING btree (expires_at, id);
+
+
+--
+-- Name: cli_workspace_onboardings_organization; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cli_workspace_onboardings_organization ON public.cli_workspace_onboardings USING btree (organization_id);
+
+
+--
+-- Name: cli_workspace_onboardings_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cli_workspace_onboardings_session ON public.cli_workspace_onboardings USING btree (session_id);
+
+
+--
 -- Name: credit_packs_polar_product_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX credit_packs_polar_product_id_idx ON public.credit_packs USING btree (polar_product_id) WHERE (deleted_at IS NULL);
+
+
+--
+-- Name: cursor_login_attempt_ids_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cursor_login_attempt_ids_owner_idx ON public.cursor_login_attempt_ids USING btree (owner_user_id);
 
 
 --
@@ -3847,6 +4495,20 @@ CREATE UNIQUE INDEX factories_organization_id_key_active_key ON public.factories
 --
 
 CREATE UNIQUE INDEX factories_url_id_key ON public.factories USING btree (url_id);
+
+
+--
+-- Name: factory_claude_connections_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_claude_connections_owner_idx ON public.factory_claude_connections USING btree (owner_user_id);
+
+
+--
+-- Name: factory_claude_run_leases_connection_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_claude_run_leases_connection_idx ON public.factory_claude_run_leases USING btree (connection_id);
 
 
 --
@@ -3896,6 +4558,55 @@ CREATE INDEX factory_configuration_automations_canvas_id ON public.factory_confi
 --
 
 CREATE UNIQUE INDEX factory_configuration_automations_manifest_id_key ON public.factory_configuration_automations USING btree (factory_id, manifest_id);
+
+
+--
+-- Name: factory_configuration_sources_bitbucket_push; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_sources_bitbucket_push ON public.factory_configuration_sources USING btree (installation_external_id, repository_external_id, branch) WHERE (enabled AND (provider = 'bitbucket'::text));
+
+
+--
+-- Name: factory_configuration_sources_push; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_sources_push ON public.factory_configuration_sources USING btree (installation_id, repository_id, branch) WHERE enabled;
+
+
+--
+-- Name: factory_configuration_sources_work; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_sources_work ON public.factory_configuration_sources USING btree (run_at) WHERE enabled;
+
+
+--
+-- Name: factory_configuration_sync_attempts_workspace; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_sync_attempts_workspace ON public.factory_configuration_sync_attempts USING btree (factory_id, started_at DESC);
+
+
+--
+-- Name: factory_configuration_webhook_deliveries_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_configuration_webhook_deliveries_created_at_idx ON public.factory_configuration_webhook_deliveries USING btree (created_at);
+
+
+--
+-- Name: factory_cursor_run_leases_connection_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_cursor_run_leases_connection_idx ON public.factory_cursor_run_leases USING btree (connection_id);
+
+
+--
+-- Name: factory_run_assignments_factory_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX factory_run_assignments_factory_id_idx ON public.factory_run_assignments USING btree (factory_id);
 
 
 --
@@ -4092,6 +4803,27 @@ CREATE INDEX idx_casbin_rule_v1 ON public.casbin_rule USING btree (v1);
 --
 
 CREATE INDEX idx_casbin_rule_v2 ON public.casbin_rule USING btree (v2);
+
+
+--
+-- Name: idx_cli_device_sessions_account_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_account_id ON public.cli_device_sessions USING btree (account_id);
+
+
+--
+-- Name: idx_cli_device_sessions_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_expiry ON public.cli_device_sessions USING btree (COALESCE(session_expires_at, expires_at), id);
+
+
+--
+-- Name: idx_cli_device_sessions_start_rate; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_cli_device_sessions_start_rate ON public.cli_device_sessions USING btree (started_from, created_at);
 
 
 --
@@ -5138,6 +5870,20 @@ CREATE INDEX organization_billing_plans_catalog ON public.organization_billing_p
 
 
 --
+-- Name: organization_domains_org_domain; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX organization_domains_org_domain ON public.organization_domains USING btree (organization_id, domain);
+
+
+--
+-- Name: organization_domains_verified_domain; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX organization_domains_verified_domain ON public.organization_domains USING btree (domain) WHERE (verified_at IS NOT NULL);
+
+
+--
 -- Name: organization_enterprise_features_feature_key_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5292,6 +6038,104 @@ CREATE INDEX runners_last_seen_idx ON public.runners USING btree (last_seen_at) 
 
 
 --
+-- Name: scim_tokens_connection_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX scim_tokens_connection_active ON public.scim_tokens USING btree (connection_id) WHERE (revoked_at IS NULL);
+
+
+--
+-- Name: sso_connections_one_per_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sso_connections_one_per_org ON public.sso_connections USING btree (organization_id);
+
+
+--
+-- Name: sso_identities_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sso_identities_account ON public.sso_identities USING btree (connection_id, account_id);
+
+
+--
+-- Name: sso_identities_connection_email; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_identities_connection_email ON public.sso_identities USING btree (connection_id, lower(email));
+
+
+--
+-- Name: sso_identities_connection_user_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sso_identities_connection_user_name ON public.sso_identities USING btree (connection_id, lower(scim_user_name)) WHERE ((scim_user_name IS NOT NULL) AND (scim_user_name <> ''::text));
+
+
+--
+-- Name: sso_identities_external_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sso_identities_external_id ON public.sso_identities USING btree (connection_id, external_id) WHERE (external_id IS NOT NULL);
+
+
+--
+-- Name: sso_identities_idp_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_identities_idp_session ON public.sso_identities USING btree (connection_id, idp_session_id) WHERE (idp_session_id IS NOT NULL);
+
+
+--
+-- Name: sso_identities_idp_subject; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_identities_idp_subject ON public.sso_identities USING btree (connection_id, idp_subject) WHERE (idp_subject IS NOT NULL);
+
+
+--
+-- Name: sso_identities_subject; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sso_identities_subject ON public.sso_identities USING btree (connection_id, subject) WHERE (subject IS NOT NULL);
+
+
+--
+-- Name: sso_identity_sessions_active_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sso_identity_sessions_active_session ON public.sso_identity_sessions USING btree (connection_id, idp_session_id) WHERE (revoked_at IS NULL);
+
+
+--
+-- Name: sso_identity_sessions_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_identity_sessions_created_at ON public.sso_identity_sessions USING btree (created_at);
+
+
+--
+-- Name: sso_identity_sessions_identity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_identity_sessions_identity ON public.sso_identity_sessions USING btree (identity_id) WHERE (revoked_at IS NULL);
+
+
+--
+-- Name: sso_identity_sessions_revoked; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_identity_sessions_revoked ON public.sso_identity_sessions USING btree (revoked_at) WHERE (revoked_at IS NOT NULL);
+
+
+--
+-- Name: sso_logout_replays_expires_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sso_logout_replays_expires_at ON public.sso_logout_replays USING btree (expires_at);
+
+
+--
 -- Name: unique_api_key_in_organization; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5425,6 +6269,20 @@ CREATE INDEX vcs_provider_repository_sync_jobs_due_idx ON public.vcs_provider_re
 
 
 --
+-- Name: workflow_runs_factory_active_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workflow_runs_factory_active_idx ON public.workflow_runs USING btree (((factory_context ->> 'factoryId'::text)), ((factory_context ->> 'stageKey'::text)), created_at, id) WHERE ((factory_context IS NOT NULL) AND ((state)::text = ANY ((ARRAY['pending'::character varying, 'started'::character varying, 'cancelling'::character varying])::text[])));
+
+
+--
+-- Name: workflow_runs_factory_stage_history_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workflow_runs_factory_stage_history_idx ON public.workflow_runs USING btree (((factory_context ->> 'factoryId'::text)), ((factory_context ->> 'stageKey'::text)), created_at DESC, id DESC) WHERE (factory_context IS NOT NULL);
+
+
+--
 -- Name: workflows_factory_id_name_active_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5436,6 +6294,13 @@ CREATE UNIQUE INDEX workflows_factory_id_name_active_key ON public.workflows USI
 --
 
 CREATE UNIQUE INDEX workflows_organization_id_name_active_key ON public.workflows USING btree (organization_id, name) WHERE ((factory_id IS NULL) AND (deleted_at IS NULL));
+
+
+--
+-- Name: workspace_templates_repository_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_templates_repository_index ON public.workspace_templates USING btree (repository);
 
 
 --
@@ -5599,6 +6464,70 @@ ALTER TABLE ONLY public.canvas_subscriptions
 
 
 --
+-- Name: cli_device_sessions cli_device_sessions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_device_sessions
+    ADD CONSTRAINT cli_device_sessions_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_workspace_onboardings cli_workspace_onboardings_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_workspace_onboardings
+    ADD CONSTRAINT cli_workspace_onboardings_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_workspace_onboardings cli_workspace_onboardings_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_workspace_onboardings
+    ADD CONSTRAINT cli_workspace_onboardings_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cli_workspace_onboardings cli_workspace_onboardings_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cli_workspace_onboardings
+    ADD CONSTRAINT cli_workspace_onboardings_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.cli_device_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_connections cursor_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_connections cursor_connections_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_connections
+    ADD CONSTRAINT cursor_connections_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factories factories_planning_auto_start_line_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5636,6 +6565,54 @@ ALTER TABLE ONLY public.factory_agent_resources
 
 ALTER TABLE ONLY public.factory_agent_resources
     ADD CONSTRAINT factory_agent_resources_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: factory_assignment_rotations factory_assignment_rotations_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_assignment_rotations
+    ADD CONSTRAINT factory_assignment_rotations_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_connections factory_claude_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_connections
+    ADD CONSTRAINT factory_claude_connections_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_connections factory_claude_connections_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_connections
+    ADD CONSTRAINT factory_claude_connections_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.factory_claude_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: factory_claude_run_leases factory_claude_run_leases_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_claude_run_leases
+    ADD CONSTRAINT factory_claude_run_leases_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.runner_tasks(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
 
 
 --
@@ -5700,6 +6677,46 @@ ALTER TABLE ONLY public.factory_configuration_automations
 
 ALTER TABLE ONLY public.factory_configuration_automations
     ADD CONSTRAINT factory_configuration_automations_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_configuration_sources factory_configuration_sources_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sources
+    ADD CONSTRAINT factory_configuration_sources_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_configuration_sync_attempts factory_configuration_sync_attempts_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_sync_attempts
+    ADD CONSTRAINT factory_configuration_sync_attempts_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_configuration_webhook_deliveries factory_configuration_webhook_deliveries_webhook_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_configuration_webhook_deliveries
+    ADD CONSTRAINT factory_configuration_webhook_deliveries_webhook_id_fkey FOREIGN KEY (webhook_id) REFERENCES public.webhooks(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.cursor_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_cursor_run_leases factory_cursor_run_leases_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_cursor_run_leases
+    ADD CONSTRAINT factory_cursor_run_leases_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.runner_tasks(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;
 
 
 --
@@ -5892,6 +6909,22 @@ ALTER TABLE ONLY public.factory_pull_requests
 
 ALTER TABLE ONLY public.factory_pull_requests
     ADD CONSTRAINT factory_pull_requests_work_order_id_fkey FOREIGN KEY (work_order_id) REFERENCES public.factory_work_orders(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_factory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_factory_id_fkey FOREIGN KEY (factory_id) REFERENCES public.factories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: factory_run_assignments factory_run_assignments_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.factory_run_assignments
+    ADD CONSTRAINT factory_run_assignments_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.workflow_runs(id) ON DELETE CASCADE;
 
 
 --
@@ -6311,6 +7344,30 @@ ALTER TABLE ONLY public.organization_billing_plans
 
 
 --
+-- Name: organization_domains organization_domains_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_domains
+    ADD CONSTRAINT organization_domains_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.accounts(id);
+
+
+--
+-- Name: organization_domains organization_domains_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_domains
+    ADD CONSTRAINT organization_domains_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: organization_domains organization_domains_verified_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.organization_domains
+    ADD CONSTRAINT organization_domains_verified_by_fkey FOREIGN KEY (verified_by) REFERENCES public.accounts(id);
+
+
+--
 -- Name: organization_enterprise_features organization_enterprise_features_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6492,6 +7549,94 @@ ALTER TABLE ONLY public.runner_tasks
 
 ALTER TABLE ONLY public.runners
     ADD CONSTRAINT runners_fleet_id_fkey FOREIGN KEY (fleet_id) REFERENCES public.runner_fleets(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: scim_tokens scim_tokens_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scim_tokens
+    ADD CONSTRAINT scim_tokens_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.sso_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: scim_tokens scim_tokens_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.scim_tokens
+    ADD CONSTRAINT scim_tokens_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.accounts(id);
+
+
+--
+-- Name: sso_connections sso_connections_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_connections
+    ADD CONSTRAINT sso_connections_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.accounts(id);
+
+
+--
+-- Name: sso_connections sso_connections_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_connections
+    ADD CONSTRAINT sso_connections_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: sso_identities sso_identities_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_identities
+    ADD CONSTRAINT sso_identities_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id);
+
+
+--
+-- Name: sso_identities sso_identities_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_identities
+    ADD CONSTRAINT sso_identities_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.sso_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: sso_identities sso_identities_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_identities
+    ADD CONSTRAINT sso_identities_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: sso_identities sso_identities_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_identities
+    ADD CONSTRAINT sso_identities_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: sso_identity_sessions sso_identity_sessions_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_identity_sessions
+    ADD CONSTRAINT sso_identity_sessions_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.sso_connections(id) ON DELETE CASCADE;
+
+
+--
+-- Name: sso_identity_sessions sso_identity_sessions_identity_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_identity_sessions
+    ADD CONSTRAINT sso_identity_sessions_identity_id_fkey FOREIGN KEY (identity_id) REFERENCES public.sso_identities(id) ON DELETE CASCADE;
+
+
+--
+-- Name: sso_logout_replays sso_logout_replays_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sso_logout_replays
+    ADD CONSTRAINT sso_logout_replays_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.sso_connections(id) ON DELETE CASCADE;
 
 
 --
@@ -6966,7 +8111,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261201004951	f
+20261218100548	f
 \.
 
 
@@ -7002,7 +8147,7 @@ SET row_security = off;
 --
 
 COPY public.data_migrations (version, dirty) FROM stdin;
-20261021224722	f
+20261207161628	f
 \.
 
 

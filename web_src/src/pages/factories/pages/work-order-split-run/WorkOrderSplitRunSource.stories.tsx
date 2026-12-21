@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 import { ComponentStoryShell } from "../../__fixtures__/ComponentStoryShell";
 import { withFactoriesTheme } from "../../__fixtures__/factoriesStoryTheme";
-import { REQUEST_CARD_CLASSNAME } from "./chatBubbleStyle";
+import { STAGE_USER_BUBBLE } from "./redesign/stageChatStyle";
 import { splitRunIntakeSource } from "./splitRunSource";
 import { WorkOrderSplitRunSource } from "./WorkOrderSplitRunSource";
 
@@ -35,13 +35,13 @@ export const RequestBubble: Story = {
   name: "Request bubble",
   render: () => (
     <div className="flex w-full max-w-[420px] flex-col items-end gap-3">
-      <div className={cn(REQUEST_CARD_CLASSNAME, "max-w-[85%]")} data-testid="source-logo-github-bubble">
+      <div className={cn(STAGE_USER_BUBBLE, "max-w-[85%]")} data-testid="source-logo-github-bubble">
         <div className="mb-2">
           <WorkOrderSplitRunSource source={github} compact />
         </div>
         <p>Show a clearer empty state</p>
       </div>
-      <div className={cn(REQUEST_CARD_CLASSNAME, "max-w-[85%]")} data-testid="source-logo-jira-bubble">
+      <div className={cn(STAGE_USER_BUBBLE, "max-w-[85%]")} data-testid="source-logo-jira-bubble">
         <div className="mb-2">
           <WorkOrderSplitRunSource source={jira} compact />
         </div>

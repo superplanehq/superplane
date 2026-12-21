@@ -333,6 +333,20 @@ func TestMergeabilityRouteRequiresPullRequestStatusFeature(t *testing.T) {
 	assert.False(t, exists)
 }
 
+func TestFactoryStageRunRoutesRequireCanvasRead(t *testing.T) {
+	rules := DefaultAuthorizationRules()
+	for _, pattern := range []string{
+		"/api/v1/factories/{factory_id}/stage-runs",
+		"/api/v1/factories/{factory_id}/stage-runs/summary",
+		"/api/v1/factories/{factory_id}/stage-runs/{run_id}",
+	} {
+		rule, ok := rules[HTTPRoute{Method: http.MethodGet, Pattern: pattern}]
+		require.True(t, ok, pattern)
+		assert.Equal(t, "canvases", rule.Resource, pattern)
+		assert.Equal(t, "read", rule.Action, pattern)
+	}
+}
+
 func TestContinueFixesRouteRequiresWorkOrderUpdate(t *testing.T) {
 	rule, ok := DefaultAuthorizationRules()[HTTPRoute{Method: http.MethodPost, Pattern: "/api/v1/factories/{factory_id}/prs/{pr_id}/continue-fixes"}]
 	require.True(t, ok)

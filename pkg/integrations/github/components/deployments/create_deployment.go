@@ -175,35 +175,39 @@ func (c *CreateDeployment) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateDeployment) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.deployment", []any{result})
+}
+
+func (c *CreateDeployment) Call(ctx core.ActionCallContext) (any, error) {
 	var config CreateDeploymentConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	if err := validateCreateDeploymentConfig(config); err != nil {
-		return err
+		return nil, &core.ActionInputError{Err: err}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	req := newGitHubDeploymentRequest(config)
 
-	callCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	callCtx, cancel := context.WithTimeout(ctx.Context, 2*time.Minute)
 	defer cancel()
 
 	deployment, err := createDeploymentWithRetry(callCtx, client, config.Repository, req)
 	if err != nil {
-		return fmt.Errorf("failed to create deployment: %w", err)
+		return nil, fmt.Errorf("failed to create deployment: %w", err)
 	}
 
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.deployment",
-		[]any{deployment},
-	)
+	return deployment, nil
 }
 
 func (c *CreateDeployment) HandleWebhook(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
