@@ -6,6 +6,8 @@ import { FactoriesHarness } from "../__fixtures__/FactoriesHarness";
 import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../__fixtures__/factoryPageResponses";
 import {
   CONNECTED_SETUP_INTEGRATIONS,
+  CONNECT_AGENT,
+  HOSTED_AND_KEYS,
   GITHUB_SETUP_INTEGRATIONS,
   SETUP_ANSWERS,
   factoriesFixtureWithSetupAnswers,
@@ -56,6 +58,8 @@ function SetupStep({
   experimentalFeatures?: string[];
 }) {
   const fixture = factoriesFixtureWithSetupAnswers(answers, { organizationWorkspaceUsage });
+  fixture.workspaceModelSources =
+    organizationWorkspaceUsage === NO_GRANT_USAGE_REPORT ? CONNECT_AGENT : HOSTED_AND_KEYS;
   if (billingEnabled === false) {
     fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: true } };
   }

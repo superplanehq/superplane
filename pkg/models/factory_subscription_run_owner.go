@@ -74,6 +74,12 @@ func (f *Factory) SubscriptionAssigneeForCreatedTask(tx *gorm.DB, runID uuid.UUI
 			return err
 		}
 		if !current.UsesSubscriptionRoundRobin() {
+			// Only taskless automations capture an owner at admission. Runs
+			// linked to a task use the workspace default for a new task.
+			if taskless && current.SubscriptionProvider() == SubscriptionProviderCursor {
+				ownerID, _, err = cursorAutomationOwner(tx, f.OrganizationID, f.ID, rootID, false)
+				return err
+			}
 			return gorm.ErrRecordNotFound
 		}
 		if taskless && assignment == nil {
@@ -185,7 +191,15 @@ UNION
 SELECT c.owner_user_id FROM tasks t
 JOIN factory_claude_run_leases l ON l.task_id::text = t.task_id
 JOIN factory_claude_connections c ON c.id = l.connection_id AND c.revocation_pending_at IS NULL
-WHERE c.organization_id = ? AND l.factory_id = ?`, runID, factory.OrganizationID, factory.ID, factory.OrganizationID, factory.ID, factory.OrganizationID, factory.ID).
+WHERE c.organization_id = ? AND l.factory_id = ?
+UNION
+SELECT l.owner_user_id FROM tasks t
+JOIN factory_cursor_run_leases l ON l.task_id::text = t.task_id
+JOIN cursor_connections c ON c.id = l.connection_id AND c.owner_user_id = l.owner_user_id
+WHERE c.organization_id = ? AND l.factory_id = ?
+ AND c.credential_expires_at > statement_timestamp() AND sha256(c.credential_ciphertext) = l.credential_version`,
+		runID, factory.OrganizationID, factory.ID, factory.OrganizationID, factory.ID,
+		factory.OrganizationID, factory.ID, factory.OrganizationID, factory.ID).
 		Scan(&owners).Error
 	if err != nil {
 		return uuid.Nil, err

@@ -142,7 +142,7 @@ func factoryLLMPolicyParent(ctx context.Context, tx *gorm.DB, factory *models.Fa
 		if provider == models.UsageProviderCursor {
 			if err := models.CheckCursorMemberForRead(tx, factory.OrganizationID, callerID); err != nil {
 				if errors.Is(err, models.ErrCursorMemberIneligible) {
-					return nil, nil, grpcerrors.PermissionDenied(nil, "Cursor requires an active workspace member.")
+					return nil, nil, grpcerrors.PermissionDenied(nil, "Grok Build requires an active workspace member.")
 				}
 				return nil, nil, err
 			}

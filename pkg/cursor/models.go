@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -18,9 +19,33 @@ var ErrCatalogUnavailable = errors.New("Cursor model catalog is unavailable")
 var ErrCatalogAccessDenied = errors.New("Cursor denied model catalog access")
 
 type Model struct {
-	ID      string `json:"id"`
-	Name    string `json:"displayName"`
-	Default bool   `json:"isDefault,omitempty"`
+	ID       string    `json:"id"`
+	Name     string    `json:"displayName"`
+	Default  bool      `json:"isDefault,omitempty"`
+	Variants []Variant `json:"variants,omitempty"`
+}
+
+type Variant struct {
+	Name    string      `json:"displayName"`
+	Params  []Parameter `json:"params"`
+	Default bool        `json:"isDefault,omitempty"`
+	MaxMode bool        `json:"isMaxMode,omitempty"`
+}
+
+// Key is stable across catalog reordering and changes to display names.
+// Only complete combinations from the provider can be selected.
+func (v Variant) Key() string {
+	values := url.Values{}
+	for _, p := range v.Params {
+		if p.ID == "" || p.Value == "" || p.ID == "maxMode" || values.Has(p.ID) {
+			return ""
+		}
+		values.Set(p.ID, p.Value)
+	}
+	if v.MaxMode {
+		values.Set("maxMode", "true")
+	}
+	return values.Encode()
 }
 
 // ListModels follows Cursor.models.list in SDK 1.5.3. The SDK does not

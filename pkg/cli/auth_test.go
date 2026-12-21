@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -148,6 +151,90 @@ func TestWaitForApprovalContextDone(t *testing.T) {
 	require.Equal(t, cliauth.Expired, rejection.code)
 }
 
+func recordBrowserLaunch(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	opened := filepath.Join(dir, "opened")
+	t.Setenv("OPENED", opened)
+	t.Setenv("PATH", dir)
+	for _, launcher := range []string{"xdg-open", "open"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, launcher), []byte("#!/bin/sh\nprintf %s \"$1\" > \"$OPENED\"\n"), 0755))
+	}
+	return opened
+}
+
+func TestBrowserLoginCopiesCodeAndOpensBrowserOnO(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("uses the desktop browser launcher on Linux and macOS")
+	}
+	opened := recordBrowserLaunch(t)
+	clipboard := opened + ".clipboard"
+	t.Setenv("WAYLAND_DISPLAY", "wayland-test")
+	for _, name := range []string{"pbcopy", "wl-copy"} {
+		script := "#!/bin/sh\ntest ! -e \"$OPENED\" || exit 1\n/bin/cat > \"$OPENED.clipboard\"\n"
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(opened), name), []byte(script), 0755))
+	}
+	master, terminal, err := pty.Open()
+	require.NoError(t, err)
+	defer master.Close()
+	defer terminal.Close()
+	require.NoError(t, pty.Setsize(terminal, &pty.Winsize{Rows: 24, Cols: 100}))
+	request := uuid.New()
+	polling := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case cliauth.DevicePath:
+			_ = json.NewEncoder(w).Encode(cliauth.DeviceGrant{
+				RequestID: request, DeviceCode: strings.Repeat("x", 43), UserCode: "TEST-CODE", Interval: 1, ExpiresIn: 10,
+			})
+		case cliauth.TokenPath:
+			select {
+			case polling <- struct{}{}:
+			default:
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(cliauth.Error{Code: cliauth.Pending})
+		case cliauth.CancelPath:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	client, err := newCLIAuthClient(server.URL)
+	require.NoError(t, err)
+	cmd := &cobra.Command{}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd.SetContext(ctx)
+	cmd.SetIn(terminal)
+	cmd.SetErr(terminal)
+	cmd.SetOut(terminal)
+	done := make(chan error, 1)
+	go func() { done <- loginWithBrowser(cmd, client, false) }()
+	select {
+	case <-polling:
+	case err := <-done:
+		t.Fatalf("login stopped before approval: %v", err)
+	}
+	require.NoFileExists(t, opened, "login opened the browser before the user pressed O")
+	require.NoFileExists(t, clipboard)
+	buf := make([]byte, 4096)
+	n, err := master.Read(buf)
+	require.NoError(t, err)
+	require.Contains(t, string(buf[:n]), "TEST-CODE")
+	_, err = master.WriteString("o")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		link, _ := os.ReadFile(opened)
+		return string(link) == server.URL+cliauth.AuthorizePath+request.String()
+	}, 2*time.Second, 10*time.Millisecond)
+	copied, err := os.ReadFile(clipboard)
+	require.NoError(t, err)
+	require.Equal(t, "TEST-CODE", string(copied))
+	_, err = master.WriteString("\x03")
+	require.NoError(t, err)
+	require.ErrorContains(t, <-done, "cancelled")
+}
+
 func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	setupViper(t)
 	keyring.MockInit()
@@ -184,6 +271,7 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.NoError(t, loginWithBrowser(cmd, client, true))
 	require.False(t, cancelled.Load())
 	require.Contains(t, output.String(), "Signed in to SuperPlane as user@example.com")
+	require.Contains(t, output.String(), "superplane organizations list")
 	contexts := GetContexts()
 	require.Len(t, contexts, 1)
 	require.Equal(t, deviceCredential, contexts[0].credentialType())
@@ -191,7 +279,7 @@ func TestBrowserLoginSavesAccountWithoutOrganization(t *testing.T) {
 	require.Equal(t, "user@example.com", contexts[0].Email)
 
 	// Commands that need an organization explain how to choose one.
-	require.ErrorContains(t, requireOrganizationTarget(), "superplane context ORGANIZATION")
+	require.ErrorContains(t, requireOrganizationTarget(), "superplane organizations list")
 	require.Empty(t, deviceOrganizationID())
 }
 

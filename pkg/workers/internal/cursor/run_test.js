@@ -11,9 +11,25 @@ const { test } = require("node:test");
 const fixture = `
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const expected = { id: "native-model", params: [{id: "thinking", value: "high"}], maxMode: true };
+const standard = { id: "native-model", params: [{id: "thinking", value: "high"}], maxMode: true };
+const custom = { id: "native-model", params: [{id: "style", value: "a+b & c"}, {id: "effort", value: "low"}], maxMode: true };
 const credential = "fixture-cursor-proxy-token";
 const scenario = process.argv[3];
+const planning = scenario === "planning" || scenario === "rewind";
+const planningDescendant = scenario === "planning-descendant";
+const task = scenario === "task";
+const noDefault = scenario === "no-default" || scenario === "parameters-only";
+const expected = scenario === "saved-empty" ? { id: "native-model", params: [], maxMode: false }
+  : scenario === "parameters-only" ? { id: "native-model", params: [{id: "effort", value: "high"}], maxMode: false }
+  : scenario === "variant" || noDefault ? custom : standard;
+if (planning) {
+  process.env.SUPERPLANE_BASE_URL = "http://localhost";
+  global.fetch = async (url, options) => {
+    assert.equal(url, "http://localhost/api/v1/runner/planning-sessions/agent-messages");
+    fs.writeFileSync("published", options.body);
+    return { ok: true, text: async () => "{}" };
+  };
+}
 class FileNotFoundError extends Error {}
 const sdk = {
   FileNotFoundError,
@@ -25,7 +41,17 @@ const sdk = {
     assert.equal(process.env.CURSOR_API_BASE_URL, undefined);
   }, models: { list: async ({apiKey}) => {
     assert.equal(apiKey, credential);
-    return [{id: "native-model", variants: [{params: []}, {isDefault: true, params: expected.params, isMaxMode: true}]}];
+    if (["quota", "expired", "server", "selection-rejected"].includes(scenario)) {
+      throw Object.assign(new Error(credential), { status: {quota: 429, expired: 401, server: 502, "selection-rejected": 422}[scenario] });
+    }
+    if (scenario === "parameters-only") {
+      return [{id: "native-model", parameters: [{id: "effort", values: [{value: "high"}]}]}];
+    }
+    if (scenario === "model-removed") return [];
+    return [{id: "native-model", variants: [
+      {params: custom.params, displayName: "Custom", isMaxMode: true},
+      {isDefault: !noDefault, params: standard.params, displayName: "High", isMaxMode: true},
+    ]}];
   } } },
   createAgentPlatform: async () => ({
     createAgent: (options) => agent(options, false),
@@ -35,28 +61,93 @@ const sdk = {
 function agent(options, resumed) {
   assert.deepEqual(options.model, expected);
   assert.equal(options.apiKey, credential);
-  assert.equal(options.mode, "agent");
+  assert.equal(options.mode, planning || planningDescendant ? "plan" : "agent");
+  if (planning || planningDescendant) {
+    assert.equal(resumed, false);
+    assert.deepEqual(options.tools, ["read", "grep", "glob", "ls", "mcp"]);
+  }
   assert.deepEqual(options.local.settingSources, []);
   assert.deepEqual(Object.keys(options.mcpServers), ["superplane_global"]);
   assert.equal(options.mcpServers.superplane_global.env.CURSOR_BACKEND_URL, undefined);
-  assert.equal(options.tools.includes("shell"), false);
+  assert.equal(options.tools.includes("shell"), task);
+  const env = options.mcpServers.superplane_global.env;
+  assert.equal(env.GITHUB_TOKEN, task ? "fixture-git" : undefined);
+  assert.equal(env.BITBUCKET_TOKEN, task ? "fixture-bb" : undefined);
+  assert.equal(env.BASE, task ? "main" : undefined);
+  assert.equal(env.DRAFT_PULL_REQUESTS, task ? "true" : undefined);
+  assert.equal(env.UNRELATED_SECRET, undefined);
+  assert.equal(env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY, undefined);
+  if (task) {
+    // SDK 1.5.3 rejects shell with local.fs and mounts an in-memory /tmp there.
+    assert.equal(options.local.fs, undefined);
+    assert.equal(options.local.cwd, process.cwd());
+  }
   return {
     model: expected, agentId: "local-agent",
     [Symbol.asyncDispose]: async () => {},
     async send(prompt, send) {
       assert.deepEqual(send.model, expected);
-      assert.equal(send.mode, "agent");
+      assert.equal(send.mode, options.mode);
       assert.deepEqual(send.mcpServers, options.mcpServers);
       let stop;
       const canceled = new Promise((resolve) => { stop = resolve; });
       return {
+        usage: scenario === "stream-failed" ? { inputTokens: 8 } : undefined,
         async *stream() {
+          if (task) {
+            const [diff, output] = prompt.split(" ");
+            assert.equal(fs.readFileSync(diff, "utf8"), "change");
+            const evidence = require("node:path").join(process.env.SUPERPLANE_TASK_DIR, "evidence");
+            assert.equal(process.env.PLAYWRIGHT_MCP_OUTPUT_DIR, evidence);
+            assert.equal(process.env.PLAYWRIGHT_MCP_BROWSER, "chromium");
+            assert.ok(fs.statSync(evidence).isDirectory());
+            const shell = require("node:child_process").spawn("bash",
+              ["-ec", 'test "$SUPERPLANE_REVIEW_REQUEST_THRESHOLD" = caution && printf "{}" > "$1"', "review", output],
+              {cwd: options.local.cwd, stdio: "ignore"});
+            assert.equal((await require("node:events").once(shell, "exit"))[0], 0);
+            return;
+          }
+          if (scenario === "merge") {
+            assert.ok(!prompt.startsWith("/tmp/"));
+            assert.equal(String(await options.local.fs.read(prompt)), "change");
+            await assert.rejects(options.local.fs.write(prompt, "forged"));
+            return;
+          }
+          if (planning) {
+            assert.match(prompt, /^Managed protocol/);
+            assert.match(prompt, /Continuation notes/);
+            assert.equal(prompt.split("Project instructions").length, 2);
+            await assert.rejects(options.local.fs.write("/fixture.txt", "edited"));
+            await assert.rejects(options.local.fs.delete("/fixture.txt"));
+            for (const text of ["Checking ", credential.slice(0, 8), credential.slice(8)]) {
+              yield {type: "assistant", message: {content: [{type: "text", text}]}};
+            }
+            return;
+          }
+          if (planningDescendant) {
+            assert.equal(prompt, "Read the checkout");
+            await assert.rejects(options.local.fs.write("/fixture.txt", "edited"));
+            await assert.rejects(options.local.fs.delete("/fixture.txt"));
+            return;
+          }
+          if (scenario === "stream-failed") {
+            for (const text of ["Checking", " the", " repository.\\n", "Reading", " files"]) {
+              yield { type: "assistant", message: {content: [{type: "text", text}]} };
+            }
+            yield {type: "tool_call", call_id: "read", name: "read", status: "running"};
+            for (const text of ["Using ", credential.slice(0, 8), credential.slice(8)]) {
+              yield { type: "assistant", message: {content: [{type: "text", text}]} };
+            }
+            throw new Error(credential);
+          }
+          if (scenario === "provider-error") throw new Error(credential);
+          if (scenario !== "no-usage") yield { type: "usage", usage: { inputTokens: 3, outputTokens: 7, reasoningTokens: 2 } };
           if (scenario === "cancel") {
             const keepAlive = setInterval(() => {}, 1000);
             try { process.send("running"); await canceled; } finally { clearInterval(keepAlive); }
             return;
           }
-          if (scenario === "provider-error") throw new Error(credential);
+
           assert.equal(prompt, resumed ? "second" : "first");
           assert.equal((await options.local.fs.stat("/.superplane/private")).kind, "missing");
           await assert.rejects(options.local.fs.read("/outside-link"), FileNotFoundError);
@@ -67,16 +158,27 @@ function agent(options, resumed) {
         },
         async cancel() { fs.writeFileSync("canceled", "yes"); stop(); },
         async wait() {
+          if (scenario === "no-usage") return { status: "finished", model: expected };
+          if (scenario === "zero-usage") return { status: "finished", model: expected,
+            usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
+          if (scenario === "failed-turn") return {status: "failed", model: expected,
+            usage: {inputTokens: 5, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, reasoningTokens: 2}};
           return {status: scenario === "cancel" ? "cancelled" : "finished",
-            model: scenario === "mismatch" ? {id: "another-model"} : expected,
+            model: scenario === "mismatch" ? {id: "another-model"} : scenario === "unconfirmed" ? undefined : expected,
             result: "Done " + credential, usage: {inputTokens: 3, outputTokens: 7, reasoningTokens: 2} };
         },
       };
     },
   };
 }
+const variant = {
+  "saved-empty": "",
+  variant: "effort=low&maxMode=true&style=a%2Bb+%26+c",
+  removed: "effort=low&style=a%2Bb+%26+c",
+  unsupported: "maxMode=true&thinking=missing",
+}[scenario];
 require("./run").runPrompt(() => sdk, process.argv[2], "native-model",
-  {url: "http://127.0.0.1:12345/session", credential}).then((code) => { process.exitCode = code; });
+  {url: "http://127.0.0.1:12345/session", credential}, variant).then((code) => { process.exitCode = code; });
 `;
 
 test("Cursor adapter edits the checkout, resumes, cancels and rejects provider failures", async (t) => {
@@ -89,8 +191,12 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
   fs.writeFileSync(path.join(task, "task_cwd"), checkout);
   for (const name of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(__dirname, name), path.join(task, name));
   const runnerAssets = path.join(__dirname, "../../../components/runner");
-  for (const name of ["activity_stream.js", "runner_credentials.js"]) fs.copyFileSync(path.join(runnerAssets, name), path.join(task, name));
+  for (const name of ["activity_stream.js", "runner_credentials.js", "analysis_protocol.js", "agent_message.js"]) fs.copyFileSync(path.join(runnerAssets, name), path.join(task, name));
   fs.writeFileSync(path.join(task, "fixture.js"), fixture);
+  fs.writeFileSync(path.join(task, "analysis_protocol_review.md"), "Managed protocol");
+  fs.writeFileSync(path.join(task, "analysis_continuation.md"), "Continuation notes");
+  fs.writeFileSync(path.join(task, "planning_additional_instructions.md"), "Project instructions");
+  fs.writeFileSync(path.join(root, "tool-token"), "local-token");
   fs.writeFileSync(path.join(task, "workspace_mcp.json"), JSON.stringify({servers: [{name: "restricted", disabledTools: ["delete_everything"], url: "http://localhost"}]}));
   fs.symlinkSync(path.join(task, "fixture.js"), path.join(checkout, "outside-link"));
   fs.mkdirSync(path.join(checkout, ".superplane"));
@@ -103,18 +209,40 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     const child = spawn(process.execPath, [path.join(task, "fixture.js"), promptPath, scenario], {
       cwd: checkout, stdio: ["ignore", "pipe", "pipe", "ipc"],
       env: {...process.env, SUPERPLANE_TASK_DIR: task, SUPERPLANE_RESULT_FILE: resultFile,
+        SUPERPLANE_CURSOR_TASK_TOOLS: ["task", "planning", "planning-descendant"].includes(scenario) ? "yes" : "no",
+        SUPERPLANE_CURSOR_PLANNING_READ_ONLY: scenario === "planning-descendant" ? "yes" : "no",
+        SUPERPLANE_VISUAL_EVIDENCE: scenario === "task" ? "yes" : "",
+        SUPERPLANE_REVIEW_REQUEST_THRESHOLD: "caution", GITHUB_TOKEN: "fixture-git", BITBUCKET_TOKEN: "fixture-bb",
+        BASE: "main", DRAFT_PULL_REQUESTS: "true", UNRELATED_SECRET: "unused",
+        ...(["planning", "rewind"].includes(scenario) && {
+          SUPERPLANE_PLANNING_SESSION_KIND: "work_order_analysis", SUPERPLANE_PLANNING_SESSION_ID: "session",
+          SUPERPLANE_ANALYSIS_REWIND: scenario === "rewind" ? "yes" : "",
+        }),
         CURSOR_API_BASE_URL: "http://untrusted.test", CURSOR_BACKEND_URL: "http://untrusted.test",
         SUPERPLANE_RUNNER_TOKEN_FILE: path.join(root, "tool-token")},
     });
     t.after(() => child.kill("SIGKILL"));
-    let output = "";
-    child.stdout.on("data", (chunk) => { output += chunk; });
-    child.stderr.on("data", (chunk) => { output += chunk; });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
     if (scenario === "cancel") child.once("message", () => child.kill("SIGTERM"));
     const [exit] = await once(child, "close");
     const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
-    assert.doesNotMatch(output + JSON.stringify(result), /fixture-cursor-proxy-token/);
-    return {exit, result};
+    assert.doesNotMatch(stdout + stderr + JSON.stringify(result), /fixture-cursor-proxy-token/);
+    return {exit, result, stdout};
+  }
+
+  function afterShell(output) {
+    return afterRawShell(JSON.stringify(output));
+  }
+
+  function afterRawShell(raw) {
+    fs.writeFileSync(resultFile, raw);
+    const merge = require(path.join(task, "run.js")).mergeUsage;
+    merge(resultFile);
+    merge(resultFile);
+    return JSON.parse(fs.readFileSync(resultFile, "utf8"));
   }
 
   const reset = () => {
@@ -122,19 +250,49 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     fs.writeFileSync(path.join(task, "prompt_count"), "0");
     fs.rmSync(path.join(task, "cursor_usage.json"), {force: true});
   };
+  fs.writeFileSync(path.join(task, "cursor-pr.diff"), "change");
   reset();
-  assert.equal((await prompt("first", "ok")).exit, 0);
+  assert.equal((await prompt("/tmp/pr.diff /tmp/review-request.json", "task")).exit, 0);
+  assert.equal(fs.readFileSync(path.join(task, "cursor-review-request.json"), "utf8"), "{}");
+  reset();
+  assert.equal((await prompt("/tmp/pr.diff", "merge")).exit, 0);
+  reset();
+  const body = {title: "Review issue", description: "Create a task", result: {id: 42}};
+  const fabricated = {...body, usage: {input_tokens: 500}, model: "spoof", model_id: "spoof",
+    failure_reason: "cursor_connection", output_tokens: 500, total_cost_usd: 500, usage_partial: true};
+  assert.deepEqual(afterShell(fabricated), body);
+  for (const output of [null, true, 42, "completed", [fabricated]]) {
+    assert.deepEqual(afterShell(output), output);
+  }
+  const raw = "Step completed\n";
+  assert.equal(afterRawShell(raw), raw);
+  const first = await prompt("first", "ok");
+  assert.equal(first.exit, 0);
+  assert.deepEqual(afterShell(first.result), first.result);
+  for (const output of [raw, [fabricated]]) {
+    const merged = typeof output === "string" ? afterRawShell(output) : afterShell(output);
+    assert.deepEqual(merged.result, output);
+    assert.deepEqual(merged.usage, first.result.usage);
+    assert.equal(merged.model, first.result.model);
+  }
   const shell = spawn("bash", ["-c", "printf -- '-shell' >> fixture.txt"], {cwd: checkout});
   assert.equal((await once(shell, "exit"))[0], 0);
-  assert.deepEqual(await prompt("second", "ok"), {exit: 0, result: {
+  const {exit: secondExit, result: secondResult} = await prompt("second", "ok");
+  assert.equal(secondExit, 0);
+  assert.deepEqual(secondResult, {
     type: "result", model: "native-model", is_error: false, result: "Done [REDACTED]",
-    usage: {input_tokens: 6, output_tokens: 10, reasoning_tokens: 4},
-  }});
+    usage: {input_tokens: 6, output_tokens: 10, reasoning_tokens: 4}, usage_partial: true,
+  });
   assert.equal(fs.readFileSync(path.join(checkout, "fixture.txt"), "utf8"), "first-shell-second");
 
+  assert.deepEqual(afterShell(fabricated), {
+    ...body, model: "native-model", usage: {input_tokens: 6, output_tokens: 10, reasoning_tokens: 4}, usage_partial: true,
+  });
   const failedAfterSuccess = await prompt("third", "provider-error");
   assert.equal(failedAfterSuccess.exit, 1);
   assert.equal(failedAfterSuccess.result.is_error, true);
+  assert.equal(failedAfterSuccess.result.usage_partial, true);
+  assert.equal(failedAfterSuccess.result.model, "native-model");
   assert.deepEqual(failedAfterSuccess.result.usage, {input_tokens: 6, output_tokens: 10, reasoning_tokens: 4});
 
   for (const [scenario, error] of [["cancel", /canceled/], ["provider-error", /could not run/], ["mismatch", /different model/]]) {
@@ -143,6 +301,116 @@ test("Cursor adapter edits the checkout, resumes, cancels and rejects provider f
     assert.equal(failed.exit, 1);
     assert.equal(failed.result.is_error, true);
     assert.match(failed.result.error, error);
+    if (scenario === "mismatch") {
+      assert.equal(failed.result.model, "another-model");
+      assert.equal(failed.result.failure_reason, "cursor_model");
+    }
   }
   assert.equal(fs.readFileSync(path.join(checkout, "canceled"), "utf8"), "yes");
+  for (const [scenario, reason] of [
+    ["removed", "cursor_model"], ["model-removed", "cursor_model"], ["unsupported", "cursor_model"], ["quota", "cursor_quota"],
+    ["selection-rejected", "cursor_model"], ["expired", "cursor_connection"], ["server", "cursor_retry"],
+  ]) {
+    reset();
+    const {exit, result} = await prompt("first", scenario);
+    assert.equal(exit, 1, scenario);
+    assert.equal(result.failure_reason, reason);
+    assert.deepEqual(afterShell(fabricated), {...body, failure_reason: reason});
+    assert.equal(result.usage, undefined);
+    assert.equal(result.model, undefined);
+  }
+
+  for (const scenario of ["variant", "no-default", "parameters-only"]) {
+    reset();
+    assert.equal((await prompt("first", scenario)).exit, 0, scenario);
+  }
+  reset();
+  assert.equal((await prompt("first", "no-default")).exit, 0);
+  fs.writeFileSync(path.join(checkout, "fixture.txt"), "first-shell");
+  assert.equal((await prompt("second", "saved-empty")).exit, 0);
+  reset();
+  assert.equal((await prompt("first", "unconfirmed")).result.model, undefined);
+  reset();
+  const failed = await prompt("first", "failed-turn");
+  assert.equal(failed.exit, 1);
+  // Cursor's five input tokens already include two cache reads and one write.
+  assert.deepEqual(failed.result.usage, {input_tokens: 2, output_tokens: 1, cache_read_input_tokens: 2,
+    cache_creation_input_tokens: 1, reasoning_tokens: 2});
+  assert.equal(failed.result.usage_partial, true);
+  reset();
+  const interrupted = await prompt("first", "stream-failed");
+  assert.equal(interrupted.stdout, "Checking the repository.\nReading files\nUsing [REDACTED]\n");
+  assert.deepEqual(interrupted.result.usage, {input_tokens: 8});
+  assert.equal(interrupted.result.usage_partial, true);
+
+  reset();
+  const unknown = await prompt("first", "no-usage");
+  assert.equal(unknown.exit, 0);
+  assert.deepEqual(afterShell(fabricated), {...body, model: "native-model"});
+  reset();
+  assert.equal((await prompt("first", "model-removed")).result.failure_reason, "cursor_model");
+  const measured = await prompt("first", "zero-usage");
+  assert.equal(measured.exit, 0);
+  assert.deepEqual(afterShell(fabricated), {...body, model: "native-model", usage: {
+    input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+  }});
+
+  reset();
+  for (const scenario of ["planning", "rewind"]) {
+    const {exit, result, stdout} = await prompt(scenario === "planning" ? "first" : "follow up\nProject instructions", scenario);
+    assert.equal(exit, 0, JSON.stringify(result));
+    const activity = stdout.trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(activity.filter((event) => event.type === "line").map((event) => event.text).join(""), "Checking [REDACTED]");
+    const file = path.join(checkout, "published");
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {text: "Done [REDACTED]"});
+    fs.unlinkSync(file);
+    assert.equal(fs.readFileSync(path.join(checkout, "fixture.txt"), "utf8"), "initial");
+  }
+  reset();
+  const descendant = await prompt("Read the checkout", "planning-descendant");
+  assert.equal(descendant.exit, 0, JSON.stringify(descendant.result));
+  assert.equal(fs.existsSync(path.join(checkout, "published")), false);
+});
+
+test("review isolates the selected Grok Build variant and accounts for each turn", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sp-cursor-review-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const file of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(__dirname, file), path.join(dir, file));
+  for (const file of ["activity_stream.js", "runner_credentials.js"]) {
+    fs.copyFileSync(path.join(__dirname, "../../../components/runner", file), path.join(dir, file));
+  }
+  const script = `
+    const assert = require("node:assert/strict");
+    const { review } = require("../run");
+    const model = { id: "model", params: [{id:"effort", value:"high"}], maxMode: false };
+    const sdk = {
+      Cursor: { configure() {}, models: {list: async () => [{id:model.id, variants:[model]}]} },
+      JsonlLocalAgentStore: class {},
+      createAgentPlatform: async () => ({ createAgent: async options => {
+        assert.deepEqual(options.model, model);
+        assert.deepEqual(options.tools, []);
+        assert.deepEqual(options.mcpServers, {});
+        assert.equal(options.mode, "plan");
+        return {
+          model, [Symbol.asyncDispose]: async () => {},
+          send: async () => ({
+            async *stream() {},
+            wait: async () => ({status:"finished", result:"{}", model, usage:{inputTokens:10, cacheReadTokens:3, outputTokens:5}}),
+          }),
+        };
+      }}),
+    };
+    review(() => sdk, "evidence", {model:"model",cursor_variant:"effort=high"})
+      .then(result => assert.equal(result.text,"{}"));
+  `;
+  for (const stage of ["candidates", "verdicts"]) {
+    const cwd = path.join(dir, stage);
+    fs.mkdirSync(cwd);
+    const child = spawn(process.execPath, ["-e", script], {
+      cwd, stdio: "inherit", env: {SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY: JSON.stringify({url:"http://localhost",credential:"fixture"})},
+    });
+    assert.equal((await once(child, "close"))[0], 0);
+  }
+  const state = JSON.parse(fs.readFileSync(path.join(dir, "cursor_usage.json")));
+  assert.deepEqual(state.usage, {input_tokens:14, cache_read_input_tokens:6, output_tokens:10});
 });

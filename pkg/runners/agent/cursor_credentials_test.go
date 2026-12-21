@@ -13,10 +13,41 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	"github.com/superplanehq/superplane/pkg/runners/models"
 	"github.com/superplanehq/superplane/pkg/runners/protocol"
 )
+
+func TestCursorExchangeReturnsOnlyRecoveryStatus(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Provider-Detail", "private")
+				http.Error(w, "private", status)
+			}))
+			defer backend.Close()
+			a := &Agent{Config: Config{BaseURL: backend.URL}}
+			proxy, err := a.startCursorProxy(&api.RunnerAccessToken{CursorSubscriptionToken: "grant", ExpiresAt: time.Now().Add(time.Minute)})
+			require.NoError(t, err)
+			defer proxy.close()
+			var session struct{ URL, Credential string }
+			require.NoError(t, json.Unmarshal([]byte(proxy.url), &session))
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, session.URL+cursor.Exchange, bytes.NewBufferString("{}"))
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer "+session.Credential)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, status, resp.StatusCode)
+			require.Empty(t, resp.Header.Get("X-Provider-Detail"))
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Empty(t, body)
+		})
+	}
+}
 
 func TestCursorTaskDoesNotExposeProviderCredentialToShell(t *testing.T) {
 	for _, executable := range []string{"bash", "node"} {

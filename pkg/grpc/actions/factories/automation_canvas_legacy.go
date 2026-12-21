@@ -169,6 +169,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 			definition.Agent.AdditionalInstructions = &value
 		}
 		definition.Agent.ThinkingLevel = configString(node.Configuration, "thinkingLevel")
+		definition.Agent.EnableReviewer = runner.ReviewerEnabled(node.Configuration)
 	}
 	definition.Agent.SkipSetupCommands = settings.SkipSetupCommands
 	definition.Agent.SkipRepositoryCheckout = settings.SkipRepositoryCheckout
@@ -228,7 +229,7 @@ func importAutomationCanvas(tx *gorm.DB, factory *models.Factory, canvas *models
 		if agent.RequestedModel == nil && (definition.Agent.Model == workspaceModel || definition.Agent.Model == workspaceDefault) {
 			definition.Agent.Model = ""
 		}
-		if definition.Agent.Model == "" && definition.Agent.SkipSetupCommands == nil && definition.Agent.SkipRepositoryCheckout == nil && definition.Agent.AdditionalInstructions == nil && definition.Agent.ThinkingLevel == "" && definition.Agent.Timeout == "" {
+		if *definition.Agent == (automationspec.Agent{}) {
 			definition.Agent = nil
 		}
 	}
@@ -389,7 +390,7 @@ func executionNode(node models.Node) models.Node {
 		}
 	}
 	// An explicit false uses the same runner behavior as an omitted option.
-	for _, field := range []string{runner.SkipSetupCommandsField, runner.SkipRepositoryCheckoutField} {
+	for _, field := range []string{models.EnableReviewerField, runner.SkipSetupCommandsField, runner.SkipRepositoryCheckoutField} {
 		if node.Configuration[field] == false {
 			delete(node.Configuration, field)
 		}

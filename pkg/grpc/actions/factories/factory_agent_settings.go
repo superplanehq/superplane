@@ -18,10 +18,10 @@ import (
 // reset_built_in_automation_settings_test.go. Saving an option in the canvas
 // does not make it survive admin reset automatically.
 var factoryAgentSettingFields = []string{
-	"model", models.AutomationRequestedModelKey, "thinkingLevel", "hostedProvider", "credentials", "llmProvider",
+	"model", models.AutomationRequestedModelKey, "cursorVariant", "thinkingLevel", "hostedProvider", "credentials", "llmProvider",
 	"machineType", "executionTimeoutSeconds", "workingDirectory", "maxTurns",
 	"includeVisualEvidence", "disabledAgentResourceIds", "disabledAgentResourceTools",
-	"enabledAgentResourceTools", "skipSetupCommands", "skipRepositoryCheckout", "environmentFrom",
+	"enabledAgentResourceTools", models.EnableReviewerField, "skipSetupCommands", "skipRepositoryCheckout", "environmentFrom",
 	"additionalInstructions", "mergeConfidenceRiskRules",
 	"fallbackReviewer", "reviewThreshold", "reviewChecks", "publishPRCheck", "prCheckActivationGeneration",
 	"publishReviewFindings", "reviewFindingsBody", "reviewFindingsComment",
@@ -38,6 +38,11 @@ type factoryAgentSettings struct {
 
 func normalizeFactoryAgentThinking(component, credentialSource, value string) (string, error) {
 	switch component {
+	case models.CursorRunnerComponent:
+		if strings.TrimSpace(value) != "" {
+			return "", invalidArgument("Grok Build uses the default thinking level.")
+		}
+		return "", nil
 	case "runnerCodex":
 		return runner.NormalizeCodexThinkingLevel(value)
 	case "runnerClaudeCode":
@@ -86,7 +91,7 @@ func (s *factoryAgentSettings) configure(node yaml.Node) yaml.Node {
 	// Subscription credentials come from the workspace source. An admin reset
 	// must not restore a retired hosted or BYOK source from saved node options.
 	credentials, _ := node.Configuration["credentials"].(map[string]any)
-	if (node.Component == "runnerCodex" || node.Component == "runnerClaudeCode") && credentials["source"] == "subscription" {
+	if models.SubscriptionProviderForRunner(node.Component) != "" && credentials["source"] == "subscription" {
 		s = s.forSubscription(node.Component)
 	}
 	if s.component != "" && node.Component != s.component {
@@ -126,6 +131,7 @@ func (s *factoryAgentSettings) forSubscription(component string) *factoryAgentSe
 	credentials, _ := s.configuration["credentials"].(map[string]any)
 	if s.component != component || credentials["source"] != "subscription" {
 		delete(snapshot.configuration, "model")
+		delete(snapshot.configuration, "cursorVariant")
 	}
 	rewrite := workspaceAgentRewrite{Component: component, CredentialsSource: runner.CredentialsSourceSubscription}
 	if !keepWorkspaceThinkingLevel(s.component, configString(credentials, "source"), rewrite, configString(snapshot.configuration, runner.ThinkingLevelKey)) {

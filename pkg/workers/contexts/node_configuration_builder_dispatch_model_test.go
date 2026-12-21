@@ -192,6 +192,7 @@ func TestBuildClaudeSubscriptionWithoutConnectedOwner(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		prompt        bool
+		reviewer      bool
 		portable      bool
 		dispatchModel string
 	}{
@@ -199,6 +200,7 @@ func TestBuildClaudeSubscriptionWithoutConnectedOwner(t *testing.T) {
 		{name: "script steps with an automation model", portable: true},
 		{name: "script steps with a dispatch model", dispatchModel: "opus"},
 		{name: "script and prompt steps", prompt: true},
+		{name: "script with code review", reviewer: true, portable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, db.Model(dispatch).Update("model", tc.dispatchModel).Error)
@@ -215,12 +217,15 @@ func TestBuildClaudeSubscriptionWithoutConnectedOwner(t *testing.T) {
 				"model":       "sonnet",
 				"steps":       steps,
 			}
+			if tc.reviewer {
+				configuration["enableReviewer"] = true
+			}
 			if tc.portable {
 				configuration[models.AutomationRequestedModelKey] = "sonnet"
 			}
 			resolved, err := NewNodeConfigurationBuilder(db, canvas.ID).
 				WithNodeID("agent").WithRootEvent(&rootEvent.ID).Build(configuration)
-			if tc.prompt {
+			if tc.prompt || tc.reviewer {
 				require.ErrorIs(t, err, models.ErrClaudeSubscriptionOwner)
 				return
 			}

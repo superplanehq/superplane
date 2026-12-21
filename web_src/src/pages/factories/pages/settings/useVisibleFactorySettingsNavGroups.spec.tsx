@@ -107,13 +107,13 @@ describe("Subscriptions group", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("data-group", "subscriptions");
-    expect(screen.queryByRole("link", { name: "Cursor" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Grok Build" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Claude Code" })).not.toBeInTheDocument();
     view.unmount();
   });
 });
 
-it("lists Codex, Claude Code, and Cursor in order under Subscriptions", () => {
+it("lists Codex, Claude Code, and Grok Build in order under Subscriptions", () => {
   hosted = true;
   claudeEnabled = true;
   cursorEnabled = true;
@@ -123,7 +123,7 @@ it("lists Codex, Claude Code, and Cursor in order under Subscriptions", () => {
     </QueryClientProvider>,
   );
   const links = screen.getAllByRole("link").filter((link) => link.getAttribute("data-group") === "subscriptions");
-  expect(links.map((link) => link.textContent)).toEqual(["Codex", "Claude Code", "Cursor"]);
+  expect(links.map((link) => link.textContent)).toEqual(["Codex", "Claude Code", "Grok Build"]);
   view.unmount();
   claudeEnabled = false;
   cursorEnabled = false;
@@ -164,17 +164,19 @@ describe("Workspace webhook discovery", () => {
   }
 });
 
-describe("Cursor discovery", () => {
+describe("Grok Build discovery", () => {
   for (const enabled of [false, true]) {
-    it(`${enabled ? "shows" : "hides"} Cursor navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
+    it(`${enabled ? "shows" : "hides"} Grok Build navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
       cursorEnabled = enabled;
       const view = render(
         <QueryClientProvider client={new QueryClient()}>
           <SettingsNavigation query="personal connection" />
         </QueryClientProvider>,
       );
-      expect(screen.queryByRole("link", { name: "Cursor" }) !== null).toBe(enabled);
-      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Cursor")).toBe(enabled);
+      expect(screen.queryByRole("link", { name: "Grok Build" }) !== null).toBe(enabled);
+      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Grok Build")).toBe(
+        enabled,
+      );
       view.unmount();
       cursorEnabled = false;
     });

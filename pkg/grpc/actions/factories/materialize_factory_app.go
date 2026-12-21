@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -73,6 +74,20 @@ func MaterializeFactoryAppTemplate(
 	if input.agent == nil {
 		input.agent = factoryTemplateAgentFromIntake(resolveIntakeAgent(db, factory))
 	}
+	if input.agent != nil && input.agent.cursorVariant != "" && (input.agent.component != models.CursorRunnerComponent || input.agent.model == "") {
+		return nil, factoryErrorToStatus(models.ErrCursorVariantUnavailable, "invalid Grok Build variant")
+	}
+	if input.agent != nil && input.agent.component == models.CursorRunnerComponent {
+		if factory.SubscriptionProvider() != models.SubscriptionProviderCursor || input.agent.credentialSource != runner.CredentialsSourceSubscription {
+			return nil, factoryErrorToStatus(invalidArgument("Select Grok Build in workspace settings first."), "failed to materialize factory app template")
+		}
+		if err := models.RequireCursorAdmission(db, orgID); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to check Grok Build access")
+		}
+		if err := validateCursorTemplateAgent(db, factory, input.agent); err != nil {
+			return nil, factoryErrorToStatus(err, "failed to validate Grok Build model")
+		}
+	}
 	if input.agent != nil && input.agent.credentialSource == runner.CredentialsSourceSubscription && models.SubscriptionProviderForRunner(input.agent.component) == models.SubscriptionProviderClaude {
 		if err := models.CheckClaudeSubscriptionAccess(db, orgID); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to materialize factory app template")
@@ -92,6 +107,32 @@ func MaterializeFactoryAppTemplate(
 		CanvasYaml:  result.canvasYAML,
 		ConsoleYaml: result.consoleYAML,
 	}, nil
+}
+
+func validateCursorTemplateAgent(tx *gorm.DB, factory *models.Factory, agent *factoryTemplateAgent) error {
+	if agent.credentialIntegrationName != "" {
+		return models.ErrCursorRunIneligible
+	}
+	if agent.model == "" && agent.planningModel == "" {
+		return nil
+	}
+	owner, err := uuid.Parse(factory.OnboardingConfigValue().CodexDefaultOwnerID)
+	if err != nil {
+		return models.ErrCursorSubscriptionOwner
+	}
+	selection, err := models.SelectableCursorModels(tx, factory.OrganizationID, factory, owner, "")
+	if err != nil {
+		return err
+	}
+	for _, id := range []string{agent.model, agent.planningModel} {
+		if id == "" {
+			continue
+		}
+		if _, err := selection.Choice(id, agent.cursorVariant); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func MaterializeFactoryAutomationDefaults(

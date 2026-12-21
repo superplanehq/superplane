@@ -237,6 +237,7 @@ describe("workOrderSpendBreakdownRows", () => {
         [
           { provider: "anthropic", model: "claude-sonnet-4-6", totalTokens: "2700", costCents: "45" },
           { provider: "openai", model: "gpt-4.1", totalTokens: "10", costCents: "0" },
+          { provider: "cursor", model: "composer", totalTokens: "1200", costCents: "0" },
         ],
         [{ machineType: "e1-large-amd64", durationSeconds: "90", costCents: "28" }],
       ),

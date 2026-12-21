@@ -5,6 +5,7 @@ import {
   Sentry,
   isIgnoredConsoleMessage,
   filterSentryEvent,
+  filterSentryBreadcrumb,
   isMonacoCanceledEvent,
   isMonacoClipboardDeniedEvent,
   normalizeApiRouteTemplate,
@@ -301,17 +302,96 @@ describe("captureConsole editor clipboard denials", () => {
   });
 });
 
-describe("captureConsole unknown-touch warnings", () => {
-  it("drops the warning Sentry builds from a two-argument console call", async () => {
-    const captured: string[] = [];
+describe("Sentry console noise filtering", () => {
+  it("drops known warning reports and breadcrumbs while keeping unrelated console output", async () => {
+    const duplicateVersions = [
+      "@polkadot/util-crypto has multiple versions, ensure that there is only one installed.",
+      "Either remove and explicitly install matching versions or dedupe using your package manager.",
+      "The following conflicting packages were found:",
+      "\tesm 13.1.1\tnode_modules/@reef-chain/util-lib/dist/module/",
+      "\tesm 13.2.1\tnode_modules/@polkadot/util-crypto/",
+    ].join("\n");
+    const dependencyMismatch = [
+      "@polkadot/util requires direct dependencies exactly matching version 13.1.1.",
+      "Either remove and explicitly install matching versions or dedupe using your package manager.",
+      "The following conflicting packages were found:",
+      "\t13.2.1\t@polkadot/x-textdecoder",
+      "\t13.2.1\t@polkadot/x-textencoder",
+    ].join("\n");
+    const unrelatedWarning = "@polkadot/util-crypto initialization failed";
+    const applicationError = "Could not load account details";
+    const captured: (string | undefined)[] = [];
+    const consoleBreadcrumbs: (string | undefined)[] = [];
     const client = Sentry.init({
       dsn: "https://public@o0.ingest.sentry.io/0",
       autoSessionTracking: false,
       sendClientReports: false,
       ignoreErrors: IGNORED_CONSOLE_MESSAGES,
+      beforeBreadcrumb(breadcrumb) {
+        return breadcrumb.category === "console" && isIgnoredConsoleMessage(breadcrumb.message) ? null : breadcrumb;
+      },
       beforeSend(event) {
-        if (event.message) {
-          captured.push(event.message);
+        captured.push(event.message);
+        return null;
+      },
+      integrations: [
+        Sentry.captureConsoleIntegration({
+          levels: ["warn", "error"],
+        }),
+      ],
+    });
+
+    expect(client).toBeDefined();
+    const stopRecordingBreadcrumbs = client?.on("beforeAddBreadcrumb", ({ category, message }) => {
+      if (category === "console") {
+        consoleBreadcrumbs.push(message);
+      }
+    });
+
+    try {
+      const touch = unknownTouch();
+      console.warn("move of an UNKNOWN touch", touch);
+      console.warn("end of an UNKNOWN touch", touch);
+      console.warn(duplicateVersions);
+      console.warn(dependencyMismatch);
+      console.warn(dependencyMismatch.replace("13.1.1", "14.0.0"));
+      console.warn(unrelatedWarning);
+      console.error(applicationError);
+
+      await Sentry.flush(2000);
+
+      expect(captured).toEqual([unrelatedWarning, applicationError]);
+      expect(consoleBreadcrumbs).toEqual([unrelatedWarning, applicationError]);
+    } finally {
+      stopRecordingBreadcrumbs?.();
+      await client?.close(0);
+    }
+  });
+});
+
+describe("captureConsole cross-origin stylesheet warnings", () => {
+  it("drops only the reported diagnostic from events and console breadcrumbs", async () => {
+    const diagnostic =
+      "Cannot get CSS styles from text's parentNode. Error: SecurityError: CSSStyleSheet.cssRules getter: Not allowed to access cross-origin stylesheet";
+    const retainedWarnings = [
+      "SecurityError: CSSStyleSheet.cssRules getter: Not allowed to access cross-origin stylesheet",
+      "Cannot get CSS styles from text's parentNode. Error: TypeError: parentNode is null",
+      `Other warning: ${diagnostic}`,
+      `${diagnostic} [object Element]`,
+      `${diagnostic} with additional details`,
+      "Something actually broke",
+    ];
+    const captured: Sentry.ErrorEvent[] = [];
+    const client = Sentry.init({
+      dsn: "https://public@o0.ingest.sentry.io/0",
+      autoSessionTracking: false,
+      sendClientReports: false,
+      ignoreErrors: IGNORED_CONSOLE_MESSAGES,
+      beforeBreadcrumb: filterSentryBreadcrumb,
+      beforeSend(event) {
+        const filtered = filterSentryEvent(event);
+        if (filtered) {
+          captured.push(filtered);
         }
         return null;
       },
@@ -323,18 +403,32 @@ describe("captureConsole unknown-touch warnings", () => {
     });
 
     expect(client).toBeDefined();
+    Sentry.getCurrentScope().clearBreadcrumbs();
+    Sentry.getIsolationScope().clearBreadcrumbs();
 
     try {
-      const touch = unknownTouch();
-      console.warn("move of an UNKNOWN touch", touch);
-      console.warn("end of an UNKNOWN touch", touch);
-      console.warn("Something actually broke");
+      console.warn(diagnostic);
+      console.warn(diagnostic, document.createTextNode("onboarding"));
+      for (const warning of retainedWarnings) {
+        console.warn(warning);
+      }
+      Sentry.addBreadcrumb({ category: "navigation", message: diagnostic });
+      console.error("Unrelated application error");
 
       await Sentry.flush(2000);
 
-      expect(captured).toEqual(["Something actually broke"]);
+      expect(captured.map((event) => event.message)).toEqual([...retainedWarnings, "Unrelated application error"]);
+      const breadcrumbs = captured.at(-1)?.breadcrumbs ?? [];
+      expect(
+        breadcrumbs.filter((breadcrumb) => breadcrumb.category === "console").map((breadcrumb) => breadcrumb.message),
+      ).toEqual([...retainedWarnings, "Unrelated application error"]);
+      expect(breadcrumbs.filter((breadcrumb) => breadcrumb.category === "navigation")).toEqual([
+        expect.objectContaining({ message: diagnostic }),
+      ]);
     } finally {
       await client?.close(0);
+      Sentry.getCurrentScope().clearBreadcrumbs();
+      Sentry.getIsolationScope().clearBreadcrumbs();
     }
   });
 });

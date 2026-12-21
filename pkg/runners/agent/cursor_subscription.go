@@ -48,6 +48,16 @@ func (a *Agent) startCursorProxy(credential *api.RunnerAccessToken) (*subscripti
 				return errCredentialRenewal
 			}
 			if resp.Request.URL.Path == target.Path+cursor.Exchange {
+				// Let the SDK distinguish reconnect and quota failures without
+				// forwarding the upstream response or any provider credentials.
+				if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+					resp.Body.Close()
+					resp.Body = http.NoBody
+					resp.Header = http.Header{"Cache-Control": {"no-store"}}
+					resp.Trailer = nil
+					resp.ContentLength = 0
+					return nil
+				}
 				if resp.StatusCode != http.StatusNoContent {
 					return errCredentialRenewal
 				}

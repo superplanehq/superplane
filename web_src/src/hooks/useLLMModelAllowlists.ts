@@ -85,6 +85,21 @@ export function useBYOKLLMModels(
   factoryId?: string,
 ) {
   const access = useBYOKAccess(organizationId);
+  return useProviderKeyModels(
+    organizationId,
+    provider,
+    enabled && access.allowed && (provider !== "custom" || access.customProviderAllowed),
+    factoryId,
+  );
+}
+
+// Onboarding receives the member's eligible providers directly from the server.
+export function useProviderKeyModels(
+  organizationId: string | undefined,
+  provider: string | undefined,
+  enabled: boolean,
+  factoryId?: string,
+) {
   return useQuery({
     queryKey: byokLLMModelsQueryKey(organizationId ?? "", provider ?? "", factoryId),
     queryFn: async () => {
@@ -97,13 +112,7 @@ export function useBYOKLLMModels(
       );
       return response.data ?? {};
     },
-    enabled: Boolean(
-      organizationId &&
-        provider &&
-        enabled &&
-        access.allowed &&
-        (provider !== "custom" || access.customProviderAllowed),
-    ),
+    enabled: Boolean(organizationId && provider && enabled),
     staleTime: 30 * 1000,
   });
 }

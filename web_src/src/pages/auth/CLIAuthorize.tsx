@@ -85,7 +85,7 @@ function CLIApproval({ requestId }: { requestId: string }) {
 
   const view = decision.data ?? approval.data;
   if (view?.state === "approved" || view?.state === "redeemed") {
-    return <LoginLayout heading="You are signed in." subheading="Return to your terminal." />;
+    return <LoginLayout heading="You are signed in." subheading="Return to your terminal." logoHref="/" />;
   }
   if (isClosedRequest(approval.error) || isClosedRequest(decision.error)) {
     return (
@@ -172,12 +172,6 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
             disabled={isPending}
           />
         </div>
-        <p id="cli-approval-permissions" className="text-sm text-muted-foreground">
-          The terminal can use this account&apos;s current and future organization memberships while the session remains
-          valid. Organization permissions and SSO still apply to each request. You do not need an organization to sign
-          in.
-        </p>
-
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
@@ -194,12 +188,7 @@ function CLIApprovalForm({ approval, error, isPending, onDecision }: ApprovalFor
           >
             Deny sign-in
           </Button>
-          <Button
-            type="submit"
-            className="h-11 flex-1 px-2"
-            aria-describedby="cli-approval-permissions"
-            disabled={!canApprove}
-          >
+          <Button type="submit" className="h-11 flex-1 px-2" disabled={!canApprove}>
             Approve sign-in
           </Button>
         </div>

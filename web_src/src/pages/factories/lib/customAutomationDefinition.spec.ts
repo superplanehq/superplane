@@ -61,12 +61,23 @@ steps:
 
   it.each([
     { model: "workspace-model" },
+    { model: "composer", cursor_variant: "effort=high" },
     { harness: "superplane" as const },
     { harness: "codex" as const, credentials: { source: "subscription" as const } },
     { harness: "openrouter" as const, credentials: { source: "hosted" as const } },
   ])("preserves supported agent configuration %j", (agent) => {
     const definition = { ...newAutomationDefinition("backlog"), agent };
     expect(parseAutomationForCanvas(automationDefinitionYaml(definition), "backlog").agent).toEqual(agent);
+  });
+
+  it.each([
+    [{ cursor_variant: "effort=high" }, "agent.model"],
+    [{ harness: "codex", model: "gpt", cursor_variant: "effort=high" }, "agent.cursor_variant"],
+    [{ harness: "cursor", thinking_level: "high" }, "agent.thinking_level"],
+    [{ model: "composer", cursor_variant: "effort=high", thinking_level: "high" }, "agent.thinking_level"],
+  ] as const)("rejects incompatible Grok Build fields in %j", (agent, path) => {
+    const source = dump({ ...newAutomationDefinition("backlog"), agent });
+    expect(() => parseAutomationForCanvas(source, "backlog")).toThrow(path);
   });
 
   it.each([
@@ -93,6 +104,12 @@ describe("automation Canvas agent configuration", () => {
 
   it.each([
     { harness: "codex", credentials: { source: "subscription" } },
+    {
+      harness: "cursor",
+      credentials: { source: "subscription" },
+      model: "composer::native",
+      cursor_variant: "effort-high",
+    },
     { harness: "claude-code", credentials: { source: "subscription" } },
     { harness: "openrouter", credentials: { source: "hosted" } },
   ] as const)("preserves credentials for $harness", (agent) => {
@@ -102,6 +119,7 @@ describe("automation Canvas agent configuration", () => {
 
   it.each([
     { harness: "superplane", credentials: { source: "integration", name: "team" } },
+    { harness: "cursor", credentials: { source: "hosted" } },
     { harness: "openrouter", credentials: { source: "subscription" } },
     { harness: "codex", credentials: { source: "subscription", name: "team" } },
     { harness: "openrouter", credentials: { source: "hosted", name: "team" } },
