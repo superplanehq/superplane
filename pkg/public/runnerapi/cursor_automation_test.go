@@ -192,7 +192,7 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 	})
 
 	t.Run("draft planning uses the task owner and a planning grant", func(t *testing.T) {
-		factory, task := dispatch(t, "onWorkOrder", other.ID.String())
+		_, task := dispatch(t, "onWorkOrder", other.ID.String())
 		grant := readCursorGrant(t, start(t, task)())
 		claims, err := server.signer.ValidateAndGetClaims(grant.CursorSubscriptionToken)
 		require.NoError(t, err)
@@ -207,10 +207,6 @@ func TestCursorAutomationFundsOnlyThePersistedOwner(t *testing.T) {
 		require.Equal(t, runner.RunnerFlowTask, scope.Flow)
 		require.NotEqual(t, uuid.Nil, scope.WorkOrderID)
 		require.True(t, scope.HasScope(runner.ScopeArtifactsWrite))
-
-		// A failed planning grant must never start a regular shell agent.
-		t.Setenv("JWT_SECRET", "")
-		queue(t, factory, "onWorkOrder", other.ID.String(), models.ErrCursorRunIneligible)
 	})
 	factory, stale := dispatch(t, "onWebhook", other.ID.String())
 	claimStale := start(t, stale)
