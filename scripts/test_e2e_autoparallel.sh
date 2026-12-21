@@ -14,9 +14,10 @@ if [[ ! -d "./test/e2e" ]]; then
   exit 1
 fi
 
-# Collect all top-level Test* functions from e2e test files.
+# Collect Test* functions from the root suite and its browser harness.
 all_tests=()
-while IFS= read -r file; do
+for file in ./test/e2e/*_test.go ./test/e2e/browser/*_test.go; do
+  [[ -f "$file" ]] || continue
   while IFS= read -r name; do
     [[ -n "$name" && "$name" != "TestMain" ]] && all_tests+=("$name")
   done < <(awk '
@@ -28,7 +29,7 @@ while IFS= read -r file; do
       print line
     }
   ' "$file")
-done < <(find ./test/e2e -maxdepth 1 -type f -name '*_test.go' | sort)
+done
 
 if [[ "${#all_tests[@]}" -eq 0 ]]; then
   echo "No e2e tests found in ./test/e2e." >&2
@@ -75,7 +76,7 @@ for t in "${selected_tests[@]}"; do
 done
 echo ""
 
-# Build go test -run regex, matching full root test names.
+# Build go test -run regex, matching full test names.
 regex="^($(printf '%s\n' "${selected_tests[@]}" | paste -sd '|' -))$"
 
 # Use a per-shard JUnit file so CI can aggregate results.

@@ -20,13 +20,14 @@ import (
 	"github.com/superplanehq/superplane/pkg/licensing"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"github.com/superplanehq/superplane/test/e2e/browser"
 	"github.com/superplanehq/superplane/test/e2e/queries"
 )
 
 // TestSession handles per-test actions: db, auth, and page ops.
 type TestSession struct {
 	t         *testing.T
-	context   pw.BrowserContext
+	browser   *browser.Browser
 	page      pw.Page
 	timeoutMs float64
 
@@ -38,22 +39,16 @@ type TestSession struct {
 
 const navigationTimeoutMs = 45000
 
-func NewTestSession(t *testing.T, context pw.BrowserContext, page pw.Page, timeoutMs float64, baseURL string) *TestSession {
+func NewTestSession(t *testing.T, browser *browser.Browser, page pw.Page, timeoutMs float64, baseURL string) *TestSession {
 	sess := &TestSession{
 		t:         t,
-		context:   context,
+		browser:   browser,
 		page:      page,
 		timeoutMs: timeoutMs,
 		BaseURL:   baseURL,
 	}
 
-	t.Cleanup(func() {
-		if t.Failed() {
-			sess.TakeScreenshot()
-		}
-		sess.Close()
-	})
-
+	sess.TrackPage(page)
 	return sess
 }
 
@@ -70,17 +65,17 @@ func (s *TestSession) StartWithoutUser() {
 	s.resetDatabase()
 }
 
-func (s *TestSession) Close() {
-	if s.page != nil {
-		// Close the page first to finalize the video
-		videoPath, _ := s.page.Video().Path()
-		_ = s.page.Close()
-
-		// If test failed, keep the video, otherwise delete it
-		if !s.t.Failed() && videoPath != "" {
-			_ = os.Remove(videoPath)
+func (s *TestSession) TrackPage(page pw.Page) {
+	s.t.Cleanup(func() {
+		var screenshot string
+		if s.t.Failed() && !s.browser.Retired() {
+			screenshot = s.screenshotPath()
+			s.t.Logf("Taking screenshot: %s", screenshot)
 		}
-	}
+		if err := s.browser.ClosePage(page, screenshot); err != nil {
+			s.t.Errorf("Playwright cleanup: %v", err)
+		}
+	})
 }
 
 // Page exposes the underlying playwright Page to satisfy queries.Runner.
@@ -103,8 +98,12 @@ func (s *TestSession) AssertText(text string) {
 	}
 }
 
+func (s *TestSession) screenshotPath() string {
+	return fmt.Sprintf("/app/tmp/screenshots/%s-%d.png", s.t.Name(), time.Now().UnixMilli())
+}
+
 func (s *TestSession) TakeScreenshot() {
-	path := fmt.Sprintf("/app/tmp/screenshots/%s-%d.png", s.t.Name(), time.Now().UnixMilli())
+	path := s.screenshotPath()
 	dir := filepath.Dir(path)
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -189,7 +188,7 @@ func (s *TestSession) Login() {
 		s.t.Fatalf("jwt: %v", err)
 	}
 
-	if err := s.context.AddCookies([]pw.OptionalCookie{{
+	if err := s.page.Context().AddCookies([]pw.OptionalCookie{{
 		Name:     "account_token",
 		Value:    token,
 		URL:      pw.String(s.BaseURL + "/"),

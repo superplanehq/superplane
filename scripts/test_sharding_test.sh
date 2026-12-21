@@ -66,11 +66,13 @@ REPORT=populated SHARD_INDEX=1 SHARD_COUNT=1 bash scripts/test_unit_autoparallel
 echo 'Unit shard discovery tests passed.'
 
 cp "$repo_root/scripts/test_e2e_autoparallel.sh" scripts/
-mkdir -p test/e2e
+mkdir -p test/e2e/browser
 printf '%s\n' TestHeavy TestNew TestA TestB TestC TestD TestE TestF TestG TestH | sort > "$fixture/expected"
 while read -r name; do
   printf 'func %s(t *testing.T) {}\n' "$name" >> test/e2e/example_test.go
 done < "$fixture/expected"
+printf 'func TestBrowserCleanup(t *testing.T) {}\n' > test/e2e/browser/browser_test.go
+sort -o "$fixture/expected" "$fixture/expected" <(printf '%s\n' TestBrowserCleanup)
 printf 'TestHeavy\t120\nTestRemoved\t999\n' > scripts/e2e_test_durations.tsv
 for name in TestA TestB TestC TestD TestE TestF TestG TestH; do
   printf '%s\t10\n' "$name" >> scripts/e2e_test_durations.tsv
