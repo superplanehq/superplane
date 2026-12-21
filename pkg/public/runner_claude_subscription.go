@@ -97,7 +97,7 @@ func (s *Server) handleRunnerClaudeSubscriptionCode(w http.ResponseWriter, r *ht
 		if r.Method == http.MethodPost {
 			return connection.AcknowledgeCode(tx, scope.TaskID, scope.Generation, receipt.Attempt)
 		}
-		ciphertext, err := connection.ReadCode(tx, scope.TaskID, scope.Generation)
+		ciphertext, err := connection.ReadCode(scope.TaskID, scope.Generation)
 		if err != nil || len(ciphertext) == 0 {
 			return err
 		}
@@ -224,9 +224,6 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 		if _, err := models.ActiveClaudeMember(tx, scope.OrganizationID, snapshot.OwnerUserID); err != nil {
 			return err
 		}
-		if err := models.RequireClaudeSubscriptionAccess(tx, scope.OrganizationID); err != nil {
-			return err
-		}
 		connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
 		if err != nil {
 			return err
@@ -260,7 +257,11 @@ func (s *Server) handleRunnerClaudeSubscriptionCatalog(w http.ResponseWriter, r 
 
 func lockActiveClaudeLoginConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope) (*models.FactoryClaudeConnection, error) {
 	// Member removal locks the organization before it revokes the connection.
-	if err := models.RequireClaudeSubscriptionAccess(tx, scope.OrganizationID); err != nil {
+	_, err := models.FindOrganizationByIDInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}), scope.OrganizationID.String())
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, models.ErrClaudeConnectionStale
+	}
+	if err != nil {
 		return nil, err
 	}
 	connection, err := models.LockScopedClaudeConnection(tx, scope.OrganizationID, scope.ConnectionID)
