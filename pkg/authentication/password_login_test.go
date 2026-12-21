@@ -121,10 +121,11 @@ func TestPasswordLoginAttemptStoreFailure(t *testing.T) {
 			handler, registry := setupAuthHandler(t, false)
 			createPasswordLoginFixture(t, registry.Account)
 			var passwordQueries int
-			observePasswordLoginQueries(t, func() { passwordQueries++ })
+			var releaseFailed bool
 			db := database.DB(t.Context())
 			const callback = "test:password_login_store_failure"
 			if operation == "admission" {
+				observePasswordLoginQueries(t, func() { passwordQueries++ })
 				require.NoError(t, db.Callback().Row().Before("gorm:row").Register(callback, func(tx *gorm.DB) {
 					if strings.Contains(tx.Statement.SQL.String(), "INSERT INTO password_login_attempts") {
 						_ = tx.AddError(errors.New("fixture admission failure"))
@@ -134,6 +135,7 @@ func TestPasswordLoginAttemptStoreFailure(t *testing.T) {
 			} else {
 				require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register(callback, func(tx *gorm.DB) {
 					if strings.Contains(tx.Statement.SQL.String(), "UPDATE password_login_attempts") {
+						releaseFailed = true
 						_ = tx.AddError(errors.New("fixture release failure"))
 					}
 				}))
@@ -141,13 +143,16 @@ func TestPasswordLoginAttemptStoreFailure(t *testing.T) {
 			}
 
 			response := postPasswordLogin(passwordLoginRouter(handler), registry.Account.Email, fixtureLoginPassword)
-			require.Equal(t, http.StatusServiceUnavailable, response.Code)
-			require.Empty(t, cookieValue(response, "account_token"))
 			if operation == "admission" {
+				require.Equal(t, http.StatusServiceUnavailable, response.Code)
+				require.Empty(t, cookieValue(response, "account_token"))
 				require.Zero(t, passwordQueries)
-			} else {
-				require.Equal(t, 1, passwordQueries)
+				return
 			}
+
+			require.True(t, releaseFailed, "expected the counter update to fail")
+			require.Equal(t, http.StatusSeeOther, response.Code)
+			require.Equal(t, registry.Account.ID.String(), sessionAccountID(t, response, handler.jwtSigner))
 		})
 	}
 }

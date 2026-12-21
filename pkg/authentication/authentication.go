@@ -622,9 +622,11 @@ func (a *Handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
-	releaseErr := attempt.Release(db)
-	if verifyErr != nil || releaseErr != nil {
-		log.Errorf("Failed to complete password login: %v", errors.Join(verifyErr, releaseErr))
+	if err := attempt.Release(db); err != nil {
+		log.Warnf("Failed to release password login attempt: %v", err)
+	}
+	if verifyErr != nil {
+		log.Errorf("Failed to verify password login: %v", verifyErr)
 		http.Error(w, unavailable, http.StatusServiceUnavailable)
 		return
 	}
