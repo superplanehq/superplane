@@ -15,6 +15,7 @@ import (
 	"time"
 
 	flag "github.com/spf13/pflag"
+	"github.com/superplanehq/superplane/pkg/reviewer"
 	"github.com/superplanehq/superplane/pkg/runners/agent"
 	"github.com/superplanehq/superplane/pkg/runners/hosttags"
 	"github.com/superplanehq/superplane/pkg/runners/protocol"
@@ -23,6 +24,16 @@ import (
 var Version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "review" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := reviewer.Run(ctx, os.Args[2:], os.Stdout, os.Stderr, nil)
+		stop()
+		if err != nil {
+			slog.Error("review failed", slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
+	}
 	if printVersion(os.Args[1:], os.Stdout) {
 		return
 	}

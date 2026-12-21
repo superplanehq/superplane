@@ -119,6 +119,7 @@ import {
 
 type BoardColumnPaging = {
   hasMore: boolean;
+  canRetryFromStart?: boolean;
   isLoading: boolean;
   onLoadMore: () => void;
 };
@@ -222,6 +223,7 @@ import {
   firstFactoryLineId,
   workOrderDetailPath,
   workOrderBoardLineIdFromSearch,
+  WORK_ORDER_LINE_SEARCH_PARAM,
   intakeIdFromSearch,
   intakeSettingsTabFromSearch,
   isIntakeSearchOpen,
@@ -494,7 +496,14 @@ export function LinesPage() {
   const [peekHint, setPeekHint] = useState<FactoriesWorkOrder | null>(null);
   const closePeek = () => {
     setPeekHint(null);
-    navigate(factoryHomePath(organizationId, routeSegment), { replace: true });
+    const lineId = selectedLineId !== firstFactoryLineId(factory) ? selectedLineId : undefined;
+    navigate(
+      {
+        pathname: factoryHomePath(organizationId, routeSegment),
+        search: lineId ? new URLSearchParams({ [WORK_ORDER_LINE_SEARCH_PARAM]: lineId }).toString() : "",
+      },
+      { replace: true },
+    );
   };
   // A refresh can remove the popup before the archive response arrives.
   const dismissArchivedPeek = useCurrentPopupDismiss(
@@ -1035,17 +1044,20 @@ export function LinesPage() {
             columnPaging={{
               backlog: {
                 hasMore: !isPlaceholderData && backlogPage.hasNextPage,
-                isLoading: backlogPage.isFetchingNextPage,
+                canRetryFromStart: !isPlaceholderData && backlogPage.canRetryFromStart,
+                isLoading: backlogPage.isFetching,
                 onLoadMore: backlogPage.fetchNextPage,
               },
               open: {
                 hasMore: !isPlaceholderData && openPage.hasNextPage,
-                isLoading: openPage.isFetchingNextPage,
+                canRetryFromStart: !isPlaceholderData && openPage.canRetryFromStart,
+                isLoading: openPage.isFetching,
                 onLoadMore: openPage.fetchNextPage,
               },
               done: {
                 hasMore: !isPlaceholderData && donePage.hasNextPage,
-                isLoading: donePage.isFetchingNextPage,
+                canRetryFromStart: !isPlaceholderData && donePage.canRetryFromStart,
+                isLoading: donePage.isFetching,
                 onLoadMore: donePage.fetchNextPage,
               },
             }}
@@ -1573,7 +1585,10 @@ function LineBoardSplitRunPopup({
   canDispatch: boolean;
   canUpdate: boolean;
   isDispatching: boolean;
-  onDispatch: (orderId: string, input: { lineName: string; model?: string; thinkingLevel?: string }) => Promise<void>;
+  onDispatch: (
+    orderId: string,
+    input: { lineName: string; model?: string; thinkingLevel?: string; cursorVariant?: string },
+  ) => Promise<void>;
   analysisRuns: BacklogAnalysisRun[];
   isAnalyzing: boolean;
   factoryApps: Array<{ id?: string; name?: string; columnKey?: string; templateId?: string }>;
@@ -1627,7 +1642,8 @@ function LineBoardSplitRunPopup({
         isDispatching={isDispatching}
         onDispatch={
           resolvedLineName
-            ? (model, thinkingLevel) => onDispatch(peekOrderId, { lineName: resolvedLineName, model, thinkingLevel })
+            ? (model, thinkingLevel, cursorVariant) =>
+                onDispatch(peekOrderId, { lineName: resolvedLineName, model, thinkingLevel, cursorVariant })
             : undefined
         }
         onClose={onClose}
@@ -2327,6 +2343,7 @@ function PhaseBoard({
               : []
           }
           cardsPending={cardsPending}
+          paging={columnPaging.open}
           workOrderCardContext={workOrderCardContext}
           onOpenWorkOrder={onOpenWorkOrder}
           colorId={columnColors[stage.key] ?? null}
@@ -2647,6 +2664,7 @@ function CustomStageColumn({
   validateName,
   runs,
   cardsPending,
+  paging,
   workOrderCardContext,
   onOpenWorkOrder,
   colorId,
@@ -2666,6 +2684,7 @@ function CustomStageColumn({
   validateName: (name: string) => string;
   runs: LinePhaseRunCard[];
   cardsPending: boolean;
+  paging: BoardColumnPaging;
   workOrderCardContext: WorkOrderCardContext;
   onOpenWorkOrder: (orderId: string, order?: FactoriesWorkOrder) => void;
   colorId: LineBoardColumnColorId | null;
@@ -2680,6 +2699,7 @@ function CustomStageColumn({
 }) {
   const lane = lineBoardColumnLaneProps(colorId, colorView, { mutedFallback: true });
   const disclosure = useColumnAutomationCollapsePreference(automationPreferenceKey, automations?.length ?? 0);
+  const canLoadMore = paging.hasMore || paging.canRetryFromStart;
   return (
     <WorkOrderBoardLane
       title={stage.name}
@@ -2690,7 +2710,7 @@ function CustomStageColumn({
       titleTestId={`lines-column-title-${stage.key}`}
       count={runs.length}
       emptyDescription="No tasks in this stage."
-      keepChildrenWhenEmpty={cardsPending}
+      keepChildrenWhenEmpty={cardsPending || canLoadMore}
       surfaceClassName={lane.surfaceClassName}
       className={lane.className}
       testId={`lines-custom-stage-${stage.key}`}
@@ -2726,7 +2746,11 @@ function CustomStageColumn({
         testId: `lines-custom-stage-${stage.key}-automation-rows`,
       })}
     >
-      <LineBoardColumnCardList pending={cardsPending} className={workOrderKanbanLaneScrollClassName}>
+      <LineBoardColumnCardList
+        pending={cardsPending}
+        className={workOrderKanbanLaneScrollClassName}
+        onRetryFromStart={canLoadMore && !paging.isLoading ? paging.onLoadMore : undefined}
+      >
         {runs.map((run) => (
           <li key={run.executionId}>
             <PhaseRunCard run={run} workOrderCardContext={workOrderCardContext} onOpenWorkOrder={onOpenWorkOrder} />
@@ -2789,6 +2813,7 @@ function VerifyColumn({
     hasMore: paging.hasMore,
     isLoading: paging.isLoading,
     onLoadMore: paging.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   return (
@@ -2802,7 +2827,7 @@ function VerifyColumn({
       tone="neutral"
       surfaceClassName={lane.surfaceClassName}
       emptyDescription="No tasks in Verify."
-      keepChildrenWhenEmpty={cardsPending}
+      keepChildrenWhenEmpty={cardsPending || paging.canRetryFromStart}
       className={lane.className}
       actions={
         <div className="flex shrink-0 items-center gap-0.5">
@@ -2856,6 +2881,7 @@ function VerifyColumn({
         pending={cardsPending}
         className={workOrderKanbanLaneScrollClassName}
         testId="lines-verify-column-scroll"
+        onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
         onScroll={(element) => {
           handleScroll(element);
           loadMoreIfNeeded(element);
@@ -2921,6 +2947,7 @@ function DoneColumn({
     hasMore: paging.hasMore,
     isLoading: paging.isLoading,
     onLoadMore: paging.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   return (
@@ -2934,7 +2961,7 @@ function DoneColumn({
       tone="done"
       surfaceClassName={lane.surfaceClassName}
       emptyDescription="No tasks in Done."
-      keepChildrenWhenEmpty={cardsPending}
+      keepChildrenWhenEmpty={cardsPending || paging.canRetryFromStart}
       className={lane.className}
       actions={
         <div className="flex shrink-0 items-center gap-0.5">
@@ -2973,6 +3000,7 @@ function DoneColumn({
         pending={cardsPending}
         className={workOrderKanbanLaneScrollClassName}
         testId="lines-done-column-scroll"
+        onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
         onScroll={(element) => {
           handleScroll(element);
           loadMoreIfNeeded(element);
@@ -3064,6 +3092,7 @@ function PhaseColumn({
     hasMore: paging.hasMore,
     isLoading: paging.isLoading,
     onLoadMore: paging.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   const visibleRuns = column.runs;
@@ -3084,7 +3113,7 @@ function PhaseColumn({
         surfaceClassName={lane.surfaceClassName}
         className={lane.className}
         emptyDescription="Nothing here."
-        keepChildrenWhenEmpty={cardsPending}
+        keepChildrenWhenEmpty={cardsPending || paging.canRetryFromStart}
         canRename={canRename}
         onRename={onRename}
         titleTestId={`lines-column-title-phase-${column.stepIndex}`}
@@ -3128,6 +3157,7 @@ function PhaseColumn({
           pending={cardsPending}
           className={workOrderKanbanLaneScrollClassName}
           testId={`lines-phase-column-scroll-${column.stepIndex}`}
+          onRetryFromStart={paging.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
           onScroll={(element) => {
             handleScroll(element);
             loadMoreIfNeeded(element);

@@ -16,6 +16,7 @@ const providerSources: Record<AgentProviderId, string> = {
 export function modelSourceId(plan: OnboardingAgentPlan) {
   if (plan.integrationName) return providerSources[plan.integrationName];
   if (plan.credentialsSource === "subscription") {
+    if (plan.component === "runnerCursor") return "cursor-subscription";
     return plan.component === "runnerCodex" ? "subscription" : "claude-subscription";
   }
   return "hosted";
@@ -30,6 +31,7 @@ export function onboardingModelOptions(sources: FactoriesWorkspaceModelSources) 
     readyProviders: AGENT_PROVIDER_IDS.filter((id) => ready.has(providerSources[id])),
     codex: offered.has("subscription") ? { ready: ready.has("subscription") } : undefined,
     claude: offered.has("claude-subscription") ? { ready: ready.has("claude-subscription") } : undefined,
+    cursor: offered.has("cursor-subscription"),
   };
 }
 

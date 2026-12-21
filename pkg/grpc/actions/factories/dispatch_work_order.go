@@ -67,8 +67,7 @@ func DispatchWorkOrder(ctx context.Context, organizationID string, req *pb.Dispa
 		actor,
 		int(req.GetStartStepIndex()),
 		req.GetReplaceActive(),
-		req.GetModel(),
-		req.GetThinkingLevel(),
+		models.FactoryLineStartOptions{Model: req.GetModel(), ThinkingLevel: req.GetThinkingLevel(), CursorVariant: req.GetCursorVariant()},
 	)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to dispatch work order")
@@ -118,13 +117,12 @@ func DispatchWorkOrderOnLine(
 	actor *uuid.UUID,
 	startIndex int,
 	replaceActive bool,
-	model string,
-	thinkingLevel string,
+	options models.FactoryLineStartOptions,
 ) (*models.Factory, *models.FactoryWorkOrder, error) {
 	var result *workOrderLineDispatchResult
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		result, err = dispatchWorkOrderOnLineTx(tx, factory, orderID, line, actor, startIndex, replaceActive, model, thinkingLevel)
+		result, err = dispatchWorkOrderOnLineTx(tx, factory, orderID, line, actor, startIndex, replaceActive, options)
 		return err
 	})
 	if err != nil {
@@ -196,8 +194,7 @@ func dispatchWorkOrderOnLineTx(
 	actor *uuid.UUID,
 	startIndex int,
 	replaceActive bool,
-	model string,
-	thinkingLevel string,
+	options models.FactoryLineStartOptions,
 ) (*workOrderLineDispatchResult, error) {
 	if factory == nil || line == nil || orderID == uuid.Nil {
 		return nil, invalidArgument("work order dispatch is incomplete")
@@ -242,10 +239,13 @@ func dispatchWorkOrderOnLineTx(
 		return nil, err
 	}
 
-	model = strings.TrimSpace(model)
-	normalizedThinking, err := runner.NormalizeDispatchThinkingLevel(thinkingLevel)
+	model := strings.TrimSpace(options.Model)
+	normalizedThinking, err := runner.NormalizeDispatchThinkingLevel(options.ThinkingLevel)
 	if err != nil {
 		return nil, invalidArgument(err.Error())
+	}
+	if factory.SubscriptionProvider() == models.SubscriptionProviderCursor && normalizedThinking == runner.DispatchThinkingDefault {
+		normalizedThinking = ""
 	}
 	validatePlan := func(steps []models.FactoryLineStep, firstStep int, model, thinkingLevel string, saved bool) error {
 		if !saved {
@@ -265,9 +265,6 @@ func dispatchWorkOrderOnLineTx(
 			}
 		}
 		if err := validateLineThinkingLevel(tx, factory, order, steps[firstStep:], model, thinkingLevel); err != nil {
-			return err
-		}
-		if err := order.ValidateCursorLineSteps(tx, steps[firstStep:], model); err != nil {
 			return err
 		}
 		return requireSavedBranchForImplementation(tx, factory, order, steps, firstStep)
@@ -308,7 +305,7 @@ func dispatchWorkOrderOnLineTx(
 
 	if retryStep {
 		_, started, err := order.RetryLineStep(tx, currentLine, startIndex, models.FactoryLineStartOptions{
-			Model: model, ThinkingLevel: normalizedThinking, ValidatePlan: validatePlan,
+			Model: model, ThinkingLevel: normalizedThinking, CursorVariant: options.CursorVariant, ValidatePlan: validatePlan,
 		})
 		if err != nil {
 			return nil, err
@@ -337,7 +334,7 @@ func dispatchWorkOrderOnLineTx(
 		return nil, err
 	}
 
-	_, results, err := currentLine.DispatchStageFromWithModel(tx, order, startIndex, model, normalizedThinking)
+	_, results, err := currentLine.DispatchStageWithOptions(tx, order, startIndex, models.FactoryLineStartOptions{Model: model, ThinkingLevel: normalizedThinking, CursorVariant: options.CursorVariant})
 	if err != nil {
 		return nil, err
 	}

@@ -25,6 +25,7 @@ type AgentActivityStreamResult = {
 };
 
 type StreamConnection = Omit<AgentActivityStreamResult, "activities"> & { executionId?: string };
+type ScopedActivityState = { executionId?: string; activity: AgentActivityState };
 
 function waitToReconnect(signal: AbortSignal) {
   return new Promise<void>((resolve) => {
@@ -49,6 +50,46 @@ function disconnectedConnection(current: StreamConnection, executionId: string, 
   };
 }
 
+function reduceScopedActivityRecords(
+  current: ScopedActivityState,
+  executionId: string,
+  records: AgentActivityRecord[],
+): ScopedActivityState {
+  const activity = current.executionId === executionId ? current.activity : emptyAgentActivityState;
+  return { executionId, activity: reduceAgentActivityRecords(activity, records) };
+}
+
+function createActivityRecordQueue(deliver: (records: AgentActivityRecord[]) => void) {
+  let pendingRecords: AgentActivityRecord[] = [];
+  let animationFrame: number | undefined;
+
+  function flush() {
+    animationFrame = undefined;
+    if (pendingRecords.length === 0) {
+      return;
+    }
+    const batch = pendingRecords;
+    pendingRecords = [];
+    deliver(batch);
+  }
+
+  return {
+    enqueue(record: AgentActivityRecord) {
+      pendingRecords.push(record);
+      if (animationFrame === undefined) {
+        animationFrame = window.requestAnimationFrame(flush);
+      }
+    },
+    clear() {
+      if (animationFrame !== undefined) {
+        window.cancelAnimationFrame(animationFrame);
+        animationFrame = undefined;
+      }
+      pendingRecords = [];
+    },
+  };
+}
+
 export function useAgentActivityStream({
   organizationId,
   canvasId,
@@ -60,7 +101,7 @@ export function useAgentActivityStream({
   executionId?: string;
   active: boolean;
 }): AgentActivityStreamResult {
-  const [scopedState, setScopedState] = useState<{ executionId?: string; activity: AgentActivityState }>({
+  const [scopedState, setScopedState] = useState<ScopedActivityState>({
     executionId,
     activity: emptyAgentActivityState,
   });
@@ -106,16 +147,14 @@ function connectAgentActivity({
   canvasId?: string;
   executionId?: string;
   active: boolean;
-  setScopedState: Dispatch<SetStateAction<{ executionId?: string; activity: AgentActivityState }>>;
+  setScopedState: Dispatch<SetStateAction<ScopedActivityState>>;
   setConnection: Dispatch<SetStateAction<StreamConnection>>;
 }) {
   if (!organizationId || !canvasId || !executionId || !active) {
     return;
   }
   const abortController = new AbortController();
-  const pendingRecords: AgentActivityRecord[] = [];
   let stream: LiveLogStream | undefined;
-  let animationFrame: number | undefined;
   let quietTimer: number | undefined;
   let stoppedForQuiet = false;
 
@@ -138,26 +177,9 @@ function connectAgentActivity({
     }, QUIET_ABORT_MS);
   };
 
-  const flushRecords = () => {
-    animationFrame = undefined;
-    if (pendingRecords.length === 0) {
-      return;
-    }
-    const records = pendingRecords.splice(0, pendingRecords.length);
-    setScopedState((current) => ({
-      executionId,
-      activity: reduceAgentActivityRecords(
-        current.executionId === executionId ? current.activity : emptyAgentActivityState,
-        records,
-      ),
-    }));
-  };
-  const queueRecord = (record: AgentActivityRecord) => {
-    pendingRecords.push(record);
-    if (animationFrame === undefined) {
-      animationFrame = window.requestAnimationFrame(flushRecords);
-    }
-  };
+  const recordQueue = createActivityRecordQueue((records) => {
+    setScopedState((current) => reduceScopedActivityRecords(current, executionId, records));
+  });
 
   const run = async () => {
     while (!abortController.signal.aborted) {
@@ -171,7 +193,7 @@ function connectAgentActivity({
           },
           onRecord: (record) => {
             armQuietTimer();
-            queueRecord(record);
+            recordQueue.enqueue(record);
           },
           onLogLine: () => undefined,
           onStreamError: (message) => setConnection((current) => disconnectedConnection(current, executionId, message)),
@@ -204,9 +226,6 @@ function connectAgentActivity({
     abortController.abort();
     clearQuietTimer();
     stream?.stop();
-    if (animationFrame !== undefined) {
-      window.cancelAnimationFrame(animationFrame);
-    }
-    pendingRecords.length = 0;
+    recordQueue.clear();
   };
 }

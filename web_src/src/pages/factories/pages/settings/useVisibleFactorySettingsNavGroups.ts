@@ -1,9 +1,13 @@
+import { useContext } from "react";
+import { AccountContext } from "@/contexts/accountContextState";
+import { useCursorSubscriptionAccess } from "@/hooks/useCursorSubscriptionAccess";
+import { useCursorStatus } from "@/hooks/useCursorConnection";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
 import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useBillingProductEnabled } from "@/hooks/useBillingProductEnabled";
 import { useOrganizationFleetAccess } from "@/hooks/useOrganizationFleetManagement";
-import { FEATURE_CURSOR, FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
+import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
 
 import {
   type FactorySettingsNavGroup,
@@ -24,9 +28,10 @@ function visibleFactorySettingsNavGroups(
   groups: FactorySettingsNavGroup[],
   hasExperimentalFeature: (featureId: string) => boolean,
   claudeAvailable: boolean,
+  cursorAvailable: boolean,
 ): FactorySettingsNavGroup[] {
   const hiddenNavItemIds = new Set<string>();
-  if (!hasExperimentalFeature(FEATURE_CURSOR)) {
+  if (!cursorAvailable) {
     hiddenNavItemIds.add("account-cursor");
   }
   if (!hasExperimentalFeature(FEATURE_SUPERPLANE_MCP_SERVER)) {
@@ -54,13 +59,30 @@ function visibleFactorySettingsNavGroups(
  */
 export function useVisibleFactorySettingsNavGroups(organizationId: string): FactorySettingsNavGroup[] {
   const settingsNavGroups = useFactorySettingsNavGroups();
-  const { hasPermission, isLoading: permissionsLoading } = usePermissions();
-  const { has: hasExperimentalFeature } = useExperimentalFeature(organizationId);
+  const { currentUserId, hasPermission, isLoading: permissionsLoading } = usePermissions();
+  const { has: hasExperimentalFeature, organizationReady } = useExperimentalFeature(organizationId);
+  const account = useContext(AccountContext)?.account;
+  const cursorAccess = useCursorSubscriptionAccess(organizationId);
+  // After rollback a member must still be able to find and remove a personal connection.
+  const checkCleanup = Boolean(
+    account &&
+      !account.support_session?.active &&
+      organizationReady &&
+      !cursorAccess.isLoading &&
+      !cursorAccess.enabled,
+  );
+  const cursor = useCursorStatus(organizationId, currentUserId ?? "", checkCleanup, "navigation");
+  const cursorCleanup = checkCleanup && Boolean(cursor.data?.status && cursor.data.status !== "disconnected");
   const claude = useClaudeSubscriptionAccess(organizationId);
   const billingProductEnabled = useBillingProductEnabled();
   const fleetAccess = useOrganizationFleetAccess(organizationId);
   const permitted = filterFactorySettingsNavGroupsByPermission(settingsNavGroups, hasPermission, permissionsLoading);
-  const featureVisible = visibleFactorySettingsNavGroups(permitted, hasExperimentalFeature, claude.enabled === true);
+  const featureVisible = visibleFactorySettingsNavGroups(
+    permitted,
+    hasExperimentalFeature,
+    claude.enabled === true,
+    cursorAccess.enabled === true || cursorCleanup,
+  );
   const visible = fleetAccess.showNavigation
     ? featureVisible
     : featureVisible

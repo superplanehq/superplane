@@ -77,7 +77,7 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 			if err := fleet.RequireCursorSupport(); err != nil {
 				return err
 			}
-			if err := c.cursor.Reserve(tx, id, fleet.RunnerVersion); err != nil {
+			if err := c.cursor.Reserve(tx, id, fleet.RunnerVersion, spec.Authorization); err != nil {
 				return err
 			}
 		}

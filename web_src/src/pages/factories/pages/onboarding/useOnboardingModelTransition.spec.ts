@@ -140,6 +140,52 @@ it("opens starting credits directly after intake when the first workspace uses h
   expect(finish).not.toHaveBeenCalled();
 });
 
+it("waits to check model access before it opens the agent step", async () => {
+  const { result, rerender, finish, goToScreen } = mount(false, "tickets", false, null, false);
+  await act(async () => result.current.afterTickets());
+  expect(result.current.pending).toBe(true);
+  expect(verify).not.toHaveBeenCalled();
+  rerender({ saving: false, modelsReady: true });
+  await waitFor(() => expect(goToScreen).toHaveBeenCalledWith("agent"));
+  expect(finish).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("waits for the saved Grok Build owner after checkout, eligible %s", async (eligible) => {
+  Object.assign(cardStep, {
+    available: true,
+    planActive: true,
+    activePlanKey: "pay_as_you_go",
+    hasPaymentMethod: true,
+  });
+  const finish = vi.fn(async () => {});
+  const goToScreen = vi.fn();
+  const { result, rerender } = renderHook(
+    ({ loading }) => {
+      const model = {
+        saving: false,
+        finish,
+        saveAgent: async () => true,
+        modelAccess: { showConnectAgent: true, ready: true, error: null, verify },
+        agentCredentialChoice: "cursor-subscription" as const,
+        agentLoading: loading,
+        subscription: { cursor: { ready: !loading && eligible, connect: vi.fn() } },
+      };
+      return useOnboardingModelTransition(model, { screen: "complete", goToScreen }, "org", true);
+    },
+    { initialProps: { loading: true } },
+  );
+  expect(result.current.pending).toBe(true);
+  rerender({ loading: false });
+  expect(result.current.pending).toBe(false);
+  await act(async () => result.current.continueAfterModelAccess());
+  if (eligible) {
+    expect(finish).toHaveBeenCalledTimes(1);
+    return;
+  }
+  expect(finish).not.toHaveBeenCalled();
+  expect(goToScreen).toHaveBeenCalledWith("agent");
+});
+
 it("skips the card step for an organization that already has a paid plan", async () => {
   Object.assign(cardStep, { available: true, required: false, planActive: true });
   const { result, goToScreen } = mount();

@@ -73,7 +73,7 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 	if spec.CursorSubscription {
 		token, err := s.mintCursorGrant(db, task, runner.ID, expires)
 		if err != nil {
-			writeError(w, cursorGrantStatus(err), "Cursor subscription grant is unavailable")
+			writeError(w, cursorGrantStatus(err), "Grok Build subscription grant is unavailable")
 			return
 		}
 		credential.CursorSubscriptionToken = token

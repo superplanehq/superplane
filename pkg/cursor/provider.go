@@ -15,20 +15,21 @@ import (
 )
 
 const (
-	Catalog  = "/v1/models"
-	Exchange = "/auth/exchange_user_api_key"
-	Privacy  = "/aiserver.v1.DashboardService/GetUserPrivacyMode"
-	Config   = "/aiserver.v1.ServerConfigService/GetServerConfig"
-	Team     = "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam"
-	Stream   = "/agent.v1.AgentService/RunSSE"
-	Bidi     = "/aiserver.v1.BidiService/BidiAppend"
+	Catalog   = "/v1/models"
+	Exchange  = "/auth/exchange_user_api_key"
+	Privacy   = "/aiserver.v1.DashboardService/GetUserPrivacyMode"
+	Config    = "/aiserver.v1.ServerConfigService/GetServerConfig"
+	Team      = "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam"
+	TeamRepos = "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam"
+	Stream    = "/agent.v1.AgentService/RunSSE"
+	Bidi      = "/aiserver.v1.BidiService/BidiAppend"
 )
 
 func Method(path string) string {
 	switch path {
 	case Catalog:
 		return http.MethodGet
-	case Exchange, Privacy, Config, Team, Stream, Bidi:
+	case Exchange, Privacy, Config, Team, TeamRepos, Stream, Bidi:
 		return http.MethodPost
 	}
 	return ""
@@ -46,16 +47,17 @@ type cachedToken struct {
 	until time.Time
 }
 
+var ErrRateLimited = errors.New("Cursor rate limit reached")
+var ErrSelectionUnavailable = errors.New("Cursor model or variant is no longer available")
 var errProvider = errors.New("Cursor request failed")
 
 // Only the catalog and exchange accept the member key. Never follow redirects
 // or forward caller-supplied authentication, destinations or cookies.
-func (p *Provider) request(ctx context.Context, path, token string, body []byte, headers http.Header) (*http.Response, error) {
+func (p *Provider) request(ctx context.Context, method, path, token string, body []byte, headers http.Header) (*http.Response, error) {
 	host := "https://api2.cursor.sh"
 	if path == Catalog {
 		host = "https://api.cursor.com"
 	}
-	method := Method(path)
 	if method == "" {
 		return nil, errProvider
 	}
@@ -78,7 +80,10 @@ func (p *Provider) request(ctx context.Context, path, token string, body []byte,
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return nil, ErrRateLimited
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			return nil, ErrCatalogAccessDenied
 		}
 		return nil, errProvider
@@ -96,7 +101,7 @@ func (p *Provider) Access(ctx context.Context, version, key string) (string, err
 		}
 		ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 		defer cancel()
-		resp, err := p.request(ctx, Exchange, key, []byte("{}"), http.Header{"Content-Type": {"application/json"}})
+		resp, err := p.request(ctx, http.MethodPost, Exchange, key, []byte("{}"), http.Header{"Content-Type": {"application/json"}})
 		if err != nil {
 			return nil, err
 		}
@@ -143,10 +148,14 @@ func (p *Provider) Access(ctx context.Context, version, key string) (string, err
 }
 
 func (p *Provider) RPC(ctx context.Context, path, version, token string, body []byte, headers http.Header) (*http.Response, error) {
-	if path == Catalog || path == Exchange {
+	if path == Exchange || Method(path) != http.MethodPost {
 		return nil, errProvider
 	}
-	resp, err := p.request(ctx, path, token, body, headers)
+	return p.postRPC(ctx, path, version, token, body, headers)
+}
+
+func (p *Provider) postRPC(ctx context.Context, path, version, token string, body []byte, headers http.Header) (*http.Response, error) {
+	resp, err := p.request(ctx, http.MethodPost, path, token, body, headers)
 	if errors.Is(err, ErrCatalogAccessDenied) {
 		p.mu.Lock()
 		if p.tokens[version].value == token {
@@ -157,27 +166,11 @@ func (p *Provider) RPC(ctx context.Context, path, version, token string, body []
 	return resp, err
 }
 
-type variant struct {
-	Params  []Parameter `json:"params"`
-	Default bool        `json:"isDefault"`
-	MaxMode bool        `json:"isMaxMode"`
-}
-type catalogItem struct {
-	Model
-	Variants   []variant `json:"variants"`
-	Parameters []struct {
-		ID     string `json:"id"`
-		Values []struct {
-			Value string `json:"value"`
-		} `json:"values"`
-	} `json:"parameters"`
-}
-
 // Select the same native variant as run.js and return only the lease model.
-func (p *Provider) Selection(ctx context.Context, key, model string) (Selection, []byte, error) {
+func (p *Provider) Selection(ctx context.Context, key, model string, variantID *string) (Selection, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
-	resp, err := p.request(ctx, Catalog, key, nil, nil)
+	resp, err := p.request(ctx, http.MethodGet, Catalog, key, nil, nil)
 	if err != nil {
 		return Selection{}, nil, err
 	}
@@ -190,7 +183,10 @@ func (p *Provider) Selection(ctx context.Context, key, model string) (Selection,
 		return Selection{}, nil, errProvider
 	}
 	for _, rawItem := range catalog.Items {
-		var item catalogItem
+		var item struct {
+			Model
+			Parameters json.RawMessage `json:"parameters"`
+		}
 		if json.Unmarshal(rawItem, &item) != nil {
 			return Selection{}, nil, errProvider
 		}
@@ -198,26 +194,56 @@ func (p *Provider) Selection(ctx context.Context, key, model string) (Selection,
 			continue
 		}
 		selected := Selection{ID: model}
-		if len(item.Variants) > 0 {
-			v := item.Variants[0]
-			for _, candidate := range item.Variants {
-				if candidate.Default {
-					v = candidate
-					break
-				}
+		if variantID != nil && *variantID == "" {
+			// Embedded scripts from before explicit empty selection still use
+			// the default when no variant argument was passed.
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(rawItem, &entry); err != nil {
+				return Selection{}, nil, errProvider
 			}
-			selected.Params, selected.MaxMode = v.Params, v.MaxMode
-		} else {
-			for _, param := range item.Parameters {
-				if len(param.Values) == 0 {
+			delete(entry, "variants")
+			delete(entry, "parameters")
+			rawItem, err = json.Marshal(entry)
+			if err != nil {
+				return Selection{}, nil, err
+			}
+			item.Variants = nil
+		}
+		found := false
+		for _, v := range item.Variants {
+			if (variantID == nil && v.Default) || (variantID != nil && v.Key() == *variantID) {
+				selected.Params, selected.MaxMode = v.Params, v.MaxMode
+				found = true
+				break
+			}
+		}
+		if variantID != nil && *variantID != "" && !found {
+			return Selection{}, nil, ErrSelectionUnavailable
+		}
+		if variantID == nil && !found {
+			if len(item.Variants) > 0 {
+				selected.Params, selected.MaxMode = item.Variants[0].Params, item.Variants[0].MaxMode
+			} else if len(item.Parameters) > 0 {
+				var parameters []struct {
+					ID     string `json:"id"`
+					Values []struct {
+						Value string `json:"value"`
+					} `json:"values"`
+				}
+				if json.Unmarshal(item.Parameters, &parameters) != nil {
 					return Selection{}, nil, errProvider
 				}
-				selected.Params = append(selected.Params, Parameter{param.ID, param.Values[0].Value})
+				for _, param := range parameters {
+					if len(param.Values) == 0 {
+						return Selection{}, nil, errProvider
+					}
+					selected.Params = append(selected.Params, Parameter{ID: param.ID, Value: param.Values[0].Value})
+				}
 			}
 		}
 		catalog.Items = []json.RawMessage{rawItem}
 		data, err := json.Marshal(catalog)
 		return selected, data, err
 	}
-	return Selection{}, nil, errProvider
+	return Selection{}, nil, ErrSelectionUnavailable
 }

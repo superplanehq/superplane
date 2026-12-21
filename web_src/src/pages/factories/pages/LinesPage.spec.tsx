@@ -1,5 +1,4 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
@@ -14,7 +13,6 @@ import type {
 } from "@/api-client";
 import type * as canvasData from "@/hooks/useCanvasData";
 import type * as factoryData from "@/hooks/useFactoryData";
-import { factoryQueryKeys } from "@/hooks/useFactoryData";
 import * as apiClient from "@/api-client";
 import type * as integrationsData from "@/hooks/useIntegrations";
 import { resetFactoryBoardLaneScrollPositions } from "@/hooks/useFactoryBoardLaneScroll";
@@ -70,6 +68,7 @@ import { clearBacklogAnalysisPending, markBacklogAnalysisPending } from "../lib/
 import type { FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
 import { lineBoardColumnLaneProps } from "./lineBoardColumnColors";
 import { LinesBoardSpecHarness } from "./linesPageSpecRender";
+import { expectArchiveAfterBoardRefresh } from "./linesPageArchiveSpecScenario";
 import { ClaudeSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { ADD_INTAKE_COPY } from "./lineIntakeModel";
 import {
@@ -124,7 +123,12 @@ const createFactoryLineMutateAsync = vi.fn();
 const updateFactoryLineMutateAsync = vi.fn();
 const updateLineIsPending = vi.hoisted(() => ({ value: false }));
 const permissions = vi.hoisted(() => ({ canUpdateFactories: true }));
-const idleBoardPage = () => ({ hasNextPage: false, isFetchingNextPage: false, fetchNextPage: vi.fn() });
+const idleBoardPage = (): {
+  hasNextPage: boolean;
+  isFetching?: boolean;
+  isFetchingNextPage: boolean;
+  fetchNextPage: ReturnType<typeof vi.fn>;
+} => ({ hasNextPage: false, isFetchingNextPage: false, fetchNextPage: vi.fn() });
 const useFactoryWorkOrders = vi.fn(() => ({ data: [] as FactoriesWorkOrderSummary[] }));
 const useFactoryBoardWorkOrders = vi.fn((_organizationId?: string, _factoryId?: string, _options?: unknown) => ({
   workOrders: useFactoryWorkOrders().data ?? [],
@@ -805,71 +809,63 @@ describe("LinesPage board", () => {
   });
 
   it("returns to the board when a refresh removes the draft before archive completes", async () => {
+    liveTaskQueries.enabled = true;
+    try {
+      await expectArchiveAfterBoardRefresh();
+    } finally {
+      liveTaskQueries.enabled = false;
+    }
+  });
+
+  it("archives a task without reloading the loaded board pages", async () => {
     const [candidate] = REVIEW_CANDIDATE_WORK_ORDERS;
-    const order = { ...candidate, origin: undefined, checks: DEFAULT_CHECKS_BY_ORDER_ID[candidate.id ?? ""] };
-    const board = factoryHomePath("org-1", PRIMARY_FACTORY_ROUTE_SEGMENT);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const order = { ...candidate, origin: undefined };
+    const drafts = [
+      order,
+      ...Array.from({ length: 3 }, (_, index) => ({
+        ...order,
+        id: `draft-${index}`,
+        number: String(900 + index),
+        title: `Draft ${index}`,
+      })),
+    ];
     const response = { request: new Request("http://localhost/tasks"), response: new Response() };
-    let archived = false;
-    let resolveClose!: (result: { data: { order: FactoriesWorkOrder } } & typeof response) => void;
-    const closeResponse = new Promise<{ data: { order: FactoriesWorkOrder } } & typeof response>((resolve) => {
-      resolveClose = resolve;
+    let visibleDrafts = drafts;
+    const list = vi.spyOn(apiClient, "factoriesListWorkOrders").mockImplementation(async ({ query }) => {
+      const orders = query?.states?.includes("STATE_DRAFT") ? visibleDrafts : [];
+      const start = query?.beforeId ? orders.findIndex(({ id }) => id === query.beforeId) + 1 : 0;
+      return {
+        ...response,
+        data: { orders: orders.slice(start, start + 2), hasNextPage: start + 2 < orders.length },
+      };
     });
-    const close = vi.spyOn(apiClient, "factoriesCloseWorkOrder").mockReturnValue(closeResponse);
-    const list = vi.spyOn(apiClient, "factoriesListWorkOrders").mockImplementation(async ({ query }) => ({
-      ...response,
-      data: { orders: !archived && query?.states?.includes("STATE_DRAFT") ? [order] : [] },
-    }));
-    const describe = vi.spyOn(apiClient, "factoriesDescribeWorkOrder").mockImplementation(async () => {
-      if (archived) throw new Error("Not Found");
-      return { ...response, data: { order } };
+    const close = vi.spyOn(apiClient, "factoriesCloseWorkOrder").mockImplementation(async () => {
+      visibleDrafts = drafts.slice(1);
+      return { ...response, data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } } };
     });
+    const describe = vi
+      .spyOn(apiClient, "factoriesDescribeWorkOrder")
+      .mockResolvedValue({ ...response, data: { order } });
     const artifacts = vi.spyOn(apiClient, "factoriesListWorkOrderArtifacts").mockResolvedValue({
       ...response,
       data: { artifacts: [] },
     });
     liveTaskQueries.enabled = true;
-    const view = render(
-      <LinesBoardSpecHarness
-        path={`${board}/task/${order.number}?lineId=${REFUND_LINE_PLAN_ID}`}
-        queryClient={client}
-      />,
-    );
+    const view = renderLinesBoard();
     try {
+      const firstCard = await screen.findByTestId(`work-order-card-${order.id}`);
+      fireEvent.scroll(screen.getByTestId("lines-backlog-column-scroll"));
+      await screen.findByTestId("work-order-card-draft-2");
+      fireEvent.click(within(firstCard).getByRole("button", { name: /^Open / }));
       const popup = within(await screen.findByTestId("work-order-split-run"));
-      const card = screen.getByTestId(`work-order-card-${order.id}`);
-      expect(card).toBeVisible();
+      list.mockClear();
+
       fireEvent.click(popup.getByRole("button", { name: "Archive" }));
-      await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
 
-      archived = true;
-      await act(async () => {
-        await client.invalidateQueries({
-          queryKey: factoryQueryKeys.workOrdersPagePrefix("org-1", PRIMARY_FACTORY_ID),
-        });
-      });
-      // Poll a boolean to avoid formatting the whole popup while it is still mounted.
-      await waitFor(() => expect(screen.queryByTestId("work-order-split-run") !== null).toBe(false));
-      // The list refresh can trigger a permalink lookup before the archive response arrives.
-      await waitFor(() =>
-        expect(
-          client.getQueryState(factoryQueryKeys.workOrderDetail("org-1", PRIMARY_FACTORY_ID, order.number ?? ""))
-            ?.status,
-        ).toBe("error"),
-      );
-      describe.mockClear();
-
-      await act(async () => {
-        resolveClose({
-          ...response,
-          data: { order: { ...order, state: "STATE_CLOSED", result: "RESULT_ARCHIVED" } },
-        });
-      });
-
-      await waitFor(() => expect(screen.getByTestId("lines-test-location").textContent).toBe(board));
-      expect(card).not.toBeInTheDocument();
-      expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
-      expect(describe).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.queryByTestId("work-order-split-run") === null).toBe(true));
+      expect(firstCard).not.toBeInTheDocument();
+      expect(screen.getByTestId("work-order-card-draft-2")).toBeVisible();
+      expect(list).not.toHaveBeenCalled();
     } finally {
       view.unmount();
       liveTaskQueries.enabled = false;
@@ -891,7 +887,8 @@ describe("LinesPage board", () => {
   it("keeps the current line when a card opens from a second line", async () => {
     useFactoryWorkOrders.mockReturnValue({ data: REVIEW_CANDIDATE_WORK_ORDERS });
     const user = userEvent.setup();
-    renderLinesBoard(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`);
+    const board = `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}?lineId=${REFUND_LINE_HOTFIX_ID}`;
+    renderLinesBoard(board);
 
     await user.click(screen.getByRole("button", { name: "Open Add retry handling to webhook delivery" }));
 
@@ -903,9 +900,7 @@ describe("LinesPage board", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("work-order-split-run")).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId("lines-test-location")).toHaveTextContent(
-      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT.toLowerCase()}`,
-    );
+    expect(screen.getByTestId("lines-test-location").textContent).toBe(board);
   });
 
   it("does not reopen the popup when Back is pressed after Close", async () => {
@@ -3677,32 +3672,35 @@ describe("LinesPage Implement phase window", () => {
     expect(screen.getByTestId("lines-phase-run-exec-wo-kickoff-4")).toBeInTheDocument();
   });
 
-  it("starts an overflowing Implement column at the first page and loads more on scroll", async () => {
+  it("loads more in the Implement column after a scroll during a refresh", async () => {
     restoreHeights = stubElementHeights({ scrollHeight: 2000, clientHeight: 240 });
     const orders = Array.from({ length: 8 }, (_, index) =>
       dispatchDraftToImplement(kickoffDraft(index), new Date(Date.now() + index * 1000).toISOString()),
     );
     const fetchNextOpen = vi.fn();
     useFactoryWorkOrders.mockReturnValue({ data: orders });
-    useFactoryBoardWorkOrders.mockReturnValue({
+    const board = {
       workOrders: orders,
       isLoading: false,
       isPlaceholderData: false,
       backlog: idleBoardPage(),
-      open: { hasNextPage: true, isFetchingNextPage: false, fetchNextPage: fetchNextOpen },
+      open: { hasNextPage: true, isFetching: true, isFetchingNextPage: false, fetchNextPage: fetchNextOpen },
       done: idleBoardPage(),
-    });
-    renderLinesBoard();
+    };
+    useFactoryBoardWorkOrders.mockReturnValue(board);
+    const view = renderLinesBoard();
 
     expect(implementPhaseCards()).toHaveLength(8);
 
     const scroller = screen.getByTestId("lines-phase-column-scroll-0");
     scroller.scrollTop = 1760;
     fireEvent.scroll(scroller);
+    expect(fetchNextOpen).not.toHaveBeenCalled();
 
-    await waitFor(() => {
-      expect(fetchNextOpen).toHaveBeenCalled();
-    });
+    useFactoryBoardWorkOrders.mockReturnValue({ ...board, open: { ...board.open, isFetching: false } });
+    view.rerender(<LinesBoardSpecHarness path={`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}`} />);
+
+    await waitFor(() => expect(fetchNextOpen).toHaveBeenCalledTimes(1));
   });
 
   it("keeps Implement column scroll after a card opens and closes", async () => {

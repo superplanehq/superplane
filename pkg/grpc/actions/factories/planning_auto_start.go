@@ -48,7 +48,7 @@ func MaybeAutoStartPlannedWorkOrder(db *gorm.DB, runID uuid.UUID) error {
 		return err
 	}
 	// Auto-start is a system action and keeps the draft's owners.
-	_, dispatched, err := DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, "", "")
+	_, dispatched, err := DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, models.FactoryLineStartOptions{})
 	if err != nil {
 		return err
 	}

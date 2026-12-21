@@ -9,6 +9,7 @@ import type {
   FactoriesFactoryCodexConnection,
   FactoriesWorkspaceModelSources,
   FactoriesCodexMemberUsage,
+  FactoriesCursorMemberUsage,
   FactoriesFactoryIntake,
   FactoriesFactoryIntakeRun,
   FactoriesFactoryLine,
@@ -17,6 +18,7 @@ import type {
   FactoriesWorkOrderRunUsageRow,
   MeDescribeVcsProviderOnboardingResponse,
   MeCursorConnection,
+  MeDescribeCursorUsageResponse,
   MeModelStatusCell,
   MeNotificationSettings,
   FactoriesWorkOrder,
@@ -393,7 +395,11 @@ export interface FactoriesFixture {
   workspaceModelSources?: FactoriesWorkspaceModelSources;
   codexConnection?: FactoriesFactoryCodexConnection;
   cursorConnection?: MeCursorConnection;
+  cursorConnectionBeforeSignIn?: MeCursorConnection;
+  cursorUsage?: MeDescribeCursorUsageResponse;
+  cursorMembers?: FactoriesCursorMemberUsage[];
   cursorConnectionReadError?: boolean;
+  workspaceCursorCatalogIds?: string[];
   codexMembers?: FactoriesCodexMemberUsage[];
   codexMembersError?: boolean;
   codexMembersDelayMs?: number;

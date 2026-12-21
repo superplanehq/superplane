@@ -87,11 +87,7 @@ import {
 import { createFactoryLinePath } from "./pages/factories/lib/factoryPagePaths";
 import { isPublicFactoryLinePath } from "./pages/factories/lib/publicFactoryLinePath";
 import { FactoryLineAccessGate } from "./pages/factories/pages/FactoryLineAccessGate";
-import {
-  FactoryMoreRouteSwitch,
-  FactoryWorkspaceLayoutSwitch,
-  WorkOrderDetailRouteSwitch,
-} from "./pages/factories/mobile/MobileShellSwitch";
+import { FactoryMoreRouteSwitch, FactoryWorkspaceLayoutSwitch } from "./pages/factories/mobile/MobileShellSwitch";
 import { WorkspaceLoadingProvider } from "./pages/factories/layout/workspaceLoading";
 import { OnboardingEntryPathProvider } from "./pages/factories/pages/onboarding/OnboardingEntryPathProvider";
 import { InitialWorkspaceOnboarding } from "./pages/factories/pages/onboarding/InitialWorkspaceOnboarding";
@@ -199,7 +195,8 @@ function organizationScopedRouteTree() {
               <Route path="new" element={<CreateWorkOrderComposeGate />} />
               <Route path=":orderId" element={<LegacyWorkOrderDetailRedirect />} />
             </Route>
-            <Route path="task/:orderNumber" element={<WorkOrderDetailRouteSwitch />} />
+            {/* Keep the desktop board mounted while its task popup is open. */}
+            <Route path="task/:orderNumber" element={<FactoryBoardIndex taskDetail />} />
             {/* Back-compat for bookmarks made before `work-order(s)` was renamed to `task(s)`. */}
             <Route path="work-orders/*" element={<LegacyWorkOrdersRedirect />} />
             <Route path="work-order/:orderNumber" element={<LegacyWorkOrderPermalinkRedirect />} />

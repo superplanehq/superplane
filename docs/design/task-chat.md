@@ -164,7 +164,7 @@ into the task chat. The copy is idempotent.
 
 ### Recover an interrupted action index migration
 
-If migration `20261218033216` fails or validation at `20261218033316` fails,
+If migration `20261221171256` fails or validation at `20261221171258` fails,
 check `pg_index.indisvalid` for `public.idx_task_chat_messages_action_run_v2`.
 If the replacement index exists and is invalid, run this SQL outside a transaction:
 
@@ -173,18 +173,18 @@ DROP INDEX CONCURRENTLY public.idx_task_chat_messages_action_run_v2;
 ```
 
 Use the same database URL and migration source as the failed deployment.
-Run `migrate force 20261218031213` to clear the dirty state.
+Run `migrate force 20261221171255` to clear the dirty state.
 Run `migrate up` to build and validate the replacement and remove the old index.
-If only the retirement migration `20261218033317` failed, run `migrate force 20261218033316` and then `migrate up`.
+If only the retirement migration `20261221171259` failed, run `migrate force 20261221171258` and then `migrate up`.
 
 For a database dirty at a version from an earlier build of this branch, use the
 last successful version before you run `migrate up`:
 
 | Dirty version | Version to force |
 | --- | --- |
-| `20261218004931` | `20261218004929` |
-| `20261218031147` | `20261218004931` |
-| `20261218031157` or `20261218031213` | `20261218031148` |
+| `20261221171249` | `20261221171247` |
+| `20261221171250` | `20261221171249` |
+| `20261221171253` or `20261221171255` | `20261221171252` |
 
 ## Plan panel
 

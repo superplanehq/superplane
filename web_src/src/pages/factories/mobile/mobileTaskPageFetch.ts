@@ -5,10 +5,7 @@ const defaultLineModels = {
   ],
 };
 
-export function taskPageFetch(
-  original: typeof fetch,
-  lineModels?: (url: URL) => { models: { id: string; name: string }[] },
-) {
+export function taskPageFetch(original: typeof fetch, lineModels?: (url: URL) => object) {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url, "http://localhost");

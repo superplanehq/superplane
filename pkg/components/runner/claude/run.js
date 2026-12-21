@@ -1619,6 +1619,8 @@ async function postClaudeFinalReply(options) {
 }
 
 module.exports = {
+  reportSubscriptionUsage,
+  thinkingArgs,
   allowedClaudeTools,
   postClaudeFinalReply,
   claudeSubscriptionAuthFailure,

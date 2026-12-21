@@ -311,7 +311,7 @@ func TestSpendingBreakdownLabelUsesFundingSourceNames(t *testing.T) {
 	assert.Equal(t, "SuperPlane-hosted", billingmodels.SpendingBreakdownLabel("hosted", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
 	assert.Equal(t, "Bring your own key", billingmodels.SpendingBreakdownLabel("byok", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
 	assert.Equal(t, "ChatGPT subscription", billingmodels.SpendingBreakdownLabel("subscription", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
-	assert.Equal(t, "Cursor subscription", billingmodels.SpendingBreakdownLabel("cursor_subscription", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
+	assert.Equal(t, "Grok Build subscription", billingmodels.SpendingBreakdownLabel("cursor_subscription", billingmodels.SpendingCatalogs{}, billingmodels.SpendingGroupByFundingSource))
 }
 
 func TestSpendingBreakdownLabelStripsOpenRouterPrefix(t *testing.T) {

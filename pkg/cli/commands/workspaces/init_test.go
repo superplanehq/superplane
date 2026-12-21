@@ -472,10 +472,9 @@ func runInitReview(t *testing.T, finalKey, beforeCreate, duringCreate, wantFile,
 	send("/widget")
 	waitFor("▸ acme/widget")
 	send("\r")
-	waitFor("workspace template do you want to use?")
-	send("/audit")
-	waitFor("audit▏")
-	send("\r")
+	waitFor("@acme/unrelated")
+	// Wait for the review after submitting the search. The terminal can draw the query in pieces.
+	send("/audit\r")
 	if existingManifest {
 		waitFor("Y Overwrite and create workspace")
 		if finalKey == "N" {

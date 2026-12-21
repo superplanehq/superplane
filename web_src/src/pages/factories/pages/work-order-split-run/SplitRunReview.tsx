@@ -185,7 +185,9 @@ export function SplitRunReview({
   const actions = canAct
     ? footer.actions.filter((action) => action.kind !== "refine" && action.kind !== "archive")
     : [];
+  const modelIssue = actions.find((action) => action.kind === "start")?.modelIssue;
   const requestStart = () => {
+    if (modelIssue) return;
     if (confirmUnclearStart && needsStartConfirm(splitRunFooterScores(footer))) {
       setConfirmOpen(true);
       return;
@@ -193,6 +195,7 @@ export function SplitRunReview({
     void onStart?.();
   };
   const confirmStart = (skipNext: boolean) => {
+    if (modelIssue) return;
     if (skipNext) {
       persistSkipStartConfirm();
     }
@@ -213,6 +216,11 @@ export function SplitRunReview({
       className={cn(compact && !actionsOnly && !ctaOnly ? "min-w-0 flex-1" : "shrink-0", className)}
       data-testid={actionsOnly ? undefined : "split-run-review"}
     >
+      {modelIssue ? (
+        <p className="mb-1 text-xs text-muted-foreground" role="status">
+          {modelIssue}
+        </p>
+      ) : null}
       <SplitRunAttentionNote
         note={note}
         tone={splitRunDecisionTone(footer)}

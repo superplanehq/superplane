@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -51,6 +52,39 @@ func FindRefinementWorkOrder(tx *gorm.DB, runID uuid.UUID) (*FactoryWorkOrder, e
 		return nil, err
 	}
 	return &order, nil
+}
+
+// ListRefinementAttempts includes earlier chats and unfinished runs. Older
+// runs have no model snapshot, so keep their original history unchanged.
+func (o *FactoryWorkOrder) ListRefinementAttempts(tx *gorm.DB) ([]FactoryWorkOrderExecutionRecord, error) {
+	var runs []CanvasRun
+	err := tx.Model(&CanvasRun{}).Select("workflow_runs.id,workflow_id,state,result,factory_context,workflow_runs.created_at,updated_at,finished_at").
+		Joins("JOIN factory_work_order_refinement_runs ref ON ref.run_id=workflow_runs.id").
+		Where("ref.work_order_id=? AND factory_context->'cursorChoices' IS NOT NULL", o.ID).
+		Order("ref.created_at,workflow_runs.id").Find(&runs).Error
+	if err != nil || len(runs) == 0 {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	usage, err := SumUsageForCanvasRuns(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]FactoryWorkOrderExecutionRecord, 0, len(runs))
+	for _, run := range runs {
+		snapshot := run.FactoryContext.Data()
+		totals := usage[run.ID]
+		records = append(records, FactoryWorkOrderExecutionRecord{
+			FactoryWorkOrderExecution: FactoryWorkOrderExecution{ID: run.ID, RunID: &run.ID, WorkOrderID: o.ID,
+				StepName: snapshot.AutomationName, StepIndex: -1, CreatedAt: *run.CreatedAt, UpdatedAt: *run.UpdatedAt, FinishedAt: run.FinishedAt,
+				TotalTokens: totals.TotalTokens, DurationSeconds: totals.DurationSeconds, CostCents: billing.MicrosToCents(totals.CostMicros)},
+			CanvasID: &run.WorkflowID, CanvasName: snapshot.AutomationName, RunState: run.State, RunResult: run.Result, CursorChoices: snapshot.CursorChoices,
+		})
+	}
+	return records, loadCursorExecutionResults(tx, records)
 }
 
 // LatestBacklogRefinementRun also finds runs rejected before a planning session

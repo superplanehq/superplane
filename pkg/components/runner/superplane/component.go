@@ -98,6 +98,7 @@ func (c *RunSuperPlane) Configuration() []configuration.Field {
 		runner.AgentAdditionalInstructionsField(),
 		runner.EnvironmentFromConfigurationField(),
 		runner.AgentEnvironmentField(""),
+		runner.AgentEnableReviewerField(),
 		runner.AgentSkipSetupCommandsField(),
 		runner.AgentSkipRepositoryCheckoutField(),
 		runner.AgentTimeoutField(),
@@ -131,7 +132,7 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 
 	var runModel core.DefaultHostedLLMModel
 	var access core.HostedLLMAccess
-	if runner.HasPromptSteps(spec.Steps) {
+	if runner.HasPromptSteps(spec.Steps) || runner.ReviewerEnabled(ctx.Configuration) {
 		runModel, err = resolveSuperPlaneRunModel(ctx, spec)
 		if err != nil {
 			return err
@@ -182,6 +183,9 @@ func (c *RunSuperPlane) Execute(ctx core.ExecutionContext) error {
 	}
 
 	taskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
+		Reviewer: runner.ReviewerFor(ctx.Configuration, runner.ReviewerRoute{
+			Harness: "openrouter", Source: runner.CredentialsSourceHosted, Model: runModel.Model, ThinkingLevel: spec.ThinkingLevel,
+		}),
 		MachineType:    spec.MachineType,
 		Commands:       commands,
 		Files:          files,

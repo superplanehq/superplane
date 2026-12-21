@@ -517,8 +517,30 @@ CREATE TABLE public.cursor_connections (
     catalog_refresh_id uuid,
     catalog_refresh_until timestamp with time zone,
     catalog_retry_at timestamp with time zone,
+    grok_models_used_percent double precision,
+    other_models_used_percent double precision,
+    model_usage_observed_at timestamp with time zone,
+    plan_used_percent double precision,
+    plan_period_end timestamp with time zone,
+    usage_observed_at timestamp with time zone,
+    usage_credential_version bytea,
     CONSTRAINT cursor_connections_attempt CHECK (((attempt_id IS NULL) = (attempt_expires_at IS NULL))),
-    CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL)))
+    CONSTRAINT cursor_connections_credential CHECK (((credential_ciphertext IS NULL) = (credential_expires_at IS NULL))),
+    CONSTRAINT cursor_connections_grok_models_used_percent_check CHECK (((grok_models_used_percent >= (0)::double precision) AND (grok_models_used_percent <= (100)::double precision))),
+    CONSTRAINT cursor_connections_other_models_used_percent_check CHECK (((other_models_used_percent >= (0)::double precision) AND (other_models_used_percent <= (100)::double precision))),
+    CONSTRAINT cursor_connections_plan_used_percent_check CHECK (((plan_used_percent >= (0)::double precision) AND (plan_used_percent <= (100)::double precision)))
+);
+
+
+--
+-- Name: cursor_login_attempt_ids; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cursor_login_attempt_ids (
+    organization_id uuid NOT NULL,
+    owner_user_id uuid NOT NULL,
+    attempt_id uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL
 );
 
 
@@ -3297,6 +3319,14 @@ ALTER TABLE ONLY public.cursor_connections
 
 
 --
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_pkey PRIMARY KEY (organization_id, owner_user_id, attempt_id);
+
+
+--
 -- Name: data_migrations data_migrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4621,6 +4651,13 @@ CREATE INDEX cli_workspace_onboardings_session ON public.cli_workspace_onboardin
 --
 
 CREATE UNIQUE INDEX credit_packs_polar_product_id_idx ON public.credit_packs USING btree (polar_product_id) WHERE (deleted_at IS NULL);
+
+
+--
+-- Name: cursor_login_attempt_ids_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX cursor_login_attempt_ids_owner_idx ON public.cursor_login_attempt_ids USING btree (owner_user_id);
 
 
 --
@@ -6761,6 +6798,22 @@ ALTER TABLE ONLY public.cursor_connections
 
 
 --
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: cursor_login_attempt_ids cursor_login_attempt_ids_owner_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cursor_login_attempt_ids
+    ADD CONSTRAINT cursor_login_attempt_ids_owner_user_id_fkey FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: factories factories_assistant_canvas_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8448,7 +8501,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261218042326	f
+20261221171305	f
 \.
 
 

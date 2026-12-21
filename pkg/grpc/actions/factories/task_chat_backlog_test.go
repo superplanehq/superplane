@@ -36,7 +36,7 @@ func TestPlanningOnADraftLeavesStartFree(t *testing.T) {
 	_, err = order.FindActiveLineDispatch(db)
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
-	_, started, err := DispatchWorkOrderOnLine(db, factory, order.ID, line, &r.User, 0, false, "", "")
+	_, started, err := DispatchWorkOrderOnLine(db, factory, order.ID, line, &r.User, 0, false, models.FactoryLineStartOptions{})
 	require.NoError(t, err)
 	require.NotNil(t, started)
 	assert.Equal(t, models.FactoryWorkOrderStateOpen, started.State)

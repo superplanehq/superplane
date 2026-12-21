@@ -119,6 +119,20 @@ func FindRunnerTask(tx *gorm.DB, id uuid.UUID) (*RunnerTask, error) {
 	return &task, nil
 }
 
+func (t *RunnerTask) UpdateRunningPayload(tx *gorm.DB, ciphertext []byte) error {
+	result := tx.Model(t).
+		Where("state = ? AND cancel_requested_at IS NULL AND payload_ciphertext = ?", RunnerTaskStateRunning, t.PayloadCiphertext).
+		UpdateColumn("payload_ciphertext", ciphertext)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrRunnerTaskNotCompletable
+	}
+	t.PayloadCiphertext = ciphertext
+	return nil
+}
+
 // FindActiveRunnerTaskForExecution binds a legacy token to a unique running task.
 func FindActiveRunnerTaskForExecution(tx *gorm.DB, orgID, runID, executionID uuid.UUID) (*RunnerTask, error) {
 	query := tx.Model(&RunnerTask{}).Distinct("runner_tasks.*").

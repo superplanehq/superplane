@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -81,7 +83,7 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 		providerStarted <- req.Header.Get("Authorization") == "Bearer "+cursorFixtureCredential
 		select {
 		case <-providerWait.Done():
-			return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model"}]}`), nil
+			return cursorCatalogResponse(http.StatusOK, `{"items":[{"id":"cursor-model","isDefault":true}]}`), nil
 		case <-req.Context().Done():
 			return nil, req.Context().Err()
 		}
@@ -94,20 +96,31 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	log.SetOutput(&logs)
 	defer log.SetOutput(previousOutput)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
-	var responses [2]*pb.CursorConnection
+	// Hosted API containers can start sign-in without a writable temp directory.
+	t.Setenv("TMPDIR", "/dev/null")
+	var responses [2]*pb.StartCursorConnectionResponse
+	attemptIDs := [2]string{uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()}
 	var errs [2]error
 	var wg sync.WaitGroup
 	for i := range responses {
 		wg.Add(1)
-		go func() { defer wg.Done(); responses[i], errs[i] = service.Start(ctx, encryptor) }()
+		go func() { defer wg.Done(); responses[i], errs[i] = service.Start(ctx, encryptor, attemptIDs[i]) }()
 	}
 	wg.Wait()
 	for i := range responses {
 		require.NoError(t, errs[i])
-		require.Equal(t, "pending", responses[i].Status)
-		require.Equal(t, "https://cursor.com/login?fixture=1", responses[i].LoginUrl)
-		require.NotNil(t, responses[i].AttemptExpiresAt)
+		connection := responses[i].GetConnection()
+		require.Equal(t, "pending", connection.GetStatus())
+		require.Equal(t, "https://cursor.com/login?fixture=1", connection.GetLoginUrl())
+		require.NotNil(t, connection.GetAttemptExpiresAt())
+		require.NotEmpty(t, connection.GetAttemptId())
+		if responses[i].GetStartedAttemptId() != "" {
+			require.Equal(t, attemptIDs[i], connection.GetAttemptId())
+		}
 	}
+	require.Equal(t, responses[0].GetConnection().GetAttemptId(), responses[1].GetConnection().GetAttemptId())
+	require.ElementsMatch(t, []string{"", responses[0].GetConnection().GetAttemptId()},
+		[]string{responses[0].GetStartedAttemptId(), responses[1].GetStartedAttemptId()})
 	calls, err := os.ReadFile(filepath.Join(service.sdkDirectory, "calls"))
 	require.NoError(t, err)
 	require.Equal(t, "1\n", string(calls))
@@ -130,11 +143,12 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	drainCursorLoginsAfterCompletion(t)
 	// A separate instance uses the same database and needs no cancellation map.
 	replica := &CursorLogins{sdkDirectory: service.sdkDirectory}
-	safe, err := replica.Start(ctx, encryptor)
+	safe, err := replica.Start(ctx, encryptor, "")
 	require.NoError(t, err)
-	require.Equal(t, "ready", safe.Status)
-	require.Empty(t, safe.LoginUrl)
-	require.NotNil(t, safe.CredentialExpiresAt)
+	require.Equal(t, "ready", safe.GetConnection().GetStatus())
+	require.Empty(t, safe.GetConnection().GetLoginUrl())
+	require.NotNil(t, safe.GetConnection().GetCredentialExpiresAt())
+	require.NotEmpty(t, safe.GetConnection().GetCredentialRevision())
 	require.NotContains(t, protojson.Format(safe), cursorFixtureCredential)
 	saved, err := models.FindCursorConnection(db, r.Organization.ID, r.User)
 	require.NoError(t, err)
@@ -144,17 +158,18 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	require.Equal(t, cursorFixtureCredential, string(plain))
 	_, err = encryptor.Decrypt(ctx, saved.CredentialCiphertext, []byte(uuid.NewString()))
 	require.Error(t, err)
-	_, err = replica.Cancel(ctx)
+	_, err = replica.Cancel(ctx, "")
 	require.NoError(t, err)
 	status, err := replica.Describe(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "ready", status.Status)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	status, err = replica.Describe(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "ready", status.Status)
 	require.False(t, status.Available)
-	_, err = service.Start(ctx, encryptor)
+	_, err = service.Start(ctx, encryptor, "")
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	for range 2 {
 		_, err = replica.Disconnect(ctx)
@@ -164,10 +179,6 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, saved.CredentialCiphertext)
 	require.NotContains(t, logs.String(), cursorFixtureCredential)
-	home, err := os.ReadFile(filepath.Join(service.sdkDirectory, "home-1"))
-	require.NoError(t, err)
-	_, err = os.Stat(string(home))
-	require.True(t, os.IsNotExist(err), "the subprocess home must be removed")
 }
 
 func drainCursorLoginsAfterCompletion(t *testing.T) {
@@ -209,12 +220,12 @@ func TestConcurrentCursorStartsSharePendingURLPoll(t *testing.T) {
 	}))
 	defer func() { require.NoError(t, db.Callback().Query().Remove(callback)) }()
 
-	var response *pb.CursorConnection
+	var response *pb.StartCursorConnectionResponse
 	var startErr error
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		response, startErr = service.Start(context.WithValue(ctx, requestKey{}, "leader"), r.Encryptor)
+		response, startErr = service.Start(context.WithValue(ctx, requestKey{}, "leader"), r.Encryptor, "")
 	}()
 	defer func() { resume(); <-finished }()
 	select {
@@ -225,7 +236,7 @@ func TestConcurrentCursorStartsSharePendingURLPoll(t *testing.T) {
 
 	follower, cancel := context.WithTimeout(context.WithValue(ctx, requestKey{}, "follower"), time.Second)
 	defer cancel()
-	_, err = service.Start(follower, r.Encryptor)
+	_, err = service.Start(follower, r.Encryptor, "")
 	require.False(t, followerPolled.Load(), "the second start must share the in-flight poll")
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 
@@ -234,7 +245,7 @@ func TestConcurrentCursorStartsSharePendingURLPoll(t *testing.T) {
 	resume()
 	<-finished
 	require.NoError(t, startErr)
-	require.Equal(t, loginURL, response.LoginUrl)
+	require.Equal(t, loginURL, response.GetConnection().GetLoginUrl())
 }
 
 func TestDescribeCursorConnectionDoesNotWaitForMemberLock(t *testing.T) {
@@ -258,17 +269,172 @@ func TestCursorCancellationOnAnotherReplicaStopsTheProvider(t *testing.T) {
 	service := cursorFixture(t)
 	t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
-	_, err := service.Start(ctx, r.Encryptor)
+	attemptID := uuid.Must(uuid.NewV7()).String()
+	first, err := service.Start(ctx, r.Encryptor, attemptID)
 	require.NoError(t, err)
+	require.Equal(t, attemptID, first.GetStartedAttemptId())
 	replica := &CursorLogins{sdkDirectory: service.sdkDirectory}
-	_, err = replica.Cancel(ctx)
+	pending, err := replica.Describe(ctx)
 	require.NoError(t, err)
+	require.Equal(t, attemptID, pending.GetAttemptId())
+	status, err := replica.Cancel(ctx, strings.ToUpper(attemptID))
+	require.NoError(t, err)
+	require.Equal(t, "disconnected", status.GetStatus())
 	drainCursorLoginsAfterCompletion(t)
-	_, err = replica.Start(ctx, r.Encryptor)
+	second, err := replica.Start(ctx, r.Encryptor, "")
 	require.NoError(t, err)
-	_, err = service.Disconnect(ctx)
+	require.NotEmpty(t, second.GetStartedAttemptId())
+	require.NotEqual(t, first.GetStartedAttemptId(), second.GetStartedAttemptId())
+	status, err = replica.Cancel(ctx, first.GetStartedAttemptId())
 	require.NoError(t, err)
+	require.Equal(t, second.GetStartedAttemptId(), status.GetAttemptId())
+	status, err = service.Cancel(ctx, second.GetStartedAttemptId())
+	require.NoError(t, err)
+	require.Equal(t, "disconnected", status.GetStatus())
 	drainCursorLoginsAfterCompletion(t)
+	replay, err := service.Start(ctx, r.Encryptor, second.GetStartedAttemptId())
+	require.NoError(t, err)
+	require.Equal(t, "disconnected", replay.GetConnection().GetStatus())
+}
+
+func TestCursorCancelCanTargetAnExistingServerIssuedAttempt(t *testing.T) {
+	r := support.Setup(t)
+	ctx := meContext(r)
+	service := cursorFixture(t)
+	t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+
+	// Before clients could supply IDs, the API generated a UUIDv4 for each attempt.
+	id := uuid.New()
+	now := time.Now()
+	deadline := now.Add(models.CursorAttemptLifetime)
+	connection := models.CursorConnection{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, OwnerUserID: r.User,
+		AttemptID: &id, AttemptExpiresAt: &deadline, UpdatedAt: now,
+	}
+	require.NoError(t, database.DB(ctx).Create(&connection).Error)
+	pending, err := service.Cancel(ctx, uuid.NewString())
+	require.NoError(t, err)
+	require.Equal(t, id.String(), pending.GetAttemptId())
+	status, err := service.Cancel(ctx, id.String())
+	require.NoError(t, err)
+	require.Equal(t, "disconnected", status.GetStatus())
+	_, err = service.Start(ctx, r.Encryptor, id.String())
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+}
+
+func TestCursorCancelOnlyAcknowledgesPermanentlyExpiredIDs(t *testing.T) {
+	r := support.Setup(t)
+	ctx := meContext(r)
+	service := cursorFixture(t)
+	for _, tc := range []struct {
+		offset time.Duration
+		code   codes.Code
+	}{{-10 * time.Minute, codes.OK}, {3 * time.Minute, codes.FailedPrecondition}} {
+		id := cursorAttemptIDAt(time.Now().Add(tc.offset))
+		_, err := service.Cancel(ctx, id.String())
+		require.Equal(t, tc.code, grpcerrors.Code(err))
+	}
+}
+
+func cursorAttemptIDAt(at time.Time) uuid.UUID {
+	id := uuid.Must(uuid.NewV7())
+	millis := uint64(at.UnixMilli())
+	binary.BigEndian.PutUint32(id[:4], uint32(millis>>16))
+	binary.BigEndian.PutUint16(id[4:6], uint16(millis))
+	return id
+}
+
+func TestCursorAttemptIDCannotStartAfterCancellationOrExpiry(t *testing.T) {
+	r := support.Setup(t)
+	ctx := meContext(r)
+	service := cursorFixture(t)
+	t.Cleanup(func() { drainCursorLogins(ctx, t, service) })
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+
+	canceledID := uuid.Must(uuid.NewV7()).String()
+	status, err := service.Cancel(ctx, canceledID)
+	require.NoError(t, err)
+	require.Equal(t, "disconnected", status.GetStatus())
+	late, err := service.Start(ctx, r.Encryptor, canceledID)
+	require.NoError(t, err)
+	require.Equal(t, "disconnected", late.GetConnection().GetStatus())
+	require.Empty(t, late.GetStartedAttemptId())
+
+	expiredID := uuid.Must(uuid.NewV7())
+	_, started, err := models.BeginCursorLoginWithAttemptID(database.DB(ctx), r.Organization.ID, r.User, expiredID,
+		time.Now().Add(-2*models.CursorAttemptLifetime))
+	require.NoError(t, err)
+	require.True(t, started)
+	replay, err := service.Start(ctx, r.Encryptor, expiredID.String())
+	require.NoError(t, err)
+	require.Equal(t, "disconnected", replay.GetConnection().GetStatus())
+	require.Empty(t, replay.GetStartedAttemptId())
+}
+
+func TestCursorStartReturnsMatchingPendingAttemptAfterIDExpires(t *testing.T) {
+	r := support.Setup(t)
+	ctx := meContext(r)
+	service := cursorFixture(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	now := time.Now()
+	id := cursorAttemptIDAt(now.Add(-10 * time.Minute))
+	deadline := now.Add(models.CursorAttemptLifetime).Truncate(time.Microsecond)
+	connection := &models.CursorConnection{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, OwnerUserID: r.User,
+		AttemptID: &id, AttemptExpiresAt: &deadline, LoginURL: "https://cursor.com/login?fixture=1", UpdatedAt: now,
+	}
+	require.NoError(t, database.DB(ctx).Create(connection).Error)
+
+	response, err := service.Start(ctx, r.Encryptor, id.String())
+	require.NoError(t, err)
+	require.Equal(t, id.String(), response.GetConnection().GetAttemptId())
+	require.Empty(t, response.GetStartedAttemptId())
+
+	// A different expired request must not receive this attempt's login URL.
+	_, err = service.Start(ctx, r.Encryptor, cursorAttemptIDAt(now.Add(-10*time.Minute)).String())
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+
+	_, err = service.Cancel(ctx, id.String())
+	require.NoError(t, err)
+	_, err = service.Start(ctx, r.Encryptor, id.String())
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+}
+
+func TestCursorCancellationReservationsAreBounded(t *testing.T) {
+	r := support.Setup(t)
+	ctx := meContext(r)
+	service := cursorFixture(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	db := database.DB(ctx)
+	ownerReservations := db.Table("cursor_login_attempt_ids").Where("organization_id = ? AND owner_user_id = ?", r.Organization.ID, r.User)
+	issued := time.Now().Add(-10 * time.Minute)
+	old := cursorAttemptIDAt(issued)
+	require.NoError(t, db.Exec(`INSERT INTO cursor_login_attempt_ids (organization_id, owner_user_id, attempt_id, expires_at)
+		VALUES (?, ?, ?, ?)`, r.Organization.ID, r.User, old, issued.Add(5*time.Minute)).Error)
+
+	var first string
+	for i := range 32 {
+		id := uuid.Must(uuid.NewV7()).String()
+		if i == 0 {
+			first = id
+		}
+		_, err := service.Cancel(ctx, id)
+		require.NoError(t, err)
+	}
+	_, err := service.Cancel(ctx, uuid.Must(uuid.NewV7()).String())
+	require.Equal(t, codes.ResourceExhausted, grpcerrors.Code(err))
+	_, err = service.Start(ctx, r.Encryptor, "")
+	require.Equal(t, codes.ResourceExhausted, grpcerrors.Code(err))
+	_, err = service.Cancel(ctx, first)
+	require.NoError(t, err, "retrying a stored cancellation works at capacity")
+	_, err = service.Start(ctx, r.Encryptor, old.String())
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	var count int64
+	require.NoError(t, ownerReservations.Count(&count).Error)
+	require.EqualValues(t, 32, count)
+	require.NoError(t, ownerReservations.Where("attempt_id = ?", old).Count(&count).Error)
+	require.Zero(t, count, "expired reservations are removed and cannot be re-created")
 }
 
 func TestCursorProviderFailuresAreBoundedAndSanitized(t *testing.T) {
@@ -284,7 +450,7 @@ func TestCursorProviderFailuresAreBoundedAndSanitized(t *testing.T) {
 				service.sdkDirectory = filepath.Join(service.sdkDirectory, "missing")
 			}
 			started := time.Now()
-			_, err := service.Start(ctx, r.Encryptor)
+			_, err := service.Start(ctx, r.Encryptor, "")
 			// URL delivery can precede a provider failure; status must settle safely.
 			if err != nil {
 				require.NotContains(t, err.Error(), cursorFixtureCredential)
@@ -338,7 +504,11 @@ func TestCursorOperationsRequireAHumanMember(t *testing.T) {
 				}()
 			}
 			ctx := metadata.NewIncomingContext(t.Context(), md)
-			for _, operation := range []func(context.Context) (*pb.CursorConnection, error){service.Describe, service.Cancel, service.Disconnect, func(ctx context.Context) (*pb.CursorConnection, error) { return service.Start(ctx, r.Encryptor) }} {
+			_, usageErr := NewCursorUsage(r.Encryptor).Describe(ctx)
+			require.Error(t, usageErr)
+			_, startErr := service.Start(ctx, r.Encryptor, "")
+			require.Error(t, startErr)
+			for _, operation := range []func(context.Context) (*pb.CursorConnection, error){service.Describe, service.Disconnect, func(ctx context.Context) (*pb.CursorConnection, error) { return service.Cancel(ctx, "") }} {
 				_, err := operation(ctx)
 				require.Error(t, err)
 			}
@@ -356,6 +526,7 @@ func TestCursorConnectionsAreIsolatedByOrganizationAndMember(t *testing.T) {
 	require.NoError(t, err)
 	var members []*models.User
 	var contexts []context.Context
+	attemptID := uuid.Must(uuid.NewV7())
 	for _, organization := range []*models.Organization{r.Organization, secondOrganization} {
 		require.NoError(t, models.EnableExperimentalFeature(organization.ID, features.FeatureCursor))
 		for _, account := range []*models.Account{r.Account, secondAccount} {
@@ -366,8 +537,9 @@ func TestCursorConnectionsAreIsolatedByOrganizationAndMember(t *testing.T) {
 			}
 			members = append(members, member)
 			contexts = append(contexts, metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-organization-id", organization.ID.String(), "x-user-id", member.ID.String())))
-			connection, _, err := models.BeginCursorLogin(db, organization.ID, member.ID, time.Now())
+			connection, started, err := models.BeginCursorLoginWithAttemptID(db, organization.ID, member.ID, attemptID, time.Now())
 			require.NoError(t, err)
+			require.True(t, started)
 			require.NoError(t, connection.RecordLoginURL(db, "https://cursor.com/login?member="+member.ID.String(), time.Now()))
 		}
 	}
@@ -376,7 +548,7 @@ func TestCursorConnectionsAreIsolatedByOrganizationAndMember(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "https://cursor.com/login?member="+members[i].ID.String(), status.LoginUrl)
 	}
-	_, err = service.Cancel(contexts[0])
+	_, err = service.Cancel(contexts[0], "")
 	require.NoError(t, err)
 	_, err = service.Disconnect(contexts[2])
 	require.NoError(t, err)

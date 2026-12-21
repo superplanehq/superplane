@@ -74,9 +74,7 @@ type FactoryOnboardingConfig struct {
 	// subscriptions. The name is older than Claude subscriptions. Use
 	// SubscriptionProvider to find the provider.
 	CodexSubscription bool `json:"codex_subscription,omitempty"`
-	// MemberSubscriptionProvider is "claude" when the member subscriptions are
-	// Claude subscriptions. It is empty for ChatGPT subscriptions, including
-	// every workspace saved before Claude subscriptions existed.
+	// Empty means the original ChatGPT subscription. Claude and Cursor store their provider.
 	MemberSubscriptionProvider string   `json:"subscription_provider,omitempty"`
 	CodexAssignmentMode        string   `json:"codex_assignment_mode,omitempty"`
 	CodexAssignmentMemberIDs   []string `json:"codex_assignment_member_ids,omitempty"`
@@ -257,6 +255,9 @@ func (c FactoryOnboardingConfig) SubscriptionProvider() SubscriptionProvider {
 	if !c.CodexSubscription {
 		return ""
 	}
+	if c.MemberSubscriptionProvider == string(SubscriptionProviderCursor) {
+		return SubscriptionProviderCursor
+	}
 	if c.MemberSubscriptionProvider == string(SubscriptionProviderClaude) {
 		return SubscriptionProviderClaude
 	}
@@ -355,6 +356,11 @@ func (f *Factory) completeOnboarding(tx *gorm.DB, patch FactoryOnboardingPatch, 
 
 func (f *Factory) persistOnboarding(tx *gorm.DB, config FactoryOnboardingConfig, completedAt *time.Time) error {
 	return tx.Transaction(func(tx *gorm.DB) error {
+		if config.SubscriptionProvider() == SubscriptionProviderCursor && f.SubscriptionProvider() != SubscriptionProviderCursor {
+			if err := RequireCursorAdmission(tx, f.OrganizationID); err != nil {
+				return err
+			}
+		}
 		if config.SubscriptionProvider() == SubscriptionProviderClaude && f.SubscriptionProvider() != SubscriptionProviderClaude {
 			if err := RequireClaudeSubscriptionAccess(tx, f.OrganizationID); err != nil {
 				return err

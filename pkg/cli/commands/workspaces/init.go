@@ -17,7 +17,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/workspaceconfig"
 )
 
-var ErrInteractiveSetupRequired = errors.New("run superplane context <organization> to select an organization")
+var ErrInteractiveSetupRequired = errors.New(core.OrganizationSelectionHint)
 
 type SetupSession struct {
 	OrganizationID string
@@ -52,6 +52,7 @@ If required, grant repository access, complete billing, or connect an agent in t
 If SuperPlane offers multiple model sources, select one in the terminal.
 Review the template in the terminal before you create the workspace.
 
+Use superplane organizations list to find an organization to select.
 Use superplane workspace repositories list and superplane workspace templates list
 to find values for --repo and --template. Supply both flags to skip the wizard.
 Use --model-source with a ready source ID to override the default.
@@ -99,7 +100,7 @@ type workspaceSetupPreview struct {
 
 func (c *initCommand) run(ctx core.CommandContext) error {
 	if ctx.Config == nil {
-		return errors.New("no organization selected. Run superplane context <organization> to select one. To connect the CLI, run superplane connect <base-url> <api-token>")
+		return errors.New("no organization selected. " + core.OrganizationSelectionHint + " To connect the CLI, run superplane connect <base-url> <api-token>.")
 	}
 	request := openapi_client.NewFactoriesWorkspaceSetupRequest()
 	repository, template := strings.TrimSpace(c.repository), strings.TrimSpace(c.template)

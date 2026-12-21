@@ -14,9 +14,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration/expressionvalidation"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
@@ -1066,6 +1068,60 @@ func TestCreateCustomAutomationRejectsOtherWorkspaceSubscription(t *testing.T) {
 	})
 	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 	require.ErrorContains(t, err, "matching subscription")
+}
+
+func TestCursorCustomAutomationValidatesAndRestoresOwnerVariant(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	orgID := r.Organization.ID
+	owner := support.CreateUser(t, r, orgID)
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	connectCursorForTest(t, db, orgID, owner.ID, cursor.Model{ID: "composer", Variants: []cursor.Variant{{Name: "Fast", Params: []cursor.Parameter{{ID: "fast", Value: "true"}}}}})
+	integrationID := createReadyOnboardingIntegration(t, orgID, "github")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &integrationID, AgentHarness: proto.String(models.FactoryOnboardingAgentHarnessCursor),
+		CodexSubscription: proto.Bool(true), MemberSubscriptionProvider: proto.String("cursor"), CodexDefaultOwnerID: proto.String(owner.ID.String())}))
+	r.Registry.Integrations["github"] = impl.NewDummyIntegration(impl.DummyIntegrationOptions{Triggers: []core.Trigger{impl.NewDummyIntegrationTrigger(impl.DummyIntegrationTriggerOptions{Name: "github.onPullRequest"})}})
+	deps := onboardingDeps(r)
+	agent := &pb.FactoryAppTemplateAgent{Component: models.CursorRunnerComponent, CredentialSource: runner.CredentialsSourceSubscription, Model: "composer", CursorVariant: "fast=true"}
+	created, err := CreateFactoryCustomAutomation(ctx, deps, orgID.String(), &pb.CreateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), Name: "Review changes", Settings: &pb.FactoryCustomAutomation_Settings{StartMode: pb.FactoryCustomAutomation_START_MODE_MANUAL,
+			Agent: agent, Steps: []*pb.FactoryCustomAutomation_Step{{Name: "Review", Type: pb.FactoryCustomAutomation_Step_TYPE_PROMPT, Prompt: "Review the pull request."}}}})
+	require.NoError(t, err)
+	id := created.GetCustomAutomation().GetAutomation().GetId()
+	describe := func() *pb.FactoryCustomAutomation_Settings {
+		result, err := DescribeFactoryCustomAutomation(ctx, orgID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id})
+		require.NoError(t, err)
+		return result.CustomAutomation.Settings
+	}
+	settings := describe()
+	require.Equal(t, "fast=true", settings.Agent.CursorVariant)
+	settings.Agent.CursorVariant = "fast=false"
+	update := &pb.UpdateFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id, Name: "Review", Settings: settings}
+	_, err = UpdateFactoryCustomAutomation(ctx, deps, orgID.String(), update)
+	require.Error(t, err)
+	update.Settings = describe()
+	require.Equal(t, "fast=true", update.Settings.Agent.CursorVariant)
+	update.Settings.Steps[0].Prompt = "Review the updated files."
+	_, err = UpdateFactoryCustomAutomation(ctx, deps, orgID.String(), update)
+	require.NoError(t, err)
+	require.Equal(t, "fast=true", describe().Agent.CursorVariant)
+	require.Nil(t, r.Registry.Actions[models.CursorRunnerComponent])
+
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: deps}}
+	exported, err := service.Read(ctx, orgID, uuid.MustParse(id))
+	require.NoError(t, err)
+	placement := automations.Placement{OrganizationID: orgID, FactoryID: factory.ID, Stage: exported.Stage}
+	doc, err := service.Validate(ctx, placement, exported.YAML)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Agent)
+	require.Equal(t, "fast=true", doc.Agent.CursorVariant)
+	support.SetHostedDefaultModel(t, "hosted-model")
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
+	_, err = service.Validate(ctx, placement, exported.YAML)
+	require.ErrorIs(t, err, models.ErrCursorFeatureDisabled)
 }
 
 func TestCustomAutomationPreservesSubscriptionAgentOnUpdate(t *testing.T) {

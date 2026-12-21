@@ -7,6 +7,7 @@ import "google/protobuf/struct.proto";
 import "google/api/annotations.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
 import "canvases.proto";
+import "configuration.proto";
 import "files.proto";
 
 option go_package = "github.com/superplanehq/superplane/pkg/protos/factories";
@@ -1169,6 +1170,15 @@ service Factories {
     };
   }
 
+  rpc ListFactoryCursorUsage(ListFactoryCursorUsageRequest) returns (ListFactoryCursorUsageResponse) {
+    option (google.api.http) = { get: "/api/v1/factories/{factory_id}/cursor-usage" };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List connected members and Grok Build usage";
+      description: "Returns the latest saved plan usage for each connected workspace member.";
+      tags: "Factory";
+    };
+  }
+
   rpc DescribeFactoryCodexConnection(DescribeFactoryCodexConnectionRequest) returns (DescribeFactoryCodexConnectionResponse) {
     option (google.api.http) = {
       get: "/api/v1/factories/{factory_id}/codex-connection"
@@ -1353,13 +1363,15 @@ message UpdateFactoryOnboardingRequest {
   optional bool complete = 10;
   // When true, workspace agents run on member subscriptions. With
   // agent_harness AGENT_HARNESS_CLAUDE_CODE they use Claude subscriptions for
-  // Claude Code. Otherwise they use ChatGPT subscriptions for Codex.
+  // Claude Code. AGENT_HARNESS_CURSOR selects Cursor. Otherwise they use Codex.
   optional bool codex_subscription = 12;
   // Default branch of the app repository.
   optional string default_branch = 11;
   // Empty keeps saved owners. round_robin uses the ordered connected members.
   optional string codex_assignment_mode = 13;
   repeated string codex_assignment_member_ids = 14;
+  // Member who funds unattended Cursor runs during workspace setup.
+  optional string default_owner_id = 15;
 }
 
 message UpdateFactoryOnboardingResponse {
@@ -1369,7 +1381,7 @@ message UpdateFactoryOnboardingResponse {
 message SwitchFactoryModelSourceRequest {
   string id = 1;
   // hosted, subscription (ChatGPT for Codex), claude-subscription (Claude
-  // for Claude Code), anthropic, openai, openrouter, or custom.
+  // for Claude Code), cursor-subscription, anthropic, openai, openrouter, or custom.
   string source = 2;
   // Provider API key. Required when this organization has no ready integration for the source.
   string api_key = 3;
@@ -1462,7 +1474,7 @@ message FactoryOnboarding {
   string codex_default_owner_id = 17;
   string codex_assignment_mode = 18;
   repeated string codex_assignment_member_ids = 19;
-  // codex (ChatGPT) or claude (Claude) when codex_subscription is true.
+  // codex (ChatGPT), claude (Claude), or cursor (Cursor) when codex_subscription is true.
   // Empty otherwise.
   string subscription_provider = 20;
   // The organization identity was edited before transfer from CLI setup.
@@ -1498,6 +1510,10 @@ message Factory {
     string template_id = 7;
     // Optional board placement. Does not change execution membership.
     string display_column_key = 8;
+    // Stable ID declared in the applied workspace manifest, when available.
+    string manifest_id = 9;
+    // Stage that owns the applied manifest entry, if different from board placement.
+    string manifest_stage_key = 10;
   }
 
   string id = 1;
@@ -1789,6 +1805,7 @@ message FactoryAppTemplateAgent {
   string planning_model = 3;
   string credential_source = 4;
   string credential_integration_name = 5;
+  string cursor_variant = 6;
 }
 
 message MaterializeFactoryAppTemplateRequest {
@@ -2510,6 +2527,8 @@ message WorkOrder {
   // Runs with no task, such as webhook runs, that attached to this task
   // while it waited in a stage.
   repeated WorkOrderExecution attached_runs = 32;
+  // Refinement attempts with a saved model request, oldest first.
+  repeated WorkOrderExecution refinement_runs = 33;
 }
 
 // WorkOrderSummary is the list row for a work order.
@@ -2661,6 +2680,7 @@ message WorkOrderLineDispatch {
   // Stage that currently owns the task, or the terminal stage where this
   // dispatch stopped. Empty on historical dispatches created before this field.
   string current_stage_key = 13;
+  string cursor_variant = 14;
 }
 
 // WorkOrderQueueItem is a line dispatch waiting for admission into a step
@@ -2730,6 +2750,12 @@ message WorkOrderExecution {
   // hosted_subscription_required, payment_past_due, or workspace_budget_empty.
   string failure_reason = 14;
   string stage_key = 15;
+  // Only models confirmed by the runner. An empty list does not imply a default.
+  repeated string executed_models = 16;
+  bool usage_measured = 17;
+  bool usage_partial = 18;
+  // The model request captured for this attempt, including refinement runs.
+  WorkOrderExecutionStep request = 19;
 }
 
 message WorkOrderExecutionStep {
@@ -2739,6 +2765,19 @@ message WorkOrderExecutionStep {
   string app_id = 4;
   // Captured manual eligibility. Historical steps remain automatic.
   bool manual_start = 5;
+  // Captured at admission, even if this step never gets a runner.
+  string provider = 6;
+  repeated string requested_models = 7;
+  repeated string requested_cursor_variants = 8;
+  // Per-node selections, including selections with no variant.
+  repeated CursorModelRequest requested_cursor_choices = 9;
+
+  message CursorModelRequest {
+    string node_id = 1;
+    string model = 2;
+    string variant_id = 3;
+    string variant_name = 4;
+  }
 }
 
 message DescribeWorkOrderRequest {
@@ -2820,6 +2859,7 @@ message DispatchWorkOrderRequest {
   string model = 6;
   // Optional thinking override for this start. Empty means Auto.
   string thinking_level = 7;
+  string cursor_variant = 8;
 }
 
 message DispatchWorkOrderResponse {
@@ -3390,6 +3430,8 @@ message ListFactoryLineRunnerModelsResponse {
   bool uses_hosted_funding = 2;
   map<string, FactoryLineRunnerThinking> thinking_by_model = 3;
   FactoryLineRunnerThinking default_thinking = 4;
+  string effective_default_model_id = 5;
+  string catalog_status = 6;
 }
 
 // Present when the runner catalog reports the effort levels for a choice.
@@ -3406,6 +3448,7 @@ message ListFactoryLLMModelsRequest {
 message FactoryLLMModel {
   string id = 1;
   string name = 2;
+  repeated Superplane.Configuration.CursorVariant cursor_variants = 3;
 }
 
 message ListFactoryLLMModelsResponse {
@@ -3927,6 +3970,7 @@ message ResumeHandOffWorkOrderRequest {
   string order_id = 2;
   string model = 3;
   string thinking_level = 4;
+  string cursor_variant = 5;
 }
 
 message ResumeHandOffWorkOrderResponse {
@@ -3938,7 +3982,7 @@ message ListFactoryOwnerEligibilityRequest {
   string factory_id = 1;
   string order_id = 2;
   bool prospective_subscription = 3;
-  // codex or claude. The subscription that a prospective switch uses.
+  // codex, claude, or cursor. The subscription that a prospective switch uses.
   // Empty means codex.
   string prospective_subscription_provider = 4;
 }
@@ -3954,6 +3998,7 @@ message ListFactoryOwnerEligibilityResponse {
   bool ownership_change_allowed = 2;
   string restriction_reason = 3;
   bool subscription = 4;
+  repeated string affected_automations = 5;
 }
 
 message ListFactoryClaudeUsageRequest {
@@ -3980,6 +4025,26 @@ message ClaudeUsageWindow {
   string label = 2;
   double used_percent = 3;
   google.protobuf.Timestamp resets_at = 4;
+}
+
+message ListFactoryCursorUsageRequest {
+  string factory_id = 1;
+}
+
+message ListFactoryCursorUsageResponse {
+  repeated CursorMemberUsage members = 1;
+}
+
+message CursorMemberUsage {
+  string user_id = 1;
+  string display_name = 2;
+  string email = 3;
+  // Omit the usage fields when no snapshot covers the current period.
+  google.protobuf.Timestamp observed_at = 4;
+  optional double plan_used_percent = 5;
+  google.protobuf.Timestamp plan_period_end = 6;
+  optional double grok_models_used_percent = 7;
+  optional double other_models_used_percent = 8;
 }
 
 message ListFactoryCodexUsageRequest {

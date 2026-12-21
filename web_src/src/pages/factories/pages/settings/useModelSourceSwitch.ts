@@ -6,10 +6,10 @@ import type { LLMModelsSwitchDialog, LLMModelsSwitchTarget } from "./FactorySett
 import { byokProviderProductName } from "./organizationLLMModelsCopy";
 
 /** "subscription" is a ChatGPT subscription for Codex. */
-export type SubscriptionSwitchTarget = "subscription" | "claude-subscription";
+export type SubscriptionSwitchTarget = "subscription" | "claude-subscription" | "cursor-subscription";
 
 export function isSubscriptionTarget(target: string): target is SubscriptionSwitchTarget {
-  return target === "subscription" || target === "claude-subscription";
+  return target === "subscription" || target === "claude-subscription" || target === "cursor-subscription";
 }
 
 type ModelSourceDialog =
@@ -20,6 +20,7 @@ type ModelSourceDialog =
 
 function switchedNoticeFor(target: LLMModelsSwitchTarget | SubscriptionSwitchTarget): string {
   if (target === "subscription") return "Automations in this workspace now use Codex subscriptions.";
+  if (target === "cursor-subscription") return "Automations in this workspace now use Grok Build subscriptions.";
   if (target === "claude-subscription") return "Automations in this workspace now use Claude subscriptions.";
   if (target === "hosted") return "Automations in this workspace now use the SuperPlane agent.";
   if (target === "custom") return "Automations in this workspace now use your custom provider.";
@@ -30,16 +31,21 @@ export function useModelSourceSwitch(
   organizationId: string,
   factoryId: string,
   onSaved: (target: LLMModelsSwitchTarget | SubscriptionSwitchTarget) => void,
-  claudeEnabled: boolean | undefined,
+  { claudeEnabled, cursorEnabled }: { claudeEnabled?: boolean; cursorEnabled?: boolean },
   savedDefaultOwnerId = "",
 ) {
   const [defaultOwnerId, setDefaultOwnerId] = useState(savedDefaultOwnerId);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
   const [requestedDialog, setDialog] = useState<ModelSourceDialog>(null);
-  const requiresClaude =
-    requestedDialog?.step === "claude-subscription" ||
-    (requestedDialog?.step === "connect" && requestedDialog.source === "claude-subscription");
-  if (requiresClaude && claudeEnabled === false) setDialog(null);
+  const [revokedCursorSetup, setRevokedCursorSetup] = useState(false);
+  const source = requestedDialog?.step === "connect" ? requestedDialog.source : requestedDialog?.step;
+  const requiresClaude = source === "claude-subscription";
+  const revoked =
+    (requiresClaude && claudeEnabled === false) || (source === "cursor-subscription" && cursorEnabled === false);
+  if (revoked) {
+    if (source === "cursor-subscription" && requestedDialog?.step === "connect") setRevokedCursorSetup(true);
+    setDialog(null);
+  }
   const [switchedNotice, setSwitchedNotice] = useState<string | null>(null);
   const switchSource = useSwitchFactoryModelSource(organizationId, factoryId);
 
@@ -48,6 +54,7 @@ export function useModelSourceSwitch(
     connection?: { apiKey?: string; baseUrl?: string; apiType?: string },
   ) => {
     if (target === "claude-subscription" && !claudeEnabled) return false;
+    if (target === "cursor-subscription" && !cursorEnabled) return false;
     try {
       await switchSource.mutateAsync({
         source: target,
@@ -69,10 +76,13 @@ export function useModelSourceSwitch(
   };
 
   return {
-    dialog: requiresClaude && claudeEnabled === false ? null : requestedDialog,
+    dialog: revoked ? null : requestedDialog,
+    revokedCursorSetup,
+    clearRevokedCursorSetup: () => setRevokedCursorSetup(false),
     requiresClaude,
     setDialog,
     openDialog: (step: "choose" | SubscriptionSwitchTarget = "choose", ownerId?: string) => {
+      if (revokedCursorSetup && step === "cursor-subscription") return;
       setDefaultOwnerId(ownerId ?? savedDefaultOwnerId);
       setSubscriptionError(null);
       setDialog({ step });

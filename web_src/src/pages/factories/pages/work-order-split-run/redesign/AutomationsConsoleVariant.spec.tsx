@@ -481,7 +481,7 @@ describe("AutomationsConsoleVariant intake", () => {
 
   it.each([
     { name: "Codex", iconSrc: superplaneMark, iconAlt: "SuperPlane" },
-    { name: "Cursor", iconSrc: cursorIcon, iconAlt: "Cursor" },
+    { name: "Grok Build", iconSrc: cursorIcon, iconAlt: "Grok Build" },
     { name: "Claude Code", iconSrc: claudeIcon, iconAlt: "Claude" },
   ])("uses the source logo and preserves the $name MCP client name", ({ name, iconSrc, iconAlt }) => {
     renderConsole(SPLIT_RUN_RUNNING, {

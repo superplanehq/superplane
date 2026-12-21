@@ -38,14 +38,47 @@ command still returns a failure status when synchronization fails.
 
 ### Cursor subscription tasks
 
-Use an ephemeral installation runner with the approved runner version and
-`@cursor/sdk` 1.5.3. Run `check-cursor-sdk` in the image before you add
-`cursor_subscription_proxy_v1` to the fleet. The runner must also advertise
-task receipt and token rotation. Keep other fleets disabled for Cursor.
+Use an ephemeral installation fleet for Cursor subscription tasks.
 
-The runner API needs HTTPS access to `api.cursor.com` and `api2.cursor.sh`.
-It uses the existing encryption and JWT secrets. Do not put a member key on
-a runner. Allow streaming responses on `/runner/v1/cursor-subscription`.
+1. After the runner changes reach `main`, run **Prepare Runner Release**
+   with an unused `RELEASE_VERSION`.
+2. Build the [AWS](../../release/runner/packer/aws/README.md),
+   [Azure](../../release/runner/packer/azure/README.md), and
+   [GCP](../../release/runner/packer/gce/README.md) images from the release
+   source commit. These builds run `check-cursor-sdk` as the runner user.
+3. Set the test fleet's `runnerVersion` and image reference to the same release.
+   For Docker, use `ghcr.io/superplanehq/runner:<release-version>`.
+4. Run `check-cursor-sdk` as the runner user. Confirm SDK version `1.5.3`.
+   Confirm that the runner advertises `cursor_subscription_proxy_v1`, task
+   receipt, and token rotation. The runner advertises Grok Build support after
+   its SDK check succeeds. No fleet capability setting is required.
+5. Verify HTTPS access from the API and runner API to `api.cursor.com` and
+   `api2.cursor.sh`. Use the existing `ENCRYPTION_MASTER_KEYS` and
+   `JWT_SECRET`. Do not put a member key on a runner.
+6. Connect a test account in an isolated workspace and refresh its model list.
+   Run a Grok Build task through the deployment's normal ingress.
+   Confirm that events arrive through `/runner/v1/cursor-subscription` before
+   the task finishes. Check that the task completes successfully.
+
+Repeat the live check for each image before you enable production dispatch.
+If the installation has a hosted default model, enable `cursor` only for
+the test organization during verification. Without a hosted default, Grok
+Build is available without this flag. Keep production dispatch paused until
+verification succeeds.
+
+Update all runner API replicas before deploying workers. Older runner APIs can
+still require a fleet capability setting. They can also reject an explicit
+empty model variant when the model has a default variant. If the runner API
+and workers share a deployment, drain active Cursor tasks and pause Cursor
+dispatch until the update is complete.
+
+Apply the schema migrations through `20261218100548` before you deploy the API.
+Run history reads the requested model and variant from the saved canvas run.
+Usage reports read the funding member from node execution metadata.
+When that metadata expires, the report shows the funding member as unknown.
+
+Before rollback, restore the previous model sources and owners. Keep the
+schema and migration files in the rollback release.
 
 ## Download Fleet Manager
 

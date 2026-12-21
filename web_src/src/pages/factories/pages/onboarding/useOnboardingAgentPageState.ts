@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 
+import { usePermissions } from "@/contexts/usePermissions";
+import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
+import { confirmedEligibleOwner } from "@/lib/subscriptionAssignment";
 import type { OrganizationsIntegration } from "@/api-client";
 import type { IntegrationSelections } from "@/pages/home/homeIntegrationStatus";
 
@@ -29,14 +32,17 @@ export function useOnboardingAgentPageState(args: {
   agentIntegrationId: string | undefined;
 }) {
   const provider = subscriptionProviderForChoice(args.agentCredentialChoice);
+  const cursor = useOnboardingCursorOwner(args.organizationId, args.modelOptions.cursor ? args.factoryId : "");
   const [selectedModel, selectModel] = useOnboardingAgentModel(args.factoryId);
+  const subscription =
+    provider === "cursor"
+      ? { provider, ...cursor }
+      : provider && { provider, ready: args.modelOptions[provider]?.ready === true, loading: args.loading };
   const agent = useOnboardingAgentContext(args.organizationId, args.connected, {
     selectedModel,
     hostedAvailable: args.modelOptions.hosted,
     preferOwnKey: args.agentCredentialChoice === "own-key",
-    subscription: provider
-      ? { provider, ready: args.modelOptions[provider]?.ready === true, loading: args.loading }
-      : undefined,
+    subscription,
   });
   const onSelectionsChange = useSavedAgentSelectionChange(
     args.factoryId,
@@ -44,7 +50,7 @@ export function useOnboardingAgentPageState(args: {
     args.connectedIntegrations,
     args.agentIntegrationId,
   );
-  return { agent, selectModel, onSelectionsChange };
+  return { agent, cursorReady: cursor.checked ? cursor.ready : undefined, selectModel, onSelectionsChange };
 }
 
 function useSavedAgentSelectionChange(
@@ -83,4 +89,18 @@ function useSavedAgentSelectionChange(
     );
   }, [agentIntegrationId, connectedIntegrations, setSelections, storageKey]);
   return onSelectionsChange;
+}
+
+function useOnboardingCursorOwner(organizationId: string, factoryId: string) {
+  const { currentUserId } = usePermissions();
+  const eligibility = useFactoryOwnerEligibility(organizationId, factoryId, undefined, true, {
+    subscriptionProvider: "cursor",
+  });
+  const defaultOwnerId = confirmedEligibleOwner(eligibility, currentUserId);
+  return {
+    checked: eligibility.isFetched,
+    loading: eligibility.isFetching,
+    ready: Boolean(defaultOwnerId),
+    defaultOwnerId,
+  };
 }

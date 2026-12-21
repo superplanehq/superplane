@@ -1,3 +1,4 @@
+import { CursorSettingsIcon } from "../../settings/settingsServiceIcons";
 import { LoadingButton } from "@/components/ui/loading-button";
 
 import { ConnectOptionRow, IntegrationChoiceIcon } from "../onboardingSteps";
@@ -19,9 +20,10 @@ import type { FirstRunSphereProps } from "./FirstRunSpherePane";
 
 type SubscriptionConnection = { ready: boolean; connect: () => void };
 
-type OnboardingSubscriptionChoice = {
+export type OnboardingSubscriptionChoice = {
   codex?: SubscriptionConnection;
   claude?: SubscriptionConnection;
+  cursor?: SubscriptionConnection;
 };
 
 type AgentSetup = Pick<OnboardingSetupApi, "connected" | "agentReady">;
@@ -37,6 +39,7 @@ function connectionInstructions(
   providers: readonly AgentProviderId[],
   modelSource: AgentModelSource,
 ) {
+  if (subscription.cursor) return FIRST_RUN_COPY.agent.modelSourceBody;
   if (subscription.codex && providers.length) {
     return subscription.claude
       ? FIRST_RUN_COPY.agent.subscriptionsOrKeyBody
@@ -86,7 +89,7 @@ function AgentConnectionChoices({
   selectedProvider?: AgentProviderId;
   onRequestConnect: (id: IntegrationId) => void;
 }) {
-  if (subscription.codex || subscription.claude) {
+  if (subscription.codex || subscription.claude || subscription.cursor) {
     const subscriptionSelected = Boolean(subscriptionProviderForChoice(modelSource.choice));
     return (
       <fieldset disabled={saving || loading} className="mx-0 min-w-0 border-0 p-0">
@@ -114,6 +117,18 @@ function AgentConnectionChoices({
                 connected={subscription.claude.ready}
                 onSelect={() => modelSource.onSelect("claude-subscription")}
                 onConnect={subscription.claude.connect}
+              />
+            )}
+            {subscription.cursor && (
+              <ConnectOptionRow
+                icon={<CursorSettingsIcon className="size-5" />}
+                title="Grok Build subscription"
+                detail="Use your Grok Build subscription for agent runs."
+                connectLabel="Grok Build"
+                selected={modelSource.choice === "cursor-subscription"}
+                connected={subscription.cursor.ready}
+                onSelect={() => modelSource.onSelect("cursor-subscription")}
+                onConnect={subscription.cursor.connect}
               />
             )}
             <AgentStep
@@ -162,6 +177,14 @@ function AgentConnectionChoices({
   );
 }
 
+function showProviderConnections(providers: readonly AgentProviderId[], modelSource: AgentModelSource) {
+  return (
+    providers.length > 0 &&
+    !subscriptionProviderForChoice(modelSource.choice) &&
+    (!modelSource.offered || modelSource.choice === "own-key")
+  );
+}
+
 export function FirstRunAgentScreen({
   organizationId,
   setup,
@@ -205,11 +228,9 @@ export function FirstRunAgentScreen({
     hostedAgentReady,
     subscriptionReady: subscription.codex?.ready,
     claudeSubscriptionReady: subscription.claude?.ready,
+    cursorSubscriptionReady: subscription.cursor?.ready,
   });
-  const showProviders =
-    providers.length > 0 &&
-    !subscriptionProviderForChoice(modelSource.choice) &&
-    (!modelSource.offered || modelSource.choice === "own-key");
+  const showProviders = showProviderConnections(providers, modelSource);
   return (
     <FirstRunShell
       testId="first-run-agent"
@@ -246,7 +267,7 @@ export function FirstRunAgentScreen({
         <div className="space-y-3">
           <LoadingButton
             type="button"
-            className="w-full"
+            className="w-full whitespace-normal"
             disabled={
               loading ||
               (!checkConnection && (!canFinish || Boolean(showProviders && modelPicker && !modelPicker.value)))

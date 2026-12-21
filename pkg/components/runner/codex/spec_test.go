@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -10,6 +11,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/runners/api"
+	"github.com/superplanehq/superplane/test/support/contexts"
 )
 
 func TestDecodeRunCodexSpecAllowsBashOnly(t *testing.T) {
@@ -60,6 +63,32 @@ func TestValidateCodexConfigurationAcceptsSubscription(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+}
+
+func TestCodexReviewerUsesTheTaskSubscription(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret")
+	tasks := &contexts.RunnerTaskContext{}
+	err := (&RunCodex{}).Execute(core.ExecutionContext{
+		OrganizationID: uuid.NewString(),
+		BaseURL:        "https://superplane.example.com",
+		Configuration: map[string]any{
+			"machineType":    "e1-large-amd64",
+			"enableReviewer": true,
+			"model":          "gpt-5.4",
+			"thinkingLevel":  "xhigh",
+			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review"}},
+			"credentials":    map[string]any{"source": runner.CredentialsSourceSubscription},
+		},
+		RunnerTasks:       tasks,
+		ExecutionState:    &contexts.ExecutionStateContext{KVs: map[string]string{}},
+		Requests:          &contexts.RequestContext{},
+		CodexSubscription: subscriptionLease{},
+	})
+	require.NoError(t, err)
+	var req api.TaskPayload
+	require.NoError(t, json.Unmarshal(tasks.Payload, &req))
+	requireTaskFile(t, req.Files, "codex_subscription.js")
+	require.JSONEq(t, `{"harness":"codex","source":"subscription","model":"gpt-5.4","thinking_level":"xhigh"}`, requireTaskFile(t, req.Files, "reviewer.json").Content)
 }
 
 func TestInjectSubscriptionCredentialsPreservesPlanningEnvironment(t *testing.T) {

@@ -121,7 +121,12 @@ func resolveRunnerScope(
 		return nil, nil, err
 	}
 	scope.Scopes = ScopesForFlow(scope.Flow)
-	scope.IntegrationBindings = IssuedIntegrationBindings(db, scope)
+	if scope.Flow == RunnerFlowPlanning && UsesCodexSubscription(environment) {
+		// Keep writes on the publication endpoints that redact subscription credentials.
+		scope.Scopes = []RunnerToolScope{ScopeMembersRead, ScopeOwnerRead, ScopeTasksRead, ScopeChecksRead, ScopeArtifactsRead}
+	} else {
+		scope.IntegrationBindings = IssuedIntegrationBindings(db, scope)
+	}
 	if len(scope.IntegrationBindings) > 0 {
 		scope.Scopes = append(scope.Scopes, ScopeIntegrationsCall)
 	}

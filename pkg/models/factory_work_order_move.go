@@ -263,20 +263,17 @@ func (o *FactoryWorkOrder) enterMoveDestination(tx *gorm.DB, dispatch *FactoryWo
 			}
 			break
 		}
-		if stageHasSteps([]FactoryLineStep(dispatch.Steps), stage.Key) {
-			index, ok := dispatch.FirstStepIndexForStage(stage.Key)
-			if !ok {
-				break
-			}
+		if index, ok := dispatch.FirstStepIndexForStage(stage.Key); ok {
+			var subscriptions lineDispatchSubscriptions
 			for _, step := range dispatch.Steps {
 				if step.StageKey != stage.Key {
 					continue
 				}
-				if err := o.ValidateSubscriptionCanvasModels(tx, step.AppID, dispatch.Model); err != nil {
+				if err := subscriptions.validateStep(tx, o, step, dispatch); err != nil {
 					return err
 				}
 			}
-			started, err := dispatch.StartStage(tx, o, index)
+			started, err := dispatch.startStage(tx, o, index, &subscriptions)
 			if err != nil {
 				return err
 			}

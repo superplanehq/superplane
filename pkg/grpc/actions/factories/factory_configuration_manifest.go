@@ -105,7 +105,11 @@ func (manifest *factoryConfigurationManifest) workspaceNameConflict(conflict *mo
 	return diagnostic
 }
 
-func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (manifestResult *factoryConfigurationManifest, diagnosticResult *pb.FactoryConfigurationDiagnostic) {
+func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (*factoryConfigurationManifest, *pb.FactoryConfigurationDiagnostic) {
+	return parseFactoryConfigurationBundleForProvider(bundle, "")
+}
+
+func parseFactoryConfigurationBundleForProvider(bundle *pb.FactoryConfigurationBundle, provider models.SubscriptionProvider) (manifestResult *factoryConfigurationManifest, diagnosticResult *pb.FactoryConfigurationDiagnostic) {
 	manifestPath, err := workspaceconfig.NormalizePath(bundle.GetManifestPath())
 	if err != nil {
 		diagnostic := configurationDiagnostic("manifest_path", err.Error())
@@ -263,7 +267,7 @@ func parseFactoryConfigurationBundle(bundle *pb.FactoryConfigurationBundle) (man
 			if !exists {
 				return nil, configurationDiagnostic(fmt.Sprintf("stages[%d].automations[%d].uses", i, j), "The referenced automation file is missing from the bundle.")
 			}
-			source, err = automations.NormalizeModelSelection(source)
+			source, err = automations.NormalizeModelSelection(source, provider)
 			if err != nil {
 				return nil, configurationSourceDiagnostic(filePath, err)
 			}
