@@ -10,7 +10,7 @@
 # are retried with exponential backoff so `docker run` can stay offline.
 #
 # Usage:
-#   scripts/docker-pull-retry <image>
+#   scripts/docker-pull-retry <image> [platform]
 #
 # Tunable via environment:
 #   DOCKER_PULL_MAX_RETRIES    attempts before giving up (default 3)
@@ -19,17 +19,22 @@
 
 set -euo pipefail
 
-if [ "$#" -ne 1 ]; then
-  echo "usage: $0 <image>" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  echo "usage: $0 <image> [platform]" >&2
   exit 2
 fi
 
 IMAGE="$1"
+PLATFORM="${2:-}"
 MAX_RETRIES="${DOCKER_PULL_MAX_RETRIES:-3}"
 DELAY="${DOCKER_PULL_INITIAL_DELAY:-5}"
 MAX_DELAY="${DOCKER_PULL_MAX_DELAY:-60}"
 
 image_is_local() {
+  if [ -n "$PLATFORM" ]; then
+    [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$1" 2>/dev/null)" = "$PLATFORM" ]
+    return
+  fi
   docker image inspect "$1" >/dev/null 2>&1
 }
 
@@ -38,8 +43,12 @@ if image_is_local "$IMAGE"; then
 fi
 
 attempt=1
+pull_args=()
+if [ -n "$PLATFORM" ]; then
+  pull_args=(--platform "$PLATFORM")
+fi
 while true; do
-  if docker pull "$IMAGE"; then
+  if docker pull "${pull_args[@]}" "$IMAGE"; then
     exit 0
   fi
 
