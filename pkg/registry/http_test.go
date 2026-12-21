@@ -305,12 +305,6 @@ func Test__HTTPContext__Do__RedirectToBlockedHost(t *testing.T) {
 	assert.Equal(t, int32(1), hits.Load())
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
 // NewHTTPContextWithTransportForTest replaces only the default client's transport.
 func NewHTTPContextWithTransportForTest(t *testing.T, transport func(*http.Request) (*http.Response, error)) *HTTPContext {
 	t.Helper()

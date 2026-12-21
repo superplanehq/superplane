@@ -1,6 +1,7 @@
 package runnerapi
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerclientapi "github.com/superplanehq/superplane/pkg/runners/api"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
@@ -67,6 +69,9 @@ func (s *Server) uploadTaskLogChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	var appendResult runnerlogs.AppendResult
 	if err == nil {
+		content, err = s.redactLogChunk(r, task, lifecycle, content)
+	}
+	if err == nil {
 		appendResult, err = store.Append(r.Context(), taskID, sequence, content)
 	}
 	switch {
@@ -81,6 +86,33 @@ func (s *Server) uploadTaskLogChunk(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "failed to upload log chunk", http.StatusInternalServerError)
 	}
+}
+
+func (s *Server) redactLogChunk(r *http.Request, task *models.RunnerTask, lifecycle *models.RunnerTaskLogLifecycle, content []byte) ([]byte, error) {
+	ctx := r.Context()
+	encryptor := encryption.ForDB(database.DB(ctx), s.encryptor)
+	ciphertext := lifecycle.RedactionCiphertext
+	if len(ciphertext) == 0 && task.HasUnclassifiedLogs() {
+		// A runner may already have started this task before the deployment.
+		payload, err := encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
+		if err != nil {
+			return nil, err
+		}
+		ciphertext, err = runnerlogs.SealRedaction(ctx, encryptor, task.ID, payload)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(ciphertext) == 0 {
+		return content, nil
+	}
+	redactor, err := runnerlogs.OpenRedaction(ctx, encryptor, task.ID, ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	var redacted bytes.Buffer
+	_, err = redactor.WriteNDJSON(&redacted, bytes.NewReader(content))
+	return redacted.Bytes(), err
 }
 
 func writeLogUploadResponse(w http.ResponseWriter, stop bool) {
