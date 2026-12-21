@@ -288,7 +288,8 @@ func loginWithBrowser(cmd *cobra.Command, client *cliAuthClient, noBrowser bool)
 	}
 	saved = true
 	printSignedIn(out, grant.Email, "")
-	fmt.Fprintln(out, "  Run superplane workspace init to set up a workspace or superplane context ORGANIZATION to choose an organization.")
+	fmt.Fprintln(out, "  Run superplane workspace init to set up a workspace.")
+	fmt.Fprintln(out, "  "+core.OrganizationSelectionHint)
 	return nil
 }
 

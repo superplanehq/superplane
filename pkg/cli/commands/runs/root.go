@@ -48,6 +48,7 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 
 	root.AddCommand(listCmd)
 	root.AddCommand(describeCmd)
+	root.AddCommand(newLogsCommand(options))
 
 	return root
 }
