@@ -10,6 +10,15 @@ agent:
   skip_repository_checkout: false
   skip_setup_commands: true
 inputs:
+  strategy:
+    type: string
+    default: classic
+    enum: [classic, indexed]
+    description: The review strategy.
+  diagnostic_app_id:
+    type: number
+    default: 0
+    description: The trusted GitHub App that supplies CI annotations. Use 0 to skip collection.
   max_tokens_budget:
     type: number
     default: 200000
@@ -27,6 +36,9 @@ steps:
       import superplane from "@superplane/sdk";
 
       const { REPO: repo, PR_NUMBER: number, SUPERPLANE_TASK_DIR: dir } = process.env;
+      const strategy = "{{ inputs.strategy }}";
+      const indexed = strategy === "indexed";
+      const diagnosticApp = Number("{{ inputs.diagnostic_app_id }}");
       const pull = "repos/" + repo + "/pulls/" + number;
       const tag = "<!-- superplane-reviewer:v1 ";
       const options = { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 };
@@ -113,7 +125,7 @@ steps:
 
       function submit(issues) {
         if (!issues.length) return;
-        const verify = !pr.head.repo || pr.head.repo.id !== pr.base.repo.id ||
+        const verify = indexed || !pr.head.repo || pr.head.repo.id !== pr.base.repo.id ||
           /^SuperPlane-Review-Batch: [a-f0-9]{64}$/m.test(git("log", "-1", "--format=%B", head));
         const marker = reviewMarker(head, verify);
         // A timeout after GitHub accepted a review must not submit a second batch.
@@ -131,13 +143,13 @@ steps:
         }
       }
 
-      function score(issues, skipped) {
-        return issues.length ? Number(issues[0].priority[1]) + 1 : skipped ? 4 : 5;
+      function score(issues, limited) {
+        return issues.length ? Number(issues[0].priority[1]) + 1 : limited || indexed ? 4 : 5;
       }
 
-      function check(area, issues, skipped, coverage) {
+      function check(area, issues, limited, coverage) {
         return { key: "code-review-" + area, name: "Code review " + area,
-          score: score(issues, skipped), max_score: 5, level: issues.length ? "critical" : skipped ? "caution" : "positive",
+          score: score(issues, limited), max_score: 5, level: issues.length ? "critical" : limited ? "caution" : "positive",
           reason: `PR #${number} at ${head.slice(0, 7)}. Open findings: ${issues.length}.${coverage}` };
       }
 
@@ -148,6 +160,41 @@ steps:
         } catch (error) {
           if (!String(error.stderr).includes("Resource not accessible by integration (HTTP 403)")) throw error;
           console.warn("GitHub denied the commit status update. Check the app's Commit statuses permission.");
+        }
+      }
+
+      function annotations(sha) {
+        const repository = "repos/" + repo;
+        const checks = api(repository + "/commits/" + sha + "/check-runs?per_page=100&filter=latest");
+        const complete = (checks.check_runs || []).filter(check => check.head_sha === sha &&
+          check.status === "completed" && check.app?.id === diagnosticApp &&
+          ["success", "failure"].includes(check.conclusion) && Number.isSafeInteger(check.id));
+        const names = [], diagnostics = [];
+        for (const check of complete.slice(0, 8)) {
+          if (!check.output?.annotations_count) {
+            if (check.conclusion === "success") names.push(check.name);
+            continue;
+          }
+          const notes = api(repository + "/check-runs/" + check.id + "/annotations?per_page=100");
+          if (notes.length === check.output.annotations_count) names.push(check.name);
+          for (const note of notes) {
+            if (note.annotation_level !== "failure") continue;
+            diagnostics.push({ check: check.name, code: note.title ?? "", file: note.path,
+              line: note.start_line, message: note.message });
+          }
+        }
+        return { names, diagnostics };
+      }
+
+      function diagnosticEvidence(base) {
+        if (!indexed || !Number.isSafeInteger(diagnosticApp) || diagnosticApp <= 0) return undefined;
+        try {
+          const after = annotations(head);
+          let before = { names: [], diagnostics: [] };
+          try { before = annotations(base); } catch { /* Head diagnostics may still guide review. */ }
+          return { base, head, base_checks: before.names, before: before.diagnostics, after: after.diagnostics };
+        } catch {
+          console.warn("CI annotations are unavailable. Continue with source review.");
         }
       }
 
@@ -171,10 +218,11 @@ steps:
         const input = dir + "/review-input.json";
         fs.rmSync(state, { force: true });
         const task = await superplane.tasks.getCurrent();
+        const diagnostics = diagnosticEvidence(base);
         fs.writeFileSync(input, JSON.stringify({ intent: [pr.title, pr.body?.slice(0, 3500), task?.title, task?.description]
-          .filter(Boolean).join("\n\n") }), { mode: 0o600 });
+          .filter(Boolean).join("\n\n"), diagnostics }), { mode: 0o600 });
 
-        if (prior?.base === base && prior.scope === scope && /^[a-f0-9]{40}$/.test(prior.head)) {
+        if (prior?.base === base && (prior.strategy || "classic") === strategy && prior.scope === scope && /^[a-f0-9]{40}$/.test(prior.head)) {
           for (const issue of prior.issues) {
             const thread = threads.get(issue.root);
             if (issue.status === "open" && thread?.isResolved && thread.head === prior.origins[issue.root]) {
@@ -185,14 +233,15 @@ steps:
           try {
             git("merge-base", "--is-ancestor", prior.head, head);
             fs.writeFileSync(state, JSON.stringify({ version: 1, scope, head: prior.head, base,
-              issues: prior.issues, skipped: prior.skipped }), { mode: 0o600 });
+              issues: prior.issues, skipped: prior.skipped, strategy: prior.strategy, limited: prior.limited }), { mode: 0o600 });
           } catch (error) {
             if (error.status !== 1 && error.status !== 128) throw error;
           }
         }
         const previous = fs.existsSync(state) ? prior : null;
         const result = execFileSync(dir + "/bin/runner", ["review", "--repo", "repo", "--base", base, "--head", head,
-          "--scope", scope, "--input", input, "--state", state, "--max-tokens", "{{ inputs.max_tokens_budget }}"],
+          "--scope", scope, "--input", input, "--state", state, "--max-tokens", "{{ inputs.max_tokens_budget }}",
+          ...(indexed ? ["--strategy", strategy] : [])],
           { ...options, stdio: ["ignore", "pipe", "inherit"] });
         const findings = JSON.parse(result);
         const snapshot = JSON.parse(fs.readFileSync(state, "utf8"));
@@ -227,11 +276,14 @@ steps:
         // Save the complete public batch before submission. A retry can finish it without a second model call.
         const skipped = snapshot.skipped || 0;
         const coverage = skipped ? ` The reviewer skipped ${skipped} ${skipped === 1 ? "file" : "files"}.` : "";
-        const confidence = score(open, skipped);
-        const encoded = Buffer.from(JSON.stringify({ scope, base, head, issues, origins, skipped })).toString("base64");
-        const body = [tag + "summary head=" + head + " -->", "### SuperPlane Reviewer · " + confidence + "/5",
+        const limited = skipped > 0 || snapshot.limited === true;
+        const limits = coverage + (snapshot.limited ? " Some changes or findings need more evidence." : "") +
+          (indexed && !diagnostics?.after.length ? " No CI failure annotations were available for this review." : "");
+        const confidence = score(open, limited);
+        const encoded = Buffer.from(JSON.stringify({ scope, base, head, issues, origins, skipped, strategy, limited: snapshot.limited })).toString("base64");
+        const body = [tag + "summary head=" + head + " -->", indexed ? "### SuperPlane Reviewer" : "### SuperPlane Reviewer · " + confidence + "/5",
           "", ...open.map(f => `- **${f.priority}** ${text(f.file)}:${f.start_line} — ${text(f.title)}`),
-          "", `Reviewed ${head.slice(0, 7)}. Open findings: ${open.length}.${coverage}`,
+          "", `Reviewed ${head.slice(0, 7)}. Open findings: ${open.length}.${limits}`,
           "<!-- superplane-reviewer-state " + encoded + " -->"].join("\n");
         if (!current()) return;
         if (summary?.body !== body) {
@@ -240,12 +292,18 @@ steps:
         }
         submit(open.filter(f => origins[f.root] === head));
         if (!current()) return;
-        const checks = [check("confidence", open, skipped, coverage)];
+        const checks = [check("confidence", open, limited, limits)];
         for (const area of ["correctness", "security", "performance"]) {
-          checks.push(check(area, open.filter(f => (f.category || "correctness") === area), skipped, coverage));
+          checks.push(check(area, open.filter(f => (f.category || "correctness") === area), limited, limits));
         }
         await superplane.checks.add({ checks });
-        status("success", `Confidence ${confidence}/5. ${open.length} open findings.${coverage}`);
+        if (indexed) {
+          const severity = open[0]?.priority;
+          const detail = severity ? ` Highest priority: ${severity}.` : "";
+          status(limited ? "error" : "success", `${limited ? "Review incomplete" : "Source review complete"}. ${open.length} open findings.${detail}`);
+        } else {
+          status("success", `Confidence ${confidence}/5. ${open.length} open findings.${coverage}`);
+        }
       }
 
       try {

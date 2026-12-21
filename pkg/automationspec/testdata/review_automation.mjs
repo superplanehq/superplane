@@ -8,6 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const dir = process.argv[2];
+const indexed = process.argv[3] === "indexed";
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
@@ -41,12 +42,18 @@ function execute(bin, args, opts) {
     const state = flag("--state");
     const previous = fs.existsSync(state) && JSON.parse(fs.readFileSync(state, "utf8"));
     assert.equal(flag("--max-tokens"), "200000");
+    if (indexed) {
+      assert.equal(flag("--strategy"), "indexed");
+      const input = JSON.parse(fs.readFileSync(flag("--input"), "utf8"));
+      assert.deepEqual(input.diagnostics.after.map(note => note.message), ["Real build error"]);
+      assert.deepEqual(input.diagnostics.base_checks, ["TypeScript"]);
+    }
     if (previous?.head === pr.head.sha) return "[]";
     if (trailer) {
       assert.equal(previous.head, head);
       assert.equal(previous.issues[1].status, "dismissed");
     }
-    fs.writeFileSync(state, JSON.stringify({ version: 1, scope: flag("--scope"), base, head: pr.head.sha, issues: next, skipped }));
+    fs.writeFileSync(state, JSON.stringify({ version: 1, scope: flag("--scope"), base, head: pr.head.sha, issues: next, skipped, ...(indexed ? { strategy: "indexed" } : {}) }));
     if (advanceHead) pr.head.sha = "d".repeat(40);
     return JSON.stringify(next.filter(f => f.status === "open" &&
       !previous?.issues?.some(old => old.root === f.root && old.status === "open")));
@@ -61,6 +68,17 @@ function execute(bin, args, opts) {
     const nodes = { comments, reviews, reviewThreads };
     const pullRequest = Object.fromEntries(Object.entries(nodes).map(([key, nodes]) => [key, { nodes }]));
     return JSON.stringify([{ data: { repository: { pullRequest } } }]);
+  }
+  if (args[1].includes("/check-runs?")) {
+    const sha = args[1].split("/")[4];
+    const baseline = sha === base;
+    return JSON.stringify({ check_runs: [
+      { id: 15, head_sha: sha, status: "completed", app: { id: 73 }, name: "TypeScript", conclusion: baseline ? "success" : "failure", output: { annotations_count: baseline ? 0 : 1 } },
+      { id: 16, head_sha: sha, status: "completed", app: { id: 91 }, name: "Spoof", conclusion: "failure", output: { annotations_count: 1 } },
+    ] });
+  }
+  if (args[1].includes("/15/annotations?")) {
+    return JSON.stringify([{ annotation_level: "failure", title: "TS1234", path: "src.ts", start_line: 3, message: "Real build error" }]);
   }
   if (args.some(a => a.endsWith("/reviews"))) {
     if (failSubmission) throw new Error("Service unavailable");
@@ -100,7 +118,9 @@ lostResponse = false;
 assert.equal(reviews.length, 1);
 assert.equal(reviews[0].comments.length, 3);
 const batch = createHash("sha256").update(repo.full_name + "#123:" + head).digest("hex");
-assert.equal(reviews[0].body.split("\n")[0], `<!-- superplane-reviewer:v1 batch=${batch} head=${head} -->`);
+assert.equal(reviews[0].body.split("\n")[0], indexed
+  ? `<!-- superplane-reviewer:v1 verification=${head} -->`
+  : `<!-- superplane-reviewer:v1 batch=${batch} head=${head} -->`);
 assert.doesNotMatch(JSON.stringify(reviews), /@someone|<!-- forged -->/);
 assert.doesNotMatch(Buffer.from(comments[0].body.split(" ").at(-2), "base64").toString(), /INTERNAL/);
 await review();
@@ -136,7 +156,13 @@ await review();
 await review();
 assert.equal(reviews.length, 0);
 assert.ok(checks.at(-1).checks.every(c => c.level === "caution" && c.score < c.max_score));
-assert.match(statuses.at(-1).description, /skipped 2/i);
+if (indexed) {
+  assert.equal(statuses.at(-1).state, "error");
+  assert.match(statuses.at(-1).description, /review incomplete/i);
+  assert.doesNotMatch(comments[0].body, /5\/5/);
+} else {
+  assert.match(statuses.at(-1).description, /skipped 2/i);
+}
 assert.match(comments[0].body, /skipped 2/i);
 
 comments.length = reviews.length = reviewThreads.length = 0;

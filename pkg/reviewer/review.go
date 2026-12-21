@@ -63,17 +63,20 @@ type issue struct {
 }
 
 type state struct {
-	Version int     `json:"version"`
-	Scope   string  `json:"scope"`
-	Head    string  `json:"head"`
-	Base    string  `json:"base"`
-	Skipped int     `json:"skipped,omitempty"`
-	Issues  []issue `json:"issues"`
+	Strategy string  `json:"strategy,omitempty"`
+	Limited  bool    `json:"limited,omitempty"`
+	Version  int     `json:"version"`
+	Scope    string  `json:"scope"`
+	Head     string  `json:"head"`
+	Base     string  `json:"base"`
+	Skipped  int     `json:"skipped,omitempty"`
+	Issues   []issue `json:"issues"`
 }
 
 type input struct {
-	Intent  string                             `json:"intent"`
-	Context *struct{ Base, Head, Text string } `json:"context"`
+	Diagnostics *diagnosticInput                   `json:"diagnostics,omitempty"`
+	Intent      string                             `json:"intent"`
+	Context     *struct{ Base, Head, Text string } `json:"context"`
 }
 
 var changedSymbol = regexp.MustCompile(`\b(?:func(?:\s+\([^)]*\))?|function|class|interface|type|def|export const)\s+([a-zA-Z_]\w{5,79})\b`)
@@ -89,6 +92,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer, executor Execut
 	base := flags.String("base", "", "base revision (required)")
 	head := flags.String("head", "HEAD", "head revision")
 	file := flags.String("state", "", "private incremental state file")
+	strategy := flags.String("strategy", "classic", "review strategy (classic or indexed)")
+	ranking := flags.String("context-ranking", "direct", "indexed context ranking (direct or graph)")
 	scope := flags.String("scope", "", "stable repository and PR identity")
 	dismiss := flags.StringArray("dismiss", nil, "dismiss a finding by root")
 	data := flags.String("input", "", "JSON intent and optional graph")
@@ -112,6 +117,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer, executor Execut
 	}
 	if (*file != "" && *scope == "") || (*file == "" && len(*dismiss) > 0) {
 		return errors.New("use --state with --scope for incremental reviews and dismissals")
+	}
+	if !slices.Contains([]string{"classic", "indexed"}, *strategy) {
+		return errors.New("select classic or indexed review")
+	}
+	if !slices.Contains([]string{"direct", "graph"}, *ranking) || (*strategy != "indexed" && *ranking != "direct") {
+		return errors.New("select direct or graph ranking for indexed review")
 	}
 	var in input
 	if *data != "" {
@@ -143,7 +154,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer, executor Execut
 			if json.Unmarshal(raw, &saved) != nil || saved.Scope != s.Scope || saved.Version != s.Version || saved.Issues == nil {
 				return errors.New("invalid review state or scope")
 			}
-			s = saved
+			if cmp.Or(saved.Strategy, "classic") == *strategy {
+				s = saved
+			}
 		}
 	}
 	for _, root := range *dismiss {
@@ -154,6 +167,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer, executor Execut
 		s.Issues[i].Status = "dismissed"
 	}
 	r := gitRepo{ctx: ctx, dir: *repo}
+	if *strategy == "indexed" {
+		s.Strategy = *strategy
+		r.index = newSourceIndex(&r)
+		r.index.ranking = *ranking
+	}
 	if err := r.resolve(*base, *head, &s); err != nil {
 		return err
 	}
@@ -225,7 +243,7 @@ func (r *gitRepo) review(s *state, in input, c *client, threshold string) ([]Fin
 	if err != nil {
 		return nil, err
 	}
-	if len(r.files) == 0 {
+	if len(r.files) == 0 && len(paths) == 0 {
 		return nil, nil
 	}
 	history := []map[string]string{}
@@ -245,12 +263,33 @@ func (r *gitRepo) review(s *state, in input, c *client, threshold string) ([]Fin
 	if err != nil {
 		return nil, err
 	}
-	proposed, err := r.discover(paths, common, c)
+	var proposed []candidate
+	if r.index == nil {
+		proposed, err = r.discover(paths, common, c)
+	} else {
+		s.Limited = false
+		proposed, err = r.discoverIndexed(paths, common, in.Diagnostics, c, s)
+	}
+	if r.index != nil {
+		s.Limited = s.Limited || r.index.degraded
+	}
 	if err != nil || len(proposed)+len(checks) == 0 {
 		return nil, err
 	}
+	if r.index != nil {
+		proposed = consolidateProposals(proposed)
+	}
 	items := append(proposed, checks...)
-	decisions, err := r.verify(items, len(proposed), common, c)
+	var decisions []verdict
+	if r.index == nil {
+		decisions, err = r.verify(items, len(proposed), common, c)
+	} else {
+		decisions, err = r.verifyIndexed(items, len(proposed), common, c, s)
+		s.Limited = s.Limited || r.index.degraded
+		if err == nil {
+			err = json.NewEncoder(c.diagnostics).Encode(map[string]any{"strategy": "indexed", "limited": s.Limited, "indexed_files": len(r.index.declarations)})
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -369,6 +408,10 @@ func (r *gitRepo) verify(items []candidate, count int, payload map[string]any, c
 }
 
 func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]any, patches map[string]string, budget int, c *client) ([]verdict, error) {
+	return r.verifyEvidence(items, count, payload, patches, budget, c, false)
+}
+
+func (r *gitRepo) verifyEvidence(items []candidate, count int, payload map[string]any, patches map[string]string, budget int, c *client, retry bool) ([]verdict, error) {
 	type entry struct {
 		candidate
 		Kind  string `json:"kind"`
@@ -407,6 +450,13 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 		include(item.File, item.Start)
 		// Only revisit files already loaded from Git. Never open a model-supplied path.
 		if i < count && item.RelatedFile != "" {
+			if r.index != nil {
+				// A model path may only select a file that a trusted Git search already loaded.
+				symbols := append(slices.Clone(item.Symbols), words.FindAllString(item.Title, 8)...)
+				if _, err := r.index.references(symbols, []string{item.File}, sourceLines{}, 12); err != nil {
+					return nil, err
+				}
+			}
 			include(item.RelatedFile, item.RelatedLine)
 		}
 	}
@@ -426,12 +476,39 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 	for _, item := range items {
 		symbols = append(symbols, item.Symbols[:min(3, len(item.Symbols))]...)
 	}
-	refs, err := r.references(symbols, shown)
+	var refs []string
+	var err error
+	if r.index == nil {
+		refs, err = r.references(symbols, shown)
+	} else {
+		if retry {
+			reason, _ := payload["missing_evidence"].(string)
+			symbols = append(symbols, words.FindAllString(reason, 12)...)
+		}
+		for _, item := range items {
+			symbols = append(symbols, words.FindAllString(item.Title, 8)...)
+			if f := r.files[item.File]; f != nil {
+				symbols = append(symbols, r.index.seeds(item.File, f, patches[item.File])...)
+			}
+		}
+		limit := 6
+		if retry {
+			limit = 12
+		}
+		refs, err = r.index.references(symbols, slices.Sorted(maps.Keys(patches)), shown, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
 	payload["head"], payload["patches"], payload["references"], payload["items"] = excerpts, patches, refs, entries
 	var response struct{ Verdicts []verdict }
+	if r.index != nil {
+		c.instructions = verifyIndexedInstructions
+		c.outputLimit = indexedOutputLimit(c.effort)
+		if retry {
+			c.instructions += "\nFocus on the reason the first verification did not establish the claim. Select the exact eligible line and quote given the additional evidence."
+		}
+	}
 	if err := c.ask(r.ctx, "verdicts", payload, &response); err != nil {
 		return nil, err
 	}
@@ -446,6 +523,15 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 		}
 		if i < count && (v.Decision == "report" || v.Decision == "regression") && !r.supported(items[i], v, shown) {
 			vv[i].Decision = "invalid_support"
+		}
+		if r.index != nil && i < count && (v.Decision == "report" || v.Decision == "regression") {
+			if f := r.files[items[i].File]; f != nil && f.evidence(items[i], v) == 0 {
+				if line := repairAnchor(f, items[i], v, patches[items[i].File], shown); line > 0 {
+					items[i].Start, items[i].End = line, line
+				} else {
+					vv[i].Decision = "invalid_anchor"
+				}
+			}
 		}
 		if v.Decision == "fixed" && patches[v.FixFile] == "" {
 			vv[i].Decision = "open"
