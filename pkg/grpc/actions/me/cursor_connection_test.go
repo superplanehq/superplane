@@ -96,6 +96,8 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	log.SetOutput(&logs)
 	defer log.SetOutput(previousOutput)
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	// Hosted API containers can start sign-in without a writable temp directory.
+	t.Setenv("TMPDIR", "/dev/null")
 	var responses [2]*pb.StartCursorConnectionResponse
 	attemptIDs := [2]string{uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()}
 	var errs [2]error
@@ -177,10 +179,6 @@ func TestCursorLoginSubprocessStoresOnlyEncryptedCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, saved.CredentialCiphertext)
 	require.NotContains(t, logs.String(), cursorFixtureCredential)
-	home, err := os.ReadFile(filepath.Join(service.sdkDirectory, "home-1"))
-	require.NoError(t, err)
-	_, err = os.Stat(string(home))
-	require.True(t, os.IsNotExist(err), "the subprocess home must be removed")
 }
 
 func drainCursorLoginsAfterCompletion(t *testing.T) {

@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "bun:test";
 import { factoriesDescribeFactory, type MeClaudeConnection } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
-import { STORYBOOK_ME_USER_ID } from "../../__fixtures__/factoryPageIds";
+import { ARNOLD_USER, STORYBOOK_ME_USER_ID } from "../../__fixtures__/factoryPageIds";
 import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../../__fixtures__/factoryPageResponses";
 import {
   CONNECTED_SETUP_INTEGRATIONS,
@@ -42,8 +42,17 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-function mountAgentStep(hosted = false, cursor?: "ready" | "pending") {
-  const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
+function mountAgentStep(hosted = false, cursor?: "ready" | "pending", savedCursorOwnerId?: string) {
+  const answers = savedCursorOwnerId
+    ? {
+        ...SETUP_ANSWERS.issues,
+        agentHarness: "AGENT_HARNESS_CURSOR" as const,
+        codexSubscription: true,
+        subscriptionProvider: "cursor",
+        codexDefaultOwnerId: savedCursorOwnerId,
+      }
+    : SETUP_ANSWERS.issues;
+  const fixture = factoriesFixtureWithSetupAnswers(answers, {
     organizationWorkspaceUsage: hosted ? HOSTED_DEFAULT_USAGE_REPORT : NO_GRANT_USAGE_REPORT,
   });
   fixture.workspaceModelSources = hosted
@@ -58,6 +67,7 @@ function mountAgentStep(hosted = false, cursor?: "ready" | "pending") {
     };
   }
   fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: hosted } };
+  if (savedCursorOwnerId) fixture.cursorMembers = [{ userId: savedCursorOwnerId }];
   if (cursor)
     fixture.cursorConnection = {
       status: cursor,
@@ -83,15 +93,17 @@ function mountAgentStep(hosted = false, cursor?: "ready" | "pending") {
   );
 }
 
-it("confirms the first Grok Build owner after signing in from onboarding", async () => {
+it("requires the setup user's Grok Build sign-in even when another member is connected", async () => {
   const user = userEvent.setup();
-  // The fixture represents the workspace after the first member signs in.
+  // The fixture represents the workspace after the setup user signs in.
   let signedIn = false;
   client.setConfig({
     fetch: async (request) => {
       if (request instanceof Request && !signedIn) {
         const { pathname } = new URL(request.url);
-        if (pathname.endsWith("/owner-eligibility")) return Response.json({ members: [] });
+        if (pathname.endsWith("/owner-eligibility")) {
+          return Response.json({ members: [{ userId: ARNOLD_USER.id, eligible: true }] });
+        }
         if (pathname.endsWith("/me/cursor-connection")) {
           signedIn = request.method === "POST";
           return Response.json({ connection: { available: true, status: signedIn ? "ready" : "disconnected" } });
@@ -101,8 +113,7 @@ it("confirms the first Grok Build owner after signing in from onboarding", async
     },
   });
   mountAgentStep(false, "ready");
-  await user.click(await screen.findByRole("button", { name: /Grok Build subscription/ }, { timeout: 8000 }));
-  await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }));
+  await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }, { timeout: 8000 }));
   const signIn = await screen.findByRole("button", { name: "Sign in to Grok Build" });
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(screen.getByTestId("first-run-finish-setup")).toBeDisabled();
@@ -227,12 +238,13 @@ it("does not cancel another tab's Grok Build sign-in discovered after opening se
   expect(cancel).not.toHaveBeenCalled();
 }, 20000);
 
-it("confirms a connected Grok Build owner during setup without opt-in", async () => {
+it("uses the setup user as the Grok Build owner even if a draft has another owner", async () => {
   const user = userEvent.setup();
-  mountAgentStep(false, "ready");
+  mountAgentStep(false, "ready", ARNOLD_USER.id);
   await user.click(await screen.findByRole("button", { name: /Grok Build subscription/ }, { timeout: 8000 }));
   const finish = screen.getByTestId("first-run-finish-setup");
   await waitFor(() => expect(finish).toBeEnabled());
+  expect(screen.queryByRole("region", { name: "Default task owner" })).not.toBeInTheDocument();
   expect(installFactory).not.toHaveBeenCalled();
   await user.click(finish);
   await waitFor(async () => {

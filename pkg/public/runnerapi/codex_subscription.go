@@ -62,6 +62,7 @@ func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.
 			ConnectionID:   connection.ID,
 			TaskID:         task.ID,
 			Generation:     lease.Generation,
+			Refinement:     spec.IsolateRefinementEnv,
 		}, ttl)
 	})
 }
