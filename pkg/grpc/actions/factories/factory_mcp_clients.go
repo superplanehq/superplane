@@ -86,10 +86,7 @@ func RevokeFactoryMCPClient(
 		if err != nil {
 			return err
 		}
-		if err := models.DeleteMCPOAuthCodesForWorkspaceSet(tx, orgID, locked.UserID, locked.ClientID, locked.WorkspaceIDs()); err != nil {
-			return err
-		}
-		return models.DeleteMCPOAuthRefreshTokensForWorkspaceSet(tx, orgID, locked.UserID, locked.ClientID, locked.WorkspaceIDs())
+		return locked.RevokeGrant(tx)
 	})
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to revoke MCP client")
@@ -175,6 +172,7 @@ func serializeFactoryMCPClients(tx *gorm.DB, orgID uuid.UUID, tokens []models.MC
 			UserId:         token.UserID.String(),
 			CreatedAt:      timestamppb.New(token.CreatedAt),
 			WorkspaceCount: token.WorkspaceCount(),
+			AllWorkspaces:  token.AllWorkspaces,
 		}
 		if user, ok := usersByID[token.UserID]; ok {
 			client.UserName = user.Name

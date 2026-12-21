@@ -19,10 +19,12 @@ import (
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/mcpserver"
 	"github.com/superplanehq/superplane/pkg/models"
+	factorypb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 )
@@ -445,6 +447,9 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	require.Equal(t, http.StatusOK, authRec.Code)
 	assertFramingDenied(t, authRec.Result().Header)
 	require.Contains(t, authRec.Body.String(), "Read tasks")
+	require.Contains(t, authRec.Body.String(), `name="workspace_scope" value="specific" checked`)
+	require.Contains(t, authRec.Body.String(), "All current and future workspaces")
+	require.Contains(t, authRec.Body.String(), "includes new workspaces in this organization")
 	require.Contains(t, authRec.Body.String(), "email addresses")
 	require.Contains(t, authRec.Body.String(), requested)
 	require.NotContains(t, authRec.Body.String(), "Create tasks")
@@ -622,6 +627,166 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.NotContains(t, review.Body.String(), "Create tasks")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
 	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), read)
+}
+
+func TestMCPOngoingWorkspaceAccess(t *testing.T) {
+	r := support.Setup(t)
+	server, account, session := setupTestServer(r, t)
+	db := database.DB(t.Context())
+	org, err := models.CreateOrganization(support.RandomName("org"), "Ongoing access")
+	require.NoError(t, err)
+	for _, orgID := range []uuid.UUID{org.ID, r.Organization.ID} {
+		require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
+		require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
+	}
+	member, err := models.CreateUser(org.ID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	role := &authorization.RoleDefinition{
+		Name: "mcp-workspace-reader", DisplayName: "Workspace reader", DomainType: models.DomainTypeOrganization,
+		Permissions: []*authorization.Permission{{Resource: "work_orders", Action: "read"}, {Resource: "factories", Action: "read"}},
+	}
+	require.NoError(t, r.AuthService.CreateCustomRole(org.ID.String(), role))
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), role.Name, org.ID.String(), models.DomainTypeOrganization))
+	outside, err := models.CreateFactory(db, r.Organization.ID, "Outside", "", "OUT")
+	require.NoError(t, err)
+
+	initial := submitMCPAuthorization(server, session, http.MethodGet, mcpAuthorizationQuery())
+	require.Equal(t, http.StatusOK, initial.Code)
+	form := url.Values{"consent": {mcpConsentToken(t, initial.Body.String())}, "organization_id": {r.Organization.ID.String()}}
+	review := submitMCPAuthorization(server, session, http.MethodPost, form)
+	require.Equal(t, http.StatusOK, review.Code)
+	form.Set("consent", mcpConsentToken(t, review.Body.String()))
+	form.Set("organization_id", org.ID.String())
+	form.Set("workspaces_for", org.ID.String())
+	form.Set("workspace_scope", "all")
+	changed := submitMCPAuthorization(server, session, http.MethodPost, form)
+	require.Equal(t, http.StatusOK, changed.Code)
+	require.Empty(t, changed.Header().Get("Location"))
+	require.Contains(t, changed.Body.String(), `name="workspace_scope" value="specific" checked`)
+	require.Contains(t, changed.Body.String(), "All current and future workspaces")
+	form.Set("consent", mcpConsentToken(t, changed.Body.String()))
+	approve := func() string {
+		res := submitMCPAuthorization(server, session, http.MethodPost, form)
+		require.Equal(t, http.StatusFound, res.Code, res.Body.String())
+		location, err := url.Parse(res.Header().Get("Location"))
+		require.NoError(t, err)
+		code := location.Query().Get("code")
+		require.NotEmpty(t, code)
+		return code
+	}
+	exchange := func(code string) *httptest.ResponseRecorder {
+		return exchangeMCPCode(server, code, mcpserver.LocalClientID, mcpserver.CursorRedirectURIs[0])
+	}
+	refresh := func(token string) *httptest.ResponseRecorder {
+		req := mcpRequest(http.MethodPost, "/oauth/token", url.Values{
+			"grant_type": {"refresh_token"}, "refresh_token": {token}, "client_id": {mcpserver.LocalClientID},
+		}.Encode())
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		res := httptest.NewRecorder()
+		server.Router.ServeHTTP(res, req)
+		return res
+	}
+	readTokens := func(res *httptest.ResponseRecorder) (string, string) {
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var tokens struct {
+			Access  string `json:"access_token"`
+			Refresh string `json:"refresh_token"`
+		}
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &tokens))
+		require.NotEmpty(t, tokens.Access)
+		require.NotEmpty(t, tokens.Refresh)
+		return tokens.Access, tokens.Refresh
+	}
+	call := func(token, tool, workspace string) *httptest.ResponseRecorder {
+		args := map[string]string{}
+		if workspace != "" {
+			args["workspace"] = workspace
+		}
+		body, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args},
+		})
+		require.NoError(t, err)
+		req := mcpRequest(http.MethodPost, "/mcp", string(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		server.Router.ServeHTTP(res, req)
+		return res
+	}
+	toolText := func(res *httptest.ResponseRecorder, wantError bool) string {
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var payload struct {
+			Result struct {
+				IsError bool
+				Content []struct{ Text string }
+			}
+		}
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &payload))
+		require.Len(t, payload.Result.Content, 1, res.Body.String())
+		require.Equal(t, wantError, payload.Result.IsError, res.Body.String())
+		return payload.Result.Content[0].Text
+	}
+
+	access, firstRefresh := readTokens(exchange(approve()))
+	assert.JSONEq(t, `{"workspaces":[]}`, toolText(call(access, "list_workspaces", ""), false))
+	rotatedAccess, rotatedRefresh := readTokens(refresh(firstRefresh))
+	first, err := models.CreateFactory(db, org.ID, "First", "", "FST")
+	require.NoError(t, err)
+	toolText(call(access, "list_tasks", ""), false)
+	form.Set("workspace_scope", "specific")
+	form.Set("factory_id", first.ID.String())
+	fixedAccess, _ := readTokens(exchange(approve()))
+	form.Set("workspace_scope", "all")
+	form.Del("factory_id")
+	pending := approve()
+	later, err := models.CreateFactory(db, org.ID, "Later", "", "LTR")
+	require.NoError(t, err)
+	order, err := later.CreateWorkOrder(db, "Task in a later workspace", "", &member.ID, nil, nil)
+	require.NoError(t, err)
+	for _, token := range []string{access, rotatedAccess} {
+		discovery := toolText(call(token, "list_workspaces", ""), false)
+		assert.Contains(t, discovery, later.ID.String())
+		assert.NotContains(t, discovery, outside.ID.String())
+		assert.Contains(t, toolText(call(token, "list_tasks", later.ID.String()), false), order.ID.String())
+	}
+	assert.Contains(t, toolText(call(access, "list_tasks", ""), true), "Pass workspace")
+	assert.Equal(t, "Not found", toolText(call(access, "list_tasks", outside.ID.String()), true))
+	assert.Equal(t, "Not found", toolText(call(fixedAccess, "list_tasks", later.ID.String()), true))
+	assert.NotContains(t, toolText(call(fixedAccess, "list_workspaces", ""), false), later.ID.String())
+
+	role.Permissions = role.Permissions[:1] // Retain task read, remove workspace read.
+	require.NoError(t, r.AuthService.UpdateCustomRole(org.ID.String(), role))
+	assert.Equal(t, "Not found", toolText(call(access, "list_workspaces", ""), true))
+	assert.Equal(t, "Not found", toolText(call(access, "list_tasks", later.ID.String()), true))
+	toolText(call(fixedAccess, "list_tasks", first.ID.String()), false)
+	role.Permissions = []*authorization.Permission{{Resource: "factories", Action: "read"}}
+	require.NoError(t, r.AuthService.UpdateCustomRole(org.ID.String(), role))
+	assert.Equal(t, "Not found", toolText(call(access, "list_tasks", later.ID.String()), true))
+	role.Permissions = append(role.Permissions, &authorization.Permission{Resource: "work_orders", Action: "read"})
+	require.NoError(t, r.AuthService.UpdateCustomRole(org.ID.String(), role))
+	toolText(call(access, "list_tasks", later.ID.String()), false)
+
+	listed, err := factoryactions.ListFactoryMCPClients(t.Context(), org.ID.String(), &factorypb.ListFactoryMCPClientsRequest{FactoryId: later.ID.String()})
+	require.NoError(t, err)
+	require.Len(t, listed.GetClients(), 1)
+	require.True(t, listed.GetClients()[0].GetAllWorkspaces())
+	deleted, err := models.CreateFactory(db, org.ID, "Deleted", "", "DEL")
+	require.NoError(t, err)
+	toolText(call(access, "list_tasks", deleted.ID.String()), false)
+	require.NoError(t, deleted.SoftDelete(db))
+	assert.NotContains(t, toolText(call(access, "list_workspaces", ""), false), deleted.ID.String())
+	assert.Equal(t, "Not found", toolText(call(access, "list_tasks", deleted.ID.String()), true))
+
+	_, err = factoryactions.RevokeFactoryMCPClient(t.Context(), org.ID.String(), &factorypb.RevokeFactoryMCPClientRequest{
+		FactoryId: later.ID.String(), ClientId: listed.GetClients()[0].GetId(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusUnauthorized, call(access, "list_workspaces", "").Code)
+	assert.Equal(t, http.StatusUnauthorized, call(rotatedAccess, "list_workspaces", "").Code)
+	for _, res := range []*httptest.ResponseRecorder{refresh(rotatedRefresh), exchange(pending)} {
+		assert.Equal(t, http.StatusBadRequest, res.Code)
+		assert.Contains(t, res.Body.String(), "invalid_grant")
+	}
+	toolText(call(fixedAccess, "list_tasks", first.ID.String()), false)
 }
 
 func TestMCPAuthorizeRejectsInvalidScopes(t *testing.T) {
