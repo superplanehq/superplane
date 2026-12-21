@@ -123,33 +123,7 @@ export const EventSource: React.FC<EventSourceProps> = ({
                 {resource.label}
               </a>
             </Button>
-            {(eventType || (filters && filters.length > 0)) && (
-              <div className="flex items-center gap-2">
-                {eventType ? (
-                  <Button variant="linkSubdued" className="justify-start" onClick={eventType.onClick}>
-                    <Funnel />
-                    {eventType.label}
-                  </Button>
-                ) : null}
-                {filters && filters.length > 0 ? (
-                  <HoverCard openDelay={150} closeDelay={150}>
-                    <HoverCardTrigger asChild>
-                      <Badge variant="default" className="cursor-pointer">
-                        +{filters.length} filters
-                      </Badge>
-                    </HoverCardTrigger>
-                    <HoverCardContent className="w-56 space-y-2 text-xs">
-                      <p className="text-sm font-medium text-neutral-900">Active filters</p>
-                      <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-                        {filters.map((filter) => (
-                          <li key={filter}>{filter}</li>
-                        ))}
-                      </ul>
-                    </HoverCardContent>
-                  </HoverCard>
-                ) : null}
-              </div>
-            )}
+            <EventSourceFilterControls eventType={eventType} filters={filters} />
             {meta && meta.length > 0 ? (
               <div className="mt-2 flex w-full flex-col gap-2 text-sm">
                 {meta.map(({ icon, label: metaLabel, value }, index) => {
@@ -190,3 +164,39 @@ export const EventSource: React.FC<EventSourceProps> = ({
     </div>
   );
 };
+
+function EventSourceFilterControls({ eventType, filters }: Pick<EventSourceProps, "eventType" | "filters">) {
+  const hasFilters = filters && filters.length > 0;
+
+  if (!eventType && !hasFilters) {
+    return null;
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {eventType ? (
+        <Button variant="linkSubdued" className="justify-start" onClick={eventType.onClick}>
+          <Funnel />
+          {eventType.label}
+        </Button>
+      ) : null}
+      {hasFilters ? (
+        <HoverCard openDelay={150} closeDelay={150}>
+          <HoverCardTrigger asChild>
+            <Badge variant="default" className="cursor-pointer">
+              +{filters.length} filters
+            </Badge>
+          </HoverCardTrigger>
+          <HoverCardContent className="w-56 space-y-2 text-xs">
+            <p className="text-sm font-medium text-neutral-900">Active filters</p>
+            <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+              {filters.map((filter) => (
+                <li key={filter}>{filter}</li>
+              ))}
+            </ul>
+          </HoverCardContent>
+        </HoverCard>
+      ) : null}
+    </div>
+  );
+}

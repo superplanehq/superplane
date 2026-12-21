@@ -142,7 +142,13 @@ steps:
       }
 
       function status(state, description) {
-        if (current()) api("repos/" + repo + "/statuses/" + head, { state, context: "superplane/code-review", description });
+        if (!current()) return;
+        try {
+          api("repos/" + repo + "/statuses/" + head, { state, context: "superplane/code-review", description });
+        } catch (error) {
+          if (!String(error.stderr).includes("Resource not accessible by integration (HTTP 403)")) throw error;
+          console.warn("GitHub denied the commit status update. Check the app's Commit statuses permission.");
+        }
       }
 
       async function review() {

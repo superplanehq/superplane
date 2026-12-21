@@ -333,7 +333,7 @@ function PublicBoardStatus({ title, signInHref, homeHref }: { title: string; sig
       <p>{title}</p>
       {signInHref ? (
         <Link href={signInHref} className="text-foreground underline">
-          Sign in
+          Log in
         </Link>
       ) : null}
       {homeHref ? (
