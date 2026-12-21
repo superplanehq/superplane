@@ -1,7 +1,11 @@
 package dash0
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,7 +30,11 @@ type Configuration struct {
 
 type Metadata struct {
 	NotificationChannelID string `json:"notificationChannelId" mapstructure:"notificationChannelId"`
+	AuthenticatedWebhook  bool   `json:"authenticatedWebhook" mapstructure:"authenticatedWebhook"`
 }
+
+const webhookSecretName = "webhookSecret"
+const webhookSecretHeader = "X-SuperPlane-Webhook-Secret"
 
 func (d *Dash0) Name() string {
 	return "dash0"
@@ -132,13 +140,24 @@ func (d *Dash0) Sync(ctx core.SyncContext) error {
 		ctx.Integration.ID().String(),
 	)
 
-	channelID, err := provisionNotificationChannel(client, ctx.Integration, webhookURL)
+	secret, err := ctx.Integration.Secrets().GetOrCreate(webhookSecretName, func() (string, error) {
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			return "", err
+		}
+		return base64.RawURLEncoding.EncodeToString(secret), nil
+	})
+	if err != nil || secret == "" {
+		return fmt.Errorf("failed to prepare callback authentication")
+	}
+	channelID, err := provisionNotificationChannel(client, ctx.Integration, webhookURL, secret)
 	if err != nil {
 		return err
 	}
 
 	ctx.Integration.SetMetadata(Metadata{
 		NotificationChannelID: channelID,
+		AuthenticatedWebhook:  true,
 	})
 
 	ctx.Integration.Ready()
@@ -266,6 +285,17 @@ func (d *Dash0) HandleRequest(ctx core.HTTPRequestContext) {
 
 	if ctx.Request.Method != http.MethodPost {
 		ctx.Response.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	secret, err := ctx.Integration.Secrets().Get(webhookSecretName)
+	if err != nil && !errors.Is(err, core.ErrIntegrationSecretNotFound) {
+		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	credential := ctx.Request.Header.Get(webhookSecretHeader)
+	if secret == "" || credential == "" || subtle.ConstantTimeCompare([]byte(credential), []byte(secret)) != 1 {
+		ctx.Response.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 
