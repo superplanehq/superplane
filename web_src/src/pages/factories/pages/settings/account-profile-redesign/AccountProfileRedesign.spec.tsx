@@ -91,7 +91,7 @@ describe("AccountProfileRedesignPlayground", () => {
     expect(screen.getByTestId("account-redesign-identity")).toHaveTextContent("ada@users.noreply.github.com");
   });
 
-  it("hides the Sign in methods card when the account has no password", () => {
+  it("hides the Login methods card when the account has no password", () => {
     render(
       <ThemeProvider>
         <TooltipProvider>
@@ -111,14 +111,12 @@ describe("AccountProfileRedesignPlayground", () => {
     renderPlayground();
 
     expect(screen.getByRole("heading", { name: "Security & access" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Sign in methods" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Login methods" })).toBeInTheDocument();
     expect(screen.getByTestId("account-redesign-password")).toHaveTextContent("Password is set.");
     expect(screen.queryByTestId("account-redesign-sso-github")).not.toBeInTheDocument();
     expect(screen.queryByTestId("account-redesign-sso-google")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Sign in with Google" })).not.toBeInTheDocument();
-    expect(
-      screen.getByText("This token acts as you. Organization API keys act as the organization."),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/A personal API token uses your permissions in this organization/)).toBeInTheDocument();
     expect(screen.queryByTestId("account-redesign-sessions")).not.toBeInTheDocument();
     expect(screen.queryByText("Two-factor authentication")).not.toBeInTheDocument();
   });
@@ -128,7 +126,7 @@ describe("AccountProfileRedesignPlayground", () => {
     renderPlayground();
 
     expect(screen.getByTestId("account-redesign-associated-accounts")).toHaveTextContent(
-      "Link accounts from other services. Each account has its own use. This does not change how you sign in.",
+      "Link accounts from other services. Each account has its own use. This does not change how you log in.",
     );
     expect(screen.getByTestId("account-redesign-associated-github")).toHaveTextContent(
       "Velocity uses your GitHub account to credit your pull requests.",
@@ -145,7 +143,7 @@ describe("AccountProfileRedesignPlayground", () => {
     );
     expect(
       screen.getByText(
-        "Velocity reports will no longer credit pull requests from this GitHub account. Your sign-in methods do not change.",
+        "Velocity reports will no longer credit pull requests from this GitHub account. Your login methods do not change.",
       ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Remove account" }));
@@ -214,7 +212,7 @@ describe("AccountProfileRedesignPlayground", () => {
     );
     expect(
       screen.getByText(
-        "Velocity reports will no longer credit pull requests from this Bitbucket account. Your sign-in methods do not change.",
+        "Velocity reports will no longer credit pull requests from this Bitbucket account. Your login methods do not change.",
       ),
     ).toBeInTheDocument();
   });

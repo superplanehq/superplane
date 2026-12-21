@@ -1,6 +1,8 @@
 package public
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -17,6 +20,41 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 )
+
+func TestCanvasReadsFailClosedOnAuthorizationError(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+	server, signer := mustRunnerLiveLogServer(t, r)
+	server.RegisterWebSocketRoutes()
+	task := createSessionRunnerTask(t, r)
+	canvas, execution := createCanvasWithComponentExecution(t, r, runneraction.ComponentName, "auth-error", map[string]any{
+		runneraction.ExecutionMetadataBrokerTaskID: task.ID.String(),
+	})
+	credentials := canvasReadCredentials(t, r, signer, canvas)
+	server.authService = failedCanvasReadAuthorization{Authorization: r.AuthService}
+	executionPath := fmt.Sprintf("/api/v1/canvases/%s/node-executions/%s", canvas, execution)
+	queries := observeCanvasReadQueries(t)
+	for _, route := range []struct {
+		path string
+		want int
+	}{
+		{fmt.Sprintf("/api/v1/canvases/%s/file?path=canvas.yaml", canvas), http.StatusForbidden},
+		{executionPath + "/runner-logs", http.StatusInternalServerError},
+		{executionPath + "/runner-live-logs/session", http.StatusInternalServerError},
+		{"/ws/" + canvas.String(), http.StatusInternalServerError},
+	} {
+		response := canvasReadGET(server, credentials[0].token, route.path)
+		require.Equal(t, route.want, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), "private authorization failure")
+		require.Empty(t, *queries)
+	}
+}
+
+type failedCanvasReadAuthorization struct{ authorization.Authorization }
+
+func (failedCanvasReadAuthorization) CheckOrganizationPermission(context.Context, string, string, string, string) (bool, error) {
+	return true, errors.New("private authorization failure")
+}
 
 func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 	r := support.Setup(t)

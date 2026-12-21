@@ -86,6 +86,27 @@ func (f *fixture) snapshot() string {
 	return string(b)
 }
 
+func TestReviewWithFactoryGitWrapper(t *testing.T) {
+	f := setup(t)
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	require.NoError(t, os.Mkdir(bin, 0700))
+	require.NoError(t, os.Symlink(git, filepath.Join(bin, "real-git")))
+	wrapper := `#!/bin/sh
+set -eu
+test -z "${GITHUB_TOKEN:-}"
+exec "$SUPERPLANE_TASK_DIR/bin/real-git" "$@"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SUPERPLANE_TASK_DIR", dir)
+	t.Setenv("GITHUB_TOKEN", "private-github-token")
+
+	require.Len(t, f.review(f.head), 1)
+}
+
 func TestReviewLifecycle(t *testing.T) {
 	f := setup(t)
 	first := f.review(f.head)
@@ -332,4 +353,141 @@ func TestReviewManySmallEdits(t *testing.T) {
 	var results []Finding
 	require.NoError(t, json.Unmarshal(out.Bytes(), &results))
 	require.Len(t, results, len(f.candidates))
+}
+
+func TestReviewNormalizesCauseBeforeMatchingHistory(t *testing.T) {
+	f := setup(t)
+	f.candidates[0].Root = "request-missing-Check"
+	f.verdicts[0].Prior = "request-missing-check"
+	require.Len(t, f.review(f.head), 1)
+	require.Contains(t, f.snapshot(), `"root":"request-missing-check"`)
+	f.candidates[0].Root = "request-missing-check"
+	f.verdicts = append(f.verdicts, verdict{Index: 1, Decision: "open", Confidence: "high", Priority: "P1"})
+	require.Empty(t, f.review(f.commit("skip()\nreturn false\n")))
+}
+
+func TestReviewIncludesGuardAndCallerContext(t *testing.T) {
+	f := setup(t)
+	for file, source := range map[string]string{
+		"store.go":       "package app\nfunc persistChange(u User) {\n if !u.Allowed { return }\n write(u)\n}\n",
+		"page.ts":        "import {loadUser} from './api';\nconst result = loadUser();\nrender(result.name);\n",
+		"credentials.go": "package app\nfunc persistChange() {\n privateValue()\n}\n",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, file), []byte(source), 0600))
+		f.git("add", file)
+	}
+	f.base = f.commit("check()\n")
+	f.candidates[0].Symbols = []string{"persistChange", "loadUser"}
+	f.verdicts[0].Decision = "reject"
+	require.Empty(t, f.review(f.commit("skip()\n")))
+	evidence := string(f.tasks[len(f.tasks)-1].Evidence)
+	require.Contains(t, evidence, "if !u.Allowed")
+	require.Contains(t, evidence, "render(result.name)")
+	require.NotContains(t, evidence, "privateValue")
+}
+
+func TestReviewChecksConsumersBeforeProposingChanges(t *testing.T) {
+	f := setup(t)
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "consumer.ts"), []byte("import {loadProfile} from './api';\nrender(loadProfile().name);\n"), 0600))
+	f.git("add", "consumer.ts")
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "api.ts"), []byte("export function loadProfile() { return {name:'user'} }\n"), 0600))
+	f.git("add", "api.ts")
+	f.base = f.commit("check()\n")
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "api.ts"), []byte("export function loadProfile() { return {alias:'user'} }\n"), 0600))
+	f.git("add", "api.ts")
+	f.candidates = []candidate{}
+	require.Empty(t, f.review(f.commit("check()\n")))
+	require.Contains(t, string(f.tasks[0].Evidence), "render(loadProfile().name)")
+}
+
+func TestReviewConsolidatesRepeatedEvidence(t *testing.T) {
+	f := setup(t)
+	other := f.candidates[0]
+	other.Root = "different-cause-label"
+	f.candidates = append(f.candidates, other)
+	f.verdicts = append(f.verdicts, f.verdicts[0])
+	f.verdicts[1].Index = 1
+	f.verdicts[1].Priority = "P0"
+	findings := f.review(f.head)
+	require.Len(t, findings, 1)
+	require.Equal(t, "P0", findings[0].Priority)
+}
+
+func TestReviewRequiresUniqueEvidenceForOffsetLine(t *testing.T) {
+	f := setup(t)
+	f.verdicts[0].Quote = "bypassChecks()"
+	f.candidates[0].Start, f.candidates[0].End = 2, 2
+	require.Empty(t, f.review(f.commit("bypassChecks()\nother()\nbypassChecks()\n"), "--dry-run"))
+	f.candidates[0].Start, f.candidates[0].End = 1, 1
+	got := f.review(f.commit("other()\nbypassChecks()\n"))
+	require.Len(t, got, 1)
+	require.Equal(t, 2, got[0].Start)
+}
+
+func TestReviewSharesReferencesAcrossChangedCalls(t *testing.T) {
+	f := setup(t)
+	require.NoError(t, os.Mkdir(filepath.Join(f.dir, ".yarn"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, ".yarn", "cached.js"), []byte("loadProfile(cachedValue)"), 0600))
+	for i := range 14 {
+		name := fmt.Sprintf("caller%d.py", i)
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, name), []byte("return loadProfile()\n"), 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "store.py"), []byte("def persistChange(user):\n    if user.allowed: save(user)\n"), 0600))
+	f.git("add", ".")
+	f.base = f.commit("def loadProfile():\n    return current()\n")
+	f.candidates = []candidate{}
+	require.Empty(t, f.review(f.commit("def loadProfile():\n    persistChange(current())\n")))
+	var payload struct{ References []string }
+	require.NoError(t, json.Unmarshal(f.tasks[0].Evidence, &payload))
+	require.Len(t, payload.References, 12)
+	refs := strings.Join(payload.References, "\n")
+	require.Contains(t, refs, "if user.allowed")
+	require.Contains(t, refs, "return loadProfile()")
+	require.NotContains(t, refs, "gate.py:")
+	require.NotContains(t, refs, "cachedValue")
+}
+
+func TestReviewRequiresEvidenceFromTheRelatedFile(t *testing.T) {
+	f := setup(t)
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "client.py"), []byte("value = loadProfile()\nrender(value.name)\n"), 0600))
+	f.git("add", "client.py")
+	f.base = f.commit("def loadProfile(): return User(name='A')\n")
+	head := f.commit("def loadProfile(): return User(alias='A')\n")
+	f.candidates[0].RelatedFile = "client.py"
+	f.candidates[0].RelatedLine = 2
+	f.verdicts[0].Quote = "def loadProfile(): return User(alias='A')"
+	for _, quote := range []string{"", "render(value.email)", f.verdicts[0].Quote} {
+		f.verdicts[0].SupportQuote = quote
+		require.Empty(t, f.review(head, "--dry-run"))
+	}
+	f.verdicts[0].SupportQuote = "render(value.name)"
+	f.candidates[0].RelatedLine = 1
+	require.Empty(t, f.review(head, "--dry-run"))
+	f.candidates[0].RelatedLine = 2
+	require.Len(t, f.review(head, "--dry-run"), 1)
+	require.Contains(t, string(f.tasks[len(f.tasks)-1].Evidence), "render(value.name)")
+}
+
+func TestReviewTraceSeparatesRejectedAndUnanchoredClaims(t *testing.T) {
+	f := setup(t)
+	f.candidates = append(f.candidates, f.candidates[0])
+	f.verdicts = append(f.verdicts, f.verdicts[0])
+	f.verdicts[0].Decision = "reject"
+	f.verdicts[1].Index = 1
+	f.verdicts[1].Quote = "invented()"
+	var out, log bytes.Buffer
+	args := []string{"--repo", f.dir, "--base", f.base, "--trace"}
+	require.NoError(t, Run(t.Context(), args, &out, &log, f))
+	require.JSONEq(t, "[]", out.String())
+	var outcomes []string
+	for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
+		var event struct{ Outcome string }
+		require.NoError(t, json.Unmarshal([]byte(line), &event))
+		if event.Outcome != "" {
+			outcomes = append(outcomes, event.Outcome)
+		}
+	}
+	require.Equal(t, []string{"reject", "invalid_anchor"}, outcomes)
+	require.NotContains(t, log.String(), f.verdicts[0].Reason)
+	require.NotContains(t, log.String(), f.verdicts[1].Quote)
 }

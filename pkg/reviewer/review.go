@@ -30,6 +30,8 @@ type Finding struct {
 }
 
 type candidate struct {
+	RelatedFile string   `json:"related_file"`
+	RelatedLine int      `json:"related_line"`
 	Root        string   `json:"root"`
 	Category    string   `json:"category"`
 	Priority    string   `json:"priority"`
@@ -42,15 +44,16 @@ type candidate struct {
 }
 
 type verdict struct {
-	Index      int    `json:"index"`
-	Priority   string `json:"priority"`
-	Suggestion string `json:"suggestion"`
-	Decision   string `json:"decision"`
-	Prior      string `json:"prior"`
-	Reason     string `json:"reason"`
-	Confidence string `json:"confidence"`
-	Quote      string `json:"quote"`
-	FixFile    string `json:"fix_file"`
+	SupportQuote string `json:"support_quote"`
+	Index        int    `json:"index"`
+	Priority     string `json:"priority"`
+	Suggestion   string `json:"suggestion"`
+	Decision     string `json:"decision"`
+	Prior        string `json:"prior"`
+	Reason       string `json:"reason"`
+	Confidence   string `json:"confidence"`
+	Quote        string `json:"quote"`
+	FixFile      string `json:"fix_file"`
 }
 
 type issue struct {
@@ -73,6 +76,8 @@ type input struct {
 	Context *struct{ Base, Head, Text string } `json:"context"`
 }
 
+var changedSymbol = regexp.MustCompile(`\b(?:func(?:\s+\([^)]*\))?|function|class|interface|type|def|export const)\s+([a-zA-Z_]\w{5,79})\b`)
+
 var validRoot = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,119}$`)
 
 // Run keeps stdout limited to verified findings. Supply an executor to run offline.
@@ -91,6 +96,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer, executor Execut
 	effort := flags.String("effort", "medium", "local reasoning effort")
 	threshold := flags.String("threshold", "P2", "lowest priority to include (P0 to P3)")
 	budget := flags.Int("max-tokens", 200000, "total token budget")
+	trace := flags.Bool("trace", false, "include private candidate outcomes in diagnostics")
 	dryRun := flags.Bool("dry-run", false, "read state without advancing it")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -160,7 +166,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer, executor Execut
 				return err
 			}
 		}
-		c := client{executor: executor, effort: *effort, remaining: *budget, diagnostics: log}
+		c := client{executor: executor, effort: *effort, remaining: *budget, diagnostics: log, trace: *trace}
 		findings, err := r.review(&s, in, &c, *threshold)
 		if err != nil {
 			return err
@@ -248,7 +254,20 @@ func (r *gitRepo) review(s *state, in input, c *client, threshold string) ([]Fin
 	if err != nil {
 		return nil, err
 	}
-	return r.decide(s, items, len(proposed), decisions, threshold), nil
+	results := r.decide(s, items, len(proposed), decisions, threshold)
+	if c.trace {
+		enc := json.NewEncoder(c.diagnostics)
+		for i, item := range proposed {
+			if err := enc.Encode(map[string]any{
+				"candidate": i, "root": item.Root, "file": item.File, "line": item.Start,
+				"related_file": item.RelatedFile, "related_line": item.RelatedLine,
+				"outcome": decisions[i].Decision,
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return results, nil
 }
 
 func (r *gitRepo) discover(paths []string, payload map[string]any, c *client) ([]candidate, error) {
@@ -266,7 +285,9 @@ func (r *gitRepo) discover(paths []string, payload map[string]any, c *client) ([
 	var items []candidate
 	for len(paths) > 0 {
 		patches, excerpts := map[string]string{}, map[string]string{}
+		shown := sourceLines{}
 		size, budget := 0, 40000
+		var symbols []string
 		for len(paths) > 0 {
 			file := paths[0]
 			f := r.files[file]
@@ -279,6 +300,8 @@ func (r *gitRepo) discover(paths []string, payload map[string]any, c *client) ([
 			paths = paths[1:]
 			size += len(f.patch)
 			patches[file] = f.patch
+			shown.addNumbered(file, f.patch)
+			symbols = append(symbols, f.symbols()...)
 			if budget < 1200 {
 				continue
 			}
@@ -294,14 +317,22 @@ func (r *gitRepo) discover(paths []string, payload map[string]any, c *client) ([
 			}
 			snippet := clip(strings.Join(f.source[lo:hi], "\n"), budget)
 			excerpts[fmt.Sprintf("%s:%d", file, lo+1)] = snippet
+			shown.add(file, lo+1, snippet)
 			budget -= len(snippet)
 		}
-		payload["patches"], payload["head"] = patches, excerpts
+		refs, err := r.references(symbols, shown)
+		if err != nil {
+			return nil, err
+		}
+		payload["patches"], payload["head"], payload["references"] = patches, excerpts, refs
 		var reply struct{ Candidates []candidate }
 		if err := c.ask(r.ctx, "candidates", payload, &reply); err != nil {
 			return nil, err
 		}
-		items = append(items, reply.Candidates...)
+		for _, item := range reply.Candidates {
+			item.Root = strings.ToLower(item.Root)
+			items = append(items, item)
+		}
 	}
 	return items, nil
 }
@@ -345,6 +376,20 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 	}
 	entries := make([]entry, len(items))
 	excerpts := map[string]string{}
+	shown := sourceLines{}
+	slots := len(items)
+	for _, item := range items[:min(count, len(items))] {
+		if item.RelatedFile != "" {
+			slots++
+		}
+	}
+	include := func(file string, line int) {
+		if f := r.files[file]; f != nil {
+			lo, snippet := f.excerpt(line, 40000/slots)
+			excerpts[fmt.Sprintf("%s:%d", file, lo+1)] = snippet
+			shown.addNumbered(file, snippet)
+		}
+	}
 	crossFile := false
 	for i, item := range items {
 		kind := "candidate"
@@ -354,18 +399,16 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 		entries[i] = entry{item, kind, i}
 		f := r.files[item.File]
 		if kind == "check" || (item.Priority == "P0" && r.paths[item.File] && (f == nil || len(f.edits) == 0)) {
-			var err error
-			f, err = r.load(item.File)
-			if err != nil {
+			if _, err := r.load(item.File); err != nil {
 				return nil, err
 			}
 			crossFile = true
 		}
-		if f == nil {
-			continue
+		include(item.File, item.Start)
+		// Only revisit files already loaded from Git. Never open a model-supplied path.
+		if i < count && item.RelatedFile != "" {
+			include(item.RelatedFile, item.RelatedLine)
 		}
-		lo, snippet := f.excerpt(item.Start, 40000/len(items))
-		excerpts[fmt.Sprintf("%s:%d", item.File, lo+1)] = snippet
 	}
 	if crossFile {
 		for _, name := range slices.Sorted(maps.Keys(r.files)) {
@@ -376,7 +419,14 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 			}
 		}
 	}
-	refs, err := r.references(items)
+	for file, patch := range patches {
+		shown.addNumbered(file, patch)
+	}
+	var symbols []string
+	for _, item := range items {
+		symbols = append(symbols, item.Symbols[:min(3, len(item.Symbols))]...)
+	}
+	refs, err := r.references(symbols, shown)
 	if err != nil {
 		return nil, err
 	}
@@ -394,6 +444,9 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 		if i != v.Index {
 			return nil, errors.New("duplicate or invalid verification index")
 		}
+		if i < count && (v.Decision == "report" || v.Decision == "regression") && !r.supported(items[i], v, shown) {
+			vv[i].Decision = "invalid_support"
+		}
 		if v.Decision == "fixed" && patches[v.FixFile] == "" {
 			vv[i].Decision = "open"
 		}
@@ -401,13 +454,22 @@ func (r *gitRepo) verifyBatch(items []candidate, count int, payload map[string]a
 	return vv, nil
 }
 
+func (r *gitRepo) supported(item candidate, v verdict, shown sourceLines) bool {
+	if item.RelatedFile == "" {
+		return item.RelatedLine == 0 && v.SupportQuote == ""
+	}
+	loc := location{item.RelatedFile, item.RelatedLine}
+	f := r.files[loc.file]
+	quote := strings.TrimSpace(v.SupportQuote)
+	return f != nil && loc.line > 0 && loc.line <= len(f.source) &&
+		quote != "" && quote != strings.TrimSpace(v.Quote) &&
+		shown[loc] == f.source[loc.line-1] && strings.TrimSpace(shown[loc]) == quote
+}
+
 // Keep the cited line in view when several files share the excerpt budget.
 func (f *change) excerpt(start, limit int) (int, string) {
 	anchor := min(max(start, 1)-1, len(f.source))
 	lo, hi := 0, len(f.source)
-	if hi > 700 || len(f.patch) >= 4000 {
-		lo, hi, limit = max(0, anchor-65), min(hi, anchor+66), min(limit, 12000)
-	}
 	before := 0
 	for n := anchor - 1; n >= lo; n-- {
 		before += len(f.source[n]) + 10
@@ -427,9 +489,15 @@ func (f *change) evidence(item candidate, v verdict) int {
 	if item.Start < 1 || item.End < item.Start || item.End > len(f.source) {
 		return 0
 	}
+	quote := strings.TrimSpace(v.Quote)
+	// Repair an off-by-one citation only for an unambiguous full source line.
+	lo, hi := item.Start, item.End
+	if len(quote) >= 12 {
+		lo, hi = max(1, lo-1), min(len(f.source), hi+1)
+	}
 	found := 0
-	for n := item.Start; n <= item.End; n++ {
-		if f.pr[n] && (v.Priority == "P0" || f.edits[n]) && strings.TrimSpace(f.source[n-1]) == strings.TrimSpace(v.Quote) {
+	for n := lo; n <= hi; n++ {
+		if f.pr[n] && (v.Priority == "P0" || f.edits[n]) && strings.TrimSpace(f.source[n-1]) == quote {
 			if found != 0 {
 				return 0
 			}
@@ -456,42 +524,67 @@ func (f *change) provesFix(quote string) bool {
 }
 
 func (r *gitRepo) decide(s *state, items []candidate, count int, vv []verdict, threshold string) []Finding {
-	fresh := map[string]issue{}
+	fresh := map[string]int{}
+	type claim struct {
+		file, description string
+		line              int
+	}
+	seen := map[claim]string{}
 	for i, item := range items {
 		v := vv[i]
 		f := r.files[item.File]
-		if f == nil || v.Confidence != "high" || strings.TrimSpace(v.Quote) == "" || strings.TrimSpace(v.Reason) == "" {
-			continue
-		}
+		verified := f != nil && v.Confidence == "high" && strings.TrimSpace(v.Quote) != "" && strings.TrimSpace(v.Reason) != ""
 		if i >= count {
-			if fix := r.files[v.FixFile]; v.Decision == "fixed" && fix != nil && fix.provesFix(v.Quote) {
+			if fix := r.files[v.FixFile]; verified && v.Decision == "fixed" && fix != nil && fix.provesFix(v.Quote) {
 				s.Issues[s.find(item.Root)].Status = "resolved"
 			}
 			continue
 		}
-		if (v.Decision != "report" && v.Decision != "regression") || v.Priority > threshold || !validRoot.MatchString(item.Root) || strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Description) == "" {
+		if v.Decision != "report" && v.Decision != "regression" {
+			continue
+		}
+		if !verified || !validRoot.MatchString(item.Root) || strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Description) == "" {
+			vv[i].Decision = "unverified"
+			continue
+		}
+		if v.Priority > threshold {
+			vv[i].Decision = "below_threshold"
 			continue
 		}
 		line := f.evidence(item, v)
 		if line == 0 {
+			vv[i].Decision = "invalid_anchor"
 			continue
 		}
-		root := cmp.Or(v.Prior, item.Root)
+		// Some verifiers echo the candidate root even on the first review.
+		root := cmp.Or(strings.ToLower(v.Prior), item.Root)
 		if prior := s.find(root); prior >= 0 {
 			if s.Issues[prior].Status == "open" || v.Decision != "regression" || !f.edits[line] {
+				vv[i].Decision = "history"
 				continue
 			}
-		} else if v.Prior != "" || v.Decision == "regression" {
+		} else if root != item.Root || v.Decision == "regression" {
+			vv[i].Decision = "invalid_prior"
 			continue
 		}
-		if existing, ok := fresh[root]; ok && existing.Priority <= v.Priority {
-			continue
+		key := claim{item.File, strings.Join(strings.Fields(item.Description), " "), line}
+		if other, ok := seen[key]; ok {
+			root = other
 		}
-		item.Start, item.End, item.Root, item.Priority = line, line, root, v.Priority
-		fresh[root] = issue{item, "open", v.Suggestion}
+		seen[key] = root
+		if earlier, ok := fresh[root]; ok {
+			if vv[earlier].Priority <= v.Priority {
+				vv[i].Decision = "duplicate"
+				continue
+			}
+			vv[earlier].Decision = "duplicate"
+		}
+		items[i].Start, items[i].End, items[i].Root, items[i].Priority = line, line, root, v.Priority
+		fresh[root] = i
 	}
 	results := make([]Finding, 0, len(fresh))
-	for root, item := range fresh {
+	for root, index := range fresh {
+		item := issue{items[index], "open", vv[index].Suggestion}
 		if i := s.find(root); i >= 0 {
 			s.Issues[i] = item
 		} else {

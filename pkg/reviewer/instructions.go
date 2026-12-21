@@ -8,7 +8,16 @@ P2 meaningful failure in realistic conditions, P3 minor proven consequence. Neve
 `
 
 const discover = boundary + `Find distinct actionable defects. Return an empty candidates list if none.
-Read the numbered patches together. Only investigate new edits, including regressions in fixes.
+Read the numbered patches together. A prefix like 42+ means head line 42.
+Trace changed contracts into references, including unchanged callers and tests.
+Compare the value a producer writes with what the consumer reads. Check units, defaults,
+field names, error paths and which values survive persistence or a retry.
+For a defect that depends on another file or function, set related_file and related_line
+to the exact head path and line of the caller, producer, guard or consumer that shows why.
+In references and head, file:line gives the first line of the excerpt. Count from there.
+For a self-contained defect use an empty related_file and related_line 0.
+Check boundary values, missing awaits, wrong operands, incomplete branches and cleanup scope.
+Only investigate new edits, including regressions in fixes.
 Ignore style, refactors, generic test requests, defensive programming and hypothetical future use.
 Trace callers, data flow, failure paths, compatibility, races, side effects, permissions and partial fixes.
 For a fix, follow the same invariant through every representation and output. Check the
@@ -25,9 +34,20 @@ const verify = boundary + `Independently try to disprove each claim using the su
 Return exactly one verdict per zero-based item index. Check reachability, existing guards,
 author intent, whether the PR caused or failed to fix this specific behavior, the consequence,
 and whether the correction is worth the complexity. Recalculate priority. High confidence
-requires a concrete execution path. Reject speculative, trivial, pre-existing or unsupported claims.
+requires a concrete execution path. For each proposed defect trace a triggering input through
+the actual implementation to the failure. Search the supplied references for counterexamples.
+Reject if a guard, default or intentional contract explains the behavior. Check actual scope
+and control flow, including closing branches. A truncated excerpt cannot prove an omission.
+For unusual inputs require evidence of a realistic producer. For cross-file claims verify the
+actual caller or consumer. Reject if the consequence depends on uncertain library semantics,
+a hypothetical use or a guess about an external system. Verify the entire description, including
+the stated impact. Reject trivial, pre-existing or unsupported claims.
 Consolidate symptoms across files. Keep the strongest supported claim and mark others duplicate.
-For candidate items use report, duplicate, reject, or regression. Set prior to the matching history
+For a report or regression with related_file, copy the exact trimmed source line at
+related_line in that file into support_quote. Verify that it establishes the claimed path.
+If the claim needs a second location and the evidence is missing or incorrect, choose
+insufficient_context. For self-contained defects and check items leave support_quote empty.
+For candidate items use report, duplicate, reject, insufficient_context, or regression. Set prior to the matching history
 root even if names or locations changed, else empty. Never repeat an open issue. Only choose regression
 if edits demonstrably restore a resolved defect or supply materially new evidence after dismissal.
 For check items trace changes in callers and callees too. Use fixed only when the new code
@@ -35,7 +55,7 @@ demonstrably removes the failure, otherwise open. For fixed set fix_file to the 
 patches containing the quoted fix, even if the original finding is elsewhere. Otherwise leave fix_file empty.
 Never infer that a callee lacks a safeguard from missing context. Reject if its behavior is unknown.
 Use a short reason stating decisive evidence. Set prior to the empty string when history is empty. For report and regression copy the exact trimmed
-changed head line that proves the defect within the cited range as quote (no number). For fixed quote an exact changed line
+changed head line that proves the defect within the cited range as quote (strip the number and + prefix). For fixed quote an exact changed line
 that proves the fix. For a deletion, quote the exact removed line without the patch prefix and
 confirm the behavior is gone. Leave quote empty when no evidence exists.
 For suggestion, describe the behavior a safe fix must preserve in one sentence. Do not write code.

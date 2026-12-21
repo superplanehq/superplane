@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -17,12 +18,11 @@ import (
 )
 
 var (
-	privatePath   = regexp.MustCompile(`(?i)(^|/)(\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|credentials.*|.*\.(?:pem|key|p12))$`)
-	hunk          = regexp.MustCompile(`^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@`)
-	identifier    = regexp.MustCompile(`^[a-zA-Z_]\w{5,79}$`)
-	definition    = regexp.MustCompile(`\b(func|function|def|class)\b`)
-	referenceFile = regexp.MustCompile(`\.(go|tsx?|js|py|rb|rs|java|sql|proto)$`)
-	rule          = regexp.MustCompile(`(?i)never|avoid|do not|must|migration`)
+	privatePath = regexp.MustCompile(`(?i)(^|/)(\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|credentials.*|.*\.(?:pem|key|p12))$`)
+	hunk        = regexp.MustCompile(`^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@`)
+	identifier  = regexp.MustCompile(`^[a-zA-Z_]\w{5,79}$`)
+	call        = regexp.MustCompile(`\b([a-zA-Z_]\w{5,79})\s*\(`)
+	rule        = regexp.MustCompile(`(?i)never|avoid|do not|must|migration`)
 )
 
 type gitRepo struct {
@@ -42,8 +42,19 @@ type change struct {
 func (r *gitRepo) git(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--literal-pathspecs", "-C", r.dir}, args...)...) // #nosec G204 -- fixed Git commands use literal paths and verified revisions.
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C"}
+	// Only grep uses globs. Its pathspecs are fixed here, never supplied by the model.
+	options := []string{"-C", r.dir}
+	if args[0] != "grep" {
+		options = append(options, "--literal-pathspecs")
+	}
+	cmd := exec.CommandContext(ctx, "git", append(options, args...)...) // #nosec G204 -- fixed Git commands and verified revisions.
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		// Factory puts its Git wrapper first on PATH. It needs the task directory even for reads.
+		"SUPERPLANE_TASK_DIR=" + os.Getenv("SUPERPLANE_TASK_DIR"),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C",
+	}
 	b, err := cmd.Output()
 	var exit *exec.ExitError
 	if err != nil && !(args[0] == "grep" && errors.As(err, &exit) && exit.ExitCode() == 1) {
@@ -299,42 +310,153 @@ func (r *gitRepo) conventions(patches []string) (map[string]string, error) {
 	return out, nil
 }
 
-func (r *gitRepo) references(items []candidate) ([]string, error) {
-	var names, hits []string
-	for _, item := range items {
-		for _, name := range item.Symbols[:min(3, len(item.Symbols))] {
-			if identifier.MatchString(name) && !slices.Contains(names, name) {
-				names = append(names, name)
-			}
+type location struct {
+	file string
+	line int
+}
+
+// Track exact text so a clipped line does not hide the complete source.
+type sourceLines map[location]string
+
+func (shown sourceLines) add(file string, start int, text string) {
+	for line := range strings.SplitSeq(text, "\n") {
+		key := location{file, start}
+		if len(line) > len(shown[key]) {
+			shown[key] = line
+		}
+		start++
+	}
+}
+
+var numberedLine = regexp.MustCompile(`^([0-9]+)[+ ](.*)$`)
+
+func (shown sourceLines) addNumbered(file, text string) {
+	for line := range strings.SplitSeq(text, "\n") {
+		if m := numberedLine.FindStringSubmatch(line); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			shown[location{file, n}] = m[2]
 		}
 	}
-	slices.Sort(names)
-	for _, name := range names[:min(len(names), 12)] {
-		matches, err := r.git("grep", "-I", "-n", "-F", "-w", "-e", name, r.head, "--")
+}
+
+// Use the nearest declaration above a hunk, even outside the patch.
+func (f *change) symbols() []string {
+	var names []string
+	add := func(name string) {
+		if len(names) < 4 && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	for _, line := range slices.Sorted(maps.Keys(f.edits)) {
+		if !f.edits[line-1] {
+			for i := line - 1; i >= max(0, line-100); i-- {
+				if match := changedSymbol.FindStringSubmatch(f.source[i]); match != nil {
+					add(match[1])
+					break
+				}
+			}
+		}
+		for _, match := range call.FindAllStringSubmatch(f.source[line-1], 3) {
+			if match[1] != "return" && match[1] != "require" {
+				add(match[1])
+			}
+		}
+		if len(names) == 4 {
+			break
+		}
+	}
+	return names
+}
+
+// Search the reviewed tree once. Share the excerpt budget across symbols
+// so a common name cannot crowd out another change's guard or caller.
+func (r *gitRepo) references(symbols []string, shown sourceLines) ([]string, error) {
+	var names []string
+	for _, name := range symbols {
+		if !identifier.MatchString(name) || slices.Contains(names, name) {
+			continue
+		}
+		names = append(names, name)
+		if len(names) == 12 {
+			break
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	// One pattern avoids repeated scans of long lines. All names passed
+	// the identifier check, so none contain expression operators.
+	pattern := strings.Join(names, "|")
+	args := []string{"grep", "-I", "-n", "-z", "-E", "-w", "-e", pattern, r.head, "--", "*.go", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs",
+		"*.mts", "*.cts", "*.py", "*.rb", "*.rs", "*.java", "*.sql", "*.proto",
+		":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/.yarn/**", ":(exclude,glob)**/vendor/**"}
+	matches, err := r.git(args...)
+	if err != nil {
+		return nil, err
+	}
+
+	matchName := regexp.MustCompile(`\b(?:` + pattern + `)\b`)
+	definitions, uses := map[string][]location{}, map[string][]location{}
+	for hit := range strings.SplitSeq(matches, "\n") {
+		file, rest, ok := strings.Cut(strings.TrimPrefix(hit, r.head+":"), "\x00")
+		if !ok || privatePath.MatchString(file) {
+			continue
+		}
+		number, text, _ := strings.Cut(rest, "\x00")
+		line, err := strconv.Atoi(number)
+		if err != nil || line < 1 {
+			continue
+		}
+		decl := changedSymbol.FindStringSubmatch(text)
+		for _, name := range matchName.FindAllString(text, 12) {
+			group := uses
+			if decl != nil && decl[1] == name {
+				group = definitions
+			}
+			group[name] = append(group[name], location{file, line})
+		}
+	}
+	var hits []string
+	for {
+		before := len(hits)
+		for _, group := range []map[string][]location{definitions, uses} {
+			for _, name := range names {
+				hit, remaining, err := r.nextReference(group[name], shown)
+				if err != nil {
+					return nil, err
+				}
+				group[name] = remaining
+				if hit != "" {
+					hits = append(hits, hit)
+				}
+				if len(hits) == 12 {
+					return hits, nil
+				}
+			}
+		}
+		if len(hits) == before {
+			return hits, nil
+		}
+	}
+}
+
+func (r *gitRepo) nextReference(matches []location, shown sourceLines) (string, []location, error) {
+	for i, loc := range matches {
+		f, err := r.load(loc.file)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
-		// Prefer definitions to incidental references when a symbol has many callers.
-		lines := strings.Split(matches, "\n")
-		slices.SortStableFunc(lines, func(a, b string) int {
-			if definition.MatchString(a) == definition.MatchString(b) {
-				return 0
-			}
-			if definition.MatchString(a) {
-				return -1
-			}
-			return 1
-		})
-		for _, hit := range lines {
-			file, line, _ := strings.Cut(strings.TrimPrefix(hit, r.head+":"), ":")
-			if privatePath.MatchString(file) || !referenceFile.MatchString(file) {
-				continue
-			}
-			hits = append(hits, file+":"+clip(line, 240))
-			if len(hits) >= 50 {
-				return hits, nil
-			}
+		if f == nil || loc.line > len(f.source) || shown[loc] == f.source[loc.line-1] {
+			continue
 		}
+		lo, hi := max(0, loc.line-4), min(len(f.source), loc.line+10)
+		// Avoid returning only a long line before the actual match.
+		if len(strings.Join(f.source[lo:loc.line], "\n")) > 1000 {
+			lo = loc.line - 1
+		}
+		text := clip(strings.Join(f.source[lo:hi], "\n"), 1000)
+		shown.add(loc.file, lo+1, text)
+		return fmt.Sprintf("%s:%d\n%s", loc.file, lo+1, text), matches[i+1:], nil
 	}
-	return hits, nil
+	return "", nil, nil
 }

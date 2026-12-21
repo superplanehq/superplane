@@ -115,6 +115,7 @@ type client struct {
 	remaining   int
 	effort      string
 	diagnostics io.Writer
+	trace       bool
 }
 
 func (c *client) ask(ctx context.Context, stage string, payload map[string]any, answer any) error {

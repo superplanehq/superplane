@@ -38,7 +38,7 @@ import (
 
 const SignupDisabledError = "signup is currently disabled"
 
-var errGitHubSignInNotConfigured = errors.New("GitHub sign-in is not configured: set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, then restart SuperPlane")
+var errGitHubSignInNotConfigured = errors.New("GitHub login is not configured: set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, then restart SuperPlane")
 
 const (
 	magicCodeLength                    = 6
@@ -404,7 +404,7 @@ func (a *Handler) completeProviderAuth(w http.ResponseWriter, r *http.Request, g
 	if strings.HasPrefix(rawState, authLinkStatePrefix) {
 		state, err := a.parseLinkState(rawState)
 		if err != nil {
-			http.Error(w, "Failed to connect sign-in method", http.StatusBadRequest)
+			http.Error(w, "Could not connect the login method.", http.StatusBadRequest)
 			return
 		}
 		a.completeProviderLink(w, r, gothUser, state)
@@ -796,7 +796,7 @@ func (a *Handler) handleMagicCodeRequest(w http.ResponseWriter, r *http.Request)
 	successResponse := func() {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{
-			"message": "If an account exists with this email, a sign-in code has been sent.",
+			"message": "If an account exists with this email address, SuperPlane sent a verification code.",
 		})
 	}
 
@@ -1389,7 +1389,7 @@ func (a *Handler) confirmInvitationEmailProof(w http.ResponseWriter, r *http.Req
 	if code == "" {
 		if err := a.issueInvitationEmailProof(r, email); err != nil {
 			log.Errorf("Failed to send invitation email proof for %s: %v", email, err)
-			http.Error(w, "Could not send the email code. Try again.", http.StatusInternalServerError)
+			http.Error(w, "Could not send the verification code. Try again.", http.StatusInternalServerError)
 			return false
 		}
 		writeAuthStatusJSON(w, http.StatusUnauthorized, authErrorEmailVerificationRequired)

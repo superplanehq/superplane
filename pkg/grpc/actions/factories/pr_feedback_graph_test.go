@@ -1,8 +1,10 @@
 package factories
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runnerpkg "github.com/superplanehq/superplane/pkg/components/runner"
@@ -38,6 +40,89 @@ func TestPRFeedbackIncludesCommitIdentity(t *testing.T) {
 			assert.True(t, runnerHasStep(t, runner, "Set Up DCO Signing"))
 			assert.True(t, runnerHasStep(t, runner, testCase.prompt))
 			assert.True(t, runnerHasStep(t, runner, "Commit and Push"))
+		})
+	}
+}
+
+func TestSerializeGrokBuildPRFeedbackHealth(t *testing.T) {
+	request := prFeedbackBuildRequest{
+		Repository:      "acme/app",
+		Mention:         prFeedbackDefaultMention,
+		MaximumAttempts: prFeedbackDefaultMaximumAttempts,
+		Agent: &intakeAgent{
+			Component:   models.CursorRunnerComponent,
+			Credentials: map[string]any{"source": runnerpkg.CredentialsSourceSubscription},
+		},
+	}
+
+	t.Run("discussion", func(t *testing.T) {
+		canvas := buildDiscussionPRFeedbackCanvas(request)
+		spec := models.LiveCanvasSpec{Nodes: canvas.Nodes(), Edges: canvas.Edges()}
+		handler := &models.FactoryPRFeedbackHandler{
+			Subject: models.FactoryPRFeedbackHandlerSubjectGitHubPullRequest,
+			Source:  models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion,
+		}
+		assert.True(t, serializeFactoryPRFeedbackHandler(nil, uuid.Nil, handler, spec).GetHealthy())
+	})
+
+	cases := []struct {
+		name    string
+		edit    func(*models.LiveCanvasSpec)
+		healthy bool
+	}{
+		{name: "default runner ID", healthy: true},
+		{
+			name: "renamed runner",
+			edit: func(spec *models.LiveCanvasSpec) {
+				const renamedID = "repair-with-grok-build"
+				findIntakeNode(spec.Nodes, prFeedbackRunnerNodeID).ID = renamedID
+				for i := range spec.Edges {
+					if spec.Edges[i].SourceID == prFeedbackRunnerNodeID {
+						spec.Edges[i].SourceID = renamedID
+					}
+					if spec.Edges[i].TargetID == prFeedbackRunnerNodeID {
+						spec.Edges[i].TargetID = renamedID
+					}
+				}
+			},
+			healthy: true,
+		},
+		{
+			name: "missing runner",
+			edit: func(spec *models.LiveCanvasSpec) {
+				spec.Nodes = slices.DeleteFunc(spec.Nodes, func(node models.Node) bool {
+					return node.ID == prFeedbackRunnerNodeID
+				})
+			},
+		},
+		{
+			name: "disconnected timeout path",
+			edit: func(spec *models.LiveCanvasSpec) {
+				spec.Edges = slices.DeleteFunc(spec.Edges, func(edge models.Edge) bool {
+					return edge.SourceID == prFeedbackStopWaitingNodeID && edge.TargetID == prFeedbackRecordTimeoutNodeID
+				})
+			},
+		},
+		{
+			name: "missing repository binding",
+			edit: func(spec *models.LiveCanvasSpec) {
+				delete(findIntakeNode(spec.Nodes, prFeedbackPullRequestTriggerNodeID).Configuration, "repository")
+			},
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run("checks/"+testCase.name, func(t *testing.T) {
+			canvas := buildChecksPRFeedbackCanvas(request)
+			spec := models.LiveCanvasSpec{Nodes: canvas.Nodes(), Edges: canvas.Edges()}
+			if testCase.edit != nil {
+				testCase.edit(&spec)
+			}
+			handler := &models.FactoryPRFeedbackHandler{
+				Subject: models.FactoryPRFeedbackHandlerSubjectGitHubPullRequest,
+				Source:  models.FactoryPRFeedbackHandlerSourcePullRequestChecks,
+			}
+			assert.Equal(t, testCase.healthy, serializeFactoryPRFeedbackHandler(nil, uuid.Nil, handler, spec).GetHealthy())
 		})
 	}
 }
