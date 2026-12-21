@@ -46,6 +46,12 @@
               "security",
               "performance"
             ]
+          },
+          "related_file": {
+            "type": "string"
+          },
+          "related_line": {
+            "type": "integer"
           }
         },
         "required": [
@@ -57,7 +63,9 @@
           "end_line",
           "description",
           "symbols",
-          "category"
+          "category",
+          "related_file",
+          "related_line"
         ],
         "additionalProperties": false
       }
