@@ -61,15 +61,13 @@ func defaultPlanningBodyLimits() planningBodyLimits {
 
 func decodePlanningBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
 	if r.ContentLength > limit {
-		http.Error(w, "Request body is too large", http.StatusRequestEntityTooLarge)
+		writePlanningBodyTooLarge(w, r)
 		return false
 	}
-	reader := http.MaxBytesReader(w, r.Body, limit)
-	defer reader.Close()
 	// Count the entire body even though the decoder only reads the first JSON value.
-	body, err := io.ReadAll(reader)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if isMaxBytesError(err) {
-		http.Error(w, "Request body is too large", http.StatusRequestEntityTooLarge)
+		writePlanningBodyTooLarge(w, r)
 		return false
 	}
 	if err != nil || json.NewDecoder(bytes.NewReader(body)).Decode(dst) != nil {
@@ -77,6 +75,14 @@ func decodePlanningBody(w http.ResponseWriter, r *http.Request, limit int64, dst
 		return false
 	}
 	return true
+}
+
+func writePlanningBodyTooLarge(w http.ResponseWriter, r *http.Request) {
+	// Let net/http send the response before it drains the unread body.
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+	http.Error(w, "Request body is too large", http.StatusRequestEntityTooLarge)
 }
 
 type planningSurveyRequest struct {

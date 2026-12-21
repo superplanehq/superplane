@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +37,7 @@ import (
 	factoryevents "github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/pkg/storedfiles"
 	"github.com/superplanehq/superplane/test/support"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"gorm.io/gorm"
 )
 
@@ -200,6 +201,30 @@ func TestRunnerPlanningSessionBodyLimits(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("rejects unfinished chunked upload", func(t *testing.T) {
+		httpServer := httptest.NewServer(server.httpHandler())
+		defer httpServer.Close()
+		defer httpServer.CloseClientConnections()
+		body, writer := io.Pipe()
+		defer writer.Close()
+		defer body.Close()
+		// Send more than the limit without ending the upload.
+		go io.WriteString(writer, agentMessage+strings.Repeat(" ", 64))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(ctx, func() { _ = writer.CloseWithError(ctx.Err()) })
+		defer stop()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, httpServer.URL+agentMessagePath, body)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		resp, err := httpServer.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+		assert.True(t, resp.Close)
+	})
 
 	for _, body := range []string{"", `{"text":`} {
 		rec := send(http.MethodPost, agentMessagePath, token, body, false)
