@@ -8,8 +8,12 @@ import (
 )
 
 const (
-	envAnthropicAPIKey  = "ANTHROPIC_API_KEY"
-	envAnthropicBaseURL = "ANTHROPIC_BASE_URL"
+	envAnthropicAPIKey    = "ANTHROPIC_API_KEY"
+	envAnthropicBaseURL   = "ANTHROPIC_BASE_URL"
+	envAnthropicAuthToken = "ANTHROPIC_AUTH_TOKEN"
+	// envClaudeOAuthToken carries a Claude subscription token (`claude setup-token`).
+	// run.js drops --bare when it is set, because bare mode never reads OAuth.
+	envClaudeOAuthToken = "CLAUDE_CODE_OAUTH_TOKEN"
 )
 
 // ClaudeCodeStep is one ordered bash or prompt action in a Run Claude Code node.
@@ -61,7 +65,7 @@ func applyRunClaudeCodeSpecDefaults(spec *RunClaudeCodeSpec) {
 	if spec.ExecutionTimeoutSeconds <= 0 {
 		spec.ExecutionTimeoutSeconds = runner.DefaultExecutionTimeoutSeconds
 	}
-	if thinking, err := runner.NormalizeThinkingLevel(spec.ThinkingLevel); err == nil {
+	if thinking, err := spec.normalizeThinkingLevel(); err == nil {
 		spec.ThinkingLevel = thinking
 	}
 	migrateLegacyClaudeCodeSteps(spec)
@@ -99,7 +103,7 @@ func validateRunClaudeCodeSpec(spec RunClaudeCodeSpec) error {
 	if err := runner.RejectHostedCredentials(spec.Credentials); err != nil {
 		return err
 	}
-	if err := runner.ValidateAgentCredentials(spec.Credentials, true); err != nil {
+	if err := validateClaudeCredentials(spec.Credentials); err != nil {
 		return err
 	}
 	if err := runner.ValidateEnvironmentFrom(spec.EnvironmentFrom); err != nil {
@@ -108,7 +112,7 @@ func validateRunClaudeCodeSpec(spec RunClaudeCodeSpec) error {
 	if err := runner.ValidateEnvironment(spec.Environment); err != nil {
 		return err
 	}
-	if err := runner.ValidateReservedEnvironmentName(spec.Environment, envAnthropicAPIKey); err != nil {
+	if err := runner.ValidateReservedEnvironmentNames(spec.Environment, envAnthropicAPIKey, envClaudeOAuthToken); err != nil {
 		return err
 	}
 	if spec.ExecutionTimeoutSeconds != 0 {
@@ -116,8 +120,23 @@ func validateRunClaudeCodeSpec(spec RunClaudeCodeSpec) error {
 			return fmt.Errorf("execution timeout must be between 1 and %d seconds, or 0 to use the default (%d seconds)", runner.MaxExecutionTimeoutSecondsRequest, runner.DefaultExecutionTimeoutSeconds)
 		}
 	}
-	_, err := runner.NormalizeThinkingLevel(spec.ThinkingLevel)
+	_, err := spec.normalizeThinkingLevel()
 	return err
+}
+
+func (s RunClaudeCodeSpec) normalizeThinkingLevel() (string, error) {
+	if s.Credentials.Source == runner.CredentialsSourceSubscription {
+		return runner.NormalizeClaudeThinkingLevel(s.ThinkingLevel)
+	}
+	return runner.NormalizeThinkingLevel(s.ThinkingLevel)
+}
+
+func validateClaudeCredentials(credentials runner.AgentCredentials) error {
+	// The task owner's connection is checked when the task runs.
+	if credentials.Source == runner.CredentialsSourceSubscription {
+		return nil
+	}
+	return runner.ValidateAgentCredentials(credentials, true)
 }
 
 // buildClaudeCodeTask builds broker commands plus task files.
@@ -141,9 +160,11 @@ func buildClaudeCodeTask(spec RunClaudeCodeSpec, usage string, setups []runner.I
 	setupCommands, setupFiles := runner.BuildIntegrationSetupCommands(setups)
 	files = append(files, setupFiles...)
 
-	if len(attachments) == 0 {
-		attachments = runner.CollectTaskAttachmentsFromSteps(runner.AgentStepsForDispatch(spec.Steps, dispatched))
-	}
+	attachments = runner.ResolveTaskAttachments(runner.AgentTaskInput{
+		Steps:           spec.Steps,
+		DispatchedSteps: dispatched,
+		Attachments:     attachments,
+	})
 	attachmentFiles, attachmentCommands := runner.AttachmentSetup(attachments)
 	files = append(files, attachmentFiles...)
 
@@ -171,6 +192,7 @@ func BuildBrokerTask(spec RunClaudeCodeSpec, usage string, setups []runner.Integ
 	return buildClaudeCodeTask(spec, usage, setups, nil, nil, false)
 }
 
+// BuildDispatchedBrokerTask accepts a non-nil attachment list from dispatch, even when empty.
 func BuildDispatchedBrokerTask(spec RunClaudeCodeSpec, usage string, setups []runner.IntegrationSetup, dispatched []runner.AgentStep, attachments []runner.TaskAttachment, inspectImages bool) ClaudeCodeTask {
 	return buildClaudeCodeTask(spec, usage, setups, dispatched, attachments, inspectImages)
 }

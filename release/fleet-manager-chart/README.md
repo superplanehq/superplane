@@ -10,8 +10,8 @@ apiToken: <ORGANIZATION_ADMINISTRATOR_TOKEN>
 ```
 
 `organization` accepts a slug or UUID. Fleet Manager resolves it at startup.
-Display names are not accepted. Every entry in `fleets` belongs to this organization. Enable the organization's
-`organization_runners` feature before installation. Use a personal token for an
+Display names are not accepted. Every entry in `fleets` belongs to this organization. When billing is enabled, the organization
+needs the Self-hosted runners plan feature or an organization grant. Use a personal token for an
 administrator of that organization. The startup Job synchronizes fleets through
 the same organization API as the manager.
 

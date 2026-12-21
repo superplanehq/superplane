@@ -58,7 +58,9 @@ export function ApiKeysContent({
           <KeyRound size={32} />
         </div>
         <p className={settingsEmptyStateTitleClassName}>Create your first API key</p>
-        <p className={settingsEmptyStateSubtitleClassName}>API keys provide programmatic access to SuperPlane.</p>
+        <p className={settingsEmptyStateSubtitleClassName}>
+          Use an API key to give a script or service access to SuperPlane.
+        </p>
         <PermissionTooltip
           allowed={canCreate || permissionsLoading}
           message="You don't have permission to create API keys."

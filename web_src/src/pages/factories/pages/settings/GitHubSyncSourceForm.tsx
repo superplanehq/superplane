@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Label } from "@/components/ui/label";
 import { LoadingButton } from "@/components/ui/loading-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   factoryConfigurationSourceFileUrl,
@@ -45,25 +45,24 @@ type SourceFormProps = Pick<
   onSave: (selection: GitHubSyncSelection) => Promise<void>;
 };
 
-function useGitHubSyncSourceDraft(props: SourceFormProps) {
-  const savedRepository = props.source?.source?.repository ?? "";
-  const savedProvider = factoryConfigurationSourceProvider(props.source?.source);
-  const savedRepositoryId =
-    (savedProvider === "bitbucket" ? props.source?.source?.repositoryExternalId : props.source?.source?.repositoryId) ??
-    "";
-  const savedBranch = props.source?.source?.branch ?? "";
-  const savedPath = props.source?.source?.manifestPath || ".superplane/main.yml";
-  const saved = {
-    provider: savedProvider,
-    repositoryId: savedRepositoryId,
-    repository: savedRepository,
-    branch: savedBranch,
-    manifestPath: savedPath,
+function savedSourceDraftValues(source: SourceFormProps["source"]) {
+  const snapshot = source?.source;
+  const provider = factoryConfigurationSourceProvider(snapshot);
+  return {
+    provider,
+    repositoryId: (provider === "bitbucket" ? snapshot?.repositoryExternalId : snapshot?.repositoryId) ?? "",
+    repository: snapshot?.repository ?? "",
+    branch: snapshot?.branch ?? "",
+    manifestPath: snapshot?.manifestPath || ".superplane/main.yml",
   };
+}
+
+function useGitHubSyncSourceDraft(props: SourceFormProps) {
+  const { source, onProviderChange } = props;
+  const saved = useMemo(() => savedSourceDraftValues(source), [source]);
   const savedVersion = JSON.stringify(saved);
   const [baseline, setBaseline] = useState(savedVersion);
   const [draft, setDraft] = useState(saved);
-  const { onProviderChange } = props;
   useEffect(() => {
     onProviderChange?.(draft.provider);
   }, [draft.provider, onProviderChange]);
@@ -71,29 +70,24 @@ function useGitHubSyncSourceDraft(props: SourceFormProps) {
   const sourceChanged = savedVersion !== baseline;
   useEffect(() => {
     if (dirty || !sourceChanged) return;
-    setDraft({
-      provider: savedProvider,
-      repositoryId: savedRepositoryId,
-      repository: savedRepository,
-      branch: savedBranch,
-      manifestPath: savedPath,
-    });
+    setDraft(saved);
     setBaseline(savedVersion);
-  }, [dirty, sourceChanged, savedVersion, savedRepositoryId, savedRepository, savedBranch, savedPath, savedProvider]);
+  }, [dirty, sourceChanged, savedVersion, saved]);
   const selected = props.repositories.find((candidate) => {
     if (draft.repositoryId) return sourceRepositoryId(draft.provider, candidate) === draft.repositoryId;
     return candidate.fullName === draft.repository;
   });
   const selectRepository = (repository: string) => {
     const choice = props.repositories.find((candidate) => candidate.fullName === repository);
+    const provider = props.provider ?? saved.provider;
+    const repositoryId = sourceRepositoryId(provider, choice);
     setDraft((current) => ({
       ...current,
-      provider: props.provider ?? savedProvider,
-      repositoryId: sourceRepositoryId(props.provider ?? savedProvider, choice),
+      provider,
+      repositoryId,
       repository,
       branch:
-        repository.toLowerCase() === current.repository.toLowerCase() ||
-        sourceRepositoryId(props.provider ?? savedProvider, choice) === current.repositoryId
+        repository.toLowerCase() === current.repository.toLowerCase() || repositoryId === current.repositoryId
           ? current.branch
           : (choice?.defaultBranch ?? ""),
     }));

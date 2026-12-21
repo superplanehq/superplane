@@ -87,6 +87,15 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
+	if strings.TrimSpace(snapshot.Provider) == "" {
+		http.Error(w, "Invalid activity provider", http.StatusBadRequest)
+		return
+	}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	redactPlanningActivity(&snapshot, redact)
 	startedAt := time.UnixMilli(snapshot.StartedAt)
 	var completedAt *time.Time
 	if snapshot.CompletedAt != nil {
@@ -98,7 +107,7 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		ID:            activityID,
 		SessionID:     session.ID,
 		SchemaVersion: snapshot.SchemaVersion,
-		Provider:      strings.TrimSpace(snapshot.Provider),
+		Provider:      snapshot.Provider,
 		Status:        snapshot.Status,
 		LastSequence:  snapshot.Sequence,
 		Snapshot:      datatypes.NewJSONType(snapshot),
@@ -106,10 +115,6 @@ func (s *Server) handleRunnerPlanningActivity(w http.ResponseWriter, r *http.Req
 		CompletedAt:   completedAt,
 		CreatedAt:     now,
 		UpdatedAt:     now,
-	}
-	if activity.Provider == "" {
-		http.Error(w, "Invalid activity provider", http.StatusBadRequest)
-		return
 	}
 	written, err := session.UpsertActivity(database.DB(r.Context()), activity)
 	if err != nil {
@@ -322,15 +327,20 @@ func (s *Server) runnerPlanningUpdate(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	db := database.DB(r.Context())
-	update := models.PlanningSessionUpdate{Spec: req.Spec}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	update := models.PlanningSessionUpdate{Spec: req.Spec, RedactSpec: redact}
 	if req.Scores != nil {
 		update.Scores = &models.PlanningReviewScores{
-			Clarity:       models.PlanningScoreValue{Score: req.Scores.Clarity.Score, Summary: req.Scores.Clarity.Summary},
-			Complexity:    models.PlanningScoreValue{Score: req.Scores.Complexity.Score, Summary: req.Scores.Complexity.Summary},
-			Verifiability: models.PlanningScoreValue{Score: req.Scores.Verifiability.Score, Summary: req.Scores.Verifiability.Summary},
+			Clarity:       models.PlanningScoreValue{Score: req.Scores.Clarity.Score, Summary: redact(req.Scores.Clarity.Summary)},
+			Complexity:    models.PlanningScoreValue{Score: req.Scores.Complexity.Score, Summary: redact(req.Scores.Complexity.Summary)},
+			Verifiability: models.PlanningScoreValue{Score: req.Scores.Verifiability.Score, Summary: redact(req.Scores.Verifiability.Summary)},
 		}
 	}
 	if req.Survey != nil {
+		redactPlanningSurvey(req.Survey.Questions, redact)
 		update.Survey = &models.PlanningSessionSurvey{Questions: req.Survey.Questions}
 	}
 	hadSpec := messages.HasPlanningReadyPlan(db, session)
@@ -363,7 +373,11 @@ func (s *Server) handleRunnerPlanningSpec(w http.ResponseWriter, r *http.Request
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
-	if err := proposePlanningSpecAndNotify(database.DB(r.Context()), session, req.Body); err != nil {
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if err := proposePlanningSpecAndNotify(database.DB(r.Context()), session, req.Body, redact); err != nil {
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
@@ -434,6 +448,11 @@ func (s *Server) handleRunnerPlanningSurvey(w http.ResponseWriter, r *http.Reque
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	redactPlanningSurvey(req.Questions, redact)
 	if err := session.ProposeSurvey(database.DB(r.Context()), models.PlanningSessionSurvey{
 		Questions: req.Questions,
 	}); err != nil {
@@ -463,7 +482,11 @@ func (s *Server) handleRunnerPlanningAgentMessage(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	if err := session.RecordAgentMessageForActivity(database.DB(r.Context()), req.Text, activityID); err != nil {
+	redact, ok := s.planningRedactor(w, r, scope)
+	if !ok {
+		return
+	}
+	if err := session.RecordAgentMessageForActivity(database.DB(r.Context()), redact(req.Text), activityID); err != nil {
 		writeRunnerPlanningError(w, r, session, err)
 		return
 	}
@@ -539,7 +562,7 @@ func maybeAutoStartPlannedWorkOrder(db *gorm.DB, session *models.FactoryPlanning
 		return
 	}
 	// Auto-start is a system action and preserves the draft's owners.
-	_, dispatchedOrder, err := factoryactions.DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, "", "")
+	_, dispatchedOrder, err := factoryactions.DispatchWorkOrderOnLine(db, factoryModel, order.ID, line, nil, 0, false, models.FactoryLineStartOptions{})
 	if err != nil {
 		log.WithError(err).Warnf("auto-start dispatch failed for order %s", order.ID)
 		return
@@ -565,9 +588,9 @@ func captureAutoStartedWorkOrder(db *gorm.DB, order *models.FactoryWorkOrder) {
 	})
 }
 
-func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string) error {
+func proposePlanningSpecAndNotify(db *gorm.DB, session *models.FactoryPlanningSession, body string, redact func(string) string) error {
 	hadSpec := messages.HasPlanningReadyPlan(db, session)
-	if err := session.ProposeSpec(db, body); err != nil {
+	if err := session.PublishSpec(db, body, redact); err != nil {
 		return err
 	}
 	if hadSpec {

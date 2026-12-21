@@ -1466,12 +1466,17 @@ func TestFactoryContext_AddWorkOrderComment(t *testing.T) {
 
 	require.NoError(t, ctx.AddWorkOrderComment(core.AddWorkOrderCommentParams{
 		OrderID: order.ID.String(),
-		Body:    "Ready for review",
+		Body:    "Ready for review. Bearer fixture-opaque-credential",
 	}))
+	comments, err := order.ListComments(database.Conn())
+	require.NoError(t, err)
+	require.Len(t, comments, 1)
+	assert.Equal(t, "Ready for review. Bearer [REDACTED]", comments[0].Body)
 
 	commentEvent := findWorkOrderEvent(t, order, "order.comment.added")
 
 	var payload struct {
+		Body   string `json:"body"`
 		Author struct {
 			Kind       string `json:"kind"`
 			Automation struct {
@@ -1483,6 +1488,7 @@ func TestFactoryContext_AddWorkOrderComment(t *testing.T) {
 		} `json:"author"`
 	}
 	require.NoError(t, json.Unmarshal(commentEvent.Data, &payload))
+	assert.Equal(t, comments[0].Body, payload.Body)
 	assert.Equal(t, "automation", payload.Author.Kind)
 	assert.Equal(t, nodeExecution.NodeID, payload.Author.Automation.NodeID)
 	assert.NotEmpty(t, payload.Author.Automation.AppName)

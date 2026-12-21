@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -87,6 +89,20 @@ func TestRequestLogAccountIdentity_UsesEffectiveAccount(t *testing.T) {
 	logged, adminID = requestLogAccountIdentity(admin, nil, admin.ID.String())
 	assert.Equal(t, admin.ID, logged.ID)
 	assert.Empty(t, adminID)
+}
+
+func TestLoggingMiddleware_RedactsInvitePageTokens(t *testing.T) {
+	for _, route := range []string{"invite", "invitations"} {
+		t.Run(route, func(t *testing.T) {
+			logger, buffer := newJSONLogger()
+			handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/"+route+"/invite-token", nil))
+			assert.NotContains(t, buffer.String(), "invite-token")
+			assert.Equal(t, "/"+route+"/[redacted]", decodeLogLine(t, buffer.String())["path"])
+		})
+	}
 }
 
 func TestLoggingMiddleware_KeepsIncomingRequestID(t *testing.T) {
@@ -212,6 +228,148 @@ func TestLoggingMiddleware_RedactsPublicArtifactIDFromPanicEvent(t *testing.T) {
 	assert.False(t, bytes.Contains(encoded, []byte(publicID)), "serialized event contains the public artifact ID")
 	assert.Equal(t, "http://example.com"+route+"[redacted]/screen.png", event.Request.URL)
 	assert.Equal(t, "500", event.Tags["status"])
+}
+
+func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
+	credential := uuid.NewString()
+	const panicValue = "middleware test panic"
+	routes := []struct {
+		name     string
+		method   string
+		path     string
+		redacted string
+		referer  string
+	}{
+		{"invitation", http.MethodPost, "/api/v1/invitations/" + credential + "/accept", "/api/v1/invitations/[redacted]/accept", "http://example.com/invitations/" + credential},
+		{"invite link", http.MethodPost, "/api/v1/invite-links/" + credential + "/accept", "/api/v1/invite-links/[redacted]/accept", "http://example.com/invite/" + credential},
+		{"account from invitation page", http.MethodGet, "/account", "/account", "http://example.com/invitations/" + credential},
+		{"auth config from invitation login", http.MethodGet, "/auth/config", "/auth/config", "http://example.com/login?redirect=%2Finvitations%2F" + credential},
+		{"badge", http.MethodGet, "/api/v1/public/badges/" + credential + ".svg", "/api/v1/public/badges/[redacted]", ""},
+		{"artifact", http.MethodGet, "/api/v1/public/artifacts/" + credential + "/report.pdf", "/api/v1/public/artifacts/[redacted]/report.pdf", ""},
+	}
+	for _, route := range routes {
+		for _, failure := range []string{"500", "panic"} {
+			t.Run(route.name+"/"+failure, func(t *testing.T) {
+				transport := bindMiddlewareSentryHub(t)
+				logger, _ := newJSONLogger()
+				handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, route.path, r.URL.Path)
+					assert.Equal(t, route.path, r.RequestURI)
+					if failure == "panic" {
+						panic(panicValue)
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				request := httptest.NewRequest(route.method, route.path, nil)
+				if route.referer != "" {
+					request.Header.Set("Referer", route.referer)
+				}
+				recorder := httptest.NewRecorder()
+				if failure == "panic" {
+					require.PanicsWithValue(t, panicValue, func() { handler.ServeHTTP(recorder, request) })
+				} else {
+					handler.ServeHTTP(recorder, request)
+					assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+				}
+				assert.Equal(t, route.path, request.URL.Path)
+				assert.Equal(t, route.path, request.RequestURI)
+				assert.Equal(t, route.referer, request.Referer())
+
+				events := transport.Events()
+				require.Len(t, events, 1)
+				event := events[0]
+				payload, err := json.Marshal(event)
+				require.NoError(t, err)
+				require.False(t, bytes.Contains(payload, []byte(credential)), "Sentry event contains the path credential")
+				require.NotNil(t, event.Request)
+				assert.Equal(t, "http://example.com"+route.redacted, event.Request.URL)
+				assert.Equal(t, "500", event.Tags["status"])
+				if failure == "500" {
+					assert.Equal(t, "HTTP 500 "+route.redacted, event.Message)
+				}
+			})
+		}
+	}
+}
+
+func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
+	const integrationPath = "/api/v1/integrations/a2c704af-35d6-4074-b4d5-f10c5e1956fd"
+	const forgeHeader = "X-Forge-OAuth-System"
+	const dummyCredential = "dummy-callback-credential"
+	const secondCredential = "another-dummy-query-credential"
+	const harmlessQuery = "source=test&source=callback"
+	const panicValue = "callback handler panic"
+
+	paths := []string{
+		integrationPath + "/events",
+		integrationPath + "/cloud-build-events",
+		integrationPath + "/artifact-push-events",
+		integrationPath + "/artifact-analysis-events",
+		integrationPath + "/pubsub-events",
+		"/api/v1/bitbucket/forge/lifecycle",
+		"/api/v1/bitbucket/forge/events",
+		"/api/v1/bitbucket/forge/scheduled",
+		"/api/v1/bitbucket/forge/bootstrap",
+		"/api/v1/bitbucket/forge/uninstall",
+	}
+	for _, path := range paths {
+		for _, failure := range []string{"HTTP 500", "panic"} {
+			t.Run(strings.TrimPrefix(path, "/api/v1/")+"/"+failure, func(t *testing.T) {
+				transport := bindMiddlewareSentryHub(t)
+				logger, _ := newJSONLogger()
+				target := path + "?" + harmlessQuery
+				queryCredential := strings.HasPrefix(path, integrationPath+"/")
+				if queryCredential {
+					target += "&token=" + dummyCredential + "&token=" + secondCredential
+				}
+				request := httptest.NewRequest(http.MethodPost, target, nil)
+				if !queryCredential {
+					request.Header.Set(forgeHeader, dummyCredential)
+				}
+				originalQuery := request.URL.RawQuery
+				originalHeader := request.Header.Get(forgeHeader)
+				assertOriginal := func(r *http.Request) {
+					assert.Equal(t, originalQuery, r.URL.RawQuery)
+					assert.Equal(t, target, r.RequestURI)
+					assert.Equal(t, originalHeader, r.Header.Get(forgeHeader))
+				}
+				var handledRequest *http.Request
+				handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handledRequest = r
+					assertOriginal(r)
+					if failure == "panic" {
+						panic(panicValue)
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				recorder := httptest.NewRecorder()
+				if failure == "panic" {
+					require.PanicsWithValue(t, panicValue, func() { handler.ServeHTTP(recorder, request) })
+				} else {
+					handler.ServeHTTP(recorder, request)
+					require.Equal(t, http.StatusInternalServerError, recorder.Code)
+				}
+				assertOriginal(request)
+				require.NotNil(t, handledRequest)
+				assertOriginal(handledRequest)
+
+				events := transport.Events()
+				require.Len(t, events, 1)
+				event := events[0]
+				payload, err := json.Marshal(event)
+				require.NoError(t, err)
+				assert.False(t, bytes.Contains(payload, []byte(dummyCredential)), "Sentry event contains the callback credential")
+				assert.False(t, bytes.Contains(payload, []byte(secondCredential)), "Sentry event contains the second query credential")
+				assert.Equal(t, "500", event.Tags["status"])
+				require.NotNil(t, event.Request)
+				assert.Equal(t, "http://example.com"+path, event.Request.URL)
+				query, err := url.ParseQuery(event.Request.QueryString)
+				require.NoError(t, err)
+				assert.Equal(t, []string{"test", "callback"}, query["source"])
+				assert.NotContains(t, query, "token")
+			})
+		}
+	}
 }
 
 func bindMiddlewareSentryHub(t *testing.T) *memorySentryTransport {

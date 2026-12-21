@@ -112,6 +112,7 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 		changes = append(changes, configurationChange("stages", "stages", previousOrder, requestedOrder))
 	}
 	seen := map[string]bool{}
+	explicitDisplay := map[uuid.UUID]bool{}
 	for i, stage := range manifest.Stages {
 		live := byKey[stage.Key]
 		stagePath := fmt.Sprintf("stages[%d]", i)
@@ -132,6 +133,12 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 			if current == nil {
 				changes = append(changes, configurationChange(resource, fmt.Sprintf("%s.automations[%d]", stagePath, j), nil, automation))
 				continue
+			}
+			if automation.displayKey != nil {
+				explicitDisplay[current.canvas.ID] = true
+				if current.canvas.DisplayColumnKey != *automation.displayKey {
+					changes = append(changes, configurationChange("automations."+current.id, "display_stage", current.canvas.DisplayColumnKey, *automation.displayKey))
+				}
 			}
 			if seen[current.canvas.ID.String()] || !factoryConfigurationAutomationChanged(current, automation, manifest) {
 				continue
@@ -203,7 +210,7 @@ func compareFactoryConfiguration(target *factoryConfigurationTarget, manifest *f
 		publicIDs[owner.CanvasID] = owner.ManifestID
 	}
 	for _, canvas := range target.reads.canvases {
-		if removedKeys[canvas.DisplayColumnKey] && !target.removed[canvas.ID] {
+		if removedKeys[canvas.DisplayColumnKey] && !target.removed[canvas.ID] && !explicitDisplay[canvas.ID] {
 			changes = append(changes, configurationChange("automations."+publicIDs[canvas.ID], "display_stage", canvas.DisplayColumnKey, ""))
 		}
 	}

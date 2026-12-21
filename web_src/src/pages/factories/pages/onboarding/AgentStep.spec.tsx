@@ -34,14 +34,13 @@ function renderAgentStep(args?: {
   function Harness() {
     const setup = useOnboardingSetupState("Payments", {
       connected: new Set(args?.connected ?? []),
-      remainingCreditCents: 0,
       simulateDiscovery: false,
     });
     return (
       <AgentStep
         organizationId={FACTORIES_ORGANIZATION_ID}
         setup={setup}
-        showCustomProvider={args?.showCustomProvider}
+        providers={args?.showCustomProvider ? ["customLlm"] : undefined}
         onRequestConnect={onRequestConnect}
         modelPicker={args?.modelPicker}
       />
@@ -132,7 +131,7 @@ describe("AgentStep", () => {
     expect(screen.getByRole("button", { name: "Connect Anthropic" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Connect OpenAI" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Connect OpenRouter" })).toBeInTheDocument();
-    expect(screen.queryByText("Cursor")).not.toBeInTheDocument();
+    expect(screen.queryByText("Grok Build")).not.toBeInTheDocument();
     expect(screen.queryByText("Coming soon")).not.toBeInTheDocument();
   });
 

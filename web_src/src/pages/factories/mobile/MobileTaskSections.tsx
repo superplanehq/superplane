@@ -32,6 +32,7 @@ export function PhoneTaskReview({
     actionBusy: boolean;
   };
   draftStart: {
+    footer?: SplitRunFixture["footer"];
     onStart?: () => void | Promise<void>;
     modelSelect?: ReactNode;
   };
@@ -49,7 +50,7 @@ export function PhoneTaskReview({
   const { fixture, pullRequests, canUpdate, lineName } = model;
   return (
     <SplitRunReview
-      footer={fixture.footer}
+      footer={draftStart.footer ?? fixture.footer}
       organizationId={scope.organizationId}
       factoryId={scope.factoryId}
       factoryKey={scope.factoryKey}

@@ -1,8 +1,9 @@
-// Command runner-integrations generates the runner action catalog and editor types.
+// Command runner-integrations generates the runner action catalog, editor types, and reference docs.
 package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,13 +17,15 @@ import (
 )
 
 func main() {
-	if err := generate(); err != nil {
+	docsDir := flag.String("docs-dir", "", "Write the action reference to this directory")
+	flag.Parse()
+	if err := generate(*docsDir); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func generate() error {
+func generate(docsDir string) error {
 	r, err := registry.NewRegistry(nil, registry.HTTPOptions{})
 	if err != nil {
 		return err
@@ -30,6 +33,9 @@ func generate() error {
 	calls, err := r.CallableActions()
 	if err != nil {
 		return err
+	}
+	if docsDir != "" {
+		return writeActionDocs(r, calls, docsDir)
 	}
 	// Normalize schema slices and numbers to the JSON forms used by consumers.
 	data, err := json.MarshalIndent(calls, "", "  ")

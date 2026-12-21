@@ -6,6 +6,8 @@ import { meListCodexUsage } from "@/api-client";
 import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsNavGroups";
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
+let claudeEnabled = false;
+let hosted = true;
 let modelStatusEnabled = false;
 let cursorEnabled = false;
 let canReadFactories = true;
@@ -18,14 +20,22 @@ vi.mock("@/contexts/usePermissions", () => ({
     isLoading: false,
   }),
 }));
+vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
+  useOrganizationWorkspaceUsage: () => ({
+    isSuccess: true,
+    data: hosted ? { defaultHostedProvider: "anthropic", defaultHostedModel: "claude-sonnet-4-6" } : {},
+  }),
+}));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
+      if (id === "claude_code_byos") return claudeEnabled;
       if (id === "model_status") return modelStatusEnabled;
       if (id === "cursor") return cursorEnabled;
       return true;
     },
     isLoading: false,
+    organizationReady: true,
   }),
 }));
 vi.mock("@/hooks/useBillingProductEnabled", () => ({ useBillingProductEnabled: () => true }));
@@ -40,7 +50,7 @@ function SettingsNavigation({ query = "" }: { query?: string }) {
     <nav>
       {groups.flatMap((group) =>
         group.items.map((item) => (
-          <a key={item.id} href={`/${item.scope}/${item.section}`}>
+          <a key={item.id} href={`/${item.scope}/${item.section}`} data-group={group.id}>
             {item.label}
           </a>
         )),
@@ -65,6 +75,58 @@ describe("Codex navigation", () => {
     expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("href", "/account/codex-usage");
     expect(meListCodexUsage).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  { hosted: true, optIn: true, visible: true },
+  { hosted: true, optIn: false, visible: false },
+  { hosted: false, optIn: false, visible: true },
+])("shows Claude account navigation with hosted=$hosted and opt-in=$optIn", (scenario) => {
+  hosted = scenario.hosted;
+  claudeEnabled = scenario.optIn;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation query="Claude Code" />
+    </QueryClientProvider>,
+  );
+  expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(scenario.visible);
+  expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(
+    scenario.visible,
+  );
+  expect(screen.getByRole("link", { name: "Codex" })).toBeInTheDocument();
+});
+
+describe("Subscriptions group", () => {
+  it("keeps Codex in Subscriptions when feature and access rules hide the other pages", () => {
+    hosted = true;
+    claudeEnabled = false;
+    cursorEnabled = false;
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SettingsNavigation />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("data-group", "subscriptions");
+    expect(screen.queryByRole("link", { name: "Grok Build" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Claude Code" })).not.toBeInTheDocument();
+    view.unmount();
+  });
+});
+
+it("lists Codex, Claude Code, and Grok Build in order under Subscriptions", () => {
+  hosted = true;
+  claudeEnabled = true;
+  cursorEnabled = true;
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SettingsNavigation />
+    </QueryClientProvider>,
+  );
+  const links = screen.getAllByRole("link").filter((link) => link.getAttribute("data-group") === "subscriptions");
+  expect(links.map((link) => link.textContent)).toEqual(["Codex", "Claude Code", "Grok Build"]);
+  view.unmount();
+  claudeEnabled = false;
+  cursorEnabled = false;
 });
 
 describe("Model status discovery", () => {
@@ -102,17 +164,19 @@ describe("Workspace webhook discovery", () => {
   }
 });
 
-describe("Cursor discovery", () => {
+describe("Grok Build discovery", () => {
   for (const enabled of [false, true]) {
-    it(`${enabled ? "shows" : "hides"} Cursor navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
+    it(`${enabled ? "shows" : "hides"} Grok Build navigation and search when the feature is ${enabled ? "enabled" : "disabled"}`, () => {
       cursorEnabled = enabled;
       const view = render(
         <QueryClientProvider client={new QueryClient()}>
           <SettingsNavigation query="personal connection" />
         </QueryClientProvider>,
       );
-      expect(screen.queryByRole("link", { name: "Cursor" }) !== null).toBe(enabled);
-      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Cursor")).toBe(enabled);
+      expect(screen.queryByRole("link", { name: "Grok Build" }) !== null).toBe(enabled);
+      expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Grok Build")).toBe(
+        enabled,
+      );
       view.unmount();
       cursorEnabled = false;
     });

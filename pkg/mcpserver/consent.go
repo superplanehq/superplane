@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"html/template"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -38,6 +40,40 @@ type ConsentView struct {
 	OrganizationID string
 	ShowWorkspaces bool
 	Error          string
+	RedirectURI    string
+	Capabilities   []string
+}
+
+func EffectiveConsentScopes(ctx context.Context, auth authorization.PermissionChecker, member *models.User, requested []string) ([]string, error) {
+	var scopes []string
+	for _, scope := range requested {
+		allowed, err := checkScopePermission(ctx, auth, member.ID, member.OrganizationID, scope)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes, nil
+}
+
+func ConsentCapabilities(scopes []string) []string {
+	var capabilities []string
+	if slices.Contains(scopes, scopeRead) {
+		capabilities = append(capabilities, "Read tasks in the selected workspaces.", "View organization members, including email addresses, if your role permits it.")
+	}
+	create, update := slices.Contains(scopes, scopeCreate), slices.Contains(scopes, scopeUpdate)
+	if create {
+		capabilities = append(capabilities, "Create tasks in the selected workspaces.")
+	}
+	if update {
+		capabilities = append(capabilities, "Update task assignments and send messages to task agents in the selected workspaces.")
+	}
+	if create && update {
+		capabilities = append(capabilities, "Hand off tasks to start agents in the selected workspaces.")
+	}
+	return capabilities
 }
 
 type consentPageData struct {
@@ -139,6 +175,7 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
       font-size: var(--workspace-body-size);
       line-height: var(--workspace-body-line-height);
     }
+    .callback { overflow-wrap: anywhere; }
     .error {
       margin: 1rem 0 0;
       color: var(--destructive);
@@ -233,6 +270,7 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
     </div>
     <h1>Allow access to SuperPlane</h1>
     <p class="lead">Choose the organization, then the workspaces {{.ClientName}} can use.</p>
+    <p class="lead callback">Callback destination: {{.RedirectURI}}</p>
     {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
     {{if .Organizations}}
     <form method="post" action="/oauth/authorize">
@@ -254,9 +292,19 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
         </label>
         {{end}}
       </fieldset>
+      {{if .Capabilities}}
+      <p class="lead">This client can:</p>
+      <ul class="lead">
+        {{range .Capabilities}}<li>{{.}}</li>{{end}}
+      </ul>
+      <p class="lead">If you change the organization, review its access before you approve.</p>
       <button type="submit">Allow access</button>
       {{else}}
-      <button type="submit">Show workspaces</button>
+      <p class="lead">Your role does not allow any of the requested actions.</p>
+      <button type="submit">Review access</button>
+      {{end}}
+      {{else}}
+      <button type="submit">Review access</button>
       {{end}}
     </form>
     {{else}}
@@ -385,15 +433,15 @@ func BuildConsentView(ctx context.Context, account *models.Account, selectedOrgI
 	return view, nil
 }
 
-func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organizationID string, factoryIDs []string) (uuid.UUID, uuid.UUID, []uuid.UUID, error) {
+func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organizationID string, factoryIDs []string) (*models.User, []uuid.UUID, error) {
 	orgID, err := uuid.Parse(strings.TrimSpace(organizationID))
 	if err != nil {
-		return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentOrganizationError)
+		return nil, nil, fmt.Errorf("%s", consentOrganizationError)
 	}
 	user, err := models.FindActiveHumanUserByAccountAndOrganization(db, orgID, account.ID)
 	enabled, featureErr := models.OrganizationHasExperimentalFeatures(db, orgID, features.FeatureSuperPlaneMCPServer, features.FeatureFactories)
 	if err != nil || featureErr != nil || !enabled {
-		return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentOrganizationError)
+		return nil, nil, fmt.Errorf("%s", consentOrganizationError)
 	}
 	parsed := make([]uuid.UUID, 0, len(factoryIDs))
 	seen := map[uuid.UUID]struct{}{}
@@ -404,7 +452,7 @@ func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organization
 		}
 		id, err := uuid.Parse(trimmed)
 		if err != nil || id == uuid.Nil {
-			return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
+			return nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
 		}
 		if _, ok := seen[id]; ok {
 			continue
@@ -412,18 +460,18 @@ func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organization
 		seen[id] = struct{}{}
 		factory, err := models.FindFactory(db, orgID, id)
 		if err != nil || factory.OrganizationID != orgID {
-			return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
+			return nil, nil, fmt.Errorf("%s", consentWorkspaceInvalid)
 		}
 		parsed = append(parsed, id)
 	}
 	if len(parsed) == 0 {
-		return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
+		return nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
 	}
 	normalized, err := models.NormalizeFactoryIDs(parsed)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
+		return nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
 	}
-	return user.ID, orgID, normalized, nil
+	return user, normalized, nil
 }
 
 func accountCanUseOrganization(tx *gorm.DB, account *models.Account, orgID uuid.UUID) bool {
