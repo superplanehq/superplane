@@ -204,6 +204,6 @@ func invitationEmailMismatch(email string) error {
 	local, domain, _ := strings.Cut(email, "@")
 	first, _ := utf8.DecodeRuneInString(local)
 	masked := string(first) + "***@" + domain
-	message := "This invitation is for " + masked + ". Sign out, then sign in with the invited email address."
+	message := "This invitation is for " + masked + ". Log out, then log in with the invited email address."
 	return grpcerrors.PermissionDeniedWithReason(message, "INVITATION_EMAIL_MISMATCH", map[string]string{"invited_email": masked})
 }

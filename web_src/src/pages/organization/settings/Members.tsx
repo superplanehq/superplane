@@ -273,6 +273,10 @@ export function Members({ organizationId }: MembersProps) {
           </Button>
         )}
       </div>
+      <p className="text-sm text-muted-foreground">
+        The <strong>Owner</strong> badge shows who owns this organization. <strong>Admin</strong> is a role that grants
+        permissions. A member can be both.
+      </p>
       <section className={`${settingsTableCardClassName} @container/members`} aria-label="Members and invitations">
         {loadingMembers ? (
           <p className="p-6 text-sm text-muted-foreground" role="status">

@@ -128,7 +128,7 @@ func (a *Handler) completeProviderLink(w http.ResponseWriter, r *http.Request, g
 		"outcome": "failure",
 	})
 	if !strings.EqualFold(gothUser.Provider, state.Provider) {
-		http.Error(w, "Sign-in method does not match", http.StatusBadRequest)
+		http.Error(w, "Login method does not match.", http.StatusBadRequest)
 		return
 	}
 
@@ -138,7 +138,7 @@ func (a *Handler) completeProviderLink(w http.ResponseWriter, r *http.Request, g
 		return
 	}
 	if sessionAccount.ID.String() != state.AccountID {
-		http.Error(w, "Sign-in method cannot change for another account", http.StatusForbidden)
+		http.Error(w, "You cannot change the login method for another account.", http.StatusForbidden)
 		return
 	}
 
@@ -149,7 +149,7 @@ func (a *Handler) completeProviderLink(w http.ResponseWriter, r *http.Request, g
 	}
 	if err != nil {
 		log.Errorf("Error linking %s for account %s: %v", gothUser.Provider, sessionAccount.ID, err)
-		http.Error(w, "Failed to connect sign-in method", http.StatusInternalServerError)
+		http.Error(w, "Could not connect the login method.", http.StatusInternalServerError)
 		return
 	}
 
