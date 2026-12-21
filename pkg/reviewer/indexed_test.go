@@ -30,6 +30,42 @@ func TestIndexedReviewIncludesUnchangedSerializedFieldConsumer(t *testing.T) {
 	require.Contains(t, string(f.tasks[0].Evidence), "profile.name.toUpperCase")
 }
 
+func TestIndexedReferencesRecoverCallerAfterPartialScan(t *testing.T) {
+	f := setup(t)
+	f.head = f.commit("def check_permissions():\n    pass\n")
+	caller := "def handle_request():\n    check_permissions()\n"
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "caller.py"), []byte(caller), 0600))
+	f.git("add", "caller.py")
+	f.head = f.commit("def check_permissions():\n    return True\n")
+	r := gitRepo{ctx: t.Context(), dir: f.dir, head: f.head, files: map[string]*change{}}
+	idx := newSourceIndex(&r)
+	idx.addOccurrences("gate.py", []byte("def check_permissions():\n    return True\n"))
+	for range 2 {
+		refs, err := idx.references([]string{"check_permissions"}, []string{"gate.py"}, sourceLines{}, 2)
+		require.NoError(t, err)
+		require.Len(t, refs, 2)
+		require.Contains(t, strings.Join(refs, "\n"), "caller.py:1\n"+strings.TrimSpace(caller))
+	}
+}
+
+func TestIndexedVerificationIncludesNearbyDeletion(t *testing.T) {
+	f := setup(t)
+	middle := strings.Repeat("# unchanged\n", 30)
+	f.base = f.commit("check()\nreturn true\n" + middle + "old_call()\n")
+	f.head = f.commit("return true\n" + middle + "new_call()\n")
+	f.verdicts[0].Quote = "return true"
+	require.Len(t, f.review(f.head, "--strategy", "indexed"), 1)
+	verification := ""
+	for _, task := range f.tasks {
+		if task.Stage == "verdicts" {
+			verification = string(task.Evidence)
+			break
+		}
+	}
+	require.Contains(t, verification, "-check()")
+	require.NotContains(t, verification, "-old_call()")
+}
+
 func TestIndexedReviewDoesNotReuseClassicOutcomeAtSameHead(t *testing.T) {
 	f := setup(t)
 	require.Len(t, f.review(f.head), 1)
@@ -82,15 +118,20 @@ func TestIndexedReviewUsesOnlyNewRevisionMatchedDiagnostics(t *testing.T) {
 	f := setup(t)
 	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "consumer.ts"), []byte("checkPermissions();\n\n\n\nloadDashboard();\n"), 0600))
 	f.git("add", "consumer.ts")
-	f.base = f.commit("checkPermissions();\nreturn true\n")
-	f.head = f.commit("checkPermissions(true);\nreturn true\n")
+	f.base = f.commit("checkPermissions();\nreturn true\nloadDashboard();\n")
+	f.head = f.commit("checkPermissions(true);\nreturn true\nloadDashboard();\n")
 	f.candidates = []candidate{}
 	file := filepath.Join(t.TempDir(), "input.json")
 	old := diagnostic{Check: "TypeScript", Code: "1", File: "gate.py", Line: 2, Message: "Existing failure"}
+	repeated := old
+	repeated.Line = 3
+	moved := diagnostic{Check: "TypeScript", Code: "5", File: "gate.py", Line: 1, Message: "Moved failure"}
+	movedAtHead := moved
+	movedAtHead.Line = 2
 	current := diagnostic{Check: "TypeScript", Code: "2", File: "gate.py", Line: 1, Message: "New failure"}
 	caller := diagnostic{Check: "TypeScript", Code: "3", File: "consumer.ts", Line: 1, Message: "Expected one argument"}
 	unrelated := diagnostic{Check: "TypeScript", Code: "4", File: "consumer.ts", Line: 5, Message: "Unrelated failure"}
-	in := input{Diagnostics: &diagnosticInput{Base: f.base, Head: f.head, BaseChecks: []string{"TypeScript"}, Before: []diagnostic{old}, After: []diagnostic{old, current, caller, unrelated}}}
+	in := input{Diagnostics: &diagnosticInput{Base: f.base, Head: f.head, BaseChecks: []string{"TypeScript"}, Before: []diagnostic{old, moved}, After: []diagnostic{repeated, old, current, caller, unrelated, repeated, movedAtHead}}}
 	write := func() {
 		data, err := json.Marshal(in)
 		require.NoError(t, err)
@@ -103,7 +144,18 @@ func TestIndexedReviewUsesOnlyNewRevisionMatchedDiagnostics(t *testing.T) {
 	require.Contains(t, request, "Expected one argument")
 	require.Contains(t, request, `"file":"consumer.ts"`)
 	require.Contains(t, request, `"matched_baseline":true`)
-	require.NotContains(t, request, "Existing failure")
+	var evidence struct {
+		Diagnostics []diagnosticEvidence `json:"new_ci_diagnostics"`
+	}
+	require.NoError(t, json.Unmarshal(f.tasks[0].Evidence, &evidence))
+	var repeatedLines []int
+	for _, d := range evidence.Diagnostics {
+		if d.Message == old.Message {
+			repeatedLines = append(repeatedLines, d.Line)
+		}
+	}
+	require.Equal(t, []int{3}, repeatedLines)
+	require.NotContains(t, request, "Moved failure")
 	require.NotContains(t, request, "Unrelated failure")
 	in.Diagnostics.Head = f.base
 	write()

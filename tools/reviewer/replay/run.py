@@ -185,8 +185,11 @@ def main():
 
     def review(case, state=None, window=None):
         target = scope / case["id"]
-        if Path(str(target) + ".json").exists():
+        findings_file = Path(str(target) + ".json")
+        if findings_file.exists():
             return True
+        if state and state.exists() and json.loads(state.read_text()).get("head") == case["head"]:
+            raise ValueError("Review would skip the saved head for " + case["id"])
         review_input = Path(str(target) + ".input")
         review_input.write_text(json.dumps(case.get("input", {})))
         command = [
@@ -206,7 +209,9 @@ def main():
                     findings = json.loads(result.stdout)
                     if not isinstance(findings, list):
                         raise ValueError("expected findings list")
-                    Path(str(target) + ".json").write_bytes(result.stdout)
+                    temporary = Path(str(target) + ".json.tmp")
+                    temporary.write_bytes(result.stdout)
+                    temporary.replace(findings_file)
                     print(case["id"], len(findings), flush=True)
                     return True
                 print(case["id"], "failed", result.returncode, flush=True)
@@ -217,9 +222,12 @@ def main():
         window, cases = pair
         state = scope / (window + ".state") if any(case.get("window") for case in cases) else None
         completed = [case for case in cases if (scope / (case["id"] + ".json")).exists()]
-        if state and completed:
-            saved = json.loads(state.read_text()) if state.exists() else {}
-            if cases[:len(completed)] != completed or saved.get("head") != completed[-1]["head"]:
+        if state:
+            has_checkpoint = state.exists()
+            saved = json.loads(state.read_text()) if has_checkpoint else {}
+            expected_head = completed[-1]["head"] if completed else None
+            if (cases[:len(completed)] != completed or has_checkpoint != bool(completed)
+                    or saved.get("head") != expected_head):
                 raise ValueError("Saved findings and PR state disagree for " + window)
         for case in cases:
             if not review(case, state, window):

@@ -36,16 +36,17 @@ type declaration struct {
 type sourceIndex struct {
 	repo         *gitRepo
 	hits         map[string][]location
+	searched     map[string]bool
 	declarations map[string][]declaration
 	started      time.Time
 	degraded     bool
 	ranking      string
 	occurrences  int
-	built        bool
+	scanComplete bool
 }
 
 func newSourceIndex(repo *gitRepo) *sourceIndex {
-	return &sourceIndex{repo: repo, hits: make(map[string][]location), declarations: make(map[string][]declaration), started: time.Now()}
+	return &sourceIndex{repo: repo, hits: make(map[string][]location), searched: make(map[string]bool), declarations: make(map[string][]declaration), started: time.Now()}
 }
 
 func indexLanguage(file string) *tree.Language {
@@ -218,27 +219,32 @@ func (idx *sourceIndex) seeds(file string, f *change, patch string) []string {
 }
 
 func (idx *sourceIndex) search(names []string) error {
-	if idx.built && !idx.degraded {
+	if idx.scanComplete {
 		return nil
 	}
-	var missing []string
+	var pending []string
 	for _, name := range names {
-		if _, ok := idx.hits[name]; !ok {
-			missing = addSearchName(missing, name)
+		if !idx.searched[name] {
+			pending = addSearchName(pending, name)
 		}
 	}
-	if len(missing) == 0 {
+	if len(pending) == 0 {
 		return nil
 	}
-	expression := strings.Join(missing, "|")
+	expression := strings.Join(pending, "|")
 	raw, err := idx.repo.git("grep", "-I", "-n", "-z", "-E", "-w", "-e", expression, idx.repo.head, "--",
 		"*.go", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.mts", "*.cts", "*.py", "*.rb", "*.rs", "*.java", "*.sql", "*.proto", "*.yaml", "*.yml",
 		":(exclude,glob)**/node_modules/**", ":(exclude,glob)**/.yarn/**", ":(exclude,glob)**/vendor/**")
 	if err != nil {
 		return err
 	}
-	for _, name := range missing {
-		idx.hits[name] = nil
+	indexed := make(map[string]map[location]bool, len(pending))
+	for _, name := range pending {
+		idx.searched[name] = true
+		indexed[name] = make(map[location]bool, len(idx.hits[name]))
+		for _, loc := range idx.hits[name] {
+			indexed[name][loc] = true
+		}
 	}
 	matcher := regexp.MustCompile(`\b(?:` + expression + `)\b`)
 	for hit := range strings.SplitSeq(raw, "\n") {
@@ -251,8 +257,12 @@ func (idx *sourceIndex) search(names []string) error {
 		if !ok || err != nil || n < 1 {
 			continue
 		}
+		loc := location{file, n}
 		for _, name := range matcher.FindAllString(line, 16) {
-			idx.hits[name] = append(idx.hits[name], location{file, n})
+			hits := idx.hits[name]
+			if !indexed[name][loc] && (len(hits) == 0 || hits[len(hits)-1] != loc) {
+				idx.hits[name] = append(hits, loc)
+			}
 		}
 	}
 	return nil

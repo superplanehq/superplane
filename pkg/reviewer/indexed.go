@@ -44,14 +44,24 @@ func (r *gitRepo) diagnostics(in *diagnosticInput) ([]diagnosticEvidence, error)
 	fingerprint := func(d diagnostic) key {
 		return key{d.Check, d.Code, d.File, strings.Join(strings.Fields(d.Message), " ")}
 	}
-	before := map[key]bool{}
-	for _, d := range in.Before {
-		before[fingerprint(d)] = true
+	type occurrence struct {
+		key
+		line int
 	}
-	var evidence []diagnosticEvidence
+	before := map[occurrence]bool{}
+	remaining := map[key]int{}
+	for _, d := range in.Before {
+		occ := occurrence{fingerprint(d), d.Line}
+		if !before[occ] {
+			before[occ] = true
+			remaining[occ.key]++
+		}
+	}
+	seen := map[occurrence]bool{}
+	var unmatched []diagnosticEvidence
 	for _, d := range in.After[:min(200, len(in.After))] {
-		fp := fingerprint(d)
-		if before[fp] || d.Check == "" || d.Message == "" || d.Line < 1 {
+		occ := occurrence{fingerprint(d), d.Line}
+		if seen[occ] || d.Check == "" || d.Message == "" || d.Line < 1 {
 			continue
 		}
 		if !fs.ValidPath(d.File) || d.File == "." || strings.ContainsRune(d.File, 0) {
@@ -64,12 +74,25 @@ func (r *gitRepo) diagnostics(in *diagnosticInput) ([]diagnosticEvidence, error)
 		if f == nil || d.Line > len(f.source) {
 			continue
 		}
-		matched := slices.Contains(in.BaseChecks, d.Check)
-		d.Code, d.Check, d.Message = clip(d.Code, 80), clip(d.Check, 120), clip(d.Message, 1000)
-		evidence = append(evidence, diagnosticEvidence{
-			diagnostic: d, Source: clip(f.source[d.Line-1], 400), MatchedBaseline: matched,
+		seen[occ] = true
+		if before[occ] {
+			remaining[occ.key]--
+			continue
+		}
+		unmatched = append(unmatched, diagnosticEvidence{
+			diagnostic: d, Source: clip(f.source[d.Line-1], 400), MatchedBaseline: slices.Contains(in.BaseChecks, d.Check),
 		})
-		before[fp] = true
+	}
+	// Match identical locations first, then use remaining baseline occurrences for moved lines.
+	var evidence []diagnosticEvidence
+	for _, d := range unmatched {
+		fp := fingerprint(d.diagnostic)
+		if remaining[fp] > 0 {
+			remaining[fp]--
+			continue
+		}
+		d.Code, d.Check, d.Message = clip(d.Code, 80), clip(d.Check, 120), clip(d.Message, 1000)
+		evidence = append(evidence, d)
 	}
 	return evidence, nil
 }
@@ -159,7 +182,7 @@ func reviewFocus(patches map[string]string) (string, int) {
 func (r *gitRepo) discoverIndexed(paths []string, common map[string]any, in *diagnosticInput, c *client, s *state) ([]candidate, error) {
 	indexStart := time.Now()
 	if err := r.index.build(); err == nil {
-		r.index.built = true
+		r.index.scanComplete = !r.index.degraded
 	} else if r.ctx.Err() != nil {
 		return nil, r.ctx.Err()
 	} else {
@@ -312,33 +335,42 @@ func consolidateProposals(items []candidate) []candidate {
 	return result
 }
 
-func relevantPatch(patch string, line int) string {
+func (f *change) relevantPatch(line int) string {
 	var selected string
-	var distance = int(^uint(0) >> 1)
-	for _, hunk := range splitHunks(patch) {
-		lines := patchLines(hunk)
-		for _, n := range lines {
-			d := max(n-line, line-n)
-			if d < distance {
-				distance, selected = d, hunk
+	bestRow, distance := 0, int(^uint(0)>>1)
+	bestIsAddition := false
+	for _, patch := range splitHunks(f.patch) {
+		next := 0
+		for i, row := range strings.Split(patch, "\n") {
+			if header := hunk.FindStringSubmatch(row); header != nil {
+				next, _ = strconv.Atoi(header[1])
+				if header[2] == "0" {
+					next++
+				}
+				continue
 			}
-		}
-		if len(lines) == 0 && selected == "" {
-			selected = hunk
+			added := false
+			position := min(next, len(f.source))
+			if match := numberedLine.FindStringSubmatch(row); match != nil {
+				position, _ = strconv.Atoi(match[1])
+				next = position + 1
+				added = row[len(match[1])] == '+'
+			}
+			if !added && !strings.HasPrefix(row, "-") {
+				continue
+			}
+			// A deletion uses the next surviving head line, or the last line at EOF.
+			d := max(position-line, line-position)
+			if d < distance || d == distance && added && !bestIsAddition {
+				bestRow, distance, bestIsAddition, selected = i, d, added, patch
+			}
 		}
 	}
 	if len(selected) <= 10000 {
 		return selected
 	}
 	rows := strings.Split(selected, "\n")
-	best := 0
-	for i, row := range rows {
-		if strings.HasPrefix(row, fmt.Sprintf("%d+", line)) {
-			best = i
-			break
-		}
-	}
-	return clip(strings.Join(rows[max(0, best-40):min(len(rows), best+60)], "\n"), 10000)
+	return clip(strings.Join(rows[max(0, bestRow-40):min(len(rows), bestRow+60)], "\n"), 10000)
 }
 
 func splitHunks(patch string) []string {
@@ -369,7 +401,7 @@ func (r *gitRepo) verifyIndexed(items []candidate, count int, common map[string]
 		patches := map[string]string{}
 		for _, it := range items[offset:min(offset+4, len(items))] {
 			if f := r.files[it.File]; f != nil {
-				patch := relevantPatch(f.patch, it.Start)
+				patch := f.relevantPatch(it.Start)
 				if earlier, exists := patches[it.File]; exists && earlier != patch {
 					break
 				}
