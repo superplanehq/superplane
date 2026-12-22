@@ -1,3 +1,4 @@
+import type { GroupsGroup } from "@/api-client";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { useRef, useState } from "react";
@@ -35,8 +36,6 @@ export function GroupMembersPage() {
   usePageTitle(["Groups", groupName || "Group"]);
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const addMembersSectionRef = useRef<AddMembersSectionRef>(null);
-  const [isEditingGroupName, setIsEditingGroupName] = useState(false);
-  const [editedGroupName, setEditedGroupName] = useState("");
 
   // React Query hooks
   const {
@@ -52,9 +51,17 @@ export function GroupMembersPage() {
   } = useOrganizationGroupUsers(orgId || "", groupName || "");
 
   // Mutations
-  const updateGroupMutation = useUpdateGroup(orgId || "");
   const removeUserFromGroupMutation = useRemoveUserFromGroup(orgId || "");
   const canUpdateGroups = canAct("groups", "update");
+  const {
+    isEditingGroupName,
+    editedGroupName,
+    setEditedGroupName,
+    isSavingGroupName,
+    handleEditGroupName,
+    handleSaveGroupName,
+    handleCancelGroupName,
+  } = useGroupNameEditor({ orgId, groupName, group, refetchGroup, canUpdateGroups });
 
   const loading = loadingGroup || loadingMembers;
   const error = groupError || membersError;
@@ -65,38 +72,6 @@ export function GroupMembersPage() {
 
   const handleBackToGroups = () => {
     navigate(`/${orgId}/settings/groups`);
-  };
-
-  const handleEditGroupName = () => {
-    if (!canUpdateGroups) return;
-    if (group) {
-      setEditedGroupName(group.spec?.displayName || "");
-      setIsEditingGroupName(true);
-    }
-  };
-
-  const handleSaveGroupName = async () => {
-    if (!canUpdateGroups) return;
-    if (!group || !editedGroupName.trim() || !groupName || !orgId) return;
-
-    try {
-      await updateGroupMutation.mutateAsync({
-        groupName,
-        organizationId: orgId,
-        displayName: editedGroupName.trim(),
-      });
-
-      // Refetch group data from server to ensure consistency
-      await refetchGroup();
-      setIsEditingGroupName(false);
-    } catch {
-      showErrorToast("Failed to update group name");
-    }
-  };
-
-  const handleCancelGroupName = () => {
-    setIsEditingGroupName(false);
-    setEditedGroupName("");
   };
 
   const handleRemoveMember = async (userId: string) => {
@@ -193,14 +168,10 @@ export function GroupMembersPage() {
                   autoFocus
                 />
                 <div className="flex items-center gap-2">
-                  <LoadingButton
-                    onClick={handleSaveGroupName}
-                    loading={updateGroupMutation.isPending}
-                    loadingText="Saving..."
-                  >
+                  <LoadingButton onClick={handleSaveGroupName} loading={isSavingGroupName} loadingText="Saving...">
                     Save
                   </LoadingButton>
-                  <Button variant="outline" onClick={handleCancelGroupName} disabled={updateGroupMutation.isPending}>
+                  <Button variant="outline" onClick={handleCancelGroupName} disabled={isSavingGroupName}>
                     Cancel
                   </Button>
                 </div>
@@ -312,4 +283,57 @@ export function GroupMembersPage() {
       </div>
     </div>
   );
+}
+
+function useGroupNameEditor({
+  orgId,
+  groupName,
+  group,
+  refetchGroup,
+  canUpdateGroups,
+}: {
+  orgId: string | undefined;
+  groupName: string | undefined;
+  group: GroupsGroup | null | undefined;
+  refetchGroup: () => Promise<unknown>;
+  canUpdateGroups: boolean;
+}) {
+  const [isEditingGroupName, setIsEditingGroupName] = useState(false);
+  const [editedGroupName, setEditedGroupName] = useState("");
+  const updateGroupMutation = useUpdateGroup(orgId || "");
+
+  const handleEditGroupName = () => {
+    if (!canUpdateGroups || !group) return;
+    setEditedGroupName(group.spec?.displayName || "");
+    setIsEditingGroupName(true);
+  };
+
+  const handleSaveGroupName = async () => {
+    if (!canUpdateGroups) return;
+    const displayName = editedGroupName.trim();
+    if (!group || !displayName || !groupName || !orgId) return;
+
+    try {
+      await updateGroupMutation.mutateAsync({ groupName, organizationId: orgId, displayName });
+      await refetchGroup();
+      setIsEditingGroupName(false);
+    } catch {
+      showErrorToast("Failed to update group name");
+    }
+  };
+
+  const handleCancelGroupName = () => {
+    setIsEditingGroupName(false);
+    setEditedGroupName("");
+  };
+
+  return {
+    isEditingGroupName,
+    editedGroupName,
+    setEditedGroupName,
+    isSavingGroupName: updateGroupMutation.isPending,
+    handleEditGroupName,
+    handleSaveGroupName,
+    handleCancelGroupName,
+  };
 }

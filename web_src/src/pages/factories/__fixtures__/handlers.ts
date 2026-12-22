@@ -1,3 +1,5 @@
+import { orderedLineBoardStages } from "../lib/lineBoardStages";
+import { dump } from "js-yaml";
 import { factoryModelSettingsRoutes } from "./factoryModelSettingsHandlers";
 import { organizationFleetRoutes } from "./organizationFleetHandlers";
 import {
@@ -31,6 +33,7 @@ import { DEFAULT_CHECKS_BY_ORDER_ID } from "./workOrderCheckFixtures";
 import type {
   FactoriesFactory,
   FactoriesConfigureFactoryConfigurationSourceBody,
+  FactoriesOpenFactoryConfigurationPullRequestBody,
   FactoriesFactoryAgentResource,
   FactoriesFactoryLine,
   FactoriesFactoryMcpClient,
@@ -416,6 +419,7 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
         return factory ? { json: { factory: factoryWithLineMetrics(factory) } } : { json: {} };
       },
     },
+    factoryConfigurationPullRequestRoute(fixture),
     factoryConfigurationSourceRoute(fixture),
     ...factoryAutomationRoutes(fixture),
     ...factoryIntakeRoutes(fixture),
@@ -470,6 +474,46 @@ function factoryDetailRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
   ];
 }
 
+function factoryConfigurationPullRequestRoute(fixture: FactoriesFixture): FactoriesRoute {
+  return {
+    pattern: re("/api/v1/factories/([^/]+)/configuration:openPullRequest"),
+    resolve: (match, _method, body) => {
+      const request = body as FactoriesOpenFactoryConfigurationPullRequestBody;
+      if (!request.previewOnly) return { json: { url: "https://github.com/acme/payments/pull/7" } };
+      const factory = fixture.factories.find((item) => item.id === match[1]);
+      const line = factory?.lines?.find((item) => item.id === request.lineId);
+      if (!line) return { status: 404, json: {} };
+      const apps = fixture.appsByFactoryId[match[1]];
+      const names = new Map(line.steps?.map((step, index) => [index, automationNameForLineStep(step, apps, index)]));
+      const saved = orderedLineBoardStages(line, names);
+      const file = (stages: NonNullable<typeof request.stageConfiguration>["stages"], previous = false) => ({
+        path: ".superplane/main.yml",
+        content: dump({
+          apiVersion: "v2",
+          kind: "Factory",
+          name: factory?.name,
+          stages: stages?.map((stage) => ({
+            id: stage.key,
+            name: stage.name,
+            auto_advance: stage.autoAdvance ?? true,
+            automations:
+              request.stageConfiguration?.automationMoves
+                ?.filter((move) => (previous ? move.sourceKey : move.destinationKey) === stage.key)
+                .map((move) => ({ id: move.automationId })) ?? [],
+          })),
+        }),
+      });
+      return {
+        json: {
+          previewToken: "storybook",
+          previous: [file(saved, true)],
+          proposed: [file(request.stageConfiguration?.stages)],
+        },
+      };
+    },
+  };
+}
+
 function factoryConfigurationSourceRoute(fixture: FactoriesFixture): FactoriesRoute {
   return {
     pattern: re("/api/v1/factories/([^/]+)/configuration/source(:sync|:disable)?"),
@@ -511,8 +555,7 @@ function mergedOnboarding(
 ): FactoriesFactoryOnboarding {
   const next: FactoriesFactoryOnboarding = { ...current };
   if (request.vcsIntegrationId) next.vcsIntegrationId = request.vcsIntegrationId;
-  if (request.agentIntegrationId != null) next.agentIntegrationId = request.agentIntegrationId;
-  if (request.codexSubscription != null) next.codexSubscription = request.codexSubscription;
+  applyAgentOnboarding(next, request);
   applyAssignmentOnboarding(next, request);
   if (request.appRepository) next.appRepository = request.appRepository;
   if (request.appRepositoryId) next.appRepositoryId = request.appRepositoryId;
@@ -520,11 +563,26 @@ function mergedOnboarding(
   if (request.backlogRepositoryId) next.backlogRepositoryId = request.backlogRepositoryId;
   if (request.defaultBranch) next.defaultBranch = request.defaultBranch;
   if (request.issuesSource) next.issuesSource = request.issuesSource;
-  if (request.agentHarness) next.agentHarness = request.agentHarness;
   if (request.provisionedAppId) next.provisionedAppId = request.provisionedAppId;
   if (request.provisionedLineId) next.provisionedLineId = request.provisionedLineId;
   if (request.complete) next.completedAt = new Date().toISOString();
   return next;
+}
+
+function applyAgentOnboarding(next: FactoriesFactoryOnboarding, request: FactoriesUpdateFactoryOnboardingBody) {
+  if (request.agentIntegrationId !== undefined) next.agentIntegrationId = request.agentIntegrationId;
+  if (request.defaultOwnerId !== undefined) next.codexDefaultOwnerId = request.defaultOwnerId;
+  if (request.agentHarness === undefined && request.codexSubscription === undefined) return;
+  next.agentHarness = request.agentHarness ?? next.agentHarness;
+  next.codexSubscription = request.codexSubscription ?? next.codexSubscription;
+  next.subscriptionProvider = onboardingSubscriptionProvider(next);
+}
+
+function onboardingSubscriptionProvider(onboarding: FactoriesFactoryOnboarding) {
+  if (!onboarding.codexSubscription) return undefined;
+  if (onboarding.agentHarness === "AGENT_HARNESS_CURSOR") return "cursor";
+  if (onboarding.agentHarness === "AGENT_HARNESS_CLAUDE_CODE") return "claude";
+  return "codex";
 }
 
 function applyAssignmentOnboarding(next: FactoriesFactoryOnboarding, request: FactoriesUpdateFactoryOnboardingBody) {
@@ -1455,7 +1513,16 @@ function byokSelectedModelIds(fixture: FactoriesFixture, provider: string): stri
 function selectableLlmModelsRoute(fixture: FactoriesFixture): FactoriesRoute {
   return {
     pattern: re("/api/v1/organizations/([^/]+)/selectable-llm-models"),
-    resolve: () => {
+    resolve: (_match, _method, _body, url) => {
+      if (url.searchParams.get("provider") === "cursor") {
+        const ready = fixture.cursorConnection?.status === "ready";
+        return {
+          json: {
+            catalogStatus: ready ? "ready" : "unavailable",
+            models: ready ? [{ model: { id: "composer-2" } }] : [],
+          },
+        };
+      }
       const byokByProvider: Record<string, string[]> = {};
       for (const provider of HOSTED_LLM_PROVIDERS) {
         byokByProvider[provider] = byokSelectedModelIds(fixture, provider);
@@ -1865,6 +1932,12 @@ function buildRoutes(fixture: FactoriesFixture): FactoriesRoute[] {
     ...organizationSecretsRoutes(),
     ...factoryLinesRoutes(fixture),
     ...workOrderRoutes(fixture),
+    {
+      pattern: re("/api/v1/workspace-setups/model-sources"),
+      resolve: () => ({
+        json: fixture.workspaceModelSources ?? { ready: [{ id: "hosted" }], showConnectAgent: false },
+      }),
+    },
     organizationWorkspaceUsageRoute(fixture),
     organizationSpendingReportRoute(fixture),
     organizationCreditGrantsRoute(fixture),

@@ -68,11 +68,7 @@ func withTaskDirEnv(env []string, taskDir string) []string {
 	if taskDir == "" {
 		return env
 	}
-	pair := envSuperplaneTaskDir + "=" + taskDir
-	if env == nil {
-		return append(os.Environ(), pair)
-	}
-	return append(env, pair)
+	return append(env, envSuperplaneTaskDir+"="+taskDir)
 }
 
 func taskFileMode(raw string) (os.FileMode, error) {

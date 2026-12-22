@@ -50,6 +50,14 @@ type LoginState struct {
 	Test         bool
 }
 
+// VerifiedLogoutToken contains the authenticated target and replay retention deadline.
+type VerifiedLogoutToken struct {
+	Subject           string
+	SessionID         string
+	ID                string
+	ReplayRetainUntil time.Time
+}
+
 // Adapter is one SSO protocol. The pipeline after HandleCallback does not
 // depend on the protocol.
 type Adapter interface {
@@ -58,7 +66,7 @@ type Adapter interface {
 	BeginLogin(ctx context.Context, conn *models.SSOConnection, req LoginRequest) (redirectURL string, state LoginState, err error)
 	HandleCallback(ctx context.Context, conn *models.SSOConnection, r *http.Request, state LoginState) (*ExternalIdentity, error)
 	BeginLogout(ctx context.Context, conn *models.SSOConnection, idTokenHint string) (redirectURL string, ok bool, err error)
-	VerifyLogoutToken(ctx context.Context, conn *models.SSOConnection, raw string) (subject, sessionID string, err error)
+	VerifyLogoutToken(ctx context.Context, conn *models.SSOConnection, raw string) (VerifiedLogoutToken, error)
 }
 
 // SignInResult is the session the HTTP layer must issue.

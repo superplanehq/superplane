@@ -40,9 +40,10 @@ func (t *httpContextTransport) RoundTrip(req *http.Request) (*http.Response, err
 	return t.http.Do(req)
 }
 
-func resolveAccessToken(httpCtx core.HTTPContext, integrationCtx core.IntegrationContext) (string, error) {
+func resolveAccessToken(ctx core.IntegrationSecretContext) (string, error) {
+	integrationCtx := ctx.Integration
 	if integrationCtx.LegacySetup() {
-		return legacyAccessToken(httpCtx, integrationCtx)
+		return legacyAccessToken(ctx.HTTP, integrationCtx, ctx.ReadOnlyRepositoryAccess)
 	}
 
 	authMethod, err := integrationCtx.Properties().GetString(common.PropertyAuthMethod)
@@ -52,6 +53,9 @@ func resolveAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integratio
 
 	switch authMethod {
 	case common.AuthMethodPAT:
+		if ctx.ReadOnlyRepositoryAccess {
+			return "", fmt.Errorf("refinement requires a GitHub App connection for read-only repository access")
+		}
 		pat, err := integrationCtx.Secrets().Get(common.SecretPAT)
 		if err != nil {
 			return "", fmt.Errorf("failed to get PAT: %v", err)
@@ -65,14 +69,14 @@ func resolveAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integratio
 		return pat, nil
 
 	case common.AuthMethodApp:
-		return appInstallationAccessToken(httpCtx, integrationCtx.Properties(), integrationCtx.Secrets())
+		return appInstallationAccessToken(ctx.HTTP, integrationCtx.Properties(), integrationCtx.Secrets(), ctx.ReadOnlyRepositoryAccess)
 
 	default:
 		return "", fmt.Errorf("invalid authentication method: %s", authMethod)
 	}
 }
 
-func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.IntegrationContext) (string, error) {
+func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.IntegrationContext, readOnly bool) (string, error) {
 	var metadata common.Metadata
 	if err := mapstructure.Decode(integrationCtx.GetMetadata(), &metadata); err != nil {
 		return "", fmt.Errorf("failed to decode metadata: %v", err)
@@ -117,6 +121,16 @@ func legacyAccessToken(httpCtx core.HTTPContext, integrationCtx core.Integration
 		if err := common.RestrictHostedAppTransport(itr, repositoryIDs); err != nil {
 			return "", err
 		}
+		read, write := "read", "write"
+		// Factory tasks push branches and update pull requests and backlog issues.
+		// They inspect CI results, but do not administer CI or repository hooks.
+		itr.InstallationTokenOptions.Permissions = &githubauth.InstallationPermissions{
+			Actions: &read, Checks: &read, Statuses: &read, Metadata: &read,
+			Contents: &write, PullRequests: &write, Issues: &write,
+		}
+	}
+	if readOnly {
+		restrictToRepositoryRead(itr)
 	}
 
 	token, err := itr.Token(context.Background())
@@ -198,14 +212,10 @@ func mintReadOnlyInstallationToken(
 		return "", fmt.Errorf("failed to create apps transport: %v", err)
 	}
 	common.ApplyHostToInstallationTransport(transport, common.DotCom())
-	read := "read"
 	transport.InstallationTokenOptions = &githubauth.InstallationTokenOptions{
 		RepositoryIDs: repositoryIDs,
-		Permissions: &githubauth.InstallationPermissions{
-			Contents: &read,
-			Metadata: &read,
-		},
 	}
+	restrictToRepositoryRead(transport)
 	token, err := transport.Token(context.Background())
 	if err != nil {
 		return "", fmt.Errorf("failed to create read-only installation access token: %v", err)
@@ -213,10 +223,19 @@ func mintReadOnlyInstallationToken(
 	return token, nil
 }
 
+func restrictToRepositoryRead(transport *ghinstallation.Transport) {
+	if transport.InstallationTokenOptions == nil {
+		transport.InstallationTokenOptions = &githubauth.InstallationTokenOptions{}
+	}
+	read := "read"
+	transport.InstallationTokenOptions.Permissions = &githubauth.InstallationPermissions{Contents: &read, Metadata: &read}
+}
+
 func appInstallationAccessToken(
 	httpCtx core.HTTPContext,
 	properties core.IntegrationPropertyStorageReader,
 	secrets core.IntegrationSecretStorageReader,
+	readOnly bool,
 ) (string, error) {
 	appID, err := properties.GetString(common.PropertyAppID)
 	if err != nil {
@@ -253,6 +272,9 @@ func appInstallationAccessToken(
 		return "", fmt.Errorf("failed to create apps transport: %v", err)
 	}
 	common.ApplyHostToInstallationTransport(itr, common.HostFromProperties(properties))
+	if readOnly {
+		restrictToRepositoryRead(itr)
+	}
 
 	token, err := itr.Token(context.Background())
 	if err != nil {

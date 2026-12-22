@@ -26,7 +26,7 @@ ENTRYPOINT ["/usr/local/bin/runner"]
 # Trixie ships 2.41. Playwright 1.63 supports Debian 13.
 FROM node:22-trixie-slim AS local
 
-ARG CLAUDE_CODE_VERSION=2.1.282
+ARG CLAUDE_CODE_VERSION=2.1.341
 ARG OPENCODE_VERSION=1.18.31
 ARG CODEX_VERSION=0.177.1
 ARG PLAYWRIGHT_VERSION=1.63.0
@@ -57,6 +57,7 @@ RUN apt-get update \
     "playwright@${PLAYWRIGHT_VERSION}" \
   && playwright install --with-deps chromium \
   && chmod -R a+rX /ms-playwright \
+  && npm cache clean --force \
   && rm -rf /var/lib/apt/lists/*
 
 # ffmpeg, ffprobe, whisper-cli, the baked Whisper model, and the pinned

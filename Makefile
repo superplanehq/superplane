@@ -159,7 +159,11 @@ endif
 dev.setup:
 	@$(MAKE) dev.test.is.running
 	$(MAKE) dev.setup.npm
+ifeq ($(RELEASE_PREPARE_CACHE),1)
+	+bash scripts/ci_release_cache.sh generate
+else
 	$(MAKE) pb.gen
+endif
 	$(MAKE) dev.setup.go
 	$(MAKE) db.create DB_NAME=superplane_dev
 	$(MAKE) db.migrate DB_NAME=superplane_dev
@@ -171,7 +175,7 @@ endif
 	$(MAKE) db.migrate DB_NAME=superplane_test
 
 dev.setup.npm:
-	@$(COMPOSE) exec app bash -lc "cd /app/web_src && npm install --no-audit --no-fund --loglevel error"
+	@$(COMPOSE) exec app bash -lc "cd /app/web_src && npm install --no-audit --no-fund --loglevel error$(if $(filter 1,$(RELEASE_PREPARE_CACHE)), --prefer-offline --cache /app/tmp/release-cache/npm)"
 
 dev.setup.go:
 	@$(COMPOSE) exec app bash /app/scripts/go-mod-download
@@ -524,6 +528,12 @@ db.migrate.all:
 	$(MAKE) db.migrate DB_NAME=superplane_dev
 	$(MAKE) db.migrate DB_NAME=superplane_test
 
+# Put a stdlib Git checkout in .local/stdlib. The seed uses its HEAD offline.
+# Replaces the stdlib catalog in superplane_dev.
+.PHONY: db.seed.workspace.templates
+db.seed.workspace.templates: dev.test.is.running
+	@$(COMPOSE) exec -T -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/app/.local/stdlib app go run ./scripts/seed_workspace_templates.go
+
 # Local only. Writes this worktree's superplane_dev to
 # .local/superplane_dev.dump so a later restore can skip owner setup
 # and GitHub connection. Postgres in this stack is db:5432.
@@ -591,6 +601,7 @@ gen:
 	$(MAKE) format.go
 	$(MAKE) format.js
 	$(MAKE) gen.components.docs
+	$(MAKE) gen.integration.actions.docs
 
 gen.components.docs:
 	rm -rf docs/components
@@ -600,6 +611,17 @@ check.components.docs:
 	rm -rf docs/components
 	$(COMPOSE) run --rm app bash -c "go run scripts/generate_components_docs.go"
 	git diff --exit-code docs/components
+
+.PHONY: gen.integration.actions.docs check.integration.actions.docs
+gen.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d docs/.integration-actions.XXXXXX); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp/reference"; \
+		rm -rf docs/integration-actions; mv "$$tmp/reference" docs/integration-actions'
+
+check.integration.actions.docs:
+	$(COMPOSE) exec -T app bash -ec 'tmp=$$(mktemp -d); trap '\''rm -rf "$$tmp"'\'' EXIT; \
+		go run ./cmd/runner-integrations -docs-dir "$$tmp"; \
+		diff -ru docs/integration-actions "$$tmp"'
 
 MODULES := \
 	authorization, \
@@ -622,6 +644,7 @@ MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
@@ -645,6 +668,7 @@ REST_API_MODULES := \
 	admin/fleets, \
 	admin/keys, \
 	admin/organizations, \
+	admin/workspace_templates, \
 	admin/enterprise_features, \
 	admin/sso, \
 	sso
@@ -675,7 +699,7 @@ openapi.spec.gen: dev.test.is.running
 # leaves Docker Desktop with a stale directory, and the generator cannot write.
 openapi.client.gen: dev.test.is.running
 	@$(COMPOSE) exec --user $(shell id -u):$(shell id -g) app bash -lc "rm -rf pkg/openapi_client && mkdir -p pkg/openapi_client"
-	@./scripts/docker-pull-retry $(OPENAPI_GENERATOR_IMAGE)
+	@./scripts/docker-pull-retry $(OPENAPI_GENERATOR_IMAGE) $(OPENAPI_GENERATOR_PLATFORM)
 	@log=$$(mktemp); trap 'rm -f "$$log"' EXIT; \
 	if ! docker run --rm --user $(shell id -u):$(shell id -g) \
 		-v ${PWD}:/local $(OPENAPI_GENERATOR_IMAGE) generate \
@@ -695,6 +719,10 @@ openapi.client.gen: dev.test.is.running
 openapi.web.client.gen: dev.test.is.running
 	@rm -rf web_src/src/api-client
 	@$(COMPOSE) exec --user $(shell id -u):$(shell id -g) app bash -lc "export HOME=/tmp && export NPM_CONFIG_CACHE=/tmp/.npm && cd web_src && npm -s run generate:api && npx prettier --log-level silent --write 'src/api-client/**/*.{ts,tsx}'"
+
+.PHONY: release.cache.openapi-image
+release.cache.openapi-image:
+	@echo '$(OPENAPI_GENERATOR_IMAGE)'
 
 #
 # Image and CLI build
