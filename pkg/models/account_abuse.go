@@ -36,6 +36,7 @@ type AccountAbuseRules struct {
 
 type AbuseObservation struct {
 	Request         bool
+	WriteKey        string
 	FailedEndpoint  string
 	Admin, Internal bool
 }
@@ -46,10 +47,16 @@ type accountAbuseState struct {
 }
 
 type abuseActivity struct {
-	Requests, Admin, Internal []int64
-	Failures                  map[string]int64
-	Signals                   map[string]int64
-	LimitedUntil              time.Time
+	Writes          map[string]writeWindow
+	Admin, Internal []int64
+	Failures        map[string]int64
+	Signals         map[string]int64
+	LimitedUntil    time.Time
+}
+
+type writeWindow struct {
+	Times []int64
+	Until time.Time
 }
 
 type AccountAbuseEvent struct {
@@ -97,7 +104,15 @@ func ParseAccountAbuseRules(raw string) (*AccountAbuseRules, error) {
 // Record serializes decisions across API replicas. Never hold a lock while serving the request.
 func (rules *AccountAbuseRules) Record(db *gorm.DB, id uuid.UUID, observation AbuseObservation, now time.Time) (time.Time, error) {
 	var until time.Time
-	var suspended bool
+	// Authentication already checks suspensions. Reads and browser sessions
+	// only need to check for a scan restriction, without locking the account.
+	if observation.Request && observation.WriteKey == "" {
+		var state accountAbuseState
+		err := db.Select("account_id, activity - 'Writes' - 'Requests' AS activity").
+			Where("account_id = ?", id).Find(&state).Error
+		state.Activity.clearLegacyThrottle()
+		return state.Activity.LimitedUntil, err
+	}
 	err := db.Transaction(func(tx *gorm.DB) error {
 		account, err := LockAccount(tx, id)
 		if err != nil {
@@ -111,9 +126,25 @@ func (rules *AccountAbuseRules) Record(db *gorm.DB, id uuid.UUID, observation Ab
 			return err
 		}
 		a := &state.Activity
-		if observation.Request && now.Before(a.LimitedUntil) {
-			until = a.LimitedUntil
-			return nil
+		a.clearLegacyThrottle()
+		if observation.Request {
+			if now.Before(a.LimitedUntil) {
+				until = a.LimitedUntil
+				return nil
+			}
+			if window := a.Writes[observation.WriteKey]; now.Before(window.Until) {
+				until = window.Until
+				return nil
+			}
+			until = a.recordWrite(observation.WriteKey, rules, now)
+			if until.After(now) {
+				evidence := fmt.Sprintf("One API credential made %d write requests in %d seconds. Only its writes are limited until %s UTC. Browser sessions and reads are unaffected.",
+					rules.Requests+1, rules.WindowSeconds, until.UTC().Format(time.DateTime))
+				if err := recordAbuseEvent(tx, id, "throttle", evidence, now); err != nil {
+					return err
+				}
+			}
+			return tx.Save(&state).Error
 		}
 		signal := a.observe(rules, observation, now)
 		if signal != "" {
@@ -121,14 +152,42 @@ func (rules *AccountAbuseRules) Record(db *gorm.DB, id uuid.UUID, observation Ab
 				return err
 			}
 		}
-		suspended = account.IsBlocked()
 		until = a.LimitedUntil
 		return tx.Save(&state).Error
 	})
-	if err == nil && suspended && observation.Request {
-		return until, ErrAccountBlocked
-	}
 	return until, err
+}
+
+// Older releases used LimitedUntil for both volume and distinct failures.
+// Keep a scan restriction when it was the most recent limit.
+func (a *abuseActivity) clearLegacyThrottle() {
+	if a.Signals["request volume"] > a.Signals["distinct failures"] {
+		a.LimitedUntil = time.Time{}
+	}
+	delete(a.Signals, "request volume")
+}
+
+// Volume limits are local to one credential and never become suspension signals.
+func (a *abuseActivity) recordWrite(key string, rules *AccountAbuseRules, now time.Time) time.Time {
+	if a.Writes == nil {
+		a.Writes = make(map[string]writeWindow)
+	}
+	cutoff := now.UnixMilli() - int64(rules.WindowSeconds)*1000
+	for k, window := range a.Writes {
+		window.Times = slices.DeleteFunc(window.Times, func(t int64) bool { return t <= cutoff })
+		if len(window.Times) == 0 && !now.Before(window.Until) {
+			delete(a.Writes, k)
+			continue
+		}
+		a.Writes[k] = window
+	}
+	window := a.Writes[key]
+	window.Times = append(window.Times, now.UnixMilli())
+	if len(window.Times) > rules.Requests {
+		window = writeWindow{Until: now.Add(time.Duration(rules.ThrottleSeconds) * time.Second)}
+	}
+	a.Writes[key] = window
+	return window.Until
 }
 
 func (a *abuseActivity) observe(r *AccountAbuseRules, o AbuseObservation, now time.Time) string {
@@ -136,16 +195,10 @@ func (a *abuseActivity) observe(r *AccountAbuseRules, o AbuseObservation, now ti
 	recent := func(times []int64) []int64 {
 		return slices.DeleteFunc(times, func(t int64) bool { return t <= cutoff })
 	}
-	a.Requests = recent(a.Requests)
 	a.Admin = recent(a.Admin)
 	a.Internal = recent(a.Internal)
 	maps.DeleteFunc(a.Failures, func(_ string, t int64) bool { return t <= cutoff })
 	switch {
-	case o.Request:
-		a.Requests = append(a.Requests, now.UnixMilli())
-		if len(a.Requests) > r.Requests {
-			return "request volume"
-		}
 	case o.Internal:
 		a.Internal = append(a.Internal, now.UnixMilli())
 		if len(a.Internal) >= r.InternalAttempts {
@@ -177,14 +230,19 @@ func (a *abuseActivity) enforce(tx *gorm.DB, account *Account, r *AccountAbuseRu
 	}
 	maps.DeleteFunc(a.Signals, func(_ string, t int64) bool { return t <= now.UnixMilli()-int64(r.SignalSeconds)*1000 })
 	a.Signals[signal] = now.UnixMilli()
-	evidence := fmt.Sprintf("%s in %ds. Requests %d, distinct failures %d, denied admin attempts %d, blocked destinations %d. Signals in %ds: %s",
-		signal, r.WindowSeconds, len(a.Requests), len(a.Failures), len(a.Admin), len(a.Internal),
-		r.SignalSeconds, strings.Join(slices.Sorted(maps.Keys(a.Signals)), ", "))
+	evidence := fmt.Sprintf("%d distinct paths returned client errors in %d seconds.", len(a.Failures), r.WindowSeconds)
+	switch signal {
+	case "internal network":
+		evidence = fmt.Sprintf("Network policy blocked %d attempts to reach the internal network in %d seconds.", len(a.Internal), r.WindowSeconds)
+	case "admin access":
+		evidence = fmt.Sprintf("SuperPlane denied %d requests to administrator endpoints in %d seconds.", len(a.Admin), r.WindowSeconds)
+	}
 	after := func(seconds int) time.Time { return now.Add(time.Duration(seconds) * time.Second) }
 	action := "investigation"
 	switch {
 	case len(a.Signals) >= r.Signals:
 		action = "pending review"
+		evidence += " Recent signals: " + strings.Join(slices.Sorted(maps.Keys(a.Signals)), ", ") + "."
 		if err := account.Block(tx, now); err != nil {
 			return err
 		}
@@ -194,21 +252,17 @@ func (a *abuseActivity) enforce(tx *gorm.DB, account *Account, r *AccountAbuseRu
 		if err := account.suspend(tx, now, &expiry); err != nil {
 			return err
 		}
-		evidence += " Until " + expiry.UTC().Format(time.RFC3339)
+		evidence += " Access resumes at " + expiry.UTC().Format(time.DateTime) + " UTC."
 	case signal == "distinct failures":
 		action = "restriction"
 		a.LimitedUntil = after(r.RestrictSeconds)
 		a.Failures = nil
-	case signal == "request volume":
-		action = "throttle"
-		a.LimitedUntil = after(r.ThrottleSeconds)
-		a.Requests = nil
 	}
 	if account.IsBlocked() {
 		*a = abuseActivity{Signals: a.Signals}
 	}
 	if a.LimitedUntil.After(now) {
-		evidence += " Restricted until " + a.LimitedUntil.UTC().Format(time.RFC3339)
+		evidence += " Requests can resume at " + a.LimitedUntil.UTC().Format(time.DateTime) + " UTC."
 	}
 	return recordAbuseEvent(tx, account.ID, action, evidence, now)
 }

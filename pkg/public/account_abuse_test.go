@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -63,18 +64,52 @@ func TestAccountAbuseSignals(t *testing.T) {
 	require.True(t, current.IsBlocked())
 }
 
-func TestThrottleBeforeRequestRuns(t *testing.T) {
-	t.Setenv("ACCOUNT_ABUSE_RULES", `{"requests":2}`)
-	server, _, cookie := setupTestServer(support.Setup(t), t)
-	for _, status := range []int{200, 200, 429} {
-		response := execRequest(server, requestParams{method: "GET", path: "/account", authCookie: cookie})
-		require.Equal(t, status, response.Code)
-		if status == 429 {
-			delay, err := strconv.Atoi(response.Header().Get("Retry-After"))
-			require.NoError(t, err)
-			require.InDelta(t, 300, delay, 5)
-		}
+func TestBrowserAbuseIgnoresMissingResourcesOnKnownRoutes(t *testing.T) {
+	t.Setenv("ACCOUNT_ABUSE_RULES", `{"failedEndpoints":2}`)
+	server, _, cookie := setupAdminTestServer(t)
+	for range 3 {
+		path := "/admin/api/organizations/" + uuid.NewString()
+		require.Equal(t, 404, execRequest(server, requestParams{method: "GET", path: path, authCookie: cookie}).Code)
 	}
+	require.Equal(t, 200, execRequest(server, requestParams{method: "GET", path: "/account", authCookie: cookie}).Code)
+}
+
+func TestThrottleOnlyWritesFromOneCredential(t *testing.T) {
+	t.Setenv("ACCOUNT_ABUSE_RULES", `{"requests":2,"adminAttempts":1}`)
+	r := support.Setup(t)
+	first, _, cookie := setupTestServer(r, t)
+	second, _, _ := setupTestServer(r, t)
+	db := database.DB(t.Context())
+	for _, key := range []string{"first", "second"} {
+		token := models.NewUserAPIToken(r.User, key, crypto.HashToken(key))
+		require.NoError(t, models.CreateUserAPIToken(db, token))
+	}
+	const path = "/api/v1/unknown"
+	for range 4 {
+		require.Equal(t, 200, execRequest(first, requestParams{method: "GET", path: "/account", authCookie: cookie}).Code)
+		require.Equal(t, 404, execRequest(first, requestParams{method: "POST", path: path, authCookie: cookie}).Code)
+		require.Equal(t, 404, execRequest(second, requestParams{method: "GET", path: path, authToken: "first"}).Code)
+	}
+	for _, method := range []string{"POST", "PUT"} {
+		require.Equal(t, 404, execRequest(first, requestParams{method: method, path: path, authToken: "first"}).Code)
+	}
+	for _, method := range []string{"PATCH", "DELETE"} {
+		response := execRequest(second, requestParams{method: method, path: path, authToken: "first"})
+		require.Equal(t, 429, response.Code)
+		delay, err := strconv.Atoi(response.Header().Get("Retry-After"))
+		require.NoError(t, err)
+		require.InDelta(t, 300, delay, 5)
+	}
+	require.Equal(t, 404, execRequest(first, requestParams{method: "GET", path: path, authToken: "first"}).Code)
+	require.Equal(t, 404, execRequest(first, requestParams{method: "POST", path: path, authToken: "second"}).Code)
+	require.Equal(t, 404, execRequest(first, requestParams{method: "POST", path: path, authCookie: cookie}).Code)
+	// A volume limit cannot combine with a denied admin request to suspend the account.
+	require.Equal(t, 404, execRequest(first, requestParams{method: "GET", path: "/admin/api/accounts", authCookie: cookie}).Code)
+	require.Equal(t, 200, execRequest(first, requestParams{method: "GET", path: "/account", authCookie: cookie}).Code)
+	var events []models.AccountAbuseEvent
+	require.NoError(t, db.Where("account_id = ? AND action = ?", r.Account.ID, "throttle").Find(&events).Error)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].Evidence, "3 write requests")
 }
 
 func TestAccountBlockRevokesOAuth(t *testing.T) {

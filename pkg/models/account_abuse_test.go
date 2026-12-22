@@ -61,3 +61,46 @@ func TestAccountAbuseRulesRejectInvalidLimits(t *testing.T) {
 		require.Error(t, err, raw)
 	}
 }
+
+func TestAbuseLegacyThrottleDoesNotBlockOrEscalate(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	account, err := CreateAccount("Review", "review@example.com")
+	require.NoError(t, err)
+	rules, err := ParseAccountAbuseRules(`{"adminAttempts":1}`)
+	require.NoError(t, err)
+	now := time.Now()
+	state := accountAbuseState{AccountID: account.ID, Activity: abuseActivity{
+		LimitedUntil: now.Add(time.Minute),
+		Signals:      map[string]int64{"request volume": now.UnixMilli()},
+	}}
+	require.NoError(t, db.Create(&state).Error)
+	until, err := rules.Record(db, account.ID, AbuseObservation{Request: true}, now)
+	require.NoError(t, err)
+	require.False(t, until.After(now))
+	_, err = rules.Record(db, account.ID, AbuseObservation{Admin: true}, now)
+	require.NoError(t, err)
+	current, err := FindActiveAccount(db, account.ID)
+	require.NoError(t, err)
+	require.False(t, current.IsBlocked())
+}
+
+func TestAbuseWriteRetriesDoNotExtendThrottle(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	account, err := CreateAccount("Writer", "writer@example.com")
+	require.NoError(t, err)
+	rules, err := ParseAccountAbuseRules(`{"requests":1,"throttleSeconds":30}`)
+	require.NoError(t, err)
+	now := time.Now().Truncate(time.Millisecond)
+	write := func(offset time.Duration) time.Time {
+		until, err := rules.Record(db, account.ID, AbuseObservation{Request: true, WriteKey: "hash"}, now.Add(offset))
+		require.NoError(t, err)
+		return until
+	}
+	require.True(t, write(-time.Minute).IsZero())
+	require.True(t, write(0).IsZero())
+	require.True(t, write(time.Second).Equal(now.Add(31*time.Second)))
+	require.True(t, write(30*time.Second).Equal(now.Add(31*time.Second)))
+	require.True(t, write(31*time.Second).IsZero())
+}

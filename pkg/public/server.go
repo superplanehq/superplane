@@ -2044,7 +2044,7 @@ func (s *Server) Serve(host string, port int) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go sendAccountAlerts(ctx, os.Getenv("DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL"))
+	go sendAccountAlerts(ctx, os.Getenv("DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL"), s.BaseURL)
 	return s.httpServer.ListenAndServe()
 }
 

@@ -70,7 +70,7 @@ func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	session, err := middleware.AuthenticateCLISession(r)
-	if err == nil && !middleware.AdmitAccount(w, r, session.Account.ID) {
+	if err == nil && !middleware.AdmitBearerAccount(w, r, session.Account.ID) {
 		return
 	}
 	if middleware.IsCLISessionRejection(err) {
