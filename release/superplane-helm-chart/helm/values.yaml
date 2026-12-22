@@ -461,3 +461,11 @@ serviceAccount:
   create: false
   name: ""
   annotations: {}
+
+# Enable account rules on API and WebSocket pods after the database migration.
+# See docs/operations/account-abuse.md in the SuperPlane repository.
+accountAbuse:
+  enabled: false
+  rules: {}
+  # The API reads DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL from this Secret.
+  secretName: ""

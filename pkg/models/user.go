@@ -133,6 +133,26 @@ func PreloadRemovedMember(db *gorm.DB) *gorm.DB {
 	return db.Unscoped().Preload("Account", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() })
 }
 
+// LockCredentialAccount serializes credential issuance with account suspension.
+// Call this before taking the organization lock.
+func LockCredentialAccount(tx *gorm.DB, userID uuid.UUID) error {
+	var owner User
+	if err := tx.Unscoped().Select("account_id").First(&owner, "id = ?", userID).Error; err != nil {
+		return err
+	}
+	if owner.AccountID == nil {
+		return nil
+	}
+	account, err := LockAccount(tx, *owner.AccountID)
+	if err != nil {
+		return err
+	}
+	if account.IsBlocked() {
+		return ErrAccountBlocked
+	}
+	return nil
+}
+
 func (u *User) UpdateTokenHash(tx *gorm.DB, tokenHash string) error {
 	if u.IsManagedService() {
 		return ErrManagedServiceCredentials

@@ -606,8 +606,11 @@ func Test__HTTPContextInTransaction__DoUsesTransactionPolicy(t *testing.T) {
 	request, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
 	require.NoError(t, err)
 
-	_, err = (&HTTPContextInTransaction{httpCtx: ctx, tx: &gorm.DB{}}).Do(request)
+	requestContext, denied := core.TrackNetworkDenials(t.Context())
+	tx := &gorm.DB{Statement: &gorm.Statement{Context: requestContext}}
+	_, err = (&HTTPContextInTransaction{httpCtx: ctx, tx: tx}).Do(request)
 	require.ErrorContains(t, err, "access to example.com is not allowed")
+	require.True(t, denied.Load())
 }
 
 func Test__HTTPContextInTransaction__DoDoesNotUseSharedTransportPool(t *testing.T) {
