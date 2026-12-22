@@ -149,7 +149,8 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 			consentErr = err
 			return err
 		}
-		if member.MCPCredentialsVersion != consent.ReviewedMCPCredentialsVersion ||
+		if member.ID.String() != consent.ReviewedMembershipID ||
+			member.MCPCredentialsVersion != consent.ReviewedMCPCredentialsVersion ||
 			(checkedMember != nil && (member.ID != checkedMember.ID || member.IsOwner != checkedMember.IsOwner)) {
 			return staleMembership
 		}
@@ -250,6 +251,7 @@ func (s *Server) writeConsentPage(
 	}
 	view.RedirectURI = consent.RedirectURI
 	consent.ReviewedOrgID = view.OrganizationID
+	consent.ReviewedMembershipID = ""
 	consent.ReviewedScopes = nil
 	consent.ReviewedMCPCredentialsVersion = 0
 	if len(view.Workspaces) > 0 {
@@ -258,6 +260,7 @@ func (s *Server) writeConsentPage(
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 			return
 		}
+		consent.ReviewedMembershipID = member.ID.String()
 		consent.ReviewedMCPCredentialsVersion = member.MCPCredentialsVersion
 		consent.ReviewedScopes, err = mcpserver.EffectiveConsentScopes(r.Context(), s.authService, member, consent.RequestedScopes)
 		if err != nil {

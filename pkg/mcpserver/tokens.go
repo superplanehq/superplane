@@ -162,6 +162,7 @@ type ConsentClaims struct {
 	ResponseType                  string
 	RequestedScopes               []string
 	ReviewedOrgID                 string
+	ReviewedMembershipID          string
 	ReviewedScopes                []string
 }
 
@@ -180,6 +181,7 @@ func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) 
 		"response_type":            claims.ResponseType,
 		"requested_scope":          strings.Join(claims.RequestedScopes, " "),
 		"reviewed_org_id":          claims.ReviewedOrgID,
+		"reviewed_membership_id":   claims.ReviewedMembershipID,
 		"reviewed_scope":           strings.Join(claims.ReviewedScopes, " "),
 		mcpCredentialsVersionClaim: strconv.FormatInt(claims.ReviewedMCPCredentialsVersion, 10),
 	})
@@ -217,6 +219,7 @@ func ParseConsentToken(signer *jwt.Signer, token string) (*ConsentClaims, error)
 		ResponseType:                  stringClaim(claims, "response_type"),
 		RequestedScopes:               requested,
 		ReviewedOrgID:                 stringClaim(claims, "reviewed_org_id"),
+		ReviewedMembershipID:          stringClaim(claims, "reviewed_membership_id"),
 		ReviewedScopes:                strings.Fields(stringClaim(claims, "reviewed_scope")),
 	}, nil
 }

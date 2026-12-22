@@ -509,6 +509,49 @@ func TestMCPMembershipRevocation(t *testing.T) {
 	}
 }
 
+func TestMCPAuthorizeRequiresNewConsentForReplacementMembership(t *testing.T) {
+	r, server, signer := mcpEnabledServer(t)
+	server.sso = sso.New(sso.Config{})
+	db := database.DB(t.Context())
+	member := createMCPMember(t, r)
+	orgID := member.OrganizationID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
+	factory, err := models.CreateFactory(db, orgID, "Consent workspace", "", "CNS")
+	require.NoError(t, err)
+	session, err := authentication.GenerateAccountToken(signer, member.AccountID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	review := submitMCPAuthorization(server, session, http.MethodGet, mcpAuthorizationQuery())
+	require.Equal(t, http.StatusOK, review.Code)
+	form := url.Values{
+		"consent": {mcpConsentToken(t, review.Body.String())}, "organization_id": {orgID.String()},
+		"workspaces_for": {orgID.String()}, "factory_id": {factory.ID.String()},
+	}
+
+	account, err := models.FindAccountByID(member.AccountID.String())
+	require.NoError(t, err)
+	newEmail := uuid.NewString() + "@example.com"
+	require.NoError(t, db.Create(&models.AccountProvider{
+		AccountID: account.ID, Provider: "google", ProviderID: uuid.NewString(), Email: newEmail,
+	}).Error)
+	_, err = organizations.RemoveUser(t.Context(), r.AuthService, orgID.String(), member.ID.String())
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return account.SetEmail(tx, newEmail) }))
+	invitation := *member
+	invitation.Email = &newEmail
+	reinviteMCPMember(t, r, &invitation)
+	replacement, err := models.FindActiveHumanUserByAccountAndOrganization(db, orgID, account.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, member.ID, replacement.ID)
+	require.Equal(t, member.MCPCredentialsVersion, replacement.MCPCredentialsVersion)
+
+	stale := submitMCPAuthorization(server, session, http.MethodPost, form)
+	require.Equal(t, http.StatusConflict, stale.Code)
+	require.Empty(t, stale.Header().Get("Location"))
+	form.Set("consent", mcpConsentToken(t, stale.Body.String()))
+	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, session, http.MethodPost, form), "work_orders:read")
+}
+
 func reinviteMCPMember(t *testing.T, r *support.ResourceRegistry, member *models.User) {
 	t.Helper()
 	service := &organizations.InvitationService{AuthService: r.AuthService, EmailService: services.NewNoopEmailService(), BaseURL: "https://example.com"}
@@ -1123,6 +1166,7 @@ func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
 		ClientID: mcpserver.LocalClientID, RedirectURI: redirectURI, Resource: "http://localhost:8000/mcp",
 		CodeChallenge: mcp.S256Challenge(mcpTestPKCEVerifier), CodeChallengeMethod: "S256", ResponseType: "code",
 		RequestedScopes: []string{"work_orders:read"}, ReviewedOrgID: orgID.String(), ReviewedScopes: []string{"work_orders:read"},
+		ReviewedMembershipID: member.ID.String(),
 	})
 	require.NoError(t, err)
 	form := url.Values{
