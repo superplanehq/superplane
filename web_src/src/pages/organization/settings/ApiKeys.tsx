@@ -143,7 +143,7 @@ function useCreateApiKeyForm(
 }
 
 export function APIKeys({ organizationId }: APIKeysProps) {
-  usePageTitle(["API Keys"]);
+  usePageTitle(["API keys"]);
   const { canAct, isLoading: permissionsLoading } = usePermissions();
   const canCreate = canAct("api_keys", "create");
   const canDelete = canAct("api_keys", "delete");
@@ -191,6 +191,9 @@ export function APIKeys({ organizationId }: APIKeysProps) {
 
   return (
     <div className="space-y-6 pt-6">
+      <p className="text-sm text-muted-foreground">
+        API keys belong to the organization. Each key has its own role and permissions.
+      </p>
       <div className={settingsTableCardClassName}>
         {sorted.length > 0 && (
           <div className="px-6 pt-6 pb-4 flex items-center justify-start">

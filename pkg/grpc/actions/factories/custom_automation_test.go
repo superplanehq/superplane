@@ -1056,7 +1056,6 @@ func TestCreateCustomAutomationRejectsOtherWorkspaceSubscription(t *testing.T) {
 	factory := seedHandOffFactory(t, r, db)
 	subscription := true
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{CodexSubscription: &subscription}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 
 	_, err := CreateFactoryCustomAutomation(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.CreateFactoryCustomAutomationRequest{
 		FactoryId: factory.ID.String(),

@@ -2,12 +2,49 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { performance } = require("node:perf_hooks");
 const { checkoutFS } = require("./checkout_fs");
 
 const taskDir = __dirname;
 const resultFile = process.env.SUPERPLANE_RESULT_FILE;
 const usageFile = path.join(taskDir, "cursor_usage.json");
-const { createActivityStream, sanitizeLogText, sanitizeLogValue } = require(path.join(taskDir, "activity_stream.js"));
+const { boundedText, createActivityStream, sanitizeDiagnostic, sanitizeLogText, sanitizeLogValue } = require(path.join(taskDir, "activity_stream.js"));
+
+const SHUTDOWN_MS = 15000;
+const LOG_DRAIN_MS = 500;
+const SDK_CAUSE_WAIT_MS = 1000;
+const TOOL_STATUSES = new Map([["running", "running"], ["completed", "passed"], ["error", "failed"]]);
+
+async function within(promise, ms) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function recordTool(activity, event, env) {
+  if (!event.call_id) return;
+  const { call_id: id, status, args, result, truncated } = event;
+  const mapped = TOOL_STATUSES.get(status);
+  activity.startTool({ id, kind: "tool", name: event.name });
+  activity.updateToolInput(id, sanitizeDiagnostic(args, env), mapped === "passed" || mapped === "failed", {
+    providerStatus: sanitizeDiagnostic(status, env), truncated: truncated?.args || truncated?.result,
+  });
+  if (result !== undefined) {
+    // SDK tool results wrap failures in {status: "error", error: …}.
+    const error = result?.error;
+    if (mapped === "failed" && error !== undefined) {
+      const { error: _, ...output } = result;
+      if (Object.keys(output).some((key) => key !== "status")) activity.appendToolOutput(id, sanitizeDiagnostic(output, env));
+      activity.appendToolOutput(id, sanitizeDiagnostic(error?.message ?? error, env), "stderr");
+    } else {
+      activity.appendToolOutput(id, sanitizeDiagnostic(result, env), mapped === "failed" ? "stderr" : "stdout");
+    }
+  }
+  if (mapped === "passed" || mapped === "failed") activity.endTool(id, { status: mapped });
+}
 
 function checkoutDirectory() {
   const root = fs.realpathSync(fs.readFileSync(path.join(taskDir, "task_cwd"), "utf8").trim());
@@ -116,6 +153,10 @@ function cursorFailure(error) {
   return "cursor_retry";
 }
 
+function failedRunStatus(status) {
+  return status === "ERROR" || status === "EXPIRED" || status === "CANCELLED";
+}
+
 function addUsage(total, usage) {
   for (const [key, value] of Object.entries(usage)) total[key] = (total[key] ?? 0) + value;
 }
@@ -183,16 +224,21 @@ function mergeUsage(file = resultFile) {
 
 async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
   let run, agent, activity;
+  let deadline;
+  const startShutdown = () => { deadline ??= performance.now() + SHUTDOWN_MS; };
+  const abort = new AbortController();
   let canceled = false;
   const cancel = () => {
-    canceled = true;
-    run?.cancel().catch(() => {});
+    if (deadline === undefined) canceled = true;
+    startShutdown();
+    abort.abort();
   };
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
   let message = "Grok Build could not run this prompt.";
   let state = { usage: {} };
-  let failureReason, result, redactionEnv = process.env;
+  const planning = process.env.SUPERPLANE_PLANNING_SESSION_KIND === "work_order_analysis";
+  let failureReason, result, sdkSummary, redactionEnv = process.env;
   let succeeded = false;
   const streamed = {};
   let assistantText = "";
@@ -212,9 +258,53 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
     activity.endContent(id);
   }
 
-  try {
+  function captureFailure(error) {
+    if (sdkSummary || !planning || !error) return;
+    const raw = typeof error === "string" ? error : error.message || error.code;
+    if (typeof raw !== "string") return;
+    const safe = sanitizeDiagnostic(raw, redactionEnv).trim();
+    if (safe && safe !== "[REDACTED]") {
+      sdkSummary = boundedText(safe, 2048).text;
+      failureReason ??= cursorFailure(error);
+    }
+  }
+
+  async function captureTerminalFailure(event, stream) {
+    startShutdown();
+    canceled = event.status === "CANCELLED";
+    if (event.status === "EXPIRED") message = "Grok Build run expired.";
+    if (run.error?.status) failureReason ??= cursorFailure(run.error);
+    captureFailure(event.message);
+    captureFailure(run.error);
+    if (sdkSummary || canceled || !planning) return;
+
+    // A status can arrive before the SDK makes its error details available.
+    // Give wait() or the next stream error a brief chance to supply the cause.
+    function requireCause(error) {
+      abort.signal.throwIfAborted();
+      captureFailure(error);
+      if (!sdkSummary) throw new Error();
+    }
+    await within(Promise.any([
+      run.wait().then((finalResult) => {
+        abort.signal.throwIfAborted();
+        result = finalResult;
+        requireCause(result?.error);
+      }, requireCause),
+      stream.next().then(() => requireCause(), requireCause),
+    ]).catch(() => {}), SDK_CAUSE_WAIT_MS);
+  }
+
+  async function execute() {
+    if (planning && resultFile) fs.rmSync(resultFile, { force: true });
     state = readMeasurements();
     const cwd = checkoutDirectory();
+    const countFile = path.join(taskDir, "prompt_count");
+    const sessionFile = path.join(taskDir, "cursor_session");
+    const turn = Number(fs.readFileSync(countFile, "utf8")) + 1;
+    redactionEnv = { ...process.env, SUPERPLANE_CURSOR_PROXY_TOKEN: proxy?.credential };
+    activity = createActivityStream({ provider: "cursor", turn, env: redactionEnv });
+    activity.start();
     if (!proxy) {
       message = "The Grok Build subscription proxy is unavailable.";
       throw new Error();
@@ -224,7 +314,6 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
       if (name.startsWith("CURSOR_")) delete process.env[name];
     }
     process.env.CURSOR_BACKEND_URL = url;
-    const planning = process.env.SUPERPLANE_PLANNING_SESSION_KIND === "work_order_analysis";
     const readOnly = planning || process.env.SUPERPLANE_CURSOR_PLANNING_READ_ONLY === "yes";
     const taskTools = !readOnly && process.env.SUPERPLANE_CURSOR_TASK_TOOLS === "yes";
     if (taskTools && process.env.SUPERPLANE_VISUAL_EVIDENCE === "yes") {
@@ -233,23 +322,21 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
       process.env.PLAYWRIGHT_MCP_OUTPUT_DIR = evidence;
       process.env.PLAYWRIGHT_MCP_BROWSER ||= "chromium";
     }
-    redactionEnv = { ...process.env, SUPERPLANE_CURSOR_PROXY_TOKEN: apiKey };
     const sdk = loadSDK();
     const { Cursor, createAgentPlatform, JsonlLocalAgentStore } = sdk;
     Cursor.configure({ local: { useHttp1ForAgent: true } });
     const models = await Cursor.models.list({ apiKey });
+    abort.signal.throwIfAborted();
     const model = selectModel(models, modelID, variantID);
     if (!model) {
       message = "The selected model or variant is unavailable for the assigned member's Grok Build connection.";
       failureReason = "cursor_model";
       throw new Error();
     }
-    const countFile = path.join(taskDir, "prompt_count");
-    const sessionFile = path.join(taskDir, "cursor_session");
-    const turn = Number(fs.readFileSync(countFile, "utf8")) + 1;
     const store = path.join(taskDir, "cursor_store");
     fs.mkdirSync(store, { recursive: true, mode: 0o700 });
     const platform = await createAgentPlatform({ workspaceRef: taskDir, stateRoot: store, localStore: new JsonlLocalAgentStore(store) });
+    abort.signal.throwIfAborted();
     const fresh = turn === 1 || (planning && Boolean(process.env.SUPERPLANE_ANALYSIS_REWIND));
     const local = { cwd, settingSources: [] };
     // The SDK rejects the shell when a virtual filesystem is mounted.
@@ -266,20 +353,21 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
       mcpServers: scopedMCP(taskTools),
     };
     if (taskTools) options.tools.push("shell");
-    if (canceled) throw new Error();
     agent = fresh ? await platform.createAgent(options) : await platform.resumeAgent(fs.readFileSync(sessionFile, "utf8"), options);
+    abort.signal.throwIfAborted();
     if (!matchesModel(agent.model, model)) {
       message = "Grok Build reported a different model than the selected model.";
       failureReason = "cursor_model";
       throw new Error();
     }
-    if (canceled) throw new Error();
-    activity = createActivityStream({ provider: "cursor", turn, env: redactionEnv });
-    activity.start();
     const prompt = preparePrompt(promptPath, planning, fresh, taskTools);
     run = await agent.send(prompt, { model, mode: options.mode, mcpServers: options.mcpServers });
-    if (canceled) await run.cancel();
-    for await (const event of run.stream()) {
+    abort.signal.throwIfAborted();
+    const stream = run.stream();
+    while (true) {
+      const { done, value: event } = await stream.next();
+      abort.signal.throwIfAborted();
+      if (done) break;
       if (event.type === "assistant") {
         for (const block of event.message.content) {
           if (block.type !== "text") continue;
@@ -292,51 +380,99 @@ async function runPrompt(loadSDK, promptPath, modelID, proxy, variantID) {
         addUsage(streamed, availableUsage(event.usage));
       } else if (event.type === "tool_call") {
         if (!activity.enabled) flushAssistantText();
-        if (event.status === "running") activity.startTool({ id: event.call_id, kind: "tool", name: event.name });
-        else activity.endTool(event.call_id, { status: event.status === "completed" ? "passed" : "failed" });
+        if (activity.enabled) recordTool(activity, event, redactionEnv);
+      } else if (event.type === "status" && failedRunStatus(event.status)) {
+        await captureTerminalFailure(event, stream);
+        throw new Error();
       }
     }
     flushAssistantText();
     result = await run.wait();
+    abort.signal.throwIfAborted();
+    switch (result.status) {
+      case "finished": break;
+      case "cancelled":
+        canceled = true;
+        throw new Error();
+      case "error":
+      default:
+        throw result.error ?? new Error();
+    }
     if ((run.model && !matchesModel(run.model, model)) || (result.model && !matchesModel(result.model, model))) {
       message = "Grok Build reported a different model than the selected model.";
       failureReason = "cursor_model";
       throw new Error();
     }
-    if (canceled || result.status !== "finished") throw result.error ?? new Error();
     if (planning && process.env.SUPERPLANE_PLANNING_SESSION_ID) {
       failureReason = "cursor_retry";
       await require("./agent_message").recordAgentMessage(sanitizeLogText(result.result ?? "", redactionEnv));
+      abort.signal.throwIfAborted();
     }
     fs.writeFileSync(sessionFile, agent.agentId, { mode: 0o600 });
     fs.writeFileSync(countFile, String(turn));
     succeeded = true;
+  }
+
+  try {
+    const interrupted = new Promise((_, reject) => {
+      abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true });
+    });
+    await Promise.race([execute(), interrupted]);
   } catch (error) {
+    startShutdown();
     flushAssistantText();
+    if (!abort.signal.aborted) {
+      captureFailure(error);
+      captureFailure(run?.error);
+    }
     failureReason ??= cursorFailure(error);
     if (error?.status === 422) message = "Select an available Grok Build model and variant for the assigned member.";
-    if (canceled) message = "Grok Build run canceled.";
-    console.error(message);
+    if (canceled && !sdkSummary) message = "Grok Build run canceled.";
+    message = sdkSummary || message;
   } finally {
+    startShutdown();
+    // Ignore late events from SDK operations that did not respond to cancellation.
+    abort.abort();
     turnMeasurements(state, run, result, streamed, succeeded);
     state.failureReason = succeeded ? undefined : failureReason;
     const payload = sanitizeLogValue({
       type: "result", is_error: !succeeded, result: succeeded ? (result.result ?? "") : "",
-      ...(succeeded ? {} : { error: message }),
+      ...(succeeded ? {} : { error: message, ...(sdkSummary ? { terminal_failure: true } : {}) }),
       ...measurementFields(state),
     }, redactionEnv);
     try {
       fs.writeFileSync(resultFile, JSON.stringify(payload));
       fs.writeFileSync(usageFile, JSON.stringify({...state, model: payload.model}), {mode: 0o600});
-      activity?.end(succeeded ? "passed" : "failed");
-      await activity?.flush();
+      if (!succeeded) {
+        console.error(payload.error);
+        activity?.notice("cursor_error", payload.error);
+      }
+      activity?.end(succeeded ? "passed" : canceled ? "cancelled" : "failed", {
+        pendingToolStatus: canceled ? "cancelled" : "interrupted",
+      });
     } finally {
-      try { await agent?.[Symbol.asyncDispose](); } catch { /* Never print provider diagnostics. */ }
-      process.removeListener("SIGINT", cancel);
-      process.removeListener("SIGTERM", cancel);
+      try {
+        const cleanupDeadline = deadline - LOG_DRAIN_MS;
+        await within(Promise.allSettled([
+          // A queued request must not block delivery of the final snapshot.
+          Promise.resolve().then(() => activity?.flush({ finalDeadline: succeeded ? undefined : cleanupDeadline })),
+          Promise.resolve().then(() => !succeeded && run?.cancel()),
+          Promise.resolve().then(() => agent?.[Symbol.asyncDispose]?.()),
+        ]), Math.max(0, cleanupDeadline - performance.now()));
+      } finally {
+        process.removeListener("SIGINT", cancel);
+        process.removeListener("SIGTERM", cancel);
+      }
     }
   }
   return succeeded ? 0 : 1;
+}
+
+async function exitPrompt(code) {
+  await within(Promise.all([process.stdout, process.stderr].map((stream) =>
+    new Promise((resolve) => stream.write("", resolve)))), LOG_DRAIN_MS);
+  // SDK handles can outlive their disposal promise.
+  process.exit(code);
 }
 
 if (require.main === module) {
@@ -348,7 +484,51 @@ if (require.main === module) {
   }
   delete process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY;
   runPrompt(() => require("/opt/cursor-sdk/node_modules/@cursor/sdk"), process.argv[2], process.argv[3], proxy, process.argv[4])
-    .then((code) => { process.exitCode = code; }, () => { process.exitCode = 1; });
+    .then(exitPrompt, () => exitPrompt(1));
 }
 
-module.exports = { runPrompt, mergeUsage };
+// Review turns have no checkout, tools, inherited session or live prompt log.
+async function review(loadSDK, prompt, route) {
+  const { url, credential: apiKey } = JSON.parse(process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY);
+  delete process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY;
+  if (!url || !apiKey) throw new Error();
+  process.env.CURSOR_BACKEND_URL = url;
+  const { Cursor, createAgentPlatform, JsonlLocalAgentStore } = loadSDK();
+  Cursor.configure({ local: { useHttp1ForAgent: true } });
+  const model = selectModel(await Cursor.models.list({ apiKey }), route.model, route.cursor_variant);
+  if (!model) throw new Error();
+  const cwd = process.cwd();
+  const store = path.join(cwd, "store");
+  fs.mkdirSync(store, { mode: 0o700 });
+  const platform = await createAgentPlatform({ workspaceRef: cwd, stateRoot: store, localStore: new JsonlLocalAgentStore(store) });
+  const options = { model, mode: "plan", mcpServers: {} };
+  const agent = await platform.createAgent({ ...options, apiKey, local: { cwd, settingSources: [] }, tools: [] });
+  const streamed = {};
+  let run, result, succeeded = false;
+  try {
+    if (!matchesModel(agent.model, model)) throw new Error();
+    run = await agent.send(prompt, options);
+    for await (const event of run.stream()) {
+      if (event.type === "usage") addUsage(streamed, availableUsage(event.usage));
+      if (event.type === "tool_call") {
+        await run.cancel();
+        throw new Error();
+      }
+    }
+    result = await run.wait();
+    if (result.status !== "finished" || (run.model && !matchesModel(run.model, model)) ||
+        (result.model && !matchesModel(result.model, model))) throw new Error();
+    succeeded = true;
+    return { text: result.result, usage: result.usage || run.usage ? availableUsage(result.usage ?? run.usage) : streamed };
+  } finally {
+    try {
+      const state = readMeasurements();
+      turnMeasurements(state, run, result, streamed, succeeded);
+      fs.writeFileSync(usageFile, JSON.stringify(state), { mode: 0o600 });
+    } finally {
+      await agent[Symbol.asyncDispose]();
+    }
+  }
+}
+
+module.exports = { runPrompt, mergeUsage, review };

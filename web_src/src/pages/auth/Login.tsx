@@ -192,7 +192,7 @@ type SignupFailure = { kind: "message"; message: string } | { kind: "email-proof
 
 const readSignupFailure = async (response: Response): Promise<SignupFailure> => {
   if (response.status === 409) {
-    return { kind: "message", message: "Account already exists. Please sign in." };
+    return { kind: "message", message: "An account already exists. Log in to continue." };
   }
 
   const errorText = await response.text();
@@ -411,7 +411,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
         });
 
         if (!response.ok) {
-          setFormError("Invalid or expired link. Please request a new code.");
+          setFormError("Invalid or expired link. Request a new verification code.");
           setSubmitLoading(false);
           return;
         }
@@ -578,7 +578,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     }
 
     clearSignupPreference(signup);
-    setFormError(errorBody || "Failed to send code. Please try again.");
+    setFormError(errorBody || "Could not send the verification code. Try again.");
     setSubmitLoading(false);
   };
 
@@ -794,15 +794,15 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
     if (showSignupClosedNotice) return "Signups are closed";
     if (showSignupWaitlist) return "SuperPlane Cloud";
     if (useMagicCodePrimary && magicCodeStep === "code") return "Check your email";
-    if (isSignupMode) return "Create your account";
+    if (isSignupMode) return "Sign up";
     return "Welcome to SuperPlane";
   };
 
   const getSubheading = () => {
     if (showSignupClosedNotice) return "New accounts are not available.";
     if (showSignupWaitlist) return "Join the waitlist for access.";
-    if (isSignupMode) return "Set up your account.";
-    if (useMagicCodePrimary && magicCodeStep === "code") return `We sent a code to ${magicCodeEmail}`;
+    if (useMagicCodePrimary && magicCodeStep === "code") return `We sent a verification code to ${magicCodeEmail}`;
+    if (isSignupMode) return "Sign up for SuperPlane.";
     return "Log in to continue";
   };
 
@@ -827,7 +827,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       {showSignupClosedNotice && <SignupClosedNotice />}
       {isSignupDisabledReturn && (
         <Button type="button" variant="outline" className="mt-4 w-full" onClick={() => submitSignOut(safeRedirect)}>
-          Back to sign in
+          Back to login
         </Button>
       )}
 
@@ -863,9 +863,9 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
 
       {isSignedInSsoError && (
         <div className="mb-4 space-y-3">
-          <p className="text-sm text-gray-600 dark:text-gray-400">Sign out to use a different account.</p>
+          <p className="text-sm text-gray-600 dark:text-gray-400">Log out to use a different account.</p>
           <Button type="button" variant="outline" className="w-full" onClick={() => submitSignOut()}>
-            Sign out
+            Log out
           </Button>
           <Button className="w-full" asChild>
             <a href="/">Try again</a>
@@ -895,7 +895,12 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             <ProductUpdatesOptIn checked={signupProductUpdatesOptIn} onCheckedChange={setSignupProductUpdatesOptIn} />
           )}
 
-          <LoadingButton type="submit" loading={submitLoading} loadingText="Sending code..." className="w-full">
+          <LoadingButton
+            type="submit"
+            loading={submitLoading}
+            loadingText="Sending verification code..."
+            className="w-full"
+          >
             Continue with email
           </LoadingButton>
         </form>
@@ -904,8 +909,9 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
       {showAuthMethods && useMagicCodePrimary && magicCodeStep === "code" && (
         <form onSubmit={handleMagicCodeVerify} className="space-y-4">
           <div className="space-y-2">
-            <Label>Code</Label>
+            <Label htmlFor="login-verification-code">Verification code</Label>
             <Input
+              id="login-verification-code"
               type="text"
               name="code"
               placeholder="Enter 6-digit code"
@@ -919,7 +925,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
           </div>
 
           <LoadingButton type="submit" loading={submitLoading} loadingText="Verifying..." className="w-full">
-            {isSignupMode ? "Create account" : "Sign in"}
+            {isSignupMode ? "Sign up" : "Log in"}
           </LoadingButton>
 
           <div className="text-center">
@@ -968,7 +974,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
 
           <div>
             <LoadingButton type="submit" loading={submitLoading} loadingText="Logging in..." className="w-full">
-              Login
+              Log in
             </LoadingButton>
             {showLastUsedMethodHints && lastUsedMethod === "password" && <LastUsedHint label="email" />}
           </div>
@@ -1047,7 +1053,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
 
           {signupEmailProofRequired && (
             <div className="space-y-2">
-              <Label htmlFor="signup-email-code">Email code</Label>
+              <Label htmlFor="signup-email-code">Verification code</Label>
               <Input
                 id="signup-email-code"
                 name="emailCode"
@@ -1058,7 +1064,9 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
                 value={signupEmailCode}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSignupEmailCode(e.target.value)}
               />
-              <p className="text-sm text-gray-600 dark:text-gray-400">Enter the code sent to this email address.</p>
+              <p className="text-sm text-gray-600 dark:text-gray-400">
+                Enter the verification code sent to this email address.
+              </p>
             </div>
           )}
 
@@ -1068,10 +1076,10 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             type="submit"
             disabled={!canSignup}
             loading={submitLoading}
-            loadingText="Creating account..."
+            loadingText="Signing up..."
             className="w-full"
           >
-            Create account
+            Sign up
           </LoadingButton>
         </form>
       )}
@@ -1086,7 +1094,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             }}
             className="login-secondary-action text-sm underline underline-offset-2"
           >
-            Sign in with password instead
+            Log in with password instead
           </button>
         </div>
       )}
@@ -1101,7 +1109,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             }}
             className="login-secondary-action text-sm underline underline-offset-2"
           >
-            Sign in with email code instead
+            Log in with a verification code instead
           </button>
         </div>
       )}
@@ -1185,7 +1193,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             to={`/signup${redirectQuery}`}
             className="font-medium text-gray-900 underline underline-offset-2 dark:text-gray-100"
           >
-            Create an account
+            Sign up
           </Link>
         </div>
       )}
@@ -1197,7 +1205,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
             to={`/login${redirectQuery}`}
             className="font-medium text-gray-900 underline underline-offset-2 dark:text-gray-100"
           >
-            Sign in
+            Log in
           </Link>
         </div>
       )}

@@ -12,6 +12,14 @@ import (
 	runnermodels "github.com/superplanehq/superplane/pkg/runners/models"
 )
 
+// The host installer and the development image use different binary names.
+const reviewerCommand = `#!/bin/sh
+if [ -x /usr/local/bin/superplane-runner ]; then
+  exec /usr/local/bin/superplane-runner "$@"
+fi
+exec /usr/local/bin/runner "$@"
+`
+
 func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, error) {
 	if tasks == nil {
 		return "", fmt.Errorf("runner task context is unavailable")
@@ -85,6 +93,19 @@ func CreateTask(tasks core.RunnerTaskContext, params CreateTaskParams) (string, 
 		for _, name := range []string{EnvSuperplaneRunnerAuthorization, EnvSuperplaneRunnerToken, EnvSuperplaneRunToken, EnvSuperplaneArtifactToken, "SUPERPLANE_RUNNER_TOKEN_FILE"} {
 			payload.Environment = withoutEnvironmentName(payload.Environment, name)
 		}
+	}
+	if params.Reviewer != nil {
+		if params.Reviewer.Model == "" {
+			return "", fmt.Errorf("select a model for code review")
+		}
+		route, err := json.Marshal(params.Reviewer)
+		if err != nil {
+			return "", fmt.Errorf("marshal reviewer route: %w", err)
+		}
+		payload.Files = append(payload.Files,
+			TaskFile{Path: "reviewer.json", Content: string(route), Mode: "0600"},
+			TaskFile{Path: "bin/runner", Content: reviewerCommand, Mode: "0755"},
+		)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

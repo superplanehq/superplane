@@ -912,7 +912,8 @@ func TestCanvasAutomationFollowsFactoryModelSource(t *testing.T) {
 	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-5-5"})
 	require.NoError(t, err)
 	ctx := onboardingContext(r)
-	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	service := automations.Service{Backend: backend}
 	const source = `apiVersion: v2
 kind: Automation
 name: Inspect task
@@ -927,10 +928,32 @@ steps:
 	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "runnerClaudeCode", selectCustomAutomationAgent(live.Nodes).ComponentName())
+	reviewSource := strings.NewReplacer(
+		"name: Inspect task", "name: Review changes\nagent: {enable_reviewer: true}",
+		"prompt: Inspect the task.", "bash: runner review --base main",
+	).Replace(source)
+	review, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}, r.User, reviewSource)
+	require.NoError(t, err)
+	reviewLive, err := models.FindLiveCanvasVersionInTransaction(db, review.ID)
+	require.NoError(t, err)
+	require.Equal(t, "runnerClaudeCode", selectCustomAutomationAgent(reviewLive.Nodes).ComponentName())
+	reviewLegacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, review.ID)
+	require.NoError(t, err)
+	reviewExport, err := backend.ImportLegacy(ctx, db, reviewLegacy)
+	require.NoError(t, err)
+	reviewDoc, err := automationspec.Parse(reviewExport)
+	require.NoError(t, err)
+	require.NotNil(t, reviewDoc.Agent)
+	require.True(t, reviewDoc.Agent.EnableReviewer)
 	stubProviderModels(r.Registry, "openai", []string{"gpt-5"})
 	changed, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceOpenAI, "sk-test", "", "")
 	require.NoError(t, err)
 	require.Contains(t, changed, created.ID)
+	reviewLive, err = models.FindLiveCanvasVersionInTransaction(db, review.ID)
+	require.NoError(t, err)
+	reviewer := selectCustomAutomationAgent(reviewLive.Nodes)
+	require.Equal(t, "runnerCodex", reviewer.ComponentName())
+	require.Equal(t, true, reviewer.Configuration["enableReviewer"])
 	live, err = models.FindLiveCanvasVersionInTransaction(db, created.ID)
 	require.NoError(t, err)
 	agent := selectCustomAutomationAgent(live.Nodes)
@@ -1006,7 +1029,6 @@ steps:
 	})
 	require.NoError(t, err)
 	require.Equal(t, otherName, updated.GetCustomAutomation().GetSettings().GetAgent().GetCredentialIntegrationName())
-	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
 	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, created.ID)
 	require.NoError(t, err)
 	exported, err := backend.ImportLegacy(ctx, db, legacy)
@@ -1044,7 +1066,6 @@ func TestCanvasAutomationRoundTripsAfterSwitchToClaudeSubscription(t *testing.T)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		VCSIntegrationID: &vcsID, CodexSubscription: &subscription, CodexDefaultOwnerID: &owner,
 	}))
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	connectClaudeForTest(t, db, r.Organization.ID, r.User)
 	createReadyOnboardingIntegration(t, r.Organization.ID, "claude")

@@ -42,6 +42,7 @@ describe("CLI browser approval", () => {
 
     const approve = await approvalButton();
     expect(approve).toBeDisabled();
+    expect(screen.getByRole("link", { name: "SuperPlane home" }).getAttribute("href")).toBe("https://superplane.com");
     expect(screen.getByText("dev@example.com")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Create an organization" })).not.toBeInTheDocument();
 
@@ -51,6 +52,7 @@ describe("CLI browser approval", () => {
     await user.keyboard("{Enter}");
 
     expect(await screen.findByRole("heading", { name: "You are signed in." })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "SuperPlane home" }).getAttribute("href")).toBe("/");
     const decision = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
     expect(decision?.[0]).toBe("/account/cli/authorize/request-1");
     expect(JSON.parse(String(decision?.[1]?.body))).toEqual({
@@ -58,6 +60,14 @@ describe("CLI browser approval", () => {
       account_id: "account-1",
       user_code: terminalCode,
     });
+  });
+
+  it("links to the app when the sign-in request is already redeemed", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json({ ...pendingApproval, state: "redeemed" })));
+    renderApproval();
+
+    expect(await screen.findByRole("heading", { name: "You are signed in." })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "SuperPlane home" }).getAttribute("href")).toBe("/");
   });
 
   it("reloads the account after an account change and requires fresh terminal confirmation", async () => {
