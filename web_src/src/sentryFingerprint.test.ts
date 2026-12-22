@@ -6,7 +6,7 @@ function buildMessageEvent(message: string, requestUrl?: string): Sentry.Event {
   return {
     message,
     request: requestUrl ? { url: requestUrl } : undefined,
-  } as Sentry.Event;
+  };
 }
 
 describe("normalizeApiRouteTemplate", () => {
@@ -69,13 +69,13 @@ describe("normalizeSentryFingerprint", () => {
   });
 
   it("does not override an existing fingerprint", () => {
-    const event = {
+    const event: Sentry.Event = {
       ...buildMessageEvent(
         "GET /api/v1/organizations/superplane/byok-models failed: 500",
         "/api/v1/organizations/superplane/byok-models",
       ),
       fingerprint: ["custom"],
-    } as Sentry.Event;
+    };
 
     const normalized = normalizeSentryFingerprint(event);
 
