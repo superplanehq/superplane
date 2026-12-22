@@ -137,7 +137,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.Equal(t, http.StatusUnprocessableEntity, appendMessage(grant, msg(id, "other", 0)))
 	wait, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	require.Equal(t, 403, sendWithContext(wait, replica, cursor.Bidi, grant, msg(id, "", 1)).Code)
+	require.Equal(t, http.StatusGatewayTimeout, sendWithContext(wait, replica, cursor.Bidi, grant, msg(id, "", 1)).Code)
 	require.Zero(t, forwarded.Load())
 
 	pauseCatalog.Store(true)
