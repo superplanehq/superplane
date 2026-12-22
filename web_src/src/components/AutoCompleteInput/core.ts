@@ -1276,7 +1276,7 @@ function findTailDotContext(input: string): DotContext | null {
 
 type Token = { t: "dot" } | { t: "ident"; v: string } | { t: "key"; v: string };
 
-function extractTailExpressionWithParens(expr: string): string {
+export function extractTailExpressionWithParens(expr: string): string {
   const s = expr.trim();
   let i = s.length - 1;
   let bracketDepth = 0;
