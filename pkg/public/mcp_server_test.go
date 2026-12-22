@@ -78,6 +78,7 @@ func TestMCPUnauthenticatedReturns401AndMetadataURL(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), "http://localhost:8000/.well-known/oauth-protected-resource/mcp")
+	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `scope="work_orders:read"`)
 }
 
 func TestMCPTokenExchangeFailureCases(t *testing.T) {
@@ -372,15 +373,26 @@ func TestMCPRevokedPendingCodeDoesNotRestoreAccess(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
-func TestMCPProtectedResourceMetadataOnResourcePath(t *testing.T) {
+func TestMCPProtectedResourceMetadata(t *testing.T) {
 	_, server, _ := mcpEnabledServer(t)
-	req := mcpRequest(http.MethodGet, "/.well-known/oauth-protected-resource/mcp", "")
-	rec := httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.Equal(t, "http://localhost:8000/mcp", body["resource"])
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		t.Run(path, func(t *testing.T) {
+			req := mcpRequest(http.MethodGet, path, "")
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			var body struct {
+				Resource               string   `json:"resource"`
+				ScopesSupported        []string `json:"scopes_supported"`
+				BearerMethodsSupported []string `json:"bearer_methods_supported"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			assert.Equal(t, "http://localhost:8000/mcp", body.Resource)
+			assert.ElementsMatch(t, mcpserver.SupportedScopes, body.ScopesSupported)
+			assert.Equal(t, []string{"header"}, body.BearerMethodsSupported)
+		})
+	}
 }
 
 func TestMCPAuthorizationServerMetadataOnResourcePath(t *testing.T) {
