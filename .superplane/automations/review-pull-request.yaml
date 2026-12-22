@@ -4,7 +4,7 @@ kind: Automation
 name: Review pull request
 icon: git-pull-request
 timeout: 30m
-max_simultaneous_runs: 1
+max_simultaneous_runs: 10
 agent:
   # Request Factory model routing and credentials for the script.
   enable_reviewer: true
