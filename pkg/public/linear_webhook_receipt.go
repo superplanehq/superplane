@@ -14,8 +14,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 )
 
-type linearWebhookTrackKey struct{}
-
 type linearWebhookTrack struct {
 	id          uuid.UUID
 	emitted     int
@@ -42,21 +40,9 @@ func (s *Server) linearReceiptSignatureMatches(ctx context.Context, webhook *mod
 	return err == nil && linear.SignatureMatches(signature, body, secret)
 }
 
-func openLinearWebhookReceipt(ctx context.Context, integration *models.Integration, webhookID uuid.UUID, headers http.Header, body []byte) *linearWebhookTrack {
-	summary := linear.SummarizeWebhook(headers, body)
-	receiptID, err := models.CreateLinearWebhookReceipt(database.DB(ctx), models.LinearWebhookReceipt{
-		IntegrationID:   integration.ID,
-		OrganizationID:  integration.OrganizationID,
-		WebhookID:       webhookID,
-		EventType:       summary.EventType,
-		Action:          summary.Action,
-		IssueIdentifier: summary.IssueIdentifier,
-		IssueID:         summary.IssueID,
-		TeamKey:         summary.TeamKey,
-		WorkspaceKey:    summary.WorkspaceKey,
-		Outcome:         models.LinearWebhookOutcomePending,
-		DeliveryKey:     linear.DeliveryKey(body),
-	})
+func openLinearWebhookReceipt(ctx context.Context, integration *models.Integration, webhook *models.Webhook, headers http.Header, body []byte) *linearWebhookTrack {
+	receipt := newLinearWebhookReceipt(integration, webhook, headers, body, linear.DeliveryKey(body))
+	receiptID, err := models.CreateLinearWebhookReceipt(database.DB(ctx), receipt)
 	if err != nil {
 		logging.ForIntegration(*integration).WithError(err).Error("failed to store Linear webhook receipt")
 		return nil
@@ -65,25 +51,27 @@ func openLinearWebhookReceipt(ctx context.Context, integration *models.Integrati
 	return &linearWebhookTrack{id: receiptID, integration: integration}
 }
 
+func newLinearWebhookReceipt(integration *models.Integration, webhook *models.Webhook, headers http.Header, body []byte, deliveryKey string) models.LinearWebhookReceipt {
+	summary := linear.SummarizeWebhook(headers, body)
+	return models.LinearWebhookReceipt{
+		IntegrationID:   integration.ID,
+		OrganizationID:  integration.OrganizationID,
+		WebhookID:       webhook.ID,
+		EventType:       summary.EventType,
+		Action:          summary.Action,
+		IssueIdentifier: summary.IssueIdentifier,
+		IssueID:         summary.IssueID,
+		TeamKey:         summary.TeamKey,
+		WorkspaceKey:    summary.WorkspaceKey,
+		Outcome:         models.LinearWebhookOutcomePending,
+		DeliveryKey:     deliveryKey,
+	}
+}
+
 func storeRejectedLinearWebhookReceipt(ctx context.Context, integration *models.Integration, webhookID uuid.UUID) {
 	if err := integration.StoreRejectedLinearWebhookReceipt(database.DB(ctx), webhookID); err != nil {
 		logging.ForIntegration(*integration).WithError(err).Error("failed to store rejected Linear webhook receipt")
 	}
-}
-
-func withLinearWebhookTrack(ctx context.Context, track *linearWebhookTrack) context.Context {
-	if track == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, linearWebhookTrackKey{}, track)
-}
-
-func linearWebhookTrackFrom(ctx context.Context) *linearWebhookTrack {
-	if ctx == nil {
-		return nil
-	}
-	track, _ := ctx.Value(linearWebhookTrackKey{}).(*linearWebhookTrack)
-	return track
 }
 
 func (track *linearWebhookTrack) complete(ctx context.Context, status, subscriptions int) {

@@ -3,6 +3,7 @@ package public
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,7 +38,8 @@ func Test__HandleWebhook_RecordsLinearReceipt(t *testing.T) {
 	integration, err := models.CreateIntegration(uuid.New(), r.Organization.ID, "linear", "linear-receipts", nil)
 	require.NoError(t, err)
 
-	body := []byte(`{
+	body := []byte(fmt.Sprintf(`{
+		"webhookTimestamp": %d,
 		"action": "create",
 		"type": "Issue",
 		"actor": {"email": "ada@example.com"},
@@ -48,7 +50,7 @@ func Test__HandleWebhook_RecordsLinearReceipt(t *testing.T) {
 			"description": "secret-description",
 			"team": {"key": "ENG"}
 		}
-	}`)
+	}`, time.Now().UnixMilli()))
 
 	signature := linearSignature(body, linearReceiptTestSecret)
 	webhookID, canvasID, nodeID := linearReceiptFixture(t, r, integration.ID, "create")

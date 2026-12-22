@@ -78,6 +78,12 @@ func CreateLinearWebhookReceipt(tx *gorm.DB, receipt LinearWebhookReceipt) (uuid
 	return receipt.ID, nil
 }
 
+// LockLinearWebhookDelivery serializes admission of one signed delivery per subscription.
+func LockLinearWebhookDelivery(tx *gorm.DB, webhookID uuid.UUID, deliveryKey string) error {
+	lockKey := "linear-webhook:" + webhookID.String() + ":" + deliveryKey
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error
+}
+
 // StoreRejectedLinearWebhookReceipt stores a diagnostic receipt if the
 // integration has fewer than ten in the past hour.
 func (i *Integration) StoreRejectedLinearWebhookReceipt(tx *gorm.DB, webhookID uuid.UUID) error {
@@ -136,11 +142,18 @@ func UpdateLinearWebhookReceiptResult(tx *gorm.DB, id uuid.UUID, status int, out
 	if id == uuid.Nil {
 		return nil
 	}
-	return tx.Model(&LinearWebhookReceipt{}).Where("id = ?", id).Updates(map[string]any{
+	result := tx.Model(&LinearWebhookReceipt{}).Where("id = ?", id).Updates(map[string]any{
 		"http_status":        status,
 		"outcome":            clipWebhookField(outcome),
 		"subscription_count": subscriptionCount,
-	}).Error
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // AppendLinearWebhookTask records a SuperPlane task created from this webhook.
