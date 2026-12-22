@@ -2110,6 +2110,7 @@ CREATE TABLE public.runner_task_log_lifecycles (
     processing_until timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    redaction_ciphertext bytea,
     CONSTRAINT runner_task_log_lifecycles_active_store_check CHECK ((active_store <> ''::text)),
     CONSTRAINT runner_task_log_lifecycles_state_check CHECK (((state)::text = ANY ((ARRAY['active'::character varying, 'archivable'::character varying, 'archiving'::character varying, 'archived'::character varying])::text[])))
 );
@@ -2139,6 +2140,7 @@ CREATE TABLE public.runner_tasks (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     ready_at timestamp with time zone,
+    log_contains_secrets boolean,
     CONSTRAINT runner_tasks_backend_check CHECK (((backend)::text = ANY ((ARRAY['legacy'::character varying, 'integrated'::character varying])::text[]))),
     CONSTRAINT runner_tasks_nonterminal_payload CHECK ((((state)::text = ANY ((ARRAY['succeeded'::character varying, 'failed'::character varying, 'canceled'::character varying, 'lost'::character varying])::text[])) OR (payload_ciphertext IS NOT NULL))),
     CONSTRAINT runner_tasks_state_check CHECK (((state)::text = ANY ((ARRAY['pending'::character varying, 'queued'::character varying, 'reserved'::character varying, 'running'::character varying, 'succeeded'::character varying, 'failed'::character varying, 'canceled'::character varying, 'lost'::character varying])::text[])))
@@ -8185,7 +8187,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261222131516	f
+20261222161618	f
 \.
 
 
