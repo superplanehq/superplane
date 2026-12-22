@@ -23,6 +23,7 @@ type AccessClaims struct {
 	ClientID        string
 	Resource        string
 	Scopes          []string
+	grantScopes     []string
 }
 
 func (c AccessClaims) WorkspaceIDs() []uuid.UUID {
@@ -69,6 +70,9 @@ func MintAccessToken(signer *jwt.Signer, claims AccessClaims, ttl time.Duration)
 	}
 	if claims.PasswordVersion != "" {
 		values["password_version"] = claims.PasswordVersion
+	}
+	if len(claims.grantScopes) > 0 {
+		values["grant_scope"] = strings.Join(claims.grantScopes, " ")
 	}
 	return signer.GenerateWithClaims(ttl, values)
 }
@@ -133,6 +137,7 @@ func ParseAccessToken(signer *jwt.Signer, token, resource string) (*AccessClaims
 		ClientID:        clientID,
 		Resource:        audience,
 		Scopes:          strings.Fields(scope),
+		grantScopes:     strings.Fields(stringClaim(claims, "grant_scope")),
 	}, nil
 }
 
@@ -151,6 +156,10 @@ type ConsentClaims struct {
 	RequestedScopes     []string
 	ReviewedOrgID       string
 	ReviewedScopes      []string
+}
+
+func (c ConsentClaims) ReviewsAlternativeScopes() bool {
+	return len(c.ReviewedScopes) > 0 && !coversScopes(c.RequestedScopes, c.ReviewedScopes)
 }
 
 func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) {
