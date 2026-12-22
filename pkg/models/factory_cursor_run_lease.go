@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/runners/api"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -19,7 +18,6 @@ const CursorFundingOwnerKey = "cursorFundingOwnerId"
 
 var ErrCursorRunIneligible = newSubscriptionAdmissionError("Grok Build requires an eligible task and an ephemeral installation runner")
 var ErrCursorRunConnection = newSubscriptionAdmissionError("The assigned member's Grok Build connection is no longer available")
-var errCursorFleetUnsupported = newSubscriptionAdmissionErrorKind("The selected runner fleet does not support Grok Build", ErrCursorRunIneligible)
 
 // FactoryCursorRunLease binds one runner task to its owner and connection version.
 // For an automation without a task, WorkOrderID is zero and AssignedAt is the
@@ -91,9 +89,6 @@ func (a *FactoryCursorRunLease) validateChoice(tx *gorm.DB, orgID uuid.UUID, req
 func (f *RunnerFleet) RequireCursorSupport() error {
 	if !f.Enabled || f.ScopeType != RunnerFleetScopeInstallation || f.ScopeID != nil || f.RunnerVersion == "" {
 		return ErrCursorRunIneligible
-	}
-	if !slices.Contains(f.Spec.Data().Capabilities, api.CursorSubscriptionCapability) {
-		return errCursorFleetUnsupported
 	}
 	return nil
 }

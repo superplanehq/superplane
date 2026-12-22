@@ -1469,6 +1469,10 @@ message Factory {
     string template_id = 7;
     // Optional board placement. Does not change execution membership.
     string display_column_key = 8;
+    // Stable ID declared in the applied workspace manifest, when available.
+    string manifest_id = 9;
+    // Stage that owns the applied manifest entry, if different from board placement.
+    string manifest_stage_key = 10;
   }
 
   string id = 1;
@@ -3651,6 +3655,7 @@ message PlanningSessionActivityItem {
   optional int32 exit_code = 13;
   string signal = 14;
   bool truncated = 15;
+  string provider_status = 16;
 }
 
 message PlanningSessionActivity {

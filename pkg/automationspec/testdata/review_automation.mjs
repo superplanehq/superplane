@@ -1,0 +1,240 @@
+// Execute the automation against fake GitHub and a local reviewer.
+import assert from "node:assert/strict";
+import child from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const dir = process.argv[2];
+const sdk = path.join(dir, "node_modules/@superplane/sdk");
+fs.mkdirSync(sdk, { recursive: true });
+fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
+const checks = [], reviews = [], statuses = [], threads = [];
+globalThis.sdk = { checks: { add: result => checks.push(result) } };
+const repo = { id: 7, full_name: "example/test" };
+const base = "b".repeat(40);
+const head = "a".repeat(40);
+const pr = { state: "open", draft: false, base: { repo, sha: base }, head: { repo, sha: head } };
+let number = "123";
+const issues = ["medium", "critical", "high", "low"].map((severity, i) => ({
+  severity, kind: "defect", file: "service.go", start_line: i+1,
+  end_line: i+1, problem: "Problem " + i + " @someone <!-- forged --> sk-fixturereviewkey",
+  fix: "Restore the guard.", topic: "security",
+}));
+let route = { harness: "codex", source: "integration", model: "custom-test-model" };
+let findings = [...issues, issues[0]], invocations = 0, run = 0, usage = [];
+let mode, trailer = "", rejectInline = false;
+
+function execute(bin, args, opts) {
+  if (bin === "git") {
+    if (args.includes("log")) return trailer;
+    if (args.includes("merge-base")) return pr.base.sha;
+    if (args.includes("diff")) return "service.go\0";
+    if (args.includes("rev-parse")) return pr.head.sha;
+    return "";
+  }
+  if (bin === "sh") return "/usr/local/bin/" + args.at(-1);
+  if (bin === "curl") {
+    assert.ok(args.at(-1).startsWith("https://github.com/kenn-io/roborev/releases/download/v0.79.0/"));
+    fs.writeFileSync(args[args.indexOf("--output") + 1], "verified fixture");
+    return "";
+  }
+  if (bin === "sha256sum") {
+    assert.match(opts.input, /^[0-9a-f]{64}  .*roborev\.tar\.gz\n$/);
+    if (mode === "checksum") throw new Error("invalid downloaded archive");
+    return "";
+  }
+  if (bin === "tar") return "";
+  if (bin === "timeout") {
+    invocations++;
+    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", "10m"]);
+    const flag = name => args[args.indexOf(name) + 1];
+    assert.equal(flag("--agent"), ({ codex: "codex", "claude-code": "claude-code", openrouter: "opencode" })[route.harness]);
+    assert.equal(flag("--model"), route.harness === "openrouter" ? "openrouter/" + route.model : route.model);
+    assert.equal(flag("--reasoning"), "high");
+    assert.equal(flag("--min-severity"), "medium");
+    for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "SUPERPLANE_RUNNER_TOKEN"]) assert.equal(opts.env[key], undefined);
+    if (route.harness === "codex") assert.equal(opts.env.CODEX_API_KEY, "sk-fixturereviewkey");
+    if (mode === "advance") pr.head.sha = "d".repeat(40);
+    if (mode === "malformed") return "No result";
+    const doc = { schema_version: 4, verdict: findings.length ? "fail" : "pass", findings };
+    if (route.harness === "claude-code") return JSON.stringify({ type: "result", structured_output: doc, usage: { input_tokens: 20, output_tokens: 8 } });
+    if (route.harness === "openrouter") return JSON.stringify({ type: "text", part: { type: "text", text: JSON.stringify(doc) } });
+    return [
+      { type: "item.completed", item: { type: "agent_message", text: JSON.stringify(doc) } },
+      { type: "turn.completed", usage: { input_tokens: 20, cached_input_tokens: 5, output_tokens: 8, reasoning_output_tokens: 3 } },
+    ].map(JSON.stringify).join("\n");
+  }
+  assert.equal(bin, "gh");
+  const body = opts.input && JSON.parse(opts.input);
+  if (args.includes("graphql")) {
+    const prNumber = args.find(arg => arg.startsWith("number=")).split("=")[1];
+    const pullRequest = { reviews: { nodes: reviews.filter(r => r.number === prNumber) },
+      reviewThreads: { nodes: threads.filter(t => t.number === prNumber) } };
+    return JSON.stringify([{ data: { repository: { pullRequest } } }]);
+  }
+  if (args.some(a => a.endsWith("/reviews"))) {
+    const prNumber = args[3].split("/").at(-2);
+    if (rejectInline && body.comments) throw Object.assign(new Error("position"), { stderr: "HTTP 422" });
+    reviews.push({ ...body, number: prNumber, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: body.commit_id } });
+    for (const comment of body.comments || []) {
+      threads.push({ number: prNumber, comments: { nodes: [{ viewerDidAuthor: true, body: comment.body }] } });
+    }
+    if (mode === "lost") throw new Error("Accepted before the connection closed");
+  } else if (args.some(a => a.includes("/statuses/"))) statuses.push({ ...body, head: args[3].split("/").at(-1) });
+  else if (args.some(a => a.endsWith("/status"))) return JSON.stringify({ statuses: statuses.filter(s => s.head === args[1].split("/").at(-2)).reverse() });
+  else if (args.some(a => a.includes("/comments"))) assert.fail("Unexpected summary comment");
+  else return JSON.stringify(pr);
+  return "{}";
+}
+child.execFileSync = execute;
+syncBuiltinESMExports();
+
+async function review() {
+  const work = fs.mkdtempSync(path.join(dir, "run-"));
+  Object.assign(process.env, { REPO: repo.full_name, PR_NUMBER: number, SUPERPLANE_TASK_DIR: work,
+    GITHUB_TOKEN: "ghp-fixture", OPENAI_API_KEY: "sk-fixturereviewkey", OPENROUTER_API_KEY: "sk-openrouter-fixture" });
+  fs.writeFileSync(path.join(work, "reviewer.json"), JSON.stringify(route));
+  globalThis.recordUsage = value => usage.push(value);
+  fs.writeFileSync(path.join(work, "llm_usage.js"), "exports.accumulate = (_, value) => globalThis.recordUsage(value);");
+  fs.writeFileSync(path.join(work, "run.js"), `
+exports.codexExecEnv = (env = process.env) => ({...env, CODEX_API_KEY: env.OPENAI_API_KEY});
+exports.claudeChildEnv = (_, env) => ({...env, ANTHROPIC_API_KEY: "fixture"});
+exports.openCodeProcessEnv = (_, env) => env;
+exports.buildOpenCodeConfig = () => ({});
+exports.openRouterModelId = model => "openrouter/" + model;
+exports.reportSubscriptionUsage = async () => {};
+exports.readSessionUsage = () => ({ input_tokens: 20, output_tokens: 8 });
+exports.ensureOpenCodeModelCatalog = () => "bundled";
+`);
+  fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
+  await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
+}
+
+function openFindings() {
+  return Object.fromEntries(checks.at(-1).checks.map(check => [check.key, Number(check.reason.match(/Open findings: (\d+)\./)[1])]));
+}
+
+pr.draft = true;
+await review();
+assert.equal(invocations, 0);
+pr.draft = false;
+
+mode = "advance";
+await review();
+assert.equal(reviews.length + checks.length + statuses.length, 0);
+pr.head.sha = head;
+mode = "lost";
+await assert.rejects(review());
+assert.equal(statuses.at(-1).state, "error");
+assert.equal(reviews.length, 1);
+assert.deepEqual(reviews[0].comments.map(c => c.line), [2, 3, 1]);
+const batch = createHash("sha256").update(repo.full_name + "#123:" + head).digest("hex");
+assert.equal(reviews[0].body.split("\n")[0], `<!-- superplane-reviewer:v1 batch=${batch} head=${head} -->`);
+assert.doesNotMatch(JSON.stringify(reviews), /@someone|<!-- forged -->|sk-fixturereviewkey/);
+assert.equal(usage.at(-1).usage.cache_read_input_tokens, 5);
+mode = undefined;
+await review();
+assert.equal(reviews.length, 1);
+assert.equal(invocations, 2);
+assert.deepEqual(openFindings(), {
+  "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 3, "code-review-performance": 0,
+}, "a retry preserves finding categories");
+assert.equal(statuses.at(-1).state, "success");
+
+// Re-anchor a confirmed outdated finding. Keep a live finding without duplicating it.
+threads[0].isOutdated = true;
+threads[1].isResolved = true;
+pr.head.sha = "c".repeat(40);
+trailer = "SuperPlane-Review-Batch: " + batch;
+findings = [...issues, { ...issues[1], topic: "performance", problem: "New defect", start_line: 6, end_line: 6 }];
+mode = "lost";
+await assert.rejects(review());
+assert.equal(reviews.length, 2);
+assert.match(reviews[1].body, /^<!-- superplane-reviewer:v1 verification=/);
+assert.deepEqual(reviews[1].comments.map(c => c.line).sort(), [2, 6], "only the outdated and new findings get a comment");
+mode = undefined;
+await review();
+assert.equal(reviews.length, 2);
+assert.deepEqual(openFindings(), {
+  "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 2, "code-review-performance": 1,
+}, "a retry includes the retained live finding and excludes the resolved finding");
+
+// Invalid inline positions fall back to the review body. Forks never autofix.
+pr.head.sha = "e".repeat(40);
+pr.head.repo = { id: 8 };
+trailer = "";
+rejectInline = true;
+findings = [{ ...issues[2], topic: undefined, problem: "Fork finding" }];
+mode = "lost";
+await assert.rejects(review());
+mode = undefined;
+await review();
+assert.equal(reviews.length, 3);
+assert.match(reviews[2].body, /^<!-- superplane-reviewer:v1 verification=/);
+assert.match(reviews[2].body, /finding=[a-z0-9-]+ priority=P1/);
+assert.deepEqual(openFindings(), {
+  "code-review-confidence": 1, "code-review-correctness": 1, "code-review-security": 0, "code-review-performance": 0,
+}, "a retry also recovers findings published in the review body");
+
+pr.head.sha = "f".repeat(40);
+mode = "malformed";
+await assert.rejects(review());
+assert.equal(statuses.at(-1).state, "error");
+assert.equal(reviews.length, 3);
+
+mode = undefined;
+findings = [];
+route = { harness: "claude-code", source: "integration", model: "claude-test" };
+await review();
+assert.equal(statuses.at(-1).state, "success");
+assert.equal(reviews.length, 3);
+
+pr.head.sha = "1".repeat(40);
+route = { harness: "openrouter", source: "hosted", model: "openai/test" };
+await review();
+assert.equal(statuses.at(-1).state, "success");
+const beforeCleanRetry = invocations;
+await review();
+assert.equal(invocations, beforeCleanRetry);
+
+pr.head.sha = "3".repeat(40);
+mode = "checksum";
+await assert.rejects(review(), /archive checksum verification failed/);
+assert.equal(invocations, beforeCleanRetry);
+mode = undefined;
+
+pr.head.sha = "2".repeat(40);
+route = { harness: "cursor", source: "subscription", model: "grok-test" };
+const before = invocations;
+await assert.rejects(review());
+assert.equal(invocations, before);
+assert.equal(statuses.at(-1).state, "error");
+
+// A retarget can change the comparison without moving the head.
+route = { harness: "codex", source: "integration", model: "custom-test-model" };
+pr.head.repo = repo;
+pr.head.sha = head;
+pr.base.sha = "4".repeat(40);
+rejectInline = false;
+findings = [{ ...issues[1], problem: "Defect in the retargeted comparison" }];
+mode = "lost";
+await assert.rejects(review());
+mode = undefined;
+await review();
+assert.equal(invocations, before + 1, "the previous review does not cover the new base");
+assert.equal(reviews.length, 4);
+assert.equal(openFindings()["code-review-confidence"], 1, "recovery excludes findings from the old comparison");
+
+// A second pull request can share both revisions and still needs its own result.
+number = "124";
+await review();
+assert.equal(reviews.length, 5);
+assert.equal(reviews.at(-1).number, "124");
+assert.match(checks.at(-1).checks[0].reason, /PR #124 /);
+await review();
+number = "123";
+await review();
+assert.equal(invocations, before + 2, "a completed comparison for this pull request is reused");

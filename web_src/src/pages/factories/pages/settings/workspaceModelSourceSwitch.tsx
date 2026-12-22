@@ -17,13 +17,11 @@ import { confirmedEligibleOwner, usesSubscriptionRoundRobin } from "@/lib/subscr
 import { cn } from "@/lib/utils";
 import { useCursorConnectionSetup } from "@/hooks/useCursorConnectionSetup";
 import { CursorConnectionSetupContent } from "../../subscriptions/CursorConnectionSetup";
-import { SubscriptionPreview } from "../../subscriptions/SubscriptionPreview";
 import { ClaudeSignIn } from "../../claude/ClaudeSignIn";
 import { useClaudeConnectionSetup } from "../../claude/useClaudeConnectionSetup";
 import { useClaudeConnection } from "../../claude/useClaudeConnection";
 import { CodexConnectionSetupContent } from "../../codex/CodexConnectionSetupDialog";
 import { useCodexConnectionSetup } from "../../codex/useCodexConnectionSetup";
-import { ClaudeSubscriptionAccessNotice } from "../../subscriptions/ClaudeSubscriptionAccessNotice";
 import { IntakeDefaultOwnerField } from "../IntakeDefaultOwnerField";
 import {
   type LLMModelsSwitchDialog,
@@ -87,13 +85,6 @@ export function WorkspaceModelSourceDialog({ settings }: { settings: Settings })
           {!isSubscriptionTarget(dialog?.step ?? "") && dialog?.step !== "connect" && (
             <SourceDialogBackButton settings={settings} setup={setup} />
           )}
-          {((choosing && settings.subscription.offered) || switcher.requiresClaude) &&
-            settings.claudeAccess.message && (
-              <ClaudeSubscriptionAccessNotice
-                message={settings.claudeAccess.message}
-                retry={settings.claudeAccess.retry}
-              />
-            )}
           {renderSourceDialogBody(settings, setup)}
         </DialogContent>
       </Dialog>
@@ -334,7 +325,6 @@ const SUBSCRIPTION_STEP_COPY = {
 } as const;
 
 function subscriptionEnabled(settings: Settings, target: SubscriptionSwitchTarget) {
-  if (target === "claude-subscription") return settings.subscription.claudeEnabled;
   if (target === "cursor-subscription") return settings.subscription.cursorEnabled;
   return true;
 }
@@ -379,9 +369,6 @@ function SubscriptionOwnerStep({ settings, target }: { settings: Settings; targe
           disabled={switcher.saving}
           onConnectSubscription={connect}
         />
-      )}
-      {target === "cursor-subscription" && !changingOwner && (
-        <SubscriptionPreview automations={eligibility.data?.affectedAutomations} />
       )}
       <div className="space-y-1 border-t border-border pt-4 text-sm">
         <p className="font-medium">Applies to all intakes</p>

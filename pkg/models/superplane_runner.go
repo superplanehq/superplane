@@ -248,10 +248,12 @@ func ResolveRunnableHostedLLMModel(tx *gorm.DB, orgID uuid.UUID, factoryID *uuid
 	return DefaultHostedLLMModel{Provider: UsageProviderOpenRouter, Model: models[0]}, nil
 }
 
+const EnableReviewerField = "enableReviewer"
+
 // IsScriptOnlyRunner recognizes a nonempty, fully specified sequence of script steps.
 // Unknown step types and missing steps still go through agent admission.
 func IsScriptOnlyRunner(component string, configuration map[string]any) bool {
-	if component != SuperPlaneRunnerComponent {
+	if component != SuperPlaneRunnerComponent || configuration[EnableReviewerField] == true {
 		return false
 	}
 	steps, _ := configuration["steps"].([]any)

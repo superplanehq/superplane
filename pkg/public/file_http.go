@@ -188,6 +188,7 @@ func (s *Server) handlePublicFileDownload(w http.ResponseWriter, r *http.Request
 	}
 	defer reader.Close()
 
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	contentType := file.ContentType
 	if contentType == "" {

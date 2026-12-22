@@ -1,7 +1,4 @@
-import {
-  ClaudeSubscriptionAccessContext,
-  CursorSubscriptionAccessContext,
-} from "../subscriptions/subscriptionActionContext";
+import { CursorSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
@@ -60,7 +57,6 @@ export function CustomAutomationSourceEditor({
   const membershipWarning = live.data?.settings?.triggers?.find(
     (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
   )?.orgMembershipWarning;
-  const claude = useContext(ClaudeSubscriptionAccessContext);
   const cursor = useContext(CursorSubscriptionAccessContext);
   const { agent, customProvider, ready, blockedProvider } = useCustomAutomationEditorAgent(
     organizationId,
@@ -71,7 +67,7 @@ export function CustomAutomationSourceEditor({
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
   const sourceProblem = (draft: AutomationDefinition) =>
-    automationSourceProblem(draft, agent?.component, blockedProvider, cursor, claude);
+    automationSourceProblem(draft, agent?.component, blockedProvider, cursor);
   const unavailableSource = definition && sourceProblem(definition);
   const hosted = useAutomationHostedModels(model, unavailableSource ? undefined : agent);
 
@@ -167,16 +163,13 @@ function automationSaveProblem(
 function automationSourceProblem(
   definition: AutomationDefinition,
   component: string | undefined,
-  blockedProvider: "claude" | "cursor" | undefined,
+  blockedProvider: "cursor" | undefined,
   cursor: React.ContextType<typeof CursorSubscriptionAccessContext>,
-  claude: React.ContextType<typeof ClaudeSubscriptionAccessContext>,
 ) {
   if (usesScriptRunner(definition)) return;
   const draft = definition.agent;
   const needsCursor = draft?.harness === "cursor" || (!draft?.credentials && blockedProvider === "cursor");
-  const needsClaude = usesClaudeCredentials(draft, blockedProvider === "claude");
-  const access = needsCursor ? cursor : needsClaude ? claude : undefined;
-  if (access && access.enabled !== true) return access.message ?? MODEL_SOURCE_UNAVAILABLE;
+  if (needsCursor && cursor.enabled !== true) return cursor.message ?? MODEL_SOURCE_UNAVAILABLE;
   return cursorAgentProblem(draft, component);
 }
 
@@ -197,11 +190,6 @@ function cursorAgentProblem(agent: AutomationDefinition["agent"], component?: st
     return "Use the configured agent in the YAML or select Grok Build in workspace settings.";
   }
   return "Only Grok Build supports this variant. Remove cursor_variant from the YAML.";
-}
-
-function usesClaudeCredentials(agent: AutomationDefinition["agent"], inherited: boolean) {
-  if (!agent?.credentials) return inherited;
-  return agent.harness === "claude-code" && agent.credentials.source === "subscription";
 }
 
 function useAutomationHostedModels(

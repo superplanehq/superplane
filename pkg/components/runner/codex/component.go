@@ -106,6 +106,7 @@ func (c *RunCodex) Configuration() []configuration.Field {
 		runner.AgentAdditionalInstructionsField(),
 		runner.EnvironmentFromConfigurationField(),
 		runner.AgentEnvironmentField(envOpenAIAPIKey),
+		runner.AgentEnableReviewerField(),
 		runner.AgentSkipSetupCommandsField(),
 		runner.AgentSkipRepositoryCheckoutField(),
 		runner.AgentTimeoutField(),
@@ -144,7 +145,8 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	taskID := uuid.New()
 
 	environment := runner.AttachPlanningSessionEnv(ctx, resolved.Variables, spec.ExecutionTimeoutSeconds)
-	if runner.HasPlanningSessionToken(environment) && spec.Credentials.Source == runner.CredentialsSourceSubscription {
+	// Enable after the API and runner fleet can protect subscription planning output.
+	if runner.HasPlanningSessionToken(environment) && spec.Credentials.Source == runner.CredentialsSourceSubscription && os.Getenv("SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING") != "yes" {
 		return fmt.Errorf("use an API key for Codex refinement; ChatGPT subscriptions cannot publish plans safely")
 	}
 	environment = runner.AttachArtifactUploadEnv(ctx, environment, spec.ExecutionTimeoutSeconds, spec.IncludeVisualEvidence)
@@ -173,6 +175,9 @@ func (c *RunCodex) Execute(ctx core.ExecutionContext) error {
 	task.Commands = runner.ApplyFactoryCheckout(task.Files, task.Commands, spec.Steps, runner.SkipRepositoryCheckout(ctx.Configuration))
 	environment, task.Files = runner.AttachFactoryCommitIdentity(ctx, environment, task.Files)
 	createdTaskID, err := runner.CreateTask(ctx.RunnerTasks, runner.CreateTaskParams{
+		Reviewer: runner.ReviewerFor(ctx.Configuration, runner.ReviewerRoute{
+			Harness: "codex", Source: spec.Credentials.Source, Model: spec.Model, ThinkingLevel: spec.ThinkingLevel,
+		}),
 		TaskID:         taskID.String(),
 		MachineType:    spec.MachineType,
 		Commands:       task.Commands,
@@ -224,6 +229,7 @@ func injectSubscriptionCredentials(ctx core.ExecutionContext, environment []runn
 		ConnectionID:   lease.ConnectionID,
 		TaskID:         taskID,
 		Generation:     lease.Generation,
+		Refinement:     runner.HasPlanningSessionToken(environment),
 	}, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
 		return nil, err

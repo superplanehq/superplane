@@ -6,7 +6,6 @@ import { meListCodexUsage } from "@/api-client";
 import { useVisibleFactorySettingsNavGroups } from "./useVisibleFactorySettingsNavGroups";
 import { buildFactorySettingsSearchIndex, searchFactorySettings } from "./settingsSearch";
 
-let claudeEnabled = false;
 let hosted = true;
 let modelStatusEnabled = false;
 let cursorEnabled = false;
@@ -29,7 +28,6 @@ vi.mock("@/hooks/useOrganizationWorkspaceUsage", () => ({
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => ({
     has: (id: string) => {
-      if (id === "claude_code_byos") return claudeEnabled;
       if (id === "model_status") return modelStatusEnabled;
       if (id === "cursor") return cursorEnabled;
       return true;
@@ -77,29 +75,20 @@ describe("Codex navigation", () => {
   });
 });
 
-it.each([
-  { hosted: true, optIn: true, visible: true },
-  { hosted: true, optIn: false, visible: false },
-  { hosted: false, optIn: false, visible: true },
-])("shows Claude account navigation with hosted=$hosted and opt-in=$optIn", (scenario) => {
-  hosted = scenario.hosted;
-  claudeEnabled = scenario.optIn;
+it("shows Claude account navigation and search with a hosted default", () => {
+  hosted = true;
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SettingsNavigation query="Claude Code" />
     </QueryClientProvider>,
   );
-  expect(!!screen.queryByRole("link", { name: "Claude Code" })).toBe(scenario.visible);
-  expect(screen.queryAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(
-    scenario.visible,
-  );
-  expect(screen.getByRole("link", { name: "Codex" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Claude Code" })).toBeInTheDocument();
+  expect(screen.getAllByTestId("search-result").some((result) => result.textContent === "Claude Code")).toBe(true);
 });
 
 describe("Subscriptions group", () => {
-  it("keeps Codex in Subscriptions when feature and access rules hide the other pages", () => {
+  it("keeps Codex in Subscriptions when Grok Build is disabled", () => {
     hosted = true;
-    claudeEnabled = false;
     cursorEnabled = false;
     const view = render(
       <QueryClientProvider client={new QueryClient()}>
@@ -108,14 +97,12 @@ describe("Subscriptions group", () => {
     );
     expect(screen.getByRole("link", { name: "Codex" })).toHaveAttribute("data-group", "subscriptions");
     expect(screen.queryByRole("link", { name: "Grok Build" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Claude Code" })).not.toBeInTheDocument();
     view.unmount();
   });
 });
 
 it("lists Codex, Claude Code, and Grok Build in order under Subscriptions", () => {
   hosted = true;
-  claudeEnabled = true;
   cursorEnabled = true;
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
@@ -125,7 +112,6 @@ it("lists Codex, Claude Code, and Grok Build in order under Subscriptions", () =
   const links = screen.getAllByRole("link").filter((link) => link.getAttribute("data-group") === "subscriptions");
   expect(links.map((link) => link.textContent)).toEqual(["Codex", "Claude Code", "Grok Build"]);
   view.unmount();
-  claudeEnabled = false;
   cursorEnabled = false;
 });
 

@@ -13,10 +13,12 @@ import (
 
 	"github.com/getsentry/sentry-go"
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/models"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 )
 
 func TestShouldCaptureHTTPError(t *testing.T) {
@@ -344,6 +346,41 @@ func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestLoggingMiddleware_RedactsGitHubAppCreationPanic(t *testing.T) {
+	const path = "/custom/api/v1/github/app/created"
+	const query = "code=dummy-setup-code&state=dummy-signed-state"
+	const panicValue = "callback handler panic"
+	capture := sentrytest.BindHub(t)
+	logger, _ := newJSONLogger()
+	router := mux.NewRouter()
+	router.Use(LoggingMiddleware(logger))
+	var handledRequest *http.Request
+	router.HandleFunc(path, func(_ http.ResponseWriter, r *http.Request) {
+		handledRequest = r
+		assert.Equal(t, query, r.URL.RawQuery)
+		assert.Equal(t, path+"?"+query, r.RequestURI)
+		panic(panicValue)
+	}).Methods(http.MethodGet).Name(GitHubAppCreatedRoute)
+
+	request := httptest.NewRequest(http.MethodGet, path+"?"+query, nil)
+	require.PanicsWithValue(t, panicValue, func() { router.ServeHTTP(httptest.NewRecorder(), request) })
+	require.NotNil(t, handledRequest)
+	assert.Equal(t, query, handledRequest.URL.RawQuery)
+	assert.Equal(t, path+"?"+query, handledRequest.RequestURI)
+
+	events := capture.Events()
+	require.Len(t, events, 1)
+	event := events[0]
+	require.NotNil(t, event.Request)
+	assert.Equal(t, "http://example.com"+path, event.Request.URL)
+	assert.Equal(t, "500", event.Tags["status"])
+	assert.Empty(t, event.Request.QueryString)
+	payload, err := json.Marshal(event)
+	require.NoError(t, err)
+	assert.False(t, bytes.Contains(payload, []byte("dummy-setup-code")), "Sentry event contains the conversion code")
+	assert.False(t, bytes.Contains(payload, []byte("dummy-signed-state")), "Sentry event contains the callback state")
 }
 
 func bindMiddlewareSentryHub(t *testing.T) *memorySentryTransport {

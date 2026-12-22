@@ -730,3 +730,60 @@ func TestConfigurationReadsStdinAndFilesystemRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateConfigurationReportsLocalFileDiagnostics(t *testing.T) {
+	for _, test := range []struct{ name, adjustment, file, field string }{
+		{name: "valid file"},
+		{name: "duplicate ID", adjustment: "  - id: implementation\n    name: Duplicate\n    automations: []\n", file: "main.yml", field: "stages[1].id"},
+		{name: "null stage", adjustment: "  - null\n", file: "main.yml", field: "stages[1]"},
+		{name: "missing reference", file: "review.yml", field: "stages.automations.uses"},
+		{name: "symlink escape", file: "review.yml", field: "stages.automations.uses"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := writeConfigurationInput(t)
+			manifest := configurationManifest + test.adjustment
+			if test.file == "review.yml" {
+				manifest = strings.Replace(manifest, `"@superplane/implement"`, "review.yml", 1)
+			}
+			if test.name == "symlink escape" {
+				outside := filepath.Join(t.TempDir(), "outside.yml")
+				require.NoError(t, os.WriteFile(outside, []byte(customAutomationSource), 0600))
+				require.NoError(t, os.Symlink(outside, filepath.Join(filepath.Dir(input), "review.yml")))
+			}
+			require.NoError(t, os.WriteFile(input, []byte(manifest), 0600))
+			root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient {
+				t.Fatal("offline validation constructed an API client")
+				return nil
+			}}, InitOptions{})
+			var stdout bytes.Buffer
+			root.SetOut(&stdout)
+			root.SilenceUsage, root.SilenceErrors = true, true
+			root.PersistentFlags().StringP("output", "o", "", "Output format")
+			root.SetArgs([]string{"validate", "-f", input, "-o", "json"})
+			err := root.Execute()
+			var result struct {
+				Valid       bool
+				Diagnostics []struct {
+					File, Field, Message string
+					Line, Column         int
+				}
+			}
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+			if test.field == "" {
+				require.NoError(t, err)
+				require.True(t, result.Valid)
+				return
+			}
+			require.Error(t, err)
+			require.False(t, result.Valid)
+			require.Len(t, result.Diagnostics, 1)
+			diagnostic := result.Diagnostics[0]
+			require.Equal(t, test.file, filepath.Base(diagnostic.File))
+			require.Equal(t, test.field, diagnostic.Field)
+			if test.name == "duplicate ID" {
+				require.Positive(t, diagnostic.Line)
+				require.Positive(t, diagnostic.Column)
+			}
+		})
+	}
+}

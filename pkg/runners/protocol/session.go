@@ -514,7 +514,7 @@ func (s *Session) receiveProtocolError(raw []byte) error {
 func (s *Session) hello() helloMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	capabilities := []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability, api.ClaudeSubscriptionProxyCapability, api.RefinementEnvironmentCapability}
+	capabilities := []string{api.RunnerTokenRotationCapability, api.RunnerTaskReceiptCapability, api.ClaudeSubscriptionProxyCapability, api.RefinementEnvironmentCapability, api.CodexRefinementCapability}
 	if s.config.CursorSDKReady {
 		capabilities = append(capabilities, api.CursorSubscriptionCapability)
 	}

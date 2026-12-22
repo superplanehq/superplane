@@ -197,33 +197,43 @@ func serializeAttachedRunState(state string) pb.WorkOrderExecution_State {
 	}
 }
 
-func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, orders []models.FactoryWorkOrder) ([]*pb.WorkOrderSummary, error) {
+func workOrderIDs(orders []models.FactoryWorkOrder) []uuid.UUID {
+	ids := make([]uuid.UUID, len(orders))
+	for i := range orders {
+		ids[i] = orders[i].ID
+	}
+	return ids
+}
+
+// A non-nil dispatch map preserves the membership fields already loaded by the list transaction.
+func loadAndSerializeWorkOrders(ctx context.Context, factory *models.Factory, orders []models.FactoryWorkOrder, dispatchesByOrderID map[uuid.UUID][]models.FactoryWorkOrderLineDispatchRecord) ([]*pb.WorkOrderSummary, error) {
 	if len(orders) == 0 {
 		return nil, nil
 	}
 
-	workOrderIDs := make([]uuid.UUID, len(orders))
-	orderRefs := make([]*models.FactoryWorkOrder, len(orders))
+	workOrderIDs := workOrderIDs(orders)
 	numbers := make(map[uuid.UUID]int64, len(orders))
 	for i := range orders {
-		workOrderIDs[i] = orders[i].ID
-		orderRefs[i] = &orders[i]
 		numbers[orders[i].ID] = orders[i].Number
 	}
 
 	db := database.DB(ctx)
 	g, gctx := errgroup.WithContext(ctx)
 
-	g.Go(func() error {
-		return loadWorkOrderAssigneeUsers(db.WithContext(gctx), orderRefs...)
-	})
-
-	var dispatchesByOrderID map[uuid.UUID][]models.FactoryWorkOrderLineDispatchRecord
-	g.Go(func() error {
-		var err error
-		dispatchesByOrderID, err = models.ListWorkOrderLineDispatchesByWorkOrderIDs(db.WithContext(gctx), workOrderIDs)
-		return err
-	})
+	if dispatchesByOrderID == nil {
+		orderRefs := make([]*models.FactoryWorkOrder, len(orders))
+		for i := range orders {
+			orderRefs[i] = &orders[i]
+		}
+		if err := loadWorkOrderAssigneeUsers(db, orderRefs...); err != nil {
+			return nil, err
+		}
+		g.Go(func() error {
+			var err error
+			dispatchesByOrderID, err = models.ListWorkOrderLineDispatchesByWorkOrderIDs(db.WithContext(gctx), workOrderIDs)
+			return err
+		})
+	}
 
 	var creatorAutomations map[uuid.UUID]*factoryevents.AutomationRef
 	g.Go(func() error {

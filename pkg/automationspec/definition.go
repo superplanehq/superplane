@@ -117,6 +117,7 @@ type Agent struct {
 	Harness                Harness      `yaml:"harness,omitempty" json:"harness,omitempty"`
 	Model                  string       `yaml:"model,omitempty" json:"model,omitempty"`
 	Credentials            *Credentials `yaml:"credentials,omitempty" json:"credentials,omitempty"`
+	EnableReviewer         bool         `yaml:"enable_reviewer,omitempty" json:"enable_reviewer,omitempty"`
 	SkipRepositoryCheckout *bool        `yaml:"skip_repository_checkout,omitempty" json:"skip_repository_checkout,omitempty"`
 	SkipSetupCommands      *bool        `yaml:"skip_setup_commands,omitempty" json:"skip_setup_commands,omitempty"`
 }

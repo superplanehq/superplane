@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -51,7 +50,6 @@ func setupClaudeRunProxy(t *testing.T) claudeRunProxyFixture {
 	server := &Server{router: mux.NewRouter(), signer: signer, encryptor: resource.Encryptor}
 	orgID := resource.Organization.ID
 	now := time.Now()
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureClaudeCodeBYOS))
 	connection, err := models.FindOrCreateClaudeConnection(db, orgID, resource.User, now)
 	require.NoError(t, err)
 	loginID := uuid.New()
@@ -144,9 +142,6 @@ func TestClaudeRunProxiesAndReportsUsageOnlyForItsLease(t *testing.T) {
 	assert.Equal(t, "allowed", response.Header().Get("Anthropic-Ratelimit-Unified-Status"))
 	assert.Empty(t, response.Header().Get("Set-Cookie"))
 
-	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureClaudeCodeBYOS))
-	require.Equal(t, http.StatusConflict, proxy(token).Code)
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureClaudeCodeBYOS))
 	observe := func(grant, window string, percent int) int {
 		body := fmt.Sprintf(`{"model":"claude-sonnet-4-6","windows":[{"id":%q,"usedPercent":%d}]}`, window, percent)
 		return request("/usage", grant, body).Code
