@@ -93,7 +93,8 @@ func (c *RunnerTaskContext) Create(rawID, fleetID string, payload []byte) error 
 	policy := runnerapi.DefaultLogUploadPolicy()
 	spec.LogUploadPolicy = &policy
 	stored := runner.StoredRunnerTaskPayload{TaskPayload: spec}
-	if runner.UsesCodexSubscription(spec.Environment) && !spec.IsolateRefinementEnv {
+	// ChatGPT sign-in and catalog refresh use login leases without a canvas run.
+	if c.runID != uuid.Nil && runner.UsesCodexSubscription(spec.Environment) && !spec.IsolateRefinementEnv {
 		if err := c.admitCodexImplement(id, &stored); err != nil {
 			return err
 		}
