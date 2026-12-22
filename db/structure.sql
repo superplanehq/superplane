@@ -1652,7 +1652,9 @@ CREATE TABLE public.mcp_oauth_clients (
     client_id text NOT NULL,
     client_name text DEFAULT ''::text NOT NULL,
     redirect_uris jsonb DEFAULT '[]'::jsonb NOT NULL,
-    created_at timestamp without time zone NOT NULL
+    created_at timestamp without time zone NOT NULL,
+    provisional_expires_at timestamp with time zone,
+    registration_source text
 );
 
 
@@ -5874,6 +5876,20 @@ CREATE UNIQUE INDEX index_mcp_oauth_clients_on_client_id ON public.mcp_oauth_cli
 
 
 --
+-- Name: index_mcp_oauth_clients_on_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_mcp_oauth_clients_on_created_at ON public.mcp_oauth_clients USING btree (created_at);
+
+
+--
+-- Name: index_mcp_oauth_clients_on_provisional_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_mcp_oauth_clients_on_provisional_expiry ON public.mcp_oauth_clients USING btree (provisional_expires_at, id) WHERE (provisional_expires_at IS NOT NULL);
+
+
+--
 -- Name: index_mcp_oauth_codes_on_code_hash; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8187,7 +8203,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261222160700	f
+20261222180104	f
 \.
 
 
