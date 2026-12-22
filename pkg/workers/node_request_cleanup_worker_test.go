@@ -263,6 +263,43 @@ func Test__NodeRequestCleanupWorker_DeletesSlackOperationsAfterRetention(t *test
 	require.ElementsMatch(t, []string{"slack-runner-operation:recent", "slack-runner-operation:active", "review-check:other"}, keys)
 }
 
+func TestNodeRequestCleanupWorkerExpiresOnlyProvisionalMCPClientsInBatches(t *testing.T) {
+	support.Setup(t)
+	db := database.DB(t.Context())
+	now := time.Now()
+	expired, unexpired := now.Add(-time.Hour), now.Add(time.Hour)
+	clients := make([]models.MCPOAuthClient, 0, expiredRecordCleanupBatch+3)
+	addClient := func(name string, expiry *time.Time) {
+		client := models.NewMCPOAuthClient(name, name, []string{"http://127.0.0.1/callback"})
+		client.CreatedAt = now.Add(-25 * time.Hour)
+		client.ProvisionalExpiresAt = expiry
+		clients = append(clients, *client)
+	}
+	for range expiredRecordCleanupBatch + 1 {
+		addClient(uuid.NewString(), &expired)
+	}
+	addClient("unexpired", &unexpired)
+	addClient("legacy", nil)
+	require.NoError(t, db.Create(&clients).Error)
+
+	worker := NewNodeRequestCleanupWorker()
+	var count int64
+	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "no")
+	worker.tick(t.Context())
+	require.NoError(t, db.Model(&models.MCPOAuthClient{}).Count(&count).Error)
+	require.EqualValues(t, expiredRecordCleanupBatch+3, count)
+
+	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "yes")
+	worker.tick(t.Context())
+	require.NoError(t, db.Model(&models.MCPOAuthClient{}).Count(&count).Error)
+	require.EqualValues(t, 3, count)
+
+	worker.tick(t.Context())
+	var remaining []string
+	require.NoError(t, db.Model(&models.MCPOAuthClient{}).Pluck("client_id", &remaining).Error)
+	require.ElementsMatch(t, []string{"legacy", "unexpired"}, remaining)
+}
+
 func Test__NodeRequestCleanupWorker_DeletesExpiredOrganizationInvitationSends(t *testing.T) {
 	r := support.Setup(t)
 	now := time.Now().UTC()

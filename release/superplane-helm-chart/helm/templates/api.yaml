@@ -126,6 +126,8 @@ spec:
                 name: {{ include "secrets.linear.name" . }}
             {{- end }}
           env:
+            - name: SUPERPLANE_MCP_REGISTRATION_RETENTION
+              value: {{ ternary "yes" "no" .Values.mcpRegistrationRetention | quote }}
             {{- if .Values.accountAbuse.enabled }}
             - name: ACCOUNT_ABUSE_RULES
               value: {{ .Values.accountAbuse.rules | toJson | quote }}
