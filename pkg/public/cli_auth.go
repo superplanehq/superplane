@@ -66,7 +66,7 @@ func (s *Server) startCLIDevice(w http.ResponseWriter, r *http.Request) {
 		DeviceHash:  crypto.HashToken(proof),
 		UserCode:    cliUserCode(),
 		State:       models.CLIDevicePending,
-		StartedFrom: cliClientIP(r),
+		StartedFrom: trustedClientIP(r),
 	}
 	err := models.CreateCLIDeviceSession(database.DB(r.Context()), session, cliDeviceLifetime, cliDeviceStartLimit)
 	if errors.Is(err, models.ErrCLIDeviceStartLimit) {
