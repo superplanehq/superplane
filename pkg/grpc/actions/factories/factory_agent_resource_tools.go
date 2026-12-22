@@ -3,10 +3,12 @@ package factories
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -52,7 +54,7 @@ func ListFactoryAgentResourceTools(
 		return nil, factoryErrorToStatus(err, "failed to list MCP tools")
 	}
 	listed := resource.Config.Data()
-	tools, err := mcp.ListTools(ctx, mcpHTTPClient(deps), listed.URL, headers)
+	tools, err := listMCPTools(ctx, deps, listed, headers)
 	if err != nil {
 		return nil, factoryErrorToStatus(errors.Join(errListMCPTools, err), "failed to list MCP tools")
 	}
@@ -89,7 +91,7 @@ func applyDefaultMCPWriteTools(
 		return
 	}
 	listed := resource.Config.Data()
-	tools, err := mcp.ListTools(ctx, mcpHTTPClient(deps), listed.URL, headers)
+	tools, err := listMCPTools(ctx, deps, listed, headers)
 	if err != nil {
 		return
 	}
@@ -173,6 +175,20 @@ func mcpHTTPClient(deps IntakeDependencies) mcp.HTTPDoer {
 		return mcp.DoerFromCore(nil)
 	}
 	return mcp.DoerFromCore(deps.Registry.HTTPContext())
+}
+
+func listMCPTools(ctx context.Context, deps IntakeDependencies, config models.FactoryAgentResourceConfig, headers map[string]string) ([]mcp.Tool, error) {
+	client := mcpHTTPClient(deps)
+	if config.MCPAuth() == models.FactoryAgentResourceAuthOAuth {
+		ctx = core.WithSameOriginRedirects(ctx)
+		if deps.Registry == nil {
+			// The default client does not enforce the registry's redirect policy.
+			noRedirects := *http.DefaultClient
+			noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = &noRedirects
+		}
+	}
+	return mcp.ListTools(ctx, client, config.URL, headers)
 }
 
 func mcpHeadersForResource(

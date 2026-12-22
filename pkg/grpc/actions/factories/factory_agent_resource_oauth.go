@@ -195,6 +195,14 @@ func persistOAuthStart(
 	metadata models.FactoryAgentResourceOAuthMetadata,
 	clientSecret, verifier string,
 ) error {
+	if resource.OAuthMetadata.Data().Resource != metadata.Resource {
+		if err := resource.DeleteSecret(db, models.FactoryAgentResourceSecretAccessToken); err != nil {
+			return err
+		}
+		if err := resource.DeleteSecret(db, models.FactoryAgentResourceSecretRefreshToken); err != nil {
+			return err
+		}
+	}
 	if err := resource.SetOAuthMetadata(db, metadata); err != nil {
 		return err
 	}
@@ -278,16 +286,18 @@ func CompleteFactoryAgentResourceOAuth(
 	}
 
 	status := models.FactoryAgentResourceOAuthNeedsReconnect
+	metadata := resource.OAuthMetadata.Data()
 	var message string
 	var tokens *mcp.TokenResponse
 	switch {
+	case !mcp.ResourceMatchesEndpoint(metadata.Resource, resource.Config.Data().URL):
+		message = "The OAuth resource does not match this MCP URL. Sign in again."
 	case oauthError != "":
 		status = models.FactoryAgentResourceOAuthVendorRejected
 		message = "the authorization server did not approve the connection"
 	case verifier == "":
 		message = "the sign-in session expired"
 	default:
-		metadata := resource.OAuthMetadata.Data()
 		oauthCtx, cancel := mcp.TimeoutContext(ctx)
 		defer cancel()
 		tokens, err = mcp.ExchangeCode(oauthCtx, mcpHTTPClient(deps), metadata.TokenEndpoint, metadata.ClientID,

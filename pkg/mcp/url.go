@@ -3,13 +3,74 @@ package mcp
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/core"
 )
 
 const maxRedirects = 3
+
+// ResourceMatchesEndpoint reports whether the OAuth resource names the endpoint
+// or a same-origin ancestor. It does not change either URL.
+func ResourceMatchesEndpoint(resource, endpoint string) bool {
+	r, err := url.Parse(resource)
+	if err != nil || !isAbsoluteHTTPS(r) || r.User != nil || strings.Contains(resource, "#") {
+		return false
+	}
+	e, err := url.Parse(endpoint)
+	if err != nil || !isAbsoluteHTTPS(e) || !core.SameOriginHostname(r.Hostname(), e.Hostname()) || httpsPort(r) != httpsPort(e) {
+		return false
+	}
+	if (r.ForceQuery || r.RawQuery != "") && (r.RawQuery != e.RawQuery || r.ForceQuery != e.ForceQuery) {
+		return false
+	}
+	rPath, ePath := r.EscapedPath(), e.EscapedPath()
+	if ambiguousResourcePath(rPath) || ambiguousResourcePath(ePath) {
+		return false
+	}
+	rPath, ePath = strings.TrimSuffix(rPath, "/"), strings.TrimSuffix(ePath, "/")
+	return rPath == "" || rPath == ePath || strings.HasPrefix(ePath, rPath+"/")
+}
+
+func isAbsoluteHTTPS(parsed *url.URL) bool {
+	host := parsed.Hostname()
+	if parsed.Scheme != "https" || host == "" || strings.HasSuffix(parsed.Host, ":") {
+		return false
+	}
+	if strings.HasPrefix(parsed.Host, "[") {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() {
+			return false
+		}
+	} else if strings.Contains(host, ":") {
+		return false
+	}
+	_, err := strconv.ParseUint(httpsPort(parsed), 10, 16)
+	return err == nil
+}
+
+func httpsPort(parsed *url.URL) string {
+	if port := parsed.Port(); port != "" {
+		return port
+	}
+	return "443"
+}
+
+func ambiguousResourcePath(escaped string) bool {
+	lower := strings.ToLower(escaped)
+	if strings.Contains(lower, "%2f") || strings.Contains(lower, "%2e") {
+		return true
+	}
+	for part := range strings.SplitSeq(escaped, "/") {
+		if part == "." || part == ".." {
+			return true
+		}
+	}
+	return false
+}
 
 // ValidatePublicHTTPSURL rejects empty, non-https, and private MCP endpoints.
 func ValidatePublicHTTPSURL(raw string) error {
