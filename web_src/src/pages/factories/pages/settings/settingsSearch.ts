@@ -31,13 +31,7 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
   entry("account", "profile", "Account", undefined, ["identity", "name", "avatar", "preferences"]),
   entry("account", "profile", "Identity", "account-redesign-identity", ["name", "primary email", "email", "avatar"]),
   entry("account", "profile", "Appearance", "account-redesign-appearance", ["theme", "light", "dark", "system"]),
-  entry("account", "profile", "Security", "account-redesign-security", [
-    "sign in",
-    "password",
-    "token",
-    "sso",
-    "login",
-  ]),
+  entry("account", "profile", "Security", "account-redesign-security", ["log in", "password", "token", "sso", "login"]),
   entry("account", "profile", "Associated accounts", "account-redesign-associated-accounts", [
     "linked accounts",
     "github",
@@ -45,12 +39,9 @@ export const FACTORY_SETTINGS_SEARCH_ENTRIES: FactorySettingsSearchResult[] = [
     "pull requests",
     "pr credit",
   ]),
-  entry("account", "profile", "Sign in methods", "account-redesign-signin", [
-    "security",
-    "password",
-    "change password",
-  ]),
-  entry("account", "profile", "Personal tokens", "account-redesign-tokens", [
+  entry("account", "profile", "Login methods", "account-redesign-signin", ["security", "password", "change password"]),
+  entry("account", "profile", "API tokens", "account-redesign-tokens", [
+    "personal API token",
     "create token",
     "revoke",
     "cli",
@@ -317,7 +308,7 @@ export function searchFactorySettings(
 
 /**
  * If Identity (Account › Profile) matches, do not also list Profile (Account).
- * Keep the page hit when the query matches the page title (Security + Sign in methods).
+ * Keep the page hit when the query matches the page title (Security + Login methods).
  * Page-level entries have no anchor; section/integration entries do.
  */
 function dropRedundantPageHits(

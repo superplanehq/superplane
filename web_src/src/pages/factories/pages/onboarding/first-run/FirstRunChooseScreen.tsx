@@ -238,7 +238,7 @@ function ChooseHeading({
   onConnectAnotherGitHubAccount?: () => void;
 }) {
   return (
-    <FirstRunHeading headline={organization ? copy.headline : copy.organizationHeadline}>
+    <FirstRunHeading headline={organization ? copy.headline : FIRST_RUN_COPY.connect.stepOrganization}>
       <p className="text-[13px] text-muted-foreground">
         {organization ? copy.repositoryHelper : copy.organizationHelper}
       </p>

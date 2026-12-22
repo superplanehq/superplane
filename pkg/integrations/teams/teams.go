@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,8 +14,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/mitchellh/mapstructure"
+	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -242,22 +245,6 @@ func (t *Teams) createSetupPrompt(ctx core.SyncContext) error {
 }
 
 func (t *Teams) HandleRequest(ctx core.HTTPRequestContext) {
-	// Read body
-	body, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		ctx.Logger.Errorf("error reading request body: %v", err)
-		ctx.Response.WriteHeader(http.StatusBadRequest)
-		return
-	}
-
-	// Validate JWT
-	metadata := Metadata{}
-	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
-		ctx.Logger.Errorf("error decoding metadata: %v", err)
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-
 	authHeader := ctx.Request.Header.Get("Authorization")
 	if authHeader == "" {
 		ctx.Logger.Errorf("missing Authorization header")
@@ -265,10 +252,29 @@ func (t *Teams) HandleRequest(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	tokenString := strings.TrimPrefix(authHeader, "Bearer ")
-	if tokenString == authHeader {
+	tokenString, ok := strings.CutPrefix(authHeader, "Bearer ")
+	if !ok || tokenString == "" || strings.ContainsFunc(tokenString, unicode.IsSpace) {
 		ctx.Logger.Errorf("invalid Authorization header format")
 		ctx.Response.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(ctx.Response, ctx.Request.Body, config.MaxWebhookPayloadSize))
+	if err != nil {
+		ctx.Logger.Errorf("error reading request body: %v", err)
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			ctx.Response.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		ctx.Response.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	metadata := Metadata{}
+	if err := mapstructure.Decode(ctx.Integration.GetMetadata(), &metadata); err != nil {
+		ctx.Logger.Errorf("error decoding metadata: %v", err)
+		ctx.Response.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 

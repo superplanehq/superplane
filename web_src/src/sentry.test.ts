@@ -1,14 +1,13 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it } from "bun:test";
 
 import {
   IGNORED_CONSOLE_MESSAGES,
   Sentry,
   isIgnoredConsoleMessage,
   filterSentryEvent,
+  filterSentryBreadcrumb,
   isMonacoCanceledEvent,
   isMonacoClipboardDeniedEvent,
-  normalizeApiRouteTemplate,
-  normalizeSentryFingerprint,
 } from "./sentry";
 
 const USER_AGENT_PERMISSION_DENIAL =
@@ -162,87 +161,6 @@ describe("isMonacoClipboardDeniedEvent", () => {
   });
 });
 
-function buildMessageEvent(message: string, requestUrl?: string): Sentry.Event {
-  return {
-    message,
-    request: requestUrl ? { url: requestUrl } : undefined,
-  } as Sentry.Event;
-}
-
-describe("normalizeApiRouteTemplate", () => {
-  it("replaces the organization slug with a placeholder", () => {
-    expect(normalizeApiRouteTemplate("/api/v1/organizations/superplane/byok-models")).toBe(
-      "/api/v1/organizations/{org}/byok-models",
-    );
-  });
-
-  it("replaces a UUID organization id with the same placeholder", () => {
-    expect(normalizeApiRouteTemplate("/api/v1/organizations/3ee1aa47-3a60-4c1f-b645-0b9859ab91f8/byok-models")).toBe(
-      "/api/v1/organizations/{org}/byok-models",
-    );
-  });
-
-  it("collapses UUID segments in other api paths", () => {
-    expect(normalizeApiRouteTemplate("/api/v1/canvases/3ee1aa47-3a60-4c1f-b645-0b9859ab91f8/runs")).toBe(
-      "/api/v1/canvases/{id}/runs",
-    );
-  });
-
-  it("returns undefined for paths outside /api/v1/", () => {
-    expect(normalizeApiRouteTemplate("/login")).toBeUndefined();
-  });
-});
-
-describe("normalizeSentryFingerprint", () => {
-  it("groups a slug URL and a UUID URL for the same route into one fingerprint", () => {
-    const slugEvent = buildMessageEvent(
-      "GET /api/v1/organizations/superplane/byok-models failed: 500",
-      "https://app.superplane.com/api/v1/organizations/superplane/byok-models",
-    );
-    const uuidEvent = buildMessageEvent(
-      "GET /api/v1/organizations/3ee1aa47-3a60-4c1f-b645-0b9859ab91f8/byok-models failed: 500",
-      "https://app.superplane.com/api/v1/organizations/3ee1aa47-3a60-4c1f-b645-0b9859ab91f8/byok-models",
-    );
-
-    const normalizedSlug = normalizeSentryFingerprint(slugEvent);
-    const normalizedUuid = normalizeSentryFingerprint(uuidEvent);
-
-    expect(normalizedSlug.fingerprint).toBeDefined();
-    expect(normalizedSlug.fingerprint).toEqual(normalizedUuid.fingerprint);
-  });
-
-  it("derives the api path from the message when no request url is set", () => {
-    const event = buildMessageEvent("GET /api/v1/organizations/superplane/byok-models failed: 500");
-
-    const normalized = normalizeSentryFingerprint(event);
-
-    expect(normalized.fingerprint).toEqual(["http-error", "UNKNOWN", "/api/v1/organizations/{org}/byok-models", "500"]);
-  });
-
-  it("leaves unrelated events unchanged", () => {
-    const event = buildMessageEvent("Something unrelated went wrong");
-
-    const normalized = normalizeSentryFingerprint(event);
-
-    expect(normalized.fingerprint).toBeUndefined();
-    expect(normalized).toEqual(event);
-  });
-
-  it("does not override an existing fingerprint", () => {
-    const event = {
-      ...buildMessageEvent(
-        "GET /api/v1/organizations/superplane/byok-models failed: 500",
-        "/api/v1/organizations/superplane/byok-models",
-      ),
-      fingerprint: ["custom"],
-    } as Sentry.Event;
-
-    const normalized = normalizeSentryFingerprint(event);
-
-    expect(normalized.fingerprint).toEqual(["custom"]);
-  });
-});
-
 function loggedPermissionDenial(filenames: string[]): DOMException {
   const error = new DOMException(USER_AGENT_PERMISSION_DENIAL, "NotAllowedError");
   error.stack = [
@@ -301,17 +219,96 @@ describe("captureConsole editor clipboard denials", () => {
   });
 });
 
-describe("captureConsole unknown-touch warnings", () => {
-  it("drops the warning Sentry builds from a two-argument console call", async () => {
-    const captured: string[] = [];
+describe("Sentry console noise filtering", () => {
+  it("drops known warning reports and breadcrumbs while keeping unrelated console output", async () => {
+    const duplicateVersions = [
+      "@polkadot/util-crypto has multiple versions, ensure that there is only one installed.",
+      "Either remove and explicitly install matching versions or dedupe using your package manager.",
+      "The following conflicting packages were found:",
+      "\tesm 13.1.1\tnode_modules/@reef-chain/util-lib/dist/module/",
+      "\tesm 13.2.1\tnode_modules/@polkadot/util-crypto/",
+    ].join("\n");
+    const dependencyMismatch = [
+      "@polkadot/util requires direct dependencies exactly matching version 13.1.1.",
+      "Either remove and explicitly install matching versions or dedupe using your package manager.",
+      "The following conflicting packages were found:",
+      "\t13.2.1\t@polkadot/x-textdecoder",
+      "\t13.2.1\t@polkadot/x-textencoder",
+    ].join("\n");
+    const unrelatedWarning = "@polkadot/util-crypto initialization failed";
+    const applicationError = "Could not load account details";
+    const captured: (string | undefined)[] = [];
+    const consoleBreadcrumbs: (string | undefined)[] = [];
     const client = Sentry.init({
       dsn: "https://public@o0.ingest.sentry.io/0",
       autoSessionTracking: false,
       sendClientReports: false,
       ignoreErrors: IGNORED_CONSOLE_MESSAGES,
+      beforeBreadcrumb(breadcrumb) {
+        return breadcrumb.category === "console" && isIgnoredConsoleMessage(breadcrumb.message) ? null : breadcrumb;
+      },
       beforeSend(event) {
-        if (event.message) {
-          captured.push(event.message);
+        captured.push(event.message);
+        return null;
+      },
+      integrations: [
+        Sentry.captureConsoleIntegration({
+          levels: ["warn", "error"],
+        }),
+      ],
+    });
+
+    expect(client).toBeDefined();
+    const stopRecordingBreadcrumbs = client?.on("beforeAddBreadcrumb", ({ category, message }) => {
+      if (category === "console") {
+        consoleBreadcrumbs.push(message);
+      }
+    });
+
+    try {
+      const touch = unknownTouch();
+      console.warn("move of an UNKNOWN touch", touch);
+      console.warn("end of an UNKNOWN touch", touch);
+      console.warn(duplicateVersions);
+      console.warn(dependencyMismatch);
+      console.warn(dependencyMismatch.replace("13.1.1", "14.0.0"));
+      console.warn(unrelatedWarning);
+      console.error(applicationError);
+
+      await Sentry.flush(2000);
+
+      expect(captured).toEqual([unrelatedWarning, applicationError]);
+      expect(consoleBreadcrumbs).toEqual([unrelatedWarning, applicationError]);
+    } finally {
+      stopRecordingBreadcrumbs?.();
+      await client?.close(0);
+    }
+  });
+});
+
+describe("captureConsole cross-origin stylesheet warnings", () => {
+  it("drops only the reported diagnostic from events and console breadcrumbs", async () => {
+    const diagnostic =
+      "Cannot get CSS styles from text's parentNode. Error: SecurityError: CSSStyleSheet.cssRules getter: Not allowed to access cross-origin stylesheet";
+    const retainedWarnings = [
+      "SecurityError: CSSStyleSheet.cssRules getter: Not allowed to access cross-origin stylesheet",
+      "Cannot get CSS styles from text's parentNode. Error: TypeError: parentNode is null",
+      `Other warning: ${diagnostic}`,
+      `${diagnostic} [object Element]`,
+      `${diagnostic} with additional details`,
+      "Something actually broke",
+    ];
+    const captured: Sentry.ErrorEvent[] = [];
+    const client = Sentry.init({
+      dsn: "https://public@o0.ingest.sentry.io/0",
+      autoSessionTracking: false,
+      sendClientReports: false,
+      ignoreErrors: IGNORED_CONSOLE_MESSAGES,
+      beforeBreadcrumb: filterSentryBreadcrumb,
+      beforeSend(event) {
+        const filtered = filterSentryEvent(event);
+        if (filtered) {
+          captured.push(filtered);
         }
         return null;
       },
@@ -323,93 +320,32 @@ describe("captureConsole unknown-touch warnings", () => {
     });
 
     expect(client).toBeDefined();
+    Sentry.getCurrentScope().clearBreadcrumbs();
+    Sentry.getIsolationScope().clearBreadcrumbs();
 
     try {
-      const touch = unknownTouch();
-      console.warn("move of an UNKNOWN touch", touch);
-      console.warn("end of an UNKNOWN touch", touch);
-      console.warn("Something actually broke");
+      console.warn(diagnostic);
+      console.warn(diagnostic, document.createTextNode("onboarding"));
+      for (const warning of retainedWarnings) {
+        console.warn(warning);
+      }
+      Sentry.addBreadcrumb({ category: "navigation", message: diagnostic });
+      console.error("Unrelated application error");
 
       await Sentry.flush(2000);
 
-      expect(captured).toEqual(["Something actually broke"]);
-    } finally {
-      await client?.close(0);
-    }
-  });
-});
-
-describe("LocatorJS console warning", () => {
-  it("drops only the reported warning from captured console events", async () => {
-    const captured: string[] = [];
-    const previousUrl = window.location.href;
-    const client = Sentry.init({
-      dsn: "https://public@o0.ingest.sentry.io/0",
-      autoSessionTracking: false,
-      sendClientReports: false,
-      ignoreErrors: IGNORED_CONSOLE_MESSAGES,
-      beforeSend(event) {
-        if (event.message) {
-          captured.push(event.message);
-        }
-        return null;
-      },
-      integrations: [Sentry.captureConsoleIntegration({ levels: ["warn", "error"] })],
-    });
-
-    expect(client).toBeDefined();
-
-    try {
-      window.history.replaceState(null, "", "/onboarding");
-      console.warn("[locatorjs]: No valid renderers found.");
-      console.warn("[locatorjs]: Another warning.");
-      console.warn("[locatorjs]: No valid renderers found. Application error");
-      console.warn("No valid renderers found.");
-      console.warn("Something actually broke");
-      console.error("Application error");
-
-      await Sentry.flush(2000);
-
-      expect(captured).toEqual([
-        "[locatorjs]: Another warning.",
-        "[locatorjs]: No valid renderers found. Application error",
-        "No valid renderers found.",
-        "Something actually broke",
-        "Application error",
+      expect(captured.map((event) => event.message)).toEqual([...retainedWarnings, "Unrelated application error"]);
+      const breadcrumbs = captured.at(-1)?.breadcrumbs ?? [];
+      expect(
+        breadcrumbs.filter((breadcrumb) => breadcrumb.category === "console").map((breadcrumb) => breadcrumb.message),
+      ).toEqual([...retainedWarnings, "Unrelated application error"]);
+      expect(breadcrumbs.filter((breadcrumb) => breadcrumb.category === "navigation")).toEqual([
+        expect.objectContaining({ message: diagnostic }),
       ]);
     } finally {
       await client?.close(0);
-      window.history.replaceState(null, "", previousUrl);
-    }
-  });
-
-  it("filters only matching console breadcrumbs through application initialization", async () => {
-    const sentryWindow = window as Window & { SUPERPLANE_SENTRY_DSN?: string };
-    const previousDsn = sentryWindow.SUPERPLANE_SENTRY_DSN;
-    const init = spyOn(Sentry, "init").mockImplementation(() => undefined);
-
-    try {
-      sentryWindow.SUPERPLANE_SENTRY_DSN = "https://public@o0.ingest.sentry.io/0";
-      const modulePath = "./sentry.ts?locator-breadcrumb-regression";
-      await import(modulePath);
-      const beforeBreadcrumb = init.mock.calls[0]?.[0]?.beforeBreadcrumb;
-      expect(beforeBreadcrumb).toBeDefined();
-
-      expect(
-        beforeBreadcrumb?.({ category: "console", message: "[locatorjs]: No valid renderers found." }, {}),
-      ).toBeNull();
-      for (const breadcrumb of [
-        { category: "navigation", message: "[locatorjs]: No valid renderers found." },
-        { category: "console", message: "[locatorjs]: Another warning." },
-        { category: "console", message: "[locatorjs]: No valid renderers found. Application error" },
-        { category: "console", message: "No valid renderers found." },
-        { category: "console", message: "Something actually broke" },
-      ]) {
-        expect(beforeBreadcrumb?.(breadcrumb, {})).toEqual(breadcrumb);
-      }
-    } finally {
-      sentryWindow.SUPERPLANE_SENTRY_DSN = previousDsn;
-      init.mockRestore();
+      Sentry.getCurrentScope().clearBreadcrumbs();
+      Sentry.getIsolationScope().clearBreadcrumbs();
     }
   });
 });

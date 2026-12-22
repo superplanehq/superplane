@@ -114,6 +114,21 @@ func configureReviewRequestFindings(canvas *yaml.Canvas) error {
 	return nil
 }
 
+// Rebuilds keep the installed activation generation. An off-to-on change
+// increases it, because a disabled check rejects its old generation.
+func preserveReviewRequestCheckGeneration(input *factoryTemplateInput, installed *models.CanvasVersion) {
+	agent := findIntakeNode(installed.Nodes, reviewRequestAgentNodeID)
+	if agent == nil {
+		return
+	}
+	generation := savedActivationGeneration(agent.Configuration["prCheckActivationGeneration"])
+	settings := input.agentSettings[reviewRequestAgentNodeID]
+	if settings != nil && settings.configuration["publishPRCheck"] == true && agent.Configuration["publishPRCheck"] != true {
+		generation++
+	}
+	setFactoryConfigurationTemplateAgentSetting(input, reviewRequestTemplateID, "prCheckActivationGeneration", generation)
+}
+
 // Keep publication settings separate from the selection policy and instructions.
 func configureReviewRequestCheck(canvas *yaml.Canvas) {
 	var enabled bool
