@@ -799,6 +799,9 @@ func TestCompleteRunnerTaskRedactsCredentialsBeforeDownstreamPublication(t *test
 	stored, err := models.FindRunnerTask(db, task.ID)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"comment":"Ready: [REDACTED]"}`, string(stored.Result))
+	assert.Empty(t, stored.PayloadCiphertext)
+	assert.True(t, stored.HasUnclassifiedLogs())
+	assertRetainedLogRedaction(t, stored, resource.Encryptor, "fixture-opaque-credential")
 }
 
 func createRunningRunnerTask(t *testing.T, resource *support.ResourceRegistry) (*models.Runner, *models.RunnerTask, *models.RunnerFleet, uuid.UUID) {

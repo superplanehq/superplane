@@ -2,6 +2,7 @@ package logs
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -56,6 +57,38 @@ func TestLogRedactionMasksSecretsInJSONDiagnostics(t *testing.T) {
 		require.NoError(t, err)
 		require.JSONEq(t, `{"type":"line","text":"{\"X-Auth\":\"[REDACTED]\",\"url\":\"[REDACTED]\"}"}`, output.String())
 	}
+}
+
+func TestLogRedactionMasksPythonJSONDiagnostic(t *testing.T) {
+	redactor := newRedactor([]string{`café🚀"<&`})
+	input := `{"type":"line","index":4,"text":"diagnostic: {\"value\": \"caf\\u00e9\\ud83d\\ude80\\\"<&\", \"status\": \"ok\"}"}`
+
+	var output bytes.Buffer
+	_, err := redactor.WriteNDJSON(&output, strings.NewReader(input))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"line","index":4,"text":"diagnostic: {\"value\": \"[REDACTED]\", \"status\": \"ok\"}"}`, output.String())
+}
+
+func TestLogRedactionMasksBitbucketBasicCredential(t *testing.T) {
+	const email, token = "dev@example.test", "fixture-bitbucket-token"
+	payload, err := json.Marshal(api.TaskPayload{Environment: []api.EnvironmentVariable{
+		{Name: "BITBUCKET_EMAIL", Value: email},
+		{Name: "BITBUCKET_TOKEN", Value: token},
+	}})
+	require.NoError(t, err)
+	encryptor := crypto.NewNoOpEncryptor()
+	taskID := uuid.New()
+	ciphertext, err := SealRedaction(t.Context(), encryptor, taskID, payload)
+	require.NoError(t, err)
+	redactor, err := OpenRedaction(t.Context(), encryptor, taskID, ciphertext)
+	require.NoError(t, err)
+
+	credential := base64.StdEncoding.EncodeToString([]byte(email + ":" + token))
+	input := `{"type":"line","text":"Authorization: Basic ` + credential + `; token=` + token + `; checkout"}`
+	var output bytes.Buffer
+	_, err = redactor.WriteNDJSON(&output, strings.NewReader(input))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"line","text":"Authorization: Basic [REDACTED]; token=[REDACTED]; checkout"}`, output.String())
 }
 
 func TestLogRedactionKeepsCommandCompletionReadable(t *testing.T) {

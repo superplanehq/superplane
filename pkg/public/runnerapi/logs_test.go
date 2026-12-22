@@ -135,6 +135,7 @@ func TestUploadTaskLogChunk(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"type":"line","text":"first [REDACTED]"}`, string(content))
 	assert.Equal(t, strconv.Itoa(len(content)), read.Cursor)
+	assertRetainedLogRedaction(t, task, crypto.NewNoOpEncryptor(), "fixture<&credential")
 
 	for sequence := int64(1); sequence < 3; sequence++ {
 		assertUploadStatus(
@@ -161,6 +162,18 @@ func TestUploadTaskLogChunk(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, stopped.StatusCode)
 	assert.Equal(t, runnerclientapi.LogUploadActionStop, stopped.Header.Get(runnerclientapi.HeaderLogUploadAction))
 	require.NoError(t, stopped.Body.Close())
+}
+
+func assertRetainedLogRedaction(t *testing.T, task *models.RunnerTask, encryptor crypto.Encryptor, secret string) {
+	t.Helper()
+	lifecycle, err := task.FindLifecycle(database.DB(t.Context()))
+	require.NoError(t, err)
+	redactor, err := runnerlogs.OpenRedaction(t.Context(), encryptor, task.ID, lifecycle.RedactionCiphertext)
+	require.NoError(t, err)
+	var output bytes.Buffer
+	_, err = redactor.WriteNDJSON(&output, strings.NewReader("earlier log: "+secret+"\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "earlier log: [REDACTED]\n", output.String())
 }
 
 func TestUploadTaskLogChunkDoesNotStoreForgedModelCalls(t *testing.T) {

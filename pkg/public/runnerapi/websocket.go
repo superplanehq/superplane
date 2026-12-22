@@ -668,7 +668,8 @@ func (s *Server) completeRunnerTask(
 	var completedNow bool
 	var loginConnections []models.FactoryCodexConnection
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		currentRunner, err := models.FindRunner(tx, runner.ID)
+		// Keep completion's runner-before-task lock order before touching the log lifecycle.
+		currentRunner, err := models.FindRunner(tx.Clauses(clause.Locking{Strength: "UPDATE"}), runner.ID)
 		if err != nil {
 			return err
 		}
@@ -676,7 +677,7 @@ func (s *Server) completeRunnerTask(
 			*currentRunner.CurrentConnectionID != connectionID {
 			return models.ErrRunnerConnectionReplaced
 		}
-		task, err := models.FindRunnerTask(tx, taskID)
+		task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "UPDATE"}), taskID)
 		if err != nil {
 			return err
 		}
@@ -696,6 +697,15 @@ func (s *Server) completeRunnerTask(
 		}
 		if !task.IsTerminal() && !lease.Login() {
 			complete.Result, complete.Error = s.redactTaskCompletion(tx, task, complete)
+		}
+		if task.State == models.RunnerTaskStateRunning && task.HasUnclassifiedLogs() {
+			lifecycle, err := task.FindLifecycle(tx)
+			if err != nil {
+				return err
+			}
+			if _, err := s.ensureLogRedaction(tx, task, lifecycle); err != nil {
+				return fmt.Errorf("retain runner log redaction: %w", err)
+			}
 		}
 		completedNow, err = task.Complete(
 			tx,

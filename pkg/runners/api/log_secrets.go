@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -28,6 +29,7 @@ func IsCustomLLMProviderSetting(name string) bool {
 // LogSecrets selects resolved credentials by their server-assigned environment names.
 func (p TaskPayload) LogSecrets() ([]string, error) {
 	names := map[string]bool{
+		"BITBUCKET_TOKEN":                      true,
 		"SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN":  true,
 		"SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN": true,
 		"SUPERPLANE_RUNNER_TOKEN":              true,
@@ -47,11 +49,22 @@ func (p TaskPayload) LogSecrets() ([]string, error) {
 		}
 	}
 	var values []string
+	var bitbucketEmail, bitbucketToken string
 	for _, variable := range p.Environment {
+		switch variable.Name {
+		case "BITBUCKET_EMAIL":
+			bitbucketEmail = variable.Value
+		case "BITBUCKET_TOKEN":
+			bitbucketToken = variable.Value
+		}
 		if variable.Name != EnvSecretNames && variable.Value != "" &&
 			(names[variable.Name] || IsCustomLLMProviderSetting(variable.Name) || (len(variable.Value) >= 8 && credentialEnvName.MatchString(variable.Name))) {
 			values = append(values, variable.Value)
 		}
+	}
+	if bitbucketEmail != "" && bitbucketToken != "" {
+		// The checkout script encodes the email and API token together for Basic auth.
+		values = append(values, base64.StdEncoding.EncodeToString([]byte(bitbucketEmail+":"+bitbucketToken)))
 	}
 	for _, file := range p.Files {
 		switch path.Clean(file.Path) {

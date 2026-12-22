@@ -660,6 +660,14 @@ func (t *RunnerTask) SaveLogRedaction(tx *gorm.DB, ciphertext []byte) error {
 		Update("redaction_ciphertext", ciphertext).Error
 }
 
+func (t *RunnerTask) InitializeLogRedaction(tx *gorm.DB, ciphertext []byte) (bool, error) {
+	result := tx.Model(&RunnerTaskLogLifecycle{}).
+		Where("task_id = ? AND state = ?", t.ID, RunnerTaskLogStateActive).
+		Where("redaction_ciphertext IS NULL OR octet_length(redaction_ciphertext) = 0").
+		Update("redaction_ciphertext", ciphertext)
+	return result.RowsAffected == 1, result.Error
+}
+
 func (t *RunnerTask) ClassifyLogs(tx *gorm.DB, ciphertext []byte, containsSecrets bool) error {
 	if len(ciphertext) > 0 {
 		if err := t.SaveLogRedaction(tx, ciphertext); err != nil {
