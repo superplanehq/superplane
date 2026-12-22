@@ -864,12 +864,6 @@ func (*InsufficientScopeError) Error() string {
 }
 
 func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scopes ...string) error {
-	// Report missing scopes from the token before checking permissions or targets.
-	for _, scope := range scopes {
-		if !claims.HasScope(scope) {
-			return &InsufficientScopeError{RequiredScopes: scopes}
-		}
-	}
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
 		return ToolError("Not found")
 	}
@@ -877,6 +871,12 @@ func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scopes .
 		allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
 		if err != nil || !allowed {
 			return ToolError("Not found")
+		}
+	}
+	// Only request scopes that the user's role can grant through consent.
+	for _, scope := range scopes {
+		if !claims.HasScope(scope) {
+			return &InsufficientScopeError{RequiredScopes: scopes}
 		}
 	}
 	return nil

@@ -279,6 +279,30 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), "Readable task")
 	})
 
+	t.Run("hand off with create-only role", func(t *testing.T) {
+		account, err := models.CreateAccount("Task creator", "mcp-scope-creator@example.com")
+		require.NoError(t, err)
+		user, err := models.CreateUser(claims.OrgID, account.ID, account.Email, account.Name)
+		require.NoError(t, err)
+		role := &authorization.RoleDefinition{
+			Name: "task-creator", DisplayName: "Task creator", DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "work_orders", Action: "create"}},
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(claims.OrgID.String(), role))
+		require.NoError(t, r.AuthService.AssignRole(user.ID.String(), role.Name, claims.OrgID.String(), models.DomainTypeOrganization))
+		creator := claims
+		creator.UserID = user.ID
+		creator.Scopes = []string{create}
+		insertMCPAccessGrant(t, creator)
+		token, err := mcpserver.MintAccessToken(signer, creator, time.Hour)
+		require.NoError(t, err)
+
+		rec := callMCPTool(t, server, token, "hand_off_task", handoffArgs)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
+		assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"Not found"}]}}`, rec.Body.String())
+	})
+
 	t.Run("organization and workspace denials stay opaque", func(t *testing.T) {
 		account, err := models.CreateAccount("Task reader", "mcp-scope-reader@example.com")
 		require.NoError(t, err)
