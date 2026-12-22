@@ -2,6 +2,7 @@ package models
 
 import (
 	"cmp"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,18 +16,22 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const MCPOAuthRegistrationWindow = time.Hour
+
 var (
-	ErrMCPOAuthClientNotFound  = errors.New("mcp oauth client not found")
-	ErrMCPOAuthCodeNotFound    = errors.New("mcp oauth code not found")
-	ErrMCPOAuthRefreshNotFound = errors.New("mcp oauth refresh token not found")
+	ErrMCPOAuthClientNotFound    = errors.New("mcp oauth client not found")
+	ErrMCPOAuthRegistrationLimit = errors.New("mcp oauth registration limit reached")
+	ErrMCPOAuthCodeNotFound      = errors.New("mcp oauth code not found")
+	ErrMCPOAuthRefreshNotFound   = errors.New("mcp oauth refresh token not found")
 )
 
 type MCPOAuthClient struct {
-	ID           uuid.UUID
-	ClientID     string
-	ClientName   string
-	RedirectURIs datatypes.JSONSlice[string]
-	CreatedAt    time.Time
+	ID                   uuid.UUID
+	ClientID             string
+	ClientName           string
+	RedirectURIs         datatypes.JSONSlice[string]
+	CreatedAt            time.Time
+	ProvisionalExpiresAt *time.Time
 }
 
 func (MCPOAuthClient) TableName() string {
@@ -88,19 +93,48 @@ func (token MCPOAuthRefreshToken) WorkspaceCount() int32 {
 	return int32(count)
 }
 
-func CreateMCPOAuthClient(tx *gorm.DB, clientID, clientName string, redirectURIs []string) (*MCPOAuthClient, error) {
-	now := time.Now()
-	client := &MCPOAuthClient{
+func NewMCPOAuthClient(clientID, clientName string, redirectURIs []string) *MCPOAuthClient {
+	return &MCPOAuthClient{
 		ID:           uuid.New(),
 		ClientID:     clientID,
 		ClientName:   clientName,
 		RedirectURIs: datatypes.NewJSONSlice(redirectURIs),
-		CreatedAt:    now,
 	}
+}
+
+func CreateMCPOAuthClient(tx *gorm.DB, clientID, clientName string, redirectURIs []string) (*MCPOAuthClient, error) {
+	client := NewMCPOAuthClient(clientID, clientName, redirectURIs)
 	if err := tx.Create(client).Error; err != nil {
 		return nil, err
 	}
 	return client, nil
+}
+
+func RegisterMCPOAuthClient(db *gorm.DB, client *MCPOAuthClient, limit int, lifetime time.Duration) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Read the database clock after acquiring the installation-wide lock.
+		var now time.Time
+		err := tx.Raw("SELECT clock_timestamp() FROM pg_advisory_xact_lock(hashtextextended(?, 0))", "mcp-oauth-registration").
+			Row().Scan(&now)
+		if err != nil {
+			return err
+		}
+		var count int64
+		recent := tx.Model(&MCPOAuthClient{}).Select("created_at").
+			Where("created_at > ?", now.Add(-MCPOAuthRegistrationWindow)).Limit(limit)
+		if err := tx.Table("(?) AS recent_registrations", recent).Count(&count).Error; err != nil {
+			return err
+		}
+		if count >= int64(limit) {
+			return ErrMCPOAuthRegistrationLimit
+		}
+		client.CreatedAt = now
+		if lifetime > 0 {
+			expiresAt := now.Add(lifetime)
+			client.ProvisionalExpiresAt = &expiresAt
+		}
+		return tx.Create(client).Error
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
 func FindMCPOAuthClient(tx *gorm.DB, clientID string) (*MCPOAuthClient, error) {
@@ -113,6 +147,35 @@ func FindMCPOAuthClient(tx *gorm.DB, clientID string) (*MCPOAuthClient, error) {
 		return nil, err
 	}
 	return &client, nil
+}
+
+// ApproveMCPOAuthClient holds the client lock until the authorization code commits.
+func ApproveMCPOAuthClient(tx *gorm.DB, clientID string) error {
+	client, err := FindMCPOAuthClient(tx.Clauses(clause.Locking{Strength: "UPDATE"}), clientID)
+	if err != nil {
+		return err
+	}
+	if client.ProvisionalExpiresAt == nil {
+		return nil
+	}
+	updated := tx.Model(client).Where("provisional_expires_at > clock_timestamp()").Update("provisional_expires_at", nil)
+	if updated.Error != nil {
+		return updated.Error
+	}
+	if updated.RowsAffected == 0 {
+		return ErrMCPOAuthClientNotFound
+	}
+	return nil
+}
+
+func DeleteExpiredMCPOAuthClients(db *gorm.DB, cutoff time.Time, limit int) (int64, error) {
+	// Lock candidates in the delete statement so approval and cleanup cannot both win.
+	candidates := db.Model(&MCPOAuthClient{}).Select("id").
+		Where("provisional_expires_at <= ? AND created_at <= ?", cutoff, cutoff.Add(-MCPOAuthRegistrationWindow)).
+		Order("provisional_expires_at, id").Limit(limit).
+		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+	result := db.Where("id IN (?)", candidates).Delete(&MCPOAuthClient{})
+	return result.RowsAffected, result.Error
 }
 
 func CreateMCPOAuthCode(tx *gorm.DB, code *MCPOAuthCode) error {
