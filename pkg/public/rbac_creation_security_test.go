@@ -34,7 +34,7 @@ func TestRBACCreationCannotExpandExistingGrants(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			r := support.Setup(t)
 			defer r.Close()
-			server, _, _ := setupTestServer(r, t)
+			server, _, adminToken := setupTestServer(r, t)
 			// Register the gateway without the fixture's static-file catch-all.
 			server.Router = mux.NewRouter()
 			license := licensingtest.EnterpriseService(licensing.FeatureCustomRoles, licensing.FeatureGroups)
@@ -75,9 +75,12 @@ func TestRBACCreationCannotExpandExistingGrants(t *testing.T) {
 				require.NoError(t, r.AuthService.CreateGroup(orgID, models.DomainTypeOrganization, "team", models.RoleOrgOperator, "Original", "Original description"))
 				require.NoError(t, r.AuthService.AddUserToGroup(orgID, models.DomainTypeOrganization, member.ID.String(), "team"))
 			}
-			request := func(method, path, body string) *httptest.ResponseRecorder {
-				return execRequest(server, requestParams{method: method, path: path, body: []byte(body), authCookie: token,
+			requestAs := func(authToken, method, path, body string) *httptest.ResponseRecorder {
+				return execRequest(server, requestParams{method: method, path: path, body: []byte(body), authCookie: authToken,
 					contentType: "application/json", headers: map[string]string{"X-Organization-ID": orgID}})
+			}
+			request := func(method, path, body string) *httptest.ResponseRecorder {
+				return requestAs(token, method, path, body)
 			}
 			existingName := creatorRole
 			updateBody := `{"role":{"spec":{"display_name":"Updated","permissions":[{"resource":"roles","action":"create"}]}}}`
@@ -155,6 +158,32 @@ func TestRBACCreationCannotExpandExistingGrants(t *testing.T) {
 			assert.Equal(t, beforeGroups, afterGroups)
 			assert.Equal(t, beforePolicies, afterPolicies)
 			assertRestricted()
+
+			if kind == "roles" {
+				t.Run("admin can restore or delete a role with no permissions", func(t *testing.T) {
+					const path = "/api/v1/roles/new-name"
+					const emptyRole = `{"role":{"spec":{"display_name":"Empty role"}}}`
+					response := requestAs(adminToken, http.MethodPut, path, emptyRole)
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+
+					response = request(http.MethodPost, "/api/v1/roles", payload("new-name"))
+					require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+
+					response = requestAs(adminToken, http.MethodPut, path, updateBody)
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					permissions, err := r.AuthService.GetRolePermissions(t.Context(), "new-name", models.DomainTypeOrganization, orgID)
+					require.NoError(t, err)
+					require.Equal(t, []*authorization.Permission{{Resource: "roles", Action: "create", DomainType: models.DomainTypeOrganization}}, permissions)
+
+					response = requestAs(adminToken, http.MethodPut, path, emptyRole)
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					response = requestAs(adminToken, http.MethodDelete, path, "")
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+
+					response = request(http.MethodPost, "/api/v1/roles", payload("new-name"))
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				})
+			}
 		})
 	}
 }

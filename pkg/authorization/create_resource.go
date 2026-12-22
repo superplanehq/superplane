@@ -70,9 +70,13 @@ func policyIdentityExists(enforcer casbin.IEnforcer, identity, domain string) (b
 	return len(permissions)+len(left)+len(right) > 0, nil
 }
 
-func (a *AuthService) roleExistsWithEnforcer(enforcer casbin.IEnforcer, name, domainType, domainID string) (bool, error) {
+func (a *AuthService) roleExistsWithEnforcer(tx *gorm.DB, enforcer casbin.IEnforcer, name, domainType, domainID string) (bool, error) {
 	if a.IsDefaultRole(name, domainType) {
 		return true, nil
 	}
-	return policyIdentityExists(enforcer, prefixRoleName(name), prefixDomain(domainType, domainID))
+	exists, err := policyIdentityExists(enforcer, prefixRoleName(name), prefixDomain(domainType, domainID))
+	if err != nil || exists {
+		return exists, err
+	}
+	return models.RBACResourceMetadataExists(tx, "role", domainType, domainID, name)
 }

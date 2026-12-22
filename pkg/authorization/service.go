@@ -181,7 +181,7 @@ func (a *AuthService) checkPermission(ctx context.Context, userID, domainID, dom
 
 func (a *AuthService) CreateGroup(domainID string, domainType string, groupName string, role string, displayName string, description string) error {
 	return a.withCreateEnforcer("group", domainType, domainID, groupName, func(tx *gorm.DB, enforcer casbin.IEnforcer) error {
-		exists, err := a.roleExistsWithEnforcer(enforcer, role, domainType, domainID)
+		exists, err := a.roleExistsWithEnforcer(tx, enforcer, role, domainType, domainID)
 		if err != nil {
 			return err
 		}
@@ -756,8 +756,9 @@ func (a *AuthService) DestroyOrganization(tx *gorm.DB, orgID string) error {
 func (a *AuthService) GetUserRolesForOrg(ctx context.Context, userID string, orgID string) ([]*RoleDefinition, error) {
 	orgDomain := prefixDomain(models.DomainTypeOrganization, orgID)
 	filters := policyFiltersForDomain(models.DomainTypeOrganization, orgID)
+	db := database.DB(ctx)
 
-	enforcer, err := a.newFilteredEnforcer(database.DB(ctx), filters)
+	enforcer, err := a.newFilteredEnforcer(db, filters)
 	if err != nil {
 		return nil, err
 	}
@@ -777,7 +778,7 @@ func (a *AuthService) GetUserRolesForOrg(ctx context.Context, userID string, org
 
 	roles := []*RoleDefinition{}
 	for _, roleName := range unprefixedRoleNames {
-		roleDef, err := a.getRoleDefinition(enforcer, roleName, models.DomainTypeOrganization, orgID)
+		roleDef, err := a.getRoleDefinition(db, enforcer, roleName, models.DomainTypeOrganization, orgID)
 		if err != nil {
 			continue
 		}
@@ -791,7 +792,7 @@ func (a *AuthService) GetRoleDefinition(ctx context.Context, roleName string, do
 	var roleDefinition *RoleDefinition
 	err := a.withReadEnforcer(ctx, domainType, domainID, func(enforcer casbin.IEnforcer) error {
 		var err error
-		roleDefinition, err = a.getRoleDefinition(enforcer, roleName, domainType, domainID)
+		roleDefinition, err = a.getRoleDefinition(database.DB(ctx), enforcer, roleName, domainType, domainID)
 		return err
 	})
 	if err != nil {
@@ -801,7 +802,7 @@ func (a *AuthService) GetRoleDefinition(ctx context.Context, roleName string, do
 	return roleDefinition, nil
 }
 
-func (a *AuthService) getRoleDefinition(enforcer casbin.IEnforcer, roleName string, domainType string, domainID string) (*RoleDefinition, error) {
+func (a *AuthService) getRoleDefinition(db *gorm.DB, enforcer casbin.IEnforcer, roleName string, domainType string, domainID string) (*RoleDefinition, error) {
 	if err := models.ValidateDomainType(domainType); err != nil {
 		return nil, err
 	}
@@ -809,13 +810,24 @@ func (a *AuthService) getRoleDefinition(enforcer casbin.IEnforcer, roleName stri
 	domain := prefixDomain(domainType, domainID)
 	prefixedRoleName := prefixRoleName(roleName)
 
-	// For custom roles, check if role exists by looking for policies
 	if !a.IsDefaultRole(roleName, domainType) {
-		// For custom roles, check if role exists by looking for policies
-		policies, _ := enforcer.GetFilteredPolicy(0, prefixedRoleName, domain)
-		groupingPolicies, _ := enforcer.GetFilteredGroupingPolicy(0, prefixedRoleName, "", domain)
+		policies, err := enforcer.GetFilteredPolicy(0, prefixedRoleName, domain)
+		if err != nil {
+			return nil, err
+		}
+		groupingPolicies, err := enforcer.GetFilteredGroupingPolicy(0, prefixedRoleName, "", domain)
+		if err != nil {
+			return nil, err
+		}
 		if len(policies) == 0 && len(groupingPolicies) == 0 {
-			return nil, fmt.Errorf("role %s not found in domain %s", roleName, domain)
+			// Clearing a role's permissions and inheritance leaves its metadata intact.
+			exists, err := models.RBACResourceMetadataExists(db, "role", domainType, domainID, roleName)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				return nil, fmt.Errorf("role %s not found in domain %s", roleName, domain)
+			}
 		}
 	}
 
@@ -846,6 +858,7 @@ func (a *AuthService) getRoleDefinition(enforcer casbin.IEnforcer, roleName stri
 
 func (a *AuthService) GetAllRoleDefinitions(ctx context.Context, domainType string, domainID string) ([]*RoleDefinition, error) {
 	domain := prefixDomain(domainType, domainID)
+	db := database.DB(ctx)
 
 	var roleDefinitions []*RoleDefinition
 	err := a.withReadEnforcer(ctx, domainType, domainID, func(enforcer casbin.IEnforcer) error {
@@ -855,7 +868,7 @@ func (a *AuthService) GetAllRoleDefinitions(ctx context.Context, domainType stri
 		}
 
 		for _, roleName := range roles {
-			roleDef, err := a.getRoleDefinition(enforcer, roleName, domainType, domainID)
+			roleDef, err := a.getRoleDefinition(db, enforcer, roleName, domainType, domainID)
 			if err != nil {
 				continue
 			}
@@ -943,7 +956,7 @@ func (a *AuthService) CreateCustomRole(domainID string, roleDefinition *RoleDefi
 	prefixedRoleName := prefixRoleName(roleDefinition.Name)
 	return a.withCreateEnforcer("role", roleDefinition.DomainType, domainID, roleDefinition.Name, func(tx *gorm.DB, enforcerTx casbin.IEnforcer) error {
 		if roleDefinition.InheritsFrom != nil {
-			exists, err := a.roleExistsWithEnforcer(enforcerTx, roleDefinition.InheritsFrom.Name, roleDefinition.DomainType, domainID)
+			exists, err := a.roleExistsWithEnforcer(tx, enforcerTx, roleDefinition.InheritsFrom.Name, roleDefinition.DomainType, domainID)
 			if err != nil {
 				return err
 			}
