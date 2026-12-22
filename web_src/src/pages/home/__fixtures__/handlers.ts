@@ -1,5 +1,5 @@
 import type { OrganizationsIntegration } from "@/api-client";
-import { FEATURE_CURSOR, FEATURE_FACTORY_EDITOR } from "@/lib/experimentalFeatures";
+import { FEATURE_FACTORY_EDITOR } from "@/lib/experimentalFeatures";
 import {
   STORYBOOK_ME_USER_AVATAR_URL,
   STORYBOOK_ME_USER_EMAIL,
@@ -68,12 +68,6 @@ const STORYBOOK_EXPERIMENTAL_FEATURES = [
     id: "model_status",
     label: "Model status",
     description: "Show the hosted Model status page in organization settings",
-    released: false,
-  },
-  {
-    id: FEATURE_CURSOR,
-    label: "Grok Build",
-    description: "Allow members to run workspace tasks with their own Grok Build subscription",
     released: false,
   },
   {

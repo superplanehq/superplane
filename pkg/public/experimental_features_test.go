@@ -34,6 +34,7 @@ func TestListExperimentalFeatures(t *testing.T) {
 			ids = append(ids, id)
 		}
 		assert.NotContains(t, ids, "claude_code_byos")
+		assert.NotContains(t, ids, "cursor")
 		assert.Contains(t, ids, "factories")
 		assert.NotContains(t, ids, "github_enterprise")
 		assert.NotContains(t, ids, "factory_productive_intake")

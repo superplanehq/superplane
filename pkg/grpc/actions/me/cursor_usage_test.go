@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -22,7 +21,7 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 	ctx := meContext(r)
 	db := database.DB(ctx)
 	orgID := r.Organization.ID
-	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	support.SetHostedDefaultModel(t, "hosted-model")
 	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	req := &pb.ListFactoryCursorUsageRequest{FactoryId: factory.ID.String()}
@@ -153,19 +152,14 @@ func TestCursorUsageSharesOnlyCurrentPlansWithTheWorkspace(t *testing.T) {
 
 	foreign, err := models.CreateOrganization(support.RandomName("foreign"), "")
 	require.NoError(t, err)
-	require.NoError(t, models.EnableExperimentalFeature(foreign.ID, features.FeatureCursor))
 	_, err = factories.ListFactoryCursorUsage(ctx, foreign.ID.String(), req)
 	require.Error(t, err)
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
-	_, err = factories.ListFactoryCursorUsage(ctx, orgID.String(), req)
-	require.ErrorIs(t, err, models.ErrCursorFeatureDisabled)
 }
 
 func TestCursorUsageReadsOnlyTheCurrentMembersActivePlan(t *testing.T) {
 	r := support.Setup(t)
 	ctx := meContext(r)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	support.SetHostedDefaultModel(t, "hosted-model")
 	connectCursorCatalogMember(t, r, r.User)
 	other := support.CreateUser(t, r, r.Organization.ID)
 	connectCursorCatalogMember(t, r, other.ID)
@@ -183,12 +177,6 @@ func TestCursorUsageReadsOnlyTheCurrentMembersActivePlan(t *testing.T) {
 	require.Zero(t, *usage.PlanUsedPercent)
 	require.Equal(t, end.UTC(), usage.PlanPeriodEnd.AsTime())
 
-	support.SetHostedDefaultModel(t, "hosted-model")
-	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
-	usage, err = service.Describe(ctx)
-	require.NoError(t, err)
-	require.Nil(t, usage.PlanUsedPercent)
-	require.Nil(t, usage.PlanPeriodEnd)
 	require.Equal(t, 1, calls)
 }
 
@@ -224,7 +212,6 @@ func TestCursorUsageKeepsOnlyTheLatestMembersFailureWhenTheProviderIsUnavailable
 	require.NoError(t, err)
 	require.Empty(t, usage.LastFailureReason)
 
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	connectCursorCatalogMember(t, r, r.User)
 	service.readPlan = func(context.Context, string, string) (*cursor.PlanUsage, error) {
 		return nil, cursor.ErrRateLimited

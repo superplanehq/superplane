@@ -3,8 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { MemoryRouter, Route, Routes } from "react-router";
 
-import { experimentalFeaturesKeys } from "@/hooks/useExperimentalFeatures";
-import { organizationKeys } from "@/hooks/useOrganizationData";
 import { factorySettingsSectionRoutes } from "./factorySettingsSectionRoutes";
 
 import type { MeCursorConnection, MeDescribeCursorUsageResponse } from "@/api-client";
@@ -137,26 +135,24 @@ describe("Grok Build account settings", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
   });
 
-  it("retries a failed access check before offering sign-in", async () => {
-    queryClient.setQueryData(experimentalFeaturesKeys.registry(), { features: [{ id: "cursor" }] });
-    let available = false;
-    requests.mockImplementation(async (request) => {
-      if (request.url.endsWith("/cursor-connection")) return connectionResponse(disconnected);
-      return Response.json(available ? { organization: { spec: { enabledExperimentalFeatures: ["cursor"] } } } : {});
-    });
+  it("retries a failed connection read before offering sign-in with a hosted default", async () => {
+    let unavailable = true;
+    requests.mockImplementation(async () =>
+      unavailable ? Response.json({}, { status: 503 }) : connectionResponse(disconnected),
+    );
     render(page({ throughRoute: true }));
+    const alert = await screen.findByRole("alert", {}, { timeout: 3000 });
+    expect(alert).toHaveTextContent("SuperPlane could not load the Grok Build connection.");
     const retry = await button("Try again");
     expect(screen.queryByText(/New Grok Build sign-ins are unavailable/)).not.toBeInTheDocument();
-    available = true;
+    unavailable = false;
     fireEvent.click(retry);
     await waitFor(() => expect(screen.getByRole("button", { name: "Connect Grok Build" })).toBeEnabled());
   });
 
-  it("offers cancellation without a sign-in link after Grok Build is disabled", async () => {
-    queryClient.setQueryData(organizationKeys.details("org-1"), { spec: { enabledExperimentalFeatures: [] } });
-    queryClient.setQueryData(experimentalFeaturesKeys.registry(), { features: [{ id: "cursor" }] });
+  it("offers cancellation without a sign-in link when sign-in is unavailable", async () => {
     requests.mockImplementation(async (request) =>
-      connectionResponse(request.method === "POST" ? disconnected : pending),
+      connectionResponse(request.method === "POST" ? disconnected : { ...pending, available: false }),
     );
     render(page({ throughRoute: true }));
     fireEvent.click(await button("View sign-in"));
@@ -257,31 +253,18 @@ describe("Grok Build account settings", () => {
     expect(screen.queryByRole("meter")).not.toBeInTheDocument();
   });
 
-  it.each([false, true])(
-    "keeps disconnect available through the route when Grok Build is enabled: %s",
-    async (enabled) => {
-      queryClient.setQueryDefaults(organizationKeys.details("org-1"), { staleTime: Infinity });
-      queryClient.setQueryDefaults(experimentalFeaturesKeys.registry(), { staleTime: Infinity });
-      queryClient.setQueryData(organizationKeys.details("org-1"), {
-        spec: { enabledExperimentalFeatures: enabled ? ["cursor"] : [] },
-      });
-      queryClient.setQueryData(experimentalFeaturesKeys.registry(), { features: [{ id: "cursor", released: false }] });
-      let connection = ready;
-      requests.mockImplementation(async (request) => {
-        if (request.method === "DELETE") connection = disconnected;
-        return connectionResponse(connection);
-      });
-      render(page({ throughRoute: true }));
-      const disconnect = await button("Disconnect Grok Build");
-      if (!enabled) {
-        expect(screen.queryByRole("button", { name: "Refresh usage" })).not.toBeInTheDocument();
-        expect(requests.mock.calls.some(([request]) => request.url.endsWith("/cursor-usage"))).toBe(false);
-      }
-      fireEvent.click(disconnect);
-      expect((await button("Connect Grok Build")).hasAttribute("disabled")).toBe(!enabled);
-      expect(writes()).toEqual(["DELETE /api/v1/me/cursor-connection"]);
-    },
-  );
+  it("disconnects through the account route with a hosted default", async () => {
+    let connection = ready;
+    requests.mockImplementation(async (request) => {
+      if (request.method === "DELETE") connection = disconnected;
+      return connectionResponse(connection);
+    });
+    render(page({ throughRoute: true }));
+    const disconnect = await button("Disconnect Grok Build");
+    fireEvent.click(disconnect);
+    expect(await button("Connect Grok Build")).toBeEnabled();
+    expect(writes()).toEqual(["DELETE /api/v1/me/cursor-connection"]);
+  });
 
   it("refreshes the member's models across workspaces without another sign-in", async () => {
     const ownCatalog = ["factories", "org-1", "factory-2", "line-runner-models"];

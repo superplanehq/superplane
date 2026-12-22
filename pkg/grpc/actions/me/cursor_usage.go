@@ -43,9 +43,6 @@ func (s *CursorUsage) Describe(ctx context.Context) (*pb.DescribeCursorUsageResp
 		if err := models.CheckCursorMemberForRead(tx, orgID, memberID); err != nil {
 			return err
 		}
-		if _, err := models.FindOrganizationByIDInTransaction(tx, orgID.String()); err != nil {
-			return err
-		}
 		var err error
 		response.LastFailureReason, err = models.LatestCursorFailureReason(tx, orgID, memberID, time.Now().UTC().AddDate(0, 0, -30))
 		return err

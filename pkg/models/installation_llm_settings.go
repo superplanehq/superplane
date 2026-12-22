@@ -5,14 +5,11 @@ import (
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/billing"
-	"github.com/superplanehq/superplane/pkg/features"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 const installationLLMSettingsID = 1
-
-var ErrHostedDefaultWouldDisableCursor = errors.New("the hosted default would disable Grok Build subscriptions in existing workspaces")
 
 // InstallationLLMSettings is the singleton hosted-provider selection policy.
 // Billing policy shares its table and owns separate columns.
@@ -47,11 +44,6 @@ func UpdateInstallationLLMSettings(tx *gorm.DB, settings InstallationLLMSettings
 		if err := AssertDefaultHostedLLMModelAllowed(tx, defaultModel); err != nil {
 			return err
 		}
-		if defaultModel.IsSet() && !InstallationDefaultHostedLLMModel(current).IsSet() {
-			if err := checkHostedDefaultCursorAccess(tx); err != nil {
-				return err
-			}
-		}
 		now := time.Now()
 		provider, model := stringPointer(defaultModel.Provider), stringPointer(defaultModel.Model)
 		if err := tx.Model(current).Updates(map[string]any{
@@ -67,26 +59,6 @@ func UpdateInstallationLLMSettings(tx *gorm.DB, settings InstallationLLMSettings
 		return nil, err
 	}
 	return saved, nil
-}
-
-func checkHostedDefaultCursorAccess(tx *gorm.DB) error {
-	if features.IsReleased(features.FeatureCursor) {
-		return nil
-	}
-	workspaces := tx.Model(&Factory{}).Select("1").
-		Joins("JOIN organizations ON organizations.id = factories.organization_id AND organizations.deleted_at IS NULL").
-		Where("factories.onboarding_completed_at IS NOT NULL").
-		Where("factories.onboarding_config->>'codex_subscription' = 'true'").
-		Where("factories.onboarding_config->>'subscription_provider' = ?", SubscriptionProviderCursor).
-		Where("NOT COALESCE(jsonb_exists(organizations.enabled_experimental_features, ?), false)", features.FeatureCursor)
-	var blocked bool
-	if err := tx.Raw("SELECT EXISTS (?)", workspaces).Scan(&blocked).Error; err != nil {
-		return err
-	}
-	if blocked {
-		return ErrHostedDefaultWouldDisableCursor
-	}
-	return nil
 }
 
 func findOrCreateInstallationLLMSettings(tx *gorm.DB) (*InstallationLLMSettings, error) {
