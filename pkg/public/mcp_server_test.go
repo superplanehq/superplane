@@ -28,6 +28,7 @@ import (
 )
 
 const mcpTestPKCEVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+const mcpTestAppOrigin = "http://localhost:8000"
 
 func mcpEnabledServer(t *testing.T) (*support.ResourceRegistry, *Server, *jwt.Signer) {
 	t.Helper()
@@ -87,6 +88,7 @@ func TestMCPDeleteAndBrowserRequestsUsePublicRoute(t *testing.T) {
 	const challengeURL = "http://localhost:8000/.well-known/oauth-protected-resource/mcp"
 	t.Setenv("ALLOWED_WS_ORIGINS", allowedOrigin+":443")
 	r, server, signer := mcpEnabledServer(t)
+	server.BaseURL = mcpTestAppOrigin
 	server.WebhooksBaseURL = publicOrigin
 	server.InitRouter()
 	server.RegisterWebRoutes("")
@@ -110,31 +112,39 @@ func TestMCPDeleteAndBrowserRequestsUsePublicRoute(t *testing.T) {
 		return tokens
 	}
 
-	t.Run("authenticated DELETE rejects session termination", func(t *testing.T) {
-		req := mcpRequest(http.MethodDelete, "/mcp", "")
-		req.Header.Set("Authorization", "Bearer "+token)
-		rec := serve(req)
-		header := rec.Result().Header
-		assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
-		assert.Equal(t, http.MethodPost, header.Get("Allow"))
-		assert.NotContains(t, header.Get("Content-Type"), "text/html")
-	})
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		t.Run("allowed "+method, func(t *testing.T) {
+			req := mcpRequest(method, "/mcp", "")
+			req.Header.Set("Origin", allowedOrigin)
+			rec := serve(req)
+			header := rec.Result().Header
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+			assert.Contains(t, header.Get("WWW-Authenticate"), challengeURL)
+			assert.Equal(t, allowedOrigin, header.Get("Access-Control-Allow-Origin"))
+			assert.Contains(t, headerTokens(header, "Access-Control-Expose-Headers"), "www-authenticate")
 
-	t.Run("unauthenticated DELETE receives a bearer challenge", func(t *testing.T) {
-		rec := serve(mcpRequest(http.MethodDelete, "/mcp", ""))
-		assert.Equal(t, http.StatusUnauthorized, rec.Code)
-		assert.Contains(t, rec.Result().Header.Get("WWW-Authenticate"), challengeURL)
-	})
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec = serve(req)
+			header = rec.Result().Header
+			assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+			assert.Equal(t, http.MethodPost, header.Get("Allow"))
+			assert.NotContains(t, header.Get("Content-Type"), "text/html")
+			assert.Equal(t, allowedOrigin, header.Get("Access-Control-Allow-Origin"))
+			assert.Contains(t, headerTokens(header, "Access-Control-Expose-Headers"), "allow")
+		})
+	}
 
 	for _, tc := range []struct {
 		name, origin, method, headers string
 		status                        int
 	}{
 		{"allowed preflight", allowedOrigin, http.MethodPost, "authorization, content-type", http.StatusNoContent},
+		{"GET preflight", allowedOrigin, http.MethodGet, "authorization", http.StatusNoContent},
+		{"DELETE preflight", allowedOrigin, http.MethodDelete, "authorization", http.StatusNoContent},
 		{"preflight with protocol version", allowedOrigin, http.MethodPost, "Mcp-Protocol-Version", http.StatusNoContent},
 		{"untrusted preflight", untrustedOrigin, http.MethodPost, "authorization, content-type", http.StatusForbidden},
 		{"preflight without origin", "", http.MethodPost, "authorization, content-type", http.StatusBadRequest},
-		{"unsupported method", allowedOrigin, http.MethodDelete, "authorization, content-type", http.StatusBadRequest},
+		{"unsupported method", allowedOrigin, http.MethodPut, "authorization, content-type", http.StatusBadRequest},
 		{"unsupported header", allowedOrigin, http.MethodPost, "authorization, mcp-session-id", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,7 +165,7 @@ func TestMCPDeleteAndBrowserRequestsUsePublicRoute(t *testing.T) {
 			}
 			assert.Empty(t, rec.Body.String())
 			assert.Equal(t, tc.origin, header.Get("Access-Control-Allow-Origin"))
-			assert.Equal(t, http.MethodPost, header.Get("Access-Control-Allow-Methods"))
+			assert.Contains(t, headerTokens(header, "Access-Control-Allow-Methods"), strings.ToLower(tc.method))
 			assert.ElementsMatch(t, []string{"authorization", "content-type", "mcp-protocol-version"}, headerTokens(header, "Access-Control-Allow-Headers"))
 		})
 	}
@@ -187,7 +197,7 @@ func TestMCPDeleteAndBrowserRequestsUsePublicRoute(t *testing.T) {
 				return
 			}
 			assert.Equal(t, tc.origin, header.Get("Access-Control-Allow-Origin"))
-			assert.Equal(t, "WWW-Authenticate", header.Get("Access-Control-Expose-Headers"))
+			assert.Contains(t, headerTokens(header, "Access-Control-Expose-Headers"), "www-authenticate")
 			if tc.status == http.StatusUnauthorized {
 				assert.Contains(t, header.Get("WWW-Authenticate"), challengeURL)
 				return
@@ -205,58 +215,100 @@ func TestMCPDeleteAndBrowserRequestsUsePublicRoute(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, rec.Code)
 		assert.Contains(t, rec.Header().Get("WWW-Authenticate"), publicOrigin+"/.well-known/oauth-protected-resource/mcp")
 	})
+
+	t.Run("configured app origin reaches bearer authentication", func(t *testing.T) {
+		req := mcpRequest(http.MethodPost, "/mcp", "")
+		req.Header.Set("Origin", mcpTestAppOrigin)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := serve(req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Contains(t, rec.Header().Get("WWW-Authenticate"), challengeURL)
+	})
 }
 
 func TestMCPOAuthBrowserRoutes(t *testing.T) {
 	const allowedOrigin = "https://mcp-client.example"
 	t.Setenv("ALLOWED_WS_ORIGINS", allowedOrigin)
 	_, server, _ := mcpEnabledServer(t)
+	server.BaseURL = mcpTestAppOrigin
+	server.WebhooksBaseURL = "https://public-mcp.example"
+	server.InitRouter()
+
+	t.Run("configured app origin reaches token exchange", func(t *testing.T) {
+		req := mcpRequest(http.MethodPost, "/oauth/token", "grant_type=unsupported")
+		req.Header.Set("Origin", mcpTestAppOrigin)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		server.Router.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "unsupported_grant_type")
+	})
 
 	for _, tc := range []struct {
-		path, method, contentType, body string
-		status                          int
+		path, contentType, body string
 	}{
-		{"/.well-known/oauth-protected-resource", http.MethodGet, "", "", http.StatusOK},
-		{"/.well-known/oauth-protected-resource/mcp", http.MethodGet, "", "", http.StatusOK},
-		{"/.well-known/oauth-authorization-server", http.MethodGet, "", "", http.StatusOK},
-		{"/.well-known/oauth-authorization-server/mcp", http.MethodGet, "", "", http.StatusOK},
-		{"/oauth/token", http.MethodPost, "application/x-www-form-urlencoded", "grant_type=unsupported", http.StatusBadRequest},
-		{"/oauth/register", http.MethodPost, "application/json", "{}", http.StatusBadRequest},
+		{"/oauth/token", "application/x-www-form-urlencoded", "grant_type=unsupported"},
+		{"/oauth/register", "application/json", "{}"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			preflight := mcpRequest(http.MethodOptions, tc.path, "")
 			preflight.Header.Set("Origin", allowedOrigin)
-			preflight.Header.Set("Access-Control-Request-Method", tc.method)
-			if tc.contentType != "" {
-				preflight.Header.Set("Access-Control-Request-Headers", "content-type")
-			}
+			preflight.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			preflight.Header.Set("Access-Control-Request-Headers", "content-type")
 			rec := httptest.NewRecorder()
 			server.Router.ServeHTTP(rec, preflight)
 			assert.Equal(t, http.StatusNoContent, rec.Code)
 			assert.Equal(t, allowedOrigin, rec.Header().Get("Access-Control-Allow-Origin"))
-			assert.Equal(t, tc.method, rec.Header().Get("Access-Control-Allow-Methods"))
-			if tc.contentType != "" {
-				assert.Contains(t, rec.Header().Get("Access-Control-Allow-Headers"), "Content-Type")
-			}
+			assert.Equal(t, http.MethodPost, rec.Header().Get("Access-Control-Allow-Methods"))
+			assert.Contains(t, rec.Header().Get("Access-Control-Allow-Headers"), "Content-Type")
 
-			req := mcpRequest(tc.method, tc.path, tc.body)
-			if tc.contentType != "" {
-				req.Header.Set("Content-Type", tc.contentType)
-			}
+			req := mcpRequest(http.MethodPost, tc.path, tc.body)
+			req.Header.Set("Content-Type", tc.contentType)
 			req.Header.Set("Origin", allowedOrigin)
 			rec = httptest.NewRecorder()
 			server.Router.ServeHTTP(rec, req)
-			assert.Equal(t, tc.status, rec.Code)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
 			assert.Equal(t, allowedOrigin, rec.Header().Get("Access-Control-Allow-Origin"))
 			assert.Contains(t, rec.Header().Values("Vary"), "Origin")
 			assert.Empty(t, rec.Header().Get("Access-Control-Allow-Credentials"))
 
-			req = mcpRequest(tc.method, tc.path, tc.body)
-			req.Header.Set("Origin", "https://untrusted.example")
+			req = mcpRequest(http.MethodPost, tc.path, tc.body)
+			req.Host = "untrusted.example"
+			req.Header.Set("Origin", "http://untrusted.example")
 			rec = httptest.NewRecorder()
 			server.Router.ServeHTTP(rec, req)
 			assert.Equal(t, http.StatusForbidden, rec.Code)
 			assert.Empty(t, rec.Header().Get("Access-Control-Allow-Origin"))
+		})
+	}
+
+	for _, path := range []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/mcp",
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/mcp",
+	} {
+		t.Run(path, func(t *testing.T) {
+			for _, origin := range []string{"null", "vscode-file://vscode-app", "http://localhost:6274"} {
+				req := mcpRequest(http.MethodGet, path, "")
+				req.Header.Set("Origin", origin)
+				rec := httptest.NewRecorder()
+				server.Router.ServeHTTP(rec, req)
+				assert.Equal(t, http.StatusOK, rec.Code, origin)
+				assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"), origin)
+				assert.Empty(t, rec.Header().Get("Access-Control-Allow-Credentials"), origin)
+				assert.Equal(t, "application/json", rec.Header().Get("Content-Type"), origin)
+			}
+
+			preflight := mcpRequest(http.MethodOptions, path, "")
+			preflight.Header.Set("Origin", "http://localhost:6274")
+			preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, preflight)
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+			assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
+			assert.Equal(t, http.MethodGet, rec.Header().Get("Access-Control-Allow-Methods"))
 		})
 	}
 }

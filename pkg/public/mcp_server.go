@@ -367,7 +367,7 @@ func (s *Server) handleMCPRegister(w http.ResponseWriter, r *http.Request) {
 func (s *Server) registerMCPBrowserRoutes(router *mux.Router) {
 	allowedOrigins := make(map[string]struct{})
 	// Trust configured URLs only. The request host is not an allowlist entry.
-	for _, raw := range append(getAllowedOrigins(), s.mcpOAuthBaseURL()) {
+	for _, raw := range append(getAllowedOrigins(), s.BaseURL, s.mcpOAuthBaseURL()) {
 		if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil {
 			if origin := canonicalMCPOrigin(parsed); origin != "" {
 				allowedOrigins[origin] = struct{}{}
@@ -375,16 +375,30 @@ func (s *Server) registerMCPBrowserRoutes(router *mux.Router) {
 		}
 	}
 
-	registerOAuthRoute := func(path, method string, next http.HandlerFunc, allowedHeaders ...string) {
-		router.HandleFunc(path, mcpBrowserHandler(allowedOrigins, next, method, allowedHeaders...)).Methods(method, http.MethodOptions)
+	router.HandleFunc(mcpserver.PathProtectedResource, mcpDiscoveryHandler(s.handleMCPProtectedResource)).Methods(http.MethodGet, http.MethodOptions)
+	router.HandleFunc(mcpserver.PathProtectedResourceMCP, mcpDiscoveryHandler(s.handleMCPProtectedResource)).Methods(http.MethodGet, http.MethodOptions)
+	router.HandleFunc(mcpserver.PathAuthorizationServer, mcpDiscoveryHandler(s.handleMCPAuthorizationServer)).Methods(http.MethodGet, http.MethodOptions)
+	router.HandleFunc(mcpserver.PathAuthorizationServerMCP, mcpDiscoveryHandler(s.handleMCPAuthorizationServer)).Methods(http.MethodGet, http.MethodOptions)
+
+	registerOAuthPost := func(path string, next http.HandlerFunc) {
+		router.HandleFunc(path, mcpBrowserHandler(allowedOrigins, next, []string{http.MethodPost}, "Content-Type")).Methods(http.MethodPost, http.MethodOptions)
 	}
-	registerOAuthRoute(mcpserver.PathProtectedResource, http.MethodGet, s.handleMCPProtectedResource)
-	registerOAuthRoute(mcpserver.PathProtectedResourceMCP, http.MethodGet, s.handleMCPProtectedResource)
-	registerOAuthRoute(mcpserver.PathAuthorizationServer, http.MethodGet, s.handleMCPAuthorizationServer)
-	registerOAuthRoute(mcpserver.PathAuthorizationServerMCP, http.MethodGet, s.handleMCPAuthorizationServer)
-	registerOAuthRoute(mcpserver.PathToken, http.MethodPost, s.handleMCPToken, "Content-Type")
-	registerOAuthRoute(mcpserver.PathRegister, http.MethodPost, s.handleMCPRegister, "Content-Type")
-	router.HandleFunc(mcpserver.PathMCP, mcpBrowserHandler(allowedOrigins, s.handleMCP, http.MethodPost, "Authorization", "Content-Type", "MCP-Protocol-Version"))
+	registerOAuthPost(mcpserver.PathToken, s.handleMCPToken)
+	registerOAuthPost(mcpserver.PathRegister, s.handleMCPRegister)
+	router.HandleFunc(mcpserver.PathMCP, mcpBrowserHandler(allowedOrigins, s.handleMCP,
+		[]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "Authorization", "Content-Type", "MCP-Protocol-Version"))
+}
+
+func mcpDiscoveryHandler(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			w.Header().Add("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+			handleMCPPreflight(w, r, "*", []string{http.MethodGet}, nil)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		next(w, r)
+	}
 }
 
 func canonicalMCPOrigin(u *url.URL) string {
@@ -407,7 +421,7 @@ func mcpBrowserOriginAllowed(origin string, allowedOrigins map[string]struct{}) 
 	return allowed
 }
 
-func mcpBrowserHandler(allowedOrigins map[string]struct{}, next http.HandlerFunc, method string, allowedHeaders ...string) http.HandlerFunc {
+func mcpBrowserHandler(allowedOrigins map[string]struct{}, next http.HandlerFunc, allowedMethods []string, allowedHeaders ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		headers := w.Header()
 		headers.Add("Vary", "Origin")
@@ -424,19 +438,19 @@ func mcpBrowserHandler(allowedOrigins map[string]struct{}, next http.HandlerFunc
 
 		// Browsers send preflight requests without the bearer token.
 		if r.Method == http.MethodOptions {
-			handleMCPPreflight(w, r, origin, method, allowedHeaders)
+			handleMCPPreflight(w, r, origin, allowedMethods, allowedHeaders)
 			return
 		}
-		if r.Method == method && origin != "" {
+		if origin != "" && slices.Contains(allowedMethods, r.Method) {
 			headers.Set("Access-Control-Allow-Origin", origin)
 		}
 		next(w, r)
 	}
 }
 
-func handleMCPPreflight(w http.ResponseWriter, r *http.Request, origin, method string, allowedHeaders []string) {
+func handleMCPPreflight(w http.ResponseWriter, r *http.Request, allowOrigin string, allowedMethods, allowedHeaders []string) {
 	methods := r.Header.Values("Access-Control-Request-Method")
-	if origin == "" || len(methods) != 1 || methods[0] != method {
+	if r.Header.Get("Origin") == "" || len(methods) != 1 || !slices.Contains(allowedMethods, methods[0]) {
 		http.Error(w, "Invalid MCP preflight", http.StatusBadRequest)
 		return
 	}
@@ -451,8 +465,8 @@ func handleMCPPreflight(w http.ResponseWriter, r *http.Request, origin, method s
 		}
 	}
 
-	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Set("Access-Control-Allow-Methods", method)
+	w.Header().Set("Access-Control-Allow-Origin", allowOrigin)
+	w.Header().Set("Access-Control-Allow-Methods", methods[0])
 	if len(allowedHeaders) > 0 {
 		w.Header().Set("Access-Control-Allow-Headers", strings.Join(allowedHeaders, ", "))
 	}
@@ -461,7 +475,7 @@ func handleMCPPreflight(w http.ResponseWriter, r *http.Request, origin, method s
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if w.Header().Get("Access-Control-Allow-Origin") != "" {
-		w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate")
+		w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate, Allow")
 	}
 	origin := s.mcpOrigin(r)
 	resource := mcpserver.ResourceURL(origin)
