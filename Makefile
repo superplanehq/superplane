@@ -804,6 +804,7 @@ image.scan.archive:
 	$(COMPOSE) exec -T app bash ./scripts/vulnerability-check.sh --image-archive "/app/$(IMAGE_ARCHIVE)"
 
 test.image:
+	bash scripts/build_image_publish_test.sh
 	$(COMPOSE) exec -T app bash /app/scripts/build_image_ownership_test.sh
 
 image.auth:
@@ -811,8 +812,19 @@ image.auth:
 	@printf "%s" "$$GHCR_PUSH_TOKEN" | docker login ghcr.io -u superplanehq --password-stdin
 
 image.push:
-	docker tag $(IMAGE):$(IMAGE_TAG) $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
-	docker push $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
+	docker tag "$(IMAGE):$(IMAGE_TAG)" "$(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)"
+	@image="$(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)"; delay=5; \
+	for attempt in 1 2 3; do \
+	  docker push "$$image" && exit 0; \
+	  status=$$?; \
+	  if [ "$$attempt" -eq 3 ]; then \
+	    echo "docker push $$image failed after 3 attempts." >&2; \
+	    exit "$$status"; \
+	  fi; \
+	  echo "docker push $$image failed (attempt $$attempt/3); retrying in $${delay}s..." >&2; \
+	  sleep "$$delay"; \
+	  delay=$$((delay * 2)); \
+	done
 
 .PHONY: runner.integrations.gen
 runner.integrations.gen:
