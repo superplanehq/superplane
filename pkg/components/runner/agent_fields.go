@@ -307,7 +307,7 @@ func AgentEnableReviewerField() configuration.Field {
 		Label:       "Enable code review",
 		Type:        configuration.FieldTypeBool,
 		Default:     false,
-		Description: "Let runner review use this task's model and credentials.",
+		Description: "Provide this task's model and credentials to review scripts.",
 	}
 }
 
