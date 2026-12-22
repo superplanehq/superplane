@@ -444,7 +444,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	response, scopeErr := mcpserver.HandleJSONRPC(r.Context(), runtime, claims, message)
 	if scopeErr != nil {
-		w.Header().Set("WWW-Authenticate", mcpserver.InsufficientScopeChallenge(origin, scopeErr.RequiredScopes))
+		w.Header().Set("WWW-Authenticate", mcpserver.InsufficientScopeChallenge(origin, scopeErr.ChallengeScopes))
 		http.Error(w, scopeErr.Error(), http.StatusForbidden)
 		return
 	}

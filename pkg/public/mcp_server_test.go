@@ -1,7 +1,6 @@
 package public
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -224,8 +223,11 @@ func callMCPTool(t *testing.T, server *Server, token, name string, args map[stri
 }
 
 func TestMCPToolScopeChallenges(t *testing.T) {
-	r, server, signer := mcpEnabledServer(t)
+	r := support.Setup(t)
+	server, _, accountToken := setupTestServer(r, t)
+	signer := server.jwt
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureSuperPlaneMCPServer))
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, "Scope fixture", "", "SCP")
 	require.NoError(t, err)
@@ -254,16 +256,15 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 		name, tool, token, scope string
 		args                     map[string]any
 	}{
-		{"create", "create_task", readOnly, create, map[string]any{"workspace": factory.ID.String(), "title": "New task"}},
-		{"create in unapproved workspace", "create_task", readOnly, create, map[string]any{"workspace": unapprovedWorkspace, "title": "New task"}},
-		{"assign", "assign_task", readOnly, update, map[string]any{"task": order.ID.String(), "unassign": true}},
-		{"assign nonexistent task", "assign_task", readOnly, update, map[string]any{"task": uuid.NewString(), "unassign": true}},
-		{"send message", "send_task_message", readOnly, update, map[string]any{"task": order.ID.String(), "message": "Hello"}},
-		{"run merge confidence", "run_merge_confidence", readOnly, update, map[string]any{"task": order.ID.String()}},
-		{"hand off with read", "hand_off_task", readOnly, handoff, handoffArgs},
+		{"create in unapproved workspace", "create_task", readOnly, read + " " + create, map[string]any{"workspace": unapprovedWorkspace, "title": "New task"}},
+		{"assign", "assign_task", readOnly, read + " " + update, map[string]any{"task": order.ID.String(), "unassign": true}},
+		{"assign nonexistent task", "assign_task", readOnly, read + " " + update, map[string]any{"task": uuid.NewString(), "unassign": true}},
+		{"send message", "send_task_message", readOnly, read + " " + update, map[string]any{"task": order.ID.String(), "message": "Hello"}},
+		{"run merge confidence", "run_merge_confidence", readOnly, read + " " + update, map[string]any{"task": order.ID.String()}},
+		{"hand off with read", "hand_off_task", readOnly, read + " " + handoff, handoffArgs},
 		{"hand off with create", "hand_off_task", createOnly, handoff, handoffArgs},
 		{"hand off with update", "hand_off_task", updateOnly, handoff, handoffArgs},
-		{"read without read scope", "get_task", updateOnly, read, map[string]any{"task": order.ID.String()}},
+		{"read without read scope", "get_task", updateOnly, read + " " + update, map[string]any{"task": order.ID.String()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := callMCPTool(t, server, tc.token, tc.tool, tc.args)
@@ -275,6 +276,42 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 			assert.Contains(t, challenge, `resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp"`)
 		})
 	}
+
+	t.Run("scope upgrade lets the client create and read the same task", func(t *testing.T) {
+		const title = "Task created after consent"
+		args := map[string]any{"workspace": factory.ID.String(), "title": title}
+		rec := callMCPTool(t, server, readOnly, "create_task", args)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		_, value, ok := strings.Cut(rec.Header().Get("WWW-Authenticate"), `scope="`)
+		require.True(t, ok)
+		scope, _, ok := strings.Cut(value, `"`)
+		require.True(t, ok)
+
+		query := mcpAuthorizationQuery()
+		query.Set("scope", scope)
+		review := submitMCPAuthorization(server, accountToken, http.MethodGet, query)
+		require.Equal(t, http.StatusOK, review.Code, review.Body.String())
+		form := url.Values{
+			"consent": {mcpConsentToken(t, review.Body.String())}, "organization_id": {claims.OrgID.String()},
+			"workspaces_for": {claims.OrgID.String()}, "factory_id": {factory.ID.String()},
+		}
+		approval := submitMCPAuthorization(server, accountToken, http.MethodPost, form)
+		token := assertMCPAuthorizationScopes(t, server, approval, scope)
+
+		created := callMCPTool(t, server, token, "create_task", args)
+		require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+		var response struct{ Result mcpserver.ToolResult }
+		require.NoError(t, json.Unmarshal(created.Body.Bytes(), &response))
+		require.False(t, response.Result.IsError, created.Body.String())
+		require.Len(t, response.Result.Content, 1)
+		var task struct{ ID string }
+		require.NoError(t, json.Unmarshal([]byte(response.Result.Content[0]["text"].(string)), &task))
+		require.NotEmpty(t, task.ID)
+
+		got := callMCPTool(t, server, token, "get_task", map[string]any{"task": task.ID})
+		require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+		assert.Contains(t, got.Body.String(), title)
+	})
 
 	t.Run("read with read scope", func(t *testing.T) {
 		rec := callMCPTool(t, server, readOnly, "get_task", map[string]any{"task": order.ID.String()})
@@ -324,6 +361,11 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 		insertMCPAccessGrant(t, stale)
 		permissionDenied, err := mcpserver.MintAccessToken(signer, stale, time.Hour)
 		require.NoError(t, err)
+		t.Run("scope upgrade omits an old scope that the role no longer permits", func(t *testing.T) {
+			rec := callMCPTool(t, server, permissionDenied, "get_task", map[string]any{"task": order.ID.String()})
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `scope="`+read+`"`)
+		})
 
 		for _, tc := range []struct{ token, workspace string }{
 			{permissionDenied, factory.ID.String()},
@@ -504,12 +546,14 @@ func TestMCPProtectedResourceMetadataOnResourcePath(t *testing.T) {
 			server.Router.ServeHTTP(rec, req)
 			require.Equal(t, http.StatusOK, rec.Code)
 			var body struct {
-				Resource        string   `json:"resource"`
-				ScopesSupported []string `json:"scopes_supported"`
+				Resource               string   `json:"resource"`
+				ScopesSupported        []string `json:"scopes_supported"`
+				BearerMethodsSupported []string `json:"bearer_methods_supported"`
 			}
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 			assert.Equal(t, "http://localhost:8000/mcp", body.Resource)
 			assert.ElementsMatch(t, []string{"work_orders:read", "work_orders:create", "work_orders:update"}, body.ScopesSupported)
+			assert.Equal(t, []string{"header"}, body.BearerMethodsSupported)
 		})
 	}
 }
@@ -1003,7 +1047,7 @@ func submitMCPAuthorization(server *Server, token, method string, values url.Val
 	return res
 }
 
-func assertMCPAuthorizationScopes(t *testing.T, server *Server, approval *httptest.ResponseRecorder, scopes string) {
+func assertMCPAuthorizationScopes(t *testing.T, server *Server, approval *httptest.ResponseRecorder, scopes string) string {
 	t.Helper()
 	require.Equal(t, http.StatusFound, approval.Code, approval.Body.String())
 	location, err := url.Parse(approval.Header().Get("Location"))
@@ -1021,6 +1065,7 @@ func assertMCPAuthorizationScopes(t *testing.T, server *Server, approval *httpte
 	claims, err := mcpserver.ParseAccessToken(server.jwt, token.AccessToken, "http://localhost:8000/mcp")
 	require.NoError(t, err)
 	require.Equal(t, strings.Fields(scopes), claims.Scopes)
+	return token.AccessToken
 }
 
 func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {

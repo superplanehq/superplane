@@ -5,9 +5,10 @@ import "strings"
 func ProtectedResourceMetadata(origin string) map[string]any {
 	resource := ResourceURL(origin)
 	return map[string]any{
-		"resource":              resource,
-		"authorization_servers": []string{origin},
-		"scopes_supported":      SupportedScopes,
+		"resource":                 resource,
+		"authorization_servers":    []string{origin},
+		"scopes_supported":         SupportedScopes,
+		"bearer_methods_supported": []string{"header"},
 	}
 }
 

@@ -807,6 +807,10 @@ func TestListMembersRequiresMembersRead(t *testing.T) {
 	runtime := &Runtime{Auth: r.AuthService}
 	_, err = runtime.CallTool(ctx, claims, "list_members", map[string]any{})
 	require.EqualError(t, err, "Not found")
+
+	claims.Scopes = []string{scopeUpdate}
+	_, err = runtime.CallTool(ctx, claims, "list_members", map[string]any{})
+	require.EqualError(t, err, "Not found")
 }
 
 func TestAssignTaskRequiresMembersRead(t *testing.T) {
@@ -847,6 +851,18 @@ func TestAssignTaskRequiresMembersRead(t *testing.T) {
 		require.EqualError(t, err, "Not found")
 		assert.Equal(t, []string{owner.ID.String()}, storedAssigneeIDs(t, factoryModel, order.ID))
 	}
+
+	underScoped := *claims
+	underScoped.Scopes = []string{scopeRead}
+	_, err = runtime.CallTool(ctx, &underScoped, "assign_task", map[string]any{
+		"task": order.ID.String(), "assignee": owner.ID.String(),
+	})
+	require.EqualError(t, err, "Not found")
+	_, err = runtime.CallTool(ctx, &underScoped, "assign_task", map[string]any{
+		"task": order.ID.String(), "unassign": true,
+	})
+	var scopeErr *InsufficientScopeError
+	require.ErrorAs(t, err, &scopeErr)
 
 	result, err := runtime.CallTool(ctx, claims, "assign_task", map[string]any{
 		"task":     order.ID.String(),

@@ -622,15 +622,20 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 }
 
 func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
+	assignee, unassign, err := assignmentArgs(args)
+	if err != nil {
+		return ToolResult{}, err
+	}
+	if !unassign {
+		if err := rt.authorizeMembersRead(ctx, claims); err != nil {
+			return ToolResult{}, err
+		}
+	}
 	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
 	task, err := stringArg(args, "task")
-	if err != nil {
-		return ToolResult{}, err
-	}
-	assignee, unassign, err := assignmentArgs(args)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -641,9 +646,6 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 
 	assigneeIDs := []string{}
 	if !unassign {
-		if err := rt.authorizeMembersRead(ctx, claims); err != nil {
-			return ToolResult{}, err
-		}
 		member, err := rt.findAssignee(ctx, claims, assignee)
 		if err != nil {
 			return ToolResult{}, err
@@ -674,10 +676,10 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) listMembers(ctx context.Context, claims *AccessClaims, _ map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
+	if err := rt.authorizeMembersRead(ctx, claims); err != nil {
 		return ToolResult{}, err
 	}
-	if err := rt.authorizeMembersRead(ctx, claims); err != nil {
+	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
 
@@ -854,9 +856,9 @@ func (rt *Runtime) authorizeMembersRead(ctx context.Context, claims *AccessClaim
 	return nil
 }
 
-// InsufficientScopeError identifies the full scope set required by the tool.
+// InsufficientScopeError identifies the scopes to request during consent.
 type InsufficientScopeError struct {
-	RequiredScopes []string
+	ChallengeScopes []string
 }
 
 func (*InsufficientScopeError) Error() string {
@@ -873,13 +875,28 @@ func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scopes .
 			return ToolError("Not found")
 		}
 	}
-	// Only request scopes that the user's role can grant through consent.
-	for _, scope := range scopes {
-		if !claims.HasScope(scope) {
-			return &InsufficientScopeError{RequiredScopes: scopes}
-		}
+	if slices.ContainsFunc(scopes, func(scope string) bool { return !claims.HasScope(scope) }) {
+		return &InsufficientScopeError{ChallengeScopes: rt.scopeUpgrade(ctx, claims, scopes)}
 	}
 	return nil
+}
+
+func (rt *Runtime) scopeUpgrade(ctx context.Context, claims *AccessClaims, required []string) []string {
+	// Consent replaces the grant, so retain existing scopes that the role still permits.
+	var scopes []string
+	for _, scope := range SupportedScopes {
+		if slices.Contains(required, scope) {
+			scopes = append(scopes, scope)
+			continue
+		}
+		if claims.HasScope(scope) {
+			allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
+			if err == nil && allowed {
+				scopes = append(scopes, scope)
+			}
+		}
+	}
+	return scopes
 }
 
 func checkScopePermission(ctx context.Context, auth authorization.PermissionChecker, userID, orgID uuid.UUID, scope string) (bool, error) {
