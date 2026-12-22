@@ -32,6 +32,11 @@ func TestAbuseWindowAndReviews(t *testing.T) {
 	previousReview := now.Add(-time.Hour)
 	legacy := AccountAbuseEvent{AccountID: account.ID, Action: "throttle", CreatedAt: previousReview.Add(-time.Minute), ConfirmedAt: &previousReview, ConfirmedBy: &admin}
 	require.NoError(t, db.Create(&legacy).Error)
+	legacyScan := AccountAbuseEvent{
+		AccountID: account.ID, Action: "restriction", CreatedAt: previousReview.Add(-time.Minute), ConfirmedAt: &previousReview, ConfirmedBy: &admin,
+		Evidence: "distinct failures in 60s. Requests 50, distinct failures 50, denied admin attempts 0, blocked destinations 0. Signals in 86400s: distinct failures",
+	}
+	require.NoError(t, db.Create(&legacyScan).Error)
 	for i := range 2 {
 		if i > 0 {
 			record(now)
@@ -51,6 +56,11 @@ func TestAbuseWindowAndReviews(t *testing.T) {
 		if i == 0 {
 			require.ErrorIs(t, rules.Review(db, account.ID, admin, event.ID), ErrInvalidAbuseEvent)
 			require.NoError(t, current.Unblock(db))
+			legacyScan.ID = uuid.Nil
+			legacyScan.ConfirmedAt, legacyScan.ConfirmedBy = nil, nil
+			legacyScan.CreatedAt = time.Now()
+			require.NoError(t, db.Create(&legacyScan).Error)
+			require.ErrorIs(t, rules.Review(db, account.ID, admin, legacyScan.ID), ErrInvalidAbuseEvent)
 			now = time.Now()
 			continue
 		}

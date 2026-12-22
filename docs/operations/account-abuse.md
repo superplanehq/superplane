@@ -107,7 +107,9 @@ send an authenticated administrator request to
 `POST /admin/api/accounts/{accountId}/block` with the
 `X-SuperPlane-Confirm-Abuse` header set to its incident ID.
 Confirmation keeps the account blocked. Only a new incident after the last
-confirmation can increase the count. A permanent ban rejects the unblock operation.
+confirmation can increase the count. Legacy scan and volume incidents remain
+in the audit history, but you cannot confirm them or count them toward a ban.
+A permanent ban rejects the unblock operation.
 
 Suspension preserves account data and memberships. It revokes sessions,
 personal tokens, and SuperPlane MCP OAuth codes and grants. It also revokes

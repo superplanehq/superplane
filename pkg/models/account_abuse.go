@@ -17,6 +17,10 @@ import (
 
 const unknownPathSignal = "unknown API paths"
 
+// Older evidence names the retired signals directly or in the list of signals.
+// Do not match the old counters, which were present even on network-only incidents.
+const retiredAbuseEvidence = `^(distinct failures|request volume) in |^[0-9]+ distinct paths returned client errors | (Recent signals|Signals in [0-9]+s): .*(distinct failures|request volume)`
+
 var (
 	ErrAccountBanned     = errors.New("permanent ban requires operator intervention")
 	ErrInvalidAbuseEvent = errors.New("incident is not eligible for confirmation")
@@ -255,10 +259,11 @@ func (rules *AccountAbuseRules) Review(db *gorm.DB, id, admin, incident uuid.UUI
 		if rules == nil {
 			return ErrInvalidAbuseEvent
 		}
-		eligibleActions := []string{"temporary suspension", "pending review", "investigation", "restriction"}
+		eligible := tx.Model(&AccountAbuseEvent{}).Where("account_id = ?", id).
+			Where("action IN ?", []string{"temporary suspension", "pending review", "investigation", "restriction"}).
+			Where("evidence !~ ?", retiredAbuseEvidence).Session(&gorm.Session{})
 		confirmed := tx.Model(&AccountAbuseEvent{}).Where("account_id = ? AND confirmed_at IS NOT NULL", id)
-		result := tx.Model(&AccountAbuseEvent{}).Where("id = ? AND account_id = ? AND confirmed_at IS NULL", incident, id).
-			Where("action IN ?", eligibleActions).
+		result := eligible.Where("id = ? AND confirmed_at IS NULL", incident).
 			Where("created_at > COALESCE((?), '-infinity'::timestamptz)", confirmed.Select("max(confirmed_at)")).
 			Updates(map[string]any{"confirmed_at": now, "confirmed_by": admin})
 		if result.Error != nil {
@@ -268,8 +273,7 @@ func (rules *AccountAbuseRules) Review(db *gorm.DB, id, admin, incident uuid.UUI
 			return ErrInvalidAbuseEvent
 		}
 		var count int64
-		if err := tx.Model(&AccountAbuseEvent{}).Where("account_id = ? AND confirmed_at IS NOT NULL", id).
-			Where("action IN ?", eligibleActions).Count(&count).Error; err != nil {
+		if err := eligible.Where("confirmed_at IS NOT NULL").Count(&count).Error; err != nil {
 			return err
 		}
 		if err := account.Block(tx, now); err != nil {

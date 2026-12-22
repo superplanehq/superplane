@@ -291,6 +291,9 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.pipeline().SignIn(r.Context(), conn, *identity, state.Redirect, existing)
 	if err != nil {
+		if failure, ok := err.(*core.Failure); ok && failure.AttemptedAccountID != uuid.Nil {
+			logging.AddRequestLogFields(r.Context(), map[string]any{"attempted_account_id": failure.AttemptedAccountID.String()})
+		}
 		code := core.CodeOf(err)
 		if code == "" {
 			code = core.CodeFailed
