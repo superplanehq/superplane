@@ -8,9 +8,8 @@ does not publish reviews or change the checkout.
 
 ## Run in Factory
 
-Use the [review automation](../../.superplane/automations/review-pull-request.yaml)
-as an example. To run the command without publication, use a script step
-in a v2 automation with a checked-out repository and a fetched base ref.
+To run the built-in command in Factory, use a script step in a v2
+automation with a checked-out repository and a fetched base ref.
 
 ```yaml
 agent:
@@ -36,31 +35,41 @@ credentials, project tools, or a previous conversation. The reviewer sends
 source excerpts to the selected provider. Only review code that the
 provider may process. Redaction is a precaution. Exclude sensitive inputs.
 
-## Review and fix a pull request
+## Review pull requests with RoboRev
 
-1. The review automation checks the current PR head. It updates one
-   summary comment and submits one GitHub review for all new P0–P2
-   findings. If GitHub rejects an inline location, the automation puts
-   the findings in the review body. A clean review has no inline comments.
-2. Set `with.pr_feedback.fix_superplane_reviews: true` on
-   `@superplane/pr-discussion` to start a separate run on review submission.
-   The trigger checks the connected GitHub App, batch marker, repository,
-   and head. It deduplicates deliveries for the same batch. A copied tag
-   from another user cannot start a SuperPlane review fix.
-3. The fixing agent checks all eligible findings together. It skips
-   incorrect or stale suggestions. It pushes at most one signed-off commit
-   for confirmed changes and posts a completion summary. A changed PR head
-   stops publication. Forks and automatic fix commits get verification
-   only. The next review can resolve threads with evidence of a fix.
+The shared Factory automation uses RoboRev v0.79.0 in local mode. Its
+Linux AMD64 and ARM64 downloads use pinned checksums. The runner needs
+HTTPS access to GitHub release assets and the configured model endpoint.
 
-Both [super.yml](../../.superplane/super.yml) and
-[codex.yml](../../.superplane/codex.yml) opt in. Codex also accepts
-Greptile feedback. Deploy the updated runner, API, and workers before
-syncing either configuration. Use a private dry run first. The publishing
-automation writes GitHub comments, reviews, status, and task checks.
-Its summary contains public finding history encoded as JSON in Base64.
-Concurrent GitHub submissions can race. The fixer deduplicates the batch
-even if GitHub receives two submissions.
+The review uses the model and credentials from the Factory agent. It
+uses Codex CLI for OpenAI, Claude Code for Anthropic, and OpenCode for
+hosted, OpenRouter, and supported custom endpoints. SDK-only Cursor tasks
+report a configuration error. A direct Codex run requires a Linux runner
+that supports the Codex sandbox. All agent routes request high reasoning.
+OpenCode has a 20-minute review limit. Codex and Claude Code each have a
+10-minute limit. Set provider spending limits to control API charges.
+
+The automation reviews the current head against its merge base. The GitHub
+App submits a review for each pull request, head, and base. The review records
+all open P0–P2 findings, even when there are no new inline comments. A retry
+of that comparison restores the task scores from the submitted review. It
+does not run the model or submit another review.
+
+Both [SuperPlane](../../.superplane/super.yml) and
+[Codex](../../.superplane/codex.yml) keep Address PR feedback enabled.
+The GitHub App must have pull request write access to publish findings.
+The automation does not use GitHub commit statuses. The feedback trigger
+authenticates the review author and binds the batch to its head. The fixer
+checks the findings and pushes at most one signed-off fix commit per batch.
+Forks and review fix commits receive review feedback without starting
+another fix. The automation leaves earlier review threads available for
+the maintainers.
+
+Run a manual review in a test factory before syncing production
+configuration. Confirm the configured agent can use its selected
+model, including for a subscription route. The quality benchmark used
+RoboRev commit `a46595b`, Codex CLI 0.153.2 and GPT-5.4 High. The pinned
+release, runner CLI and inherited model can differ from that benchmark.
 
 ## Run locally
 

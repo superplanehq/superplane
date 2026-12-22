@@ -38,6 +38,32 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: account_abuse_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.account_abuse_events (
+    id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    account_id uuid NOT NULL,
+    action text NOT NULL,
+    evidence text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    confirmed_by uuid,
+    confirmed_at timestamp with time zone,
+    notify_after timestamp with time zone
+);
+
+
+--
+-- Name: account_abuse_states; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.account_abuse_states (
+    account_id uuid NOT NULL,
+    activity jsonb NOT NULL
+);
+
+
+--
 -- Name: account_linked_accounts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -119,7 +145,9 @@ CREATE TABLE public.accounts (
     password_changed_at timestamp with time zone,
     blocked_at timestamp with time zone,
     deleted_at timestamp with time zone,
-    welcome_credit_granted_at timestamp with time zone
+    welcome_credit_granted_at timestamp with time zone,
+    suspended_until timestamp with time zone,
+    banned_at timestamp with time zone
 );
 
 
@@ -2911,6 +2939,22 @@ ALTER TABLE ONLY public.installation_license_activations ALTER COLUMN id SET DEF
 
 
 --
+-- Name: account_abuse_events account_abuse_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_abuse_events
+    ADD CONSTRAINT account_abuse_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: account_abuse_states account_abuse_states_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_abuse_states
+    ADD CONSTRAINT account_abuse_states_pkey PRIMARY KEY (account_id);
+
+
+--
 -- Name: account_linked_accounts account_linked_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4412,6 +4456,20 @@ ALTER TABLE ONLY public.workspace_usage_events
 
 ALTER TABLE ONLY public.workspace_usage_events
     ADD CONSTRAINT workspace_usage_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: account_abuse_events_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX account_abuse_events_account ON public.account_abuse_events USING btree (account_id, created_at);
+
+
+--
+-- Name: account_abuse_events_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX account_abuse_events_pending ON public.account_abuse_events USING btree (notify_after) WHERE (notify_after IS NOT NULL);
 
 
 --
@@ -6319,6 +6377,22 @@ CREATE INDEX workspace_templates_repository_index ON public.workspace_templates 
 
 
 --
+-- Name: account_abuse_events account_abuse_events_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_abuse_events
+    ADD CONSTRAINT account_abuse_events_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: account_abuse_states account_abuse_states_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_abuse_states
+    ADD CONSTRAINT account_abuse_states_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
 -- Name: account_linked_accounts account_linked_accounts_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8126,7 +8200,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261222021301	f
+20261222161630	f
 \.
 
 

@@ -18,6 +18,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/logging"
 )
 
+const GitHubAppCreatedRoute = "github-app-created"
+
 func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -278,9 +280,11 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactedPath := redactPathCredentials(path)
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
+	route := mux.CurrentRoute(r)
+	redactQuery := isMCPCallback || (route != nil && route.GetName() == GitHubAppCreatedRoute)
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
-	if !redactPath && !isMCPCallback && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
+	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
 		return r
 	}
 
@@ -291,10 +295,12 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.URL.Path = redactedPath
 		clone.URL.RawPath = ""
 	}
-	if isMCPCallback {
-		// The callback query carries the authorization code.
+	if redactQuery {
+		// These callback queries carry one-time codes.
 		clone.URL.RawQuery = ""
 		clone.URL.ForceQuery = false
+	}
+	if isMCPCallback {
 		clone.Header.Del("Authorization")
 		clone.Header.Del("Cookie")
 	}
@@ -306,7 +312,7 @@ func requestForSentry(r *http.Request) *http.Request {
 	if isForge {
 		clone.Header.Del("X-Forge-OAuth-System")
 	}
-	if redactPath || isMCPCallback || isIntegrationCallback {
+	if redactPath || redactQuery || isIntegrationCallback {
 		clone.RequestURI = clone.URL.RequestURI()
 	}
 	return clone

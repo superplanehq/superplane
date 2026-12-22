@@ -16,7 +16,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/automations"
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
-	"github.com/superplanehq/superplane/pkg/config"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -554,6 +553,10 @@ func ensureCustomProviderIntegration(
 		return nil, grpcerrors.InvalidArgument(nil, "Enter a public http or https URL.")
 	}
 	if err := llm.ValidateBaseURL(url); err != nil {
+		var denial core.NetworkDenial
+		if errors.As(err, &denial) {
+			core.NoteNetworkDenial(ctx)
+		}
 		return nil, grpcerrors.InvalidArgument(err, "Enter a public http or https URL.")
 	}
 	normalizedType, err := customllm.NormalizeAPIType(parsedType)
@@ -673,14 +676,6 @@ func nextInstallationName(tx *gorm.DB, orgID uuid.UUID, appName string) (string,
 	return "", fmt.Errorf("could not choose an installation name for %s", appName)
 }
 
-func requireModelSourceSwitchAccess(tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider) error {
-	// Cloud requires opt-in for a new switch even if the hosted default is missing.
-	if provider == models.SubscriptionProviderClaude && factory.SubscriptionProvider() != provider && !config.IsSelfHosted() {
-		return models.RequireClaudeCodeBYOS(tx, factory.OrganizationID)
-	}
-	return requireWorkspaceSubscriptionAccess(tx, factory.OrganizationID, provider)
-}
-
 func switchFactoryModelSource(
 	ctx context.Context,
 	tx *gorm.DB,
@@ -694,7 +689,7 @@ func switchFactoryModelSource(
 ) ([]uuid.UUID, string, error) {
 	source = strings.TrimSpace(source)
 	provider := modelSourceSubscriptionProvider(source)
-	if err := requireModelSourceSwitchAccess(tx, factory, provider); err != nil {
+	if err := requireWorkspaceSubscriptionAccess(tx, factory.OrganizationID, provider); err != nil {
 		return nil, "", err
 	}
 	subscription := provider != ""

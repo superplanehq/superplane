@@ -110,7 +110,7 @@ func HandleJSONRPC(ctx context.Context, runtime *Runtime, claims *AccessClaims, 
 }
 
 func initializeResult(params json.RawMessage) map[string]any {
-	version := "2024-11-05"
+	version := slices.Max(supportedProtocolVersions)
 	var parsed struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}

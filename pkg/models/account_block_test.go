@@ -31,6 +31,9 @@ func TestAccountBlockAndUnblock(t *testing.T) {
 	apiKey, err := CreateAPIKey(database.Conn(), org.ID, "org-key", &description, human.ID, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, apiKey.UpdateTokenHash(database.DB(t.Context()), "api-key-token-hash"))
+	delegatedKey, err := CreateAPIKey(database.Conn(), org.ID, "legacy-delegated-key", nil, apiKey.ID, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, delegatedKey.UpdateTokenHash(database.DB(t.Context()), "delegated-key-token-hash"))
 	require.NoError(t, human.Delete())
 
 	require.NoError(t, database.Conn().Transaction(func(tx *gorm.DB) error {
@@ -50,6 +53,9 @@ func TestAccountBlockAndUnblock(t *testing.T) {
 	refreshedKey, err := FindActiveUserByID(org.ID.String(), apiKey.ID.String())
 	require.NoError(t, err)
 	assert.Empty(t, refreshedKey.TokenHash)
+	refreshedDelegatedKey, err := FindActiveUserByID(org.ID.String(), delegatedKey.ID.String())
+	require.NoError(t, err)
+	assert.Empty(t, refreshedDelegatedKey.TokenHash)
 
 	remainingTokens, err := ListUserAPITokens(database.Conn(), human.ID)
 	require.NoError(t, err)
