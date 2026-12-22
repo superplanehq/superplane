@@ -9,6 +9,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/fleetmanager ./cmd/fleetmanager
 COPY pkg/fleets ./pkg/fleets
+COPY pkg/runners/egress ./pkg/runners/egress
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
   -ldflags="-s -w -X main.Version=${FLEET_MANAGER_VERSION}" \
   -o /fleet-manager ./cmd/fleetmanager
