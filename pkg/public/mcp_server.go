@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,7 +94,7 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	client, oauthErr := mcpserver.ResolveClient(r.Context(), db, httpClient, consent.ClientID, consent.RedirectURI)
 	if oauthErr != nil {
-		http.Error(w, oauthErr.Description, oauthErr.Status)
+		writeOAuthError(w, oauthErr)
 		return
 	}
 	organizationID := strings.TrimSpace(r.FormValue("organization_id"))
@@ -148,6 +149,11 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		if len(scopes) == 0 || !slices.Equal(scopes, consent.ReviewedScopes) {
 			return staleScopes
 		}
+		if client.Stored {
+			if err := models.ApproveMCPOAuthClient(tx, client.ID); err != nil {
+				return err
+			}
+		}
 		code, err = mcpserver.CreateAuthorizationCode(tx, &mcpserver.AuthorizeRequest{
 			ClientID:            consent.ClientID,
 			RedirectURI:         consent.RedirectURI,
@@ -173,6 +179,10 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	if consentErr != nil {
 		writeSelectionPage(consentErr.Error(), http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, models.ErrMCPOAuthClientNotFound) {
+		writeOAuthError(w, &mcpserver.OAuthError{Code: "invalid_client", Description: "Client registration is missing or expired.", Status: http.StatusBadRequest})
 		return
 	}
 
@@ -342,13 +352,16 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMCPRegister(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		writeOAuthError(w, &mcpserver.OAuthError{Code: "invalid_client_metadata", Description: "request body is not valid", Status: http.StatusBadRequest})
 		return
 	}
-	client, oauthErr := mcpserver.RegisterClient(database.DB(r.Context()), body)
+	client, oauthErr := mcpserver.RegisterClient(database.DB(r.Context()), body, s.mcpRegistrationLimit)
 	if oauthErr != nil {
+		if oauthErr.Status == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", strconv.Itoa(int(models.MCPOAuthRegistrationWindow/time.Second)))
+		}
 		writeOAuthError(w, oauthErr)
 		return
 	}
