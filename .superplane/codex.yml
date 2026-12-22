@@ -79,7 +79,7 @@ stages:
               automation: merge-confidence
               stage: verify
             publish_pr_check: true
-            publish_review_findings: true
+            publish_review_findings: false
             review_findings_body: false
             review_findings_comment: true
   - id: update-docs
