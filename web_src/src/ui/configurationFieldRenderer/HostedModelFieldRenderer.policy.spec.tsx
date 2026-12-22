@@ -63,6 +63,45 @@ function renderField(element: React.ReactElement) {
   return render(<MemoryRouter>{element}</MemoryRouter>);
 }
 
+describe("empty model catalog with a saved model", () => {
+  it("disables the model and thinking picker", () => {
+    mockSelectableModels([]);
+
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        onChange={vi.fn()}
+        organizationId="org-1"
+      />,
+    );
+
+    expect(screen.getByTestId("field-model-hosted-model")).toBeDisabled();
+  });
+
+  it("lets users clear the saved model without changing thinking in model-only mode", async () => {
+    const user = userEvent.setup();
+    const onValuesChange = vi.fn();
+    mockSelectableModels([]);
+
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        onChange={vi.fn()}
+        onValuesChange={onValuesChange}
+        allValues={{ thinkingLevel: "high" }}
+        organizationId="org-1"
+        modelOnly
+      />,
+    );
+
+    await user.click(screen.getByTestId("field-model-hosted-model"));
+    await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
+    expect(onValuesChange).toHaveBeenCalledWith({ model: undefined, thinkingLevel: "high" });
+  });
+});
+
 describe("subscription model picker", () => {
   it("shows Default for an unset model and saves an explicit subscription selection", async () => {
     mockSelectableModels([
@@ -300,17 +339,20 @@ describe("workspace policy replacement", () => {
           allValues={{ credentials: { source: scenario.source } }}
         />,
       );
-      expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("unavailable");
+      const trigger = screen.getByTestId("field-model-hosted-model");
+      expect(trigger).toHaveTextContent("unavailable");
       expect(screen.getByRole(scenario.source === "subscription" ? "status" : "alert")).toHaveTextContent(
         scenario.source === "subscription"
           ? "Your Codex account cannot run this model. Choose an available model here or for a specific task."
           : "Select an available model to replace the saved model.",
       );
       if (scenario.source === "subscription") {
-        expect(screen.getByTestId("field-model-hosted-model")).not.toHaveAttribute("aria-invalid");
+        expect(trigger).not.toHaveAttribute("aria-invalid");
+      } else {
+        expect(trigger).toHaveAttribute("aria-invalid", "true");
       }
       expect(onChange).not.toHaveBeenCalled();
-      await user.click(screen.getByTestId("field-model-hosted-model"));
+      await user.click(trigger);
       expect(screen.queryByRole("menuitem", { name: scenario.excluded })).not.toBeInTheDocument();
       await user.click(screen.getByRole("menuitem", { name: scenario.label }));
       expect(onChange).toHaveBeenCalledWith(scenario.allowed);

@@ -1,6 +1,5 @@
 import React from "react";
-import { Check, ChevronDown } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Check } from "lucide-react";
 import { Text } from "@/components/Text/text";
 import { useSelectablePickerModels } from "@/hooks/useSelectablePickerModels";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
@@ -31,13 +30,11 @@ import {
 } from "@/lib/thinkingLevel";
 import { cn } from "@/lib/utils";
 import { CursorModelSelect } from "@/ui/CursorModelMenu";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/dropdownMenu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/ui/dropdownMenu";
 import { DropdownMenuValueSub } from "@/ui/dropdownMenu/DropdownMenuValueSub";
+import { ModelThinkingSelectTrigger, modelTriggerClass } from "./ModelThinkingSelectTrigger";
 import type { FieldRendererProps } from "./types";
 import { StringFieldRenderer } from "./StringFieldRenderer";
-
-const modelTriggerClass =
-  "h-8 w-full justify-between !rounded-md border-gray-300 bg-white px-2.5 font-normal shadow-xs dark:border-gray-600/70 dark:bg-gray-800";
 
 export const HostedModelFieldRenderer: React.FC<FieldRendererProps> = (props) => {
   const provider = props.field.typeOptions?.hostedModel?.provider ?? "";
@@ -406,21 +403,18 @@ function ModelThinkingSelect({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild disabled={readOnly || (options.length === 0 && !(modelOnly && committedModel))}>
-          <Button
-            type="button"
-            variant="outline"
-            aria-invalid={(unavailable && unavailableSeverity === "error") || undefined}
-            data-testid={modelFieldTestId(fieldName, "model")}
-            className={cn(modelTriggerClass, triggerClassName)}
-          >
-            <span className="min-w-0 truncate">{selectedLabel}</span>
-            {modelOnly ? null : (
-              <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{thinkingLabel}</span>
-            )}
-            <ChevronDown className="size-4 opacity-50" aria-hidden />
-          </Button>
-        </DropdownMenuTrigger>
+        <ModelThinkingSelectTrigger
+          testId={modelFieldTestId(fieldName, "model")}
+          readOnly={readOnly}
+          optionCount={options.length}
+          modelOnly={modelOnly}
+          committedModel={committedModel}
+          unavailable={unavailable}
+          unavailableSeverity={unavailableSeverity}
+          selectedLabel={selectedLabel}
+          thinkingLabel={thinkingLabel}
+          triggerClassName={triggerClassName}
+        />
         <DropdownMenuContent align="start" className="min-w-44" data-testid={modelOnly ? modelListTestId : undefined}>
           {modelOnly && committedModel ? (
             <DropdownMenuItem onSelect={() => onCommit("", thinkingLevel)}>Use default model</DropdownMenuItem>
