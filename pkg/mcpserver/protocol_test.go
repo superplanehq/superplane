@@ -32,7 +32,8 @@ func TestToolsListSerializesAnnotations(t *testing.T) {
 		"hand_off_task":        {"Hand off task", false, true, true},
 	}
 
-	response := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
+	response, scopeErr := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
+	require.Nil(t, scopeErr)
 	raw, err := json.Marshal(response)
 	require.NoError(t, err)
 	var decoded struct {
@@ -74,11 +75,12 @@ func TestHandleJSONRPCEmptyDiscoveryLists(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.method, func(t *testing.T) {
-			resp := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{
+			resp, scopeErr := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{
 				JSONRPC: "2.0",
 				ID:      1,
 				Method:  tc.method,
 			})
+			require.Nil(t, scopeErr)
 			require.NotNil(t, resp)
 			assert.Nil(t, resp.Error)
 			result, ok := resp.Result.(map[string]any)
@@ -107,12 +109,13 @@ func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.requested, func(t *testing.T) {
-			resp := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{
+			resp, scopeErr := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{
 				JSONRPC: "2.0",
 				ID:      1,
 				Method:  "initialize",
 				Params:  json.RawMessage(`{"protocolVersion":"` + tc.requested + `"}`),
 			})
+			require.Nil(t, scopeErr)
 			require.NotNil(t, resp)
 			require.Nil(t, resp.Error)
 			result, ok := resp.Result.(map[string]any)
@@ -125,12 +128,13 @@ func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
 func TestInitializeIncludesServerIcons(t *testing.T) {
 	t.Parallel()
 
-	resp := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{
+	resp, scopeErr := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{
 		JSONRPC: "2.0",
 		ID:      1,
 		Method:  "initialize",
 		Params:  []byte(`{"protocolVersion":"2025-06-18"}`),
 	})
+	require.Nil(t, scopeErr)
 	require.NotNil(t, resp)
 	assert.Nil(t, resp.Error)
 	result, ok := resp.Result.(map[string]any)
