@@ -559,8 +559,11 @@ func TestOIDCTestSignIn(t *testing.T) {
 		require.NotContains(t, string(saved.LastTestResult), "cannot change")
 	})
 
-	t.Run("stores the claims and returns to the requested page", func(t *testing.T) {
-		response := f.testCallback(t, conn, fake, f.r.Account, settings)
+	t.Run("a new session for the same account can record success", func(t *testing.T) {
+		started := f.startTest(t, conn, f.testAccountCookie(t, f.r.Account), settings)
+		callback := testCallbackRequest(t, conn, fake, started)
+		callback.AddCookie(f.testAccountCookie(t, f.r.Account))
+		response := f.completeTest(t, callback)
 		location, err := url.Parse(response.Header().Get("Location"))
 		require.NoError(t, err)
 		require.Equal(t, settings, location.Path)
@@ -582,6 +585,84 @@ func TestOIDCTestSignIn(t *testing.T) {
 		require.Contains(t, location, "/"+f.r.Organization.Slug+"/settings/sso")
 		require.Contains(t, location, "sso_test=ok")
 	})
+
+	t.Run("an authorized test records a provider rejection", func(t *testing.T) {
+		session := f.testAccountCookie(t, f.r.Account)
+		started := f.startTest(t, conn, session, settings)
+		callback := testCallbackRequest(t, conn, fake, started)
+		callback.AddCookie(session)
+		query := callback.URL.Query()
+		query.Set("error", "access_denied")
+		callback.URL.RawQuery = query.Encode()
+		f.completeTest(t, callback)
+
+		saved, err := models.FindSSOConnectionByID(database.Conn(), conn.ID)
+		require.NoError(t, err)
+		var result models.SSOTestResultDocument
+		require.NoError(t, json.Unmarshal(saved.LastTestResult, &result))
+		require.False(t, result.OK)
+		require.Contains(t, result.Error, "access_denied")
+	})
+
+	assertUnchanged := func(t *testing.T, f *flow, conn *models.SSOConnection, callback *http.Request) {
+		t.Helper()
+		before, err := models.FindSSOConnectionByID(database.Conn(), conn.ID)
+		require.NoError(t, err)
+		require.NotNil(t, before.LastTestedAt)
+		f.completeTest(t, callback)
+		after, err := models.FindSSOConnectionByID(database.Conn(), conn.ID)
+		require.NoError(t, err)
+		require.Equal(t, before.LastTestResult, after.LastTestResult)
+		require.Equal(t, before.LastTestedAt, after.LastTestedAt)
+	}
+
+	for _, change := range []string{"membership removed", "permission removed", "different account", "no session", "password changed", "legacy state"} {
+		t.Run("preserves the result when "+change, func(t *testing.T) {
+			account, err := models.CreateAccount("SSO Admin", strings.ReplaceAll(change, " ", "-")+"@example.com")
+			require.NoError(t, err)
+			orgID := f.r.Organization.ID
+			user, err := models.CreateUser(orgID, account.ID, account.Email, account.Name)
+			require.NoError(t, err)
+			require.NoError(t, f.r.AuthService.AssignRole(user.ID.String(), models.RoleOrgAdmin, orgID.String(), models.DomainTypeOrganization))
+			session := f.testAccountCookie(t, account)
+			started := f.startTest(t, conn, session, settings)
+			callback := testCallbackRequest(t, conn, fake, started)
+
+			switch change {
+			case "membership removed":
+				require.NoError(t, user.SoftDelete(database.Conn(), time.Now(), "removed@example.com"))
+			case "permission removed":
+				require.NoError(t, f.r.AuthService.RemoveRole(user.ID.String(), models.RoleOrgAdmin, orgID.String(), models.DomainTypeOrganization))
+				query := callback.URL.Query()
+				query.Set("error", "login_required")
+				callback.URL.RawQuery = query.Encode()
+			case "different account":
+				session = f.testAccountCookie(t, f.r.Account)
+			case "no session":
+				session = nil
+			case "password changed":
+				// JWT issue times have one-second precision.
+				require.NoError(t, account.MarkPasswordChangedInTransaction(database.Conn(), time.Now().Add(time.Second)))
+			case "legacy state":
+				state, err := callback.Cookie(loginStateCookie)
+				require.NoError(t, err)
+				claims, err := f.service.Signer.ValidateAndGetClaims(state.Value)
+				require.NoError(t, err)
+				legacy := map[string]string{}
+				for _, key := range []string{"cid", "st", "nonce", "vf", "rd", "test"} {
+					legacy[key], _ = claims[key].(string)
+				}
+				state.Value, err = f.service.Signer.GenerateWithClaims(10*time.Minute, legacy)
+				require.NoError(t, err)
+				callback.Header.Del("Cookie")
+				callback.AddCookie(state)
+			}
+			if session != nil {
+				callback.AddCookie(session)
+			}
+			assertUnchanged(t, f, conn, callback)
+		})
+	}
 
 	t.Run("stores a discovery failure", func(t *testing.T) {
 		broken, _ := newFakeOIDC(t)
@@ -605,40 +686,118 @@ func TestOIDCTestSignIn(t *testing.T) {
 		require.Contains(t, result.Error, broken.issuer+"/.well-known/openid-configuration returned 500.")
 		require.NotContains(t, result.Error, "secret-issuer-body")
 	})
+
+	for _, sessionType := range []string{"password-only session", "expired SSO proof"} {
+		t.Run("preserves the result when SSO is required and the callback has a "+sessionType, func(t *testing.T) {
+			f, fake, conn := activatedFakeConnection(t, models.SSOPresetOkta, func(fake *fakeOIDC) {
+				fake.emailVerified = true
+			})
+			current := time.Now()
+			f.service.Now = func() time.Time { return current }
+			session := f.testAccountCookie(t, f.r.Account)
+			if sessionType == "expired SSO proof" {
+				login := f.callback(t, conn, fake, callbackOptions{})
+				session = nil
+				for _, cookie := range login.Result().Cookies() {
+					if cookie.Name == "account_token" {
+						session = cookie
+						break
+					}
+				}
+				require.NotNil(t, session)
+			}
+			started := f.startTest(t, conn, session, "")
+			callback := testCallbackRequest(t, conn, fake, started)
+			callback.AddCookie(session)
+
+			conn.Enforcement = models.SSOEnforcementRequired
+			conn.AllowOwnerBypass = false
+			require.NoError(t, conn.Save(database.Conn()))
+			if sessionType == "expired SSO proof" {
+				current = current.Add(time.Duration(conn.MaxSessionAgeSeconds)*time.Second + time.Minute)
+			}
+			assertUnchanged(t, f, conn, callback)
+		})
+	}
+
+	t.Run("preserves the result when SSO proof is revoked", func(t *testing.T) {
+		f, fake, conn := activatedFakeConnection(t, models.SSOPresetOkta, func(fake *fakeOIDC) {
+			fake.emailVerified = true
+		})
+		login := f.callback(t, conn, fake, callbackOptions{})
+		var session *http.Cookie
+		for _, cookie := range login.Result().Cookies() {
+			if cookie.Name == "account_token" {
+				session = cookie
+			}
+		}
+		require.NotNil(t, session)
+		started := f.startTest(t, conn, session, "")
+		callback := testCallbackRequest(t, conn, fake, started)
+		callback.AddCookie(session)
+		identity, err := models.FindSSOIdentityByAccount(database.Conn(), conn.ID, f.r.Account.ID)
+		require.NoError(t, err)
+		require.NoError(t, identity.RevokeSessions(database.Conn(), time.Now()))
+		assertUnchanged(t, f, conn, callback)
+	})
 }
 
 func (f *flow) testCallback(t *testing.T, conn *models.SSOConnection, fake *fakeOIDC, account *models.Account, redirect string) *httptest.ResponseRecorder {
+	t.Helper()
+	session := f.testAccountCookie(t, account)
+	started := f.startTest(t, conn, session, redirect)
+	if !strings.Contains(started.Header().Get("Location"), "/authorize") {
+		return started
+	}
+	callback := testCallbackRequest(t, conn, fake, started)
+	callback.AddCookie(session)
+	return f.completeTest(t, callback)
+}
+
+func (f *flow) testAccountCookie(t *testing.T, account *models.Account) *http.Cookie {
+	t.Helper()
+	if account == nil {
+		return nil
+	}
+	token, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	return &http.Cookie{Name: "account_token", Value: token}
+}
+
+func (f *flow) startTest(t *testing.T, conn *models.SSOConnection, session *http.Cookie, redirect string) *httptest.ResponseRecorder {
 	t.Helper()
 	raw := "/auth/sso/" + conn.ID.String() + "/start?test=1"
 	if redirect != "" {
 		raw += "&redirect=" + url.QueryEscape(redirect)
 	}
 	start := httptest.NewRequest(http.MethodGet, raw, nil)
-	if account != nil {
-		token, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), time.Now(), time.Hour)
-		require.NoError(t, err)
-		start.AddCookie(&http.Cookie{Name: "account_token", Value: token})
+	if session != nil {
+		start.AddCookie(session)
 	}
 	started := httptest.NewRecorder()
 	f.service.AuthHandler().ServeHTTP(started, start)
 	require.Equal(t, http.StatusFound, started.Code, started.Header().Get("Location"))
+	return started
+}
+
+func testCallbackRequest(t *testing.T, conn *models.SSOConnection, fake *fakeOIDC, started *httptest.ResponseRecorder) *http.Request {
+	t.Helper()
 	location, err := url.Parse(started.Header().Get("Location"))
 	require.NoError(t, err)
-	if !strings.Contains(started.Header().Get("Location"), "/authorize") {
-		return started
-	}
+	require.Equal(t, fake.issuer+"/authorize", location.Scheme+"://"+location.Host+location.Path)
 	fake.nonce = location.Query().Get("nonce")
 	callback := httptest.NewRequest(http.MethodGet, "/auth/sso/"+conn.ID.String()+"/callback?code=code-1&state="+url.QueryEscape(location.Query().Get("state")), nil)
 	for _, cookie := range started.Result().Cookies() {
 		callback.AddCookie(cookie)
 	}
-	if account != nil {
-		token, err := authentication.GenerateAccountToken(f.service.Signer, account.ID.String(), time.Now(), time.Hour)
-		require.NoError(t, err)
-		callback.AddCookie(&http.Cookie{Name: "account_token", Value: token})
-	}
+	return callback
+}
+
+func (f *flow) completeTest(t *testing.T, callback *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
 	response := httptest.NewRecorder()
 	f.service.AuthHandler().ServeHTTP(response, callback)
+	require.Equal(t, http.StatusFound, response.Code)
 	return response
 }
 

@@ -46,6 +46,8 @@ bash -n \
   release/verify_component_release_source_test.sh \
   release/verify-public-assets.sh \
   release/runner/build.sh \
+  release/runner/install.sh \
+  release/runner/test-ec2-isolation.sh \
   release/runner/upload.sh \
   release/fleet-manager/build.sh \
   release/fleet-manager/build-release.sh \

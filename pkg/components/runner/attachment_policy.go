@@ -3,6 +3,8 @@ package runner
 import (
 	"fmt"
 	"strings"
+
+	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 const (
@@ -15,7 +17,7 @@ const (
 	VideoProcessTimeoutSeconds  = 120
 	VideoDiskBudgetBytes        = 2 << 30
 	AttachmentManifestVersion   = 1
-	AttachmentManifestPath      = "attachments/manifest.json"
+	AttachmentManifestPath      = api.AttachmentManifestPath
 	AttachmentIndexPath         = "attachments/INDEX.md"
 	AttachmentFetchScriptPath   = "fetch_task_attachments.sh"
 	AttachmentProcessScriptPath = "process_video_attachments.sh"

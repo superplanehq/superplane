@@ -132,7 +132,7 @@ func TestFetchTaskAttachmentsScriptContinuesAfterOneFailure(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(attachments, "manifest.json"), []byte(`{
   "version": 1,
   "files": [
-    {"filename":"missing.png","dest":"01-missing.png","url":"`+server.URL+`/missing"},
+    {"filename":"missing.png","dest":"01-missing.png","url":"`+server.URL+`/missing?sig=fixture-attachment-signature"},
     {"filename":"ok.png","dest":"02-ok.png","url":"`+server.URL+`/ok"}
   ]
 }`), 0o644))
@@ -141,6 +141,8 @@ func TestFetchTaskAttachmentsScriptContinuesAfterOneFailure(t *testing.T) {
 	cmd.Env = append(os.Environ(), "SUPERPLANE_TASK_DIR="+dir)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
+	assert.Contains(t, string(out), "download failed for 01-missing.png: curl exit status 22")
+	assert.NotContains(t, string(out), "fixture-attachment-signature")
 	assert.Equal(t, "failed", fetchManifestFile(t, attachments, "01-missing.png")["status"])
 	assert.Equal(t, "downloaded", fetchManifestFile(t, attachments, "02-ok.png")["status"])
 	got, err := os.ReadFile(filepath.Join(attachments, "02-ok.png"))

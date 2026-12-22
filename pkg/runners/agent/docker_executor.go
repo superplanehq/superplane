@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	"github.com/superplanehq/superplane/pkg/runners/egress"
 	"github.com/superplanehq/superplane/pkg/runners/models"
 )
 
@@ -36,12 +37,14 @@ import (
 type DockerExecutor struct {
 	MaxOutputBytes int
 	RunnerID       string
+	Isolation      *TaskIsolation
 }
 
 const (
 	dockerNamePrefix        = "superplane-task-"
 	dockerStopGraceSeconds  = 5
 	dockerResultMountTarget = "/mnt/superplane-result.json"
+	dockerTaskWorkspace     = "/superplane-workspace"
 	// dockerIdleEntrypoint keeps the container alive while we run `docker exec`
 	// against it. `sleep infinity` works on every common base image (alpine,
 	// debian, ubuntu, python:*, node:*). Images without `sleep` are not supported.
@@ -82,6 +85,18 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 	if image == "" {
 		return 1, "", errors.New("docker_image required")
 	}
+	network := taskNetworkFrom(ctx)
+	if d.Isolation != nil {
+		if d.Isolation.policy == nil || !d.Isolation.policy.AllowsImage(image) || d.Isolation.binary == "" {
+			return 1, "", errors.New("Docker task image is not approved or isolation is missing")
+		}
+		if d.Isolation.policy.Online() && !network.proxy {
+			return 1, "", errors.New("missing Docker task egress proxy")
+		}
+		if err := requireDockerSeccomp(ctx); err != nil {
+			return 1, "", err
+		}
+	}
 	max := d.MaxOutputBytes
 	if max <= 0 {
 		max = 512 * 1024
@@ -99,16 +114,18 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 		stopAndRemoveContainer(cleanupCtx, name)
 	}()
 
-	pullOut, err := captureDocker(ctx, "pull", image)
-	if err != nil {
-		out.WriteString(string(pullOut))
-		if live != nil {
+	if d.Isolation == nil {
+		pullOut, err := captureDocker(ctx, "pull", image)
+		if err != nil {
+			out.WriteString(string(pullOut))
+			if live != nil {
+				_, _ = live.Write(pullOut)
+			}
+			return 1, out.String(), fmt.Errorf("docker pull %s: %w", image, err)
+		}
+		if live != nil && len(pullOut) > 0 {
 			_, _ = live.Write(pullOut)
 		}
-		return 1, out.String(), fmt.Errorf("docker pull %s: %w", image, err)
-	}
-	if live != nil && len(pullOut) > 0 {
-		_, _ = live.Write(pullOut)
 	}
 
 	var scriptWorkDir string
@@ -150,6 +167,31 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 	}
 
 	runArgs := []string{"run", "-d", "--name", name}
+	entrypoint, idle := dockerIdleEntrypoint, dockerIdleArg
+	if d.Isolation != nil {
+		for _, path := range []string{scriptWorkDir, filesHostDir} {
+			if path != "" {
+				if err := makeTaskOwned(path); err != nil {
+					return 1, "", err
+				}
+			}
+		}
+		workDirArgs, err := isolatedDockerWorkDirArgs(ctx, image)
+		if err != nil {
+			return 1, "", err
+		}
+		runArgs = append(runArgs, "--pull=never", "--network=none", "--cap-drop=ALL", "--user="+taskIdentity, "--no-healthcheck",
+			"--security-opt=no-new-privileges", "--security-opt=seccomp=builtin", "--env", "SUPERPLANE_EGRESS_RELAY=0",
+			"--tmpfs", dockerTaskWorkspace+fmt.Sprintf(":rw,exec,nosuid,nodev,mode=0700,uid=%d,gid=%d", taskUID, taskUID),
+			"--env", "HOME="+dockerTaskWorkspace,
+			"--mount", "type=bind,source="+d.Isolation.binary+",target=/superplane-task-runtime,readonly")
+		runArgs = append(runArgs, workDirArgs...)
+		entrypoint, idle = "/superplane-task-runtime", "task-relay"
+		if network.proxy {
+			runArgs = append(runArgs, "--mount", "type=bind,source="+network.sockets+"/egress,target="+egress.SocketMount+"/egress,readonly", "--env", "SUPERPLANE_EGRESS_RELAY=1")
+			runArgs = taskProxyEnvironment(runArgs, network)
+		}
+	}
 	if task.CredentialDirectory != "" {
 		runArgs = append(runArgs, "-v", task.CredentialDirectory+":"+dockerCredentialMount+":ro")
 		for i := range task.Environment {
@@ -172,13 +214,19 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 		if ferr != nil {
 			return 1, "", fmt.Errorf("result file: %w", ferr)
 		}
+		if d.Isolation != nil {
+			if err := f.Chown(taskUID, taskUID); err != nil {
+				_ = f.Close()
+				return 1, "", err
+			}
+		}
 		_ = f.Close()
 		runArgs = append(runArgs,
 			"-e", envSuperplaneResultFile+"="+dockerResultMountTarget,
 			"-v", rp+":"+dockerResultMountTarget,
 		)
 	}
-	runArgs = append(runArgs, "--entrypoint", dockerIdleEntrypoint, image, dockerIdleArg)
+	runArgs = append(runArgs, "--entrypoint", entrypoint, image, idle)
 	runOut, err := captureDocker(ctx, runArgs...)
 	if err != nil {
 		out.WriteString(string(runOut))
@@ -189,6 +237,11 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 	}
 	if live != nil && len(runOut) > 0 {
 		_, _ = live.Write(runOut)
+	}
+	if d.Isolation != nil {
+		if output, err := captureDocker(ctx, "exec", name, "/superplane-task-runtime", "task-relay-ready"); err != nil {
+			return 1, "", fmt.Errorf("verify isolated Docker task runtime: %w: %s", err, output)
+		}
 	}
 
 	switch api.RunModeForTask(task) {
@@ -217,6 +270,21 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 	}
 	out.WriteString(stripLiveLogControlLines(execOut))
 	return exitCode, out.String(), runErr
+}
+
+func isolatedDockerWorkDirArgs(ctx context.Context, image string) ([]string, error) {
+	output, err := captureDocker(ctx, "image", "inspect", "--format", "{{json .Config.WorkingDir}}", image)
+	if err != nil {
+		return nil, fmt.Errorf("inspect Docker image working directory: %w: %s", err, output)
+	}
+	var workDir string
+	if err := json.Unmarshal(output, &workDir); err != nil {
+		return nil, fmt.Errorf("decode Docker image working directory: %w", err)
+	}
+	if workDir != "" {
+		return nil, nil
+	}
+	return []string{"--workdir", dockerTaskWorkspace}, nil
 }
 
 func dockerExecJavaScript(ctx context.Context, name string, task *api.TaskPayload, live io.Writer) (int, string, error) {

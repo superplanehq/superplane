@@ -3,6 +3,7 @@ package me
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,6 +68,13 @@ func Test__CreateToken(t *testing.T) {
 		_, err = CreateToken(apiKeyCtx, &pb.CreateTokenRequest{Name: "not allowed"})
 		require.Error(t, err)
 		assert.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	})
+	t.Run("suspension between authentication and issuance rejects the token", func(t *testing.T) {
+		require.NoError(t, r.Account.Block(database.DB(t.Context()), time.Now()))
+		_, err := CreateToken(ctx, &pb.CreateTokenRequest{Name: "late"})
+		require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+		_, err = RegenerateToken(ctx)
+		require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	})
 }
 

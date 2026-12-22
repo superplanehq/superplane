@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -29,6 +30,7 @@ func TestMergeConfidenceCanvasAcceptsAssessmentCheckStateExpression(t *testing.T
 }
 
 func TestMergeConfidenceCanvasAssessmentStatus(t *testing.T) {
+	t.Setenv("BASE_URL", publicationTestBaseURL)
 	for _, scenario := range []struct {
 		name, channel, expected string
 		score                   float64
@@ -106,7 +108,6 @@ func TestMergeConfidenceCanvasAssessmentStatus(t *testing.T) {
 			start := build("start-assessment-check", nil, nil)
 			require.Equal(t, "pending", start["state"])
 			require.Equal(t, "abc", start["assessedSha"])
-			require.NotEmpty(t, start["resultUrl"])
 			publishCheck("start-assessment-check", start)
 			if scenario.score > 0 {
 				f.report(t, f.run, scenario.score)
@@ -132,6 +133,11 @@ func TestMergeConfidenceCanvasAssessmentStatus(t *testing.T) {
 			require.Equal(t, scenario.expected, finish["state"])
 			require.Equal(t, start["context"], finish["context"])
 			require.Equal(t, start["assessedSha"], finish["assessedSha"])
+			if scenario.name == "complete" {
+				runURL := f.workspaceRunURL(f.canvas, f.run.ID)
+				assert.Equal(t, runURL, start["resultUrl"], "starting check link")
+				assert.Equal(t, runURL, finish["resultUrl"], "finishing check link")
+			}
 			publishCheck("finish-assessment-check", finish)
 		})
 	}
