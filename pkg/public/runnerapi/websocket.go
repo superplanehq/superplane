@@ -46,10 +46,11 @@ var runnerUpgrader = websocket.Upgrader{
 }
 
 type runnerConnection struct {
-	socket       *websocket.Conn
-	mu           sync.Mutex
-	capabilities []string
-	offeredTask  string
+	socket              *websocket.Conn
+	mu                  sync.Mutex
+	capabilities        []string
+	offeredTask         string
+	offeredLogRedaction *taskLogRedaction
 }
 
 func (c *runnerConnection) write(message any) error {
@@ -164,6 +165,7 @@ func (s *Server) connectRunner(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			connection.offeredTask = ""
+			connection.offeredLogRedaction = nil
 		case messageTypePong:
 			if err := authenticatedRunner.TouchConnection(
 				database.DB(r.Context()),
@@ -470,7 +472,7 @@ func (s *Server) reconcileRunnerConnection(
 		if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 			return err
 		}
-		if err := s.startRunnerTask(ctx, runner, task.ID, connectionID); err != nil {
+		if err := s.startRunnerTask(ctx, runner, task.ID, connectionID, connection.offeredLogRedaction); err != nil {
 			return err
 		}
 	}
@@ -489,6 +491,7 @@ func (s *Server) reconcileRunnerConnection(
 		return nil
 	}
 
+	var untrackedCodexCredentials bool
 	if spec.CursorSubscription {
 		err = cursorTransaction(database.DB(ctx), func(tx *gorm.DB) error {
 			lease, err := models.FindCursorRunLease(tx, task.ID)
@@ -501,7 +504,7 @@ func (s *Server) reconcileRunnerConnection(
 			return lease.RequireDelivery(tx, task, runner)
 		})
 	} else {
-		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, stored)
+		payload, untrackedCodexCredentials, err = s.refreshSubscriptionTaskToken(ctx, task, payload, stored)
 	}
 	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
@@ -519,8 +522,11 @@ func (s *Server) reconcileRunnerConnection(
 		return err
 	}
 	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription || spec.CursorSubscription
-	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
-	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
+	hasReceipt := slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability)
+	codexSubscription := runneraction.UsesCodexSubscription(spec.Environment)
+	// A Codex task must not fetch credentials before its log lifecycle exists.
+	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec) || (codexSubscription && hasReceipt)
+	if confirmReceipt && !hasReceipt {
 		return errRunnerUpgradeRequired
 	}
 	if managedCredentials && !slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) {
@@ -539,6 +545,16 @@ func (s *Server) reconcileRunnerConnection(
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
 		return err
 	}
+	ciphertext, err := runnerlogs.SealRedaction(ctx, s.encryptor, task.ID, payload)
+	if err != nil {
+		return fmt.Errorf("prepare runner log redaction: %w", err)
+	}
+	redaction := &taskLogRedaction{
+		ciphertext:      ciphertext,
+		containsSecrets: len(ciphertext) > 0 || managedCredentials,
+		wholeLines:      slices.Contains(connection.capabilities, api.RunnerWholeLogLinesCapability),
+		restricted:      untrackedCodexCredentials || (codexSubscription && !hasReceipt),
+	}
 	if err := connection.write(taskMessage{
 		Type:           messageTypeTask,
 		Task:           json.RawMessage(payload),
@@ -549,10 +565,18 @@ func (s *Server) reconcileRunnerConnection(
 	if confirmReceipt {
 		// Keep the task reserved until receipt so runner callbacks see a running task.
 		connection.offeredTask = task.ID.String()
+		connection.offeredLogRedaction = redaction
 		return nil
 	}
 
-	return s.startRunnerTask(ctx, runner, task.ID, connectionID)
+	return s.startRunnerTask(ctx, runner, task.ID, connectionID, redaction)
+}
+
+type taskLogRedaction struct {
+	ciphertext      []byte
+	containsSecrets bool
+	wholeLines      bool
+	restricted      bool
 }
 
 func (s *Server) startRunnerTask(
@@ -560,6 +584,7 @@ func (s *Server) startRunnerTask(
 	runner *models.Runner,
 	taskID uuid.UUID,
 	connectionID uuid.UUID,
+	redaction *taskLogRedaction,
 ) error {
 	var startedTask *models.RunnerTask
 	err := database.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -578,6 +603,11 @@ func (s *Server) startRunnerTask(
 		if err := currentTask.Start(tx, currentRunner, s.activeLogStoreName, time.Now()); err != nil {
 			return err
 		}
+		// A reconnect can acknowledge a delivery from another server. Only the
+		// server that prepared the delivered payload can classify its logs.
+		if err := prepareStartedTaskLogs(tx, currentTask, redaction); err != nil {
+			return err
+		}
 		startedTask = currentTask
 		*runner = *currentRunner
 		return nil
@@ -586,6 +616,20 @@ func (s *Server) startRunnerTask(
 		return err
 	}
 	messages.PublishPlanningBoardStatusForTask(database.DB(ctx), startedTask)
+	return nil
+}
+
+func prepareStartedTaskLogs(tx *gorm.DB, task *models.RunnerTask, redaction *taskLogRedaction) error {
+	if redaction == nil {
+		return nil
+	}
+	if !redaction.restricted && (!redaction.containsSecrets || redaction.wholeLines) {
+		return task.ClassifyLogs(tx, redaction.ciphertext, redaction.containsSecrets)
+	}
+	// Keep legacy access rules when full credential redaction is not possible.
+	if len(redaction.ciphertext) > 0 {
+		return task.SaveLogRedaction(tx, redaction.ciphertext)
+	}
 	return nil
 }
 
@@ -624,8 +668,8 @@ func (s *Server) completeRunnerTask(
 	var completedNow bool
 	var loginConnections []models.FactoryCodexConnection
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		// Match Complete's lock order. Read credential history only after
-		// outstanding issuance writes have committed.
+		// Lock the runner before the task. Read credential history and log state
+		// only after outstanding issuance writes have committed.
 		currentRunner, err := models.FindRunner(tx.Clauses(clause.Locking{Strength: "UPDATE"}), runner.ID)
 		if err != nil {
 			return err
@@ -654,6 +698,15 @@ func (s *Server) completeRunnerTask(
 		}
 		if !task.IsTerminal() && !lease.Login() {
 			complete.Result, complete.Error = s.redactTaskCompletion(tx, task, complete)
+		}
+		if task.State == models.RunnerTaskStateRunning && task.HasUnclassifiedLogs() {
+			lifecycle, err := task.FindLifecycle(tx)
+			if err != nil {
+				return err
+			}
+			if _, err := s.ensureLogRedaction(tx, task, lifecycle); err != nil {
+				return fmt.Errorf("retain runner log redaction: %w", err)
+			}
 		}
 		completedNow, err = task.Complete(
 			tx,

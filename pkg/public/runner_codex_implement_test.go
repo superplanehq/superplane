@@ -23,6 +23,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	testcontexts "github.com/superplanehq/superplane/test/support/contexts"
@@ -83,6 +84,9 @@ func TestCodexImplementPullRequest(t *testing.T) {
 		require.NoError(t, db.Model(task).Updates(map[string]any{"payload_ciphertext": encoded, "state": models.RunnerTaskStateRunning, "started_at": time.Now()}).Error)
 	}
 	save()
+	require.NoError(t, db.Create(&models.RunnerTaskLogLifecycle{
+		TaskID: task.ID, ActiveStore: runnerlogs.StoreFS, State: models.RunnerTaskLogStateActive,
+	}).Error)
 	server := newRunnerArtifactTestServer(t, r, signer)
 	const remote = `{"id":11,"number":7,"html_url":"https://github.com/acme/api/pull/7","title":"Safe change","head":{"ref":"feature"},"base":{"ref":"main"}}`
 	transport := &testcontexts.HTTPContext{Responses: []*http.Response{mocks.GitHubResponse(200, "[]"), mocks.GitHubResponse(201, remote), mocks.GitHubResponse(200, "["+remote+"]"), mocks.GitHubResponse(200, remote)}}
@@ -143,6 +147,16 @@ func TestCodexImplementPullRequest(t *testing.T) {
 		}
 	}
 	require.NotNil(t, next)
+	lifecycle, err := task.FindLifecycle(db)
+	require.NoError(t, err)
+	logRedactor, err := runnerlogs.OpenRedaction(t.Context(), r.Encryptor, task.ID, lifecycle.RedactionCiphertext)
+	require.NoError(t, err)
+	line, err := json.Marshal(map[string]string{"type": "line", "text": strings.Join(values, " ")})
+	require.NoError(t, err)
+	var redactedLog bytes.Buffer
+	_, err = logRedactor.WriteNDJSON(&redactedLog, bytes.NewReader(line))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"line","text":"[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"}`, redactedLog.String())
 	for _, method := range []string{http.MethodPost, http.MethodPatch} {
 		rec := open(strings.Join(values, " "))
 		require.Equal(t, 200, rec.Code, rec.Body.String())
@@ -174,7 +188,7 @@ func TestCodexImplementPullRequest(t *testing.T) {
 	var writes int
 	server.encryptor = &codexRefreshEncryptor{Encryptor: r.Encryptor, beforeEncrypt: func(context.Context) error {
 		writes++
-		if writes == 2 {
+		if writes == 3 {
 			return errors.New("task history unavailable")
 		}
 		return nil

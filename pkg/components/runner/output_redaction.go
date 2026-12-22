@@ -2,7 +2,6 @@ package runner
 
 import (
 	"encoding/json"
-	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -31,26 +30,11 @@ func NewOutputRedactor(spec api.TaskPayload, secrets ...string) func(string) str
 			return nil
 		}
 		for _, server := range config.Servers {
-			endpoint, err := url.Parse(server.URL)
+			credentials, err := api.MCPURLCredentials(server.URL)
 			if err != nil {
 				return nil
 			}
-			if endpoint.User != nil {
-				password, _ := endpoint.User.Password()
-				secrets = append(secrets, password)
-			}
-			// Any query value can carry a credential under a custom name.
-			query, err := url.ParseQuery(endpoint.RawQuery)
-			if err != nil {
-				return nil
-			}
-			for _, values := range query {
-				secrets = append(secrets, values...)
-			}
-			for parameter := range strings.SplitSeq(endpoint.RawQuery, "&") {
-				_, encodedValue, _ := strings.Cut(parameter, "=")
-				secrets = append(secrets, encodedValue)
-			}
+			secrets = append(secrets, credentials...)
 			for _, value := range server.Headers {
 				secrets = append(secrets, value)
 				if scheme, credential, ok := strings.Cut(value, " "); ok && (strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic")) {
@@ -66,7 +50,7 @@ func NewOutputRedactor(spec api.TaskPayload, secrets ...string) func(string) str
 		}
 	}
 	for _, variable := range spec.Environment {
-		if variable.Name != EnvSecretNames && (credentialName.MatchString(variable.Name) || slices.Contains(selected, variable.Name)) {
+		if variable.Name != EnvSecretNames && (credentialName.MatchString(variable.Name) || api.IsCustomLLMProviderSetting(variable.Name) || slices.Contains(selected, variable.Name)) {
 			secrets = append(secrets, variable.Value, strings.TrimSpace(variable.Value))
 		}
 	}
