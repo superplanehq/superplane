@@ -19,20 +19,27 @@ import (
 
 type runCommand struct {
 	workspaceAutomationScope
+	task  string
 	watch bool
 }
 
 func newRunCommand(options core.BindOptions) *cobra.Command {
 	command := &runCommand{}
-	cmd := &cobra.Command{Use: "run ID", Short: "Start a workspace automation", Args: cobra.ExactArgs(1),
-		Long: "Start a workspace automation once. Pass --watch to follow its steps and tasks. Ctrl+C stops the local watch without canceling the run."}
+	cmd := &cobra.Command{Use: "run ID", Short: "Start an automation for a workspace or task", Args: cobra.ExactArgs(1),
+		Long: "Start an automation once. Pass --task to start it for a specific task.\nPass --watch to follow its steps and tasks. Ctrl+C stops the local watch without canceling the run."}
 	command.bind(cmd)
+	cmd.Flags().StringVar(&command.task, "task", "", "task key, number, or UUID")
 	cmd.Flags().BoolVar(&command.watch, "watch", false, "wait for the run result and show created tasks")
 	core.Bind(cmd, command, options)
 	return cmd
 }
 
 func (c *runCommand) Execute(ctx core.CommandContext) error {
+	hasTask := ctx.Cmd.Flags().Changed("task")
+	task := strings.TrimSpace(c.task)
+	if hasTask && task == "" {
+		return fmt.Errorf("--task requires a task key, number, or UUID")
+	}
 	ref, err := workspaces.ScopedWorkspaceRef(ctx, c.workspace)
 	if err != nil {
 		return err
@@ -46,18 +53,13 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return err
 	}
-	details, err := describeAutomation(ctx, workspaceID, automation)
-	if err != nil {
-		return err
-	}
-	if details.Settings == nil {
-		return fmt.Errorf("workspace start is unavailable: %s", details.Unavailable)
-	}
-	if !details.ManualStart {
-		return fmt.Errorf("this automation cannot start from the workspace; it requires a task or another trigger")
+	if !hasTask {
+		if err := requireWorkspaceManualStart(ctx, workspaceID, automation); err != nil {
+			return err
+		}
 	}
 	workspaceLink := workspaces.WorkspaceLink(ctx, workspace)
-	runID, err := startWorkspaceRun(ctx, workspaceID, automation.GetId())
+	runID, err := startAutomationRun(ctx, workspaceID, automation.GetId(), task)
 	if err != nil {
 		return err
 	}
@@ -97,7 +99,21 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 	return errors.Join(result.render(ctx), watchErr)
 }
 
-func startWorkspaceRun(ctx core.CommandContext, workspaceID, automationID string) (string, error) {
+func requireWorkspaceManualStart(ctx core.CommandContext, workspaceID string, automation openapi_client.FactoryAutomation) error {
+	details, err := describeAutomation(ctx, workspaceID, automation)
+	if err != nil {
+		return err
+	}
+	if details.Settings == nil {
+		return fmt.Errorf("workspace start is unavailable: %s", details.Unavailable)
+	}
+	if !details.ManualStart {
+		return fmt.Errorf("this automation cannot start from the workspace; it requires a task or another trigger")
+	}
+	return nil
+}
+
+func startAutomationRun(ctx core.CommandContext, workspaceID, automationID, task string) (string, error) {
 	// A redirect can replay a POST. Do not follow it for this start request.
 	config := *ctx.API.GetConfig()
 	client := http.Client{Timeout: 30 * time.Second}
@@ -107,11 +123,16 @@ func startWorkspaceRun(ctx core.CommandContext, workspaceID, automationID string
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	config.HTTPClient = &client
 	api := openapi_client.NewAPIClient(&config)
+	body := openapi_client.NewFactoriesRunFactoryCustomAutomationBody()
+	if task != "" {
+		body.SetWorkOrderId(task)
+	}
 	response, status, err := api.FactoryAPI.FactoriesRunFactoryCustomAutomation(ctx.Context, workspaceID, automationID).
-		Body(*openapi_client.NewFactoriesRunFactoryCustomAutomationBody()).Execute()
+		Body(*body).Execute()
 	if err != nil {
+		err = core.FormatCommandError(err)
 		if status != nil && status.StatusCode >= 400 && status.StatusCode < 500 && status.StatusCode != http.StatusRequestTimeout {
-			return "", core.FormatCommandError(err)
+			return "", err
 		}
 		return "", fmt.Errorf("could not confirm whether the run started; check the workspace run history before trying again: %w", err)
 	}
