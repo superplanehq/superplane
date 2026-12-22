@@ -1,6 +1,7 @@
 package contexts
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestBuildRefinementModel(t *testing.T) {
 		override  string
 		excluded  string
 	}{
-		{"hosted Claude", "runnerClaudeCode", "hosted", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-5"},
+		{"hosted OpenRouter", "runnerOpenRouter", "hosted", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-5"},
 		{"ChatGPT subscription", "runnerCodex", "subscription", "gpt-5-codex", "gpt-5.4", "gpt-4.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,12 +31,16 @@ func TestBuildRefinementModel(t *testing.T) {
 			db := database.DB(t.Context())
 			f, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 			require.NoError(t, err)
-			_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-				Provider: models.UsageProviderAnthropic, Enabled: true, APIKey: []byte("encrypted"),
-				AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"},
-			})
-			require.NoError(t, err)
-			t.Cleanup(func() { db.Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{}) })
+			if tc.source == "hosted" {
+				_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
+					Provider: models.UsageProviderOpenRouter, Enabled: true, APIKey: []byte("encrypted"), ManagementKey: []byte("encrypted"),
+					AllowedModels: datatypes.JSONSlice[string]{tc.stored, tc.override},
+				})
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					require.NoError(t, database.DB(context.Background()).Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{}).Error)
+				})
+			}
 			if tc.source == "subscription" {
 				connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
 				require.NoError(t, err)

@@ -165,6 +165,23 @@ func TestModelSourceRouteAllowsHostedRecoveryWithoutBYOK(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestCursorUsageRequiresWorkspaceReadAccess(t *testing.T) {
+	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)
+	t.Cleanup(clearOrganizationPermissionCacheForTest)
+	org, err := models.CreateOrganization("cursor-usage-"+uuid.NewString()[:8], "")
+	require.NoError(t, err)
+	require.NoError(t, models.EnableExperimentalFeature(org.ID, features.FeatureFactories))
+	route := HTTPRoute{Method: "GET", Pattern: "/api/v1/factories/{factory_id}/cursor-usage"}
+	authorize := func(read bool) error {
+		request := httptestRequest(t, map[string]string{"x-user-id": uuid.NewString(), "x-organization-id": org.ID.String()})
+		checker := actionPermissionChecker{"factories:read": read}
+		_, err := NewGatewayAuthorizer(checker).AuthorizeHTTP(t.Context(), request, route, nil)
+		return err
+	}
+	require.Equal(t, codes.NotFound, status.Code(authorize(false)))
+	require.NoError(t, authorize(true))
+}
+
 func TestModelStatusRouteRequiresExperimentalFeature(t *testing.T) {
 	require.NoError(t, database.TruncateTables())
 	t.Cleanup(clearOrgExperimentalFeatureCacheForTest)

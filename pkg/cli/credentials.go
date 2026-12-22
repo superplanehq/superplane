@@ -91,6 +91,7 @@ func updateCLIIdentity(ctx context.Context, identity ConfigContext) error {
 			if ContextSelector(contexts[i]) == ContextSelector(identity) {
 				if contexts[i].OrganizationID != identity.OrganizationID {
 					// Saved app and workspace choices belong to the previous organization.
+					contexts[i].PendingWorkspaceSetup = nil
 					contexts[i].App, contexts[i].Canvas = nil, nil
 					contexts[i].Workspace, contexts[i].Factory = nil, nil
 				}

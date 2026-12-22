@@ -34,7 +34,10 @@ func NewClient(ctx context.Context, integration core.IntegrationContext, transpo
 	return &Client{botToken: string(token), http: transport, ctx: ctx}, nil
 }
 
-type APIError struct{ StatusCode int }
+type APIError struct {
+	StatusCode int
+	code       string
+}
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("Slack rejected the request (status %d)", e.StatusCode)
@@ -86,7 +89,7 @@ func decodeAPIResponse(response []byte, output any) error {
 		return fmt.Errorf("Slack returned an invalid response")
 	}
 	if !envelope.OK {
-		return &APIError{slackErrorStatus(envelope.Error)}
+		return &APIError{StatusCode: slackErrorStatus(envelope.Error), code: envelope.Error}
 	}
 	if output != nil && json.Unmarshal(response, output) != nil {
 		return fmt.Errorf("Slack returned an invalid result")
@@ -118,7 +121,7 @@ func (c *Client) request(method, address string, body io.Reader, contentType, to
 		if status < 400 || status >= 500 {
 			status = http.StatusBadGateway
 		}
-		return nil, &APIError{status}
+		return nil, &APIError{StatusCode: status}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil || len(data) > maxResponseBytes {

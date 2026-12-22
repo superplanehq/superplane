@@ -3,12 +3,8 @@ package runner
 import (
 	"embed"
 	"fmt"
-	"net/url"
-	"path"
 	"path/filepath"
 	"strings"
-
-	"github.com/superplanehq/superplane/pkg/blob"
 )
 
 //go:embed fetch_task_attachments.sh process_video_attachments.sh
@@ -27,15 +23,16 @@ type AgentTaskInput struct {
 	WorkingDirectory string
 	Steps            []AgentStep
 	// DispatchedSteps, when set to the same length as Steps, supply minted
-	// prompt/command text for task files and attachment fetches. Preview
-	// text stays on Steps.
+	// prompt/command text for task files. Preview text stays on Steps.
 	DispatchedSteps []AgentStep
 	Usage           string
 	Setups          []IntegrationSetup
 	Model           string
 	PromptCommand   AgentPromptCommand
-	Attachments     []TaskAttachment
-	InspectImages   bool
+	// Attachments is authoritative when non-nil, including an empty slice.
+	// Only nil permits the fallback to allowlisted hosted videos in step text.
+	Attachments   []TaskAttachment
+	InspectImages bool
 }
 
 type TaskAttachment struct {
@@ -302,7 +299,7 @@ func NodePrepareScript(cliName, cliMissingMessage string, workdir string) string
 	return prepare
 }
 
-func CollectTaskAttachmentsFromSteps(steps []AgentStep) []TaskAttachment {
+func hostedVideoAttachmentsFromSteps(steps []AgentStep) []TaskAttachment {
 	texts := make([]string, 0, len(steps)*2)
 	for _, step := range steps {
 		if step.Prompt != nil {
@@ -312,25 +309,7 @@ func CollectTaskAttachmentsFromSteps(steps []AgentStep) []TaskAttachment {
 			texts = append(texts, *step.Command)
 		}
 	}
-	return CollectTaskAttachments(texts...)
-}
-
-func CollectTaskAttachments(texts ...string) []TaskAttachment {
-	seen := map[string]struct{}{}
-	var attachments []TaskAttachment
-	for _, text := range texts {
-		for _, raw := range blob.SignedFileURLs(text) {
-			if _, exists := seen[raw]; exists {
-				continue
-			}
-			seen[raw] = struct{}{}
-			attachments = append(attachments, TaskAttachment{
-				URL:      raw,
-				Filename: scrapeAttachmentFilename(raw),
-			})
-		}
-	}
-	return uniqueTaskAttachments(append(attachments, HostedVideoAttachments(texts...)...))
+	return HostedVideoAttachments(texts...)
 }
 
 func AttachmentSetup(attachments []TaskAttachment) (files []TaskFile, commands []TaskCommand) {
@@ -396,19 +375,4 @@ func VideoAttachmentCommand() TaskCommand {
 
 func VideoAttachmentCommands() []TaskCommand {
 	return []TaskCommand{VideoAttachmentCommand()}
-}
-
-func scrapeAttachmentFilename(raw string) string {
-	parsed, err := url.Parse(raw)
-	base := "file"
-	if err == nil {
-		if name := path.Base(parsed.Path); name != "" && name != "." && name != "/" {
-			base = name
-		}
-	}
-	return sanitizeAttachmentName(base)
-}
-
-func attachmentFilename(raw string, index int) string {
-	return fmt.Sprintf("%02d-%s", index, scrapeAttachmentFilename(raw))
 }

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { useTimeHasPassed } from "@/hooks/useTimeHasPassed";
 import { remainingPercent, usageWindowStatus } from "@/lib/subscriptionUsage";
 
@@ -71,14 +72,23 @@ export function SidebarUsageRings({
   windows: UsageRingWindow[];
   fallbackStatus: string;
 }) {
-  const weekly = windows.filter((window) => window.standardLabel === "Weekly");
-  const fiveHour = windows.filter((window) => window.standardLabel === "5-hour");
+  const labels = [...new Set(windows.map((window) => window.standardLabel).filter((label) => label !== undefined))];
+  // Keep the longer window on the outer ring, regardless of the provider's order.
+  if (labels[1] === "Weekly") labels.reverse();
 
   return (
     <span id={descriptionId} className="pointer-events-none absolute inset-0">
-      {weekly.length > 0 && <UsageRing radius={16} windows={weekly} label="Weekly" />}{" "}
-      {fiveHour.length > 0 && <UsageRing radius={weekly.length > 0 ? 12 : 16} windows={fiveHour} label="5-hour" />}
-      {weekly.length === 0 && fiveHour.length === 0 && <UsageRing radius={16} fallbackStatus={fallbackStatus} />}
+      {labels.map((label, index) => (
+        <Fragment key={label}>
+          {index > 0 && " "}
+          <UsageRing
+            radius={index === 0 ? 16 : 12}
+            windows={windows.filter((window) => window.standardLabel === label)}
+            label={label}
+          />
+        </Fragment>
+      ))}
+      {labels.length === 0 && <UsageRing radius={16} fallbackStatus={fallbackStatus} />}
     </span>
   );
 }

@@ -538,6 +538,11 @@ func applyIntakeBindingToGraph(
 		if configuration == nil {
 			configuration = map[string]any{}
 		}
+		if graph.PrepareSlackMentionNodeID != "" {
+			delete(configuration, "channel")
+			delete(configuration, "channels")
+			delete(configuration, "allChannels")
+		}
 		for name, value := range binding.configuration() {
 			configuration[name] = value
 		}
@@ -560,7 +565,7 @@ func intakeGraphUpdateMessage(settings *pb.FactoryIntake_Settings, binding *inta
 
 func intakePublisherOptions(deps IntakeDependencies, orgID uuid.UUID) changesets.CanvasPublisherOptions {
 	return changesets.CanvasPublisherOptions{
-		Registry:       deps.Registry,
+		Registry:       deps.automationRegistry(),
 		OrgID:          orgID,
 		Encryptor:      deps.Encryptor,
 		AuthService:    deps.AuthService,

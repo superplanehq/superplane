@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -77,14 +78,15 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	t.Cleanup(func() { runnerlogs.SetCurrent(previousStore) })
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
-	connect := func() *websocket.Conn {
+	runnerCapabilities := []string{api.CursorSubscriptionCapability, api.RunnerTaskReceiptCapability, api.RunnerTokenRotationCapability}
+	connect := func(t *testing.T, capabilities []string) *websocket.Conn {
 		t.Helper()
 		socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/runner/v1/connect", http.Header{"Authorization": {"Bearer " + registrationResponse.AccessToken}})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = socket.Close() })
 		require.NoError(t, socket.SetReadDeadline(time.Now().Add(5*time.Second)))
 		require.NoError(t, socket.WriteJSON(helloMessage{Type: messageTypeHello, RunnerID: initialRunner.ID.String(), FleetID: fleet.Slug, Version: initialRunner.RunnerVersion,
-			Capabilities: []string{api.CursorSubscriptionCapability, api.RunnerTaskReceiptCapability, api.RunnerTokenRotationCapability}}))
+			Capabilities: capabilities}))
 		return socket
 	}
 	const agentNode = "agent"
@@ -186,25 +188,10 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 
 	start := func(task *models.RunnerTask) (*models.Runner, string) {
 		t.Helper()
-		now := time.Now()
-		runner := &models.Runner{ID: uuid.New(), FleetID: fleet.ID, RunnerVersion: fleet.RunnerVersion,
-			State: models.RunnerStateIdle, Ephemeral: true, CurrentConnectionID: new(uuid.New()), RegisteredAt: &now}
-		require.NoError(t, db.Create(runner).Error)
-		token := uuid.NewString()
-		require.NoError(t, db.Create(&models.RunnerCredential{RunnerID: runner.ID, AccessTokenHash: crypto.HashToken(token)}).Error)
-		require.NoError(t, task.Reserve(db, runner.ID))
-		require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return task.Start(tx, runner, runnerlogs.StoreFS, now) }))
-		return runner, token
-	}
-	requestOn := func(s *Server, taskID uuid.UUID, token string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/runner/v1/tasks/"+taskID.String()+"/access-token", nil)
-		req.Header.Set("Authorization", "Bearer "+token)
-		recorder := httptest.NewRecorder()
-		s.Handler().ServeHTTP(recorder, req)
-		return recorder
+		return startCursorTask(t, db, fleet, task)
 	}
 	request := func(taskID uuid.UUID, token string) *httptest.ResponseRecorder {
-		return requestOn(server, taskID, token)
+		return requestCursorGrant(server, taskID, token)
 	}
 	deny := func(taskID uuid.UUID, token string, status int) {
 		t.Helper()
@@ -228,31 +215,29 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.ErrorIs(t, plainContext.Create(uuid.NewString(), fleet.Slug, []byte(`{"cursor_subscription":true,"execution_mode":"host"}`)), models.ErrCursorRunIneligible)
 	require.ErrorIs(t, plainContext.Create(uuid.NewString(), fleet.Slug, []byte(`{"environment":[{"name":"SUPERPLANE_CURSOR_CREDENTIAL_SOCKET","value":"/tmp/key"}]}`)), models.ErrCursorRunIneligible)
 
-	_, unsupported := newExecution([]uuid.UUID{r.User}, true, 0)
-	stored, err = models.FindNodeExecutionInTransaction(db, canvas.ID, unsupported.ID)
-	require.NoError(t, err)
-	require.Contains(t, stored.ResultMessage, "The selected runner fleet does not support Cursor")
-	_, err = models.FindLatestNodeExecutionKVValueInTransaction(db, unsupported.ID, "task_id")
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
-
-	spec := fleet.Spec.Data()
-	spec.Capabilities = append(spec.Capabilities, api.CursorSubscriptionCapability)
-	require.NoError(t, db.Model(fleet).Update("spec", datatypes.NewJSONType(spec)).Error)
-
 	_, admitted := newTask(r.User)
 	_, firstToken := start(admitted)
 	_, secondTask := newTask(second.ID)
 	secondRunner, secondToken := start(secondTask)
 	order, stale := newTask(r.User)
 	require.NoError(t, stale.Reserve(db, initialRunner.ID))
-	socket := connect()
+	for i, missing := range runnerCapabilities {
+		t.Run("runner requires "+missing, func(t *testing.T) {
+			socket := connect(t, slices.Delete(slices.Clone(runnerCapabilities), i, i+1))
+			var denied protocolErrorMessage
+			require.NoError(t, socket.ReadJSON(&denied))
+			require.Equal(t, "runner_upgrade_required", denied.Code)
+			require.NoError(t, socket.Close())
+		})
+	}
+	socket := connect(t, runnerCapabilities)
 	var offered taskMessage
 	require.NoError(t, socket.ReadJSON(&offered))
 	require.True(t, offered.ConfirmReceipt)
 	require.NotContains(t, string(offered.Task), firstKey)
 	require.NoError(t, socket.Close())
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{second.ID}))
-	socket = connect()
+	socket = connect(t, runnerCapabilities)
 	require.Eventually(t, func() bool {
 		stored, err := models.FindRunnerTask(db, stale.ID)
 		return err == nil && stored.State == models.RunnerTaskStateFailed && len(stored.PayloadCiphertext) == 0
@@ -285,6 +270,11 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		return tx
 	}
 	streamOrder, streamTask := newTaskWithTimeout(r.User, 25)
+	streamExecution, err := streamTask.FindExecution(db)
+	require.NoError(t, err)
+	streamConfig := streamExecution.Configuration.Data()
+	streamConfig["cursorVariant"] = " \t "
+	require.NoError(t, db.Model(streamExecution).UpdateColumn("configuration", datatypes.NewJSONType(streamConfig)).Error)
 	streamRunner, streamToken := start(streamTask)
 	// Shorten only the opening grant so a real renewal can extend it to the execution deadline.
 	openingExpiry := time.Now().Add(9 * time.Second)
@@ -297,7 +287,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 			time.AfterFunc(delay, func() { released <- tx.Commit().Error })
 			return released
 		}, func(replica *Server) *httptest.ResponseRecorder {
-			return requestOn(replica, streamTask.ID, streamToken)
+			return requestCursorGrant(replica, streamTask.ID, streamToken)
 		}, func() {
 			require.NoError(t, streamOrder.ReplaceAssignees(db, []uuid.UUID{second.ID}))
 		})
@@ -331,7 +321,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NoError(t, db.Create(&pr).Error)
 	_, err = pr.CreateActivity(db, models.FactoryPullRequestActivityParams{RunID: mergeExecution.RunID, Title: "Merge confidence", Access: models.FactoryPullRequestAccessConcurrent})
 	require.NoError(t, err)
-	socket = connect()
+	socket = connect(t, runnerCapabilities)
 	require.NoError(t, socket.ReadJSON(&offered))
 	require.True(t, offered.ConfirmReceipt)
 	deny(finished.ID, registrationResponse.AccessToken, http.StatusForbidden)
@@ -367,6 +357,8 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, checks, 1)
 	require.Equal(t, 4.0, checks[0].Score)
+	// Time the completion acknowledgement independently of the tool calls.
+	require.NoError(t, socket.SetReadDeadline(time.Now().Add(5*time.Second)))
 	require.NoError(t, socket.WriteJSON(completeMessage{Type: messageTypeComplete, RequestID: uuid.NewString(), TaskID: finished.ID.String(),
 		Result: json.RawMessage(`{"type":"result","model":"native-model","result":"Done","usage":{"input_tokens":3}}`)}))
 	var ack ackMessage
@@ -381,6 +373,10 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.Nil(t, lease)
 	finishedExecution, err := finishedTask.FindExecution(db)
 	require.NoError(t, err)
+	require.Equal(t, r.User.String(), finishedExecution.Metadata.Data()[models.CursorFundingOwnerKey])
+	require.Equal(t, map[string]any{
+		"model": "native-model", "usageMeasured": true, "totalTokens": float64(3),
+	}, finishedExecution.Metadata.Data()[models.CursorResultKey])
 	events, err := models.FindCanvasEventsForExecutions(db, []string{finishedExecution.ID.String()})
 	require.NoError(t, err)
 	require.Len(t, events, 1)
@@ -412,6 +408,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		server.Handler().ServeHTTP(out, proxy)
 		require.Equal(t, http.StatusNoContent, out.Code)
 	})
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureCursor))
 	deny(notAdmitted.ID, queuedToken, http.StatusForbidden)
 	require.ErrorIs(t, queued.Reserve(db, queuedRunner.ID), models.ErrCursorFeatureDisabled)
@@ -437,6 +434,27 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	deny(admitted.ID, firstToken, http.StatusForbidden)
 	require.NoError(t, second.SoftDelete(db, time.Now(), ""))
 	deny(secondTask.ID, secondToken, http.StatusForbidden)
+}
+
+func startCursorTask(t *testing.T, db *gorm.DB, fleet *models.RunnerFleet, task *models.RunnerTask) (*models.Runner, string) {
+	t.Helper()
+	now := time.Now()
+	runner := &models.Runner{ID: uuid.New(), FleetID: fleet.ID, RunnerVersion: fleet.RunnerVersion,
+		State: models.RunnerStateIdle, Ephemeral: true, CurrentConnectionID: new(uuid.New()), RegisteredAt: &now}
+	require.NoError(t, db.Create(runner).Error)
+	token := uuid.NewString()
+	require.NoError(t, db.Create(&models.RunnerCredential{RunnerID: runner.ID, AccessTokenHash: crypto.HashToken(token)}).Error)
+	require.NoError(t, task.Reserve(db, runner.ID))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return task.Start(tx, runner, runnerlogs.StoreFS, now) }))
+	return runner, token
+}
+
+func requestCursorGrant(s *Server, taskID uuid.UUID, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/runner/v1/tasks/"+taskID.String()+"/access-token", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	recorder := httptest.NewRecorder()
+	s.Handler().ServeHTTP(recorder, req)
+	return recorder
 }
 
 func readyCursorConnection(t *testing.T, db *gorm.DB, r *support.ResourceRegistry, member uuid.UUID, key string) *models.CursorConnection {

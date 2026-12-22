@@ -1,4 +1,5 @@
 import type { FactoriesFactoryIntake, FactoriesFactoryLine } from "@/api-client";
+import { workspaceMCPClientDisplayName } from "@/lib/workspaceMCPClientConfig";
 import type { WorkOrderFilterDimension } from "./useWorkOrderListState";
 import { lineIntakeSourceForApiSource } from "../pages/lineIntakeModel";
 import {
@@ -112,7 +113,7 @@ export function sourceFilterLabel(sourceId: string): string {
     return CREATED_MANUALLY;
   }
   if (sourceId.startsWith(MCP_SOURCE_FILTER_PREFIX)) {
-    return sourceId.slice(MCP_SOURCE_FILTER_PREFIX.length) || sourceId;
+    return workspaceMCPClientDisplayName(sourceId.slice(MCP_SOURCE_FILTER_PREFIX.length)) || sourceId;
   }
   if (isSplitRunIntakeKind(sourceId)) {
     return INTAKE_PRESENTATION[sourceId].name;

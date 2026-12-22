@@ -41,6 +41,7 @@ import {
   type IntakeSourceSettings,
 } from "./intakeSourceSettingsModel";
 import { intakeCanvasForSource } from "./lineIntakeCanvas";
+import { slackBindingFromResource } from "./slackIntakeScope";
 import type { SplitRunCanvasModel } from "./work-order-split-run/splitRunCanvases";
 import type { SplitRunFixture, SplitRunPhase, SplitRunStreamLine } from "./work-order-split-run/splitRunMocks";
 import { splitRunIntakeSource } from "./work-order-split-run/splitRunSource";
@@ -385,7 +386,7 @@ export function intakeSourcesFromFactoryIntakes(intakes: FactoriesFactoryIntake[
           ...settings,
           datadogService: textFields.datadogService,
           ...(source.id === "slack-mentions"
-            ? { slackIntegrationId: textFields.integrationId ?? "", slackChannelId: textFields.resourceId ?? "" }
+            ? { slackBinding: slackBindingFromResource(textFields.integrationId, textFields.resourceId) }
             : {}),
           webhookId: source.id === "webhook" ? textFields.datadogService : "",
         },

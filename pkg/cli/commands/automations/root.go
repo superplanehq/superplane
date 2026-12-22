@@ -18,7 +18,9 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 		Short: "List automations",
 		Args:  cobra.NoArgs,
 	}
-	core.Bind(listCmd, &listCommand{}, options)
+	list := &listCommand{}
+	listCmd.Flags().StringVar(&list.workspace, "workspace", "", "list automations in this workspace (key or UUID)")
+	core.Bind(listCmd, list, options)
 
 	activeCmd := &cobra.Command{
 		Use:   "active [automation-id]",
@@ -31,6 +33,7 @@ func NewCommand(options core.BindOptions) *cobra.Command {
 	root.AddCommand(listCmd)
 	root.AddCommand(activeCmd)
 	root.AddCommand(NewDeleteCommand(options))
+	root.AddCommand(newDescribeCommand(options), newRunCommand(options))
 
 	return root
 }

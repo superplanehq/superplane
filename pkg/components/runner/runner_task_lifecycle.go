@@ -57,6 +57,9 @@ func pollTask(ctx core.ActionHookContext, finishedEventType string) error {
 	}
 
 	if task.IsTerminal() {
+		if err := saveCursorResult(ctx.Metadata, task, finishedEventType); err != nil {
+			return err
+		}
 		err := processTaskStatus(ctx.ExecutionState, task, finishedEventType, organizationID, ctx.Logger, ctx.Usage, ctx.Configuration)
 		revokeOpenRouterChildKeyOrReschedule(ctx)
 		return err
@@ -125,7 +128,7 @@ func processTaskStatus(
 	if isAnalysisSessionExecution(state) {
 		// Workflow steps read the published plan through task().spec.
 		delete(out, "result")
-		if errorMessage != "" {
+		if errorMessage != "" && finishedEventType != "runnerCursor.finished" {
 			out["error"] = "Refinement runner task failed. See the run activity."
 		}
 	}
@@ -151,18 +154,18 @@ func taskFailureMessage(task *core.RunnerTask, finishedEventType string, result 
 	if (finishedEventType != "runnerCodex.finished" && finishedEventType != "runnerCursor.finished") || !strings.EqualFold(strings.TrimSpace(task.State), "failed") {
 		return message
 	}
-	if message != "" &&
-		message != fmt.Sprintf("exit code %d", taskExitCode(task)) &&
-		message != fmt.Sprintf("exit status %d", taskExitCode(task)) {
-		return message
-	}
-
 	payload, ok := result.(map[string]any)
 	if !ok || payload["type"] != "result" {
 		return message
 	}
 	isError, _ := payload["is_error"].(bool)
 	providerError, _ := payload["error"].(string)
+	firstFailure, _ := payload["terminal_failure"].(bool)
+	if !(finishedEventType == "runnerCursor.finished" && firstFailure) && message != "" &&
+		message != fmt.Sprintf("exit code %d", taskExitCode(task)) &&
+		message != fmt.Sprintf("exit status %d", taskExitCode(task)) {
+		return message
+	}
 	if isError && strings.TrimSpace(providerError) != "" {
 		return strings.TrimSpace(providerError)
 	}
@@ -241,6 +244,9 @@ func recordTerminalTaskUsage(ctx core.ExecutionContext, taskID, finishedEventTyp
 	}
 	if !task.IsTerminal() {
 		return scheduleTaskPollAfterCancel(ctx, taskID)
+	}
+	if err := saveCursorResult(ctx.Metadata, task, finishedEventType); err != nil {
+		return err
 	}
 	return processTaskStatus(
 		ctx.ExecutionState,

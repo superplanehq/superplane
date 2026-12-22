@@ -19,7 +19,7 @@ func (c *LaunchAgent) Description() string {
 }
 
 func (c *LaunchAgent) Documentation() string {
-	return `The Launch Cloud Agent component triggers a Cursor AI coding agent and waits for it to complete.
+	return `The Launch Cloud Agent component starts a Cursor Cloud Agent and waits for it to finish.
 
 ## Use Cases
 - **Automated code generation**: Generate code from natural language prompts
@@ -134,7 +134,7 @@ func (c *LaunchAgent) Execute(ctx core.ExecutionContext) error {
 
 	client, err := NewClient(ctx.HTTP, ctx.Integration)
 	if err != nil {
-		return fmt.Errorf("failed to create cursor client: %w", err)
+		return fmt.Errorf("failed to create Cursor client: %w", err)
 	}
 	if client.LaunchAgentKey == "" {
 		return fmt.Errorf("cloud agent API key is not configured")
@@ -184,7 +184,7 @@ func (c *LaunchAgent) Execute(ctx core.ExecutionContext) error {
 	// 4. Trigger External Job
 	result, err := client.LaunchAgent(payload)
 	if err != nil {
-		return fmt.Errorf("failed to launch cursor agent: %w", err)
+		return fmt.Errorf("failed to launch Cursor agent: %w", err)
 	}
 
 	// 5. Initialize State

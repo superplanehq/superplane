@@ -114,7 +114,7 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The SSO checker reads through its own database handle.
-		if !s.checkMCPConsentSSO(w, r, account, member) {
+		if !s.checkAccountOrganizationSSO(w, r, account, member) {
 			return
 		}
 		checkedMember = member
@@ -192,7 +192,7 @@ func redirectMCPAuthorization(w http.ResponseWriter, r *http.Request, redirectUR
 	http.Redirect(w, r, redirect, http.StatusFound) // #nosec G710 -- ResolveClient validates the registered OAuth redirect URI.
 }
 
-func (s *Server) checkMCPConsentSSO(w http.ResponseWriter, r *http.Request, account *models.Account, member *models.User) bool {
+func (s *Server) checkAccountOrganizationSSO(w http.ResponseWriter, r *http.Request, account *models.Account, member *models.User) bool {
 	session, err := authentication.AccountSessionFromRequest(r, s.jwt)
 	if err != nil || session.AccountID != account.ID.String() {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -203,7 +203,7 @@ func (s *Server) checkMCPConsentSSO(w http.ResponseWriter, r *http.Request, acco
 		SSO:       session.SSO,
 	})
 	if err != nil {
-		log.WithError(err).Error("failed to check SSO for MCP consent")
+		log.WithError(err).Error("failed to check organization SSO")
 		http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 		return false
 	}

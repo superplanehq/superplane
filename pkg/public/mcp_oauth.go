@@ -36,8 +36,9 @@ func (s *Server) HandleMCPOAuthCallback(w http.ResponseWriter, r *http.Request) 
 	path := factoryactions.CompleteFactoryAgentResourceOAuth(
 		r.Context(),
 		factoryactions.IntakeDependencies{
-			Encryptor: s.encryptor,
-			Registry:  s.registry,
+			Encryptor:   s.encryptor,
+			Registry:    s.registry,
+			AuthService: s.authService,
 		},
 		session,
 		mcp.CallbackURL(s.BaseURL),

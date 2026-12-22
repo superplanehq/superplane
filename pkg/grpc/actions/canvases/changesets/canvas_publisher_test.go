@@ -22,7 +22,7 @@ import (
 	_ "github.com/superplanehq/superplane/pkg/triggers/messages"
 )
 
-func TestCanvasPublisherRequiresClaudeSubscriptionAccess(t *testing.T) {
+func TestCanvasPublisherPublishesClaudeSubscriptionWithHostedDefault(t *testing.T) {
 	r := support.Setup(t)
 	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
@@ -39,17 +39,6 @@ func TestCanvasPublisherRequiresClaudeSubscriptionAccess(t *testing.T) {
 
 	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
 	require.NoError(t, err)
-	err = publisher.Publish(t.Context())
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
-	unchanged, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
-	require.NoError(t, err)
-	require.Equal(t, live.ID, unchanged.ID)
-	_, err = models.FindCanvasNode(db, canvas.ID, agent.ID)
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
-
-	require.NoError(t, models.EnableExperimentalFeatureInTransaction(db, r.Organization.ID, features.FeatureClaudeCodeBYOS))
-	publisher, err = NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
-	require.NoError(t, err)
 	require.NoError(t, publisher.Publish(t.Context()))
 	published, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
 	require.NoError(t, err)
@@ -57,6 +46,7 @@ func TestCanvasPublisherRequiresClaudeSubscriptionAccess(t *testing.T) {
 	stored, err := models.FindCanvasNode(db, canvas.ID, agent.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.CanvasNodeStateReady, stored.State)
+	require.Equal(t, agent.Configuration["credentials"], stored.Configuration.Data()["credentials"])
 }
 
 func TestCanvasPublisherSubscriptionIntakePreservesDisconnectedDefaultAndValidatesReplacement(t *testing.T) {
@@ -200,37 +190,69 @@ func Test__NewCanvasPublisher(t *testing.T) {
 	require.ErrorContains(t, err, "no changes between live and draft version being applied")
 }
 
-func TestCanvasPublisherRejectsClaudeSubscriptionDraftAfterFeatureIsDisabled(t *testing.T) {
+func TestCanvasPublisherAllowsUnrelatedEditsAfterCursorRollback(t *testing.T) {
 	r := support.Setup(t)
-	support.SetHostedDefaultModel(t, "sonnet")
-	ctx := t.Context()
-	db := database.DB(ctx)
-	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	subscription, provider, owner := true, string(models.SubscriptionProviderCursor), r.User.String()
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &owner,
+	}))
 	configuration := map[string]any{
 		"machineType": "e1-large-amd64",
 		"credentials": map[string]any{"source": models.UsageFundingSourceSubscription},
+		"model":       "claude-opus-4.6",
 		"steps":       []any{map[string]any{"type": "prompt", "name": "Read", "prompt": "Read the input."}},
 	}
-	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add Claude Code", []models.Node{
-		componentNode("agent", "Claude Code", "runnerClaudeCode", configuration),
+	canvas, _ := support.CreateCanvas(t, orgID, r.User, []models.CanvasNode{
+		componentCanvasNode("agent", "Grok Build", models.CursorRunnerComponent, configuration),
 	}, nil)
-	require.NoError(t, err)
+	canvas.FactoryID = &factory.ID
+	require.NoError(t, db.Model(canvas).Update("factory_id", factory.ID).Error)
+	support.SetHostedDefaultModel(t, "hosted-model")
+	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
+
 	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
 	require.NoError(t, err)
-	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
-
+	agent := componentNode("agent", "Grok Build", models.CursorRunnerComponent, configuration)
+	other := componentNode("other", "Other", "noop", map[string]any{})
+	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add unrelated node", []models.Node{agent, other}, nil)
+	require.NoError(t, err)
 	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
 	require.NoError(t, err)
-	err = publisher.Publish(ctx)
-	require.ErrorIs(t, err, models.ErrClaudeCodeBYOSDisabled)
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
-	unchanged, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, publisher.Publish(t.Context()))
+	published, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
 	require.NoError(t, err)
-	require.Equal(t, live.ID, unchanged.ID)
-	nodes, err := models.FindCanvasNodes(canvas.ID)
+	require.Equal(t, draft.ID, published.ID)
+	require.Equal(t, configuration, findVersionNode(t, published.Nodes, agent.ID).Configuration)
+
+	agent.Configuration["cursorVariant"] = "fast=true"
+	edited, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Change variant", []models.Node{agent, other}, nil)
 	require.NoError(t, err)
-	require.Empty(t, nodes)
+	publisher, err = NewCanvasPublisher(db, canvas, edited, published, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	require.ErrorIs(t, publisher.Publish(t.Context()), models.ErrCursorFeatureDisabled)
+}
+
+func TestCanvasPublisherRejectsCursorNodeWithoutFactory(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	canvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	agent := componentNode("agent", "Grok Build", models.CursorRunnerComponent, map[string]any{
+		"credentials": map[string]any{"source": models.UsageFundingSourceSubscription},
+	})
+	draft, err := models.CreateCommitVersionWithSpecInTransaction(db, canvas.ID, r.User, "Add Grok Build", []models.Node{agent}, nil)
+	require.NoError(t, err)
+	publisher, err := NewCanvasPublisher(db, canvas, draft, live, canvasPublisherOptions(r))
+	require.NoError(t, err)
+	err = publisher.Publish(t.Context())
+	require.Error(t, err)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
 }
 
 func Test__CanvasPublisher_Publish(t *testing.T) {

@@ -75,6 +75,9 @@ func (s *Slack) Instructions() string {
 2. In the Factory, open **Backlog → Add intake → Slack mentions**. Select the Slack connection and channel.
 3. Mention the app in a channel message or in a reply to an existing report.
 
+The Slack app adds 👀 to the message or reply to confirm receipt. Task intake continues if Slack cannot add the reaction.
+If the Slack app does not have the reactions:write bot scope, add it and reinstall the app in Slack.
+
 SuperPlane creates one task per thread. The task links to the thread and includes the original message when Slack allows access. Anyone who can post in the channel can create a task. Use Backlog automations to reply in Slack.
 `
 }

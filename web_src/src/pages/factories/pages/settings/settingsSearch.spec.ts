@@ -25,9 +25,20 @@ describe("searchFactorySettings", () => {
     expect(results[0]?.section).toBe("integrations");
   });
 
-  it("ranks Cursor account settings first for a Cursor query", () => {
-    const [firstResult] = searchFactorySettings(index, "Cursor");
-    expect(firstResult).toMatchObject({ title: "Cursor", scope: "account", section: "cursor" });
+  it("ranks Grok Build account settings first for a Grok Build query", () => {
+    const [firstResult] = searchFactorySettings(index, "Grok Build");
+    expect(firstResult).toMatchObject({ title: "Grok Build", scope: "account", section: "cursor" });
+  });
+
+  it("finds the Cursor integration for a Cursor query", () => {
+    const results = searchFactorySettings(index, "Cursor");
+    expect(results[0]).toMatchObject({
+      title: "Cursor",
+      scope: "organization",
+      section: "integrations",
+      anchor: "integration-cursor",
+    });
+    expect(results.map((result) => result.title)).not.toContain("Grok Build");
   });
 
   it("lists the provider pages under Subscriptions", () => {
@@ -98,10 +109,10 @@ describe("searchFactorySettings", () => {
     expect(results.find((result) => result.title === "Identity")?.breadcrumb).toEqual(["Account"]);
   });
 
-  it("keeps the Security heading and Sign in methods when the query matches the page title", () => {
+  it("keeps the Security heading and Login methods when the query matches the page title", () => {
     const titles = searchFactorySettings(index, "secur").map((result) => result.title);
     expect(titles).toContain("Security");
-    expect(titles).toContain("Sign in methods");
+    expect(titles).toContain("Login methods");
   });
 
   it("sends a velocity query to Associated accounts", () => {

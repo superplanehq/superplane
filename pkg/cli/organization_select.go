@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/cli/core"
 )
 
 // deviceOrganizationID returns the organization that the current browser
@@ -30,9 +31,7 @@ func requireOrganizationTarget() error {
 	if !ok || selected.credentialType() != deviceCredential || selected.OrganizationID != "" {
 		return nil
 	}
-	return fmt.Errorf("no organization is selected for %s. Run superplane context ORGANIZATION to select one. "+
-		"If you have not joined an organization yet, join one in your browser, then run the command again. "+
-		"You are still signed in", selected.Email)
+	return errors.New("no organization selected. " + core.OrganizationSelectionHint)
 }
 
 // selectDeviceOrganization points the current browser sign-in at an
@@ -62,8 +61,7 @@ func selectDeviceOrganization(ctx context.Context, organization, urlFilter strin
 	if err != nil {
 		var rejection *cliAuthError
 		if errors.As(err, &rejection) && rejection.code == "organization_unavailable" {
-			return nil, true, fmt.Errorf("%q is not an organization that %s can access. "+
-				"Use its ID or slug, or join it in your browser and try again", organization, current.Email)
+			return nil, true, fmt.Errorf("%q is not an organization that %s can access. %s", organization, current.Email, core.OrganizationSelectionHint)
 		}
 		return nil, true, err
 	}

@@ -78,6 +78,9 @@ func (w *NodeRequestCleanupWorker) tick(ctx context.Context) {
 	w.deleteExpiredOrganizationInvitationSends()
 	w.deleteUnusedSSOIdentitySessions()
 	w.deleteExpiredSSOLogoutReplays()
+	if _, err := models.DeleteExpiredCLIWorkspaceOnboardings(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
+		w.logger.Errorf("Error cleaning expired CLI workspace requests: %v", err)
+	}
 	if _, err := models.DeleteExpiredCLIDeviceSessions(database.DB(ctx), time.Now(), expiredRecordCleanupBatch); err != nil {
 		w.logger.Errorf("Error cleaning expired CLI sign-ins: %v", err)
 	}

@@ -8,6 +8,7 @@ import type {
   FactoryCustomAutomationStartMode,
 } from "@/api-client";
 
+import { configuredWorkspaceSubscription } from "@/lib/subscriptionAssignment";
 import type { PlanningReviewDraft, PlanningReviewStep } from "../pages/planningReviewMockup";
 
 export const RUN_LIMIT_ERROR = "Enter a whole number from 1 to 2147483647 for maximum simultaneous runs.";
@@ -301,16 +302,15 @@ const integrationAgentComponents = new Map([
   ["customLlm", "runnerOpenRouter"],
 ]);
 
+const subscriptionComponents = { cursor: "runnerCursor", claude: "runnerClaudeCode", codex: "runnerCodex" } as const;
+
 export function workspaceAgentFromOnboarding(
   onboarding?: FactoriesFactoryOnboarding,
   connections?: OrganizationsIntegration[],
 ): FactoriesFactoryCustomAutomationSettings["agent"] {
   if (!onboarding) return undefined;
-  if (onboarding.codexSubscription) {
-    // The workspace runs agents on one member subscription: Claude Code for Claude, Codex for ChatGPT.
-    const component = onboarding.subscriptionProvider === "claude" ? "runnerClaudeCode" : "runnerCodex";
-    return { component, credentialSource: "subscription" };
-  }
+  const subscription = configuredWorkspaceSubscription(onboarding);
+  if (subscription) return { component: subscriptionComponents[subscription], credentialSource: "subscription" };
   const hosted = { component: "runnerSuperPlane" };
   if (!onboarding.agentIntegrationId && onboarding.agentHarness === "AGENT_HARNESS_SUPERPLANE") return hosted;
   if (!connections) return undefined;
@@ -366,6 +366,7 @@ function customAutomationDraftConfiguration(
   const { agent, fleetId, executionTimeoutSeconds, skipSetupCommands, skipRepositoryCheckout } = settings ?? {};
   return {
     model: agent?.model ?? "",
+    ...(agent?.cursorVariant ? { cursorVariant: agent.cursorVariant } : {}),
     credentials: customAutomationCredentials(agent),
     ...(customProvider ? { llmProvider: "custom" } : {}),
     steps,
@@ -416,6 +417,9 @@ function customAutomationAgentSettings(
   return {
     component: component.component,
     model: typeof configuration.model === "string" ? configuration.model : "",
+    ...(component.component === "runnerCursor" && typeof configuration.cursorVariant === "string"
+      ? { cursorVariant: configuration.cursorVariant }
+      : {}),
     ...(!superPlaneAgent && credentials?.source
       ? { credentialSource: credentials.source, credentialIntegrationName: credentials.integration?.name }
       : {}),
