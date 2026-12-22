@@ -305,7 +305,7 @@ func readyCursorConnections(tx *gorm.DB, orgID uuid.UUID) *gorm.DB {
 		Joins("JOIN users ON users.id = cursor_connections.owner_user_id AND users.organization_id = cursor_connections.organization_id").
 		Joins("JOIN accounts ON accounts.id = users.account_id").
 		Where("cursor_connections.organization_id = ? AND users.type = ?", orgID, UserTypeHuman).
-		Where("users.deleted_at IS NULL AND accounts.deleted_at IS NULL AND accounts.blocked_at IS NULL").
+		Where("users.deleted_at IS NULL AND accounts.deleted_at IS NULL AND accounts.blocked_at IS NULL AND (accounts.suspended_until IS NULL OR accounts.suspended_until <= NOW())").
 		Where("octet_length(credential_ciphertext) > 0 AND credential_expires_at > statement_timestamp()").
 		Where("(attempt_expires_at > statement_timestamp() AND cursor_connections.updated_at > statement_timestamp() - (? * interval '1 second')) IS NOT TRUE", cursorHeartbeatTimeout.Seconds())
 }

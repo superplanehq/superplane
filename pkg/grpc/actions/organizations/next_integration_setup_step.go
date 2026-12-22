@@ -68,7 +68,7 @@ func NextIntegrationSetupStep(
 		return clearIntegrationSetupState(registry, integration)
 	}
 
-	return submitStep(registry, integration, baseURL, webhooksBaseURL, &setupState, inputs, capabilities)
+	return submitStep(ctx, registry, integration, baseURL, webhooksBaseURL, &setupState, inputs, capabilities)
 }
 
 func getStepInputs(inputs *structpb.Struct) map[string]any {
@@ -98,6 +98,7 @@ func clearIntegrationSetupState(registry *registry.Registry, integration *models
 }
 
 func submitStep(
+	ctx context.Context,
 	registry *registry.Registry,
 	integration *models.Integration,
 	baseURL,
@@ -125,7 +126,7 @@ func submitStep(
 	}
 
 	logging.ForIntegration(*integration).WithField("source", "setup_step_submit").Info("Integration operation may write secrets")
-	err = database.Conn().Transaction(func(tx *gorm.DB) error {
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		capabilityCtx := contexts.NewCapabilityContext(allCapabilities, integration.Capabilities)
 		nextStep, err := setupProvider.OnStepSubmit(core.SetupStepContext{
 			Logger:          logging.ForIntegration(*integration),
