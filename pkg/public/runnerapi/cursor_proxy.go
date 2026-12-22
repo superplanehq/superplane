@@ -140,13 +140,21 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 				w.WriteHeader(cursorGrantStatus(err))
 				return
 			}
+			watchDone := make(chan struct{})
+			controller := http.NewResponseController(w)
+			go func() {
+				defer close(watchDone)
+				grant.watchStream(ctx, upstream, deadline, func() {
+					// Leave time to finish an unblocked response, but interrupt stalled writes.
+					_ = controller.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+					cancel()
+				})
+			}()
 			defer func() {
 				cancel()
-				cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer stop()
-				_ = models.CloseCursorStream(database.DB(cleanup), grant.task, upstream)
+				<-watchDone // The watcher must stop using the response before the handler returns.
+				releaseCursorStream(ctx, grant.task, upstream)
 			}()
-			go grant.watchStream(ctx, cancel, upstream, deadline)
 			body = cursor.StreamBody(upstream)
 		case cursor.Bidi:
 			if msg.Sequence == 0 {
@@ -178,7 +186,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 			}
 		}
 		w.WriteHeader(http.StatusOK)
-		copyCursorResponse(w, resp.Body, key, []byte(token))
+		copyCursorResponse(ctx, w, resp.Body, key, []byte(token))
 	}
 }
 
@@ -206,11 +214,13 @@ func validCursorRequest(r *http.Request, path string, body []byte) bool {
 	return false
 }
 
-// Grant renewal checks authorization and persists the deadline across replicas.
-// An open stream only needs to check for an extension when its deadline expires.
-func (g *cursorGrant) watchStream(ctx context.Context, cancel context.CancelFunc, upstream uuid.UUID, deadline time.Time) {
-	defer cancel()
-	timer := time.NewTimer(time.Until(deadline))
+// Cancel within three seconds of revocation or expiry. Check at least once per
+// second and at the persisted deadline, with one second per check including retries.
+// The opening grant supplies the runner identity. Renewals update the persisted
+// deadline across replicas without extending the opening token for new requests.
+func (g *cursorGrant) watchStream(ctx context.Context, upstream uuid.UUID, deadline time.Time, revoke func()) {
+	const checkInterval = time.Second
+	timer := time.NewTimer(min(checkInterval, time.Until(deadline)))
 	defer timer.Stop()
 	for {
 		select {
@@ -218,26 +228,58 @@ func (g *cursorGrant) watchStream(ctx context.Context, cancel context.CancelFunc
 			return
 		case <-timer.C:
 		}
+		nextCheck := time.Now().Add(checkInterval)
 		lookup, stop := context.WithTimeout(ctx, time.Second)
-		lease, err := models.FindCursorRunLease(database.DB(lookup), g.task)
+		err := g.authorize(database.DB(lookup), func(_ *gorm.DB, lease *models.FactoryCursorRunLease, _ *models.CursorConnection) error {
+			if lease.UpstreamID == nil || *lease.UpstreamID != upstream {
+				return models.ErrCursorRunIneligible
+			}
+			deadline = *lease.GrantExpiresAt
+			return nil
+		})
+		checkErr := lookup.Err()
 		stop()
-		if err != nil || lease == nil || lease.AdmittedRunnerID == nil || *lease.AdmittedRunnerID != g.runner ||
-			lease.UpstreamID == nil || *lease.UpstreamID != upstream || lease.GrantExpiresAt == nil ||
-			!lease.GrantExpiresAt.After(deadline) || !lease.GrantExpiresAt.After(time.Now()) {
+		if err != nil || checkErr != nil {
+			if ctx.Err() == nil {
+				revoke()
+			}
 			return
 		}
-		deadline = *lease.GrantExpiresAt
-		timer.Reset(time.Until(deadline))
+		timer.Reset(min(time.Until(nextCheck), time.Until(deadline)))
 	}
+}
+
+func releaseCursorStream(ctx context.Context, task, upstream uuid.UUID) {
+	closeStream := func(ctx context.Context, timeout time.Duration) error {
+		cleanup, stop := context.WithTimeout(ctx, timeout)
+		defer stop()
+		return models.CloseCursorStream(database.DB(cleanup), task, upstream)
+	}
+	// Release promptly on normal close without holding the response open during an outage.
+	if closeStream(context.WithoutCancel(ctx), 250*time.Millisecond) == nil {
+		return
+	}
+	go func() {
+		// The upstream ID makes retries harmless if the reservation is already gone.
+		for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
+			time.Sleep(delay)
+			if closeStream(context.Background(), 5*time.Second) == nil {
+				return
+			}
+		}
+	}()
 }
 
 // Stop on an echoed credential even when it spans two HTTP reads. Hold only
 // a suffix that can still become a credential, so small events flush at once.
-func copyCursorResponse(w http.ResponseWriter, r io.Reader, secrets ...[]byte) {
+func copyCursorResponse(ctx context.Context, w http.ResponseWriter, r io.Reader, secrets ...[]byte) {
 	buf := make([]byte, 32<<10)
 	var pending []byte
-	for {
+	for ctx.Err() == nil {
 		n, err := r.Read(buf)
+		if ctx.Err() != nil {
+			return
+		}
 		pending = append(pending, buf[:n]...)
 		end := len(pending)
 		for _, secret := range secrets {
@@ -254,10 +296,15 @@ func copyCursorResponse(w http.ResponseWriter, r io.Reader, secrets ...[]byte) {
 			}
 		}
 		if end > 0 {
+			if ctx.Err() != nil {
+				return
+			}
 			if _, writeErr := w.Write(pending[:end]); writeErr != nil {
 				return
 			}
-			_ = http.NewResponseController(w).Flush()
+			if flushErr := http.NewResponseController(w).Flush(); flushErr != nil {
+				return
+			}
 			pending = append(pending[:0], pending[end:]...)
 		}
 		if err != nil {

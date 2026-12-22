@@ -3,6 +3,7 @@ package runnerapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -64,6 +65,12 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	poll := workers.NewNodeRequestExecutor(r.Encryptor, r.Registry, "", r.AuthService)
 	server, err := NewServer(signer, r.Encryptor, runnerlogs.StoreFS, poll)
 	require.NoError(t, err)
+	server.cursorProvider.Transport = cursorTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != cursor.Exchange {
+			return nil, fmt.Errorf("unexpected upstream request: %s", req.URL.Path)
+		}
+		return cursorTestExchange(fixtureCursorAccessToken()), nil
+	})
 	grant, err := MintRegistrationToken(signer, initialRunner, registration, fleet.Slug, nil)
 	require.NoError(t, err)
 	registered := executeRegistrationRequest(t, server, grant, initialRunner.RunnerVersion)
@@ -218,7 +225,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	_, admitted := newTask(r.User)
 	_, firstToken := start(admitted)
 	_, secondTask := newTask(second.ID)
-	_, secondToken := start(secondTask)
+	secondRunner, secondToken := start(secondTask)
 	order, stale := newTask(r.User)
 	require.NoError(t, stale.Reserve(db, initialRunner.ID))
 	for i, missing := range runnerCapabilities {
@@ -261,7 +268,15 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	require.NotContains(t, response.Body.String(), secondKey)
 
-	streamOrder, streamTask := newTaskWithTimeout(r.User, 14)
+	lockOrder := func(t *testing.T, order *models.FactoryWorkOrder) *gorm.DB {
+		t.Helper()
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { _ = tx.Rollback().Error })
+		require.NoError(t, tx.Model(order).UpdateColumn("updated_at", time.Now()).Error)
+		return tx
+	}
+	streamOrder, streamTask := newTaskWithTimeout(r.User, 25)
 	streamExecution, err := streamTask.FindExecution(db)
 	require.NoError(t, err)
 	streamConfig := streamExecution.Configuration.Data()
@@ -274,9 +289,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NoError(t, err)
 	t.Run("stream ordering and renewal across replicas", func(t *testing.T) {
 		checkCursorStream(t, server, api.RunnerAccessToken{CursorSubscriptionToken: openingGrant, ExpiresAt: openingExpiry}, readCursorGrant(t, response), func(delay time.Duration) <-chan error {
-			tx := db.Begin()
-			require.NoError(t, tx.Error)
-			require.NoError(t, tx.Model(streamOrder).UpdateColumn("updated_at", time.Now()).Error)
+			tx := lockOrder(t, streamOrder)
 			released := make(chan error, 1)
 			time.AfterFunc(delay, func() { released <- tx.Commit().Error })
 			return released
@@ -284,6 +297,44 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 			return requestCursorGrant(replica, streamTask.ID, streamToken)
 		}, func() {
 			require.NoError(t, streamOrder.ReplaceAssignees(db, []uuid.UUID{second.ID}))
+		})
+	})
+	t.Run("stream grant expires without renewal", func(t *testing.T) {
+		expires := time.Now().Add(3 * time.Second)
+		grant, err := server.mintCursorGrant(db, secondTask, secondRunner.ID, expires)
+		require.NoError(t, err)
+		stream := openCursorTestStream(t, server, grant, uuid.New())
+		canceled := stream.requireCanceled(t, expires)
+		require.False(t, canceled.Before(expires), "stream closed before the grant expired")
+	})
+	t.Run("stream recovers after authorization and cleanup are blocked", func(t *testing.T) {
+		grant := readCursorGrant(t, request(secondTask.ID, secondToken))
+		stream := openCursorTestStream(t, server, grant.CursorSubscriptionToken, uuid.New())
+		duplicate := httptest.NewRecorder()
+		server.Handler().ServeHTTP(duplicate, cursorTestStreamRequest(t.Context(), t, "", grant.CursorSubscriptionToken, uuid.New()))
+		require.Equal(t, http.StatusForbidden, duplicate.Code, "a live stream must keep its reservation")
+		// Hold the lease through response close to block both authorization and cleanup.
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		require.NoError(t, tx.Model(&models.FactoryCursorRunLease{TaskID: secondTask.ID}).UpdateColumn("upstream_id", stream.upstream).Error)
+		require.Greater(t, time.Until(grant.ExpiresAt), 3*time.Second)
+		stream.requireCanceled(t, time.Now())
+		require.NoError(t, tx.Commit().Error)
+		renewed := readCursorGrant(t, request(secondTask.ID, secondToken))
+		require.Eventually(t, func() bool {
+			lease, err := models.FindCursorRunLease(db, secondTask.ID)
+			return err == nil && lease != nil && lease.StreamID == nil
+		}, 5*time.Second, 50*time.Millisecond, "the canceled reservation was not released after the database recovered")
+		replacement := openCursorTestStream(t, server, renewed.CursorSubscriptionToken, uuid.New())
+		require.NotEqual(t, stream.upstream, replacement.upstream)
+	})
+	t.Run("reassignment interrupts a blocked response flush", func(t *testing.T) {
+		order, task := newTask(r.User)
+		_, runnerToken := start(task)
+		grant := readCursorGrant(t, request(task.ID, runnerToken))
+		checkBlockedCursorStream(t, server, grant.CursorSubscriptionToken, func() {
+			require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{second.ID}))
 		})
 	})
 
@@ -397,8 +448,16 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	})
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 	require.Contains(t, err.Error(), models.ErrCursorFeatureDisabled.Error())
-	require.NoError(t, first.Disconnect(db, time.Now()))
-	deny(admitted.ID, firstToken, http.StatusForbidden)
+	t.Run("disconnect cancels an open stream", func(t *testing.T) {
+		grant := readCursorGrant(t, request(admitted.ID, firstToken))
+		stream := openCursorTestStream(t, server, grant.CursorSubscriptionToken, uuid.New())
+		revoking := time.Now()
+		require.NoError(t, first.Disconnect(db, time.Now()))
+		revoked := time.Now()
+		require.Greater(t, grant.ExpiresAt.Sub(revoked), 3*time.Second)
+		require.False(t, stream.requireCanceled(t, revoked).Before(revoking), "stream closed before disconnect")
+		deny(admitted.ID, firstToken, http.StatusForbidden)
+	})
 	require.NoError(t, second.SoftDelete(db, time.Now(), ""))
 	deny(secondTask.ID, secondToken, http.StatusForbidden)
 }
