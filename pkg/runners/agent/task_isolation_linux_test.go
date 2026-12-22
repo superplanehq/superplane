@@ -139,11 +139,16 @@ test "$(cat "$SUPERPLANE_RUNNER_TOKEN_FILE")" = renewed
 					script += `if timeout 1 bash -c 'echo > /dev/tcp/127.0.0.1/3128' 2>/dev/null; then exit 55; fi` + "\n"
 				}
 				if mode == "docker" {
-					setup += "mkdir repository\nprintf '#!/bin/sh\\necho setup-content\\n' > repository/script\nchmod +x repository/script\n"
+					setup += `
+./bin/httpd -v || exit
+mkdir "$HOME/repository"
+printf '#!/bin/sh\necho setup-content\n' > "$HOME/repository/script"
+chmod +x "$HOME/repository/script"
+`
 					script += `
 grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status
-test "$(./repository/script)" = setup-content
-touch "$HOME/home-file"
+./bin/httpd -v
+test "$("$HOME/repository/script")" = setup-content
 `
 				}
 				script += "echo task-complete\n"

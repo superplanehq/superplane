@@ -5,7 +5,8 @@ set -euo pipefail
 
 runner=$(realpath "${1:?pass the static Linux runner binary}")
 tests=$(realpath "${2:?pass the Linux agent test binary}")
-image=docker.io/library/bash@sha256:9618063e12f983aa9994780f5f01098e79112e1430d764d2cf4544417b78741f
+# This image supplies Bash and a relative executable in its WORKDIR.
+image=docker.io/library/httpd@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc
 docker pull "$image"
 
 # The fixture namespace has no route to any live endpoint.

@@ -176,11 +176,16 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 				}
 			}
 		}
+		workDirArgs, err := isolatedDockerWorkDirArgs(ctx, image)
+		if err != nil {
+			return 1, "", err
+		}
 		runArgs = append(runArgs, "--pull=never", "--network=none", "--cap-drop=ALL", "--user="+taskIdentity, "--no-healthcheck",
 			"--security-opt=no-new-privileges", "--security-opt=seccomp=builtin", "--env", "SUPERPLANE_EGRESS_RELAY=0",
 			"--tmpfs", dockerTaskWorkspace+fmt.Sprintf(":rw,exec,nosuid,nodev,mode=0700,uid=%d,gid=%d", taskUID, taskUID),
-			"--workdir", dockerTaskWorkspace, "--env", "HOME="+dockerTaskWorkspace,
+			"--env", "HOME="+dockerTaskWorkspace,
 			"--mount", "type=bind,source="+d.Isolation.binary+",target=/superplane-task-runtime,readonly")
+		runArgs = append(runArgs, workDirArgs...)
 		entrypoint, idle = "/superplane-task-runtime", "task-relay"
 		if network.proxy {
 			runArgs = append(runArgs, "--mount", "type=bind,source="+network.sockets+"/egress,target="+egress.SocketMount+"/egress,readonly", "--env", "SUPERPLANE_EGRESS_RELAY=1")
@@ -265,6 +270,21 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 	}
 	out.WriteString(stripLiveLogControlLines(execOut))
 	return exitCode, out.String(), runErr
+}
+
+func isolatedDockerWorkDirArgs(ctx context.Context, image string) ([]string, error) {
+	output, err := captureDocker(ctx, "image", "inspect", "--format", "{{json .Config.WorkingDir}}", image)
+	if err != nil {
+		return nil, fmt.Errorf("inspect Docker image working directory: %w: %s", err, output)
+	}
+	var workDir string
+	if err := json.Unmarshal(output, &workDir); err != nil {
+		return nil, fmt.Errorf("decode Docker image working directory: %w", err)
+	}
+	if workDir != "" {
+		return nil, nil
+	}
+	return []string{"--workdir", dockerTaskWorkspace}, nil
 }
 
 func dockerExecJavaScript(ctx context.Context, name string, task *api.TaskPayload, live io.Writer) (int, string, error) {
