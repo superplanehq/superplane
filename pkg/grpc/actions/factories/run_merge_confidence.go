@@ -179,6 +179,14 @@ func requireMergeConfidenceTask(tx *gorm.DB, order *models.FactoryWorkOrder) err
 	return requireWorkOrderInVerify(tx, order)
 }
 
+// CheckMergeConfidenceTask checks task state without contacting a provider or starting a run.
+func CheckMergeConfidenceTask(tx *gorm.DB, order *models.FactoryWorkOrder) error {
+	if err := requireMergeConfidenceTask(tx, order); err != nil {
+		return factoryErrorToStatus(err, "failed to check merge confidence task")
+	}
+	return nil
+}
+
 func loadMergeConfidenceCandidates(ctx context.Context, db *gorm.DB, deps IntakeDependencies, factory *models.Factory, order *models.FactoryWorkOrder) ([]mergeConfidenceCandidate, error) {
 	pullRequests, err := trackedPullRequests(db, order.ID)
 	if err != nil {

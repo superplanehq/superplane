@@ -469,20 +469,34 @@ func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args 
 		WorkOrderId: orderID,
 	})
 	if err != nil {
-		if isNotFound(err) {
-			return ToolResult{}, ToolError("This task has no agent session.")
-		}
-		return ToolResult{}, actionError(err)
+		return ToolResult{}, taskAgentSessionError(err)
 	}
 	return TextResult(mustJSON(sessionSummary(resp.GetSession()))), nil
 }
 
+func taskAgentSessionError(err error) error {
+	if isNotFound(err) {
+		return ToolError("This task has no agent session.")
+	}
+	return actionError(err)
+}
+
 func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, task, err := rt.beginTaskUpdate(ctx, claims, args)
+	task, err := stringArg(args, "task")
 	if err != nil {
 		return ToolResult{}, err
 	}
 	message, err := stringArg(args, "message")
+	if err != nil {
+		return ToolResult{}, err
+	}
+	factory, err := rt.beginTaskUpdate(ctx, claims, args, task, func(order *models.FactoryWorkOrder) error {
+		_, err := factories.ReadPlanningSessionByWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
+			FactoryId:   order.FactoryID.String(),
+			WorkOrderId: order.ID.String(),
+		})
+		return taskAgentSessionError(err)
+	})
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -495,10 +509,7 @@ func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, ar
 		WorkOrderId: orderID,
 	})
 	if err != nil {
-		if isNotFound(err) {
-			return ToolResult{}, ToolError("This task has no agent session.")
-		}
-		return ToolResult{}, actionError(err)
+		return ToolResult{}, taskAgentSessionError(err)
 	}
 	resp, err := factories.SendPlanningSessionMessage(toolContext(ctx, claims), claims.OrgID.String(), &pb.SendPlanningSessionMessageRequest{
 		FactoryId: factory.ID.String(),
@@ -630,7 +641,11 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 			return ToolResult{}, err
 		}
 	}
-	factory, task, err := rt.beginTaskUpdate(ctx, claims, args)
+	task, err := stringArg(args, "task")
+	if err != nil {
+		return ToolResult{}, err
+	}
+	factory, err := rt.beginTaskUpdate(ctx, claims, args, task, nil)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -1013,30 +1028,34 @@ func (rt *Runtime) beginWorkspaceCall(ctx context.Context, claims *AccessClaims,
 	return factory, nil
 }
 
-func (rt *Runtime) beginTaskUpdate(ctx context.Context, claims *AccessClaims, args map[string]any) (*models.Factory, string, error) {
+func (rt *Runtime) beginTaskUpdate(ctx context.Context, claims *AccessClaims, args map[string]any, task string, checkTask func(*models.FactoryWorkOrder) error) (*models.Factory, error) {
 	scopes := []string{scopeUpdate}
 	factory, err := rt.authorizeWorkspace(ctx, claims, args, scopes)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	task, taskErr := stringArg(args, "task")
-	if !claims.HasScope(scopeUpdate) && taskErr == nil && rt.hasTaskReadAccess(ctx, claims) {
-		// Do not prompt for consent if it cannot grant access to this task.
+	if !claims.HasScope(scopeUpdate) && rt.hasTaskReadAccess(ctx, claims) {
+		// Inspect task prerequisites only when the token and role both permit reads.
 		order, err := factory.FindWorkOrderByRef(database.DB(ctx), task)
 		if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
-			return nil, "", ToolError("Not found")
+			return nil, ToolError("Not found")
 		}
 		if err != nil {
-			return nil, "", ToolError("The request failed.")
+			return nil, ToolError("The request failed.")
 		}
 		if order.IsArchived() {
-			return nil, "", ToolError("Not found")
+			return nil, ToolError("Not found")
+		}
+		if checkTask != nil {
+			if err := checkTask(order); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := rt.requireTokenScopes(ctx, claims, scopes); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return factory, task, taskErr
+	return factory, nil
 }
 
 func (rt *Runtime) hasTaskReadAccess(ctx context.Context, claims *AccessClaims) bool {
