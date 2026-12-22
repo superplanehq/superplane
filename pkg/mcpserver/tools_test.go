@@ -691,7 +691,8 @@ func TestAssignTaskRejectsInvalidChanges(t *testing.T) {
 		"task":     order.ID.String(),
 		"assignee": *owner.Email,
 	})
-	require.EqualError(t, err, "Not found")
+	var scopeErr *InsufficientScopeError
+	require.ErrorAs(t, err, &scopeErr)
 	assert.Equal(t, []string{owner.ID.String()}, storedAssigneeIDs(t, factoryModel, order.ID))
 }
 

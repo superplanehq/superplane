@@ -551,13 +551,7 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, scopeCreate); err != nil {
-		return ToolResult{}, err
-	}
-	if err := rt.authorize(ctx, claims, scopeUpdate); err != nil {
-		return ToolResult{}, err
-	}
-	factory, err := rt.resolveGrantedWorkspace(ctx, claims, args)
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeCreate, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -860,16 +854,30 @@ func (rt *Runtime) authorizeMembersRead(ctx context.Context, claims *AccessClaim
 	return nil
 }
 
-func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scope string) error {
-	if !claims.HasScope(scope) {
-		return ToolError("Not found")
-	}
+// InsufficientScopeError identifies the full scope set required by the tool.
+type InsufficientScopeError struct {
+	RequiredScopes []string
+}
+
+func (*InsufficientScopeError) Error() string {
+	return "The access token does not have the required scopes."
+}
+
+func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scopes ...string) error {
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
 		return ToolError("Not found")
 	}
-	allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
-	if err != nil || !allowed {
-		return ToolError("Not found")
+	for _, scope := range scopes {
+		allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
+		if err != nil || !allowed {
+			return ToolError("Not found")
+		}
+	}
+	// Only request scopes that the user's role can grant through consent.
+	for _, scope := range scopes {
+		if !claims.HasScope(scope) {
+			return &InsufficientScopeError{RequiredScopes: scopes}
+		}
 	}
 	return nil
 }
@@ -967,8 +975,8 @@ type workspaceRow struct {
 	URL  string `json:"url"`
 }
 
-func (rt *Runtime) beginWorkspaceCall(ctx context.Context, claims *AccessClaims, args map[string]any, scope string) (*models.Factory, error) {
-	if err := rt.authorize(ctx, claims, scope); err != nil {
+func (rt *Runtime) beginWorkspaceCall(ctx context.Context, claims *AccessClaims, args map[string]any, scopes ...string) (*models.Factory, error) {
+	if err := rt.authorize(ctx, claims, scopes...); err != nil {
 		return nil, err
 	}
 	return rt.resolveGrantedWorkspace(ctx, claims, args)

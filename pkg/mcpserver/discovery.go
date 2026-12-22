@@ -1,10 +1,13 @@
 package mcpserver
 
+import "strings"
+
 func ProtectedResourceMetadata(origin string) map[string]any {
 	resource := ResourceURL(origin)
 	return map[string]any{
 		"resource":              resource,
 		"authorization_servers": []string{origin},
+		"scopes_supported":      SupportedScopes,
 	}
 }
 
@@ -24,5 +27,13 @@ func AuthorizationServerMetadata(origin string) map[string]any {
 }
 
 func WWWAuthenticate(origin string) string {
-	return `Bearer realm="mcp", resource_metadata="` + origin + PathProtectedResourceMCP + `"`
+	return bearerChallenge(origin, defaultScope)
+}
+
+func InsufficientScopeChallenge(origin string, scopes []string) string {
+	return bearerChallenge(origin, strings.Join(scopes, " ")) + `, error="insufficient_scope"`
+}
+
+func bearerChallenge(origin, scope string) string {
+	return `Bearer realm="mcp", resource_metadata="` + origin + PathProtectedResourceMCP + `", scope="` + scope + `"`
 }
