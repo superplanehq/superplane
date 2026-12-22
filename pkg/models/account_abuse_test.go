@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -28,6 +29,9 @@ func TestAbuseWindowAndReviews(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, active.IsBlocked())
 	admin := uuid.New()
+	previousReview := now.Add(-time.Hour)
+	legacy := AccountAbuseEvent{AccountID: account.ID, Action: "throttle", CreatedAt: previousReview.Add(-time.Minute), ConfirmedAt: &previousReview, ConfirmedBy: &admin}
+	require.NoError(t, db.Create(&legacy).Error)
 	for i := range 2 {
 		if i > 0 {
 			record(now)
@@ -56,8 +60,73 @@ func TestAbuseWindowAndReviews(t *testing.T) {
 }
 
 func TestAccountAbuseRulesRejectInvalidLimits(t *testing.T) {
-	for _, raw := range []string{`{"requests":0}`, `{"confirmedIncidents":1}`, `{"signals":5}`, `{"typo":true}`, "null", "{} {}"} {
+	for _, raw := range []string{`{"hostedUsage":{"aiSpendCents":-1,"runnerMinutes":1}}`, `{"hostedUsage":{}}`, `{"confirmedIncidents":1}`, `{"signals":5}`, `{"typo":true}`, "null", "{} {}"} {
 		_, err := ParseAccountAbuseRules(raw)
 		require.Error(t, err, raw)
 	}
+}
+
+func TestAbuseLegacyThrottleDoesNotBlockOrEscalate(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	account, err := CreateAccount("Review", "review@example.com")
+	require.NoError(t, err)
+	rules, err := ParseAccountAbuseRules(`{"adminAttempts":1}`)
+	require.NoError(t, err)
+	now := time.Now()
+	state := accountAbuseState{AccountID: account.ID, Activity: abuseActivity{
+		LimitedUntil: now.Add(time.Minute),
+		Signals:      map[string]int64{"request volume": now.UnixMilli()},
+	}}
+	require.NoError(t, db.Create(&state).Error)
+	until, err := rules.Record(db, account.ID, AbuseObservation{Request: true}, now)
+	require.NoError(t, err)
+	require.False(t, until.After(now))
+	_, err = rules.Record(db, account.ID, AbuseObservation{Admin: true}, now)
+	require.NoError(t, err)
+	current, err := FindActiveAccount(db, account.ID)
+	require.NoError(t, err)
+	require.False(t, current.IsBlocked())
+}
+
+func TestAbuseUpgradeDiscardsLegacyScanEvidence(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	account, err := CreateAccount("Review", "review@example.com")
+	require.NoError(t, err)
+	rules, err := ParseAccountAbuseRules(`{"failedEndpoints":2,"adminAttempts":1}`)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	expires := now.Add(time.Second)
+	legacy, err := json.Marshal(map[string]any{
+		"Failures":     map[string]int64{"missing-resource": now.UnixMilli()},
+		"Signals":      map[string]int64{"distinct failures": expires.Add(-time.Hour).UnixMilli()},
+		"LimitedUntil": expires,
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&accountAbuseState{}).Create(map[string]any{
+		"account_id": account.ID, "activity": string(legacy),
+	}).Error)
+
+	until, err := rules.Record(db, account.ID, AbuseObservation{Request: true}, now)
+	require.NoError(t, err)
+	require.WithinDuration(t, expires, until, time.Millisecond)
+
+	afterExpiry := expires.Add(time.Second)
+	until, err = rules.Record(db, account.ID, AbuseObservation{FailedEndpoint: "unknown-path-one"}, afterExpiry)
+	require.NoError(t, err)
+	require.False(t, until.After(afterExpiry), "one unknown path must not restart the restriction")
+
+	_, err = rules.Record(db, account.ID, AbuseObservation{Admin: true}, afterExpiry)
+	require.NoError(t, err)
+	current, err := FindActiveAccount(db, account.ID)
+	require.NoError(t, err)
+	require.False(t, current.IsBlocked(), "legacy failures must not combine with an admin signal")
+
+	_, err = rules.Record(db, account.ID, AbuseObservation{FailedEndpoint: "unknown-path-two"}, afterExpiry)
+	require.NoError(t, err)
+	current, err = FindActiveAccount(db, account.ID)
+	require.NoError(t, err)
+	require.True(t, current.IsBlocked(), "new scan and admin signals can still combine")
 }
