@@ -25,6 +25,7 @@ import { HostedVideoLinkField } from "./HostedVideoLinkField";
 import { CreateWorkOrderRequestPreviewRow } from "./CreateWorkOrderRequestAttachments";
 import { CREATE_WORK_ORDER_REQUEST_COPY } from "./createWorkOrderRequestCopy";
 import { DictateButton } from "./DictateButton";
+import { DiscardTaskDraftDialog } from "./DiscardTaskDraftDialog";
 import {
   createWorkOrderRequestImages,
   insertHostedVideoMarkdown,
@@ -78,10 +79,12 @@ export function CreateWorkOrderRequestDialog({
 }: CreateWorkOrderRequestDialogProps) {
   const { model, modelOverride, setSelectedModel } = useRefinementModelChoice(open, modelSelection, initialModel);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const stopDictationRef = useRef<() => void>(() => {});
   const form = useCreateWorkOrderRequestForm({
     open,
+    confirmDiscard,
     description,
     isCreating,
     isUploading,
@@ -106,19 +109,13 @@ export function CreateWorkOrderRequestDialog({
     createWorkOrderRequestImages(description, fileUrls),
     form.attachedFiles,
   );
+  const handleClose = () => {
+    dictation.stop();
+    if (!form.busy) onClose();
+  };
 
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) {
-          dictation.stop();
-        }
-        if (!nextOpen && !isCreating && !isUploading) {
-          onClose();
-        }
-      }}
-    >
+  const taskDialog = (
+    <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && handleClose()}>
       <DialogContent
         ref={contentRef}
         showCloseButton={false}
@@ -130,6 +127,11 @@ export function CreateWorkOrderRequestDialog({
             : "h-auto max-h-[min(36rem,calc(100dvh-2rem))] w-[min(32rem,calc(100%-2rem))] max-w-[32rem] sm:max-w-[32rem]",
         )}
         data-testid="create-work-order-request-dialog"
+        onEscapeKeyDown={(event: KeyboardEvent) => {
+          if (event.defaultPrevented || form.busy || !form.hasDraft) return;
+          event.preventDefault();
+          setConfirmDiscard(true);
+        }}
         onPointerDownOutside={preventSkillSlashMenuOutside}
         onFocusOutside={preventSkillSlashMenuOutside}
         onInteractOutside={preventSkillSlashMenuOutside}
@@ -168,6 +170,13 @@ export function CreateWorkOrderRequestDialog({
         />
       </DialogContent>
     </Dialog>
+  );
+
+  return (
+    <>
+      {taskDialog}
+      <DiscardTaskDraftDialog open={open && confirmDiscard} onOpenChange={setConfirmDiscard} onDiscard={handleClose} />
+    </>
   );
 }
 
