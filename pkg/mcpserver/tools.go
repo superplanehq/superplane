@@ -1008,7 +1008,11 @@ func (rt *Runtime) resolveGrantedWorkspace(ctx context.Context, claims *AccessCl
 }
 
 func stringArg(args map[string]any, name string) (string, error) {
-	value, _ := args[name].(string)
+	raw := args[name]
+	value, ok := raw.(string)
+	if raw != nil && !ok {
+		return "", ToolError(name + " must be a string")
+	}
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return "", ToolError(name + " is required")
