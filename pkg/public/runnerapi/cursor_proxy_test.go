@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,7 +41,7 @@ type cursorTestStream struct {
 	calls    atomic.Int32
 }
 
-func openCursorTestStream(t *testing.T, server *Server, grant string, id uuid.UUID) *cursorTestStream {
+func installCursorTestStream(t *testing.T, server *Server) (*cursorTestStream, <-chan uuid.UUID) {
 	t.Helper()
 	stream := &cursorTestStream{chunks: make(chan string), reading: make(chan struct{}, 1), canceled: make(chan time.Time, 1)}
 	opened := make(chan uuid.UUID, 1)
@@ -79,15 +80,26 @@ func openCursorTestStream(t *testing.T, server *Server, grant string, id uuid.UU
 			Body: io.NopCloser(io.MultiReader(strings.NewReader("before cancellation\n"), next))}, nil
 	})
 	t.Cleanup(func() { server.cursorProvider.Transport = provider })
+	return stream, opened
+}
+
+func cursorTestStreamRequest(ctx context.Context, t *testing.T, url, grant string, id uuid.UUID) *http.Request {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, cursor.Method(cursor.Stream), url+api.CursorSubscriptionPath+cursor.Stream, bytes.NewReader(cursor.StreamBody(id)))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+grant)
+	req.Header.Set("Content-Type", "application/connect+proto")
+	return req
+}
+
+func openCursorTestStream(t *testing.T, server *Server, grant string, id uuid.UUID) *cursorTestStream {
+	t.Helper()
+	stream, opened := installCursorTestStream(t, server)
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(httpServer.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	req, err := http.NewRequestWithContext(ctx, cursor.Method(cursor.Stream), httpServer.URL+api.CursorSubscriptionPath+cursor.Stream, bytes.NewReader(cursor.StreamBody(id)))
-	require.NoError(t, err)
-	req.Header.Set("Authorization", "Bearer "+grant)
-	req.Header.Set("Content-Type", "application/connect+proto")
-	response, err := httpServer.Client().Do(req)
+	response, err := httpServer.Client().Do(cursorTestStreamRequest(ctx, t, httpServer.URL, grant, id))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = response.Body.Close() })
 	require.Equal(t, http.StatusOK, response.StatusCode)
@@ -130,13 +142,67 @@ func (s *cursorTestStream) requireCanceled(t *testing.T, endedAt time.Time) time
 	return canceled
 }
 
+type blockedCursorResponse struct {
+	*httptest.ResponseRecorder
+	conn     net.Conn
+	flushing chan struct{}
+}
+
+func (w *blockedCursorResponse) FlushError() error {
+	close(w.flushing)
+	_, err := w.conn.Write(w.Body.Bytes())
+	return err
+}
+
+func (w *blockedCursorResponse) SetWriteDeadline(deadline time.Time) error {
+	return w.conn.SetWriteDeadline(deadline)
+}
+
+func checkBlockedCursorStream(t *testing.T, server *Server, grant string, revoke func()) {
+	t.Helper()
+	installCursorTestStream(t, server)
+	req := cursorTestStreamRequest(t.Context(), t, "", grant, uuid.New())
+	downstream, runner := net.Pipe()
+	// Wait for the handler before restoring the provider transport, even on failure.
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		_ = runner.Close()
+		_ = downstream.Close()
+		<-finished
+	})
+	w := &blockedCursorResponse{ResponseRecorder: httptest.NewRecorder(), conn: downstream, flushing: make(chan struct{})}
+	go func() {
+		defer close(finished)
+		server.Handler().ServeHTTP(w, req)
+	}()
+	select {
+	case <-w.flushing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream did not reach the downstream flush")
+	}
+	revoke()
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("revocation did not interrupt the blocked flush within three seconds")
+	}
+}
+
+func fixtureCursorAccessToken() string {
+	return "fixture." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix()))) + ".fixture"
+}
+
+func cursorTestExchange(token string) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"accessToken":"` + token + `"}`))}
+}
+
 func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, holdOrder func(time.Duration) <-chan error, renew func(*Server) *httptest.ResponseRecorder, revoke func()) {
 	t.Helper()
 	const teamReposPath = "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam"
 	replica, err := NewServer(server.signer, server.encryptor, server.activeLogStoreName, nil)
 	require.NoError(t, err)
 	id := uuid.New()
-	jwt := "fixture." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix()))) + ".fixture"
+	jwt := fixtureCursorAccessToken()
 	checkingModel := make(chan struct{})
 	allowModelCheck := make(chan struct{})
 	var pauseCatalog atomic.Bool
@@ -145,7 +211,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		response := &http.Response{StatusCode: 200, Header: http.Header{"Set-Cookie": {jwt}}, Body: http.NoBody}
 		switch r.URL.Path {
 		case cursor.Exchange:
-			response.Body = io.NopCloser(strings.NewReader(`{"accessToken":"` + jwt + `"}`))
+			return cursorTestExchange(jwt), nil
 		case cursor.Catalog:
 			if pauseCatalog.Swap(false) {
 				close(checkingModel)
@@ -166,7 +232,9 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		}
 		return response, nil
 	})
+	previousTransport := server.cursorProvider.Transport
 	server.cursorProvider.Transport = provider
+	t.Cleanup(func() { server.cursorProvider.Transport = previousTransport })
 	replica.cursorProvider.Transport = provider
 	sendWithContext := func(ctx context.Context, s *Server, path, token string, body []byte) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(ctx, cursor.Method(path), api.CursorSubscriptionPath+path, bytes.NewReader(body))
