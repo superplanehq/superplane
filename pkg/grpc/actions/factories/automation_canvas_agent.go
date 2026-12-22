@@ -46,8 +46,8 @@ func configuredAutomationAgent(tx *gorm.DB, factory *models.Factory, live *model
 func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automationspec.Document, live *models.CanvasVersion, callerID uuid.UUID) (*intakeAgent, error) {
 	settings := source.Agent
 	usesScriptRunner := settings == nil || ((settings.Harness == "" || settings.Harness == automationspec.SuperPlane) &&
-		settings.Credentials == nil && settings.Model == "")
-	// Portable scripts need repository access and a runner. They do not use a model source.
+		settings.Credentials == nil && settings.Model == "" && !settings.EnableReviewer)
+	// A reviewer script needs the same model source as a prompt.
 	if usesScriptRunner && !slices.ContainsFunc(source.Steps, func(s automationspec.Step) bool { return s.Prompt != "" }) {
 		return &intakeAgent{Component: models.SuperPlaneRunnerComponent}, nil
 	}

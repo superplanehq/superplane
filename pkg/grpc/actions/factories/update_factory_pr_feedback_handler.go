@@ -146,6 +146,7 @@ func applyPRFeedbackSettings(
 		}
 		runnerEnvironmentFrom := prFeedbackEnvironmentFrom(binding, updated.RunnerIntegrationNames)
 		independentDiscussionFlows := graph.hasIndependentDiscussionFlows(spec)
+		reviewFlow, _ := resolvePRFeedbackDiscussionFlow(spec, graph.ReviewTriggerNodeID)
 		provider := ""
 		if factory != nil {
 			provider = factory.OnboardingConfigValue().EffectiveVCSProvider()
@@ -193,9 +194,10 @@ func applyPRFeedbackSettings(
 				configuration["environmentFrom"] = runnerEnvironmentFrom
 				if !graph.isChecks() {
 					refreshDiscussionRunnerPrompt(configuration, prFeedbackBuildRequest{
-						Mention:        updated.Mention,
-						AddressAllBots: updated.AddressAllBots,
-						VCSProvider:    provider,
+						Mention:              updated.Mention,
+						AddressAllBots:       updated.AddressAllBots,
+						FixSuperPlaneReviews: updated.FixSuperPlaneReviews && nodes[i].ID == reviewFlow.RunnerNodeID,
+						VCSProvider:          provider,
 					})
 				}
 				if provider == models.ProviderBitbucket {

@@ -85,7 +85,7 @@ function CLIApproval({ requestId }: { requestId: string }) {
 
   const view = decision.data ?? approval.data;
   if (view?.state === "approved" || view?.state === "redeemed") {
-    return <LoginLayout heading="You are signed in." subheading="Return to your terminal." />;
+    return <LoginLayout heading="You are signed in." subheading="Return to your terminal." logoHref="/" />;
   }
   if (isClosedRequest(approval.error) || isClosedRequest(decision.error)) {
     return (

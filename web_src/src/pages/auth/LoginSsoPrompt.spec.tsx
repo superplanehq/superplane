@@ -76,7 +76,7 @@ describe("Login SSO prompt", () => {
         const user = userEvent.setup();
         await user.type(await screen.findByPlaceholderText(magicCode ? "you@example.com" : "Email"), "ada@a.example");
         if (!magicCode) await user.type(screen.getByPlaceholderText("Password"), "secret");
-        await user.click(screen.getByRole("button", { name: magicCode ? "Continue with email" : "Login" }));
+        await user.click(screen.getByRole("button", { name: magicCode ? "Continue with email" : "Log in" }));
         expect(
           await screen.findByText(magicCode ? "Check your email" : "Invalid email or password"),
         ).toBeInTheDocument();
@@ -105,7 +105,7 @@ describe("Login SSO prompt", () => {
       const email = await screen.findByPlaceholderText(method === "password" ? "Email" : "you@example.com");
       await user.type(email, "ada@a.example");
       if (method === "password") await user.type(screen.getByPlaceholderText("Password"), "secret");
-      const submit = screen.getByRole("button", { name: method === "password" ? "Login" : "Continue with email" });
+      const submit = screen.getByRole("button", { name: method === "password" ? "Log in" : "Continue with email" });
       await user.click(submit);
       await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === "/auth/sso/discover")).toBe(true));
       await user.clear(email);
@@ -134,7 +134,7 @@ describe("Login SSO prompt", () => {
     const user = userEvent.setup();
     await user.type(await screen.findByPlaceholderText("Email"), "ada@a.example");
     await user.type(screen.getByPlaceholderText("Password"), "secret");
-    const submit = screen.getByRole("button", { name: "Login" });
+    const submit = screen.getByRole("button", { name: "Log in" });
     await user.click(submit);
     await waitFor(() => expect(fetchMock.mock.lastCall?.[0]).toBe("/auth/sso/discover"));
     const discoveryBody = fetchMock.mock.lastCall?.[1]?.body;
@@ -161,7 +161,7 @@ describe("Login SSO prompt", () => {
     renderLogin();
     await user.type(await screen.findByPlaceholderText("Email"), "ada@a.example");
     await user.type(screen.getByPlaceholderText("Password"), "secret");
-    await user.click(screen.getByRole("button", { name: "Login" }));
+    await user.click(screen.getByRole("button", { name: "Log in" }));
     expect(await screen.findByText("Your organization uses SSO.")).toBeInTheDocument();
     await user.clear(screen.getByPlaceholderText("Email"));
     await user.type(screen.getByPlaceholderText("Email"), "ada@b.example");
@@ -184,13 +184,13 @@ describe("Login SSO prompt", () => {
     renderLogin();
     await user.type(await screen.findByPlaceholderText("Email"), "ada@a.example");
     await user.type(screen.getByPlaceholderText("Password"), "secret");
-    await user.click(screen.getByRole("button", { name: "Login" }));
+    await user.click(screen.getByRole("button", { name: "Log in" }));
     expect(await screen.findByText("Your organization uses SSO.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Use another method" }));
     expect(await screen.findByText("Invalid email or password")).toBeInTheDocument();
     await user.clear(screen.getByPlaceholderText("Email"));
     await user.type(screen.getByPlaceholderText("Email"), "ada@b.example");
-    await user.click(screen.getByRole("button", { name: "Login" }));
+    await user.click(screen.getByRole("button", { name: "Log in" }));
     expect(await screen.findByText("Your organization uses SSO.")).toBeInTheDocument();
   });
 

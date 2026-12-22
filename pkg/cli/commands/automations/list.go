@@ -9,9 +9,12 @@ import (
 	"github.com/superplanehq/superplane/pkg/cli/core"
 )
 
-type listCommand struct{}
+type listCommand struct{ workspace string }
 
 func (c *listCommand) Execute(ctx core.CommandContext) error {
+	if ctx.Cmd.Flags().Changed("workspace") {
+		return listWorkspaceAutomations(ctx, c.workspace)
+	}
 	request := ctx.API.CanvasAPI.CanvasesListCanvases(ctx.Context)
 	if !ctx.Renderer.IsText() {
 		request = request.IncludeGraph(true)

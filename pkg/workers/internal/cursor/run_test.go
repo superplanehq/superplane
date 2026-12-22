@@ -25,6 +25,31 @@ func TestCursorAdapter(t *testing.T) {
 	require.NoError(t, err, "%s", output)
 }
 
+func TestCursorReviewerKeepsTheSubscriptionVariant(t *testing.T) {
+	tasks := &contexts.RunnerTaskContext{}
+	err := (&RunCursor{}).Execute(core.ExecutionContext{
+		Configuration: map[string]any{
+			"machineType":    "e1-large-amd64",
+			"enableReviewer": true,
+			"model":          "native",
+			"cursorVariant":  "fast",
+			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review"}},
+		},
+		RunnerTasks:    tasks,
+		ExecutionState: &contexts.ExecutionStateContext{KVs: map[string]string{}},
+		Requests:       &contexts.RequestContext{},
+	})
+	require.NoError(t, err)
+	var payload runnerapi.TaskPayload
+	require.NoError(t, json.Unmarshal(tasks.Payload, &payload))
+	require.True(t, payload.CursorSubscription)
+	dir := t.TempDir()
+	writeTaskFiles(t, dir, payload.Files)
+	route, err := os.ReadFile(filepath.Join(dir, "reviewer.json"))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"harness":"cursor","source":"subscription","model":"native","cursor_variant":"fast"}`, string(route))
+}
+
 func templateSteps(t *testing.T, name, nodeID string) []runner.AgentStep {
 	t.Helper()
 	template, err := os.ReadFile("../../../grpc/actions/factories/templates/github/" + name + ".canvas.yaml")

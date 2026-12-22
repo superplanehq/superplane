@@ -2672,6 +2672,10 @@ if (require.main === module) {
 }
 
 module.exports = {
+  catalogModelId,
+  openRouterAPIBaseURL,
+  customLLMFromEnv,
+  openRouterProviderRouting,
   runPrompt,
   formatOpenCodeJsonLines,
   formatTurnResult,

@@ -96,6 +96,7 @@ type Server struct {
 	httpServer            *http.Server
 	encryptor             crypto.Encryptor
 	registry              *registry.Registry
+	githubAppManifestHTTP core.HTTPContext
 	jwt                   *jwt.Signer
 	oidcProvider          oidc.Provider
 	authService           authorization.Authorization
@@ -243,6 +244,9 @@ func NewServer(
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
 		},
+	}
+	if registry != nil {
+		server.githubAppManifestHTTP = registry.HTTPContext()
 	}
 
 	server.timeoutHandlerTimeout = 15 * time.Second
@@ -919,7 +923,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	r.PathPrefix(s.BasePath+"/integrations/{integrationID}").HandlerFunc(s.HandleIntegrationRequest).
 		Methods("GET", "POST")
 	publicRoute.HandleFunc(s.BasePath+"/github/app/setup", s.HandleGitHubAppSetup).Methods("GET")
-	publicRoute.HandleFunc(s.BasePath+"/github/app/created", s.HandleGitHubAppCreated).Methods("GET")
+	publicRoute.HandleFunc(s.BasePath+"/github/app/created", s.HandleGitHubAppCreated).Methods("GET").Name(middleware.GitHubAppCreatedRoute)
 	publicRoute.HandleFunc(s.BasePath+"/github/app/webhook", s.HandleGitHubAppWebhook).Methods("POST")
 	githubAppUserRoute := r.NewRoute().Subrouter()
 	githubAppUserRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
@@ -1138,10 +1142,13 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 	})
 
 	integrationInstance.Capabilities = capabilityCtx.States()
-	err = database.Conn().Save(integrationInstance).Error
+	updated, err := integrationInstance.UpdateCallbackState(database.DB(r.Context()))
 	if err != nil {
 		logging.ForIntegration(*integrationInstance).WithError(err).Error("failed to save integration after request")
 		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if !updated {
 		return
 	}
 
@@ -1222,9 +1229,8 @@ func (s *Server) createOrganization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := readAccountJSONBody(w, r)
 	if err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
@@ -1340,8 +1346,14 @@ func (s *Server) createInitialWorkspace(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Check the full body because Decode can stop at the first JSON value.
+	body, err := readAccountJSONBody(w, r)
+	if err != nil {
+		return
+	}
+
 	var req initialWorkspaceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -2143,10 +2155,8 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 
 	body, err := io.ReadAll(r.Body)
-	track := s.openLinearWebhookReceipt(r.Context(), webhook, r.Header, body)
 	if err != nil {
 		if _, ok := err.(*http.MaxBytesError); ok {
-			track.complete(r.Context(), http.StatusRequestEntityTooLarge, 0)
 			http.Error(
 				w,
 				fmt.Sprintf("Request body is too large - must be up to %d bytes", MaxEventSize),
@@ -2156,7 +2166,6 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		track.complete(r.Context(), http.StatusBadRequest, 0)
 		http.Error(w, "Error reading request body", http.StatusBadRequest)
 		return
 	}
@@ -2168,10 +2177,16 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	if webhook.IsManaged() {
 		if code, err := s.authenticateFactoryWebhook(r.Context(), webhook, r.Header, body); err != nil {
-			track.complete(r.Context(), code, 0)
 			http.Error(w, err.Error(), code)
 			return
 		}
+	}
+
+	integration := linearReceiptIntegration(r.Context(), webhook)
+	var track *linearWebhookTrack
+	verifiedLinearDelivery := integration != nil && s.linearReceiptSignatureMatches(r.Context(), webhook, r.Header.Get(linear.SignatureHeader), body)
+	if verifiedLinearDelivery {
+		track = openLinearWebhookReceipt(r.Context(), integration, webhook, r.Header, body)
 	}
 
 	nodes, err := models.FindActiveWebhookNodes(webhookID)
@@ -2223,6 +2238,9 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		code, response, organizationID, err := s.executeWebhookNode(r, body, node, track, onNewEvents, recordExecution)
 		if err != nil {
 			track.complete(r.Context(), code, len(nodes))
+			if integration != nil && !verifiedLinearDelivery && code == http.StatusForbidden {
+				storeRejectedLinearWebhookReceipt(r.Context(), integration, webhook.ID)
+			}
 			s.replyWebhookError(w, r, webhook, node, code, err, organizationID)
 			return
 		}

@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "bun:test";
 import { factoriesDescribeFactory, type MeClaudeConnection } from "@/api-client";
 import { client } from "@/api-client/client.gen";
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
-import { STORYBOOK_ME_USER_ID } from "../../__fixtures__/factoryPageIds";
+import { ARNOLD_USER, STORYBOOK_ME_USER_ID } from "../../__fixtures__/factoryPageIds";
 import { PRIMARY_FACTORY_ID, PRIMARY_FACTORY_KEY } from "../../__fixtures__/factoryPageResponses";
 import {
   CONNECTED_SETUP_INTEGRATIONS,
@@ -42,12 +42,36 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-function mountAgentStep(hosted = false, cursor?: "ready" | "pending") {
-  const fixture = factoriesFixtureWithSetupAnswers(SETUP_ANSWERS.issues, {
+function mountAgentStep({
+  hosted = false,
+  providerKeys = hosted,
+  cursor,
+  savedCursorOwnerId,
+}: { hosted?: boolean; providerKeys?: boolean; cursor?: "ready" | "pending"; savedCursorOwnerId?: string } = {}) {
+  const answers = savedCursorOwnerId
+    ? {
+        ...SETUP_ANSWERS.issues,
+        agentHarness: "AGENT_HARNESS_CURSOR" as const,
+        codexSubscription: true,
+        subscriptionProvider: "cursor",
+        codexDefaultOwnerId: savedCursorOwnerId,
+      }
+    : SETUP_ANSWERS.issues;
+  const fixture = factoriesFixtureWithSetupAnswers(answers, {
     organizationWorkspaceUsage: hosted ? HOSTED_DEFAULT_USAGE_REPORT : NO_GRANT_USAGE_REPORT,
   });
   fixture.workspaceModelSources = hosted
-    ? HOSTED_AND_KEYS
+    ? {
+        ...HOSTED_AND_KEYS,
+        ready: [
+          ...(HOSTED_AND_KEYS.ready ?? []),
+          ...(claudeConnection?.status === "ready" ? [{ id: "claude-subscription" }] : []),
+        ],
+        connectable: [
+          ...(providerKeys ? HOSTED_AND_KEYS.connectable : []),
+          ...(claudeConnection?.status === "ready" ? [] : [{ id: "claude-subscription" }]),
+        ],
+      }
     : claudeConnection?.eligible === false
       ? CONNECT_AGENT
       : { showConnectAgent: true, ready: [{ id: "claude-subscription" }] };
@@ -57,7 +81,8 @@ function mountAgentStep(hosted = false, cursor?: "ready" | "pending") {
       connectable: [...(fixture.workspaceModelSources.connectable ?? []), { id: "cursor-subscription" }],
     };
   }
-  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: hosted } };
+  fixture.organizationBilling = { billingEnabled: false, productFeatures: { byo_key: providerKeys } };
+  if (savedCursorOwnerId) fixture.cursorMembers = [{ userId: savedCursorOwnerId }];
   if (cursor)
     fixture.cursorConnection = {
       status: cursor,
@@ -73,7 +98,7 @@ function mountAgentStep(hosted = false, cursor?: "ready" | "pending") {
   return render(
     <FactoriesHarness
       mode="app"
-      experimentalFeatures={hosted ? ["organization_byok", "claude_code_byos", "cursor"] : []}
+      experimentalFeatures={[...(providerKeys ? ["organization_byok"] : []), ...(hosted ? ["cursor"] : [])]}
       billingEnabled={false}
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/setup?step=agent`}
       factoriesFixture={fixture}
@@ -83,15 +108,17 @@ function mountAgentStep(hosted = false, cursor?: "ready" | "pending") {
   );
 }
 
-it("confirms the first Grok Build owner after signing in from onboarding", async () => {
+it("requires the setup user's Grok Build sign-in even when another member is connected", async () => {
   const user = userEvent.setup();
-  // The fixture represents the workspace after the first member signs in.
+  // The fixture represents the workspace after the setup user signs in.
   let signedIn = false;
   client.setConfig({
     fetch: async (request) => {
       if (request instanceof Request && !signedIn) {
         const { pathname } = new URL(request.url);
-        if (pathname.endsWith("/owner-eligibility")) return Response.json({ members: [] });
+        if (pathname.endsWith("/owner-eligibility")) {
+          return Response.json({ members: [{ userId: ARNOLD_USER.id, eligible: true }] });
+        }
         if (pathname.endsWith("/me/cursor-connection")) {
           signedIn = request.method === "POST";
           return Response.json({ connection: { available: true, status: signedIn ? "ready" : "disconnected" } });
@@ -100,9 +127,8 @@ it("confirms the first Grok Build owner after signing in from onboarding", async
       return globalThis.fetch(request);
     },
   });
-  mountAgentStep(false, "ready");
-  await user.click(await screen.findByRole("button", { name: /Grok Build subscription/ }, { timeout: 8000 }));
-  await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }));
+  mountAgentStep({ cursor: "ready" });
+  await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }, { timeout: 8000 }));
   const signIn = await screen.findByRole("button", { name: "Sign in to Grok Build" });
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(screen.getByTestId("first-run-finish-setup")).toBeDisabled();
@@ -115,7 +141,7 @@ it("confirms the first Grok Build owner after signing in from onboarding", async
 it("resumes a pending Grok Build sign-in without activating the workspace after cancellation", async () => {
   localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "cursor-subscription");
   const user = userEvent.setup();
-  mountAgentStep(false, "pending");
+  mountAgentStep({ cursor: "pending" });
   await user.click(await screen.findByRole("button", { name: "Connect Grok Build" }, { timeout: 8000 }));
   const cancel = await screen.findByRole("button", { name: "Cancel sign-in" });
   expect(screen.getByRole("dialog").outerHTML).not.toContain(cursorSignInUrl);
@@ -186,7 +212,7 @@ it("retries the original Grok Build cancellation after a replacement appears", a
     },
   });
   const user = userEvent.setup();
-  mountAgentStep(false, "pending");
+  mountAgentStep({ cursor: "pending" });
   const connect = await screen.findByRole("button", { name: "Connect Grok Build" }, { timeout: 8000 });
   await user.click(connect);
   await user.click(await screen.findByRole("button", { name: "Cancel sign-in" }));
@@ -227,12 +253,13 @@ it("does not cancel another tab's Grok Build sign-in discovered after opening se
   expect(cancel).not.toHaveBeenCalled();
 }, 20000);
 
-it("confirms a connected Grok Build owner during setup without opt-in", async () => {
+it("uses the setup user as the Grok Build owner even if a draft has another owner", async () => {
   const user = userEvent.setup();
-  mountAgentStep(false, "ready");
+  mountAgentStep({ cursor: "ready", savedCursorOwnerId: ARNOLD_USER.id });
   await user.click(await screen.findByRole("button", { name: /Grok Build subscription/ }, { timeout: 8000 }));
   const finish = screen.getByTestId("first-run-finish-setup");
   await waitFor(() => expect(finish).toBeEnabled());
+  expect(screen.queryByRole("region", { name: "Default task owner" })).not.toBeInTheDocument();
   expect(installFactory).not.toHaveBeenCalled();
   await user.click(finish);
   await waitFor(async () => {
@@ -271,10 +298,10 @@ it.each(["disconnected", "ready"] as const)(
   20000,
 );
 
-it("finishes setup on Claude Code with the member's Claude subscription", async () => {
+it("finishes setup with a Claude subscription when a hosted default is set", async () => {
   const user = userEvent.setup();
   claudeConnection = { status: "ready" };
-  mountAgentStep();
+  mountAgentStep({ hosted: true });
 
   const claude = await screen.findByRole("button", { name: /Claude Code subscription/ }, { timeout: 8000 });
   await user.click(claude);
@@ -299,13 +326,31 @@ it("finishes setup on Claude Code with the member's Claude subscription", async 
   );
 }, 20000);
 
-it("hides subscriptions with a hosted default even when Grok Build is enabled and saved", async () => {
+it("offers Claude alongside hosted models and still hides Codex and Grok Build", async () => {
   localStorage.setItem(`superplane:onboarding-model-source:${PRIMARY_FACTORY_ID}`, "cursor-subscription");
-  mountAgentStep(true, "ready");
+  mountAgentStep({ hosted: true, cursor: "ready" });
   expect(await screen.findByRole("button", { name: /Use your own key/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /SuperPlane-hosted models/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Codex subscription/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /Claude Code subscription/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Claude Code subscription/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Grok Build subscription/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog", { name: "Connect Claude Code" })).not.toBeInTheDocument();
+});
+
+it("lets users return to hosted models from Claude without provider keys", async () => {
+  const user = userEvent.setup();
+  mountAgentStep({ hosted: true, providerKeys: false });
+
+  await user.click(await screen.findByRole("button", { name: /Claude Code subscription/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Connect Claude Code" });
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  const finish = screen.getByTestId("first-run-finish-setup");
+  expect(finish).toBeDisabled();
+
+  const hosted = screen.getByRole("button", { name: /SuperPlane-hosted models/ });
+  expect(screen.queryByRole("button", { name: /Use your own key/ })).not.toBeInTheDocument();
+  await user.click(hosted);
+  expect(hosted).toHaveAttribute("aria-pressed", "true");
+  expect(finish).toBeEnabled();
 });

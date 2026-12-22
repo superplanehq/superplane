@@ -114,6 +114,7 @@ func redactPlanningActivity(snapshot *models.PlanningSessionActivitySnapshot, re
 		item.Name = redact(item.Name)
 		item.Input = redact(item.Input)
 		item.Output = redact(item.Output)
+		item.ProviderStatus = redact(item.ProviderStatus)
 		item.Code = redact(item.Code)
 		item.Signal = redact(item.Signal)
 		item.OutputStreams = redactPlanningActivityStreams(item.OutputStreams, redact)

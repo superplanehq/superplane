@@ -25,6 +25,7 @@ import (
 
 const (
 	maxCodexSubscriptionBodyBytes  = 256*1024 + 4096
+	codexRefreshBodyReadTimeout    = 5 * time.Second
 	codexRefreshOperationTimeout   = 30 * time.Second
 	codexRefreshExchangeTimeout    = 15 * time.Second
 	codexRefreshPersistenceReserve = 5 * time.Second
@@ -271,10 +272,18 @@ func (s *Server) handleRunnerCodexSubscriptionProgress(w http.ResponseWriter, r 
 }
 
 func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *http.Request) {
-	body, err := readCodexSubscriptionBody(w, r)
-	if err != nil {
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(codexRefreshBodyReadTimeout)); err != nil {
+		rejectCodexRefreshWithoutBodyDeadline(w, r, controller)
 		return
 	}
+	body, err := readCodexSubscriptionBody(w, r)
+	if err != nil {
+		// Keep the deadline in force while net/http cleans up the unread body.
+		return
+	}
+	_ = controller.SetReadDeadline(time.Time{})
+
 	var request codexRefreshProxyRequest
 	if err := json.Unmarshal(body, &request); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
@@ -360,6 +369,22 @@ func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *
 		"id_token":      idToken,
 		"refresh_token": secret,
 	})
+}
+
+func rejectCodexRefreshWithoutBodyDeadline(w http.ResponseWriter, r *http.Request, controller *http.ResponseController) {
+	if r.ProtoMajor != 1 {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusInternalServerError)
+	// net/http can still drain the body after the response. Take over and close the connection.
+	_ = controller.Flush()
+	if conn, _, err := controller.Hijack(); err == nil {
+		_ = conn.Close()
+	}
 }
 
 func codexRefreshScope(tx *gorm.DB, refinement *runneraction.CodexSubscriptionScope, secret string) (*runneraction.CodexSubscriptionScope, error) {

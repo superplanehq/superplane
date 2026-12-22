@@ -220,7 +220,7 @@ export function APIKeyDetail({ organizationId }: APIKeyDetailProps) {
 
   const { data: apiKey, isLoading } = useAPIKey(organizationId, id || "");
   const { data: canvases = [] } = useCanvases(organizationId);
-  usePageTitle(["API Keys", apiKey?.name]);
+  usePageTitle(["API keys", apiKey?.name]);
   const canUpdate = canAct("api_keys", "update");
   const canDelete = canAct("api_keys", "delete");
   const availableCanvasIds = canvases.map((canvas) => canvas.id || "").filter(Boolean);

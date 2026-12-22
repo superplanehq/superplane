@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
 import { defaultOrganizationRoleSortIndex } from "@/lib/organizationRoles";
 import { type OrganizationMember } from "./MemberRowControls";
-import type { OrganizationsInvitationSeatSummary } from "@/api-client";
+import type { OrganizationsInvitationSeatSummary, UsersUserStatus } from "@/api-client";
 
 interface MembersProps {
   organizationId: string;
@@ -127,16 +127,14 @@ export function Members({ organizationId }: MembersProps) {
         .toUpperCase()
         .slice(0, 2);
 
-      // Get primary role name and display name from role assignments
-      const primaryRoleName = user.status?.roles?.[0]?.roleName || "Member";
-      const primaryRoleDisplayName = user.status?.roles?.[0]?.roleDisplayName || primaryRoleName;
+      const { roleName, role } = memberRoleDisplay(user.status);
 
       return {
         id: user.metadata?.id || "",
         name: name,
         email: user.metadata?.email || "",
-        role: primaryRoleDisplayName,
-        roleName: primaryRoleName,
+        role,
+        roleName,
         initials: initials,
         avatar: user.status?.accountProviders?.[0]?.avatarUrl,
         type: "member",
@@ -275,6 +273,10 @@ export function Members({ organizationId }: MembersProps) {
           </Button>
         )}
       </div>
+      <p className="text-sm text-muted-foreground">
+        The <strong>Owner</strong> badge shows who owns this organization. <strong>Admin</strong> is a role that grants
+        permissions. A member can be both.
+      </p>
       <section className={`${settingsTableCardClassName} @container/members`} aria-label="Members and invitations">
         {loadingMembers ? (
           <p className="p-6 text-sm text-muted-foreground" role="status">
@@ -316,6 +318,12 @@ export function Members({ organizationId }: MembersProps) {
       <InvitationLinkDialog manager={invitationManager} open={linkOpen} onOpenChange={setLinkOpen} />
     </div>
   );
+}
+
+function memberRoleDisplay(status: UsersUserStatus | undefined) {
+  const primaryRole = status?.roles?.[0];
+  const roleName = primaryRole?.roleName || "Member";
+  return { roleName, role: primaryRole?.roleDisplayName || roleName };
 }
 
 function seatSummary(
