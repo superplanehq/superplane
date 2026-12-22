@@ -81,9 +81,6 @@ func MaterializeFactoryAppTemplate(
 		if factory.SubscriptionProvider() != models.SubscriptionProviderCursor || input.agent.credentialSource != runner.CredentialsSourceSubscription {
 			return nil, factoryErrorToStatus(invalidArgument("Select Grok Build in workspace settings first."), "failed to materialize factory app template")
 		}
-		if err := models.RequireCursorAdmission(db, orgID); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to check Grok Build access")
-		}
 		if err := validateCursorTemplateAgent(db, factory, input.agent); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to validate Grok Build model")
 		}

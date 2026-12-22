@@ -61,9 +61,8 @@ Use an ephemeral installation fleet for Cursor subscription tasks.
    the task finishes. Check that the task completes successfully.
 
 Repeat the live check for each image before you enable production dispatch.
-If the installation has a hosted default model, enable `cursor` only for
-the test organization during verification. Without a hosted default, Grok
-Build is available without this flag. Keep production dispatch paused until
+Verify sign-in, model refresh, and a task run through hosted ingress on an
+installation with a hosted default model. Keep production dispatch paused until
 verification succeeds.
 
 Update all runner API replicas before deploying workers. Older runner APIs can

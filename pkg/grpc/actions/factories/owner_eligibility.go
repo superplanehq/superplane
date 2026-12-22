@@ -14,12 +14,10 @@ import (
 )
 
 func requireSubscriptionConnection(tx *gorm.DB, factory *models.Factory, provider models.SubscriptionProvider, callerID uuid.UUID) error {
-	if provider == models.SubscriptionProviderCursor {
-		if err := models.RequireCursorAdmission(tx, factory.OrganizationID); err != nil {
+	if provider != models.SubscriptionProviderCursor {
+		if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
 			return err
 		}
-	} else if _, err := models.ActiveCodexMember(tx, factory.OrganizationID, callerID); err != nil {
-		return err
 	}
 	eligible, err := models.SubscriptionOwnerEligibleFor(tx, provider, factory.OrganizationID, factory.ID, callerID)
 	if err != nil {
@@ -176,13 +174,6 @@ func ListFactoryOwnerEligibility(ctx context.Context, organizationID string, req
 		response.Members = append(response.Members, member)
 	}
 	return response, nil
-}
-
-func requireWorkspaceSubscriptionAccess(tx *gorm.DB, orgID uuid.UUID, provider models.SubscriptionProvider) error {
-	if provider == models.SubscriptionProviderCursor {
-		return models.RequireCursorAdmission(tx, orgID)
-	}
-	return nil
 }
 
 // prospectiveSubscriptionProvider reads the provider of a planned switch.

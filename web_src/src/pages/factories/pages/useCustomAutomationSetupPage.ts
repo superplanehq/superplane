@@ -4,7 +4,6 @@ import {
   useUpdateFactoryCustomAutomation,
 } from "@/hooks/useFactoryCustomAutomationData";
 import { getApiErrorMessage } from "@/lib/errors";
-import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
 import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEditorAgent";
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 
@@ -52,7 +51,7 @@ export function useCustomAutomationSetupPage(args: {
   const automation = described.data;
   const editorAutomation = baseline ?? automation;
   const conflictMessage = automationDraftConflict(dirty, baseline, automation);
-  const { agent, customProvider, ready, blockedAccess } = useCustomAutomationEditorAgent(
+  const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
     args.organizationId,
     args.factory?.onboarding,
     args.automationId,
@@ -89,7 +88,6 @@ export function useCustomAutomationSetupPage(args: {
   const validationError = useMemo(() => validateDraft(name, draft), [draft, name]);
 
   const save = async () => {
-    if (blockedAccess) return false;
     if (conflictMessage) {
       setSaveError(conflictMessage);
       return false;
@@ -133,7 +131,6 @@ export function useCustomAutomationSetupPage(args: {
     columnKey,
     described,
     showModel: ready,
-    accessMessage: blockedAccess?.message,
     name,
     setName: edit(setName),
     triggers,
@@ -142,7 +139,7 @@ export function useCustomAutomationSetupPage(args: {
     setIcon: edit(setIcon),
     draft,
     setDraft: edit(setDraft),
-    saveError: blockedAccess?.enabled === false ? MODEL_SOURCE_UNAVAILABLE : saveError || conflictMessage,
+    saveError: saveError || conflictMessage,
     saving: create.isPending || update.isPending,
     save,
   };

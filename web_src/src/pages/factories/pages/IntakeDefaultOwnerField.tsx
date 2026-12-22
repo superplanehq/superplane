@@ -1,5 +1,3 @@
-import { useSubscriptionAccessBlock } from "../subscriptions/subscriptionActionContext";
-import { ClaudeSubscriptionAccessNotice } from "../subscriptions/ClaudeSubscriptionAccessNotice";
 import { useId, useState, type Dispatch, type SetStateAction } from "react";
 import {
   usesSubscriptionRoundRobin,
@@ -48,8 +46,6 @@ export function IntakeDefaultOwnerField({
 }) {
   const layout = useOptionalFactoriesLayout();
   const provider = subscriptionProvider ?? workspaceSubscriptionProvider(layout?.factory?.onboarding);
-  // The model switch dialog checks access before it offers prospective owners.
-  const accessBlock = useSubscriptionAccessBlock(required && !prospectiveSubscription ? provider : undefined);
   const labelId = useId();
   const helpId = useId();
   return (
@@ -61,15 +57,7 @@ export function IntakeDefaultOwnerField({
       <p className="text-sm text-muted-foreground" id={helpId}>
         {description}
       </p>
-      {accessBlock ? (
-        <BlockedOwnerSelect
-          organizationId={organizationId}
-          value={value}
-          labelId={labelId}
-          helpId={helpId}
-          accessBlock={accessBlock}
-        />
-      ) : required && factoryId ? (
+      {required && factoryId ? (
         <ConnectedOwnerSelect
           organizationId={organizationId}
           factoryId={factoryId}
@@ -93,31 +81,6 @@ export function IntakeDefaultOwnerField({
         />
       )}
     </section>
-  );
-}
-
-function BlockedOwnerSelect({
-  organizationId,
-  value,
-  labelId,
-  helpId,
-  accessBlock,
-}: {
-  organizationId: string;
-  value: string;
-  labelId: string;
-  helpId: string;
-  accessBlock: NonNullable<ReturnType<typeof useSubscriptionAccessBlock>>;
-}) {
-  const { data: users = [] } = useOrganizationUsers(organizationId);
-  const owner = buildOrgUserDisplayMap(users).get(value);
-  return (
-    <>
-      <Button type="button" variant="outline" aria-labelledby={labelId} aria-describedby={helpId} disabled>
-        {value ? (owner?.name ?? "Unavailable member") : "Select a connected member"}
-      </Button>
-      <ClaudeSubscriptionAccessNotice {...accessBlock} />
-    </>
   );
 }
 

@@ -189,7 +189,7 @@ func (o *FactoryWorkOrder) RequireSubscriptionOwnerFor(tx *gorm.DB, provider Sub
 		return uuid.Nil, ErrSubscriptionOwnerRequired
 	}
 	if provider == SubscriptionProviderCursor {
-		connection, err := cursorRunConnection(tx, o.OrganizationID, owners[0].UserID, true)
+		connection, err := cursorRunConnection(tx, o.OrganizationID, owners[0].UserID)
 		if err != nil {
 			return uuid.Nil, err
 		}

@@ -65,7 +65,7 @@ func (c *CursorConnection) StorePlanUsage(db *gorm.DB, plan cursor.PlanUsage, ob
 // ListCursorMemberUsage includes connected members even before the first
 // usage check. An older API instance can replace a credential during rollout.
 func ListCursorMemberUsage(tx *gorm.DB, orgID uuid.UUID) ([]CursorMemberUsage, error) {
-	if err := CheckCursorFeature(tx, orgID); err != nil {
+	if _, err := FindOrganizationByIDInTransaction(tx, orgID.String()); err != nil {
 		return nil, err
 	}
 	var members []CursorMemberUsage
@@ -81,13 +81,13 @@ func ListCursorMemberUsage(tx *gorm.DB, orgID uuid.UUID) ([]CursorMemberUsage, e
 	return members, err
 }
 
-// CursorPlanConnection requires the same active member, feature and credential
-// as a new run. Release the locks before the caller contacts Cursor.
+// CursorPlanConnection checks member and credential eligibility as a new run does.
+// Release the locks before the caller contacts Cursor.
 func CursorPlanConnection(db *gorm.DB, orgID, memberID uuid.UUID) (*CursorConnection, error) {
 	var connection *CursorConnection
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		connection, err = cursorRunConnection(tx, orgID, memberID, true)
+		connection, err = cursorRunConnection(tx, orgID, memberID)
 		return err
 	})
 	return connection, err

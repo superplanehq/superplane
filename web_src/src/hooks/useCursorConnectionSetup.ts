@@ -61,7 +61,6 @@ function useSetupSignals(scope: string, visible: boolean) {
       void current.pending?.cancel();
     };
   }, [scope]);
-  // Revoking access hides the sign-in step while its dialog still owns cancellation.
   useLayoutEffect(() => {
     if (!visible) return;
     const controller = new AbortController();
@@ -103,7 +102,6 @@ export function useCursorConnectionSetup(
   open: boolean,
   cancelResumedSignIn = false,
   canOpenSignIn?: () => boolean,
-  visible = open,
 ) {
   const { currentUserId } = usePermissions();
   const queryClient = useQueryClient();
@@ -111,7 +109,7 @@ export function useCursorConnectionSetup(
   const enabled = open && !support;
   const memberId = currentUserId ?? "";
   const scope = JSON.stringify([organizationId, memberId]);
-  const getSignals = useSetupSignals(scope, visible && !support);
+  const getSignals = useSetupSignals(scope, enabled);
   const { query, change, refresh } = useCursorConnection(organizationId, memberId, enabled, canOpenSignIn, getSignals);
   const connected = query.data?.status === "ready";
   useLayoutEffect(() => {

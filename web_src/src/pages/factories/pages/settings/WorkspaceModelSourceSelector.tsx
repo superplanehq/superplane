@@ -42,8 +42,8 @@ function sourceOptions(settings: Settings) {
       value: "cursor-subscription",
       label: "Grok Build subscriptions",
       description: "Use each task owner’s personal Grok Build subscription.",
-      visible: settings.subscription.cursorEnabled && settings.subscription.offered,
-      disabled: !settings.subscription.offered || settings.switcher.revokedCursorSetup,
+      visible: settings.subscription.offered,
+      disabled: !settings.subscription.offered,
     },
   ].filter((option) => option.visible);
 }

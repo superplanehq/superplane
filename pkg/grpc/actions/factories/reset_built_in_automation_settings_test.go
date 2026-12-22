@@ -1327,8 +1327,8 @@ func TestResetRestoresCompatibleSubscriptionThinkingLevels(t *testing.T) {
 
 func TestCursorResetKeepsSavedModelInstructionsAndOwner(t *testing.T) {
 	r, factory := resetTestFactory(t)
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	db := database.DB(t.Context())
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
 	repository := "acme/app"
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repository}))
 	connectCursorForTest(t, db, r.Organization.ID, r.User, cursor.Model{ID: "custom-model", Default: true, Variants: []cursor.Variant{{Name: "High", Params: []cursor.Parameter{{ID: "effort", Value: "high"}}}}})

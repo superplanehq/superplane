@@ -1,5 +1,4 @@
 /** Organization experimental feature: personal Cursor connections and workspace runs. */
-export const FEATURE_CURSOR = "cursor";
 
 /** Organization experimental feature: real factories (tasks, lines, factory apps). */
 export const FEATURE_FACTORIES = "factories";

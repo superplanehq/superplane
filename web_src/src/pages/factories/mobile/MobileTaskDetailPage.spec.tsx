@@ -119,7 +119,6 @@ beforeAll(() => {
 });
 
 const originalFetch = globalThis.fetch.bind(globalThis);
-let cursorAccess: boolean;
 let invalidCursorDefault: boolean;
 
 function mockLineCatalog(catalog: object | ((url: URL) => object)) {
@@ -134,7 +133,6 @@ function mockLineCatalog(catalog: object | ((url: URL) => object)) {
 }
 
 beforeEach(() => {
-  cursorAccess = true;
   invalidCursorDefault = false;
   mockLineCatalog({
     models: [
@@ -151,7 +149,7 @@ function renderTask(
   factory: FactoriesFactory = REFUND_FACTORY,
   billing?: OrganizationsDescribeOrganizationBillingResponse,
 ) {
-  return render(<MobileTaskTestHarness {...{ entry, factory, billing, cursorAccess, invalidCursorDefault }} />);
+  return render(<MobileTaskTestHarness {...{ entry, factory, billing, invalidCursorDefault }} />);
 }
 
 function resetPlanningSession() {
@@ -495,13 +493,8 @@ describe("MobileTaskDetailPage model select", () => {
     expectDraftDispatch();
   });
 
-  it.each([
-    [false, false],
-    [false, true],
-    [true, true],
-  ])("starts a script-only or Grok Build line: catalog %s, access %s", async (hasDefault, access) => {
+  it.each([false, true])("starts a script-only or Grok Build line: catalog %s", async (hasDefault) => {
     const user = userEvent.setup();
-    cursorAccess = access;
     const catalog = { catalogStatus: "ready", effectiveDefaultModelId: "composer", models: [{ id: "composer" }] };
     mockLineCatalog(hasDefault ? catalog : { models: [] });
     const factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: false, confidence: false });
@@ -513,7 +506,6 @@ describe("MobileTaskDetailPage model select", () => {
   });
 
   it("keeps the regular planning controls for a line without Grok Build stages", async () => {
-    cursorAccess = false;
     renderDraft({ ...REFUND_FACTORY, onboarding: { codexSubscription: true, subscriptionProvider: "cursor" } });
     const picker = await screen.findByTestId("split-run-draft-model");
     expect(picker).toHaveAccessibleName(/Thinking: High \(Default\)/);
