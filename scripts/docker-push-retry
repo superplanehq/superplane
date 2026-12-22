@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image="$1"
+output="$(mktemp)"
+trap 'rm -f "$output"' EXIT
+
+max_attempts=3
+delay=5
+for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+  # Stream Docker's output to CI and keep a copy to classify failures.
+  status=0
+  docker push "$image" 2>&1 | tee "$output" || status=${PIPESTATUS[0]}
+  if (( status == 0 )); then
+    exit 0
+  fi
+
+  if (( attempt == max_attempts )) || ! grep -Fq 'unknown blob' "$output"; then
+    exit "$status"
+  fi
+
+  echo "docker push ${image} failed (attempt ${attempt}/${max_attempts}); retrying in ${delay}s..." >&2
+  sleep "$delay"
+  delay=$((delay * 2))
+done

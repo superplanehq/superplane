@@ -804,6 +804,7 @@ image.scan.archive:
 	$(COMPOSE) exec -T app bash ./scripts/vulnerability-check.sh --image-archive "/app/$(IMAGE_ARCHIVE)"
 
 test.image:
+	+bash ./scripts/image_push_retry_test.sh
 	$(COMPOSE) exec -T app bash /app/scripts/build_image_ownership_test.sh
 
 image.auth:
@@ -811,8 +812,8 @@ image.auth:
 	@printf "%s" "$$GHCR_PUSH_TOKEN" | docker login ghcr.io -u superplanehq --password-stdin
 
 image.push:
-	docker tag $(IMAGE):$(IMAGE_TAG) $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
-	docker push $(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)
+	docker tag "$(IMAGE):$(IMAGE_TAG)" "$(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)"
+	./scripts/docker-push-retry "$(REGISTRY_HOST)/$(IMAGE):$(IMAGE_TAG)"
 
 .PHONY: runner.integrations.gen
 runner.integrations.gen:
