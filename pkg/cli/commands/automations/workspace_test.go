@@ -100,6 +100,13 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 			fmt.Fprint(w, `{"customAutomation":{"settings":{"triggers":[{"startMode":"START_MODE_MANUAL","runContext":["task"]}]}}}`)
 		case "/api/v1/factories/" + pay + "/custom-automations/pay-canvas:run":
 			starts.Add(1)
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("invalid workspace start body: %v", err)
+			}
+			if _, ok := body["workOrderId"]; ok {
+				t.Error("workspace start must omit workOrderId")
+			}
 			fmt.Fprintf(w, `{"runId":%q}`, run)
 		case "/api/v1/factories/" + pay + "/stage-runs/" + run:
 			fmt.Fprintf(w, `{"run":{"status":"failed","run":{"id":%q,"canvasId":"pay-canvas","executions":[{"id":"execution","nodeId":"check","result":"RESULT_PASSED","outputChannels":["failed"]}]},"createdTasks":[{"id":"task","key":"PAY-42","title":"Review","number":"42"},{"id":"task","key":"PAY-42","title":"Review","number":"42"}]}}`, run)
@@ -146,4 +153,108 @@ func TestWorkspaceAutomationRunUsesScopedManifestIDAndKeepsTasksOnFailure(t *tes
 	require.Equal(t, "check", result.FailedStep)
 	require.Equal(t, "superplane runs logs "+run+" --workspace PAY", result.LogsCommand)
 	require.Contains(t, progress.String(), run)
+}
+
+func TestTaskAutomationRun(t *testing.T) {
+	const workspace = "11111111-1111-1111-1111-111111111111"
+	const canvas = "22222222-2222-2222-2222-222222222222"
+	const run = "33333333-3333-3333-3333-333333333333"
+	const receipt = `{"runId":"` + run + `"}`
+	const factoryPath = "/api/v1/factories/" + workspace
+
+	for _, test := range []struct {
+		name, task, format, response, wantError string
+		status                                  int
+		watch                                   bool
+	}{
+		{name: "watch by task key", task: "SUPER-1840", format: "json", status: http.StatusOK, response: receipt, watch: true},
+		{name: "text receipt by task number", task: "1840", format: "text", status: http.StatusOK, response: receipt},
+		{name: "queued by task UUID", task: "44444444-4444-4444-4444-444444444444", format: "json", status: http.StatusOK, response: `{"queueItemId":"queue-item"}`, wantError: "did not return a run ID", watch: true},
+		{name: "backend rejection", task: "SUPER-1840", format: "json", status: http.StatusForbidden, response: `{"code":7,"message":"Task is not eligible for this trigger"}`, wantError: "Task is not eligible for this trigger", watch: true},
+		{name: "uncertain start", task: "SUPER-1840", format: "json", status: http.StatusServiceUnavailable, response: `{"code":14,"message":"Run service unavailable"}`, wantError: "check the workspace run history before trying again: service unavailable: Run service unavailable", watch: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var starts, polls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/factories/SUPER":
+					fmt.Fprintf(w, `{"factory":{"id":%q,"key":"SUPER"}}`, workspace)
+				case "GET " + factoryPath + "/automations":
+					fmt.Fprintf(w, `{"automations":[{"id":%q,"manifestId":"resolve-conflicts","templateId":"custom-verification"}]}`, canvas)
+				case "POST " + factoryPath + "/custom-automations/" + canvas + ":run":
+					starts.Add(1)
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["workOrderId"] != test.task {
+						t.Errorf("expected workOrderId string %q, got %v (decode error: %v)", test.task, body, err)
+					}
+					w.WriteHeader(test.status)
+					fmt.Fprint(w, test.response)
+				case "GET " + factoryPath + "/stage-runs/" + run:
+					polls.Add(1)
+					fmt.Fprintf(w, `{"run":{"status":"completed","run":{"id":%q,"canvasId":%q}}}`, run, canvas)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			ctx, stdout := clitest.NewCommandContext(t, server, test.format)
+			ctx.API.GetConfig().AddDefaultHeader("x-organization-id", "org")
+			var progress strings.Builder
+			root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient { return ctx.API }, DefaultOutputFormat: func() string { return test.format }})
+			root.SetOut(stdout)
+			root.SetErr(&progress)
+			root.SilenceErrors, root.SilenceUsage = true, true
+			args := []string{"run", "resolve-conflicts", "--workspace", "SUPER", "--task", test.task}
+			if test.watch {
+				args = append(args, "--watch")
+			}
+			root.SetArgs(args)
+			err := root.ExecuteContext(t.Context())
+
+			require.EqualValues(t, 1, starts.Load(), "start requests (command error: %v)", err)
+			if test.wantError != "" {
+				require.ErrorContains(t, err, test.wantError)
+				require.Zero(t, polls.Load())
+				require.Empty(t, stdout.String())
+				require.Empty(t, progress.String())
+				return
+			}
+			require.NoError(t, err)
+			if test.watch {
+				require.EqualValues(t, 1, polls.Load())
+				var result struct {
+					RunID  string `json:"run_id"`
+					Status string `json:"status"`
+				}
+				require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+				require.Equal(t, run, result.RunID)
+				require.Equal(t, "completed", result.Status)
+				return
+			}
+			require.Zero(t, polls.Load())
+			require.Contains(t, stdout.String(), "Run: "+run)
+		})
+	}
+}
+
+func TestTaskAutomationRunRejectsBlankTaskBeforeAPIRequests(t *testing.T) {
+	for _, task := range []string{"", " \t "} {
+		t.Run(fmt.Sprintf("task=%q", task), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			ctx, stdout := clitest.NewCommandContext(t, server, "text")
+			root := NewCommand(core.BindOptions{NewAPIClient: func() *openapi_client.APIClient { return ctx.API }})
+			root.SetOut(stdout)
+			root.SilenceErrors, root.SilenceUsage = true, true
+			root.SetArgs([]string{"run", "resolve-conflicts", "--workspace", "SUPER", "--task=" + task})
+			require.ErrorContains(t, root.ExecuteContext(t.Context()), "--task requires")
+			require.Empty(t, stdout.String())
+		})
+	}
 }
