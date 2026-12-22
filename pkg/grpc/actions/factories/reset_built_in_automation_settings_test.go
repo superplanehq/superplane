@@ -337,6 +337,7 @@ func TestInstallationResetReviewRequestSetupCommands(t *testing.T) {
 				config := findYAMLNode(t, doc, reviewRequestAgentNodeID).Configuration
 				delete(config, "skipSetupCommands")
 				config["skipRepositoryCheckout"] = true
+				config["enableReviewer"] = true
 				if tc.saved != nil {
 					config["skipSetupCommands"] = tc.saved
 				}
@@ -350,6 +351,7 @@ func TestInstallationResetReviewRequestSetupCommands(t *testing.T) {
 			require.NotNil(t, agent)
 			require.Equal(t, tc.expected, agent.Configuration["skipSetupCommands"])
 			require.Equal(t, true, agent.Configuration["skipRepositoryCheckout"])
+			require.Equal(t, true, agent.Configuration["enableReviewer"])
 		})
 	}
 }
@@ -855,7 +857,8 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					checkNames := []string{"required-ci"}
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
-						CheckNames: checkNames, MaximumAttempts: 8, VCSProvider: provider,
+						FixSuperPlaneReviews: provider == models.ProviderGitHub && source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion,
+						CheckNames:           checkNames, MaximumAttempts: 8, VCSProvider: provider,
 						Agent: &intakeAgent{Component: models.SuperPlaneRunnerComponent},
 					}
 					doc := buildDiscussionPRFeedbackCanvas(request)
@@ -910,6 +913,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						assert.Equal(t, "@review", actual.Mention)
 						assert.False(t, actual.IgnoreBots)
 						assert.True(t, actual.AddressAllBots)
+						assert.Equal(t, provider == models.ProviderGitHub, actual.FixSuperPlaneReviews)
 						assert.Empty(t, actual.AllowedBots)
 						prompt := ""
 						runner := findIntakeNode(version.Nodes, prFeedbackRunnerNodeID)
@@ -952,10 +956,16 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 							hasGitUser = hasGitUser || step["name"] == "Set Up Git User"
 							hasDCOSigning = hasDCOSigning || step["name"] == "Set Up DCO Signing"
 							if step["type"] == "prompt" {
-								assert.Contains(t, step["prompt"], "Do not remove or override the automatic sign-off.")
-								assert.Contains(t, step["prompt"], "Do not bypass the Git wrapper, repository hooks, or push verification.")
+								prompt := step["prompt"]
+								if request.FixSuperPlaneReviews && id == prFeedbackReviewRunnerNodeID {
+									expression := templateExpressionSource(t, prompt.(string))
+									assert.Contains(t, evalRootDataExpression(t, expression, map[string]any{"superplane_review_batch": "batch"}), "review-findings")
+									prompt = evalRootDataExpression(t, expression, map[string]any{})
+								}
+								assert.Contains(t, prompt, "Do not remove or override the automatic sign-off.")
+								assert.Contains(t, prompt, "Do not bypass the Git wrapper, repository hooks, or push verification.")
 								if source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion {
-									assert.Contains(t, step["prompt"], prFeedbackCompletionInstructions)
+									assert.Contains(t, prompt, prFeedbackCompletionInstructions)
 								}
 							}
 						}
@@ -1294,7 +1304,6 @@ func TestResetRestoresCompatibleSubscriptionThinkingLevels(t *testing.T) {
 		t.Run(tc.saved, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			db := database.DB(t.Context())
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 			planner := support.CreateFactoryCanvas(t, r, factory.ID, "Planner")
 			doc := buildBacklogCanvas(backlogCanvasRequest{Agent: &intakeAgent{Component: "runnerCodex"}})
 			findYAMLNode(t, doc, backlogRefinementNodeID).Configuration["thinkingLevel"] = tc.saved
@@ -1375,7 +1384,7 @@ func TestCursorResetKeepsSavedModelInstructionsAndOwner(t *testing.T) {
 
 func TestResetPreservesClaudeSubscriptionModelAndEffort(t *testing.T) {
 	r, factory := resetTestFactory(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
 	enabled, provider := true, string(models.SubscriptionProviderClaude)
 	owner, repository := r.User.String(), "acme/app"

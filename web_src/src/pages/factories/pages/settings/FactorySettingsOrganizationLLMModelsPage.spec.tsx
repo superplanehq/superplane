@@ -26,7 +26,7 @@ const switchSource = vi.fn();
 let canUpdate = true;
 let keysIncluded = true;
 let canConnect = true;
-let enabledFeatures = ["organization_byok", "claude_code_byos"];
+let enabledFeatures = ["organization_byok"];
 let featuresLoading = false;
 let organizationReady = true;
 const retryOrganization = vi.fn();
@@ -125,7 +125,7 @@ describe("workspace LLM model settings", () => {
     vi.mocked(organizationsDescribeOrganizationWorkspaceUsage)
       .mockReset()
       .mockResolvedValue({ data: hostedDefault } as never);
-    enabledFeatures = ["organization_byok", "claude_code_byos"];
+    enabledFeatures = ["organization_byok"];
     connectedProviders.clear();
     for (const key of Object.keys(policies)) delete policies[key];
     policy("anthropic", "hosted", ["claude-sonnet-4-6", "claude-opus-4-6"]);
@@ -519,9 +519,5 @@ describe("workspace LLM model settings", () => {
       codexConnection = connection;
     },
     switchSource,
-    setClaudeAccess: (enabled, loading = false) => {
-      featuresLoading = loading;
-      enabledFeatures = enabled ? ["organization_byok", "claude_code_byos"] : ["organization_byok"];
-    },
   });
 });

@@ -102,7 +102,6 @@ func TestCursorRoundRobinRejectsUnrelatedRunWithPriorAssignment(t *testing.T) {
 
 func TestRoundRobinRunSkipsRevokedClaudeLeaseWhenChoosingOwner(t *testing.T) {
 	db, factory, members, task := roundRobinRunFixture(t)
-	require.NoError(t, models.EnableExperimentalFeature(factory.OrganizationID, features.FeatureClaudeCodeBYOS))
 	provider := string(models.SubscriptionProviderClaude)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{MemberSubscriptionProvider: &provider}))
 	seat := claudeFixture{db: db, organization: factory.OrganizationID, factory: factory.ID, owner: members[0].OwnerUserID}

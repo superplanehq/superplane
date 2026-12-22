@@ -176,20 +176,21 @@ export function planningRunFailure(run: CanvasesCanvasRun | null | undefined): s
  * and fail before it attaches a new one, so the latest Backlog run can be
  * newer than the session run.
  */
-export function currentPlanningRunFailure(
+export function currentPlanningRun(
   sessionRun: CanvasesCanvasRun | null | undefined,
   runs: BacklogAnalysisRun[] = [],
-): string | undefined {
-  const latestBacklogRun = latestBacklogAnalysisRun(runs)?.run;
-  if (!sessionRun || !latestBacklogRun) {
-    return planningRunFailure(sessionRun ?? latestBacklogRun);
+): CanvasesCanvasRun | undefined {
+  const latest = latestBacklogAnalysisRun(runs);
+  const backlogRun = latest && { ...latest.run, canvasId: latest.canvasId };
+  if (!sessionRun || !backlogRun) {
+    return sessionRun ?? backlogRun;
   }
-  if (sessionRun.id === latestBacklogRun.id) {
-    return planningRunFailure(mergeCanvasRunUpdate(latestBacklogRun, sessionRun));
+  if (sessionRun.id === backlogRun.id) {
+    return mergeCanvasRunUpdate(backlogRun, sessionRun);
   }
   const sessionStartedAt = Date.parse(sessionRun.createdAt ?? "") || 0;
-  const backlogStartedAt = Date.parse(latestBacklogRun.createdAt ?? "") || 0;
-  return planningRunFailure(sessionStartedAt > backlogStartedAt ? sessionRun : latestBacklogRun);
+  const backlogStartedAt = Date.parse(backlogRun.createdAt ?? "") || 0;
+  return sessionStartedAt > backlogStartedAt ? sessionRun : backlogRun;
 }
 
 export function analyzedWorkOrderId(run: CanvasesCanvasRun): string | undefined {

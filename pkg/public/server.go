@@ -95,6 +95,7 @@ type Server struct {
 	httpServer            *http.Server
 	encryptor             crypto.Encryptor
 	registry              *registry.Registry
+	githubAppManifestHTTP core.HTTPContext
 	jwt                   *jwt.Signer
 	oidcProvider          oidc.Provider
 	authService           authorization.Authorization
@@ -242,6 +243,9 @@ func NewServer(
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
 		},
+	}
+	if registry != nil {
+		server.githubAppManifestHTTP = registry.HTTPContext()
 	}
 
 	server.timeoutHandlerTimeout = 15 * time.Second
@@ -918,7 +922,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	r.PathPrefix(s.BasePath+"/integrations/{integrationID}").HandlerFunc(s.HandleIntegrationRequest).
 		Methods("GET", "POST")
 	publicRoute.HandleFunc(s.BasePath+"/github/app/setup", s.HandleGitHubAppSetup).Methods("GET")
-	publicRoute.HandleFunc(s.BasePath+"/github/app/created", s.HandleGitHubAppCreated).Methods("GET")
+	publicRoute.HandleFunc(s.BasePath+"/github/app/created", s.HandleGitHubAppCreated).Methods("GET").Name(middleware.GitHubAppCreatedRoute)
 	publicRoute.HandleFunc(s.BasePath+"/github/app/webhook", s.HandleGitHubAppWebhook).Methods("POST")
 	githubAppUserRoute := r.NewRoute().Subrouter()
 	githubAppUserRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
@@ -1137,10 +1141,13 @@ func (s *Server) dispatchIntegrationRequest(w http.ResponseWriter, r *http.Reque
 	})
 
 	integrationInstance.Capabilities = capabilityCtx.States()
-	err = database.Conn().Save(integrationInstance).Error
+	updated, err := integrationInstance.UpdateCallbackState(database.DB(r.Context()))
 	if err != nil {
 		logging.ForIntegration(*integrationInstance).WithError(err).Error("failed to save integration after request")
 		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if !updated {
 		return
 	}
 
@@ -1221,9 +1228,8 @@ func (s *Server) createOrganization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := readAccountJSONBody(w, r)
 	if err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
@@ -1339,8 +1345,14 @@ func (s *Server) createInitialWorkspace(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Check the full body because Decode can stop at the first JSON value.
+	body, err := readAccountJSONBody(w, r)
+	if err != nil {
+		return
+	}
+
 	var req initialWorkspaceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}

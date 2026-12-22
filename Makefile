@@ -159,7 +159,11 @@ endif
 dev.setup:
 	@$(MAKE) dev.test.is.running
 	$(MAKE) dev.setup.npm
+ifeq ($(RELEASE_PREPARE_CACHE),1)
+	+bash scripts/ci_release_cache.sh generate
+else
 	$(MAKE) pb.gen
+endif
 	$(MAKE) dev.setup.go
 	$(MAKE) db.create DB_NAME=superplane_dev
 	$(MAKE) db.migrate DB_NAME=superplane_dev
@@ -171,7 +175,7 @@ endif
 	$(MAKE) db.migrate DB_NAME=superplane_test
 
 dev.setup.npm:
-	@$(COMPOSE) exec app bash -lc "cd /app/web_src && npm install --no-audit --no-fund --loglevel error"
+	@$(COMPOSE) exec app bash -lc "cd /app/web_src && npm install --no-audit --no-fund --loglevel error$(if $(filter 1,$(RELEASE_PREPARE_CACHE)), --prefer-offline --cache /app/tmp/release-cache/npm)"
 
 dev.setup.go:
 	@$(COMPOSE) exec app bash /app/scripts/go-mod-download
@@ -695,7 +699,7 @@ openapi.spec.gen: dev.test.is.running
 # leaves Docker Desktop with a stale directory, and the generator cannot write.
 openapi.client.gen: dev.test.is.running
 	@$(COMPOSE) exec --user $(shell id -u):$(shell id -g) app bash -lc "rm -rf pkg/openapi_client && mkdir -p pkg/openapi_client"
-	@./scripts/docker-pull-retry $(OPENAPI_GENERATOR_IMAGE)
+	@./scripts/docker-pull-retry $(OPENAPI_GENERATOR_IMAGE) $(OPENAPI_GENERATOR_PLATFORM)
 	@log=$$(mktemp); trap 'rm -f "$$log"' EXIT; \
 	if ! docker run --rm --user $(shell id -u):$(shell id -g) \
 		-v ${PWD}:/local $(OPENAPI_GENERATOR_IMAGE) generate \
@@ -715,6 +719,10 @@ openapi.client.gen: dev.test.is.running
 openapi.web.client.gen: dev.test.is.running
 	@rm -rf web_src/src/api-client
 	@$(COMPOSE) exec --user $(shell id -u):$(shell id -g) app bash -lc "export HOME=/tmp && export NPM_CONFIG_CACHE=/tmp/.npm && cd web_src && npm -s run generate:api && npx prettier --log-level silent --write 'src/api-client/**/*.{ts,tsx}'"
+
+.PHONY: release.cache.openapi-image
+release.cache.openapi-image:
+	@echo '$(OPENAPI_GENERATOR_IMAGE)'
 
 #
 # Image and CLI build

@@ -45,6 +45,19 @@ describe("CompactSidebarEventRow", () => {
     expect(onSelectRun).toHaveBeenCalledWith("run-1");
   });
 
+  it("leaves modified link clicks to the browser", () => {
+    const onSelectRun = vi.fn();
+
+    renderRow({ runId: "run-1", onSelectRun });
+
+    const link = screen.getByRole("link");
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true });
+    fireEvent(link, click);
+
+    expect(click.defaultPrevented).toBe(false);
+    expect(onSelectRun).not.toHaveBeenCalled();
+  });
+
   it("selects the run when the row label is clicked through the overlay", async () => {
     const user = userEvent.setup();
     const onSelectRun = vi.fn();
@@ -112,5 +125,32 @@ describe("CompactSidebarEventRow", () => {
       expect(fetchRunId).toHaveBeenCalledWith(event);
       expect(onSelectRun).toHaveBeenCalledWith("run-from-api");
     });
+  });
+
+  it("ignores repeat clicks until the pending run lookup settles", async () => {
+    const onSelectRun = vi.fn();
+    let resolveLookup!: (runId: string) => void;
+    const pendingLookup = new Promise<string>((resolve) => {
+      resolveLookup = resolve;
+    });
+    const fetchRunId = vi.fn(async () => "run-retry").mockImplementationOnce(() => pendingLookup);
+
+    renderRow({ fetchRunId, onSelectRun });
+
+    const button = screen.getByRole("button", { name: event.title });
+    fireEvent.click(button);
+    fireEvent.click(button);
+
+    expect(fetchRunId).toHaveBeenCalledTimes(1);
+    expect(onSelectRun).not.toHaveBeenCalled();
+
+    resolveLookup("run-from-api");
+    await pendingLookup;
+    expect(onSelectRun.mock.calls).toEqual([["run-from-api"]]);
+
+    fireEvent.click(button);
+
+    expect(fetchRunId).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(onSelectRun.mock.calls).toEqual([["run-from-api"], ["run-retry"]]));
   });
 });

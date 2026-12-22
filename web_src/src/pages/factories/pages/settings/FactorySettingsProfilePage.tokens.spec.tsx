@@ -17,9 +17,10 @@ const EXISTING_TOKEN = {
   name: "Deploy script",
   createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
 };
+let tokens = [EXISTING_TOKEN];
 
 vi.mock("@/hooks/useUserTokens", () => ({
-  useUserTokens: () => ({ data: [EXISTING_TOKEN], isLoading: false }),
+  useUserTokens: () => ({ data: tokens, isLoading: false }),
   useCreateUserToken: () => ({ mutateAsync: createToken, isPending: false }),
   useRevokeUserToken: () => ({ mutateAsync: revokeToken, isPending: false }),
 }));
@@ -59,6 +60,7 @@ function renderPage() {
 
 describe("FactorySettingsProfilePage API tokens", () => {
   beforeEach(() => {
+    tokens = [EXISTING_TOKEN];
     createToken.mockReset();
     revokeToken.mockReset();
     revokeToken.mockResolvedValue({});
@@ -72,12 +74,13 @@ describe("FactorySettingsProfilePage API tokens", () => {
     expect(within(row).getByText("Never")).toBeInTheDocument();
   });
 
-  it("creates a token from the dialog and shows the secret one time", async () => {
+  it("creates a token from the single action on an empty profile and shows the secret one time", async () => {
     const user = userEvent.setup();
+    tokens = [];
     createToken.mockResolvedValue({ token: { id: "token-2", name: "Release bot" }, plaintext: "plain-secret-value" });
     renderPage();
 
-    await user.click(screen.getByTestId("user-token-create-btn"));
+    await user.click(screen.getByRole("button", { name: "Create token" }));
     await user.type(screen.getByLabelText("Token name"), "Release bot");
     await user.click(screen.getByTestId("user-token-create-submit"));
 

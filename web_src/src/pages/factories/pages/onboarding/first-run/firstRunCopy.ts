@@ -7,7 +7,7 @@ function ticketCount(count: number) {
 export const FIRST_RUN_COPY = {
   chrome: {
     logOut: "Log out",
-    switchOrganization: "Switch organization",
+    switchOrganization: "Switch SuperPlane organization",
     switchWorkspace: "Switch workspace",
     loggedInAs: "Logged in as",
     stepLabel: (step: number, total: number) => `Step ${step} of ${total}`,
@@ -109,20 +109,20 @@ export const FIRST_RUN_COPY = {
     createAppAction: "Create GitHub App",
     createAppBody: "Create a GitHub App for this installation.",
     creatingGitHubApp: "Opening GitHub…",
-    stepOrganization: "Choose organization",
-    stepOrganizationDone: (organization: string) => `Organization: ${organization}`,
+    stepOrganization: "Choose a GitHub account or organization",
+    stepOrganizationDone: (name: string) => `GitHub: ${name}`,
     stepRepository: "Choose repository",
     connectError: "SuperPlane could not connect to GitHub. Check your access and try again.",
     openingGitHub: "Opening GitHub…",
     loadingAccounts: "Loading GitHub access…",
   },
   choose: {
-    organizationHeadline: "Choose a GitHub organization",
-    organizationHelper: "Choose the GitHub account or organization that owns your repository.",
+    organizationHelper: "Choose the owner of the repository you want to use.",
     useOrganization: (organization: string) => `Use ${organization}`,
     missingOrganization: "Do not see your GitHub account or organization?",
-    organizationWriteAccessHint: "You need write access to at least one repository in an organization.",
-    synchronizingOrganizations: "Organizations appear as GitHub verifies access…",
+    organizationWriteAccessHint:
+      "You need write access to at least one repository in the GitHub account or organization.",
+    synchronizingOrganizations: "Waiting for GitHub to verify access…",
     headline: "Choose your first repository",
     switchAccount: "Switch account",
     connectAnotherAccount: "Connect another GitHub account",
@@ -136,7 +136,7 @@ export const FIRST_RUN_COPY = {
     emptyBody:
       "Install the SuperPlane GitHub App on your GitHub account or organization. Then choose the repositories that SuperPlane can use.",
     installAction: "Install on GitHub",
-    installAnotherAction: "Install on another organization",
+    installAnotherAction: "Install on another GitHub account or organization",
     openingGitHub: "Opening GitHub…",
     synchronizing: "Repositories appear as GitHub verifies access…",
     installRequested: (organization: string) =>

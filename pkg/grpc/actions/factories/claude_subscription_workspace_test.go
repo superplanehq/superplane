@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
@@ -57,7 +56,7 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	r := support.Setup(t)
 	support.AssignOpenSystemTrial(t, r.Organization.ID)
 	db := database.DB(t.Context())
-	unsetOnboardingHostedDefault(t, db)
+	upsertHostedOnboardingProvider(t, db)
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
@@ -69,6 +68,9 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	req := readyOnboardingRequest(factory.ID.String(), vcsID, "", appID, lineID)
 	req.AgentHarness = &harness
 	req.CodexSubscription = &subscription
+	sources, err := ListWorkspaceModelSources(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String())
+	require.NoError(t, err)
+	require.Contains(t, sourceIDs(sources.Connectable), modelSourceClaudeSubscription)
 
 	// A ChatGPT connection does not fund a Claude workspace.
 	codex, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, time.Now())
@@ -82,6 +84,9 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	assert.False(t, unchanged.OnboardingConfigValue().CodexSubscription)
 
 	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	sources, err = ListWorkspaceModelSources(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String())
+	require.NoError(t, err)
+	require.Contains(t, sourceIDs(sources.Ready), modelSourceClaudeSubscription)
 	response, err := UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), req)
 	require.NoError(t, err)
 	assert.Equal(t, pb.FactoryOnboarding_AGENT_HARNESS_CLAUDE_CODE, response.Factory.Onboarding.AgentHarness)
@@ -104,11 +109,9 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	assert.Equal(t, "runnerClaudeCode", intake.component())
 	assert.True(t, intake.subscription())
 	assert.Empty(t, intake.model())
-	enabled, err := models.OrganizationHasExperimentalFeatures(db, r.Organization.ID, features.FeatureClaudeCodeBYOS)
-	require.NoError(t, err)
-	assert.False(t, enabled)
 
 	// Installing a hosted default must not strand a completed Claude workspace.
+	unsetOnboardingHostedDefault(t, db)
 	hostedProvider, hostedModel := models.UsageProviderAnthropic, "claude-sonnet-4-6"
 	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
 		Provider: hostedProvider, Enabled: true, APIKey: []byte("test-hosted-key"),
@@ -117,7 +120,7 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	require.NoError(t, err)
 	hostedSettings := models.InstallationLLMSettings{DefaultHostedProvider: &hostedProvider, DefaultHostedModel: &hostedModel}
 	_, err = models.UpdateInstallationLLMSettings(db, hostedSettings)
-	require.ErrorIs(t, err, models.ErrHostedDefaultWouldDisableClaude)
+	require.NoError(t, err)
 
 	// Check runner admission, including the association with the task owner.
 	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
@@ -132,24 +135,17 @@ func TestOnboardingClaudeSubscriptionRunsWorkspaceAgentsOnClaudeCode(t *testing.
 	_, err = models.ReserveClaudeRunLease(db, r.Organization.ID, factory.ID, runID, task.ID, "", time.Now())
 	require.NoError(t, err)
 	require.NoError(t, task.RequireSubscriptionLeaseAdmission(db))
-
-	// An explicit opt-in lets the admin enable the default without losing access.
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
-	_, err = models.UpdateInstallationLLMSettings(db, hostedSettings)
-	require.NoError(t, err)
-	require.NoError(t, task.RequireSubscriptionLeaseAdmission(db))
 }
 
-func TestSwitchToClaudeSubscriptionWithoutFlag(t *testing.T) {
+func TestSwitchToClaudeSubscriptionOnCloudAndSelfHosted(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		installationType string
 		selfHosted       string
 		hostedDefault    string
-		allowed          bool
 	}{
-		{name: "single host", installationType: "single-host", allowed: true},
-		{name: "self-hosted Helm", installationType: "kubernetes", selfHosted: "yes", allowed: true},
+		{name: "single host", installationType: "single-host"},
+		{name: "self-hosted Helm", installationType: "kubernetes", selfHosted: "yes"},
 		{name: "self-hosted with hosted default", installationType: "single-host", hostedDefault: "sonnet"},
 		{name: "Cloud with hosted default", hostedDefault: "sonnet"},
 		{name: "Cloud without hosted default"},
@@ -160,9 +156,8 @@ func TestSwitchToClaudeSubscriptionWithoutFlag(t *testing.T) {
 			t.Setenv("SUPERPLANE_SELF_HOSTED", tc.selfHosted)
 			r := support.Setup(t)
 			db := database.DB(t.Context())
-			support.SetHostedDefaultModel(t, "")
-			connectClaudeForTest(t, db, r.Organization.ID, r.User)
 			support.SetHostedDefaultModel(t, tc.hostedDefault)
+			connectClaudeForTest(t, db, r.Organization.ID, r.User)
 			factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 			require.NoError(t, err)
 			require.NoError(t, db.Model(factory).Update("onboarding_completed_at", time.Now()).Error)
@@ -170,19 +165,11 @@ func TestSwitchToClaudeSubscriptionWithoutFlag(t *testing.T) {
 			_, switchErr := SwitchFactoryModelSource(onboardingContext(r), r.Registry, r.Organization.ID.String(), &pb.SwitchFactoryModelSourceRequest{
 				Id: factory.ID.String(), Source: modelSourceClaudeSubscription, DefaultOwnerId: r.User.String(),
 			})
+			require.NoError(t, switchErr)
 			saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
 			require.NoError(t, err)
-			if !tc.allowed {
-				require.Equal(t, codes.PermissionDenied, grpcerrors.Code(switchErr))
-				assert.Empty(t, saved.SubscriptionProvider())
-				return
-			}
-			require.NoError(t, switchErr)
 			assert.Equal(t, models.SubscriptionProviderClaude, saved.SubscriptionProvider())
 			assert.Equal(t, r.User.String(), saved.OnboardingConfigValue().CodexDefaultOwnerID)
-			enabled, err := models.OrganizationHasExperimentalFeatures(db, r.Organization.ID, features.FeatureClaudeCodeBYOS)
-			require.NoError(t, err)
-			assert.False(t, enabled)
 		})
 	}
 }
@@ -190,7 +177,6 @@ func TestSwitchToClaudeSubscriptionWithoutFlag(t *testing.T) {
 func TestSwitchToClaudeSubscriptionRequiresAClaudeOwner(t *testing.T) {
 	r := support.Setup(t)
 	support.SetHostedDefaultModel(t, "sonnet")
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -241,17 +227,6 @@ func TestSwitchToClaudeSubscriptionRequiresAClaudeOwner(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, status.Convert(err).Message(), "Codex connected")
 
-	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
-	_, err = SwitchFactoryModelSource(ctx, r.Registry, r.Organization.ID.String(), &pb.SwitchFactoryModelSourceRequest{
-		Id: factory.ID.String(), Source: modelSourceClaudeSubscription, DefaultOwnerId: r.User.String(),
-	})
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
-	_, err = ListFactoryOwnerEligibility(ctx, r.Organization.ID.String(), &pb.ListFactoryOwnerEligibilityRequest{FactoryId: factory.ID.String()})
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
-	_, err = ListFactoryLLMModels(ctx, r.Organization.ID.String(), &pb.ListFactoryLLMModelsRequest{
-		FactoryId: factory.ID.String(), Provider: models.UsageProviderAnthropic, FundingSource: models.UsageFundingSourceSubscription,
-	})
-	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	switched, err := SwitchFactoryModelSource(ctx, r.Registry, r.Organization.ID.String(), &pb.SwitchFactoryModelSourceRequest{
 		Id: factory.ID.String(), Source: modelSourceHosted,
 	})
@@ -303,7 +278,6 @@ func factoryWithOnboarding(t *testing.T, config models.FactoryOnboardingConfig) 
 
 func TestClaudeWorkspaceUsesOwnerCatalogPolicyAndAssignment(t *testing.T) {
 	r, factory := resetTestFactory(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	ctx := onboardingContext(r)
 	enabled, provider, owner := true, string(models.SubscriptionProviderClaude), r.User.String()

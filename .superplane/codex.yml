@@ -36,6 +36,7 @@ stages:
         uses: '@superplane/pr-discussion'
         with:
           pr_feedback:
+            fix_superplane_reviews: true
             allowed_bots:
               - greptile-apps
       - id: fix-pull-request-checks
@@ -63,6 +64,9 @@ stages:
               - correctness
               - reversibility
             publish_pr_check: true
+      - id: review-pull-request
+        name: Review pull request
+        uses: automations/review-pull-request.yaml
       - id: review-request
         name: Review request
         uses: '@superplane/review-request'
@@ -75,7 +79,7 @@ stages:
               automation: merge-confidence
               stage: verify
             publish_pr_check: true
-            publish_review_findings: true
+            publish_review_findings: false
             review_findings_body: false
             review_findings_comment: true
   - id: update-docs
