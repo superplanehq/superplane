@@ -28,8 +28,6 @@ steps:
       const taskModule = createRequire(path.join(dir, "review.js"));
       const pull = "repos/" + repo + "/pulls/" + number;
       const tag = "<!-- superplane-reviewer:v1 ";
-      const stamp = "RoboRev reviewed base ";
-      const context = "superplane/code-review/pr-" + number;
       const options = { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 };
       const git = (...args) => execFileSync("git", ["-C", "repo", ...args], options).trim();
       const head = git("rev-parse", "HEAD");
@@ -39,6 +37,7 @@ steps:
       const batch = tag + "batch=" + hash(scope + ":" + head) + " head=" + head + " -->";
       const verification = tag + "verification=" + head + " -->";
       const comparison = tag + "base=" + pr.base.sha + " -->";
+      const reviewTarget = `PR #${number} in ${repo} at ${head} against ${pr.base.sha}.`;
       const priority = { critical: "P0", high: "P1", medium: "P2" };
       const marker = /^<!-- superplane-reviewer:v1 finding=([a-z0-9-]+) priority=P[012] head=[a-f0-9]{40} -->$/m;
       const resultMarker = /^<!-- superplane-reviewer:v1 result=([a-z0-9-]+) priority=(P[012]) area=(correctness|security|performance) -->$/gm;
@@ -98,16 +97,6 @@ steps:
           .map(([, root, priority, area]) => ({ root, priority, area }))
           .filter(f => !resolved.has(f.root));
         return { recovered, visible, resolved };
-      }
-
-      function status(state, description) {
-        if (!current()) return;
-        try {
-          api("repos/" + repo + "/statuses/" + head, { state, context, description });
-        } catch (error) {
-          if (!String(error.stderr).includes("Resource not accessible by integration (HTTP 403)")) throw error;
-          console.warn("GitHub denied the commit status update. Check the app's Commit statuses permission.");
-        }
       }
 
       function install(work) {
@@ -222,7 +211,8 @@ steps:
           wrapper("opencode", `
             const { spawnSync } = require("node:child_process");
             const args = process.argv.slice(2);
-            if (args[0] === "run") args.push("--variant", "high");
+            // A fixed title prevents a separate request to OpenCode's default small model.
+            if (args[0] === "run") args.push("--variant", "high", "--title", "RoboRev review");
             const result = spawnSync(command, args, { stdio: "inherit" });
             process.exit(result.status ?? 1);
           `);
@@ -302,9 +292,11 @@ steps:
             }
           }
 
+          // Leave time for checkout and publication within the 30-minute automation timeout.
+          const reviewMinutes = agent === "opencode" ? 20 : 10;
           let stdout;
           try {
-            stdout = execFileSync("timeout", ["--kill-after=10s", "10m", binary, "review", "--local",
+            stdout = execFileSync("timeout", ["--kill-after=10s", `${reviewMinutes}m`, binary, "review", "--local",
               "--since", base, "--agent", agent, "--model", model, "--reasoning", "high", "--min-severity", "medium"],
               { ...options, env, cwd: checkout, stdio: ["ignore", "pipe", "pipe"] });
           } catch (error) {
@@ -312,7 +304,8 @@ steps:
               // Record completed usage from an interrupted review without using any findings.
               try { decode(error.stdout, route, work); } catch {}
             }
-            throw new Error(error.status === 124 ? "RoboRev timed out." : "RoboRev execution failed. Check the Factory agent and model access.");
+            if (error.status === 124) throw new Error(`RoboRev timed out after ${reviewMinutes} minutes using ${agent}.`);
+            throw new Error(`RoboRev execution failed using ${agent}. Check the Factory agent and model access.`);
           } finally {
             await afterReview?.();
           }
@@ -375,17 +368,17 @@ steps:
           const first = matching.map(f => f.priority).sort()[0];
           return { key: "code-review-" + area, name: "Code review " + area,
             score: first ? Number(first[1]) + 1 : 5, max_score: 5, level: first ? "critical" : "positive",
-            reason: `PR #${number} at ${head.slice(0, 7)}. Open findings: ${matching.length}.` };
+            reason: `${reviewTarget} Open findings: ${matching.length}.` };
         });
         await superplane.checks.add({ checks });
-        status("success", stamp + pr.base.sha + ". Findings: " + issues.length + ".");
       }
 
       async function review() {
         if (!current()) return;
-        const latest = api("repos/" + repo + "/commits/" + head + "/status");
-        if (latest.statuses.some(s => s.context === context && s.state === "success" &&
-            s.description.startsWith(stamp + pr.base.sha + "."))) return;
+        // Completed reviews are recorded even when there is nothing to post to GitHub.
+        const { checks } = await superplane.checks.list();
+        if (checks.some(check => check.key === "code-review-confidence" &&
+            check.reason.startsWith(reviewTarget + " "))) return;
         const previous = history().recovered;
         if (previous) {
           await report(previous);
@@ -416,7 +409,6 @@ steps:
       try {
         await review();
       } catch (error) {
-        status("error", "RoboRev review incomplete. Check the automation log and retry.");
         // Child diagnostics can contain source or credentials.
         const reason = error.name === "Error" && /^(?:RoboRev |Configure a Factory |Factory did not |The configured Factory agent |Repository RoboRev )/.test(error.message)
           ? error.message : "RoboRev could not complete the review.";
