@@ -74,10 +74,6 @@ function firstNameOf(name: string | undefined): string | undefined {
   return first || undefined;
 }
 
-function modelSourceOffered(model: OnboardingPageModel): boolean {
-  return model.agentProviders.length > 0 && model.hostedModelsAvailable;
-}
-
 function signOut() {
   posthog.reset();
   submitSignOut();
@@ -352,7 +348,7 @@ function AgentScreenHost({
       providers={model.agentProviders}
       subscription={model.subscription}
       modelSource={{
-        offered: modelSourceOffered(model),
+        offered: model.hostedModelsAvailable,
         choice: flow.credentialChoice,
         onSelect: flow.selectCredentialChoice,
       }}
@@ -360,7 +356,7 @@ function AgentScreenHost({
       modelPicker={model.agentModelPicker}
       selectedProvider={model.agentProviderId}
       onContinue={() => {
-        if (modelSourceOffered(model) && !flow.credentialChoice) flow.selectCredentialChoice("hosted");
+        if (model.hostedModelsAvailable && !flow.credentialChoice) flow.selectCredentialChoice("hosted");
         void flow.continueFromAgent();
       }}
     />

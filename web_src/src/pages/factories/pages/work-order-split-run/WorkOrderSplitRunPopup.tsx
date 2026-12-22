@@ -6,7 +6,7 @@ import { useFactory } from "@/hooks/useFactoryData";
 import { useWorkOrderFileUpload } from "@/hooks/useWorkOrderFileUpload";
 
 import { analysisFirstResultDelivered, hasAnalysisPlan, hasAnalysisScore } from "../../lib/analysisOutcome";
-import { currentPlanningRunFailure, latestBacklogAnalysisRun } from "../../lib/backlogAnalysis";
+import { latestBacklogAnalysisRun } from "../../lib/backlogAnalysis";
 import { formatWorkOrderIdentifier } from "../../lib/workspaceKey";
 import { LiveHeaderSpendProvider } from "./liveHeaderSpendContext";
 import { planningHeaderSpendActive } from "./planningHeaderSpend";
@@ -34,6 +34,7 @@ import { workOrderPopupMode } from "./workOrderPopupMode";
 import { factoryPlanningEnabled } from "../planningSettingsModel";
 import { PopupShell } from "../work-order-popup-redesign/popupShared";
 import { useWorkOrderStartFooter } from "./useWorkOrderStartFooter";
+import { useCurrentPlanningRunFailure } from "./useSplitRunLiveCanvas";
 
 export type { WorkOrderSplitRunPopupProps } from "./WorkOrderSplitRunBody";
 
@@ -87,7 +88,7 @@ function WorkOrderSplitRunPopupContent(props: WorkOrderSplitRunPopupProps) {
       artifacts: popupData.artifacts,
     }),
   });
-  const planningFailure = currentPlanningRunFailure(analysis.run, analysisRuns);
+  const planningFailure = useCurrentPlanningRunFailure(analysis.run, analysisRuns);
   useBacklogPlanningRunRefresh({
     organizationId,
     factoryId,

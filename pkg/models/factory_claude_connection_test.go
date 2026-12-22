@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
@@ -26,7 +25,6 @@ func newClaudeFixture(t *testing.T) claudeFixture {
 	t.Helper()
 	require.NoError(t, database.TruncateTables())
 	resource := support.Setup(t)
-	require.NoError(t, models.EnableExperimentalFeature(resource.Organization.ID, features.FeatureClaudeCodeBYOS))
 	db := database.DB(t.Context())
 	f, err := models.CreateFactory(db, resource.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
@@ -86,15 +84,15 @@ func TestClaudeSignInStoresATokenValidForOneYear(t *testing.T) {
 	require.ErrorIs(t, connection.SubmitCode(f.db, []byte("code"), now), models.ErrClaudeCodeNotExpected, "a code needs a sign-in link first")
 	require.NoError(t, connection.RecordAuthorizeURL(f.db, taskID, generation, 1, "https://claude.ai/oauth/authorize?x", "", now))
 
-	code, err := connection.ReadCode(f.db, taskID, generation)
+	code, err := connection.ReadCode(taskID, generation)
 	require.NoError(t, err)
 	assert.Nil(t, code, "no code before the member submits one")
 	require.NoError(t, connection.SubmitCode(f.db, []byte("code-ciphertext"), now))
 	assert.True(t, reloadClaudeConnection(t, f.db, connection.ID).CodeSubmitted())
 
-	_, err = connection.ReadCode(f.db, uuid.New(), generation)
+	_, err = connection.ReadCode(uuid.New(), generation)
 	require.ErrorIs(t, err, models.ErrClaudeConnectionStale, "another task cannot read the code")
-	code, err = connection.ReadCode(f.db, taskID, generation)
+	code, err = connection.ReadCode(taskID, generation)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("code-ciphertext"), code)
 
@@ -293,36 +291,7 @@ func TestClaudeAdmissionOnlyRequiresLeaseForPromptSteps(t *testing.T) {
 	require.ErrorIs(t, task.RequireSubscriptionLeaseAdmission(f.db), models.ErrClaudeConnectionStale)
 }
 
-func TestClaudeRollbackStopsAdmissionAndPreservesDisconnect(t *testing.T) {
-	f := newClaudeFixture(t)
-	support.SetHostedDefaultModel(t, "sonnet")
-	connection := f.connect(t)
-	now := time.Now()
-	runID := f.ownedRun(t, f.owner)
-	taskID := uuid.New()
-	_, err := connection.BeginLogin(f.db, taskID, now)
-	require.NoError(t, err)
-	require.NoError(t, models.DisableExperimentalFeature(f.organization, features.FeatureClaudeCodeBYOS))
-
-	_, err = models.FindOrCreateClaudeConnection(f.db, f.organization, f.owner, now)
-	require.ErrorIs(t, err, models.ErrClaudeCodeBYOSDisabled)
-	_, err = models.ReserveClaudeRunLease(f.db, f.organization, f.factory, runID, uuid.New(), "", now)
-	require.ErrorIs(t, err, models.ErrClaudeCodeBYOSDisabled)
-	queuedLogin := &models.RunnerTask{ID: taskID, OrganizationID: f.organization}
-	require.ErrorIs(t, queuedLogin.RequireSubscriptionLeaseAdmission(f.db), models.ErrClaudeCodeBYOSDisabled)
-	eligible, err := models.HasReadyClaudeConnection(f.db, f.organization, f.owner, now)
-	require.NoError(t, err)
-	assert.False(t, eligible)
-
-	previous, err := connection.CancelLogin(f.db, now)
-	require.NoError(t, err)
-	require.Equal(t, &taskID, previous)
-	_, err = connection.Disconnect(f.db, now)
-	require.NoError(t, err)
-	assert.Empty(t, reloadClaudeConnection(t, f.db, connection.ID).TokenCiphertext)
-}
-
-func TestClaudeCanvasCanSwitchToAnAPIKeyAfterRollback(t *testing.T) {
+func TestClaudeCanvasCanSwitchBetweenAPIKeyAndSubscription(t *testing.T) {
 	f := newClaudeFixture(t)
 	support.SetHostedDefaultModel(t, "sonnet")
 	canvas, _ := support.CreateCanvas(t, f.organization, f.owner, nil, nil)
@@ -339,14 +308,11 @@ func TestClaudeCanvasCanSwitchToAnAPIKeyAfterRollback(t *testing.T) {
 		})
 	}
 	require.NoError(t, publish("subscription"))
-	require.NoError(t, models.DisableExperimentalFeature(f.organization, features.FeatureClaudeCodeBYOS))
-	node.Name = "Review agent"
-	require.NoError(t, publish("subscription"))
 	require.NoError(t, publish("integration"))
-	require.ErrorIs(t, publish("subscription"), models.ErrClaudeCodeBYOSDisabled)
+	require.NoError(t, publish("subscription"))
 	live, err := models.FindLiveCanvasVersionInTransaction(f.db, canvas.ID)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"source": "integration"}, live.Nodes[0].Configuration["credentials"])
+	assert.Equal(t, map[string]any{"source": "subscription"}, live.Nodes[0].Configuration["credentials"])
 }
 
 func TestMemberRemovalRevokesClaudeAndCancelsItsQueuedTask(t *testing.T) {

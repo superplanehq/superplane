@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -1000,7 +999,6 @@ func TestResumeVerifyHandOffIgnoresEffortSupportOfSkippedSteps(t *testing.T) {
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	db := database.DB(ctx)
 	factory := seedHandOffFactory(t, r, db)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	subscription, provider := true, string(models.SubscriptionProviderClaude)
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider,

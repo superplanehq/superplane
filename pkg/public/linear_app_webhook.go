@@ -165,6 +165,6 @@ func (s *Server) forwardLinearWebhook(r *http.Request, webhook models.Webhook, b
 	request = mux.SetURLVars(request, map[string]string{"webhookID": webhook.ID.String()})
 
 	recorder := httptest.NewRecorder()
-	s.HandleWebhook(recorder, request)
+	s.handleWebhook(recorder, request, true)
 	return recorder.Code
 }

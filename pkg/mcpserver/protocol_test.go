@@ -93,6 +93,35 @@ func TestParseJSONRPCRejectsInvalidVersion(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		requested string
+		want      string
+	}{
+		{requested: "2024-11-05", want: "2024-11-05"},
+		{requested: "2025-03-26", want: "2025-03-26"},
+		{requested: "2025-06-18", want: "2025-06-18"},
+		{requested: "2025-11-25", want: "2025-06-18"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.requested, func(t *testing.T) {
+			resp := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{
+				JSONRPC: "2.0",
+				ID:      1,
+				Method:  "initialize",
+				Params:  json.RawMessage(`{"protocolVersion":"` + tc.requested + `"}`),
+			})
+			require.NotNil(t, resp)
+			require.Nil(t, resp.Error)
+			result, ok := resp.Result.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, result["protocolVersion"])
+		})
+	}
+}
+
 func TestInitializeIncludesServerIcons(t *testing.T) {
 	t.Parallel()
 
