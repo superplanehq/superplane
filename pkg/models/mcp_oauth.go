@@ -185,13 +185,6 @@ func DeleteMCPOAuthCredentialsForAccount(tx *gorm.DB, accountID uuid.UUID) error
 	return tx.Where("user_id IN (?)", users).Delete(&MCPOAuthRefreshToken{}).Error
 }
 
-func deleteMCPOAuthCredentialsForMember(tx *gorm.DB, orgID, userID uuid.UUID) error {
-	if err := tx.Where("organization_id = ? AND user_id = ?", orgID, userID).Delete(&MCPOAuthCode{}).Error; err != nil {
-		return err
-	}
-	return tx.Where("organization_id = ? AND user_id = ?", orgID, userID).Delete(&MCPOAuthRefreshToken{}).Error
-}
-
 func CreateMCPOAuthRefreshToken(tx *gorm.DB, token *MCPOAuthRefreshToken) error {
 	if token.ID == uuid.Nil {
 		token.ID = uuid.New()
@@ -475,6 +468,13 @@ func factorySetClause(ids []uuid.UUID) (string, []any, error) {
 		return "(factory_ids = ?::jsonb OR ((factory_ids IS NULL OR factory_ids = '[]'::jsonb) AND factory_id = ?))", []any{raw, normalized[0]}, nil
 	}
 	return "factory_ids = ?::jsonb", []any{raw}, nil
+}
+
+func deleteMCPOAuthCredentialsForMember(tx *gorm.DB, orgID, userID uuid.UUID) error {
+	if err := tx.Where("organization_id = ? AND user_id = ?", orgID, userID).Delete(&MCPOAuthCode{}).Error; err != nil {
+		return err
+	}
+	return tx.Where("organization_id = ? AND user_id = ?", orgID, userID).Delete(&MCPOAuthRefreshToken{}).Error
 }
 
 func deleteMCPOAuthRowsForWorkspaceSet(
