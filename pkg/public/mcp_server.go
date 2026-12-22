@@ -1,6 +1,7 @@
 package public
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -134,12 +135,24 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		if locked.IsBlocked() || locked.PasswordVersion() != account.PasswordVersion() {
 			return staleAccount
 		}
+		orgID, err := uuid.Parse(organizationID)
+		if err != nil {
+			return staleMembership
+		}
+		if err := models.LockMCPOAuthOrganization(tx, orgID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return staleMembership
+			}
+			return err
+		}
 		member, factoryIDs, err := mcpserver.ResolveConsentWorkspaces(tx, locked, organizationID, r.PostForm["factory_id"])
 		if err != nil {
 			consentErr = err
 			return err
 		}
-		if checkedMember != nil && (member.ID != checkedMember.ID || member.IsOwner != checkedMember.IsOwner) {
+		if member.ID.String() != consent.ReviewedMembershipID ||
+			member.MCPCredentialsVersion != consent.ReviewedMCPCredentialsVersion ||
+			(checkedMember != nil && (member.ID != checkedMember.ID || member.IsOwner != checkedMember.IsOwner)) {
 			return staleMembership
 		}
 		scopes, err := mcpserver.EffectiveConsentScopes(r.Context(), s.authService, member, consent.RequestedScopes)
@@ -248,13 +261,17 @@ func (s *Server) writeConsentPage(
 	}
 	view.RedirectURI = consent.RedirectURI
 	consent.ReviewedOrgID = view.OrganizationID
+	consent.ReviewedMembershipID = ""
 	consent.ReviewedScopes = nil
+	consent.ReviewedMCPCredentialsVersion = 0
 	if len(view.Workspaces) > 0 {
 		member, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(r.Context()), uuid.MustParse(view.OrganizationID), account.ID)
 		if err != nil {
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 			return
 		}
+		consent.ReviewedMembershipID = member.ID.String()
+		consent.ReviewedMCPCredentialsVersion = member.MCPCredentialsVersion
 		consent.ReviewedScopes, err = mcpserver.EffectiveConsentScopes(r.Context(), s.authService, member, consent.RequestedScopes)
 		if err != nil {
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
@@ -328,14 +345,15 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	access, err := mcpserver.MintAccessToken(s.jwt, mcpserver.AccessClaims{
-		PasswordVersion: issue.PasswordVersion,
-		UserID:          issue.UserID,
-		OrgID:           issue.OrgID,
-		FactoryID:       issue.FactoryID,
-		FactoryIDs:      issue.FactoryIDs,
-		ClientID:        issue.ClientID,
-		Resource:        issue.Resource,
-		Scopes:          issue.Scopes,
+		MCPCredentialsVersion: issue.MCPCredentialsVersion,
+		PasswordVersion:       issue.PasswordVersion,
+		UserID:                issue.UserID,
+		OrgID:                 issue.OrgID,
+		FactoryID:             issue.FactoryID,
+		FactoryIDs:            issue.FactoryIDs,
+		ClientID:              issue.ClientID,
+		Resource:              issue.Resource,
+		Scopes:                issue.Scopes,
 	}, mcpserver.AccessTokenTTL)
 	if err != nil {
 		writeOAuthError(w, &mcpserver.OAuthError{Code: "server_error", Description: "failed to mint access token", Status: http.StatusInternalServerError})
@@ -394,7 +412,17 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		"organization_id": claims.OrgID.String(),
 		"object":          "mcp",
 	})
-	if mcpserver.UserAccountBlocked(database.DB(r.Context()), claims.UserID) || !mcpserver.AccessPasswordIsFresh(database.DB(r.Context()), claims) {
+	// Read the membership version and live grant in one snapshot. A restore
+	// followed by fresh consent must not satisfy a check for an old token.
+	var currentCredentials, activeGrant bool
+	err = database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
+		currentCredentials = mcpserver.AccessCredentialsAreCurrent(tx, claims)
+		if currentCredentials {
+			activeGrant = mcpserver.AccessGrantIsActive(tx, claims, time.Now())
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil || !currentCredentials {
 		w.Header().Set("WWW-Authenticate", mcpserver.WWWAuthenticate(origin))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -403,7 +431,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !mcpserver.AccessGrantIsActive(database.DB(r.Context()), claims, time.Now()) {
+	if !activeGrant {
 		w.Header().Set("WWW-Authenticate", mcpserver.WWWAuthenticate(origin))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
