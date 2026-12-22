@@ -247,14 +247,7 @@ function settingsEdit(
     patch.steps = automationDefinitionSteps(after.steps as PlanningReviewStep[]);
   }
   const changes = agentEdits(before, after, next.components[0]?.component, hosted, definition.agent?.harness);
-  if (
-    after.executionTimeoutSeconds !== before.executionTimeoutSeconds &&
-    typeof after.executionTimeoutSeconds === "number"
-  ) {
-    const timeout = automationTimeout(after.executionTimeoutSeconds);
-    if (definition.timeout !== undefined || definition.agent?.timeout === undefined) patch.timeout = timeout;
-    if (definition.agent?.timeout !== undefined) changes.timeout = timeout;
-  }
+  applyTimeoutEdit(before.executionTimeoutSeconds, after.executionTimeoutSeconds, definition, patch, changes);
   if (Object.keys(changes).length) {
     const agent = { ...definition.agent, ...changes };
     patch.agent = Object.values(agent).some((value) => value !== undefined) ? agent : undefined;
@@ -283,4 +276,19 @@ function agentEdits(
     agent.cursor_variant = typeof after.cursorVariant === "string" ? after.cursorVariant : undefined;
   }
   return agent;
+}
+
+function applyTimeoutEdit(
+  previous: unknown,
+  next: unknown,
+  definition: AutomationDefinition,
+  patch: Partial<AutomationDefinition>,
+  agentChanges: NonNullable<AutomationDefinition["agent"]>,
+): void {
+  if (previous === next || typeof next !== "number") return;
+
+  const timeout = automationTimeout(next);
+  const hasAgentTimeout = definition.agent?.timeout !== undefined;
+  if (definition.timeout !== undefined || !hasAgentTimeout) patch.timeout = timeout;
+  if (hasAgentTimeout) agentChanges.timeout = timeout;
 }
