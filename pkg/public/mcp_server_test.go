@@ -1284,6 +1284,43 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.NotContains(t, review.Body.String(), "Create tasks")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
 	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), read)
+
+	t.Run("create-only role can review alternative access", func(t *testing.T) {
+		creator := &authorization.RoleDefinition{
+			Name: "task-creator", DisplayName: "Task creator", DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "work_orders", Action: "create"}},
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(orgID, creator))
+		require.NoError(t, r.AuthService.AssignRole(member.ID.String(), creator.Name, orgID, models.DomainTypeOrganization))
+
+		initial := submitMCPAuthorization(server, token, http.MethodGet, query)
+		require.Equal(t, http.StatusOK, initial.Code)
+		form.Set("consent", mcpConsentToken(t, initial.Body.String()))
+		review := submitMCPAuthorization(server, token, http.MethodPost, form)
+		require.Equal(t, http.StatusOK, review.Code)
+		require.True(t, strings.Contains(review.Body.String(), `name="decision" value="review_alternatives"`), "consent should offer alternative access")
+		require.False(t, strings.Contains(review.Body.String(), "Allow access</button>"), "alternatives must be reviewed before approval")
+		form.Set("consent", mcpConsentToken(t, review.Body.String()))
+		unreviewed := submitMCPAuthorization(server, token, http.MethodPost, form)
+		require.Equal(t, http.StatusConflict, unreviewed.Code)
+		require.Empty(t, unreviewed.Header().Get("Location"))
+
+		form.Set("decision", "review_alternatives")
+		alternatives := submitMCPAuthorization(server, token, http.MethodPost, form)
+		require.Equal(t, http.StatusOK, alternatives.Code)
+		require.Empty(t, alternatives.Header().Get("Location"))
+		require.Contains(t, alternatives.Body.String(), "Create tasks")
+		require.NotContains(t, alternatives.Body.String(), "Read tasks")
+
+		form.Del("decision")
+		form.Set("consent", mcpConsentToken(t, alternatives.Body.String()))
+		require.NoError(t, r.AuthService.AssignRole(member.ID.String(), reader.Name, orgID, models.DomainTypeOrganization))
+		stale := submitMCPAuthorization(server, token, http.MethodPost, form)
+		require.Equal(t, http.StatusConflict, stale.Code)
+		require.Empty(t, stale.Header().Get("Location"))
+		require.NoError(t, r.AuthService.AssignRole(member.ID.String(), creator.Name, orgID, models.DomainTypeOrganization))
+		assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), "work_orders:create")
+	})
 }
 
 func TestMCPAuthorizeDeniesAccessWithoutWorkspace(t *testing.T) {

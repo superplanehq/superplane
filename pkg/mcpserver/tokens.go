@@ -158,6 +158,10 @@ type ConsentClaims struct {
 	ReviewedScopes      []string
 }
 
+func (c ConsentClaims) ReviewsAlternativeScopes() bool {
+	return len(c.ReviewedScopes) > 0 && !coversScopes(c.RequestedScopes, c.ReviewedScopes)
+}
+
 func MintConsentToken(signer *jwt.Signer, claims ConsentClaims) (string, error) {
 	if signer == nil {
 		return "", fmt.Errorf("jwt signer is required")
