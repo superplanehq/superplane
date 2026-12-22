@@ -174,7 +174,9 @@ func ListAccounts(tx *gorm.DB, search string, limit, offset int, sortBy, sortDir
 		query = query.Where("installation_admin = ?", true)
 	}
 
-	if search != "" {
+	if id, err := uuid.Parse(search); err == nil {
+		query = query.Where("id = ?", id)
+	} else if search != "" {
 		query = query.Where("name ILIKE ? OR email ILIKE ?", "%"+search+"%", "%"+search+"%")
 	}
 
