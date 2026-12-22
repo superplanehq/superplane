@@ -131,7 +131,7 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "send_task_message",
-			Annotations: &ToolAnnotations{Title: "Send task message", DestructiveHint: true},
+			Annotations: &ToolAnnotations{Title: "Send task message", DestructiveHint: true, OpenWorldHint: true},
 			Description: "Send a message to the refinement agent on a draft task. Each call stores another message and closes any open survey. It can restart refinement and add the sender as an owner. The call does not wait for a reply.",
 			InputSchema: map[string]any{
 				"type": "object",
@@ -144,7 +144,7 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "create_task",
-			Annotations: &ToolAnnotations{Title: "Create task", DestructiveHint: true},
+			Annotations: &ToolAnnotations{Title: "Create task", DestructiveHint: true, OpenWorldHint: true},
 			Description: "Create a draft task. A repeat call can create another task. SuperPlane sets the default owner and can start refinement and automatic Backlog automations. It moves referenced workspace files to the new task, so a repeat call cannot reuse those files.",
 			InputSchema: map[string]any{
 				"type": "object",
