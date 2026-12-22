@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Retry the registry rejection for this tag only.
+set -euo pipefail
+
+image="$1"
+push_log=$(mktemp)
+trap 'rm -f "$push_log"' EXIT
+
+for attempt in 1 2 3; do
+  if docker push "$image" 2>&1 | tee "$push_log"; then
+    exit 0
+  fi
+
+  if ! grep -qiF 'unknown blob' "$push_log"; then
+    exit 1
+  fi
+  if [[ $attempt == 3 ]]; then
+    echo "Docker push for $image failed after $attempt attempts." >&2
+    exit 1
+  fi
+
+  delay=$((attempt * 2))
+  echo "Docker push for $image failed (attempt $attempt/3). Retry in ${delay}s." >&2
+  sleep "$delay"
+done
