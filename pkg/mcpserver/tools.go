@@ -24,6 +24,8 @@ import (
 type Runtime struct {
 	Auth   authorization.PermissionChecker
 	Intake factories.IntakeDependencies
+	// GrantScopes are for consent hints only. Tool access always uses the token scopes.
+	GrantScopes []string
 	// BaseURL is the installation's web app base URL. Task and workspace URLs are built from it.
 	BaseURL string
 }
@@ -551,13 +553,7 @@ func (rt *Runtime) createTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, scopeCreate); err != nil {
-		return ToolResult{}, err
-	}
-	if err := rt.authorize(ctx, claims, scopeUpdate); err != nil {
-		return ToolResult{}, err
-	}
-	factory, err := rt.resolveGrantedWorkspace(ctx, claims, args)
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeCreate, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -628,15 +624,20 @@ func (rt *Runtime) handOffTask(ctx context.Context, claims *AccessClaims, args m
 }
 
 func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
+	assignee, unassign, err := assignmentArgs(args)
+	if err != nil {
+		return ToolResult{}, err
+	}
+	if !unassign {
+		if err := rt.authorizeMembersRead(ctx, claims); err != nil {
+			return ToolResult{}, err
+		}
+	}
 	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}
 	task, err := stringArg(args, "task")
-	if err != nil {
-		return ToolResult{}, err
-	}
-	assignee, unassign, err := assignmentArgs(args)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -647,9 +648,6 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 
 	assigneeIDs := []string{}
 	if !unassign {
-		if err := rt.authorizeMembersRead(ctx, claims); err != nil {
-			return ToolResult{}, err
-		}
 		member, err := rt.findAssignee(ctx, claims, assignee)
 		if err != nil {
 			return ToolResult{}, err
@@ -680,10 +678,10 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 }
 
 func (rt *Runtime) listMembers(ctx context.Context, claims *AccessClaims, _ map[string]any) (ToolResult, error) {
-	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
+	if err := rt.authorizeMembersRead(ctx, claims); err != nil {
 		return ToolResult{}, err
 	}
-	if err := rt.authorizeMembersRead(ctx, claims); err != nil {
+	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
 
@@ -860,18 +858,62 @@ func (rt *Runtime) authorizeMembersRead(ctx context.Context, claims *AccessClaim
 	return nil
 }
 
-func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scope string) error {
-	if !claims.HasScope(scope) {
-		return ToolError("Not found")
+// InsufficientScopeError identifies the scopes to request during consent.
+type InsufficientScopeError struct {
+	ChallengeScopes []string
+}
+
+func (*InsufficientScopeError) Error() string {
+	return "The access token does not have the required scopes."
+}
+
+func (rt *Runtime) authorize(ctx context.Context, claims *AccessClaims, scopes ...string) error {
+	if err := rt.authorizePermissions(ctx, claims, scopes); err != nil {
+		return err
 	}
+	return rt.requireTokenScopes(ctx, claims, scopes)
+}
+
+func (rt *Runtime) authorizePermissions(ctx context.Context, claims *AccessClaims, scopes []string) error {
 	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
 		return ToolError("Not found")
 	}
-	allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
-	if err != nil || !allowed {
-		return ToolError("Not found")
+	for _, scope := range scopes {
+		allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
+		if err != nil || !allowed {
+			return ToolError("Not found")
+		}
 	}
 	return nil
+}
+
+func (rt *Runtime) requireTokenScopes(ctx context.Context, claims *AccessClaims, scopes []string) error {
+	if slices.ContainsFunc(scopes, func(scope string) bool { return !claims.HasScope(scope) }) {
+		return &InsufficientScopeError{ChallengeScopes: rt.scopeUpgrade(ctx, claims, scopes)}
+	}
+	return nil
+}
+
+func (rt *Runtime) scopeUpgrade(ctx context.Context, claims *AccessClaims, required []string) []string {
+	// Clients can replace their credentials after consent, so retain scopes the role still permits.
+	granted := rt.GrantScopes
+	if len(granted) == 0 {
+		granted = claims.Scopes
+	}
+	var scopes []string
+	for _, scope := range SupportedScopes {
+		if slices.Contains(required, scope) {
+			scopes = append(scopes, scope)
+			continue
+		}
+		if slices.Contains(granted, scope) {
+			allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scope)
+			if err == nil && allowed {
+				scopes = append(scopes, scope)
+			}
+		}
+	}
+	return scopes
 }
 
 func checkScopePermission(ctx context.Context, auth authorization.PermissionChecker, userID, orgID uuid.UUID, scope string) (bool, error) {
@@ -967,11 +1009,18 @@ type workspaceRow struct {
 	URL  string `json:"url"`
 }
 
-func (rt *Runtime) beginWorkspaceCall(ctx context.Context, claims *AccessClaims, args map[string]any, scope string) (*models.Factory, error) {
-	if err := rt.authorize(ctx, claims, scope); err != nil {
+func (rt *Runtime) beginWorkspaceCall(ctx context.Context, claims *AccessClaims, args map[string]any, scopes ...string) (*models.Factory, error) {
+	if err := rt.authorizePermissions(ctx, claims, scopes); err != nil {
 		return nil, err
 	}
-	return rt.resolveGrantedWorkspace(ctx, claims, args)
+	factory, err := rt.resolveGrantedWorkspace(ctx, claims, args)
+	if err != nil {
+		return nil, err
+	}
+	if err := rt.requireTokenScopes(ctx, claims, scopes); err != nil {
+		return nil, err
+	}
+	return factory, nil
 }
 
 func (rt *Runtime) resolveGrantedWorkspace(ctx context.Context, claims *AccessClaims, args map[string]any) (*models.Factory, error) {
@@ -993,14 +1042,8 @@ func (rt *Runtime) resolveGrantedWorkspace(ctx context.Context, claims *AccessCl
 		}
 		factoryID = parsed
 	}
-	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
-		return nil, ToolError("Not found")
-	}
 	factory, err := models.FindFactory(database.DB(ctx), claims.OrgID, factoryID)
 	if err != nil || factory.OrganizationID != claims.OrgID {
-		return nil, ToolError("Not found")
-	}
-	if !OrganizationAllowsPublicMCP(factory.OrganizationID) || !organizationAllowsFactories(factory.OrganizationID) {
 		return nil, ToolError("Not found")
 	}
 	logging.AddRequestLogFields(ctx, log.Fields{"workspace_id": factory.ID.String()})
