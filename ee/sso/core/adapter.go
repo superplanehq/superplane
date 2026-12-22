@@ -43,6 +43,7 @@ type LoginRequest struct {
 // LoginState is the short-lived binding between the start request and the callback.
 type LoginState struct {
 	ConnectionID uuid.UUID
+	AccountID    uuid.UUID // Set only for connection tests.
 	State        string
 	Nonce        string
 	Verifier     string
