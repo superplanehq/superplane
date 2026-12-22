@@ -1646,7 +1646,8 @@ CREATE TABLE public.mcp_oauth_codes (
     scopes jsonb DEFAULT '[]'::jsonb NOT NULL,
     expires_at timestamp without time zone NOT NULL,
     created_at timestamp without time zone NOT NULL,
-    factory_ids jsonb
+    factory_ids jsonb,
+    all_workspaces boolean DEFAULT false NOT NULL
 );
 
 
@@ -1665,7 +1666,8 @@ CREATE TABLE public.mcp_oauth_refresh_tokens (
     scopes jsonb DEFAULT '[]'::jsonb NOT NULL,
     expires_at timestamp without time zone NOT NULL,
     created_at timestamp without time zone NOT NULL,
-    factory_ids jsonb
+    factory_ids jsonb,
+    all_workspaces boolean DEFAULT false NOT NULL
 );
 
 
@@ -8111,7 +8113,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261218100548	f
+20261221101424	f
 \.
 
 

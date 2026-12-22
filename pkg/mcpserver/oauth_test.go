@@ -423,7 +423,7 @@ func TestExchangeAndRefreshKeepWorkspaceList(t *testing.T) {
 		CodeChallengeMethod: "S256",
 		Resource:            resource,
 		ResponseType:        "code",
-	}, r.User, r.Organization.ID, []uuid.UUID{second, first}, []string{scopeRead})
+	}, r.User, r.Organization.ID, []uuid.UUID{second, first}, false, []string{scopeRead})
 	require.NoError(t, err)
 
 	var refresh string
@@ -555,7 +555,7 @@ func TestReadOnlyReconnectionDoesNotRestoreWriteAccess(t *testing.T) {
 	require.NoError(t, err)
 	old := *toolClaims(r, factory.ID)
 	old.ClientID = LocalClientID
-	grant, err := tokenIssueFromGrant(old.UserID, old.OrgID, old.WorkspaceIDs(), old.ClientID, old.Resource, old.Scopes)
+	grant, err := tokenIssueFromGrant(old.UserID, old.OrgID, old.WorkspaceIDs(), false, old.ClientID, old.Resource, old.Scopes)
 	require.NoError(t, err)
 	_, err = storeRefreshToken(db, grant)
 	require.NoError(t, err)

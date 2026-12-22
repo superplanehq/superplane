@@ -3831,6 +3831,7 @@ message FactoryMCPClient {
   google.protobuf.Timestamp created_at = 6;
   string user_avatar_url = 7;
   int32 workspace_count = 8;
+  bool all_workspaces = 9;
 }
 
 message ListFactoryMCPClientsRequest {

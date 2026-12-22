@@ -24,10 +24,14 @@ export const SUPERPLANE_MCP_SERVER_COPY = {
   clientsColumnAction: "Action",
   revoke: "Revoke",
   revokeTitle: (name: string) => `Revoke "${name}"?`,
-  revokeDescription: (workspaceCount?: number) =>
-    (workspaceCount ?? 1) > 1
+  revokeDescription: (allWorkspaces?: boolean, workspaceCount?: number) => {
+    if (allWorkspaces) {
+      return "This ends the entire connection for all current and future workspaces in this organization. The client must sign in again.";
+    }
+    return (workspaceCount ?? 1) > 1
       ? "This disconnects the client from every workspace on this connection. The client must sign in again."
-      : "This disconnects the client from this workspace. The client must sign in again.",
+      : "This disconnects the client from this workspace. The client must sign in again.";
+  },
   revoking: "Revoking...",
   revoked: "MCP client revoked.",
   revokeFailed: "SuperPlane could not revoke the MCP client.",

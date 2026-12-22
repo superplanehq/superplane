@@ -105,10 +105,20 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeSelectionPage("", http.StatusOK)
 		return
 	}
+	workspaceScope := r.PostForm.Get("workspace_scope")
+	if len(r.PostForm["workspace_scope"]) > 1 || (workspaceScope != "" && workspaceScope != "specific" && workspaceScope != "all") {
+		writeSelectionPage("Choose a workspace access option.", http.StatusBadRequest)
+		return
+	}
+	allWorkspaces := workspaceScope == "all"
+	if allWorkspaces && !consent.ReviewedAllWorkspaces {
+		writeSelectionPage("Review the current access before you approve.", http.StatusConflict)
+		return
+	}
 
 	var checkedMember *models.User
 	if s.sso != nil {
-		member, _, err := mcpserver.ResolveConsentWorkspaces(db, account, organizationID, r.PostForm["factory_id"])
+		member, _, err := mcpserver.ResolveConsentWorkspaces(db, account, organizationID, r.PostForm["factory_id"], allWorkspaces)
 		if err != nil {
 			writeSelectionPage(err.Error(), http.StatusBadRequest)
 			return
@@ -133,7 +143,7 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		if locked.IsBlocked() || locked.PasswordVersion() != account.PasswordVersion() {
 			return staleAccount
 		}
-		member, factoryIDs, err := mcpserver.ResolveConsentWorkspaces(tx, locked, organizationID, r.PostForm["factory_id"])
+		member, factoryIDs, err := mcpserver.ResolveConsentWorkspaces(tx, locked, organizationID, r.PostForm["factory_id"], allWorkspaces)
 		if err != nil {
 			consentErr = err
 			return err
@@ -148,6 +158,15 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		if len(scopes) == 0 || !slices.Equal(scopes, consent.ReviewedScopes) {
 			return staleScopes
 		}
+		if allWorkspaces {
+			allowed, err := mcpserver.CanReadWorkspaces(r.Context(), s.authService, member.ID, member.OrganizationID)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return staleScopes
+			}
+		}
 		code, err = mcpserver.CreateAuthorizationCode(tx, &mcpserver.AuthorizeRequest{
 			ClientID:            consent.ClientID,
 			RedirectURI:         consent.RedirectURI,
@@ -156,7 +175,7 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 			CodeChallengeMethod: consent.CodeChallengeMethod,
 			Resource:            consent.Resource,
 			ResponseType:        consent.ResponseType,
-		}, member.ID, member.OrganizationID, factoryIDs, scopes)
+		}, member.ID, member.OrganizationID, factoryIDs, allWorkspaces, scopes)
 		return err
 	})
 	if errors.Is(err, staleAccount) {
@@ -239,7 +258,8 @@ func (s *Server) writeConsentPage(
 	view.RedirectURI = consent.RedirectURI
 	consent.ReviewedOrgID = view.OrganizationID
 	consent.ReviewedScopes = nil
-	if len(view.Workspaces) > 0 {
+	consent.ReviewedAllWorkspaces = false
+	if view.ShowWorkspaces {
 		member, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(r.Context()), uuid.MustParse(view.OrganizationID), account.ID)
 		if err != nil {
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
@@ -251,6 +271,14 @@ func (s *Server) writeConsentPage(
 			return
 		}
 		view.Capabilities = mcpserver.ConsentCapabilities(consent.ReviewedScopes)
+		if len(view.Capabilities) > 0 {
+			view.AllowAllWorkspaces, err = mcpserver.CanReadWorkspaces(r.Context(), s.authService, member.ID, member.OrganizationID)
+			if err != nil {
+				http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
+				return
+			}
+			consent.ReviewedAllWorkspaces = view.AllowAllWorkspaces
+		}
 	}
 	token, err := mcpserver.MintConsentToken(s.jwt, consent)
 	if err != nil {
@@ -323,6 +351,7 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 		OrgID:           issue.OrgID,
 		FactoryID:       issue.FactoryID,
 		FactoryIDs:      issue.FactoryIDs,
+		AllWorkspaces:   issue.AllWorkspaces,
 		ClientID:        issue.ClientID,
 		Resource:        issue.Resource,
 		Scopes:          issue.Scopes,

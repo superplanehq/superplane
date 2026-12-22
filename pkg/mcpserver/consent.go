@@ -20,7 +20,6 @@ const (
 	consentOrganizationError = "Choose an organization this account can use."
 	consentWorkspaceRequired = "Choose at least one workspace."
 	consentWorkspaceInvalid  = "Choose a workspace this account can use."
-	consentNoWorkspace       = "This organization has no workspace that this application can use."
 )
 
 type OrganizationOption struct {
@@ -35,13 +34,14 @@ type WorkspaceOption struct {
 }
 
 type ConsentView struct {
-	Organizations  []OrganizationOption
-	Workspaces     []WorkspaceOption
-	OrganizationID string
-	ShowWorkspaces bool
-	Error          string
-	RedirectURI    string
-	Capabilities   []string
+	Organizations      []OrganizationOption
+	Workspaces         []WorkspaceOption
+	OrganizationID     string
+	ShowWorkspaces     bool
+	Error              string
+	RedirectURI        string
+	Capabilities       []string
+	AllowAllWorkspaces bool
 }
 
 func EffectiveConsentScopes(ctx context.Context, auth authorization.PermissionChecker, member *models.User, requested []string) ([]string, error) {
@@ -252,6 +252,7 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
       text-transform: none;
     }
     label.check input { margin: 0; }
+    .workspaces:has(input[value="all"]:checked) .specific-workspaces { display: none; }
     .empty {
       margin: 1.5rem 0 0;
       color: var(--muted-foreground);
@@ -281,26 +282,46 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
         <option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>
         {{end}}
       </select>
-      {{if and .ShowWorkspaces .Workspaces}}
+      {{if .ShowWorkspaces}}
       <input type="hidden" name="workspaces_for" value="{{.OrganizationID}}">
+      {{if or .Workspaces .AllowAllWorkspaces}}
       <fieldset class="workspaces">
-        <legend>Workspaces</legend>
+        <legend>Workspace access</legend>
+        <label class="check">
+          <input type="radio" name="workspace_scope" value="specific" checked>
+          <span>Specific workspaces</span>
+        </label>
+        {{if .AllowAllWorkspaces}}
+        <label class="check">
+          <input type="radio" name="workspace_scope" value="all" aria-describedby="all-workspaces-description">
+          <span>All current and future workspaces</span>
+        </label>
+        <p class="lead" id="all-workspaces-description">This option includes new workspaces in this organization. This client can only use workspaces that your current permissions allow.</p>
+        {{end}}
+        <div class="specific-workspaces">
         {{range .Workspaces}}
         <label class="check">
           <input type="checkbox" name="factory_id" value="{{.FactoryID}}">
           <span>{{.Label}}</span>
         </label>
+        {{else}}
+        <p class="lead">There are no workspaces to select in this organization.</p>
         {{end}}
+        </div>
       </fieldset>
-      {{if .Capabilities}}
+      {{end}}
+      {{if and .Capabilities (or .Workspaces .AllowAllWorkspaces)}}
       <p class="lead">This client can:</p>
       <ul class="lead">
         {{range .Capabilities}}<li>{{.}}</li>{{end}}
       </ul>
       <p class="lead">If you change the organization, review its access before you approve.</p>
       <button type="submit">Allow access</button>
-      {{else}}
+      {{else if not .Capabilities}}
       <p class="lead">Your role does not allow any of the requested actions.</p>
+      <button type="submit">Review access</button>
+      {{else}}
+      <p class="lead">There are no workspaces to select in this organization.</p>
       <button type="submit">Review access</button>
       {{end}}
       {{else}}
@@ -427,13 +448,10 @@ func BuildConsentView(ctx context.Context, account *models.Account, selectedOrgI
 		return ConsentView{}, err
 	}
 	view.Workspaces = workspaces
-	if len(workspaces) == 0 && view.Error == "" {
-		view.Error = consentNoWorkspace
-	}
 	return view, nil
 }
 
-func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organizationID string, factoryIDs []string) (*models.User, []uuid.UUID, error) {
+func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organizationID string, factoryIDs []string, allWorkspaces bool) (*models.User, []uuid.UUID, error) {
 	orgID, err := uuid.Parse(strings.TrimSpace(organizationID))
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s", consentOrganizationError)
@@ -442,6 +460,9 @@ func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organization
 	enabled, featureErr := models.OrganizationHasExperimentalFeatures(db, orgID, features.FeatureSuperPlaneMCPServer, features.FeatureFactories)
 	if err != nil || featureErr != nil || !enabled {
 		return nil, nil, fmt.Errorf("%s", consentOrganizationError)
+	}
+	if allWorkspaces {
+		return user, nil, nil
 	}
 	parsed := make([]uuid.UUID, 0, len(factoryIDs))
 	seen := map[uuid.UUID]struct{}{}
@@ -472,6 +493,11 @@ func ResolveConsentWorkspaces(db *gorm.DB, account *models.Account, organization
 		return nil, nil, fmt.Errorf("%s", consentWorkspaceRequired)
 	}
 	return user, normalized, nil
+}
+
+func CanReadWorkspaces(ctx context.Context, auth authorization.PermissionChecker, userID, orgID uuid.UUID) (bool, error) {
+	// Match the workspace discovery permission on GET /api/v1/factories.
+	return auth.CheckOrganizationPermission(ctx, userID.String(), orgID.String(), "factories", "read")
 }
 
 func accountCanUseOrganization(tx *gorm.DB, account *models.Account, orgID uuid.UUID) bool {

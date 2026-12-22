@@ -265,6 +265,38 @@ func Test__ListAndRevokeFactoryMCPClientUsesWorkspaceSet(t *testing.T) {
 	assert.Equal(t, outside.ID.String(), kept.GetClients()[0].GetId())
 }
 
+func Test__RevokeFixedMCPClientKeepsOngoingGrant(t *testing.T) {
+	r := support.Setup(t)
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureSuperPlaneMCPServer))
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Workspace", "", "WS")
+	require.NoError(t, err)
+	now := time.Now()
+	fixed := insertFactoryMCPRefreshToken(t, r, factory.ID, localMCPClientID, now.Add(time.Hour), now)
+	ongoing := &models.MCPOAuthRefreshToken{
+		TokenHash: uuid.NewString(), ClientID: fixed.ClientID, UserID: fixed.UserID, OrganizationID: fixed.OrganizationID,
+		AllWorkspaces: true, Resource: fixed.Resource, Scopes: fixed.Scopes, ExpiresAt: fixed.ExpiresAt,
+	}
+	require.NoError(t, models.CreateMCPOAuthRefreshToken(db, ongoing))
+	request := &pb.ListFactoryMCPClientsRequest{FactoryId: factory.ID.String()}
+	listed, err := ListFactoryMCPClients(t.Context(), r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	modes := map[string]bool{}
+	for _, client := range listed.GetClients() {
+		modes[client.GetId()] = client.GetAllWorkspaces()
+	}
+	require.Equal(t, map[string]bool{fixed.ID.String(): false, ongoing.ID.String(): true}, modes)
+
+	_, err = RevokeFactoryMCPClient(t.Context(), r.Organization.ID.String(), &pb.RevokeFactoryMCPClientRequest{
+		FactoryId: request.GetFactoryId(), ClientId: fixed.ID.String(),
+	})
+	require.NoError(t, err)
+	listed, err = ListFactoryMCPClients(t.Context(), r.Organization.ID.String(), request)
+	require.NoError(t, err)
+	require.Len(t, listed.GetClients(), 1)
+	assert.Equal(t, ongoing.ID.String(), listed.GetClients()[0].GetId())
+}
+
 func insertFactoryMCPRefreshTokenWithWorkspaces(
 	t *testing.T,
 	r *support.ResourceRegistry,

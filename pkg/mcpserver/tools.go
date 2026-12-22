@@ -285,18 +285,23 @@ func (rt *Runtime) listWorkspaces(ctx context.Context, claims *AccessClaims, _ m
 	if err := rt.authorize(ctx, claims, scopeRead); err != nil {
 		return ToolResult{}, err
 	}
-	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
-		return ToolResult{}, ToolError("Not found")
-	}
-	rows := make([]workspaceRow, 0, len(claims.WorkspaceIDs()))
-	for _, factoryID := range claims.WorkspaceIDs() {
-		factory, err := models.FindFactory(database.DB(ctx), claims.OrgID, factoryID)
+	var workspaces []models.Factory
+	if claims.AllWorkspaces {
+		var err error
+		workspaces, err = rt.listOrganizationWorkspaces(ctx, claims)
 		if err != nil {
-			continue
+			return ToolResult{}, err
 		}
-		if !OrganizationAllowsPublicMCP(factory.OrganizationID) || !organizationAllowsFactories(factory.OrganizationID) {
-			return ToolResult{}, ToolError("Not found")
+	} else {
+		for _, factoryID := range claims.WorkspaceIDs() {
+			factory, err := models.FindFactory(database.DB(ctx), claims.OrgID, factoryID)
+			if err == nil {
+				workspaces = append(workspaces, *factory)
+			}
 		}
+	}
+	rows := make([]workspaceRow, 0, len(workspaces))
+	for _, factory := range workspaces {
 		rows = append(rows, workspaceRow{
 			ID:   factory.ID.String(),
 			Name: factory.Name,
@@ -979,7 +984,19 @@ func (rt *Runtime) resolveGrantedWorkspace(ctx context.Context, claims *AccessCl
 	if err != nil {
 		return nil, err
 	}
+	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
+		return nil, ToolError("Not found")
+	}
 	granted := claims.WorkspaceIDs()
+	if claims.AllWorkspaces && requested == "" {
+		workspaces, err := rt.listOrganizationWorkspaces(ctx, claims)
+		if err != nil {
+			return nil, err
+		}
+		for _, workspace := range workspaces {
+			granted = append(granted, workspace.ID)
+		}
+	}
 	var factoryID uuid.UUID
 	switch {
 	case requested == "" && len(granted) == 1:
@@ -988,13 +1005,16 @@ func (rt *Runtime) resolveGrantedWorkspace(ctx context.Context, claims *AccessCl
 		return nil, ToolError("This connection can use more than one workspace. Pass workspace.")
 	default:
 		parsed, parseErr := uuid.Parse(requested)
-		if parseErr != nil || !slices.Contains(granted, parsed) {
+		if parseErr != nil || (!claims.AllWorkspaces && !slices.Contains(granted, parsed)) {
 			return nil, ToolError("Not found")
 		}
+		if claims.AllWorkspaces {
+			allowed, err := CanReadWorkspaces(ctx, rt.Auth, claims.UserID, claims.OrgID)
+			if err != nil || !allowed {
+				return nil, ToolError("Not found")
+			}
+		}
 		factoryID = parsed
-	}
-	if !OrganizationAllowsPublicMCP(claims.OrgID) || !organizationAllowsFactories(claims.OrgID) {
-		return nil, ToolError("Not found")
 	}
 	factory, err := models.FindFactory(database.DB(ctx), claims.OrgID, factoryID)
 	if err != nil || factory.OrganizationID != claims.OrgID {
@@ -1005,6 +1025,18 @@ func (rt *Runtime) resolveGrantedWorkspace(ctx context.Context, claims *AccessCl
 	}
 	logging.AddRequestLogFields(ctx, log.Fields{"workspace_id": factory.ID.String()})
 	return factory, nil
+}
+
+func (rt *Runtime) listOrganizationWorkspaces(ctx context.Context, claims *AccessClaims) ([]models.Factory, error) {
+	allowed, err := CanReadWorkspaces(ctx, rt.Auth, claims.UserID, claims.OrgID)
+	if err != nil || !allowed {
+		return nil, ToolError("Not found")
+	}
+	workspaces, err := models.ListFactories(database.DB(ctx), claims.OrgID)
+	if err != nil {
+		return nil, ToolError("Not found")
+	}
+	return workspaces, nil
 }
 
 func stringArg(args map[string]any, name string) (string, error) {

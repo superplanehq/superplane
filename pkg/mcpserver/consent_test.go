@@ -53,11 +53,11 @@ func TestResolveConsentWorkspacesRequiresFactories(t *testing.T) {
 	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureSuperPlaneMCPServer))
 
-	_, _, err = ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), []string{factory.ID.String()})
+	_, _, err = ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), []string{factory.ID.String()}, false)
 	require.EqualError(t, err, consentOrganizationError)
 
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
-	user, factoryIDs, err := ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), []string{factory.ID.String()})
+	user, factoryIDs, err := ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), []string{factory.ID.String()}, false)
 	require.NoError(t, err)
 	assert.Equal(t, r.User, user.ID)
 	assert.Equal(t, r.Organization.ID, user.OrganizationID)
@@ -80,16 +80,16 @@ func TestResolveConsentWorkspacesAcceptsTwoAndRejectsOutsideOrganization(t *test
 	outside, err := models.CreateFactory(db, otherOrg.ID, "Outside", "", "OUT")
 	require.NoError(t, err)
 
-	_, ids, err := ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), []string{second.ID.String(), first.ID.String()})
+	_, ids, err := ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), []string{second.ID.String(), first.ID.String()}, false)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []uuid.UUID{first.ID, second.ID}, ids)
 	assert.Equal(t, ids, mustSorted(t, ids))
 
-	_, _, err = ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), []string{outside.ID.String()})
+	_, _, err = ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), []string{outside.ID.String()}, false)
 	require.EqualError(t, err, consentWorkspaceInvalid)
-	_, _, err = ResolveConsentWorkspaces(db, r.Account, "", nil)
+	_, _, err = ResolveConsentWorkspaces(db, r.Account, "", nil, false)
 	require.EqualError(t, err, consentOrganizationError)
-	_, _, err = ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), nil)
+	_, _, err = ResolveConsentWorkspaces(db, r.Account, r.Organization.ID.String(), nil, false)
 	require.EqualError(t, err, consentWorkspaceRequired)
 }
 

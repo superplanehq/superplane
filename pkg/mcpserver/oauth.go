@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -47,6 +48,7 @@ type TokenIssue struct {
 	OrgID           uuid.UUID
 	FactoryID       uuid.UUID
 	FactoryIDs      []uuid.UUID
+	AllWorkspaces   bool
 	ClientID        string
 	Resource        string
 	Scopes          []string
@@ -302,13 +304,9 @@ func fetchClientMetadata(ctx context.Context, httpClient mcp.HTTPDoer, metadataU
 	}, nil
 }
 
-func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID uuid.UUID, factoryIDs []uuid.UUID, scopes []string) (string, error) {
+func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID uuid.UUID, factoryIDs []uuid.UUID, allWorkspaces bool, scopes []string) (string, error) {
 	if !coversScopes(SupportedScopes, scopes) {
 		return "", invalidScope()
-	}
-	ids, err := models.NormalizeFactoryIDs(factoryIDs)
-	if err != nil {
-		return "", err
 	}
 	raw, err := mcp.RandomToken()
 	if err != nil {
@@ -323,7 +321,8 @@ func CreateAuthorizationCode(tx *gorm.DB, req *AuthorizeRequest, userID, orgID u
 		CodeChallengeMethod: req.CodeChallengeMethod,
 		UserID:              userID,
 		OrganizationID:      orgID,
-		FactoryIDs:          datatypes.NewJSONSlice(factoryIDStrings(ids)),
+		FactoryIDs:          datatypes.NewJSONSlice(factoryIDStrings(factoryIDs)),
+		AllWorkspaces:       allWorkspaces,
 		Scopes:              datatypes.NewJSONSlice(scopes),
 		ExpiresAt:           time.Now().Add(AuthorizationCodeTTL),
 	})
@@ -369,7 +368,7 @@ func ExchangeAuthorizationCode(tx *gorm.DB, values url.Values, resource string) 
 	if UserAccountBlocked(tx, stored.UserID) {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "authorization code is not valid", Status: http.StatusBadRequest}
 	}
-	issue, err := tokenIssueFromGrant(stored.UserID, stored.OrganizationID, stored.WorkspaceIDs(), stored.ClientID, stored.Resource, []string(stored.Scopes))
+	issue, err := tokenIssueFromGrant(stored.UserID, stored.OrganizationID, stored.WorkspaceIDs(), stored.AllWorkspaces, stored.ClientID, stored.Resource, []string(stored.Scopes))
 	if err != nil {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "authorization code is not valid", Status: http.StatusBadRequest}
 	}
@@ -424,7 +423,7 @@ func RefreshTokens(tx *gorm.DB, values url.Values, resource string) (*TokenIssue
 	if err := models.DeleteMCPOAuthRefreshToken(tx, stored); err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
 	}
-	issue, err := tokenIssueFromGrant(stored.UserID, stored.OrganizationID, stored.WorkspaceIDs(), stored.ClientID, stored.Resource, []string(stored.Scopes))
+	issue, err := tokenIssueFromGrant(stored.UserID, stored.OrganizationID, stored.WorkspaceIDs(), stored.AllWorkspaces, stored.ClientID, stored.Resource, []string(stored.Scopes))
 	if err != nil {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
 	}
@@ -478,10 +477,6 @@ func credentialLookupError(err error) *OAuthError {
 }
 
 func storeRefreshToken(tx *gorm.DB, issue TokenIssue) (string, error) {
-	ids, err := issue.workspaceIDs()
-	if err != nil {
-		return "", err
-	}
 	raw, err := mcp.RandomToken()
 	if err != nil {
 		return "", err
@@ -491,7 +486,9 @@ func storeRefreshToken(tx *gorm.DB, issue TokenIssue) (string, error) {
 		ClientID:       issue.ClientID,
 		UserID:         issue.UserID,
 		OrganizationID: issue.OrgID,
-		FactoryIDs:     datatypes.NewJSONSlice(factoryIDStrings(ids)),
+		FactoryID:      issue.FactoryID,
+		FactoryIDs:     datatypes.NewJSONSlice(factoryIDStrings(issue.FactoryIDs)),
+		AllWorkspaces:  issue.AllWorkspaces,
 		Resource:       issue.Resource,
 		Scopes:         datatypes.NewJSONSlice(issue.Scopes),
 		ExpiresAt:      time.Now().Add(RefreshTokenTTL),
@@ -507,7 +504,7 @@ func AccessGrantIsActive(tx *gorm.DB, claims *AccessClaims, now time.Time) bool 
 		return false
 	}
 	wanted := claims.WorkspaceIDs()
-	if len(wanted) == 0 {
+	if !claims.AllWorkspaces && len(wanted) == 0 {
 		return false
 	}
 	tokens, err := models.ListActiveMCPOAuthRefreshTokensForClient(tx, claims.OrgID, claims.UserID, claims.ClientID, now)
@@ -515,7 +512,10 @@ func AccessGrantIsActive(tx *gorm.DB, claims *AccessClaims, now time.Time) bool 
 		return false
 	}
 	for _, token := range tokens {
-		if token.Resource == claims.Resource && sameWorkspaceSet(token.WorkspaceIDs(), wanted) && coversScopes(token.Scopes, claims.Scopes) {
+		if token.AllWorkspaces != claims.AllWorkspaces || token.Resource != claims.Resource || !coversScopes(token.Scopes, claims.Scopes) {
+			continue
+		}
+		if claims.AllWorkspaces || sameWorkspaceSet(token.WorkspaceIDs(), wanted) {
 			return true
 		}
 	}
@@ -556,26 +556,23 @@ func AuthorizationRedirect(redirectURI, state string, response url.Values) (stri
 	return parsed.String(), nil
 }
 
-func (issue TokenIssue) workspaceIDs() ([]uuid.UUID, error) {
-	if len(issue.FactoryIDs) > 0 {
-		return models.NormalizeFactoryIDs(issue.FactoryIDs)
-	}
-	return models.NormalizeFactoryIDs([]uuid.UUID{issue.FactoryID})
-}
-
-func tokenIssueFromGrant(userID, orgID uuid.UUID, factoryIDs []uuid.UUID, clientID, resource string, scopes []string) (TokenIssue, error) {
-	ids, err := models.NormalizeFactoryIDs(factoryIDs)
-	if err != nil {
-		return TokenIssue{}, err
+func tokenIssueFromGrant(userID, orgID uuid.UUID, factoryIDs []uuid.UUID, allWorkspaces bool, clientID, resource string, scopes []string) (TokenIssue, error) {
+	var factoryID uuid.UUID
+	if !allWorkspaces {
+		if len(factoryIDs) == 0 {
+			return TokenIssue{}, fmt.Errorf("workspace is required")
+		}
+		factoryID = factoryIDs[0]
 	}
 	return TokenIssue{
-		UserID:     userID,
-		OrgID:      orgID,
-		FactoryID:  ids[0],
-		FactoryIDs: ids,
-		ClientID:   clientID,
-		Resource:   resource,
-		Scopes:     scopes,
+		UserID:        userID,
+		OrgID:         orgID,
+		FactoryID:     factoryID,
+		FactoryIDs:    factoryIDs,
+		AllWorkspaces: allWorkspaces,
+		ClientID:      clientID,
+		Resource:      resource,
+		Scopes:        scopes,
 	}, nil
 }
 
