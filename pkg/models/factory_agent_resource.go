@@ -1043,6 +1043,16 @@ func (r *FactoryAgentResource) LockClaimedOAuthAttempt(tx *gorm.DB, claim string
 	return r.ReloadForUpdate(tx.Where("oauth_pending_state = ? AND oauth_pending_expiry IS NULL", claim))
 }
 
+// ReloadForConfigUpdate locks the factory before the resource, as Update does
+// when it checks capacity and URL uniqueness.
+func (r *FactoryAgentResource) ReloadForConfigUpdate(tx *gorm.DB) error {
+	factory := &Factory{ID: r.FactoryID, OrganizationID: r.OrganizationID}
+	if err := factory.lockAgentResourceCapacity(tx); err != nil {
+		return err
+	}
+	return r.ReloadForUpdate(tx)
+}
+
 func (r *FactoryAgentResource) ReloadForUpdate(tx *gorm.DB) error {
 	var current FactoryAgentResource
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).

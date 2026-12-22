@@ -173,6 +173,9 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 			req.Header.Del("Private-Token")
 		}
 	}
+	if err := core.CheckRequestRedirect(req, via); err != nil {
+		return err
+	}
 
 	policy, err := c.activePolicy(tx)
 	if err != nil {
@@ -188,30 +191,8 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 
 func sameHTTPOrigin(a, b *url.URL) bool {
 	return a.Scheme == b.Scheme &&
-		sameOriginHostname(a.Hostname(), b.Hostname()) &&
+		core.SameOriginHostname(a.Hostname(), b.Hostname()) &&
 		effectiveHTTPPort(a) == effectiveHTTPPort(b)
-}
-
-func sameOriginHostname(a, b string) bool {
-	// An IPv6 zone can name a case-sensitive network interface.
-	hostA, zoneA, hasZoneA := strings.Cut(a, "%")
-	hostB, zoneB, hasZoneB := strings.Cut(b, "%")
-	if zoneA != zoneB || hasZoneA != hasZoneB || len(hostA) != len(hostB) {
-		return false
-	}
-	for i := range len(hostA) {
-		if lowerASCII(hostA[i]) != lowerASCII(hostB[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func lowerASCII(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
 }
 
 func effectiveHTTPPort(u *url.URL) string {
