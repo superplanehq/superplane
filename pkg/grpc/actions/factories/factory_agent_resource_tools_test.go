@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,20 +115,30 @@ func Test__ListFactoryAgentResourceToolsUsesTokenWhenReconnectIsNeeded(t *testin
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 
-	server := httptest.NewServer(mcpToolsHandler(t, []map[string]any{
+	var requests atomic.Int32
+	handler := mcpToolsHandler(t, []map[string]any{
 		{"name": "search", "description": "Search issues.", "annotations": map[string]any{"readOnlyHint": true}},
+	})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requests.Add(1)
+		assert.Equal(t, "Bearer access-token", req.Header.Get("Authorization"))
+		handler.ServeHTTP(w, req)
 	}))
 	t.Cleanup(server.Close)
+	previous := http.DefaultClient
+	http.DefaultClient = server.Client()
+	t.Cleanup(func() { http.DefaultClient = previous })
 
 	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "sentry", true, models.FactoryAgentResourceConfig{
 		Transport: "http",
-		URL:       server.URL,
+		URL:       " \t" + server.URL + " \n",
 		Auth:      models.FactoryAgentResourceAuthOAuth,
 	})
 	require.NoError(t, err)
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
 		TokenEndpoint:        "https://mcp.example.com/token",
 		ClientID:             "client-1",
+		Resource:             server.URL,
 		AccessTokenExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	}))
 	access, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "access-token")
@@ -150,6 +161,17 @@ func Test__ListFactoryAgentResourceToolsUsesTokenWhenReconnectIsNeeded(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, models.FactoryAgentResourceOAuthConnected, saved.OAuthState())
 	assert.Empty(t, saved.OAuthError)
+
+	metadata := saved.OAuthMetadata.Data()
+	metadata.Resource = "https://other.example/mcp"
+	require.NoError(t, saved.SetOAuthMetadata(db, metadata))
+	before := requests.Load()
+	response, err = ListFactoryAgentResourceTools(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, r.Organization.ID.String(), &pb.ListFactoryAgentResourceToolsRequest{
+		FactoryId: factory.ID.String(), ResourceId: resource.ID.String(),
+	})
+	require.ErrorIs(t, err, errFactoryAgentResourceNotConnected)
+	assert.Nil(t, response)
+	assert.Equal(t, before, requests.Load())
 }
 
 func Test__ListFactoryAgentResourceToolsRejectsNonJSON(t *testing.T) {

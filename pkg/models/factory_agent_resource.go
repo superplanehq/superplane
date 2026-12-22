@@ -34,10 +34,11 @@ const (
 	FactoryAgentResourceOAuthNeedsReconnect = "needs_reconnect"
 	FactoryAgentResourceOAuthVendorRejected = "vendor_rejected"
 
-	FactoryAgentResourceSecretRefreshToken = "refresh_token"
-	FactoryAgentResourceSecretAccessToken  = "access_token"
-	FactoryAgentResourceSecretClientSecret = "client_secret"
-	FactoryAgentResourceSecretCodeVerifier = "code_verifier"
+	FactoryAgentResourceSecretRefreshToken        = "refresh_token"
+	FactoryAgentResourceSecretAccessToken         = "access_token"
+	FactoryAgentResourceSecretClientSecret        = "client_secret"
+	FactoryAgentResourceSecretPendingClientSecret = "pending_client_secret"
+	FactoryAgentResourceSecretCodeVerifier        = "code_verifier"
 
 	ReservedFactoryAgentResourceName = "superplane"
 
@@ -142,10 +143,12 @@ type FactoryAgentResourceOAuthMetadata struct {
 	AuthorizationEndpoint string `json:"authorizationEndpoint,omitempty"`
 	TokenEndpoint         string `json:"tokenEndpoint,omitempty"`
 	RevocationEndpoint    string `json:"revocationEndpoint,omitempty"`
-	RegistrationEndpoint  string `json:"registrationEndpoint,omitempty"`
-	ClientID              string `json:"clientId,omitempty"`
-	Resource              string `json:"resource,omitempty"`
-	AccessTokenExpiresAt  string `json:"accessTokenExpiresAt,omitempty"`
+	// A non-nil value marks a pending grant, even when it has no revocation endpoint.
+	PendingRevocationEndpoint *string `json:"pendingRevocationEndpoint,omitempty"`
+	RegistrationEndpoint      string  `json:"registrationEndpoint,omitempty"`
+	ClientID                  string  `json:"clientId,omitempty"`
+	Resource                  string  `json:"resource,omitempty"`
+	AccessTokenExpiresAt      string  `json:"accessTokenExpiresAt,omitempty"`
 }
 
 type FactoryAgentResourceSecret struct {
@@ -167,6 +170,27 @@ func (FactoryAgentResourceSecret) TableName() string {
 
 func (r *FactoryAgentResource) IsSystemSkill() bool {
 	return r.Kind == FactoryAgentResourceKindSkill && r.Config.Data().SystemSkill != nil
+}
+
+// HasLegacyOAuthAttempt reports whether a sign-in may have overwritten the
+// metadata of a retained grant before pending credentials were stored separately.
+func (r *FactoryAgentResource) HasLegacyOAuthAttempt() bool {
+	return r.OAuthPendingState != "" && r.OAuthMetadata.Data().PendingRevocationEndpoint == nil
+}
+
+// VerifiedOAuthGrantExpiry returns zero if the stored settings cannot be tied to a grant.
+// Legacy sign-in replaced the endpoint and client and cleared the expiry before
+// exchange. A failed callback could clear the pending state but leave the old tokens.
+func (r *FactoryAgentResource) VerifiedOAuthGrantExpiry() time.Time {
+	metadata := r.OAuthMetadata.Data()
+	if r.HasLegacyOAuthAttempt() || metadata.TokenEndpoint == "" || metadata.ClientID == "" {
+		return time.Time{}
+	}
+	expiry, err := time.Parse(time.RFC3339, metadata.AccessTokenExpiresAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return expiry
 }
 
 func NormalizeFactoryAgentResourceName(name string) string {
@@ -1013,7 +1037,14 @@ func (r *FactoryAgentResource) SetOAuthPending(tx *gorm.DB, state string, expire
 }
 
 func (r *FactoryAgentResource) ClearOAuthPending(tx *gorm.DB) error {
-	return tx.Model(r).Updates(r.oauthPendingUpdates("", nil, nil, nil)).Error
+	updates := r.oauthPendingUpdates("", nil, nil, nil)
+	metadata := r.OAuthMetadata.Data()
+	if metadata.PendingRevocationEndpoint != nil {
+		metadata.PendingRevocationEndpoint = nil
+		r.OAuthMetadata = datatypes.NewJSONType(metadata)
+		updates["oauth_metadata"] = r.OAuthMetadata
+	}
+	return tx.Model(r).Updates(updates).Error
 }
 
 // ClaimOAuthAttempt replaces the public state with an internal claim ID. The
@@ -1041,6 +1072,16 @@ func (r *FactoryAgentResource) LockClaimedOAuthAttempt(tx *gorm.DB, claim string
 		return err
 	}
 	return r.ReloadForUpdate(tx.Where("oauth_pending_state = ? AND oauth_pending_expiry IS NULL", claim))
+}
+
+// ReloadForConfigUpdate locks the factory before the resource, as Update does
+// when it checks capacity and URL uniqueness.
+func (r *FactoryAgentResource) ReloadForConfigUpdate(tx *gorm.DB) error {
+	factory := &Factory{ID: r.FactoryID, OrganizationID: r.OrganizationID}
+	if err := factory.lockAgentResourceCapacity(tx); err != nil {
+		return err
+	}
+	return r.ReloadForUpdate(tx)
 }
 
 func (r *FactoryAgentResource) ReloadForUpdate(tx *gorm.DB) error {

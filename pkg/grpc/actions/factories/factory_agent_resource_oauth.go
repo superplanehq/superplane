@@ -105,13 +105,14 @@ func StartFactoryAgentResourceOAuth(
 		return nil, factoryErrorToStatus(invalidArgument("invalid MCP authorization URL"), "failed to start MCP OAuth")
 	}
 	metadata := models.FactoryAgentResourceOAuthMetadata{
-		AuthorizationEndpoint: discovery.AuthServer.AuthorizationEndpoint,
-		TokenEndpoint:         discovery.AuthServer.TokenEndpoint,
-		RevocationEndpoint:    discovery.AuthServer.RevocationEndpoint,
-		RegistrationEndpoint:  discovery.AuthServer.RegistrationEndpoint,
-		ClientID:              clientID,
-		Resource:              discovery.Resource,
+		AuthorizationEndpoint:     discovery.AuthServer.AuthorizationEndpoint,
+		TokenEndpoint:             discovery.AuthServer.TokenEndpoint,
+		PendingRevocationEndpoint: &discovery.AuthServer.RevocationEndpoint,
+		RegistrationEndpoint:      discovery.AuthServer.RegistrationEndpoint,
+		ClientID:                  clientID,
+		Resource:                  discovery.Resource,
 	}
+	var revocation *oauthRevocation
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
 			return err
@@ -123,12 +124,27 @@ func StartFactoryAgentResourceOAuth(
 		if config.InvalidatesOAuth(resource.Config.Data()) {
 			return invalidArgument("the MCP connection changed; start sign-in again")
 		}
+		previous := resource.OAuthMetadata.Data()
+		if resource.VerifiedOAuthGrantExpiry().IsZero() || previous.Resource != metadata.Resource || previous.TokenEndpoint != metadata.TokenEndpoint || previous.ClientID != metadata.ClientID {
+			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
+			for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken, models.FactoryAgentResourceSecretClientSecret} {
+				if err := resource.DeleteSecret(tx, name); err != nil {
+					return err
+				}
+			}
+		} else {
+			metadata.RevocationEndpoint = previous.RevocationEndpoint
+			metadata.AccessTokenExpiresAt = previous.AccessTokenExpiresAt
+		}
 		if err := persistOAuthStart(ctx, tx, deps.Encryptor, resource, metadata, clientSecret, pkce.Verifier); err != nil {
 			return err
 		}
 		return resource.SetOAuthPending(tx, state, time.Now().Add(10*time.Minute), accountID, sessionID)
 	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to start MCP OAuth")
+	}
+	if revocation != nil {
+		go revocation.run(context.WithoutCancel(ctx), httpClient)
 	}
 
 	return &pb.StartFactoryAgentResourceOAuthResponse{
@@ -183,7 +199,7 @@ func DisconnectFactoryAgentResourceOAuth(
 	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to disconnect MCP OAuth")
 	}
-	revocation.run(ctx, deps)
+	revocation.run(ctx, mcpHTTPClient(deps))
 	return &pb.DisconnectFactoryAgentResourceOAuthResponse{Resource: serializeFactoryAgentResource(resource)}, nil
 }
 
@@ -210,10 +226,10 @@ func persistOAuthStart(
 		if err != nil {
 			return err
 		}
-		if err := resource.UpsertSecret(db, models.FactoryAgentResourceSecretClientSecret, encryptedSecret); err != nil {
+		if err := resource.UpsertSecret(db, models.FactoryAgentResourceSecretPendingClientSecret, encryptedSecret); err != nil {
 			return err
 		}
-	} else if err := resource.DeleteSecret(db, models.FactoryAgentResourceSecretClientSecret); err != nil {
+	} else if err := resource.DeleteSecret(db, models.FactoryAgentResourceSecretPendingClientSecret); err != nil {
 		return err
 	}
 	return resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthNotConnected, "", nil)
@@ -248,6 +264,9 @@ func CompleteFactoryAgentResourceOAuth(
 		if err != nil {
 			return err
 		}
+		if resource.HasLegacyOAuthAttempt() {
+			return errors.New("MCP OAuth sign-in must be restarted")
+		}
 		member, err := models.FindActiveHumanUserByAccountAndOrganization(tx, resource.OrganizationID, accountID)
 		if err != nil {
 			return err
@@ -278,16 +297,18 @@ func CompleteFactoryAgentResourceOAuth(
 	}
 
 	status := models.FactoryAgentResourceOAuthNeedsReconnect
+	metadata := resource.OAuthMetadata.Data()
 	var message string
 	var tokens *mcp.TokenResponse
 	switch {
+	case !mcp.ResourceMatchesEndpoint(metadata.Resource, resource.Config.Data().URL):
+		message = "The OAuth resource does not match this MCP URL. Sign in again."
 	case oauthError != "":
 		status = models.FactoryAgentResourceOAuthVendorRejected
 		message = "the authorization server did not approve the connection"
 	case verifier == "":
 		message = "the sign-in session expired"
 	default:
-		metadata := resource.OAuthMetadata.Data()
 		oauthCtx, cancel := mcp.TimeoutContext(ctx)
 		defer cancel()
 		tokens, err = mcp.ExchangeCode(oauthCtx, mcpHTTPClient(deps), metadata.TokenEndpoint, metadata.ClientID,
@@ -313,7 +334,7 @@ func loadOAuthExchangeSecrets(ctx context.Context, tx *gorm.DB, encryptor crypto
 	if err != nil || verifier == "" {
 		return "", ""
 	}
-	clientSecret, err := mcp.DecryptedResourceSecret(ctx, encryptor, tx, resource, models.FactoryAgentResourceSecretClientSecret)
+	clientSecret, err := mcp.DecryptedResourceSecret(ctx, encryptor, tx, resource, models.FactoryAgentResourceSecretPendingClientSecret)
 	if err != nil {
 		return "", ""
 	}
@@ -332,19 +353,25 @@ func finishFactoryAgentResourceOAuth(ctx context.Context, deps IntakeDependencie
 			return err
 		}
 		if tokens != nil {
+			grant := *resource
 			err := tx.Transaction(func(grantTx *gorm.DB) error {
-				if err := resource.SetOAuthStatus(grantTx, models.FactoryAgentResourceOAuthConnected, "", &connectedBy); err != nil {
+				if err := grant.SetOAuthStatus(grantTx, models.FactoryAgentResourceOAuthConnected, "", &connectedBy); err != nil {
+					return err
+				}
+				if err := promotePendingOAuthSettings(grantTx, &grant); err != nil {
 					return err
 				}
 				if strings.TrimSpace(tokens.RefreshToken) == "" {
-					if err := resource.DeleteSecret(grantTx, models.FactoryAgentResourceSecretRefreshToken); err != nil {
+					if err := grant.DeleteSecret(grantTx, models.FactoryAgentResourceSecretRefreshToken); err != nil {
 						return err
 					}
 				}
-				return mcp.StoreOAuthTokens(ctx, deps.Encryptor, grantTx, resource, tokens)
+				return mcp.StoreOAuthTokens(ctx, deps.Encryptor, grantTx, &grant, tokens)
 			})
 			connected = err == nil
-			if !connected {
+			if connected {
+				*resource = grant
+			} else {
 				message = "SuperPlane could not store the access token"
 				if errors.Is(err, models.ErrFactoryAgentResourceURLTaken) {
 					message = "This MCP server is already connected."
@@ -356,8 +383,10 @@ func finishFactoryAgentResourceOAuth(ctx context.Context, deps IntakeDependencie
 				return err
 			}
 		}
-		if err := resource.DeleteSecret(tx, models.FactoryAgentResourceSecretCodeVerifier); err != nil {
-			return err
+		for _, name := range []string{models.FactoryAgentResourceSecretCodeVerifier, models.FactoryAgentResourceSecretPendingClientSecret} {
+			if err := resource.DeleteSecret(tx, name); err != nil {
+				return err
+			}
 		}
 		return resource.ClearOAuthPending(tx)
 	})
@@ -367,10 +396,34 @@ func finishFactoryAgentResourceOAuth(ctx context.Context, deps IntakeDependencie
 	return err
 }
 
+func promotePendingOAuthSettings(tx *gorm.DB, resource *models.FactoryAgentResource) error {
+	metadata := resource.OAuthMetadata.Data()
+	if metadata.PendingRevocationEndpoint == nil {
+		return nil
+	}
+	secret, err := resource.FindSecret(tx, models.FactoryAgentResourceSecretPendingClientSecret)
+	switch {
+	case errors.Is(err, models.ErrFactoryAgentResourceSecretNotFound):
+		if err := resource.DeleteSecret(tx, models.FactoryAgentResourceSecretClientSecret); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		if err := resource.UpsertSecret(tx, models.FactoryAgentResourceSecretClientSecret, secret.Value); err != nil {
+			return err
+		}
+	}
+	metadata.RevocationEndpoint = *metadata.PendingRevocationEndpoint
+	metadata.PendingRevocationEndpoint = nil
+	return resource.SetOAuthMetadata(tx, metadata)
+}
+
 type oauthRevocation struct {
-	endpoint string
-	clientID string
-	refresh  string
+	endpoint     string
+	clientID     string
+	clientSecret string
+	refresh      string
 }
 
 func captureOAuthRevocation(
@@ -379,7 +432,7 @@ func captureOAuthRevocation(
 	db *gorm.DB,
 	resource *models.FactoryAgentResource,
 ) *oauthRevocation {
-	if resource == nil || deps.Encryptor == nil {
+	if resource == nil || deps.Encryptor == nil || resource.VerifiedOAuthGrantExpiry().IsZero() {
 		return nil
 	}
 	metadata := resource.OAuthMetadata.Data()
@@ -390,22 +443,23 @@ func captureOAuthRevocation(
 	if refresh == "" {
 		return nil
 	}
+	clientSecret, err := mcp.DecryptedResourceSecret(ctx, deps.Encryptor, db, resource, models.FactoryAgentResourceSecretClientSecret)
+	if err != nil {
+		return nil
+	}
 	return &oauthRevocation{
-		endpoint: metadata.RevocationEndpoint,
-		clientID: metadata.ClientID,
-		refresh:  refresh,
+		endpoint:     metadata.RevocationEndpoint,
+		clientID:     metadata.ClientID,
+		clientSecret: clientSecret,
+		refresh:      refresh,
 	}
 }
 
-func (r *oauthRevocation) run(ctx context.Context, deps IntakeDependencies) {
+func (r *oauthRevocation) run(ctx context.Context, httpClient mcp.HTTPDoer) {
 	if r == nil {
 		return
 	}
-	httpClient := mcp.DoerFromCore(nil)
-	if deps.Registry != nil {
-		httpClient = mcp.DoerFromCore(deps.Registry.HTTPContext())
-	}
 	oauthCtx, cancel := mcp.TimeoutContext(ctx)
 	defer cancel()
-	mcp.RevokeToken(oauthCtx, httpClient, r.endpoint, r.clientID, r.refresh)
+	mcp.RevokeToken(oauthCtx, httpClient, r.endpoint, r.clientID, r.clientSecret, r.refresh)
 }
