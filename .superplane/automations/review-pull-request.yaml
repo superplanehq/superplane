@@ -347,16 +347,17 @@ steps:
       }
 
       function submit(findings, newFindings) {
-        if (!newFindings.length || !current()) return;
-        const verify = !pr.head.repo || pr.head.repo.id !== pr.base.repo.id ||
+        if ((findings.length && !newFindings.length) || !current()) return;
+        const verify = !newFindings.length || !pr.head.repo || pr.head.repo.id !== pr.base.repo.id ||
           /^SuperPlane-Review-Batch: [a-f0-9]{64}$/m.test(git("log", "-1", "--format=%B", head));
-        const body = [verify ? verification : batch, comparison, "RoboRev findings",
+        const summary = "**SuperPlane Review · RoboRev**" + (findings.length ? "" : "\n\nNo actionable findings.");
+        const body = [verify ? verification : batch, comparison, summary,
           ...findings.map(f => tag + `result=${f.root} priority=${f.priority} area=${f.area} -->`)].join("\n");
         const comments = newFindings.map(f => ({ path: f.file, line: f.line, side: "RIGHT", body: finding(f, false) }));
         try {
-          api(pull + "/reviews", { commit_id: head, event: "COMMENT", body, comments });
+          api(pull + "/reviews", { commit_id: head, event: "COMMENT", body, comments: comments.length ? comments : undefined });
         } catch (error) {
-          if (!String(error.stderr).includes("HTTP 422")) throw error;
+          if (!comments.length || !String(error.stderr).includes("HTTP 422")) throw error;
           if (current() && !history().recovered) api(pull + "/reviews", { commit_id: head, event: "COMMENT",
             body: [body, ...newFindings.map(f => finding(f, true))].join("\n\n") });
         }

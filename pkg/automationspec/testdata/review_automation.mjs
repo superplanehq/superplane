@@ -149,6 +149,7 @@ assert.equal(reviews.length, 1);
 assert.deepEqual(reviews[0].comments.map(c => c.line), [2, 3, 1]);
 const batch = createHash("sha256").update(repo.full_name + "#123:" + head).digest("hex");
 assert.equal(reviews[0].body.split("\n")[0], `<!-- superplane-reviewer:v1 batch=${batch} head=${head} -->`);
+assert.match(reviews[0].body, /\*\*SuperPlane Review · RoboRev\*\*/);
 assert.doesNotMatch(JSON.stringify(reviews), /@someone|<!-- forged -->|sk-fixturereviewkey/);
 assert.equal(usage.at(-1).usage.cache_read_input_tokens, 5);
 mode = undefined;
@@ -201,9 +202,20 @@ assert.equal(reviews.length, 3);
 
 mode = undefined;
 findings = [];
+pr.head.repo = repo;
 route = { harness: "claude-code", source: "integration", model: "claude-test" };
+mode = "lost";
+await assert.rejects(review());
+const afterCleanSubmission = invocations;
+assert.equal(reviews.length, 4);
+assert.match(reviews.at(-1).body, /^<!-- superplane-reviewer:v1 verification=/);
+assert.equal(reviews.at(-1).body.split("\n").slice(2).join("\n"),
+  "**SuperPlane Review · RoboRev**\n\nNo actionable findings.");
+assert.equal(reviews.at(-1).comments, undefined);
+mode = undefined;
 await review();
-assert.equal(reviews.length, 3);
+assert.equal(invocations, afterCleanSubmission, "a clean review is recovered after GitHub accepts it");
+assert.equal(reviews.length, 4);
 
 pr.head.sha = "1".repeat(40);
 route = { harness: "openrouter", source: "hosted", model: "openai/test" };
@@ -226,7 +238,7 @@ assert.equal(afterRetarget, afterFirstCleanReview + 2, "a new base needs its own
 pr.base.sha = base;
 await review();
 assert.equal(invocations, afterRetarget, "returning to a completed comparison reuses the clean review");
-assert.equal(reviews.length, 3, "clean reviews do not post to GitHub");
+assert.equal(reviews.length, 7, "each clean comparison gets one short review");
 assert.equal(deniedStatuses, 0, "review completion does not need to update GitHub commit statuses");
 
 pr.head.sha = "5".repeat(40);
@@ -258,18 +270,19 @@ pr.head.sha = head;
 pr.base.sha = "4".repeat(40);
 rejectInline = false;
 findings = [{ ...issues[1], problem: "Defect in the retargeted comparison" }];
+const beforeRetargetedFindings = reviews.length;
 mode = "lost";
 await assert.rejects(review());
 mode = undefined;
 await review();
 assert.equal(invocations, before + 1, "the previous review does not cover the new base");
-assert.equal(reviews.length, 4);
+assert.equal(reviews.length, beforeRetargetedFindings + 1);
 assert.equal(openFindings()["code-review-confidence"], 1, "recovery excludes findings from the old comparison");
 
 // A second pull request can share both revisions and still needs its own result.
 number = "124";
 await review();
-assert.equal(reviews.length, 5);
+assert.equal(reviews.length, beforeRetargetedFindings + 2);
 assert.equal(reviews.at(-1).number, "124");
 assert.match(taskChecks.get("code-review-confidence").reason, /PR #124 /);
 await review();
