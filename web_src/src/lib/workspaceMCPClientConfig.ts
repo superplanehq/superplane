@@ -4,7 +4,8 @@ export type WorkspaceMCPClientTool = "cursor" | "claudeCode" | "vscode" | "codex
 
 /** Keep the original client name in saved filters and connection records. */
 export function workspaceMCPClientDisplayName(name: string): string {
-  return name.trim().toLowerCase() === "cursor" ? "Grok Build" : name;
+  const normalizedName = name.trim().toLowerCase();
+  return normalizedName === "cursor" || normalizedName.startsWith("cursor ") ? "Grok Build" : name;
 }
 
 /** Streamable HTTP URL for the SuperPlane workspace MCP server. */

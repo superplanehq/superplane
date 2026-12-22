@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { useState } from "react";
 import {
+  factoriesListFactoryOwnerEligibility,
   meDescribeCursorConnection,
   meStartCursorConnection,
   meCancelCursorConnection,
@@ -11,10 +12,14 @@ import {
 } from "@/api-client";
 import { unmockedSrc } from "@/test/unmockedModule";
 import { cursorConnectionKey } from "@/hooks/useCursorConnection";
+import { organizationKeys } from "@/hooks/useOrganizationData";
+import { IntakeDefaultOwnerField } from "../pages/IntakeDefaultOwnerField";
 import { SubscriptionConnectionSetupDialog } from "./SubscriptionConnectionSetupDialog";
+import { CursorSubscriptionAccessContext } from "./subscriptionActionContext";
 
 vi.mock("@/api-client", () => ({
   ...unmockedSrc<Record<string, unknown>>("api-client/index.ts"),
+  factoriesListFactoryOwnerEligibility: vi.fn(),
   meDescribeCursorConnection: vi.fn(),
   meStartCursorConnection: vi.fn(),
   meCancelCursorConnection: vi.fn(),
@@ -50,6 +55,41 @@ function deferred() {
 
 describe("Grok Build connection setup", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("checks owner eligibility once after the default owner picker connects Grok Build", async () => {
+    const client = new QueryClient();
+    client.setQueryData(organizationKeys.users("org"), { users: [] });
+    vi.mocked(factoriesListFactoryOwnerEligibility)
+      .mockReset()
+      .mockResolvedValueOnce({ data: { members: [] } } as never)
+      .mockResolvedValue({ data: { members: [{ userId: "me", eligible: true }] } } as never);
+    vi.mocked(meDescribeCursorConnection).mockResolvedValue({ data: { connection: { status: "ready" } } } as never);
+    vi.mocked(organizationsListSelectableLlmModels).mockResolvedValue({
+      data: { catalogStatus: "ready", models: [{ model: { id: "composer" } }] },
+    } as never);
+
+    const onChange = vi.fn();
+    render(
+      <QueryClientProvider client={client}>
+        <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
+          <IntakeDefaultOwnerField
+            organizationId="org"
+            factoryId="factory"
+            subscriptionProvider="cursor"
+            value=""
+            required
+            onChange={onChange}
+          />
+        </CursorSubscriptionAccessContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    const connect = await screen.findByRole("button", { name: "Connect Grok Build" });
+    expect(factoriesListFactoryOwnerEligibility).toHaveBeenCalledTimes(1);
+    await userEvent.setup().click(connect);
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith("me"));
+    expect(factoriesListFactoryOwnerEligibility).toHaveBeenCalledTimes(2);
+  });
 
   it.each(["Close", "outside click", "Escape during Start", "Escape before a ready response"])(
     "cancels its attempt before dismissing with %s",

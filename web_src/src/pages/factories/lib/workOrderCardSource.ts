@@ -61,7 +61,9 @@ export function workOrderListSource(order: FactoriesWorkOrder): { id: string; la
     return { id: MANUAL_FILTER_VALUE, label: CREATED_MANUALLY };
   }
   if (source.kind === "mcp") {
-    return { id: canonicalSourceFilterId(`${MCP_SOURCE_FILTER_PREFIX}${source.name}`), label: source.name };
+    // Use the registered name so saved filters still match after a display name change.
+    const clientName = order.mcpClient?.name?.trim() ?? source.name;
+    return { id: canonicalSourceFilterId(`${MCP_SOURCE_FILTER_PREFIX}${clientName}`), label: source.name };
   }
   const intakeKind = intakeKindForPresentationName(source.name);
   return {

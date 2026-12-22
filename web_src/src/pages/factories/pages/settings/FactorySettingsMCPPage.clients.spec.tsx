@@ -12,10 +12,10 @@ describe("FactorySettingsMCPPage connected clients", () => {
     Element.prototype.scrollIntoView ??= vi.fn();
   });
 
-  it("shows a Cursor client as Grok Build and revokes the original connection", async () => {
+  it("shows a Cursor Desktop client as Grok Build and revokes the original connection", async () => {
     const user = userEvent.setup();
     const clientId = "mcp-client-cursor";
-    renderSuperplaneMcpServer([connectedMcpClient(clientId, "Cursor")]);
+    renderSuperplaneMcpServer([connectedMcpClient(clientId, "Cursor Desktop")]);
 
     expect(await screen.findByTestId("superplane-mcp-clients-list", {}, { timeout: 8000 })).toHaveTextContent(
       "Grok Build",

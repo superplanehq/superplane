@@ -109,6 +109,21 @@ describe("buildSourceFilterOptions", () => {
     ]);
   });
 
+  it("shows Grok Build for a registered Cursor Desktop client and preserves its saved source filter", () => {
+    const sourceId = "mcp:Cursor Desktop";
+    const entries = buildWorkOrderListEntries(
+      [
+        order({ id: "wo-desktop", mcpClient: { name: "Cursor Desktop" } }),
+        order({ id: "wo-other", mcpClient: { name: "Grok Build" } }),
+      ],
+      factory,
+    );
+
+    expect(buildSourceFilterOptions([], entries)).toContainEqual({ value: sourceId, label: "Grok Build" });
+    const filtered = applyWorkOrderFilters(entries, { ...EMPTY_WORK_ORDER_FILTERS, sourceIds: [sourceId] });
+    expect(filtered.map((entry) => entry.id)).toEqual(["wo-desktop"]);
+  });
+
   it("labels Dependabot alerts and matches only that source", () => {
     const dependabotHref =
       "https://github.com/acme/payments/security/dependabot?q=is:open+package:vitest+ecosystem:npm";

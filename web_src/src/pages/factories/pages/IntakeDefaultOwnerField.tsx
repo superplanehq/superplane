@@ -236,7 +236,9 @@ function ConnectedOwnerSelect({
           disabled={disabled}
           onConnectSubscription={onConnectSubscription}
           onConnected={async () => {
-            const owner = confirmedEligibleOwner(await eligibility.refetch(), currentUserId);
+            // Grok Build setup starts a fresh owner check before it calls onConnected.
+            const result = await eligibility.refetch({ cancelRefetch: provider !== "cursor" });
+            const owner = confirmedEligibleOwner(result, currentUserId);
             if (owner) onChange(owner);
           }}
         />

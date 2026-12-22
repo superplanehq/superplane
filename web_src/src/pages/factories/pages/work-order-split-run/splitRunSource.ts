@@ -202,10 +202,11 @@ function splitRunSourceWithoutRun(order: FactoriesWorkOrder, resolveUser?: OrgUs
 
   const mcpName = order.mcpClient?.name?.trim();
   if (mcpName) {
+    const name = workspaceMCPClientDisplayName(mcpName);
     return {
       kind: "mcp",
-      name: workspaceMCPClientDisplayName(mcpName),
-      ...mcpSourceIcon(mcpName),
+      name,
+      ...mcpSourceIcon(name),
     };
   }
 
@@ -230,7 +231,7 @@ function sourceForOrigin(order: FactoriesWorkOrder, href: string): SplitRunSourc
 
 function mcpSourceIcon(name: string): { iconSrc: string; iconAlt: string } {
   const normalized = name.trim().toLowerCase();
-  if (matchesClientName(normalized, "cursor") || matchesClientName(normalized, "grok build")) {
+  if (matchesClientName(normalized, "grok build")) {
     return { iconSrc: cursorIcon, iconAlt: "Grok Build" };
   }
   if (matchesClientName(normalized, "claude")) {
