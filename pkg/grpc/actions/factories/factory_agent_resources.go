@@ -211,7 +211,7 @@ func updateMCPResource(ctx context.Context, deps IntakeDependencies, db *gorm.DB
 		current := resource.Config.Data()
 		next := current
 		if req.Url != nil {
-			next.URL = req.GetUrl()
+			next.URL = strings.TrimSpace(req.GetUrl())
 		}
 		if req.Auth != nil {
 			next.Auth = protoAuthToModel(req.GetAuth())

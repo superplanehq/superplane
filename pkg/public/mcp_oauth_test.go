@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
-	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc"
@@ -261,7 +260,9 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 		require.NoError(t, err)
 	}
 	provider.resource.Store(mcpOAuthTestProvider + "/mcp")
+	revocations := provider.revocations.Load()
 	state, _ = start(refreshed)
+	assert.Equal(t, revocations+1, provider.revocations.Load(), "the old grant is revoked before the new callback")
 	require.Equal(t, http.StatusFound, callback(refreshed, state, "error=access_denied").Code)
 	saved = savedResource()
 	for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
@@ -295,6 +296,7 @@ func Test__HandleMCPOAuthClientMetadata(t *testing.T) {
 
 type mcpOAuthProviderStub struct {
 	exchanges       atomic.Int32
+	revocations     atomic.Int32
 	registrations   atomic.Int32
 	authDiscoveries atomic.Int32
 	toolRequests    atomic.Int32
@@ -321,10 +323,21 @@ func stubMCPOAuthProvider(t *testing.T) *mcpOAuthProviderStub {
 	})
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		stub.authDiscoveries.Add(1)
-		respondJSON(w, map[string]string{
+		metadata := map[string]string{
 			"issuer": mcpOAuthTestProvider, "authorization_endpoint": mcpOAuthTestProvider + "/authorize",
 			"token_endpoint": mcpOAuthTestProvider + "/token", "registration_endpoint": mcpOAuthTestProvider + "/register",
-		})
+		}
+		if stub.resource.Load() == "https://PROVIDER.example:443/" {
+			metadata["revocation_endpoint"] = mcpOAuthTestProvider + "/revoke"
+		}
+		respondJSON(w, metadata)
+	})
+	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, r.ParseForm())
+		assert.Equal(t, "test-client", r.Form.Get("client_id"))
+		assert.Equal(t, "synthetic-refresh-token", r.Form.Get("token"))
+		stub.revocations.Add(1)
+		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("POST /register", func(w http.ResponseWriter, r *http.Request) {
 		stub.registrations.Add(1)
@@ -365,9 +378,6 @@ func stubMCPOAuthProvider(t *testing.T) *mcpOAuthProviderStub {
 		if r.URL.Host != "provider.example" {
 			t.Errorf("unexpected provider host: %s", r.URL.Host)
 			return nil, fmt.Errorf("unexpected provider host: %s", r.URL.Host)
-		}
-		if r.Method == http.MethodPost && r.URL.Path == "/mcp" {
-			assert.True(t, core.RequiresSameOriginRedirects(r.Context()))
 		}
 		request := r.Clone(r.Context())
 		request.URL.Scheme, request.URL.Host = local.Scheme, local.Host

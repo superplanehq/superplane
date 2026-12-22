@@ -17,11 +17,16 @@ const maxRedirects = 3
 // or a same-origin ancestor. It does not change either URL.
 func ResourceMatchesEndpoint(resource, endpoint string) bool {
 	r, err := url.Parse(resource)
-	if err != nil || !isAbsoluteHTTPS(r) || r.User != nil || strings.Contains(resource, "#") {
+	if err != nil || r.User != nil || strings.Contains(resource, "#") || resource != strings.TrimSpace(resource) {
 		return false
 	}
-	e, err := url.Parse(endpoint)
-	if err != nil || !isAbsoluteHTTPS(e) || !core.SameOriginHostname(r.Hostname(), e.Hostname()) || httpsPort(r) != httpsPort(e) {
+	e, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil {
+		return false
+	}
+	rHost, rPort, rOK := httpsOrigin(r)
+	eHost, ePort, eOK := httpsOrigin(e)
+	if !rOK || !eOK || rPort != ePort || !core.SameOriginHostname(rHost, eHost) {
 		return false
 	}
 	if (r.ForceQuery || r.RawQuery != "") && (r.RawQuery != e.RawQuery || r.ForceQuery != e.ForceQuery) {
@@ -35,28 +40,25 @@ func ResourceMatchesEndpoint(resource, endpoint string) bool {
 	return rPath == "" || rPath == ePath || strings.HasPrefix(ePath, rPath+"/")
 }
 
-func isAbsoluteHTTPS(parsed *url.URL) bool {
+func httpsOrigin(parsed *url.URL) (string, uint64, bool) {
 	host := parsed.Hostname()
 	if parsed.Scheme != "https" || host == "" || strings.HasSuffix(parsed.Host, ":") {
-		return false
+		return "", 0, false
 	}
 	if strings.HasPrefix(parsed.Host, "[") {
 		addr, err := netip.ParseAddr(host)
 		if err != nil || !addr.Is6() {
-			return false
+			return "", 0, false
 		}
+		host = addr.String()
 	} else if strings.Contains(host, ":") {
-		return false
+		return "", 0, false
 	}
-	_, err := strconv.ParseUint(httpsPort(parsed), 10, 16)
-	return err == nil
-}
-
-func httpsPort(parsed *url.URL) string {
-	if port := parsed.Port(); port != "" {
-		return port
+	if parsed.Port() == "" {
+		return host, 443, true
 	}
-	return "443"
+	port, err := strconv.ParseUint(parsed.Port(), 10, 16)
+	return host, port, err == nil
 }
 
 func ambiguousResourcePath(escaped string) bool {

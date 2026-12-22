@@ -178,17 +178,22 @@ func mcpHTTPClient(deps IntakeDependencies) mcp.HTTPDoer {
 }
 
 func listMCPTools(ctx context.Context, deps IntakeDependencies, config models.FactoryAgentResourceConfig, headers map[string]string) ([]mcp.Tool, error) {
-	client := mcpHTTPClient(deps)
+	endpoint := strings.TrimSpace(config.URL)
 	if config.MCPAuth() == models.FactoryAgentResourceAuthOAuth {
-		ctx = core.WithSameOriginRedirects(ctx)
-		if deps.Registry == nil {
-			// The default client does not enforce the registry's redirect policy.
-			noRedirects := *http.DefaultClient
-			noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-			client = &noRedirects
-		}
+		ctx, client := mcpHTTPClientForCredentialedPost(ctx, deps)
+		return mcp.ListTools(ctx, client, endpoint, headers)
 	}
-	return mcp.ListTools(ctx, client, config.URL, headers)
+	return mcp.ListTools(ctx, mcpHTTPClient(deps), endpoint, headers)
+}
+
+func mcpHTTPClientForCredentialedPost(ctx context.Context, deps IntakeDependencies) (context.Context, mcp.HTTPDoer) {
+	if deps.Registry != nil {
+		return core.WithCredentialRedirectPolicy(ctx), mcpHTTPClient(deps)
+	}
+	// The default client does not enforce the registry's redirect policy.
+	client := *http.DefaultClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return ctx, &client
 }
 
 func mcpHeadersForResource(

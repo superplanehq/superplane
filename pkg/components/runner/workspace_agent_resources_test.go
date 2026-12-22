@@ -34,6 +34,7 @@ func TestAttachWorkspaceAgentResourcesRefreshesOAuthTokenThatWillNotLastTheRun(t
 	t.Run("short run reuses a token that outlasts it", func(t *testing.T) {
 		servers, calls := attachOAuthWorkspaceMCP(t, "https://mcp.example.com/mcp", 3*time.Minute, 60)
 		require.Len(t, servers, 1)
+		assert.Equal(t, "https://mcp.example.com/mcp", servers[0].URL)
 		assert.Equal(t, "Bearer cached-access", servers[0].Headers["Authorization"])
 		assert.Zero(t, calls)
 	})
@@ -54,6 +55,7 @@ func setupWorkspaceAgentResources(t *testing.T) *support.ResourceRegistry {
 }
 
 type workspaceOAuthMCPServer struct {
+	URL     string            `json:"url"`
 	Headers map[string]string `json:"headers"`
 }
 
@@ -67,7 +69,7 @@ func attachOAuthWorkspaceMCP(t *testing.T, advertisedResource string, expiresIn 
 	canvas := support.CreateFactoryCanvas(t, r, factory.ID, "Line app")
 	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "sentry", true, models.FactoryAgentResourceConfig{
 		Transport:           "http",
-		URL:                 "https://mcp.example.com/mcp",
+		URL:                 " \thttps://mcp.example.com/mcp \n",
 		Auth:                models.FactoryAgentResourceAuthOAuth,
 		ToolsDefaultApplied: true,
 	})
