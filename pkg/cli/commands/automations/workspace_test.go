@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/cli/core"
@@ -160,21 +161,27 @@ func TestTaskAutomationRun(t *testing.T) {
 	const canvas = "22222222-2222-2222-2222-222222222222"
 	const run = "33333333-3333-3333-3333-333333333333"
 	const receipt = `{"runId":"` + run + `"}`
+	const queue = "55555555-5555-5555-5555-555555555555"
+	const queuedReceipt = `{"queueItemId":"` + queue + `"}`
 	const factoryPath = "/api/v1/factories/" + workspace
 
 	for _, test := range []struct {
 		name, task, format, response, wantError string
 		status                                  int
 		watch                                   bool
+		queueRemoved                            bool
 	}{
 		{name: "watch by task key", task: "SUPER-1840", format: "json", status: http.StatusOK, response: receipt, watch: true},
 		{name: "text receipt by task number", task: "1840", format: "text", status: http.StatusOK, response: receipt},
-		{name: "queued by task UUID", task: "44444444-4444-4444-4444-444444444444", format: "json", status: http.StatusOK, response: `{"queueItemId":"queue-item"}`, wantError: "did not return a run ID", watch: true},
+		{name: "watch queued by task UUID", task: "44444444-4444-4444-4444-444444444444", format: "json", status: http.StatusOK, response: queuedReceipt, watch: true},
+		{name: "queued JSON receipt", task: "1840", format: "json", status: http.StatusOK, response: queuedReceipt},
+		{name: "queued text receipt", task: "1840", format: "text", status: http.StatusOK, response: queuedReceipt},
+		{name: "queue removed before start", task: "1840", format: "json", status: http.StatusOK, response: queuedReceipt, watch: true, queueRemoved: true},
 		{name: "backend rejection", task: "SUPER-1840", format: "json", status: http.StatusForbidden, response: `{"code":7,"message":"Task is not eligible for this trigger"}`, wantError: "Task is not eligible for this trigger", watch: true},
 		{name: "uncertain start", task: "SUPER-1840", format: "json", status: http.StatusServiceUnavailable, response: `{"code":14,"message":"Run service unavailable"}`, wantError: "check the workspace run history before trying again: service unavailable: Run service unavailable", watch: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var starts, polls atomic.Int32
+			var starts, polls, queuePolls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
@@ -193,6 +200,20 @@ func TestTaskAutomationRun(t *testing.T) {
 				case "GET " + factoryPath + "/stage-runs/" + run:
 					polls.Add(1)
 					fmt.Fprintf(w, `{"run":{"status":"completed","run":{"id":%q,"canvasId":%q}}}`, run, canvas)
+				case "GET " + factoryPath + "/stage-runs/" + queue:
+					if r.URL.Query().Get("includeQueued") != "true" {
+						t.Errorf("expected queued lookup, got %s", r.URL.RawQuery)
+					}
+					if queuePolls.Add(1) == 1 {
+						fmt.Fprintf(w, `{"queuedAutomationId":%q}`, canvas)
+						return
+					}
+					if test.queueRemoved {
+						w.WriteHeader(http.StatusNotFound)
+						fmt.Fprint(w, `{"code":5,"message":"Not found"}`)
+						return
+					}
+					fmt.Fprintf(w, `{"run":{"status":"completed","run":{"id":%q,"canvasId":%q}}}`, queue, canvas)
 				default:
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 					http.NotFound(w, r)
@@ -212,7 +233,9 @@ func TestTaskAutomationRun(t *testing.T) {
 				args = append(args, "--watch")
 			}
 			root.SetArgs(args)
-			err := root.ExecuteContext(t.Context())
+			commandContext, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err := root.ExecuteContext(commandContext)
 
 			require.EqualValues(t, 1, starts.Load(), "start requests (command error: %v)", err)
 			if test.wantError != "" {
@@ -220,6 +243,38 @@ func TestTaskAutomationRun(t *testing.T) {
 				require.Zero(t, polls.Load())
 				require.Empty(t, stdout.String())
 				require.Empty(t, progress.String())
+				return
+			}
+			if test.response == queuedReceipt {
+				if test.queueRemoved {
+					require.ErrorContains(t, err, "no longer queued")
+				} else {
+					require.NoError(t, err)
+				}
+				require.Zero(t, polls.Load(), "must not follow a different run")
+				if test.format == "text" {
+					require.Contains(t, stdout.String(), "Queued: "+queue)
+					require.Zero(t, queuePolls.Load())
+					return
+				}
+				var receipt map[string]any
+				require.NoError(t, json.Unmarshal(stdout.Bytes(), &receipt))
+				require.Equal(t, queue, receipt["queue_item_id"])
+				if test.watch {
+					require.EqualValues(t, 2, queuePolls.Load())
+					require.Contains(t, progress.String(), "Queued: "+queue)
+				}
+				if test.watch && !test.queueRemoved {
+					require.Equal(t, queue, receipt["run_id"])
+					require.Equal(t, "completed", receipt["status"])
+				} else {
+					require.NotContains(t, receipt, "run_id")
+					require.NotContains(t, receipt, "logs_command")
+					if !test.watch {
+						require.Zero(t, queuePolls.Load())
+						require.Equal(t, "queued", receipt["status"])
+					}
+				}
 				return
 			}
 			require.NoError(t, err)

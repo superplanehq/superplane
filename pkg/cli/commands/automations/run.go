@@ -59,11 +59,15 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 		}
 	}
 	workspaceLink := workspaces.WorkspaceLink(ctx, workspace)
-	runID, err := startAutomationRun(ctx, workspaceID, automation.GetId(), task)
+	started, err := startAutomationRun(ctx, workspaceID, automation.GetId(), task)
 	if err != nil {
 		return err
 	}
-	result := runResult{RunID: runID, Link: workspaces.StageRunLink(workspaceLink, runID), TaskOutcome: "unknown", CreatedTasks: []runTask{}}
+	result := runResult{RunID: started.GetRunId(), QueueItemID: started.GetQueueItemId(), TaskOutcome: "unknown", CreatedTasks: []runTask{}}
+	result.Link = workspaces.StageRunLink(workspaceLink, result.RunID)
+	if result.RunID == "" {
+		result.Status = "queued"
+	}
 	if !c.watch {
 		if !ctx.Renderer.IsText() {
 			return ctx.Renderer.Render(result)
@@ -85,15 +89,17 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 	watchErr := result.follow(ctx, workspaceID, automation.GetId(), workspaceLink, progress)
 	if watchErr != nil && watchCtx.Err() != nil {
 		result.Detached = true
-		_, _ = fmt.Fprintln(progress, "Detached. The remote run was not canceled.")
+		_, _ = fmt.Fprintln(progress, "Detached. The automation was not canceled.")
 		watchErr = nil
 	}
 	if watchErr != nil {
-		key := workspace.GetKey()
-		if key == "" {
-			key = workspaceID
+		if result.RunID != "" {
+			key := workspace.GetKey()
+			if key == "" {
+				key = workspaceID
+			}
+			result.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", result.RunID, key)
 		}
-		result.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", runID, key)
 		result.Error = watchErr.Error()
 	}
 	return errors.Join(result.render(ctx), watchErr)
@@ -113,7 +119,7 @@ func requireWorkspaceManualStart(ctx core.CommandContext, workspaceID string, au
 	return nil
 }
 
-func startAutomationRun(ctx core.CommandContext, workspaceID, automationID, task string) (string, error) {
+func startAutomationRun(ctx core.CommandContext, workspaceID, automationID, task string) (*openapi_client.FactoriesRunFactoryCustomAutomationResponse, error) {
 	// A redirect can replay a POST. Do not follow it for this start request.
 	config := *ctx.API.GetConfig()
 	client := http.Client{Timeout: 30 * time.Second}
@@ -132,14 +138,14 @@ func startAutomationRun(ctx core.CommandContext, workspaceID, automationID, task
 	if err != nil {
 		err = core.FormatCommandError(err)
 		if status != nil && status.StatusCode >= 400 && status.StatusCode < 500 && status.StatusCode != http.StatusRequestTimeout {
-			return "", err
+			return nil, err
 		}
-		return "", fmt.Errorf("could not confirm whether the run started; check the workspace run history before trying again: %w", err)
+		return nil, fmt.Errorf("could not confirm whether the run started; check the workspace run history before trying again: %w", err)
 	}
-	if response.GetRunId() == "" {
-		return "", fmt.Errorf("the server did not return a run ID; check the workspace run history before trying again")
+	if response.GetRunId() == "" && response.GetQueueItemId() == "" {
+		return nil, fmt.Errorf("the server did not return a run or queue item ID; check the workspace run history before trying again")
 	}
-	return response.GetRunId(), nil
+	return response, nil
 }
 
 type runTask struct {
@@ -150,7 +156,8 @@ type runTask struct {
 }
 
 type runResult struct {
-	RunID        string    `json:"run_id"`
+	RunID        string    `json:"run_id,omitempty"`
+	QueueItemID  string    `json:"queue_item_id,omitempty"`
 	Link         string    `json:"link,omitempty"`
 	Status       string    `json:"status,omitempty"`
 	TaskOutcome  string    `json:"task_outcome"`
@@ -163,6 +170,10 @@ type runResult struct {
 }
 
 func (r *runResult) writeReceipt(w io.Writer) error {
+	if r.RunID == "" {
+		_, err := fmt.Fprintln(w, "Queued:", r.QueueItemID)
+		return err
+	}
 	if _, err := fmt.Fprintln(w, "Run:", r.RunID); err != nil {
 		return err
 	}
@@ -203,19 +214,33 @@ func (r *runResult) follow(ctx core.CommandContext, workspaceID, canvasID, works
 	failures := 0
 	retriedFinishedRun := false
 	for {
-		stage, response, err := workspaces.DescribeStageRun(ctx, workspaceID, r.RunID)
+		stage, response, err := r.readWatchedRun(ctx, workspaceID, canvasID)
 		delay := time.Second
+		run := stage.GetRun()
 		if err != nil {
 			failures++
 			if !transientRunRead(response) || failures >= 4 {
+				if r.RunID == "" {
+					if response != nil && response.StatusCode == http.StatusNotFound {
+						r.Status = "unknown"
+						return fmt.Errorf("queue item %s is no longer queued and no run was found", r.QueueItemID)
+					}
+					return fmt.Errorf("could not read queue item %s: %w", r.QueueItemID, core.FormatCommandError(err))
+				}
 				return fmt.Errorf("could not read run %s: %w", r.RunID, core.FormatCommandError(err))
 			}
 			delay <<= failures - 1
 		} else {
 			failures = 0
-			run := stage.GetRun()
+		}
+		if err == nil && run.GetId() != "" {
 			if run.GetCanvasId() != canvasID {
 				return fmt.Errorf("server returned a run for another automation")
+			}
+			if r.RunID == "" {
+				r.RunID = run.GetId()
+				r.Link = workspaces.StageRunLink(workspaceLink, r.RunID)
+				_ = r.writeReceipt(progress)
 			}
 			r.update(stage, workspaceLink, progress, seenTasks, seenStates)
 			switch r.Status {
@@ -239,6 +264,23 @@ func (r *runResult) follow(ctx core.CommandContext, workspaceID, canvasID, works
 		case <-time.After(delay):
 		}
 	}
+}
+
+func (r *runResult) readWatchedRun(ctx core.CommandContext, workspaceID, canvasID string) (openapi_client.FactoriesFactoryStageRun, *http.Response, error) {
+	if r.RunID != "" {
+		return workspaces.DescribeStageRun(ctx, workspaceID, r.RunID)
+	}
+	response, httpResponse, err := ctx.API.FactoriesAPI.FactoriesDescribeFactoryStageRun(ctx.Context, workspaceID, r.QueueItemID).
+		IncludeQueued(true).Execute()
+	if err != nil {
+		return openapi_client.FactoriesFactoryStageRun{}, httpResponse, err
+	}
+	stage := response.GetRun()
+	run := stage.GetRun()
+	if run.GetId() == r.QueueItemID || (run.GetId() == "" && response.GetQueuedAutomationId() == canvasID) {
+		return stage, httpResponse, nil
+	}
+	return openapi_client.FactoriesFactoryStageRun{}, httpResponse, fmt.Errorf("server did not return the requested queue item or run")
 }
 
 func transientRunRead(response *http.Response) bool {
