@@ -1733,6 +1733,7 @@ message RunFactoryCustomAutomationRequest {
 message RunFactoryCustomAutomationResponse {
   string run_id = 1;
   string event_id = 2;
+  // If the item is admitted, its ID becomes the run ID.
   string queue_item_id = 3;
 }
 
@@ -4223,9 +4224,13 @@ message ListFactoryStageRunsResponse {
 message DescribeFactoryStageRunRequest {
   string factory_id = 1;
   string run_id = 2;
+  // Accept a queue item ID before the run exists.
+  bool include_queued = 3;
 }
 message DescribeFactoryStageRunResponse {
   FactoryStageRun run = 1;
+  // Set instead of run while the item waits for admission.
+  string queued_automation_id = 2;
 }
 
 message FactoryStageRunAutomation {
