@@ -1,6 +1,7 @@
 package automations
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,10 +28,10 @@ type runCommand struct {
 func newRunCommand(options core.BindOptions) *cobra.Command {
 	command := &runCommand{}
 	cmd := &cobra.Command{Use: "run ID", Short: "Start an automation for a workspace or task", Args: cobra.ExactArgs(1),
-		Long: "Start an automation once. Pass --task to start it for a specific task.\nPass --watch to follow its steps and tasks. Ctrl+C stops the local watch without canceling the run."}
+		Long: "Start an automation once. Pass --task to start it for a specific task.\nPass --watch to follow the steps and tasks of every run. Ctrl+C stops the local watch without canceling the runs."}
 	command.bind(cmd)
 	cmd.Flags().StringVar(&command.task, "task", "", "task key, number, or UUID")
-	cmd.Flags().BoolVar(&command.watch, "watch", false, "wait for the run result and show created tasks")
+	cmd.Flags().BoolVar(&command.watch, "watch", false, "wait for all run results and show created tasks")
 	core.Bind(cmd, command, options)
 	return cmd
 }
@@ -63,16 +65,12 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 	if err != nil {
 		return err
 	}
-	result := runResult{RunID: started.GetRunId(), QueueItemID: started.GetQueueItemId(), TaskOutcome: "unknown", CreatedTasks: []runTask{}}
-	result.Link = workspaces.StageRunLink(workspaceLink, result.RunID)
-	if result.RunID == "" {
-		result.Status = "queued"
-	}
+	results := newRunResults(started, workspaceLink)
 	if !c.watch {
 		if !ctx.Renderer.IsText() {
-			return ctx.Renderer.Render(result)
+			return results.render(ctx)
 		}
-		return ctx.Renderer.RenderText(result.writeReceipt)
+		return ctx.Renderer.RenderText(results.writeReceipts)
 	}
 
 	watchCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt)
@@ -83,26 +81,15 @@ func (c *runCommand) Execute(ctx core.CommandContext) error {
 		progress = ctx.Cmd.OutOrStdout()
 	}
 	// Even if progress cannot be written, preserve the receipt in structured output.
-	if err := result.writeReceipt(progress); err != nil {
-		return errors.Join(result.render(ctx), err)
+	if err := results.writeReceipts(progress); err != nil {
+		return errors.Join(results.render(ctx), err)
 	}
-	watchErr := result.follow(ctx, workspaceID, automation.GetId(), workspaceLink, progress)
-	if watchErr != nil && watchCtx.Err() != nil {
-		result.Detached = true
-		_, _ = fmt.Fprintln(progress, "Detached. The automation was not canceled.")
-		watchErr = nil
+	workspaceKey := workspace.GetKey()
+	if workspaceKey == "" {
+		workspaceKey = workspaceID
 	}
-	if watchErr != nil {
-		if result.RunID != "" {
-			key := workspace.GetKey()
-			if key == "" {
-				key = workspaceID
-			}
-			result.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", result.RunID, key)
-		}
-		result.Error = watchErr.Error()
-	}
-	return errors.Join(result.render(ctx), watchErr)
+	watchErr := results.watch(ctx, workspaceID, workspaceKey, automation.GetId(), workspaceLink, progress)
+	return errors.Join(results.render(ctx), watchErr)
 }
 
 func requireWorkspaceManualStart(ctx core.CommandContext, workspaceID string, automation openapi_client.FactoryAutomation) error {
@@ -142,7 +129,7 @@ func startAutomationRun(ctx core.CommandContext, workspaceID, automationID, task
 		}
 		return nil, fmt.Errorf("could not confirm whether the run started; check the workspace run history before trying again: %w", err)
 	}
-	if response.GetRunId() == "" && response.GetQueueItemId() == "" {
+	if response.GetRunId() == "" && len(response.GetRunIds()) == 0 && response.GetQueueItemId() == "" {
 		return nil, fmt.Errorf("the server did not return a run or queue item ID; check the workspace run history before trying again")
 	}
 	return response, nil
@@ -169,6 +156,90 @@ type runResult struct {
 	Detached     bool      `json:"detached,omitempty"`
 }
 
+type runResults []runResult
+
+func newRunResults(started *openapi_client.FactoriesRunFactoryCustomAutomationResponse, workspaceLink string) runResults {
+	runIDs := started.GetRunIds()
+	if len(runIDs) == 0 {
+		runIDs = []string{started.GetRunId()}
+	}
+	results := make(runResults, len(runIDs))
+	for i, id := range runIDs {
+		results[i] = runResult{
+			RunID: id, Link: workspaces.StageRunLink(workspaceLink, id),
+			TaskOutcome: "unknown", CreatedTasks: []runTask{},
+		}
+	}
+	results[0].QueueItemID = started.GetQueueItemId()
+	if results[0].RunID == "" {
+		results[0].Status = "queued"
+	}
+	return results
+}
+
+func (rs runResults) writeReceipts(w io.Writer) error {
+	for i := range rs {
+		if err := rs[i].writeReceipt(w); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (rs runResults) watch(ctx core.CommandContext, workspaceID, workspaceKey, canvasID, workspaceLink string, progress io.Writer) error {
+	if len(rs) == 1 {
+		return rs[0].watch(ctx, workspaceID, workspaceKey, canvasID, workspaceLink, progress)
+	}
+	var watches sync.WaitGroup
+	var progressMu sync.Mutex
+	watchErrors := make([]error, len(rs))
+	for i := range rs {
+		watches.Go(func() {
+			r := &rs[i]
+			output := runOutput{Writer: progress, id: r.RunID, mu: &progressMu}
+			if err := r.watch(ctx, workspaceID, workspaceKey, canvasID, workspaceLink, output); err != nil {
+				watchErrors[i] = fmt.Errorf("%s: %w", r.RunID, err)
+			}
+		})
+	}
+	watches.Wait()
+	return errors.Join(watchErrors...)
+}
+
+type runOutput struct {
+	io.Writer
+	id string
+	mu *sync.Mutex
+}
+
+func (w runOutput) Write(p []byte) (int, error) {
+	if w.mu != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+	}
+	if _, err := fmt.Fprintf(w.Writer, "[%s] ", w.id); err != nil {
+		return 0, err
+	}
+	return w.Writer.Write(p)
+}
+
+func (r *runResult) watch(ctx core.CommandContext, workspaceID, workspaceKey, canvasID, workspaceLink string, progress io.Writer) error {
+	err := r.follow(ctx, workspaceID, canvasID, workspaceLink, progress)
+	if err == nil {
+		return nil
+	}
+	if ctx.Context.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		r.Detached = true
+		_, _ = fmt.Fprintln(progress, "Detached. The automation was not canceled.")
+		return nil
+	}
+	if r.RunID != "" {
+		r.LogsCommand = fmt.Sprintf("superplane runs logs %s --workspace %s", r.RunID, workspaceKey)
+	}
+	r.Error = err.Error()
+	return err
+}
+
 func (r *runResult) writeReceipt(w io.Writer) error {
 	if r.RunID == "" {
 		_, err := fmt.Fprintln(w, "Queued:", r.QueueItemID)
@@ -184,28 +255,44 @@ func (r *runResult) writeReceipt(w io.Writer) error {
 	return nil
 }
 
-func (r *runResult) render(ctx core.CommandContext) error {
+func (rs runResults) render(ctx core.CommandContext) error {
 	if !ctx.Renderer.IsText() {
-		return ctx.Renderer.Render(r)
+		if len(rs) == 1 {
+			return ctx.Renderer.Render(rs[0])
+		}
+		return ctx.Renderer.Render(struct {
+			runResult
+			Runs runResults `json:"runs"`
+		}{runResult: rs[0], Runs: rs})
 	}
 	return ctx.Renderer.RenderText(func(w io.Writer) error {
-		if r.FailedStep != "" {
-			_, _ = fmt.Fprintln(w, "Failed step:", r.FailedStep)
-		}
-		if r.Failure != "" {
-			_, _ = fmt.Fprintln(w, "Failure:", r.Failure)
-		}
-		switch r.TaskOutcome {
-		case "no-task":
-			_, _ = fmt.Fprintln(w, "No tasks created.")
-		case "unknown":
-			_, _ = fmt.Fprintln(w, "Task outcome: unknown.")
-		}
-		if r.LogsCommand != "" {
-			_, _ = fmt.Fprintln(w, "Read logs:", r.LogsCommand)
+		for i := range rs {
+			output := w
+			if len(rs) > 1 {
+				output = runOutput{Writer: w, id: rs[i].RunID}
+			}
+			rs[i].writeSummary(output)
 		}
 		return nil
 	})
+}
+
+func (r *runResult) writeSummary(w io.Writer) {
+	if r.FailedStep != "" {
+		_, _ = fmt.Fprintln(w, "Failed step:", r.FailedStep)
+	}
+	if r.Failure != "" {
+		_, _ = fmt.Fprintln(w, "Failure:", r.Failure)
+	}
+	switch r.TaskOutcome {
+	case "no-task":
+		_, _ = fmt.Fprintln(w, "No tasks created.")
+	case "unknown":
+		_, _ = fmt.Fprintln(w, "Task outcome: unknown.")
+	}
+	if r.LogsCommand != "" {
+		_, _ = fmt.Fprintln(w, "Read logs:", r.LogsCommand)
+	}
 }
 
 func (r *runResult) follow(ctx core.CommandContext, workspaceID, canvasID, workspaceLink string, progress io.Writer) error {

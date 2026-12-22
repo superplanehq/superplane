@@ -161,6 +161,8 @@ func TestTaskAutomationRun(t *testing.T) {
 	const canvas = "22222222-2222-2222-2222-222222222222"
 	const run = "33333333-3333-3333-3333-333333333333"
 	const receipt = `{"runId":"` + run + `"}`
+	const secondRun = "66666666-6666-6666-6666-666666666666"
+	const multiReceipt = `{"runId":"` + run + `","runIds":["` + run + `","` + secondRun + `"]}`
 	const queue = "55555555-5555-5555-5555-555555555555"
 	const queuedReceipt = `{"queueItemId":"` + queue + `"}`
 	const factoryPath = "/api/v1/factories/" + workspace
@@ -173,6 +175,8 @@ func TestTaskAutomationRun(t *testing.T) {
 	}{
 		{name: "watch by task key", task: "SUPER-1840", format: "json", status: http.StatusOK, response: receipt, watch: true},
 		{name: "text receipt by task number", task: "1840", format: "text", status: http.StatusOK, response: receipt},
+		{name: "text receipt lists every run", task: "1840", format: "text", status: http.StatusOK, response: multiReceipt},
+		{name: "watch reports a failed second run and its tasks", task: "1840", format: "json", status: http.StatusOK, response: multiReceipt, watch: true},
 		{name: "watch queued by task UUID", task: "44444444-4444-4444-4444-444444444444", format: "json", status: http.StatusOK, response: queuedReceipt, watch: true},
 		{name: "queued JSON receipt", task: "1840", format: "json", status: http.StatusOK, response: queuedReceipt},
 		{name: "queued text receipt", task: "1840", format: "text", status: http.StatusOK, response: queuedReceipt},
@@ -200,6 +204,9 @@ func TestTaskAutomationRun(t *testing.T) {
 				case "GET " + factoryPath + "/stage-runs/" + run:
 					polls.Add(1)
 					fmt.Fprintf(w, `{"run":{"status":"completed","run":{"id":%q,"canvasId":%q}}}`, run, canvas)
+				case "GET " + factoryPath + "/stage-runs/" + secondRun:
+					polls.Add(1)
+					fmt.Fprintf(w, `{"run":{"status":"failed","run":{"id":%q,"canvasId":%q,"executions":[{"id":"execution","nodeId":"check","result":"RESULT_FAILED","resultMessage":"Check failed"}]},"createdTasks":[{"id":"follow-up","key":"SUPER-1841","title":"Fix check"}]}}`, secondRun, canvas)
 				case "GET " + factoryPath + "/stage-runs/" + queue:
 					if r.URL.Query().Get("includeQueued") != "true" {
 						t.Errorf("expected queued lookup, got %s", r.URL.RawQuery)
@@ -277,6 +284,26 @@ func TestTaskAutomationRun(t *testing.T) {
 				}
 				return
 			}
+			if test.response == multiReceipt && test.watch {
+				require.ErrorContains(t, err, secondRun)
+				require.EqualValues(t, 2, polls.Load())
+				var result struct {
+					RunID string      `json:"run_id"`
+					Runs  []runResult `json:"runs"`
+				}
+				require.NoError(t, json.Unmarshal(stdout.Bytes(), &result))
+				require.Equal(t, run, result.RunID)
+				require.Len(t, result.Runs, 2)
+				require.Equal(t, run, result.Runs[0].RunID)
+				require.Equal(t, "completed", result.Runs[0].Status)
+				failed := result.Runs[1]
+				require.Equal(t, secondRun, failed.RunID)
+				require.Equal(t, "failed", failed.Status)
+				require.Equal(t, "Check failed", failed.Failure)
+				require.Len(t, failed.CreatedTasks, 1)
+				require.Equal(t, "SUPER-1841", failed.CreatedTasks[0].Key)
+				return
+			}
 			require.NoError(t, err)
 			if test.watch {
 				require.EqualValues(t, 1, polls.Load())
@@ -291,6 +318,9 @@ func TestTaskAutomationRun(t *testing.T) {
 			}
 			require.Zero(t, polls.Load())
 			require.Contains(t, stdout.String(), "Run: "+run)
+			if test.response == multiReceipt {
+				require.Contains(t, stdout.String(), "Run: "+secondRun)
+			}
 		})
 	}
 }

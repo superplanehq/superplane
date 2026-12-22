@@ -1735,6 +1735,8 @@ message RunFactoryCustomAutomationResponse {
   string event_id = 2;
   // If the item is admitted, its ID becomes the run ID.
   string queue_item_id = 3;
+  // All runs created by this request. The first ID also appears in run_id.
+  repeated string run_ids = 4;
 }
 
 message PreviewFactoryScheduleRequest {
