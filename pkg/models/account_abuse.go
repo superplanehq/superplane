@@ -15,6 +15,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const unknownPathSignal = "unknown API paths"
+
 var (
 	ErrAccountBanned     = errors.New("permanent ban requires operator intervention")
 	ErrInvalidAbuseEvent = errors.New("incident is not eligible for confirmation")
@@ -49,7 +51,7 @@ type accountAbuseState struct {
 
 type abuseActivity struct {
 	Admin, Internal []int64
-	Failures        map[string]int64
+	UnknownPaths    map[string]int64
 	Signals         map[string]int64
 	LimitedUntil    time.Time
 }
@@ -109,7 +111,7 @@ func (rules *AccountAbuseRules) Record(db *gorm.DB, id uuid.UUID, observation Ab
 	if observation.Request {
 		var state accountAbuseState
 		err := db.Where("account_id = ?", id).Find(&state).Error
-		state.Activity.clearLegacyThrottle()
+		state.Activity.discardLegacySignals()
 		return state.Activity.LimitedUntil, err
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -125,7 +127,7 @@ func (rules *AccountAbuseRules) Record(db *gorm.DB, id uuid.UUID, observation Ab
 			return err
 		}
 		a := &state.Activity
-		a.clearLegacyThrottle()
+		a.discardLegacySignals()
 		signal := a.observe(rules, observation, now)
 		if signal != "" {
 			if err := a.enforce(tx, account, rules, signal, now); err != nil {
@@ -138,13 +140,15 @@ func (rules *AccountAbuseRules) Record(db *gorm.DB, id uuid.UUID, observation Ab
 	return until, err
 }
 
-// Older releases used LimitedUntil for both volume and distinct failures.
-// Keep a scan restriction when it was the most recent limit.
-func (a *abuseActivity) clearLegacyThrottle() {
-	if a.Signals["request volume"] > a.Signals["distinct failures"] {
+// Older releases shared LimitedUntil between volume throttles and scan restrictions.
+// Keep existing scan restrictions, but exclude legacy failures from new decisions.
+func (a *abuseActivity) discardLegacySignals() {
+	lastScan := max(a.Signals["distinct failures"], a.Signals[unknownPathSignal])
+	if a.Signals["request volume"] > lastScan {
 		a.LimitedUntil = time.Time{}
 	}
 	delete(a.Signals, "request volume")
+	delete(a.Signals, "distinct failures")
 }
 
 func (a *abuseActivity) observe(r *AccountAbuseRules, o AbuseObservation, now time.Time) string {
@@ -154,7 +158,7 @@ func (a *abuseActivity) observe(r *AccountAbuseRules, o AbuseObservation, now ti
 	}
 	a.Admin = recent(a.Admin)
 	a.Internal = recent(a.Internal)
-	maps.DeleteFunc(a.Failures, func(_ string, t int64) bool { return t <= cutoff })
+	maps.DeleteFunc(a.UnknownPaths, func(_ string, t int64) bool { return t <= cutoff })
 	switch {
 	case o.Internal:
 		a.Internal = append(a.Internal, now.UnixMilli())
@@ -170,12 +174,12 @@ func (a *abuseActivity) observe(r *AccountAbuseRules, o AbuseObservation, now ti
 			}
 		}
 	case o.FailedEndpoint != "":
-		if a.Failures == nil {
-			a.Failures = make(map[string]int64)
+		if a.UnknownPaths == nil {
+			a.UnknownPaths = make(map[string]int64)
 		}
-		a.Failures[o.FailedEndpoint] = now.UnixMilli()
-		if len(a.Failures) >= r.FailedEndpoints {
-			return "distinct failures"
+		a.UnknownPaths[o.FailedEndpoint] = now.UnixMilli()
+		if len(a.UnknownPaths) >= r.FailedEndpoints {
+			return unknownPathSignal
 		}
 	}
 	return ""
@@ -187,7 +191,7 @@ func (a *abuseActivity) enforce(tx *gorm.DB, account *Account, r *AccountAbuseRu
 	}
 	maps.DeleteFunc(a.Signals, func(_ string, t int64) bool { return t <= now.UnixMilli()-int64(r.SignalSeconds)*1000 })
 	a.Signals[signal] = now.UnixMilli()
-	evidence := fmt.Sprintf("%d unknown API paths returned HTTP 404 in %d seconds.", len(a.Failures), r.WindowSeconds)
+	evidence := fmt.Sprintf("%d unknown API paths returned HTTP 404 in %d seconds.", len(a.UnknownPaths), r.WindowSeconds)
 	switch signal {
 	case "internal network":
 		evidence = fmt.Sprintf("Network policy blocked %d attempts to reach the internal network in %d seconds.", len(a.Internal), r.WindowSeconds)
@@ -210,10 +214,10 @@ func (a *abuseActivity) enforce(tx *gorm.DB, account *Account, r *AccountAbuseRu
 			return err
 		}
 		evidence += " Access resumes at " + expiry.UTC().Format(time.DateTime) + " UTC."
-	case signal == "distinct failures":
+	case signal == unknownPathSignal:
 		action = "restriction"
 		a.LimitedUntil = after(r.RestrictSeconds)
-		a.Failures = nil
+		a.UnknownPaths = nil
 	}
 	if account.IsBlocked() {
 		*a = abuseActivity{Signals: a.Signals}

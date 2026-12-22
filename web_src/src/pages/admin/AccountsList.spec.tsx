@@ -85,7 +85,7 @@ describe("AccountsList", () => {
     await screen.findByText("Ada");
     fireEvent.change(searchBox, { target: { value: "other-account" } });
     await screen.findByText("Grace");
-    expect(screen.queryByText("Ada")).not.toBeInTheDocument();
+    expect(screen.queryAllByText("Ada").length).toBe(0);
 
     fireEvent.click(screen.getByRole("link", { name: "All accounts" }));
     await screen.findByText("Ada");
@@ -93,7 +93,7 @@ describe("AccountsList", () => {
     expect(searchBox).toHaveValue("");
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    await waitFor(() => expect(screen.queryByText("Grace")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryAllByText("Grace").length).toBe(0));
     expect(screen.getByText("Ada")).toBeInTheDocument();
     expect(searchBox).toHaveValue("alert-account");
   });

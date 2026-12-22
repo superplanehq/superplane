@@ -153,7 +153,9 @@ func alertLinks(baseURL, subject string, id uuid.UUID, at time.Time, lookback ti
 	if project != "" {
 		filter := fmt.Sprintf(`jsonPayload.organization_id="%s"`, id)
 		if subject == "account" {
-			filter = fmt.Sprintf(`(jsonPayload.account_id="%[1]s" OR jsonPayload.target_account_id="%[1]s" OR jsonPayload.admin_account_id="%[1]s")`, id)
+			filter = fmt.Sprintf(`(jsonPayload.account_id="%[1]s" OR jsonPayload.target_account_id="%[1]s"`+
+				` OR jsonPayload.admin_account_id="%[1]s" OR jsonPayload.attempted_account_id="%[1]s"`+
+				` OR jsonPayload.support_admin_account_id="%[1]s")`, id)
 		}
 		query := fmt.Sprintf(`%s AND timestamp>="%s" AND timestamp<="%s"`,
 			filter, at.Add(-lookback).UTC().Format(time.RFC3339), at.Add(5*time.Minute).UTC().Format(time.RFC3339))

@@ -63,7 +63,8 @@ Disable detection before a rollback.
 The API accepts the legacy `requests` and `throttleSeconds` keys but ignores
 them. Browser, API, and CLI traffic volume cannot trigger a restriction or
 suspension. Old volume throttles no longer apply. Scan restrictions and
-suspensions still apply.
+suspensions still apply. After an upgrade, only newly observed unknown API
+paths count toward a new scan restriction or escalation.
 
 Security signals include scans, denied admin access, and network denials.
 The legacy setting of four signals disables combined automatic suspension.

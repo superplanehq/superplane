@@ -86,6 +86,8 @@ func TestAccountAlertProductionLinks(t *testing.T) {
 		`jsonPayload.account_id="` + id + `"`,
 		`jsonPayload.target_account_id="` + id + `"`,
 		`jsonPayload.admin_account_id="` + id + `"`,
+		`jsonPayload.attempted_account_id="` + id + `"`,
+		`jsonPayload.support_admin_account_id="` + id + `"`,
 	}, strings.Split(fields, " OR "))
 	require.Contains(t, window, `timestamp>="`+event.CreatedAt.Add(-5*time.Minute).UTC().Format(time.RFC3339)+`"`)
 	require.Contains(t, window, `timestamp<="`+event.CreatedAt.Add(5*time.Minute).UTC().Format(time.RFC3339)+`"`)
