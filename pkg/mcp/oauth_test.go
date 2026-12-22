@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,38 @@ import (
 )
 
 const testPublicHost = "mcp.example.com"
+
+func TestDiscoverRejectsUnrelatedResourceBeforeAuthServerDiscovery(t *testing.T) {
+	for _, source := range []string{"challenge", "well-known"} {
+		t.Run(source, func(t *testing.T) {
+			const endpoint = "https://mcp.example.com/mcp"
+			metadata := "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+			if source == "challenge" {
+				metadata = "https://mcp.example.com/resource-metadata"
+			}
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case endpoint:
+					header := make(http.Header)
+					if source == "challenge" {
+						header.Set("WWW-Authenticate", `Bearer resource_metadata="`+metadata+`"`)
+					}
+					return &http.Response{StatusCode: http.StatusUnauthorized, Header: header, Body: http.NoBody}, nil
+				case metadata:
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+						`{"resource":"https://other.example/mcp","authorization_servers":["https://other.example"]}`,
+					))}, nil
+				default:
+					t.Fatalf("unexpected discovery request: %s", req.URL)
+					return nil, nil
+				}
+			})}
+			discovery, err := Discover(t.Context(), client, endpoint)
+			require.ErrorContains(t, err, "does not match")
+			assert.Nil(t, discovery)
+		})
+	}
+}
 
 func TestDiscoverUsesWWWAuthenticate(t *testing.T) {
 	mux := http.NewServeMux()
@@ -78,6 +111,7 @@ func TestDiscoverUsesPathProtectedResourceWhenChallengeOmitsMetadata(t *testing.
 func TestDiscoverFallsBackToRootProtectedResource(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "tenant=a/", r.URL.RawQuery)
 		w.WriteHeader(http.StatusUnauthorized)
 	})
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +119,6 @@ func TestDiscoverFallsBackToRootProtectedResource(t *testing.T) {
 	})
 	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"resource":              "https://mcp.example.com/mcp",
 			"authorization_servers": []string{"https://mcp.example.com"},
 		})
 	})
@@ -99,9 +132,9 @@ func TestDiscoverFallsBackToRootProtectedResource(t *testing.T) {
 	})
 
 	client := rewriteClient(t, mux)
-	discovery, err := Discover(context.Background(), client, "https://mcp.example.com/mcp")
+	discovery, err := Discover(context.Background(), client, "https://mcp.example.com/mcp?tenant=a/")
 	require.NoError(t, err)
-	assert.Equal(t, "https://mcp.example.com/mcp", discovery.Resource)
+	assert.Equal(t, "https://mcp.example.com/mcp?tenant=a/", discovery.Resource)
 	assert.Equal(t, "https://mcp.example.com/token", discovery.AuthServer.TokenEndpoint)
 }
 
@@ -164,6 +197,19 @@ func TestExchangeCodePostsVerifier(t *testing.T) {
 	assert.Equal(t, "code-1", posted.Get("code"))
 	assert.Equal(t, "verifier", posted.Get("code_verifier"))
 	assert.Equal(t, "https://api.mobbin.com/mcp", posted.Get("resource"))
+}
+
+func TestRefreshDoesNotSendCredentialsToAnotherOrigin(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "https://mcp.example.com/token", req.URL.String())
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": {"https://other.example/token"}},
+			Body:       http.NoBody,
+		}, nil
+	})}
+	_, err := RefreshAccessToken(t.Context(), client, "https://mcp.example.com/token", "client", "secret", "refresh", "https://mcp.example.com/mcp")
+	require.ErrorContains(t, err, "HTTP 307")
 }
 
 func TestResourceMetadataFromWWWAuthenticate(t *testing.T) {
