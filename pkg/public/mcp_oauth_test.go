@@ -102,6 +102,7 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, mcpOAuthTestCallback, authorize.Query().Get("redirect_uri"))
 		assert.Equal(t, "test-client", authorize.Query().Get("client_id"))
+		assert.Equal(t, provider.resource.Load(), authorize.Query().Get("resource"))
 		state := authorize.Query().Get("state")
 		require.NotEmpty(t, state)
 		return state, rec
@@ -202,6 +203,7 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 	assert.EqualValues(t, 1, provider.exchanges.Load())
 	assert.Equal(t, models.FactoryAgentResourceOAuthConnected, savedResource().OAuthState())
 	assert.EqualValues(t, 1, provider.registrations.Load())
+	assert.True(t, savedResource().Config.Data().ToolsDefaultApplied)
 
 	disconnect := func() {
 		t.Helper()
@@ -231,6 +233,49 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 	rejected(callback(refreshed, state, "code=test-code"))
 	assert.Equal(t, models.FactoryAgentResourceOAuthVendorRejected, savedResource().OAuthState())
 	assert.EqualValues(t, 3, provider.exchanges.Load())
+
+	// A stored attempt from before recipient validation must fail at callback too.
+	state, _ = start(refreshed)
+	saved = savedResource()
+	metadata := saved.OAuthMetadata.Data()
+	metadata.Resource = "https://other.example/mcp"
+	require.NoError(t, saved.SetOAuthMetadata(db, metadata))
+	toolRequests := provider.toolRequests.Load()
+	require.Equal(t, http.StatusFound, callback(refreshed, state, "code=test-code").Code)
+	saved = savedResource()
+	assert.Equal(t, models.FactoryAgentResourceOAuthNeedsReconnect, saved.OAuthState())
+	assert.Empty(t, saved.OAuthPendingState)
+	assert.EqualValues(t, 3, provider.exchanges.Load())
+	assert.Equal(t, toolRequests, provider.toolRequests.Load())
+
+	// Reconnect with a valid origin-level resource, then start a sign-in with
+	// a different valid resource. Failure must not leave the previous grant.
+	provider.resource.Store("https://PROVIDER.example:443/")
+	state, _ = start(refreshed)
+	require.Equal(t, http.StatusFound, callback(refreshed, state, "code=test-code").Code)
+	saved = savedResource()
+	require.Equal(t, models.FactoryAgentResourceOAuthConnected, saved.OAuthState())
+	for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
+		_, err := saved.FindSecret(db, name)
+		require.NoError(t, err)
+	}
+	provider.resource.Store(mcpOAuthTestProvider + "/mcp")
+	revocations := provider.revocations.Load()
+	state, _ = start(refreshed)
+	assert.Equal(t, revocations+1, provider.revocations.Load(), "the old grant is revoked before the new callback")
+	require.Equal(t, http.StatusFound, callback(refreshed, state, "error=access_denied").Code)
+	saved = savedResource()
+	for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
+		_, err := saved.FindSecret(db, name)
+		assert.ErrorIs(t, err, models.ErrFactoryAgentResourceSecretNotFound)
+	}
+
+	provider.resource.Store("https://other.example/mcp")
+	authDiscoveries := provider.authDiscoveries.Load()
+	rec = request(http.MethodPost, resourcePath+"/oauth:start", refreshed)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "authorizationUrl")
+	assert.Equal(t, authDiscoveries, provider.authDiscoveries.Load())
 }
 
 func Test__HandleMCPOAuthClientMetadata(t *testing.T) {
@@ -250,27 +295,49 @@ func Test__HandleMCPOAuthClientMetadata(t *testing.T) {
 }
 
 type mcpOAuthProviderStub struct {
-	exchanges     atomic.Int32
-	registrations atomic.Int32
-	paused        chan chan struct{}
+	exchanges       atomic.Int32
+	revocations     atomic.Int32
+	registrations   atomic.Int32
+	authDiscoveries atomic.Int32
+	toolRequests    atomic.Int32
+	resource        atomic.Value
+	paused          chan chan struct{}
 }
 
 func stubMCPOAuthProvider(t *testing.T) *mcpOAuthProviderStub {
 	t.Helper()
 	stub := &mcpOAuthProviderStub{paused: make(chan chan struct{})}
+	stub.resource.Store(mcpOAuthTestProvider + "/mcp")
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+mcpOAuthTestProvider+`/.well-known/oauth-protected-resource"`)
 		w.WriteHeader(http.StatusUnauthorized)
 	})
+	mux.HandleFunc("POST /mcp", func(w http.ResponseWriter, r *http.Request) {
+		stub.toolRequests.Add(1)
+		assert.Equal(t, "Bearer synthetic-access-token", r.Header.Get("Authorization"))
+		respondJSON(w, map[string]any{"jsonrpc": "2.0", "result": map[string]any{}})
+	})
 	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
-		respondJSON(w, map[string]any{"resource": mcpOAuthTestProvider + "/mcp", "authorization_servers": []string{mcpOAuthTestProvider}})
+		respondJSON(w, map[string]any{"resource": stub.resource.Load(), "authorization_servers": []string{mcpOAuthTestProvider}})
 	})
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
-		respondJSON(w, map[string]string{
+		stub.authDiscoveries.Add(1)
+		metadata := map[string]string{
 			"issuer": mcpOAuthTestProvider, "authorization_endpoint": mcpOAuthTestProvider + "/authorize",
 			"token_endpoint": mcpOAuthTestProvider + "/token", "registration_endpoint": mcpOAuthTestProvider + "/register",
-		})
+		}
+		if stub.resource.Load() == "https://PROVIDER.example:443/" {
+			metadata["revocation_endpoint"] = mcpOAuthTestProvider + "/revoke"
+		}
+		respondJSON(w, metadata)
+	})
+	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, r.ParseForm())
+		assert.Equal(t, "test-client", r.Form.Get("client_id"))
+		assert.Equal(t, "synthetic-refresh-token", r.Form.Get("token"))
+		stub.revocations.Add(1)
+		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("POST /register", func(w http.ResponseWriter, r *http.Request) {
 		stub.registrations.Add(1)
@@ -285,6 +352,7 @@ func stubMCPOAuthProvider(t *testing.T) *mcpOAuthProviderStub {
 		stub.exchanges.Add(1)
 		assert.NoError(t, r.ParseForm())
 		assert.Equal(t, mcpOAuthTestCallback, r.Form.Get("redirect_uri"))
+		assert.Equal(t, stub.resource.Load(), r.Form.Get("resource"))
 		assert.NotEmpty(t, r.Form.Get("code_verifier"))
 		if r.Form.Get("code") == "paused-code" {
 			resume := make(chan struct{})
@@ -299,7 +367,7 @@ func stubMCPOAuthProvider(t *testing.T) *mcpOAuthProviderStub {
 				return
 			}
 		}
-		respondJSON(w, map[string]string{"access_token": "synthetic-access-token", "token_type": "Bearer"})
+		respondJSON(w, map[string]string{"access_token": "synthetic-access-token", "refresh_token": "synthetic-refresh-token", "token_type": "Bearer"})
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -308,6 +376,7 @@ func stubMCPOAuthProvider(t *testing.T) *mcpOAuthProviderStub {
 	previous := http.DefaultClient
 	http.DefaultClient = &http.Client{Transport: mcpOAuthTestTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "provider.example" {
+			t.Errorf("unexpected provider host: %s", r.URL.Host)
 			return nil, fmt.Errorf("unexpected provider host: %s", r.URL.Host)
 		}
 		request := r.Clone(r.Context())

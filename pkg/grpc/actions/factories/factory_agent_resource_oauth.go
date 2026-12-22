@@ -112,6 +112,7 @@ func StartFactoryAgentResourceOAuth(
 		ClientID:              clientID,
 		Resource:              discovery.Resource,
 	}
+	var revocation *oauthRevocation
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
 			return err
@@ -123,6 +124,15 @@ func StartFactoryAgentResourceOAuth(
 		if config.InvalidatesOAuth(resource.Config.Data()) {
 			return invalidArgument("the MCP connection changed; start sign-in again")
 		}
+		if resource.OAuthMetadata.Data().Resource != metadata.Resource {
+			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
+			if err := resource.DeleteSecret(tx, models.FactoryAgentResourceSecretAccessToken); err != nil {
+				return err
+			}
+			if err := resource.DeleteSecret(tx, models.FactoryAgentResourceSecretRefreshToken); err != nil {
+				return err
+			}
+		}
 		if err := persistOAuthStart(ctx, tx, deps.Encryptor, resource, metadata, clientSecret, pkce.Verifier); err != nil {
 			return err
 		}
@@ -130,6 +140,7 @@ func StartFactoryAgentResourceOAuth(
 	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to start MCP OAuth")
 	}
+	revocation.run(context.WithoutCancel(ctx), deps)
 
 	return &pb.StartFactoryAgentResourceOAuthResponse{
 		AuthorizationUrl: authURL,
@@ -278,16 +289,18 @@ func CompleteFactoryAgentResourceOAuth(
 	}
 
 	status := models.FactoryAgentResourceOAuthNeedsReconnect
+	metadata := resource.OAuthMetadata.Data()
 	var message string
 	var tokens *mcp.TokenResponse
 	switch {
+	case !mcp.ResourceMatchesEndpoint(metadata.Resource, resource.Config.Data().URL):
+		message = "The OAuth resource does not match this MCP URL. Sign in again."
 	case oauthError != "":
 		status = models.FactoryAgentResourceOAuthVendorRejected
 		message = "the authorization server did not approve the connection"
 	case verifier == "":
 		message = "the sign-in session expired"
 	default:
-		metadata := resource.OAuthMetadata.Data()
 		oauthCtx, cancel := mcp.TimeoutContext(ctx)
 		defer cancel()
 		tokens, err = mcp.ExchangeCode(oauthCtx, mcpHTTPClient(deps), metadata.TokenEndpoint, metadata.ClientID,
@@ -401,10 +414,7 @@ func (r *oauthRevocation) run(ctx context.Context, deps IntakeDependencies) {
 	if r == nil {
 		return
 	}
-	httpClient := mcp.DoerFromCore(nil)
-	if deps.Registry != nil {
-		httpClient = mcp.DoerFromCore(deps.Registry.HTTPContext())
-	}
+	ctx, httpClient := mcpHTTPClientForCredentialedPost(ctx, deps)
 	oauthCtx, cancel := mcp.TimeoutContext(ctx)
 	defer cancel()
 	mcp.RevokeToken(oauthCtx, httpClient, r.endpoint, r.clientID, r.refresh)

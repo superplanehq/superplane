@@ -35,7 +35,13 @@ func enableWorkspaceSkills(t *testing.T, orgID uuid.UUID) {
 	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureWorkspaceSkills))
 }
 
-func TestDisconnectFactoryAgentResourceOAuthDuringRefresh(t *testing.T) {
+func TestFactoryAgentResourceOAuthInvalidationDuringRefresh(t *testing.T) {
+	t.Run("disconnect", func(t *testing.T) { testOAuthInvalidationDuringRefresh(t, false) })
+	t.Run("URL edit", func(t *testing.T) { testOAuthInvalidationDuringRefresh(t, true) })
+}
+
+func testOAuthInvalidationDuringRefresh(t *testing.T, editURL bool) {
+	t.Helper()
 	r := support.Setup(t)
 	enableWorkspaceSkills(t, r.Organization.ID)
 	db := database.DB(t.Context())
@@ -47,10 +53,27 @@ func TestDisconnectFactoryAgentResourceOAuthDuringRefresh(t *testing.T) {
 		Auth:      models.FactoryAgentResourceAuthOAuth,
 	})
 	require.NoError(t, err)
+	revokedTokens := make(chan string, 1)
+	var revocationEndpoint string
+	if editURL {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			assert.NoError(t, req.ParseForm())
+			select {
+			case revokedTokens <- req.Form.Get("token"):
+			default:
+				t.Error("unexpected second revocation request")
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(server.Close)
+		revocationEndpoint = server.URL
+	}
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
-		ClientID:      "client-1",
-		TokenEndpoint: "https://mcp.example.com/token",
+		ClientID:           "client-1",
+		TokenEndpoint:      "https://mcp.example.com/token",
+		Resource:           "https://mcp.example.com",
+		RevocationEndpoint: revocationEndpoint,
 	}))
 	refresh, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "old-refresh")
 	require.NoError(t, err)
@@ -91,18 +114,27 @@ func TestDisconnectFactoryAgentResourceOAuthDuringRefresh(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 
-	disconnectDone := make(chan struct{})
-	var disconnectErr error
+	const changedURL = "https://mcp.example.com/new-mcp"
+	editDone := make(chan struct{})
+	var editErr error
 	go func() {
-		defer close(disconnectDone)
-		_, disconnectErr = DisconnectFactoryAgentResourceOAuth(ctx, IntakeDependencies{Encryptor: r.Encryptor}, r.Organization.ID.String(), &pb.DisconnectFactoryAgentResourceOAuthRequest{
+		defer close(editDone)
+		deps := IntakeDependencies{Encryptor: r.Encryptor}
+		if editURL {
+			next := changedURL
+			_, editErr = UpdateFactoryAgentResource(ctx, deps, r.Organization.ID.String(), &pb.UpdateFactoryAgentResourceRequest{
+				FactoryId: factory.ID.String(), ResourceId: resource.ID.String(), Url: &next,
+			})
+			return
+		}
+		_, editErr = DisconnectFactoryAgentResourceOAuth(ctx, deps, r.Organization.ID.String(), &pb.DisconnectFactoryAgentResourceOAuthRequest{
 			FactoryId: factory.ID.String(), ResourceId: resource.ID.String(),
 		})
 	}()
-	// Release the provider response once disconnect waits for refresh or returns.
+	// Release the provider response once the edit waits for refresh or returns.
 	assert.Eventually(t, func() bool {
 		select {
-		case <-disconnectDone:
+		case <-editDone:
 			return true
 		default:
 		}
@@ -112,11 +144,21 @@ func TestDisconnectFactoryAgentResourceOAuthDuringRefresh(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 	close(respond)
 	require.NoError(t, <-refreshDone)
-	<-disconnectDone
-	require.NoError(t, disconnectErr)
+	<-editDone
+	require.NoError(t, editErr)
 
 	saved, err := factory.FindAgentResource(db, resource.ID)
 	require.NoError(t, err)
+	if editURL {
+		select {
+		case revokedToken := <-revokedTokens:
+			assert.Equal(t, "new-refresh", revokedToken)
+		default:
+			t.Error("the URL edit did not revoke the refreshed token")
+		}
+		assert.Equal(t, changedURL, saved.Config.Data().URL)
+		assert.Empty(t, saved.OAuthMetadata.Data().Resource)
+	}
 	assert.Equal(t, models.FactoryAgentResourceOAuthNotConnected, saved.OAuthState())
 	for _, name := range []string{models.FactoryAgentResourceSecretRefreshToken, models.FactoryAgentResourceSecretAccessToken} {
 		_, err := saved.FindSecret(db, name)
@@ -199,8 +241,17 @@ func Test__UpdateFactoryAgentResourceRevokesOAuthOnURLChange(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resource.UpsertSecret(db, models.FactoryAgentResourceSecretRefreshToken, encrypted))
 
-	nextURL := "https://other.example/mcp"
+	paddedURL := " \t" + resource.Config.Data().URL + " \n"
 	response, err := UpdateFactoryAgentResource(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, r.Organization.ID.String(), &pb.UpdateFactoryAgentResourceRequest{
+		FactoryId: factory.ID.String(), ResourceId: resource.ID.String(), Url: &paddedURL,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, resource.Config.Data().URL, response.GetResource().GetUrl())
+	assert.Equal(t, pb.FactoryAgentResource_OAUTH_STATUS_CONNECTED, response.GetResource().GetOauthStatus())
+	assert.False(t, revoked.Load())
+
+	nextURL := "https://other.example/mcp"
+	response, err = UpdateFactoryAgentResource(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, r.Organization.ID.String(), &pb.UpdateFactoryAgentResourceRequest{
 		FactoryId:  factory.ID.String(),
 		ResourceId: resource.ID.String(),
 		Url:        &nextURL,
@@ -463,11 +514,16 @@ func Test__finishFactoryAgentResourceOAuthLeavesDefaultUnsetWhenListFails(t *tes
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	var requested atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requested.Store(true)
 		assert.Equal(t, "Bearer access", req.Header.Get("Authorization"))
 		_, _ = io.WriteString(w, "<html>not json</html>")
 	}))
 	t.Cleanup(server.Close)
+	previous := http.DefaultClient
+	http.DefaultClient = server.Client()
+	t.Cleanup(func() { http.DefaultClient = previous })
 
 	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "mobbin", true, models.FactoryAgentResourceConfig{
 		Transport: "http",
@@ -475,12 +531,14 @@ func Test__finishFactoryAgentResourceOAuthLeavesDefaultUnsetWhenListFails(t *tes
 		Auth:      models.FactoryAgentResourceAuthOAuth,
 	})
 	require.NoError(t, err)
+	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{Resource: server.URL}))
 	require.NoError(t, resource.ClaimOAuthAttempt(db, "test-claim"))
 	require.NoError(t, finishFactoryAgentResourceOAuth(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, db, resource,
 		"test-claim", &mcp.TokenResponse{AccessToken: "access"}, r.User, models.FactoryAgentResourceOAuthNeedsReconnect, ""))
 
 	saved, err := factory.FindAgentResource(db, resource.ID)
 	require.NoError(t, err)
+	assert.True(t, requested.Load())
 	assert.Equal(t, models.FactoryAgentResourceOAuthConnected, saved.OAuthState())
 	assert.False(t, saved.Config.Data().ToolsDefaultApplied)
 	assert.Empty(t, saved.Config.Data().DisabledTools)
