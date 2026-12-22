@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/superplanehq/superplane/pkg/models/factory"
+	"github.com/superplanehq/superplane/pkg/redaction"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -38,15 +39,16 @@ var (
 )
 
 type FactoryWorkOrderArtifact struct {
-	ID             uuid.UUID
-	OrganizationID uuid.UUID
-	FactoryID      uuid.UUID
-	WorkOrderID    uuid.UUID
-	Type           string
-	Data           datatypes.JSON
-	Key            *string
-	CreatedByID    *uuid.UUID
-	CreatedAt      time.Time
+	ID                      uuid.UUID
+	OrganizationID          uuid.UUID
+	FactoryID               uuid.UUID
+	WorkOrderID             uuid.UUID
+	Type                    string
+	Data                    datatypes.JSON
+	Key                     *string
+	CreatedByID             *uuid.UUID
+	CreatedAt               time.Time
+	PlanPublicationVerified bool
 
 	CreatedBy *User `gorm:"foreignKey:CreatedByID"`
 }
@@ -56,12 +58,56 @@ func (FactoryWorkOrderArtifact) TableName() string {
 }
 
 type FactoryWorkOrderArtifactParams struct {
-	Type       string
-	Data       map[string]any
-	Key        string
-	CreatedBy  *uuid.UUID
-	Automation *factory.AutomationRef
-	Run        *factory.RunRef
+	Type          string
+	Data          map[string]any
+	Key           string
+	CreatedBy     *uuid.UUID
+	Automation    *factory.AutomationRef
+	Run           *factory.RunRef
+	publishedPlan bool
+}
+
+// ReadableData withholds historical plan bodies whose publication cannot be verified.
+func (a *FactoryWorkOrderArtifact) ReadableData() datatypes.JSON {
+	return a.ReadableDataForAgentContentAccess(true)
+}
+
+func (a *FactoryWorkOrderArtifact) ReadableDataForAgentContentAccess(allowed bool) datatypes.JSON {
+	if !a.isPlanningSpec() {
+		if !allowed && a.CreatedByID == nil {
+			return nil
+		}
+		return a.Data
+	}
+	var data map[string]any
+	if json.Unmarshal(a.Data, &data) != nil || data == nil {
+		return nil
+	}
+	filterPlanningArtifactData(data, allowed && a.PlanPublicationVerified, a.CreatedByID != nil)
+	encoded, _ := encodeArtifactData(data)
+	return encoded
+}
+
+func (a *FactoryWorkOrderArtifact) isPlanningSpec() bool {
+	return a.Key != nil && *a.Key == planningSpecArtifactKey(a.WorkOrderID)
+}
+
+func (a *FactoryWorkOrderArtifact) PublishedPlanBody() string {
+	if a.Type != FactoryWorkOrderArtifactTypeMarkdown {
+		return ""
+	}
+	var data map[string]any
+	if json.Unmarshal(a.ReadableData(), &data) != nil {
+		return ""
+	}
+	return extractArtifactString(data, "body")
+}
+
+func filterPlanningArtifactData(data map[string]any, verified, humanAuthor bool) {
+	_, agentRun := data[PlanningSpecArtifactCanvasRunID]
+	if !verified && (!humanAuthor || agentRun) {
+		delete(data, "body")
+	}
 }
 
 // MapFactoryWorkOrderArtifactKeyUniqueConstraintError maps a violation of
@@ -86,6 +132,7 @@ func (o *FactoryWorkOrder) CreateArtifact(
 	db *gorm.DB,
 	params FactoryWorkOrderArtifactParams,
 ) (*FactoryWorkOrderArtifact, error) {
+	params = params.redact()
 	artifactType := strings.TrimSpace(params.Type)
 
 	if err := validateArtifactData(artifactType, params.Data); err != nil {
@@ -114,15 +161,16 @@ func (o *FactoryWorkOrder) CreateArtifact(
 
 	now := time.Now()
 	artifact := &FactoryWorkOrderArtifact{
-		ID:             uuid.New(),
-		OrganizationID: o.OrganizationID,
-		FactoryID:      o.FactoryID,
-		WorkOrderID:    o.ID,
-		Type:           artifactType,
-		Data:           dataJSON,
-		Key:            key,
-		CreatedByID:    params.CreatedBy,
-		CreatedAt:      now,
+		ID:                      uuid.New(),
+		OrganizationID:          o.OrganizationID,
+		FactoryID:               o.FactoryID,
+		WorkOrderID:             o.ID,
+		Type:                    artifactType,
+		Data:                    dataJSON,
+		Key:                     key,
+		CreatedByID:             params.CreatedBy,
+		CreatedAt:               now,
+		PlanPublicationVerified: params.publishedPlan,
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -153,6 +201,7 @@ func (o *FactoryWorkOrder) UpsertArtifact(
 	db *gorm.DB,
 	params FactoryWorkOrderArtifactParams,
 ) (*FactoryWorkOrderArtifact, bool, error) {
+	params.Key = redaction.CredentialForms(params.Key)
 	if strings.TrimSpace(params.Key) == "" {
 		artifact, err := o.CreateArtifact(db, params)
 		return artifact, true, err
@@ -213,6 +262,7 @@ func (o *FactoryWorkOrder) UpsertArtifactByTypeAndTitle(
 	db *gorm.DB,
 	params FactoryWorkOrderArtifactParams,
 ) (*FactoryWorkOrderArtifact, bool, error) {
+	params = params.redact()
 	title, err := requiredArtifactMatchTitle(params.Data)
 	if err != nil {
 		return nil, false, err
@@ -334,6 +384,7 @@ func (o *FactoryWorkOrder) UpdateArtifactData(
 	for updateKey, value := range updates {
 		merged[updateKey] = value
 	}
+	merged = redaction.ObjectStrings(merged, redaction.CredentialForms)
 
 	if err := validateArtifactData(artifact.Type, merged); err != nil {
 		return nil, err
@@ -344,10 +395,9 @@ func (o *FactoryWorkOrder) UpdateArtifactData(
 		return nil, err
 	}
 
-	if err := tx.Model(artifact).Update("data", dataJSON).Error; err != nil {
+	if err := artifact.replaceData(tx, dataJSON, FactoryWorkOrderArtifactParams{}); err != nil {
 		return nil, err
 	}
-	artifact.Data = dataJSON
 
 	return artifact, nil
 }
@@ -568,6 +618,7 @@ func (o *FactoryWorkOrder) replaceArtifactData(
 	artifact *FactoryWorkOrderArtifact,
 	params FactoryWorkOrderArtifactParams,
 ) (*FactoryWorkOrderArtifact, error) {
+	params = params.redact()
 	requestedType := strings.TrimSpace(params.Type)
 	if artifact.Type != requestedType {
 		return nil, fmt.Errorf(
@@ -587,12 +638,44 @@ func (o *FactoryWorkOrder) replaceArtifactData(
 		return nil, err
 	}
 
-	if err := tx.Model(artifact).Update("data", dataJSON).Error; err != nil {
+	if err := artifact.replaceData(tx, dataJSON, params); err != nil {
 		return nil, err
 	}
-	artifact.Data = dataJSON
 
 	return artifact, nil
+}
+
+func (a *FactoryWorkOrderArtifact) replaceData(tx *gorm.DB, data datatypes.JSON, params FactoryWorkOrderArtifactParams) error {
+	updates := map[string]any{"data": data}
+	planningSpec := a.isPlanningSpec()
+	if planningSpec || params.CreatedBy == nil {
+		// A machine update can replace content on a row first created by a user.
+		updates["created_by_id"] = params.CreatedBy
+	}
+	if planningSpec {
+		updates["plan_publication_verified"] = params.publishedPlan
+	}
+	if err := tx.Model(a).Updates(updates).Error; err != nil {
+		return err
+	}
+	a.Data = data
+	if planningSpec || params.CreatedBy == nil {
+		a.CreatedByID = params.CreatedBy
+		a.CreatedBy = nil
+	}
+	if planningSpec {
+		a.PlanPublicationVerified = params.publishedPlan
+	}
+	return nil
+}
+
+func (params FactoryWorkOrderArtifactParams) redact() FactoryWorkOrderArtifactParams {
+	if params.publishedPlan {
+		return params // Publication already redacted the body and restored authorized file references.
+	}
+	params.Key = redaction.CredentialForms(params.Key)
+	params.Data = redaction.ObjectStrings(params.Data, redaction.CredentialForms)
+	return params
 }
 
 func findFactoryWorkOrderArtifactByKey(

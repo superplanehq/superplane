@@ -49,7 +49,7 @@ export function IntakeOwnerCreationDialog({
             Cancel
           </Button>
           <Button
-            disabled={(owner.required && !owner.value) || pending}
+            disabled={owner.ownerMissing || pending}
             onClick={async () => {
               setPending(true);
               setError(undefined);

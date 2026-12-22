@@ -1,5 +1,5 @@
 import { integrationKeys } from "./useIntegrations";
-import { useCodexActionGuard } from "@/pages/factories/codex/codexActionContext";
+import { useSubscriptionActionGuard } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import {
   factoriesCreateFactoryIntake,
   factoriesDeleteFactoryIntake,
@@ -332,11 +332,11 @@ export function useSearchFactoryIntakeItems({
 
 export function useImportFactoryIntakeItem(organizationId: string, factoryId: string) {
   const queryClient = useQueryClient();
-  const guardCodexAction = useCodexActionGuard(organizationId, factoryId);
+  const guardSubscriptionAction = useSubscriptionActionGuard(organizationId, factoryId);
 
   return useMutation({
     mutationFn: async (input: { intakeId: string; itemId: string }): Promise<FactoriesWorkOrder> => {
-      return guardCodexAction(async () => {
+      return guardSubscriptionAction(async () => {
         const response = await factoriesImportFactoryIntakeItem(
           withOrganizationHeader({
             organizationId,

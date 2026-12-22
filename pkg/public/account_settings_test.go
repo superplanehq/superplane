@@ -106,9 +106,24 @@ func TestUpdateAccount_UpdatesName(t *testing.T) {
 	r := support.Setup(t)
 	server, account, token := setupTestServer(r, t)
 
+	t.Run("a different origin cannot change the account name", func(t *testing.T) {
+		res := execRequest(server, requestParams{
+			method:     http.MethodPatch,
+			path:       "/account",
+			body:       []byte(`{"name":"Ada Byron"}`),
+			authCookie: token,
+			headers:    map[string]string{"Sec-Fetch-Site": "same-site"},
+		})
+		require.Equal(t, http.StatusForbidden, res.Code)
+		reloaded, err := models.FindAccountByID(account.ID.String())
+		require.NoError(t, err)
+		assert.Equal(t, account.Name, reloaded.Name)
+	})
+
 	body, err := json.Marshal(map[string]string{"name": "Ada Byron"})
 	require.NoError(t, err)
-	req, _ := http.NewRequest(http.MethodPatch, "/account", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPatch, "https://superplane.example/account", bytes.NewReader(body))
+	req.Header.Set("Origin", "https://superplane.example")
 	req.AddCookie(&http.Cookie{Name: "account_token", Value: token})
 	res := httptest.NewRecorder()
 	server.Router.ServeHTTP(res, req)

@@ -11,6 +11,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/automationspec"
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
@@ -218,8 +219,53 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 	invalid.Stage = stageKey
 	_, err = service.Create(ctx, invalid, r.User, source)
 	require.ErrorContains(t, err, "custom stage in this factory")
-	_, err = service.Validate(ctx, placement, strings.Replace(source, "task_enters_stage", "pull_request_updated", 1))
-	require.ErrorContains(t, err, "requires Verify")
+	withPRs := strings.Replace(source, "steps:", "  - uses: pull_request_opened\n    config: {include_drafts: true}\n  - uses: pull_request_updated\n  - uses: manual\n    run_context: [workspace]\nsteps:", 1)
+	_, err = service.Validate(ctx, placement, withPRs)
+	require.NoError(t, err)
+	prSource := strings.Replace(withPRs, "name: QA check", "name: QA pull requests", 1)
+	prAutomation, err := service.Create(ctx, placement, r.User, prSource)
+	require.NoError(t, err)
+	prVersion, err := models.FindLiveCanvasVersionInTransaction(db, prAutomation.ID)
+	require.NoError(t, err)
+	updatedPRSource := strings.Replace(prSource, "Check the changes.", "Review the changes.", 1)
+	_, err = service.Update(ctx, r.Organization.ID, prAutomation.ID, r.User, updatedPRSource, nil)
+	require.NoError(t, err)
+	prRead, err := service.Read(ctx, r.Organization.ID, prAutomation.ID)
+	require.NoError(t, err)
+	require.Equal(t, stageKey, prRead.Stage)
+	require.Equal(t, updatedPRSource, prRead.YAML)
+	prCanvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, prAutomation.ID)
+	require.NoError(t, err)
+	form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
+	})
+	require.NoError(t, err)
+	_, err = UpdateFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryCustomAutomationRequest{
+		FactoryId: factory.ID.String(), AutomationId: prAutomation.ID.String(),
+		Name: prCanvas.Name, Settings: form.GetCustomAutomation().GetSettings(),
+	})
+	require.NoError(t, err)
+	prSaved, err := models.FindLiveCanvasVersionInTransaction(db, prAutomation.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, prVersion.Edges, prSaved.Edges, "editing preserves the task, board, and PR branches")
+	legacyPRs, err := legacyAutomationTriggers(stageKey, prSaved.Nodes, prSaved.Edges)
+	require.NoError(t, err)
+	require.Len(t, legacyPRs, 4)
+	require.Equal(t, automationspec.TaskEntersStage, legacyPRs[0].Uses)
+	require.Equal(t, automationspec.PullRequestOpened, legacyPRs[1].Uses)
+	require.Equal(t, new(true), legacyPRs[1].Config.IncludeDrafts)
+	require.Equal(t, automationspec.PullRequestUpdated, legacyPRs[2].Uses)
+	require.Equal(t, automationspec.Manual, legacyPRs[3].Uses)
+	require.Equal(t, []string{"workspace"}, legacyPRs[3].ResolvedRunContext())
+	prOnlySource := strings.ReplaceAll(updatedPRSource, "  - uses: task_enters_stage\n", "")
+	prOnlySource = strings.ReplaceAll(prOnlySource, "  - uses: manual\n    run_context: [workspace]\n", "")
+	_, err = service.Update(ctx, r.Organization.ID, prAutomation.ID, r.User, prOnlySource, nil)
+	require.NoError(t, err)
+	prOnlyPlan, err := line.ExecutionPlan(db)
+	require.NoError(t, err)
+	require.Len(t, prOnlyPlan, 1, "the PR-only automation does not add a task step")
+	require.Equal(t, created.ID, prOnlyPlan[0].AppID)
+	require.NoError(t, prCanvas.SetColumnKey(db, ""))
 	scheduledSource := "apiVersion: v2\nkind: Automation\nname: Scheduled QA\ntriggers:\n  - uses: schedule\n    config:\n      cron: '0 9 * * *'\nsteps:\n  - name: Inspect\n    prompt: Check the changes.\n"
 	for _, unsupported := range []string{
 		scheduledSource,
@@ -393,14 +439,36 @@ func TestCanvasAutomationCustomStageRoundTripAndAdmission(t *testing.T) {
 		after, err := models.FindLiveCanvasVersionInTransaction(db, id)
 		require.NoError(t, err)
 		require.Equal(t, before.Edges, after.Edges)
+		dualDefinition := strings.Replace(manualDefinition, "uses: manual", "uses: manual\n    run_context: [task, workspace]", 1)
+		_, err = service.Update(ctx, r.Organization.ID, id, r.User, dualDefinition, nil)
+		require.NoError(t, err)
+		form, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{
+			FactoryId: factory.ID.String(), AutomationId: id.String(),
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"task", "workspace"}, form.GetCustomAutomation().GetSettings().GetTriggers()[0].GetRunContext())
+		dual, err := models.FindLiveCanvasVersionInTransaction(db, id)
+		require.NoError(t, err)
+		require.Subset(t, dual.Edges, before.Edges)
+		if id == legacyCanvas.ID {
+			_, err = service.Update(ctx, r.Organization.ID, id, r.User, manualDefinition, nil)
+			require.NoError(t, err)
+			_, err = RunFactoryCustomAutomation(ctx, onboardingDeps(r), r.Organization.ID.String(), &pb.RunFactoryCustomAutomationRequest{
+				FactoryId: factory.ID.String(), AutomationId: id.String(),
+			})
+			require.ErrorContains(t, err, "starts from a task")
+			boardDefinition := strings.Replace(manualDefinition, "uses: manual", "uses: manual\n    run_context: [workspace]", 1)
+			_, err = service.Update(ctx, r.Organization.ID, id, r.User, boardDefinition, nil)
+			require.NoError(t, err)
+		}
 	}
-	require.NoError(t, legacyCanvas.SetColumnKey(db, ""))
 	manualOrder, err := factory.CreateWorkOrder(db, "Manual QA", "", &r.User, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, manualOrder.TransitionOnDispatch(db, &r.User))
 	dispatch, waiting, err := line.DispatchStage(db, manualOrder)
 	require.NoError(t, err)
 	require.Empty(t, waiting)
+	require.Len(t, dispatch.Steps, 1, "the board-only automation does not add a task step")
 	require.Equal(t, "manual", dispatch.Steps[0].StartMode)
 	snapshot := serializeExecutionSteps(dispatch.Steps, nil)
 	require.Equal(t, created.ID.String(), snapshot[0].GetAppId())
@@ -633,9 +701,10 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 			if opened != nil {
 				require.Equal(t, new(false), doc.Triggers[1].Config.IncludeDrafts)
 				require.Equal(t, new(true), doc.Triggers[1].Config.OnlyOrgMembers)
+				require.Equal(t, []any{"opened", "labeled", "reopened"}, opened.Configuration["actions"])
 				runtime, err := models.FindCanvasNode(db, id, opened.ID)
 				require.NoError(t, err)
-				const warning = "Skipped acme/app PR #42. Check GitHub membership permissions."
+				const warning = "Skipped acme/app PR #42. Check GitHub repository permissions."
 				require.NoError(t, runtime.SetPROpenedMembershipWarning(db, warning))
 				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
 				require.NoError(t, err)
@@ -656,6 +725,7 @@ func TestCanvasAutomationLegacyImportProtectsGraphBehavior(t *testing.T) {
 				changed := customAutomationNode(version.Nodes, opened.ID)
 				require.NotNil(t, changed, "draft edits must keep the opened trigger ID")
 				require.Equal(t, false, changed.Configuration["ignoreDrafts"])
+				require.Equal(t, []any{"opened"}, changed.Configuration["actions"])
 				described, err := DescribeFactoryCustomAutomation(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCustomAutomationRequest{FactoryId: factory.ID.String(), AutomationId: id.String()})
 				require.NoError(t, err)
 				require.Equal(t, new(false), described.GetCustomAutomation().GetSettings().GetTriggers()[1].OnlyOrgMembers)
@@ -792,6 +862,43 @@ func TestAutomationFormFallbackRequiresVerifiedGraph(t *testing.T) {
 	require.ErrorContains(t, err, "Reopen it before you save")
 }
 
+func TestCanvasAutomationReappliesExportedScriptsInBYOKWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{VCSIntegrationID: &vcsID, AgentIntegrationID: &agentID}))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+	ctx := onboardingContext(r)
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	service := automations.Service{Backend: backend}
+	placement := automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}
+	const source = `apiVersion: v2
+kind: Automation
+name: Check repository
+triggers:
+  - uses: manual
+steps:
+  - name: Check
+    bash: git status --short
+`
+	created, err := service.Create(ctx, placement, r.User, source)
+	require.NoError(t, err)
+	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, created.ID)
+	require.NoError(t, err)
+	exported, err := backend.ImportLegacy(ctx, db, legacy)
+	require.NoError(t, err)
+	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, exported, nil)
+	require.NoError(t, err)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
+	require.NoError(t, err)
+	actual := selectCustomAutomationAgent(live.Nodes)
+	require.NotNil(t, actual)
+	require.True(t, models.IsScriptOnlyRunner(actual.ComponentName(), actual.Configuration))
+}
+
 func TestCanvasAutomationFollowsFactoryModelSource(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())
@@ -805,7 +912,8 @@ func TestCanvasAutomationFollowsFactoryModelSource(t *testing.T) {
 	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-5-5"})
 	require.NoError(t, err)
 	ctx := onboardingContext(r)
-	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
+	service := automations.Service{Backend: backend}
 	const source = `apiVersion: v2
 kind: Automation
 name: Inspect task
@@ -820,10 +928,32 @@ steps:
 	live, err := models.FindLiveCanvasVersionInTransaction(db, created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "runnerClaudeCode", selectCustomAutomationAgent(live.Nodes).ComponentName())
+	reviewSource := strings.NewReplacer(
+		"name: Inspect task", "name: Review changes\nagent: {enable_reviewer: true}",
+		"prompt: Inspect the task.", "bash: runner review --base main",
+	).Replace(source)
+	review, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}, r.User, reviewSource)
+	require.NoError(t, err)
+	reviewLive, err := models.FindLiveCanvasVersionInTransaction(db, review.ID)
+	require.NoError(t, err)
+	require.Equal(t, "runnerClaudeCode", selectCustomAutomationAgent(reviewLive.Nodes).ComponentName())
+	reviewLegacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, review.ID)
+	require.NoError(t, err)
+	reviewExport, err := backend.ImportLegacy(ctx, db, reviewLegacy)
+	require.NoError(t, err)
+	reviewDoc, err := automationspec.Parse(reviewExport)
+	require.NoError(t, err)
+	require.NotNil(t, reviewDoc.Agent)
+	require.True(t, reviewDoc.Agent.EnableReviewer)
 	stubProviderModels(r.Registry, "openai", []string{"gpt-5"})
 	changed, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceOpenAI, "sk-test", "", "")
 	require.NoError(t, err)
 	require.Contains(t, changed, created.ID)
+	reviewLive, err = models.FindLiveCanvasVersionInTransaction(db, review.ID)
+	require.NoError(t, err)
+	reviewer := selectCustomAutomationAgent(reviewLive.Nodes)
+	require.Equal(t, "runnerCodex", reviewer.ComponentName())
+	require.Equal(t, true, reviewer.Configuration["enableReviewer"])
 	live, err = models.FindLiveCanvasVersionInTransaction(db, created.ID)
 	require.NoError(t, err)
 	agent := selectCustomAutomationAgent(live.Nodes)
@@ -899,7 +1029,6 @@ steps:
 	})
 	require.NoError(t, err)
 	require.Equal(t, otherName, updated.GetCustomAutomation().GetSettings().GetAgent().GetCredentialIntegrationName())
-	backend := CanvasAutomationBackend{Deps: onboardingDeps(r)}
 	legacy, err := backend.FindLegacy(ctx, db, r.Organization.ID, created.ID)
 	require.NoError(t, err)
 	exported, err := backend.ImportLegacy(ctx, db, legacy)
@@ -925,6 +1054,113 @@ steps:
 	require.NoError(t, err)
 	_, err = service.Update(ctx, r.Organization.ID, created.ID, r.User, created.YAML, nil)
 	require.ErrorContains(t, err, "automation changed")
+}
+
+func TestCanvasAutomationRoundTripsAfterSwitchToClaudeSubscription(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, "github")
+	subscription, owner := true, r.User.String()
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		VCSIntegrationID: &vcsID, CodexSubscription: &subscription, CodexDefaultOwnerID: &owner,
+	}))
+	support.AssignOpenSystemTrial(t, r.Organization.ID)
+	connectClaudeForTest(t, db, r.Organization.ID, r.User)
+	createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBYOK))
+
+	ctx := onboardingContext(r)
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	cases := []struct {
+		level, want string
+		explicit    bool
+		id          uuid.UUID
+	}{
+		{level: "minimal", explicit: true},
+		{level: "xhigh"},
+		{level: "high", want: "high", explicit: true},
+	}
+	for i := range cases {
+		test := &cases[i]
+		source := "apiVersion: v2\nkind: Automation\nname: Inspect task with " + test.level + " thinking\n" +
+			"triggers:\n  - uses: manual\nagent:\n  thinking_level: " + test.level + "\n  skip_setup_commands: false\n"
+		if test.explicit {
+			source += "  harness: codex\n"
+		}
+		source += "steps:\n  - name: Inspect\n    prompt: Inspect the task.\n"
+		created, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}, r.User, source)
+		require.NoError(t, err)
+		test.id = created.ID
+	}
+	changed, _, err := SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceClaudeSubscription, "", "", "", r.User.String())
+	require.NoError(t, err)
+
+	for _, test := range cases {
+		t.Run(test.level, func(t *testing.T) {
+			require.Contains(t, changed, test.id)
+			live, err := models.FindLiveCanvasVersionInTransaction(db, test.id)
+			require.NoError(t, err)
+			agent := selectCustomAutomationAgent(live.Nodes)
+			assertClaudeSubscriptionAgent(t, agent)
+			require.Equal(t, test.want, configString(agent.Configuration, runner.ThinkingLevelKey), "live agent thinking level")
+
+			reopened, err := service.Read(ctx, r.Organization.ID, test.id)
+			require.NoError(t, err)
+			doc, err := automationspec.Parse(reopened.YAML)
+			require.NoError(t, err)
+			require.NotNil(t, doc.Agent)
+			require.Equal(t, test.want, doc.Agent.ThinkingLevel, "saved YAML thinking level")
+			require.NotNil(t, doc.Agent.SkipSetupCommands)
+			require.False(t, *doc.Agent.SkipSetupCommands)
+			if test.explicit {
+				require.Equal(t, automationspec.ClaudeCode, doc.Agent.Harness)
+				require.Equal(t, &automationspec.Credentials{Source: automationspec.Subscription}, doc.Agent.Credentials)
+			} else {
+				require.Empty(t, doc.Agent.Harness)
+				require.Nil(t, doc.Agent.Credentials)
+			}
+
+			edited := strings.Replace(reopened.YAML, "Inspect the task.", "Review the task.", 1)
+			_, err = service.Update(ctx, r.Organization.ID, test.id, r.User, edited, nil)
+			require.NoError(t, err)
+			saved, err := service.Read(ctx, r.Organization.ID, test.id)
+			require.NoError(t, err)
+			require.Equal(t, edited, saved.YAML)
+		})
+	}
+
+	// Set a Claude subscription effort on the explicit agent that kept high.
+	id := cases[2].id
+	saved, err := service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	edited := strings.Replace(saved.YAML, "thinking_level: high", "thinking_level: max", 1)
+	saved, err = service.Update(ctx, r.Organization.ID, id, r.User, edited, nil)
+	require.NoError(t, err)
+	require.Equal(t, edited, saved.YAML)
+
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceClaudeSubscription, "", "", "", r.User.String())
+	require.NoError(t, err)
+	saved, err = service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	require.Equal(t, edited, saved.YAML)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	require.Equal(t, "max", configString(selectCustomAutomationAgent(live.Nodes).Configuration, runner.ThinkingLevelKey))
+
+	stubProviderModels(r.Registry, "claude", []string{"claude-opus-5-5"})
+	_, _, err = SwitchFactoryModelSourceInTransaction(ctx, r.Registry, r.Organization.ID.String(), factory.ID.String(), modelSourceAnthropic, "", "", "")
+	require.NoError(t, err)
+	saved, err = service.Read(ctx, r.Organization.ID, id)
+	require.NoError(t, err)
+	doc, err := automationspec.Parse(saved.YAML)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Agent)
+	require.Empty(t, doc.Agent.ThinkingLevel)
+	live, err = models.FindLiveCanvasVersionInTransaction(db, id)
+	require.NoError(t, err)
+	require.Empty(t, configString(selectCustomAutomationAgent(live.Nodes).Configuration, runner.ThinkingLevelKey))
 }
 
 func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
@@ -990,6 +1226,88 @@ func TestCanvasAutomationImportsSwitchedSubscription(t *testing.T) {
 	agent = intakeAgentFromCanvasNodes(live.Nodes)
 	require.True(t, agent.subscription())
 	require.Empty(t, agent.Model)
+}
+
+func TestCanvasAutomationPreservesNativeCursorModel(t *testing.T) {
+	r := support.Setup(t)
+	ctx := onboardingContext(r)
+	db := database.DB(ctx)
+	seedAutomationTestFleets(t, "e1-large-amd64")
+	factory := seedHandOffFactory(t, r, db)
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	const model = "claude-opus-4.6"
+	connectCursorForTest(t, db, orgID, r.User, cursor.Model{
+		ID: model, Variants: []cursor.Variant{{Name: "Fast", Params: []cursor.Parameter{{ID: "fast", Value: "true"}}}},
+	})
+	vcsID := createReadyOnboardingIntegration(t, orgID, "github")
+	subscription, provider, owner := true, string(models.SubscriptionProviderCursor), r.User.String()
+	harness := models.FactoryOnboardingAgentHarnessCursor
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		VCSIntegrationID: &vcsID, AgentHarness: &harness, CodexSubscription: &subscription,
+		MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &owner,
+	}))
+	service := automations.Service{Backend: CanvasAutomationBackend{Deps: onboardingDeps(r)}}
+	placement := automations.Placement{OrganizationID: orgID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}
+	for _, tc := range []struct {
+		name  string
+		agent automationspec.Agent
+	}{
+		{"inherited harness", automationspec.Agent{Model: model}},
+		{"explicit harness", automationspec.Agent{Harness: automationspec.Cursor, Model: model, CursorVariant: "fast=true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, err := automationspec.Encode(automationspec.Definition{
+				Name:     "Inspect with " + tc.name,
+				Agent:    &tc.agent,
+				Triggers: []automationspec.Trigger{{Uses: automationspec.Manual}},
+				Steps:    []automationspec.Step{{Name: "Inspect", Prompt: "Inspect the task."}},
+			})
+			require.NoError(t, err)
+			created, err := service.Create(ctx, placement, r.User, source)
+			require.NoError(t, err)
+			saved, err := service.Read(ctx, orgID, created.ID)
+			require.NoError(t, err)
+			doc, err := automationspec.Parse(saved.YAML)
+			require.NoError(t, err)
+			require.NotNil(t, doc.Agent)
+			require.Equal(t, model, doc.Agent.Model)
+			require.Equal(t, tc.agent.CursorVariant, doc.Agent.CursorVariant)
+			_, err = service.Update(ctx, orgID, created.ID, r.User, saved.YAML, &saved.Revision)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestCanvasAutomationPreservesNativeCursorModelInConfiguration(t *testing.T) {
+	f := newConfigurationLifecycleFixture(t)
+	db := database.DB(t.Context())
+	orgID := f.r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	const model = "anthropic/claude-opus-4.6"
+	connectCursorForTest(t, db, orgID, f.r.User, cursor.Model{ID: model, Default: true})
+	_, _, err := SwitchFactoryModelSourceInTransaction(f.ctx, f.r.Registry, orgID.String(), f.factory.ID.String(), modelSourceCursorSubscription, "", "", "", f.r.User.String())
+	require.NoError(t, err)
+	bundle := f.export(t)
+	addConfigurationLifecycleAutomation(t, bundle, "cursor-audit", "Cursor audit")
+	bundle.Files[1].Content += "agent: {model: " + model + "}\n"
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	_, err = f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+
+	exported, err := ExportFactoryConfiguration(f.ctx, orgID.String(), &pb.ExportFactoryConfigurationRequest{
+		FactoryId: f.factory.ID.String(), LineId: f.line.ID.String(),
+	})
+	require.NoError(t, err)
+	require.Len(t, exported.Bundle.Files, 2)
+	doc, err := automationspec.Parse(exported.Bundle.Files[1].Content)
+	require.NoError(t, err)
+	require.NotNil(t, doc.Agent)
+	require.Equal(t, model, doc.Agent.Model)
+	plan = f.plan(t, exported.Bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
 }
 
 func TestCanvasAutomationResolvesAllowedDefaultModel(t *testing.T) {

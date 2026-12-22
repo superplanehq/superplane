@@ -55,14 +55,20 @@ func configurationCatalogInstalledIntake(t *testing.T, f configurationFixture, t
 	t.Helper()
 	source := strings.TrimPrefix(templateID, "intake:")
 	provider := configurationIntakeProvider(source)
-	id := createReadyOnboardingIntegration(t, f.r.Organization.ID, provider)
-	configureConfigurationCatalogIntegration(t, f, id, provider)
+	var id string
+	if source == models.FactoryIntakeSourceSlackMentions {
+		f.r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: slackIntakeTestHTTP{}}
+		id = createSlackIntakeTestIntegration(t, f.r).ID.String()
+	} else {
+		id = createReadyOnboardingIntegration(t, f.r.Organization.ID, provider)
+		configureConfigurationCatalogIntegration(t, f, id, provider)
+	}
 	deps := testIntakeDependencies(f.r)
 	if source == models.FactoryIntakeSourcePagerDutyIncidents {
 		db := database.DB(t.Context())
 		integration, err := models.FindIntegrationInTransaction(db, f.r.Organization.ID, uuid.MustParse(id))
 		require.NoError(t, err)
-		canvas, err := createIntakeCanvas(f.ctx, deps, intakeCanvasRequest{
+		canvas, err := createIntakeCanvas(f.ctx, db, deps, intakeCanvasRequest{
 			OrganizationID: f.r.Organization.ID, FactoryID: f.factory.ID, Source: source, Name: "Saved intake",
 			Binding: configurationIntakeBinding(factoryConfigurationBinding{ResourceID: "project"}, integration, source), Settings: defaultIntakeSettings(),
 		})
@@ -74,6 +80,8 @@ func configurationCatalogInstalledIntake(t *testing.T, f configurationFixture, t
 		req := &pb.CreateFactoryIntakeRequest{FactoryId: f.factory.ID.String(), Name: "Saved intake", Source: serializeFactoryIntakeSource(source),
 			IntegrationId: id, ResourceId: "project", SkipInitialImport: true}
 		switch source {
+		case models.FactoryIntakeSourceSlackMentions:
+			req.ResourceId = "C42"
 		case models.FactoryIntakeSourceLinearIssues:
 			req.Settings = &pb.FactoryIntake_Settings{LinearTeamId: "team", LinearProjectIds: []string{"project", "second"}, LinearIncludeIssuesWithoutProject: proto.Bool(false)}
 		case models.FactoryIntakeSourceSentryExceptions:
@@ -146,6 +154,10 @@ func TestFactoryConfigurationAppliesSupportedCatalogEntries(t *testing.T) {
 				var bundle *pb.FactoryConfigurationBundle
 				if needsSetup {
 					automation, _ = configurationCatalogInstalledIntake(t, f, entry.ID)
+					if source == models.FactoryIntakeSourceSlackMentions {
+						require.NotNil(t, automation.Binding)
+						require.Equal(t, "C42", automation.Binding.ResourceID)
+					}
 					bundle = f.export(t)
 					configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
 						a.Name = "Renamed intake"
@@ -225,6 +237,51 @@ func TestFactoryConfigurationAppliesSupportedCatalogEntries(t *testing.T) {
 	}
 }
 
+func TestFactoryConfigurationRoundTripsSlackChannelScopes(t *testing.T) {
+	for _, scope := range []string{"C42,C43", "*"} {
+		t.Run(scope, func(t *testing.T) {
+			f := configurationCatalogFixture(t)
+			f.r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: slackIntakeTestHTTP{channelLookupFails: scope == "*"}}
+			integration := createSlackIntakeTestIntegration(t, f.r)
+			created, err := CreateFactoryIntake(f.ctx, testIntakeDependencies(f.r), f.r.Organization.ID.String(), &pb.CreateFactoryIntakeRequest{
+				FactoryId: f.factory.ID.String(), Source: pb.FactoryIntake_SOURCE_SLACK_MENTIONS,
+				IntegrationId: integration.ID.String(), ResourceId: scope, Name: "Saved Slack intake",
+			})
+			require.NoError(t, err)
+
+			bundle := f.export(t)
+			var manifest factoryConfigurationManifest
+			require.NoError(t, goyaml.Unmarshal([]byte(bundle.Files[0].Content), &manifest))
+			var automationID string
+			for _, stage := range manifest.Stages {
+				for _, automation := range stage.Automations {
+					if automation.Name == "Saved Slack intake" {
+						require.NotNil(t, automation.Binding)
+						require.Equal(t, scope, automation.Binding.ResourceID)
+						automationID = automation.ID
+					}
+				}
+			}
+			require.NotEmpty(t, automationID)
+			configurationUpdateCatalogAutomation(t, bundle, automationID, func(a *factoryConfigurationAutomation) { a.Name = "Renamed Slack intake" })
+			plan := f.plan(t, bundle)
+			require.Empty(t, plan.Diagnostics)
+			require.NotEmpty(t, plan.Changes)
+			_, err = f.apply(bundle, plan.BaseStateToken)
+			require.NoError(t, err)
+
+			listed, err := ListFactoryIntakes(f.ctx, f.r.Organization.ID.String(), &pb.ListFactoryIntakesRequest{FactoryId: f.factory.ID.String()})
+			require.NoError(t, err)
+			index := slices.IndexFunc(listed.GetIntakes(), func(i *pb.FactoryIntake) bool { return i.GetId() == created.GetIntake().GetId() })
+			require.NotEqual(t, -1, index)
+			saved := listed.GetIntakes()[index]
+			require.Equal(t, "Renamed Slack intake", saved.GetName())
+			require.True(t, saved.GetHealthy())
+			require.Equal(t, scope, saved.GetResourceId())
+		})
+	}
+}
+
 func TestFactoryConfigurationPreservesInstalledWebhookIntake(t *testing.T) {
 	f := newConfigurationFixture(t)
 	deps := testIntakeDependencies(f.r)
@@ -292,6 +349,54 @@ func TestFactoryConfigurationPreservesInstalledWebhookIntake(t *testing.T) {
 	plan = f.plan(t, bundle)
 	require.Len(t, plan.Diagnostics, 1)
 	require.Contains(t, plan.Diagnostics[0].Field, ".binding")
+}
+
+func TestFactoryConfigurationReenablesReviewRequestCheck(t *testing.T) {
+	f := configurationCatalogFixture(t)
+	automation := configurationCatalogEntry(t, reviewRequestTemplateID)
+	bundle := configurationCatalogBundle(t, f, automation, reviewRequestTemplateID)
+	sync := func(template map[string]any) {
+		t.Helper()
+		configurationUpdateCatalogAutomation(t, bundle, automation.ID, func(a *factoryConfigurationAutomation) {
+			a.With = map[string]any{"template": template}
+		})
+		plan := f.plan(t, bundle)
+		require.Empty(t, plan.Diagnostics)
+		require.NotEmpty(t, plan.Changes)
+		_, err := f.apply(bundle, plan.BaseStateToken)
+		require.NoError(t, err)
+	}
+	assertCheck := func(enabled bool, generation int) {
+		t.Helper()
+		canvas, err := models.FindCanvasByName(database.DB(t.Context()), f.factory.OrganizationID, &f.factory.ID, automation.Name)
+		require.NoError(t, err)
+		live := resetTestLiveVersion(t, canvas)
+		agent := findIntakeNode(live.Nodes, reviewRequestAgentNodeID)
+		check := findIntakeNode(live.Nodes, "pr-check-pending")
+		require.NotNil(t, agent)
+		require.NotNil(t, check)
+		require.EqualValues(t, generation, agent.Configuration["prCheckActivationGeneration"])
+		require.Equal(t, enabled, check.Configuration["enabled"])
+		require.EqualValues(t, generation, check.Configuration["activationGeneration"])
+	}
+
+	sync(map[string]any{"publish_pr_check": true})
+	assertCheck(true, 1)
+	sync(map[string]any{"publish_pr_check": false})
+	assertCheck(false, 1)
+	// A disabled check rejects its old generation, so re-enabling needs a new one.
+	sync(map[string]any{"publish_pr_check": true})
+	assertCheck(true, 2)
+
+	plan := f.plan(t, bundle)
+	require.Empty(t, plan.Diagnostics)
+	require.Empty(t, plan.Changes)
+	result, err := f.apply(bundle, plan.BaseStateToken)
+	require.NoError(t, err)
+	require.False(t, result.Changed)
+
+	sync(map[string]any{"publish_pr_check": true, "review_threshold": "critical"})
+	assertCheck(true, 2)
 }
 
 func configurationAssertCatalogBindingChange(t *testing.T, f configurationFixture, canvas *models.Canvas, automation factoryConfigurationAutomation, bundle *pb.FactoryConfigurationBundle, templateID string) {
@@ -439,7 +544,8 @@ func configurationAssertCatalogSupportingRecords(t *testing.T, f configurationFi
 		if node.Type != models.NodeTypeTrigger || node.AppInstallationID == nil {
 			continue
 		}
-		if strings.HasPrefix(node.ComponentName(), "sentry.") || strings.HasPrefix(node.ComponentName(), "datadog.") {
+		if strings.HasPrefix(node.ComponentName(), "sentry.") || strings.HasPrefix(node.ComponentName(), "datadog.") ||
+			node.ComponentName() == "slack.onAppMention" {
 			var subscription models.IntegrationSubscription
 			require.NoError(t, db.Where("workflow_id = ? AND node_id = ?", canvas.ID, node.NodeID).First(&subscription).Error)
 			require.Equal(t, *node.AppInstallationID, subscription.InstallationID)

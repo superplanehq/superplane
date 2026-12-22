@@ -218,7 +218,7 @@ function FactorySettingsApiKeysList() {
     <div data-testid="factory-settings-api-keys">
       <FactorySettingsPageFrame
         title="API keys"
-        subtitle={`Organization API keys for ${organizationName}. These are not personal access tokens.`}
+        subtitle={`API keys belong to ${organizationName}. Each key has its own role and permissions.`}
         actions={renderCreateButton("api-key-create-btn")}
       >
         <FactorySettingsCard data-testid="factory-settings-api-keys-list">

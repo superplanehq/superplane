@@ -5,17 +5,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/superplanehq/superplane/pkg/features"
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
+	"github.com/superplanehq/superplane/pkg/billing"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
 func TestOrganizationRunnerAssignmentsProceedConcurrently(t *testing.T) {
 	f := newRunnerCapacityTest(t, new(2))
-	require.NoError(t, models.EnableExperimentalFeature(f.organizationID, features.FeatureOrganizationRunners))
+	require.NoError(t, support.SetRunnerAccess(f.db, f.organizationID, true))
 	firstFleet := newOrganizationTestRunnerFleet(f.organizationID, "first")
 	secondFleet := newOrganizationTestRunnerFleet(f.organizationID, "second")
 	require.NoError(t, firstFleet.Create(f.db))
@@ -58,7 +61,7 @@ func TestOrganizationRunnerDisablementPreservesWork(t *testing.T) {
 			f := newRunnerCapacityTest(t, new(3))
 			fleet := newOrganizationTestRunnerFleet(f.organizationID, "private-amd64")
 			require.NoError(t, fleet.Create(f.db))
-			require.NoError(t, models.EnableExperimentalFeature(f.organizationID, features.FeatureOrganizationRunners))
+			require.NoError(t, support.SetRunnerAccess(f.db, f.organizationID, true))
 			active, queued := f.task(f.organizationID, fleet.ID), f.task(f.organizationID, fleet.ID)
 			scheduled, err := models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 3)
 			require.NoError(t, err)
@@ -66,7 +69,7 @@ func TestOrganizationRunnerDisablementPreservesWork(t *testing.T) {
 			runner := f.runner(fleet.ID)
 			require.NoError(t, active.Reserve(f.db, runner.ID))
 			if disable == "feature" {
-				require.NoError(t, models.DisableExperimentalFeature(f.organizationID, features.FeatureOrganizationRunners))
+				require.NoError(t, support.SetRunnerAccess(f.db, f.organizationID, false))
 			} else {
 				require.NoError(t, fleet.SetEnabled(f.db, false))
 			}
@@ -91,7 +94,7 @@ func TestOrganizationRunnerDisablementPreservesWork(t *testing.T) {
 			scheduled, err = models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 3)
 			require.NoError(t, err)
 			assert.Empty(t, scheduled)
-			require.NoError(t, models.EnableExperimentalFeature(f.organizationID, features.FeatureOrganizationRunners))
+			require.NoError(t, support.SetRunnerAccess(f.db, f.organizationID, true))
 			require.NoError(t, fleet.SetEnabled(f.db, true))
 			scheduled, err = models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 3)
 			require.NoError(t, err)
@@ -102,13 +105,24 @@ func TestOrganizationRunnerDisablementPreservesWork(t *testing.T) {
 }
 
 func TestOrganizationRunnerAdmissionSerializesWithDisablement(t *testing.T) {
-	for _, disable := range []string{"feature", "fleet"} {
+	for _, disable := range []string{"feature", "fleet", "plan"} {
 		for _, first := range []string{"assignment", "disablement"} {
 			t.Run(disable+"/"+first, func(t *testing.T) {
 				f := newRunnerCapacityTest(t, new(1))
 				fleet := newOrganizationTestRunnerFleet(f.organizationID, "private-amd64")
 				require.NoError(t, fleet.Create(f.db))
-				require.NoError(t, models.EnableExperimentalFeature(f.organizationID, features.FeatureOrganizationRunners))
+				if disable == "plan" {
+					plan := &billingmodels.BillingPlan{
+						Key: "runner_" + uuid.NewString()[:8], Name: "Runner access",
+						Category: "paid", Visibility: "private", CreditFrequency: "none", CreditExpiration: "never",
+						Features: []string{billing.FeatureOrganizationRunners},
+					}
+					require.NoError(t, billingmodels.SaveBillingPlan(f.db, plan))
+					_, err := billingmodels.SetAdminOrganizationPlan(f.db, f.organizationID, plan.Key, nil)
+					require.NoError(t, err)
+				} else {
+					require.NoError(t, support.SetRunnerAccess(f.db, f.organizationID, true))
+				}
 				task := f.task(f.organizationID, fleet.ID)
 				_, err := models.ScheduleOrganizationRunnerTasks(f.db, f.organizationID, 1)
 				require.NoError(t, err)
@@ -117,10 +131,15 @@ func TestOrganizationRunnerAdmissionSerializesWithDisablement(t *testing.T) {
 				defer holder.Rollback()
 				assignment := func(tx *gorm.DB) error { return task.Reserve(tx, runner.ID) }
 				disablement := func(tx *gorm.DB) error {
-					if disable == "fleet" {
+					switch disable {
+					case "fleet":
 						return fleet.SetEnabled(tx, false)
+					case "plan":
+						_, err := billingmodels.SetAdminOrganizationPlan(tx, f.organizationID, billingmodels.BillingPlanNone, nil)
+						return err
+					default:
+						return support.SetRunnerAccess(tx, f.organizationID, false)
 					}
-					return models.DisableExperimentalFeatureInTransaction(tx, f.organizationID, features.FeatureOrganizationRunners)
 				}
 				lead, follow := assignment, disablement
 				if first == "disablement" {

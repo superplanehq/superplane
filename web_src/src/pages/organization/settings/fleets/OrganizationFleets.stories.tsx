@@ -6,7 +6,6 @@ import {
   PRIMARY_FACTORY_KEY,
   type FactoriesFixture,
 } from "@/pages/factories/__fixtures__/factoryPageResponses";
-import { FEATURE_ORGANIZATION_RUNNERS } from "@/lib/experimentalFeatures";
 
 const fleet = {
   id: "self-hosted",
@@ -46,8 +45,10 @@ function FleetStory({
   return (
     <FactoriesHarness
       pathSuffix={`workspaces/${PRIMARY_FACTORY_KEY}/settings/organization/fleets${suffix}`}
-      experimentalFeatures={featureEnabled ? [FEATURE_ORGANIZATION_RUNNERS] : []}
-      factoriesFixture={{ ...defaultFactoriesFixture, organizationFleetManagement: management }}
+      factoriesFixture={{
+        ...defaultFactoriesFixture,
+        organizationFleetManagement: { ...management, runnerAccessEnabled: featureEnabled },
+      }}
     />
   );
 }
@@ -79,16 +80,23 @@ export const CreateFleet: Story = {
     await userEvent.click(await within(canvasElement).findByRole("button", { name: "Create fleet" }));
   },
 };
+async function openConnectRunner(canvasElement: HTMLElement) {
+  await userEvent.click(await within(canvasElement).findByRole("button", { name: "Fleet actions" }));
+  await userEvent.click(
+    await within(canvasElement.ownerDocument.body).findByRole("menuitem", { name: "Connect runner" }),
+  );
+}
+
 export const ConnectRunnerLifecycle: Story = {
   args: { management: { fleets: [fleet], runners: [] }, suffix: "/self-hosted" },
   play: async ({ canvasElement }) => {
-    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Connect runner" }));
+    await openConnectRunner(canvasElement);
   },
 };
-export const ChangeRunnerVersion: Story = {
+export const EditMetadata: Story = {
   args: { management: { fleets: [fleet], runners: [] }, suffix: "/self-hosted" },
   play: async ({ canvasElement }) => {
-    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Change runner version" }));
+    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Edit metadata" }));
   },
 };
 export const ReadOnly: Story = {
@@ -101,7 +109,7 @@ export const ApiError: Story = { args: { management: { fleets: [], runners: [], 
 export const WaitingForConnection: Story = {
   args: { management: { fleets: [fleet], runners: [], connection: "waiting" }, suffix: "/self-hosted" },
   play: async ({ canvasElement }) => {
-    await userEvent.click(await within(canvasElement).findByRole("button", { name: "Connect runner" }));
+    await openConnectRunner(canvasElement);
     await userEvent.click(await within(canvasElement).findByRole("button", { name: "Next" }));
     await userEvent.click(await within(canvasElement).findByRole("button", { name: "Generate registration" }));
   },
@@ -110,7 +118,7 @@ export const DockerRunner: Story = {
   args: { management: { fleets: [fleet], runners: [] }, suffix: "/self-hosted" },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "Connect runner" }));
+    await openConnectRunner(canvasElement);
     await userEvent.click(await canvas.findByRole("button", { name: "Next" }));
     await userEvent.click(await canvas.findByRole("tab", { name: "Docker" }));
     await userEvent.click(await canvas.findByRole("button", { name: "Generate registration" }));

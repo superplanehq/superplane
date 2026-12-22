@@ -4,6 +4,7 @@ import githubIcon from "@/assets/icons/integrations/github.svg";
 import jiraIcon from "@/assets/icons/integrations/jira.svg";
 import linearIcon from "@/assets/icons/integrations/linear.svg";
 import notionIcon from "@/assets/icons/integrations/notion.svg";
+import slackIcon from "@/assets/icons/integrations/slack.svg";
 import sentryIcon from "@/assets/icons/integrations/sentry.svg";
 import webhookIcon from "@/assets/icons/webhook.svg";
 import { FEATURE_FACTORY_DATADOG_INTAKE, FEATURE_FACTORY_SCHEDULED_INTAKE } from "@/lib/experimentalFeatures";
@@ -82,6 +83,12 @@ export const ADD_INTAKE_TEMPLATES: AddIntakeTemplate[] = [
     name: "Linear issues",
     description: "Create a task when a Linear issue is created in the selected team.",
     iconSrc: linearIcon,
+  },
+  {
+    id: "slack-mentions",
+    name: "Slack mentions",
+    description: "Creates tasks when someone mentions the Slack app.",
+    iconSrc: slackIcon,
   },
   {
     id: "webhook",

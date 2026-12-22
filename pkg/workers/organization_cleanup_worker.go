@@ -171,6 +171,13 @@ func (w *OrganizationCleanupWorker) processOrganization(tx *gorm.DB, organizatio
 	if !drained {
 		return nil
 	}
+	drained, err = models.DrainOrganizationClaudeConnections(tx, organization.ID, time.Now())
+	if err != nil {
+		return fmt.Errorf("drain organization Claude connections: %w", err)
+	}
+	if !drained {
+		return nil
+	}
 	if err := tx.Unscoped().Where("organization_id = ?", organization.ID).Delete(&models.User{}).Error; err != nil {
 		return fmt.Errorf("delete organization users: %w", err)
 	}

@@ -72,6 +72,9 @@ const (
 	CloudBuildTopicID           = "cloud-builds"
 	ArtifactPushTopicID         = "gcr"
 	ContainerAnalysisTopicID    = "container-analysis-occurrences-v1"
+
+	// Pub/Sub allows 10 MB of data before base64 encoding and JSON wrapping.
+	maxPubSubBodyBytes = 16 << 20
 )
 
 type Configuration struct {
@@ -1121,6 +1124,19 @@ type logEntry struct {
 	InsertID     string               `json:"insertId"`
 }
 
+func readPubSubBody(ctx core.HTTPRequestContext) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(ctx.Response, ctx.Request.Body, maxPubSubBodyBytes))
+	if _, ok := err.(*http.MaxBytesError); ok {
+		ctx.Response.WriteHeader(http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+	if err != nil {
+		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		return nil, false
+	}
+	return body, true
+}
+
 func (g *GCP) handleEvent(ctx core.HTTPRequestContext) {
 	token := ctx.Request.URL.Query().Get("token")
 	if token == "" {
@@ -1147,9 +1163,8 @@ func (g *GCP) handleEvent(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	body, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+	body, ok := readPubSubBody(ctx)
+	if !ok {
 		return
 	}
 
@@ -1249,9 +1264,8 @@ func (g *GCP) handleCloudBuildEvent(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	body, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+	body, ok := readPubSubBody(ctx)
+	if !ok {
 		return
 	}
 
@@ -1331,9 +1345,8 @@ func (g *GCP) handleArtifactPushEvent(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	body, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+	body, ok := readPubSubBody(ctx)
+	if !ok {
 		return
 	}
 
@@ -1412,9 +1425,8 @@ func (g *GCP) handleArtifactAnalysisEvent(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	body, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+	body, ok := readPubSubBody(ctx)
+	if !ok {
 		return
 	}
 
@@ -1499,9 +1511,8 @@ func (g *GCP) handlePubSubEvent(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	body, err := io.ReadAll(ctx.Request.Body)
-	if err != nil {
-		ctx.Response.WriteHeader(http.StatusInternalServerError)
+	body, ok := readPubSubBody(ctx)
+	if !ok {
 		return
 	}
 

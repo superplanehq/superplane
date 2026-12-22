@@ -2,7 +2,6 @@ package factories
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/superplanehq/superplane/pkg/database"
@@ -17,7 +16,7 @@ const (
 	maxWorkOrderEventsLimit     = 200
 )
 
-func ListWorkOrderEvents(ctx context.Context, organizationID string, req *pb.ListWorkOrderEventsRequest) (*pb.ListWorkOrderEventsResponse, error) {
+func ListWorkOrderEvents(ctx context.Context, organizationID string, req *pb.ListWorkOrderEventsRequest, canReadAgentContent bool) (*pb.ListWorkOrderEventsResponse, error) {
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to list work order events")
@@ -47,9 +46,13 @@ func ListWorkOrderEvents(ctx context.Context, organizationID string, req *pb.Lis
 		return nil, factoryErrorToStatus(err, "failed to list work order events")
 	}
 
-	serialized, err := serializeWorkOrderEvents(events)
-	if err != nil {
-		return nil, factoryErrorToStatus(err, "failed to list work order events")
+	serialized := make([]*pb.WorkOrderEvent, 0, len(events))
+	for _, event := range events {
+		entry, err := serializeWorkOrderEvent(event, canReadAgentContent)
+		if err != nil {
+			return nil, factoryErrorToStatus(err, "failed to list work order events")
+		}
+		serialized = append(serialized, entry)
 	}
 
 	return &pb.ListWorkOrderEventsResponse{
@@ -60,23 +63,9 @@ func ListWorkOrderEvents(ctx context.Context, organizationID string, req *pb.Lis
 	}, nil
 }
 
-func serializeWorkOrderEvents(events []models.FactoryWorkOrderEvent) ([]*pb.WorkOrderEvent, error) {
-	result := make([]*pb.WorkOrderEvent, 0, len(events))
-
-	for _, event := range events {
-		serialized, err := serializeWorkOrderEvent(event)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, serialized)
-	}
-
-	return result, nil
-}
-
-func serializeWorkOrderEvent(event models.FactoryWorkOrderEvent) (*pb.WorkOrderEvent, error) {
-	var payload map[string]any
-	if err := json.Unmarshal(event.Data, &payload); err != nil {
+func serializeWorkOrderEvent(event models.FactoryWorkOrderEvent, canReadAgentContent bool) (*pb.WorkOrderEvent, error) {
+	payload, err := event.ReadablePayload(canReadAgentContent)
+	if err != nil {
 		return nil, err
 	}
 

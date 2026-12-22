@@ -56,6 +56,7 @@ kind: Automation
 name: Inspect revisions
 triggers:
   - uses: pull_request_updated
+    run_context: [workspace]
 steps:
   - name: Print marker
     bash: echo ready
@@ -76,8 +77,8 @@ steps:
 	}
 	require.NoError(t, json.Unmarshal(body, &failure))
 	require.Len(t, failure.Diagnostics, 1)
-	require.Equal(t, "triggers[0].uses", failure.Diagnostics[0].Path)
-	require.Equal(t, 5, failure.Diagnostics[0].Line)
+	require.Equal(t, "triggers[0].run_context[0]", failure.Diagnostics[0].Path)
+	require.Equal(t, 6, failure.Diagnostics[0].Line)
 	require.Positive(t, failure.Diagnostics[0].Column)
 
 	account, err := models.CreateAccount("Automation operator", "automation-operator@example.com")

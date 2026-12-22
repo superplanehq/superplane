@@ -12,6 +12,7 @@ export const {
   useTriggers,
   useComponents,
   useAvailableIntegrations,
+  useConnectedIntegrations,
   useIntegrationResources,
   updateIntake,
   deleteIntake,
@@ -23,6 +24,7 @@ export const {
   useTriggers: vi.fn(),
   useComponents: vi.fn(),
   useAvailableIntegrations: vi.fn(),
+  useConnectedIntegrations: vi.fn(),
   useIntegrationResources: vi.fn(),
   updateIntake: vi.fn(),
   deleteIntake: vi.fn(),
@@ -57,6 +59,7 @@ vi.mock("@/hooks/useComponentData", () => ({
 vi.mock("@/hooks/useIntegrations", () => ({
   ...unmockedSrc<typeof IntegrationsModule>("hooks/useIntegrations"),
   useAvailableIntegrations,
+  useConnectedIntegrations,
   useIntegrationResources,
 }));
 

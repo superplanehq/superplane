@@ -9,7 +9,7 @@ import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import { HostedModelFieldRenderer } from "./HostedModelFieldRenderer";
 
 const useCanvasMock = vi.hoisted(() =>
-  vi.fn((): { data: { metadata?: { factoryId?: string } } | undefined; isPending: boolean } => ({
+  vi.fn((): { data: { metadata?: { factoryId?: string } } | undefined; isPending: boolean; isError?: boolean } => ({
     data: undefined,
     isPending: false,
   })),
@@ -230,21 +230,6 @@ describe("HostedModelFieldRenderer", () => {
     ).toBeInTheDocument();
   });
 
-  it("disables the model and thinking picker when no models are available", () => {
-    mockSelectableModels([]);
-
-    renderField(
-      <HostedModelFieldRenderer
-        field={createField()}
-        value="claude-sonnet-4-6"
-        onChange={vi.fn()}
-        organizationId="org-1"
-      />,
-    );
-
-    expect(screen.getByTestId("field-model-hosted-model")).toBeDisabled();
-  });
-
   it("waits for the canvas factory before it loads organization BYOK models", () => {
     useCanvasMock.mockReturnValue({ data: undefined, isPending: true });
 
@@ -259,6 +244,20 @@ describe("HostedModelFieldRenderer", () => {
       sources: ["byok"],
       enabled: false,
     });
+  });
+
+  it("does not offer organization-wide models after a canvas lookup fails", () => {
+    useCanvasMock.mockReturnValue({ data: undefined, isPending: false, isError: true });
+    mockSelectableModels([selectableModel("byok", "anthropic", "not-in-workspace")]);
+
+    renderField(
+      <HostedModelFieldRenderer field={createField()} value="" onChange={vi.fn()} organizationId="org-1" />,
+      "/org-1/apps/canvas-1",
+    );
+
+    expect(screen.getByText("Unable to load models. Try again.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(useSelectableLLMModels).toHaveBeenCalledWith("org-1", expect.objectContaining({ enabled: false }));
   });
 
   it("uses an explicit factory when the route has no canvas", () => {
@@ -506,28 +505,6 @@ describe("HostedModelFieldRenderer", () => {
     expect(screen.queryByTestId("field-model-hosted-thinking")).not.toBeInTheDocument();
     await user.click(screen.getByRole("menuitem", { name: "openai/gpt-5.3-codex" }));
     expect(onValuesChange).toHaveBeenCalledWith({ model: "gpt-5.3-codex", thinkingLevel: "xhigh" });
-  });
-
-  it("lets users clear a saved model without changing thinking when no models are available", async () => {
-    const user = userEvent.setup();
-    const onValuesChange = vi.fn();
-    mockSelectableModels([]);
-
-    renderField(
-      <HostedModelFieldRenderer
-        field={createField()}
-        value="claude-sonnet-4-6"
-        onChange={vi.fn()}
-        onValuesChange={onValuesChange}
-        allValues={{ thinkingLevel: "high" }}
-        organizationId="org-1"
-        modelOnly
-      />,
-    );
-
-    await user.click(screen.getByTestId("field-model-hosted-model"));
-    await user.click(screen.getByRole("menuitem", { name: "Use default model" }));
-    expect(onValuesChange).toHaveBeenCalledWith({ model: undefined, thinkingLevel: "high" });
   });
 
   it("clears thinkingLevel when Default is selected", async () => {

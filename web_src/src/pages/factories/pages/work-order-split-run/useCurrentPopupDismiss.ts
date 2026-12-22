@@ -1,21 +1,21 @@
 import { useCallback, useEffect, useRef } from "react";
 
-export function useCurrentPopupDismiss(orderId: string | undefined, onClose: (() => void) | undefined) {
-  const activeOrderId = useRef(orderId);
+export function useCurrentPopupDismiss(popupKey: string | undefined, onClose: (() => void) | undefined) {
+  const activePopupKey = useRef(popupKey);
   const mounted = useRef(false);
 
   useEffect(() => {
-    activeOrderId.current = orderId;
+    activePopupKey.current = popupKey;
     mounted.current = true;
     return () => {
       mounted.current = false;
     };
-  }, [orderId]);
+  }, [popupKey]);
 
   return useCallback(() => {
-    if (!mounted.current || activeOrderId.current !== orderId) {
+    if (!mounted.current || activePopupKey.current !== popupKey) {
       return;
     }
     onClose?.();
-  }, [onClose, orderId]);
+  }, [onClose, popupKey]);
 }

@@ -22,6 +22,7 @@ func RemoveWorkOrderArtifact(
 	ctx context.Context,
 	organizationID string,
 	req *pb.RemoveWorkOrderArtifactRequest,
+	canReadAgentContent bool,
 ) (*pb.RemoveWorkOrderArtifactResponse, error) {
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
@@ -70,7 +71,7 @@ func RemoveWorkOrderArtifact(
 
 	return &pb.RemoveWorkOrderArtifactResponse{
 		Id:    removed.ID.String(),
-		Title: artifactDataTitle(removed.Data),
+		Title: artifactDataTitle(removed.ReadableDataForAgentContentAccess(canReadAgentContent)),
 	}, nil
 }
 

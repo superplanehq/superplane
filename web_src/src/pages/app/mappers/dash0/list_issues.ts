@@ -245,51 +245,8 @@ export const listIssuesStateFunction: StateFunction = (execution: ExecutionInfo)
       return "clear";
     }
 
-    // Fallback for legacy executions using 'default' channel:
-    // Analyze the data to determine state
     if (activeChannel === "default") {
-      const payload = getFirstPayload(execution);
-      if (!payload || !payload.data) {
-        return "clear";
-      }
-
-      const responseData = payload.data as PrometheusResponse | undefined;
-      if (!responseData || !responseData.data || !responseData.data.result) {
-        return "clear";
-      }
-
-      const results = responseData.data.result;
-
-      // No issues found
-      if (results.length === 0) {
-        return "clear";
-      }
-
-      // Analyze issue statuses
-      let hasCritical = false;
-      let hasDegraded = false;
-
-      for (const result of results) {
-        const status = instantQueryStatus(result);
-        if (status === "2") {
-          hasCritical = true;
-        } else if (status === "1") {
-          hasDegraded = true;
-        }
-      }
-
-      // Return critical if there's at least one critical issue
-      if (hasCritical) {
-        return "critical";
-      }
-
-      // Return degraded if there are only degraded issues
-      if (hasDegraded) {
-        return "degraded";
-      }
-
-      // Default to clear if we can't determine status
-      return "clear";
+      return getLegacyIssueState(execution);
     }
 
     // No output found - default to clear
@@ -303,6 +260,13 @@ export const LIST_ISSUES_STATE_REGISTRY: EventStateRegistry = {
   stateMap: LIST_ISSUES_STATE_MAP,
   getState: listIssuesStateFunction,
 };
+
+function getLegacyIssueState(execution: ExecutionInfo): EventState {
+  const { critical, degraded } = getIssueCounts(execution);
+  if (critical > 0) return "critical";
+  if (degraded > 0) return "degraded";
+  return "clear";
+}
 
 function instantQueryStatus(result: PrometheusResponse["data"]["result"][number]): string | undefined {
   if (!result.value || !Array.isArray(result.value) || result.value.length < 2) {
