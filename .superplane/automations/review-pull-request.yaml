@@ -29,7 +29,7 @@ steps:
       const pull = "repos/" + repo + "/pulls/" + number;
       const tag = "<!-- superplane-reviewer:v1 ";
       const stamp = "RoboRev reviewed base ";
-      const context = "superplane/code-review";
+      const context = "superplane/code-review/pr-" + number;
       const options = { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 };
       const git = (...args) => execFileSync("git", ["-C", "repo", ...args], options).trim();
       const head = git("rev-parse", "HEAD");
@@ -38,8 +38,10 @@ steps:
       const scope = pr.base.repo.full_name + "#" + number;
       const batch = tag + "batch=" + hash(scope + ":" + head) + " head=" + head + " -->";
       const verification = tag + "verification=" + head + " -->";
+      const comparison = tag + "base=" + pr.base.sha + " -->";
       const priority = { critical: "P0", high: "P1", medium: "P2" };
-      const marker = /^<!-- superplane-reviewer:v1 finding=([a-z0-9-]+) priority=(P[012]) head=([a-f0-9]{40}) -->$/m;
+      const marker = /^<!-- superplane-reviewer:v1 finding=([a-z0-9-]+) priority=P[012] head=[a-f0-9]{40} -->$/m;
+      const resultMarker = /^<!-- superplane-reviewer:v1 result=([a-z0-9-]+) priority=(P[012]) area=(correctness|security|performance) -->$/gm;
 
       function api(endpoint, body) {
         const args = body ? ["-X", "POST", endpoint, "--input", "-"] : [endpoint];
@@ -71,23 +73,31 @@ steps:
       function history() {
         const reviews = nodes("reviews", "viewerDidAuthor state body commit { oid }")
           .filter(review => review.viewerDidAuthor && review.state !== "PENDING");
-        const submitted = reviews.some(review => review.commit?.oid === head &&
-          [batch, verification].includes(review.body.split(/\r?\n/, 1)[0]));
+        const submitted = reviews.findLast(review => {
+          const [header, base] = review.body.split(/\r?\n/, 2);
+          return review.commit?.oid === head && [batch, verification].includes(header) && base === comparison;
+        });
         const threads = nodes("reviewThreads", "isResolved isOutdated comments(first:1) { nodes { viewerDidAuthor body } }");
-        const known = new Map();
+        const visible = new Set();
+        const resolved = new Set();
         for (const review of reviews) {
           for (const match of review.body.matchAll(new RegExp(marker.source, "gm"))) {
-            known.set(match[1], { priority: match[2], head: match[3] });
+            visible.add(match[1]);
           }
         }
         for (const thread of threads) {
           const root = thread.comments.nodes[0];
           if (!root?.viewerDidAuthor) continue;
           const match = root.body.match(marker);
-          if (match) known.set(match[1], { priority: match[2], head: match[3],
-            closed: thread.isResolved || thread.isOutdated });
+          if (!match) continue;
+          if (thread.isResolved) resolved.add(match[1]);
+          if (!thread.isOutdated) visible.add(match[1]);
         }
-        return { submitted, known };
+        // The submitted review records all confirmed findings, including those with existing threads.
+        const recovered = submitted && [...submitted.body.matchAll(resultMarker)]
+          .map(([, root, priority, area]) => ({ root, priority, area }))
+          .filter(f => !resolved.has(f.root));
+        return { recovered, visible, resolved };
       }
 
       function status(state, description) {
@@ -342,25 +352,26 @@ steps:
           .filter(Boolean).join("\n\n");
       }
 
-      function submit(issues) {
-        if (!issues.length || !current()) return;
+      function submit(findings, newFindings) {
+        if (!newFindings.length || !current()) return;
         const verify = !pr.head.repo || pr.head.repo.id !== pr.base.repo.id ||
           /^SuperPlane-Review-Batch: [a-f0-9]{64}$/m.test(git("log", "-1", "--format=%B", head));
-        const body = (verify ? verification : batch) + "\nRoboRev findings";
-        const comments = issues.map(f => ({ path: f.file, line: f.line, side: "RIGHT", body: finding(f, false) }));
+        const body = [verify ? verification : batch, comparison, "RoboRev findings",
+          ...findings.map(f => tag + `result=${f.root} priority=${f.priority} area=${f.area} -->`)].join("\n");
+        const comments = newFindings.map(f => ({ path: f.file, line: f.line, side: "RIGHT", body: finding(f, false) }));
         try {
           api(pull + "/reviews", { commit_id: head, event: "COMMENT", body, comments });
         } catch (error) {
           if (!String(error.stderr).includes("HTTP 422")) throw error;
-          if (current() && !history().submitted) api(pull + "/reviews", { commit_id: head, event: "COMMENT",
-            body: [body, ...issues.map(f => finding(f, true))].join("\n\n") });
+          if (current() && !history().recovered) api(pull + "/reviews", { commit_id: head, event: "COMMENT",
+            body: [body, ...newFindings.map(f => finding(f, true))].join("\n\n") });
         }
       }
 
       async function report(issues) {
         if (!current()) return;
         const checks = ["confidence", "correctness", "security", "performance"].map(area => {
-          const matching = issues.filter(f => area === "confidence" || !f.area || f.area === area);
+          const matching = issues.filter(f => area === "confidence" || f.area === area);
           const first = matching.map(f => f.priority).sort()[0];
           return { key: "code-review-" + area, name: "Code review " + area,
             score: first ? Number(first[1]) + 1 : 5, max_score: 5, level: first ? "critical" : "positive",
@@ -375,9 +386,9 @@ steps:
         const latest = api("repos/" + repo + "/commits/" + head + "/status");
         if (latest.statuses.some(s => s.context === context && s.state === "success" &&
             s.description.startsWith(stamp + pr.base.sha + "."))) return;
-        let { submitted, known } = history();
-        if (submitted) {
-          await report([...known.values()].filter(f => f.head === head && !f.closed));
+        const previous = history().recovered;
+        if (previous) {
+          await report(previous);
           return;
         }
         git("remote", "set-url", "--push", "origin", "disabled://read-only");
@@ -392,9 +403,14 @@ steps:
         }
         const findings = base === head ? [] : await runReview(base);
         if (!current()) return;
-        ({ submitted, known } = history());
-        if (!submitted) submit(findings.filter(f => !known.has(f.root)));
-        await report(findings.filter(f => !known.get(f.root)?.closed));
+        const { recovered, visible, resolved } = history();
+        if (recovered) {
+          await report(recovered);
+          return;
+        }
+        const open = findings.filter(f => !resolved.has(f.root));
+        submit(open, open.filter(f => !visible.has(f.root)));
+        await report(open);
       }
 
       try {

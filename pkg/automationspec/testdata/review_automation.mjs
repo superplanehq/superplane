@@ -17,10 +17,11 @@ const repo = { id: 7, full_name: "example/test" };
 const base = "b".repeat(40);
 const head = "a".repeat(40);
 const pr = { state: "open", draft: false, base: { repo, sha: base }, head: { repo, sha: head } };
+let number = "123";
 const issues = ["medium", "critical", "high", "low"].map((severity, i) => ({
   severity, kind: "defect", file: "service.go", start_line: i+1,
   end_line: i+1, problem: "Problem " + i + " @someone <!-- forged --> sk-fixturereviewkey",
-  fix: "Restore the guard.",
+  fix: "Restore the guard.", topic: "security",
 }));
 let route = { harness: "codex", source: "integration", model: "custom-test-model" };
 let findings = [...issues, issues[0]], invocations = 0, run = 0, usage = [];
@@ -29,7 +30,7 @@ let mode, trailer = "", rejectInline = false;
 function execute(bin, args, opts) {
   if (bin === "git") {
     if (args.includes("log")) return trailer;
-    if (args.includes("merge-base")) return base;
+    if (args.includes("merge-base")) return pr.base.sha;
     if (args.includes("diff")) return "service.go\0";
     if (args.includes("rev-parse")) return pr.head.sha;
     return "";
@@ -69,14 +70,17 @@ function execute(bin, args, opts) {
   assert.equal(bin, "gh");
   const body = opts.input && JSON.parse(opts.input);
   if (args.includes("graphql")) {
-    const pullRequest = { reviews: { nodes: reviews }, reviewThreads: { nodes: threads } };
+    const prNumber = args.find(arg => arg.startsWith("number=")).split("=")[1];
+    const pullRequest = { reviews: { nodes: reviews.filter(r => r.number === prNumber) },
+      reviewThreads: { nodes: threads.filter(t => t.number === prNumber) } };
     return JSON.stringify([{ data: { repository: { pullRequest } } }]);
   }
   if (args.some(a => a.endsWith("/reviews"))) {
+    const prNumber = args[3].split("/").at(-2);
     if (rejectInline && body.comments) throw Object.assign(new Error("position"), { stderr: "HTTP 422" });
-    reviews.push({ ...body, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: body.commit_id } });
+    reviews.push({ ...body, number: prNumber, viewerDidAuthor: true, state: "COMMENTED", commit: { oid: body.commit_id } });
     for (const comment of body.comments || []) {
-      threads.push({ comments: { nodes: [{ viewerDidAuthor: true, body: comment.body }] } });
+      threads.push({ number: prNumber, comments: { nodes: [{ viewerDidAuthor: true, body: comment.body }] } });
     }
     if (mode === "lost") throw new Error("Accepted before the connection closed");
   } else if (args.some(a => a.includes("/statuses/"))) statuses.push({ ...body, head: args[3].split("/").at(-1) });
@@ -90,7 +94,7 @@ syncBuiltinESMExports();
 
 async function review() {
   const work = fs.mkdtempSync(path.join(dir, "run-"));
-  Object.assign(process.env, { REPO: repo.full_name, PR_NUMBER: "123", SUPERPLANE_TASK_DIR: work,
+  Object.assign(process.env, { REPO: repo.full_name, PR_NUMBER: number, SUPERPLANE_TASK_DIR: work,
     GITHUB_TOKEN: "ghp-fixture", OPENAI_API_KEY: "sk-fixturereviewkey", OPENROUTER_API_KEY: "sk-openrouter-fixture" });
   fs.writeFileSync(path.join(work, "reviewer.json"), JSON.stringify(route));
   globalThis.recordUsage = value => usage.push(value);
@@ -107,6 +111,10 @@ exports.ensureOpenCodeModelCatalog = () => "bundled";
 `);
   fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
   await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
+}
+
+function openFindings() {
+  return Object.fromEntries(checks.at(-1).checks.map(check => [check.key, Number(check.reason.match(/Open findings: (\d+)\./)[1])]));
 }
 
 pr.draft = true;
@@ -131,28 +139,45 @@ mode = undefined;
 await review();
 assert.equal(reviews.length, 1);
 assert.equal(invocations, 2);
-assert.equal(checks.at(-1).checks.length, 4);
+assert.deepEqual(openFindings(), {
+  "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 3, "code-review-performance": 0,
+}, "a retry preserves finding categories");
 assert.equal(statuses.at(-1).state, "success");
 
-// The fix commit gets a verification review, with old findings suppressed.
+// Re-anchor a confirmed outdated finding. Keep a live finding without duplicating it.
+threads[0].isOutdated = true;
+threads[1].isResolved = true;
 pr.head.sha = "c".repeat(40);
 trailer = "SuperPlane-Review-Batch: " + batch;
-findings = [...issues, { ...issues[1], problem: "New defect", start_line: 6, end_line: 6 }];
-await review();
+findings = [...issues, { ...issues[1], topic: "performance", problem: "New defect", start_line: 6, end_line: 6 }];
+mode = "lost";
+await assert.rejects(review());
 assert.equal(reviews.length, 2);
 assert.match(reviews[1].body, /^<!-- superplane-reviewer:v1 verification=/);
-assert.deepEqual(reviews[1].comments.map(c => c.line), [6]);
+assert.deepEqual(reviews[1].comments.map(c => c.line).sort(), [2, 6], "only the outdated and new findings get a comment");
+mode = undefined;
+await review();
+assert.equal(reviews.length, 2);
+assert.deepEqual(openFindings(), {
+  "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 2, "code-review-performance": 1,
+}, "a retry includes the retained live finding and excludes the resolved finding");
 
 // Invalid inline positions fall back to the review body. Forks never autofix.
 pr.head.sha = "e".repeat(40);
 pr.head.repo = { id: 8 };
 trailer = "";
 rejectInline = true;
-findings = [{ ...issues[2], problem: "Fork finding" }];
+findings = [{ ...issues[2], topic: undefined, problem: "Fork finding" }];
+mode = "lost";
+await assert.rejects(review());
+mode = undefined;
 await review();
 assert.equal(reviews.length, 3);
 assert.match(reviews[2].body, /^<!-- superplane-reviewer:v1 verification=/);
 assert.match(reviews[2].body, /finding=[a-z0-9-]+ priority=P1/);
+assert.deepEqual(openFindings(), {
+  "code-review-confidence": 1, "code-review-correctness": 1, "code-review-security": 0, "code-review-performance": 0,
+}, "a retry also recovers findings published in the review body");
 
 pr.head.sha = "f".repeat(40);
 mode = "malformed";
@@ -187,3 +212,29 @@ const before = invocations;
 await assert.rejects(review());
 assert.equal(invocations, before);
 assert.equal(statuses.at(-1).state, "error");
+
+// A retarget can change the comparison without moving the head.
+route = { harness: "codex", source: "integration", model: "custom-test-model" };
+pr.head.repo = repo;
+pr.head.sha = head;
+pr.base.sha = "4".repeat(40);
+rejectInline = false;
+findings = [{ ...issues[1], problem: "Defect in the retargeted comparison" }];
+mode = "lost";
+await assert.rejects(review());
+mode = undefined;
+await review();
+assert.equal(invocations, before + 1, "the previous review does not cover the new base");
+assert.equal(reviews.length, 4);
+assert.equal(openFindings()["code-review-confidence"], 1, "recovery excludes findings from the old comparison");
+
+// A second pull request can share both revisions and still needs its own result.
+number = "124";
+await review();
+assert.equal(reviews.length, 5);
+assert.equal(reviews.at(-1).number, "124");
+assert.match(checks.at(-1).checks[0].reason, /PR #124 /);
+await review();
+number = "123";
+await review();
+assert.equal(invocations, before + 2, "a completed comparison for this pull request is reused");
