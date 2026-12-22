@@ -9,7 +9,7 @@ import (
 )
 
 func (rt *Runtime) runMergeConfidence(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:update")
+	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
 	if err != nil {
 		return ToolResult{}, err
 	}

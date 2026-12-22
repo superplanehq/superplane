@@ -51,14 +51,19 @@ func TestRunMergeConfidenceToolAuthorization(t *testing.T) {
 				expected = "The task is not in Verify."
 			}
 			_, err = runtime.CallTool(t.Context(), claims, "run_merge_confidence", args)
-			require.Error(t, err)
-			assert.Equal(t, expected, err.Error())
+			if scenario == "read-only scope" {
+				var scopeErr *InsufficientScopeError
+				require.ErrorAs(t, err, &scopeErr)
+				return
+			}
+			require.EqualError(t, err, expected)
 		})
 	}
 }
 
 func TestRunMergeConfidenceDiscovery(t *testing.T) {
-	response := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
+	response, scopeErr := HandleJSONRPC(t.Context(), &Runtime{}, &AccessClaims{}, &JSONRPCRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
+	require.Nil(t, scopeErr)
 	require.Nil(t, response.Error)
 	for _, tool := range response.Result.(map[string]any)["tools"].([]Tool) {
 		if tool.Name != "run_merge_confidence" {
