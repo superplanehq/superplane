@@ -41,6 +41,10 @@ const CREATE_APP_STEP = {
   name: "createApp",
   redirectPrompt: { url: "https://acme.ghe.com/organizations/acme/settings/apps/new" },
 };
+const INSTALL_APP_STEP = {
+  name: "installApp",
+  redirectPrompt: { url: "https://acme.ghe.com/github-apps/superplane/installations/new?state=install-state" },
+};
 
 function CurrentPath() {
   const { pathname, search } = useLocation();
@@ -130,14 +134,15 @@ describe("useFirstRunGitHubEnterprise", () => {
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
   });
 
-  it("reopens GitHub from a pending App create step", async () => {
+  it.each([CREATE_APP_STEP, INSTALL_APP_STEP])("opens the saved GitHub prompt for $name", async (step) => {
     const user = userEvent.setup();
-    described.data = { status: { setupState: { currentStep: CREATE_APP_STEP } } };
+    described.data = { status: { setupState: { currentStep: step } } };
     renderEnterprise("int-ghe");
 
     await user.click(screen.getByRole("button", { name: "resume" }));
 
-    expect(openRedirectPrompt).toHaveBeenCalledWith(CREATE_APP_STEP);
+    expect(openRedirectPrompt).toHaveBeenCalledWith(step);
+    expect(nextStepMutate).not.toHaveBeenCalled();
     expect(screen.queryByText(new RegExp(WORKSPACE_GITHUB_SETUP))).not.toBeInTheDocument();
     expect(peekIntegrationSetupReturn("org-1")).toBe(RETURN_TO);
   });

@@ -44,8 +44,7 @@ export const FIRST_RUN_COPY = {
     organizationContinue: "Create GitHub App",
     opening: "Opening GitHub…",
     finishHeadline: "Finish setting up the GitHub App",
-    finishBody:
-      "Create and install the GitHub App on your GitHub Enterprise Cloud. SuperPlane then lists the repositories.",
+    finishBody: "Continue on GitHub to finish setup. SuperPlane then lists the repositories.",
     finishAction: "Continue GitHub App setup",
     invalidHost: "Enter a GitHub hostname, for example acme.ghe.com.",
     connectError: "SuperPlane could not connect to GitHub Enterprise. Check the hostname and try again.",
