@@ -930,7 +930,7 @@ steps:
 	require.Equal(t, "runnerClaudeCode", selectCustomAutomationAgent(live.Nodes).ComponentName())
 	reviewSource := strings.NewReplacer(
 		"name: Inspect task", "name: Review changes\nagent: {enable_reviewer: true}",
-		"prompt: Inspect the task.", "bash: runner review --base main",
+		"prompt: Inspect the task.", "bash: roborev review --local",
 	).Replace(source)
 	review, err := service.Create(ctx, automations.Placement{OrganizationID: r.Organization.ID, FactoryID: factory.ID, Stage: models.CanvasColumnKeyBacklog}, r.User, reviewSource)
 	require.NoError(t, err)

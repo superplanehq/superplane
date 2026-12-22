@@ -33,7 +33,7 @@ func TestCursorReviewerKeepsTheSubscriptionVariant(t *testing.T) {
 			"enableReviewer": true,
 			"model":          "native",
 			"cursorVariant":  "fast",
-			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review"}},
+			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "roborev review --local"}},
 		},
 		RunnerTasks:    tasks,
 		ExecutionState: &contexts.ExecutionStateContext{KVs: map[string]string{}},
