@@ -14,8 +14,9 @@ export function usePlanningSessionLiveRun(
   const enabled = Boolean(organizationId && canvasId && runId);
   useCanvasRuntimeWebsocket(canvasId, organizationId ?? "", enabled);
   const runQuery = useDescribeRun(canvasId, runId, enabled);
+  const run = runQuery.data?.run;
   return {
-    view: applyPlanningSessionLiveRun(view, runQuery.data?.run, analysisDelivered),
-    run: runQuery.data?.run,
+    view: applyPlanningSessionLiveRun(view, run, analysisDelivered),
+    run: run ? { ...run, canvasId } : undefined,
   };
 }

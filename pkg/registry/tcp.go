@@ -63,6 +63,7 @@ func (c *HTTPContext) dialTCP(
 		return nil, fmt.Errorf("invalid TCP port %q", portText)
 	}
 	if tcpHostBlocked(policy, host) {
+		noteNetworkDenial(ctx, tx)
 		return nil, tcpDestinationDenied(host)
 	}
 
@@ -78,6 +79,7 @@ func (c *HTTPContext) dialTCP(
 		}
 	}
 	if len(allowed) == 0 {
+		noteNetworkDenial(ctx, tx)
 		return nil, tcpDestinationDenied(host)
 	}
 

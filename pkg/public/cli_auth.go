@@ -384,6 +384,9 @@ func (s *Server) handleCLISession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accountSession, err := middleware.AuthenticateCLISession(r)
+	if err == nil && !middleware.AdmitAccount(w, r, accountSession.Account.ID) {
+		return
+	}
 	if middleware.IsCLISessionRejection(err) {
 		writeCLIError(w, cliError(http.StatusUnauthorized, "sign_in_required"))
 		return

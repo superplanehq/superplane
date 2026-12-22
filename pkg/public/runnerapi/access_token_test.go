@@ -15,7 +15,6 @@ import (
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
-	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/runners/api"
@@ -204,7 +203,6 @@ func TestClaudeGrantCanOnlyBeRenewedByItsRunnerWhileTheLeaseIsActive(t *testing.
 	require.NoError(t, db.Create(&models.RunnerTaskLogLifecycle{
 		TaskID: task.ID, ActiveStore: runnerlogs.StoreFS, State: models.RunnerTaskLogStateActive,
 	}).Error)
-	require.NoError(t, models.EnableExperimentalFeature(task.OrganizationID, features.FeatureClaudeCodeBYOS))
 	connection, err := models.FindOrCreateClaudeConnection(db, task.OrganizationID, resource.User, now)
 	require.NoError(t, err)
 	loginTaskID := uuid.New()
