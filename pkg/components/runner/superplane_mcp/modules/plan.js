@@ -1,7 +1,5 @@
 "use strict";
 
-const fs = require("node:fs");
-
 function surveyQuestions(input) {
   const raw = input && Array.isArray(input.questions) ? input.questions : [];
   return raw
@@ -39,15 +37,6 @@ function unwrapMarkdown(value) {
   return text;
 }
 
-// The planning exit graph reads the spec from this file.
-function writeSpecOutput(spec, env) {
-  try {
-    fs.writeFileSync(String(env.SUPERPLANE_ANALYSIS_SPEC_FILE || "/tmp/spec.md"), spec);
-  } catch (_err) {
-    // The backend already saved the spec.
-  }
-}
-
 async function proposePlan(input, client) {
   const body = {};
   if (input && input.scores) {
@@ -64,9 +53,7 @@ async function proposePlan(input, client) {
   if (!body.scores && !body.spec && !body.survey) {
     throw new Error("scores, spec, or survey is required");
   }
-  const result = await client.request("PUT", "/api/v1/runner/task/plan", body);
-  if (body.spec) writeSpecOutput(body.spec, client.env);
-  return result;
+  return client.request("PUT", "/api/v1/runner/task/plan", body);
 }
 
 const scoreSchema = {

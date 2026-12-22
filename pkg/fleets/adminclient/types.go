@@ -64,6 +64,7 @@ type Capacity struct {
 }
 
 type CreateRunnerRequest struct {
+	FleetID        string `json:"fleetId,omitempty"`
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 	Ephemeral      bool   `json:"ephemeral"`
 	FleetManagerID string `json:"fleetManagerId,omitempty"`
@@ -71,6 +72,7 @@ type CreateRunnerRequest struct {
 }
 
 type ProviderDeletionRequest struct {
+	FleetID        string `json:"fleetId,omitempty"`
 	FleetManagerID string `json:"fleetManagerId"`
 	Provider       string `json:"provider"`
 }

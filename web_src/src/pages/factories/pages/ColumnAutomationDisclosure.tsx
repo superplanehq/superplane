@@ -1,40 +1,8 @@
-import { ChevronDown } from "lucide-react";
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import { AutomationRowContext } from "./AutomationRowContext";
 
-import { Button } from "@/components/ui/button";
 import type { ColumnAutomationDisclosureState } from "@/hooks/useColumnAutomationCollapsePreference";
-import { cn } from "@/lib/utils";
 import { Collapsible, CollapsibleContent } from "@/ui/collapsible";
-
-export function ColumnAutomationToggle({
-  title,
-  disclosure,
-}: {
-  title: string;
-  disclosure: ColumnAutomationDisclosureState;
-}) {
-  const label = `${disclosure.open ? "Collapse" : "Expand"} automations for ${title}`;
-  return (
-    <Button
-      variant="ghost"
-      size="xs"
-      className="size-6 shrink-0 p-0 text-muted-foreground"
-      aria-label={label}
-      title={label}
-      aria-expanded={disclosure.open}
-      aria-controls={disclosure.contentId}
-      onClick={() => disclosure.setOpen(!disclosure.open)}
-    >
-      <ChevronDown
-        className={cn(
-          "size-3.5 transition-transform duration-180 motion-reduce:transition-none",
-          !disclosure.open && "-rotate-90",
-        )}
-        aria-hidden
-      />
-    </Button>
-  );
-}
 
 export function ColumnAutomationDisclosure({
   disclosure,
@@ -43,6 +11,7 @@ export function ColumnAutomationDisclosure({
   disclosure: ColumnAutomationDisclosureState;
   children: ReactNode;
 }) {
+  if (useContext(AutomationRowContext).move) return <div className="px-3 pb-2.5">{children}</div>;
   return (
     <Collapsible
       open={disclosure.open}
@@ -57,7 +26,7 @@ export function ColumnAutomationDisclosure({
         inert={!disclosure.open}
         className="min-h-0 overflow-hidden"
       >
-        <div className="px-3 pb-2.5">{children}</div>
+        <div className="stage-automation-content px-3 pb-2.5">{children}</div>
       </CollapsibleContent>
     </Collapsible>
   );

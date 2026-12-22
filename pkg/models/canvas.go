@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,11 +39,12 @@ type Canvas struct {
 	Description    string
 	// ColumnKey is the line-board column this factory event automation is
 	// shown on. Empty when the canvas is not attached to Verify or Done.
-	ColumnKey *string
-	CreatedBy *uuid.UUID
-	CreatedAt *time.Time
-	UpdatedAt *time.Time
-	DeletedAt gorm.DeletedAt `gorm:"index"`
+	ColumnKey        *string
+	DisplayColumnKey string
+	CreatedBy        *uuid.UUID
+	CreatedAt        *time.Time
+	UpdatedAt        *time.Time
+	DeletedAt        gorm.DeletedAt `gorm:"index"`
 }
 
 func (c *Canvas) TableName() string {
@@ -154,7 +156,10 @@ func (c *Canvas) SoftDelete() error {
 }
 
 func ValidCanvasColumnKey(key string) bool {
-	return key == CanvasColumnKeyBacklog || key == CanvasColumnKeyImplement || key == CanvasColumnKeyVerify || key == CanvasColumnKeyDone
+	if key == CanvasColumnKeyBacklog || key == CanvasColumnKeyImplement || key == CanvasColumnKeyVerify || key == CanvasColumnKeyDone {
+		return true
+	}
+	return strings.HasPrefix(key, "custom-") && len(key) > len("custom-")
 }
 
 // SetColumnKey attaches this factory canvas to a board column. An empty key
@@ -180,12 +185,29 @@ func (c *Canvas) SetColumnKey(tx *gorm.DB, key string) error {
 	return nil
 }
 
-func (c *Canvas) SoftDeleteInTransaction(tx *gorm.DB) error {
-	now := time.Now()
-	timestamp := now.Unix()
+func (c *Canvas) SetDisplayColumn(tx *gorm.DB, key string) error {
+	return tx.Model(c).Update("display_column_key", key).Error
+}
 
-	newName := fmt.Sprintf("%s (deleted-%d)", c.Name, timestamp)
-	return tx.Model(c).Updates(map[string]any{"name": newName, "deleted_at": now}).Error
+func (c *Canvas) SoftDeleteInTransaction(tx *gorm.DB) error {
+	return tx.Transaction(func(tx *gorm.DB) error {
+		var stored Canvas
+		if err := tx.Unscoped().Select("id", "organization_id", "factory_id").Where("id = ?", c.ID).First(&stored).Error; err != nil {
+			return err
+		}
+		if stored.FactoryID != nil {
+			factory := &Factory{ID: *stored.FactoryID, OrganizationID: stored.OrganizationID}
+			if err := factory.LockForUpdate(tx.Unscoped()); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		newName := fmt.Sprintf("%s (deleted-%d)", c.Name, now.Unix())
+		if err := tx.Model(c).Updates(map[string]any{"name": newName, "deleted_at": now}).Error; err != nil {
+			return err
+		}
+		return tx.Where("canvas_id = ?", c.ID).Delete(&FactoryConfigurationAutomation{}).Error
+	})
 }
 
 func FindCanvas(orgID, id uuid.UUID) (*Canvas, error) {
@@ -222,6 +244,13 @@ func FindCanvasInTransaction(tx *gorm.DB, orgID, id uuid.UUID) (*Canvas, error) 
 	}
 
 	return &canvas, nil
+}
+
+func FindFactoryCanvasesByIDs(tx *gorm.DB, organizationID, factoryID uuid.UUID, ids []uuid.UUID) ([]Canvas, error) {
+	var canvases []Canvas
+	err := tx.Where("organization_id = ? AND factory_id = ? AND id IN ?", organizationID, factoryID, ids).
+		Find(&canvases).Error
+	return canvases, err
 }
 
 func CheckCanvasExistence(tx *gorm.DB, orgID, id uuid.UUID) (bool, error) {
@@ -545,4 +574,13 @@ func (c *Canvas) CountRuns(db *gorm.DB) (int64, error) {
 		return 0, err
 	}
 	return count, nil
+}
+
+func FindExistingCanvasIDs(tx *gorm.DB, organizationID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var existing []uuid.UUID
+	err := tx.Model(&Canvas{}).Where("organization_id = ? AND id IN ?", organizationID, ids).Pluck("id", &existing).Error
+	return existing, err
 }

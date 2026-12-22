@@ -4,6 +4,7 @@ import type { SplitRunPhase } from "../splitRunMocks";
 import type { AutomationStage } from "./automationsViewModel";
 import { outputCountLabel } from "./consoleCardText";
 import { consolePages } from "./consolePages";
+import { STAGE_CHIP } from "./stageBoardTone";
 
 /**
  * Collapsed-card count of agent runs. Badges only — no hover card.
@@ -30,7 +31,7 @@ export function StepOutputCounts({
 
 function CountBadge({ label }: { label: string }) {
   return (
-    <Badge variant="outline" className="h-5 px-1.5 text-[12px] font-normal">
+    <Badge variant="outline" className={STAGE_CHIP}>
       {label}
     </Badge>
   );

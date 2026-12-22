@@ -39,14 +39,22 @@ var (
 
 // CodexConnectionBusyError names the task that holds the subscription.
 type CodexConnectionBusyError struct {
-	TaskID uuid.UUID
+	TaskID   uuid.UUID
+	Provider SubscriptionProvider
 }
 
 func (e *CodexConnectionBusyError) Error() string {
-	if e == nil || e.TaskID == uuid.Nil {
-		return "ChatGPT subscription is in use by another task."
+	name := "ChatGPT"
+	if e != nil && e.Provider == SubscriptionProviderClaude {
+		name = "Claude"
 	}
-	return fmt.Sprintf("ChatGPT subscription is in use by task %s.", e.TaskID)
+	if e != nil && e.Provider == SubscriptionProviderCursor {
+		name = cursorProviderName
+	}
+	if e == nil || e.TaskID == uuid.Nil {
+		return name + " subscription is in use by another task."
+	}
+	return fmt.Sprintf("%s subscription is in use by task %s.", name, e.TaskID)
 }
 
 // FactoryCodexConnection is one member’s ChatGPT subscription in an organization.
@@ -125,6 +133,18 @@ func (FactoryCodexConnection) TableName() string {
 // Run leases do not mark the connection reserved.
 func (c *FactoryCodexConnection) Reserved() bool {
 	return c != nil && c.LoginLease != nil
+}
+
+// AvailableSubscriptionModels returns the native catalog of a ready connection.
+func (c *FactoryCodexConnection) AvailableSubscriptionModels() []string {
+	if c.Status != CodexConnectionStatusReady || c.RevocationPendingAt != nil || c.CredentialVersion < 1 || len(c.BundleCiphertext) == 0 {
+		return nil
+	}
+	models := make([]string, 0, len(c.AvailableModels))
+	for _, model := range c.AvailableModels {
+		models = append(models, model.Model)
+	}
+	return CompactModelIDs(models)
 }
 
 func FindCodexConnection(tx *gorm.DB, organizationID, ownerID uuid.UUID) (*FactoryCodexConnection, error) {
@@ -399,15 +419,16 @@ func ReserveFactoryCodexConnection(
 	encryptor crypto.Encryptor,
 	selectedModels ...string,
 ) (*FactoryCodexConnection, error) {
+	if err := requireCodexFactoriesAccess(tx, organizationID); err != nil {
+		return nil, err
+	}
+	// Keep the selected turn if model validation or lease reservation fails.
+	ownerID, err := RequireSubscriptionRunOwner(tx, organizationID, factoryID, runID)
+	if err != nil {
+		return nil, err
+	}
 	var connection *FactoryCodexConnection
-	err := tx.Transaction(func(tx *gorm.DB) error {
-		if err := requireCodexFactoriesAccess(tx, organizationID); err != nil {
-			return err
-		}
-		ownerID, err := RequireSubscriptionRunOwner(tx, organizationID, factoryID, runID)
-		if err != nil {
-			return err
-		}
+	err = tx.Transaction(func(tx *gorm.DB) error {
 		locked, err := LockCodexConnection(tx, organizationID, ownerID)
 		if err != nil {
 			return err
@@ -905,14 +926,7 @@ func FactoryCodexAvailableSubscriptionModels(tx *gorm.DB, organizationID, factor
 	if err != nil {
 		return nil, err
 	}
-	if connection.Status != CodexConnectionStatusReady || connection.RevocationPendingAt != nil || connection.CredentialVersion < 1 || len(connection.BundleCiphertext) == 0 {
-		return nil, nil
-	}
-	models := make([]string, 0, len(connection.AvailableModels))
-	for _, model := range connection.AvailableModels {
-		models = append(models, model.Model)
-	}
-	return CompactModelIDs(models), nil
+	return connection.AvailableSubscriptionModels(), nil
 }
 
 // ResolveFactoryCodexSubscriptionModel preserves the native default while

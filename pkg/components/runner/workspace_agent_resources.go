@@ -86,6 +86,15 @@ func AttachWorkspaceAgentResources(
 	environment []TaskEnvironmentVariable,
 	files []TaskFile,
 ) ([]TaskEnvironmentVariable, []TaskFile) {
+	return attachWorkspaceAgentResources(ctx, environment, files, true)
+}
+
+// AttachWorkspaceCheckoutResources adds checkout files without sending workspace MCP credentials.
+func AttachWorkspaceCheckoutResources(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, files []TaskFile) ([]TaskEnvironmentVariable, []TaskFile) {
+	return attachWorkspaceAgentResources(ctx, environment, files, false)
+}
+
+func attachWorkspaceAgentResources(ctx core.ExecutionContext, environment []TaskEnvironmentVariable, files []TaskFile, includeMCP bool) ([]TaskEnvironmentVariable, []TaskFile) {
 	logger := workspaceAgentResourcesLogger(ctx)
 	orgID, err := uuid.Parse(strings.TrimSpace(ctx.OrganizationID))
 	if err != nil {
@@ -119,11 +128,6 @@ func AttachWorkspaceAgentResources(
 		skillsEnabled = false
 	}
 
-	mcpServers, err := factory.ListEnabledMCPServers(db)
-	if err != nil {
-		logger.WithError(err).Warn("skip workspace MCP: list failed")
-		mcpServers = nil
-	}
 	var skills []models.FactoryAgentResource
 	if skillsEnabled {
 		skills, err = factory.ListEnabledSkills(db)
@@ -140,9 +144,6 @@ func AttachWorkspaceAgentResources(
 	}
 
 	disabled := disabledAgentResourceIDs(ctx.Configuration)
-	disabledTools := disabledAgentResourceTools(ctx.Configuration)
-	enabledTools := enabledAgentResourceTools(ctx.Configuration)
-	mcpServers = rejectDisabledAgentResources(mcpServers, disabled)
 	skills = rejectDisabledAgentResources(skills, disabled)
 	contextRepos = rejectDisabledAgentResources(contextRepos, disabled)
 	setupCommands = rejectDisabledSetupCommands(db, factory, setupCommands, disabled)
@@ -151,7 +152,16 @@ func AttachWorkspaceAgentResources(
 	}
 
 	var mcpNames []string
-	environment, files, mcpNames = attachWorkspaceMCPServers(ctx, db, mcpServers, disabledTools, enabledTools, environment, files)
+	if includeMCP {
+		mcpServers, err := factory.ListEnabledMCPServers(db)
+		if err != nil {
+			logger.WithError(err).Warn("skip workspace MCP: list failed")
+		} else {
+			mcpServers = rejectDisabledAgentResources(mcpServers, disabled)
+			environment, files, mcpNames = attachWorkspaceMCPServers(ctx, db, mcpServers,
+				disabledAgentResourceTools(ctx.Configuration), enabledAgentResourceTools(ctx.Configuration), environment, files)
+		}
+	}
 	files = appendWorkspaceSkillFiles(skills, files)
 	files = appendWorkspaceSetupFiles(setupCommands, files)
 	files = appendWorkspaceContextFiles(db, factory, contextRepos, files)
@@ -826,11 +836,11 @@ const (
 // already clones keeps that step and does not get a second checkout.
 // Prompt hints stay on the saved-clone instructions unless this inserts
 // the command, because only then have setup and context checkout run.
-func ApplyFactoryCheckout(files []TaskFile, commands []TaskCommand, steps []AgentStep) []TaskCommand {
+func ApplyFactoryCheckout(files []TaskFile, commands []TaskCommand, steps []AgentStep, skipCheckout bool) []TaskCommand {
 	if !taskShipsCheckout(files) {
 		return commands
 	}
-	return InsertFactoryCheckoutCommand(commands, steps, files)
+	return InsertFactoryCheckoutCommand(commands, steps, files, skipCheckout)
 }
 
 // InsertFactoryCheckoutCommand inserts checkout before the first canvas
@@ -838,12 +848,17 @@ func ApplyFactoryCheckout(files []TaskFile, commands []TaskCommand, steps []Agen
 // regular commands so the task log shows them apart. Steps that already
 // run git clone, or the checkout helper, are left unchanged so saved
 // automations keep their own clone and run setup themselves.
-func InsertFactoryCheckoutCommand(commands []TaskCommand, steps []AgentStep, files []TaskFile) []TaskCommand {
+func InsertFactoryCheckoutCommand(commands []TaskCommand, steps []AgentStep, files []TaskFile, skipCheckout bool) []TaskCommand {
 	if stepsAlreadyCheckout(steps) {
 		return commands
 	}
-	markCheckoutHintsComplete(files)
-	inserted := factoryCheckoutCommands(files)
+	inserted := factoryCheckoutCommands(files, skipCheckout)
+	if len(inserted) == 0 {
+		return commands
+	}
+	if !skipCheckout {
+		markCheckoutHintsComplete(files)
+	}
 	for i, command := range commands {
 		if command.Kind == LiveLogKindSetup {
 			continue
@@ -856,13 +871,17 @@ func InsertFactoryCheckoutCommand(commands []TaskCommand, steps []AgentStep, fil
 	return append(commands, inserted...)
 }
 
-func factoryCheckoutCommands(files []TaskFile) []TaskCommand {
-	commands := []TaskCommand{{
-		Name:    "Checkout",
-		Command: WrapAgentStepCommand("checkout"),
-		Kind:    LiveLogKindBash,
-		Preview: LiveLogText("Checkout"),
-	}}
+func factoryCheckoutCommands(files []TaskFile, skipCheckout bool) []TaskCommand {
+	commands := make([]TaskCommand, 0, 2)
+	if !skipCheckout {
+		commands = append(commands, TaskCommand{
+			Name:         "Checkout",
+			Command:      WrapAgentStepCommand("checkout"),
+			Kind:         LiveLogKindBash,
+			Preview:      LiveLogText("Checkout"),
+			CheckoutOnly: true,
+		})
+	}
 	setup := setupCommandsFromFiles(files)
 	if len(setup) == 0 {
 		return commands

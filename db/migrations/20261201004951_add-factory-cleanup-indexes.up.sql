@@ -1,0 +1,4 @@
+CREATE INDEX idx_factory_work_order_comments_factory ON factory_work_order_comments (factory_id);
+CREATE INDEX idx_factory_planning_sessions_factory ON factory_planning_sessions (factory_id);
+CREATE INDEX idx_factory_planning_session_work_orders_work_order ON factory_planning_session_work_orders (work_order_id);
+CREATE INDEX factory_codex_leases_factory_idx ON factory_codex_leases (factory_id) WHERE factory_id IS NOT NULL;

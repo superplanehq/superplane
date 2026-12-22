@@ -140,7 +140,7 @@ function ProfileEmailField({
       <p className="text-[12px] text-muted-foreground">
         {canSwitch ? (
           <>
-            Choose an email from a connected sign-in method. SuperPlane uses this email to sign you in and send
+            Choose an email from a connected login method. SuperPlane uses this email for login and to send
             notifications.
           </>
         ) : (

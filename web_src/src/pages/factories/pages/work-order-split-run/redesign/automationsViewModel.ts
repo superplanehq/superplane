@@ -46,7 +46,7 @@ export interface AgentToolRow {
 }
 
 export type AgentStepEvent =
-  | { kind: "note"; id: string; text: string }
+  | { kind: "note"; id: string; text: string; at?: string }
   | { kind: "tools"; id: string; label: string; tools: AgentToolRow[] };
 
 /**
@@ -57,7 +57,7 @@ export type AgentStepEvent =
 export interface AgentStep {
   id: string;
   title: string;
-  type: "prompt" | "bash" | "node";
+  type: "prompt" | "bash" | "javascript" | "node";
   /**
    * `stopped` is an unfinished command on a finished failed run. It is not
    * still running, and it is not Failed: the failure can belong to a later step.
@@ -191,7 +191,7 @@ export function allStages(groups: AutomationStageGroups): AutomationStage[] {
   return [...groups.taskStages, ...groups.pullRequestGroups.flatMap((group) => group.stages)];
 }
 
-export type ConsoleColumnId = "backlog" | "implement" | "verify" | "done";
+export type ConsoleColumnId = string;
 
 /**
  * Task stages sit in the column named after them. A column app uses the
@@ -266,26 +266,44 @@ function consoleAutomationDomId(name: string, key: string): string {
 export function stagesByConsoleColumn(
   groups: AutomationStageGroups,
   closerAppId?: string,
+  columnIds: readonly string[] = ["backlog", "implement", "verify", "done"],
 ): Record<ConsoleColumnId, AutomationStage[]> {
   const pullRequestStages = groups.pullRequestGroups.flatMap((group) => group.stages).filter((stage) => stage.appId);
   const closedBy = (stage: AutomationStage) => Boolean(closerAppId) && stage.appId === closerAppId;
-  const columns: Record<ConsoleColumnId, AutomationStage[]> = {
-    backlog: [],
-    implement: [],
-    verify: [],
-    done: [],
-  };
+  const columns: Record<ConsoleColumnId, AutomationStage[]> = Object.fromEntries(
+    [...new Set([...columnIds, "backlog", "implement", "verify", "done"])].map((id) => [id, []]),
+  );
   for (const stage of groups.taskStages.filter(isConsoleTaskStage)) {
-    columns[consoleColumnIdForStage(stage)].push(stage);
+    (columns[consoleColumnIdForStage(stage)] ??= []).push(stage);
   }
   for (const stage of pullRequestStages) {
     if (closedBy(stage)) {
       columns.done.push(stage);
       continue;
     }
-    columns[consoleColumnIdForStage(stage)].push(stage);
+    (columns[consoleColumnIdForStage(stage)] ??= []).push(stage);
   }
+  foldImplementIntoFirstPhase(columns, columnIds);
   return columns;
+}
+
+/**
+ * Saved stages name Implement `phase-0`, but Implement column apps and
+ * older runs still report `implement`. Keep their activity visible.
+ */
+function foldImplementIntoFirstPhase(
+  columns: Record<ConsoleColumnId, AutomationStage[]>,
+  columnIds: readonly string[],
+): void {
+  if (columnIds.includes("implement")) {
+    return;
+  }
+  const firstPhase = columnIds.find((id) => id.startsWith("phase-"));
+  if (!firstPhase) {
+    return;
+  }
+  columns[firstPhase] = [...columns[firstPhase], ...columns.implement];
+  columns.implement = [];
 }
 
 export function stageFromPhase(phase: SplitRunPhase): AutomationStage {
@@ -437,7 +455,7 @@ function stoppingStepIndex(steps: AgentStep[]): number {
     if (!step || step.status !== "failed") {
       continue;
     }
-    if (step.type === "prompt" || step.type === "bash" || step.type === "node") {
+    if (step.type === "prompt" || step.type === "bash" || step.type === "javascript" || step.type === "node") {
       return index;
     }
   }
@@ -453,7 +471,7 @@ export function settleStoppedSteps(steps: AgentStep[], status?: SplitRunPhaseSta
     if (step.status !== "running" && !(status === "cancelled" && step.status === "failed")) {
       return step;
     }
-    if (status === "failed" && step.type === "bash") {
+    if (status === "failed" && (step.type === "bash" || step.type === "javascript")) {
       return { ...step, status: "stopped" };
     }
     return { ...step, status };
@@ -465,7 +483,12 @@ function agentStepFromGroup(group: ClaudeStepGroup): AgentStep {
   return {
     id: group.line.id,
     title: group.line.componentName,
-    type: group.line.componentType === "bash" ? "bash" : "prompt",
+    type:
+      group.line.componentType === "bash"
+        ? "bash"
+        : group.line.componentType === "javascript"
+          ? "javascript"
+          : "prompt",
     status: group.line.status,
     promptStatus: group.line.promptStatus,
     duration: group.line.duration,
@@ -476,7 +499,7 @@ function agentStepFromGroup(group: ClaudeStepGroup): AgentStep {
     commandStdout: group.line.commandStdout,
     events: group.events.map((event) =>
       event.kind === "note"
-        ? { kind: "note", id: event.line.id, text: event.line.componentName }
+        ? { kind: "note", id: event.line.id, text: event.line.componentName, at: event.line.at }
         : {
             kind: "tools",
             id: event.id,

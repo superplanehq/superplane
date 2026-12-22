@@ -2,12 +2,15 @@ package me
 
 import (
 	"context"
+	"errors"
 
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/me"
+	"gorm.io/gorm"
 )
 
 func RegenerateToken(ctx context.Context) (*pb.RegenerateTokenResponse, error) {
@@ -35,7 +38,15 @@ func RegenerateToken(ctx context.Context) (*pb.RegenerateTokenResponse, error) {
 		return nil, grpcerrors.Internal(err, "failed to generate new token")
 	}
 
-	err = user.UpdateTokenHash(crypto.HashToken(plainToken))
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := models.LockCredentialAccount(tx, user.ID); err != nil {
+			return err
+		}
+		return user.UpdateTokenHash(tx, crypto.HashToken(plainToken))
+	})
+	if errors.Is(err, models.ErrAccountBlocked) {
+		return nil, grpcerrors.PermissionDenied(err, models.AccountBlockedMessage)
+	}
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to update token")
 	}

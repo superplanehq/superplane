@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
-import { hostedCreditGrantCopy, shouldShowHostedCreditGrant } from "./onboardingAgentReadiness";
+import { hostedCreditGrantCopy, shouldShowHostedCreditGrant, type AgentProviderId } from "./onboardingAgentReadiness";
 import { AGENT_OPTIONS, CUSTOM_PROVIDER_OPTION, type IntegrationId } from "./onboardingFixtures";
 import { ConnectOptionRow, IntegrationChoiceIcon } from "./onboardingSteps";
 import type { OnboardingSetupApi } from "./useOnboardingSetupState";
@@ -24,17 +24,24 @@ export function AgentStep({
   organizationId,
   setup,
   showHostedCredit = true,
-  showCustomProvider = false,
+  providers,
   onRequestConnect,
+  onSelectProvider,
+  selectedProvider,
   modelPicker,
 }: {
   organizationId: string;
-  setup: OnboardingSetupApi;
+  setup: Pick<OnboardingSetupApi, "connected">;
   showHostedCredit?: boolean;
-  showCustomProvider?: boolean;
+  providers?: readonly IntegrationId[];
   onRequestConnect: (id: IntegrationId) => void;
+  onSelectProvider?: () => void;
+  selectedProvider?: AgentProviderId;
   modelPicker?: OnboardingAgentModelPicker;
 }) {
+  const options = providers
+    ? [...AGENT_OPTIONS, CUSTOM_PROVIDER_OPTION].filter((option) => providers.includes(option.id))
+    : AGENT_OPTIONS;
   const spend = useOrganizationWorkspaceUsage(organizationId);
   const grantTotalCents = parseWorkOrderMetric(spend.data?.grantTotalCents);
   const remainingCreditCents = parseWorkOrderMetric(spend.data?.remainingCreditCents);
@@ -57,7 +64,7 @@ export function AgentStep({
         </div>
       ) : null}
       <div className="grid gap-2">
-        {(showCustomProvider ? [...AGENT_OPTIONS, CUSTOM_PROVIDER_OPTION] : AGENT_OPTIONS).map((option) => (
+        {options.map((option) => (
           <ConnectOptionRow
             key={option.id}
             icon={
@@ -71,8 +78,9 @@ export function AgentStep({
             detail={option.detail}
             connectLabel={option.label}
             connected={setup.connected.has(option.id)}
+            selected={selectedProvider === option.id}
             soon={option.soon}
-            onSelect={() => undefined}
+            onSelect={() => onSelectProvider?.()}
             onConnect={() => onRequestConnect(option.id)}
           />
         ))}

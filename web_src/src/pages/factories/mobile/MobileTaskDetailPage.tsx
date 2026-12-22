@@ -31,7 +31,7 @@ import { ANALYSIS_PLANNING_COPY } from "../pages/work-order-split-run/useAnalysi
 import { PlanningFailureAlert } from "../pages/work-order-split-run/PlanningFailureAlert";
 import type { IntentAnalysisChat } from "../pages/work-order-split-run/intentAnalysisChat";
 import { WorkOrderSplitRunOverview } from "../pages/work-order-split-run/WorkOrderSplitRunOverview";
-import { useDraftStartDefaults, useDraftStartSelection } from "@/hooks/useDraftStartDefaults";
+import { useDraftStartModels } from "@/hooks/useDraftStartDefaults";
 import { factoryPlanningEnabled } from "../pages/planningSettingsModel";
 import {
   columnAppsFromFactoryApps,
@@ -41,6 +41,7 @@ import {
 import { useSplitRunFooterActions } from "../pages/work-order-split-run/useSplitRunFooterActions";
 import { useSplitRunFooterCloser } from "../pages/work-order-split-run/useSplitRunFooterCloser";
 import { useSplitRunWorkOrderEdits } from "../pages/work-order-split-run/useSplitRunWorkOrderEdits";
+import { useWorkOrderStartFooter } from "../pages/work-order-split-run/useWorkOrderStartFooter";
 import { draftStartAction, footerMutationHandlers } from "../pages/work-order-split-run/workOrderPopupActions";
 import { useColumnAppCheckRuns } from "../pages/work-order-split-run/useColumnAppCheckRuns";
 import { useWorkOrderPRFeedbackLog } from "../pages/useWorkOrderPRFeedbackRunHref";
@@ -78,7 +79,7 @@ export function MobileTaskDetailPage() {
     if (!boardLineId) {
       return;
     }
-    navigate(factoryHomeColumnPath(organizationId, routeSegment, boardLineId, boardColumnKey));
+    navigate(factoryHomeColumnPath(organizationId, routeSegment, boardColumnKey));
   };
 
   usePageTitle([order?.title ?? "Task", factory?.name ?? "Workspace"]);
@@ -125,7 +126,7 @@ type MobileTaskModel = {
   canUpdate: boolean;
   lineName?: string;
   planningEnabled: boolean;
-  dispatchDraft?: (model?: string, thinkingLevel?: string) => Promise<void>;
+  dispatchDraft?: (model?: string, thinkingLevel?: string, cursorVariant?: string) => Promise<void>;
   onArchive: ReturnType<typeof footerMutationHandlers>["onArchive"];
   onReject: ReturnType<typeof footerMutationHandlers>["onReject"];
   onContinueFixes: ReturnType<typeof footerMutationHandlers>["onContinueFixes"];
@@ -174,6 +175,7 @@ function useMobileTaskModel(
     artifacts,
     lineId,
     lineName,
+    lineStages: factory?.lines?.find((line) => line.id === lineId)?.stages,
     demoArtifacts: false,
     prFeedbackRuns,
     analysisRuns,
@@ -197,7 +199,13 @@ function useMobileTaskModel(
   });
   const mutations = footerMutationHandlers(canUpdate, footerActions, fixture, onDone);
   const dispatchDraft = lineName
-    ? (model?: string, thinkingLevel?: string) => cardActions.onDispatch(orderId, { lineName, model, thinkingLevel })
+    ? (model?: string, thinkingLevel?: string, cursorVariant?: string) =>
+        cardActions.onDispatch(orderId, {
+          lineName,
+          model,
+          thinkingLevel,
+          ...(cursorVariant === undefined ? {} : { cursorVariant }),
+        })
     : undefined;
 
   return {
@@ -241,7 +249,7 @@ function LoadedMobileTask({
   const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
   const model = useMobileTaskModel(order, orderId, lineId, lineName, onBack);
   const { fixture, artifacts, pullRequests } = model;
-  const draftStart = useMobileDraftStart(model, lineId || lineName || "");
+  const draftStart = useMobileDraftStart(model, lineId);
   const refine = useMobileRefineChat({
     organizationId,
     factoryId,
@@ -338,32 +346,40 @@ function LoadedMobileTask({
  * Task overrides reset when the start line changes so Start cannot carry
  * another line's choices.
  */
-function useMobileDraftStart(model: MobileTaskModel, startLineKey: string) {
-  const { organizationId, factoryId } = useFactoriesLayout();
-  const { selection, onChange } = useDraftStartSelection(`${factoryId}:${model.orderId}:${startLineKey}`);
-  const { model: draftModel, thinkingLevel: draftThinking } = selection;
-  const defaults = useDraftStartDefaults(organizationId, factoryId, model.lineName);
-  const { fixture } = model;
+function useMobileDraftStart(model: MobileTaskModel, startLineKey?: string) {
+  const { organizationId, factoryId, factory } = useFactoriesLayout();
+  const draft = useDraftStartModels({
+    organizationId,
+    factoryId,
+    factory: factory ?? undefined,
+    orderId: model.orderId,
+    lineName: model.lineName,
+    lineId: startLineKey || undefined,
+    pendingHandoff: model.fixture.pendingHandoff,
+    ownerIds: model.fixture.assigneeIds,
+    planningEnabled: model.planningEnabled,
+    footer: model.fixture.footer,
+  });
+  const { catalog, selection } = draft;
+  const footer = useWorkOrderStartFooter(draft.footer, organizationId, factoryId, draft.startBilling);
+  const startAllowed = model.canUpdate && !footer.actions.some((action) => action.kind === "start" && action.disabled);
   const onStart = draftStartAction(
-    fixture.footer.kind,
-    model.dispatchDraft,
-    draftModel,
-    model.planningEnabled ? draftThinking : undefined,
+    footer.kind,
+    startAllowed ? model.dispatchDraft : undefined,
+    selection.model,
+    draft.startThinking,
+    catalog?.catalogStatus ? { variant: selection.cursorVariant } : undefined,
   );
-  const modelSelect = showsPhoneDraftModelSelect(model.planningEnabled, fixture.footer) ? (
+  const modelSelect = draft.showPicker ? (
     <MobileDraftStartModelSelect
-      organizationId={organizationId}
-      factoryId={factoryId}
-      lineName={model.lineName}
-      orderId={fixture.assigneeIds?.length ? model.orderId : undefined}
-      model={draftModel}
-      thinkingLevel={draftThinking}
-      defaults={defaults}
-      disabled={!model.canUpdate || model.startBusy}
-      onChange={onChange}
+      catalog={catalog}
+      {...selection}
+      defaults={draft.defaults}
+      disabled={!startAllowed || model.startBusy}
+      onChange={draft.onChange}
     />
   ) : undefined;
-  return { onStart, modelSelect };
+  return { onStart, modelSelect, footer };
 }
 
 /**
@@ -420,10 +436,6 @@ function MobileRefineBody({
       />
     </>
   );
-}
-
-function showsPhoneDraftModelSelect(planningEnabled: boolean, footer: SplitRunFixture["footer"]): boolean {
-  return planningEnabled && footer.kind === "draft" && footer.actions.some((action) => action.kind === "start");
 }
 
 function MobileTaskHeader({ order, model }: { order: FactoriesWorkOrder; model: MobileTaskModel }) {

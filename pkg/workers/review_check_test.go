@@ -45,6 +45,7 @@ type reviewCheckHTTP struct {
 	head               string
 	closed             bool
 	reviews            []map[string]any
+	directReviews      map[string]map[string]any
 	requestedReviewers []pulls.ReviewerIdentity
 	permissions        map[string]string
 	failPermission     bool
@@ -118,6 +119,15 @@ func (h *reviewCheckHTTP) Do(request *http.Request) (*http.Response, error) {
 		}
 		return response, nil
 	}
+	if _, id, ok := strings.Cut(path, "/pulls/42/reviews/"); ok {
+		review, ok := h.directReviews[id]
+		if !ok {
+			return mocks.GitHubResponse(http.StatusNotFound, `{"message":"Not Found"}`), nil
+		}
+		body, err := json.Marshal(review)
+		require.NoError(h.t, err)
+		return mocks.GitHubResponse(http.StatusOK, string(body)), nil
+	}
 	if strings.HasSuffix(path, "/collaborators") {
 		return mocks.GitHubResponse(200, `[{"id":1,"login":"author","type":"User","permissions":{"push":true}},{"id":4,"login":"robot","type":"Bot","permissions":{"push":true}},{"id":5,"login":"reader","type":"User","permissions":{"pull":true}},{"id":2,"login":"first","type":"User","permissions":{"push":true}},{"id":3,"login":"second","type":"User","permissions":{"push":true}}]`), nil
 	}
@@ -154,6 +164,7 @@ func (h *reviewCheckHTTP) Do(request *http.Request) (*http.Response, error) {
 
 type reviewCheckFixture struct {
 	activationNode string
+	checkContext   string
 	t              *testing.T
 	r              *support.ResourceRegistry
 	db             *gorm.DB
@@ -187,7 +198,7 @@ func newPullRequestCheckFixture(t *testing.T, component string) *reviewCheckFixt
 		require.NoError(t, db.Model(&nodes[i]).Update("app_installation_id", installation.ID).Error)
 	}
 	store := contexts.NewIntegrationContext(db, nil, installation, r.Encryptor, r.Registry, nil).Publications()
-	f := &reviewCheckFixture{t: t, r: r, db: db, canvas: canvas, nodes: nodes, installation: installation, http: &reviewCheckHTTP{t: t, head: "abc"}, integration: reviewCheckIntegration{IntegrationContext: mocks.IntegrationContextForNewSetupFlow(), store: store}}
+	f := &reviewCheckFixture{t: t, checkContext: "team/review", r: r, db: db, canvas: canvas, nodes: nodes, installation: installation, http: &reviewCheckHTTP{t: t, head: "abc"}, integration: reviewCheckIntegration{IntegrationContext: mocks.IntegrationContextForNewSetupFlow(), store: store}}
 	f.root = support.EmitCanvasEventForNode(t, canvas.ID, "trigger", "default", nil)
 	f.attempt(f.root)
 	return f
@@ -198,7 +209,7 @@ func (f *reviewCheckFixture) attempt(root *models.CanvasEvent) {
 	f.ctx = f.executionContext(execution, &f.nodes[2])
 }
 
-func (f *reviewCheckFixture) finishAction() {
+func (f *reviewCheckFixture) finishAction() *models.CanvasNodeExecution {
 	var request models.CanvasNodeRequest
 	require.NoError(f.t, f.db.Where("execution_id = ? AND state = ?", f.ctx.ID, models.NodeExecutionRequestStatePending).First(&request).Error)
 	worker := NewNodeRequestExecutor(f.r.Encryptor, f.r.Registry, "", nil)
@@ -206,6 +217,7 @@ func (f *reviewCheckFixture) finishAction() {
 	var execution models.CanvasNodeExecution
 	require.NoError(f.t, f.db.First(&execution, "id = ?", f.ctx.ID).Error)
 	require.Equal(f.t, models.CanvasNodeExecutionResultPassed, execution.Result)
+	return &execution
 }
 
 func (f *reviewCheckFixture) processDue() error {
@@ -233,12 +245,13 @@ func (f *reviewCheckFixture) executionContext(execution *models.CanvasNodeExecut
 		Publications: contexts.NewPublicationContext(f.db, f.r.Organization.ID, node, execution), Metadata: contexts.NewExecutionMetadataContext(f.db, execution), ExecutionState: contexts.NewExecutionStateContext(f.db, execution, nil), Requests: contexts.NewExecutionRequestContext(f.db, execution)}
 }
 func (f *reviewCheckFixture) apply(phase string, reviewers []pulls.ReviewerIdentity, outcome string) error {
-	f.ctx.Configuration = map[string]any{"repository": "hello", "pullNumber": 42, "assessedSha": "abc", "context": "team/review", "phase": phase, "reason": "Review decision", "reviewers": reviewers, "reviewerRequestExecutionId": outcome}
+	f.ctx.Configuration = map[string]any{"repository": "hello", "pullNumber": 42, "assessedSha": "abc", "context": f.checkContext, "phase": phase, "reason": "Review decision", "reviewers": reviewers, "reviewerRequestExecutionId": outcome}
 	if f.activationNode != "" {
 		f.ctx.Configuration.(map[string]any)["activationNodeId"] = f.activationNode
 	}
 	return (&pulls.SetPullRequestReviewCheck{}).Execute(f.ctx)
 }
+
 func (f *reviewCheckFixture) ensure(reviewers []pulls.ReviewerIdentity) string {
 	execution := support.CreateCanvasNodeExecution(f.t, f.canvas.ID, "ensure", f.root.ID, f.root.ID)
 	execution.Configuration = datatypes.NewJSONType(map[string]any{"repository": "hello", "pullNumber": 42, "expectedHeadSha": "abc", "reviewers": reviewers})
@@ -251,7 +264,7 @@ func (f *reviewCheckFixture) ensure(reviewers []pulls.ReviewerIdentity) string {
 func (f *reviewCheckFixture) refresh() error {
 	integration, err := f.r.Registry.GetIntegration("github")
 	require.NoError(f.t, err)
-	return integration.HandleHook(core.IntegrationHookContext{Name: pulls.ReviewCheckHook, Parameters: map[string]any{"key": "github.review-check/testhq/hello/42/team/review"}, Integration: f.integration, HTTP: f.http})
+	return integration.HandleHook(core.IntegrationHookContext{Name: pulls.ReviewCheckHook, Parameters: map[string]any{"key": f.publicationKey()}, Integration: f.integration, HTTP: f.http})
 }
 func (f *reviewCheckFixture) webhook(eventType, action string, evidence ...map[string]any) {
 	f.t.Helper()
@@ -278,10 +291,14 @@ func (f *reviewCheckFixture) webhook(eventType, action string, evidence ...map[s
 	require.Equal(f.t, http.StatusOK, code)
 }
 func (f *reviewCheckFixture) record() *core.OrderedPublication {
-	record, err := f.integration.store.Get("github.review-check/testhq/hello/42/team/review")
+	record, err := f.integration.store.Get(f.publicationKey())
 	require.NoError(f.t, err)
 	require.NotNil(f.t, record)
 	return record
+}
+
+func (f *reviewCheckFixture) publicationKey() string {
+	return "github.review-check/testhq/hello/42/" + f.checkContext
 }
 func (f *reviewCheckFixture) state() string {
 	f.t.Helper()
@@ -1188,6 +1205,124 @@ func TestReviewCheckCorroboratesVerifiedReviewActivity(t *testing.T) {
 	f.webhook("pull_request_review", "submitted", map[string]any{"review": reviewDecision(4, 2, "first", "COMMENTED", "abc")})
 	require.NoError(t, f.refresh(), "another person's unpropagated review cannot override a qualifying approval")
 	require.Equal(t, "success", f.state())
+}
+
+func TestReviewCheckRecoversSupersededReviewActivity(t *testing.T) {
+	f := newReviewCheckFixture(t)
+	f.checkContext = "superplane/review-request"
+	// The broadcast source owns the report; the review request owns the activity.
+	report := support.EmitCanvasEventForNode(t, f.canvas.ID, "trigger", "default", nil)
+	require.NoError(t, f.db.Model(f.root).Update("source_run_id", report.RunID).Error)
+	workspace, err := models.CreateFactory(f.db, f.r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := workspace.CreateWorkOrder(f.db, "Review", "", &f.r.User, nil, nil)
+	require.NoError(t, err)
+	pr, err := order.CreatePullRequest(f.db, models.FactoryPullRequestParams{URL: "https://github.com/testhq/hello/pull/42"})
+	require.NoError(t, err)
+	activity, err := pr.CreateActivity(f.db, models.FactoryPullRequestActivityParams{RunID: f.root.RunID, Title: "Selecting reviewers"})
+	require.NoError(t, err)
+	reviewers := []pulls.ReviewerIdentity{{ID: 2, Login: "first"}}
+	require.NoError(t, f.apply("required_reviewers", reviewers, f.ensure(reviewers)))
+	older := reviewDecision(20, 2, "first", "CHANGES_REQUESTED", "abc")
+	later := reviewDecision(10, 2, "first", "APPROVED", "abc")
+	older["submitted_at"], later["submitted_at"] = later["submitted_at"], older["submitted_at"]
+	f.webhook("pull_request_review", "submitted", map[string]any{"review": later})
+	f.webhook("pull_request_review", "submitted", map[string]any{"review": older})
+	require.Error(t, f.refresh(), "signed events alone do not establish approval")
+	require.Equal(t, "error", f.state())
+	failed := f.record()
+	require.NotNil(t, failed.WakeAt)
+	require.Equal(t, report.RunID, failed.Order.SourceRunID)
+	// Selection can finish after the first background refresh.
+	title, rationale := "Review already covered", "The selected reviewer owns the changed code."
+	require.NoError(t, activity.Activity.UpdateContent(f.db, &title, &rationale))
+	reloaded, err := models.FindPullRequestActivityByRunID(f.db, f.root.RunID)
+	require.NoError(t, err)
+	require.Contains(t, reloaded.Description, "GitHub review verification: error")
+	require.Contains(t, reloaded.Description, rationale)
+	execution := f.finishAction()
+	var output models.CanvasEvent
+	require.NoError(t, f.db.First(&output, "execution_id = ? AND channel = ?", execution.ID, "default").Error)
+	data := output.Data.Data().(map[string]any)["data"].(map[string]any)
+	require.Equal(t, "applied", data["status"], "GitHub accepted the error status")
+	require.Equal(t, "error", data["verification"].(map[string]any)["result"])
+	require.NoError(t, f.db.Model(&models.CanvasRun{}).Where("id = ?", f.root.RunID).Updates(map[string]any{"state": models.CanvasRunStateFinished, "result": models.CanvasRunResultPassed, "finished_at": time.Now()}).Error)
+	require.NoError(t, reloaded.Finalize(f.db, &models.CanvasRun{ID: f.root.RunID}))
+
+	// The older event is absent from both pages. Neither ID nor delivery order
+	// gives the submission order: GitHub assigned the later submission a lower ID.
+	f.http.reviews = []map[string]any{reviewDecision(1, 3, "second", "COMMENTED", "abc"), later}
+	require.NoError(t, f.processDue())
+	require.Equal(t, "success", f.state())
+	require.Equal(t, failed.Generation, f.record().Generation)
+	writes := len(f.http.writes)
+	require.NoError(t, f.processDue())
+	require.Len(t, f.http.writes, writes)
+	// An older refresh cannot overwrite the activity after a newer result commits.
+	syncer := f.integration.store.(core.PublicationPullRequestActivity)
+	require.NoError(t, syncer.SyncPullRequestActivity(failed.Key, failed.Revision, core.PullRequestVerification{
+		Repository: "testhq/hello", Number: 42, Result: "error", Reason: "Stale verification",
+	}))
+	reloaded, err = models.FindPullRequestActivityByRunID(f.db, f.root.RunID)
+	require.NoError(t, err)
+	require.Equal(t, title, reloaded.Title)
+	require.Contains(t, reloaded.Description, rationale)
+	require.Contains(t, reloaded.Description, "GitHub review verification: success")
+	require.Equal(t, 1, strings.Count(reloaded.Description, "GitHub review verification:"))
+}
+
+func TestReviewCheckRetriesLegacyReviewWithoutSubmissionOrder(t *testing.T) {
+	f := newReviewCheckFixture(t)
+	reviewers := []pulls.ReviewerIdentity{{ID: 2, Login: "first"}}
+	require.NoError(t, f.apply("required_reviewers", reviewers, f.ensure(reviewers)))
+	older := reviewDecision(1, 2, "first", "CHANGES_REQUESTED", "abc")
+	legacy := maps.Clone(older)
+	delete(legacy, "submitted_at")
+	f.webhook("pull_request_review", "submitted", map[string]any{"review": legacy})
+	f.http.reviews = []map[string]any{reviewDecision(2, 2, "first", "APPROVED", "abc")}
+	require.ErrorContains(t, f.refresh(), "has not confirmed verified review activity 1")
+	require.Equal(t, "error", f.state(), "a 404 and a larger ID do not establish order")
+
+	// Reload the legacy publication. A matching direct read can date the old
+	// event, but the qualifying approval still comes from the complete list.
+	require.NotNil(t, f.record().WakeAt)
+	f.http.directReviews = map[string]map[string]any{"1": older}
+	require.NoError(t, f.processDue())
+	require.Equal(t, "success", f.state())
+	f.http.directReviews = nil
+	require.NoError(t, f.processDue(), "the verified timestamp survives another reload")
+	require.Equal(t, "success", f.state())
+}
+
+func TestReviewCheckDoesNotSupersedeUnconfirmedRevocations(t *testing.T) {
+	for _, test := range []struct{ name, state string }{
+		{"newer change request", "CHANGES_REQUESTED"},
+		{"change request in the same second", "CHANGES_REQUESTED"},
+		{"dismissal of an earlier submission", "DISMISSED"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newReviewCheckFixture(t)
+			reviewers := []pulls.ReviewerIdentity{{ID: 2, Login: "first"}}
+			require.NoError(t, f.apply("required_reviewers", reviewers, f.ensure(reviewers)))
+			approval := reviewDecision(1, 2, "first", "APPROVED", "abc")
+			revocation := reviewDecision(2, 2, "first", test.state, "abc")
+			action := "submitted"
+			switch test.name {
+			case "change request in the same second":
+				revocation["submitted_at"] = approval["submitted_at"]
+			case "dismissal of an earlier submission":
+				// A dismissal uses the original submission time, which can be
+				// earlier than the approval it might affect.
+				revocation["submitted_at"] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+				action = "dismissed"
+			}
+			f.webhook("pull_request_review", action, map[string]any{"review": revocation})
+			f.webhook("pull_request_review", "submitted", map[string]any{"review": approval})
+			f.http.reviews = []map[string]any{approval}
+			require.ErrorContains(t, f.refresh(), "has not confirmed verified review activity 2")
+			require.Equal(t, "error", f.state())
+		})
+	}
 }
 
 func TestReviewCheckUsesVerifiedAssignmentHistory(t *testing.T) {

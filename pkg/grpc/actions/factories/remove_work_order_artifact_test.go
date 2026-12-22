@@ -39,7 +39,7 @@ func TestRemoveWorkOrderArtifactLeavesTheOtherArtifact(t *testing.T) {
 		FactoryId: factoryModel.ID.String(),
 		OrderId:   order.ID.String(),
 		Title:     "PLAN.md",
-	})
+	}, true)
 	require.NoError(t, err)
 	assert.Equal(t, "PLAN.md", response.GetTitle())
 
@@ -57,7 +57,7 @@ func TestRemoveWorkOrderArtifactLeavesTheOtherArtifact(t *testing.T) {
 		FactoryId: factoryModel.ID.String(),
 		OrderId:   order.ID.String(),
 		Key:       "notes",
-	})
+	}, true)
 	assert.Equal(t, codes.Aborted, grpcerrors.Code(err))
 	remaining, err = order.ListArtifacts(db)
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestRemoveWorkOrderArtifactAcceptsTheListedRunKey(t *testing.T) {
 	listed, err := ListWorkOrderArtifacts(ctx, r.Organization.ID.String(), &pb.ListWorkOrderArtifactsRequest{
 		FactoryId: factoryModel.ID.String(),
 		OrderId:   order.ID.String(),
-	})
+	}, true)
 	require.NoError(t, err)
 	require.Len(t, listed.Artifacts, 1)
 
@@ -89,7 +89,7 @@ func TestRemoveWorkOrderArtifactAcceptsTheListedRunKey(t *testing.T) {
 		FactoryId: factoryModel.ID.String(),
 		OrderId:   order.ID.String(),
 		Key:       listed.Artifacts[0].Key,
-	})
+	}, true)
 
 	require.NoError(t, err)
 	assert.Equal(t, runArtifact.ID.String(), response.GetId())

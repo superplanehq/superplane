@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { expect, userEvent, within } from "storybook/test";
 import { ComponentStoryShell } from "../__fixtures__/ComponentStoryShell";
 import { withFactoriesTheme } from "../__fixtures__/factoriesStoryTheme";
+import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { IntakeSourceSettingsPopup } from "./IntakeSourceSettingsPopup";
 import { DEFAULT_GITHUB_INTAKE_SETTINGS } from "./intakeSourceSettingsModel";
 import {
@@ -19,12 +20,14 @@ function GitHubIntakePreview({
   allIssues = false,
   labelsLoading = false,
   readOnly = false,
+  yamlManaged = false,
 }: {
   initiallyPaused?: boolean;
   failPause?: boolean;
   allIssues?: boolean;
   labelsLoading?: boolean;
   readOnly?: boolean;
+  yamlManaged?: boolean;
 }) {
   const [client] = useState(() => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -48,45 +51,57 @@ function GitHubIntakePreview({
   return (
     <QueryClientProvider client={client}>
       <ComponentStoryShell className="h-screen bg-background">
-        <IntakeSourceSettingsPopup
-          canEdit={!readOnly}
-          accessLoading={false}
-          sourceId="github-issues"
-          organizationId={factoryHistoryStoryOrganization}
-          factoryId={factoryHistoryStoryFactory}
-          canvasId={factoryHistoryStoryCanvasId("github-issues")}
-          repository="superplanehq/superplane"
-          settings={settings}
-          labelOptions={["superplane", "bug", "needs-triage"]}
-          labelOptionsLoading={labelsLoading}
-          paused={paused}
-          savePending={pending}
-          saveError={error}
-          onPausedChange={async (next) => {
-            setError(undefined);
-            setPending(true);
-            try {
-              await new Promise((resolve) => setTimeout(resolve, 300));
-              if (failNext.current) {
-                failNext.current = false;
-                throw new Error("SuperPlane could not update the intake. Try again.");
+        <FactoriesLayoutContext.Provider
+          value={{
+            organizationId: factoryHistoryStoryOrganization,
+            factoryId: factoryHistoryStoryFactory,
+            factoryKey: "SUPER",
+            factory: null,
+            configurationSource: { enabled: yamlManaged },
+            factories: [],
+            openCreateWorkOrder: () => console.log("Create task"),
+          }}
+        >
+          <IntakeSourceSettingsPopup
+            canEdit={!readOnly}
+            accessLoading={false}
+            sourceId="github-issues"
+            organizationId={factoryHistoryStoryOrganization}
+            factoryId={factoryHistoryStoryFactory}
+            canvasId={factoryHistoryStoryCanvasId("github-issues")}
+            repository="superplanehq/superplane"
+            settings={settings}
+            labelOptions={["superplane", "bug", "needs-triage"]}
+            labelOptionsLoading={labelsLoading}
+            paused={paused}
+            savePending={pending}
+            saveError={error}
+            onPausedChange={async (next) => {
+              setError(undefined);
+              setPending(true);
+              try {
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                if (failNext.current) {
+                  failNext.current = false;
+                  throw new Error("SuperPlane could not update the intake. Try again.");
+                }
+                console.log("Set GitHub intake paused", next);
+                setPaused(next);
+              } catch (cause) {
+                setError(cause instanceof Error ? cause.message : "Could not update intake.");
+                throw cause;
+              } finally {
+                setPending(false);
               }
-              console.log("Set GitHub intake paused", next);
-              setPaused(next);
-            } catch (cause) {
-              setError(cause instanceof Error ? cause.message : "Could not update intake.");
-              throw cause;
-            } finally {
-              setPending(false);
-            }
-          }}
-          onSave={(next) => {
-            console.log("Save GitHub intake settings", next);
-            setSettings(next);
-          }}
-          onDelete={() => console.log("Delete GitHub intake")}
-          onClose={() => console.log("Close GitHub intake")}
-        />
+            }}
+            onSave={(next) => {
+              console.log("Save GitHub intake settings", next);
+              setSettings(next);
+            }}
+            onDelete={() => console.log("Delete GitHub intake")}
+            onClose={() => console.log("Close GitHub intake")}
+          />
+        </FactoriesLayoutContext.Provider>
       </ComponentStoryShell>
     </QueryClientProvider>
   );
@@ -106,6 +121,7 @@ export const AllIssues: Story = { args: { allIssues: true } };
 export const LabelsLoading: Story = { args: { labelsLoading: true } };
 export const Paused: Story = { args: { initiallyPaused: true } };
 export const ReadOnly: Story = { args: { readOnly: true } };
+export const GitHubManaged: Story = { args: { yamlManaged: true } };
 export const PauseError: Story = {
   args: { failPause: true },
   play: async ({ canvasElement }) => {

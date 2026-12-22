@@ -52,13 +52,6 @@ const INTAKE_CANVAS_BY_SOURCE: Record<LineIntakeSourceId, IntakeCanvasSpec> = {
     createDescription: "{{ root().data.incident.html_url }}",
     title: "PagerDuty incident intake",
   },
-  "productive-tasks": {
-    triggerComponent: "productive.onTask",
-    triggerName: "On Task",
-    createTitle: "{{ root().data.data.attributes.title }}",
-    createDescription: "{{ root().data.data.attributes.description }}",
-    title: "Productive task intake",
-  },
   datadog: {
     triggerComponent: "datadog.onErrorTrackingAlert",
     triggerName: "On Error Tracking Alert",
@@ -73,7 +66,41 @@ const INTAKE_CANVAS_BY_SOURCE: Record<LineIntakeSourceId, IntakeCanvasSpec> = {
     createDescription: "{{ root().data.data.description }}",
     title: "Linear issue intake",
   },
+  "slack-mentions": {
+    triggerComponent: "slack.onAppMention",
+    triggerName: "On App Mention",
+    createTitle: "{{ previous().data.title }}",
+    createDescription: "{{ previous().data.description }}",
+    title: "Slack mention intake",
+  },
+  webhook: {
+    triggerComponent: "onWebhook",
+    triggerName: "On Workspace Webhook",
+    createTitle: '{{ root().data.body?.["title"] }}',
+    createDescription: '{{ root().data.body?.["description"] }}',
+    title: "Webhook intake",
+  },
 };
+
+function sentryRequestNode(id: string, name: string, url: string, y: number): ComponentsNode {
+  return {
+    id,
+    name,
+    type: "TYPE_ACTION",
+    component: "http",
+    configuration: {
+      method: "GET",
+      redactSensitiveHeaders: true,
+      url,
+      authorization: {
+        type: "integration_bearer",
+        integration: { name: "Sentry" },
+        integrationKey: "SENTRY_AUTH_TOKEN",
+      },
+    },
+    position: { x: 160, y },
+  };
+}
 
 export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasModel {
   const spec = INTAKE_CANVAS_BY_SOURCE[source.id];
@@ -85,6 +112,8 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
   const eventHasStackId = `${source.id}-event-has-stack`;
   const recommendedEventRequestId = `${source.id}-recommended-event-request`;
   const sentry = source.id === "sentry-exceptions";
+  const slack = source.id === "slack-mentions";
+  const mentionId = "prepare-slack-mention";
 
   const nodes: ComponentsNode[] = [
     {
@@ -94,6 +123,18 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
       component: spec.triggerComponent,
       position: { x: 160, y: 80 },
     },
+    ...(slack
+      ? ([
+          {
+            id: mentionId,
+            name: "Prepare Slack Mention",
+            type: "TYPE_ACTION",
+            component: "slack.prepareMention",
+            configuration: { mention: "{{ root().data }}" },
+            position: { x: 160, y: 260 },
+          },
+        ] satisfies ComponentsNode[])
+      : []),
     ...(sentry
       ? ([
           {
@@ -104,40 +145,8 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
             configuration: { expression: "true" },
             position: { x: 160, y: 260 },
           },
-          {
-            id: issueRequestId,
-            name: "Get Sentry Issue",
-            type: "TYPE_ACTION",
-            component: "http",
-            configuration: {
-              method: "GET",
-              redactSensitiveHeaders: true,
-              url: "{{ root().data.issueApiUrl }}",
-              authorization: {
-                type: "integration_bearer",
-                integration: { name: "Sentry" },
-                integrationKey: "SENTRY_AUTH_TOKEN",
-              },
-            },
-            position: { x: 160, y: 440 },
-          },
-          {
-            id: eventRequestId,
-            name: "Get Sentry Event",
-            type: "TYPE_ACTION",
-            component: "http",
-            configuration: {
-              method: "GET",
-              redactSensitiveHeaders: true,
-              url: "{{ root().data.issueApiUrl }}events/latest/",
-              authorization: {
-                type: "integration_bearer",
-                integration: { name: "Sentry" },
-                integrationKey: "SENTRY_AUTH_TOKEN",
-              },
-            },
-            position: { x: 160, y: 620 },
-          },
+          sentryRequestNode(issueRequestId, "Get Sentry Issue", "{{ root().data.issueApiUrl }}", 440),
+          sentryRequestNode(eventRequestId, "Get Sentry Event", "{{ root().data.issueApiUrl }}events/latest/", 620),
           {
             id: eventHasStackId,
             name: "Latest event has a stack?",
@@ -146,23 +155,12 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
             configuration: { expression: 'sentryEventHasStack($["Get Sentry Event"].data?.body)' },
             position: { x: 160, y: 800 },
           },
-          {
-            id: recommendedEventRequestId,
-            name: "Get Recommended Sentry Event",
-            type: "TYPE_ACTION",
-            component: "http",
-            configuration: {
-              method: "GET",
-              redactSensitiveHeaders: true,
-              url: "{{ root().data.issueApiUrl }}events/recommended/",
-              authorization: {
-                type: "integration_bearer",
-                integration: { name: "Sentry" },
-                integrationKey: "SENTRY_AUTH_TOKEN",
-              },
-            },
-            position: { x: 160, y: 980 },
-          },
+          sentryRequestNode(
+            recommendedEventRequestId,
+            "Get Recommended Sentry Event",
+            "{{ root().data.issueApiUrl }}events/recommended/",
+            980,
+          ),
         ] satisfies ComponentsNode[])
       : []),
     {
@@ -173,8 +171,9 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
       configuration: {
         title: spec.createTitle,
         description: spec.createDescription,
+        ...(slack ? { originUrl: "{{ previous().data.threadUrl }}" } : {}),
       },
-      position: { x: 160, y: sentry ? 1160 : 260 },
+      position: { x: 160, y: sentry ? 1160 : slack ? 440 : 260 },
     },
   ];
   const edges: ComponentsEdge[] = sentry
@@ -190,7 +189,12 @@ export function intakeCanvasForSource(source: LineIntakeSource): SplitRunCanvasM
         { channel: "success", sourceId: recommendedEventRequestId, targetId: createId },
         { channel: "failure", sourceId: recommendedEventRequestId, targetId: createId },
       ]
-    : [{ channel: "default", sourceId: triggerId, targetId: createId }];
+    : slack
+      ? [
+          { channel: "default", sourceId: triggerId, targetId: mentionId },
+          { channel: "default", sourceId: mentionId, targetId: createId },
+        ]
+      : [{ channel: "default", sourceId: triggerId, targetId: createId }];
 
   return {
     key: "intake",
