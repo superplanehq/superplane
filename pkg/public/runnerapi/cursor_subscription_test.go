@@ -218,7 +218,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	_, admitted := newTask(r.User)
 	_, firstToken := start(admitted)
 	_, secondTask := newTask(second.ID)
-	_, secondToken := start(secondTask)
+	secondRunner, secondToken := start(secondTask)
 	order, stale := newTask(r.User)
 	require.NoError(t, stale.Reserve(db, initialRunner.ID))
 	for i, missing := range runnerCapabilities {
@@ -261,7 +261,15 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	require.NotContains(t, response.Body.String(), secondKey)
 
-	streamOrder, streamTask := newTaskWithTimeout(r.User, 14)
+	lockOrder := func(t *testing.T, order *models.FactoryWorkOrder) *gorm.DB {
+		t.Helper()
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { _ = tx.Rollback().Error })
+		require.NoError(t, tx.Model(order).UpdateColumn("updated_at", time.Now()).Error)
+		return tx
+	}
+	streamOrder, streamTask := newTaskWithTimeout(r.User, 25)
 	streamExecution, err := streamTask.FindExecution(db)
 	require.NoError(t, err)
 	streamConfig := streamExecution.Configuration.Data()
@@ -274,9 +282,7 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	require.NoError(t, err)
 	t.Run("stream ordering and renewal across replicas", func(t *testing.T) {
 		checkCursorStream(t, server, api.RunnerAccessToken{CursorSubscriptionToken: openingGrant, ExpiresAt: openingExpiry}, readCursorGrant(t, response), func(delay time.Duration) <-chan error {
-			tx := db.Begin()
-			require.NoError(t, tx.Error)
-			require.NoError(t, tx.Model(streamOrder).UpdateColumn("updated_at", time.Now()).Error)
+			tx := lockOrder(t, streamOrder)
 			released := make(chan error, 1)
 			time.AfterFunc(delay, func() { released <- tx.Commit().Error })
 			return released
@@ -285,6 +291,25 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 		}, func() {
 			require.NoError(t, streamOrder.ReplaceAssignees(db, []uuid.UUID{second.ID}))
 		})
+	})
+	t.Run("stream grant expires without renewal", func(t *testing.T) {
+		expires := time.Now().Add(3 * time.Second)
+		grant, err := server.mintCursorGrant(db, secondTask, secondRunner.ID, expires)
+		require.NoError(t, err)
+		stream := openCursorTestStream(t, server, grant, uuid.New())
+		canceled := stream.requireCanceled(t, expires)
+		require.False(t, canceled.Before(expires), "stream closed before the grant expired")
+	})
+	t.Run("stream authorization remains unavailable", func(t *testing.T) {
+		grant := readCursorGrant(t, request(secondTask.ID, secondToken))
+		stream := openCursorTestStream(t, server, grant.CursorSubscriptionToken, uuid.New())
+		// This lock blocks the query itself until the check context expires.
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		require.NoError(t, tx.Model(secondRunner).UpdateColumn("state", secondRunner.State).Error)
+		require.Greater(t, time.Until(grant.ExpiresAt), 3*time.Second)
+		stream.requireCanceled(t, time.Now())
 	})
 
 	// Exercise a real delivery, scoped Merge confidence call and completion.
@@ -397,7 +422,15 @@ func TestCursorRunnerCredentialFollowsPersistedAssignment(t *testing.T) {
 	})
 	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
 	require.Contains(t, err.Error(), models.ErrCursorFeatureDisabled.Error())
-	require.NoError(t, first.Disconnect(db, time.Now()))
+	t.Run("disconnect cancels an open stream", func(t *testing.T) {
+		grant := readCursorGrant(t, request(admitted.ID, firstToken))
+		stream := openCursorTestStream(t, server, grant.CursorSubscriptionToken, uuid.New())
+		revoking := time.Now()
+		require.NoError(t, first.Disconnect(db, time.Now()))
+		revoked := time.Now()
+		require.Greater(t, grant.ExpiresAt.Sub(revoked), 3*time.Second)
+		require.False(t, stream.requireCanceled(t, revoked).Before(revoking), "stream closed before disconnect")
+	})
 	deny(admitted.ID, firstToken, http.StatusForbidden)
 	require.NoError(t, second.SoftDelete(db, time.Now(), ""))
 	deny(secondTask.ID, secondToken, http.StatusForbidden)

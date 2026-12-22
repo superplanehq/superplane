@@ -1,6 +1,7 @@
 package runnerapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -26,6 +27,109 @@ type cursorTransport func(*http.Request) (*http.Response, error)
 
 func (f cursorTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+type cursorTestReader func([]byte) (int, error)
+
+func (f cursorTestReader) Read(p []byte) (int, error) { return f(p) }
+
+type cursorTestStream struct {
+	upstream uuid.UUID
+	chunks   chan string
+	reading  chan struct{}
+	canceled chan time.Time
+	client   *bufio.Reader
+	calls    atomic.Int32
+}
+
+func openCursorTestStream(t *testing.T, server *Server, grant string, id uuid.UUID) *cursorTestStream {
+	t.Helper()
+	stream := &cursorTestStream{chunks: make(chan string), reading: make(chan struct{}, 1), canceled: make(chan time.Time, 1)}
+	opened := make(chan uuid.UUID, 1)
+	provider := server.cursorProvider.Transport
+	server.cursorProvider.Transport = cursorTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != cursor.Stream {
+			return provider.RoundTrip(r)
+		}
+		if stream.calls.Add(1) != 1 {
+			return nil, fmt.Errorf("provider stream was replayed")
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		upstream, err := cursor.ParseStream(body)
+		if err != nil {
+			return nil, err
+		}
+		opened <- upstream
+		next := cursorTestReader(func(p []byte) (int, error) {
+			select {
+			case stream.reading <- struct{}{}:
+			default:
+			}
+			select {
+			case chunk := <-stream.chunks:
+				return copy(p, chunk), nil
+			case <-r.Context().Done():
+				stream.canceled <- time.Now()
+				// An in-progress read can return buffered bytes on cancellation.
+				return copy(p, "after cancellation\n"), io.EOF
+			}
+		})
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/connect+proto"}},
+			Body: io.NopCloser(io.MultiReader(strings.NewReader("before cancellation\n"), next))}, nil
+	})
+	t.Cleanup(func() { server.cursorProvider.Transport = provider })
+	httpServer := httptest.NewServer(server.Handler())
+	t.Cleanup(httpServer.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, cursor.Method(cursor.Stream), httpServer.URL+api.CursorSubscriptionPath+cursor.Stream, bytes.NewReader(cursor.StreamBody(id)))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+grant)
+	req.Header.Set("Content-Type", "application/connect+proto")
+	response, err := httpServer.Client().Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = response.Body.Close() })
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	select {
+	case stream.upstream = <-opened:
+	default:
+		t.Fatal("proxy did not open an upstream stream")
+	}
+	stream.client = bufio.NewReader(response.Body)
+	stream.readChunk(t, "before cancellation\n")
+	return stream
+}
+
+func (s *cursorTestStream) readChunk(t *testing.T, want string) {
+	t.Helper()
+	chunk, err := s.client.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, want, chunk)
+	select {
+	case <-s.reading:
+	case <-time.After(time.Second):
+		t.Fatal("proxy did not start reading the next provider chunk")
+	}
+}
+
+func (s *cursorTestStream) requireCanceled(t *testing.T, endedAt time.Time) time.Time {
+	t.Helper()
+	deadline := endedAt.Add(3 * time.Second)
+	var canceled time.Time
+	select {
+	case canceled = <-s.canceled:
+		require.False(t, canceled.After(deadline), "upstream cancellation exceeded the three-second bound")
+	case <-time.After(time.Until(deadline)):
+		t.Fatal("upstream request was not canceled within three seconds")
+	}
+	rest, err := io.ReadAll(s.client)
+	require.NoError(t, err)
+	require.Empty(t, rest, "proxy forwarded provider output after cancellation")
+	require.EqualValues(t, 1, s.calls.Load(), "the provider stream must not be replayed")
+	return canceled
+}
+
 func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, holdOrder func(time.Duration) <-chan error, renew func(*Server) *httptest.ResponseRecorder, revoke func()) {
 	t.Helper()
 	const teamReposPath = "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam"
@@ -33,7 +137,6 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.NoError(t, err)
 	id := uuid.New()
 	jwt := "fixture." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix()))) + ".fixture"
-	opened := make(chan uuid.UUID, 1)
 	checkingModel := make(chan struct{})
 	allowModelCheck := make(chan struct{})
 	var pauseCatalog atomic.Bool
@@ -53,15 +156,6 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 				}
 			}
 			response.Body = io.NopCloser(strings.NewReader(`{"items":[{"id":"other"},{"id":"native-model","variants":[{"isDefault":true,"isMaxMode":true,"params":[{"id":"thinking","value":"high"}]}]}]}`))
-		case cursor.Stream:
-			b, _ := io.ReadAll(r.Body)
-			upstream, err := cursor.ParseStream(b)
-			if err != nil {
-				return nil, err
-			}
-			opened <- upstream
-			<-r.Context().Done()
-			return nil, r.Context().Err()
 		case cursor.Bidi:
 			if r.Header.Get("Authorization") != "Bearer "+jwt {
 				return nil, fmt.Errorf("incorrect upstream authorization")
@@ -110,15 +204,11 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	require.Equal(t, http.StatusOK, repos.Code)
 	require.Equal(t, "application/proto", repos.Header().Get("Content-Type"))
 	require.Empty(t, repos.Body.Bytes())
-	done := make(chan struct{})
-	go func() { defer close(done); send(server, cursor.Stream, grant, cursor.StreamBody(id)) }()
-	var upstream uuid.UUID
-	select {
-	case upstream = <-opened:
-	case <-time.After(4 * time.Second):
-		t.Fatal("stream did not open")
-	}
-	require.NotEqual(t, id, upstream)
+	stream := openCursorTestStream(t, server, grant, id)
+	require.NotEqual(t, id, stream.upstream)
+	// Release the work-order row late in the first periodic recheck, but before it times out.
+	time.Sleep(650 * time.Millisecond)
+	require.NoError(t, <-holdOrder(1100*time.Millisecond))
 	msg := func(id uuid.UUID, model string, seq byte) []byte {
 		field := func(n protowire.Number, b []byte) []byte {
 			return protowire.AppendBytes(protowire.AppendTag(nil, n, 2), b)
@@ -175,26 +265,24 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	renewed := readCursorGrant(t, renew(replica))
 	require.True(t, renewed.ExpiresAt.After(own.ExpiresAt))
 	require.True(t, renewed.ExpiresAt.Equal(renewed.ExecutionDeadline))
-	// Hold the row across the old polling window and the original lease deadline.
-	require.NoError(t, <-holdOrder(max(4*time.Second, time.Until(own.ExpiresAt.Add(250*time.Millisecond)))))
+	time.Sleep(time.Until(own.ExpiresAt.Add(250 * time.Millisecond)))
+	const renewedChunk = "after renewal\n"
 	select {
-	case <-done:
-		t.Fatal("work order lock interrupted the stream before its extended deadline")
-	default:
+	case stream.chunks <- renewedChunk:
+	case <-time.After(time.Second):
+		t.Fatal("provider stream did not remain open after the original grant expired")
 	}
+	stream.readChunk(t, renewedChunk)
 	require.Equal(t, 401, appendMessage(grant, msg(id, "", 4)), "the original JWT must still expire for new requests")
 	require.Equal(t, 200, appendMessage(renewed.CursorSubscriptionToken, msg(id, "", 4)))
+	revoking := time.Now()
 	revoke()
+	revoked := time.Now()
+	require.Greater(t, renewed.ExpiresAt.Sub(revoked), 3*time.Second)
+	require.False(t, stream.requireCanceled(t, revoked).Before(revoking), "stream closed before reassignment")
 	grant = renewed.CursorSubscriptionToken
 	require.Equal(t, 403, appendMessage(grant, msg(id, "", 5)))
 	require.Equal(t, 403, renew(replica).Code)
-	select {
-	case <-done:
-		require.False(t, time.Now().Before(renewed.ExpiresAt), "the idle stream closed before its extended deadline")
-	case <-time.After(time.Until(renewed.ExpiresAt.Add(2 * time.Second))):
-		t.Fatal("idle stream remained active after the lease expired")
-	}
-	require.Empty(t, opened, "the provider stream must not be replayed")
 }
 
 func readCursorGrant(t *testing.T, r *httptest.ResponseRecorder) api.RunnerAccessToken {
@@ -208,6 +296,6 @@ func readCursorGrant(t *testing.T, r *httptest.ResponseRecorder) api.RunnerAcces
 
 func TestCursorResponseStopsAtSplitCredential(t *testing.T) {
 	w := httptest.NewRecorder()
-	copyCursorResponse(w, io.MultiReader(strings.NewReader("prefix secr"), strings.NewReader("et suffix")), []byte("secret"))
+	copyCursorResponse(t.Context(), w, io.MultiReader(strings.NewReader("prefix secr"), strings.NewReader("et suffix")), []byte("secret"))
 	require.Equal(t, "prefix ", w.Body.String())
 }

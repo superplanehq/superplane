@@ -178,7 +178,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 			}
 		}
 		w.WriteHeader(http.StatusOK)
-		copyCursorResponse(w, resp.Body, key, []byte(token))
+		copyCursorResponse(ctx, w, resp.Body, key, []byte(token))
 	}
 }
 
@@ -206,11 +206,14 @@ func validCursorRequest(r *http.Request, path string, body []byte) bool {
 	return false
 }
 
-// Grant renewal checks authorization and persists the deadline across replicas.
-// An open stream only needs to check for an extension when its deadline expires.
+// Cancel within three seconds of revocation or expiry. Check at least once per
+// second and at the persisted deadline, with one second per check including retries.
+// The opening grant supplies the runner identity. Renewals update the persisted
+// deadline across replicas without extending the opening token for new requests.
 func (g *cursorGrant) watchStream(ctx context.Context, cancel context.CancelFunc, upstream uuid.UUID, deadline time.Time) {
+	const checkInterval = time.Second
 	defer cancel()
-	timer := time.NewTimer(time.Until(deadline))
+	timer := time.NewTimer(min(checkInterval, time.Until(deadline)))
 	defer timer.Stop()
 	for {
 		select {
@@ -218,26 +221,34 @@ func (g *cursorGrant) watchStream(ctx context.Context, cancel context.CancelFunc
 			return
 		case <-timer.C:
 		}
+		nextCheck := time.Now().Add(checkInterval)
 		lookup, stop := context.WithTimeout(ctx, time.Second)
-		lease, err := models.FindCursorRunLease(database.DB(lookup), g.task)
+		err := g.authorize(database.DB(lookup), func(_ *gorm.DB, lease *models.FactoryCursorRunLease, _ *models.CursorConnection) error {
+			if lease.UpstreamID == nil || *lease.UpstreamID != upstream {
+				return models.ErrCursorRunIneligible
+			}
+			deadline = *lease.GrantExpiresAt
+			return nil
+		})
+		checkErr := lookup.Err()
 		stop()
-		if err != nil || lease == nil || lease.AdmittedRunnerID == nil || *lease.AdmittedRunnerID != g.runner ||
-			lease.UpstreamID == nil || *lease.UpstreamID != upstream || lease.GrantExpiresAt == nil ||
-			!lease.GrantExpiresAt.After(deadline) || !lease.GrantExpiresAt.After(time.Now()) {
+		if err != nil || checkErr != nil {
 			return
 		}
-		deadline = *lease.GrantExpiresAt
-		timer.Reset(time.Until(deadline))
+		timer.Reset(min(time.Until(nextCheck), time.Until(deadline)))
 	}
 }
 
 // Stop on an echoed credential even when it spans two HTTP reads. Hold only
 // a suffix that can still become a credential, so small events flush at once.
-func copyCursorResponse(w http.ResponseWriter, r io.Reader, secrets ...[]byte) {
+func copyCursorResponse(ctx context.Context, w http.ResponseWriter, r io.Reader, secrets ...[]byte) {
 	buf := make([]byte, 32<<10)
 	var pending []byte
-	for {
+	for ctx.Err() == nil {
 		n, err := r.Read(buf)
+		if ctx.Err() != nil {
+			return
+		}
 		pending = append(pending, buf[:n]...)
 		end := len(pending)
 		for _, secret := range secrets {
@@ -254,6 +265,9 @@ func copyCursorResponse(w http.ResponseWriter, r io.Reader, secrets ...[]byte) {
 			}
 		}
 		if end > 0 {
+			if ctx.Err() != nil {
+				return
+			}
 			if _, writeErr := w.Write(pending[:end]); writeErr != nil {
 				return
 			}
