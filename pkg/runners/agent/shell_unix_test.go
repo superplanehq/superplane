@@ -299,7 +299,8 @@ func TestRunShellPTYSessionLiveStreamsIncrementally(t *testing.T) {
 	var code int
 	var runErr error
 	go func() {
-		code, _, runErr = runShellPTYSession(ctx, 128*1024, cmd, directivesFromStrings([]string{
+		// The captured result can end mid-line. The live log still needs the complete line.
+		code, _, runErr = runShellPTYSession(ctx, 14, cmd, directivesFromStrings([]string{
 			`for i in 1 2 3; do echo line$i; sleep 0.15; done`,
 		}), live, "")
 		close(done)
