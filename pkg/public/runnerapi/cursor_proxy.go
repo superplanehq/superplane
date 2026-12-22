@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -256,14 +257,23 @@ func releaseCursorStream(ctx context.Context, task, upstream uuid.UUID) {
 		return models.CloseCursorStream(database.DB(cleanup), task, upstream)
 	}
 	// Release promptly on normal close without holding the response open during an outage.
-	if closeStream(context.WithoutCancel(ctx), 250*time.Millisecond) == nil {
+	cleanup := context.WithoutCancel(ctx)
+	if closeStream(cleanup, 250*time.Millisecond) == nil {
 		return
 	}
 	go func() {
+		// Cleanup must outlive request cancellation, but must stop during a prolonged outage.
+		retry, stop := context.WithTimeout(cleanup, 5*time.Minute)
+		defer stop()
 		// The upstream ID makes retries harmless if the reservation is already gone.
 		for delay := time.Second; ; delay = min(delay*2, 30*time.Second) {
-			time.Sleep(delay)
-			if closeStream(context.Background(), 5*time.Second) == nil {
+			select {
+			case <-retry.Done():
+				logrus.WithField("task_id", task).Warn("Cursor stream cleanup timed out")
+				return
+			case <-time.After(delay):
+			}
+			if closeStream(retry, 5*time.Second) == nil {
 				return
 			}
 		}
