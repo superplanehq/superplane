@@ -22,7 +22,6 @@ steps:
       import { execFileSync } from "node:child_process";
       import { createHash } from "node:crypto";
       import { createRequire } from "node:module";
-      import superplane from "@superplane/sdk";
 
       const { REPO: repo, PR_NUMBER: number, SUPERPLANE_TASK_DIR: dir } = process.env;
       const taskModule = createRequire(path.join(dir, "review.js"));
@@ -37,10 +36,8 @@ steps:
       const batch = tag + "batch=" + hash(scope + ":" + head) + " head=" + head + " -->";
       const verification = tag + "verification=" + head + " -->";
       const comparison = tag + "base=" + pr.base.sha + " -->";
-      const reviewTarget = `PR #${number} in ${repo} at ${head} against ${pr.base.sha}.`;
       const priority = { critical: "P0", high: "P1", medium: "P2" };
       const marker = /^<!-- superplane-reviewer:v1 finding=([a-z0-9-]+) priority=P[012] head=[a-f0-9]{40} -->$/m;
-      const resultMarker = /^<!-- superplane-reviewer:v1 result=([a-z0-9-]+) priority=(P[012]) area=(correctness|security|performance) -->$/gm;
 
       function api(endpoint, body) {
         const args = body ? ["-X", "POST", endpoint, "--input", "-"] : [endpoint];
@@ -72,7 +69,7 @@ steps:
       function history() {
         const reviews = nodes("reviews", "viewerDidAuthor state body commit { oid }")
           .filter(review => review.viewerDidAuthor && review.state !== "PENDING");
-        const submitted = reviews.findLast(review => {
+        const submitted = reviews.some(review => {
           const [header, base] = review.body.split(/\r?\n/, 2);
           return review.commit?.oid === head && [batch, verification].includes(header) && base === comparison;
         });
@@ -92,11 +89,7 @@ steps:
           if (thread.isResolved) resolved.add(match[1]);
           if (!thread.isOutdated) visible.add(match[1]);
         }
-        // The submitted review records all confirmed findings, including those with existing threads.
-        const recovered = submitted && [...submitted.body.matchAll(resultMarker)]
-          .map(([, root, priority, area]) => ({ root, priority, area }))
-          .filter(f => !resolved.has(f.root));
-        return { recovered, visible, resolved };
+        return { submitted, visible, resolved };
       }
 
       function install(work) {
@@ -359,31 +352,15 @@ steps:
           api(pull + "/reviews", { commit_id: head, event: "COMMENT", body, comments: comments.length ? comments : undefined });
         } catch (error) {
           if (!comments.length || !String(error.stderr).includes("HTTP 422")) throw error;
-          if (current() && !history().recovered) api(pull + "/reviews", { commit_id: head, event: "COMMENT",
+          if (current() && !history().submitted) api(pull + "/reviews", { commit_id: head, event: "COMMENT",
             body: [body, ...newFindings.map(f => finding(f, true))].join("\n\n") });
         }
       }
 
-      async function report(issues) {
-        if (!current()) return;
-        const checks = ["confidence", "correctness", "security", "performance"].map(area => {
-          const matching = issues.filter(f => area === "confidence" || f.area === area);
-          const first = matching.map(f => f.priority).sort()[0];
-          return { key: "code-review-" + area, name: "Code review " + area,
-            score: first ? Number(first[1]) + 1 : 5, max_score: 5, level: first ? "critical" : "positive",
-            reason: `${reviewTarget} Open findings: ${matching.length}.` };
-        });
-        await superplane.checks.add({ checks });
-      }
-
       async function review() {
         if (!current()) return;
-        // Only an app-authored review can establish completion. Task checks display its scores.
-        const previous = history().recovered;
-        if (previous) {
-          await report(previous);
-          return;
-        }
+        // Only an app-authored review can establish completion.
+        if (history().submitted) return;
         git("remote", "set-url", "--push", "origin", "disabled://read-only");
         const refs = [pr.base.sha, "pull/" + number + "/head"];
         git("fetch", "-q", "--no-tags", "--depth=200", "origin", ...refs);
@@ -396,14 +373,10 @@ steps:
         }
         const findings = base === head ? [] : await runReview(base);
         if (!current()) return;
-        const { recovered, visible, resolved } = history();
-        if (recovered) {
-          await report(recovered);
-          return;
-        }
+        const { submitted, visible, resolved } = history();
+        if (submitted) return;
         const open = findings.filter(f => !resolved.has(f.root));
         submit(open, open.filter(f => !visible.has(f.root)));
-        await report(open);
       }
 
       try {
