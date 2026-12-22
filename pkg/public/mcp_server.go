@@ -363,6 +363,59 @@ func (s *Server) handleMCPRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) mcpBrowserHandler() http.HandlerFunc {
+	checkOrigin := makeOriginChecker(getAllowedOrigins())
+	return func(w http.ResponseWriter, r *http.Request) {
+		headers := w.Header()
+		headers.Add("Vary", "Origin")
+		if r.Method == http.MethodOptions {
+			headers.Add("Vary", "Access-Control-Request-Method")
+			headers.Add("Vary", "Access-Control-Request-Headers")
+		}
+
+		origin := r.Header.Get("Origin")
+		if origins := r.Header.Values("Origin"); len(origins) > 0 && (len(origins) != 1 || origin == "" || !checkOrigin(r)) {
+			http.Error(w, "Forbidden origin", http.StatusForbidden)
+			return
+		}
+
+		// Browsers send preflight requests without the bearer token.
+		if r.Method == http.MethodOptions {
+			handleMCPPreflight(w, r, origin)
+			return
+		}
+		if r.Method == http.MethodPost && origin != "" {
+			headers.Set("Access-Control-Allow-Origin", origin)
+			headers.Set("Access-Control-Expose-Headers", "WWW-Authenticate")
+		}
+		s.handleMCP(w, r)
+	}
+}
+
+func handleMCPPreflight(w http.ResponseWriter, r *http.Request, origin string) {
+	methods := r.Header.Values("Access-Control-Request-Method")
+	if origin == "" || len(methods) != 1 || methods[0] != http.MethodPost {
+		http.Error(w, "Invalid MCP preflight", http.StatusBadRequest)
+		return
+	}
+
+	allowedHeaders := []string{"Authorization", "Content-Type", "MCP-Protocol-Version"}
+	for _, value := range r.Header.Values("Access-Control-Request-Headers") {
+		for name := range strings.SplitSeq(value, ",") {
+			name = strings.TrimSpace(name)
+			if !slices.ContainsFunc(allowedHeaders, func(allowed string) bool { return strings.EqualFold(name, allowed) }) {
+				http.Error(w, "Unsupported MCP request header", http.StatusBadRequest)
+				return
+			}
+		}
+	}
+
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Methods", http.MethodPost)
+	w.Header().Set("Access-Control-Allow-Headers", strings.Join(allowedHeaders, ", "))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	origin := s.mcpOrigin(r)
 	resource := mcpserver.ResourceURL(origin)
