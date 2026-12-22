@@ -219,6 +219,11 @@ type shellSession struct {
 }
 
 func (s *shellSession) appendOut(p []byte) {
+	// The log spool applies its own limits. Cutting live output here could
+	// leave part of a credential in the last line sent to the spool.
+	if s.live != nil && len(p) > 0 {
+		_, _ = s.live.Write(p)
+	}
 	if s.maxOut <= 0 || len(p) == 0 {
 		return
 	}
@@ -229,16 +234,9 @@ func (s *shellSession) appendOut(p []byte) {
 	if len(p) > room {
 		s.out.Write(p[:room])
 		s.out.WriteString("\n…(truncated)")
-		if s.live != nil {
-			_, _ = s.live.Write(p[:room])
-			_, _ = s.live.Write([]byte("\n…(truncated)\n"))
-		}
 		return
 	}
 	s.out.Write(p)
-	if s.live != nil {
-		_, _ = s.live.Write(p)
-	}
 }
 
 func (s *shellSession) push(b []byte) {
