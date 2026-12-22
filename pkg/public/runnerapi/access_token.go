@@ -48,12 +48,8 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "task does not support renewable credentials")
 		return
 	}
-	timeout := api.DefaultExecutionTimeoutSeconds
-	if spec.ExecutionTimeoutSeconds != nil && *spec.ExecutionTimeoutSeconds > 0 {
-		timeout = *spec.ExecutionTimeoutSeconds
-	}
 	now := time.Now()
-	deadline := task.StartedAt.Add(time.Duration(timeout) * time.Second)
+	deadline := runnerTaskExecutionDeadline(*task.StartedAt, spec)
 	expires := now.Add(runneraction.RunnerAccessTokenTTL)
 	if deadline.Before(expires) {
 		expires = deadline
@@ -87,6 +83,14 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, credential)
+}
+
+func runnerTaskExecutionDeadline(startedAt time.Time, spec api.TaskPayload) time.Time {
+	timeout := api.DefaultExecutionTimeoutSeconds
+	if spec.ExecutionTimeoutSeconds != nil && *spec.ExecutionTimeoutSeconds > 0 {
+		timeout = *spec.ExecutionTimeoutSeconds
+	}
+	return startedAt.Add(time.Duration(timeout) * time.Second)
 }
 
 func (s *Server) mintTaskToolToken(w http.ResponseWriter, db *gorm.DB, task *models.RunnerTask, authorization json.RawMessage, ttl time.Duration) (string, bool) {
