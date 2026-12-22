@@ -22,8 +22,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/mcpserver"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/public/middleware"
+	"golang.org/x/net/idna"
 	"gorm.io/gorm"
 )
+
+const mcpProtocolVersionHeader = "MCP-Protocol-Version"
 
 func (s *Server) mcpOrigin(r *http.Request) string {
 	return mcpserver.PublicOrigin(r, s.mcpOAuthBaseURL())
@@ -386,14 +389,14 @@ func (s *Server) registerMCPBrowserRoutes(router *mux.Router) {
 	registerOAuthPost(mcpserver.PathToken, s.handleMCPToken)
 	registerOAuthPost(mcpserver.PathRegister, s.handleMCPRegister)
 	router.HandleFunc(mcpserver.PathMCP, mcpBrowserHandler(allowedOrigins, s.handleMCP,
-		[]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "Authorization", "Content-Type", "MCP-Protocol-Version"))
+		[]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "Authorization", "Content-Type", mcpProtocolVersionHeader))
 }
 
 func mcpDiscoveryHandler(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodOptions {
 			w.Header().Add("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
-			handleMCPPreflight(w, r, "*", []string{http.MethodGet}, nil)
+			handleMCPPreflight(w, r, "*", []string{http.MethodGet}, []string{mcpProtocolVersionHeader})
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -402,12 +405,21 @@ func mcpDiscoveryHandler(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func canonicalMCPOrigin(u *url.URL) string {
-	if (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+	host := u.Hostname()
+	if (u.Scheme != "https" && u.Scheme != "http") || host == "" || u.User != nil {
 		return ""
 	}
-	host := strings.ToLower(u.Host)
-	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
-		host = strings.TrimSuffix(host, ":"+u.Port())
+	if strings.HasPrefix(u.Host, "[") {
+		host = "[" + strings.ToLower(host) + "]"
+	} else {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil || ascii == "" {
+			return ""
+		}
+		host = ascii
+	}
+	if port := u.Port(); port != "" && !(u.Scheme == "https" && port == "443") && !(u.Scheme == "http" && port == "80") {
+		host += ":" + port
 	}
 	return u.Scheme + "://" + host
 }

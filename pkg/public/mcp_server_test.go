@@ -228,20 +228,22 @@ func TestMCPDeleteAndBrowserRequestsUsePublicRoute(t *testing.T) {
 
 func TestMCPOAuthBrowserRoutes(t *testing.T) {
 	const allowedOrigin = "https://mcp-client.example"
+	const appBrowserOrigin = "https://xn--bcher-kva.example"
 	t.Setenv("ALLOWED_WS_ORIGINS", allowedOrigin)
 	_, server, _ := mcpEnabledServer(t)
-	server.BaseURL = mcpTestAppOrigin
+	server.BaseURL = "https://bücher.example:443"
 	server.WebhooksBaseURL = "https://public-mcp.example"
 	server.InitRouter()
 
-	t.Run("configured app origin reaches token exchange", func(t *testing.T) {
+	t.Run("internationalized app origin reaches token exchange", func(t *testing.T) {
 		req := mcpRequest(http.MethodPost, "/oauth/token", "grant_type=unsupported")
-		req.Header.Set("Origin", mcpTestAppOrigin)
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Origin", appBrowserOrigin)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
 		server.Router.ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Equal(t, appBrowserOrigin, rec.Header().Get("Access-Control-Allow-Origin"))
 		assert.Contains(t, rec.Body.String(), "unsupported_grant_type")
 	})
 
@@ -304,11 +306,13 @@ func TestMCPOAuthBrowserRoutes(t *testing.T) {
 			preflight := mcpRequest(http.MethodOptions, path, "")
 			preflight.Header.Set("Origin", "http://localhost:6274")
 			preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			preflight.Header.Set("Access-Control-Request-Headers", "mcp-protocol-version")
 			rec := httptest.NewRecorder()
 			server.Router.ServeHTTP(rec, preflight)
 			assert.Equal(t, http.StatusNoContent, rec.Code)
 			assert.Equal(t, "*", rec.Header().Get("Access-Control-Allow-Origin"))
 			assert.Equal(t, http.MethodGet, rec.Header().Get("Access-Control-Allow-Methods"))
+			assert.Equal(t, "mcp-protocol-version", strings.ToLower(rec.Header().Get("Access-Control-Allow-Headers")))
 		})
 	}
 }
