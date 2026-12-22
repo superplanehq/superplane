@@ -149,6 +149,7 @@ const TYPES = {
 type TypeKey = keyof typeof TYPES;
 type StoryArgs = ComponentProps<typeof EventSource> & {
   type: TypeKey;
+  showBadgeImage: boolean;
 };
 
 const meta = {
@@ -180,8 +181,10 @@ const meta = {
       table: { disable: true },
     },
     badgeImageAlt: {
-      control: { disable: true },
-      table: { disable: true },
+      control: { type: "text" },
+    },
+    showBadgeImage: {
+      control: { type: "boolean" },
     },
     badgeLabel: {
       control: { disable: true },
@@ -225,11 +228,12 @@ const meta = {
   },
   args: {
     type: "github" satisfies TypeKey,
+    showBadgeImage: true,
     selected: true,
     collapsed: false,
   },
   render: (args) => {
-    const { type, ...rest } = args as StoryArgs;
+    const { type, showBadgeImage, ...rest } = args as StoryArgs;
     const config = TYPES[type] ?? TYPES.github;
 
     return (
@@ -240,7 +244,7 @@ const meta = {
         sectionTone={config.sectionTone}
         badgeTone={config.badgeTone}
         badgeLabel={config.label}
-        badgeImageSrc={config.iconSrc}
+        badgeImageSrc={showBadgeImage ? config.iconSrc : undefined}
         resource={rest.resource ?? config.resource}
         eventType={rest.eventType ?? config.eventType}
         filters={rest.filters ?? config.filters}
@@ -253,7 +257,7 @@ const meta = {
 
 export default meta;
 
-type Story = StoryObj<StoryArgs>;
+type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
