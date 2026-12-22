@@ -130,6 +130,7 @@ export function CreateWorkOrderRequestDialog({
         onEscapeKeyDown={(event: KeyboardEvent) => {
           if (event.defaultPrevented || form.busy || !form.hasDraft) return;
           event.preventDefault();
+          dictation.stop();
           setConfirmDiscard(true);
         }}
         onPointerDownOutside={preventSkillSlashMenuOutside}

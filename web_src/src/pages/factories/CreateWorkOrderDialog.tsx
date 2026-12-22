@@ -123,8 +123,14 @@ function CreateWorkOrderDialogSession({
         )}
         data-testid="create-work-order-dialog"
         onEscapeKeyDown={(event: KeyboardEvent) => {
-          if (event.defaultPrevented || composer.isCreating || !hasDraft) return;
+          if (event.defaultPrevented) return;
+          if (fileUpload.isUploading) {
+            event.preventDefault();
+            return;
+          }
+          if (composer.isCreating || !hasDraft) return;
           event.preventDefault();
+          dictation.stop();
           setConfirmDiscard(true);
         }}
       >

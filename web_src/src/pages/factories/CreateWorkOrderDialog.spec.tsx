@@ -246,6 +246,24 @@ describe("CreateWorkOrderDialog", () => {
     expect(screen.getByRole("alertdialog", { name: "Discard draft?" })).toBeInTheDocument();
   });
 
+  it.each(planningModes)("stops dictation at the discard prompt with $mode", async ({ factory }) => {
+    vi.stubGlobal("SpeechRecognition", FakeSpeechRecognition);
+    const user = userEvent.setup();
+    renderDialog(factory);
+    const description = screen.getByTestId("work-order-description-input");
+    await user.click(description);
+    await user.click(screen.getByRole("button", { name: CREATE_WORK_ORDER_REQUEST_COPY.dictate }));
+    await act(async () => emitTranscript("Fix refunds", false));
+
+    await user.keyboard("{Escape}");
+    const confirmation = screen.getByRole("alertdialog");
+    expect(latestRecognition().abort).toHaveBeenCalledTimes(1);
+    await act(async () => emitTranscript("Speech during the prompt", true));
+    await user.click(within(confirmation).getByRole("button", { name: "Keep editing" }));
+
+    expect(description).toHaveValue("Fix refunds");
+  });
+
   it("closes on Escape without a prompt when only the model changed", async () => {
     const user = userEvent.setup();
     renderDialog(REFUND_FACTORY);
