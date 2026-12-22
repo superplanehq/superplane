@@ -69,7 +69,8 @@ func TestListTasksAppliesMineAndStates(t *testing.T) {
 	require.NoError(t, err)
 
 	runtime := &Runtime{Auth: r.AuthService}
-	result, err := runtime.CallTool(ctx, toolClaims(r, factoryModel.ID), "list_tasks", map[string]any{
+	claims := toolClaims(r, factoryModel.ID)
+	result, err := runtime.CallTool(ctx, claims, "list_tasks", map[string]any{
 		"mine":   true,
 		"states": []any{"draft"},
 	})
@@ -84,6 +85,11 @@ func TestListTasksAppliesMineAndStates(t *testing.T) {
 	assert.Equal(t, "draft", row["state"])
 	assert.Equal(t, "", row["source_url"])
 	assert.Contains(t, row, "assignees")
+
+	detail := decodeToolJSON(t, mustCallTool(t, runtime, claims, "get_task", map[string]any{
+		"task": factoryModel.WorkOrderKey(draftMine.Number),
+	}))
+	assert.Equal(t, "", detail["source_url"])
 }
 
 func TestGetTaskRejectsOtherWorkspace(t *testing.T) {
@@ -186,19 +192,15 @@ func TestTaskToolsReturnWebURL(t *testing.T) {
 
 	factoryModel, err := models.CreateFactory(db, r.Organization.ID, "MCP URLs", "", "URL")
 	require.NoError(t, err)
-	order, err := factoryModel.CreateWorkOrder(db, "Linked task", "", &r.User, nil, nil)
-	require.NoError(t, err)
+	sourceURL := "https://github.com/acme/payments/issues/12?utm=1"
+	order := mustOriginTask(t, factoryModel, "Linked task", "", sourceURL, &r.User)
 
 	runtime := &Runtime{Auth: r.AuthService, BaseURL: "https://app.example.test/"}
 	claims := toolClaims(r, factoryModel.ID)
 	want := fmt.Sprintf("https://app.example.test/%s/workspaces/%s/task/%d",
 		r.Organization.ID, factoryModel.RouteSegment(), order.Number)
 
-	t.Run("get_task", func(t *testing.T) {
-		assert.Equal(t, want, taskURLFromTool(t, runtime, claims, "get_task", map[string]any{"task": order.ID.String()}))
-	})
-
-	t.Run("list_tasks", func(t *testing.T) {
+	t.Run("get_task and list_tasks", func(t *testing.T) {
 		payload := listTasks(t, runtime, claims, map[string]any{})
 		rows, ok := payload["tasks"].([]any)
 		require.True(t, ok)
@@ -206,6 +208,13 @@ func TestTaskToolsReturnWebURL(t *testing.T) {
 		row, ok := rows[0].(map[string]any)
 		require.True(t, ok)
 		assert.Equal(t, want, row["url"])
+
+		detail := decodeToolJSON(t, mustCallTool(t, runtime, claims, "get_task", map[string]any{
+			"task": factoryModel.WorkOrderKey(order.Number),
+		}))
+		assert.Equal(t, want, detail["url"])
+		assert.Equal(t, sourceURL, detail["source_url"])
+		assert.Equal(t, row["source_url"], detail["source_url"])
 	})
 
 	t.Run("get_task_report", func(t *testing.T) {
