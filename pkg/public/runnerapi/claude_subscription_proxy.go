@@ -49,13 +49,15 @@ func (s *Server) claudeSubscriptionMessages(path string, transport http.RoundTri
 			return
 		}
 		var token []byte
+		var task *models.RunnerTask
 		var checkedAt time.Time
 		err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
 			checkedAt = time.Now()
-			connection, err := requireClaudeRunConnection(tx, scope, model)
+			connection, activeTask, err := requireClaudeRunConnection(tx, scope, model)
 			if err != nil {
 				return err
 			}
+			task = activeTask
 			token, err = s.encryptor.Decrypt(r.Context(), connection.TokenCiphertext, []byte(connection.ID.String()))
 			return err
 		})
@@ -71,7 +73,23 @@ func (s *Server) claudeSubscriptionMessages(path string, transport http.RoundTri
 			http.Error(w, "The Claude subscription token is unavailable", http.StatusConflict)
 			return
 		}
-		ctx, cancel := claudeRunAuthorizationContext(r.Context(), scope, checkedAt)
+		if task.StartedAt == nil {
+			writeClaudeRunError(w, models.ErrClaudeConnectionStale)
+			return
+		}
+		payload, err := s.encryptor.Decrypt(r.Context(), task.PayloadCiphertext, []byte(task.ID.String()))
+		var spec api.TaskPayload
+		if err != nil || json.Unmarshal(payload, &spec) != nil {
+			http.Error(w, "Claude subscription request failed", http.StatusInternalServerError)
+			return
+		}
+		execution, stopExecution := context.WithDeadline(r.Context(), runnerTaskExecutionDeadline(*task.StartedAt, spec))
+		defer stopExecution()
+		if execution.Err() != nil {
+			writeClaudeRunError(w, models.ErrClaudeConnectionStale)
+			return
+		}
+		ctx, cancel := claudeRunAuthorizationContext(execution, scope, checkedAt)
 		defer cancel()
 		r = r.WithContext(ctx)
 		proxy := httputil.ReverseProxy{
@@ -177,7 +195,7 @@ func recheckClaudeRunAuthorization(ctx context.Context, scope *runneraction.Clau
 	if tx.Error != nil {
 		return tx.Error
 	}
-	_, err := requireClaudeRunConnection(tx, scope, "")
+	_, _, err := requireClaudeRunConnection(tx, scope, "")
 	// The owner lookup can pin an assignment. A recheck must not persist it.
 	rollbackErr := tx.Rollback().Error
 	if err != nil {
@@ -251,35 +269,35 @@ func (s *Server) authenticateClaudeProxy(w http.ResponseWriter, r *http.Request)
 }
 
 // requireClaudeRunConnection accepts callbacks only from the running task that owns the lease.
-func requireClaudeRunConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope, requestedModel string) (*models.FactoryClaudeConnection, error) {
+func requireClaudeRunConnection(tx *gorm.DB, scope *runneraction.ClaudeSubscriptionScope, requestedModel string) (*models.FactoryClaudeConnection, *models.RunnerTask, error) {
 	task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "SHARE"}), scope.TaskID)
 	if errors.Is(err, models.ErrRunnerTaskNotFound) {
-		return nil, models.ErrClaudeConnectionStale
+		return nil, nil, models.ErrClaudeConnectionStale
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning {
-		return nil, models.ErrClaudeConnectionStale
+		return nil, nil, models.ErrClaudeConnectionStale
 	}
 	lease, err := models.FindClaudeRunLease(tx, scope.TaskID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if lease == nil || lease.ConnectionID != scope.ConnectionID || lease.CredentialVersion != scope.Generation {
-		return nil, models.ErrClaudeConnectionStale
+		return nil, nil, models.ErrClaudeConnectionStale
 	}
 	connection, err := lease.RequireConnection(tx, task, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Usage and authentication failure callbacks do not send model requests.
 	if requestedModel != "" {
 		if err := connection.RequireClaudeRequestModel(tx, lease.FactoryID, requestedModel); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return connection, nil
+	return connection, task, nil
 }
 
 // Only an upstream authentication failure can mark this credential version rejected.
@@ -287,7 +305,7 @@ func markClaudeSubscriptionAuthFailure(r *http.Request, scope *runneraction.Clau
 	db := database.DB(r.Context())
 	var marked bool
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if _, err := requireClaudeRunConnection(tx, scope, ""); err != nil {
+		if _, _, err := requireClaudeRunConnection(tx, scope, ""); err != nil {
 			return err
 		}
 		var err error

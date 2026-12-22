@@ -60,8 +60,11 @@ func setupClaudeRunProxy(t *testing.T) claudeRunProxyFixture {
 	require.NoError(t, connection.StoreToken(db, loginID, connection.LoginGeneration, sealed, "", now))
 	fleet := models.DefaultInstallationRunnerFleets(models.DefaultRunnerVersion)[0]
 	require.NoError(t, fleet.Create(db))
-	task := &models.RunnerTask{ID: uuid.New(), OrganizationID: orgID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
-		State: models.RunnerTaskStateRunning, PayloadCiphertext: []byte("x"), QueuedAt: now}
+	taskID := uuid.New()
+	payload, err := resource.Encryptor.Encrypt(t.Context(), []byte(`{"claude_subscription":true,"execution_timeout_seconds":60}`), []byte(taskID.String()))
+	require.NoError(t, err)
+	task := &models.RunnerTask{ID: taskID, OrganizationID: orgID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated,
+		State: models.RunnerTaskStateRunning, PayloadCiphertext: payload, QueuedAt: now, StartedAt: &now}
 	require.NoError(t, db.Create(task).Error)
 	factory, err := models.CreateFactory(db, orgID, support.RandomName("Claude runs"), "", "")
 	require.NoError(t, err)
@@ -205,12 +208,18 @@ func TestClaudeRunProxiesAndReportsUsageOnlyForItsLease(t *testing.T) {
 }
 
 func TestClaudeStreamRechecksRunAuthorization(t *testing.T) {
-	for _, scenario := range []string{"task canceled", "lease removed", "brief contention", "persistent contention"} {
+	for _, scenario := range []string{"task canceled", "lease removed", "brief contention", "persistent contention", "execution deadline"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := setupClaudeRunProxy(t)
 			db := database.DB(t.Context())
 			lease, err := models.ReserveClaudeRunLease(db, f.task.OrganizationID, f.factoryID, f.runID, f.task.ID, "sonnet", time.Now())
 			require.NoError(t, err)
+			var stopBy time.Time
+			if scenario == "execution deadline" {
+				deadline := time.Now().Add(2 * time.Second)
+				require.NoError(t, db.Model(f.task).Update("started_at", deadline.Add(-time.Minute)).Error)
+				stopBy = deadline.Add(500 * time.Millisecond)
+			}
 			stream := openClaudeProxyTestStream(t, f)
 			switch scenario {
 			case "task canceled":
@@ -244,7 +253,11 @@ func TestClaudeStreamRechecksRunAuthorization(t *testing.T) {
 					return
 				}
 			}
-			stream.requireStopped(t)
+			if stopBy.IsZero() {
+				// Allow scheduling tolerance around the three-second authorization budget.
+				stopBy = time.Now().Add(3500 * time.Millisecond)
+			}
+			stream.requireStopped(t, stopBy)
 		})
 	}
 }
@@ -317,10 +330,9 @@ func (s claudeProxyTestStream) readEvent(t *testing.T, event string) {
 	}
 }
 
-func (s claudeProxyTestStream) requireStopped(t *testing.T) {
+func (s claudeProxyTestStream) requireStopped(t *testing.T, stopBy time.Time) {
 	t.Helper()
-	// Allow scheduling tolerance around the three-second authorization budget.
-	deadline, cancel := context.WithTimeout(t.Context(), 3500*time.Millisecond)
+	deadline, cancel := context.WithDeadline(t.Context(), stopBy)
 	defer cancel()
 	type streamEnd struct {
 		body []byte
@@ -334,7 +346,7 @@ func (s claudeProxyTestStream) requireStopped(t *testing.T) {
 	select {
 	case <-s.canceled:
 	case <-deadline.Done():
-		t.Fatal("proxy did not cancel the upstream stream within the authorization budget")
+		t.Fatal("proxy did not cancel the upstream stream by the expected deadline")
 	}
 	select {
 	case end := <-ended:
@@ -343,6 +355,6 @@ func (s claudeProxyTestStream) requireStopped(t *testing.T) {
 			require.ErrorIs(t, end.err, io.ErrUnexpectedEOF)
 		}
 	case <-deadline.Done():
-		t.Fatal("proxy did not end the downstream stream within the authorization budget")
+		t.Fatal("proxy did not end the downstream stream by the expected deadline")
 	}
 }
