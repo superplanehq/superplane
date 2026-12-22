@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -25,7 +26,10 @@ type HostExecutor struct {
 	// TaskWorkDir/.superplane/homes/<task-id>, then deletes that tree.
 	// Local long-lived workers set this so leftover clone dirs cannot leak.
 	ResetTaskHome bool
+	Isolation     *TaskIsolation
 }
+
+var isolatedTaskID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
 func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live io.Writer, resultHostPath string) (int, string, error) {
 	max := h.MaxOutputBytes
@@ -49,7 +53,32 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 		return 1, "", err
 	}
 	workDir := h.TaskWorkDir
-	if h.ResetTaskHome || task.IsolateRefinementEnv {
+	if h.Isolation != nil {
+		if !isolatedTaskID.MatchString(task.ID) {
+			return 1, "", errors.New("invalid isolated task ID")
+		}
+		private, err := os.MkdirTemp("/tmp", "sp-work-")
+		if err != nil {
+			return 1, "", err
+		}
+		defer os.RemoveAll(private)
+		workDir = filepath.Join(private, "work")
+		if err := os.Mkdir(workDir, 0o700); err != nil {
+			return 1, "", err
+		}
+		env = withHomeEnv(env, workDir)
+		if resultHostPath != "" {
+			file, err := os.OpenFile(resultHostPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- the runner owns the result path.
+			if err != nil {
+				return 1, "", err
+			}
+			defer file.Close()
+			if err := file.Chown(taskUID, taskUID); err != nil {
+				return 1, "", err
+			}
+		}
+		ctx = context.WithValue(ctx, hostIsolationKey{}, &hostSandbox{isolation: h.Isolation, work: workDir, credentials: task.CredentialDirectory, result: resultHostPath})
+	} else if h.ResetTaskHome || task.IsolateRefinementEnv {
 		isolated, err := createIsolatedTaskHome(h.TaskWorkDir, task.ID)
 		if err != nil {
 			return 1, "", err
@@ -65,6 +94,11 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 	if taskDir != "" {
 		defer os.RemoveAll(taskDir)
 		env = withTaskDirEnv(env, taskDir)
+	}
+	if h.Isolation != nil {
+		if err := makeTaskOwned(workDir); err != nil {
+			return 1, "", err
+		}
 	}
 	if task.IsolateRefinementEnv {
 		checkout := make(models.CommandList, 0, len(commands))
@@ -86,6 +120,11 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 				// The checkout helper normally gets this path from agent preparation.
 				if err := os.WriteFile(filepath.Join(taskDir, "task_cwd"), []byte(workDir+"\n"), 0o600); err != nil { // #nosec G703 -- taskDir is the runner's isolated task directory.
 					return 1, "", err
+				}
+				if h.Isolation != nil {
+					if err := os.Chown(filepath.Join(taskDir, "task_cwd"), taskUID, taskUID); err != nil {
+						return 1, "", err
+					}
 				}
 			}
 			// Use a separate process so agent steps cannot read the checkout shell's environment.
@@ -114,6 +153,11 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 	prepareTaskProcessGroup(cmd)
 	defer killTaskProcessGroup(cmd)
 	applyCmdEnv(cmd, env, resultHostPath)
+	cleanup, err := hostCommand(ctx, cmd)
+	if err != nil {
+		return 1, "", err
+	}
+	defer cleanup()
 	var buf bytes.Buffer
 	if live != nil {
 		mw := io.MultiWriter(&buf, live)

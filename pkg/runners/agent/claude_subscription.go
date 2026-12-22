@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/runners/api"
+	"github.com/superplanehq/superplane/pkg/runners/egress"
 )
 
 type subscriptionProxy struct {
@@ -19,6 +20,17 @@ type subscriptionProxy struct {
 	server *http.Server
 	cursor bool
 	grant  atomic.Pointer[api.RunnerAccessToken]
+}
+
+func (a *Agent) subscriptionListener() (net.Listener, string, error) {
+	if a.Config.TaskIsolation != nil {
+		return nil, egress.SubscriptionAddress, nil
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, "", err
+	}
+	return listener, listener.Addr().String(), nil
 }
 
 func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) (*subscriptionProxy, error) {
