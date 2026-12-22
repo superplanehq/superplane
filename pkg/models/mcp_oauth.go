@@ -34,6 +34,15 @@ type MCPOAuthClient struct {
 	ProvisionalExpiresAt *time.Time
 }
 
+func NewMCPOAuthClient(clientID, clientName string, redirectURIs []string) *MCPOAuthClient {
+	return &MCPOAuthClient{
+		ID:           uuid.New(),
+		ClientID:     clientID,
+		ClientName:   clientName,
+		RedirectURIs: datatypes.NewJSONSlice(redirectURIs),
+	}
+}
+
 func (MCPOAuthClient) TableName() string {
 	return "mcp_oauth_clients"
 }
@@ -91,15 +100,6 @@ func (token MCPOAuthRefreshToken) WorkspaceCount() int32 {
 		return 1
 	}
 	return int32(count)
-}
-
-func NewMCPOAuthClient(clientID, clientName string, redirectURIs []string) *MCPOAuthClient {
-	return &MCPOAuthClient{
-		ID:           uuid.New(),
-		ClientID:     clientID,
-		ClientName:   clientName,
-		RedirectURIs: datatypes.NewJSONSlice(redirectURIs),
-	}
 }
 
 func CreateMCPOAuthClient(tx *gorm.DB, clientID, clientName string, redirectURIs []string) (*MCPOAuthClient, error) {
