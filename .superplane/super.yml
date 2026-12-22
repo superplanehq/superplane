@@ -147,7 +147,9 @@ stages:
               automation: merge-confidence
               stage: verify
             publish_pr_check: true
-            publish_review_findings: false
+            publish_review_findings: true
+            review_findings_body: false
+            review_findings_comment: true
             review_threshold: critical
       - id: resolve-pr-conflicts
         name: Resolve PR conflicts
