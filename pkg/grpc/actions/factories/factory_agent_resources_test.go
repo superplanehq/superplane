@@ -557,7 +557,11 @@ func Test__finishFactoryAgentResourceOAuthLeavesDefaultUnsetWhenListFails(t *tes
 		Auth:      models.FactoryAgentResourceAuthOAuth,
 	})
 	require.NoError(t, err)
-	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{Resource: server.URL}))
+	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
+		Resource:      server.URL,
+		TokenEndpoint: server.URL + "/token",
+		ClientID:      "client-1",
+	}))
 	require.NoError(t, resource.ClaimOAuthAttempt(db, "test-claim"))
 	require.NoError(t, finishFactoryAgentResourceOAuth(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, db, resource,
 		"test-claim", &mcp.TokenResponse{AccessToken: "access"}, r.User, models.FactoryAgentResourceOAuthNeedsReconnect, ""))
