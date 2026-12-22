@@ -232,19 +232,24 @@ func RefreshAccessToken(ctx context.Context, httpClient HTTPDoer, tokenEndpoint,
 	return postToken(ctx, httpClient, tokenEndpoint, clientID, clientSecret, values)
 }
 
-func RevokeToken(ctx context.Context, httpClient HTTPDoer, revocationEndpoint, clientID, token string) {
+func RevokeToken(ctx context.Context, httpClient HTTPDoer, revocationEndpoint, clientID, clientSecret, token string) {
 	if strings.TrimSpace(token) == "" || ValidatePublicHTTPSURL(revocationEndpoint) != nil {
 		return
 	}
 	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, "")
 	values := url.Values{}
 	values.Set("token", token)
-	values.Set("client_id", clientID)
+	if clientSecret == "" {
+		values.Set("client_id", clientID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, revocationEndpoint, strings.NewReader(values.Encode()))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if clientSecret != "" {
+		req.SetBasicAuth(clientID, clientSecret)
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return

@@ -232,7 +232,7 @@ func updateMCPResource(ctx context.Context, deps IntakeDependencies, db *gorm.DB
 		return resource.Update(tx, name, enabled, &next)
 	})
 	if err == nil {
-		revocation.run(ctx, deps)
+		revocation.run(ctx, mcpHTTPClient(deps))
 	}
 	return err
 }
@@ -351,11 +351,22 @@ func DeleteFactoryAgentResource(
 	if err := requireAgentResourceKindFeature(orgID, resource.Kind); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to delete agent resource")
 	}
-	revocation := captureOAuthRevocation(ctx, deps, db, resource)
-	if err := resource.Delete(db); err != nil {
+	var revocation *oauthRevocation
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if resource.Kind == models.FactoryAgentResourceKindMCPServer {
+			if err := mcp.LockFactoryAgentResourceOAuth(tx, resource.ID); err != nil {
+				return err
+			}
+			if err := resource.ReloadForUpdate(tx); err != nil {
+				return err
+			}
+			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
+		}
+		return resource.Delete(tx)
+	}); err != nil {
 		return nil, factoryErrorToStatus(err, "failed to delete agent resource")
 	}
-	revocation.run(ctx, deps)
+	revocation.run(ctx, mcpHTTPClient(deps))
 	if resource.Kind == models.FactoryAgentResourceKindContextRepo {
 		refreshWorkspaceRepositoryAutomations(ctx, deps, factory)
 	}

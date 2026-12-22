@@ -34,10 +34,11 @@ const (
 	FactoryAgentResourceOAuthNeedsReconnect = "needs_reconnect"
 	FactoryAgentResourceOAuthVendorRejected = "vendor_rejected"
 
-	FactoryAgentResourceSecretRefreshToken = "refresh_token"
-	FactoryAgentResourceSecretAccessToken  = "access_token"
-	FactoryAgentResourceSecretClientSecret = "client_secret"
-	FactoryAgentResourceSecretCodeVerifier = "code_verifier"
+	FactoryAgentResourceSecretRefreshToken        = "refresh_token"
+	FactoryAgentResourceSecretAccessToken         = "access_token"
+	FactoryAgentResourceSecretClientSecret        = "client_secret"
+	FactoryAgentResourceSecretPendingClientSecret = "pending_client_secret"
+	FactoryAgentResourceSecretCodeVerifier        = "code_verifier"
 
 	ReservedFactoryAgentResourceName = "superplane"
 
@@ -142,10 +143,12 @@ type FactoryAgentResourceOAuthMetadata struct {
 	AuthorizationEndpoint string `json:"authorizationEndpoint,omitempty"`
 	TokenEndpoint         string `json:"tokenEndpoint,omitempty"`
 	RevocationEndpoint    string `json:"revocationEndpoint,omitempty"`
-	RegistrationEndpoint  string `json:"registrationEndpoint,omitempty"`
-	ClientID              string `json:"clientId,omitempty"`
-	Resource              string `json:"resource,omitempty"`
-	AccessTokenExpiresAt  string `json:"accessTokenExpiresAt,omitempty"`
+	// A non-nil value marks a pending grant, even when it has no revocation endpoint.
+	PendingRevocationEndpoint *string `json:"pendingRevocationEndpoint,omitempty"`
+	RegistrationEndpoint      string  `json:"registrationEndpoint,omitempty"`
+	ClientID                  string  `json:"clientId,omitempty"`
+	Resource                  string  `json:"resource,omitempty"`
+	AccessTokenExpiresAt      string  `json:"accessTokenExpiresAt,omitempty"`
 }
 
 type FactoryAgentResourceSecret struct {
@@ -1013,7 +1016,14 @@ func (r *FactoryAgentResource) SetOAuthPending(tx *gorm.DB, state string, expire
 }
 
 func (r *FactoryAgentResource) ClearOAuthPending(tx *gorm.DB) error {
-	return tx.Model(r).Updates(r.oauthPendingUpdates("", nil, nil, nil)).Error
+	updates := r.oauthPendingUpdates("", nil, nil, nil)
+	metadata := r.OAuthMetadata.Data()
+	if metadata.PendingRevocationEndpoint != nil {
+		metadata.PendingRevocationEndpoint = nil
+		r.OAuthMetadata = datatypes.NewJSONType(metadata)
+		updates["oauth_metadata"] = r.OAuthMetadata
+	}
+	return tx.Model(r).Updates(updates).Error
 }
 
 // ClaimOAuthAttempt replaces the public state with an internal claim ID. The
