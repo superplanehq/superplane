@@ -1,6 +1,7 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { useState } from "react";
 
 import {
   EMPTY_FACTORY,
@@ -113,9 +114,13 @@ function emitFinalPhrases(transcripts: string[]) {
   });
 }
 
-function renderDialog(
-  factory = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: true, confidence: true }),
-) {
+const factoryWithoutPlanning = factoryWithPlanning(REFUND_FACTORY, { enabled: false, clarity: true, confidence: true });
+const planningModes = [
+  { mode: "Planning off", factory: factoryWithoutPlanning, planning: false },
+  { mode: "Planning on", factory: REFUND_FACTORY, planning: true },
+];
+
+function renderDialog(factory = factoryWithoutPlanning) {
   return render(
     <FactoriesLayoutContext.Provider
       value={{
@@ -127,8 +132,18 @@ function renderDialog(
         openCreateWorkOrder: vi.fn(),
       }}
     >
-      <CreateWorkOrderDialog open onClose={vi.fn()} onCreated={vi.fn()} />
+      <ControlledDialog />
     </FactoriesLayoutContext.Provider>,
+  );
+}
+
+function ControlledDialog() {
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <button onClick={() => setOpen(true)}>Open New task</button>
+      <CreateWorkOrderDialog open={open} onClose={() => setOpen(false)} onCreated={vi.fn()} />
+    </>
   );
 }
 
@@ -185,6 +200,62 @@ describe("CreateWorkOrderDialog", () => {
     expect(screen.getByTestId("create-work-order-dialog")).toBeInTheDocument();
     expect(input).toHaveAttribute("data-organization-id", "org-1");
     expect(input).toHaveAttribute("data-factory-id", PRIMARY_FACTORY_ID);
+  });
+
+  it.each(planningModes)("protects a description-only draft with $mode", async ({ factory, planning }) => {
+    const user = userEvent.setup();
+    renderDialog(factory);
+    const description = screen.getByTestId("work-order-description-input");
+    await user.type(description, "Refunds fail.");
+
+    await user.keyboard("{Escape}");
+    const confirmation = screen.getByRole("alertdialog", { name: "Discard draft?" });
+    const keepEditing = within(confirmation).getByRole("button", { name: "Keep editing" });
+    expect(keepEditing).toHaveFocus();
+    if (planning) {
+      await user.keyboard("{Meta>}{Enter}{/Meta}{Control>}{Enter}{/Control}");
+      expect(confirmation).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+    } else {
+      await user.click(keepEditing);
+    }
+    expect(confirmation).not.toBeInTheDocument();
+    await waitFor(() => expect(description).toHaveFocus());
+    await user.keyboard(" Retry.");
+    expect(description).toHaveValue("Refunds fail. Retry.");
+
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Discard draft" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(createMutate).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Open New task" }));
+    expect(screen.getByTestId("work-order-description-input")).toHaveValue("");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each(planningModes)("asks before discarding a title-only draft with $mode", async ({ factory }) => {
+    const user = userEvent.setup();
+    renderDialog(factory);
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Fix refunds");
+
+    await user.keyboard("{Escape}");
+
+    expect(screen.getByRole("alertdialog", { name: "Discard draft?" })).toBeInTheDocument();
+  });
+
+  it("closes on Escape without a prompt when only the model changed", async () => {
+    const user = userEvent.setup();
+    renderDialog(REFUND_FACTORY);
+    await user.click(screen.getByRole("button", { name: "Model: Claude Sonnet" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "Claude Opus" }));
+
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
   it("keeps only expand and close controls in the header", () => {

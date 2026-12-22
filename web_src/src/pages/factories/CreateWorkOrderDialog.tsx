@@ -12,6 +12,7 @@ import { useState, type ReactNode } from "react";
 import { CREATE_WORK_ORDER_REQUEST_COPY } from "./createWorkOrderRequestCopy";
 import { CreateWorkOrderRequestDialog } from "./CreateWorkOrderRequestDialog";
 import { DictateButton } from "./DictateButton";
+import { DiscardTaskDraftDialog } from "./DiscardTaskDraftDialog";
 import { useFactoriesLayout } from "./layout/factoriesLayoutContext";
 import { WorkOrderDescriptionEditor } from "./WorkOrderDescriptionEditor";
 import { useCreateWorkOrderComposer } from "./useCreateWorkOrderComposer";
@@ -86,6 +87,8 @@ function CreateWorkOrderDialogSession({
   const composer = useCreateWorkOrderComposer({ organizationId, factoryId, onClose, onCreated });
   const fileUpload = useWorkOrderFileUpload({ organizationId, factoryId });
   const [isExpanded, setIsExpanded] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const hasDraft = Boolean(composer.title.trim() || composer.description.trim());
   const dictation = useWorkOrderFieldDictation({
     title: composer.title,
     description: composer.description,
@@ -109,7 +112,7 @@ function CreateWorkOrderDialogSession({
     onClose();
   };
 
-  return (
+  const taskDialog = (
     <Dialog open onOpenChange={handleOpenChange}>
       <DialogContent
         showCloseButton={false}
@@ -119,6 +122,11 @@ function CreateWorkOrderDialogSession({
           isExpanded ? "h-[90vh] w-[90vw] max-w-none" : "h-[min(72vh,560px)] w-[calc(100%-2rem)] max-w-2xl",
         )}
         data-testid="create-work-order-dialog"
+        onEscapeKeyDown={(event: KeyboardEvent) => {
+          if (event.defaultPrevented || composer.isCreating || !hasDraft) return;
+          event.preventDefault();
+          setConfirmDiscard(true);
+        }}
       >
         <CreateWorkOrderDialogHeader
           workspaceName={factory?.name ?? "Workspace"}
@@ -177,6 +185,13 @@ function CreateWorkOrderDialogSession({
         />
       </DialogContent>
     </Dialog>
+  );
+
+  return (
+    <>
+      {taskDialog}
+      <DiscardTaskDraftDialog open={confirmDiscard} onOpenChange={setConfirmDiscard} onDiscard={handleClose} />
+    </>
   );
 }
 
