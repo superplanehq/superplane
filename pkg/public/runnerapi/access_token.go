@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -28,6 +29,10 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 	}
 	db := database.DB(r.Context())
 	task, err := models.FindRunnerTask(db, id)
+	if err != nil && !errors.Is(err, models.ErrRunnerTaskNotFound) {
+		writeError(w, http.StatusInternalServerError, "runner task lookup failed")
+		return
+	}
 	if err != nil || task.RunnerID == nil || *task.RunnerID != runner.ID || task.FleetID != runner.FleetID {
 		writeError(w, http.StatusNotFound, "runner task not found")
 		return
@@ -51,8 +56,12 @@ func (s *Server) issueTaskAccessToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "runner authorization is invalid")
 		return
 	}
-	if runneraction.ValidateRunnerScope(db, &scope) != nil {
-		writeError(w, http.StatusForbidden, "runner execution is inactive")
+	if err := runneraction.ValidateRunnerScope(db, &scope); err != nil {
+		if errors.Is(err, runneraction.ErrRunnerScopeDenied) {
+			writeError(w, http.StatusForbidden, "runner execution is inactive")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "runner authorization is unavailable")
 		return
 	}
 	for provider := range scope.IntegrationBindings {

@@ -134,10 +134,18 @@ func validPlanningActivityStatus(status string) bool {
 }
 
 func (s *Server) authenticatePlanningSessionRunner(w http.ResponseWriter, r *http.Request) (*runneraction.PlanningSessionScope, bool) {
-	token := bearerToken(r.Header.Get("Authorization"))
-	if _, err := runneraction.ParseRunnerToken(s.jwt, token); err == nil {
-		scope, ok := s.authenticateRunner(w, r, runneraction.ScopePlanWrite)
-		if !ok {
+	scope, _ := runneraction.ParseRunnerToken(s.jwt, bearerToken(r.Header.Get("Authorization")))
+	return s.authorizePlanningSessionRunner(w, r, scope)
+}
+
+func (s *Server) authorizePlanningSessionRunner(w http.ResponseWriter, r *http.Request, scope *runneraction.RunnerScope) (*runneraction.PlanningSessionScope, bool) {
+	if scope != nil {
+		if err := runneraction.ValidateRunnerScope(database.DB(r.Context()), scope); err != nil {
+			writePlanningAuthorizationError(w, r, err)
+			return nil, false
+		}
+		if !scope.HasScope(runneraction.ScopePlanWrite) {
+			http.Error(w, "This run cannot use this tool", http.StatusForbidden)
 			return nil, false
 		}
 		planning, ok := scope.PlanningSessionScope()
@@ -147,33 +155,57 @@ func (s *Server) authenticatePlanningSessionRunner(w http.ResponseWriter, r *htt
 		}
 		return planning, true
 	}
-	if token == "" {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return nil, false
-	}
-	scope, err := runneraction.ParsePlanningSessionToken(s.jwt, token)
+	planning, err := runneraction.ParsePlanningSessionToken(s.jwt, bearerToken(r.Header.Get("Authorization")))
 	if err != nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return nil, false
 	}
-	db := database.DB(r.Context())
-	isPlanningWait := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/wait")
-	run, runErr := models.FindUnscopedCanvasRun(db, scope.CanvasRunID)
-	session, sessionErr := models.FindPlanningSession(db, scope.OrganizationID, scope.FactoryID, scope.SessionID)
-	if r.Context().Err() != nil && isPlanningWait {
-		_ = writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
+	if err := validatePlanningRunnerRun(database.DB(r.Context()), planning.CanvasRunID); err != nil {
+		writePlanningAuthorizationError(w, r, err)
 		return nil, false
 	}
-	if runErr != nil || sessionErr != nil || session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
-		http.Error(w, "Runner execution is inactive", http.StatusForbidden)
+	session, err := s.loadPlanningSessionForRunner(r, planning)
+	if err != nil {
+		writePlanningAuthorizationError(w, r, err)
 		return nil, false
 	}
 	// An ended session may report its terminal wait status, but cannot write more data.
-	if session.State == models.PlanningSessionStateEnded && !isPlanningWait {
+	if session.State == models.PlanningSessionStateEnded && !isPlanningWait(r) {
 		http.Error(w, "Runner execution is inactive", http.StatusForbidden)
 		return nil, false
 	}
-	return scope, true
+	return planning, true
+}
+
+func validatePlanningRunnerRun(db *gorm.DB, runID uuid.UUID) error {
+	run, err := models.FindUnscopedCanvasRun(db, runID)
+	if err != nil {
+		return err
+	}
+	if run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
+		return runneraction.ErrRunnerScopeDenied
+	}
+	return nil
+}
+
+func isPlanningWait(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/wait")
+}
+
+func writePlanningAuthorizationError(w http.ResponseWriter, r *http.Request, err error) {
+	if isPlanningWait(r) && r.Context().Err() != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "pending"})
+		return
+	}
+	switch {
+	case errors.Is(err, runneraction.ErrRunnerScopeDenied), errors.Is(err, gorm.ErrRecordNotFound),
+		errors.Is(err, models.ErrFactoryPlanningSessionNotFound):
+		http.Error(w, "Runner execution is inactive", http.StatusForbidden)
+	case isPlanningWait(r):
+		writePlanningWaitError(w, r, nil, err)
+	default:
+		writeRunnerPlanningError(w, r, nil, err)
+	}
 }
 
 func (s *Server) loadPlanningSessionForRunner(r *http.Request, scope *runneraction.PlanningSessionScope) (*models.FactoryPlanningSession, error) {
@@ -202,7 +234,7 @@ func (s *Server) loadAnalysisPlanningSessionForRunner(r *http.Request, scope *ru
 func (s *Server) handleRunnerPlanningWait(w http.ResponseWriter, r *http.Request) {
 	// Authenticate once. An accepted long poll can outlive the presented token.
 	runnerScope, _ := runneraction.ParseRunnerToken(s.jwt, bearerToken(r.Header.Get("Authorization")))
-	scope, ok := s.authenticatePlanningSessionRunner(w, r)
+	scope, ok := s.authorizePlanningSessionRunner(w, r, runnerScope)
 	if !ok {
 		return
 	}
@@ -225,20 +257,18 @@ func (s *Server) handleRunnerPlanningWait(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusOK, map[string]any{"status": "ended"})
 			return
 		}
+		db := database.DB(r.Context())
 		if runnerScope != nil {
-			if err := runneraction.ValidateRunnerScope(database.DB(r.Context()), runnerScope); err != nil {
-				http.Error(w, "Runner execution is inactive", http.StatusForbidden)
-				return
-			}
+			err = runneraction.ValidateRunnerScope(db, runnerScope)
 		} else {
-			run, err := models.FindUnscopedCanvasRun(database.DB(r.Context()), scope.CanvasRunID)
-			if err != nil || run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
-				http.Error(w, "Runner execution is inactive", http.StatusForbidden)
-				return
-			}
+			err = validatePlanningRunnerRun(db, scope.CanvasRunID)
+		}
+		if err != nil {
+			writePlanningAuthorizationError(w, r, err)
+			return
 		}
 		if session.WaitState == models.PlanningWaitResolved {
-			result, consumed, err := consumeResolvedWait(session, database.DB(r.Context()))
+			result, consumed, err := consumeResolvedWait(session, db)
 			if err != nil {
 				if result.Kind != "" {
 					restorePlanningWait(session, result)
@@ -273,7 +303,7 @@ func (s *Server) handleRunnerPlanningWait(w http.ResponseWriter, r *http.Request
 				return
 			}
 		}
-		if err := beginPlanningWaitAndNotify(database.DB(r.Context()), session); err != nil {
+		if err := beginPlanningWaitAndNotify(db, session); err != nil {
 			writePlanningWaitError(w, r, session, err)
 			return
 		}

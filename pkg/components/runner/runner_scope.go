@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -9,6 +10,9 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 )
+
+// ErrRunnerScopeDenied indicates a missing, inactive, or mismatched association.
+var ErrRunnerScopeDenied = errors.New("runner scope denied")
 
 // publishedGitHubPullRequestScopes uses the authored source of the live canvas.
 // A source that no longer matches the published revision cannot grant access.
@@ -57,7 +61,19 @@ func ActiveGitHubPullRequestScopes(db *gorm.DB, scope *RunnerScope) []RunnerTool
 // ValidateRunnerScope rechecks the signed run associations on every request.
 // A token outlives its run, so the backend must not trust the claims alone.
 func ValidateRunnerScope(db *gorm.DB, scope *RunnerScope) error {
-	return validateRunnerScope(db, scope, []string{models.CanvasNodeExecutionStateStarted})
+	err := validateRunnerScope(db, scope, []string{models.CanvasNodeExecutionStateStarted})
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound),
+		errors.Is(err, models.ErrRunnerTaskNotFound),
+		errors.Is(err, models.ErrFactoryPlanningSessionNotFound),
+		errors.Is(err, ErrArtifactRunScopeNotFound),
+		errors.Is(err, models.ErrFactoryNotFound),
+		errors.Is(err, models.ErrFactoryPullRequestNotFound),
+		errors.Is(err, models.ErrFactoryPullRequestLookupIncomplete):
+		return fmt.Errorf("%w: %w", ErrRunnerScopeDenied, err)
+	default:
+		return err
+	}
 }
 
 // validateRunnerTokenScope permits startup before NodeExecutor commits the
@@ -72,70 +88,86 @@ func validateRunnerScope(db *gorm.DB, scope *RunnerScope, executionStates []stri
 		return err
 	}
 	if !slices.Contains(executionStates, execution.State) {
-		return fmt.Errorf("runner execution is inactive")
+		return fmt.Errorf("%w: runner execution is inactive", ErrRunnerScopeDenied)
 	}
 	if scope.RunnerTaskID != uuid.Nil {
 		task, err := models.FindRunnerTask(db, scope.RunnerTaskID)
-		if err != nil || task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning || task.CancelRequestedAt != nil {
-			return fmt.Errorf("runner task is inactive")
+		if err != nil {
+			return fmt.Errorf("find runner task: %w", err)
+		}
+		if task.OrganizationID != scope.OrganizationID || task.State != models.RunnerTaskStateRunning || task.CancelRequestedAt != nil {
+			return fmt.Errorf("%w: runner task is inactive", ErrRunnerScopeDenied)
 		}
 		linked, err := task.FindExecution(db)
-		if err != nil || linked.ID != scope.NodeExecutionID {
-			return fmt.Errorf("runner task does not match execution")
+		if err != nil {
+			return fmt.Errorf("find runner task execution: %w", err)
+		}
+		if linked.ID != scope.NodeExecutionID {
+			return fmt.Errorf("%w: runner task does not match execution", ErrRunnerScopeDenied)
 		}
 	}
 	canvas, err := models.FindCanvasWithoutOrgScopeInTransaction(db, scope.CanvasID)
-	if err != nil || canvas.OrganizationID != scope.OrganizationID {
-		return fmt.Errorf("runner canvas does not match")
+	if err != nil {
+		return fmt.Errorf("find runner canvas: %w", err)
+	}
+	if canvas.OrganizationID != scope.OrganizationID {
+		return fmt.Errorf("%w: runner canvas does not match", ErrRunnerScopeDenied)
 	}
 
 	switch scope.Flow {
 	case RunnerFlowPlanning:
 		return validatePlanningRunnerScope(db, scope)
-	case RunnerFlowMergeConfidence:
+	case RunnerFlowMergeConfidence, RunnerFlowSchedule:
 		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
-			return fmt.Errorf("runner canvas does not match")
-		}
-		return nil
-	case RunnerFlowSchedule:
-		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
-			return fmt.Errorf("runner canvas does not match")
+			return fmt.Errorf("%w: runner canvas does not match", ErrRunnerScopeDenied)
 		}
 		return nil
 	case RunnerFlowTask:
 		if canvas.FactoryID == nil || *canvas.FactoryID != scope.FactoryID {
-			return fmt.Errorf("runner canvas does not match")
+			return fmt.Errorf("%w: runner canvas does not match", ErrRunnerScopeDenied)
 		}
 		linked, err := ResolveArtifactRunContext(db, scope.CanvasRunID)
-		if err != nil || linked.OrganizationID != scope.OrganizationID || linked.FactoryID != scope.FactoryID ||
+		if err != nil {
+			return fmt.Errorf("find runner task association: %w", err)
+		}
+		if linked.OrganizationID != scope.OrganizationID || linked.FactoryID != scope.FactoryID ||
 			linked.WorkOrderID != scope.WorkOrderID || linked.CanvasID != scope.CanvasID {
-			return fmt.Errorf("runner task association does not match")
+			return fmt.Errorf("%w: runner task association does not match", ErrRunnerScopeDenied)
 		}
 		return nil
 	default:
-		return fmt.Errorf("invalid runner flow %q", scope.Flow)
+		return fmt.Errorf("%w: invalid runner flow %q", ErrRunnerScopeDenied, scope.Flow)
 	}
 }
 
 func validateRunnerExecution(db *gorm.DB, scope *RunnerScope) (*models.CanvasNodeExecution, error) {
 	execution, err := models.FindNodeExecutionInTransaction(db, scope.CanvasID, scope.NodeExecutionID)
-	if err != nil || execution.RunID != scope.CanvasRunID || execution.NodeID != scope.NodeID {
-		return nil, fmt.Errorf("runner execution does not match")
+	if err != nil {
+		return nil, fmt.Errorf("find runner execution: %w", err)
+	}
+	if execution.RunID != scope.CanvasRunID || execution.NodeID != scope.NodeID {
+		return nil, fmt.Errorf("%w: runner execution does not match", ErrRunnerScopeDenied)
 	}
 	run, err := models.FindUnscopedCanvasRun(db, scope.CanvasRunID)
-	if err != nil || run.WorkflowID != scope.CanvasID {
-		return nil, fmt.Errorf("runner run does not match")
+	if err != nil {
+		return nil, fmt.Errorf("find runner run: %w", err)
+	}
+	if run.WorkflowID != scope.CanvasID {
+		return nil, fmt.Errorf("%w: runner run does not match", ErrRunnerScopeDenied)
 	}
 	if run.State == models.CanvasRunStateCancelling || run.State == models.CanvasRunStateFinished {
-		return nil, fmt.Errorf("runner run is inactive")
+		return nil, fmt.Errorf("%w: runner run is inactive", ErrRunnerScopeDenied)
 	}
 	return execution, nil
 }
 
 func validatePlanningRunnerScope(db *gorm.DB, scope *RunnerScope) error {
 	session, err := models.FindPlanningSession(db, scope.OrganizationID, scope.FactoryID, scope.PlanningSessionID)
-	if err != nil || session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || !session.IsAnalysisSession() || session.State == models.PlanningSessionStateEnded {
-		return fmt.Errorf("runner planning session does not match")
+	if err != nil {
+		return fmt.Errorf("find runner planning session: %w", err)
+	}
+	if session.CanvasRunID == nil || *session.CanvasRunID != scope.CanvasRunID || !session.IsAnalysisSession() || session.State == models.PlanningSessionStateEnded {
+		return fmt.Errorf("%w: runner planning session does not match", ErrRunnerScopeDenied)
 	}
 	return nil
 }

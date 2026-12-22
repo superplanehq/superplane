@@ -1127,6 +1127,63 @@ func TestRunnerPlanningWaitLoadCanceledReturnsPending(t *testing.T) {
 	assert.Equal(t, "hello", delivered["text"])
 }
 
+func TestRunnerPlanningWaitRetriesAuthorizationLookupFailures(t *testing.T) {
+	r := support.Setup(t)
+	t.Setenv("JWT_SECRET", "test")
+	server, session, _, legacyToken := mustPlanningRunnerSession(t, r)
+	globalToken := mustPlanningGlobalRunnerToken(t, r, session, legacyToken)
+	db := database.DB(t.Context())
+
+	for _, tc := range []struct {
+		name   string
+		token  string
+		table  string
+		lookup int
+		err    error
+		status int
+	}{
+		{"legacy admission", legacyToken, "workflow_runs", 1, errors.New("database unavailable"), http.StatusInternalServerError},
+		{"legacy recheck", legacyToken, "workflow_runs", 2, driver.ErrBadConn, http.StatusOK},
+		{"global admission", globalToken, "workflow_node_executions", 1, driver.ErrBadConn, http.StatusOK},
+		{"global recheck", globalToken, "workflow_node_executions", 2, errors.New("database unavailable"), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, session.BeginWait(db))
+			require.NoError(t, session.SendUserMessage(db, tc.name, uuid.Nil))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			lookups := 0
+			const callback = "test:fail-planning-authorization"
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(query *gorm.DB) {
+				if query.Statement.Context.Done() == ctx.Done() && query.Statement.Table == tc.table {
+					lookups++
+					if lookups == tc.lookup {
+						_ = query.AddError(tc.err)
+					}
+				}
+			}))
+			t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
+			wait := func(ctx context.Context) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/planning-sessions/wait?hold_seconds=1", nil).WithContext(ctx)
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+				rec := httptest.NewRecorder()
+				server.Router.ServeHTTP(rec, req)
+				return rec
+			}
+			failed := wait(ctx)
+			require.Equal(t, tc.status, failed.Code, failed.Body.String())
+			if tc.status == http.StatusOK {
+				require.JSONEq(t, `{"status":"pending"}`, failed.Body.String())
+			}
+			recovered := wait(t.Context())
+			require.Equal(t, http.StatusOK, recovered.Code, recovered.Body.String())
+			var delivered map[string]any
+			require.NoError(t, json.Unmarshal(recovered.Body.Bytes(), &delivered))
+			require.Equal(t, tc.name, delivered["text"])
+		})
+	}
+}
+
 func TestRunnerPlanningWaitCancelDoesNotConsumeUserMessage(t *testing.T) {
 	r := support.Setup(t)
 	server, session, _, token := mustPlanningRunnerSession(t, r)

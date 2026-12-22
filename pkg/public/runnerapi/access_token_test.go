@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/protocol"
 	"github.com/superplanehq/superplane/test/support"
 	"go.opentelemetry.io/otel"
+	"gorm.io/gorm"
 )
 
 func TestTaskAccessTokenRequiresItsActiveAssignedRunner(t *testing.T) {
@@ -81,12 +83,15 @@ func TestTaskAccessTokenRequiresItsActiveAssignedRunner(t *testing.T) {
 	var delivered taskMessage
 	require.NoError(t, socket.ReadJSON(&delivered))
 	require.Equal(t, messageTypeTask, delivered.Type)
-	request := func(token string) *httptest.ResponseRecorder {
+	requestWithContext := func(ctx context.Context, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/runner/v1/tasks/"+id.String()+"/access-token", strings.NewReader(`{"scopes":["integrations:call","tasks:create"]}`))
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		server.Handler().ServeHTTP(rec, req)
+		server.Handler().ServeHTTP(rec, req.WithContext(ctx))
 		return rec
+	}
+	request := func(token string) *httptest.ResponseRecorder {
+		return requestWithContext(t.Context(), token)
 	}
 	// Drop the first delivery without confirming it. A reconnect with no
 	// current task must redeliver it, and only then may the runner get a token.
@@ -120,6 +125,22 @@ func TestTaskAccessTokenRequiresItsActiveAssignedRunner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, scope, *parsed, "request input must never extend stored grants")
 	require.WithinDuration(t, time.Now().Add(5*time.Minute), credential.ExpiresAt, 2*time.Second)
+	for _, table := range []string{"runner_tasks", "workflow_node_executions"} {
+		t.Run("retryable lookup failure in "+table, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			const callback = "test:fail-access-token-lookup"
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(query *gorm.DB) {
+				if query.Statement.Context.Done() == ctx.Done() && query.Statement.Table == table {
+					_ = query.AddError(driver.ErrBadConn)
+				}
+			}))
+			t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
+			failed := requestWithContext(ctx, identity.AccessToken)
+			require.Equal(t, http.StatusInternalServerError, failed.Code, failed.Body.String())
+			require.Equal(t, http.StatusOK, request(identity.AccessToken).Code)
+		})
+	}
 	require.Equal(t, http.StatusUnauthorized, request(credential.Token).Code, "a stolen access token cannot renew itself")
 	otherRunner := &models.Runner{ID: uuid.New(), FleetID: fleet.ID, State: models.RunnerStateIdle, RunnerVersion: fleet.RunnerVersion}
 	require.NoError(t, db.Create(otherRunner).Error)
