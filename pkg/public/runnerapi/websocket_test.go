@@ -244,6 +244,22 @@ func TestRunnerWebSocketDeliversAndCompletesTask(t *testing.T) {
 				claims, err := signer.ValidateAndGetClaims(received.Environment[0].Value)
 				require.NoError(t, err)
 				assert.GreaterOrEqual(t, int64(claims["exp"].(float64)), time.Now().Add(29*time.Second).Unix())
+				// This runner does not request start confirmation. Wait for the start transaction.
+				require.EventuallyWithT(t, func(c *assert.CollectT) {
+					stored, err := models.FindRunnerTask(db, task.ID)
+					if assert.NoError(c, err) {
+						assert.Equal(c, models.RunnerTaskStateRunning, stored.State)
+						assert.True(c, stored.HasUnclassifiedLogs(), "credential-bearing logs from a runner that can split lines must stay restricted")
+					}
+				}, time.Second, 10*time.Millisecond)
+				chunkURL := httpServer.URL + "/runner/v1/tasks/" + task.ID.String() + "/logs/chunks/0"
+				assertUploadStatus(t, chunkURL, registered.AccessToken, `{"type":"line","text":"`+received.Environment[0].Value+`"}`+"\n", http.StatusNoContent)
+				stored, err := activeStore.ReadAfter(t.Context(), task.ID, "")
+				require.NoError(t, err)
+				defer stored.Content.Close()
+				content, err := io.ReadAll(stored.Content)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"type":"line","text":"[REDACTED]"}`, string(content))
 			}
 
 			if cancelOnHeartbeat {
