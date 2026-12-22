@@ -635,16 +635,24 @@ func TestRunnerLogReadsCanvasScopes(t *testing.T) {
 		TaskID: task.ID, ActiveStore: runnerlogs.StoreFS, State: models.RunnerTaskLogStateActive,
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}).Error)
-	for _, state := range []string{models.RunnerTaskLogStateActive, models.RunnerTaskLogStateArchived, "archived bytes", "never started", "historical"} {
+	for _, state := range []string{models.RunnerTaskLogStateActive, models.RunnerTaskLogStateArchived, "archived bytes", "never started", "lost before start", "lost after start", "historical"} {
 		t.Run(state, func(t *testing.T) {
 			historical := state == "historical"
-			neverStarted := state == "never started"
+			neverStarted := state == "never started" || state == "lost before start"
 			readers := credentials
 			archived.signUnsupported = state == "archived bytes"
-			if neverStarted {
+			if state == "lost after start" {
+				require.NoError(t, db.Model(&task).Updates(map[string]any{
+					"state": models.RunnerTaskStateLost, "started_at": time.Now(), "log_contains_secrets": nil,
+				}).Error)
+			} else if neverStarted {
+				taskState := models.RunnerTaskStateCanceled
+				if state == "lost before start" {
+					taskState = models.RunnerTaskStateLost
+				}
 				require.NoError(t, db.Where("task_id = ?", task.ID).Delete(&models.RunnerTaskLogLifecycle{}).Error)
 				require.NoError(t, db.Model(&task).Updates(map[string]any{
-					"state": models.RunnerTaskStateCanceled, "started_at": nil, "log_contains_secrets": nil,
+					"state": taskState, "started_at": nil, "log_contains_secrets": nil,
 				}).Error)
 			} else if historical {
 				require.NoError(t, database.DB(t.Context()).Where("task_id = ?", task.ID).Delete(&models.RunnerTaskLogLifecycle{}).Error)
@@ -670,7 +678,7 @@ func TestRunnerLogReadsCanvasScopes(t *testing.T) {
 							*queries = nil
 							active.reads, archived.heads, archived.gets, archived.signs = 0, 0, 0, 0
 							response := canvasReadGET(server, credential.token, fmt.Sprintf("/api/v1/canvases/%s/node-executions/%s/%s", item.canvas, item.execution, endpoint))
-							if !item.allowed || (historical && credential.token != legacyReaderToken) {
+							if !item.allowed || state == "lost after start" || (historical && credential.token != legacyReaderToken) {
 								require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
 								if !item.allowed {
 									require.Empty(t, *queries, "canvas denial must precede execution, task, lifecycle, and pricing reads")

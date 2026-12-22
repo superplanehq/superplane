@@ -8,8 +8,37 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/superplanehq/superplane/pkg/configuration"
 	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 )
+
+func TestInjectIntegrationKeysKeepsCustomProviderSettingsAvailableForRefinement(t *testing.T) {
+	ctx := core.ExecutionContext{Secrets: customProviderSecrets{}}
+	environment := []TaskEnvironmentVariable{
+		{Name: EnvSecretNames, Value: `["GITHUB_TOKEN"]`},
+		{Name: "GITHUB_TOKEN", Value: "checkout-credential"},
+	}
+	got, err := InjectIntegrationKeys(ctx, environment, configuration.IntegrationRef{Name: "custom"})
+	require.NoError(t, err)
+	values := environmentValues(got)
+	assert.Equal(t, "https://provider.example/v1", values["CUSTOM_LLM_BASE_URL"])
+	assert.Equal(t, "openai-compatible", values["CUSTOM_LLM_API_TYPE"])
+	assert.JSONEq(t, `["CUSTOM_LLM_API_KEY","GITHUB_TOKEN"]`, values[EnvSecretNames])
+	logSecrets, err := (api.TaskPayload{Environment: got}).LogSecrets()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"checkout-credential", "provider-credential", "https://provider.example/v1", "openai-compatible"}, logSecrets)
+}
+
+type customProviderSecrets struct{ core.SecretsContext }
+
+func (customProviderSecrets) GetIntegrationSecrets(string) (core.IntegrationSecrets, error) {
+	return core.IntegrationSecrets{Values: map[string][]byte{
+		"CUSTOM_LLM_API_KEY":  []byte("provider-credential"),
+		"CUSTOM_LLM_BASE_URL": []byte("https://provider.example/v1"),
+		"CUSTOM_LLM_API_TYPE": []byte("openai-compatible"),
+	}}, nil
+}
 
 func TestInjectHostedCredentialsStripsExistingBaseURL(t *testing.T) {
 	t.Parallel()

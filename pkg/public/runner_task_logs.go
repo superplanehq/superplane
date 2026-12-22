@@ -78,7 +78,7 @@ func (s *Server) handleRunnerTaskLogs(w http.ResponseWriter, r *http.Request) {
 
 func runnerTaskNeverStarted(task *models.RunnerTask) bool {
 	return task.Backend == models.RunnerTaskBackendIntegrated && task.StartedAt == nil &&
-		(task.State == models.RunnerTaskStateCanceled || task.State == models.RunnerTaskStateFailed)
+		(task.State == models.RunnerTaskStateCanceled || task.State == models.RunnerTaskStateFailed || task.State == models.RunnerTaskStateLost)
 }
 
 func (s *Server) authorizeRunnerLogs(w http.ResponseWriter, r *http.Request, user *models.User, task *models.RunnerTask) bool {

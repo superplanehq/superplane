@@ -8,6 +8,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/llm"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 type AgentCredentials struct {
@@ -62,7 +63,9 @@ func InjectIntegrationKeys(ctx core.ExecutionContext, environment []TaskEnvironm
 	names := make([]string, 0, len(secrets.Values))
 	for name, value := range secrets.Values {
 		environment = append(environment, TaskEnvironmentVariable{Name: name, Value: string(value)})
-		names = append(names, name)
+		if !api.IsCustomLLMProviderSetting(name) {
+			names = append(names, name)
+		}
 	}
 	return markSecretEnvironment(environment, names...), nil
 }

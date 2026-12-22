@@ -99,7 +99,24 @@ const redactionMarker = "[REDACTED]"
 
 func newRedactor(values []string) *Redactor {
 	var patterns []string
+	var jsonText strings.Builder
+	encoder := json.NewEncoder(&jsonText)
+	encoder.SetEscapeHTML(false)
 	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		// A line record can contain JSON that was printed as plain text.
+		encoded, _ := json.Marshal(value)
+		if escaped := string(encoded[1 : len(encoded)-1]); escaped != value {
+			patterns = append(patterns, escaped)
+		}
+		jsonText.Reset()
+		_ = encoder.Encode(value)
+		escaped := jsonText.String()
+		if escaped = escaped[1 : len(escaped)-2]; escaped != value {
+			patterns = append(patterns, escaped)
+		}
 		// Encodings of very short values are likely to match unrelated log text.
 		if len(value) >= 8 {
 			for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
@@ -236,6 +253,10 @@ func (r *Redactor) redactRecordField(name string, value any) any {
 		return value
 	}
 	if number, ok := value.(json.Number); ok && r.redactText(number.String()) != number.String() {
+		// The runner uses nonnegative integer indexes to link command records.
+		if index, err := number.Int64(); name == "index" && err == nil && index >= 0 {
+			return number
+		}
 		// Do not expose a matching number or make the record unreadable to the UI.
 		return 0
 	}

@@ -50,7 +50,7 @@ func NewOutputRedactor(spec api.TaskPayload, secrets ...string) func(string) str
 		}
 	}
 	for _, variable := range spec.Environment {
-		if variable.Name != EnvSecretNames && (credentialName.MatchString(variable.Name) || slices.Contains(selected, variable.Name)) {
+		if variable.Name != EnvSecretNames && (credentialName.MatchString(variable.Name) || api.IsCustomLLMProviderSetting(variable.Name) || slices.Contains(selected, variable.Name)) {
 			secrets = append(secrets, variable.Value, strings.TrimSpace(variable.Value))
 		}
 	}

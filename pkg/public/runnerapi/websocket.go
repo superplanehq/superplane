@@ -491,6 +491,7 @@ func (s *Server) reconcileRunnerConnection(
 		return nil
 	}
 
+	var untrackedCodexCredentials bool
 	if spec.CursorSubscription {
 		err = cursorTransaction(database.DB(ctx), func(tx *gorm.DB) error {
 			lease, err := models.FindCursorRunLease(tx, task.ID)
@@ -503,7 +504,7 @@ func (s *Server) reconcileRunnerConnection(
 			return lease.RequireDelivery(tx, task, runner)
 		})
 	} else {
-		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+		payload, untrackedCodexCredentials, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
 	}
 	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
@@ -521,8 +522,11 @@ func (s *Server) reconcileRunnerConnection(
 		return err
 	}
 	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription || spec.CursorSubscription
-	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
-	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
+	hasReceipt := slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability)
+	codexSubscription := runneraction.UsesCodexSubscription(spec.Environment)
+	// A Codex task must not fetch credentials before its log lifecycle exists.
+	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec) || (codexSubscription && hasReceipt)
+	if confirmReceipt && !hasReceipt {
 		return errRunnerUpgradeRequired
 	}
 	if managedCredentials && !slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability) {
@@ -549,6 +553,7 @@ func (s *Server) reconcileRunnerConnection(
 		ciphertext:      ciphertext,
 		containsSecrets: len(ciphertext) > 0 || managedCredentials,
 		wholeLines:      slices.Contains(connection.capabilities, api.RunnerWholeLogLinesCapability),
+		restricted:      untrackedCodexCredentials || (codexSubscription && !hasReceipt),
 	}
 	if err := connection.write(taskMessage{
 		Type:           messageTypeTask,
@@ -571,6 +576,7 @@ type taskLogRedaction struct {
 	ciphertext      []byte
 	containsSecrets bool
 	wholeLines      bool
+	restricted      bool
 }
 
 func (s *Server) startRunnerTask(
@@ -617,11 +623,10 @@ func prepareStartedTaskLogs(tx *gorm.DB, task *models.RunnerTask, redaction *tas
 	if redaction == nil {
 		return nil
 	}
-	if !redaction.containsSecrets || redaction.wholeLines {
+	if !redaction.restricted && (!redaction.containsSecrets || redaction.wholeLines) {
 		return task.ClassifyLogs(tx, redaction.ciphertext, redaction.containsSecrets)
 	}
-	// Older runners can split a credential across uploads. Keep legacy access
-	// rules for these tasks, but still mask complete matches when possible.
+	// Keep legacy access rules when full credential redaction is not possible.
 	if len(redaction.ciphertext) > 0 {
 		return task.SaveLogRedaction(tx, redaction.ciphertext)
 	}
