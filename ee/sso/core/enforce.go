@@ -35,19 +35,13 @@ func (p *Pipeline) CheckOrganizationAccess(ctx context.Context, user *models.Use
 	}
 
 	now := p.now()
-	entry, ok := entryFor(session.SSO, conn.ID.String())
+	entry, ok := SessionProofFor(session.SSO, conn.ID)
 	if ok {
-		var identity *models.SSOIdentity
-		if user.AccountID != nil {
-			identity, err = models.FindSSOIdentityByAccount(database.DB(ctx), conn.ID, *user.AccountID)
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, err
-			}
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				identity = nil
-			}
+		valid, err := ValidSessionProof(ctx, user.AccountID, entry)
+		if err != nil {
+			return nil, err
 		}
-		if identity == nil || !identity.Active || revoked(identity, entry.AuthUnix) {
+		if !valid {
 			return required(conn), nil
 		}
 		authAt := time.Unix(entry.AuthUnix, 0)
@@ -78,13 +72,29 @@ func required(conn *models.SSOConnection) *AccessDecision {
 	}
 }
 
-func entryFor(raw, connectionID string) (authentication.SSOSession, bool) {
+// SessionProofFor finds the account session's SSO proof for one connection.
+func SessionProofFor(raw string, connectionID uuid.UUID) (authentication.SSOSession, bool) {
 	for _, session := range authentication.ParseSSOSessions(raw) {
-		if session.ConnectionID.String() == connectionID {
+		if session.ConnectionID == connectionID {
 			return session, true
 		}
 	}
 	return authentication.SSOSession{}, false
+}
+
+// ValidSessionProof checks the identity and revocation status of an SSO proof.
+func ValidSessionProof(ctx context.Context, accountID *uuid.UUID, proof authentication.SSOSession) (bool, error) {
+	if accountID == nil {
+		return false, nil
+	}
+	identity, err := models.FindSSOIdentityByAccount(database.DB(ctx), proof.ConnectionID, *accountID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return identity.Active && !revoked(identity, proof.AuthUnix), nil
 }
 
 // SessionStillOpensOrganization reports whether a sign-in at authAt can still
