@@ -1,7 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
-set -e
-set -o pipefail
+set -euo pipefail
 
 GO_VERSION=$1
 ARCH=$(dpkg --print-architecture)
@@ -15,14 +14,42 @@ if [ "$ARCH" != "arm64" ]; then
   ARCH=amd64
 fi
 
-# Retry TLS handshake failures as well as connection timeouts.
-# Leave time to start a retry after a full attempt timeout.
-curl --retry 4 --retry-all-errors --retry-delay 1 --retry-max-time 240 \
-  --connect-timeout 15 --max-time 120 -fsSL \
-  -o go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz"
+archive=$(mktemp "${TMPDIR:-/tmp}/go.tar.gz.XXXXXX")
+trap 'rm -f "$archive"' EXIT
 
-tar -C /usr/local -xzf go.tar.gz
-rm go.tar.gz
+download_archive() {
+  local attempt status http_code
+  for attempt in 1 2 3; do
+    status=0
+    # Keep partial bytes between curl calls and stop stalled transfers early.
+    http_code=$(curl --connect-timeout 15 --max-time 120 --speed-limit 1 --speed-time 20 \
+      --continue-at - --write-out '%{http_code}' -fsSL \
+      -o "$archive" "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz") || status=$?
+
+    # Curl can report HTTP 416 as success when it assumes the file is complete.
+    if [[ $status == 33 || $status == 36 || $http_code == 416 ]]; then
+      echo 'Server rejected the Go archive resume. Discard the partial archive.' >&2
+      : > "$archive"
+    elif [[ $status == 0 ]]; then
+      return 0
+    fi
+
+    if [[ $attempt != 3 ]]; then
+      echo "Go archive download failed (attempt $attempt/3). Retry in 1 second." >&2
+      sleep 1
+    fi
+  done
+
+  echo "Cannot download Go ${GO_VERSION} for ${ARCH} after 3 attempts." >&2
+  return 1
+}
+
+download_archive
+if ! tar -tzf "$archive" go/bin/go >/dev/null; then
+  echo "Invalid Go ${GO_VERSION} archive for ${ARCH}." >&2
+  exit 1
+fi
+tar -C /usr/local -xzf "$archive"
 
 apt-get clean
 rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
