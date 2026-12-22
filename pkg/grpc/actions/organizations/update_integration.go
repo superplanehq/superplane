@@ -100,7 +100,7 @@ func UpdateIntegration(
 	instance.StateDescription = ""
 	syncErr := integration.Sync(core.SyncContext{
 		Logger:          logging.ForIntegration(*instance),
-		HTTP:            registry.HTTPContext(),
+		HTTP:            registry.HTTPContextInTransaction(database.DB(ctx)),
 		Configuration:   instance.Configuration.Data(),
 		BaseURL:         baseURL,
 		WebhooksBaseURL: webhooksBaseURL,

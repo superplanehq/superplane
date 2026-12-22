@@ -900,9 +900,19 @@ func (s *Server) blockAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		return target.Block(tx, time.Now())
-	}); err != nil {
+	var incident uuid.UUID
+	if raw := r.Header.Get("X-SuperPlane-Confirm-Abuse"); raw != "" {
+		incident, err = uuid.Parse(raw)
+		if err != nil || incident == uuid.Nil {
+			http.Error(w, "Invalid incident ID", http.StatusBadRequest)
+			return
+		}
+	}
+	if err := s.abuseRules.Review(database.DB(r.Context()), target.ID, admin.ID, incident); err != nil {
+		if errors.Is(err, models.ErrInvalidAbuseEvent) || errors.Is(err, models.ErrAccountBanned) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		log.Errorf("admin: failed to block %s: %v", targetID, err)
 		http.Error(w, "Failed to block account", http.StatusInternalServerError)
 		return
@@ -941,8 +951,16 @@ func (s *Server) unblockAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := database.DB(r.Context()).Transaction(func(tx *gorm.DB) error {
-		return target.Unblock(tx)
+		locked, err := models.LockAccount(tx, target.ID)
+		if err != nil {
+			return err
+		}
+		return locked.Unblock(tx)
 	}); err != nil {
+		if errors.Is(err, models.ErrAccountBanned) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		log.Errorf("admin: failed to unblock %s: %v", targetID, err)
 		http.Error(w, "Failed to unblock account", http.StatusInternalServerError)
 		return

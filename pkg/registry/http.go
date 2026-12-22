@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -287,6 +288,22 @@ func (c *HTTPContextInTransaction) DB() *gorm.DB {
 }
 
 func (c *HTTPContext) doWithTransaction(request *http.Request, tx *gorm.DB) (*http.Response, error) {
+	response, err := c.send(request, tx)
+	var denial core.NetworkDenial
+	if errors.As(err, &denial) {
+		noteNetworkDenial(request.Context(), tx)
+	}
+	return response, err
+}
+
+func noteNetworkDenial(ctx context.Context, tx *gorm.DB) {
+	core.NoteNetworkDenial(ctx)
+	if tx != nil && tx.Statement != nil && tx.Statement.Context != nil {
+		core.NoteNetworkDenial(tx.Statement.Context)
+	}
+}
+
+func (c *HTTPContext) send(request *http.Request, tx *gorm.DB) (*http.Response, error) {
 	policy, err := c.activePolicy(tx)
 	if err != nil {
 		return nil, err
@@ -407,7 +424,7 @@ func (c *HTTPContext) validateURLWithPolicy(policy compiledHTTPPolicy, URL *url.
 	hostLower := strings.ToLower(host)
 	for _, blocked := range policy.blockedHosts {
 		if matchesBlockedHost(hostLower, blocked) {
-			return fmt.Errorf("access to %s is not allowed", host)
+			return core.NetworkDenial(fmt.Sprintf("access to %s is not allowed", host))
 		}
 	}
 
@@ -447,7 +464,7 @@ func (c *HTTPContext) validateIPWithPolicy(policy compiledHTTPPolicy, ip net.IP)
 
 	for _, ipNet := range policy.privateIPRanges {
 		if ipNet.Contains(ip) {
-			return fmt.Errorf("access to private IP address %s is not allowed", ip.String())
+			return core.NetworkDenial(fmt.Sprintf("access to private IP address %s is not allowed", ip.String()))
 		}
 	}
 

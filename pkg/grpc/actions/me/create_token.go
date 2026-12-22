@@ -2,6 +2,7 @@ package me
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/superplanehq/superplane/pkg/authentication"
@@ -47,8 +48,14 @@ func CreateToken(ctx context.Context, req *pb.CreateTokenRequest) (*pb.CreateTok
 
 	db := database.DB(ctx)
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := models.LockCredentialAccount(tx, user.ID); err != nil {
+			return err
+		}
 		return models.CreateUserAPIToken(tx, token)
 	})
+	if errors.Is(err, models.ErrAccountBlocked) {
+		return nil, grpcerrors.PermissionDenied(err, models.AccountBlockedMessage)
+	}
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to create personal token")
 	}

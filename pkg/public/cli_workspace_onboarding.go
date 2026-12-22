@@ -70,6 +70,9 @@ func (s *Server) handleCLIWorkspaceSetup(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	session, err := middleware.AuthenticateCLISession(r)
+	if err == nil && !middleware.AdmitAccount(w, r, session.Account.ID) {
+		return
+	}
 	if middleware.IsCLISessionRejection(err) {
 		writeCLIError(w, cliError(http.StatusUnauthorized, "sign_in_required"))
 		return
