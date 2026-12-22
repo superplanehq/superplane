@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/cliauth"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -23,9 +24,10 @@ import (
 
 type abuseKey struct{}
 type abuseRequest struct {
-	rules       *models.AccountAbuseRules
-	accountID   uuid.UUID
-	deniedAdmin bool
+	rules        *models.AccountAbuseRules
+	accountID    uuid.UUID
+	deniedAdmin  bool
+	unknownRoute bool
 }
 
 // AccountAbuse surrounds authentication so that gateway failures and unknown API routes count too.
@@ -37,7 +39,8 @@ func AccountAbuse(signer *jwt.Signer, rules *models.AccountAbuseRules) mux.Middl
 			r = r.WithContext(ctx)
 			// A missing route has no authentication middleware. Only attribute a verified credential.
 			route := mux.CurrentRoute(r)
-			if route != nil && (route.GetName() == "unknown-api" || route.GetName() == "unknown-admin-api") {
+			activity.unknownRoute = route != nil && (route.GetName() == "unknown-api" || route.GetName() == "unknown-admin-api")
+			if activity.unknownRoute {
 				if !admitUnknownAPI(w, r, signer) {
 					return
 				}
@@ -49,7 +52,8 @@ func AccountAbuse(signer *jwt.Signer, rules *models.AccountAbuseRules) mux.Middl
 			}
 			observation := models.AbuseObservation{Admin: activity.deniedAdmin, Internal: denied.Load()}
 			if !observation.Internal && !observation.Admin {
-				if writer.statusCode < 400 || writer.statusCode >= 500 || writer.statusCode == 429 {
+				// Missing resources and validation errors on known routes are normal during bulk work.
+				if !activity.unknownRoute || writer.statusCode != http.StatusNotFound {
 					return
 				}
 				// Query parameters and embedded invitation credentials do not identify different endpoints.
@@ -64,6 +68,15 @@ func AccountAbuse(signer *jwt.Signer, rules *models.AccountAbuseRules) mux.Middl
 			}
 		})
 	}
+}
+
+// GatewayRoutingError distinguishes unknown paths under a registered prefix
+// from a handler that returns 404 for a missing resource.
+func GatewayRoutingError(ctx context.Context, gateway *runtime.ServeMux, marshaler runtime.Marshaler, w http.ResponseWriter, r *http.Request, status int) {
+	if activity, ok := r.Context().Value(abuseKey{}).(*abuseRequest); ok && status == http.StatusNotFound {
+		activity.unknownRoute = true
+	}
+	runtime.DefaultRoutingErrorHandler(ctx, gateway, marshaler, w, r, status)
 }
 
 func admitUnknownAPI(w http.ResponseWriter, r *http.Request, signer *jwt.Signer) bool {
@@ -93,6 +106,7 @@ func AdmitAccount(w http.ResponseWriter, r *http.Request, id uuid.UUID) bool {
 	if !ok || activity.accountID != uuid.Nil {
 		return true
 	}
+	SetRequestLogAccount(r.Context(), &models.Account{ID: id})
 	until, err := activity.rules.Record(database.DB(r.Context()), id, models.AbuseObservation{Request: true}, time.Now())
 	if errors.Is(err, models.ErrAccountBlocked) {
 		http.Error(w, models.AccountBlockedMessage, http.StatusForbidden)

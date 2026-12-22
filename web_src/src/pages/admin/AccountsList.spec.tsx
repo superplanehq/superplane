@@ -19,13 +19,14 @@ describe("AccountsList", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/admin/accounts?search=deadbeef-1000-4000-8000-000000000001"]}>
         <AccountsList />
       </MemoryRouter>,
     );
 
     const lastQuery = () => new URL(String(fetchMock.mock.calls.at(-1)?.[0]), "http://localhost").searchParams;
     await screen.findByText("Ada");
+    expect(lastQuery().get("search")).toBe("deadbeef-1000-4000-8000-000000000001");
     expect(lastQuery().has("installation_admin")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() => expect(lastQuery().get("offset")).toBe("50"));
