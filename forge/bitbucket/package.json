@@ -2,15 +2,12 @@
   "name": "superplane-bitbucket",
   "private": true,
   "dependencies": {
-    "@forge/api": "^8.4.0",
-    "@forge/bridge": "^7.2.1",
+    "@forge/api": "^8.6.1",
+    "@forge/bridge": "^7.5.1",
     "@forge/react": "^12.4.0",
     "react": "^18.0.0"
   },
   "overrides": {
-    "@forge/manifest": {
-      "glob": "14.0.2"
-    },
     "css-what": "8.1.0",
     "prosemirror-view": "1.42.6"
   }
