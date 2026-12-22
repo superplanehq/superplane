@@ -97,6 +97,10 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, oauthErr)
 		return
 	}
+	if r.PostForm.Get("decision") == "deny" {
+		redirectMCPAuthorization(w, r, consent.RedirectURI, consent.State, url.Values{"error": {"access_denied"}})
+		return
+	}
 	organizationID := strings.TrimSpace(r.FormValue("organization_id"))
 	workspacesFor := strings.TrimSpace(r.FormValue("workspaces_for"))
 	writeSelectionPage := func(message string, status int) {

@@ -735,9 +735,13 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	query.Set("scope", read+" "+all)
 	initial := submitMCPAuthorization(server, token, http.MethodGet, query)
 	require.Equal(t, http.StatusOK, initial.Code)
+	assert.Contains(t, initial.Body.String(), "Review access</button>")
+	assert.Contains(t, initial.Body.String(), "Deny access</button>")
 	form := url.Values{"consent": {mcpConsentToken(t, initial.Body.String())}, "organization_id": {first.OrganizationID.String()}}
 	review := submitMCPAuthorization(server, token, http.MethodPost, form)
 	require.Equal(t, http.StatusOK, review.Code)
+	assert.Contains(t, review.Body.String(), "Allow access</button>")
+	assert.Contains(t, review.Body.String(), "Deny access</button>")
 	assert.Contains(t, review.Body.String(), "Create tasks")
 	assert.Contains(t, review.Body.String(), "Update task assignments")
 	assert.Contains(t, review.Body.String(), "Hand off tasks to start agents")
@@ -788,6 +792,84 @@ func TestMCPAuthorizeReviewsEffectiveScopes(t *testing.T) {
 	assert.NotContains(t, review.Body.String(), "Create tasks")
 	form.Set("consent", mcpConsentToken(t, review.Body.String()))
 	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, token, http.MethodPost, form), read)
+}
+
+func TestMCPAuthorizeDeniesAccessWithoutWorkspace(t *testing.T) {
+	r := support.Setup(t)
+	server, _, token := setupTestServer(r, t)
+	require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	db := database.DB(t.Context())
+	const callback = "https://client.example/callback?keep=1&code=stale&state=stale"
+	client, err := models.CreateMCPOAuthClient(db, uuid.NewString(), "Denial fixture", []string{callback})
+	require.NoError(t, err)
+
+	for _, state := range []string{" original+state&? ", ""} {
+		name := "with state"
+		if state == "" {
+			name = "without state"
+		}
+		t.Run(name, func(t *testing.T) {
+			query := mcpAuthorizationQuery()
+			query.Set("client_id", client.ClientID)
+			query.Set("redirect_uri", callback)
+			wantQuery := url.Values{"keep": {"1"}, "error": {"access_denied"}}
+			if state != "" {
+				query.Set("state", state)
+				wantQuery.Set("state", state)
+			}
+			page := submitMCPAuthorization(server, token, http.MethodGet, query)
+			require.Equal(t, http.StatusOK, page.Code)
+			assert.Contains(t, page.Body.String(), "This account has no organization")
+			assert.Contains(t, page.Body.String(), "Deny access</button>")
+			denied := submitMCPAuthorization(server, token, http.MethodPost, url.Values{
+				"consent": {mcpConsentToken(t, page.Body.String())}, "decision": {"deny"},
+			})
+			require.Equal(t, http.StatusFound, denied.Code)
+			location, err := url.Parse(denied.Header().Get("Location"))
+			require.NoError(t, err)
+			assert.Equal(t, wantQuery, location.Query())
+			location.RawQuery = ""
+			assert.Equal(t, "https://client.example/callback", location.String())
+		})
+	}
+
+	var count int64
+	require.NoError(t, db.Model(&models.MCPOAuthCode{}).Where("client_id = ?", client.ClientID).Count(&count).Error)
+	assert.Zero(t, count)
+	require.NoError(t, db.Model(&models.MCPOAuthRefreshToken{}).Where("client_id = ?", client.ClientID).Count(&count).Error)
+	assert.Zero(t, count)
+}
+
+func TestMCPAuthorizeDenialValidatesConsentAndCallback(t *testing.T) {
+	server, _, token := setupTestServer(support.Setup(t), t)
+	claims := map[string]string{
+		"purpose": mcpserver.ConsentPurpose, "client_id": mcpserver.LocalClientID,
+		"redirect_uri": mcpserver.CursorRedirectURIs[0], "resource": "http://localhost:8000/mcp",
+		"code_challenge": mcp.S256Challenge(mcpTestPKCEVerifier), "code_challenge_method": "S256",
+		"response_type": "code", "requested_scope": "work_orders:read",
+	}
+	expired, err := server.jwt.GenerateWithClaims(-time.Minute, claims)
+	require.NoError(t, err)
+	claims["redirect_uri"] = "https://unregistered.example/callback"
+	disallowed, err := server.jwt.GenerateWithClaims(time.Minute, claims)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name, consent, message string
+	}{
+		{"invalid consent", "invalid", "authorization request expired"},
+		{"expired consent", expired, "authorization request expired"},
+		{"disallowed callback", disallowed, "redirect_uri is not allowed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := submitMCPAuthorization(server, token, http.MethodPost, url.Values{
+				"consent": {tc.consent}, "decision": {"deny"},
+			})
+			assert.Equal(t, http.StatusBadRequest, res.Code)
+			assert.Contains(t, res.Body.String(), tc.message)
+			assert.Empty(t, res.Header().Get("Location"))
+		})
+	}
 }
 
 func TestMCPAuthorizeRejectsInvalidScopes(t *testing.T) {
