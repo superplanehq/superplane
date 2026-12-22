@@ -116,6 +116,7 @@ type Server struct {
 	isDev                 bool
 	licenseService        *licensing.Service
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
+	mcpRegistrationLimit  int
 }
 
 // SetLicenseService connects the installation license. Without it, the server
