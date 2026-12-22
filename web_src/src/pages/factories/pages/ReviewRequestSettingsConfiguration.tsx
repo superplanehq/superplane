@@ -1,4 +1,6 @@
 import type { ChangeEvent } from "react";
+import { useFactoryConfigurationReadOnly } from "@/hooks/useFactoryConfigurationReadOnly";
+import { FactoryConfigurationReadOnlyTooltip } from "../components/FactoryConfigurationNotice";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -18,25 +20,29 @@ type ConfigurationProps = ReviewRequestSettingsPopupProps & {
 export function ReviewRequestSettingsConfiguration(props: ConfigurationProps) {
   const { editor } = props;
   return (
-    <section
-      aria-label="Review request configuration"
-      inert={editor.saving || undefined}
-      className="min-h-0 flex-1 overflow-y-auto"
-    >
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
-        {!editor.enabled ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            Review request is paused. New reports do not start reviewer selection.
-          </p>
-        ) : null}
-        <ReviewRequestConfigurationFields {...props} />
-      </div>
-    </section>
+    <FactoryConfigurationReadOnlyTooltip>
+      <section
+        aria-label="Review request configuration"
+        inert={editor.saving || undefined}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 py-8 sm:px-10">
+          {!editor.enabled ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              Review request is paused. New reports do not start reviewer selection.
+            </p>
+          ) : null}
+          <ReviewRequestConfigurationFields {...props} />
+        </div>
+      </section>
+    </FactoryConfigurationReadOnlyTooltip>
   );
 }
 
 function ReviewRequestConfigurationFields(props: ConfigurationProps) {
   const { editor } = props;
+  const configurationReadOnly = useFactoryConfigurationReadOnly();
+  const disabled = configurationReadOnly || editor.saving;
   if (editor.unavailable || !editor.draft) {
     return (
       <div className="flex items-center gap-3">
@@ -53,7 +59,38 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
   }
   return (
     <>
+      <ReviewChecksField {...props} disabled={disabled} />
+      <ImplementSettingRow
+        label="Minimum severity for review"
+        htmlFor="review-request-threshold"
+        description={
+          editor.supportsReviewThreshold
+            ? "Review is required when any selected check meets or exceeds this threshold. Incomplete reports and missing selected checks also require review."
+            : "An administrator must reset this automation to enable this setting."
+        }
+      >
+        <Select
+          disabled={disabled || !editor.supportsReviewThreshold}
+          value={editor.reviewThreshold}
+          onValueChange={editor.updateReviewThreshold}
+        >
+          <SelectTrigger
+            id="review-request-threshold"
+            aria-label="Minimum severity for review"
+            aria-describedby="review-request-threshold-help"
+            className="h-8 w-full shadow-none"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="critical">Critical</SelectItem>
+            <SelectItem value="caution">Caution</SelectItem>
+            <SelectItem value="positive">Positive (any level)</SelectItem>
+          </SelectContent>
+        </Select>
+      </ImplementSettingRow>
       <ReviewRequestFallbackField
+        disabled={disabled}
         value={editor.fallbackReviewer}
         reviewers={props.reviewers}
         loading={props.reviewersLoading ?? false}
@@ -78,7 +115,7 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
       <ReviewFindingsField
         findings={editor.findings}
         missingDestination={editor.findingsMissingDestination}
-        disabled={editor.saving}
+        disabled={disabled}
         onChange={editor.updateFindings}
       />
       <ImplementSettingRow
@@ -90,18 +127,67 @@ function ReviewRequestConfigurationFields(props: ConfigurationProps) {
           id="review-request-publish-check"
           aria-describedby="review-request-publish-check-help"
           checked={editor.publishPRCheck}
-          disabled={editor.saving}
+          disabled={disabled}
           onCheckedChange={editor.updatePublishPRCheck}
         />
       </ImplementSettingRow>
       <AgentAdditionalInstructions
         draft={editor.draft}
         onChange={editor.setEdited}
-        disabled={editor.saving}
+        disabled={disabled}
         description="Guide reviewer selection, ownership preferences, and rationale. SuperPlane keeps the review requirements, eligibility checks, and fallback rules."
         placeholder="For example: Prefer the security owner for authentication changes. Explain the ownership evidence for each reviewer."
       />
     </>
+  );
+}
+
+function ReviewChecksField({
+  editor,
+  mergeChecks,
+  mergeChecksUnavailable,
+  disabled,
+}: ConfigurationProps & { disabled: boolean }) {
+  const options = new Map(mergeChecks?.map(({ id, label }) => [id, label]));
+  for (const id of editor.reviewChecks) {
+    if (!options.has(id)) options.set(id, id);
+  }
+  const selectedChecks = editor.reviewChecks.length === 0 ? [...options.keys()] : editor.reviewChecks;
+  return (
+    <fieldset disabled={disabled || !editor.supportsReviewChecks} aria-describedby="review-request-checks-help">
+      <legend className="text-base font-medium sm:text-sm">Merge confidence checks</legend>
+      <p id="review-request-checks-help" className="mt-1 text-xs text-muted-foreground">
+        {editor.supportsReviewChecks
+          ? "Keep at least one check selected."
+          : "An administrator must reset this automation to enable check selection."}
+      </p>
+      {editor.supportsReviewChecks && (
+        <div className="mt-3 space-y-2">
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            {Array.from(options, ([id, label]) => {
+              const checked = selectedChecks.includes(id);
+              return (
+                <Label key={id} className="flex items-center gap-2 text-sm font-normal">
+                  <Checkbox
+                    checked={checked}
+                    disabled={checked && selectedChecks.length === 1}
+                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                      editor.updateReviewChecks(
+                        event.target.checked ? [...selectedChecks, id] : selectedChecks.filter((check) => check !== id),
+                      )
+                    }
+                  />
+                  {label}
+                </Label>
+              );
+            })}
+          </div>
+          {mergeChecksUnavailable && (
+            <p className="text-xs text-muted-foreground">Could not load checks from Merge confidence.</p>
+          )}
+        </div>
+      )}
+    </fieldset>
   );
 }
 
@@ -167,6 +253,7 @@ function ReviewFindingsField({
 }
 
 function ReviewRequestFallbackField({
+  disabled,
   value,
   reviewers,
   loading,
@@ -174,6 +261,7 @@ function ReviewRequestFallbackField({
   onChange,
   onRetry,
 }: {
+  disabled: boolean;
   value: string;
   reviewers: string[];
   loading: boolean;
@@ -192,7 +280,11 @@ function ReviewRequestFallbackField({
         htmlFor="review-request-fallback"
         description="Request this reviewer only when selection finds no suitable candidate."
       >
-        <Select value={value || "__none__"} onValueChange={(next) => onChange(next === "__none__" ? "" : next)}>
+        <Select
+          disabled={disabled}
+          value={value || "__none__"}
+          onValueChange={(next) => onChange(next === "__none__" ? "" : next)}
+        >
           <SelectTrigger id="review-request-fallback" aria-label="Fallback reviewer" className="h-8 w-full shadow-none">
             <SelectValue />
           </SelectTrigger>

@@ -14,7 +14,7 @@ func TestListExperimentalFeatures(t *testing.T) {
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
 
-	t.Run("returns the static registry to a non-admin account", func(t *testing.T) {
+	t.Run("lists active flags but excludes retired flags", func(t *testing.T) {
 		response := execRequest(server, requestParams{
 			method:     "GET",
 			path:       "/account/experimental-features",
@@ -33,6 +33,7 @@ func TestListExperimentalFeatures(t *testing.T) {
 			id, _ := f["id"].(string)
 			ids = append(ids, id)
 		}
+		assert.NotContains(t, ids, "claude_code_byos")
 		assert.Contains(t, ids, "factories")
 		assert.NotContains(t, ids, "github_enterprise")
 		assert.NotContains(t, ids, "factory_productive_intake")

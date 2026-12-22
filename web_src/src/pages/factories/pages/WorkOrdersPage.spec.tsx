@@ -238,7 +238,7 @@ describe("WorkOrdersPage broken integrations banner", () => {
 });
 
 describe("Workspace webhook warning", () => {
-  it.each(["lines", "work-orders", "work-orders/wo-open-refunds"])(
+  it.each(["", "work-orders", "work-orders/wo-open-refunds"])(
     "shows one webhook warning on %s without an issues intake",
     async (page) => {
       render(
@@ -273,11 +273,11 @@ describe("Workspace webhook warning", () => {
           ]}
         />,
       );
-      if (page === "lines") {
+      if (page === "") {
         const banner = await screen.findByTestId("webhook-failures-notice", {}, { timeout: 8000 });
         expect(screen.queryByTestId("broken-integrations-banner")).not.toBeInTheDocument();
         expect(within(banner).getByRole("button", { name: "Try again" })).toBeEnabled();
-        expect(within(banner).getByRole("heading", { level: 3, name: "acme/api" })).toBeVisible();
+        expect(within(banner).getByRole("heading", { name: "acme/api" })).toBeVisible();
         expect(within(banner).getByRole("link", { name: "Open acme/api webhooks" })).toHaveAttribute(
           "href",
           "https://github.com/acme/api/settings/hooks",

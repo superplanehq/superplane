@@ -45,6 +45,9 @@ func refreshWorkspaceRepositoryAutomations(ctx context.Context, deps IntakeDepen
 // node of the workspace provider that listens on the workspace, so each
 // webhook covers the current workspace repositories.
 func republishWorkspaceRepositoryAutomations(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, factory *models.Factory) error {
+	if err := factory.LockForUpdate(tx); err != nil {
+		return err
+	}
 	provider := factory.OnboardingConfigValue().EffectiveVCSProvider()
 	if provider != models.ProviderGitHub && provider != models.ProviderBitbucket {
 		return nil
@@ -73,6 +76,10 @@ func republishWorkspaceRepositoryAutomations(ctx context.Context, tx *gorm.DB, d
 	if err != nil {
 		return err
 	}
+	bindings, err := factoryConfigurationSavedBindings(tx, factory)
+	if err != nil {
+		return err
+	}
 	for i := range canvasesForFactory {
 		canvas := &canvasesForFactory[i]
 		liveVersion, err := models.FindLiveCanvasVersionByCanvasInTransaction(tx, canvas)
@@ -81,6 +88,11 @@ func republishWorkspaceRepositoryAutomations(ctx context.Context, tx *gorm.DB, d
 		}
 		spec := models.LiveCanvasSpec{Nodes: liveVersion.Nodes, Edges: liveVersion.Edges}
 		nodeIDs := workspaceScopeNodeIDs(spec, provider, handlerCanvasIDs[canvas.ID])
+		binding := bindings[canvas.ID]
+		if _, pinned := binding["resource_id"]; pinned {
+			// An explicit repository stays pinned when workspace repositories change.
+			nodeIDs = nil
+		}
 		setupNodeIDs := withWorkspaceListenerNodeIDs(nodeIDs, provider, liveVersion.Nodes)
 		if len(setupNodeIDs) == 0 {
 			continue
@@ -129,9 +141,12 @@ func workspaceScopeNodeIDs(spec models.LiveCanvasSpec, provider string, prFeedba
 	}
 	if prFeedback {
 		graph := resolvePRFeedbackGraph(spec)
-		nodeIDs = append(nodeIDs, graph.triggerNodeIDs()...)
-		if graph.isChecks() {
-			nodeIDs = append(nodeIDs, graph.WaitChecksNodeID)
+		// A repository selected in PR feedback settings stays scoped to that repository.
+		if prFeedbackSettingsFromGraph(graph, spec).Repository == "" {
+			nodeIDs = append(nodeIDs, graph.triggerNodeIDs()...)
+			if graph.isChecks() {
+				nodeIDs = append(nodeIDs, graph.WaitChecksNodeID)
+			}
 		}
 	}
 

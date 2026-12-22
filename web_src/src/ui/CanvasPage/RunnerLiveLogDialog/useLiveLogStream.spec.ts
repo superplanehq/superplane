@@ -2,13 +2,9 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
 import type { ExecutionInfo } from "../../../pages/app/mappers/types";
 import { LIVE_LOG_SESSION_NOT_READY_CODE, LiveLogRequestError } from "./liveLogErrors";
+import { finalizeRunningCommandSections } from "./liveLogSections";
 import type { LogState } from "./types";
-import {
-  finalizeRunningCommandSections,
-  terminalCommandStatusForExecution,
-  terminalTimeMsForExecution,
-  useLiveLogStream,
-} from "./useLiveLogStream";
+import { terminalCommandStatusForExecution, terminalTimeMsForExecution, useLiveLogStream } from "./useLiveLogStream";
 
 const { captureExceptionMock, pumpMock, stopMock } = vi.hoisted(() => ({
   captureExceptionMock: vi.fn(),
@@ -198,15 +194,14 @@ describe("useLiveLogStream", () => {
     expect(pumpMock).not.toHaveBeenCalled();
   });
 
-  it("stops loading after the live log response opens", async () => {
+  it("opens the connection before the transcript snapshot is ready", async () => {
     let openStream: (() => void) | undefined;
+    let finishSnapshot: (() => void) | undefined;
     pumpMock.mockImplementation(
       (handlers: { onOpen?: () => void }) =>
-        new Promise<void>((resolve) => {
-          openStream = () => {
-            handlers.onOpen?.();
-            resolve();
-          };
+        new Promise<boolean>((resolve) => {
+          openStream = handlers.onOpen;
+          finishSnapshot = () => resolve(true);
         }),
     );
 
@@ -219,7 +214,11 @@ describe("useLiveLogStream", () => {
 
     expect(result.current.isLoading).toBe(true);
     act(() => openStream?.());
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.snapshotStatus).toBe("pending");
+
+    await act(async () => finishSnapshot?.());
+    expect(result.current.snapshotStatus).toBe("complete");
   });
 
   it("reports a request error and retries the terminal log session on demand", async () => {
@@ -232,6 +231,7 @@ describe("useLiveLogStream", () => {
     );
 
     await waitFor(() => expect(result.current.error).toBe("Failed to fetch"));
+    await waitFor(() => expect(result.current.snapshotStatus).toBe("unavailable"));
     expect(captureExceptionMock).toHaveBeenCalledOnce();
     expect(captureExceptionMock).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Failed to fetch" }),

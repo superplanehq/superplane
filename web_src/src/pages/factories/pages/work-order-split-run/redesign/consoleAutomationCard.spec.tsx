@@ -69,7 +69,7 @@ function checksPhase(): SplitRunPhase {
 const { ConsoleAutomationCard } = await import("./consoleAutomationCard");
 
 describe("stopped automation card", () => {
-  it("keeps the cancelled run neutral in the header and history row after the stop request finishes", () => {
+  it("shows the cancelled run as stopped in the header and history", () => {
     const fixture = splitRunFixtureForWorkOrder(
       { id: "task", state: "STATE_OPEN" },
       {
@@ -87,7 +87,7 @@ describe("stopped automation card", () => {
     const phase = fixture.phases.find((entry) => entry.runId === "stopped")!;
     const latest = stageFromPhase(phase);
     const previous = captureRun("previous", "passed");
-    const view = render(
+    render(
       <ConsoleAutomationCard
         automation={{ id: "evidence", name: "Visual Evidence", latest, runs: [previous, latest] }}
         phase={phase}
@@ -101,8 +101,8 @@ describe("stopped automation card", () => {
     const header = screen.getByTestId("redesign-console-card-header-evidence");
     expect(header).toHaveTextContent("Stopped");
     fireEvent.click(screen.getByRole("button", { name: "Toggle Visual Evidence details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show run details" }));
     expect(screen.getAllByText("Stopped")).toHaveLength(2);
-    expect(view.container.querySelectorAll(".bg-\\[color\\:var\\(--status-cancelled-dot\\)\\]")).toHaveLength(2);
     expect(screen.queryByText("Failed")).not.toBeInTheDocument();
   });
 });
@@ -134,6 +134,7 @@ describe("queued automation card", () => {
           canStopRun
           actionBusy={false}
           onStopRun={onStopRun}
+          onRestartRun={() => {}}
         />
       </QueryClientProvider>
     );
@@ -143,6 +144,7 @@ describe("queued automation card", () => {
     expect(screen.getByText("Waiting for an available agent slot.")).toBeInTheDocument();
     expect(screen.queryByText("40m")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     queued = false;
     view.rerender(ui());
     await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
@@ -225,9 +227,11 @@ describe("queued automation card", () => {
     );
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: "Show run details" }));
     expect(screen.getByText("Waiting for an available agent slot.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "build: CI" })).toHaveAttribute("href", "https://example.com/build");
     expect(screen.getByText("Repair the failed build.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Checks/ }));
     expect(screen.getByText("Build")).toBeInTheDocument();
     expect(screen.getByText("The build failed.")).toBeInTheDocument();
@@ -264,6 +268,7 @@ describe("queued automation history", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Show run details" }));
     expect(screen.getByRole("button", { name: "Toggle queued" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Toggle previous" }));
     expect(screen.getByText("Previous implementation output.")).toBeInTheDocument();

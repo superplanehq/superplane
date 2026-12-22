@@ -1,3 +1,6 @@
+import { CLIWorkspaceOnboarding } from "@/pages/factories/pages/onboarding/CLIWorkspaceOnboarding";
+import { CLIAuthorize } from "@/pages/auth/CLIAuthorize";
+import { TeamUpgradeReturn } from "@/pages/organization/settings/TeamUpgradeReturn";
 import { TooltipProvider } from "@/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
@@ -40,6 +43,7 @@ import { RequirePermission } from "./components/PermissionGate";
 import { agentSectionRoute } from "./pages/factories/pages/settings/agentSectionRoutes";
 import { isFactoryAppConfigureMode } from "./pages/factories/lib/factoryAppCanvasCopy";
 import { Login } from "./pages/auth/Login";
+import { OrganizationSsoLogin } from "./pages/auth/sso/OrganizationSsoLogin";
 import { OrganizationOnboardingRedirect } from "./pages/auth/OrganizationOnboardingRedirect";
 import OwnerSetup from "./pages/auth/OwnerSetup";
 import { RootOrganizationRedirect } from "./pages/auth/RootOrganizationRedirect";
@@ -52,7 +56,7 @@ import {
   FactoryAppCanvasPage,
   FactoryAutomationRunPage,
   FactoryAppSplitRunPage,
-  FactoryHomeRedirect,
+  FactoryBoardIndex,
   FactoryLineEditPage,
   FactorySettingsLayout,
   LegacyFactoryAppRedirect,
@@ -80,17 +84,14 @@ import {
   CustomAutomationSetupPage,
   SentryIntakeSetupPage,
 } from "./pages/factories";
-import { createFactoryLinePath, editFactoryLinePath } from "./pages/factories/lib/factoryPagePaths";
+import { createFactoryLinePath } from "./pages/factories/lib/factoryPagePaths";
 import { isPublicFactoryLinePath } from "./pages/factories/lib/publicFactoryLinePath";
 import { FactoryLineAccessGate } from "./pages/factories/pages/FactoryLineAccessGate";
-import {
-  FactoryMoreRouteSwitch,
-  FactoryWorkspaceLayoutSwitch,
-  WorkOrderDetailRouteSwitch,
-} from "./pages/factories/mobile/MobileShellSwitch";
+import { FactoryMoreRouteSwitch, FactoryWorkspaceLayoutSwitch } from "./pages/factories/mobile/MobileShellSwitch";
 import { WorkspaceLoadingProvider } from "./pages/factories/layout/workspaceLoading";
 import { OnboardingEntryPathProvider } from "./pages/factories/pages/onboarding/OnboardingEntryPathProvider";
 import { InitialWorkspaceOnboarding } from "./pages/factories/pages/onboarding/InitialWorkspaceOnboarding";
+import { OrganizationSettingsBillingPage } from "./pages/factories/pages/organizationSettings/OrganizationSettingsBillingPage";
 import { OnboardingWorkspaceResolutionProvider } from "./pages/factories/pages/onboarding/OnboardingWorkspaceResolutionProvider";
 import {
   LegacyFactoryOrganizationSettingsRedirect,
@@ -180,7 +181,7 @@ function organizationScopedRouteTree() {
           element={withAuthPermissionAndFactoriesFeature(FactoryWorkspaceLayoutSwitch, "factories", "read")}
         >
           <Route element={<OnboardingGate />}>
-            <Route index element={<FactoryHomeRedirect />} />
+            <Route index element={<FactoryBoardIndex />} />
             <Route path="setup" element={<OnboardingPage />} />
             <Route path="onboarding" element={<Navigate to="../setup" replace />} />
             <Route path="overview" element={<WorkspaceOverviewPage />} />
@@ -194,33 +195,32 @@ function organizationScopedRouteTree() {
               <Route path="new" element={<CreateWorkOrderComposeGate />} />
               <Route path=":orderId" element={<LegacyWorkOrderDetailRedirect />} />
             </Route>
-            <Route path="task/:orderNumber" element={<WorkOrderDetailRouteSwitch />} />
+            {/* Keep the desktop board mounted while its task popup is open. */}
+            <Route path="task/:orderNumber" element={<FactoryBoardIndex taskDetail />} />
             {/* Back-compat for bookmarks made before `work-order(s)` was renamed to `task(s)`. */}
             <Route path="work-orders/*" element={<LegacyWorkOrdersRedirect />} />
             <Route path="work-order/:orderNumber" element={<LegacyWorkOrderPermalinkRedirect />} />
-            <Route path="lines">
-              <Route index element={<FactoryHomeRedirect />} />
-              <Route path="new" element={<FactoryLineEditPageGate />} />
-              <Route path=":lineId/edit" element={<FactoryLineEditPageGate />} />
-              <Route path=":lineId/setup/comments" element={<DiscussionPRFeedbackSetupPage />} />
-              <Route path=":lineId/setup/checks" element={<ChecksPRFeedbackSetupPage />} />
-              <Route path=":lineId/setup/risk-score" element={<RiskScoreSetupPage />} />
-              <Route path=":lineId/setup/custom-automation" element={<CustomAutomationSetupPage />} />
-              <Route path=":lineId/setup/custom-automation/:automationId" element={<CustomAutomationSetupPage />} />
-              <Route path=":lineId/setup/custom-verification" element={<CustomAutomationSetupPage />} />
-              <Route path=":lineId/setup/custom-verification/:automationId" element={<CustomAutomationSetupPage />} />
-              <Route path=":lineId/setup/planning" element={<PlanningSetupPage />} />
-              <Route path=":lineId/setup/github" element={<GitHubIntakeSetupPage />} />
-              <Route path=":lineId/setup/sentry" element={<SentryIntakeSetupPage />} />
-              <Route path=":lineId/setup/datadog" element={<DatadogIntakeSetupPage />} />
-              <Route path=":lineId/setup/dependabot" element={<DependabotIntakeSetupPage />} />
-              <Route path=":lineId/setup/jira" element={<JiraIntakeSetupPage />} />
-              <Route path=":lineId/setup/linear" element={<LinearIntakeSetupPage />} />
+            <Route path="line">
+              <Route path="new" element={<FactoryLineEditPageGate isCreate />} />
+              <Route path="edit" element={<FactoryLineEditPageGate />} />
+              <Route path="setup/comments" element={<DiscussionPRFeedbackSetupPage />} />
+              <Route path="setup/checks" element={<ChecksPRFeedbackSetupPage />} />
+              <Route path="setup/risk-score" element={<RiskScoreSetupPage />} />
+              <Route path="setup/custom-automation" element={<CustomAutomationSetupPage />} />
+              <Route path="setup/custom-automation/:automationId" element={<CustomAutomationSetupPage />} />
+              <Route path="setup/custom-verification" element={<CustomAutomationSetupPage />} />
+              <Route path="setup/custom-verification/:automationId" element={<CustomAutomationSetupPage />} />
+              <Route path="setup/planning" element={<PlanningSetupPage />} />
+              <Route path="setup/github" element={<GitHubIntakeSetupPage />} />
+              <Route path="setup/sentry" element={<SentryIntakeSetupPage />} />
+              <Route path="setup/datadog" element={<DatadogIntakeSetupPage />} />
+              <Route path="setup/dependabot" element={<DependabotIntakeSetupPage />} />
+              <Route path="setup/jira" element={<JiraIntakeSetupPage />} />
+              <Route path="setup/linear" element={<LinearIntakeSetupPage />} />
             </Route>
             <Route path="automations">
               <Route index element={<AutomationsPage />} />
               <Route path="new" element={<LegacyAutomationsNewLineRedirect />} />
-              <Route path=":lineId/edit" element={<LegacyAutomationsLineEditRedirect />} />
               <Route path=":appId" element={<FactoryCanvasConfigureGate />} />
               <Route path=":appId/runs/:runId?" element={<FactoryAutomationRunPage />} />
               <Route path=":appId/split-run" element={<FactoryAppSplitRunPage />} />
@@ -242,6 +242,10 @@ function organizationScopedRouteTree() {
           )}
         />
       </Route>
+      <Route
+        path="organization/billing"
+        element={withAuthPermissionAndFactoriesFeature(OrganizationSettingsBillingPage, "org", "read")}
+      />
       <Route
         path="organization/*"
         element={withAuthPermissionAndFactoriesFeature(LegacyOrganizationSettingsRedirect, "factories", "read")}
@@ -287,7 +291,10 @@ function AppRouter() {
             <GlobalCommandPalette />
             <Routes>
               <Route path="login" element={<Login />} />
+              <Route path="login/sso/:slug" element={<OrganizationSsoLogin />} />
               <Route path="signup" element={<Login mode="signup" />} />
+              <Route path="cli/workspace-onboarding/:requestId" element={withAuthOnly(CLIWorkspaceOnboarding)} />
+              <Route path="cli/authorize/:requestId" element={withAuthOnly(CLIAuthorize)} />
               <Route path="welcome" element={withAuthOnly(WelcomeRedirect)} />
               <Route path="onboarding" element={withAuthOnly(OrganizationOnboardingRoute)} />
               <Route path="setup" element={<OwnerSetup />} />
@@ -454,6 +461,7 @@ export function OrganizationScope() {
 
   return (
     <PermissionsProvider>
+      <TeamUpgradeReturn organizationId={resolvedId} />
       <UserNotificationsListener organizationId={resolvedId} />
       <WebhookSetupListener organizationId={resolvedId} />
       <Outlet />
@@ -469,10 +477,10 @@ function CreateWorkOrderComposeGate() {
   );
 }
 
-function FactoryLineEditPageGate() {
+function FactoryLineEditPageGate({ isCreate = false }: { isCreate?: boolean }) {
   return (
     <RequirePermission resource="factories" action="update">
-      <FactoryLineEditPage />
+      <FactoryLineEditPage isCreate={isCreate} />
     </RequirePermission>
   );
 }
@@ -509,16 +517,6 @@ function LegacyAutomationsNewLineRedirect() {
   const { organizationId, factoryKey } = useParams<{ organizationId: string; factoryKey: string }>();
   if (!organizationId || !factoryKey) return <Navigate to="/" replace />;
   return <Navigate to={createFactoryLinePath(organizationId, factoryKey)} replace />;
-}
-
-function LegacyAutomationsLineEditRedirect() {
-  const { organizationId, factoryKey, lineId } = useParams<{
-    organizationId: string;
-    factoryKey: string;
-    lineId: string;
-  }>();
-  if (!organizationId || !factoryKey || !lineId) return <Navigate to="/" replace />;
-  return <Navigate to={editFactoryLinePath(organizationId, factoryKey, lineId)} replace />;
 }
 
 function LegacyCanvasRedirect({ settings = false }: { settings?: boolean }) {

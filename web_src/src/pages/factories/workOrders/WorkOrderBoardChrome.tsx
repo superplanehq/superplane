@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
-import { useEffect, useRef, type ReactNode } from "react";
+import { StageTasksHeading } from "../pages/stageRuns/StageRunSections";
+import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
 import { ClickToRename } from "../layout/ClickToRename";
 import { shouldRedirectWheelToHorizontalScroll } from "./kanbanBoardWheel";
 
@@ -27,10 +28,13 @@ export const workOrderKanbanLaneSizeClassName = "min-w-72 basis-72 grow shrink-0
 interface WorkOrderKanbanBoardProps {
   children: ReactNode;
   testId: string;
+  surface?: "stages" | "tasks";
 }
 
+const BoardSurfaceContext = createContext<WorkOrderKanbanBoardProps["surface"]>("tasks");
+
 /** One horizontal row of lanes. Extra columns grow right and scroll on x. */
-export function WorkOrderKanbanBoard({ children, testId }: WorkOrderKanbanBoardProps) {
+export function WorkOrderKanbanBoard({ children, testId, surface = "tasks" }: WorkOrderKanbanBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -52,10 +56,13 @@ export function WorkOrderKanbanBoard({ children, testId }: WorkOrderKanbanBoardP
   return (
     <div
       ref={boardRef}
-      className="workflow-board flex min-h-0 min-w-0 w-full flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden [scrollbar-gutter:stable] [scrollbar-width:thin]"
+      className={cn(
+        "workflow-board flex min-h-0 min-w-0 w-full flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden [scrollbar-gutter:stable] [scrollbar-width:thin]",
+        surface === "stages" && "stage-runs-board",
+      )}
       data-testid={testId}
     >
-      {children}
+      <BoardSurfaceContext.Provider value={surface}>{children}</BoardSurfaceContext.Provider>
     </div>
   );
 }
@@ -145,12 +152,13 @@ export function WorkOrderBoardLane({
   children,
 }: WorkOrderBoardLaneProps) {
   const groupedHeader = Boolean(subheader);
+  const isStageLane = useContext(BoardSurfaceContext) === "stages";
 
   return (
     <section
       aria-label={label ?? title}
       className={cn(
-        "flex min-h-0 flex-col self-stretch overflow-hidden rounded-lg border border-border/70",
+        "stage-board-lane flex min-h-0 flex-col self-stretch overflow-hidden rounded-lg border border-border/70",
         groupedHeader ? "p-0" : "p-2",
         workOrderKanbanLaneSizeClassName,
         surfaceClassName ?? LANE_TONE_CLASSNAME[tone],
@@ -188,6 +196,7 @@ export function WorkOrderBoardLane({
         </div>
         <LaneSubheader ownSpacing={subheaderOwnSpacing}>{subheader}</LaneSubheader>
       </header>
+      {isStageLane && <StageTasksHeading count={count} />}
 
       <div className={cn("flex min-h-0 flex-1 flex-col", groupedHeader && "p-2")}>
         {banner}

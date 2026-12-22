@@ -166,6 +166,21 @@ function billingFlags(billing: OrganizationsDescribeOrganizationBillingResponse 
   };
 }
 
+function billingDisplayState(
+  organization: ReturnType<typeof useOrganization>["data"],
+  permissionsLoading: boolean,
+  spend: Pick<ReturnType<typeof useOrganizationWorkspaceUsage>, "isLoading" | "error">,
+  grantsQuery: Pick<ReturnType<typeof useOrganizationCreditGrants>, "data" | "isLoading" | "error">,
+  orgBilling: Pick<ReturnType<typeof useOrganizationBilling>, "isLoading" | "error">,
+) {
+  return {
+    organizationName: organization?.metadata?.name || "Organization",
+    isLoading: permissionsLoading || spend.isLoading || grantsQuery.isLoading || orgBilling.isLoading,
+    error: spend.error ?? grantsQuery.error ?? orgBilling.error,
+    grants: grantsQuery.data?.grants ?? [],
+  };
+}
+
 export function useOrganizationBillingPageModel(organizationId: string): OrganizationBillingPageModel {
   const [searchParams] = useSearchParams();
   const creditAdded = searchParams.get("credit") === "added";
@@ -221,7 +236,7 @@ export function useOrganizationBillingPageModel(organizationId: string): Organiz
   });
 
   return {
-    organizationName: organization?.metadata?.name || "Organization",
+    ...billingDisplayState(organization, permissionsLoading, spend, grantsQuery, orgBilling),
     canManageBilling,
     billingEnabled,
     subscriptionCheckoutEnabled: flags.subscriptionCheckoutEnabled,
@@ -236,8 +251,6 @@ export function useOrganizationBillingPageModel(organizationId: string): Organiz
     billing,
     creditRefreshStatus,
     billingContactMessage,
-    isLoading: permissionsLoading || spend.isLoading || grantsQuery.isLoading || orgBilling.isLoading,
-    error: spend.error ?? grantsQuery.error ?? orgBilling.error,
     billed: metrics.billed,
     purchased: metrics.purchased,
     remaining: metrics.remaining,
@@ -258,7 +271,6 @@ export function useOrganizationBillingPageModel(organizationId: string): Organiz
     welcomeCreditExpiresAt: metrics.welcomeCreditExpiresAt,
     hasBillingCustomer: metrics.hasBillingCustomer,
     invoices: metrics.invoices,
-    grants: grantsQuery.data?.grants ?? [],
   };
 }
 

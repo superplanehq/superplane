@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -156,6 +157,15 @@ func resetOrganizationBuiltInAutomationsInTransaction(
 	if err != nil {
 		return BuiltInAutomationReset{}, err
 	}
+	// Match push enqueue order before any canvas or shared binding locks.
+	slices.SortFunc(factoryList, func(a, b models.Factory) int {
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	for i := range factoryList {
+		if err := factoryList[i].LockForUpdate(tx); err != nil {
+			return BuiltInAutomationReset{}, err
+		}
+	}
 
 	var result BuiltInAutomationReset
 	for i := range factoryList {
@@ -163,8 +173,13 @@ func resetOrganizationBuiltInAutomationsInTransaction(
 		if err != nil {
 			return BuiltInAutomationReset{}, err
 		}
+		bindings, err := factoryConfigurationSavedBindings(tx, &factoryList[i])
+		if err != nil {
+			return BuiltInAutomationReset{}, err
+		}
+		factoryTx := tx.WithContext(context.WithValue(tx.Statement.Context, factoryConfigurationSavedBindingsKey{}, bindings))
 		for j := range canvasesForFactory {
-			saved, err := resetBuiltInAutomation(ctx, tx, &factoryList[i], &canvasesForFactory[j], templateID, deps)
+			saved, err := resetBuiltInAutomation(ctx, factoryTx, &factoryList[i], &canvasesForFactory[j], templateID, deps)
 			if err != nil {
 				return BuiltInAutomationReset{}, fmt.Errorf("reset %q in factory %q: %w", canvasesForFactory[j].Name, factoryList[i].Name, err)
 			}
@@ -212,10 +227,10 @@ func resetBuiltInAutomation(
 	if err != nil {
 		return false, err
 	}
-	if err := validateBuiltInResetSettings(doc, deps.Registry); err != nil {
+	if err := validateBuiltInResetSettings(doc, deps.automationRegistry()); err != nil {
 		return false, err
 	}
-	nodes, edges, err := doc.Parse(deps.Registry, canvas.OrganizationID.String())
+	nodes, edges, err := doc.Parse(deps.automationRegistry(), canvas.OrganizationID.String())
 	if err != nil {
 		return false, err
 	}
@@ -228,7 +243,7 @@ func resetBuiltInAutomation(
 		nodes,
 		edges,
 		changesets.CanvasPublisherOptions{
-			Registry:       deps.Registry,
+			Registry:       deps.automationRegistry(),
 			OrgID:          canvas.OrganizationID,
 			Encryptor:      deps.Encryptor,
 			AuthService:    deps.AuthService,
@@ -237,6 +252,11 @@ func resetBuiltInAutomation(
 	)
 	if err != nil {
 		return false, err
+	}
+	if materialized.templateID == intakeTemplateID(models.FactoryIntakeSourceSlackMentions) {
+		if err := validateSlackIntakeSetup(tx, canvas.ID); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }

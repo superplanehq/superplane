@@ -15,14 +15,31 @@ import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 ## Actions
 
 <CardGrid>
+  <LinkCard title="Prepare Slack Mention" href="#prepare-slack-mention" description="Get the original message and link for a Slack mention." />
   <LinkCard title="Send Text Message" href="#send-text-message" description="Send a text message to a Slack channel" />
   <LinkCard title="Wait for Button Click" href="#wait-for-button-click" description="Send a message with buttons and wait for the user to click one" />
 </CardGrid>
 
 ## Instructions
 
-You can install the Slack app without the **Bot Token** and **Signing Secret**.
-After installation, follow the setup prompt to create the Slack app and add those values.
+To set up the Slack app:
+1. Select **Open Slack** to open the prefilled app manifest in a new tab.
+2. Select a workspace and click **Next**. Review the manifest and click **Create**.
+3. In **Basic Information**, copy the **Signing Secret**.
+4. In **OAuth & Permissions**, click **Install to Workspace** and authorize the app.
+5. In **OAuth & Permissions**, copy the **Bot User OAuth Token**.
+6. Return to SuperPlane. Enter the **Bot Token** and **Signing Secret**, then save.
+
+### Create Factory tasks from Slack mentions
+
+1. Connect Slack and invite the Slack app to the channel.
+2. In the Factory, open **Backlog → Add intake → Slack mentions**. Select the Slack connection and channel.
+3. Mention the app in a channel message or in a reply to an existing report.
+
+The Slack app adds 👀 to the message or reply to confirm receipt. Task intake continues if Slack cannot add the reaction.
+If the Slack app does not have the reactions:write bot scope, add it and reinstall the app in Slack.
+
+SuperPlane creates one task per thread. The task links to the thread and includes the original message when Slack allows access. Anyone who can post in the channel can create a task. Use Backlog automations to reply in Slack.
 
 <a id="on-app-mention"></a>
 
@@ -41,7 +58,9 @@ The On App Mention trigger starts a workflow execution when the Slack app is men
 
 ### Configuration
 
-- **Channel**: Optional channel filter - if specified, only mentions in this channel will trigger (leave empty to listen to all channels)
+- **Channels**: Select one or more channels that the Slack app has joined.
+- **All channels**: Accept mentions from any channel where Slack delivers mentions to the app. Invite the app to each channel you want to use.
+- **Channel (legacy)**: Existing single-channel triggers continue to use this field. An unfiltered standalone trigger continues to receive all mentions.
 
 ### Event Data
 
@@ -81,6 +100,28 @@ This trigger automatically sets up a Slack event subscription when configured. T
   },
   "timestamp": "2026-01-19T12:00:00Z",
   "type": "slack.app.mention"
+}
+```
+
+<a id="prepare-slack-mention"></a>
+
+## Prepare Slack Mention
+
+**Component key:** `slack.prepareMention`
+
+Get the original message and link for a Slack mention. Use selected channels or all channels to match the trigger. Invite the Slack app to each channel you want to use.
+
+### Example Output
+
+```json
+{
+  "data": {
+    "description": "Build time is wrong in the dashboard.",
+    "threadUrl": "https://example.slack.com/archives/C42/p1700000000000001",
+    "title": "Build time is wrong"
+  },
+  "timestamp": "2026-01-19T12:00:00Z",
+  "type": "slack.mention.prepared"
 }
 ```
 

@@ -2,11 +2,7 @@ import { Navigate, Route } from "react-router";
 
 import { RequireAnyPermission, RequirePermission } from "@/components/PermissionGate";
 import { RequireExperimentalFeature } from "@/components/RequireExperimentalFeature";
-import {
-  FEATURE_MODEL_STATUS,
-  FEATURE_SUPERPLANE_MCP_SERVER,
-  WORKSPACE_WEBHOOK_FEATURES,
-} from "@/lib/experimentalFeatures";
+import { FEATURE_MODEL_STATUS, FEATURE_SUPERPLANE_MCP_SERVER } from "@/lib/experimentalFeatures";
 import {
   FactorySettingsAccountNotificationsPage,
   FactorySettingsAccountProfilePage,
@@ -43,6 +39,7 @@ import {
   WorkspaceAgentMcpConnectionRedirect,
   WorkspaceAgentSettingsRedirect,
   WorkspaceAgentSkillRedirect,
+  WorkspaceGitHubSyncSettingsRedirect,
   WorkspaceAutomationsSettingsRedirect,
   WorkspaceSpendingRedirect,
 } from "@/pages/factories/pages/settings/FactorySettingsRedirects";
@@ -50,10 +47,18 @@ import { BillingProductSettingsRoute } from "@/pages/factories/pages/settings/Bi
 import { LegacyAgentResourcesRedirect } from "@/pages/factories/pages/settings/LegacyAgentResourcesRedirect";
 import { FactorySettingsIndexRoute } from "@/pages/factories/pages/settings/MobileSettingsIndexPage";
 import { FactorySettingsAccountCodexUsagePage } from "./FactorySettingsAccountCodexUsagePage";
+import { CursorAccountRoute } from "./FactorySettingsAccountCursorPage";
 import { FactorySettingsWebhooksPage } from "./FactorySettingsWebhooksPage";
+import { FactorySettingsAccountClaudePage } from "./FactorySettingsAccountClaudePage";
+import { FactorySettingsSsoPage } from "./sso/FactorySettingsSsoPage";
 import { LegacyRepositorySettingsRoute } from "./LegacyRepositorySettingsRoute";
 
 export const factorySettingsSectionRoutes = [
+  <Route
+    key="factory-settings-workspace-github-sync"
+    path="workspace/github-sync"
+    element={<WorkspaceGitHubSyncSettingsRedirect />}
+  />,
   ...(
     [
       ["organization/fleets", "catalog"],
@@ -84,6 +89,12 @@ export const factorySettingsSectionRoutes = [
     path="account/codex-usage"
     element={<FactorySettingsAccountCodexUsagePage />}
   />,
+  <Route
+    key="factory-settings-account-claude-code"
+    path="account/claude-code"
+    element={<FactorySettingsAccountClaudePage />}
+  />,
+  <Route key="factory-settings-account-cursor" path="account/cursor" element={<CursorAccountRoute />} />,
   <Route key="factory-settings-index" index element={<FactorySettingsIndexRoute />} />,
   <Route
     key="factory-settings-account-general"
@@ -164,9 +175,7 @@ export const factorySettingsSectionRoutes = [
     path="workspace/webhooks"
     element={
       <RequirePermission resource="factories" action="read">
-        <RequireExperimentalFeature anyOf={WORKSPACE_WEBHOOK_FEATURES}>
-          <FactorySettingsWebhooksPage />
-        </RequireExperimentalFeature>
+        <FactorySettingsWebhooksPage />
       </RequirePermission>
     }
   />,
@@ -216,6 +225,15 @@ export const factorySettingsSectionRoutes = [
     element={
       <RequirePermission resource="org" action="read">
         <OrganizationSettingsOverviewPage />
+      </RequirePermission>
+    }
+  />,
+  <Route
+    key="factory-settings-organization-sso"
+    path="organization/sso"
+    element={
+      <RequirePermission resource="sso" action="read">
+        <FactorySettingsSsoPage />
       </RequirePermission>
     }
   />,

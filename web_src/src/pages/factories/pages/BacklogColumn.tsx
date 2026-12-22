@@ -1,10 +1,6 @@
 import type { FactoriesWorkOrder } from "@/api-client";
-import { useBacklogScheduleRun } from "@/hooks/useBacklogScheduleRun";
-import {
-  useColumnAutomationCollapsePreference,
-  type ColumnAutomationDisclosureState,
-} from "@/hooks/useColumnAutomationCollapsePreference";
-import { ColumnAutomationToggle } from "./ColumnAutomationDisclosure";
+import { useColumnAutomationRun } from "@/hooks/useColumnAutomationRun";
+import { useColumnAutomationCollapsePreference } from "@/hooks/useColumnAutomationCollapsePreference";
 import { useAutoLoadMoreOnScroll } from "@/hooks/useAutoLoadMoreOnScroll";
 import { usePermissions } from "@/contexts/usePermissions";
 import { factoryBoardLaneScrollKey, useFactoryBoardLaneScroll } from "@/hooks/useFactoryBoardLaneScroll";
@@ -59,6 +55,7 @@ export type BacklogColumnProps = {
   intakePanel?: BacklogIntakePanel;
   /** Opens the Add intake picker from the overflow menu. Hidden when unset. */
   onAddIntake?: () => void;
+  onAddAutomation?: () => void;
   /** Column automations for the header icons. Hidden when unset. */
   automations?: ColumnAutomation[];
   /** Rows the automation subheader reserves. Hidden when unset. */
@@ -68,6 +65,7 @@ export type BacklogColumnProps = {
     hasMore: boolean;
     isLoading: boolean;
     onLoadMore: () => void;
+    canRetryFromStart?: boolean;
   };
   cardsPending?: boolean;
 };
@@ -105,6 +103,7 @@ export function BacklogColumn({
   creditFailureLabels,
   intakePanel,
   onAddIntake,
+  onAddAutomation,
   automations,
   automationRowCount,
   onAutomationRowAction,
@@ -121,16 +120,11 @@ export function BacklogColumn({
   const createMenu = useBacklogCreateMenu(organizationId, factoryId, onOpenWorkOrder);
   const { canAct } = usePermissions();
   const canUpdateWorkOrders = canAct("work_orders", "update");
-  const scheduleRun = useBacklogScheduleRun(organizationId, factoryId, factoryKey, lineId);
+  const scheduleRun = useColumnAutomationRun(organizationId, factoryId, lineId);
   const intakesQuery = useFactoryIntakes(organizationId, factoryId);
   const refreshBacklog = useRefreshBacklog(organizationId, factoryId);
   const onRefreshBacklog = () => void runBacklogRefresh(refreshBacklog.mutateAsync);
-  const createPopover = backlogCreatePopoverProps({
-    canAdd,
-    atCapacity,
-    createMenu,
-    onCreateWorkOrder,
-  });
+  const createPopover = backlogCreatePopoverProps({ canAdd, atCapacity, createMenu, onCreateWorkOrder });
 
   return (
     <>
@@ -144,7 +138,9 @@ export function BacklogColumn({
         tone="neutral"
         surfaceClassName={lane.surfaceClassName}
         emptyDescription="No tasks in the backlog."
-        emptyContent={isFirstRunOnboardingFactory(factoryKey) ? <BacklogOnboardingCard /> : undefined}
+        emptyContent={
+          !paging?.canRetryFromStart && isFirstRunOnboardingFactory(factoryKey) ? <BacklogOnboardingCard /> : undefined
+        }
         keepChildrenWhenEmpty
         className={lane.className}
         actions={
@@ -153,10 +149,10 @@ export function BacklogColumn({
             createPopover={createPopover}
             automations={automations}
             automationRowCount={automationRowCount}
-            disclosure={disclosure}
             onAutomationRowAction={onAutomationRowAction}
             onOpenSettings={onOpenSettings}
             onAddIntake={onAddIntake}
+            onAddAutomation={onAddAutomation}
             onRefreshBacklog={canRefreshBacklog(intakesQuery.data, canUpdateWorkOrders) ? onRefreshBacklog : undefined}
             refreshBacklogPending={refreshBacklog.isPending}
             colorId={colorId}
@@ -165,14 +161,14 @@ export function BacklogColumn({
         }
         subheaderOwnSpacing
         subheader={columnAutomationRowsSubheader({
+          stageKey: "backlog",
           disclosure,
           title,
           automations,
           rowCount: automationRowCount,
           onRowAction: onAutomationRowAction,
           onRun: canUpdateWorkOrders ? scheduleRun.onRun : undefined,
-          runPending: scheduleRun.runPending,
-          runningAutomationId: scheduleRun.runningAutomationId,
+          isRunPending: scheduleRun.isRunPending,
           testId: "lines-backlog-automation-rows",
         })}
         banner={<BacklogColumnBanner panel={intakePanel} />}
@@ -207,10 +203,10 @@ function BacklogColumnHeaderActions({
   createPopover,
   automations,
   automationRowCount,
-  disclosure,
   onAutomationRowAction,
   onOpenSettings,
   onAddIntake,
+  onAddAutomation,
   onRefreshBacklog,
   refreshBacklogPending,
   colorId,
@@ -223,19 +219,16 @@ function BacklogColumnHeaderActions({
   | "onAutomationRowAction"
   | "onOpenSettings"
   | "onAddIntake"
+  | "onAddAutomation"
   | "colorId"
   | "onColorChange"
 > & {
   createPopover: BacklogCreatePopoverProps;
-  disclosure: ColumnAutomationDisclosureState;
   onRefreshBacklog?: () => void;
   refreshBacklogPending?: boolean;
 }) {
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      {automationRowCount && automations?.length ? (
-        <ColumnAutomationToggle title={title} disclosure={disclosure} />
-      ) : null}
       {automationRowCount ? null : (
         <ColumnAutomationsHeaderSlot
           title={title}
@@ -250,6 +243,7 @@ function BacklogColumnHeaderActions({
         testId="lines-backlog-menu"
         onEdit={onOpenSettings}
         onAddIntake={onAddIntake}
+        onAddAutomation={onAddAutomation}
         onRefreshBacklog={onRefreshBacklog}
         refreshBacklogPending={refreshBacklogPending}
         colorId={colorId}
@@ -304,6 +298,7 @@ function BacklogColumnOrderList({
     hasMore: paging?.hasMore,
     isLoading: paging?.isLoading,
     onLoadMore: paging?.onLoadMore,
+    resumeAfterLoading: true,
   });
 
   return (
@@ -312,6 +307,7 @@ function BacklogColumnOrderList({
       pending={Boolean(cardsPending)}
       className={workOrderKanbanLaneScrollClassName}
       testId="lines-backlog-column-scroll"
+      onRetryFromStart={paging?.canRetryFromStart && !paging.isLoading ? paging.onLoadMore : undefined}
       onScroll={(element) => {
         handleScroll(element);
         loadMoreIfNeeded(element);

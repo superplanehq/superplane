@@ -14,6 +14,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/registry"
+	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"gorm.io/gorm"
 )
 
@@ -26,6 +27,10 @@ type IntakeDependencies struct {
 	AuthService    authorization.Authorization
 	WebhookBaseURL string
 	NewItemSource  IntakeItemSourceFactory
+}
+
+func (d IntakeDependencies) automationRegistry() *registry.Registry {
+	return contexts.FactoryActionRegistry(d.Registry)
 }
 
 type IntakeItem struct {
@@ -77,11 +82,6 @@ func CreateFactoryIntake(
 	}
 
 	db := database.DB(ctx)
-	if source == models.FactoryIntakeSourceWebhook {
-		if err := requireWebhookIntake(db, orgID); err != nil {
-			return nil, err
-		}
-	}
 	factory, err := findFactory(db, orgID, req.GetFactoryId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create factory intake")
@@ -164,32 +164,41 @@ func CreateFactoryIntake(
 		binding = withLinearIntakeScope(binding, settings)
 	}
 
-	canvasID, err := createIntakeCanvas(ctx, deps, intakeCanvasRequest{
+	canvasRequest := intakeCanvasRequest{
 		OrganizationID: orgID,
 		FactoryID:      factoryID,
 		Source:         source,
 		Name:           name,
 		Binding:        binding,
 		Settings:       settings,
+	}
+	var intake *models.FactoryIntake
+	var canvasID uuid.UUID
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		canvasID, err = createIntakeCanvas(ctx, tx, deps, canvasRequest)
+		if err != nil {
+			return err
+		}
+		if source == models.FactoryIntakeSourceSlackMentions {
+			if err := validateSlackIntakeSetup(tx, canvasID); err != nil {
+				return factoryErrorToStatus(err, "failed to create factory intake")
+			}
+		}
+		intake, err = factory.CreateIntake(tx, canvasID, source)
+		if err != nil {
+			return factoryErrorToStatus(err, "failed to create factory intake")
+		}
+		// Register the paused state before the live subscription can receive events.
+		if req.GetPaused() {
+			if err := intake.SetPaused(tx, true); err != nil {
+				return factoryErrorToStatus(err, "failed to create factory intake")
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	intake, err := factory.CreateIntake(db, canvasID, source)
-	if err != nil {
-		// The canvas is live but nothing claims it as an intake, so it would
-		// linger as an unexplained factory app. Retire it.
-		discardIntakeCanvas(db, orgID, canvasID)
-		return nil, factoryErrorToStatus(err, "failed to create factory intake")
-	}
-
-	// Pause before the first batch lands, so a live item that arrives during
-	// the initial import is ignored like every later one.
-	if req.GetPaused() {
-		if err := intake.SetPaused(db, true); err != nil {
-			return nil, factoryErrorToStatus(err, "failed to create factory intake")
-		}
 	}
 
 	// An intake works without a first batch, so a source that cannot be read
@@ -197,8 +206,8 @@ func CreateFactoryIntake(
 	// can distinguish an empty source from an import that did not run.
 	var seedResult intakeSeedResult
 	var seedErr error
-	// A webhook has no earlier requests to import.
-	if req.GetSkipInitialImport() || source == models.FactoryIntakeSourceWebhook {
+	// Webhook requests and Slack mentions are live events.
+	if req.GetSkipInitialImport() || source == models.FactoryIntakeSourceWebhook || source == models.FactoryIntakeSourceSlackMentions {
 		seedResult = intakeSeedResult{skipped: true}
 	} else {
 		seedResult, seedErr = seedIntake(ctx, deps, db, canvasID, source, binding)
@@ -263,6 +272,7 @@ type intakeCanvasRequest struct {
 // graph never receives events.
 func createIntakeCanvas(
 	ctx context.Context,
+	tx *gorm.DB,
 	deps IntakeDependencies,
 	request intakeCanvasRequest,
 ) (uuid.UUID, error) {
@@ -272,7 +282,7 @@ func createIntakeCanvas(
 		return uuid.Nil, factoryErrorToStatus(err, "failed to create factory intake")
 	}
 
-	nodes, edges, err := canvasDoc.Parse(deps.Registry, orgID.String())
+	nodes, edges, err := canvasDoc.Parse(deps.automationRegistry(), orgID.String())
 	if err != nil {
 		return uuid.Nil, factoryErrorToStatus(err, "failed to build intake automation")
 	}
@@ -281,9 +291,10 @@ func createIntakeCanvas(
 		return uuid.Nil, factoryErrorToStatus(err, "failed to build intake automation")
 	}
 
-	response, err := canvases.CreateCanvas(
+	response, err := canvases.CreateCanvasInTransaction(
 		ctx,
-		deps.Registry,
+		tx,
+		deps.automationRegistry(),
 		deps.Encryptor,
 		deps.AuthService,
 		deps.WebhookBaseURL,

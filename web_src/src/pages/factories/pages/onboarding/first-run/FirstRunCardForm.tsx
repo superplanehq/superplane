@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { OnboardingCardSession } from "../onboardingCardPlan";
-import { FirstRunHeading, FirstRunShell } from "./FirstRunShell";
+import { SignupCreditBanner } from "./FirstRunCardScreen";
+import { FIRST_RUN_COPY } from "./firstRunCopy";
+import { FirstRunCardLayout, type CardPresentation } from "./FirstRunCardLayout";
+import { FirstRunHeading } from "./FirstRunShell";
 import type { FirstRunChrome } from "./firstRunTypes";
 import type { FirstRunSphereProps } from "./FirstRunSpherePane";
+import { creditPrimaryButton } from "./FirstRunStartingCredits";
 
 export function FirstRunCardForm({
   session,
@@ -12,13 +16,22 @@ export function FirstRunCardForm({
   onSaved,
   onBack,
   onRetry,
-}: {
+  payAsYouGo,
+  memberLimit,
+  welcomeCreditCents,
+  busy = false,
+  ...presentation
+}: CardPresentation & {
   session: OnboardingCardSession;
   chrome: FirstRunChrome;
   sphere?: FirstRunSphereProps;
   onSaved: () => void;
-  onBack: () => void;
+  onBack?: () => void;
   onRetry: () => void;
+  payAsYouGo: boolean;
+  memberLimit?: number;
+  welcomeCreditCents?: number;
+  busy?: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const saved = useRef(false);
@@ -78,16 +91,21 @@ export function FirstRunCardForm({
   }, [session.origin, onSaved]);
 
   return (
-    <FirstRunShell
+    <FirstRunCardLayout
+      {...presentation}
       testId="first-run-card-form"
       chrome={{ ...chrome, onBack }}
-      busy={submitting}
+      busy={busy || submitting}
       sphere={sphere}
-      visual="preview"
+      intro={
+        <>
+          <FirstRunHeading headline={FIRST_RUN_COPY.card.heading}>
+            {payAsYouGo && <p>{FIRST_RUN_COPY.card.payAsYouGo(memberLimit)}</p>}
+          </FirstRunHeading>
+          <SignupCreditBanner remainingCents={welcomeCreditCents} />
+        </>
+      }
     >
-      <FirstRunHeading headline="Add your card">
-        <p>No subscription charge on Pay-as-you-go.</p>
-      </FirstRunHeading>
       {!loaded && !error && (
         <p role="status" className="mt-6 text-sm text-muted-foreground">
           Loading secure card form…
@@ -107,12 +125,16 @@ export function FirstRunCardForm({
           <p role="alert" className="text-sm text-destructive">
             {error}
           </p>
-          <Button variant="outline" onClick={onRetry}>
+          <Button
+            variant={presentation.inline ? "default" : "outline"}
+            className={presentation.inline ? creditPrimaryButton : undefined}
+            onClick={onRetry}
+          >
             Try again
           </Button>
         </div>
       )}
-    </FirstRunShell>
+    </FirstRunCardLayout>
   );
 }
 

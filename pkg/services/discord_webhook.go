@@ -161,3 +161,7 @@ func (c *DiscordWebhookClient) do(req *http.Request) error {
 	responseBody, _ := io.ReadAll(limited)
 	return fmt.Errorf("discord webhook returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
 }
+
+func (c *DiscordWebhookClient) SendAccountAlert(content string) error {
+	return c.postJSON(map[string]string{"content": content})
+}

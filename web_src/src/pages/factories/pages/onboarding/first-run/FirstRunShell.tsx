@@ -247,24 +247,7 @@ function PreviewShell({
         >
           <div className={cn(PREVIEW_CONTENT_CLASS, "my-auto shrink-0")}>{children}</div>
         </div>
-        <div className="flex items-center justify-between pt-4" data-testid="first-run-bottom-row">
-          <div className="flex items-center gap-3">
-            <FirstRunBack onBack={chrome?.onBack} disabled={controlsDisabled} preview />
-            <FirstRunLogOut onLogOut={chrome?.onLogOut} disabled={controlsDisabled} preview />
-            <FirstRunOrganizationSwitch
-              organizationSwitch={chrome?.organizationSwitch}
-              disabled={controlsDisabled}
-              menuStyle={PREVIEW_TOKENS}
-            />
-            <FirstRunWorkspaceSwitch
-              switcher={chrome?.workspaceSwitch}
-              disabled={controlsDisabled}
-              inline
-              menuStyle={PREVIEW_TOKENS}
-            />
-          </div>
-          <FirstRunProgress chrome={chrome} preview />
-        </div>
+        <FirstRunPreviewFooter chrome={chrome} controlsDisabled={controlsDisabled} />
       </div>
       {side ? (
         <>
@@ -279,6 +262,35 @@ function PreviewShell({
           </div>
         </>
       ) : null}
+    </div>
+  );
+}
+
+export function FirstRunPreviewFooter({
+  chrome,
+  controlsDisabled = false,
+}: {
+  chrome?: FirstRunChrome;
+  controlsDisabled?: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-between pt-4" data-testid="first-run-bottom-row">
+      <div className="flex items-center gap-3">
+        <FirstRunBack onBack={chrome?.onBack} disabled={controlsDisabled} preview />
+        <FirstRunLogOut onLogOut={chrome?.onLogOut} disabled={controlsDisabled} preview />
+        <FirstRunOrganizationSwitch
+          organizationSwitch={chrome?.organizationSwitch}
+          disabled={controlsDisabled}
+          menuStyle={PREVIEW_TOKENS}
+        />
+        <FirstRunWorkspaceSwitch
+          switcher={chrome?.workspaceSwitch}
+          disabled={controlsDisabled}
+          inline
+          menuStyle={PREVIEW_TOKENS}
+        />
+      </div>
+      <FirstRunProgress chrome={chrome} preview />
     </div>
   );
 }

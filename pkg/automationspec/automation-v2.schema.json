@@ -20,36 +20,74 @@
         "network", "package", "rocket"
       ]
     },
-    "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 3600 },
-    "runs_on_task": { "type": "boolean" },
-    "skip_repository_checkout": { "type": "boolean" },
-    "skip_setup_commands": { "type": "boolean" },
+    "timeout": { "$ref": "#/$defs/nonblank", "description": "A duration from 0s through 24h in whole seconds. Zero uses the default." },
+    "max_simultaneous_runs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "fleet": { "$ref": "#/$defs/nonblank", "description": "The runner fleet ID. Defaults to e1-large-amd64." },
+    "inputs": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/input" }
+    },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
     "agent": { "$ref": "#/$defs/agent" },
+    "github_pull_request_tools": {
+      "type": "array", "uniqueItems": true,
+      "items": { "enum": ["list_pull_request_review_candidates", "ensure_pull_request_reviewers", "add_pull_request_comment", "close_pull_request", "merge_pull_request"] }
+    },
     "triggers": {
       "type": "array",
       "minItems": 1,
       "items": { "$ref": "#/$defs/trigger" },
       "allOf": [
-        { "contains": { "type": "object", "required": ["use"], "properties": { "use": { "const": "manual" } } }, "minContains": 0, "maxContains": 1 },
-        { "contains": { "type": "object", "required": ["use"], "properties": { "use": { "const": "task_enters_stage" } } }, "minContains": 0, "maxContains": 1 },
-        { "contains": { "type": "object", "required": ["use"], "properties": { "use": { "const": "task_leaves_stage" } } }, "minContains": 0, "maxContains": 1 },
-        { "contains": { "type": "object", "required": ["use"], "properties": { "use": { "const": "pull_request_updated" } } }, "minContains": 0, "maxContains": 1 }
+        { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "manual" } } }, "minContains": 0, "maxContains": 1 },
+        { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "task_enters_stage" } } }, "minContains": 0, "maxContains": 1 },
+        { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "task_leaves_stage" } } }, "minContains": 0, "maxContains": 1 },
+        { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "pull_request_updated" } } }, "minContains": 0, "maxContains": 1 },
+        { "contains": { "type": "object", "required": ["uses"], "properties": { "uses": { "const": "pull_request_opened" } } }, "minContains": 0, "maxContains": 1 },
+        { "contains": { "$ref": "#/$defs/isGitHubPullRequest" }, "minContains": 0, "maxContains": 1 }
       ]
     },
     "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } }
   },
   "$defs": {
+    "integrationBinding": {
+      "type": "object", "additionalProperties": false, "required": ["uses"],
+      "properties": { "uses": { "$ref": "#/$defs/nonblank" } }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["string", "boolean", "number"] },
+        "description": { "type": "string" },
+        "format": { "const": "uuid" },
+        "default": { "$ref": "#/$defs/inputScalar" },
+        "enum": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inputScalar" } }
+      }
+    },
+    "inputScalar": { "type": ["string", "boolean", "number"] },
     "nonblank": { "type": "string", "pattern": "[^\u0009-\u000d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]" },
     "trigger": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["use"],
+      "required": ["uses"],
       "properties": {
         "id": {
           "$ref": "#/$defs/nonblank",
           "description": "Use a unique ID within the automation."
         },
-        "use": { "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "schedule", "webhook"] },
+        "uses": { "enum": ["manual", "task_enters_stage", "task_leaves_stage", "pull_request_updated", "pull_request_opened", "schedule", "webhook", "github_pull_request"] },
+        "run_context": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["task", "workspace"] }
+        },
         "config": true
       },
       "if": { "$ref": "#/$defs/isSchedule" },
@@ -57,11 +95,30 @@
       "else": {
         "if": { "$ref": "#/$defs/isWebhook" },
         "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/webhook" } } },
-        "else": { "properties": { "config": false } }
+        "else": {
+          "if": { "$ref": "#/$defs/isGitHubPullRequest" },
+          "then": { "required": ["config"], "properties": { "config": { "$ref": "#/$defs/githubPullRequest" } } },
+          "else": {
+            "if": { "properties": { "uses": { "const": "pull_request_opened" } } },
+            "then": { "properties": { "config": { "type": "object", "additionalProperties": false, "properties": { "include_drafts": { "type": "boolean", "default": false }, "only_org_members": { "type": "boolean", "default": false } } } } },
+            "else": { "properties": { "config": false } }
+          }
+        }
       }
     },
-    "isSchedule": { "type": "object", "properties": { "use": { "const": "schedule" } }, "required": ["use"] },
-    "isWebhook": { "type": "object", "properties": { "use": { "const": "webhook" } }, "required": ["use"] },
+    "isSchedule": { "type": "object", "properties": { "uses": { "const": "schedule" } }, "required": ["uses"] },
+    "isWebhook": { "type": "object", "properties": { "uses": { "const": "webhook" } }, "required": ["uses"] },
+    "isGitHubPullRequest": { "type": "object", "properties": { "uses": { "const": "github_pull_request" } }, "required": ["uses"] },
+    "githubPullRequest": {
+      "type": "object", "additionalProperties": false, "required": ["repository"],
+      "properties": {
+        "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+        "actions": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "default": ["opened"],
+          "items": { "enum": ["opened", "synchronize", "reopened", "ready_for_review", "closed"] }
+        }
+      }
+    },
     "webhook": {
       "type": "object",
       "additionalProperties": false,
@@ -82,7 +139,7 @@
           "$ref": "#/$defs/nonblank",
           "description": "Use five cron fields, or six with seconds first."
         },
-        "utc_offset": { "type": "number", "minimum": -12, "maximum": 14, "default": 0 }
+        "timezone": { "$ref": "#/$defs/nonblank", "description": "A UTC offset in hours, from -12 through 14." }
       }
     },
     "step": {
@@ -92,25 +149,43 @@
       "properties": {
         "name": { "$ref": "#/$defs/nonblank" },
         "bash": { "$ref": "#/$defs/nonblank" },
-        "working_directory": { "$ref": "#/$defs/nonblank" },
+        "javascript": { "$ref": "#/$defs/nonblank" },
         "prompt": { "$ref": "#/$defs/nonblank" },
         "secrets": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/nonblank" } }
       },
       "if": { "required": ["bash"] },
-      "then": { "properties": { "prompt": false } },
-      "else": { "required": ["prompt"], "properties": { "secrets": false } }
+      "then": { "properties": { "prompt": false, "javascript": false } },
+      "else": {
+        "if": { "required": ["javascript"] },
+        "then": { "properties": { "prompt": false } },
+        "else": { "required": ["prompt"], "properties": { "secrets": false } }
+      }
     },
     "agent": {
       "type": "object",
       "additionalProperties": false,
-      "anyOf": [{ "required": ["model"] }, { "required": ["harness"] }],
-      "dependentRequired": { "credentials": ["harness"] },
+      "dependentRequired": { "credentials": ["harness"], "cursor_variant": ["model"] },
       "properties": {
-        "harness": { "enum": ["superplane", "claude-code", "codex", "openrouter"] },
-        "model": { "$ref": "#/$defs/nonblank" },
-        "credentials": { "$ref": "#/$defs/credentials" }
+        "harness": { "enum": ["superplane", "claude-code", "codex", "cursor", "openrouter"] },
+        "model": { "$ref": "#/$defs/nonblank", "description": "A portable model ID, such as gpt-6.2-sol. The workspace supplies credentials. Omit this field to use the workspace default." },
+        "credentials": { "$ref": "#/$defs/credentials" },
+        "additional_instructions": { "type": "string" },
+        "cursor_variant": { "$ref": "#/$defs/nonblank" },
+        "thinking_level": { "$ref": "#/$defs/nonblank" },
+        "timeout": { "$ref": "#/$defs/nonblank" },
+        "enable_reviewer": { "type": "boolean", "description": "Allow scripts to use runner review with the selected model. The workspace supplies credentials." },
+        "skip_repository_checkout": { "type": "boolean" },
+        "skip_setup_commands": { "type": "boolean" }
       },
       "allOf": [
+        {
+          "if": { "required": ["cursor_variant"] },
+          "then": { "properties": { "harness": { "const": "cursor" }, "thinking_level": false } }
+        },
+        {
+          "if": { "required": ["harness"], "properties": { "harness": { "const": "cursor" } } },
+          "then": { "properties": { "credentials": { "properties": { "source": { "const": "subscription" } } }, "thinking_level": false } }
+        },
         {
           "if": { "required": ["harness"], "properties": { "harness": { "const": "superplane" } } },
           "then": { "properties": { "credentials": false } }
@@ -123,7 +198,7 @@
             }
           },
           "then": {
-            "properties": { "harness": { "const": "codex" } }
+            "properties": { "harness": { "enum": ["claude-code", "codex", "cursor"] } }
           }
         }
       ]
@@ -133,12 +208,8 @@
       "additionalProperties": false,
       "required": ["source"],
       "properties": {
-        "source": { "enum": ["integration", "subscription", "hosted"] },
-        "name": { "$ref": "#/$defs/nonblank" }
-      },
-      "if": { "properties": { "source": { "const": "integration" } } },
-      "then": { "required": ["name"] },
-      "else": { "properties": { "name": false } }
+        "source": { "enum": ["subscription", "hosted"] }
+      }
     }
   }
 }

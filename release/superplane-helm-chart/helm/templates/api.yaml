@@ -79,6 +79,14 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/app/build/superplane"]
           envFrom:
+            {{- if .Values.bitbucketApp.secretName }}
+            - secretRef:
+                name: {{ .Values.bitbucketApp.secretName }}
+            {{- end }}
+            {{- if .Values.githubApp.secretName }}
+            - secretRef:
+                name: {{ .Values.githubApp.secretName }}
+            {{- end }}
             - configMapRef:
                 name: {{ .Values.domain.configMapName }}
             - secretRef:
@@ -118,6 +126,15 @@ spec:
                 name: {{ include "secrets.linear.name" . }}
             {{- end }}
           env:
+            {{- if .Values.accountAbuse.enabled }}
+            - name: ACCOUNT_ABUSE_RULES
+              value: {{ .Values.accountAbuse.rules | toJson | quote }}
+            - name: DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "Set accountAbuse.secretName to enable Discord alerts" .Values.accountAbuse.secretName | quote }}
+                  key: DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL
+            {{- end }}
             - name: START_PUBLIC_API
               value: "yes"
             - name: START_EVENT_DISTRIBUTER
@@ -174,6 +191,10 @@ spec:
             - name: REDIRECT_HTTP_REQUESTS
               value: "yes"
             {{- end }}
+            {{- if .Values.ingress.trustedProxies }}
+            - name: TRUSTED_PROXIES
+              value: {{ .Values.ingress.trustedProxies | quote }}
+            {{- end }}
             - name: OWNER_SETUP_ENABLED
 {{- if .Values.api.ownerSetupEnabled }}
               value: "yes"
@@ -186,6 +207,8 @@ spec:
               value: {{ ternary "yes" "no" .Values.installation.beaconEnabled | quote }}
             - name: SUPERPLANE_INSTALLATION_TYPE
               value: {{ .Values.installation.type | quote }}
+            - name: SUPERPLANE_SELF_HOSTED
+              value: "yes"
             - name: SUPERPLANE_VERSION
               value: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
             {{- include "superplane.billingEnabledEnv" . | nindent 12 }}

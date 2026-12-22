@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -50,7 +51,7 @@ func addConfigurationLifecycleAutomation(t *testing.T, bundle *pb.FactoryConfigu
 	bundle.Files[0].Content = string(content)
 	bundle.Files = append(bundle.Files, &pb.FactoryConfigurationFile{
 		Path:    ".superplane/" + reference,
-		Content: "apiVersion: v2\nkind: Automation\nname: " + name + "\nruns_on_task: true\ntriggers:\n  - use: manual\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n",
+		Content: "apiVersion: v2\nkind: Automation\nname: " + name + "\ntriggers:\n  - uses: manual\n    run_context: [task]\nsteps:\n  - name: Inspect\n    prompt: Inspect the task.\n",
 	})
 }
 
@@ -289,12 +290,20 @@ func TestFactoryConfigurationRemovesIntakeAndFeedbackAttachments(t *testing.T) {
 }
 
 func TestFactoryConfigurationRejectsRemovingForeignAttachments(t *testing.T) {
-	for _, attachment := range []string{"intake", "feedback handler"} {
+	for _, attachment := range []string{"intake", "feedback handler", "source owner"} {
 		t.Run(attachment, func(t *testing.T) {
 			f := newConfigurationLifecycleFixture(t)
 			db := database.DB(t.Context())
 			omitted := f.export(t)
 			bundle := proto.Clone(omitted).(*pb.FactoryConfigurationBundle)
+			if attachment == "source owner" {
+				id := uuid.New()
+				stages := slices.Insert(f.line.StagesValue(), 2, models.FactoryLineStage{
+					ID: id, Key: "custom-" + id.String(), Name: "Security", Kind: models.FactoryLineStagePhase,
+				})
+				require.NoError(t, f.line.UpdateConfiguration(db, nil, nil, nil, stages))
+				bundle = f.export(t)
+			}
 			addConfigurationLifecycleAutomation(t, bundle, "audit", "Audit")
 			planned := f.plan(t, bundle)
 			require.Empty(t, planned.Diagnostics)
@@ -306,24 +315,30 @@ func TestFactoryConfigurationRejectsRemovingForeignAttachments(t *testing.T) {
 			require.NoError(t, err)
 			planned = f.plan(t, omitted)
 			require.Empty(t, planned.Diagnostics, "the optional automation must be removable before an inconsistent attachment exists")
-			require.Len(t, planned.Changes, 1)
+			require.NotEmpty(t, planned.Changes)
 
 			otherOrganization := support.CreateOrganization(t, f.r, f.r.User)
 			otherFactory, err := models.CreateFactory(db, otherOrganization.ID, support.RandomName("factory"), "", "")
 			require.NoError(t, err)
 			var savedAttachment any
-			if attachment == "intake" {
+			switch attachment {
+			case "intake":
 				_, err = otherFactory.CreateIntake(db, canvas.ID, models.FactoryIntakeSourceGitHubIssues)
 				require.NoError(t, err)
 				savedAttachment, err = models.FindFactoryIntakeByCanvasID(db, canvas.ID)
-			} else {
+			case "feedback handler":
 				_, err = otherFactory.CreatePRFeedbackHandler(db, canvas.ID,
 					models.FactoryPRFeedbackHandlerSubjectGitHubPullRequest, models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion)
 				require.NoError(t, err)
 				savedAttachment, err = models.FindPRFeedbackHandlerByCanvasID(db, canvas.ID)
+			case "source owner":
+				source.FactoryID = otherFactory.ID
+				err = source.Save(db)
 			}
 			require.NoError(t, err)
 			before := configurationResourceCounts(t)
+			beforeLine, err := f.factory.FindLine(db, f.line.ID)
+			require.NoError(t, err)
 			blocked := f.plan(t, omitted)
 			require.Len(t, blocked.Diagnostics, 1)
 			require.Contains(t, blocked.Diagnostics[0].Message, "Cannot remove automation")
@@ -337,11 +352,15 @@ func TestFactoryConfigurationRejectsRemovingForeignAttachments(t *testing.T) {
 			retainedSource, err := models.FindAutomationSourceByArtifact(db, f.r.Organization.ID, canvas.ID.String())
 			require.NoError(t, err)
 			require.Equal(t, source, retainedSource)
-			if attachment == "intake" {
+			retainedLine, err := f.factory.FindLine(db, f.line.ID)
+			require.NoError(t, err)
+			require.Equal(t, beforeLine, retainedLine)
+			switch attachment {
+			case "intake":
 				retained, err := models.FindFactoryIntakeByCanvasID(db, canvas.ID)
 				require.NoError(t, err)
 				require.Equal(t, savedAttachment, retained)
-			} else {
+			case "feedback handler":
 				retained, err := models.FindPRFeedbackHandlerByCanvasID(db, canvas.ID)
 				require.NoError(t, err)
 				require.Equal(t, savedAttachment, retained)

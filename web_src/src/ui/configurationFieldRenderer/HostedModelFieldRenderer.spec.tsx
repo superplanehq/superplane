@@ -9,7 +9,7 @@ import { useSelectableLLMModels } from "@/hooks/useSelectableLLMModels";
 import { HostedModelFieldRenderer } from "./HostedModelFieldRenderer";
 
 const useCanvasMock = vi.hoisted(() =>
-  vi.fn((): { data: { metadata?: { factoryId?: string } } | undefined; isPending: boolean } => ({
+  vi.fn((): { data: { metadata?: { factoryId?: string } } | undefined; isPending: boolean; isError?: boolean } => ({
     data: undefined,
     isPending: false,
   })),
@@ -154,6 +154,22 @@ describe("HostedModelFieldRenderer", () => {
     });
   });
 
+  it("keeps the model and thinking menu closed when the field is read-only", () => {
+    renderField(
+      <HostedModelFieldRenderer
+        field={createField()}
+        value="claude-sonnet-4-6"
+        organizationId="org-1"
+        readOnly
+        onChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.pointerDown(screen.getByText("sonnet 4-6"), { button: 0, ctrlKey: false });
+
+    expect(screen.queryAllByRole("menu")).toHaveLength(0);
+  });
+
   it("shows organization BYOK models for a provider runner without waiting for credentials", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -228,6 +244,20 @@ describe("HostedModelFieldRenderer", () => {
       sources: ["byok"],
       enabled: false,
     });
+  });
+
+  it("does not offer organization-wide models after a canvas lookup fails", () => {
+    useCanvasMock.mockReturnValue({ data: undefined, isPending: false, isError: true });
+    mockSelectableModels([selectableModel("byok", "anthropic", "not-in-workspace")]);
+
+    renderField(
+      <HostedModelFieldRenderer field={createField()} value="" onChange={vi.fn()} organizationId="org-1" />,
+      "/org-1/apps/canvas-1",
+    );
+
+    expect(screen.getByText("Unable to load models. Try again.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(useSelectableLLMModels).toHaveBeenCalledWith("org-1", expect.objectContaining({ enabled: false }));
   });
 
   it("uses an explicit factory when the route has no canvas", () => {

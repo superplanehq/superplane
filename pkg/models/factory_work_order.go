@@ -183,6 +183,19 @@ func (o *FactoryWorkOrder) SetRefinementModel(tx *gorm.DB, model string) error {
 	}
 	var selected *string
 	if model != "" {
+		provider, err := o.SubscriptionProvider(tx)
+		if err != nil {
+			return err
+		}
+		if provider == SubscriptionProviderCursor {
+			owner, err := o.RequireSubscriptionOwnerFor(tx, provider, true)
+			if err != nil {
+				return err
+			}
+			if _, err := ResolveFactorySubscriptionModel(tx, provider, o.OrganizationID, o.FactoryID, owner, model); err != nil {
+				return err
+			}
+		}
 		selected = &model
 	}
 	if err := tx.Model(o).Omit(clause.Associations).Update("refinement_model", selected).Error; err != nil {
@@ -316,7 +329,8 @@ func ResolveFactoryWorkOrderCreatorAutomations(
 			AppID:  run.WorkflowID,
 			NodeID: run.NodeID,
 		}
-		ref.AppName = canvasesByID[run.WorkflowID]
+		ref.AppName = canvasesByID[run.WorkflowID].Name
+		ref.TemplateID = canvasesByID[run.WorkflowID].TemplateID
 		ref.NodeName = nodesByKey[creatorAutomationNodeKey{CanvasID: run.WorkflowID, NodeID: run.NodeID}]
 
 		for _, orderID := range orderIDsByRunID[run.ID] {
@@ -655,7 +669,7 @@ func (o *FactoryWorkOrder) TransitionOnDispatch(tx *gorm.DB, actor *uuid.UUID) e
 // assigned. Used when someone takes part in refining a draft: a reply in the
 // chat makes them an owner.
 func (o *FactoryWorkOrder) AddAssignee(tx *gorm.DB, userID uuid.UUID, actor uuid.UUID) (bool, error) {
-	subscription, err := o.UsesCodexSubscription(tx)
+	subscription, err := o.UsesMemberSubscription(tx)
 	if err != nil || subscription {
 		return false, err
 	}
@@ -675,7 +689,7 @@ func (o *FactoryWorkOrder) AddAssignee(tx *gorm.DB, userID uuid.UUID, actor uuid
 }
 
 func (o *FactoryWorkOrder) assignStarterIfUnassigned(tx *gorm.DB, actor uuid.UUID) error {
-	subscription, err := o.UsesCodexSubscription(tx)
+	subscription, err := o.UsesMemberSubscription(tx)
 	if err != nil || subscription {
 		return err
 	}
@@ -701,6 +715,10 @@ func (o *FactoryWorkOrder) ReplaceAssignees(tx *gorm.DB, assigneeIDs []uuid.UUID
 }
 
 func (o *FactoryWorkOrder) replaceAssignees(tx *gorm.DB, assigneeIDs []uuid.UUID) error {
+	// Credential admission locks the work order before reading its assignees.
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&FactoryWorkOrder{}, "id = ?", o.ID).Error; err != nil {
+		return err
+	}
 	if err := tx.Where("work_order_id = ?", o.ID).Delete(&FactoryWorkOrderAssignee{}).Error; err != nil {
 		return err
 	}
@@ -1036,15 +1054,28 @@ func collectCreatorAutomationKeys(runs []CanvasRun) ([]uuid.UUID, []creatorAutom
 	return canvasIDs, nodeKeys
 }
 
-func loadCreatorAutomationCanvases(tx *gorm.DB, canvasIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+type creatorAutomationCanvas struct {
+	Name       string
+	TemplateID string
+}
+
+func loadCreatorAutomationCanvases(tx *gorm.DB, canvasIDs []uuid.UUID) (map[uuid.UUID]creatorAutomationCanvas, error) {
 	var canvases []Canvas
 	if err := tx.Unscoped().Where("id IN ?", canvasIDs).Find(&canvases).Error; err != nil {
 		return nil, err
 	}
+	versions, err := FindLiveCanvasVersions(tx, canvases)
+	if err != nil {
+		return nil, err
+	}
 
-	result := make(map[uuid.UUID]string, len(canvases))
+	result := make(map[uuid.UUID]creatorAutomationCanvas, len(canvases))
 	for i := range canvases {
-		result[canvases[i].ID] = canvases[i].Name
+		canvas := creatorAutomationCanvas{Name: canvases[i].Name}
+		if version := versions[canvases[i].ID]; version != nil {
+			canvas.TemplateID = FactoryAppTemplateID(version.Nodes)
+		}
+		result[canvases[i].ID] = canvas
 	}
 	return result, nil
 }

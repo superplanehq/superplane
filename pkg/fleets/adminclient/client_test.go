@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -268,5 +269,141 @@ func TestCreateRunnerRetriesServerFailureWithSameIdempotencyKey(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("calls = %d, want 2", calls)
+	}
+}
+
+func TestOrganizationClientScopesAllOperations(t *testing.T) {
+	const organizationID = "16cdb689-0b81-4b91-a417-cc0aa11eaa72"
+	base := "/api/v1/organizations/" + organizationID
+	cases := []struct {
+		name, method, path string
+		runner             bool
+		call               func(*Client) error
+	}{
+		{"list fleets", "GET", "/fleets", false, func(c *Client) error { _, err := c.ListFleets(t.Context()); return err }},
+		{"describe fleet", "GET", "/fleets/builds", false, func(c *Client) error { _, err := c.DescribeFleet(t.Context(), "builds"); return err }},
+		{"create fleet", "POST", "/fleets", false, func(c *Client) error {
+			_, err := c.CreateFleet(t.Context(), CreateFleetRequest{FleetID: "builds"})
+			return err
+		}},
+		{"update fleet", "PATCH", "/fleets/builds", false, func(c *Client) error {
+			_, err := c.UpdateFleet(t.Context(), "builds", UpdateFleetRequest{})
+			return err
+		}},
+		{"capacity", "GET", "/fleets/builds/capacity", false, func(c *Client) error { _, err := c.GetFleetCapacity(t.Context(), "builds", "", 0); return err }},
+		{"create runner", "POST", "/runners", true, func(c *Client) error {
+			_, err := c.CreateRunner(t.Context(), "builds", CreateRunnerRequest{Ephemeral: true})
+			return err
+		}},
+		{"list runners", "GET", "/runners", true, func(c *Client) error {
+			_, err := c.ListRunnersPage(t.Context(), "builds", ListRunnersRequest{States: []string{RunnerStateIdle}, Limit: 10, AfterID: "cursor"})
+			return err
+		}},
+		{"describe runner", "GET", "/runners/runner-1", true, func(c *Client) error { _, err := c.DescribeRunner(t.Context(), "builds", "runner-1"); return err }},
+		{"delete runner", "DELETE", "/runners/runner-1", true, func(c *Client) error {
+			_, err := c.DeleteRunner(t.Context(), "builds", "runner-1", []string{RunnerStateIdle})
+			return err
+		}},
+		{"provider deleted", "POST", "/runners/runner-1:provider-deleted", true, func(c *Client) error {
+			_, err := c.MarkRunnerProviderDeleted(t.Context(), "builds", "runner-1", ProviderDeletionRequest{FleetManagerID: "manager", Provider: "docker"})
+			return err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/organizations/acme" {
+					if r.Header.Get("X-Organization-Id") != "acme" {
+						t.Error("resolution must use the configured organization")
+					}
+					_, _ = w.Write([]byte(`{"organization":{"metadata":{"id":"` + organizationID + `","slug":"acme"}}}`))
+					return
+				}
+				if r.Method != tc.method || r.URL.Path != base+tc.path {
+					t.Errorf("request = %s %s", r.Method, r.URL.Path)
+				}
+				if r.Header.Get("Authorization") != "Bearer organization-token" || r.Header.Get("X-Organization-Id") != organizationID {
+					t.Error("missing organization credentials")
+				}
+				if tc.runner {
+					fleetID := r.URL.Query().Get("fleetId")
+					if r.Method == "POST" {
+						var body map[string]any
+						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+							t.Error(err)
+						}
+						fleetID, _ = body["fleetId"].(string)
+					}
+					if fleetID != "builds" {
+						t.Errorf("runner fleet = %q", fleetID)
+					}
+					if tc.name == "list runners" && (r.URL.Query().Get("afterId") != "cursor" || r.URL.Query().Get("limit") != "10" || r.URL.Query().Get("states") != RunnerStateIdle) {
+						t.Error("lost list query")
+					}
+					if tc.name == "delete runner" && r.URL.Query().Get("states") != RunnerStateIdle {
+						t.Error("lost termination precondition")
+					}
+				}
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
+			client, err := NewOrganization(t.Context(), server.URL, "organization-token", "acme", server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.call(client); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOrganizationClientDoesNotFallBackToInstallation(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.URL.Path != "/api/v1/organizations/acme" {
+					t.Errorf("unexpected fallback: %s", r.URL.Path)
+				}
+				w.WriteHeader(status)
+			}))
+			defer server.Close()
+			_, err := NewOrganization(t.Context(), server.URL, "token", "acme", server.Client())
+			if !IsStatus(err, status) || calls != 1 {
+				t.Fatalf("calls=%d, error=%v", calls, err)
+			}
+		})
+	}
+}
+
+func TestOrganizationResolutionRejectsInvalidOrMismatchedIdentity(t *testing.T) {
+	for _, id := range []string{"", "acme", "00000000-0000-0000-0000-000000000000", "26cdb689-0b81-4b91-a417-cc0aa11eaa72"} {
+		t.Run(id, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"organization":{"metadata":{"id":"` + id + `"}}}`))
+			}))
+			defer server.Close()
+			if _, err := NewOrganization(t.Context(), server.URL, "token", "acme", server.Client()); err == nil {
+				t.Fatal("accepted an organization response without a valid UUID")
+			}
+		})
+	}
+}
+
+func TestOrganizationUUIDDoesNotFallBackToMatchingSlug(t *testing.T) {
+	const requestedID = "16cdb689-0b81-4b91-a417-cc0aa11eaa72"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/organizations/"+requestedID {
+			t.Errorf("organization request = %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"organization":{"metadata":{"id":"26cdb689-0b81-4b91-a417-cc0aa11eaa72","slug":"` + requestedID + `"}}}`))
+	}))
+	defer server.Close()
+
+	client, err := NewOrganization(t.Context(), server.URL, "token", requestedID, server.Client())
+	if err == nil || !strings.Contains(err.Error(), "does not match") || client != nil {
+		t.Fatalf("expected organization ID mismatch, got client=%v, error=%v", client, err)
 	}
 }

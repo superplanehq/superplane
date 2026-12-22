@@ -30,7 +30,7 @@ func CreateFactoryAutomation(
 		return nil, factoryErrorToStatus(err, "failed to create factory automation")
 	}
 	templateID := strings.TrimSpace(req.GetTemplateId())
-	if templateID != "" && templateID != scheduledIntakeTemplateID {
+	if templateID != "" && templateID != scheduledIntakeTemplateID && templateID != models.FactoryAppTemplateBacklogID && templateID != "line-implementation" {
 		return nil, factoryErrorToStatus(invalidArgument("unknown factory automation template"), "failed to create factory automation")
 	}
 	if templateID == scheduledIntakeTemplateID {
@@ -55,6 +55,9 @@ func CreateFactoryAutomation(
 		return nil, factoryErrorToStatus(err, "failed to create factory automation")
 	}
 	factoryID := factory.ID
+	if templateID == models.FactoryAppTemplateBacklogID || templateID == "line-implementation" {
+		return restoreFactoryAutomation(ctx, deps, factory, req)
+	}
 	if customStageColumn {
 		lines, listErr := factory.ListLines(db)
 		if listErr != nil {
@@ -105,7 +108,7 @@ func CreateFactoryAutomation(
 		if buildErr != nil {
 			return nil, factoryErrorToStatus(buildErr, "failed to configure scheduled intake")
 		}
-		nodes, edges, err = doc.Parse(deps.Registry, orgID.String())
+		nodes, edges, err = doc.Parse(deps.automationRegistry(), orgID.String())
 		if err != nil {
 			return nil, factoryErrorToStatus(err, "failed to build scheduled intake")
 		}
@@ -113,7 +116,7 @@ func CreateFactoryAutomation(
 	}
 	response, err := canvases.CreateCanvas(
 		ctx,
-		deps.Registry,
+		deps.automationRegistry(),
 		deps.Encryptor,
 		deps.AuthService,
 		deps.WebhookBaseURL,

@@ -3,6 +3,8 @@ package factories
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/superplanehq/superplane/pkg/automations"
@@ -14,7 +16,25 @@ import (
 	"gorm.io/gorm"
 )
 
-func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion, placement string, authored *models.AutomationSource) (string, error) {
+func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canvas *models.Canvas, version *models.CanvasVersion, placement string, authored *models.AutomationSource) (result string, resultErr error) {
+	defer func() {
+		if resultErr == nil {
+			result, resultErr = automations.NormalizeModelSelection(result, factory.SubscriptionProvider())
+		}
+	}()
+	var document *automationspec.Document
+	var public string
+	var parseErr error
+	if authored != nil && authored.FactoryID == factory.ID {
+		document, public, parseErr = automationspec.ParseStored(authored.Source)
+		if parseErr == nil && len(document.Inputs) > 0 {
+			// A generated graph cannot recover templates from bound input values.
+			if authored.ArtifactRevision != version.ID.String() || validateAutomationCanvasPlacement(document, placement) != nil {
+				return "", unrepresentableAutomationCanvas()
+			}
+			return automationspec.ReplaceName(public, canvas.Name)
+		}
+	}
 	placed := *canvas
 	placed.ColumnKey = &placement
 	source, err := importAutomationCanvas(tx, factory, &placed, version)
@@ -24,15 +44,17 @@ func renderFactoryConfigurationCustom(tx *gorm.DB, factory *models.Factory, canv
 	if authored == nil || authored.FactoryID != factory.ID || authored.ArtifactRevision != version.ID.String() {
 		return source, nil
 	}
-	document, err := automationspec.Parse(authored.Source)
-	if err != nil || document.Name != canvas.Name || validateAutomationCanvasPlacement(document, placement) != nil {
+	if parseErr != nil {
+		return automationspec.RestoreStoredAgentSelection(source, authored.Source)
+	}
+	if document.Name != canvas.Name || validateAutomationCanvasPlacement(document, placement) != nil {
 		return source, nil
 	}
 	// The matching revision preserves authored inheritance and comments.
-	return authored.Source, nil
+	return public, nil
 }
 
-func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, current *factoryConfigurationAutomationTarget, placement, source string) (*automationspec.Document, error) {
+func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, current *factoryConfigurationAutomationTarget, placement, source string, supplied map[string]any, resolved map[string]string) (*automationspec.Document, error) {
 	document, err := automationspec.Parse(source)
 	if err != nil {
 		return nil, err
@@ -46,20 +68,24 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 		if err != nil {
 			return nil, err
 		}
-		if existing != nil {
+		if existing != nil && !target.removed[existing.ID] {
 			return nil, document.Diagnostic("name", "Use a unique automation name in this workspace.")
 		}
 	}
-	changed, err := factoryConfigurationCustomChanged(current, document)
+	bindings, err := resolveAutomationIntegrations(tx, factory.OrganizationID, document)
 	if err != nil {
 		return nil, err
 	}
-	if !changed {
+	changed, err := factoryConfigurationCustomChanged(current, document.Definition)
+	if err != nil {
+		return nil, err
+	}
+	if !changed && !automationIntegrationBindingsChanged(current, bindings) && current.placement == placement && !factoryConfigurationSuppliedInputsChanged(current, supplied) {
 		return document, nil
 	}
 	// Configuration requests check feature access before loading their read inputs.
 	if factoryAutomationReads(tx, factory) == nil {
-		feature := features.FeatureFactoryAsCode
+		feature := features.FeatureFactories
 		enabled, err := models.OrganizationHasExperimentalFeatures(tx, factory.OrganizationID, feature)
 		if err != nil {
 			return nil, err
@@ -76,17 +102,54 @@ func validateFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps I
 	if current != nil {
 		version = current.version
 	}
-	_, _, err = (CanvasAutomationBackend{Deps: deps}).compile(tx, automations.Placement{
+	nodes, _, err := (CanvasAutomationBackend{Deps: deps}).compile(tx, automations.Placement{
 		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: placement,
-	}, document, version, versionOwnerID(ctx))
+	}, document, version, versionOwnerID(ctx), resolved)
 	if err != nil {
 		return nil, err
+	}
+	// A new custom automation can inherit a different organization connection
+	// between plan and apply without changing the workspace configuration.
+	if current == nil && target.reads != nil {
+		if agent := intakeAgentFromCanvasNodes(nodes); agent != nil {
+			state := configurationCustomAgentState{Agent: agent}
+			ref, _ := agent.Credentials["integration"].(map[string]any)
+			if installation := target.reads.integrationsByName[configString(ref, "name")]; installation != nil {
+				state.ConnectionID = installation.ID
+			}
+			target.newCustomAgents = append(target.newCustomAgents, state)
+		}
 	}
 	return document, nil
 }
 
-func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTarget, desired *automationspec.Document) (bool, error) {
-	if current == nil {
+type publishedStepDirectory struct {
+	step      int
+	directory string
+}
+
+func publishedCustomStepDirectories(nodes []models.Node) []publishedStepDirectory {
+	var overrides []publishedStepDirectory
+	for _, node := range nodes {
+		if !isFactoryAgentHarness(node.ComponentName()) {
+			continue
+		}
+		steps, _ := node.Configuration["steps"].([]any)
+		for i, value := range steps {
+			step, _ := value.(map[string]any)
+			directory := strings.TrimSpace(configString(step, "workingDirectory"))
+			override := publishedStepDirectory{i, directory}
+			// Several triggers can publish a copy of the same steps.
+			if directory != "" && !slices.Contains(overrides, override) {
+				overrides = append(overrides, override)
+			}
+		}
+	}
+	return overrides
+}
+
+func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTarget, desired automationspec.Definition) (bool, error) {
+	if current == nil || len(current.stepDirectories) > 0 {
 		return true, nil
 	}
 	previous, err := automationspec.Parse(current.source)
@@ -94,28 +157,35 @@ func factoryConfigurationCustomChanged(current *factoryConfigurationAutomationTa
 		return false, err
 	}
 	previous.Definition.Name = desired.Name
-	return !equalCanvasJSON(previous.Definition, desired.Definition), nil
+	return !equalCanvasJSON(previous.Definition, desired), nil
 }
 
 func configurationAutomationSourceID(factoryID uuid.UUID, placement, id string) uuid.UUID {
 	return uuid.NewSHA1(factoryID, []byte("factory-configuration\x00"+placement+"\x00"+id))
 }
 
-func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, placement, manifestID, source string, actor uuid.UUID) (func(), error) {
-	document, err := validateFactoryConfigurationCustom(ctx, tx, deps, target, nil, placement, source)
+func createFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, stage *factoryConfigurationStageTarget, desired factoryConfigurationAutomation, source string, actor uuid.UUID) (func(), error) {
+	placement := configurationStagePlacement(stage)
+	document := desired.document
+	factory := target.factory
+	id := uuid.New()
+	artifact, notify, err := (CanvasAutomationBackend{Deps: deps}).apply(ctx, tx, automations.Placement{
+		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: placement,
+	}, actor, id, automations.Artifact{}, document, desired.resolvedInputs)
 	if err != nil {
 		return nil, err
 	}
-	factory := target.factory
-	id := uuid.New()
-	artifact, notify, err := (CanvasAutomationBackend{Deps: deps}).Apply(ctx, tx, automations.Placement{
-		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: placement,
-	}, actor, id, automations.Artifact{}, document)
-	if err != nil {
+	if desired.displayKey != nil {
+		canvas := &models.Canvas{ID: id}
+		if err := canvas.SetDisplayColumn(tx, *desired.displayKey); err != nil {
+			return nil, err
+		}
+	}
+	if err := saveFactoryConfigurationOwnership(tx, target, stage, desired, id); err != nil {
 		return nil, err
 	}
 	authored := models.AutomationSource{
-		ID:             configurationAutomationSourceID(factory.ID, placement, manifestID),
+		ID:             configurationAutomationSourceID(factory.ID, placement, desired.ID),
 		OrganizationID: factory.OrganizationID, FactoryID: factory.ID,
 		Name: document.Name, Source: source, Revision: 1,
 		ArtifactID: artifact.ID, ArtifactRevision: artifact.Revision,
@@ -134,7 +204,7 @@ func renameFactoryConfigurationAutomation(tx *gorm.DB, factory *models.Factory, 
 	if current.templateID != "" {
 		return nil
 	}
-	source := manifest.Sources[configurationAutomationPath(desired.Uses)]
+	source := manifest.Sources[manifest.automationPath(desired.Uses)]
 	document, err := automationspec.Parse(source)
 	if err != nil {
 		return err
@@ -169,9 +239,9 @@ func checkFactoryConfigurationCustomSecrets(document *automationspec.Document, f
 	return nil
 }
 
-func applyFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, previous *factoryConfigurationAutomationTarget, source string, actor uuid.UUID) (func(), error) {
+func applyFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, target *factoryConfigurationTarget, previous *factoryConfigurationAutomationTarget, desired factoryConfigurationAutomation, source string, actor uuid.UUID) (func(), error) {
 	factory := target.factory
-	version, placement := previous.version, previous.placement
+	version := previous.version
 	current, err := models.LockCanvasForUpdate(tx, factory.OrganizationID, previous.canvas.ID)
 	if err != nil {
 		return nil, err
@@ -179,13 +249,10 @@ func applyFactoryConfigurationCustom(ctx context.Context, tx *gorm.DB, deps Inta
 	if current.FactoryID == nil || *current.FactoryID != factory.ID || current.LiveVersionID == nil || *current.LiveVersionID != version.ID {
 		return nil, grpcerrors.FailedPrecondition(nil, "The automation changed. Run plan again before apply.")
 	}
-	document, err := validateFactoryConfigurationCustom(ctx, tx, deps, target, previous, placement, source)
-	if err != nil {
-		return nil, err
-	}
+	document := desired.document
 	nodes, edges, err := (CanvasAutomationBackend{Deps: deps}).compile(tx, automations.Placement{
-		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: placement,
-	}, document, version, actor)
+		OrganizationID: factory.OrganizationID, FactoryID: factory.ID, Stage: desired.placement,
+	}, document, version, actor, desired.resolvedInputs)
 	if err != nil {
 		return nil, err
 	}

@@ -37,12 +37,18 @@ export function FactoryLineForm({
   const [name, setName] = useState("");
   const [steps, setSteps] = useState<DraftStep[]>([emptyStep()]);
   const [nameError, setNameError] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const incomingConfiguration = JSON.stringify({ name: initialName, steps: initialSteps });
+  const [baseline, setBaseline] = useState(incomingConfiguration);
+  const hasNewerConfiguration = dirty && incomingConfiguration !== baseline;
 
   useEffect(() => {
+    if (dirty) return;
     setName(initialName);
     setSteps(draftStepsFromLine(initialSteps));
     setNameError("");
-  }, [initialName, initialSteps]);
+    setBaseline(incomingConfiguration);
+  }, [initialName, initialSteps, incomingConfiguration, dirty]);
 
   const appById = useMemo(() => {
     const map = new Map<string, FactoryAutomation>();
@@ -55,6 +61,7 @@ export function FactoryLineForm({
   }, [apps]);
 
   const handleSave = async () => {
+    if (hasNewerConfiguration) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
       setNameError("Name is required");
@@ -86,6 +93,7 @@ export function FactoryLineForm({
           className={stepFieldClassName}
           value={name}
           onChange={(event) => {
+            setDirty(true);
             setName(event.target.value);
             if (nameError) {
               setNameError("");
@@ -109,15 +117,26 @@ export function FactoryLineForm({
           steps={steps}
           apps={apps}
           appById={appById}
-          onStepsChange={setSteps}
-          onAddStep={() => setSteps((current) => [...current, emptyStep()])}
+          onStepsChange={(next) => {
+            setDirty(true);
+            setSteps(next);
+          }}
+          onAddStep={() => {
+            setDirty(true);
+            setSteps((current) => [...current, emptyStep()]);
+          }}
         />
       </div>
 
       <div className="flex flex-wrap gap-3 border-t border-slate-200 pt-6 dark:border-gray-700/70">
+        {hasNewerConfiguration ? (
+          <p role="alert" className="w-full text-sm text-destructive">
+            This line changed. Your draft is kept. Reopen the line before saving.
+          </p>
+        ) : null}
         <LoadingButton
           onClick={() => void handleSave()}
-          disabled={!name.trim() || apps.length === 0}
+          disabled={!name.trim() || apps.length === 0 || hasNewerConfiguration}
           loading={isSaving}
           loadingText="Saving..."
           data-testid="factory-line-save-button"

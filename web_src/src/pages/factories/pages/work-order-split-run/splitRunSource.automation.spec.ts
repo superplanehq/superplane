@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 
-import superplaneMark from "@/assets/superplane-mark.svg";
+import automationIcon from "@/assets/icons/automation.svg";
 
 import { DRAFT_WORK_ORDER } from "../../__fixtures__/factoryPageResponses";
+import { CUSTOM_AUTOMATION_TEMPLATE_ID } from "../../lib/customAutomation";
 import { splitRunSourceForOrder } from "./splitRunSource";
 
 describe("splitRunSourceForOrder automations", () => {
@@ -19,8 +20,8 @@ describe("splitRunSourceForOrder automations", () => {
       expect.objectContaining({
         kind: "automation",
         name: "ESLint AutoFix",
-        iconAlt: "SuperPlane",
-        iconSrc: superplaneMark,
+        iconAlt: "Automation",
+        iconSrc: automationIcon,
         addedBy: { kind: "automation", name: "ESLint AutoFix" },
       }),
     );
@@ -34,6 +35,36 @@ describe("splitRunSourceForOrder automations", () => {
         createdBy: { automation: { appId: "app-issue-intake", appName: "Issue intake" } },
       }),
     ).toEqual(expect.objectContaining({ kind: "intake", name: "GitHub issues" }));
+  });
+
+  it("names a custom automation after itself even when its name says intake", () => {
+    expect(
+      splitRunSourceForOrder({
+        ...DRAFT_WORK_ORDER,
+        origin: undefined,
+        createdBy: {
+          automation: { appId: "app-alerts", appName: "Alert intake", templateId: CUSTOM_AUTOMATION_TEMPLATE_ID },
+        },
+      }),
+    ).toEqual(expect.objectContaining({ kind: "automation", name: "Alert intake" }));
+  });
+
+  it("attributes an unknown origin host to its custom automation and keeps recognized ticket sources", () => {
+    const automation = { appId: "app-requests", appName: "Request intake", templateId: CUSTOM_AUTOMATION_TEMPLATE_ID };
+    const order = { ...DRAFT_WORK_ORDER, createdBy: { automation } };
+    expect(
+      splitRunSourceForOrder({ ...order, origin: { url: "https://requests.example.com/REQ-1", label: "REQ-1" } }),
+    ).toEqual(
+      expect.objectContaining({
+        kind: "automation",
+        name: "Request intake",
+        iconSrc: automationIcon,
+        ticket: { label: "REQ-1", href: "https://requests.example.com/REQ-1" },
+      }),
+    );
+    expect(
+      splitRunSourceForOrder({ ...order, origin: { url: "https://github.com/acme/app/issues/7", label: "" } }),
+    ).toEqual(expect.objectContaining({ name: "GitHub issues" }));
   });
 
   it("links a task to its creating run and automation", () => {

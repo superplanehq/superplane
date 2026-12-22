@@ -19,8 +19,8 @@ type UpdateReleaseConfiguration struct {
 	TagName              string `mapstructure:"tagName"`
 	Name                 string `mapstructure:"name"`
 	Body                 string `mapstructure:"body"`
-	Draft                bool   `mapstructure:"draft"`
-	Prerelease           bool   `mapstructure:"prerelease"`
+	Draft                *bool  `mapstructure:"draft"`
+	Prerelease           *bool  `mapstructure:"prerelease"`
 	GenerateReleaseNotes bool   `mapstructure:"generateReleaseNotes"`
 }
 
@@ -190,27 +190,30 @@ func (c *UpdateRelease) Setup(ctx core.SetupContext) error {
 }
 
 func (c *UpdateRelease) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.release", []any{result})
+}
+
+func (c *UpdateRelease) Call(ctx core.ActionCallContext) (any, error) {
 	var config UpdateReleaseConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
-	}
-
-	var nodeMetadata common.NodeMetadata
-	if err := mapstructure.Decode(ctx.NodeMetadata.Get(), &nodeMetadata); err != nil {
-		return fmt.Errorf("failed to decode node metadata: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	//
 	// Fetch the existing release based on the selected strategy
 	//
-	release, err := fetchReleaseByStrategy(client, config.Repository, config.ReleaseStrategy, config.TagName)
+	release, err := fetchReleaseByStrategy(ctx.Context, client, config.Repository, config.ReleaseStrategy, config.TagName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	//
@@ -225,9 +228,9 @@ func (c *UpdateRelease) Execute(ctx core.ExecutionContext) error {
 
 	// Handle body/notes logic
 	if config.GenerateReleaseNotes {
-		generatedNotes, err := c.generateReleaseNotes(client, config.Repository, release.GetTagName())
+		generatedNotes, err := c.generateReleaseNotes(ctx.Context, client, config.Repository, release.GetTagName())
 		if err != nil {
-			return fmt.Errorf("failed to generate release notes: %w", err)
+			return nil, fmt.Errorf("failed to generate release notes: %w", err)
 		}
 		body := generatedNotes
 
@@ -246,37 +249,33 @@ func (c *UpdateRelease) Execute(ctx core.ExecutionContext) error {
 	currentPrerelease := release.GetPrerelease()
 
 	// Only set if value changed from current state
-	if config.Draft != currentDraft {
-		releaseRequest.Draft = &config.Draft
+	if config.Draft != nil && *config.Draft != currentDraft {
+		releaseRequest.Draft = config.Draft
 	}
-	if config.Prerelease != currentPrerelease {
-		releaseRequest.Prerelease = &config.Prerelease
+	if config.Prerelease != nil && *config.Prerelease != currentPrerelease {
+		releaseRequest.Prerelease = config.Prerelease
 	}
 
 	//
 	// Update the release
 	//
-	updatedRelease, _, err := client.EditRelease(context.Background(), config.Repository, release.GetID(), releaseRequest)
+	updatedRelease, _, err := client.EditRelease(ctx.Context, config.Repository, release.GetID(), releaseRequest)
 	if err != nil {
-		return fmt.Errorf("failed to update release: %w", err)
+		return nil, fmt.Errorf("failed to update release: %w", err)
 	}
 
 	//
 	// Emit output with updated release data
 	//
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.release",
-		[]any{updatedRelease},
-	)
+	return updatedRelease, nil
 }
 
-func (c *UpdateRelease) generateReleaseNotes(client *common.Client, repository, tagName string) (string, error) {
+func (c *UpdateRelease) generateReleaseNotes(ctx context.Context, client *common.Client, repository, tagName string) (string, error) {
 	opts := &github.GenerateNotesOptions{
 		TagName: tagName,
 	}
 
-	notes, _, err := client.GenerateReleaseNotes(context.Background(), repository, opts)
+	notes, _, err := client.GenerateReleaseNotes(ctx, repository, opts)
 	if err != nil {
 		return "", err
 	}

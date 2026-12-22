@@ -31,15 +31,15 @@ describe("isAgentPath", () => {
 describe("isWorkspaceAgentNavVisible", () => {
   const visible = {
     permissionsLoading: false,
-    canUpdateFactories: true,
+    canReadFactories: true,
   };
 
-  it("shows Agent when the user can update factories", () => {
+  it("shows Agent when the user can read factories", () => {
     expect(isWorkspaceAgentNavVisible(visible)).toBe(true);
   });
 
-  it("hides Agent while permissions load or without update permission", () => {
+  it("hides Agent while permissions load or without read permission", () => {
     expect(isWorkspaceAgentNavVisible({ ...visible, permissionsLoading: true })).toBe(false);
-    expect(isWorkspaceAgentNavVisible({ ...visible, canUpdateFactories: false })).toBe(false);
+    expect(isWorkspaceAgentNavVisible({ ...visible, canReadFactories: false })).toBe(false);
   });
 });

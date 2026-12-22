@@ -35,7 +35,7 @@ func toolClaims(r *support.ResourceRegistry, factoryID uuid.UUID) *AccessClaims 
 		OrgID:     r.Organization.ID,
 		FactoryID: factoryID,
 		Resource:  "http://localhost:8000/mcp",
-		Scopes:    append([]string{}, GrantedScopes...),
+		Scopes:    append([]string{}, SupportedScopes...),
 	}
 }
 
@@ -367,6 +367,30 @@ func TestGetTaskAgentWithoutSessionReturnsToolError(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Equal(t, "This task has no agent session.", err.Error())
+}
+
+func TestGetTaskAgentLeavesSessionTimestampsUnchanged(t *testing.T) {
+	r := support.Setup(t)
+	enableFactories(t, r.Organization.ID)
+	ctx := t.Context()
+	db := database.DB(ctx)
+	session := openAnalysisSessionForMCP(t, r, db)
+	// Use persisted values to avoid differences in database timestamp precision.
+	before, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, models.PlanningSessionStateEnded, before.State)
+
+	runtime := &Runtime{Auth: r.AuthService}
+	result, err := runtime.CallTool(ctx, toolClaims(r, session.FactoryID), "get_task_agent", map[string]any{
+		"task": session.DraftWorkOrderID.String(),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, session.ID.String(), decodeToolJSON(t, result)["session_id"])
+
+	after, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	assert.Equal(t, before.HeartbeatAt, after.HeartbeatAt)
+	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
 }
 
 func TestSendTaskMessageStoresMessage(t *testing.T) {

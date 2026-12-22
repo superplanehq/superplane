@@ -15,8 +15,8 @@ import {
 export type MobileBoardPagingKey = "backlog" | "open" | "done";
 
 export type MobileBoardColumnTotalCounts = {
-  backlog?: number;
-  done?: number;
+  backlog?: number | null;
+  done?: number | null;
 };
 
 export type MobileBoardCard = {
@@ -34,18 +34,16 @@ export type MobileBoardColumn = {
   /** Live state glyph on a phase column. Bookend columns have none. */
   glyph?: PhaseGlyphKind;
   emptyDescription: string;
-  /** Total work orders in this column from the server, when known. */
-  totalCount?: number;
+  /** Null hides an uncertain total; an absent total permits a local card count. */
+  totalCount?: number | null;
 };
 
 function cardsForOrders(orders: FactoriesWorkOrder[]): MobileBoardCard[] {
   return orders.flatMap((order) => (order.id ? [{ key: order.id, order }] : []));
 }
 
-function doneColumnTotalCount(serverTotal: number | undefined, cards: MobileBoardCard[]): number | undefined {
-  if (serverTotal === undefined) {
-    return undefined;
-  }
+function doneColumnTotalCount(serverTotal: MobileBoardColumn["totalCount"], cards: MobileBoardCard[]) {
+  if (serverTotal == null) return serverTotal;
   const openOnDoneStep = cards.filter((card) => card.order.state !== "STATE_CLOSED").length;
   return serverTotal + openOnDoneStep;
 }
@@ -79,7 +77,7 @@ export function buildMobileBoardColumns(
     },
     ...stageColumns.map(
       (column): MobileBoardColumn => ({
-        key: `phase-${column.stepIndex}`,
+        key: (column.stageKey ?? `phase-${column.stepIndex}`) as ColumnKey,
         title: column.stepName,
         cards: column.runs.map((run) => ({ key: run.executionId, order: run.order })),
         paging: "open",

@@ -17,8 +17,11 @@ func Test__DevProxy__DoesNotForwardAdminAPIToVite(t *testing.T) {
 	var viteHits atomic.Int32
 	vite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		viteHits.Add(1)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "vite")
+		_, _ = io.WriteString(w, "<html><body>vite</body></html>")
 	}))
 	t.Cleanup(vite.Close)
 
@@ -34,12 +37,13 @@ func Test__DevProxy__DoesNotForwardAdminAPIToVite(t *testing.T) {
 
 	server := &Server{isDev: true, Router: router}
 	server.setupDevProxy("")
+	handler := server.httpHandler()
 
 	t.Run("registered admin API stays on Go", func(t *testing.T) {
 		viteHits.Store(0)
 		req := httptest.NewRequest(http.MethodGet, "/admin/api/installation/network-settings", nil)
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
+		handler.ServeHTTP(rec, req)
 
 		assert.Equal(t, http.StatusUnauthorized, rec.Code)
 		assert.Equal(t, int32(0), viteHits.Load())
@@ -49,7 +53,7 @@ func Test__DevProxy__DoesNotForwardAdminAPIToVite(t *testing.T) {
 		viteHits.Store(0)
 		req := httptest.NewRequest(http.MethodGet, "/admin/api/installation/llm-settings", nil)
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
+		handler.ServeHTTP(rec, req)
 
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 		assert.NotContains(t, rec.Body.String(), "vite")
@@ -60,10 +64,13 @@ func Test__DevProxy__DoesNotForwardAdminAPIToVite(t *testing.T) {
 		viteHits.Store(0)
 		req := httptest.NewRequest(http.MethodGet, "/admin/settings", nil)
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
+		handler.ServeHTTP(rec, req)
 
 		assert.Equal(t, http.StatusOK, rec.Code)
-		assert.Equal(t, "vite", rec.Body.String())
+		assert.Equal(t, "<html><body>vite</body></html>", rec.Body.String())
 		assert.Equal(t, int32(1), viteHits.Load())
+		headers := rec.Result().Header
+		assertFramingDenied(t, headers)
+		assert.Contains(t, headers.Values("Content-Security-Policy"), "default-src 'self'")
 	})
 }

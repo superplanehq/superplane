@@ -195,19 +195,22 @@ func (c *CreateRelease) Setup(ctx core.SetupContext) error {
 }
 
 func (c *CreateRelease) Execute(ctx core.ExecutionContext) error {
+	result, err := c.Call(core.ActionCallFromExecution(ctx))
+	if err != nil {
+		return err
+	}
+	return ctx.ExecutionState.Emit(core.DefaultOutputChannel.Name, "github.release", []any{result})
+}
+
+func (c *CreateRelease) Call(ctx core.ActionCallContext) (any, error) {
 	var config CreateReleaseConfiguration
 	if err := mapstructure.Decode(ctx.Configuration, &config); err != nil {
-		return fmt.Errorf("failed to decode configuration: %w", err)
-	}
-
-	var nodeMetadata common.NodeMetadata
-	if err := mapstructure.Decode(ctx.NodeMetadata.Get(), &nodeMetadata); err != nil {
-		return fmt.Errorf("failed to decode node metadata: %w", err)
+		return nil, &core.ActionInputError{Err: fmt.Errorf("failed to decode configuration: %w", err)}
 	}
 
 	client, err := common.NewClient(ctx.Integration, ctx.HTTP)
 	if err != nil {
-		return fmt.Errorf("failed to initialize GitHub client: %w", err)
+		return nil, fmt.Errorf("failed to initialize GitHub client: %w", err)
 	}
 
 	//
@@ -215,7 +218,7 @@ func (c *CreateRelease) Execute(ctx core.ExecutionContext) error {
 	//
 	tagName, err := c.determineTagName(ctx, client, config)
 	if err != nil {
-		return fmt.Errorf("failed to determine tag name: %w", err)
+		return nil, fmt.Errorf("failed to determine tag name: %w", err)
 	}
 
 	//
@@ -223,9 +226,9 @@ func (c *CreateRelease) Execute(ctx core.ExecutionContext) error {
 	//
 	var body string
 	if config.GenerateReleaseNotes {
-		generatedNotes, err := c.generateReleaseNotes(client, config.Repository, tagName)
+		generatedNotes, err := c.generateReleaseNotes(ctx.Context, client, config.Repository, tagName)
 		if err != nil {
-			return fmt.Errorf("failed to generate release notes: %w", err)
+			return nil, fmt.Errorf("failed to generate release notes: %w", err)
 		}
 		body = generatedNotes
 
@@ -257,22 +260,18 @@ func (c *CreateRelease) Execute(ctx core.ExecutionContext) error {
 	//
 	// Create the release
 	//
-	release, _, err := client.CreateRelease(context.Background(), config.Repository, releaseRequest)
+	release, _, err := client.CreateRelease(ctx.Context, config.Repository, releaseRequest)
 	if err != nil {
-		return fmt.Errorf("failed to create release: %w", err)
+		return nil, fmt.Errorf("failed to create release: %w", err)
 	}
 
 	//
 	// Emit output with release data
 	//
-	return ctx.ExecutionState.Emit(
-		core.DefaultOutputChannel.Name,
-		"github.release",
-		[]any{release},
-	)
+	return release, nil
 }
 
-func (c *CreateRelease) determineTagName(ctx core.ExecutionContext, client *common.Client, config CreateReleaseConfiguration) (string, error) {
+func (c *CreateRelease) determineTagName(ctx core.ActionCallContext, client *common.Client, config CreateReleaseConfiguration) (string, error) {
 	if config.VersionStrategy == "manual" {
 		return config.TagName, nil
 	}
@@ -280,7 +279,7 @@ func (c *CreateRelease) determineTagName(ctx core.ExecutionContext, client *comm
 	//
 	// Get latest release for auto-increment
 	//
-	latestRelease, _, err := client.GetLatestRelease(context.Background(), config.Repository)
+	latestRelease, _, err := client.GetLatestRelease(ctx.Context, config.Repository)
 	if err != nil {
 		return "", fmt.Errorf("no previous release found for auto-increment. Please create the first release manually: %w", err)
 	}
@@ -293,7 +292,7 @@ func (c *CreateRelease) determineTagName(ctx core.ExecutionContext, client *comm
 	return c.findAvailableVersion(ctx, client, config.Repository, currentTag, config.VersionStrategy)
 }
 
-func (c *CreateRelease) findAvailableVersion(ctx core.ExecutionContext, client *common.Client, repository, currentTag, strategy string) (string, error) {
+func (c *CreateRelease) findAvailableVersion(ctx core.ActionCallContext, client *common.Client, repository, currentTag, strategy string) (string, error) {
 	const maxAttempts = 10
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -306,20 +305,26 @@ func (c *CreateRelease) findAvailableVersion(ctx core.ExecutionContext, client *
 		exists, err := c.tagExists(client, repository, newTag)
 		if err != nil {
 			// If we can't check, just try to create anyway
-			ctx.Logger.Warnf("Failed to check if tag %s exists: %v. Will attempt to create.", newTag, err)
+			if ctx.Logger != nil {
+				ctx.Logger.Warnf("Failed to check if tag %s exists: %v. Will attempt to create.", newTag, err)
+			}
 			return newTag, nil
 		}
 
 		if !exists {
 			// Found an available version!
 			if attempt > 0 {
-				ctx.Logger.Infof("Tag %s already existed. Using next available version: %s", currentTag, newTag)
+				if ctx.Logger != nil {
+					ctx.Logger.Infof("Tag %s already existed. Using next available version: %s", currentTag, newTag)
+				}
 			}
 			return newTag, nil
 		}
 
 		// Tag exists, try the next version
-		ctx.Logger.Infof("Tag %s already exists, trying next version...", newTag)
+		if ctx.Logger != nil {
+			ctx.Logger.Infof("Tag %s already exists, trying next version...", newTag)
+		}
 		currentTag = newTag
 	}
 
@@ -379,12 +384,12 @@ func (c *CreateRelease) incrementVersion(currentTag string, strategy string) (st
 	return newTag, nil
 }
 
-func (c *CreateRelease) generateReleaseNotes(client *common.Client, repository, tagName string) (string, error) {
+func (c *CreateRelease) generateReleaseNotes(ctx context.Context, client *common.Client, repository, tagName string) (string, error) {
 	opts := &github.GenerateNotesOptions{
 		TagName: tagName,
 	}
 
-	notes, _, err := client.GenerateReleaseNotes(context.Background(), repository, opts)
+	notes, _, err := client.GenerateReleaseNotes(ctx, repository, opts)
 	if err != nil {
 		return "", err
 	}

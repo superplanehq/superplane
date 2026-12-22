@@ -33,6 +33,9 @@ const (
 		"read:issue-details:jira offline_access"
 )
 
+// ErrMissingOAuthAppCredentials indicates that neither a local nor a hosted OAuth app is configured.
+var ErrMissingOAuthAppCredentials = errors.New("missing Jira OAuth app credentials")
+
 // Client speaks to Jira Cloud through Atlassian's OAuth API proxy (api.atlassian.com/ex/jira/{cloudId}/...).
 type Client struct {
 	CloudID     string
@@ -196,7 +199,7 @@ func (c *Client) Refresh() error {
 
 	app := resolveOAuthApp(c.integration)
 	if app.ClientID == "" || app.ClientSecret == "" {
-		return fmt.Errorf("missing Jira OAuth app credentials")
+		return ErrMissingOAuthAppCredentials
 	}
 	refreshToken, err := findSecret(c.integration, SecretOAuthRefreshToken)
 	if err != nil {

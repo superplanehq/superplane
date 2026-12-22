@@ -187,7 +187,9 @@ type factoryTemplateIntegration struct {
 }
 
 type factoryTemplateAgent struct {
+	cursorVariant             string
 	component                 string
+	requestedModel            *string
 	model                     string
 	planningModel             string
 	credentialSource          string
@@ -199,17 +201,29 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 	if agent == nil {
 		return nil
 	}
+	requested := agent.RequestedModel
+	if requested == nil {
+		inherited := ""
+		requested = &inherited
+	}
 	if agent.Component == models.SuperPlaneRunnerComponent {
 		return &factoryTemplateAgent{
+			requestedModel:   requested,
 			component:        models.SuperPlaneRunnerComponent,
 			credentialSource: "hosted",
 		}
 	}
-	if source, _ := agent.Credentials["source"].(string); source == runner.CredentialsSourceSubscription {
-		return &factoryTemplateAgent{
-			component:        "runnerCodex",
+	if agent.subscription() {
+		template := &factoryTemplateAgent{
+			requestedModel:   requested,
+			component:        agent.component(),
 			credentialSource: runner.CredentialsSourceSubscription,
 		}
+		if template.component == models.CursorRunnerComponent {
+			template.model = agent.Model
+			template.cursorVariant = agent.CursorVariant
+		}
+		return template
 	}
 
 	integration, _ := agent.Credentials["integration"].(map[string]any)
@@ -218,6 +232,7 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 		return nil
 	}
 	return &factoryTemplateAgent{
+		requestedModel:            requested,
 		component:                 agent.component(),
 		model:                     agent.model(),
 		credentialSource:          "integration",
@@ -308,7 +323,12 @@ func materializeFactoryTemplate(templateID, provider string, input factoryTempla
 	}
 	markFactoryTemplate(canvas, template)
 
-	canvasYAML, err := goyaml.Marshal(canvas)
+	var canvasYAML []byte
+	if template.id == scheduledIntakeTemplateID {
+		canvasYAML, err = marshalScheduledIntakeCanvas(canvas)
+	} else {
+		canvasYAML, err = goyaml.Marshal(canvas)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("encode factory app template: %w", err)
 	}
@@ -369,10 +389,10 @@ func normalizeFactoryInstallParams(params map[string]string) map[string]string {
 	if normalized == nil {
 		normalized = map[string]string{}
 	}
-	if strings.TrimSpace(normalized["riskRules"]) == "" {
+	if _, present := normalized["riskRules"]; !present {
 		normalized["riskRules"] = defaultRiskScoreRules
 	}
-	if strings.TrimSpace(normalized["enabledChecks"]) == "" {
+	if _, present := normalized["enabledChecks"]; !present {
 		normalized["enabledChecks"] = defaultMergeConfidenceChecks
 	}
 	repository := strings.TrimSpace(normalized["repository"])
@@ -397,6 +417,9 @@ func substituteFactoryInstallParams(content string, params map[string]string) st
 		value, ok := params[parts[1]]
 		if !ok {
 			return match
+		}
+		if parts[1] == "riskRules" {
+			value = strings.ReplaceAll(value, "\n", "\n              ")
 		}
 		return value
 	})
@@ -468,18 +491,36 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 	if agent == nil {
 		return
 	}
+	if agent.requestedModel != nil && isWorkspaceAgentComponent(node.Component) {
+		if node.Configuration == nil {
+			node.Configuration = map[string]any{}
+		}
+		node.Configuration[models.AutomationRequestedModelKey] = *agent.requestedModel
+	}
 	if agent.credentialSource == runner.CredentialsSourceSubscription {
-		switch node.Component {
-		case "runnerClaudeCode", models.SuperPlaneRunnerComponent, "runnerCodex", "runnerOpenRouter":
-		default:
+		if !isWorkspaceAgentComponent(node.Component) {
 			return
 		}
 		if node.Configuration == nil {
 			node.Configuration = map[string]any{}
 		}
-		node.Component = "runnerCodex"
+		node.Component = agent.component
 		node.Configuration["credentials"] = map[string]any{"source": runner.CredentialsSourceSubscription}
 		delete(node.Configuration, "model")
+		delete(node.Configuration, "cursorVariant")
+		if agent.component == models.CursorRunnerComponent {
+			delete(node.Configuration, runner.ThinkingLevelKey)
+			delete(node.Configuration, "hostedProvider")
+			if agent.model != "" {
+				node.Configuration["model"] = agent.model
+			}
+			if agent.cursorVariant != "" {
+				node.Configuration["cursorVariant"] = agent.cursorVariant
+			}
+			if node.ID == planningAgentNodeID && agent.planningModel != "" {
+				node.Configuration["model"] = agent.planningModel
+			}
+		}
 		delete(node.Configuration, "maxTurns")
 		delete(node.Configuration, "llmProvider")
 		return
@@ -560,6 +601,7 @@ func factoryTemplateInputFromRequest(req *pb.MaterializeFactoryAppTemplateReques
 	if req.Agent != nil {
 		agent = &factoryTemplateAgent{
 			component:                 req.Agent.GetComponent(),
+			cursorVariant:             req.Agent.GetCursorVariant(),
 			model:                     req.Agent.GetModel(),
 			planningModel:             req.Agent.GetPlanningModel(),
 			credentialSource:          req.Agent.GetCredentialSource(),
@@ -632,6 +674,11 @@ func deriveFactoryTemplateInput(
 		input.triggerSettings = settings.triggers[template.entrypointNodeID]
 		input.draftPullRequests = settings.draftPullRequests
 		if template.id == "risk-score" {
+			if agent := settings.agents["assess-risk"]; agent != nil {
+				if rules, ok := agent.configuration["mergeConfidenceRiskRules"].(string); ok {
+					input.installParams["riskRules"] = rules
+				}
+			}
 			input.mergeCheckSteps = settings.agentSteps["assess-risk"]
 			input.bodySectionSettings = settings.bodySections
 		}
@@ -753,8 +800,8 @@ func deriveFactoryInstallParams(nodes []models.Node) map[string]string {
 }
 
 func resetFactoryTemplateAgent(tx *gorm.DB, factory *models.Factory, nodes []models.Node) *factoryTemplateAgent {
-	if factory != nil && factory.OnboardingConfigValue().CodexSubscription {
-		return &factoryTemplateAgent{component: "runnerCodex", credentialSource: "subscription"}
+	if agent := subscriptionFactoryTemplateAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := hostedResetIntakeAgent(tx, factory); agent != nil {
 		return &factoryTemplateAgent{
@@ -765,6 +812,34 @@ func resetFactoryTemplateAgent(tx *gorm.DB, factory *models.Factory, nodes []mod
 	return deriveFactoryAgent(nodes)
 }
 
+// subscriptionFactoryTemplateAgent runs template agents on the member
+// subscription of the workspace. It is nil when the workspace uses none.
+func subscriptionFactoryTemplateAgent(factory *models.Factory) *factoryTemplateAgent {
+	if factory == nil {
+		return nil
+	}
+	switch factory.SubscriptionProvider() {
+	case models.SubscriptionProviderCursor:
+		return &factoryTemplateAgent{component: models.CursorRunnerComponent, credentialSource: runner.CredentialsSourceSubscription}
+	case models.SubscriptionProviderClaude:
+		return &factoryTemplateAgent{component: "runnerClaudeCode", credentialSource: runner.CredentialsSourceSubscription}
+	case models.SubscriptionProviderCodex:
+		return &factoryTemplateAgent{component: "runnerCodex", credentialSource: runner.CredentialsSourceSubscription}
+	default:
+		return nil
+	}
+}
+
+// subscriptionIntakeAgent is the intake agent for the member subscription of
+// the workspace. It is nil when the workspace uses none.
+func subscriptionIntakeAgent(factory *models.Factory) *intakeAgent {
+	agent := subscriptionFactoryTemplateAgent(factory)
+	if agent == nil {
+		return nil
+	}
+	return &intakeAgent{Component: agent.component, Credentials: map[string]any{"source": agent.credentialSource}}
+}
+
 func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 	if tx == nil || factory == nil {
 		return nil
@@ -773,8 +848,8 @@ func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
 }
 
 func resetFactoryIntakeAgent(tx *gorm.DB, factory *models.Factory, nodes []models.Node) *intakeAgent {
-	if factory != nil && factory.OnboardingConfigValue().CodexSubscription {
-		return &intakeAgent{Component: "runnerCodex", Credentials: map[string]any{"source": "subscription"}}
+	if agent := subscriptionIntakeAgent(factory); agent != nil {
+		return agent
 	}
 	if agent := hostedResetIntakeAgent(tx, factory); agent != nil {
 		return agent
@@ -791,7 +866,13 @@ func deriveFactoryAgent(nodes []models.Node) *factoryTemplateAgent {
 				credentialSource: "hosted",
 			}
 		}
-		if name != "runnerClaudeCode" && name != "runnerCodex" && name != "runnerOpenRouter" {
+		if name == models.CursorRunnerComponent {
+			return &factoryTemplateAgent{
+				component: name, credentialSource: runner.CredentialsSourceSubscription,
+				model: configString(node.Configuration, "model"), cursorVariant: configString(node.Configuration, "cursorVariant"),
+			}
+		}
+		if !isWorkspaceAgentComponent(name) {
 			continue
 		}
 		model := configString(node.Configuration, "model")
@@ -926,6 +1007,25 @@ func materializeIntakeDefaults(
 	}
 
 	stampFactoryTemplateMetadata(defaults, intakeTriggerNodeID, "intake:"+intake.Source)
+	if graph.TriggerNodeID != intakeTriggerNodeID {
+		ownedBinding, err := factoryConfigurationSavedBinding(tx, canvas)
+		if err != nil {
+			return nil, err
+		}
+		if ownedBinding != nil {
+			// YAML rebinding retires trigger resources. Reset keeps the current
+			// identity so it does not retire those resources again.
+			nodes, edges := alignConfigurationIntakeTrigger(version, intake.Source, defaults.Nodes(), defaults.Edges())
+			encoded, err := yaml.VersionToCanvasYAML(defaults.Metadata.Name, defaults.Metadata.Description, &models.CanvasVersion{Nodes: nodes, Edges: edges})
+			if err != nil {
+				return nil, err
+			}
+			defaults, err = yaml.CanvasFromYAML([]byte(encoded))
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	defaults.Metadata.ID = canvas.ID.String()
 	encoded, err := goyaml.Marshal(defaults)
@@ -994,12 +1094,7 @@ func canvasAgentIncludesVisualEvidence(nodes []models.Node) bool {
 }
 
 func isFactoryAgentHarness(component string) bool {
-	switch component {
-	case models.SuperPlaneRunnerComponent, "runnerClaudeCode", "runnerCodex", "runnerOpenRouter":
-		return true
-	default:
-		return false
-	}
+	return models.IsAgentRunnerComponent(component)
 }
 
 func intakeAgentFromCanvasNodes(nodes []models.Node) *intakeAgent {
@@ -1009,9 +1104,13 @@ func intakeAgentFromCanvasNodes(nodes []models.Node) *intakeAgent {
 		}
 		credentials, _ := node.Configuration["credentials"].(map[string]any)
 		agent := &intakeAgent{
-			Component:   node.ComponentName(),
-			Credentials: maps.Clone(credentials),
-			Model:       configString(node.Configuration, "model"),
+			Component:     node.ComponentName(),
+			CursorVariant: configString(node.Configuration, "cursorVariant"),
+			Credentials:   maps.Clone(credentials),
+			Model:         configString(node.Configuration, "model"),
+		}
+		if requested, ok := node.Configuration[models.AutomationRequestedModelKey].(string); ok {
+			agent.RequestedModel = &requested
 		}
 		if provider, _ := node.Configuration["llmProvider"].(string); provider == models.UsageProviderCustom {
 			agent.LLMProvider = provider
@@ -1031,19 +1130,28 @@ func materializePRFeedbackDefaults(
 ) (*materializedFactoryTemplate, error) {
 	spec := models.LiveCanvasSpec{Nodes: version.Nodes, Edges: version.Edges}
 	graph := resolvePRFeedbackGraph(spec)
-	settings := prFeedbackSettingsFromGraph(graph, spec).withPrimaryRepository(factory)
+	savedBinding, err := factoryConfigurationSavedBinding(tx, canvas)
+	if err != nil {
+		return nil, err
+	}
+	settings := prFeedbackSettingsFromGraph(graph, spec).withRepositoryDefaults(factory, savedBinding)
+	binding, err := resolveInstalledPRFeedbackBinding(tx, factory, settings.Repository, savedBinding)
+	if err != nil {
+		return nil, err
+	}
 	request := prFeedbackBuildRequest{
 		Name:                   canvas.Name,
 		Repository:             settings.Repository,
 		Mention:                settings.Mention,
 		IgnoreBots:             settings.IgnoreBots,
 		AddressAllBots:         settings.AddressAllBots,
+		FixSuperPlaneReviews:   settings.FixSuperPlaneReviews,
 		IncludeVisualEvidence:  prFeedbackVisualEvidenceEnabled(graph, spec),
 		AllowedBots:            settings.AllowedBots,
 		CheckNames:             settings.CheckNames,
 		MaximumAttempts:        prFeedbackResetMaximumAttempts(handler),
 		RunnerIntegrationNames: settings.RunnerIntegrationNames,
-		Binding:                resolvePRFeedbackBinding(tx, factory, settings.Repository),
+		Binding:                binding,
 		Agent:                  resetFactoryIntakeAgent(tx, factory, version.Nodes),
 		VCSProvider:            factoryVCSProviderOrDefault(factory),
 		AgentSettings:          prFeedbackAgentSettingsFromGraph(graph, spec, savedSettings),
@@ -1158,7 +1266,11 @@ func materializeFactoryAppGraphDefaults(
 		return nil, invalidArgument("factory app has no bundled defaults")
 	}
 	input := deriveFactoryTemplateInput(tx, factory, canvas, version, resolved, savedSettings)
+	binding, err := factoryConfigurationSavedBinding(tx, canvas)
+	if err != nil {
+		return nil, err
+	}
 	// Reset uses the provider saved on the app. A later workspace host change
 	// must not select a template the app was not installed with.
-	return materializeFactoryTemplate(resolved.id, resolved.provider, input)
+	return materializeFactoryConfigurationBoundTemplate(tx, canvas, resolved, input, binding)
 }

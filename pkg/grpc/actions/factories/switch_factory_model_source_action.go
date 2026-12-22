@@ -45,7 +45,8 @@ func SwitchFactoryModelSource(
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to switch model source")
 	}
-	factory, err := findFactory(database.DB(ctx), orgID, req.GetId())
+	db := database.DB(ctx)
+	factory, err := findFactory(db, orgID, req.GetId())
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to switch model source")
 	}
@@ -53,8 +54,14 @@ func SwitchFactoryModelSource(
 		log.WithError(err).Warn("Failed to publish workspace model source change")
 	}
 
+	serialized := serializeFactory(factory)
+	serialized.ConfigurationSource, err = loadFactoryConfigurationSourceSummary(db, factory, false)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, "failed to switch model source")
+	}
+
 	return &pb.SwitchFactoryModelSourceResponse{
-		Factory:       serializeFactory(factory),
+		Factory:       serialized,
 		IntegrationId: integrationID,
 	}, nil
 }

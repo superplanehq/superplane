@@ -32,6 +32,11 @@ func (a *AutomationSource) Delete(tx *gorm.DB) error {
 	return tx.Delete(a).Error
 }
 
+func (c *Canvas) DeleteAutomationSource(tx *gorm.DB) error {
+	return tx.Where("organization_id = ? AND artifact_id = ?", c.OrganizationID, c.ID.String()).
+		Delete(&AutomationSource{}).Error
+}
+
 func FindAutomationSource(tx *gorm.DB, organizationID, id uuid.UUID) (*AutomationSource, error) {
 	var source AutomationSource
 	err := tx.Where("organization_id = ? AND id = ?", organizationID, id).Take(&source).Error

@@ -1,15 +1,19 @@
 package models_test
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -61,6 +65,25 @@ func Test__FactoryLine__Dispatch__SnapshotsLineAndStartsStepZero(t *testing.T) {
 	assert.Equal(t, 0, execution.StepIndex)
 	assert.Equal(t, firstApp.Name, execution.StepName)
 	assert.Equal(t, models.FactoryWorkOrderExecutionStatusPending, execution.Status)
+
+	require.NotNil(t, execution.RunID)
+	run, err := models.FindUnscopedCanvasRun(db, *execution.RunID)
+	require.NoError(t, err)
+	require.NotNil(t, run.FactoryContext)
+	snapshot := run.FactoryContext.Data()
+	snapshot.CursorChoices = map[string]models.CursorChoice{"agent": {Model: "grok-build", Variant: "fast"}}
+	require.NoError(t, db.Model(run).UpdateColumn("factory_context", datatypes.NewJSONType(snapshot)).Error)
+	history, err := models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Len(t, history[dispatch.ID], 1)
+	assert.Equal(t, snapshot.CursorChoices, history[dispatch.ID][0].CursorChoices)
+
+	_, err = run.DeleteChain(db)
+	require.NoError(t, err)
+	history, err = models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Len(t, history[dispatch.ID], 1)
+	assert.Empty(t, history[dispatch.ID][0].CursorChoices)
 }
 
 func Test__FactoryLine__Dispatch__StartsCustomStageBeforeLineStep(t *testing.T) {
@@ -114,6 +137,91 @@ func Test__FactoryLine__Dispatch__StartsCustomStageBeforeLineStep(t *testing.T) 
 	assert.Equal(t, firstEntry, results[0].Run.NodeID)
 	assert.Equal(t, secondEntry, results[1].Run.NodeID)
 	assert.Equal(t, []int{0, 1}, []int{results[0].Execution.StepIndex, results[1].Execution.StepIndex})
+
+	var phase *models.FactoryLineStepResult
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var startErr error
+		phase, startErr = dispatch.StartStep(tx, order, 2)
+		return startErr
+	}))
+	require.NotNil(t, phase.Run.FactoryContext)
+	assert.Equal(t, customStage.Key, phase.Run.FactoryContext.Data().StageKey)
+	assert.Equal(t, customStage.Name, phase.Run.FactoryContext.Data().StageName)
+	assert.Equal(t, order.ID.String(), phase.Run.FactoryContext.Data().WorkOrderID)
+}
+
+func Test__FactoryLine__DispatchStage__ManualWorkWaitsWithoutAdmission(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	line, err := factory.CreateLine(db, "QA", nil)
+	require.NoError(t, err)
+	stage := models.FactoryLineStage{ID: uuid.New(), Key: "custom-qa", Name: "QA", Kind: models.FactoryLineStagePhase}
+	stages := append([]models.FactoryLineStage{line.StagesValue()[0], stage}, line.StagesValue()[1:]...)
+	require.NoError(t, line.UpdateConfiguration(db, nil, nil, nil, stages))
+	app, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "Manual QA", "start")
+	require.NoError(t, app.SetColumnKey(db, stage.Key))
+	version, err := models.FindLiveCanvasVersionInTransaction(db, app.ID)
+	require.NoError(t, err)
+	version.Nodes[0].Metadata = map[string]any{models.FactoryAppTemplateMetadataKey: map[string]any{"startMode": "manual"}}
+	require.NoError(t, db.Save(version).Error)
+	order, err := factory.CreateWorkOrder(db, "Manual work", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	dispatch, results, err := line.DispatchStage(db, order)
+	require.NoError(t, err)
+	require.Empty(t, results)
+	require.Len(t, dispatch.Steps, 1)
+	require.Equal(t, "manual", dispatch.Steps[0].StartMode)
+	require.Equal(t, stage.Key, dispatch.CurrentStageKey)
+	open, err := dispatch.HasOpenWork(db)
+	require.NoError(t, err)
+	require.False(t, open, "waiting for an explicit start occupies no admission slot")
+	result, err := dispatch.StageResult(db, 0)
+	require.NoError(t, err)
+	require.Empty(t, result, "unstarted work does not pass the stage")
+	var count int64
+	require.NoError(t, db.Model(&models.FactoryWorkOrderQueueItem{}).Where("line_dispatch_id = ?", dispatch.ID).Count(&count).Error)
+	require.Zero(t, count)
+	limit := 1
+	dispatch.Steps[0].MaxParallelism = &limit
+	require.NoError(t, db.Save(dispatch).Error)
+	waiter, err := factory.CreateWorkOrder(db, "Wait for manual slot", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, waiter.TransitionOnDispatch(db, &r.User))
+	waitingDispatch, waitingResults, err := line.DispatchStage(db, waiter)
+	require.NoError(t, err)
+	require.Empty(t, waitingResults)
+	waitingDispatch.Steps[0].MaxParallelism = &limit
+	require.NoError(t, db.Save(waitingDispatch).Error)
+	for _, outcome := range []string{models.CanvasRunResultFailed, models.CanvasRunResultCancelled, models.CanvasRunResultPassed} {
+		var started *models.FactoryLineStepResult
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			started, err = order.StartCustomStageAutomation(tx, app.ID, stage.Key)
+			return err
+		}))
+		require.Equal(t, dispatch.ID, started.Execution.LineDispatchID)
+		if outcome == models.CanvasRunResultFailed {
+			var queued *models.FactoryLineStepResult
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				queued, err = waiter.StartCustomStageAutomation(tx, app.ID, stage.Key)
+				return err
+			}))
+			require.NotNil(t, queued.QueueItem)
+			require.Nil(t, queued.Run)
+			err = db.Transaction(func(tx *gorm.DB) error {
+				_, err := waiter.StartCustomStageAutomation(tx, app.ID, stage.Key)
+				return err
+			})
+			require.ErrorContains(t, err, "already queued")
+			require.NoError(t, db.Delete(queued.QueueItem).Error)
+		}
+		require.NoError(t, started.Execution.MarkFinished(db, outcome))
+		result, err = dispatch.StageResult(db, 0)
+		require.NoError(t, err)
+		require.Equal(t, outcome, result)
+	}
 }
 
 func Test__FactoryLine__DispatchStage__EmptyFirstStageUsesAutoAdvance(t *testing.T) {
@@ -224,14 +332,14 @@ func Test__FactoryWorkOrder__RetryLineStep__KeepsCustomStageSiblingsRunning(t *t
 	require.NoError(t, first.SetColumnKey(db, stage.Key))
 	require.NoError(t, second.SetColumnKey(db, stage.Key))
 
-	var dispatch *models.FactoryWorkOrderLineDispatch
 	var runs []*models.FactoryLineStepResult
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		var dispatchErr error
-		dispatch, runs, dispatchErr = line.DispatchStage(tx, order)
-		return dispatchErr
+		_, runs, err = order.RetryLineStep(tx, line, 0)
+		return err
 	}))
-	require.Len(t, runs, 2)
+	require.Len(t, runs, 2, "first entry must publish both runs")
+	dispatch, err := order.FindActiveLineDispatch(db)
+	require.NoError(t, err)
 	require.NoError(t, runs[0].Execution.MarkFinished(db, models.CanvasRunResultPassed))
 
 	var later *models.FactoryLineStepResult
@@ -619,6 +727,65 @@ func Test__FactoryWorkOrder__Close__CancelsLineRun(t *testing.T) {
 	unrelated, err = models.FindUnscopedCanvasRun(db, unrelated.ID)
 	require.NoError(t, err)
 	assert.Equal(t, models.CanvasRunStateStarted, unrelated.State)
+}
+
+func TestCloseBatchesCancelledGrokBuildAttempts(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Queued", "", &r.User, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, order.TransitionOnDispatch(db, &r.User))
+	line, err := factory.CreateLine(db, "ship", nil)
+	require.NoError(t, err)
+	choices := map[string]models.CursorChoice{"agent": {Model: "chosen"}}
+	dispatch := models.FactoryWorkOrderLineDispatch{
+		ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, WorkOrderID: order.ID,
+		LineID: line.ID, LineName: line.Name, State: models.FactoryWorkOrderLineDispatchStateActive,
+		Steps: []models.FactoryLineStep{{CursorChoices: choices}, {}, {CursorChoices: choices}},
+	}
+	var items []models.FactoryWorkOrderQueueItem
+	for index, name := range []string{"Grok Build plan", "Run checks", "Grok Build review"} {
+		app, _ := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, name, "start")
+		dispatch.Steps[index].AppID = app.ID
+		items = append(items, models.FactoryWorkOrderQueueItem{
+			ID: uuid.New(), OrganizationID: r.Organization.ID, FactoryID: factory.ID, WorkOrderID: order.ID,
+			LineID: line.ID, LineDispatchID: dispatch.ID, StepIndex: index, StepName: name, AppID: app.ID,
+		})
+	}
+	require.NoError(t, db.Create(&dispatch).Error)
+	require.NoError(t, db.Create(&items).Error)
+
+	statements := &queueAttemptInsertCounter{Interface: logger.Discard}
+	_, err = order.Close(db.Session(&gorm.Session{Logger: statements}), models.FactoryWorkOrderResultRejected, &r.User)
+	require.NoError(t, err)
+	require.Equal(t, 1, statements.inserts)
+	waiting, err := models.ListFactoryWorkOrderQueueItemsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Empty(t, waiting)
+	history, err := models.ListFactoryWorkOrderExecutionsByLineDispatchIDs(db, []uuid.UUID{dispatch.ID})
+	require.NoError(t, err)
+	require.Len(t, history[dispatch.ID], 2)
+	var names []string
+	for _, attempt := range history[dispatch.ID] {
+		require.Nil(t, attempt.RunID)
+		require.Equal(t, models.CanvasRunResultCancelled, attempt.Result)
+		names = append(names, attempt.StepName)
+	}
+	require.ElementsMatch(t, []string{"Grok Build plan", "Grok Build review"}, names)
+}
+
+type queueAttemptInsertCounter struct {
+	logger.Interface
+	inserts int
+}
+
+func (c *queueAttemptInsertCounter) Trace(_ context.Context, _ time.Time, query func() (string, int64), _ error) {
+	sql, _ := query()
+	if strings.HasPrefix(sql, `INSERT INTO "factory_work_order_executions"`) {
+		c.inserts++
+	}
 }
 
 func Test__FactoryWorkOrder__AbandonActiveLineDispatch__FreesTheStepSlot(t *testing.T) {

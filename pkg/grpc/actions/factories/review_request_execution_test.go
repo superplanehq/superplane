@@ -32,7 +32,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// The fixture substitutes only GitHub responses and the external agent task.
+// The fixture substitutes GitHub and OpenRouter responses and the external agent task.
 // Both materialized graphs, expressions, component execution, and runner hooks are real.
 type reviewRequestHTTP struct {
 	statusDenied          bool
@@ -123,6 +123,9 @@ func (h *reviewRequestHTTP) commentResponse(request *http.Request) (*http.Respon
 func (h *reviewRequestHTTP) Do(request *http.Request) (*http.Response, error) {
 	h.requests = append(h.requests, request)
 	path := request.URL.Path
+	if request.Method == http.MethodPost && request.URL.Host == "openrouter.ai" && path == "/api/v1/keys" {
+		return publicationHTTPResponse(http.StatusOK, `{"key":"test-child-key","data":{"hash":"test-child-hash"}}`), nil
+	}
 	if request.Method == http.MethodGet && path == "/repos/acme/app/commits/abc" {
 		return publicationHTTPResponse(200, fmt.Sprintf(`{"sha":"abc","commit":{"message":%q}}`, h.commitMessage)), nil
 	}
@@ -470,7 +473,10 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 					setReviewRequestInstructions(t, f, canvas, "A newer preference for future attempts.")
 				}
 				if scenario == "hosted agent" {
-					ctx.HostedLLM = &contexts.HostedLLMContext{Default: core.DefaultHostedLLMModel{Provider: models.UsageProviderAnthropic, Model: "claude-sonnet-4-6"}, Access: core.HostedLLMAccess{APIKey: "test-key", AllowedModels: []string{"claude-sonnet-4-6"}}}
+					ctx.HostedLLM = &contexts.HostedLLMContext{
+						Default: core.DefaultHostedLLMModel{Provider: models.UsageProviderOpenRouter, Model: testSuperPlaneDefaultModel},
+						Access:  core.HostedLLMAccess{ManagementKey: "test-management-key", AllowedModels: []string{testSuperPlaneDefaultModel}},
+					}
 				}
 				require.NoError(t, action.Execute(ctx))
 				var dispatched struct {
@@ -517,7 +523,13 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 				}
 				switch scenario {
 				case "favorable", "favorable no candidates":
-					decision["reviewRequired"], decision["reviewers"], decision["rationale"] = false, []any{}, "All checks are positive. Factory policy permits no review."
+					decision["reviewRequired"], decision["reviewers"] = false, []any{}
+					decision["rationale"] = "All checks are positive. Factory policy permits no review. " +
+						"Policy evaluation: the complete report permits withdrawal. " +
+						"Eligibility checks: octocat and fallback-user have write access. " +
+						"Contributors: author and agent[bot]. " +
+						"Contribution history: 0123456789abcdef0123456789abcdef01234567. " +
+						"Ownership research: CODEOWNERS and base-commit history identify the security owners."
 					decision["publicationSummary"] = "All checks are positive and policy permits no review."
 				case "replacement":
 					decision["rationale"] = "The previous reviewer is unavailable. Select the authorization owner."
@@ -664,7 +676,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					setReviewRequestInstructions(t, f, consumer, instructions)
 				}
 				if scenario == "hosted agent" {
-					seedHostedModels(t, f.db, models.UsageProviderAnthropic, "claude-sonnet-4-6")
+					enableInstanceSuperPlaneDefault(t)
 					node, err := models.FindCanvasNode(f.db, consumer.ID, reviewRequestAgentNodeID)
 					require.NoError(t, err)
 					config := node.Configuration.Data()
@@ -820,6 +832,10 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					require.Contains(t, outcome, "request-reviewers")
 				}
 				require.Equal(t, wantTitle, activity.Title)
+				if publishCheck && scenario == "qualifying approval" {
+					require.Contains(t, activity.Description, "Security findings need review.")
+					require.Contains(t, activity.Description, "GitHub review verification: success")
+				}
 				require.NotEmpty(t, activity.Description)
 				if request, ok := outcome["request-reviewers"].(map[string]any); ok {
 					require.Equal(t, expected, request["status"])
@@ -1012,6 +1028,13 @@ func TestReviewRequestResetKeepsActiveCheck(t *testing.T) {
 	host := &reviewRequestHTTP{}
 	f, message := reviewRequestCompletedProducer(t, host, 2)
 	consumer := reviewFindingsConsumer(t, f, reviewFindingsSettings{}, "fallback-user")
+	installed, err := models.FindLiveCanvasVersionByCanvasInTransaction(f.db, consumer)
+	require.NoError(t, err)
+	legacyComment := findIntakeNode(installed.Nodes, "withdrawal-comment")
+	legacyComment.Configuration["body"] = `{{ $["Select reviewers"].data.result.rationale }}`
+	require.NoError(t, f.db.Save(installed).Error)
+	require.NoError(t, f.db.Model(&models.CanvasNode{}).Where("workflow_id = ? AND node_id = ?", consumer.ID, legacyComment.ID).
+		Update("configuration", datatypes.NewJSONType(legacyComment.Configuration)).Error)
 	setReviewRequestCheck(t, f, consumer, true, 7)
 	setReviewRequestInstructions(t, f, consumer, "Always require human review for this workspace.")
 	root := deliverReviewRequestReport(t, f, consumer, message)
@@ -1028,6 +1051,10 @@ func TestReviewRequestResetKeepsActiveCheck(t *testing.T) {
 	reset, err := resetOrganizationBuiltInAutomations(t.Context(), consumer.OrganizationID, reviewRequestTemplateID, f.deps)
 	require.NoError(t, err)
 	require.Equal(t, 1, reset.Reset)
+	current, err := models.FindCanvasInTransaction(f.db, consumer.OrganizationID, consumer.ID)
+	require.NoError(t, err)
+	*consumer = *current
+	require.NotEqual(t, installed.ID, *consumer.LiveVersionID, "future runs use the reset template")
 	after, err := store.Get(before[0].Key)
 	require.NoError(t, err)
 	require.False(t, after.Disabled)
@@ -1052,7 +1079,9 @@ func TestReviewRequestResetKeepsActiveCheck(t *testing.T) {
 	outcome, _, err = runReviewRequestGraph(t, f, consumer, deliverReviewRequestReport(t, f, consumer, message), host, "favorable")
 	require.NoError(t, err)
 	require.Contains(t, outcome, "acknowledge-withdrawal", "reset installs the mandatory explanation flow")
-	require.Len(t, host.comments, 1)
+	_, comment := onlyComment(t, host)
+	require.Contains(t, comment, "All checks are positive and policy permits no review.")
+	require.NotContains(t, comment, "Policy evaluation")
 }
 
 func TestManagedReviewerOwnershipSurvivesExecutionRollback(t *testing.T) {

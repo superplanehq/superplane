@@ -43,7 +43,7 @@ type LiveLogAccessContext struct {
 func IsRunnerComponent(name string) bool {
 	name = strings.TrimSpace(name)
 	switch name {
-	case ComponentName, RunJSComponentName, RunPythonComponentName, RunBashComponentName:
+	case ComponentName, RunJSComponentName, RunPythonComponentName, RunBashComponentName, models.CursorRunnerComponent:
 		return true
 	default:
 		_, ok := extraRunnerComponents.Load(name)

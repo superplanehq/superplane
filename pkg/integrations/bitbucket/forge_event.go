@@ -11,6 +11,8 @@ import (
 // Forge to repository webhook keys.
 func ForgeEventKey(eventType string) string {
 	switch eventType {
+	case "avi:bitbucket:push:repository":
+		return "repo:push"
 	case "avi:bitbucket:created:pullrequest":
 		return pullRequestEventCreated
 	case "avi:bitbucket:updated:pullrequest":
@@ -147,4 +149,14 @@ var fullCommitSHARegex = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 // IsValidFullCommitSHA reports whether a value is a 40-character hex commit SHA.
 func IsValidFullCommitSHA(sha string) bool {
 	return fullCommitSHARegex.MatchString(strings.TrimSpace(sha))
+}
+
+// Forge distinguishes branch pushes from tag pushes by mainbranch's presence.
+// Both true (default branch) and false (another branch) identify branch events.
+type ForgePush struct {
+	Ref        string `json:"ref"`
+	Mainbranch *bool  `json:"mainbranch,omitempty"`
+	Before     string `json:"before,omitempty"`
+	After      string `json:"after,omitempty"`
+	Closed     bool   `json:"closed"`
 }
