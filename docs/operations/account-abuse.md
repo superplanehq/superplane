@@ -60,6 +60,7 @@ Confirmation keeps the account blocked. Only a new incident after the last
 confirmation can increase the count. A permanent ban rejects the unblock operation.
 
 Suspension preserves account data and memberships. It revokes sessions,
-personal tokens, organization keys created by the account, and SuperPlane
-MCP OAuth codes and grants. Open authenticated WebSockets recheck access
-every ten seconds. An unblock does not restore credentials.
+personal tokens, and SuperPlane MCP OAuth codes and grants. It also revokes
+organization keys that the account or its other keys created. Open
+authenticated WebSockets recheck access every ten seconds.
+An unblock does not restore credentials.

@@ -613,6 +613,17 @@ func Test__HTTPContextInTransaction__DoUsesTransactionPolicy(t *testing.T) {
 	require.True(t, denied.Load())
 }
 
+func TestIntegrationNetworkDenialUsesCallerContext(t *testing.T) {
+	httpCtx, err := NewHTTPContext(HTTPOptions{BlockedHosts: []string{"example.com"}})
+	require.NoError(t, err)
+	ctx, denied := core.TrackNetworkDenials(t.Context())
+	req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	require.NoError(t, err)
+	_, err = httpCtx.ForRequest(ctx).Do(req)
+	require.Error(t, err)
+	require.True(t, denied.Load())
+}
+
 func Test__HTTPContextInTransaction__DoDoesNotUseSharedTransportPool(t *testing.T) {
 	var newConnections atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -644,7 +655,7 @@ func Test__HTTPContextInTransaction__DoDoesNotUseSharedTransportPool(t *testing.
 	}
 
 	doRequest(ctx)
-	doRequest(ctx)
+	doRequest(ctx.ForRequest(t.Context()))
 	assert.Equal(t, int32(1), newConnections.Load())
 
 	doRequest(&HTTPContextInTransaction{httpCtx: ctx, tx: &gorm.DB{}})

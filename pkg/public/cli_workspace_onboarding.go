@@ -463,6 +463,9 @@ func (s *Server) checkBrowserSetup(ctx context.Context, tx *gorm.DB, session ent
 // after this commit finds the organization through the active membership.
 func (s *Server) prepareCLIOrganization(ctx context.Context, account *models.Account, id uuid.UUID) error {
 	tx, err := acquireOrganizationCreationLock(ctx, account.ID)
+	if errors.Is(err, models.ErrAccountBlocked) {
+		return cliError(http.StatusUnauthorized, "sign_in_required")
+	}
 	if err != nil {
 		return err
 	}

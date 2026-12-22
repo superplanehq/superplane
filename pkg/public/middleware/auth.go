@@ -430,7 +430,7 @@ func authenticateUserByToken(ctx context.Context, r *http.Request, jwtSigner *jw
 	if user.IsExpiredAPIKey() {
 		return nil, nil, fmt.Errorf("API key token expired")
 	}
-	if err := rejectIfCredentialAccountBlocked(user); err != nil {
+	if err := rejectIfCredentialAccountBlocked(db, user); err != nil {
 		return nil, nil, err
 	}
 
@@ -462,7 +462,7 @@ func authenticateUserByPersonalToken(ctx context.Context, hashedToken string) (*
 		return nil, err
 	}
 
-	if err := rejectIfCredentialAccountBlocked(user); err != nil {
+	if err := rejectIfCredentialAccountBlocked(db, user); err != nil {
 		return nil, err
 	}
 
@@ -506,7 +506,7 @@ func authenticateUserByScopedToken(ctx context.Context, token string, jwtSigner 
 	// password change so a password rotation also kills programmatic
 	// credentials issued for that user. Check the creator of an organization key.
 	if user.AccountID != nil || user.IsAPIKey() {
-		account, err := accountForCredentialUser(user)
+		account, err := accountForCredentialUser(db, user)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -860,8 +860,8 @@ func getValidatedAccountFromCookie(r *http.Request, jwtSigner *jwt.Signer) (*mod
 
 // rejectIfCredentialAccountBlocked refuses auth when the credential belongs to
 // a blocked account (human users) or was created by a blocked account (API keys).
-func rejectIfCredentialAccountBlocked(user *models.User) error {
-	account, err := accountForCredentialUser(user)
+func rejectIfCredentialAccountBlocked(db *gorm.DB, user *models.User) error {
+	account, err := accountForCredentialUser(db, user)
 	if err != nil {
 		return err
 	}
@@ -871,22 +871,14 @@ func rejectIfCredentialAccountBlocked(user *models.User) error {
 	return nil
 }
 
-func accountForCredentialUser(user *models.User) (*models.Account, error) {
+func accountForCredentialUser(db *gorm.DB, user *models.User) (*models.Account, error) {
 	if user.AccountID != nil {
-		return models.FindAccountByID(user.AccountID.String())
+		return models.FindActiveAccount(db, *user.AccountID)
 	}
 	if !user.IsAPIKey() || user.CreatedBy == nil {
 		return nil, nil
 	}
-
-	creator, err := models.FindUnscopedUserByID(user.CreatedBy.String())
-	if err != nil {
-		return nil, err
-	}
-	if creator.AccountID == nil {
-		return nil, nil
-	}
-	return models.FindAccountByID(creator.AccountID.String())
+	return models.FindCredentialAccount(db, *user.CreatedBy)
 }
 
 func GetUserFromContext(ctx context.Context) (*models.User, bool) {

@@ -88,7 +88,7 @@ func CreateIntegration(
 		var configuration map[string]any
 		if integrationName == "github" {
 			var err error
-			configuration, err = github.WizardCreateConfiguration(org, configMap, registry.HTTPContextInTransaction(database.DB(ctx)))
+			configuration, err = github.WizardCreateConfiguration(org, configMap, registry.HTTPContext().ForRequest(ctx))
 			if err != nil {
 				if isGitHubEnterpriseClientError(err) {
 					return nil, err
@@ -225,7 +225,7 @@ func syncIntegration(
 	logging.ForIntegration(*newIntegration).WithField("source", "integration_create_sync").Info("Integration operation may write secrets")
 	syncErr := integrationImpl.Sync(core.SyncContext{
 		Logger:          logging.ForIntegration(*newIntegration),
-		HTTP:            registry.HTTPContextInTransaction(database.DB(ctx)),
+		HTTP:            registry.HTTPContext().ForRequest(ctx),
 		Integration:     integrationCtx,
 		Configuration:   newIntegration.Configuration.Data(),
 		BaseURL:         baseURL,
