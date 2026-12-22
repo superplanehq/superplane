@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/mitchellh/mapstructure"
 	log "github.com/sirupsen/logrus"
@@ -153,15 +154,25 @@ func (s *Server) deliverLinearAppWebhook(r *http.Request, integration *models.In
 		}
 	}
 
+	ready = slices.DeleteFunc(ready, func(subscription readyWebhook) bool {
+		return !linear.SubscriptionMatches(subscription.config, event, metadata.Teams)
+	})
+	if len(ready) == 0 {
+		return http.StatusOK
+	}
+	if event.ResourceType == linear.AttachmentResourceType {
+		integrationContext := contexts.NewIntegrationContext(database.DB(r.Context()), nil, integration, s.encryptor, s.registry, nil)
+		ctx, err := event.PrepareAttachment(r.Context(), s.registry.HTTPContext(), integrationContext)
+		if err != nil {
+			log.WithError(err).WithField("integration_id", integration.ID.String()).Warn("skipping Linear attachment issue enrichment")
+		}
+		r = r.WithContext(ctx)
+	}
+
 	status := http.StatusOK
 	deliveryKey := linear.DeliveryKey(body)
 	for i := range ready {
 		webhook := ready[i].webhook
-		config := ready[i].config
-		if !linear.SubscriptionMatches(config, event, metadata.Teams) {
-			continue
-		}
-
 		code, err := s.admitLinearAppDelivery(r, integration, &webhook, body, deliveryKey)
 		if err != nil {
 			log.WithError(err).WithField("webhook_id", webhook.ID.String()).Error("failed to admit Linear webhook delivery")
@@ -186,8 +197,8 @@ func (s *Server) admitLinearAppDelivery(r *http.Request, integration *models.Int
 		if err := models.LockLinearWebhookDelivery(tx, webhook.ID, deliveryKey); err != nil {
 			return fmt.Errorf("lock delivery: %w", err)
 		}
-		accepted, err := models.LinearWebhookDeliveryAccepted(tx, webhook.ID, deliveryKey)
-		if err != nil || accepted {
+		processed, err := models.LinearWebhookDeliveryProcessed(tx, webhook.ID, deliveryKey)
+		if err != nil || processed {
 			return err
 		}
 
@@ -213,14 +224,14 @@ func (s *Server) admitLinearAppDelivery(r *http.Request, integration *models.Int
 				if code >= http.StatusBadRequest && code < http.StatusInternalServerError {
 					status = code
 				}
+				storeWebhookServerError(r, webhook, node, status, err, integration.OrganizationID.String())
 				return fmt.Errorf("run Linear trigger %s: %w", node.NodeID, err)
 			}
 		}
 		if len(nodes) == 0 {
 			return models.UpdateLinearWebhookReceiptResult(tx, receiptID, http.StatusNotFound, models.LinearWebhookOutcomeNoSubscription, 0)
 		}
-		// A committed delivery must not be re-evaluated if a trigger filter changes.
-		return models.UpdateLinearWebhookReceiptResult(tx, receiptID, http.StatusOK, models.LinearWebhookOutcomeAccepted, len(nodes))
+		return models.UpdateLinearWebhookReceiptResult(tx, receiptID, http.StatusOK, linearWebhookOutcome(http.StatusOK, len(newEvents)), len(nodes))
 	})
 	if err != nil {
 		// The admission rolled back. Store diagnostics without claiming the delivery.

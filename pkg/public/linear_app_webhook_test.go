@@ -1,6 +1,7 @@
 package public
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,8 +23,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
+	"github.com/superplanehq/superplane/pkg/registry"
+	workercontexts "github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
 	"github.com/superplanehq/superplane/test/support/impl"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 	"gorm.io/datatypes"
 )
 
@@ -90,6 +94,43 @@ func Test__HandleLinearAppWebhook__DeliversIssueToTheTeamTrigger(t *testing.T) {
 
 	rejected := postLinearAppWebhook(server, body, linearSignature(body, "wrong-secret"))
 	require.Equal(t, http.StatusForbidden, rejected.Code)
+}
+
+func Test__HandleLinearAppWebhook__DoesNotReplayAFilteredDelivery(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+
+	const appSecret = "linear-app-webhook-secret"
+	t.Setenv(config.EnvLinearOAuthClientID, "hosted-client")
+	t.Setenv(config.EnvLinearOAuthClientSecret, "hosted-secret")
+	t.Setenv(config.EnvLinearOAuthWebhookSecret, appSecret)
+
+	r.Registry.Triggers["linear.onIssue"] = &linear.OnIssue{}
+	server := linearAppWebhookServer(t, r)
+	integration := readyLinearIntegration(t, r, "org-1", "acme")
+	webhookID := readyLinearAppWebhook(t, r, integration, "team-1")
+
+	body := withLinearTimestamp(t, []byte(`{
+		"action": "update",
+		"type": "Issue",
+		"organizationId": "org-1",
+		"url": "https://linear.app/acme/issue/ENG-1",
+		"data": {"id": "issue-1", "teamId": "team-1"}
+	}`), time.Now().UnixMilli())
+	signature := linearSignature(body, appSecret)
+	require.Equal(t, http.StatusOK, postLinearAppWebhook(server, body, signature).Code)
+	receipt := requireLinearReceipt(t, webhookID)
+	assert.Equal(t, models.LinearWebhookOutcomeIgnored, receipt.Outcome)
+	assert.Equal(t, 1, receipt.SubscriptionCount)
+
+	require.NoError(t, database.Conn().Model(&models.CanvasNode{}).Where("webhook_id = ?", webhookID).
+		Update("configuration", datatypes.NewJSONType(map[string]any{"team": "team-1", "actions": []string{"update"}})).Error)
+	require.Equal(t, http.StatusOK, postLinearAppWebhook(server, body, signature).Code)
+	assert.Equal(t, receipt.ID, requireLinearReceipt(t, webhookID).ID)
+
+	var events []models.CanvasEvent
+	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-1").Find(&events).Error)
+	assert.Empty(t, events)
 }
 
 func Test__HandleLinearAppWebhook__ConcurrentCopies(t *testing.T) {
@@ -247,6 +288,68 @@ func Test__HandleLinearAppWebhook__IgnoresAnAttachmentWithNoAttachmentTrigger(t 
 	assert.Empty(t, events)
 }
 
+func Test__HandleLinearAppWebhook__AttachmentLookupLeavesTheDatabaseAvailable(t *testing.T) {
+	r := support.Setup(t)
+	defer r.Close()
+
+	const appSecret = "linear-app-webhook-secret"
+	t.Setenv(config.EnvLinearOAuthClientID, "hosted-client")
+	t.Setenv(config.EnvLinearOAuthClientSecret, "hosted-secret")
+	t.Setenv(config.EnvLinearOAuthWebhookSecret, appSecret)
+
+	pool, err := database.Conn().DB()
+	require.NoError(t, err)
+	var policyDBError error
+	policyChecks := 0
+	deliveryStarted := false
+	r.Registry, err = registry.NewRegistry(r.Encryptor, registry.HTTPOptions{
+		PolicyResolver: func() (registry.HTTPPolicy, error) {
+			if !deliveryStarted {
+				return registry.HTTPPolicy{}, nil
+			}
+			policyChecks++
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			policyDBError = pool.PingContext(ctx)
+			return registry.HTTPPolicy{}, errors.New("policy unavailable")
+		},
+	})
+	require.NoError(t, err)
+	server := linearAppWebhookServer(t, r)
+	integration := readyLinearIntegration(t, r, "org-1", "acme")
+	integrationCtx := workercontexts.NewIntegrationContext(database.Conn(), nil, integration, r.Encryptor, r.Registry, nil)
+	require.NoError(t, integrationCtx.SetSecret(linear.OAuthAccessToken, []byte("test-token")))
+	readyLinearSubscription(t, r, integration, linearSubscription{
+		nodeID:        "trigger-attachment",
+		teamID:        "team-1",
+		resourceType:  linear.AttachmentResourceType,
+		triggerName:   "linear.onIssueAttachment",
+		configuration: map[string]any{"team": "team-1", "actions": []string{"create"}},
+	})
+	body := withLinearTimestamp(t, []byte(`{
+		"action": "create",
+		"type": "Attachment",
+		"organizationId": "org-1",
+		"data": {"id": "attachment-1", "issueId": "issue-1", "teamId": "team-1"}
+	}`), time.Now().UnixMilli())
+	maxOpen := pool.Stats().MaxOpenConnections
+	pool.SetMaxOpenConns(1)
+	defer pool.SetMaxOpenConns(maxOpen)
+
+	deliveryStarted = true
+	response := postLinearAppEvent(server, linear.AttachmentResourceType, body, linearSignature(body, appSecret))
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, 1, policyChecks)
+	assert.NoError(t, policyDBError, "the HTTP policy can check out the only database connection")
+
+	var events []models.CanvasEvent
+	require.NoError(t, database.Conn().Where("node_id = ?", "trigger-attachment").Find(&events).Error)
+	require.Len(t, events, 1)
+	attachment := events[0].Data.Data().(map[string]any)["data"].(map[string]any)["data"].(map[string]any)
+	assert.Equal(t, "attachment-1", attachment["id"])
+	assert.NotContains(t, attachment, "issue")
+}
+
 func Test__HandleLinearAppWebhook__DoesNotRepeatASuccessfulSubscription(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
@@ -274,6 +377,7 @@ func Test__HandleLinearAppWebhook__DoesNotRepeatASuccessfulSubscription(t *testi
 	})
 
 	failedAfterEmit := false
+	triggerError := errors.New("admission failed after event emission")
 	r.Registry.Triggers[retryTrigger] = impl.NewDummyTrigger(impl.DummyTriggerOptions{
 		Name: retryTrigger,
 		HandleWebhookFunc: func(ctx core.WebhookRequestContext) (int, *core.WebhookResponseBody, error) {
@@ -282,20 +386,36 @@ func Test__HandleLinearAppWebhook__DoesNotRepeatASuccessfulSubscription(t *testi
 				return code, response, err
 			}
 			failedAfterEmit = true
-			return http.StatusInternalServerError, nil, errors.New("admission failed after event emission")
+			return http.StatusInternalServerError, nil, triggerError
 		},
 	})
 	body := linearIssueWebhookBody(t, time.Now().UnixMilli())
 
+	transport := sentrytest.BindHub(t)
 	first := postLinearAppWebhook(server, body, linearSignature(body, appSecret))
 	require.Equal(t, http.StatusInternalServerError, first.Code)
 	require.True(t, failedAfterEmit)
+	assert.NotContains(t, first.Body.String(), triggerError.Error())
 
 	var events []models.CanvasEvent
 	require.NoError(t, database.Conn().Where("node_id IN ?", []string{"trigger-1", "trigger-bad"}).Find(&events).Error)
 	require.Len(t, events, 1)
 	assert.Equal(t, "trigger-1", events[0].NodeID)
 	assert.Equal(t, models.LinearWebhookOutcomeFailed, requireLinearReceipt(t, retryWebhook).Outcome)
+	var failedNode models.CanvasNode
+	require.NoError(t, database.Conn().Where("webhook_id = ?", retryWebhook).First(&failedNode).Error)
+	reports := transport.Events()
+	if assert.Len(t, reports, 1) {
+		report := reports[0]
+		assert.Contains(t, sentrytest.ExceptionText(report), triggerError.Error())
+		assert.Equal(t, retryWebhook.String(), report.Tags["webhook_id"])
+		assert.Equal(t, failedNode.NodeID, report.Tags["node_id"])
+		assert.Equal(t, failedNode.WorkflowID.String(), report.Tags["canvas_id"])
+		assert.Equal(t, r.Organization.ID.String(), report.Tags["organization_id"])
+		if report.Request != nil {
+			assert.Empty(t, report.Request.Data)
+		}
+	}
 
 	r.Registry.Triggers[retryTrigger] = &linear.OnIssue{}
 	retry := postLinearAppWebhook(server, body, linearSignature(body, appSecret))

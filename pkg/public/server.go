@@ -2486,6 +2486,7 @@ func (s *Server) executeTriggerNode(tx *gorm.DB, r *http.Request, body []byte, n
 	}
 
 	code, response, err := trigger.HandleWebhook(core.WebhookRequestContext{
+		Context:       ctx,
 		Body:          body,
 		Headers:       r.Header,
 		Query:         r.URL.Query(),
