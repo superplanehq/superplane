@@ -224,7 +224,7 @@ func TestRunClaudeCodeReviewerScriptReservesSubscription(t *testing.T) {
 			"machineType":    testRunnerMachineType,
 			"enableReviewer": true,
 			"model":          "claude-opus-5-5",
-			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review --base main"}},
+			"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "roborev review --local"}},
 			"credentials":    map[string]any{"source": runner.CredentialsSourceSubscription},
 		},
 		RunnerTasks:        tasks,
