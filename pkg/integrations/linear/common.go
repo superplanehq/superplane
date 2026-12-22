@@ -1,9 +1,11 @@
 package linear
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/superplanehq/superplane/pkg/core"
@@ -82,25 +84,38 @@ func verifyWebhookSignature(ctx core.WebhookRequestContext) (int, error) {
 	}
 
 	secret, err := ctx.Webhook.GetSecret()
-	if err != nil && AppWebhookSigningSecret(ctx.Integration) == "" {
-		return http.StatusInternalServerError, fmt.Errorf("error getting webhook secret: %v", err)
-	}
-
-	if SignatureMatches(signature, ctx.Body, secret) {
-		return http.StatusOK, nil
-	}
-
 	appSecret := AppWebhookSigningSecret(ctx.Integration)
-	if SignatureMatches(signature, ctx.Body, []byte(appSecret)) {
-		return http.StatusOK, nil
+	if !(err == nil && SignatureMatches(signature, ctx.Body, secret)) && !SignatureMatches(signature, ctx.Body, []byte(appSecret)) {
+		if err != nil {
+			return http.StatusInternalServerError, fmt.Errorf("error getting webhook secret: %w", err)
+		}
+		if len(secret) == 0 && appSecret == "" {
+			return http.StatusInternalServerError, fmt.Errorf("missing webhook secret")
+		}
+		return http.StatusForbidden, fmt.Errorf("invalid webhook signature")
 	}
 
-	if err != nil {
-		return http.StatusInternalServerError, fmt.Errorf("error getting webhook secret: %v", err)
+	if err := ValidateWebhookTimestamp(ctx.Body); err != nil {
+		return http.StatusForbidden, err
 	}
-	if len(secret) == 0 && appSecret == "" {
-		return http.StatusInternalServerError, fmt.Errorf("missing webhook secret")
+	return http.StatusOK, nil
+}
+
+// ValidateWebhookTimestamp checks freshness after the caller verifies the HMAC.
+func ValidateWebhookTimestamp(body []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return fmt.Errorf("invalid webhook payload: %w", err)
+	}
+	var timestamp int64
+	if err := json.Unmarshal(fields["webhookTimestamp"], &timestamp); err != nil || timestamp <= 0 {
+		return fmt.Errorf("invalid webhook timestamp")
 	}
 
-	return http.StatusForbidden, fmt.Errorf("invalid webhook signature")
+	// Linear retries after one minute, one hour, and six hours.
+	now := time.Now()
+	if timestamp < now.Add(-8*time.Hour).UnixMilli() || timestamp > now.Add(time.Minute).UnixMilli() {
+		return fmt.Errorf("webhook timestamp is outside the delivery window")
+	}
+	return nil
 }
