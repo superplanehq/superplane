@@ -394,6 +394,7 @@ func Test__ResolveEnvironmentCollectsUsageAndSetup(t *testing.T) {
 	assert.Equal(t, "echo install-sem-ai", resolved.Setups[0].Script)
 	assert.Equal(t, "gh-token", environmentValues(resolved.Variables)["GITHUB_TOKEN"])
 	assert.Equal(t, "sem-token", environmentValues(resolved.Variables)["SEMAPHORE_API_TOKEN"])
+	assert.JSONEq(t, `["GITHUB_TOKEN","SEMAPHORE_API_TOKEN"]`, environmentValues(resolved.Variables)[EnvSecretNames])
 }
 
 func environmentValues(environment []TaskEnvironmentVariable) map[string]string {

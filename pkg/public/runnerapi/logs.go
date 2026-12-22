@@ -1,6 +1,7 @@
 package runnerapi
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -9,9 +10,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerclientapi "github.com/superplanehq/superplane/pkg/runners/api"
 	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
+	"gorm.io/gorm"
 )
 
 func (s *Server) uploadTaskLogChunk(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +70,9 @@ func (s *Server) uploadTaskLogChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	var appendResult runnerlogs.AppendResult
 	if err == nil {
+		content, err = s.redactLogChunk(tx, task, lifecycle, content)
+	}
+	if err == nil {
 		appendResult, err = store.Append(r.Context(), taskID, sequence, content)
 	}
 	switch {
@@ -81,6 +87,53 @@ func (s *Server) uploadTaskLogChunk(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "failed to upload log chunk", http.StatusInternalServerError)
 	}
+}
+
+func (s *Server) redactLogChunk(tx *gorm.DB, task *models.RunnerTask, lifecycle *models.RunnerTaskLogLifecycle, content []byte) ([]byte, error) {
+	ciphertext, err := s.ensureLogRedaction(tx, task, lifecycle)
+	if err != nil {
+		return nil, err
+	}
+	if len(ciphertext) == 0 {
+		return content, nil
+	}
+	redactor, err := runnerlogs.OpenRedaction(tx.Statement.Context, encryption.ForDB(tx, s.encryptor), task.ID, ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	var redacted bytes.Buffer
+	_, err = redactor.WriteNDJSON(&redacted, bytes.NewReader(content))
+	return redacted.Bytes(), err
+}
+
+func (s *Server) ensureLogRedaction(tx *gorm.DB, task *models.RunnerTask, lifecycle *models.RunnerTaskLogLifecycle) ([]byte, error) {
+	if len(lifecycle.RedactionCiphertext) > 0 || !task.HasUnclassifiedLogs() {
+		return lifecycle.RedactionCiphertext, nil
+	}
+	// Tasks started before deployment can still have unredacted logs in the active store.
+	ctx := tx.Statement.Context
+	encryptor := encryption.ForDB(tx, s.encryptor)
+	payload, err := encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
+	if err != nil {
+		return nil, err
+	}
+	ciphertext, err := runnerlogs.SealRedaction(ctx, encryptor, task.ID, payload)
+	if err != nil || len(ciphertext) == 0 {
+		return nil, err
+	}
+	saved, err := task.InitializeLogRedaction(tx, ciphertext)
+	if err != nil || saved {
+		return ciphertext, err
+	}
+	// Credential registration can supply newer redaction values during recovery.
+	current, err := task.FindLifecycle(tx)
+	if err != nil {
+		return nil, err
+	}
+	if current.State != models.RunnerTaskLogStateActive {
+		return nil, models.ErrTaskLogLifecycleClosed
+	}
+	return current.RedactionCiphertext, nil
 }
 
 func writeLogUploadResponse(w http.ResponseWriter, stop bool) {
