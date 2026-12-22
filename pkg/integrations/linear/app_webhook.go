@@ -30,6 +30,7 @@ type AppEvent struct {
 	OrganizationID string
 	WorkspaceKey   string
 	ResourceType   string
+	Action         string
 	TeamID         string
 	TeamKey        string
 	// IssueID is the parent issue when the payload is not itself an issue.
@@ -120,10 +121,12 @@ func ParseAppEvent(headers http.Header, body []byte) (AppEvent, error) {
 	}
 
 	data, _ := payload["data"].(map[string]any)
+	action, _ := payload["action"].(string)
 	return AppEvent{
 		OrganizationID: webhookString(payload, "organizationId"),
 		WorkspaceKey:   workspaceKey(webhookString(payload, "url"), webhookString(data, "url")),
 		ResourceType:   eventType,
+		Action:         action,
 		TeamID:         eventTeamID(data),
 		TeamKey:        eventTeamKey(data),
 		IssueID:        eventIssueID(eventType, data),
@@ -187,15 +190,24 @@ func ResolveEventTeam(httpCtx core.HTTPContext, integration core.IntegrationCont
 
 type appAttachmentIssueKey struct{}
 
-// PrepareAttachment loads the parent issue before admission. A nil issue in the
-// context records that the trigger must emit without making another lookup.
-func (event AppEvent) PrepareAttachment(ctx context.Context, httpCtx core.HTTPContext, integration core.IntegrationContext) (context.Context, error) {
-	issue := event.parentIssue
-	var err error
-	if issue == nil && event.IssueID != "" {
-		issue, err = lookupWebhookIssue(httpCtx, integration, event.IssueID)
+// NeedsAttachmentIssue reports whether the attachment has a parent issue to load.
+func (event AppEvent) NeedsAttachmentIssue() bool {
+	return event.parentIssue == nil && event.IssueID != ""
+}
+
+// ResolveAttachmentIssue loads the parent issue if routing did not already load it.
+func (event AppEvent) ResolveAttachmentIssue(httpCtx core.HTTPContext, integration core.IntegrationContext) (AppEvent, error) {
+	if !event.NeedsAttachmentIssue() {
+		return event, nil
 	}
-	return context.WithValue(ctx, appAttachmentIssueKey{}, issue), err
+	issue, err := lookupWebhookIssue(httpCtx, integration, event.IssueID)
+	event.parentIssue = issue
+	return event, err
+}
+
+// AttachmentContext prevents a lookup during admission, even if the parent issue is unavailable.
+func (event AppEvent) AttachmentContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, appAttachmentIssueKey{}, event.parentIssue)
 }
 
 func lookupWebhookIssue(httpCtx core.HTTPContext, integration core.IntegrationContext, issueID string) (*Issue, error) {

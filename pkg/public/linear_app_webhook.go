@@ -94,6 +94,11 @@ func (s *Server) linearWebhookSecret(r *http.Request, integration *models.Integr
 	return linear.AppWebhookSigningSecret(integrationContext)
 }
 
+type linearAppSubscription struct {
+	webhook models.Webhook
+	config  linear.WebhookConfiguration
+}
+
 func (s *Server) deliverLinearAppWebhook(r *http.Request, integration *models.Integration, event linear.AppEvent, body []byte) int {
 	webhooks, err := models.ListIntegrationWebhooks(database.DB(r.Context()), integration.ID)
 	if err != nil {
@@ -104,11 +109,7 @@ func (s *Server) deliverLinearAppWebhook(r *http.Request, integration *models.In
 	metadata := linear.Metadata{}
 	_ = mapstructure.Decode(integration.Metadata.Data(), &metadata)
 
-	type readyWebhook struct {
-		webhook models.Webhook
-		config  linear.WebhookConfiguration
-	}
-	ready := make([]readyWebhook, 0, len(webhooks))
+	ready := make([]linearAppSubscription, 0, len(webhooks))
 	configs := make([]linear.WebhookConfiguration, 0, len(webhooks))
 	for i := range webhooks {
 		webhook := webhooks[i]
@@ -121,7 +122,7 @@ func (s *Server) deliverLinearAppWebhook(r *http.Request, integration *models.In
 			log.WithError(err).WithField("webhook_id", webhook.ID.String()).Error("failed to read Linear webhook configuration")
 			return http.StatusInternalServerError
 		}
-		ready = append(ready, readyWebhook{webhook: webhook, config: config})
+		ready = append(ready, linearAppSubscription{webhook: webhook, config: config})
 		configs = append(configs, config)
 	}
 
@@ -134,23 +135,18 @@ func (s *Server) deliverLinearAppWebhook(r *http.Request, integration *models.In
 		}
 	}
 
-	ready = slices.DeleteFunc(ready, func(subscription readyWebhook) bool {
+	ready = slices.DeleteFunc(ready, func(subscription linearAppSubscription) bool {
 		return !linear.SubscriptionMatches(subscription.config, event, metadata.Teams)
 	})
 	if len(ready) == 0 {
 		return http.StatusOK
 	}
+	deliveryKey := linear.DeliveryKey(body)
 	if event.ResourceType == linear.AttachmentResourceType {
-		integrationContext := contexts.NewIntegrationContext(database.DB(r.Context()), nil, integration, s.encryptor, s.registry, nil)
-		ctx, err := event.PrepareAttachment(r.Context(), s.registry.HTTPContext(), integrationContext)
-		if err != nil {
-			log.WithError(err).WithField("integration_id", integration.ID.String()).Warn("skipping Linear attachment issue enrichment")
-		}
-		r = r.WithContext(ctx)
+		r = s.prepareLinearAppAttachment(r, integration, event, ready, deliveryKey)
 	}
 
 	status := http.StatusOK
-	deliveryKey := linear.DeliveryKey(body)
 	for i := range ready {
 		webhook := ready[i].webhook
 		code, err := s.admitLinearAppDelivery(r, integration, &webhook, body, deliveryKey)
@@ -167,6 +163,61 @@ func (s *Server) deliverLinearAppWebhook(r *http.Request, integration *models.In
 		}
 	}
 	return status
+}
+
+func (s *Server) prepareLinearAppAttachment(r *http.Request, integration *models.Integration, event linear.AppEvent, subscriptions []linearAppSubscription, deliveryKey string) *http.Request {
+	if !event.NeedsAttachmentIssue() || event.Action == "" || r.Header.Get(linear.EventHeader) != linear.AttachmentResourceType {
+		return r.WithContext(event.AttachmentContext(r.Context()))
+	}
+
+	db := database.DB(r.Context())
+	// The precheck only controls enrichment. Admission still checks duplicates under the lock.
+	needed, err := linearAttachmentEnrichmentNeeded(db, subscriptions, deliveryKey, event.Action)
+	if err == nil && needed {
+		integrationContext := contexts.NewIntegrationContext(db, nil, integration, s.encryptor, s.registry, nil)
+		event, err = event.ResolveAttachmentIssue(s.registry.HTTPContext(), integrationContext)
+	}
+	if err != nil {
+		log.WithError(err).WithField("integration_id", integration.ID.String()).Warn("skipping Linear attachment issue enrichment")
+	}
+	return r.WithContext(event.AttachmentContext(r.Context()))
+}
+
+func linearAttachmentEnrichmentNeeded(db *gorm.DB, subscriptions []linearAppSubscription, deliveryKey, action string) (bool, error) {
+	attachmentTriggerName := (&linear.OnIssueAttachment{}).Name()
+	for _, subscription := range subscriptions {
+		webhookID := subscription.webhook.ID
+		processed, err := models.LinearWebhookDeliveryProcessed(db, webhookID, deliveryKey)
+		if err != nil {
+			return false, fmt.Errorf("check Linear delivery for webhook %s: %w", webhookID, err)
+		}
+		if processed {
+			continue
+		}
+
+		nodes, err := models.FindActiveWebhookNodesInTransaction(db, webhookID)
+		if err != nil {
+			return false, fmt.Errorf("find active nodes for webhook %s: %w", webhookID, err)
+		}
+		for _, node := range nodes {
+			trigger := node.Ref.Data().Trigger
+			if node.Type != models.NodeTypeTrigger || trigger == nil || trigger.Name != attachmentTriggerName {
+				continue
+			}
+			config := linear.OnIssueAttachmentConfiguration{}
+			if err := mapstructure.Decode(node.Configuration.Data(), &config); err != nil || !config.AcceptsAction(action) {
+				continue
+			}
+			paused, err := contexts.SkipPausedIntakeFeed(db, node.WorkflowID)
+			if err != nil {
+				return false, err
+			}
+			if !paused {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func (s *Server) admitLinearAppDelivery(r *http.Request, integration *models.Integration, webhook *models.Webhook, body []byte, deliveryKey string) (int, error) {

@@ -371,7 +371,7 @@ func Test__HandleLinearAppWebhook__AttachmentLookupLeavesTheDatabaseAvailable(t 
 	integration := readyLinearIntegration(t, r, "org-1", "acme")
 	integrationCtx := workercontexts.NewIntegrationContext(database.Conn(), nil, integration, r.Encryptor, r.Registry, nil)
 	require.NoError(t, integrationCtx.SetSecret(linear.OAuthAccessToken, []byte("test-token")))
-	readyLinearSubscription(t, r, integration, linearSubscription{
+	webhookID := readyLinearSubscription(t, r, integration, linearSubscription{
 		nodeID:        "trigger-attachment",
 		teamID:        "team-1",
 		resourceType:  linear.AttachmentResourceType,
@@ -400,6 +400,30 @@ func Test__HandleLinearAppWebhook__AttachmentLookupLeavesTheDatabaseAvailable(t 
 	attachment := events[0].Data.Data().(map[string]any)["data"].(map[string]any)["data"].(map[string]any)
 	assert.Equal(t, "attachment-1", attachment["id"])
 	assert.NotContains(t, attachment, "issue")
+
+	t.Run("processed delivery", func(t *testing.T) {
+		policyChecks = 0
+		response := postLinearAppEvent(server, linear.AttachmentResourceType, body, linearSignature(body, appSecret))
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.Zero(t, policyChecks)
+		assert.Equal(t, models.LinearWebhookOutcomeAccepted, requireLinearReceipt(t, webhookID).Outcome)
+	})
+
+	t.Run("action excluded", func(t *testing.T) {
+		policyChecks = 0
+		update := withLinearTimestamp(t, []byte(`{
+			"action": "update",
+			"type": "Attachment",
+			"organizationId": "org-1",
+			"data": {"id": "attachment-1", "issueId": "issue-1", "teamId": "team-1"}
+		}`), time.Now().UnixMilli())
+		response := postLinearAppEvent(server, linear.AttachmentResourceType, update, linearSignature(update, appSecret))
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.Zero(t, policyChecks)
+		receipts := linearReceipts(t, webhookID)
+		require.Len(t, receipts, 2)
+		assert.ElementsMatch(t, []string{models.LinearWebhookOutcomeAccepted, models.LinearWebhookOutcomeIgnored}, []string{receipts[0].Outcome, receipts[1].Outcome})
+	})
 }
 
 func Test__HandleLinearAppWebhook__DoesNotRepeatASuccessfulSubscription(t *testing.T) {
