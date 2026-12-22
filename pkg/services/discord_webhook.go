@@ -94,7 +94,7 @@ func discordOrganizationLine(feedback SupportFeedback) string {
 	}
 }
 
-func (c *DiscordWebhookClient) postJSON(payload map[string]string) error {
+func (c *DiscordWebhookClient) postJSON(payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal discord webhook payload: %w", err)
@@ -163,5 +163,8 @@ func (c *DiscordWebhookClient) do(req *http.Request) error {
 }
 
 func (c *DiscordWebhookClient) SendAccountAlert(content string) error {
-	return c.postJSON(map[string]string{"content": content})
+	return c.postJSON(map[string]any{
+		"content":          content,
+		"allowed_mentions": map[string]any{"parse": []string{}},
+	})
 }
