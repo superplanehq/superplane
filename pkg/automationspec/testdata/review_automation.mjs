@@ -12,10 +12,14 @@ const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
 const checks = [], reviews = [], threads = [];
+const taskChecks = new Map();
 let deniedStatuses = 0;
 globalThis.sdk = { checks: {
-  add: result => checks.push(result),
-  list: () => checks.at(-1) ?? { checks: [] },
+  add: result => {
+    checks.push(result);
+    for (const check of result.checks) taskChecks.set(check.key, check);
+  },
+  list: () => ({ checks: [...taskChecks.values()] }),
 } };
 const repo = { id: 7, full_name: "example/test" };
 const base = "b".repeat(40);
@@ -124,7 +128,10 @@ exports.ensureOpenCodeModelCatalog = () => "bundled";
 }
 
 function openFindings() {
-  return Object.fromEntries(checks.at(-1).checks.map(check => [check.key, Number(check.reason.match(/Open findings: (\d+)\./)[1])]));
+  return Object.fromEntries([...taskChecks.values()].flatMap(check => {
+    const match = check.reason.match(/Open findings: (\d+)\./);
+    return match ? [[check.key, Number(match[1])]] : [];
+  }));
 }
 
 pr.draft = true;
@@ -201,9 +208,25 @@ assert.equal(reviews.length, 3);
 pr.head.sha = "1".repeat(40);
 route = { harness: "openrouter", source: "hosted", model: "openai/test" };
 await review();
-const beforeCleanRetry = invocations;
+const afterFirstCleanReview = invocations;
 await review();
-assert.equal(invocations, beforeCleanRetry, "a clean review is reused with a read-only commit status token");
+assert.equal(invocations, afterFirstCleanReview, "a clean review is reused with a read-only commit status token");
+
+number = "124";
+await review();
+assert.equal(invocations, afterFirstCleanReview + 1, "a second pull request needs its own clean review");
+number = "123";
+await review();
+assert.equal(invocations, afterFirstCleanReview + 1, "a second pull request does not replace clean completion");
+
+pr.base.sha = "4".repeat(40);
+await review();
+const afterRetarget = invocations;
+assert.equal(afterRetarget, afterFirstCleanReview + 2, "a new base needs its own clean review");
+pr.base.sha = base;
+await review();
+assert.equal(invocations, afterRetarget, "returning to a completed comparison reuses the clean review");
+assert.equal(reviews.length, 3, "clean reviews do not post to GitHub");
 assert.equal(deniedStatuses, 0, "review completion does not need to update GitHub commit statuses");
 
 pr.head.sha = "5".repeat(40);
@@ -213,7 +236,7 @@ await assert.rejects(review(), /RoboRev timed out after 20 minutes using opencod
 assert.equal(checks.length, beforeTimeout, "an incomplete review does not record a completed check");
 mode = undefined;
 await review();
-assert.equal(invocations, beforeCleanRetry + 2, "retry runs again after timeout");
+assert.equal(invocations, afterRetarget + 2, "retry runs again after timeout");
 
 pr.head.sha = "3".repeat(40);
 mode = "checksum";
@@ -248,7 +271,7 @@ number = "124";
 await review();
 assert.equal(reviews.length, 5);
 assert.equal(reviews.at(-1).number, "124");
-assert.match(checks.at(-1).checks[0].reason, /PR #124 /);
+assert.match(taskChecks.get("code-review-confidence").reason, /PR #124 /);
 await review();
 number = "123";
 await review();

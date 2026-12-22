@@ -38,6 +38,7 @@ steps:
       const verification = tag + "verification=" + head + " -->";
       const comparison = tag + "base=" + pr.base.sha + " -->";
       const reviewTarget = `PR #${number} in ${repo} at ${head} against ${pr.base.sha}.`;
+      const completionKey = "roborev-completed-" + hash(JSON.stringify([scope, head, pr.base.sha]));
       const priority = { critical: "P0", high: "P1", medium: "P2" };
       const marker = /^<!-- superplane-reviewer:v1 finding=([a-z0-9-]+) priority=P[012] head=[a-f0-9]{40} -->$/m;
       const resultMarker = /^<!-- superplane-reviewer:v1 result=([a-z0-9-]+) priority=(P[012]) area=(correctness|security|performance) -->$/gm;
@@ -370,6 +371,9 @@ steps:
             score: first ? Number(first[1]) + 1 : 5, max_score: 5, level: first ? "critical" : "positive",
             reason: `${reviewTarget} Open findings: ${matching.length}.` };
         });
+        // Keep completion even after another comparison replaces the displayed scores.
+        checks.push({ key: completionKey, name: `RoboRev completion for PR #${number}`,
+          score: 1, max_score: 1, level: "positive", reason: `${reviewTarget} Review complete.` });
         await superplane.checks.add({ checks });
       }
 
@@ -377,8 +381,7 @@ steps:
         if (!current()) return;
         // Completed reviews are recorded even when there is nothing to post to GitHub.
         const { checks } = await superplane.checks.list();
-        if (checks.some(check => check.key === "code-review-confidence" &&
-            check.reason.startsWith(reviewTarget + " "))) return;
+        if (checks.some(check => check.key === completionKey)) return;
         const previous = history().recovered;
         if (previous) {
           await report(previous);
