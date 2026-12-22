@@ -141,9 +141,13 @@ func TestPersonalCodexConnectionDoesNotActivateWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, lease)
 	assert.Nil(t, lease.FactoryID)
+	require.NoError(t, db.Model(connection).Update("verification_url", "https://example.invalid/device").Error)
 	view, err := DescribeFactoryCodexConnection(ctx, r.Organization.ID.String(), &pb.DescribeFactoryCodexConnectionRequest{FactoryId: factory.ID.String()})
 	require.NoError(t, err)
 	assert.Equal(t, started.Connection.Id, view.Connection.Id)
+	assert.Equal(t, models.CodexConnectionStatusPending, view.Connection.Status)
+	assert.Empty(t, view.Connection.VerificationCode)
+	assert.Empty(t, view.Connection.VerificationUrl)
 	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
 	require.NoError(t, err)
 	assert.False(t, saved.OnboardingConfigValue().CodexSubscription)
@@ -188,7 +192,7 @@ func TestCancelFactoryCodexConnectionReportsCancellationUntilRunnerDeletion(t *t
 				require.NoError(t, connection.BeginCatalogRefresh(db, task.ID, now))
 			} else {
 				require.NoError(t, connection.BeginLogin(db, task.ID, now))
-				require.NoError(t, connection.RecordDeviceCode(db, task.ID, connection.ReservationGeneration, "https://auth.openai.com/codex/device", "TEST-CODE", now))
+				require.NoError(t, connection.RecordDeviceCode(db, task.ID, connection.ReservationGeneration, "https://example.invalid/device", "TEST-CODE", now))
 			}
 			require.NoError(t, task.Reserve(db, runner.ID))
 			require.NoError(t, task.Start(db, runner, "test", now))
@@ -202,6 +206,7 @@ func TestCancelFactoryCodexConnectionReportsCancellationUntilRunnerDeletion(t *t
 			assert.Equal(t, test.status, before.Connection.Status)
 			if test.status == models.CodexConnectionStatusPending {
 				assert.Equal(t, "TEST-CODE", before.Connection.VerificationCode)
+				assert.Equal(t, "https://auth.openai.com/codex/device", before.Connection.VerificationUrl)
 			}
 
 			canceled, err := CancelFactoryCodexConnection(ctx, crypto.NewNoOpEncryptor(), r.Organization.ID.String(), &pb.CancelFactoryCodexConnectionRequest{FactoryId: factory.ID.String()})
@@ -216,6 +221,7 @@ func TestCancelFactoryCodexConnectionReportsCancellationUntilRunnerDeletion(t *t
 			require.NoError(t, err)
 			assert.Equal(t, test.cancelingStatus, refreshed.Connection.Status)
 			assert.Empty(t, refreshed.Connection.VerificationCode)
+			assert.Empty(t, refreshed.Connection.VerificationUrl)
 			stored, err := models.FindCodexConnection(db, r.Organization.ID, r.User)
 			require.NoError(t, err)
 			assert.Equal(t, test.status, stored.Status)
