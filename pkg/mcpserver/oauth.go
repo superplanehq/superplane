@@ -42,14 +42,15 @@ type AuthorizeRequest struct {
 }
 
 type TokenIssue struct {
-	PasswordVersion string
-	UserID          uuid.UUID
-	OrgID           uuid.UUID
-	FactoryID       uuid.UUID
-	FactoryIDs      []uuid.UUID
-	ClientID        string
-	Resource        string
-	Scopes          []string
+	MCPCredentialsVersion int64
+	PasswordVersion       string
+	UserID                uuid.UUID
+	OrgID                 uuid.UUID
+	FactoryID             uuid.UUID
+	FactoryIDs            []uuid.UUID
+	ClientID              string
+	Resource              string
+	Scopes                []string
 }
 
 type OAuthError struct {
@@ -349,11 +350,12 @@ func ExchangeAuthorizationCode(tx *gorm.DB, values url.Values, resource string) 
 		return nil, "", &OAuthError{Code: "invalid_target", Description: "resource does not match this server", Status: http.StatusBadRequest}
 	}
 
-	account, err := models.LockMCPOAuthAccount(tx, &models.MCPOAuthCode{}, "code_hash", crypto.HashToken(code))
+	hash := crypto.HashToken(code)
+	account, orgID, err := models.LockMCPOAuthOwner(tx, &models.MCPOAuthCode{}, "code_hash", hash)
 	if err != nil {
 		return nil, "", credentialLookupError(err)
 	}
-	stored, err := models.FindMCPOAuthCode(tx, crypto.HashToken(code), time.Now())
+	stored, err := models.FindMCPOAuthCode(tx, hash, time.Now())
 	if err != nil {
 		return nil, "", credentialLookupError(err)
 	}
@@ -366,7 +368,11 @@ func ExchangeAuthorizationCode(tx *gorm.DB, values url.Values, resource string) 
 	if err := models.DeleteMCPOAuthCode(tx, stored); err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to issue tokens", Status: http.StatusInternalServerError}
 	}
-	if UserAccountBlocked(tx, stored.UserID) {
+	member, err := activeOAuthMember(tx, account, orgID, stored.OrganizationID, stored.UserID)
+	if err != nil {
+		return nil, "", credentialLookupError(err)
+	}
+	if account.IsBlocked() {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "authorization code is not valid", Status: http.StatusBadRequest}
 	}
 	issue, err := tokenIssueFromGrant(stored.UserID, stored.OrganizationID, stored.WorkspaceIDs(), stored.ClientID, stored.Resource, []string(stored.Scopes))
@@ -375,6 +381,7 @@ func ExchangeAuthorizationCode(tx *gorm.DB, values url.Values, resource string) 
 	}
 
 	issue.PasswordVersion = account.PasswordVersion()
+	issue.MCPCredentialsVersion = member.MCPCredentialsVersion
 	refresh, err := storeRefreshToken(tx, issue)
 	if err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to issue refresh token", Status: http.StatusInternalServerError}
@@ -396,11 +403,12 @@ func RefreshTokens(tx *gorm.DB, values url.Values, resource string) (*TokenIssue
 		return nil, "", &OAuthError{Code: "invalid_target", Description: "resource does not match this server", Status: http.StatusBadRequest}
 	}
 
-	account, err := models.LockMCPOAuthAccount(tx, &models.MCPOAuthRefreshToken{}, "token_hash", crypto.HashToken(raw))
+	hash := crypto.HashToken(raw)
+	account, orgID, err := models.LockMCPOAuthOwner(tx, &models.MCPOAuthRefreshToken{}, "token_hash", hash)
 	if err != nil {
 		return nil, "", credentialLookupError(err)
 	}
-	stored, err := models.FindMCPOAuthRefreshToken(tx, crypto.HashToken(raw), time.Now())
+	stored, err := models.FindMCPOAuthRefreshToken(tx, hash, time.Now())
 	if err != nil {
 		return nil, "", credentialLookupError(err)
 	}
@@ -415,20 +423,22 @@ func RefreshTokens(tx *gorm.DB, values url.Values, resource string) (*TokenIssue
 			return nil, "", invalidScope()
 		}
 	}
-	if UserAccountBlocked(tx, stored.UserID) {
-		if err := models.DeleteMCPOAuthRefreshToken(tx, stored); err != nil {
-			return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
-		}
-		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
+	member, err := activeOAuthMember(tx, account, orgID, stored.OrganizationID, stored.UserID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, "", credentialLookupError(err)
 	}
 	if err := models.DeleteMCPOAuthRefreshToken(tx, stored); err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
+	}
+	if member == nil || account.IsBlocked() || stored.MCPCredentialsVersion != member.MCPCredentialsVersion {
+		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
 	}
 	issue, err := tokenIssueFromGrant(stored.UserID, stored.OrganizationID, stored.WorkspaceIDs(), stored.ClientID, stored.Resource, []string(stored.Scopes))
 	if err != nil {
 		return nil, "", &OAuthError{Code: "invalid_grant", Description: "refresh token is not valid", Status: http.StatusBadRequest}
 	}
 	issue.PasswordVersion = account.PasswordVersion()
+	issue.MCPCredentialsVersion = member.MCPCredentialsVersion
 	refresh, err := storeRefreshToken(tx, issue)
 	if err != nil {
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
@@ -477,6 +487,20 @@ func credentialLookupError(err error) *OAuthError {
 	return &OAuthError{Code: "server_error", Description: "failed to load credential", Status: http.StatusInternalServerError}
 }
 
+func activeOAuthMember(tx *gorm.DB, account *models.Account, lockedOrgID, grantOrgID, userID uuid.UUID) (*models.User, error) {
+	if lockedOrgID != grantOrgID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	member, err := models.FindActiveUserByIDInTransaction(tx, lockedOrgID.String(), userID.String())
+	if err != nil {
+		return nil, err
+	}
+	if !member.IsHuman() || member.AccountID == nil || *member.AccountID != account.ID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return member, nil
+}
+
 func storeRefreshToken(tx *gorm.DB, issue TokenIssue) (string, error) {
 	ids, err := issue.workspaceIDs()
 	if err != nil {
@@ -487,14 +511,15 @@ func storeRefreshToken(tx *gorm.DB, issue TokenIssue) (string, error) {
 		return "", err
 	}
 	err = models.CreateMCPOAuthRefreshToken(tx, &models.MCPOAuthRefreshToken{
-		TokenHash:      crypto.HashToken(raw),
-		ClientID:       issue.ClientID,
-		UserID:         issue.UserID,
-		OrganizationID: issue.OrgID,
-		FactoryIDs:     datatypes.NewJSONSlice(factoryIDStrings(ids)),
-		Resource:       issue.Resource,
-		Scopes:         datatypes.NewJSONSlice(issue.Scopes),
-		ExpiresAt:      time.Now().Add(RefreshTokenTTL),
+		MCPCredentialsVersion: issue.MCPCredentialsVersion,
+		TokenHash:             crypto.HashToken(raw),
+		ClientID:              issue.ClientID,
+		UserID:                issue.UserID,
+		OrganizationID:        issue.OrgID,
+		FactoryIDs:            datatypes.NewJSONSlice(factoryIDStrings(ids)),
+		Resource:              issue.Resource,
+		Scopes:                datatypes.NewJSONSlice(issue.Scopes),
+		ExpiresAt:             time.Now().Add(RefreshTokenTTL),
 	})
 	if err != nil {
 		return "", err
@@ -522,13 +547,13 @@ func AccessGrantIsActive(tx *gorm.DB, claims *AccessClaims, now time.Time) bool 
 	return false
 }
 
-func AccessPasswordIsFresh(tx *gorm.DB, claims *AccessClaims) bool {
-	user, err := models.FindActiveUserByIDAnyOrg(tx, claims.UserID)
-	if err != nil || user.AccountID == nil {
+func AccessCredentialsAreCurrent(tx *gorm.DB, claims *AccessClaims) bool {
+	user, err := models.FindActiveUserByIDInTransaction(tx, claims.OrgID.String(), claims.UserID.String())
+	if err != nil || !user.IsHuman() || user.AccountID == nil || user.MCPCredentialsVersion != claims.MCPCredentialsVersion {
 		return false
 	}
 	var account models.Account
-	if err := tx.Where("id = ?", *user.AccountID).First(&account).Error; err != nil {
+	if err := tx.Where("id = ?", *user.AccountID).First(&account).Error; err != nil || account.IsBlocked() {
 		return false
 	}
 	if claims.PasswordVersion == "" {

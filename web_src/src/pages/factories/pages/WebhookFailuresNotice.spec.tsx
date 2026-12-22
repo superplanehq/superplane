@@ -3,7 +3,16 @@ import { client } from "@/api-client/client.gen";
 import { integrationKeys } from "@/hooks/useIntegrations";
 import { WebhookSetupListener } from "@/hooks/useWebhookSetupWebsocket";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
 
@@ -188,8 +197,9 @@ function receiveWebhookSetupChanged() {
 it("clears the workspace notice when a live setup update resolves the webhook", async () => {
   await retrySingleWebhook();
   workspaceIntegrations[0].status!.webhookFailures = [];
+  const noticeRemoved = waitForElementToBeRemoved(() => screen.queryByRole("alert"));
   receiveWebhookSetupChanged();
-  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  await noticeRemoved;
 });
 
 it("shows the current webhook error and enables retry after a live failure update", async () => {

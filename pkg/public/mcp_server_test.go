@@ -2,29 +2,43 @@ package public
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	jwtclaims "github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/ee/sso"
+	"github.com/superplanehq/superplane/ee/sso/core"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/licensing"
+	"github.com/superplanehq/superplane/pkg/licensing/licensingtest"
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/mcpserver"
 	"github.com/superplanehq/superplane/pkg/models"
+	factorypb "github.com/superplanehq/superplane/pkg/protos/factories"
+	organizationpb "github.com/superplanehq/superplane/pkg/protos/organizations"
+	"github.com/superplanehq/superplane/pkg/services"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const mcpTestPKCEVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
@@ -319,6 +333,389 @@ func TestMCPRevokedGrantReturns401(t *testing.T) {
 	rec = httptest.NewRecorder()
 	server.Router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestMCPMembershipRevocation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		legacyRemoval  bool
+		ssoRestore     bool
+		initialVersion int64
+	}{
+		{name: "upgraded removal and invitation"},
+		{name: "legacy removal and invitation", legacyRemoval: true},
+		{name: "legacy removal and SSO", legacyRemoval: true, ssoRestore: true, initialVersion: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, server, signer := mcpEnabledServer(t)
+			db := database.DB(t.Context())
+			member := createMCPMember(t, r)
+			orgID := member.OrganizationID
+			require.NoError(t, db.Model(member).UpdateColumn("mcp_credentials_version", tc.initialVersion).Error)
+			makeWorkspace := func(orgID uuid.UUID) *models.Factory {
+				require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
+				require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
+				factory, err := models.CreateFactory(db, orgID, "Membership fixture", "", "MCP")
+				require.NoError(t, err)
+				return factory
+			}
+			factory := makeWorkspace(orgID)
+			cookie, err := authentication.GenerateAccountToken(signer, member.AccountID.String(), time.Now(), time.Hour, nil)
+			require.NoError(t, err)
+			otherOrg, err := models.CreateOrganization(support.RandomName("org"), "Other")
+			require.NoError(t, err)
+			otherMember, err := models.CreateUser(otherOrg.ID, *member.AccountID, member.GetEmail(), member.Name)
+			require.NoError(t, err)
+			require.NoError(t, r.AuthService.AssignRole(otherMember.ID.String(), models.RoleOrgOperator, otherOrg.ID.String(), models.DomainTypeOrganization))
+			otherFactory := makeWorkspace(otherOrg.ID)
+
+			review := func(factory *models.Factory) url.Values {
+				initial := submitMCPAuthorization(server, cookie, http.MethodGet, mcpAuthorizationQuery())
+				require.Equal(t, http.StatusOK, initial.Code)
+				org := factory.OrganizationID.String()
+				form := url.Values{"consent": {mcpConsentToken(t, initial.Body.String())}, "organization_id": {org}}
+				selected := submitMCPAuthorization(server, cookie, http.MethodPost, form)
+				require.Equal(t, http.StatusOK, selected.Code)
+				form.Set("consent", mcpConsentToken(t, selected.Body.String()))
+				form.Set("workspaces_for", org)
+				form.Set("factory_id", factory.ID.String())
+				return form
+			}
+			approve := func(form url.Values) string {
+				res := submitMCPAuthorization(server, cookie, http.MethodPost, form)
+				require.Equal(t, http.StatusFound, res.Code, res.Body.String())
+				location, err := url.Parse(res.Header().Get("Location"))
+				require.NoError(t, err)
+				return location.Query().Get("code")
+			}
+			exchange := func(code string) *httptest.ResponseRecorder {
+				return exchangeMCPCode(server, code, mcpserver.LocalClientID, mcpserver.CursorRedirectURIs[0])
+			}
+			refresh := func(token string) *httptest.ResponseRecorder {
+				return passwordMCPRefresh(server, token, mcpserver.LocalClientID)
+			}
+			checkAccess := func(token string, status int) {
+				req := mcpRequest(http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+				req.Header.Set("Authorization", "Bearer "+token)
+				res := httptest.NewRecorder()
+				server.Router.ServeHTTP(res, req)
+				require.Equal(t, status, res.Code, res.Body.String())
+			}
+
+			oldReview := review(factory)
+			oldAccess, oldRefresh := passwordMCPTokens(t, exchange(approve(oldReview)))
+			pending := approve(oldReview)
+			delayedCode := approve(oldReview)
+			otherAccess, otherRefresh := passwordMCPTokens(t, exchange(approve(review(otherFactory))))
+			checkAccess(oldAccess, http.StatusOK)
+			oldClaims, err := mcpserver.ParseAccessToken(signer, oldAccess, "http://localhost:8000/mcp")
+			require.NoError(t, err)
+			var delayedIssue *mcpserver.TokenIssue
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				var oauthErr *mcpserver.OAuthError
+				delayedIssue, _, oauthErr = mcpserver.ExchangeAuthorizationCode(tx, mcpCodeExchangeForm(delayedCode, oldClaims.ClientID, mcpserver.CursorRedirectURIs[0]), oldClaims.Resource)
+				if oauthErr != nil {
+					return oauthErr
+				}
+				return nil
+			}))
+
+			assertRevoked := func() {
+				require.False(t, mcpserver.AccessGrantIsActive(db, oldClaims, time.Now()), "the previous reader must find no live grant")
+				_, err := models.FindMCPOAuthCode(db, crypto.HashToken(pending), time.Now())
+				require.ErrorIs(t, err, models.ErrMCPOAuthCodeNotFound)
+				_, err = models.FindMCPOAuthRefreshToken(db, crypto.HashToken(oldRefresh), time.Now())
+				require.ErrorIs(t, err, models.ErrMCPOAuthRefreshNotFound)
+			}
+			wantVersion := tc.initialVersion + 1
+			if tc.legacyRemoval {
+				require.NoError(t, member.SoftDelete(db, time.Now(), ""))
+				_, err := models.FindMCPOAuthCode(db, crypto.HashToken(pending), time.Now())
+				require.NoError(t, err)
+				_, err = models.FindMCPOAuthRefreshToken(db, crypto.HashToken(oldRefresh), time.Now())
+				require.NoError(t, err)
+			} else {
+				_, err := organizations.RemoveUser(t.Context(), r.AuthService, orgID.String(), member.ID.String())
+				require.NoError(t, err)
+				assertRevoked()
+				var removed models.User
+				require.NoError(t, db.Unscoped().First(&removed, "id = ?", member.ID).Error)
+				require.Equal(t, wantVersion, removed.MCPCredentialsVersion)
+				wantVersion++
+			}
+			checkAccess(oldAccess, http.StatusUnauthorized)
+			if tc.ssoRestore {
+				restoreMCPMemberWithSSO(t, r, member)
+			} else {
+				reinviteMCPMember(t, r, member)
+			}
+			restored, err := models.FindActiveHumanUserByAccountAndOrganization(db, orgID, *member.AccountID)
+			require.NoError(t, err)
+			require.Equal(t, member.ID, restored.ID)
+			require.Equal(t, wantVersion, restored.MCPCredentialsVersion)
+			assertRevoked()
+			checkAccess(oldAccess, http.StatusUnauthorized)
+			for _, res := range []*httptest.ResponseRecorder{exchange(pending), refresh(oldRefresh)} {
+				require.Equal(t, http.StatusBadRequest, res.Code)
+				require.Contains(t, res.Body.String(), `"invalid_grant"`)
+			}
+			// An old writer can still insert a baseline refresh grant during rollout.
+			baselineRefresh := uuid.NewString()
+			require.NoError(t, models.CreateMCPOAuthRefreshToken(db, &models.MCPOAuthRefreshToken{
+				TokenHash: crypto.HashToken(baselineRefresh), ClientID: oldClaims.ClientID, OrganizationID: orgID,
+				UserID: member.ID, FactoryID: factory.ID, Resource: oldClaims.Resource,
+				Scopes: datatypes.NewJSONSlice(oldClaims.Scopes), ExpiresAt: time.Now().Add(time.Hour),
+			}))
+			staleRefresh := refresh(baselineRefresh)
+			require.Equal(t, http.StatusBadRequest, staleRefresh.Code)
+			require.Contains(t, staleRefresh.Body.String(), `"invalid_grant"`)
+			staleReview := submitMCPAuthorization(server, cookie, http.MethodPost, oldReview)
+			require.Equal(t, http.StatusConflict, staleReview.Code)
+			require.Empty(t, staleReview.Header().Get("Location"))
+
+			freshAccess, freshRefresh := passwordMCPTokens(t, exchange(approve(review(factory))))
+			require.True(t, mcpserver.AccessGrantIsActive(db, oldClaims, time.Now()), "the previous reader sees the new matching grant")
+			// Older readers ignore the additive claim but still check expiration.
+			freshJWT, err := signer.ValidateAndGetClaims(freshAccess)
+			require.NoError(t, err)
+			require.Equal(t, oldClaims.UserID.String(), freshJWT["sub"])
+			require.Equal(t, oldClaims.Resource, freshJWT["aud"])
+			oldJWT, err := signer.ValidateAndGetClaims(oldAccess)
+			require.NoError(t, err)
+			oldExpiry := int64(oldJWT["exp"].(float64))
+			require.Equal(t, int64(time.Hour/time.Second), oldExpiry-int64(oldJWT["iat"].(float64)))
+			require.False(t, oldJWT.VerifyExpiresAt(oldExpiry, true))
+
+			// A malformed version must not be interpreted as a missing version.
+			legacyJWT, err := signer.ValidateAndGetClaims(otherAccess)
+			require.NoError(t, err)
+			legacyJWT["mcp_credentials_version"] = 0
+			malformed, err := jwtclaims.NewWithClaims(jwtclaims.SigningMethodHS256, legacyJWT).SignedString([]byte(signer.Secret))
+			require.NoError(t, err)
+			checkAccess(malformed, http.StatusUnauthorized)
+			checkAccess(oldAccess, http.StatusUnauthorized)
+			// Signing after removal must still use the version captured by the exchange.
+			delayedClaims := *oldClaims
+			delayedClaims.MCPCredentialsVersion = delayedIssue.MCPCredentialsVersion
+			delayed, err := mcpserver.MintAccessToken(signer, delayedClaims, time.Hour)
+			require.NoError(t, err)
+			checkAccess(delayed, http.StatusUnauthorized)
+			checkAccess(freshAccess, http.StatusOK)
+			rotatedAccess, _ := passwordMCPTokens(t, refresh(freshRefresh))
+			checkAccess(rotatedAccess, http.StatusOK)
+			checkAccess(otherAccess, http.StatusOK)
+			passwordMCPTokens(t, refresh(otherRefresh))
+		})
+	}
+}
+
+func TestMCPAuthorizeRequiresNewConsentForReplacementMembership(t *testing.T) {
+	r, server, signer := mcpEnabledServer(t)
+	server.sso = sso.New(sso.Config{})
+	db := database.DB(t.Context())
+	member := createMCPMember(t, r)
+	orgID := member.OrganizationID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
+	factory, err := models.CreateFactory(db, orgID, "Consent workspace", "", "CNS")
+	require.NoError(t, err)
+	session, err := authentication.GenerateAccountToken(signer, member.AccountID.String(), time.Now(), time.Hour)
+	require.NoError(t, err)
+	review := submitMCPAuthorization(server, session, http.MethodGet, mcpAuthorizationQuery())
+	require.Equal(t, http.StatusOK, review.Code)
+	form := url.Values{
+		"consent": {mcpConsentToken(t, review.Body.String())}, "organization_id": {orgID.String()},
+		"workspaces_for": {orgID.String()}, "factory_id": {factory.ID.String()},
+	}
+
+	account, err := models.FindAccountByID(member.AccountID.String())
+	require.NoError(t, err)
+	newEmail := uuid.NewString() + "@example.com"
+	require.NoError(t, db.Create(&models.AccountProvider{
+		AccountID: account.ID, Provider: "google", ProviderID: uuid.NewString(), Email: newEmail,
+	}).Error)
+	_, err = organizations.RemoveUser(t.Context(), r.AuthService, orgID.String(), member.ID.String())
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return account.SetEmail(tx, newEmail) }))
+	invitation := *member
+	invitation.Email = &newEmail
+	reinviteMCPMember(t, r, &invitation)
+	replacement, err := models.FindActiveHumanUserByAccountAndOrganization(db, orgID, account.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, member.ID, replacement.ID)
+	require.Equal(t, member.MCPCredentialsVersion, replacement.MCPCredentialsVersion)
+
+	stale := submitMCPAuthorization(server, session, http.MethodPost, form)
+	require.Equal(t, http.StatusConflict, stale.Code)
+	require.Empty(t, stale.Header().Get("Location"))
+	form.Set("consent", mcpConsentToken(t, stale.Body.String()))
+	assertMCPAuthorizationScopes(t, server, submitMCPAuthorization(server, session, http.MethodPost, form), "work_orders:read")
+}
+
+func reinviteMCPMember(t *testing.T, r *support.ResourceRegistry, member *models.User) {
+	t.Helper()
+	service := &organizations.InvitationService{AuthService: r.AuthService, EmailService: services.NewNoopEmailService(), BaseURL: "https://example.com"}
+	invitation, err := service.Create(t.Context(), member.OrganizationID.String(), r.User.String(), &organizationpb.CreateInvitationRequest{Email: member.GetEmail()})
+	require.NoError(t, err)
+	_, err = service.Accept(t.Context(), member.AccountID.String(), strings.TrimPrefix(invitation.AcceptanceUrl, "https://example.com/invitations/"))
+	require.NoError(t, err)
+}
+
+func createMCPMember(t *testing.T, r *support.ResourceRegistry) *models.User {
+	t.Helper()
+	account, err := models.CreateAccount("MCP member", uuid.NewString()+"@example.com")
+	require.NoError(t, err)
+	member, err := models.CreateUser(r.Organization.ID, account.ID, account.Email, account.Name)
+	require.NoError(t, err)
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), models.RoleOrgOperator, r.Organization.ID.String(), models.DomainTypeOrganization))
+	return member
+}
+
+func restoreMCPMemberWithSSO(t *testing.T, r *support.ResourceRegistry, member *models.User) {
+	t.Helper()
+	db := database.DB(t.Context())
+	conn := &models.SSOConnection{
+		OrganizationID: member.OrganizationID, Protocol: models.SSOProtocolOIDC,
+		Preset: models.SSOPresetGeneric, DisplayName: "Test SSO", Status: models.SSOStatusActive,
+		DefaultRole: models.RoleOrgOperator, JITEnabled: true, Config: datatypes.JSON(`{}`),
+		Enforcement: models.SSOEnforcementOptional, MaxSessionAgeSeconds: models.SSODefaultSessionAge,
+	}
+	require.NoError(t, conn.Save(db))
+	subject := uuid.NewString()
+	require.NoError(t, db.Create(&models.SSOIdentity{
+		ConnectionID: conn.ID, OrganizationID: member.OrganizationID, AccountID: *member.AccountID,
+		UserID: &member.ID, Subject: &subject, Email: member.GetEmail(), Active: true, ProvisionedBy: models.SSOProvisionedByJIT,
+	}).Error)
+	pipeline := core.Pipeline{Auth: r.AuthService, Entitlements: licensingtest.OrganizationEntitlements{member.OrganizationID: {licensing.FeatureSSO}}}
+	result, err := pipeline.SignIn(t.Context(), conn, core.ExternalIdentity{Subject: subject, Email: member.GetEmail(), EmailVerified: true}, "/", nil)
+	require.NoError(t, err)
+	require.Equal(t, member.AccountID.String(), result.AccountID)
+}
+
+func TestMCPMembershipRemovalRace(t *testing.T) {
+	for _, operation := range []string{"consent", "exchange", "refresh", "workspace revocation"} {
+		for _, removalFirst := range []bool{false, true} {
+			order := "oauth-first"
+			if removalFirst {
+				order = "removal-first"
+			}
+			t.Run(operation+"/"+order, func(t *testing.T) {
+				r, server, signer := mcpEnabledServer(t)
+				db := database.DB(t.Context())
+				orgID := r.Organization.ID
+				member := createMCPMember(t, r)
+				require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureFactories))
+				require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureSuperPlaneMCPServer))
+				factory, err := models.CreateFactory(db, orgID, "Race workspace", "", "RAC")
+				require.NoError(t, err)
+				session, err := authentication.GenerateAccountToken(signer, member.AccountID.String(), time.Now(), time.Hour)
+				require.NoError(t, err)
+				cookie := &http.Cookie{Name: "account_token", Value: session}
+				client, redirect := mcpserver.LocalClientID, mcpserver.CursorRedirectURIs[0]
+				pending := passwordMCPCode(t, server, cookie, orgID.String(), factory.ID.String(), client)
+				issuedCode := passwordMCPCode(t, server, cookie, orgID.String(), factory.ID.String(), client)
+				_, refresh := passwordMCPTokens(t, exchangeMCPCode(server, issuedCode, client, redirect))
+				stored, err := models.FindMCPOAuthRefreshToken(db, crypto.HashToken(refresh), time.Now())
+				require.NoError(t, err)
+				review := submitMCPAuthorization(server, session, http.MethodGet, mcpAuthorizationQuery())
+				require.Equal(t, http.StatusOK, review.Code)
+				form := url.Values{
+					"consent": {mcpConsentToken(t, review.Body.String())}, "organization_id": {orgID.String()},
+					"workspaces_for": {orgID.String()}, "factory_id": {factory.ID.String()},
+				}
+				path := "/oauth/authorize"
+				if operation == "exchange" {
+					path, form = "/oauth/token", mcpCodeExchangeForm(pending, client, redirect)
+				}
+				if operation == "refresh" {
+					path, form = "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {client}}
+				}
+				var response *httptest.ResponseRecorder
+				oauth := func(ctx context.Context) error {
+					if operation == "workspace revocation" {
+						_, err := factories.RevokeFactoryMCPClient(ctx, orgID.String(), &factorypb.RevokeFactoryMCPClientRequest{
+							FactoryId: factory.ID.String(), ClientId: stored.ID.String(),
+						})
+						return err
+					}
+					req := mcpRequest(http.MethodPost, path, form.Encode()).WithContext(ctx)
+					req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+					req.AddCookie(cookie)
+					response = httptest.NewRecorder()
+					server.Router.ServeHTTP(response, req)
+					return nil
+				}
+				remove := func(ctx context.Context) error {
+					_, err := organizations.RemoveUser(ctx, r.AuthService, orgID.String(), member.ID.String())
+					return err
+				}
+				first, second := oauth, remove
+				if removalFirst {
+					first, second = remove, oauth
+				}
+				// Pause the first request after it acquires the organization lock.
+				// The second must wait there before either can touch credentials.
+				type firstRequestKey struct{}
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				locked, resume := make(chan struct{}), make(chan struct{})
+				var releaseOnce, pauseOnce sync.Once
+				release := func() { releaseOnce.Do(func() { close(resume) }) }
+				defer release()
+				queries := database.Conn().Callback().Query()
+				callback := "mcp_removal_race_" + uuid.NewString()
+				require.NoError(t, queries.After("gorm:query").Register(callback, func(tx *gorm.DB) {
+					if tx.Error != nil || tx.Statement.Context.Value(firstRequestKey{}) != true || tx.Statement.Table != "organizations" {
+						return
+					}
+					if _, locking := tx.Statement.Clauses["FOR"]; !locking {
+						return
+					}
+					pauseOnce.Do(func() {
+						close(locked)
+						select {
+						case <-resume:
+						case <-ctx.Done():
+						}
+					})
+				}))
+				defer func() { require.NoError(t, queries.Remove(callback)) }()
+				firstDone := run(func() error { return first(context.WithValue(ctx, firstRequestKey{}, true)) })
+				select {
+				case <-locked:
+				case <-ctx.Done():
+					t.Fatal("first operation did not acquire the organization lock")
+				}
+				secondDone := run(func() error { return second(ctx) })
+				(&acceptanceRace{t: t}).waitForLockWaiters(1)
+				release()
+				require.NoError(t, finished(t, firstDone))
+				err = finished(t, secondDone)
+				if operation == "workspace revocation" && removalFirst {
+					require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+				} else {
+					require.NoError(t, err)
+				}
+				switch {
+				case operation == "workspace revocation":
+				case removalFirst:
+					require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+					if operation != "consent" {
+						require.Contains(t, response.Body.String(), `"invalid_grant"`)
+					}
+				case operation == "consent":
+					require.Equal(t, http.StatusFound, response.Code, response.Body.String())
+				default:
+					passwordMCPTokens(t, response)
+				}
+				for _, model := range []any{&models.MCPOAuthCode{}, &models.MCPOAuthRefreshToken{}} {
+					var count int64
+					require.NoError(t, db.Model(model).Where("user_id = ? AND organization_id = ?", member.ID, orgID).Count(&count).Error)
+					require.Zero(t, count)
+				}
+			})
+		}
+	}
 }
 
 func TestMCPRevokedPendingCodeDoesNotRestoreAccess(t *testing.T) {
@@ -769,6 +1166,7 @@ func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
 		ClientID: mcpserver.LocalClientID, RedirectURI: redirectURI, Resource: "http://localhost:8000/mcp",
 		CodeChallenge: mcp.S256Challenge(mcpTestPKCEVerifier), CodeChallengeMethod: "S256", ResponseType: "code",
 		RequestedScopes: []string{"work_orders:read"}, ReviewedOrgID: orgID.String(), ReviewedScopes: []string{"work_orders:read"},
+		ReviewedMembershipID: member.ID.String(),
 	})
 	require.NoError(t, err)
 	form := url.Values{
@@ -848,6 +1246,16 @@ func TestMCPAuthorizeConsentDoesNotShowCodexMetadataURL(t *testing.T) {
 }
 
 func exchangeMCPCode(server *Server, code, clientID, redirectURI string) *httptest.ResponseRecorder {
+	values := mcpCodeExchangeForm(code, clientID, redirectURI)
+	req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(values.Encode()))
+	req.Host = "localhost:8000"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	server.Router.ServeHTTP(rec, req)
+	return rec
+}
+
+func mcpCodeExchangeForm(code, clientID, redirectURI string) url.Values {
 	values := url.Values{}
 	values.Set("grant_type", "authorization_code")
 	values.Set("code", code)
@@ -855,12 +1263,7 @@ func exchangeMCPCode(server *Server, code, clientID, redirectURI string) *httpte
 	values.Set("client_id", clientID)
 	values.Set("redirect_uri", redirectURI)
 	values.Set("resource", "http://localhost:8000/mcp")
-	req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(values.Encode()))
-	req.Host = "localhost:8000"
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
-	return rec
+	return values
 }
 
 func mcpConsentToken(t *testing.T, page string) string {
