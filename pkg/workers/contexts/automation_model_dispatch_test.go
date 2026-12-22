@@ -23,25 +23,25 @@ func TestAutomationDispatchSnapshotsCurrentHostedRoute(t *testing.T) {
 	markup := 2_000
 	require.NoError(t, billingmodels.UpsertOrganizationLLMMarkup(db, r.Organization.ID, &markup))
 	pricebook.Replace(pricebook.Book{Version: "portable-routes", ExactRates: []pricebook.ExactRate{
-		{Provider: models.UsageProviderOpenAI, ModelID: "gpt-6.2-sol", Rate: pricebook.Rate{Input: 100, Output: 200, CacheRead: 10, CacheWrite: 100, Reasoning: 200}},
+		{Provider: models.UsageProviderOpenRouter, ModelID: "gpt-6.2-sol", Rate: pricebook.Rate{Input: 100, Output: 200, CacheRead: 10, CacheWrite: 100, Reasoning: 200}},
 		{Provider: models.UsageProviderOpenRouter, ModelID: "openai/gpt-6.2-sol", Rate: pricebook.Rate{Input: 500, Output: 1000, CacheRead: 50, CacheWrite: 500, Reasoning: 1000}},
 	}})
 	t.Cleanup(pricebook.Reset)
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
-	for provider, model := range map[string]string{
-		models.UsageProviderOpenAI: "gpt-6.2-sol", models.UsageProviderOpenRouter: "openai/gpt-6.2-sol",
-	} {
+	provider := models.UsageProviderOpenRouter
+	setCatalog := func(modelsIDs ...string) {
+		t.Helper()
 		_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
 			Provider: provider, Enabled: true, APIKey: []byte("encrypted"), ManagementKey: []byte("encrypted"),
-			AllowedModels: datatypes.JSONSlice[string]{model},
+			AllowedModels: datatypes.JSONSlice[string](modelsIDs),
 		})
 		require.NoError(t, err)
-		t.Cleanup(func() {
-			require.NoError(t, db.WithContext(context.Background()).Where("provider = ?", provider).Delete(&models.HostedLLMProvider{}).Error)
-		})
 	}
-	setDefault := func(provider, model string) {
+	t.Cleanup(func() {
+		require.NoError(t, db.WithContext(context.Background()).Where("provider = ?", provider).Delete(&models.HostedLLMProvider{}).Error)
+	})
+	setDefault := func(model string) {
 		t.Helper()
 		_, err := models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{
 			DefaultHostedProvider: &provider, DefaultHostedModel: &model,
@@ -52,7 +52,7 @@ func TestAutomationDispatchSnapshotsCurrentHostedRoute(t *testing.T) {
 	require.NoError(t, canvas.StampFactoryAppTemplate(db, "agent", models.FactoryAppTemplateCustomAutomationID, 1))
 	node, err := models.FindCanvasNode(db, canvas.ID, "agent")
 	require.NoError(t, err)
-	// A legacy saved route must remain a requested identity after an admin changes providers.
+	// A legacy saved route keeps its portable identity when the catalog spelling changes.
 	node.Configuration = datatypes.NewJSONType(map[string]any{"model": "hosted::openrouter::openai/gpt-6.2-sol"})
 	require.NoError(t, db.Model(node).Update("configuration", node.Configuration).Error)
 	dispatch := func() *models.CanvasNodeExecution {
@@ -71,30 +71,30 @@ func TestAutomationDispatchSnapshotsCurrentHostedRoute(t *testing.T) {
 		_, err := models.UpdateInstallationLLMSettings(db.WithContext(context.Background()), models.InstallationLLMSettings{})
 		require.NoError(t, err)
 	})
-	setDefault(models.UsageProviderOpenRouter, "openai/gpt-6.2-sol")
+	setCatalog("openai/gpt-6.2-sol")
+	setDefault("openai/gpt-6.2-sol")
 	first := dispatch()
-	setDefault(models.UsageProviderOpenAI, "gpt-6.2-sol")
-	second := dispatch()
-
-	assert.Equal(t, "openai/gpt-6.2-sol", first.Configuration.Data()["model"])
-	assert.Equal(t, models.UsageProviderOpenRouter, first.Configuration.Data()["hostedProvider"])
-	assert.Equal(t, "gpt-6.2-sol", second.Configuration.Data()["model"])
-	assert.Equal(t, models.UsageProviderOpenAI, second.Configuration.Data()["hostedProvider"])
-	assert.Equal(t, "gpt-6.2-sol", first.Configuration.Data()[models.AutomationRequestedModelKey])
-	assert.Equal(t, first.Configuration.Data()[models.AutomationRequestedModelKey], second.Configuration.Data()[models.AutomationRequestedModelKey])
-	storedFirst, err := models.FindNodeExecutionInTransaction(db, canvas.ID, first.ID)
-	require.NoError(t, err)
-	assert.Equal(t, first.Configuration.Data(), storedFirst.Configuration.Data())
+	setCatalog("openai/gpt-6.2-sol", "gpt-6.2-sol")
+	setDefault("gpt-6.2-sol")
 	queuedTask := &models.RunnerTask{ID: uuid.New(), OrganizationID: r.Organization.ID}
 	require.NoError(t, models.CreateNodeExecutionKVInTransaction(db, canvas.ID, first.NodeID, first.ID, "task_id", queuedTask.ID.String()))
 	_, err = queuedTask.FindExecution(db)
 	require.NoError(t, err)
 	require.NoError(t, queuedTask.RequireModelPolicyAdmission(db), "a changed default must not invalidate an already resolved route")
+	setCatalog("gpt-6.2-sol")
+	second := dispatch()
+	assert.Equal(t, "openai/gpt-6.2-sol", first.Configuration.Data()["model"])
+	assert.Equal(t, "gpt-6.2-sol", second.Configuration.Data()["model"])
+	assert.Equal(t, "gpt-6.2-sol", first.Configuration.Data()[models.AutomationRequestedModelKey])
+	assert.Equal(t, first.Configuration.Data()[models.AutomationRequestedModelKey], second.Configuration.Data()[models.AutomationRequestedModelKey])
+	storedFirst, err := models.FindNodeExecutionInTransaction(db, canvas.ID, first.ID)
+	require.NoError(t, err)
+	assert.Equal(t, first.Configuration.Data(), storedFirst.Configuration.Data())
 	storedNode, err := models.FindCanvasNode(db, canvas.ID, node.NodeID)
 	require.NoError(t, err)
 	assert.Equal(t, "hosted::openrouter::openai/gpt-6.2-sol", storedNode.Configuration.Data()["model"])
 	result := json.RawMessage(`{"usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":10,"cache_creation_input_tokens":5,"reasoning_tokens":2}}`)
-	// Complete the second execution first, then finish the old provider's run.
+	// Complete the second execution first, then bill the old model spelling.
 	for _, execution := range []*models.CanvasNodeExecution{second, first} {
 		runner.RecordRunnerLLMUsage(NewUsageContext(r.Organization.ID, execution), nil, "runnerSuperPlane.finished", execution.Configuration.Data(), result)
 		_, err := execution.PassInTransaction(db, nil)
@@ -142,9 +142,9 @@ func TestAutomationDispatchPreservesAnExplicitLegacyModelOverride(t *testing.T) 
 			db := database.DB(t.Context())
 			factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 			require.NoError(t, err)
-			provider, defaultModel := models.UsageProviderOpenAI, "gpt-6.2-sol"
+			provider, defaultModel := models.UsageProviderOpenRouter, "gpt-6.2-sol"
 			_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-				Provider: provider, Enabled: true, APIKey: []byte("encrypted"), AllowedModels: []string{"gpt-5", defaultModel},
+				Provider: provider, Enabled: true, APIKey: []byte("encrypted"), ManagementKey: []byte("encrypted"), AllowedModels: []string{"gpt-5", defaultModel},
 			})
 			require.NoError(t, err)
 			_, err = models.UpdateInstallationLLMSettings(db, models.InstallationLLMSettings{DefaultHostedProvider: &provider, DefaultHostedModel: &defaultModel})

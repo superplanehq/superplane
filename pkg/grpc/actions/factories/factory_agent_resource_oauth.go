@@ -230,7 +230,7 @@ func CompleteFactoryAgentResourceOAuth(
 	redirectURI, code, state, oauthError string,
 ) string {
 	accountID, sessionID, valid := mcpOAuthSessionIDs(session)
-	if !valid || state == "" || (strings.TrimSpace(code) == "" && oauthError == "") {
+	if deps.AuthService == nil || !valid || state == "" || (strings.TrimSpace(code) == "" && oauthError == "") {
 		return ""
 	}
 	claimID, err := uuid.NewRandom()
@@ -251,6 +251,13 @@ func CompleteFactoryAgentResourceOAuth(
 		member, err := models.FindActiveHumanUserByAccountAndOrganization(tx, resource.OrganizationID, accountID)
 		if err != nil {
 			return err
+		}
+		allowed, err := deps.AuthService.CheckOrganizationPermission(ctx, member.ID.String(), resource.OrganizationID.String(), "factories", "update")
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return errors.New("MCP OAuth requires workspace update permission")
 		}
 		connectedBy = member.ID
 		factory, err := models.FindFactory(tx, resource.OrganizationID, resource.FactoryID)

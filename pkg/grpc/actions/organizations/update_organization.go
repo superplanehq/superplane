@@ -35,15 +35,17 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 		return nil, grpcerrors.NotFound(err, "organization not found")
 	}
 
-	name := pbOrganization.Metadata.Name
-	if utf8.RuneCountInString(name) > organizationNameMaxLength {
-		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("Name must be %d characters or fewer.", organizationNameMaxLength))
-	}
-
 	previousName := organization.Name
 	previousSlug := organization.Slug
 
-	if name != "" {
+	if pbOrganization.Metadata.Name != nil {
+		name := strings.TrimSpace(pbOrganization.Metadata.GetName())
+		if name == "" {
+			return nil, grpcerrors.InvalidArgument(nil, "organization name is required")
+		}
+		if utf8.RuneCountInString(name) > organizationNameMaxLength {
+			return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("Name must be %d characters or fewer.", organizationNameMaxLength))
+		}
 		organization.Name = name
 	}
 
@@ -83,7 +85,7 @@ func UpdateOrganization(ctx context.Context, orgID string, pbOrganization *pb.Or
 		Organization: &pb.Organization{
 			Metadata: &pb.Organization_Metadata{
 				Id:          organization.ID.String(),
-				Name:        organization.Name,
+				Name:        &organization.Name,
 				Slug:        organization.Slug,
 				Description: organization.Description,
 				CreatedAt:   timestamppb.New(*organization.CreatedAt),

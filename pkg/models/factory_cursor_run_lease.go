@@ -9,18 +9,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/runners/api"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 const CursorRunnerComponent = "runnerCursor"
+const CursorFundingOwnerKey = "cursorFundingOwnerId"
 
-var ErrCursorRunIneligible = newSubscriptionAdmissionError("Cursor requires an eligible task and an ephemeral installation runner")
-var ErrCursorRunConnection = newSubscriptionAdmissionError("The assigned member's Cursor connection is no longer available")
-var errCursorFleetUnsupported = newSubscriptionAdmissionErrorKind("The selected runner fleet does not support Cursor", ErrCursorRunIneligible)
+var ErrCursorRunIneligible = newSubscriptionAdmissionError("Grok Build requires an eligible task and an ephemeral installation runner")
+var ErrCursorRunConnection = newSubscriptionAdmissionError("The assigned member's Grok Build connection is no longer available")
 
-// FactoryCursorRunLease binds one task to its assignee and connection version.
+// FactoryCursorRunLease binds one runner task to its owner and connection version.
+// For an automation without a task, WorkOrderID is zero and AssignedAt is the
+// time the root run captured the automation owner.
 type FactoryCursorRunLease struct {
 	TaskID            uuid.UUID `gorm:"primaryKey"`
 	ExecutionID       uuid.UUID
@@ -31,6 +32,7 @@ type FactoryCursorRunLease struct {
 	ConnectionID      uuid.UUID
 	CredentialVersion []byte
 	Model             string
+	Variant           *string `gorm:"-"` // Read from the immutable execution configuration. Empty selects no variant.
 	RunnerVersion     string
 	AdmittedRunnerID  *uuid.UUID
 	GrantExpiresAt    *time.Time
@@ -53,31 +55,16 @@ func FindCursorRunLease(tx *gorm.DB, taskID uuid.UUID) (*FactoryCursorRunLease, 
 
 // ResolveCursorRunLease checks the saved execution in the task creation transaction.
 func ResolveCursorRunLease(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution, requested string) (*FactoryCursorRunLease, error) {
-	order, err := cursorExecutionWorkOrder(tx, organizationID, execution)
+	lease, err := cursorExecutionLease(tx, organizationID, execution, nil)
 	if err != nil {
 		return nil, err
 	}
-	connection, assignedAt, err := cursorAssignedConnection(tx, order, nil, true)
+	lease.Variant = cursorExecutionVariant(execution)
+	lease.Model, err = lease.validateChoice(tx, organizationID, requested)
 	if err != nil {
 		return nil, err
 	}
-	if order.State != FactoryWorkOrderStateOpen {
-		return nil, ErrSubscriptionTaskAssociation
-	}
-	factory, err := FindFactory(tx, organizationID, order.FactoryID)
-	if err != nil {
-		return nil, err
-	}
-	model, err := ResolveFactoryCursorSubscriptionModel(tx, factory, connection.OwnerUserID, order.ID.String(), requested)
-	if err != nil {
-		return nil, err
-	}
-	version := sha256.Sum256(connection.CredentialCiphertext)
-	return &FactoryCursorRunLease{
-		ExecutionID: execution.ID, WorkOrderID: order.ID, FactoryID: factory.ID,
-		OwnerUserID: connection.OwnerUserID, AssignedAt: assignedAt, ConnectionID: connection.ID,
-		CredentialVersion: version[:], Model: model,
-	}, nil
+	return lease, nil
 }
 
 // ReserveCursorRunLease uses the transaction that creates the runner task and
@@ -87,30 +74,21 @@ func ReserveCursorRunLease(tx *gorm.DB, lease FactoryCursorRunLease, taskID uuid
 	return tx.Create(&lease).Error
 }
 
-// ValidateCursorLineSteps checks the saved assignment before starting a line
-// with Cursor steps. The worker repeats this check against the saved execution.
-func (o *FactoryWorkOrder) ValidateCursorLineSteps(tx *gorm.DB, steps []FactoryLineStep, requested string) error {
-	appIDs := make([]uuid.UUID, 0, len(steps))
-	for _, step := range steps {
-		appIDs = append(appIDs, step.AppID)
-	}
-	specs, err := FindLiveCanvasSpecsByCanvasIDs(tx, appIDs)
+func (a *FactoryCursorRunLease) validateChoice(tx *gorm.DB, orgID uuid.UUID, requested string) (string, error) {
+	selection, err := cursorOwnerModels(tx, orgID, a.FactoryID, a.OwnerUserID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	var nodes []Node
-	for _, step := range steps {
-		nodes = append(nodes, specs[step.AppID].Nodes...)
+	if a.Variant == nil || *a.Variant == "" {
+		return selection.resolve(requested)
 	}
-	return o.validateCursorModelsForNodes(tx, nodes, requested)
+	choice, err := selection.Choice(requested, *a.Variant)
+	return choice.Model, err
 }
 
 func (f *RunnerFleet) RequireCursorSupport() error {
 	if !f.Enabled || f.ScopeType != RunnerFleetScopeInstallation || f.ScopeID != nil || f.RunnerVersion == "" {
 		return ErrCursorRunIneligible
-	}
-	if !slices.Contains(f.Spec.Data().Capabilities, api.CursorSubscriptionCapability) {
-		return errCursorFleetUnsupported
 	}
 	return nil
 }
@@ -125,36 +103,6 @@ func ReleaseFinishedCursorRunLeases(tx *gorm.DB, limit int) error {
 		Where("r.id IS NULL OR r.provider_deleted_at IS NOT NULL OR (t.cancel_requested_at IS NULL AND t.state <> ?)", RunnerTaskStateLost).
 		Order("l.task_id").Limit(limit)
 	return tx.Where("task_id IN (?)", finished).Delete(&FactoryCursorRunLease{}).Error
-}
-
-func (o *FactoryWorkOrder) validateCursorModelsForNodes(tx *gorm.DB, nodes []Node, requested string) error {
-	if !slices.ContainsFunc(nodes, func(node Node) bool { return node.ComponentName() == CursorRunnerComponent }) {
-		return nil
-	}
-	connection, _, err := cursorAssignedConnection(tx, o, nil, true)
-	if err != nil {
-		return err
-	}
-	factory, err := FindFactory(tx, o.OrganizationID, o.FactoryID)
-	if err != nil {
-		return err
-	}
-	for _, node := range nodes {
-		if node.ComponentName() != CursorRunnerComponent {
-			continue
-		}
-		model := requested
-		if model == "" {
-			model, _ = node.Configuration["model"].(string)
-		}
-		if strings.Contains(model, "{{") {
-			model = ""
-		}
-		if _, err := ResolveFactoryCursorSubscriptionModel(tx, factory, connection.OwnerUserID, o.ID.String(), model); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (a *FactoryCursorRunLease) RequireDelivery(tx *gorm.DB, t *RunnerTask, runner *Runner) error {
@@ -187,27 +135,12 @@ func (a *FactoryCursorRunLease) RequireDelivery(tx *gorm.DB, t *RunnerTask, runn
 	if component, err := execution.ComponentName(tx); err != nil || component != CursorRunnerComponent {
 		return ErrCursorRunIneligible
 	}
-	order, err := cursorExecutionWorkOrder(tx, t.OrganizationID, execution)
-	if err != nil {
+	if _, err := cursorExecutionLease(tx, t.OrganizationID, execution, a); err != nil {
 		return err
 	}
-	if order.ID != a.WorkOrderID || order.FactoryID != a.FactoryID {
-		return ErrSubscriptionTaskAssociation
-	}
-	connection, _, err := cursorAssignedConnection(tx, order, a, a.AdmittedRunnerID == nil)
-	if err != nil {
-		return err
-	}
-	version := sha256.Sum256(connection.CredentialCiphertext)
-	if connection.ID != a.ConnectionID || !bytes.Equal(version[:], a.CredentialVersion) {
-		return ErrCursorRunConnection
-	}
+	a.Variant = cursorExecutionVariant(execution)
 	if a.AdmittedRunnerID == nil {
-		factory, err := FindFactory(tx, t.OrganizationID, a.FactoryID)
-		if err != nil {
-			return err
-		}
-		if _, err := ResolveFactoryCursorSubscriptionModel(tx, factory, a.OwnerUserID, a.WorkOrderID.String(), a.Model); err != nil {
+		if _, err := a.validateChoice(tx, t.OrganizationID, a.Model); err != nil {
 			if errors.Is(err, ErrCursorCatalogRefreshRequired) || errors.Is(err, ErrCursorModelChoiceRequired) {
 				return ErrCursorRunConnection
 			}
@@ -217,7 +150,15 @@ func (a *FactoryCursorRunLease) RequireDelivery(tx *gorm.DB, t *RunnerTask, runn
 	return fleet.RequireCursorSupport()
 }
 
-func cursorExecutionWorkOrder(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution) (*FactoryWorkOrder, error) {
+func cursorExecutionVariant(execution *CanvasNodeExecution) *string {
+	if variant, ok := execution.Configuration.Data()["cursorVariant"].(string); ok {
+		variant = strings.TrimSpace(variant)
+		return &variant
+	}
+	return nil
+}
+
+func cursorExecutionLease(tx *gorm.DB, organizationID uuid.UUID, execution *CanvasNodeExecution, expected *FactoryCursorRunLease) (*FactoryCursorRunLease, error) {
 	if execution.State != CanvasNodeExecutionStateStarted {
 		return nil, ErrCursorRunIneligible
 	}
@@ -247,60 +188,152 @@ func cursorExecutionWorkOrder(tx *gorm.DB, organizationID uuid.UUID, execution *
 	}) || (execution.FrozenComponentName() != "" && execution.FrozenComponentName() != CursorRunnerComponent) {
 		return nil, ErrCursorRunIneligible
 	}
-	order, err := FindSubscriptionWorkOrderForRun(tx, organizationID, *canvas.FactoryID, run.ID)
+	// Legacy assigned tasks predate workspace activation. New subscription
+	// tasks must still belong to a Cursor workspace at the first claim.
+	credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
+	if credentials["source"] == "subscription" && (expected == nil || expected.AdmittedRunnerID == nil) {
+		factory, err := FindFactory(tx.Clauses(clause.Locking{Strength: "SHARE"}), organizationID, *canvas.FactoryID)
+		if err != nil {
+			return nil, err
+		}
+		if factory.SubscriptionProvider() != SubscriptionProviderCursor {
+			return nil, ErrCursorRunIneligible
+		}
+	}
+	lease, err := cursorRunOwner(tx, organizationID, *canvas.FactoryID, run.ID, expected)
 	if err != nil {
 		return nil, err
 	}
-	// Creator links and taskless automation owners cannot authorize Cursor.
-	linked, err := subscriptionExecutionWorkOrdersForRun(tx, organizationID, *canvas.FactoryID, run.ID)
-	if err != nil {
-		return nil, err
-	}
-	if len(linked) != 1 || linked[0].ID != order.ID {
-		return nil, ErrSubscriptionTaskAssociation
-	}
-	return order, nil
+	lease.ExecutionID = execution.ID
+	return lease, nil
 }
 
-func cursorAssignedConnection(tx *gorm.DB, order *FactoryWorkOrder, expected *FactoryCursorRunLease, newAdmission bool) (*CursorConnection, time.Time, error) {
+// Resolve from server-owned associations only. A task created by an automation
+// records its source run for history. It cannot change who funds that run.
+func cursorRunOwner(tx *gorm.DB, orgID, factoryID, runID uuid.UUID, expected *FactoryCursorRunLease) (*FactoryCursorRunLease, error) {
+	rootID, err := subscriptionRootRunID(tx, orgID, factoryID, runID)
+	if err != nil {
+		return nil, err
+	}
+	linked, err := subscriptionExecutionWorkOrdersForRun(tx, orgID, factoryID, runID)
+	if err != nil {
+		return nil, err
+	}
+	admission := expected == nil || expected.AdmittedRunnerID == nil
+	lease := &FactoryCursorRunLease{FactoryID: factoryID}
+	switch len(linked) {
+	case 0:
+		lease.OwnerUserID, lease.AssignedAt, err = cursorAutomationOwner(tx, orgID, factoryID, rootID, admission)
+	case 1:
+		lease.WorkOrderID = linked[0].ID
+		lease.OwnerUserID, lease.AssignedAt, err = cursorTaskOwner(tx, &linked[0], rootID)
+	default:
+		return nil, ErrSubscriptionTaskAssociation
+	}
+	if err != nil {
+		return nil, err
+	}
+	if expected != nil {
+		if expected.FactoryID != factoryID || lease.WorkOrderID != expected.WorkOrderID {
+			return nil, ErrSubscriptionTaskAssociation
+		}
+		if lease.OwnerUserID != expected.OwnerUserID || !lease.AssignedAt.Equal(expected.AssignedAt) {
+			return nil, ErrSubscriptionOwnerRequired
+		}
+	}
+	connection, err := cursorRunConnection(tx, orgID, lease.OwnerUserID, admission)
+	if err != nil {
+		return nil, err
+	}
+	version := sha256.Sum256(connection.CredentialCiphertext)
+	if expected != nil && (connection.ID != expected.ConnectionID || !bytes.Equal(version[:], expected.CredentialVersion)) {
+		return nil, ErrCursorRunConnection
+	}
+	lease.ConnectionID, lease.CredentialVersion = connection.ID, version[:]
+	return lease, nil
+}
+
+func cursorTaskOwner(tx *gorm.DB, order *FactoryWorkOrder, rootID uuid.UUID) (uuid.UUID, time.Time, error) {
 	// Do not wait on work-order updates that may request runner cancellation.
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Take(order, "id = ?", order.ID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, time.Time{}, &CodexConnectionBusyError{}
+		return uuid.Nil, time.Time{}, &CodexConnectionBusyError{Provider: SubscriptionProviderCursor}
 	}
 	if err != nil {
-		return nil, time.Time{}, err
+		return uuid.Nil, time.Time{}, err
 	}
-	if order.State != FactoryWorkOrderStateOpen && (expected != nil || order.State != FactoryWorkOrderStateDraft) {
-		return nil, time.Time{}, ErrSubscriptionTaskAssociation
+	if err := validateCursorTaskRun(tx, order, rootID); err != nil {
+		return uuid.Nil, time.Time{}, err
 	}
 	owners, err := order.ListAssignees(tx)
 	if err != nil {
-		return nil, time.Time{}, err
+		return uuid.Nil, time.Time{}, err
 	}
-	if len(owners) != 1 || (expected != nil && (owners[0].UserID != expected.OwnerUserID || !owners[0].CreatedAt.Equal(expected.AssignedAt))) {
-		return nil, time.Time{}, ErrSubscriptionOwnerRequired
+	if len(owners) != 1 {
+		return uuid.Nil, time.Time{}, ErrSubscriptionOwnerRequired
 	}
-	owner := owners[0].UserID
-	if _, err := ActiveCursorMember(tx, order.OrganizationID, owner); err != nil {
-		if errors.Is(err, ErrCursorMemberIneligible) {
-			return nil, time.Time{}, ErrCursorRunConnection
-		}
-		return nil, time.Time{}, err
-	}
-	if newAdmission {
-		if err := RequireCursorAdmission(tx, order.OrganizationID); err != nil {
-			return nil, time.Time{}, err
-		}
-	}
-	connection, err := FindCursorConnection(tx.Clauses(clause.Locking{Strength: "SHARE"}), order.OrganizationID, owner)
+	return owners[0].UserID, owners[0].CreatedAt, nil
+}
+
+func validateCursorTaskRun(tx *gorm.DB, order *FactoryWorkOrder, rootID uuid.UUID) error {
+	root, err := FindUnscopedCanvasRun(tx, rootID)
 	if err != nil {
-		return nil, time.Time{}, err
+		return err
+	}
+	if root.State == CanvasRunStateFinished || root.State == CanvasRunStateCancelling {
+		return ErrCursorRunIneligible
+	}
+	if root.FactoryContext != nil && root.FactoryContext.Data().TemplateID == FactoryAppTemplateCustomAutomationID {
+		// A taskless trigger cannot become task-funded by naming a task in its payload.
+		version, err := FindCanvasVersionInTransaction(tx, root.WorkflowID, root.VersionID)
+		if err != nil {
+			return err
+		}
+		if cursorWorkspaceTrigger(version.Nodes, root.NodeID) {
+			return ErrSubscriptionTaskAssociation
+		}
+		if order.State == FactoryWorkOrderStateDraft && root.FactoryContext.Data().StageKey == CanvasColumnKeyBacklog {
+			return nil
+		}
+	}
+	if order.State == FactoryWorkOrderStateOpen {
+		return nil
+	}
+	if order.State != FactoryWorkOrderStateDraft {
+		return ErrSubscriptionTaskAssociation
+	}
+	session, err := FindPlanningSessionByRun(tx, rootID)
+	if err != nil && !errors.Is(err, ErrFactoryPlanningSessionNotFound) {
+		return err
+	}
+	if session == nil || !session.IsAnalysisSession() || session.State != PlanningSessionStateRunning ||
+		session.OrganizationID != order.OrganizationID || session.FactoryID != order.FactoryID ||
+		session.DraftWorkOrderID == nil || *session.DraftWorkOrderID != order.ID {
+		return ErrSubscriptionTaskAssociation
+	}
+	return nil
+}
+
+func cursorRunConnection(tx *gorm.DB, orgID, owner uuid.UUID, admission bool) (*CursorConnection, error) {
+	if _, err := ActiveCursorMember(tx, orgID, owner); err != nil {
+		if errors.Is(err, ErrCursorMemberIneligible) {
+			return nil, ErrCursorRunConnection
+		}
+		return nil, err
+	}
+	if admission {
+		if err := RequireCursorAdmission(tx, orgID); err != nil {
+			return nil, err
+		}
+	}
+	connection, err := FindCursorConnection(tx.Clauses(clause.Locking{Strength: "SHARE"}), orgID, owner)
+	if err != nil {
+		return nil, err
 	}
 	if connection.Status(time.Now()) != "ready" {
-		return nil, time.Time{}, ErrCursorRunConnection
+		return nil, ErrCursorRunConnection
 	}
-	return connection, owners[0].CreatedAt, nil
+	return connection, nil
 }
 
 // LockCursorRun serializes grant issuance and stream updates on all API

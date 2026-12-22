@@ -15,6 +15,7 @@ type prFeedbackSettings struct {
 	Mention                string
 	IgnoreBots             bool
 	AddressAllBots         bool
+	FixSuperPlaneReviews   bool
 	AllowedBots            []string
 	CheckNames             []string
 	MaximumAttempts        int
@@ -94,6 +95,8 @@ func allowedBotsNodeValue(bots []string) []any {
 
 func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSpec) prFeedbackSettings {
 	settings := defaultPRFeedbackSettings()
+	review := findIntakeNode(spec.Nodes, graph.ReviewTriggerNodeID)
+	settings.FixSuperPlaneReviews = prFeedbackNodeBool(review, "fixSuperPlaneReviews", false)
 	for _, nodeID := range graph.triggerNodeIDs() {
 		node := findIntakeNode(spec.Nodes, nodeID)
 		if node == nil {

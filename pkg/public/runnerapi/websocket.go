@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
+	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -440,8 +441,17 @@ func (s *Server) reconcileRunnerConnection(
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
 		}
-		if json.Unmarshal(payload, &spec) != nil {
+		var stored runneraction.StoredRunnerTaskPayload
+		if json.Unmarshal(payload, &stored) != nil {
 			return errors.New("runner task payload is invalid")
+		}
+		spec = stored.TaskPayload
+		if shouldSendTask && len(stored.CodexRefinementCredentials) > 0 {
+			// A retry must never send the server's historical redaction values.
+			payload, err = json.Marshal(spec)
+			if err != nil {
+				return err
+			}
 		}
 		lease, err := models.FindCursorRunLease(database.DB(ctx), task.ID)
 		if err != nil {
@@ -520,6 +530,10 @@ func (s *Server) reconcileRunnerConnection(
 		return errRunnerUpgradeRequired
 	}
 	if spec.IsolateRefinementEnv && !slices.Contains(connection.capabilities, api.RefinementEnvironmentCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if spec.IsolateRefinementEnv && runneraction.UsesCodexSubscription(spec.Environment) &&
+		!slices.Contains(connection.capabilities, api.CodexRefinementCapability) {
 		return errRunnerUpgradeRequired
 	}
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {

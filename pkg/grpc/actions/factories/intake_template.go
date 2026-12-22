@@ -92,8 +92,8 @@ func sentryRequestAuthorization(binding *intakeBinding) map[string]any {
 var intakeAnalysisComponents = intakeAgentComponents()
 
 func intakeAgentComponents() []string {
-	components := make([]string, 0, len(intakeAgentSpecs)+1)
-	components = append(components, models.SuperPlaneRunnerComponent)
+	components := make([]string, 0, len(intakeAgentSpecs)+2)
+	components = append(components, models.SuperPlaneRunnerComponent, models.CursorRunnerComponent)
 	for _, spec := range intakeAgentSpecs {
 		components = append(components, spec.component)
 	}
@@ -114,7 +114,7 @@ type intakeSpec struct {
 var intakeSpecsBySource = map[string]intakeSpec{
 	models.FactoryIntakeSourceSlackMentions: {
 		name:              "Slack mentions",
-		description:       "Create a task when someone mentions the Slack app in the selected channel.",
+		description:       "Create a task when someone mentions the Slack app in a channel this intake watches.",
 		triggerComponent:  "slack.onAppMention",
 		triggerName:       "On App Mention",
 		createTitle:       "{{ previous().data.title }}",
@@ -349,17 +349,21 @@ func buildIntakeCanvas(request intakeCanvasRequest) (*yaml.Canvas, error) {
 	}
 
 	if request.Source == models.FactoryIntakeSourceSlackMentions {
+		scope := slackIntakeScopeConfiguration(slackIntakeScopeResource(nodes[0].Configuration))
+		if scope == nil {
+			return nil, invalidArgument("Select at least one Slack channel or select All channels.")
+		}
+		nodes[0].Configuration = scope
+		prepareConfiguration := maps.Clone(scope)
+		prepareConfiguration["mention"] = "{{ root().data }}"
 		nodes = append(nodes, yaml.Node{
-			ID:          intakePrepareSlackMentionNodeID,
-			Name:        "Prepare Slack Mention",
-			Type:        yaml.NodeTypeAction,
-			Component:   slack.PrepareMentionActionName,
-			Integration: request.Binding.integrationRef(),
-			Configuration: map[string]any{
-				"channel": request.Binding.configuration()["channel"],
-				"mention": "{{ root().data }}",
-			},
-			Position: yaml.Position{X: 160, Y: 260},
+			ID:            intakePrepareSlackMentionNodeID,
+			Name:          "Prepare Slack Mention",
+			Type:          yaml.NodeTypeAction,
+			Component:     slack.PrepareMentionActionName,
+			Integration:   request.Binding.integrationRef(),
+			Configuration: prepareConfiguration,
+			Position:      yaml.Position{X: 160, Y: 260},
 		})
 		edges = []yaml.Edge{
 			{Channel: "default", SourceID: intakeTriggerNodeID, TargetID: intakePrepareSlackMentionNodeID},

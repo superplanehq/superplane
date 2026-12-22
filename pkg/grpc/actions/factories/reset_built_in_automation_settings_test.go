@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/components/runner"
+	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/canvases"
@@ -174,10 +175,11 @@ func resetTestPublishCanvas(t *testing.T, r *support.ResourceRegistry, canvas *m
 	t.Helper()
 	doc.Metadata.ID, doc.Metadata.Name = canvas.ID.String(), canvas.Name
 	ctx := authentication.SetUserIdInMetadata(context.Background(), r.User.String())
-	nodes, edges, err := doc.Parse(r.Registry, canvas.OrganizationID.String())
+	registry := onboardingDeps(r).automationRegistry()
+	nodes, edges, err := doc.Parse(registry, canvas.OrganizationID.String())
 	require.NoError(t, err)
 	require.NoError(t, canvases.PublishGeneratedCanvasNodesWithOwner(ctx, database.DB(t.Context()), canvas, nil, "Install test template", nodes, edges,
-		changesets.CanvasPublisherOptions{Registry: r.Registry, OrgID: canvas.OrganizationID, Encryptor: r.Encryptor, AuthService: r.AuthService, WebhookBaseURL: "http://localhost:8000"}))
+		changesets.CanvasPublisherOptions{Registry: registry, OrgID: canvas.OrganizationID, Encryptor: r.Encryptor, AuthService: r.AuthService, WebhookBaseURL: "http://localhost:8000"}))
 	reloaded, err := models.FindCanvasInTransaction(database.DB(t.Context()), canvas.OrganizationID, canvas.ID)
 	require.NoError(t, err)
 	*canvas = *reloaded
@@ -335,6 +337,7 @@ func TestInstallationResetReviewRequestSetupCommands(t *testing.T) {
 				config := findYAMLNode(t, doc, reviewRequestAgentNodeID).Configuration
 				delete(config, "skipSetupCommands")
 				config["skipRepositoryCheckout"] = true
+				config["enableReviewer"] = true
 				if tc.saved != nil {
 					config["skipSetupCommands"] = tc.saved
 				}
@@ -348,6 +351,7 @@ func TestInstallationResetReviewRequestSetupCommands(t *testing.T) {
 			require.NotNil(t, agent)
 			require.Equal(t, tc.expected, agent.Configuration["skipSetupCommands"])
 			require.Equal(t, true, agent.Configuration["skipRepositoryCheckout"])
+			require.Equal(t, true, agent.Configuration["enableReviewer"])
 		})
 	}
 }
@@ -551,28 +555,69 @@ func TestResetBuiltInSettingsFailureRollsBackOrganization(t *testing.T) {
 	}
 }
 
-func TestResetSlackIntakePreservesConnectionChannelPauseAndOwner(t *testing.T) {
-	r, factory := resetTestFactory(t)
-	r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: slackIntakeTestHTTP{}}
-	integration := createSlackIntakeTestIntegration(t, r)
-	ctx, orgID := onboardingContext(r), r.Organization.ID.String()
-	_, err := CreateFactoryIntake(ctx, onboardingDeps(r), orgID, &pb.CreateFactoryIntakeRequest{
-		FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_SLACK_MENTIONS,
-		IntegrationId: integration.ID.String(), ResourceId: "C43", Paused: true,
-		Settings: &pb.FactoryIntake_Settings{DefaultOwnerId: proto.String(r.User.String())},
-	})
-	require.NoError(t, err)
+func TestResetSlackIntakePreservesConnectionScopePauseAndOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope string
+		channels    []string
+	}{
+		{"legacy single channel", "C43", []string{"C43"}},
+		{"multiple channels", "C43,C44", []string{"C43", "C44"}},
+		{"all channels", "*", []string{"C42", "C43", "C44"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, factory := resetTestFactory(t)
+			host := slackIntakeTestHTTP{}
+			r.Registry.Integrations[intakeSlackAppName] = &slackIntakeTestIntegration{http: host}
+			integration := createSlackIntakeTestIntegration(t, r)
+			ctx, orgID := onboardingContext(r), r.Organization.ID.String()
+			_, err := CreateFactoryIntake(ctx, onboardingDeps(r), orgID, &pb.CreateFactoryIntakeRequest{
+				FactoryId: factory.ID.String(), Source: pb.FactoryIntake_SOURCE_SLACK_MENTIONS,
+				IntegrationId: integration.ID.String(), ResourceId: tc.scope, Paused: true,
+				Settings: &pb.FactoryIntake_Settings{DefaultOwnerId: proto.String(r.User.String())},
+			})
+			require.NoError(t, err)
 
-	require.NoError(t, resetTestOrganization(t, r))
-	listed, err := ListFactoryIntakes(ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factory.ID.String()})
-	require.NoError(t, err)
-	require.Len(t, listed.GetIntakes(), 1)
-	saved := listed.GetIntakes()[0]
-	assert.True(t, saved.GetHealthy())
-	assert.True(t, saved.GetPaused())
-	assert.Equal(t, integration.ID.String(), saved.GetIntegrationId())
-	assert.Equal(t, "C43", saved.GetResourceId())
-	assert.Equal(t, r.User.String(), saved.GetSettings().GetDefaultOwnerId())
+			require.NoError(t, resetTestOrganization(t, r))
+			listed, err := ListFactoryIntakes(ctx, orgID, &pb.ListFactoryIntakesRequest{FactoryId: factory.ID.String()})
+			require.NoError(t, err)
+			require.Len(t, listed.GetIntakes(), 1)
+			saved := listed.GetIntakes()[0]
+			assert.True(t, saved.GetHealthy())
+			assert.True(t, saved.GetPaused())
+			assert.Equal(t, integration.ID.String(), saved.GetIntegrationId())
+			assert.Equal(t, tc.scope, saved.GetResourceId())
+			assert.Equal(t, r.User.String(), saved.GetSettings().GetDefaultOwnerId())
+
+			_, err = UpdateFactoryIntake(ctx, onboardingDeps(r), orgID, &pb.UpdateFactoryIntakeRequest{
+				FactoryId: factory.ID.String(), IntakeId: saved.GetId(), Paused: proto.Bool(false),
+			})
+			require.NoError(t, err)
+			for _, channel := range []string{"C42", "C43", "C44"} {
+				deliverSlackIntakeMention(t, r, integration, channel, "1700000000.000002")
+			}
+			db := database.DB(t.Context())
+			canvas, err := models.FindCanvasInTransaction(db, r.Organization.ID, uuid.MustParse(saved.GetCanvasId()))
+			require.NoError(t, err)
+			events, err := models.ListRecentCanvasRootEvents(db, canvas.ID, "slack.app.mention", *canvas.CreatedAt, 10)
+			require.NoError(t, err)
+			require.Len(t, events, len(tc.channels))
+			for _, event := range events {
+				require.NoError(t, slackIntakeTaskExecution(t, r, canvas, integration, host, &event)())
+			}
+			orders, err := factory.ListWorkOrders(db, models.ListFactoryWorkOrdersFilters{Limit: 10})
+			require.NoError(t, err)
+			origins := make([]string, 0, len(orders))
+			for _, order := range orders {
+				require.NotNil(t, order.Origin())
+				origins = append(origins, order.Origin().URL)
+			}
+			expected := make([]string, 0, len(tc.channels))
+			for _, channel := range tc.channels {
+				expected = append(expected, "https://example.slack.com/archives/"+channel+"/p1700000000000001")
+			}
+			assert.ElementsMatch(t, expected, origins)
+		})
+	}
 }
 
 func TestResetIntakePreservesGeneralSettings(t *testing.T) {
@@ -812,7 +857,8 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 					checkNames := []string{"required-ci"}
 					request := prFeedbackBuildRequest{
 						Repository: "acme/app", Mention: "@review", IgnoreBots: false, AddressAllBots: true, AllowedBots: []string{},
-						CheckNames: checkNames, MaximumAttempts: 8, VCSProvider: provider,
+						FixSuperPlaneReviews: provider == models.ProviderGitHub && source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion,
+						CheckNames:           checkNames, MaximumAttempts: 8, VCSProvider: provider,
 						Agent: &intakeAgent{Component: models.SuperPlaneRunnerComponent},
 					}
 					doc := buildDiscussionPRFeedbackCanvas(request)
@@ -867,6 +913,7 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 						assert.Equal(t, "@review", actual.Mention)
 						assert.False(t, actual.IgnoreBots)
 						assert.True(t, actual.AddressAllBots)
+						assert.Equal(t, provider == models.ProviderGitHub, actual.FixSuperPlaneReviews)
 						assert.Empty(t, actual.AllowedBots)
 						prompt := ""
 						runner := findIntakeNode(version.Nodes, prFeedbackRunnerNodeID)
@@ -909,10 +956,16 @@ func TestResetPRFeedbackPreservesEachRunnerAndGeneralSettings(t *testing.T) {
 							hasGitUser = hasGitUser || step["name"] == "Set Up Git User"
 							hasDCOSigning = hasDCOSigning || step["name"] == "Set Up DCO Signing"
 							if step["type"] == "prompt" {
-								assert.Contains(t, step["prompt"], "Do not remove or override the automatic sign-off.")
-								assert.Contains(t, step["prompt"], "Do not bypass the Git wrapper, repository hooks, or push verification.")
+								prompt := step["prompt"]
+								if request.FixSuperPlaneReviews && id == prFeedbackReviewRunnerNodeID {
+									expression := templateExpressionSource(t, prompt.(string))
+									assert.Contains(t, evalRootDataExpression(t, expression, map[string]any{"superplane_review_batch": "batch"}), "review-findings")
+									prompt = evalRootDataExpression(t, expression, map[string]any{})
+								}
+								assert.Contains(t, prompt, "Do not remove or override the automatic sign-off.")
+								assert.Contains(t, prompt, "Do not bypass the Git wrapper, repository hooks, or push verification.")
 								if source == models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion {
-									assert.Contains(t, step["prompt"], prFeedbackCompletionInstructions)
+									assert.Contains(t, prompt, prFeedbackCompletionInstructions)
 								}
 							}
 						}
@@ -1251,7 +1304,6 @@ func TestResetRestoresCompatibleSubscriptionThinkingLevels(t *testing.T) {
 		t.Run(tc.saved, func(t *testing.T) {
 			r, factory := resetTestFactory(t)
 			db := database.DB(t.Context())
-			require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 			planner := support.CreateFactoryCanvas(t, r, factory.ID, "Planner")
 			doc := buildBacklogCanvas(backlogCanvasRequest{Agent: &intakeAgent{Component: "runnerCodex"}})
 			findYAMLNode(t, doc, backlogRefinementNodeID).Configuration["thinkingLevel"] = tc.saved
@@ -1273,9 +1325,66 @@ func TestResetRestoresCompatibleSubscriptionThinkingLevels(t *testing.T) {
 	}
 }
 
+func TestCursorResetKeepsSavedModelInstructionsAndOwner(t *testing.T) {
+	r, factory := resetTestFactory(t)
+	db := database.DB(t.Context())
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureCursor))
+	repository := "acme/app"
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{AppRepository: &repository}))
+	connectCursorForTest(t, db, r.Organization.ID, r.User, cursor.Model{ID: "custom-model", Default: true, Variants: []cursor.Variant{{Name: "High", Params: []cursor.Parameter{{ID: "effort", Value: "high"}}}}})
+	canvas := resetTestTemplate(t, r, factory, lineImplementationTemplateID, models.ProviderGitHub, func(doc *yaml.Canvas) {
+		agent := findYAMLNode(t, doc, implementationAgentNodeID)
+		agent.Configuration[models.AutomationRequestedModelKey] = "custom-model"
+		agent.Configuration["additionalInstructions"] = "Run the integration tests."
+		agent.Configuration["thinkingLevel"] = "high"
+	})
+	_, _, err := SwitchFactoryModelSourceInTransaction(onboardingContext(r), r.Registry, r.Organization.ID.String(), factory.ID.String(), "cursor-subscription", "", "", "", r.User.String())
+	require.NoError(t, err)
+	intake := resetTestTemplate(t, r, factory, scheduledIntakeTemplateID, models.ProviderGitHub, func(doc *yaml.Canvas) {
+		agent := findYAMLNode(t, doc, "scheduled-agent")
+		agent.Component = models.CursorRunnerComponent
+		agent.Configuration["credentials"] = map[string]any{"source": "subscription"}
+		agent.Configuration[models.AutomationRequestedModelKey] = "custom-model"
+		agent.Configuration["model"] = "custom-model"
+		agent.Configuration["cursorVariant"] = "effort=high"
+		delete(agent.Configuration, "thinkingLevel")
+		findYAMLNode(t, doc, "create-task").Configuration["defaultOwnerId"] = r.User.String()
+	})
+	other := support.CreateUser(t, r, r.Organization.ID)
+	members := []string{other.ID.String(), r.User.String()}
+	_, err = UpdateFactoryOnboarding(onboardingContext(r), onboardingDeps(r), r.Organization.ID.String(), &pb.UpdateFactoryOnboardingRequest{
+		Id: factory.ID.String(), CodexAssignmentMode: proto.String(models.FactoryCodexAssignmentModeRoundRobin),
+		CodexAssignmentMemberIds: members,
+	})
+	require.NoError(t, err)
+	require.NoError(t, resetTestOrganization(t, r))
+	reloaded, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.True(t, reloaded.UsesSubscriptionRoundRobin())
+	require.Equal(t, members, reloaded.OnboardingConfigValue().CodexAssignmentMemberIDs)
+	savedIntake := resetTestLiveVersion(t, intake)
+	require.Equal(t, "effort=high", findIntakeNode(savedIntake.Nodes, "scheduled-agent").Configuration["cursorVariant"])
+	require.Equal(t, r.User.String(), findIntakeNode(savedIntake.Nodes, "create-task").Configuration["defaultOwnerId"])
+	node := findIntakeNode(resetTestLiveVersion(t, canvas).Nodes, implementationAgentNodeID)
+	require.NotNil(t, node)
+	require.Equal(t, models.CursorRunnerComponent, node.ComponentName())
+	require.Equal(t, "custom-model", node.Configuration[models.AutomationRequestedModelKey])
+	require.Equal(t, "Run the integration tests.", node.Configuration["additionalInstructions"])
+	require.Empty(t, node.Configuration["thinkingLevel"])
+
+	// The same model ID on a different account can lack the saved option.
+	connectCursorForTest(t, db, r.Organization.ID, other.ID, cursor.Model{ID: "custom-model", Default: true})
+	_, _, err = SwitchFactoryModelSourceInTransaction(onboardingContext(r), r.Registry, r.Organization.ID.String(), factory.ID.String(), "cursor-subscription", "", "", "", other.ID.String())
+	require.ErrorContains(t, err, "variant")
+	require.Equal(t, savedIntake.ID, resetTestLiveVersion(t, intake).ID)
+	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, r.User.String(), saved.OnboardingConfigValue().CodexDefaultOwnerID)
+}
+
 func TestResetPreservesClaudeSubscriptionModelAndEffort(t *testing.T) {
 	r, factory := resetTestFactory(t)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
+	support.SetHostedDefaultModel(t, "sonnet")
 	db := database.DB(t.Context())
 	enabled, provider := true, string(models.SubscriptionProviderClaude)
 	owner, repository := r.User.String(), "acme/app"

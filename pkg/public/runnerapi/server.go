@@ -76,7 +76,7 @@ func (s *Server) registerRoutes() {
 	s.router.Handle("/runner/v1/tasks/{task_id}/access-token", s.authenticateRunner(http.HandlerFunc(s.issueTaskAccessToken))).Methods(http.MethodPost)
 	s.registerClaudeSubscriptionRoutes(http.DefaultTransport)
 	s.cursorProvider.Transport = http.DefaultTransport
-	for _, path := range []string{cursor.Exchange, cursor.Catalog, cursor.Privacy, cursor.Config, cursor.Team, cursor.Stream, cursor.Bidi} {
+	for _, path := range []string{cursor.Exchange, cursor.Catalog, cursor.Privacy, cursor.Config, cursor.Team, cursor.TeamRepos, cursor.Stream, cursor.Bidi} {
 		s.router.HandleFunc(api.CursorSubscriptionPath+path, s.cursorProxy(path)).Methods(cursor.Method(path))
 	}
 	s.router.Handle(

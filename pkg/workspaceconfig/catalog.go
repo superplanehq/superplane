@@ -18,9 +18,11 @@ const (
 )
 
 var (
-	repositoryPattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+$`)
-	templateNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	commitPattern       = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	githubOwnerPattern        = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]*$`)
+	bitbucketWorkspacePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	repositoryNamePattern     = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+	templateNamePattern       = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	commitPattern             = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 type CatalogTemplate struct {
@@ -31,8 +33,35 @@ type CatalogTemplate struct {
 }
 
 func ValidCatalogRepository(repository string) bool {
-	_, name, _ := strings.Cut(repository, "/")
-	return repositoryPattern.MatchString(repository) && name != "." && name != ".."
+	return ValidWorkspaceRepository(GitHubRepositoryHost, repository)
+}
+
+// ValidWorkspaceRepository checks owner/name for a normalized repository host.
+func ValidWorkspaceRepository(host, repository string) bool {
+	owner, name, _ := strings.Cut(repository, "/")
+	if name == "." || name == ".." || !repositoryNamePattern.MatchString(name) {
+		return false
+	}
+	if host == BitbucketRepositoryHost {
+		return bitbucketWorkspacePattern.MatchString(owner)
+	}
+	return githubOwnerPattern.MatchString(owner)
+}
+
+const (
+	GitHubRepositoryHost    = "github.com"
+	BitbucketRepositoryHost = "bitbucket.org"
+)
+
+var enterpriseRepositoryHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com$`)
+
+// WorkspaceRepositoryHost defaults older requests to GitHub.com.
+func WorkspaceRepositoryHost(host string) (string, bool) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" || host == "www.github.com" {
+		return GitHubRepositoryHost, true
+	}
+	return host, host == GitHubRepositoryHost || host == BitbucketRepositoryHost || enterpriseRepositoryHost.MatchString(host)
 }
 
 func ValidCatalogCommitSHA(sha string) bool {
@@ -108,12 +137,17 @@ func loadGitHubCatalogCommit(ctx context.Context, client *gh.Client, repository,
 	if err != nil {
 		return nil, err
 	}
+	return loadCatalogBundles(ctx, templates, loader.read)
+}
+
+func loadCatalogBundles(ctx context.Context, templates []CatalogTemplate, read func(context.Context, string) (string, error)) ([]CatalogTemplate, error) {
 	for i := range templates {
 		template := &templates[i]
-		template.Bundle, err = loadConfigurationBundle(ctx, template.Manifest, loader.read)
+		bundle, err := loadConfigurationBundle(ctx, template.Manifest, read)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", template.Name, err)
 		}
+		template.Bundle = bundle
 	}
 	return templates, nil
 }
@@ -126,7 +160,7 @@ func loadStdlibTemplates(ctx context.Context, loader *gitConfigurationLoader) ([
 	var templates []CatalogTemplate
 	for _, directory := range root.Entries {
 		name := directory.GetPath()
-		if directory.GetMode() != "040000" || directory.GetType() != "tree" || len(name) > 100 || !templateNamePattern.MatchString(name) {
+		if directory.GetMode() != "040000" || directory.GetType() != "tree" || !validStdlibTemplateName(name) {
 			continue
 		}
 		tree, err := loader.readTree(ctx, directory.GetSHA(), name)
@@ -145,6 +179,10 @@ func loadStdlibTemplates(ctx context.Context, loader *gitConfigurationLoader) ([
 		return nil, fmt.Errorf("the commit must contain a factory folder with a main.yml file")
 	}
 	return templates, nil
+}
+
+func validStdlibTemplateName(name string) bool {
+	return len(name) <= 100 && templateNamePattern.MatchString(name)
 }
 
 func loadIndexedTemplates(ctx context.Context, loader *gitConfigurationLoader) ([]CatalogTemplate, error) {

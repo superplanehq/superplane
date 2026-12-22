@@ -150,10 +150,15 @@ func TestFactoryConfigurationFirstApplyBindsPhaseRunners(t *testing.T) {
 	org := r.Organization.ID.String()
 	vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
 	configureConfigurationCatalogIntegration(t, configurationFixture{r: r, factory: factory}, vcsID, models.ProviderGitHub)
-	enableHostedSuperPlaneAgent(t, db)
+	unsetOnboardingHostedDefault(t, db)
+	agentID := createReadyOnboardingIntegration(t, r.Organization.ID, "openai")
+	harness := models.FactoryOnboardingAgentHarnessCodex
+	_, err := models.UpsertOrganizationBYOKModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenAI, []string{"gpt-5"})
+	require.NoError(t, err)
 	repo, branch, issues, awaiting := "acme/app", "main", models.FactoryOnboardingIssuesSourceSkip, true
 	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
 		VCSIntegrationID: &vcsID, AppRepository: &repo, BacklogRepository: &repo, DefaultBranch: &branch,
+		AgentHarness: &harness, AgentIntegrationID: &agentID,
 		IssuesSource: &issues, AwaitingFirstApply: &awaiting,
 	}))
 	const manifest = `apiVersion: v2
@@ -180,11 +185,21 @@ stages:
 	bundle := &pb.FactoryConfigurationBundle{ManifestPath: factoryConfigurationManifestPath, Files: []*pb.FactoryConfigurationFile{
 		{Path: factoryConfigurationManifestPath, Content: manifest},
 	}}
-	plan, err := PlanFactoryConfiguration(ctx, deps, org, &pb.PlanFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle})
+	request := &pb.PlanFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle}
+	plan, err := PlanFactoryConfiguration(ctx, deps, org, request)
 	require.NoError(t, err)
 	require.Empty(t, plan.Diagnostics)
+	// The legacy preference for Claude must not change an existing plan.
+	createReadyOnboardingIntegration(t, r.Organization.ID, "claude")
+	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", agentID).Update("state", models.IntegrationStateError).Error)
+	_, err = PlanFactoryConfiguration(ctx, deps, org, request)
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", agentID).Update("state", models.IntegrationStateReady).Error)
 	_, err = ApplyFactoryConfiguration(ctx, deps, org, &pb.ApplyFactoryConfigurationRequest{FactoryId: factory.Key, Bundle: bundle, BaseStateToken: plan.BaseStateToken})
 	require.NoError(t, err)
+	saved, err := models.FindFactory(db, r.Organization.ID, factory.ID)
+	require.NoError(t, err)
+	require.Equal(t, agentID, saved.OnboardingConfigValue().AgentIntegrationID)
 	lines, err := factory.ListLines(db)
 	require.NoError(t, err)
 	require.Len(t, lines, 1)
@@ -199,5 +214,8 @@ stages:
 		trigger := findIntakeNode(live.Nodes, steps[i].Entrypoint)
 		require.NotNil(t, trigger)
 		require.Equal(t, "onRun", trigger.ComponentName())
+		agent := findIntakeNode(live.Nodes, implementationAgentNodeID)
+		require.NotNil(t, agent)
+		require.Equal(t, "runnerCodex", agent.ComponentName())
 	}
 }

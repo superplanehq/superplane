@@ -8,6 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTaskAttachmentsFromDispatchReturnsAuthoritativeEmptyList(t *testing.T) {
+	t.Parallel()
+
+	attachments := TaskAttachmentsFromDispatch(nil)
+	require.NotNil(t, attachments)
+	assert.Len(t, attachments, 0)
+}
+
 func TestAttachmentManifestJSONIncludesPolicyAndDest(t *testing.T) {
 	t.Parallel()
 

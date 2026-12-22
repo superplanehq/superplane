@@ -196,6 +196,7 @@ steps:
   - name: Inspect
     prompt: Review the build.
 agent:
+  enable_reviewer: true
   skip_setup_commands: true
   additional_instructions: Keep authored instructions.
   thinking_level: high
@@ -219,6 +220,7 @@ agent:
         { uses: "manual", run_context: ["task", "workspace"] },
       ],
       agent: {
+        enable_reviewer: true,
         skip_setup_commands: false,
         skip_repository_checkout: true,
         additional_instructions: "Keep authored instructions.",

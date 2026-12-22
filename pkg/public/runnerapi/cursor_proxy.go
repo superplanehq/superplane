@@ -16,6 +16,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// Send only the status. Provider response details may contain account data.
+func cursorProviderStatus(err error) int {
+	switch {
+	case errors.Is(err, cursor.ErrCatalogAccessDenied):
+		return http.StatusForbidden
+	case errors.Is(err, cursor.ErrRateLimited):
+		return http.StatusTooManyRequests
+	case errors.Is(err, cursor.ErrSelectionUnavailable):
+		return http.StatusUnprocessableEntity
+	default:
+		return http.StatusBadGateway
+	}
+}
+
 func (s *Server) cursorProxy(path string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -70,6 +84,12 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 			w.WriteHeader(cursorGrantStatus(err))
 			return
 		}
+		if path == cursor.TeamRepos {
+			// The SDK expects this RPC, but task grants do not authorize team repository metadata.
+			w.Header().Set("Content-Type", "application/proto")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		key, err := s.encryptor.Decrypt(ctx, connection.CredentialCiphertext, []byte(connection.ID.String()))
 		if err != nil || len(key) == 0 {
 			w.WriteHeader(http.StatusForbidden)
@@ -78,9 +98,15 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 		defer clear(key)
 		provider := &s.cursorProvider
 		if path == cursor.Catalog {
-			_, data, err := provider.Selection(ctx, string(key), lease.Model)
+			_, data, err := provider.Selection(ctx, string(key), lease.Model, lease.Variant)
+			if errors.Is(err, cursor.ErrSelectionUnavailable) {
+				// The SDK can report a removed choice without exposing the rest of the catalog.
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"items":[]}`)
+				return
+			}
 			if err != nil || bytes.Contains(data, key) {
-				w.WriteHeader(http.StatusBadGateway)
+				w.WriteHeader(cursorProviderStatus(err))
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -90,7 +116,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 		version := connection.ID.String() + ":" + grant.generation
 		token, err := provider.Access(ctx, version, string(key))
 		if err != nil {
-			w.WriteHeader(http.StatusBadGateway)
+			w.WriteHeader(cursorProviderStatus(err))
 			return
 		}
 		if path == cursor.Exchange {
@@ -124,9 +150,13 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 			body = cursor.StreamBody(upstream)
 		case cursor.Bidi:
 			if msg.Sequence == 0 {
-				model, _, err := provider.Selection(ctx, string(key), lease.Model)
-				if err != nil || !msg.Allows(model) {
-					w.WriteHeader(http.StatusForbidden)
+				model, _, err := provider.Selection(ctx, string(key), lease.Model, lease.Variant)
+				if err != nil {
+					w.WriteHeader(cursorProviderStatus(err))
+					return
+				}
+				if !msg.Allows(model) {
+					w.WriteHeader(http.StatusUnprocessableEntity)
 					return
 				}
 				body, _, err = grant.appendMessage(ctx, msg)
@@ -138,7 +168,7 @@ func (s *Server) cursorProxy(path string) http.HandlerFunc {
 		}
 		resp, err := provider.RPC(ctx, path, version, token, body, r.Header)
 		if err != nil {
-			w.WriteHeader(http.StatusBadGateway)
+			w.WriteHeader(cursorProviderStatus(err))
 			return
 		}
 		defer resp.Body.Close()
@@ -166,7 +196,7 @@ func validCursorRequest(r *http.Request, path string, body []byte) bool {
 		return kind == "application/connect+proto" && len(body) == 43
 	case cursor.Bidi:
 		return kind == "application/proto"
-	case cursor.Config:
+	case cursor.Config, cursor.TeamRepos:
 		return kind == "application/proto" && len(body) == 0
 	case cursor.Team:
 		return kind == "application/proto" && bytes.Equal(body, []byte{16, 1})

@@ -61,68 +61,69 @@ func Test__ResolveSelectableLLMModels(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		_ = database.Conn().Where("provider = ?", models.UsageProviderAnthropic).Delete(&models.HostedLLMProvider{})
+		_ = database.Conn().Where("provider = ?", models.UsageProviderOpenRouter).Delete(&models.HostedLLMProvider{})
 		_ = database.Conn().Where("organization_id = ?", r.Organization.ID).Delete(&models.OrganizationBYOKModelAllowlist{})
 		_ = database.Conn().Where("organization_id = ?", r.Organization.ID).Delete(&models.OrganizationHostedModelAllowlist{})
 		_ = database.Conn().Where("factory_id = ?", factory.ID).Delete(&models.FactoryLLMModelAllowlist{})
 	})
 
 	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider:      models.UsageProviderAnthropic,
+		Provider:      models.UsageProviderOpenRouter,
 		Enabled:       true,
 		APIKey:        []byte("encrypted"),
+		ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"},
 	})
 	require.NoError(t, err)
 
-	hosted, err := models.ResolveSelectableLLMModels(db, r.Organization.ID, &factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted)
+	hosted, err := models.ResolveSelectableLLMModels(db, r.Organization.ID, &factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"claude-sonnet-4-6", "claude-opus-4-6"}, hosted)
 
-	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{
 		"claude-sonnet-4-6",
 		"ignored-model",
 	})
 	require.Error(t, err)
 
-	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{
 		"claude-sonnet-4-6",
 	})
 	require.NoError(t, err)
 
-	hosted, err = models.ResolveSelectableLLMModels(db, r.Organization.ID, &factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted)
+	hosted, err = models.ResolveSelectableLLMModels(db, r.Organization.ID, &factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"claude-sonnet-4-6"}, hosted)
 
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{"claude-opus-4-6"})
+	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenRouter, datatypes.JSONSlice[string]{"claude-opus-4-6"})
 	require.NoError(t, err)
-	hosted, err = models.ResolveSelectableLLMModels(db, r.Organization.ID, &factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted)
+	hosted, err = models.ResolveSelectableLLMModels(db, r.Organization.ID, &factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted)
 	require.NoError(t, err)
 	assert.Empty(t, hosted)
-	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"})
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6"})
 	require.NoError(t, err, "saved IDs that the parent no longer offers stay while new available IDs are added")
-	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6", "new-model"})
+	_, err = models.UpsertFactoryLLMModelAllowlist(db, r.Organization.ID, factory.ID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted, datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6", "new-model"})
 	require.ErrorIs(t, err, models.ErrModelNotInParentList)
 
 	otherFactory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	for _, factoryID := range []*uuid.UUID{nil, &factory.ID, &otherFactory.ID} {
-		allowed, err := models.ModelIsSelectable(db, r.Organization.ID, factoryID, models.UsageProviderAnthropic, models.UsageFundingSourceHosted, "claude-sonnet-4-6")
+		allowed, err := models.ModelIsSelectable(db, r.Organization.ID, factoryID, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted, "claude-sonnet-4-6")
 		require.NoError(t, err)
 		assert.False(t, allowed)
 	}
 
 	_, err = models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-		Provider: models.UsageProviderAnthropic, Enabled: true, APIKey: []byte("encrypted"),
+		Provider: models.UsageProviderOpenRouter, Enabled: true, APIKey: []byte("encrypted"), ManagementKey: []byte("encrypted"),
 		AllowedModels: datatypes.JSONSlice[string]{"claude-sonnet-4-6", "claude-opus-4-6", "new-model"},
 	})
 	require.NoError(t, err)
-	hosted, err = models.ResolveSelectableLLMModels(db, r.Organization.ID, nil, models.UsageProviderAnthropic, models.UsageFundingSourceHosted)
+	hosted, err = models.ResolveSelectableLLMModels(db, r.Organization.ID, nil, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"claude-opus-4-6"}, hosted)
-	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderAnthropic, datatypes.JSONSlice[string]{})
+	_, err = models.UpsertOrganizationHostedModelAllowlist(db, r.Organization.ID, models.UsageProviderOpenRouter, datatypes.JSONSlice[string]{})
 	require.NoError(t, err)
-	hosted, err = models.ResolveSelectableLLMModels(db, r.Organization.ID, nil, models.UsageProviderAnthropic, models.UsageFundingSourceHosted)
+	hosted, err = models.ResolveSelectableLLMModels(db, r.Organization.ID, nil, models.UsageProviderOpenRouter, models.UsageFundingSourceHosted)
 	require.NoError(t, err)
 	assert.Empty(t, hosted)
 
