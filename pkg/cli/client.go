@@ -8,9 +8,16 @@ import (
 	"github.com/superplanehq/superplane/pkg/openapi_client"
 )
 
+const organizationHeader = "x-organization-id"
+
 type ClientConfig struct {
-	BaseURL    string
-	APIToken   string
+	BaseURL  string
+	APIToken string
+
+	// OrganizationID is the organization that a browser sign-in credential
+	// targets. The server checks membership on each request.
+	OrganizationID string
+
 	HTTPClient *http.Client
 }
 
@@ -34,8 +41,9 @@ func methodSafeRedirectPolicy() func(*http.Request, []*http.Request) error {
 
 func NewClientConfig() *ClientConfig {
 	return &ClientConfig{
-		BaseURL:  GetAPIURL(),
-		APIToken: GetAPIToken(),
+		BaseURL:        GetAPIURL(),
+		APIToken:       GetAPIToken(),
+		OrganizationID: deviceOrganizationID(),
 		HTTPClient: &http.Client{
 			Timeout:       time.Second * 30,
 			CheckRedirect: methodSafeRedirectPolicy(),
@@ -54,6 +62,10 @@ func NewAPIClient(config *ClientConfig) *openapi_client.APIClient {
 
 	if config.APIToken != "" {
 		apiConfig.DefaultHeader["Authorization"] = "Bearer " + config.APIToken
+	}
+
+	if config.OrganizationID != "" {
+		apiConfig.DefaultHeader[organizationHeader] = config.OrganizationID
 	}
 
 	if config.HTTPClient != nil {

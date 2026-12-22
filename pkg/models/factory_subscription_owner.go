@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -12,8 +13,6 @@ import (
 )
 
 var (
-	// ErrClaudeSubscriptionOwner also matches ErrSubscriptionOwnerInvalid.
-	ErrClaudeSubscriptionOwner      = newSubscriptionAdmissionErrorKind("Select an active member with a connected Claude subscription in this workspace", ErrSubscriptionOwnerInvalid)
 	ErrSubscriptionModelUnavailable = newSubscriptionAdmissionError("the selected model is unavailable for this task owner; select another model or clear the override")
 	ErrSubscriptionOwnerRequired    = newSubscriptionAdmissionError("Assign one eligible owner before you start this task")
 	ErrSubscriptionOwnerInvalid     = newSubscriptionAdmissionError("Select an active member with a connected ChatGPT subscription in this workspace")
@@ -66,6 +65,7 @@ const (
 	SubscriptionProviderCodex SubscriptionProvider = "codex"
 	// SubscriptionProviderClaude is a Claude subscription used by Run Claude Code.
 	SubscriptionProviderClaude SubscriptionProvider = "claude"
+	SubscriptionProviderCursor SubscriptionProvider = "cursor"
 )
 
 // SubscriptionProviderForRunner returns the member subscription used by a runner.
@@ -75,14 +75,19 @@ func SubscriptionProviderForRunner(component string) SubscriptionProvider {
 		return SubscriptionProviderCodex
 	case "runnerClaudeCode":
 		return SubscriptionProviderClaude
+	case CursorRunnerComponent:
+		return SubscriptionProviderCursor
 	default:
 		return ""
 	}
 }
 
 // SubscriptionOwnerInvalidFor names the connection that the owner must have.
-// Both errors match ErrSubscriptionOwnerInvalid.
+// Each provider's error matches ErrSubscriptionOwnerInvalid.
 func SubscriptionOwnerInvalidFor(provider SubscriptionProvider) error {
+	if provider == SubscriptionProviderCursor {
+		return ErrCursorSubscriptionOwner
+	}
 	if provider == SubscriptionProviderClaude {
 		return ErrClaudeSubscriptionOwner
 	}
@@ -91,8 +96,15 @@ func SubscriptionOwnerInvalidFor(provider SubscriptionProvider) error {
 
 // SubscriptionOwnerEligibleFor checks the owner's connection for one provider.
 func SubscriptionOwnerEligibleFor(tx *gorm.DB, provider SubscriptionProvider, organizationID, factoryID, userID uuid.UUID) (bool, error) {
+	if provider == SubscriptionProviderCursor {
+		factory, err := FindFactory(tx, organizationID, factoryID)
+		if err != nil {
+			return false, err
+		}
+		return factory.cursorOwnerEligible(tx, userID)
+	}
 	if provider == SubscriptionProviderClaude {
-		return false, nil
+		return ClaudeSubscriptionOwnerEligible(tx, organizationID, userID, time.Now())
 	}
 	return CodexSubscriptionOwnerEligible(tx, organizationID, factoryID, userID)
 }
@@ -119,13 +131,16 @@ func CodexSubscriptionOwnerEligible(tx *gorm.DB, organizationID, factoryID, user
 	return HasReadyCodexConnection(tx, organizationID, userID)
 }
 
-// HasReadySubscriptionConnection checks the owner's credentials for one
-// provider without locking the member. Read-only plans use it.
-func HasReadySubscriptionConnection(tx *gorm.DB, provider SubscriptionProvider, organizationID, userID uuid.UUID) (bool, error) {
-	if provider == SubscriptionProviderClaude {
-		return false, nil
+// HasReadySubscriptionConnection checks the owner's connection and applicable
+// workspace model policy without locking the member.
+func (f *Factory) HasReadySubscriptionConnection(tx *gorm.DB, provider SubscriptionProvider, userID uuid.UUID) (bool, error) {
+	if provider == SubscriptionProviderCursor {
+		return f.cursorOwnerEligible(tx, userID)
 	}
-	return HasReadyCodexConnection(tx, organizationID, userID)
+	if provider == SubscriptionProviderClaude {
+		return HasReadyClaudeConnection(tx, f.OrganizationID, userID, time.Now())
+	}
+	return HasReadyCodexConnection(tx, f.OrganizationID, userID)
 }
 
 // HasReadyCodexConnection checks credentials without locking the member.
@@ -173,11 +188,25 @@ func (o *FactoryWorkOrder) RequireSubscriptionOwnerFor(tx *gorm.DB, provider Sub
 	if len(owners) != 1 {
 		return uuid.Nil, ErrSubscriptionOwnerRequired
 	}
+	if provider == SubscriptionProviderCursor {
+		connection, err := cursorRunConnection(tx, o.OrganizationID, owners[0].UserID, true)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return connection.OwnerUserID, nil
+	}
 	eligible, err := SubscriptionOwnerEligibleFor(tx, provider, o.OrganizationID, o.FactoryID, owners[0].UserID)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	if !eligible && provider == SubscriptionProviderClaude {
+		c, err := FindClaudeConnection(tx, o.OrganizationID, owners[0].UserID)
+		if err != nil && !errors.Is(err, ErrClaudeConnectionNotFound) {
+			return uuid.Nil, err
+		}
+		if c != nil && c.LoginActive() {
+			return uuid.Nil, &CodexConnectionBusyError{Provider: provider, TaskID: *c.LoginTaskID}
+		}
 		return uuid.Nil, ErrClaudeSubscriptionOwner
 	}
 	if !eligible {
@@ -297,9 +326,97 @@ func RequireSubscriptionRunOwnerFor(tx *gorm.DB, provider SubscriptionProvider, 
 
 // ResolveSubscriptionCatalogOwner returns the member whose catalog applies.
 func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
-	if _, err := ActiveCodexMember(tx, f.OrganizationID, callerID); err != nil {
+	if f.SubscriptionProvider() == SubscriptionProviderCursor {
+		if err := CheckCursorMemberForRead(tx, f.OrganizationID, callerID); err != nil {
+			return uuid.Nil, err
+		}
+	} else if _, err := ActiveCodexMember(tx, f.OrganizationID, callerID); err != nil {
 		return uuid.Nil, err
 	}
+	ownerID, err := f.savedSubscriptionCatalogOwner(tx, callerID, taskRef)
+	if err != nil || ownerID == uuid.Nil || taskRef == "" {
+		return ownerID, err
+	}
+	eligible, err := SubscriptionOwnerEligibleFor(tx, f.SubscriptionProvider(), f.OrganizationID, f.ID, ownerID)
+	if err != nil || !eligible {
+		return uuid.Nil, err
+	}
+	return ownerID, nil
+}
+
+func (s *lineDispatchSubscriptions) validateStep(tx *gorm.DB, o *FactoryWorkOrder, step FactoryLineStep, dispatch *FactoryWorkOrderLineDispatch) error {
+	if len(step.CursorChoices) == 0 {
+		if err := s.validateCanvasModels(tx, o, step.AppID, dispatch.subscriptionModelOverride); err != nil || step.CursorVariantOverride == "" {
+			return err
+		}
+	}
+	version, err := FindLiveCanvasVersionInTransaction(tx, step.AppID)
+	if err != nil {
+		return err
+	}
+	_, err = s.cursorChoices(tx, o, version.Nodes, FactoryLineStartOptions{Model: dispatch.Model, CursorVariant: step.CursorVariantOverride}, step.CursorChoices)
+	return err
+}
+
+// ValidateSubscriptionCanvasModels validates effective choices before admission.
+// Historical dispatch snapshots remain unchanged when a catalog changes.
+func (o *FactoryWorkOrder) ValidateSubscriptionCanvasModels(tx *gorm.DB, canvasID uuid.UUID, override string) error {
+	var subscriptions lineDispatchSubscriptions
+	return subscriptions.validateCanvasModels(tx, o, canvasID, func(SubscriptionProvider) string { return override })
+}
+
+func (s *lineDispatchSubscriptions) validateCanvasModels(tx *gorm.DB, o *FactoryWorkOrder, canvasID uuid.UUID, modelOverride func(SubscriptionProvider) string) error {
+	provider, err := s.workspaceProvider(tx, o)
+	if err != nil || provider == "" {
+		return err
+	}
+	ownerID, err := s.requireOwnerFor(tx, o, provider)
+	if err != nil {
+		return err
+	}
+	version, err := FindLiveCanvasVersionInTransaction(tx, canvasID)
+	if err != nil {
+		return err
+	}
+	for _, node := range version.Nodes {
+		credentials, _ := node.Configuration["credentials"].(map[string]any)
+		nodeProvider := SubscriptionProviderForRunner(node.ComponentName())
+		if nodeProvider == "" || credentials["source"] != "subscription" {
+			continue
+		}
+		model := strings.TrimSpace(modelOverride(nodeProvider))
+		if model == "" {
+			model, _ = node.Configuration["model"].(string)
+			model = strings.TrimSpace(model)
+		}
+		// Expressions resolve later. Dispatch checks the resolved value.
+		if strings.Contains(model, "{{") {
+			continue
+		}
+		if nodeProvider == SubscriptionProviderCursor {
+			catalog, err := s.cursorCatalog(tx, o)
+			if err != nil {
+				return err
+			}
+			if _, err := catalog.resolve(model); err != nil {
+				return err
+			}
+			continue
+		}
+		if nodeProvider != provider {
+			if _, err := o.RequireSubscriptionOwnerFor(tx, nodeProvider, true); err != nil {
+				return err
+			}
+		}
+		_, err := ResolveFactorySubscriptionModel(tx, nodeProvider, o.OrganizationID, o.FactoryID, ownerID, model)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *Factory) savedSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUID, taskRef string) (uuid.UUID, error) {
 	if taskRef == "" {
 		return callerID, nil
 	}
@@ -314,54 +431,7 @@ func (f *Factory) ResolveSubscriptionCatalogOwner(tx *gorm.DB, callerID uuid.UUI
 	if len(owners) != 1 {
 		return uuid.Nil, nil
 	}
-	eligible, err := SubscriptionOwnerEligibleFor(tx, f.SubscriptionProvider(), f.OrganizationID, f.ID, owners[0].UserID)
-	if err != nil || !eligible {
-		return uuid.Nil, err
-	}
 	return owners[0].UserID, nil
-}
-
-// ValidateSubscriptionCanvasModels validates effective choices before admission.
-// Historical dispatch snapshots remain unchanged when a catalog changes.
-func (o *FactoryWorkOrder) ValidateSubscriptionCanvasModels(tx *gorm.DB, canvasID uuid.UUID, override string) error {
-	provider, err := o.SubscriptionProvider(tx)
-	if err != nil || provider == "" {
-		return err
-	}
-	ownerID, err := o.RequireSubscriptionOwnerFor(tx, provider, true)
-	if err != nil {
-		return err
-	}
-	version, err := FindLiveCanvasVersionInTransaction(tx, canvasID)
-	if err != nil {
-		return err
-	}
-	for _, node := range version.Nodes {
-		credentials, _ := node.Configuration["credentials"].(map[string]any)
-		nodeProvider := SubscriptionProviderForRunner(node.ComponentName())
-		if nodeProvider == "" || credentials["source"] != "subscription" {
-			continue
-		}
-		model := strings.TrimSpace(override)
-		if model == "" {
-			model, _ = node.Configuration["model"].(string)
-			model = strings.TrimSpace(model)
-		}
-		// Expressions resolve later. Dispatch checks the resolved value.
-		if strings.Contains(model, "{{") {
-			continue
-		}
-		if nodeProvider != provider {
-			if _, err := o.RequireSubscriptionOwnerFor(tx, nodeProvider, true); err != nil {
-				return err
-			}
-		}
-		_, err := ResolveFactoryCodexSubscriptionModel(tx, o.OrganizationID, o.FactoryID, ownerID, model)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (o *FactoryWorkOrder) subscriptionOwnershipBlocked(tx *gorm.DB, ignoredRuns map[uuid.UUID]bool) (bool, error) {
@@ -407,6 +477,13 @@ func (o *FactoryWorkOrder) subscriptionOwnershipBlocked(tx *gorm.DB, ignoredRuns
 }
 
 func requireSubscriptionRunOwner(tx *gorm.DB, provider SubscriptionProvider, orgID, factoryID, runID, leaseOwnerID uuid.UUID) (uuid.UUID, error) {
+	if provider == SubscriptionProviderCursor {
+		lease, err := cursorRunOwner(tx, orgID, factoryID, runID, nil)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return lease.OwnerUserID, nil
+	}
 	run, err := findSubscriptionRun(tx, orgID, factoryID, runID)
 	if err != nil {
 		return uuid.Nil, err

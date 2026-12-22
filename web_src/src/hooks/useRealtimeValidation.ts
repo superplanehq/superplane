@@ -13,6 +13,22 @@ interface UseRealtimeValidationOptions {
   validateOnMount?: boolean;
 }
 
+function validateRealtimeFieldValue(field: ConfigurationField, value: unknown): string[] {
+  if (value === undefined || value === null || value === "") {
+    return [];
+  }
+
+  if (field.type === "cron") {
+    const cronValue = String(value).trim();
+    // Skip validation while the user is still entering a cron expression.
+    if (cronValue.length < 5 || cronValue.split(/\s+/).length < 3) {
+      return [];
+    }
+  }
+
+  return validateFieldForSubmission(field, value);
+}
+
 function collectValidationErrors(fields: ConfigurationField[], values: Record<string, unknown>): ValidationError[] {
   const errors: ValidationError[] = [];
 
@@ -42,30 +58,13 @@ function collectValidationErrors(fields: ConfigurationField[], values: Record<st
         });
       }
 
-      // Run field-specific validation only if field has a value
-      if (value !== undefined && value !== null && value !== "") {
-        // Skip expensive validation for clearly invalid input to improve performance
-        let shouldValidate = true;
-
-        if (field.type === "cron") {
-          const cronValue = String(value).trim();
-          // Skip validation if it's clearly incomplete (less than minimum viable cron)
-          if (cronValue.length < 5 || cronValue.split(/\s+/).length < 3) {
-            shouldValidate = false;
-          }
-        }
-
-        if (shouldValidate) {
-          const fieldErrors = validateFieldForSubmission(field, value);
-          fieldErrors.forEach((message) => {
-            errors.push({
-              field: fullFieldName,
-              message,
-              type: "validation_rule",
-            });
-          });
-        }
-      }
+      validateRealtimeFieldValue(field, value).forEach((message) => {
+        errors.push({
+          field: fullFieldName,
+          message,
+          type: "validation_rule",
+        });
+      });
 
       // Handle nested object validation
       if (field.type === "object" && field.typeOptions?.object?.schema && value) {

@@ -423,7 +423,7 @@ describe("FactorySettingsMCPPage", () => {
 
     expect(
       await screen.findByText(
-        "Connect from Cursor, Claude, Codex, OpenCode, or any other external service.",
+        "Connect from Grok Build, Claude, Codex, OpenCode, or any other external service.",
         {},
         { timeout: 8000 },
       ),
@@ -438,7 +438,7 @@ describe("FactorySettingsMCPPage", () => {
       within(screen.getByTestId("superplane-mcp-client-tools"))
         .getAllByRole("tab")
         .map((tab) => tab.textContent),
-    ).toEqual(["Cursor", "Claude Code", "VS Code", "Codex", "OpenCode"]);
+    ).toEqual(["Grok Build", "Claude Code", "VS Code", "Codex", "OpenCode"]);
     expect(screen.getByTestId("superplane-mcp-config-copy-cursor")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-resources-add-connection")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-resources-connections-empty")).not.toBeInTheDocument();

@@ -151,37 +151,66 @@ func (c *FactoryCodexConnection) AttachLoginLease(tx *gorm.DB) error {
 // membership, and the workspace model policy before allocating a runner.
 // It does not serialize the execution of separate leases.
 func (t *RunnerTask) RequireSubscriptionLeaseAdmission(tx *gorm.DB) error {
-	return t.requireSubscriptionLease(tx, true)
+	return t.requireSubscriptionLease(tx, nil, true)
 }
 
 // RequireSubscriptionLeaseContinuation rechecks revocation, membership, the
 // workspace, and the run owner for a task that already runs. Changes to factories
 // access or model policy must not stop a running task from refreshing its token.
 func (t *RunnerTask) RequireSubscriptionLeaseContinuation(tx *gorm.DB) error {
-	return t.requireSubscriptionLease(tx, false)
+	return t.requireSubscriptionLease(tx, nil, false)
 }
 
-func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, admission bool) error {
+func (t *RunnerTask) requireSubscriptionLease(tx *gorm.DB, runner *Runner, admission bool) error {
+	cursorLease, err := FindCursorRunLease(tx.Clauses(clause.Locking{Strength: "UPDATE"}), t.ID)
+	if err != nil {
+		return err
+	}
+	if cursorLease != nil {
+		return cursorLease.RequireDelivery(tx, t, runner)
+	}
 	lease, err := FindCodexLeaseByTask(tx, t.ID)
 	if err != nil {
 		return err
 	}
 	if lease == nil {
+		claudeLease, err := FindClaudeRunLease(tx, t.ID)
+		if err != nil {
+			return err
+		}
+		if claudeLease != nil {
+			_, err := claudeLease.RequireConnection(tx, t, admission)
+			return err
+		}
 		// Deleting a connection also deletes its leases. The execution retains
 		// the credential source, so this task must not run with a stale token.
 		execution, err := t.FindExecution(tx)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+			return t.RequireClaudeLoginTaskAdmission(tx)
 		}
 		if err != nil {
 			return err
 		}
-		credentials, _ := execution.Configuration.Data()["credentials"].(map[string]any)
-		source, _ := credentials["source"].(string)
-		if strings.TrimSpace(source) == "subscription" {
-			return ErrCodexConnectionNotFound
+		configuration := execution.Configuration.Data()
+		if execution.FrozenComponentName() == CursorRunnerComponent {
+			return ErrCursorRunIneligible
 		}
-		return nil
+		credentials, _ := configuration["credentials"].(map[string]any)
+		source, _ := credentials["source"].(string)
+		if strings.TrimSpace(source) != "subscription" {
+			return nil
+		}
+		component, err := execution.ComponentName(tx)
+		if err != nil {
+			return err
+		}
+		if component == "runnerClaudeCode" {
+			if ClaudeRunsOnlyScriptSteps(configuration) {
+				return nil
+			}
+			return ErrClaudeConnectionStale
+		}
+		return ErrCodexConnectionNotFound
 	}
 	if lease.RevokedAt != nil {
 		return ErrCodexConnectionStale

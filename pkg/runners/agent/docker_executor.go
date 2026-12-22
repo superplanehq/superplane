@@ -69,6 +69,9 @@ func sanitizeDockerName(s string) string {
 }
 
 func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, live io.Writer, resultHostPath string) (int, string, error) {
+	if task.IsolateRefinementEnv {
+		return 1, "", errors.New("refinement tasks require host execution")
+	}
 	if strings.TrimSpace(d.RunnerID) == "" {
 		return 1, "", errors.New("runner_id required for docker execution")
 	}

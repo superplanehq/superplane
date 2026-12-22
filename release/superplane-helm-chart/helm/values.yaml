@@ -15,6 +15,7 @@ image:
 workers:
   # Requires the same GitHub App, database, messaging, and encryption configuration as the API.
   startFactoryConfigurationSyncWorker: true
+  codexSubscriptionPlanning: false
   replicas: 1
   dbPoolSize: 5
   resources:
@@ -253,6 +254,12 @@ ingress:
   className: "gce"
 
   #
+  # Comma-separated IPs/CIDRs of the proxies in front of the API (e.g. the Ingress
+  # source range). X-Forwarded-For is only used when the peer is in this list.
+  #
+  trustedProxies: ""
+
+  #
   # SSL Configuration
   #
   ssl:
@@ -454,3 +461,11 @@ serviceAccount:
   create: false
   name: ""
   annotations: {}
+
+# Enable account rules on API and WebSocket pods after the database migration.
+# See docs/operations/account-abuse.md in the SuperPlane repository.
+accountAbuse:
+  enabled: false
+  rules: {}
+  # The API reads DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL from this Secret.
+  secretName: ""

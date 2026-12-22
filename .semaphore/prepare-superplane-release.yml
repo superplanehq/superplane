@@ -10,6 +10,8 @@ global_job_config:
   env_vars:
     - name: DOCKER_BUILDKIT
       value: "1"
+    - name: RELEASE_PREPARE_CACHE
+      value: "1"
   prologue:
     commands:
       - checkout
@@ -83,6 +85,7 @@ blocks:
       jobs:
         - name: "Prepare linux/amd64 image"
           commands:
+            - bash scripts/ci_release_cache.sh restore superplane-amd64
             - make dev.up
             - make dev.setup
             - docker buildx create --driver docker-container --use --name "superplane-release-$SEMAPHORE_JOB_ID"
@@ -91,6 +94,7 @@ blocks:
             - artifact push workflow "superplane-amd64.oci.tar" --force
             - artifact push workflow "superplane-amd64.oci.tar.sha256" --force
             - artifact push workflow "superplane-amd64.oci.tar.descriptor.json" --force
+            - bash scripts/ci_release_cache.sh store images superplane-amd64
 
   - name: "Build arm64 Image"
     dependencies: ["Verify Release Candidate"]
@@ -102,6 +106,7 @@ blocks:
       jobs:
         - name: "Prepare linux/arm64 image"
           commands:
+            - bash scripts/ci_release_cache.sh restore superplane-arm64
             - make dev.up
             - make dev.setup
             - docker buildx create --driver docker-container --use --name "superplane-release-$SEMAPHORE_JOB_ID"
@@ -110,6 +115,7 @@ blocks:
             - artifact push workflow "superplane-arm64.oci.tar" --force
             - artifact push workflow "superplane-arm64.oci.tar.sha256" --force
             - artifact push workflow "superplane-arm64.oci.tar.descriptor.json" --force
+            - bash scripts/ci_release_cache.sh store native superplane-arm64
 
   - name: "Build Release Assets"
     dependencies: ["Verify Release Candidate"]
@@ -117,6 +123,7 @@ blocks:
       jobs:
         - name: "Prepare chart and bundle assets"
           commands:
+            - bash scripts/ci_release_cache.sh restore
             - make dev.up
             - make dev.setup
             - |
@@ -137,6 +144,8 @@ blocks:
               fi
             - tar -C build/superplane-assets -czf "superplane-assets-$RELEASE_VERSION.tar.gz" "$RELEASE_VERSION"
             - artifact push workflow "superplane-assets-$RELEASE_VERSION.tar.gz"
+            # This job owns the shared setup caches for the three parallel jobs.
+            - bash scripts/ci_release_cache.sh store all
 
   - name: "Assemble Release"
     dependencies:

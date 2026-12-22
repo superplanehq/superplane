@@ -2,6 +2,9 @@ package contexts
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,7 +33,7 @@ func TestFactoryAgentStartupResolvesEnvironmentOnce(t *testing.T) {
 		{&claude.RunClaudeCode{}, "ANTHROPIC_API_KEY"},
 		{&codex.RunCodex{}, "OPENAI_API_KEY"},
 		{&openrouter.RunOpenRouter{}, "OPENROUTER_API_KEY"},
-		{&superplane.RunSuperPlane{}, "ANTHROPIC_API_KEY"},
+		{&superplane.RunSuperPlane{}, "OPENROUTER_API_KEY"},
 	} {
 		for _, marker := range []string{"ordinary", "integration", "secret", "explicit override"} {
 			t.Run(provider.action.Name()+"/"+marker, func(t *testing.T) {
@@ -91,10 +94,17 @@ func TestFactoryAgentStartupResolvesEnvironmentOnce(t *testing.T) {
 					"environment": environment,
 					"steps":       []map[string]any{{"name": "Review", "type": "prompt", "prompt": "Merge check: security.\nReview the change."}},
 				}
+				httpContext := &testcontexts.HTTPContext{}
+				expectedKey := "agent-key"
 				if provider.action.Name() == superplane.ComponentName {
 					configuration["credentials"] = map[string]any{"source": "hosted"}
-					configuration["hostedProvider"] = models.UsageProviderAnthropic
-					configuration["model"] = "claude-sonnet-4-6"
+					configuration["hostedProvider"] = models.UsageProviderOpenRouter
+					configuration["model"] = "anthropic/claude-sonnet-4-6"
+					httpContext.Responses = []*http.Response{{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"key":"synthetic-child-key","data":{"hash":"synthetic-hash"}}`)),
+					}}
+					expectedKey = "synthetic-child-key"
 				}
 				state := &testcontexts.ExecutionStateContext{KVs: map[string]string{}}
 				ctx := core.ExecutionContext{
@@ -102,9 +112,9 @@ func TestFactoryAgentStartupResolvesEnvironmentOnce(t *testing.T) {
 					OrganizationID: r.Organization.ID.String(), BaseURL: "https://app.example",
 					Configuration: configuration, Secrets: secrets, ExecutionState: state,
 					RunnerTasks: NewRunnerTaskContext(db, crypto.NewNoOpEncryptor(), r.Organization.ID),
-					Requests:    &testcontexts.RequestContext{}, HTTP: &testcontexts.HTTPContext{},
+					Requests:    &testcontexts.RequestContext{}, HTTP: httpContext,
 					HostedLLM: &testcontexts.HostedLLMContext{Access: core.HostedLLMAccess{
-						APIKey: "agent-key", AllowedModels: []string{"claude-sonnet-4-6"},
+						ManagementKey: "synthetic-management-key", AllowedModels: []string{"anthropic/claude-sonnet-4-6"},
 					}},
 				}
 				require.NoError(t, PrepareFactoryAgentContext(db, &ctx, provider.action.Name()))
@@ -120,7 +130,7 @@ func TestFactoryAgentStartupResolvesEnvironmentOnce(t *testing.T) {
 				assert.Equal(t, credential, variables["GITHUB_TOKEN"])
 				assert.Equal(t, credential, variables["IMPORTED_SECRET"])
 				assert.Equal(t, credential, variables["OVERRIDE"])
-				assert.Equal(t, "agent-key", variables[provider.apiKey])
+				assert.Equal(t, expectedKey, variables[provider.apiKey])
 				assert.NotContains(t, variables, runner.EnvSuperplaneMergeConfidenceOrderID)
 				assert.NotContains(t, variables, "SUPERPLANE_MERGE_CONFIDENCE_TOKEN")
 				var scope runner.RunnerScope

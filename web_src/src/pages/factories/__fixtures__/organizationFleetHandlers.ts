@@ -30,7 +30,7 @@ function fleetResponse(
         runnerVersion: String(body?.runnerVersion),
         spec: body?.spec as OrganizationsOrganizationRunnerFleetSpec,
       });
-    return { json: { fleets, fleet: fleets.at(-1) } };
+    return { json: { fleets, fleet: fleets.at(-1), runnerAccessEnabled: management.runnerAccessEnabled ?? false } };
   }
   const fleet = fleets.find((record) => record.id === match[3]);
   if (method === "PATCH" && fleet) Object.assign(fleet, body);

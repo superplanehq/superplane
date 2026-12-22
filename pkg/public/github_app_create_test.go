@@ -1,11 +1,16 @@
 package public
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/config"
@@ -13,6 +18,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/githubapp"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	sentrytest "github.com/superplanehq/superplane/test/support/sentry"
 )
 
 func TestHandleGitHubAppManifest(t *testing.T) {
@@ -105,32 +111,35 @@ func TestHandleGitHubAppCreatedStartsAccountConnection(t *testing.T) {
 	assert.Equal(t, "1", redirect.Query().Get("githubConnected"))
 }
 
-func TestHandleGitHubAppCreatedReturnsToWorkspaceSetup(t *testing.T) {
+func setupGitHubAppCreation(t *testing.T) (*Server, string) {
+	t.Helper()
 	t.Setenv(config.EnvGitHubAppID, "")
 	t.Setenv(config.EnvGitHubAppSlug, "")
 	t.Setenv(config.EnvGitHubAppPrivateKey, "")
 	t.Setenv(config.EnvGitHubAppWebhookSecret, "")
-	r := support.Setup(t)
-	server, account, _ := setupTestServer(r, t)
-	t.Setenv(config.EnvGitHubAppID, "")
-	t.Setenv(config.EnvGitHubAppSlug, "")
-	t.Setenv(config.EnvGitHubAppPrivateKey, "")
-	t.Setenv(config.EnvGitHubAppWebhookSecret, "")
+	server, account, _ := setupTestServer(support.Setup(t), t)
 	t.Setenv("GITHUB_CLIENT_ID", "")
 	t.Setenv("GITHUB_CLIENT_SECRET", "")
 	require.NoError(t, models.PromoteToInstallationAdmin(account.ID.String()))
-	require.NoError(t, githubapp.Save(t.Context(), database.DB(t.Context()), r.Encryptor, config.GitHubHostedAppConfig{
-		ID:            44,
-		Slug:          "superplane-self",
-		PrivateKey:    "pem",
-		WebhookSecret: "whsec",
-	}))
 	state, err := githubapp.SignCreateState("test-client-secret", "/demo/workspaces/new/setup?step=vcs", account.ID)
 	require.NoError(t, err)
+	return server, state
+}
+
+func TestHandleGitHubAppCreatedReturnsToWorkspaceSetup(t *testing.T) {
+	server, state := setupGitHubAppCreation(t)
+	server.githubAppManifestHTTP = &http.Client{Transport: githubAppManifestTransport(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "https://api.github.com/app-manifests/dummy-code/conversions", r.URL.String())
+		return &http.Response{
+			StatusCode: http.StatusCreated,
+			Body:       io.NopCloser(strings.NewReader(`{"id":44,"slug":"superplane-self","pem":"dummy-pem","webhook_secret":"dummy-secret"}`)),
+		}, nil
+	})}
 
 	response := execRequest(server, requestParams{
 		method: http.MethodGet,
-		path:   "/github/app/created?code=abc&state=" + state,
+		path:   "/github/app/created?code=dummy-code&state=" + state,
 	})
 
 	require.Equal(t, http.StatusFound, response.Code)
@@ -139,9 +148,61 @@ func TestHandleGitHubAppCreatedReturnsToWorkspaceSetup(t *testing.T) {
 	assert.Equal(t, "/demo/workspaces/new/setup", location.Path)
 	assert.Equal(t, "vcs", location.Query().Get("step"))
 	assert.Empty(t, location.Query().Get("githubLogin"))
-	stored, err := models.FindInstallationGitHubApp(database.DB(t.Context()))
+	stored, err := githubapp.Resolve(t.Context(), database.DB(t.Context()), server.encryptor)
 	require.NoError(t, err)
-	assert.Equal(t, int64(44), stored.GitHubAppID)
+	assert.Equal(t, config.GitHubHostedAppConfig{
+		ID: 44, Slug: "superplane-self", PrivateKey: "dummy-pem", WebhookSecret: "dummy-secret",
+	}, stored)
+}
+
+func TestHandleGitHubAppCreatedRedactsFailedConversion(t *testing.T) {
+	server, state := setupGitHubAppCreation(t)
+	server.BasePath = "/custom/api/v1"
+	server.InitRouter()
+	const code = "dummy/code+value"
+	var conversionURL string
+	server.githubAppManifestHTTP = &http.Client{Transport: githubAppManifestTransport(func(r *http.Request) (*http.Response, error) {
+		conversionURL = r.URL.String()
+		return nil, errors.New("connection failed for " + conversionURL)
+	})}
+	logger := log.StandardLogger()
+	previous := logger.Out
+	var logs bytes.Buffer
+	logger.SetOutput(&logs)
+	t.Cleanup(func() { logger.SetOutput(previous) })
+	capture := sentrytest.BindHub(t)
+	path := server.BasePath + "/github/app/created"
+	query := url.Values{"code": {code}, "state": {state}}
+
+	response := execRequest(server, requestParams{
+		method: http.MethodGet,
+		path:   "https://app.example" + path + "?" + query.Encode(),
+	})
+
+	require.Equal(t, http.StatusBadGateway, response.Code)
+	assert.Equal(t, "failed to create GitHub App\n", response.Body.String())
+	assert.Contains(t, conversionURL, url.PathEscape(code))
+	assert.Contains(t, logs.String(), "failed to convert GitHub App manifest")
+	events := capture.Events()
+	require.Len(t, events, 1)
+	event := events[0]
+	require.NotNil(t, event.Request)
+	assert.Equal(t, "http://app.example"+path, event.Request.URL)
+	assert.Equal(t, "502", event.Tags["status"])
+	payload, err := json.Marshal(event)
+	require.NoError(t, err)
+	for _, credential := range []string{code, url.PathEscape(code), url.QueryEscape(code), state} {
+		assert.False(t, strings.Contains(response.Body.String(), credential), "response contains a setup credential")
+		assert.False(t, strings.Contains(logs.String(), credential), "logs contain a setup credential")
+		assert.False(t, bytes.Contains(payload, []byte(credential)), "Sentry event contains a setup credential")
+	}
+	assert.True(t, event.Request.QueryString == "", "Sentry event contains the callback query")
+}
+
+type githubAppManifestTransport func(*http.Request) (*http.Response, error)
+
+func (f githubAppManifestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }
 
 func TestHandleGitHubAppCreatedRejectsExternalReturnPath(t *testing.T) {

@@ -70,7 +70,7 @@ export function WorkspaceUsageByModelTable({ byModel }: { byModel: UsageByModel[
             <tbody>
               {byModel.map((row) => (
                 <tr key={`${row.provider}-${row.model}`} className="border-b border-border last:border-0">
-                  <td className="px-4 py-2">{row.provider}</td>
+                  <td className="px-4 py-2">{row.provider === "cursor" ? "Grok Build subscription" : row.provider}</td>
                   <td className="px-4 py-2">{row.model}</td>
                   <td className="px-4 py-2">{formatCompactTokens(parseWorkOrderMetric(row.totalTokens))}</td>
                   <td className="px-4 py-2">{formatUsdCents(parseWorkOrderMetric(row.costCents))}</td>
