@@ -107,10 +107,11 @@ func TestAdminSpendingUsageExportsRecordedEvents(t *testing.T) {
 	}
 	require.NoError(t, database.DB(t.Context()).Create(&first).Error)
 	retry := seed(func(row *models.WorkspaceUsageEvent) {
-		row.FactoryID, row.PriceBookVersion, row.ProviderCostMicros, row.CostMicros = nil, "unrecognized", 0, 0
+		row.FactoryID, row.PriceBookVersion, row.ProviderCostMicros, row.CostMicros = nil, "2026-08-19.2", 0, 0
 	})
 	otherOrg := seed(func(row *models.WorkspaceUsageEvent) {
 		row.OrganizationID, row.PriceBookVersion = uuid.New(), "2026-08-19.2"
+		row.FundingSource, row.ProviderCostMicros = models.UsageFundingSourceHosted, 40
 	})
 	seed(func(row *models.WorkspaceUsageEvent) {
 		row.UsageKind, row.MachineType = models.UsageKindCompute, "test-runner"
@@ -121,6 +122,7 @@ func TestAdminSpendingUsageExportsRecordedEvents(t *testing.T) {
 		func(row *models.WorkspaceUsageEvent) { row.Model = "claude-other" },
 		func(row *models.WorkspaceUsageEvent) {
 			row.FundingSource, row.PriceBookVersion = "subscription", "2026-08-19.2+subscription"
+			row.ProviderCostMicros, row.CostMicros = 0, 0
 		},
 		func(row *models.WorkspaceUsageEvent) { row.CanvasRunID = uuid.New() },
 		func(row *models.WorkspaceUsageEvent) { row.NodeExecutionID = uuid.New() },
@@ -150,6 +152,7 @@ func TestAdminSpendingUsageExportsRecordedEvents(t *testing.T) {
 		assert.Equal(t, boundary, event.OccurredAt.AsTime())
 		if event.Id == otherOrg.String() {
 			assert.Equal(t, "price_book", event.GetCostSource())
+			assert.Equal(t, first.CostMicros, event.BilledCostMicros)
 		}
 		if event.FundingSource == "subscription" {
 			assert.Equal(t, "subscription", event.GetCostSource())
@@ -186,14 +189,15 @@ func TestAdminSpendingUsageExportsRecordedEvents(t *testing.T) {
 		if event.Id == first.ID.String() {
 			assert.Equal(t, workspace.String(), event.GetWorkspaceId())
 			assert.Equal(t, first.ProviderCostMicros, event.ProviderCostMicros)
-			assert.Equal(t, first.CostMicros, event.BilledCostMicros)
+			assert.Equal(t, first.CostMicros, event.RecordedCostMicros)
+			assert.Zero(t, event.BilledCostMicros)
 			assert.Equal(t, first.PriceBookVersion, event.GetPriceBookVersion())
 			assert.Equal(t, "provider", event.GetCostSource())
 			continue
 		}
 		assert.Nil(t, event.WorkspaceId)
 		assert.Nil(t, event.CostSource)
-		assert.Equal(t, "unrecognized", event.GetPriceBookVersion())
+		assert.Equal(t, "2026-08-19.2", event.GetPriceBookVersion())
 		assert.Zero(t, event.ProviderCostMicros)
 		assert.Zero(t, event.BilledCostMicros)
 	}
@@ -218,18 +222,20 @@ func TestAdminSpendingUsageExportsRecordedEvents(t *testing.T) {
 			assert.NotContains(t, output, first.IdempotencyKey)
 			assert.NotContains(t, output, "not-exported")
 			if format == "json" {
+				type cliEvent struct {
+					ID                                                       string
+					ProviderCostMicros, RecordedCostMicros, BilledCostMicros int64
+				}
 				var page struct {
 					From, To time.Time
-					Events   []struct{ ProviderCostMicros int64 }
+					Events   []cliEvent
 				}
 				require.NoError(t, json.Unmarshal([]byte(output), &page))
 				assert.Equal(t, boundary, page.From)
 				assert.True(t, page.To.After(page.From))
-				costs := make([]int64, 0, len(page.Events))
-				for _, event := range page.Events {
-					costs = append(costs, event.ProviderCostMicros)
-				}
-				assert.Contains(t, costs, int64(9007199254740993))
+				assert.Contains(t, page.Events, cliEvent{
+					ID: first.ID.String(), ProviderCostMicros: first.ProviderCostMicros, RecordedCostMicros: first.CostMicros,
+				})
 				assert.NotContains(t, output, "nextCursor")
 			}
 			if format == "yaml" {

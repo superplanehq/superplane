@@ -54,7 +54,11 @@ message ModelUsageEvent {
   int64 total_tokens = 16;
   string currency = 17;
   int64 provider_cost_micros = 18;
+  // Amount charged to hosted credit. Zero for other funding sources.
   int64 billed_cost_micros = 19;
   optional string price_book_version = 20;
+  // Omitted if the ledger does not identify the source of the cost.
   optional string cost_source = 21;
+  // Cost stored in the usage ledger for any funding source.
+  int64 recorded_cost_micros = 22;
 }

@@ -89,7 +89,7 @@ func usageEventForOutput(event openapi_client.SpendingModelUsageEvent) (map[stri
 	// Protobuf JSON uses decimal strings for int64. Parse without floating point.
 	for _, field := range []string{
 		"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens", "totalTokens",
-		"providerCostMicros", "billedCostMicros",
+		"providerCostMicros", "recordedCostMicros", "billedCostMicros",
 	} {
 		raw, ok := row[field].(*string)
 		if !ok || raw == nil {
@@ -111,7 +111,8 @@ func (p usagePage) renderText(stdout io.Writer) error {
 		{"provider", "PROVIDER"}, {"model", "MODEL"}, {"fundingSource", "FUNDING"},
 		{"inputTokens", "INPUT"}, {"outputTokens", "OUTPUT"}, {"cacheReadTokens", "CACHE READ"},
 		{"cacheWriteTokens", "CACHE WRITE"}, {"reasoningTokens", "REASONING"}, {"totalTokens", "TOTAL"},
-		{"currency", "CURRENCY"}, {"providerCostMicros", "PROVIDER MICROS"}, {"billedCostMicros", "BILLED MICROS"},
+		{"currency", "CURRENCY"}, {"providerCostMicros", "PROVIDER MICROS"},
+		{"recordedCostMicros", "RECORDED MICROS"}, {"billedCostMicros", "BILLED MICROS"},
 		{"priceBookVersion", "PRICE BOOK"}, {"costSource", "COST SOURCE"},
 	}
 	writer := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)

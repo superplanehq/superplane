@@ -170,8 +170,11 @@ func modelUsageEventToProto(row models.WorkspaceUsageEvent) *pb.ModelUsageEvent 
 		Provider: row.Provider, Model: row.Model, FundingSource: row.FundingSource,
 		InputTokens: row.InputTokens, OutputTokens: row.OutputTokens, CacheReadTokens: row.CacheReadTokens,
 		CacheWriteTokens: row.CacheWriteTokens, ReasoningTokens: row.ReasoningTokens, TotalTokens: row.TotalTokens,
-		Currency: row.Currency, ProviderCostMicros: row.ProviderCostMicros, BilledCostMicros: row.CostMicros,
-		CostSource: modelUsageCostSource(row.PriceBookVersion),
+		Currency: row.Currency, ProviderCostMicros: row.ProviderCostMicros, RecordedCostMicros: row.CostMicros,
+		CostSource: modelUsageCostSource(row),
+	}
+	if row.FundingSource == models.UsageFundingSourceHosted {
+		event.BilledCostMicros = row.CostMicros
 	}
 	if row.FactoryID != nil && *row.FactoryID != uuid.Nil {
 		event.WorkspaceId = proto.String(row.FactoryID.String())
@@ -190,8 +193,8 @@ func modelUsageEventToProto(row models.WorkspaceUsageEvent) *pb.ModelUsageEvent 
 
 var priceBookVersionPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.[1-9]\d*$`)
 
-func modelUsageCostSource(version string) *string {
-	book, source, tagged := strings.Cut(version, "+")
+func modelUsageCostSource(row models.WorkspaceUsageEvent) *string {
+	book, source, tagged := strings.Cut(row.PriceBookVersion, "+")
 	if tagged {
 		switch source {
 		case "provider", "subscription":
@@ -199,6 +202,10 @@ func modelUsageCostSource(version string) *string {
 				return proto.String(source)
 			}
 		}
+		return nil
+	}
+	// A bare version with zero costs does not say whether a rate matched.
+	if row.ProviderCostMicros == 0 && row.CostMicros == 0 {
 		return nil
 	}
 	if priceBookVersionPattern.MatchString(book) {
