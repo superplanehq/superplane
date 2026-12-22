@@ -56,8 +56,31 @@ func TestAbuseWindowAndReviews(t *testing.T) {
 }
 
 func TestAccountAbuseRulesRejectInvalidLimits(t *testing.T) {
-	for _, raw := range []string{`{"requests":0}`, `{"confirmedIncidents":1}`, `{"signals":5}`, `{"typo":true}`, "null", "{} {}"} {
+	for _, raw := range []string{`{"hostedUsage":{"aiSpendCents":-1,"runnerMinutes":1}}`, `{"hostedUsage":{}}`, `{"confirmedIncidents":1}`, `{"signals":5}`, `{"typo":true}`, "null", "{} {}"} {
 		_, err := ParseAccountAbuseRules(raw)
 		require.Error(t, err, raw)
 	}
+}
+
+func TestAbuseLegacyThrottleDoesNotBlockOrEscalate(t *testing.T) {
+	require.NoError(t, database.TruncateTables())
+	db := database.DB(t.Context())
+	account, err := CreateAccount("Review", "review@example.com")
+	require.NoError(t, err)
+	rules, err := ParseAccountAbuseRules(`{"adminAttempts":1}`)
+	require.NoError(t, err)
+	now := time.Now()
+	state := accountAbuseState{AccountID: account.ID, Activity: abuseActivity{
+		LimitedUntil: now.Add(time.Minute),
+		Signals:      map[string]int64{"request volume": now.UnixMilli()},
+	}}
+	require.NoError(t, db.Create(&state).Error)
+	until, err := rules.Record(db, account.ID, AbuseObservation{Request: true}, now)
+	require.NoError(t, err)
+	require.False(t, until.After(now))
+	_, err = rules.Record(db, account.ID, AbuseObservation{Admin: true}, now)
+	require.NoError(t, err)
+	current, err := FindActiveAccount(db, account.ID)
+	require.NoError(t, err)
+	require.False(t, current.IsBlocked())
 }
