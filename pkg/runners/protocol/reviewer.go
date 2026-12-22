@@ -1,7 +1,7 @@
 package protocol
 
-// ReviewerRoute records the model selected for this task. Credentials stay in
-// the same environment and subscription files as the task's agent.
+// ReviewerRoute records the agent and model for review scripts. The task
+// supplies credentials through its environment or subscription files.
 type ReviewerRoute struct {
 	Harness       string  `json:"harness"`
 	Source        string  `json:"source"`

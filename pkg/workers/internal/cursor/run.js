@@ -475,23 +475,11 @@ async function exitPrompt(code) {
   process.exit(code);
 }
 
-if (require.main === module) {
-  let proxy;
-  try {
-    proxy = JSON.parse(process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY ?? "null");
-  } catch {
-    // Report an unavailable proxy without printing session data.
-  }
-  delete process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY;
-  runPrompt(() => require("/opt/cursor-sdk/node_modules/@cursor/sdk"), process.argv[2], process.argv[3], proxy, process.argv[4])
-    .then(exitPrompt, () => exitPrompt(1));
-}
-
-// Review turns have no checkout, tools, inherited session or live prompt log.
-async function review(loadSDK, prompt, route) {
-  const { url, credential: apiKey } = JSON.parse(process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY);
-  delete process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY;
-  if (!url || !apiKey) throw new Error();
+// Review turns have no checkout, tools, inherited session, or live prompt log.
+async function review(loadSDK, proxy) {
+  if (!proxy?.url || !proxy.credential) throw new Error();
+  const { url, credential: apiKey } = proxy;
+  const { route, prompt } = JSON.parse(fs.readFileSync(0, "utf8"));
   process.env.CURSOR_BACKEND_URL = url;
   const { Cursor, createAgentPlatform, JsonlLocalAgentStore } = loadSDK();
   Cursor.configure({ local: { useHttp1ForAgent: true } });
@@ -510,25 +498,41 @@ async function review(loadSDK, prompt, route) {
     run = await agent.send(prompt, options);
     for await (const event of run.stream()) {
       if (event.type === "usage") addUsage(streamed, availableUsage(event.usage));
-      if (event.type === "tool_call") {
-        await run.cancel();
-        throw new Error();
-      }
+      if (event.type === "tool_call" || (event.type === "status" && failedRunStatus(event.status))) throw new Error();
     }
     result = await run.wait();
     if (result.status !== "finished" || (run.model && !matchesModel(run.model, model)) ||
         (result.model && !matchesModel(result.model, model))) throw new Error();
     succeeded = true;
-    return { text: result.result, usage: result.usage || run.usage ? availableUsage(result.usage ?? run.usage) : streamed };
+    return sanitizeLogText(result.result, { SUPERPLANE_CURSOR_PROXY_TOKEN: apiKey });
   } finally {
     try {
       const state = readMeasurements();
       turnMeasurements(state, run, result, streamed, succeeded);
       fs.writeFileSync(usageFile, JSON.stringify(state), { mode: 0o600 });
     } finally {
-      await agent[Symbol.asyncDispose]();
+      await within(Promise.allSettled([
+        Promise.resolve().then(() => !succeeded && run?.cancel()),
+        Promise.resolve().then(() => agent[Symbol.asyncDispose]()),
+      ]), SHUTDOWN_MS - LOG_DRAIN_MS);
     }
   }
 }
 
-module.exports = { runPrompt, mergeUsage, review };
+if (require.main === module) {
+  let proxy;
+  try {
+    proxy = JSON.parse(process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY ?? "null");
+  } catch {
+    // Report an unavailable proxy without printing session data.
+  }
+  delete process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY;
+  const loadSDK = () => require("/opt/cursor-sdk/node_modules/@cursor/sdk");
+  if (process.argv[2] === "--review") {
+    review(loadSDK, proxy).then((result) => { process.stdout.write(result); return exitPrompt(0); }, () => exitPrompt(1));
+  } else {
+    runPrompt(loadSDK, process.argv[2], process.argv[3], proxy, process.argv[4]).then(exitPrompt, () => exitPrompt(1));
+  }
+}
+
+module.exports = { runPrompt, mergeUsage };

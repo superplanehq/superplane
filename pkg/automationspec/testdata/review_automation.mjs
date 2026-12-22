@@ -8,6 +8,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const dir = process.argv[2];
+const spawn = child.execFileSync;
+const cursorAssets = "../workers/internal/cursor";
+const runnerAssets = "../components/runner";
+const cursorPatch = "diff --git a/service.go b/service.go\n@@ -3 +3 @@\n-old\n+new\n";
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
@@ -39,9 +43,14 @@ function execute(bin, args, opts) {
   if (bin === "git") {
     if (args.includes("log")) return trailer;
     if (args.includes("merge-base")) return pr.base.sha;
-    if (args.includes("diff")) return "service.go\0";
+    if (args.includes("diff")) return args.includes("--name-only") ? "service.go\0" : cursorPatch;
     if (args.includes("rev-parse")) return pr.head.sha;
     return "";
+  }
+  if (bin === process.execPath) {
+    invocations++;
+    return spawn(bin, args, { ...opts, env: { ...opts.env,
+      NODE_OPTIONS: "--require=" + path.resolve("testdata/review_cursor_sdk.cjs") } });
   }
   if (bin === "sh") return "/usr/local/bin/" + args.at(-1);
   if (bin === "curl") {
@@ -123,8 +132,15 @@ exports.reportSubscriptionUsage = async () => {};
 exports.readSessionUsage = () => ({ input_tokens: 20, output_tokens: 8 });
 exports.ensureOpenCodeModelCatalog = () => "bundled";
 `);
-  fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
+  if (route.harness === "cursor") {
+    for (const file of ["run.js", "checkout_fs.js"]) fs.copyFileSync(path.join(cursorAssets, file), path.join(work, file));
+    for (const file of ["activity_stream.js", "runner_credentials.js"]) fs.copyFileSync(path.join(runnerAssets, file), path.join(work, file));
+    process.env.SUPERPLANE_CURSOR_SUBSCRIPTION_PROXY = JSON.stringify({ url: "http://localhost/session", credential: "fixture-proxy-credential" });
+  } else {
+    fs.writeFileSync(path.join(work, "activity_stream.js"), "exports.redactSensitiveText = s => s.replaceAll('sk-fixturereviewkey', '[REDACTED]');");
+  }
   await import(pathToFileURL(path.join(dir, "review.mjs")).href + "?" + ++run);
+  return work;
 }
 
 function openFindings() {
@@ -263,10 +279,15 @@ assert.equal(invocations, beforeWrongArchive);
 mode = undefined;
 
 pr.head.sha = "2".repeat(40);
-route = { harness: "cursor", source: "subscription", model: "grok-test" };
+route = { harness: "cursor", source: "subscription", model: "grok-test", cursor_variant: "effort=high" };
+rejectInline = false;
+const cursorTask = await review();
+assert.deepEqual(reviews.at(-1).comments.map(c => [c.path, c.line]), [["service.go", 3]]);
+assert.match(reviews.at(-1).comments[0].body, /Grok Build · P1/);
+assert.doesNotMatch(JSON.stringify(reviews.at(-1)), /fixture-proxy-credential/);
+assert.equal(openFindings()["code-review-confidence"], 1);
+assert.equal(JSON.parse(fs.readFileSync(path.join(cursorTask, "cursor_usage.json"))).usage.input_tokens, 20);
 const before = invocations;
-await assert.rejects(review());
-assert.equal(invocations, before);
 
 // A retarget can change the comparison without moving the head.
 route = { harness: "codex", source: "integration", model: "custom-test-model" };
