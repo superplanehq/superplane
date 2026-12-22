@@ -133,6 +133,35 @@ func PreloadRemovedMember(db *gorm.DB) *gorm.DB {
 	return db.Unscoped().Preload("Account", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() })
 }
 
+// FindCredentialAccount follows delegated keys back to the human membership.
+// Include removed memberships and intermediate keys. UNION stops cycles.
+func FindCredentialAccount(tx *gorm.DB, userID uuid.UUID) (*Account, error) {
+	var account Account
+	err := tx.Where(`id IN (
+		WITH RECURSIVE owners AS (
+			SELECT id, account_id, created_by, type FROM users WHERE id = ?
+			UNION
+			SELECT u.id, u.account_id, u.created_by, u.type FROM users u
+			JOIN owners o ON u.id = o.created_by WHERE o.type = ?
+		)
+		SELECT account_id FROM owners WHERE account_id IS NOT NULL
+	)`, userID, UserTypeAPIKey).First(&account).Error
+	return &account, err
+}
+
+// LockCredentialAccount serializes credential issuance with account suspension.
+// Call this before taking the organization lock.
+func LockCredentialAccount(tx *gorm.DB, userID uuid.UUID) error {
+	account, err := FindCredentialAccount(tx.Clauses(clause.Locking{Strength: "UPDATE"}), userID)
+	if err != nil {
+		return err
+	}
+	if account.IsBlocked() {
+		return ErrAccountBlocked
+	}
+	return nil
+}
+
 func (u *User) UpdateTokenHash(tx *gorm.DB, tokenHash string) error {
 	if u.IsManagedService() {
 		return ErrManagedServiceCredentials
@@ -166,13 +195,18 @@ func ClearTokenHashesForAccountInTransaction(tx *gorm.DB, accountID uuid.UUID) e
 		Error
 }
 
-// ClearAPIKeyTokenHashesCreatedByAccount wipes token hashes on org API keys
-// created by any human user belonging to the given account.
+// ClearAPIKeyTokenHashesCreatedByAccount also revokes keys created by other keys.
 func ClearAPIKeyTokenHashesCreatedByAccount(tx *gorm.DB, accountID uuid.UUID) error {
-	humanIDs := tx.Unscoped().Model(&User{}).Select("id").Where("account_id = ?", accountID)
-	return tx.Model(&User{}).
+	return tx.Unscoped().Model(&User{}).
 		Where("type = ?", UserTypeAPIKey).
-		Where("created_by IN (?)", humanIDs).
+		Where(`id IN (
+			WITH RECURSIVE owned(id) AS (
+				SELECT id FROM users WHERE account_id = ?
+				UNION
+				SELECT u.id FROM users u JOIN owned ON u.created_by = owned.id WHERE u.type = ?
+			)
+			SELECT id FROM owned
+		)`, accountID, UserTypeAPIKey).
 		Updates(map[string]any{
 			"token_hash": "",
 			"updated_at": time.Now(),

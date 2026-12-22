@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/githubapp"
@@ -70,7 +71,7 @@ func CreateFactoryAgentResource(
 		return nil, factoryErrorToStatus(err, "failed to create agent resource")
 	}
 
-	config, err := protoAgentResourceConfig(req)
+	config, err := protoAgentResourceConfig(ctx, req)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to create agent resource")
 	}
@@ -179,7 +180,7 @@ func UpdateFactoryAgentResource(
 			merged.DisabledTools = models.NormalizeDisabledTools(req.GetDisabledTools())
 			merged.ToolsDefaultApplied = true
 		}
-		if err := validateMCPURL(merged.URL); err != nil {
+		if err := validateMCPURL(ctx, merged.URL); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to update agent resource")
 		}
 		config = &merged
@@ -378,7 +379,7 @@ func serializeFactoryAgentResource(resource *models.FactoryAgentResource) *pb.Fa
 	return out
 }
 
-func protoAgentResourceConfig(req *pb.CreateFactoryAgentResourceRequest) (models.FactoryAgentResourceConfig, error) {
+func protoAgentResourceConfig(ctx context.Context, req *pb.CreateFactoryAgentResourceRequest) (models.FactoryAgentResourceConfig, error) {
 	switch req.GetKind() {
 	case pb.FactoryAgentResource_KIND_SKILL:
 		return models.FactoryAgentResourceConfig{
@@ -397,24 +398,28 @@ func protoAgentResourceConfig(req *pb.CreateFactoryAgentResourceRequest) (models
 			Access:      req.GetAccess(),
 		}, nil
 	}
-	return protoMCPConfig(req.GetUrl(), req.GetAuth(), req.GetHeaders())
+	return protoMCPConfig(ctx, req.GetUrl(), req.GetAuth(), req.GetHeaders())
 }
 
-func protoMCPConfig(rawURL string, auth pb.FactoryAgentResource_Auth, headers []*pb.FactoryAgentResource_Header) (models.FactoryAgentResourceConfig, error) {
+func protoMCPConfig(ctx context.Context, rawURL string, auth pb.FactoryAgentResource_Auth, headers []*pb.FactoryAgentResource_Header) (models.FactoryAgentResourceConfig, error) {
 	config := models.FactoryAgentResourceConfig{
 		Transport: "http",
 		URL:       strings.TrimSpace(rawURL),
 		Auth:      protoAuthToModel(auth),
 		Headers:   protoHeadersToModel(headers),
 	}
-	if err := validateMCPURL(config.URL); err != nil {
+	if err := validateMCPURL(ctx, config.URL); err != nil {
 		return models.FactoryAgentResourceConfig{}, err
 	}
 	return config, nil
 }
 
-func validateMCPURL(rawURL string) error {
+func validateMCPURL(ctx context.Context, rawURL string) error {
 	if err := mcp.ValidatePublicHTTPSURL(rawURL); err != nil {
+		var denial core.NetworkDenial
+		if errors.As(err, &denial) {
+			core.NoteNetworkDenial(ctx)
+		}
 		return invalidArgument(err.Error())
 	}
 	return nil

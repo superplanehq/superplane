@@ -2,6 +2,7 @@ package apikeys
 
 import (
 	"context"
+	"errors"
 
 	"github.com/superplanehq/superplane/pkg/authentication"
 	"github.com/superplanehq/superplane/pkg/crypto"
@@ -9,6 +10,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/api_keys"
+	"gorm.io/gorm"
 )
 
 func RegenerateAPIKeyToken(ctx context.Context, req *pb.RegenerateAPIKeyTokenRequest) (*pb.RegenerateAPIKeyTokenResponse, error) {
@@ -40,7 +42,17 @@ func RegenerateAPIKeyToken(ctx context.Context, req *pb.RegenerateAPIKeyTokenReq
 		return nil, grpcerrors.Internal(err, "failed to generate new token")
 	}
 
-	err = user.UpdateTokenHash(database.DB(ctx), crypto.HashToken(plainToken))
+	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if user.CreatedBy != nil {
+			if err := models.LockCredentialAccount(tx, *user.CreatedBy); err != nil {
+				return err
+			}
+		}
+		return user.UpdateTokenHash(tx, crypto.HashToken(plainToken))
+	})
+	if errors.Is(err, models.ErrAccountBlocked) {
+		return nil, grpcerrors.PermissionDenied(err, models.AccountBlockedMessage)
+	}
 	if err != nil {
 		return nil, grpcerrors.Internal(err, "failed to update token")
 	}

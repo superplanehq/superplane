@@ -2,6 +2,7 @@ package apikeys
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -87,6 +88,9 @@ func CreateAPIKey(ctx context.Context, req *pb.CreateAPIKeyRequest, authService 
 
 	var apiKey *models.User
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := models.LockCredentialAccount(tx, createdByUUID); err != nil {
+			return err
+		}
 		if _, err := models.LockOrganization(tx, orgUUID); err != nil {
 			return err
 		}
@@ -107,6 +111,9 @@ func CreateAPIKey(ctx context.Context, req *pb.CreateAPIKeyRequest, authService 
 		return txErr
 	})
 
+	if errors.Is(err, models.ErrAccountBlocked) {
+		return nil, grpcerrors.PermissionDenied(err, models.AccountBlockedMessage)
+	}
 	if err != nil {
 		return nil, mapAPIKeyWriteError(err, "failed to create API key")
 	}

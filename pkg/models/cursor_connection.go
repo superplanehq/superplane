@@ -290,7 +290,7 @@ func activeCursorMember(tx *gorm.DB, organizationID, userID uuid.UUID, lock bool
 		return nil, ErrCursorMemberIneligible
 	}
 	var account Account
-	accountQuery := tx.Where("id = ? AND blocked_at IS NULL", snapshot.AccountID)
+	accountQuery := tx.Where("id = ? AND blocked_at IS NULL AND (suspended_until IS NULL OR suspended_until <= NOW())", snapshot.AccountID)
 	if lock {
 		accountQuery = accountQuery.Clauses(clause.Locking{Strength: "SHARE"})
 	}
