@@ -140,7 +140,11 @@ func runHostShellDirectivesPipe(ctx context.Context, maxOut int, workDir string,
 	if len(directives) == 0 {
 		return 1, "", errEmptyCommands()
 	}
-	tmpRoot, err := os.MkdirTemp("", "runner-sh-*")
+	stagingDir := ""
+	if isolatedHost(ctx) != nil {
+		stagingDir = hostIsolationStagingDir
+	}
+	tmpRoot, err := os.MkdirTemp(stagingDir, "runner-sh-*")
 	if err != nil {
 		return 1, "", err
 	}
@@ -287,7 +291,7 @@ func runShellPTYSession(ctx context.Context, maxOut int, shellCmd *exec.Cmd, dir
 	var bundle string
 	if isolatedHost(ctx) != nil {
 		var err error
-		bundle, err = os.MkdirTemp("/tmp", "sp-pty-")
+		bundle, err = os.MkdirTemp(hostIsolationStagingDir, "sp-pty-")
 		if err != nil {
 			return 1, "", err
 		}

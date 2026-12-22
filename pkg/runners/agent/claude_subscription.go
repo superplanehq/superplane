@@ -39,12 +39,12 @@ func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) 
 		return nil, errors.New("invalid SuperPlane URL for the Claude subscription proxy")
 	}
 	target.Path = strings.TrimRight(target.Path, "/") + api.ClaudeSubscriptionPath
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	listener, address, err := a.subscriptionListener()
 	if err != nil {
 		return nil, errors.New("could not start the Claude subscription proxy")
 	}
 	prefix := "/" + uuid.NewString()
-	proxy := &subscriptionProxy{url: "http://" + listener.Addr().String() + prefix}
+	proxy := &subscriptionProxy{url: "http://" + address + prefix}
 	proxy.grant.Store(credential)
 	upstream := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
@@ -77,7 +77,9 @@ func (a *Agent) startClaudeSubscriptionProxy(credential *api.RunnerAccessToken) 
 			http.NotFound(w, r)
 		})),
 	}
-	go func() { _ = proxy.server.Serve(listener) }()
+	if listener != nil {
+		go func() { _ = proxy.server.Serve(listener) }()
+	}
 	return proxy, nil
 }
 

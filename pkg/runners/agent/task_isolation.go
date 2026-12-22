@@ -20,6 +20,9 @@ import (
 const taskUID = 65534
 const taskIdentity = "65534:65534"
 
+// Keep staging mount targets outside the task-writable /tmp.
+const hostIsolationStagingDir = "/var/tmp"
+
 // TaskIsolation is configured only on managed EC2 runners, before registration.
 type TaskIsolation struct {
 	policy *egress.Policy
@@ -54,19 +57,11 @@ func (i *TaskIsolation) Prepare() error {
 	defer cleanupNetwork()
 	cmd := exec.CommandContext(ctx, "/usr/bin/true")
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
-	private, err := os.MkdirTemp("/tmp", "sp-probe-")
+	sandbox, cleanupSandbox, err := i.hostSandbox()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(private)
-	work := filepath.Join(private, "work")
-	if err := os.Mkdir(work, 0o700); err != nil {
-		return err
-	}
-	sandbox := &hostSandbox{isolation: i, work: work}
-	if err := makeTaskOwned(work); err != nil {
-		return err
-	}
+	defer cleanupSandbox()
 	cleanup, err := hostCommand(context.WithValue(ctx, hostIsolationKey{}, sandbox), cmd)
 	if err != nil {
 		return err
@@ -174,8 +169,29 @@ type hostIsolationKey struct{}
 type hostSandbox struct {
 	isolation   *TaskIsolation
 	work        string
+	temp        string
 	credentials string
 	result      string
+}
+
+func (i *TaskIsolation) hostSandbox() (*hostSandbox, func(), error) {
+	private, err := os.MkdirTemp(hostIsolationStagingDir, "sp-work-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(private) }
+	sandbox := &hostSandbox{isolation: i, work: filepath.Join(private, "work"), temp: filepath.Join(private, "tmp")}
+	for _, path := range []string{sandbox.work, sandbox.temp} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		if err := os.Chown(path, taskUID, taskUID); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+	}
+	return sandbox, cleanup, nil
 }
 
 func isolatedHost(ctx context.Context) *hostSandbox {
@@ -199,13 +215,15 @@ func hostCommand(ctx context.Context, cmd *exec.Cmd, assets ...string) (func(), 
 	// settings must never reach the privileged sandbox setup executables.
 	environment := append(append([]string(nil), cmd.Env...), network.environment()...)
 	args := []string{"bwrap", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-		"--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+		"--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev", "--bind", sandbox.temp, "/tmp",
 		"--ro-bind", "/usr", "/usr", "--ro-bind-try", "/opt/cursor-sdk", "/opt/cursor-sdk",
 		"--ro-bind-try", "/opt/ms-playwright", "/opt/ms-playwright",
 		"--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
 		"--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
 		"--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs", "--ro-bind", "/etc/passwd", "/etc/passwd",
-		"--ro-bind", "/etc/group", "/etc/group", "--bind", sandbox.work, sandbox.work,
+		"--ro-bind", "/etc/group", "/etc/group",
+		"--perms", "0755", "--dir", "/var", "--perms", "0755", "--dir", hostIsolationStagingDir,
+		"--bind", sandbox.work, sandbox.work,
 		"--chmod", "0755", filepath.Dir(sandbox.work), "--chdir", sandbox.work}
 	if sandbox.credentials != "" {
 		args = append(args, "--ro-bind", sandbox.credentials, dockerCredentialMount)
@@ -281,7 +299,7 @@ func taskProxyEnvironment(args []string, network taskNetwork) []string {
 
 func hostScriptDir(ctx context.Context, workDir, taskID string) (string, error) {
 	if isolatedHost(ctx) != nil {
-		return os.MkdirTemp("/tmp", "sp-script-")
+		return os.MkdirTemp(hostIsolationStagingDir, "sp-script-")
 	}
 	return filepath.Join(workDir, ".superplane", taskID), nil
 }

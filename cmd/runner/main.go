@@ -25,7 +25,13 @@ import (
 
 var Version = "dev"
 
+const tagsFromEC2Environment = "RUNNER_TAGS_FROM_EC2_METADATA"
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "ec2-metadata-enabled" {
+		fmt.Println(envBool(tagsFromEC2Environment, false))
+		return
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "task-runtime" || os.Args[1] == "task-relay") {
 		if err := runTaskRuntime(os.Args[1:]); err != nil {
 			slog.Error("task runtime stopped", slog.Any("error", err))
@@ -72,7 +78,7 @@ func run() error {
 	if err := registerRunnerTagFlags(flag.CommandLine, &tags); err != nil {
 		return err
 	}
-	tagsFromEC2 := flag.Bool("tags-from-ec2-metadata", envBool("RUNNER_TAGS_FROM_EC2_METADATA", false), "add EC2 instance details as runner tags")
+	tagsFromEC2 := flag.Bool("tags-from-ec2-metadata", envBool(tagsFromEC2Environment, false), "add EC2 instance details as runner tags")
 	tagsFromGCP := flag.Bool("tags-from-gcp-metadata", envBool("RUNNER_TAGS_FROM_GCP_METADATA", false), "add Google Cloud instance details as runner tags")
 	defaultWorkDirectory, err := agent.ResolveTaskWorkDir()
 	if err != nil {

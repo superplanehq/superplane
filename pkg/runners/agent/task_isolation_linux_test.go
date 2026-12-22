@@ -3,10 +3,12 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -126,17 +128,27 @@ for attempt in $(seq 1 30); do
 done
 test "$(cat "$SUPERPLANE_RUNNER_TOKEN_FILE")" = renewed
 `
+				setup := directChecks
+				if mode == "host-pty" || mode == "host-pipe" {
+					setup += "test ! -e /tmp/setup-file\necho setup-content > /tmp/setup-file\n"
+					script += `test "$(cat /tmp/setup-file)" = setup-content` + "\n"
+				}
 				if online {
 					script += proxyChecks
 				} else {
 					script += `if timeout 1 bash -c 'echo > /dev/tcp/127.0.0.1/3128' 2>/dev/null; then exit 55; fi` + "\n"
 				}
 				if mode == "docker" {
-					script += "grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status\n"
+					setup += "mkdir repository\nprintf '#!/bin/sh\\necho setup-content\\n' > repository/script\nchmod +x repository/script\n"
+					script += `
+grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status
+test "$(./repository/script)" = setup-content
+touch "$HOME/home-file"
+`
 				}
 				script += "echo task-complete\n"
 				task := &api.TaskPayload{ID: "isolation-fixture", DockerImage: image,
-					RunMode: string(models.RunModeBash), SetupCommands: []string{directChecks}, Script: script,
+					RunMode: string(models.RunModeBash), SetupCommands: []string{setup}, Script: script,
 					Files: []api.TaskFile{{Path: "fixture.txt", Content: "input"}}}
 				var executor Executor = &HostExecutor{Isolation: isolation}
 				if mode == "host-direct" {
@@ -195,23 +207,38 @@ test "$(cat "$SUPERPLANE_RUNNER_TOKEN_FILE")" = renewed
 			require.NotContains(t, live.String(), "unexpected-tenant-output\n")
 		}
 	})
-	t.Run("offline host task can use only its fixed-purpose service", func(t *testing.T) {
+	t.Run("offline host task can use its Claude subscription", func(t *testing.T) {
 		isolation, err := NewTaskIsolation(egress.Config{}, binary)
 		require.NoError(t, err)
-		networkCtx, cleanup, err := isolation.network(ctx, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, "fixed-service-response")
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/runner/v1/tasks/isolation-service/access-token":
+				_ = json.NewEncoder(w).Encode(api.RunnerAccessToken{ClaudeSubscriptionToken: "fixture-grant", ExpiresAt: time.Now().Add(time.Minute)})
+			case api.ClaudeSubscriptionPath + "/usage":
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer fixture-grant" {
+					http.Error(w, "Invalid fixture request", http.StatusBadRequest)
+					return
+				}
+				_, _ = io.WriteString(w, "fixed-service-response")
+			default:
+				http.NotFound(w, r)
+			}
 		}))
-		require.NoError(t, err)
-		defer cleanup()
-		task := &api.TaskPayload{ID: "isolation-service", Command: []string{"bash", "-c", `
+		defer backend.Close()
+		agent := &Agent{Config: Config{BaseURL: backend.URL, TaskIsolation: isolation}, HTTP: backend.Client()}
+		task := &api.TaskPayload{ID: "isolation-service", ExecutionMode: "host", ClaudeSubscription: true, Command: []string{"bash", "-c", `
 set -e
-exec 3<>/dev/tcp/127.0.0.1/3129
-printf 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+endpoint=${SUPERPLANE_CLAUDE_SUBSCRIPTION_PROXY#http://127.0.0.1:}
+port=${endpoint%%/*}
+path=/${endpoint#*/}
+exec 3<>/dev/tcp/127.0.0.1/"$port"
+printf 'POST %s/usage HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n' "$path" >&3
 cat <&3 | grep -q fixed-service-response
 if timeout 1 bash -c 'echo > /dev/tcp/127.0.0.1/3128' 2>/dev/null; then exit 55; fi
 `}}
-		_, output, err := (&HostExecutor{Isolation: isolation}).Execute(networkCtx, task, nil, "")
-		require.NoError(t, err, "%s", output)
+		var live bytes.Buffer
+		exit, err := agent.executeWithCredentials(ctx, &HostExecutor{Isolation: isolation}, task, &live, "")
+		require.NoError(t, err, "exit %d, logs %s", exit, live.String())
 	})
 	require.Equal(t, baseline, metadataRequests.Load(), "tenant tasks reached a protected fixture")
 }

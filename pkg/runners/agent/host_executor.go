@@ -57,15 +57,12 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 		if !isolatedTaskID.MatchString(task.ID) {
 			return 1, "", errors.New("invalid isolated task ID")
 		}
-		private, err := os.MkdirTemp("/tmp", "sp-work-")
+		sandbox, cleanup, err := h.Isolation.hostSandbox()
 		if err != nil {
 			return 1, "", err
 		}
-		defer os.RemoveAll(private)
-		workDir = filepath.Join(private, "work")
-		if err := os.Mkdir(workDir, 0o700); err != nil {
-			return 1, "", err
-		}
+		defer cleanup()
+		workDir = sandbox.work
 		env = withHomeEnv(env, workDir)
 		if resultHostPath != "" {
 			file, err := os.OpenFile(resultHostPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- the runner owns the result path.
@@ -77,7 +74,9 @@ func (h *HostExecutor) Execute(ctx context.Context, task *api.TaskPayload, live 
 				return 1, "", err
 			}
 		}
-		ctx = context.WithValue(ctx, hostIsolationKey{}, &hostSandbox{isolation: h.Isolation, work: workDir, credentials: task.CredentialDirectory, result: resultHostPath})
+		sandbox.credentials = task.CredentialDirectory
+		sandbox.result = resultHostPath
+		ctx = context.WithValue(ctx, hostIsolationKey{}, sandbox)
 	} else if h.ResetTaskHome || task.IsolateRefinementEnv {
 		isolated, err := createIsolatedTaskHome(h.TaskWorkDir, task.ID)
 		if err != nil {

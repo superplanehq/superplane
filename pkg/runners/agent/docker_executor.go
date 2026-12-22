@@ -44,6 +44,7 @@ const (
 	dockerNamePrefix        = "superplane-task-"
 	dockerStopGraceSeconds  = 5
 	dockerResultMountTarget = "/mnt/superplane-result.json"
+	dockerTaskWorkspace     = "/superplane-workspace"
 	// dockerIdleEntrypoint keeps the container alive while we run `docker exec`
 	// against it. `sleep infinity` works on every common base image (alpine,
 	// debian, ubuntu, python:*, node:*). Images without `sleep` are not supported.
@@ -177,6 +178,8 @@ func (d *DockerExecutor) Execute(ctx context.Context, task *api.TaskPayload, liv
 		}
 		runArgs = append(runArgs, "--pull=never", "--network=none", "--cap-drop=ALL", "--user="+taskIdentity, "--no-healthcheck",
 			"--security-opt=no-new-privileges", "--security-opt=seccomp=builtin", "--env", "SUPERPLANE_EGRESS_RELAY=0",
+			"--tmpfs", dockerTaskWorkspace+fmt.Sprintf(":rw,exec,nosuid,nodev,mode=0700,uid=%d,gid=%d", taskUID, taskUID),
+			"--workdir", dockerTaskWorkspace, "--env", "HOME="+dockerTaskWorkspace,
 			"--mount", "type=bind,source="+d.Isolation.binary+",target=/superplane-task-runtime,readonly")
 		entrypoint, idle = "/superplane-task-runtime", "task-relay"
 		if network.proxy {

@@ -45,7 +45,12 @@ if [ -n "${RUNNER_TAGS}" ]; then
   validate_environment_value "RUNNER_TAGS" "${RUNNER_TAGS}"
 fi
 if [ -n "${RUNNER_TAGS_FROM_EC2_METADATA}" ]; then
-  validate_environment_value "RUNNER_TAGS_FROM_EC2_METADATA" "${RUNNER_TAGS_FROM_EC2_METADATA}"
+  RUNNER_TAGS_FROM_EC2_METADATA="$(RUNNER_TAGS_FROM_EC2_METADATA="${RUNNER_TAGS_FROM_EC2_METADATA}" "${RUNNER_BINARY}" ec2-metadata-enabled)" ||
+    fail "could not read the EC2 metadata setting"
+  case "${RUNNER_TAGS_FROM_EC2_METADATA}" in
+    true | false) ;;
+    *) fail "invalid EC2 metadata setting from the runner" ;;
+  esac
 fi
 if [ -n "${RUNNER_TAGS_FROM_GCP_METADATA}" ]; then
   validate_environment_value "RUNNER_TAGS_FROM_GCP_METADATA" "${RUNNER_TAGS_FROM_GCP_METADATA}"
