@@ -435,18 +435,18 @@ func (s *Server) reconcileRunnerConnection(
 	}
 
 	var payload []byte
+	var stored runneraction.StoredRunnerTaskPayload
 	var spec api.TaskPayload
 	if shouldSendTask || shouldStartTask || shouldConfirmStart {
 		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
 		}
-		var stored runneraction.StoredRunnerTaskPayload
 		if json.Unmarshal(payload, &stored) != nil {
 			return errors.New("runner task payload is invalid")
 		}
 		spec = stored.TaskPayload
-		if shouldSendTask && len(stored.CodexRefinementCredentials) > 0 {
+		if shouldSendTask && (stored.CodexImplement != nil || len(stored.CodexRefinementCredentials) > 0) {
 			// A retry must never send the server's historical redaction values.
 			payload, err = json.Marshal(spec)
 			if err != nil {
@@ -501,7 +501,7 @@ func (s *Server) reconcileRunnerConnection(
 			return lease.RequireDelivery(tx, task, runner)
 		})
 	} else {
-		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, stored)
 	}
 	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
@@ -624,7 +624,9 @@ func (s *Server) completeRunnerTask(
 	var completedNow bool
 	var loginConnections []models.FactoryCodexConnection
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		currentRunner, err := models.FindRunner(tx, runner.ID)
+		// Match Complete's lock order. Read credential history only after
+		// outstanding issuance writes have committed.
+		currentRunner, err := models.FindRunner(tx.Clauses(clause.Locking{Strength: "UPDATE"}), runner.ID)
 		if err != nil {
 			return err
 		}
@@ -632,7 +634,7 @@ func (s *Server) completeRunnerTask(
 			*currentRunner.CurrentConnectionID != connectionID {
 			return models.ErrRunnerConnectionReplaced
 		}
-		task, err := models.FindRunnerTask(tx, taskID)
+		task, err := models.FindRunnerTask(tx.Clauses(clause.Locking{Strength: "UPDATE"}), taskID)
 		if err != nil {
 			return err
 		}

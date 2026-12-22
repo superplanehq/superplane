@@ -442,6 +442,7 @@ func TestCodexRefreshIsSingleFlightAndHidesTheRefreshToken(t *testing.T) {
 	require.NoError(t, err)
 	otherTask := *previousTask
 	otherTask.ID = uuid.New()
+	otherTask.PayloadCiphertext = legacyCodexPayload(t, r, otherTask.ID)
 	require.NoError(t, db.Create(&otherTask).Error)
 	runID := support.CreateCodexOwnedRunInWorkspace(t, db, connection, otherWorkspace.ID, otherTask.ID)
 	_, err = models.ReserveFactoryCodexConnection(db, r.Organization.ID, otherWorkspace.ID, runID, otherTask.ID, time.Now(), r.Encryptor)
@@ -856,6 +857,32 @@ func readyCodexRun(t *testing.T, r *support.ResourceRegistry) (*models.FactoryCo
 	db := database.DB(t.Context())
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
+	connection, fleet := readyCodexConnection(t, r)
+	runTask := &models.RunnerTask{ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued, QueuedAt: time.Now()}
+	runTask.PayloadCiphertext = legacyCodexPayload(t, r, runTask.ID)
+	require.NoError(t, db.Create(runTask).Error)
+	reserved, err := models.ReserveFactoryCodexConnection(db, r.Organization.ID, factory.ID, support.CreateCodexOwnedRun(t, db, connection, runTask.ID), runTask.ID, time.Now(), r.Encryptor)
+	require.NoError(t, err)
+	var lease models.FactoryCodexLease
+	require.NoError(t, db.Where("connection_id = ? AND purpose = ?", reserved.ID, models.CodexLeasePurposeRun).First(&lease).Error)
+	secret, err := r.Encryptor.Decrypt(t.Context(), lease.SecretCiphertext, []byte(reserved.ID.String()))
+	require.NoError(t, err)
+	require.NoError(t, db.First(reserved, "id = ?", reserved.ID).Error)
+	return reserved, factory, string(secret)
+}
+
+func legacyCodexPayload(t *testing.T, r *support.ResourceRegistry, id uuid.UUID) []byte {
+	t.Helper()
+	payload, err := json.Marshal(api.TaskPayload{ID: id.String(), Environment: []api.EnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: "legacy-task-token"}}})
+	require.NoError(t, err)
+	ciphertext, err := r.Encryptor.Encrypt(t.Context(), payload, []byte(id.String()))
+	require.NoError(t, err)
+	return ciphertext
+}
+
+func readyCodexConnection(t *testing.T, r *support.ResourceRegistry) (*models.FactoryCodexConnection, *models.RunnerFleet) {
+	t.Helper()
+	db := database.DB(t.Context())
 	now := time.Now()
 	connection, err := models.CreateCodexConnection(db, r.Organization.ID, r.User, now)
 	require.NoError(t, err)
@@ -872,16 +899,7 @@ func readyCodexRun(t *testing.T, r *support.ResourceRegistry) (*models.FactoryCo
 	require.NoError(t, db.Model(connection).Update("status", models.CodexConnectionStatusReady).Error)
 	fleet := models.RunnerFleet{ID: uuid.New(), Slug: support.RandomName("fleet"), ScopeType: models.RunnerFleetScopeInstallation, Enabled: true, RunnerVersion: "test"}
 	require.NoError(t, fleet.Create(db))
-	runTask := &models.RunnerTask{ID: uuid.New(), OrganizationID: r.Organization.ID, FleetID: fleet.ID, Backend: models.RunnerTaskBackendIntegrated, State: models.RunnerTaskStateQueued, QueuedAt: now, PayloadCiphertext: []byte("payload")}
-	require.NoError(t, db.Create(runTask).Error)
-	reserved, err := models.ReserveFactoryCodexConnection(db, r.Organization.ID, factory.ID, support.CreateCodexOwnedRun(t, db, connection, runTask.ID), runTask.ID, now, r.Encryptor)
-	require.NoError(t, err)
-	var lease models.FactoryCodexLease
-	require.NoError(t, db.Where("connection_id = ? AND purpose = ?", reserved.ID, models.CodexLeasePurposeRun).First(&lease).Error)
-	secret, err := r.Encryptor.Decrypt(t.Context(), lease.SecretCiphertext, []byte(reserved.ID.String()))
-	require.NoError(t, err)
-	require.NoError(t, db.First(reserved, "id = ?", reserved.ID).Error)
-	return reserved, factory, string(secret)
+	return connection, &fleet
 }
 
 func codexTestAccessToken(exp time.Time) string {

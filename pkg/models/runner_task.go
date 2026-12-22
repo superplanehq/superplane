@@ -120,8 +120,19 @@ func FindRunnerTask(tx *gorm.DB, id uuid.UUID) (*RunnerTask, error) {
 }
 
 func (t *RunnerTask) UpdateRunningPayload(tx *gorm.DB, ciphertext []byte) error {
+	return t.updatePayload(tx.Where("state = ?", RunnerTaskStateRunning), ciphertext)
+}
+
+func (t *RunnerTask) UpdateReservedPayload(tx *gorm.DB, ciphertext []byte) error {
+	if t.RunnerID == nil {
+		return ErrRunnerTaskNotCompletable
+	}
+	return t.updatePayload(tx.Where("state = ? AND runner_id = ?", RunnerTaskStateReserved, *t.RunnerID), ciphertext)
+}
+
+func (t *RunnerTask) updatePayload(tx *gorm.DB, ciphertext []byte) error {
 	result := tx.Model(t).
-		Where("state = ? AND cancel_requested_at IS NULL AND payload_ciphertext = ?", RunnerTaskStateRunning, t.PayloadCiphertext).
+		Where("cancel_requested_at IS NULL AND payload_ciphertext = ?", t.PayloadCiphertext).
 		UpdateColumn("payload_ciphertext", ciphertext)
 	if result.Error != nil {
 		return result.Error
