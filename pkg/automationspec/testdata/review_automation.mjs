@@ -11,12 +11,12 @@ const dir = process.argv[2];
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
-const checkWrites = [], reviews = [], threads = [];
+const checkAdds = [], reviews = [], threads = [];
 const taskChecks = new Map();
 let deniedStatuses = 0;
 globalThis.sdk = { checks: {
-  add: () => checkWrites.push("add"),
-  remove: () => checkWrites.push("remove"),
+  add: ({ checks }) => checkAdds.push(...checks),
+  remove: async ({ keys }) => ({ removed: keys.filter(key => taskChecks.delete(key)) }),
   list: () => ({ checks: [...taskChecks.values()] }),
 } };
 const repo = { id: 7, full_name: "example/test" };
@@ -201,13 +201,22 @@ assert.equal(reviews.at(-1).body.split("\n").slice(2).join("\n"),
   "**SuperPlane Review · RoboRev**\n\nNo actionable findings.");
 assert.equal(reviews.at(-1).comments, undefined);
 mode = undefined;
+// An earlier automation version could have left scores on this task.
+for (const key of ["code-review-confidence", "code-review-correctness", "code-review-security", "code-review-performance"]) {
+  taskChecks.set(key, { key, level: "critical" });
+}
+const unrelatedCheck = { key: "code-review-coverage", level: "positive" };
+taskChecks.set(unrelatedCheck.key, unrelatedCheck);
 await review();
 assert.equal(invocations, afterCleanSubmission, "a clean review is recovered after GitHub accepts it");
 assert.equal(reviews.length, 4);
+assert.deepEqual([...taskChecks.values()], [unrelatedCheck], "a retry removes only the legacy review checks");
 
 pr.head.sha = "1".repeat(40);
 route = { harness: "openrouter", source: "hosted", model: "openai/test" };
+taskChecks.set("code-review-confidence", { key: "code-review-confidence", level: "critical" });
 await review();
+assert.deepEqual([...taskChecks.values()], [unrelatedCheck], "a new comparison also removes legacy review checks");
 const afterFirstCleanReview = invocations;
 await review();
 assert.equal(invocations, afterFirstCleanReview, "a clean review is reused with a read-only commit status token");
@@ -303,4 +312,4 @@ await review();
 assert.equal(invocations, beforeReuse.invocations + 1);
 assert.equal(reviews.length, beforeReuse.reviews + 1, "only the concurrent run publishes a review");
 
-assert.deepEqual(checkWrites, [], "reviews and retries do not write task checks");
+assert.deepEqual(checkAdds, [], "reviews and retries do not add task checks");

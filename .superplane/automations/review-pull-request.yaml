@@ -22,6 +22,7 @@ steps:
       import { execFileSync } from "node:child_process";
       import { createHash } from "node:crypto";
       import { createRequire } from "node:module";
+      import superplane from "@superplane/sdk";
 
       const { REPO: repo, PR_NUMBER: number, SUPERPLANE_TASK_DIR: dir } = process.env;
       const taskModule = createRequire(path.join(dir, "review.js"));
@@ -359,6 +360,10 @@ steps:
 
       async function review() {
         if (!current()) return;
+        // Retire scores from older runs even when a GitHub review already exists.
+        await superplane.checks.remove({ keys: [
+          "code-review-confidence", "code-review-correctness", "code-review-security", "code-review-performance",
+        ] });
         // Only an app-authored review can establish completion.
         if (history().submitted) return;
         git("remote", "set-url", "--push", "origin", "disabled://read-only");
