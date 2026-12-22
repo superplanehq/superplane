@@ -223,19 +223,19 @@ func (i *OnIssueAttachment) enrichWithIssue(ctx core.WebhookRequestContext, data
 		return
 	}
 
-	if ctx.HTTP == nil || ctx.Integration == nil {
-		return
+	var issue *Issue
+	var prepared bool
+	if ctx.Context != nil {
+		issue, prepared = ctx.Context.Value(appAttachmentIssueKey{}).(*Issue)
 	}
-
-	client, err := NewClient(ctx.HTTP, ctx.Integration)
-	if err != nil {
-		ctx.Logger.Warnf("Skipping issue enrichment, failed to create client: %v", err)
-		return
+	if !prepared && ctx.HTTP != nil && ctx.Integration != nil {
+		var err error
+		issue, err = lookupWebhookIssue(ctx.HTTP, ctx.Integration, issueID)
+		if err != nil {
+			ctx.Logger.Warnf("Skipping issue enrichment for issue %s: %v", issueID, err)
+		}
 	}
-
-	issue, err := client.GetIssue(issueID)
-	if err != nil {
-		ctx.Logger.Warnf("Skipping issue enrichment for issue %s: %v", issueID, err)
+	if issue == nil {
 		return
 	}
 

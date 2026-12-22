@@ -1,6 +1,7 @@
 package linear
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -32,7 +33,8 @@ type AppEvent struct {
 	TeamID         string
 	TeamKey        string
 	// IssueID is the parent issue when the payload is not itself an issue.
-	IssueID string
+	IssueID     string
+	parentIssue *Issue
 }
 
 // AppWebhookURL is the address to enter on a Linear OAuth application.
@@ -60,7 +62,7 @@ func scopeIncludesAdmin(scopes string) bool {
 }
 
 // DeliveryKey identifies one Linear payload. Linear retries send the same body,
-// so a subscription that already accepted this key is not run again.
+// so a subscription that already processed this key is not run again.
 func DeliveryKey(body []byte) string {
 	if len(body) == 0 {
 		return ""
@@ -167,15 +169,11 @@ func ResolveEventTeam(httpCtx core.HTTPContext, integration core.IntegrationCont
 		return event, nil
 	}
 
-	client, err := NewClient(httpCtx, integration)
+	issue, err := lookupWebhookIssue(httpCtx, integration, issueID)
 	if err != nil {
 		return event, err
 	}
-
-	issue, err := client.GetIssue(issueID)
-	if err != nil {
-		return event, err
-	}
+	event.parentIssue = issue
 	if issue.Team == nil {
 		return event, nil
 	}
@@ -185,6 +183,27 @@ func ResolveEventTeam(httpCtx core.HTTPContext, integration core.IntegrationCont
 		event.TeamKey = issue.Team.Key
 	}
 	return event, nil
+}
+
+type appAttachmentIssueKey struct{}
+
+// PrepareAttachment loads the parent issue before admission. A nil issue in the
+// context records that the trigger must emit without making another lookup.
+func (event AppEvent) PrepareAttachment(ctx context.Context, httpCtx core.HTTPContext, integration core.IntegrationContext) (context.Context, error) {
+	issue := event.parentIssue
+	var err error
+	if issue == nil && event.IssueID != "" {
+		issue, err = lookupWebhookIssue(httpCtx, integration, event.IssueID)
+	}
+	return context.WithValue(ctx, appAttachmentIssueKey{}, issue), err
+}
+
+func lookupWebhookIssue(httpCtx core.HTTPContext, integration core.IntegrationContext, issueID string) (*Issue, error) {
+	client, err := NewClient(httpCtx, integration)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetIssue(issueID)
 }
 
 // IsAppLevelWebhook reports whether this subscription receives the application webhook.
