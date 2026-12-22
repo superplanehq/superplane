@@ -126,11 +126,9 @@ func (s *Server) handleRunnerCodexSubscriptionCredentials(w http.ResponseWriter,
 		}
 		return
 	}
-	if scope.Refinement {
-		if err := s.recordCodexRefinementCredentials(operation, database.DB(operation), scope.TaskID, runneraction.CodexBundleCredentials(bundle)); err != nil {
-			writeCodexRefreshFailure(w, err)
-			return
-		}
+	if err := s.recordCodexIssuedCredentials(operation, scope, runneraction.CodexBundleCredentials(bundle)); err != nil {
+		writeCodexRefreshFailure(w, err)
+		return
 	}
 	_ = writeJSON(w, http.StatusOK, map[string]any{"bundle": bundle, "version": version})
 }
@@ -300,6 +298,7 @@ func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *
 	defer cancel()
 	var accessToken string
 	var idToken string
+	var issuedScope *runneraction.CodexSubscriptionScope
 	var permanent *runneraction.CodexTokenRefreshError
 	var changedOrganizationID uuid.UUID
 	refinementScope, _ := runneraction.ParseCodexSubscriptionToken(s.jwt, secret)
@@ -337,6 +336,7 @@ func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *
 		}
 		accessToken = runneraction.CodexAuthToken(plain, "access_token")
 		idToken = runneraction.CodexAuthToken(plain, "id_token")
+		issuedScope = scope
 		return nil
 	})
 	if err == nil && changedOrganizationID != uuid.Nil {
@@ -358,11 +358,9 @@ func (s *Server) handleRunnerCodexSubscriptionRefresh(w http.ResponseWriter, r *
 		writeCodexRefreshFailure(w, permanent)
 		return
 	}
-	if refinementScope != nil {
-		if err := s.recordCodexRefinementCredentials(operation, database.DB(operation), refinementScope.TaskID, []string{accessToken, idToken, secret}); err != nil {
-			writeCodexRefreshFailure(w, err)
-			return
-		}
+	if err := s.recordCodexIssuedCredentials(operation, issuedScope, []string{accessToken, idToken, secret}); err != nil {
+		writeCodexRefreshFailure(w, err)
+		return
 	}
 	_ = writeJSON(w, http.StatusOK, map[string]any{
 		"access_token":  accessToken,
