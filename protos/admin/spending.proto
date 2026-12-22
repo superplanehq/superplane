@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package Superplane.Admin.Spending;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/superplanehq/superplane/pkg/protos/admin/spending";
+
+service Spending {
+  rpc ListUsage(ListUsageRequest) returns (ListUsageResponse) {
+    option (google.api.http) = {
+      get: "/admin/api/installation/spending/usage"
+    };
+  }
+}
+
+message ListUsageRequest {
+  optional string from = 1;
+  optional string to = 2;
+  optional string organization = 3;
+  optional string provider = 4;
+  optional string model = 5;
+  optional string funding_source = 6;
+  optional string run_id = 7;
+  optional string node_execution_id = 8;
+  optional int32 limit = 9;
+  optional string cursor = 10;
+}
+
+message ListUsageResponse {
+  repeated ModelUsageEvent events = 1;
+  google.protobuf.Timestamp from = 2;
+  google.protobuf.Timestamp to = 3;
+  optional string next_cursor = 4;
+}
+
+message ModelUsageEvent {
+  string id = 1;
+  string organization_id = 2;
+  optional string workspace_id = 3;
+  optional string run_id = 4;
+  optional string node_execution_id = 5;
+  google.protobuf.Timestamp occurred_at = 6;
+  google.protobuf.Timestamp created_at = 7;
+  string provider = 8;
+  string model = 9;
+  string funding_source = 10;
+  int64 input_tokens = 11;
+  int64 output_tokens = 12;
+  int64 cache_read_tokens = 13;
+  int64 cache_write_tokens = 14;
+  int64 reasoning_tokens = 15;
+  int64 total_tokens = 16;
+  string currency = 17;
+  int64 provider_cost_micros = 18;
+  int64 billed_cost_micros = 19;
+  optional string price_book_version = 20;
+  optional string cost_source = 21;
+}
