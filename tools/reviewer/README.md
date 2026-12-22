@@ -43,25 +43,28 @@ HTTPS access to GitHub release assets and the configured model endpoint.
 
 The review uses the model and credentials from the Factory agent. It
 uses Codex CLI for OpenAI, Claude Code for Anthropic, and OpenCode for
-hosted, OpenRouter and supported custom endpoints. SDK-only Cursor tasks
+hosted, OpenRouter, and supported custom endpoints. SDK-only Cursor tasks
 report a configuration error. A direct Codex run requires a Linux runner
-that supports the Codex sandbox. All agent routes request high reasoning
-and allow ten minutes per review. Use provider spending controls to
-bound API charges.
+that supports the Codex sandbox. All agent routes request high reasoning.
+OpenCode has a 20-minute review limit. Codex and Claude Code each have a
+10-minute limit. Set provider spending limits to control API charges.
 
 The automation reviews the current head against its merge base. It
-publishes one GitHub review with actionable P0–P2 findings. A clean run
-updates checks and status without posting comments. A failed run marks
-the review incomplete.
+publishes one GitHub review with actionable P0–P2 findings. The automation
+saves completion in a task check for each pull request, head, and base.
+A retry of that comparison reuses the completed review. A clean run records
+completion without posting a GitHub review. A failed run does not record
+completion.
 
 Both [SuperPlane](../../.superplane/super.yml) and
 [Codex](../../.superplane/codex.yml) keep Address PR feedback enabled.
-The GitHub App must have pull request write access and commit status
-permissions. The feedback trigger authenticates the review author and
-binds the batch to its head. The fixer checks the findings and pushes
-at most one signed-off fix commit per batch. Forks and review fix commits
-receive review feedback without starting another fix. The automation
-leaves earlier review threads available for the maintainers.
+The GitHub App must have pull request write access to publish findings.
+The automation does not use GitHub commit statuses. The feedback trigger
+authenticates the review author and binds the batch to its head. The fixer
+checks the findings and pushes at most one signed-off fix commit per batch.
+Forks and review fix commits receive review feedback without starting
+another fix. The automation leaves earlier review threads available for
+the maintainers.
 
 Run a manual review in a test factory before syncing production
 configuration. Confirm the configured agent can use its selected
