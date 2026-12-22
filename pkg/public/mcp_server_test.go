@@ -1,7 +1,6 @@
 package public
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -81,7 +80,7 @@ func TestMCPUnauthenticatedReturns401AndMetadataURL(t *testing.T) {
 	server.Router.ServeHTTP(rec, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), "http://localhost:8000/.well-known/oauth-protected-resource/mcp")
+	assert.Equal(t, `Bearer realm="mcp", resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp", scope="work_orders:read"`, rec.Header().Get("WWW-Authenticate"))
 }
 
 func TestMCPDeleteAndBrowserRequestsUsePublicRoute(t *testing.T) {
@@ -409,26 +408,10 @@ func TestMCPToolCallWorkspaceBindingAndMissingAgent(t *testing.T) {
 	require.NoError(t, err)
 	insertMCPAccessGrant(t, mcpAccessClaims(r, factoryA.ID))
 
-	callTool := func(name string, args map[string]any) *httptest.ResponseRecorder {
-		payload, err := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"method":  "tools/call",
-			"params":  map[string]any{"name": name, "arguments": args},
-		})
-		require.NoError(t, err)
-		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(payload))
-		req.Host = "localhost:8000"
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+token)
-		rec := httptest.NewRecorder()
-		server.Router.ServeHTTP(rec, req)
-		return rec
-	}
-
 	t.Run("other workspace is not found", func(t *testing.T) {
-		rec := callTool("get_task", map[string]any{"task": orderB.ID.String()})
+		rec := callMCPTool(t, server, token, "get_task", map[string]any{"task": orderB.ID.String()})
 		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		result, ok := body["result"].(map[string]any)
@@ -443,7 +426,7 @@ func TestMCPToolCallWorkspaceBindingAndMissingAgent(t *testing.T) {
 	})
 
 	t.Run("missing agent is a tool error", func(t *testing.T) {
-		rec := callTool("get_task_agent", map[string]any{"task": orderA.ID.String()})
+		rec := callMCPTool(t, server, token, "get_task_agent", map[string]any{"task": orderA.ID.String()})
 		assert.Equal(t, http.StatusOK, rec.Code)
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
@@ -456,6 +439,264 @@ func TestMCPToolCallWorkspaceBindingAndMissingAgent(t *testing.T) {
 		item, ok := content[0].(map[string]any)
 		require.True(t, ok)
 		assert.Equal(t, "This task has no agent session.", item["text"])
+	})
+}
+
+func callMCPTool(t *testing.T, server *Server, token, name string, args map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": name, "arguments": args},
+	})
+	require.NoError(t, err)
+	req := mcpRequest(http.MethodPost, "/mcp", string(payload))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	server.Router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestMCPToolScopeChallenges(t *testing.T) {
+	r := support.Setup(t)
+	server, _, accountToken := setupTestServer(r, t)
+	signer := server.jwt
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureSuperPlaneMCPServer))
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, "Scope fixture", "", "SCP")
+	require.NoError(t, err)
+	order, err := factory.CreateWorkOrder(db, "Readable task", "", &r.User, nil, nil)
+	require.NoError(t, err)
+
+	const read = "work_orders:read"
+	const create = "work_orders:create"
+	const update = "work_orders:update"
+	const handoff = create + " " + update
+	claims := mcpAccessClaims(r, factory.ID)
+	insertMCPAccessGrant(t, claims)
+	mint := func(scopes ...string) string {
+		t.Helper()
+		tokenClaims := claims
+		tokenClaims.Scopes = scopes
+		token, err := mcpserver.MintAccessToken(signer, tokenClaims, time.Hour)
+		require.NoError(t, err)
+		return token
+	}
+	readOnly, createOnly, updateOnly := mint(read), mint(create), mint(update)
+	handoffArgs := map[string]any{"title": "Hand-off task", "plan": "Review changes", "column": "verify"}
+	unapprovedWorkspace := uuid.NewString()
+
+	for _, tc := range []struct {
+		name, tool, token, scope string
+		args                     map[string]any
+	}{
+		{"assign", "assign_task", readOnly, read + " " + update, map[string]any{"task": order.ID.String(), "unassign": true}},
+		{"assign without read scope", "assign_task", createOnly, create + " " + update, map[string]any{"task": uuid.NewString(), "unassign": true}},
+		{"send message", "send_task_message", readOnly, read + " " + update, map[string]any{"task": order.ID.String(), "message": "Hello"}},
+		{"run merge confidence", "run_merge_confidence", readOnly, read + " " + update, map[string]any{"task": order.ID.String()}},
+		{"hand off with read", "hand_off_task", readOnly, read + " " + handoff, handoffArgs},
+		{"hand off with create", "hand_off_task", createOnly, handoff, handoffArgs},
+		{"hand off with update", "hand_off_task", updateOnly, handoff, handoffArgs},
+		{"read without read scope", "get_task", updateOnly, read + " " + update, map[string]any{"task": order.ID.String()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := callMCPTool(t, server, tc.token, tc.tool, tc.args)
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			challenge := rec.Header().Get("WWW-Authenticate")
+			assert.True(t, strings.HasPrefix(challenge, "Bearer "))
+			assert.Contains(t, challenge, `error="insufficient_scope"`)
+			assert.Equal(t, 1, strings.Count(challenge, `scope="`))
+			assert.Contains(t, challenge, `scope="`+tc.scope+`"`)
+			assert.Contains(t, challenge, `resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp"`)
+		})
+	}
+
+	t.Run("inaccessible tasks do not prompt for update consent", func(t *testing.T) {
+		other, err := models.CreateFactory(db, r.Organization.ID, "Other workspace", "", "OTH")
+		require.NoError(t, err)
+		otherOrder, err := other.CreateWorkOrder(db, "Other task", "", &r.User, nil, nil)
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			name, tool string
+			args       map[string]any
+		}{
+			{"assign missing task", "assign_task", map[string]any{"task": uuid.NewString(), "unassign": true}},
+			{"assign task in another workspace", "assign_task", map[string]any{"task": otherOrder.ID.String(), "unassign": true}},
+			{"send message in another workspace", "send_task_message", map[string]any{"task": otherOrder.ID.String(), "message": "Hello"}},
+			{"run merge confidence in another workspace", "run_merge_confidence", map[string]any{"task": otherOrder.ID.String()}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := callMCPTool(t, server, readOnly, tc.tool, tc.args)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
+				assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"Not found"}]}}`, rec.Body.String())
+			})
+		}
+	})
+
+	t.Run("a stale read scope cannot reveal whether a task exists", func(t *testing.T) {
+		account, err := models.CreateAccount("Task updater", "mcp-scope-updater@example.com")
+		require.NoError(t, err)
+		user, err := models.CreateUser(claims.OrgID, account.ID, account.Email, account.Name)
+		require.NoError(t, err)
+		role := &authorization.RoleDefinition{
+			Name: "task-updater", DisplayName: "Task updater", DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "work_orders", Action: "update"}},
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(claims.OrgID.String(), role))
+		require.NoError(t, r.AuthService.AssignRole(user.ID.String(), role.Name, claims.OrgID.String(), models.DomainTypeOrganization))
+		stale := claims
+		stale.UserID = user.ID
+		stale.Scopes = []string{read}
+		insertMCPAccessGrant(t, stale)
+		token, err := mcpserver.MintAccessToken(signer, stale, time.Hour)
+		require.NoError(t, err)
+
+		for _, id := range []string{order.ID.String(), uuid.NewString()} {
+			rec := callMCPTool(t, server, token, "assign_task", map[string]any{"task": id, "unassign": true})
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `scope="`+update+`"`)
+		}
+	})
+
+	t.Run("refresh downscopes access but preserves the grant in a scope challenge", func(t *testing.T) {
+		for _, tc := range []struct{ grant, challenge string }{
+			{read + " " + create, read + " " + handoff},
+			{create, handoff},
+		} {
+			t.Run(tc.grant, func(t *testing.T) {
+				// Both grants use the same client and workspace as the full-scope grant above.
+				refreshToken := uuid.NewString()
+				require.NoError(t, models.CreateMCPOAuthRefreshToken(db, &models.MCPOAuthRefreshToken{
+					TokenHash: crypto.HashToken(refreshToken), ClientID: claims.ClientID, UserID: claims.UserID,
+					OrganizationID: claims.OrgID, FactoryID: factory.ID, Resource: claims.Resource,
+					Scopes: datatypes.NewJSONSlice(strings.Fields(tc.grant)), ExpiresAt: time.Now().Add(time.Hour),
+				}))
+				form := url.Values{"grant_type": {"refresh_token"}, "client_id": {claims.ClientID}, "refresh_token": {refreshToken}, "scope": {create}}
+				req := mcpRequest(http.MethodPost, mcpserver.PathToken, form.Encode())
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				res := httptest.NewRecorder()
+				server.Router.ServeHTTP(res, req)
+				require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+				var token struct {
+					AccessToken string `json:"access_token"`
+					Scope       string `json:"scope"`
+				}
+				require.NoError(t, json.Unmarshal(res.Body.Bytes(), &token))
+				require.Equal(t, create, token.Scope)
+				readAttempt := callMCPTool(t, server, token.AccessToken, "get_task", map[string]any{"task": order.ID.String()})
+				require.Equal(t, http.StatusForbidden, readAttempt.Code, readAttempt.Body.String())
+				upgrade := callMCPTool(t, server, token.AccessToken, "hand_off_task", handoffArgs)
+				require.Equal(t, http.StatusForbidden, upgrade.Code, upgrade.Body.String())
+				assert.Contains(t, upgrade.Header().Get("WWW-Authenticate"), `scope="`+tc.challenge+`"`)
+			})
+		}
+	})
+
+	t.Run("scope upgrade lets the client create and read the same task", func(t *testing.T) {
+		const title = "Task created after consent"
+		args := map[string]any{"workspace": factory.ID.String(), "title": title}
+		rec := callMCPTool(t, server, readOnly, "create_task", args)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		_, value, ok := strings.Cut(rec.Header().Get("WWW-Authenticate"), `scope="`)
+		require.True(t, ok)
+		scope, _, ok := strings.Cut(value, `"`)
+		require.True(t, ok)
+
+		query := mcpAuthorizationQuery()
+		query.Set("scope", scope)
+		review := submitMCPAuthorization(server, accountToken, http.MethodGet, query)
+		require.Equal(t, http.StatusOK, review.Code, review.Body.String())
+		form := url.Values{
+			"consent": {mcpConsentToken(t, review.Body.String())}, "organization_id": {claims.OrgID.String()},
+			"workspaces_for": {claims.OrgID.String()}, "factory_id": {factory.ID.String()},
+		}
+		approval := submitMCPAuthorization(server, accountToken, http.MethodPost, form)
+		token := assertMCPAuthorizationScopes(t, server, approval, scope)
+
+		created := callMCPTool(t, server, token, "create_task", args)
+		require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+		var response struct{ Result mcpserver.ToolResult }
+		require.NoError(t, json.Unmarshal(created.Body.Bytes(), &response))
+		require.False(t, response.Result.IsError, created.Body.String())
+		require.Len(t, response.Result.Content, 1)
+		var task struct{ ID string }
+		require.NoError(t, json.Unmarshal([]byte(response.Result.Content[0]["text"].(string)), &task))
+		require.NotEmpty(t, task.ID)
+
+		got := callMCPTool(t, server, token, "get_task", map[string]any{"task": task.ID})
+		require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+		assert.Contains(t, got.Body.String(), title)
+	})
+
+	t.Run("read with read scope", func(t *testing.T) {
+		rec := callMCPTool(t, server, readOnly, "get_task", map[string]any{"task": order.ID.String()})
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
+		assert.Contains(t, rec.Body.String(), "Readable task")
+	})
+
+	t.Run("hand off with create-only role", func(t *testing.T) {
+		account, err := models.CreateAccount("Task creator", "mcp-scope-creator@example.com")
+		require.NoError(t, err)
+		user, err := models.CreateUser(claims.OrgID, account.ID, account.Email, account.Name)
+		require.NoError(t, err)
+		role := &authorization.RoleDefinition{
+			Name: "task-creator", DisplayName: "Task creator", DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "work_orders", Action: "create"}},
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(claims.OrgID.String(), role))
+		require.NoError(t, r.AuthService.AssignRole(user.ID.String(), role.Name, claims.OrgID.String(), models.DomainTypeOrganization))
+		creator := claims
+		creator.UserID = user.ID
+		creator.Scopes = []string{create}
+		insertMCPAccessGrant(t, creator)
+		token, err := mcpserver.MintAccessToken(signer, creator, time.Hour)
+		require.NoError(t, err)
+
+		rec := callMCPTool(t, server, token, "hand_off_task", handoffArgs)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
+		assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"Not found"}]}}`, rec.Body.String())
+	})
+
+	t.Run("organization and workspace denials stay opaque", func(t *testing.T) {
+		account, err := models.CreateAccount("Task reader", "mcp-scope-reader@example.com")
+		require.NoError(t, err)
+		user, err := models.CreateUser(claims.OrgID, account.ID, account.Email, account.Name)
+		require.NoError(t, err)
+		role := &authorization.RoleDefinition{
+			Name: "task-reader", DisplayName: "Task reader", DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "work_orders", Action: "read"}},
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(claims.OrgID.String(), role))
+		require.NoError(t, r.AuthService.AssignRole(user.ID.String(), role.Name, claims.OrgID.String(), models.DomainTypeOrganization))
+		stale := claims
+		stale.UserID = user.ID
+		stale.Scopes = []string{create}
+		insertMCPAccessGrant(t, stale)
+		permissionDenied, err := mcpserver.MintAccessToken(signer, stale, time.Hour)
+		require.NoError(t, err)
+		t.Run("scope upgrade omits an old scope that the role no longer permits", func(t *testing.T) {
+			rec := callMCPTool(t, server, permissionDenied, "get_task", map[string]any{"task": order.ID.String()})
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `scope="`+read+`"`)
+		})
+
+		for _, tc := range []struct{ token, workspace string }{
+			{permissionDenied, factory.ID.String()},
+			{permissionDenied, unapprovedWorkspace},
+			{createOnly, unapprovedWorkspace},
+			{readOnly, unapprovedWorkspace},
+		} {
+			rec := callMCPTool(t, server, tc.token, "create_task", map[string]any{"workspace": tc.workspace, "title": "New task"})
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
+			assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"Not found"}]}}`, rec.Body.String())
+		}
 	})
 }
 
@@ -481,6 +722,7 @@ func TestMCPToolsListSucceedsWithoutMCPServerFlag(t *testing.T) {
 	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 
 	claims := mcpAccessClaims(r, uuid.New())
+	claims.Scopes = []string{"work_orders:read"}
 	insertMCPAccessGrant(t, claims)
 	token, err := mcpserver.MintAccessToken(signer, claims, time.Hour)
 	require.NoError(t, err)
@@ -490,14 +732,17 @@ func TestMCPToolsListSucceedsWithoutMCPServerFlag(t *testing.T) {
 	rec := httptest.NewRecorder()
 	server.Router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
-	var body map[string]any
+	var body struct {
+		Result struct{ Tools []mcpserver.Tool }
+		Error  *mcpserver.JSONRPCError
+	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.Nil(t, body["error"])
-	result, ok := body["result"].(map[string]any)
-	require.True(t, ok)
-	tools, ok := result["tools"].([]any)
-	require.True(t, ok)
-	assert.NotEmpty(t, tools)
+	assert.Nil(t, body.Error)
+	var toolNames []string
+	for _, tool := range body.Result.Tools {
+		toolNames = append(toolNames, tool.Name)
+	}
+	assert.Subset(t, toolNames, []string{"create_task", "assign_task", "send_task_message", "run_merge_confidence", "hand_off_task"})
 }
 
 func TestMCPDiscoveryListsAreEmpty(t *testing.T) {
@@ -614,13 +859,23 @@ func TestMCPRevokedPendingCodeDoesNotRestoreAccess(t *testing.T) {
 
 func TestMCPProtectedResourceMetadataOnResourcePath(t *testing.T) {
 	_, server, _ := mcpEnabledServer(t)
-	req := mcpRequest(http.MethodGet, "/.well-known/oauth-protected-resource/mcp", "")
-	rec := httptest.NewRecorder()
-	server.Router.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.Equal(t, "http://localhost:8000/mcp", body["resource"])
+	for _, path := range []string{"/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"} {
+		t.Run(path, func(t *testing.T) {
+			req := mcpRequest(http.MethodGet, path, "")
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var body struct {
+				Resource               string   `json:"resource"`
+				ScopesSupported        []string `json:"scopes_supported"`
+				BearerMethodsSupported []string `json:"bearer_methods_supported"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			assert.Equal(t, "http://localhost:8000/mcp", body.Resource)
+			assert.ElementsMatch(t, []string{"work_orders:read", "work_orders:create", "work_orders:update"}, body.ScopesSupported)
+			assert.Equal(t, []string{"header"}, body.BearerMethodsSupported)
+		})
+	}
 }
 
 func TestMCPAuthorizationServerMetadataOnResourcePath(t *testing.T) {
@@ -1194,7 +1449,7 @@ func submitMCPAuthorization(server *Server, token, method string, values url.Val
 	return res
 }
 
-func assertMCPAuthorizationScopes(t *testing.T, server *Server, approval *httptest.ResponseRecorder, scopes string) {
+func assertMCPAuthorizationScopes(t *testing.T, server *Server, approval *httptest.ResponseRecorder, scopes string) string {
 	t.Helper()
 	require.Equal(t, http.StatusFound, approval.Code, approval.Body.String())
 	location, err := url.Parse(approval.Header().Get("Location"))
@@ -1212,6 +1467,7 @@ func assertMCPAuthorizationScopes(t *testing.T, server *Server, approval *httpte
 	claims, err := mcpserver.ParseAccessToken(server.jwt, token.AccessToken, "http://localhost:8000/mcp")
 	require.NoError(t, err)
 	require.Equal(t, strings.Fields(scopes), claims.Scopes)
+	return token.AccessToken
 }
 
 func TestMCPAuthorizeEnforcesSelectedOrganizationSSO(t *testing.T) {
