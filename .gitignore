@@ -49,3 +49,4 @@ server
 
 # Runner integration catalog and editor types
 /pkg/components/runner/superplane_mcp/generated/
+/pkg/automationspec/generated/

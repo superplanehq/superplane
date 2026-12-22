@@ -63,18 +63,18 @@ export function useAddColumnAutomation(args: {
     setNaming(false);
   };
 
-  const openPicker = (key: ColumnKey, title = "") => {
+  const openPicker = (key: ColumnKey, title = "", alwaysShowPicker = false) => {
     const nextCatalog = catalogForColumn(key, catalogOptions);
     const nextTaken = takenCatalogIds(args.automationsFor(key), nextCatalog);
     const setupColumn = customAutomationSetupColumn(key);
     const customStage = key.startsWith("custom-");
-    if (setupColumn !== null && onlyCustomCatalogRemains(nextCatalog, nextTaken) && args.lineId) {
+    if (!alwaysShowPicker && setupColumn !== null && onlyCustomCatalogRemains(nextCatalog, nextTaken) && args.lineId) {
       navigate(factoryCustomAutomationSetupPath(args.organizationId, args.factoryKey, undefined, setupColumn));
       return;
     }
     setColumn(key);
     setColumnTitle(title);
-    setNaming(!customStage && onlyCustomCatalogRemains(nextCatalog, nextTaken));
+    setNaming(!alwaysShowPicker && !customStage && onlyCustomCatalogRemains(nextCatalog, nextTaken));
   };
 
   const onSelect = async (entry: ColumnAutomationCatalogEntry) => {

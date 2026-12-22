@@ -51,7 +51,7 @@ export function AccountSecurityRedesignPage({
       {embedded ? (
         cards
       ) : (
-        <FactorySettingsPageFrame title="Security & access" subtitle="Manage sign-in methods and personal tokens.">
+        <FactorySettingsPageFrame title="Security & access" subtitle="Manage login methods and personal API tokens.">
           {cards}
         </FactorySettingsPageFrame>
       )}

@@ -495,7 +495,7 @@ function NoteAction({
     actionBusy,
     startBusy,
     startDisabled,
-    actionDisabled: action.disabled,
+    actionDisabled: action.disabled || Boolean(action.modelIssue),
   });
 
   const button = (

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -70,9 +71,15 @@ func PlanFactoryConfiguration(ctx context.Context, deps IntakeDependencies, orga
 		}
 		target.reads.readOnly = true
 		tx = withFactoryAutomationReadInputs(tx, target.reads)
-		manifest, diagnostic := parseFactoryConfigurationBundle(req.GetBundle())
+		manifest, diagnostic := parseFactoryConfigurationBundleForProvider(req.GetBundle(), target.factory.SubscriptionProvider())
 		if diagnostic == nil {
 			diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, target)
+			if err != nil {
+				return err
+			}
+		}
+		if diagnostic == nil {
+			diagnostic, err = manifest.checkWorkspaceName(tx, target.factory)
 			if err != nil {
 				return err
 			}
@@ -139,41 +146,71 @@ type factoryConfigurationApplication struct {
 }
 
 func (application factoryConfigurationApplication) apply(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
-	target, actor := application.target, application.actor
-	orgID := target.factory.OrganizationID
-	response := &pb.ApplyFactoryConfigurationResponse{Coverage: factoryConfigurationCoverage}
-	var notifications []func()
-	var err error
-	tx = withFactoryAutomationReadInputs(tx, target.reads)
-	manifest, diagnostic := parseFactoryConfigurationBundle(application.bundle)
-	if diagnostic == nil {
-		diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, target)
-		if err != nil {
-			return nil, nil, err
-		}
+	manifest, err := application.validatedManifest(ctx, tx, deps)
+	if err != nil {
+		return nil, nil, err
 	}
-	if diagnostic != nil {
-		return nil, nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("%s: %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message))
-	}
-	token, err := factoryConfigurationToken(target, manifest)
+	token, err := factoryConfigurationToken(application.target, manifest)
 	if err != nil {
 		return nil, nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(application.baseStateToken), []byte(token)) != 1 {
 		return nil, nil, ErrFactoryConfigurationStalePlan
 	}
+	return application.applyManifest(ctx, tx, deps, manifest)
+}
+
+func (application factoryConfigurationApplication) validatedManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies) (*factoryConfigurationManifest, error) {
+	tx = withFactoryAutomationReadInputs(tx, application.target.reads)
+	manifest, diagnostic := parseFactoryConfigurationBundleForProvider(application.bundle, application.target.factory.SubscriptionProvider())
+	if diagnostic == nil {
+		var err error
+		diagnostic, err = validateFactoryConfigurationManifest(ctx, tx, deps, manifest, application.target)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if diagnostic != nil {
+		return nil, grpcerrors.InvalidArgument(nil, fmt.Sprintf("%s: %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message))
+	}
+	return manifest, nil
+}
+
+func (application factoryConfigurationApplication) applyManifest(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, manifest *factoryConfigurationManifest) (*pb.ApplyFactoryConfigurationResponse, []func(), error) {
+	target, actor := application.target, application.actor
+	orgID := target.factory.OrganizationID
+	response := &pb.ApplyFactoryConfigurationResponse{Coverage: factoryConfigurationCoverage}
+	var notifications []func()
+	tx = withFactoryAutomationReadInputs(tx, target.reads)
 	response.Changes = compareFactoryConfiguration(target, manifest)
 	if len(response.Changes) == 0 {
 		return response, notifications, nil
 	}
-	if err := target.factory.Update(tx, &manifest.Name, nil, nil); err != nil {
-		return nil, nil, err
-	}
-	stageNotifications, err := applyFactoryConfigurationStages(tx, target, manifest)
+	diagnostic, err := manifest.checkWorkspaceName(tx, target.factory)
 	if err != nil {
 		return nil, nil, err
 	}
-	notifications = append(notifications, stageNotifications...)
+	if diagnostic != nil {
+		return nil, nil, workspaceNameConflictError(diagnostic)
+	}
+	if err := target.factory.Update(tx, &manifest.Name, nil, nil); err != nil {
+		if errors.Is(err, models.ErrFactoryNameAlreadyExists) {
+			return nil, nil, workspaceNameConflictError(manifest.workspaceNameConflict(nil))
+		}
+		return nil, nil, err
+	}
+	firstApply := target.factory.IsAwaitingFirstApply()
+	if firstApply {
+		if err := writeFirstApplyLine(tx, target); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		stageNotifications, err := applyFactoryConfigurationStages(tx, target, manifest)
+		if err != nil {
+			return nil, nil, err
+		}
+		notifications = append(notifications, stageNotifications...)
+	}
 	tx = withFactoryConfigurationStageInputs(tx, target, manifest)
 	seen := map[uuid.UUID]bool{}
 	byKey := factoryConfigurationStagesByKey(manifest)
@@ -218,8 +255,16 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 				if err != nil {
 					return nil, nil, err
 				}
-				if err := canvas.SetColumnKey(tx, configurationStagePlacement(live)); err != nil {
-					return nil, nil, err
+				// Phase runners belong to line steps and need no column attachment.
+				if !firstApply || stage.Run != automation.ID {
+					if err := canvas.SetColumnKey(tx, configurationStagePlacement(live)); err != nil {
+						return nil, nil, err
+					}
+				}
+				if automation.displayKey != nil {
+					if err := canvas.SetDisplayColumn(tx, *automation.displayKey); err != nil {
+						return nil, nil, err
+					}
 				}
 			}
 			// Save identities before resolving automation dependencies.
@@ -229,6 +274,11 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 				}
 			}
 			references[configurationManifestReference(stage.Key, automation.ID)] = id.String()
+		}
+	}
+	if firstApply {
+		if err := bindFirstApplyLineStages(tx, target, manifest, references); err != nil {
+			return nil, nil, err
 		}
 	}
 	type pendingReview struct {
@@ -241,6 +291,12 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 		live := byKey[stage.Key]
 		for _, automation := range stage.Automations {
 			current := automation.current
+			if current != nil && automation.displayKey != nil && current.canvas.DisplayColumnKey != *automation.displayKey {
+				if err := current.canvas.SetDisplayColumn(tx, *automation.displayKey); err != nil {
+					return nil, nil, err
+				}
+				notifications = append(notifications, func() { canvases.PublishCanvasUpdated(current.canvas) })
+			}
 			if automation.prepared != nil {
 				if current != nil && (seen[current.canvas.ID] || !factoryConfigurationAutomationChanged(current, automation, manifest)) {
 					continue
@@ -313,8 +369,17 @@ func (application factoryConfigurationApplication) apply(ctx context.Context, tx
 		}
 		notifications = append(notifications, notify)
 	}
+	if firstApply {
+		if err := completeFirstApplyConfiguration(ctx, tx, deps, target); err != nil {
+			return nil, nil, err
+		}
+	}
 	response.Changed = true
 	return response, notifications, nil
+}
+
+func workspaceNameConflictError(diagnostic *pb.FactoryConfigurationDiagnostic) error {
+	return grpcerrors.AlreadyExists(models.ErrFactoryNameAlreadyExists, fmt.Sprintf("%s: %s: %s", diagnostic.Path, diagnostic.Field, diagnostic.Message))
 }
 
 func publishFactoryConfigurationNotifications(notifications []func()) {

@@ -1955,11 +1955,10 @@ def main(payload):
 
 Runs a SuperPlane-hosted coding agent on a fleet runner.
 
-This agent uses SuperPlane-hosted models. Select a model on the node, or use the instance SuperPlane agent model. The node does not store an API key.
+This agent uses SuperPlane-hosted models through OpenRouter. Select a model on the node, or use the instance SuperPlane agent model. The node does not store an API key.
 
 ### Prerequisites
-- The organization has hosted credit.
-- An installation admin has set a SuperPlane agent model.
+Prompt steps require hosted credit and a model. Bash and JavaScript steps can run without either. Billed fleets still require compute credit.
 
 ### Steps
 Configure an ordered list of **bash** and **prompt** steps:
@@ -2020,12 +2019,29 @@ Choose **SSH key** or **Password**, then select the organization Secret and the 
 ### Configuration
 
 - **Host**, **Port** (default 22), **Username**: Connection details.
-- **Commands**: One or more commands to run, one per line (supports expressions). Each non-empty line becomes a command joined with &&. The output payload is based on the last command.
+- **Host key fingerprint**: Required OpenSSH `SHA256:` fingerprint of the SSH server's host key. This field does not support expressions.
+- **Commands**: One or more commands to run, one per line (supports expressions).
 - **Working directory**: Optional; Changes to this directory before running the command.
 - **Environment variables**: Optional list of key/value pairs available during command execution.
 - **Timeout (seconds)**: How long the command may run (default 60).
 - **Connection retry** (optional): Enable to retry connecting when the host is not reachable yet (e.g. server still booting). Set number of retries and interval between attempts.
 - **Execution retry** (optional): Enable to retry running the command when the exit status is not 0. Set number of retries and interval between attempts.
+
+### Verify the server identity
+
+Use the fingerprint of the host key that SuperPlane negotiates with the server. If the server offers several host keys, a valid fingerprint for a different key does not match.
+
+Get the fingerprint from your server administrator through a trusted channel. If you administer the server, run `ssh-keygen -E sha256 -lf /path/to/host_key.pub` on the active host public key from a trusted server console. Copy the complete `SHA256:` value into **Host key fingerprint** and save the node.
+
+SuperPlane checks the fingerprint before login for both password and SSH key authentication. If the fingerprint does not match, the run fails without a retry. The error shows the type and fingerprint of the unverified host key that SuperPlane received. Compare both values with the server's active host public keys through a trusted source. Update the node only after you confirm that the key belongs to the intended server.
+
+After an upgrade, existing runs and pending retries without a fingerprint fail before connecting. After an upgrade or host key rotation, confirm the current fingerprint, save it on the node, and start a new run. Pending retries keep the original run's settings.
+
+### Destination restrictions
+
+SuperPlane checks the hostname and resolved IP addresses before each connection. The installation network policy blocks private destinations by default.
+Only installation operators can permit private destinations. SSH always blocks localhost, loopback, link-local, and unspecified addresses, and known cloud metadata destinations.
+The node fails without a retry when the policy blocks the destination. Retrying cannot change the policy decision.
 
 ### Output
 

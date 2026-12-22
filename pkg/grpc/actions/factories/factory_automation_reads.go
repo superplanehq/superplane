@@ -154,6 +154,12 @@ func factoryAutomationPolicy[T any](tx *gorm.DB, factory *models.Factory, operat
 	return result, err
 }
 
+func factoryAutomationCursorCatalog(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID) (models.CursorModelSelection, error) {
+	return factoryAutomationPolicy(tx, factory, "cursor-model-catalog", []any{ownerID}, func() (models.CursorModelSelection, error) {
+		return models.SelectableCursorModels(tx, factory.OrganizationID, factory, ownerID, "")
+	})
+}
+
 func factoryAutomationVCSBinding(tx *gorm.DB, factory *models.Factory, integrationID uuid.UUID) (*models.VCSProviderIntegrationBinding, error) {
 	binding, err := factoryAutomationPolicy(tx, factory, "vcs-binding", []any{integrationID}, func() (*models.VCSProviderIntegrationBinding, error) {
 		binding, err := models.FindVCSProviderIntegrationBinding(tx, integrationID)

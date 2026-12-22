@@ -72,17 +72,21 @@ func (s *Server) runnerGlobalArtifactTarget(w http.ResponseWriter, r *http.Reque
 		return nil, false
 	}
 	if artifact, ok := scope.ArtifactUploadScope(); ok {
-		return artifactUploadTarget(artifact), true
+		target := artifactUploadTarget(artifact)
+		target.RunnerTaskID = scope.RunnerTaskID
+		return target, true
 	}
 	task, ok := s.runnerTaskTarget(w, r, scope)
 	if !ok {
 		return nil, false
 	}
 	return &runnerArtifactTarget{
-		OrganizationID: scope.OrganizationID,
-		FactoryID:      scope.FactoryID,
-		WorkOrderID:    task.order.ID,
-		CanvasRunID:    scope.CanvasRunID,
+		OrganizationID:  scope.OrganizationID,
+		FactoryID:       scope.FactoryID,
+		WorkOrderID:     task.order.ID,
+		CanvasRunID:     scope.CanvasRunID,
+		RunnerTaskID:    scope.RunnerTaskID,
+		NodeExecutionID: scope.NodeExecutionID,
 		load: func(db *gorm.DB) (*runnerArtifactContext, error) {
 			return loadRunnerFlowArtifactContext(db, scope, task)
 		},

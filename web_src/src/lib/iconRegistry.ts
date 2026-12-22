@@ -346,16 +346,20 @@ function normalizeIconSlug(slug?: string): string | undefined {
   return slug?.trim().toLowerCase().replace(/_/g, "-");
 }
 
-function getLucideIcon(slug?: string): LucideIcon | undefined {
+export function getLucideIcon(slug?: string): LucideIcon | undefined {
   const normalizedSlug = normalizeIconSlug(slug);
 
   if (!normalizedSlug) {
     return undefined;
   }
 
-  const resolvedSlug = ICON_ALIASES[normalizedSlug] ?? normalizedSlug;
+  const resolvedSlug = Object.prototype.hasOwnProperty.call(ICON_ALIASES, normalizedSlug)
+    ? ICON_ALIASES[normalizedSlug]
+    : normalizedSlug;
 
-  return ICONS[resolvedSlug];
+  return Object.prototype.hasOwnProperty.call(ICONS, resolvedSlug)
+    ? ICONS[resolvedSlug as keyof typeof ICONS]
+    : undefined;
 }
 
 export function resolveLucideIcon(slug?: string, fallbackSlug: string = "puzzle"): LucideIcon {

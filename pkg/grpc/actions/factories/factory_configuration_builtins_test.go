@@ -126,8 +126,9 @@ func TestFactoryConfigurationExplicitModelDoesNotRequireHostedDefault(t *testing
 }
 
 func TestFactoryConfigurationBuiltInModelPolicy(t *testing.T) {
-	for _, provider := range []string{models.UsageProviderOpenRouter, models.UsageProviderCustom, models.UsageProviderAnthropic} {
-		t.Run(provider, func(t *testing.T) {
+	for _, scenario := range []struct{ name, provider string }{{"openrouter", models.UsageProviderOpenRouter}, {"custom", models.UsageProviderCustom}, {"hosted", models.UsageProviderOpenRouter}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			provider := scenario.provider
 			r, factory := resetTestFactory(t)
 			db := database.DB(t.Context())
 			support.CompleteFactoryOnboarding(t, factory)
@@ -137,18 +138,18 @@ func TestFactoryConfigurationBuiltInModelPolicy(t *testing.T) {
 			var credentials map[string]any
 			agentIntegrationID := ""
 			vcsID := createReadyOnboardingIntegration(t, r.Organization.ID, models.ProviderGitHub)
-			if provider == models.UsageProviderAnthropic {
+			if scenario.name == "hosted" {
 				funding = models.UsageFundingSourceHosted
 				component = models.SuperPlaneRunnerComponent
 				modelKey = func(model string) string {
 					if model == "" {
 						return ""
 					}
-					return "hosted::anthropic::" + model
+					return "hosted::openrouter::" + model
 				}
 				upsertHostedOnboardingProvider(t, db)
 				_, err := models.UpsertHostedLLMProvider(db, models.HostedLLMProvider{
-					Provider: provider, Enabled: true, APIKey: []byte("test-hosted-key"),
+					Provider: provider, Enabled: true, APIKey: []byte("test-hosted-key"), ManagementKey: []byte("test-provisioning-key"),
 					AllowedModels: datatypes.JSONSlice[string]{"sonnet", "allowed-model", "other-model"},
 				})
 				require.NoError(t, err)

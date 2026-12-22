@@ -167,21 +167,25 @@ export function AgentResourceConnectionDialog({
     if (nextNameError || nextUrlError || nextHeaderError) {
       return;
     }
-    await onSave({
-      name: trimmedName,
-      url: trimmedUrl,
-      auth,
-      headers:
-        auth === "AUTH_HEADERS"
-          ? headers
-              .filter((header) => header.name.trim() && header.secretName && header.secretKey)
-              .map((header) => ({
-                name: header.name.trim(),
-                secretName: header.secretName,
-                secretKey: header.secretKey,
-              }))
-          : [],
-    });
+    try {
+      await onSave({
+        name: trimmedName,
+        url: trimmedUrl,
+        auth,
+        headers:
+          auth === "AUTH_HEADERS"
+            ? headers
+                .filter((header) => header.name.trim() && header.secretName && header.secretKey)
+                .map((header) => ({
+                  name: header.name.trim(),
+                  secretName: header.secretName,
+                  secretKey: header.secretKey,
+                }))
+            : [],
+      });
+    } catch {
+      // The save helper shows the error toast; keep the form available for retry.
+    }
   };
 
   return (

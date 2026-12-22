@@ -32,7 +32,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// The fixture substitutes only GitHub responses and the external agent task.
+// The fixture substitutes GitHub and OpenRouter responses and the external agent task.
 // Both materialized graphs, expressions, component execution, and runner hooks are real.
 type reviewRequestHTTP struct {
 	statusDenied          bool
@@ -123,6 +123,9 @@ func (h *reviewRequestHTTP) commentResponse(request *http.Request) (*http.Respon
 func (h *reviewRequestHTTP) Do(request *http.Request) (*http.Response, error) {
 	h.requests = append(h.requests, request)
 	path := request.URL.Path
+	if request.Method == http.MethodPost && request.URL.Host == "openrouter.ai" && path == "/api/v1/keys" {
+		return publicationHTTPResponse(http.StatusOK, `{"key":"test-child-key","data":{"hash":"test-child-hash"}}`), nil
+	}
 	if request.Method == http.MethodGet && path == "/repos/acme/app/commits/abc" {
 		return publicationHTTPResponse(200, fmt.Sprintf(`{"sha":"abc","commit":{"message":%q}}`, h.commitMessage)), nil
 	}
@@ -470,7 +473,10 @@ func runReviewRequestGraph(t *testing.T, f publicationFixture, canvas *models.Ca
 					setReviewRequestInstructions(t, f, canvas, "A newer preference for future attempts.")
 				}
 				if scenario == "hosted agent" {
-					ctx.HostedLLM = &contexts.HostedLLMContext{Default: core.DefaultHostedLLMModel{Provider: models.UsageProviderAnthropic, Model: "claude-sonnet-4-6"}, Access: core.HostedLLMAccess{APIKey: "test-key", AllowedModels: []string{"claude-sonnet-4-6"}}}
+					ctx.HostedLLM = &contexts.HostedLLMContext{
+						Default: core.DefaultHostedLLMModel{Provider: models.UsageProviderOpenRouter, Model: testSuperPlaneDefaultModel},
+						Access:  core.HostedLLMAccess{ManagementKey: "test-management-key", AllowedModels: []string{testSuperPlaneDefaultModel}},
+					}
 				}
 				require.NoError(t, action.Execute(ctx))
 				var dispatched struct {
@@ -670,7 +676,7 @@ func TestReviewRequestFromPublishedReportToGitHub(t *testing.T) {
 					setReviewRequestInstructions(t, f, consumer, instructions)
 				}
 				if scenario == "hosted agent" {
-					seedHostedModels(t, f.db, models.UsageProviderAnthropic, "claude-sonnet-4-6")
+					enableInstanceSuperPlaneDefault(t)
 					node, err := models.FindCanvasNode(f.db, consumer.ID, reviewRequestAgentNodeID)
 					require.NoError(t, err)
 					config := node.Configuration.Data()

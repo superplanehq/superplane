@@ -26,6 +26,11 @@ func newDescribeFactoryServer(t *testing.T, wantFactoryPath string) *httptest.Se
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodGet, r.Method)
+		if r.URL.Path == "/api/v1/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"user":{"organizationId":"org"}}`))
+			return
+		}
 		require.Equal(t, wantFactoryPath, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(describeFactoryPayload))
@@ -38,7 +43,7 @@ func TestDescribeCommandUsesPositionalKey(t *testing.T) {
 	ctx, stdout := cli.NewCommandContext(t, newDescribeFactoryServer(t, "/api/v1/factories/super"), "text")
 	ctx.Args = []string{"super"}
 
-	require.NoError(t, (&describeCommand{}).Execute(ctx))
+	require.NoError(t, (&describeCommand{full: true}).Execute(ctx))
 
 	out := stdout.String()
 	require.Contains(t, out, "SUPER")
@@ -62,6 +67,17 @@ func TestDescribeCommandUsesWorkspaceFlag(t *testing.T) {
 
 	require.NoError(t, (&describeCommand{workspace: &workspace}).Execute(ctx))
 	require.Contains(t, stdout.String(), "SUPER")
+	require.Contains(t, stdout.String(), "/org/workspaces/super")
+}
+
+func TestDescribeCommandOmitsLinkForDotOrganization(t *testing.T) {
+	server := newDescribeFactoryServer(t, "/api/v1/factories/super")
+	ctx, stdout := cli.NewCommandContext(t, server, "text")
+	ctx.Args = []string{"super"}
+	ctx.API.GetConfig().AddDefaultHeader("x-organization-id", ".")
+
+	require.NoError(t, (&describeCommand{}).Execute(ctx))
+	require.NotContains(t, stdout.String(), server.URL)
 }
 
 func TestDescribeCommandUsesActiveWorkspace(t *testing.T) {

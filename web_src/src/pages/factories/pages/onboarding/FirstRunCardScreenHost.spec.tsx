@@ -25,6 +25,7 @@ function cardStep(overrides: Partial<OnboardingCardStep> = {}): OnboardingCardSt
     available: true,
     required: true,
     requiresAdmin: false,
+    subscriptionNeedsRecovery: false,
     payAsYouGo: { key: "pay_as_you_go", name: "Pay-as-you-go" },
     planActive: false,
     hasPaymentMethod: false,
@@ -255,5 +256,51 @@ it("opens card setup for an active subscription without starting another checkou
   expect(await screen.findByTitle("Secure card setup")).toBeInTheDocument();
   expect(openCardSetup).toHaveBeenCalledTimes(1);
   expect(activateOnboardingPlan).not.toHaveBeenCalled();
+  expect(finishSetup).not.toHaveBeenCalled();
+});
+
+it("shows plan details and opens the onboarding payment form for CLI setup", async () => {
+  window.history.replaceState({}, "", "/cli/workspace-onboarding/request-1");
+  const step = cardStep({ welcomeCreditCents: 1000 });
+  const finishSetup = vi.fn(async () => {});
+  render(
+    <FirstRunCardScreenHost
+      chrome={chrome}
+      organizationId="org-1"
+      flow={{ busy: false, cardStep: step, finishSetup }}
+    />,
+  );
+  const frame = await getCardFrameForMessages();
+  expect(new URL(frame.src).searchParams.get("theme")).toBe("dark");
+  expect(screen.getByText(/pay-as-you-go/i)).toBeVisible();
+  expect(screen.getByText(/signup credit/i)).toBeVisible();
+  await act(async () => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        origin: "https://sandbox.polar.sh",
+        source: frame.contentWindow,
+        data: { type: "POLAR_PAYMENT_METHOD", event: "success", paymentMethodId: "pm_test" },
+      }),
+    );
+  });
+  await waitFor(() => expect(finishSetup).toHaveBeenCalledTimes(1));
+  const path = new URL(String(resumeOnboardingPlan.mock.lastCall?.[2]), window.location.origin);
+  expect(path.pathname).toBe("/cli/workspace-onboarding/request-1");
+  expect(path.searchParams.get("card_setup")).toBe("1");
+});
+
+it("allows a billing lookup retry after a CLI checkout return", async () => {
+  window.history.replaceState({}, "", "/cli/workspace-onboarding/request-1?plan=starter&subscribed=1");
+  const step = cardStep({ ready: false, failed: true });
+  const finishSetup = vi.fn(async () => {});
+  render(
+    <FirstRunCardScreenHost
+      chrome={chrome}
+      organizationId="org-1"
+      flow={{ busy: false, cardStep: step, finishSetup }}
+    />,
+  );
+  await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+  expect(step.refetch).toHaveBeenCalledTimes(1);
   expect(finishSetup).not.toHaveBeenCalled();
 });

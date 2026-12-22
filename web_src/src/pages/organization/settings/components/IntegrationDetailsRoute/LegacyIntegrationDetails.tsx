@@ -8,7 +8,6 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePermissions } from "@/contexts/usePermissions";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAvailableIntegrations, useDeleteIntegration, useUpdateIntegration } from "@/hooks/useIntegrations";
-import { followBrowserAction } from "@/lib/browserAction";
 import { getApiErrorMessage } from "@/lib/errors";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 import { cn } from "@/lib/utils";
@@ -63,6 +62,19 @@ function TabButton({
   );
 }
 
+function useLegacyIntegrationName(metadataName: string | undefined, providerName: string) {
+  const [integrationName, setIntegrationName] = useState("");
+  const [savedIntegrationName, setSavedIntegrationName] = useState("");
+
+  useEffect(() => {
+    const nextName = metadataName || providerName;
+    setIntegrationName(nextName);
+    setSavedIntegrationName(nextName);
+  }, [metadataName, providerName]);
+
+  return { integrationName, savedIntegrationName, setIntegrationName, setSavedIntegrationName };
+}
+
 export function LegacyIntegrationDetails({ organizationId, integration }: LegacyIntegrationDetailsProps) {
   const navigate = useNavigate();
   const integrationsHref = useIntegrationsBasePath(organizationId);
@@ -71,13 +83,13 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [configuration, setConfiguration] = useState<Record<string, unknown>>({});
   const [savedConfiguration, setSavedConfiguration] = useState<Record<string, unknown>>({});
-  const [integrationName, setIntegrationName] = useState("");
-  const [savedIntegrationName, setSavedIntegrationName] = useState("");
 
   const canUpdateIntegrations = canAct("integrations", "update");
   const canDeleteIntegrations = canAct("integrations", "delete");
   const integrationId = integration.metadata?.id || "";
   const providerName = integration.metadata?.integrationName || "";
+  const { integrationName, savedIntegrationName, setIntegrationName, setSavedIntegrationName } =
+    useLegacyIntegrationName(integration.metadata?.name, providerName);
   const { data: availableIntegrations = [] } = useAvailableIntegrations();
   const integrationDef = availableIntegrations.find((definition) => definition.name === providerName);
   const updateMutation = useUpdateIntegration(organizationId, integrationId);
@@ -89,12 +101,6 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
     setConfiguration(nextConfiguration);
     setSavedConfiguration(nextConfiguration);
   }, [integration.spec?.configuration]);
-
-  useEffect(() => {
-    const nextName = integration.metadata?.name || providerName;
-    setIntegrationName(nextName);
-    setSavedIntegrationName(nextName);
-  }, [integration.metadata?.name, providerName]);
 
   const workflowGroups = useMemo(
     () => groupNodeRefsByCanvas(integration.status?.usedIn || []),
@@ -160,14 +166,12 @@ export function LegacyIntegrationDetails({ organizationId, integration }: Legacy
         ) : null}
 
         {browserAction ? (
-          <IntegrationInstructions
-            description={browserAction.description}
-            tone="settings"
-            onContinue={browserAction.url ? () => followBrowserAction(browserAction) : undefined}
-          />
+          <IntegrationInstructions browserAction={browserAction} providerName={providerName} tone="settings" />
         ) : null}
 
-        {instructions ? <IntegrationInstructions description={instructions} tone="settings" /> : null}
+        {instructions && instructions !== browserAction?.description?.trim() ? (
+          <IntegrationInstructions description={instructions} tone="settings" />
+        ) : null}
 
         <Tabs
           value={activeTab}

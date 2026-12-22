@@ -198,6 +198,12 @@ func FindAccountByID(id string) (*Account, error) {
 	return &account, nil
 }
 
+func FindActiveAccount(tx *gorm.DB, id uuid.UUID) (*Account, error) {
+	var account Account
+	err := tx.First(&account, "id = ?", id).Error
+	return &account, err
+}
+
 // LockAccount reloads an account that is not deleted and locks its row until
 // the transaction ends. Flows that change memberships of an account take this
 // lock before any organization lock.

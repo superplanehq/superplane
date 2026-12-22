@@ -34,7 +34,7 @@ export function useWebhookIntakeSetup(organizationId: string, factoryId: string)
   const pending = createWebhook.isPending || createIntake.isPending;
   const webhookReady = mode === "new" ? name.trim() !== "" : webhookId !== "";
   const pathsValid = Object.keys(webhookIntakeFieldPathErrors(paths)).length === 0;
-  const canFinish = webhookReady && pathsValid && (!owner.required || owner.value !== "") && !pending;
+  const canFinish = webhookReady && pathsValid && !owner.ownerMissing && !pending;
 
   const ensureWebhook = async (): Promise<Reveal | string> => {
     if (mode === "existing") return webhookId;

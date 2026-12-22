@@ -2,11 +2,15 @@ package public
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,6 +160,16 @@ func TestHandleGitHubAppSetup(t *testing.T) {
 
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
 	})
+}
+
+func TestGitHubInstallReturnsToCLIRequest(t *testing.T) {
+	setGitHubAppEnvironment(t)
+	org, request := uuid.New(), uuid.New()
+	state, err := githubcommon.SignWorkspaceInstallState("test-webhook-secret", org, request)
+	require.NoError(t, err)
+	server := &Server{}
+	require.Equal(t, "/cli/workspace-onboarding/"+request.String(), server.githubAppSetupRedirect(githubAppSetupRequest("install", state, ""), org, state))
+	require.Equal(t, "/", server.githubAppSetupRedirect(githubAppSetupRequest("install", state+"bad", ""), uuid.Nil, state+"bad"))
 }
 
 func TestHandleGitHubAppSetupReturnsToIncompleteWorkspace(t *testing.T) {
@@ -313,6 +327,67 @@ func TestGitHubInstallationID(t *testing.T) {
 
 	_, ok = githubInstallationID([]byte(`{"repository":{"id":7}}`))
 	assert.False(t, ok)
+}
+
+func TestHandleGitHubAppWebhookBodyLimit(t *testing.T) {
+	setGitHubAppEnvironment(t)
+	support.Setup(t)
+	db := database.DB(t.Context())
+	const installationID = 101
+	const secret = "test-webhook-secret"
+	const payload = `{"action":"deleted","installation":{"id":101}}`
+	const jsonLimit = int64(len(payload))
+	oversizedJSON := payload + strings.Repeat(" ", 16)
+	form := url.Values{"payload": {payload}}.Encode()
+	formLimit := int64(len(form))
+
+	for _, tc := range []struct {
+		name, body, contentType string
+		limit                   int64
+		unknownLength           bool
+		signingSecret           string
+		status                  int
+	}{
+		{"oversized JSON with declared length", oversizedJSON, "application/json", jsonLimit, false, secret, http.StatusRequestEntityTooLarge},
+		{"oversized JSON without declared length", oversizedJSON, "application/json", jsonLimit, true, secret, http.StatusRequestEntityTooLarge},
+		{"oversized form without declared length", form + "&extra=padding", "application/x-www-form-urlencoded", formLimit, true, secret, http.StatusRequestEntityTooLarge},
+		{"invalid signature at the limit", payload, "application/json", jsonLimit, false, "wrong-secret", http.StatusBadRequest},
+		{"valid JSON at the limit", payload, "application/json", jsonLimit, false, secret, http.StatusOK},
+		{"valid form at the limit", form, "application/x-www-form-urlencoded", formLimit, true, secret, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, models.UpsertVCSProviderInstallation(db, &models.VCSProviderInstallation{
+				Provider: models.ProviderGitHub, InstallationID: installationID, AccountLogin: "acme",
+			}))
+			body := strings.NewReader(tc.body)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/github/app/webhook", body)
+			if tc.unknownLength {
+				r.ContentLength = -1
+			}
+			mac := hmac.New(sha256.New, []byte(tc.signingSecret))
+			_, _ = mac.Write([]byte(tc.body))
+			r.Header.Set(gh.SHA256SignatureHeader, "sha256="+hex.EncodeToString(mac.Sum(nil)))
+			r.Header.Set(gh.EventTypeHeader, "installation")
+			r.Header.Set("Content-Type", tc.contentType)
+			w := httptest.NewRecorder()
+
+			(&Server{}).handleGitHubAppWebhook(w, r, tc.limit)
+
+			assert.Equal(t, tc.status, w.Code)
+			if r.ContentLength > tc.limit {
+				assert.Equal(t, len(tc.body), body.Len(), "reject the declared length before reading")
+			}
+			if tc.unknownLength && tc.status == http.StatusRequestEntityTooLarge {
+				assert.LessOrEqual(t, int64(len(tc.body)-body.Len()), tc.limit+1, "stop reading once overflow is detected")
+			}
+			_, err := models.FindVCSProviderInstallation(db, models.ProviderGitHub, installationID)
+			if tc.status == http.StatusOK {
+				assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+				return
+			}
+			assert.NoError(t, err, "rejected deliveries must leave the installation in the catalog")
+		})
+	}
 }
 
 func TestApplyGitHubCatalogWebhook(t *testing.T) {

@@ -15,6 +15,7 @@ var ErrFactoryPullRequestRepositoryNotInWorkspace = errors.New("pull request rep
 const WorkspaceRepositoriesExpression = "{{ workspace().repositories }}"
 
 const FactoryCustomAutomationPROpenedMode = "pr_opened"
+const FactoryCustomAutomationPRUpdatedMode = "pr_updated"
 
 // FactoryPROpenedEventKeyPrefix identifies admitted taskless PR-opened events.
 const FactoryPROpenedEventKeyPrefix = "opened|"

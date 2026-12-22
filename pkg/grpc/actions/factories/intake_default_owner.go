@@ -22,6 +22,7 @@ var intakeSourcesWithDefaultOwner = []string{
 	models.FactoryIntakeSourceDatadog,
 	models.FactoryIntakeSourceLinearIssues,
 	models.FactoryIntakeSourceWebhook,
+	models.FactoryIntakeSourceSlackMentions,
 }
 
 func intakeSourceSupportsDefaultOwner(source string) bool {
@@ -29,7 +30,8 @@ func intakeSourceSupportsDefaultOwner(source string) bool {
 }
 
 func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, currentOwner string, settings *pb.FactoryIntake_Settings) error {
-	requiresSubscriptionOwner := factory.OnboardingConfigValue().CodexSubscription && !factory.UsesCodexRoundRobin()
+	provider := factory.SubscriptionProvider()
+	requiresSubscriptionOwner := provider != "" && !factory.UsesSubscriptionRoundRobin()
 	ownerID := currentOwner
 	if settings != nil && settings.DefaultOwnerId != nil {
 		if !intakeSourceSupportsDefaultOwner(source) {
@@ -39,7 +41,7 @@ func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, cu
 	}
 	if ownerID == "" {
 		if requiresSubscriptionOwner {
-			return invalidArgument("Select a default task owner with Codex connected")
+			return invalidArgument(subscriptionDefaultOwnerRequired(provider))
 		}
 		return nil
 	}
@@ -65,22 +67,32 @@ func validateIntakeDefaultOwner(tx *gorm.DB, factory *models.Factory, source, cu
 	}
 	var connected bool
 	if reads := factoryAutomationReads(tx, factory); reads != nil && reads.readOnly {
-		connected, err = models.HasReadyCodexConnection(tx, factory.OrganizationID, id)
+		connected, err = factory.HasReadySubscriptionConnection(tx, provider, id)
 	} else {
-		connected, err = models.SubscriptionOwnerEligible(tx, factory.OrganizationID, factory.ID, id)
+		connected, err = models.SubscriptionOwnerEligibleFor(tx, provider, factory.OrganizationID, factory.ID, id)
 	}
 	if err != nil {
 		return err
 	}
 	if !connected {
-		return invalidArgument("Select a default task owner with Codex connected")
+		return invalidArgument(subscriptionDefaultOwnerRequired(provider))
 	}
 	return nil
 }
 
-// Explicit source confirmation replaces every intake default owner. The actor
-// remains the audit author even when another member supplies the subscription.
-func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, ownerID, authorID uuid.UUID) ([]uuid.UUID, error) {
+// subscriptionDefaultOwnerRequired names the connection that a default task
+// owner must have.
+func subscriptionDefaultOwnerRequired(provider models.SubscriptionProvider) string {
+	if provider == models.SubscriptionProviderCursor {
+		return "Select a default task owner with Grok Build connected and an available model"
+	}
+	if provider == models.SubscriptionProviderClaude {
+		return "Select a default task owner with Claude connected"
+	}
+	return "Select a default task owner with Codex connected"
+}
+
+func subscriptionIntakeSources(tx *gorm.DB, factory *models.Factory) (map[uuid.UUID]string, error) {
 	intakes, err := factory.ListIntakes(tx)
 	if err != nil {
 		return nil, err
@@ -88,6 +100,16 @@ func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, owner
 	sources := map[uuid.UUID]string{}
 	for _, intake := range intakes {
 		sources[intake.CanvasID] = intake.Source
+	}
+	return sources, nil
+}
+
+// Explicit source confirmation replaces every intake default owner. The actor
+// remains the audit author even when another member supplies the subscription.
+func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, ownerID, authorID uuid.UUID) ([]uuid.UUID, error) {
+	sources, err := subscriptionIntakeSources(tx, factory)
+	if err != nil {
+		return nil, err
 	}
 	canvases, err := factory.ListCanvases(tx)
 	if err != nil {
@@ -155,7 +177,7 @@ func replaceSubscriptionIntakeOwners(tx *gorm.DB, factory *models.Factory, owner
 // seedSubscriptionIntakeOwner preserves an explicit choice. An unavailable
 // saved default requires a new selection rather than another member's account.
 func seedSubscriptionIntakeOwner(factory *models.Factory, settings *pb.FactoryIntake_Settings) *pb.FactoryIntake_Settings {
-	if !factory.OnboardingConfigValue().CodexSubscription || factory.UsesCodexRoundRobin() {
+	if !factory.OnboardingConfigValue().CodexSubscription || factory.UsesSubscriptionRoundRobin() {
 		return settings
 	}
 	if settings == nil {

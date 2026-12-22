@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -39,6 +40,10 @@ func NormalizeAgentStepType(stepType string) string {
 		return AgentStepJavaScript
 	}
 	return AgentStepPrompt
+}
+
+func HasPromptSteps(steps []AgentStep) bool {
+	return slices.ContainsFunc(steps, func(step AgentStep) bool { return NormalizeAgentStepType(step.Type) == AgentStepPrompt })
 }
 
 func ValidateAgentSteps(steps []AgentStep) error {

@@ -11,7 +11,7 @@ stages:
         uses: '@superplane/task-analysis'
         with:
           agent:
-            model: gpt-6.1-sol
+            model: gpt-6.2-sol
             thinking_level: high
   - id: implement
     name: Implement
@@ -24,7 +24,7 @@ stages:
         with:
           agent:
             additional_instructions: NEVER CREATE DRAFT PRS
-            model: gpt-6.1-sol
+            model: gpt-6.2-sol
             thinking_level: xhigh
             timeout: 4h
   - id: verify
@@ -36,6 +36,7 @@ stages:
         uses: '@superplane/pr-discussion'
         with:
           pr_feedback:
+            fix_superplane_reviews: true
             allowed_bots:
               - greptile-apps
       - id: fix-pull-request-checks
@@ -43,7 +44,7 @@ stages:
         uses: '@superplane/pr-checks'
         with:
           agent:
-            model: gpt-6.1-sol
+            model: gpt-6.2-sol
             thinking_level: medium
           pr_feedback:
             check_names:
@@ -53,7 +54,7 @@ stages:
         uses: '@superplane/merge-confidence'
         with:
           agent:
-            model: gpt-6.1-sol
+            model: gpt-6.2-sol
             thinking_level: xhigh
           template:
             enabled_checks:
@@ -63,19 +64,22 @@ stages:
               - correctness
               - reversibility
             publish_pr_check: true
+      - id: review-pull-request
+        name: Review pull request
+        uses: automations/review-pull-request.yaml
       - id: review-request
         name: Review request
         uses: '@superplane/review-request'
         with:
           agent:
-            model: gpt-6.1-sol
+            model: gpt-6.2-sol
           template:
             fallback_reviewer: lucaspin
             merge_confidence:
               automation: merge-confidence
               stage: verify
             publish_pr_check: true
-            publish_review_findings: true
+            publish_review_findings: false
             review_findings_body: false
             review_findings_comment: true
   - id: update-docs
