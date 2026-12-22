@@ -39,6 +39,9 @@ api:
       cpu: 100m
       memory: 128Mi
 
+# Enable only after all API replicas can promote provisional registrations.
+mcpRegistrationRetention: false
+
 # WebSocket hubs run separately from the API. Ingress sends /ws here.
 websocket:
   replicas: 1
