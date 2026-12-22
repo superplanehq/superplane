@@ -20,23 +20,24 @@ var ErrAPIKeyNameAlreadyExists = errors.New("API key name already exists")
 var ErrManagedServiceCredentials = errors.New("managed service users cannot hold credentials")
 
 type User struct {
-	ID              uuid.UUID `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
-	OrganizationID  uuid.UUID
-	AccountID       *uuid.UUID
-	Account         *Account `gorm:"foreignKey:AccountID"`
-	Email           *string
-	Name            string
-	Type            string
-	Description     *string
-	CreatedBy       *uuid.UUID
-	TokenHash       string
-	APIKeyExpiresAt *time.Time                  `gorm:"column:api_key_expires_at"`
-	APIKeyCanvasIDs datatypes.JSONSlice[string] `gorm:"column:api_key_canvas_ids"`
-	IsOwner         bool
-	ProvisionedBy   *string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	DeletedAt       gorm.DeletedAt
+	ID                    uuid.UUID `gorm:"type:uuid;primary_key;default:gen_random_uuid()"`
+	OrganizationID        uuid.UUID
+	AccountID             *uuid.UUID
+	Account               *Account `gorm:"foreignKey:AccountID"`
+	Email                 *string
+	Name                  string
+	Type                  string
+	Description           *string
+	CreatedBy             *uuid.UUID
+	TokenHash             string
+	APIKeyExpiresAt       *time.Time                  `gorm:"column:api_key_expires_at"`
+	APIKeyCanvasIDs       datatypes.JSONSlice[string] `gorm:"column:api_key_canvas_ids"`
+	IsOwner               bool
+	ProvisionedBy         *string
+	MCPCredentialsVersion int64
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	DeletedAt             gorm.DeletedAt
 }
 
 func (u *User) IsAPIKey() bool {
@@ -118,10 +119,35 @@ func (u *User) Restore() error {
 }
 
 func (u *User) RestoreInTransaction(tx *gorm.DB) error {
-	return tx.Unscoped().
-		Model(u).
-		Update("deleted_at", nil).
-		Error
+	return tx.Transaction(func(tx *gorm.DB) error {
+		var current User
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", u.ID).Error; err != nil {
+			return err
+		}
+		if !current.DeletedAt.Valid {
+			return nil
+		}
+		if current.IsHuman() {
+			if err := current.RevokeMCPCredentials(tx); err != nil {
+				return err
+			}
+		}
+		return tx.Unscoped().Model(u).Update("deleted_at", nil).Error
+	})
+}
+
+// RevokeMCPCredentials invalidates issued tokens and deletes grants on the caller's transaction.
+func (u *User) RevokeMCPCredentials(tx *gorm.DB) error {
+	result := tx.Unscoped().Model(&User{}).
+		Where("id = ? AND organization_id = ?", u.ID, u.OrganizationID).
+		UpdateColumn("mcp_credentials_version", gorm.Expr("mcp_credentials_version + 1"))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return deleteMCPOAuthCredentialsForMember(tx, u.OrganizationID, u.ID)
 }
 
 func (u *User) SetProvisionedBy(tx *gorm.DB, provisionedBy string) error {
