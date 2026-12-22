@@ -366,6 +366,7 @@ func TestLoggingMiddleware_RedactsIntegrationOAuthQueries(t *testing.T) {
 		{path: "/api/v1/jira/oauth/callback", routeName: JiraOAuthCallbackRoute},
 		{path: "/custom/api/v1/linear/oauth/callback", routeName: LinearOAuthCallbackRoute},
 		{path: integrationPath + "/setup", routeName: IntegrationRequestRoute, mount: integrationMount},
+		{path: integrationPath + "/redirect", routeName: IntegrationRequestRoute, mount: integrationMount},
 		{path: integrationPath + "/callback", routeName: IntegrationRequestRoute, mount: integrationMount},
 		{path: integrationPath + "/callback", routeName: IntegrationRequestRoute, mount: integrationMount, panics: true},
 		{path: integrationPath + "/install", routeName: IntegrationRequestRoute, mount: integrationMount, wantQuery: safeQuery},

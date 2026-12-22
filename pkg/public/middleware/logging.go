@@ -333,7 +333,9 @@ func hasIntegrationOAuthQuery(r *http.Request) bool {
 		return true
 	case IntegrationRequestRoute:
 		// Providers dispatch callbacks by the final path segment on this mount.
-		return strings.HasSuffix(r.URL.Path, "/setup") || strings.HasSuffix(r.URL.Path, "/callback")
+		return strings.HasSuffix(r.URL.Path, "/setup") ||
+			strings.HasSuffix(r.URL.Path, "/redirect") ||
+			strings.HasSuffix(r.URL.Path, "/callback")
 	default:
 		return false
 	}
