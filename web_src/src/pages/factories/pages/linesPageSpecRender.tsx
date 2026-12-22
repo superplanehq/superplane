@@ -13,7 +13,7 @@ import {
 import { factoryRouteSegment } from "../lib/factoryKeyResolution";
 import { FactoriesLayoutContext } from "../layout/factoriesLayoutContext";
 import { FactoryPreviewFlagsContext, type FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
-import { LinesPage } from "./LinesPage";
+import { FactoryBoardIndex } from "./FactoryBoardIndex";
 
 export function LocationProbe({ navigateTo }: { navigateTo?: string } = {}) {
   const location = useLocation();
@@ -39,15 +39,17 @@ export function LinesBoardSpecHarness({
   factory = REFUND_FACTORY,
   previewFlags = null,
   navigateTo,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   path?: string;
   openCreateWorkOrder?: () => void;
   factory?: FactoriesFactory;
   previewFlags?: FactoryPreviewFlags | null;
   navigateTo?: string;
+  queryClient?: QueryClient;
 }) {
   return (
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <TooltipProvider>
           <MemoryRouter initialEntries={[path]}>
@@ -64,7 +66,7 @@ export function LinesBoardSpecHarness({
                 }}
               >
                 <Routes>
-                  <Route path="/org-1/workspaces/:factoryKey" element={<LinesPage />} />
+                  <Route path="/org-1/workspaces/:factoryKey" element={<FactoryBoardIndex />} />
                   <Route path="/org-1/workspaces/:factoryKey/settings/workspace/models" element={<h1>Models</h1>} />
                   <Route path="/org-1/workspaces/:factoryKey/line/edit" element={<div>Edit line</div>} />
                   <Route
@@ -99,7 +101,10 @@ export function LinesBoardSpecHarness({
                     path="/org-1/workspaces/:factoryKey/line/setup/jira"
                     element={<div data-testid="jira-intake-setup">Jira setup page</div>}
                   />
-                  <Route path="/org-1/workspaces/:factoryKey/task/:orderNumber" element={<LinesPage />} />
+                  <Route
+                    path="/org-1/workspaces/:factoryKey/task/:orderNumber"
+                    element={<FactoryBoardIndex taskDetail />}
+                  />
                 </Routes>
                 <LocationProbe navigateTo={navigateTo} />
               </FactoriesLayoutContext.Provider>

@@ -56,6 +56,17 @@ export function factoryConfigurationCommitUrl(source?: FactoriesFactoryConfigura
     : `https://github.com/${repository}/commit/${encodeURIComponent(commit)}`;
 }
 
+export function factoryConfigurationFolderUrl(
+  source?: FactoriesFactoryConfigurationSourceSnapshot,
+): string | undefined {
+  if (!source?.repository || !source.branch) return undefined;
+  const repository = source.repository.split("/").map(encodeURIComponent).join("/");
+  const branch = encodeURIComponent(source.branch);
+  return factoryConfigurationSourceProvider(source) === "bitbucket"
+    ? `https://bitbucket.org/${repository}/src/${branch}/.superplane/`
+    : `https://github.com/${repository}/tree/${branch}/.superplane`;
+}
+
 export function factoryConfigurationSourceProvider(
   source?: FactoriesFactoryConfigurationSourceSnapshot,
 ): "github" | "bitbucket" {

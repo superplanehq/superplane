@@ -94,11 +94,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	session, err := protocol.NewSession(protocol.SessionConfig{
-		BaseURL:      a.Config.BaseURL,
-		Registration: a.Config.Registration,
-		Version:      a.Config.Version,
-		ReconnectMin: a.Config.ReconnectMin,
-		ReconnectMax: a.Config.ReconnectMax,
+		BaseURL:        a.Config.BaseURL,
+		Registration:   a.Config.Registration,
+		Version:        a.Config.Version,
+		ReconnectMin:   a.Config.ReconnectMin,
+		ReconnectMax:   a.Config.ReconnectMax,
+		CursorSDKReady: a.Config.Registration.Ephemeral && cursorSDKInstalled(),
 	})
 	if err != nil {
 		return err
@@ -369,12 +370,7 @@ func (a *Agent) execute(
 		}
 	}()
 
-	exitCode, _, runErr := executor.Execute(
-		executionContext,
-		task,
-		live,
-		resultPath,
-	)
+	exitCode, runErr := a.executeWithCredentials(executionContext, executor, task, live, resultPath)
 	resultLimit := a.Config.MaxOutputBytes
 	if task.WebhookPayloadSizeLimit > 0 {
 		webhookResultLimit := task.WebhookPayloadSizeLimit - 1024
@@ -425,7 +421,7 @@ func (a *Agent) executorFor(task *api.TaskPayload) (Executor, error) {
 		return &HostExecutor{
 			MaxOutputBytes: a.Config.MaxOutputBytes,
 			TaskWorkDir:    a.Config.TaskWorkDir,
-			ResetTaskHome:  a.Config.ResetTaskHome,
+			ResetTaskHome:  a.Config.ResetTaskHome || task.CursorSubscription,
 		}, nil
 	case models.ExecutionDocker:
 		return &DockerExecutor{

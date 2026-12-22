@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/superplanehq/superplane/pkg/billing"
+	coremodels "github.com/superplanehq/superplane/pkg/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -260,6 +262,13 @@ func ListOrganizationFeatureGrants(tx *gorm.DB, orgID uuid.UUID) ([]Organization
 
 func SetOrganizationFeatureGrant(tx *gorm.DB, grant OrganizationFeatureGrant) error {
 	return tx.Transaction(func(inner *gorm.DB) error {
+		// Serialize runner grants with transaction-scoped fleet admission.
+		if grant.FeatureKey == billing.FeatureOrganizationRunners {
+			var org coremodels.Organization
+			if err := inner.Select("id").Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).First(&org, "id = ?", grant.OrganizationID).Error; err != nil {
+				return err
+			}
+		}
 		if err := lockPlanFeatureReferences(inner, []string{grant.FeatureKey}); err != nil {
 			return err
 		}

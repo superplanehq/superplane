@@ -9,15 +9,19 @@
 // carry a 100 MB artifact, so it gets more time.
 const DEFAULT_TIMEOUTS = { request: 60000, upload: 240000 };
 const { SuperPlaneError, httpError } = require("./errors");
+const { readRunnerToken } = require("../runner_credentials");
 
 function createClient(env = process.env, fetchImpl = fetch, timeouts = DEFAULT_TIMEOUTS) {
   function connection() {
     const baseURL = String(env.SUPERPLANE_BASE_URL || "")
       .trim()
       .replace(/\/$/, "");
-    const token = String(env.SUPERPLANE_RUNNER_TOKEN || "").trim();
-    if (!baseURL || !token) {
-      throw new SuperPlaneError("unauthorized", "SUPERPLANE_BASE_URL and SUPERPLANE_RUNNER_TOKEN are required");
+    let token;
+    try { token = readRunnerToken(env); } catch {
+      throw new SuperPlaneError("unauthorized", "SuperPlane runner credentials are unavailable");
+    }
+    if (!baseURL) {
+      throw new SuperPlaneError("unauthorized", "SUPERPLANE_BASE_URL is required");
     }
     return { baseURL, token };
   }

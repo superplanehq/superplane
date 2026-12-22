@@ -27,6 +27,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/models/factory"
 	"github.com/superplanehq/superplane/pkg/productanalytics"
+	"github.com/superplanehq/superplane/pkg/redaction"
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/storedfiles"
 	"gorm.io/gorm"
@@ -881,7 +882,7 @@ func (c *FactoryContext) AddWorkOrderComment(params core.AddWorkOrderCommentPara
 	}
 
 	if _, err := order.RecordCommentAdded(c.tx, models.FactoryWorkOrderCommentParams{
-		Body:   body,
+		Body:   redaction.CredentialForms(body),
 		Author: author,
 		Run:    c.runRef(),
 	}); err != nil {

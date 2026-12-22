@@ -3,8 +3,9 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-ruby -ryaml -e '
+ruby -ryaml -r "${REPO_ROOT}/release/lib/pipeline_cache_assertions.rb" -e '
   prepare = YAML.safe_load(File.read(ARGV[0]))
+  assert_release_cache(prepare, "Prepare CLI binaries", matrix_index: 3)
   blocks = prepare.fetch("blocks").to_h { |block| [block.fetch("name"), block] }
   cli = blocks.fetch("Build CLI Assets")
   raise "CLI builds must depend only on validation" unless cli.fetch("dependencies") == ["Validate Release"]

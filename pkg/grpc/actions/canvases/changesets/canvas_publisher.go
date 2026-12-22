@@ -12,6 +12,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/authorization"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -150,6 +151,15 @@ func NewCanvasPublisher(tx *gorm.DB, canvas *models.Canvas, draft *models.Canvas
 }
 
 func (p *CanvasPublisher) Publish(ctx context.Context) error {
+	if err := models.ValidateCursorAutomationNodes(p.tx, p.canvas, p.live.Nodes, p.draft.Nodes); err != nil {
+		if errors.Is(err, models.ErrCursorFeatureDisabled) {
+			return grpcerrors.PermissionDenied(err, err.Error())
+		}
+		if models.IsPermanentSubscriptionAdmissionError(err) {
+			return grpcerrors.InvalidArgument(err, err.Error())
+		}
+		return err
+	}
 	if err := validateMergeConfidencePublication(p.canvas, p.draft); err != nil {
 		return err
 	}

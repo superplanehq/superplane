@@ -152,7 +152,7 @@ func TestRoundRobinSettingsSurviveAnotherUpdateFromAnEarlierSnapshot(t *testing.
 	require.NoError(t, stale.UpdateOnboarding(db, models.FactoryOnboardingPatch{DefaultBranch: &branch}))
 	saved, err := models.FindFactory(db, factory.OrganizationID, factory.ID)
 	require.NoError(t, err)
-	assert.True(t, saved.UsesCodexRoundRobin())
+	assert.True(t, saved.UsesSubscriptionRoundRobin())
 	assert.Equal(t, []string{members[0].OwnerUserID.String(), members[1].OwnerUserID.String(), members[2].OwnerUserID.String()}, saved.OnboardingConfigValue().CodexAssignmentMemberIDs)
 	assert.Equal(t, branch, saved.OnboardingConfigValue().DefaultBranch)
 }

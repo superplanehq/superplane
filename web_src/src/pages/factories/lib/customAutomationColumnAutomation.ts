@@ -5,6 +5,7 @@ import type { ColumnAutomation } from "./columnAutomations";
 import {
   customAutomationColumn,
   customAutomationModeCopy,
+  supportsBoardManual,
   type CustomAutomationColumn,
   type CustomAutomationMode,
 } from "./customAutomation";
@@ -50,17 +51,15 @@ export function customAutomationColumnAutomation(
     catalogId: CUSTOM_AUTOMATION_CATALOG_ID,
     canvasId: id,
     columnKey,
-    canRunNow:
-      (columnKey === "backlog" && hasSchedule) || canRunManuallyFromColumn(columnKey, app, listed) ? true : undefined,
+    canRunNow: (columnKey === "backlog" && hasSchedule) || canRunManuallyFromColumn(app, listed) ? true : undefined,
   };
 }
 
 function canRunManuallyFromColumn(
-  column: CustomAutomationColumn,
-  app: { customAutomationRunsOnTask?: boolean; customAutomationMode?: CustomAutomationMode },
+  app: { columnKey?: string; customAutomationRunsOnTask?: boolean; customAutomationMode?: CustomAutomationMode },
   triggers: Array<{ mode: CustomAutomationMode; runContext?: string[] }>,
 ): boolean {
-  if (column !== "backlog" && column !== "verify") return false;
+  if (!supportsBoardManual(app.columnKey)) return false;
   if (triggers.length > 0) {
     return triggers.some(
       (trigger) =>

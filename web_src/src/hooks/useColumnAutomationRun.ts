@@ -17,7 +17,8 @@ export function useColumnAutomationRun(organizationId: string, factoryId: string
     try {
       const started = await runAutomation.mutateAsync({ automationId: id, workOrderId: "" });
       if (!started.runId) return;
-      const stageKey = automation.displayColumnKey || automation.columnKey || "backlog";
+      const placement = automation.displayColumnKey || automation.columnKey || "backlog";
+      const stageKey = placement === "implement" ? "phase-0" : placement;
       trackStageRunStart(organizationId, factoryId, { runId: started.runId, stageKey });
     } catch (error) {
       showErrorToast(getApiErrorMessage(error, "SuperPlane could not start the automation."));

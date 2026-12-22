@@ -31,10 +31,7 @@
     "integrations": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {
-        "github": { "$ref": "#/$defs/integrationBinding" },
-        "jira": { "$ref": "#/$defs/integrationBinding" }
-      }
+      "properties": {}
     },
     "agent": { "$ref": "#/$defs/agent" },
     "github_pull_request_tools": {
@@ -167,18 +164,28 @@
     "agent": {
       "type": "object",
       "additionalProperties": false,
-      "dependentRequired": { "credentials": ["harness"] },
+      "dependentRequired": { "credentials": ["harness"], "cursor_variant": ["model"] },
       "properties": {
-        "harness": { "enum": ["superplane", "claude-code", "codex", "openrouter"] },
+        "harness": { "enum": ["superplane", "claude-code", "codex", "cursor", "openrouter"] },
         "model": { "$ref": "#/$defs/nonblank", "description": "A portable model ID, such as gpt-6.2-sol. The workspace supplies credentials. Omit this field to use the workspace default." },
         "credentials": { "$ref": "#/$defs/credentials" },
         "additional_instructions": { "type": "string" },
+        "cursor_variant": { "$ref": "#/$defs/nonblank" },
         "thinking_level": { "$ref": "#/$defs/nonblank" },
         "timeout": { "$ref": "#/$defs/nonblank" },
+        "enable_reviewer": { "type": "boolean", "description": "Allow scripts to use runner review with the selected model. The workspace supplies credentials." },
         "skip_repository_checkout": { "type": "boolean" },
         "skip_setup_commands": { "type": "boolean" }
       },
       "allOf": [
+        {
+          "if": { "required": ["cursor_variant"] },
+          "then": { "properties": { "harness": { "const": "cursor" }, "thinking_level": false } }
+        },
+        {
+          "if": { "required": ["harness"], "properties": { "harness": { "const": "cursor" } } },
+          "then": { "properties": { "credentials": { "properties": { "source": { "const": "subscription" } } }, "thinking_level": false } }
+        },
         {
           "if": { "required": ["harness"], "properties": { "harness": { "const": "superplane" } } },
           "then": { "properties": { "credentials": false } }
@@ -191,7 +198,7 @@
             }
           },
           "then": {
-            "properties": { "harness": { "const": "codex" } }
+            "properties": { "harness": { "enum": ["claude-code", "codex", "cursor"] } }
           }
         }
       ]

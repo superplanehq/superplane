@@ -13,8 +13,9 @@ const (
 )
 
 type IntegrationSetup struct {
-	Name   string
-	Script string
+	Name         string
+	Script       string
+	CheckoutOnly bool
 }
 
 type ResolvedEnvironment struct {

@@ -9,26 +9,38 @@ import (
 )
 
 // ActionCallDefinition describes the standalone result and input semantics.
-// Names, descriptions, and input fields remain owned by Action.
+// Names and input fields remain owned by Action. A call can describe a result
+// that differs from the canvas behavior.
 type ActionCallDefinition struct {
-	OutputSchema  map[string]any
-	ReadOnly      bool
-	PartialUpdate bool
+	Description               string
+	InputFields               []configuration.Field // nil uses the canvas configuration fields.
+	OutputSchema              map[string]any
+	ReadOnly                  bool
+	PartialUpdate             bool
+	RequiresExecutionDeadline bool
+}
+
+func (d ActionCallDefinition) Fields(action Configurable) []configuration.Field {
+	if d.InputFields != nil {
+		return d.InputFields
+	}
+	return action.Configuration()
 }
 
 // Prepare applies defaults before validation, without changing the caller's map.
 // Optional patch fields stay absent so a body update cannot reopen an issue.
-func (c ActionCallContext) Prepare(action Action, definition ActionCallDefinition) (ActionCallContext, error) {
+func (c ActionCallContext) Prepare(action Configurable, definition ActionCallDefinition) (ActionCallContext, error) {
 	values, ok := c.Configuration.(map[string]any)
 	if !ok || values == nil {
 		return c, fmt.Errorf("pass an object with the action inputs")
 	}
-	normalized, err := prepareCallFields(action.Configuration(), values, definition.PartialUpdate)
+	fields := definition.Fields(action)
+	normalized, err := prepareCallFields(fields, values, definition.PartialUpdate)
 	if err != nil {
 		return c, err
 	}
 	c.Configuration = normalized
-	return c, c.Validate(action)
+	return c, validateCallFields(fields, normalized)
 }
 
 func prepareCallFields(fields []configuration.Field, values map[string]any, partial bool) (map[string]any, error) {
@@ -123,8 +135,14 @@ func CallInputSchema(fields []configuration.Field, partial bool) (map[string]any
 func callFieldSchema(field configuration.Field, partial bool) (map[string]any, error) {
 	schema := map[string]any{"description": field.Description}
 	switch field.Type {
-	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeIntegrationResource:
+	case configuration.FieldTypeString, configuration.FieldTypeText, configuration.FieldTypeExpression, configuration.FieldTypeGitRef, configuration.FieldTypeDate, configuration.FieldTypeDateTime:
 		schema["type"] = "string"
+	case configuration.FieldTypeIntegrationResource:
+		schema["type"] = "string"
+		if field.TypeOptions != nil && field.TypeOptions.Resource != nil && field.TypeOptions.Resource.Multi {
+			schema["type"] = "array"
+			schema["items"] = map[string]any{"type": "string"}
+		}
 	case configuration.FieldTypeBool:
 		schema["type"] = "boolean"
 	case configuration.FieldTypeNumber:
