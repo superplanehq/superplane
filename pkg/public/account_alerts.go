@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -74,7 +75,7 @@ func formatAccountAlert(baseURL string, account *models.Account, event *models.A
 		action = event.Action
 	}
 
-	environment, links := alertLinks(baseURL, "account", event.AccountID.String(), event.CreatedAt, 5*time.Minute)
+	environment, links := alertLinks(baseURL, "account", event.AccountID, event.CreatedAt, 5*time.Minute)
 	person := discordIdentity(account.Name + " " + account.Email)
 	return fmt.Sprintf("**%s · %s**\n`%.400s` · <t:%d:F>\n%s\n%s\nAccount `%s` · Incident `%s`",
 		environment, action, person, event.CreatedAt.Unix(), event.Evidence, links, event.AccountID, event.ID)
@@ -110,7 +111,7 @@ func deliverHostedUsageAlert(db *gorm.DB, client *services.DiscordWebhookClient,
 	if err != nil {
 		return err
 	}
-	environment, links := alertLinks(baseURL, "organization", org.ID.String(), alert.ObservedAt, time.Hour)
+	environment, links := alertLinks(baseURL, "organization", org.ID, alert.ObservedAt, time.Hour)
 	content := fmt.Sprintf("**%s · High hosted usage · No access change**\n`%.400s` · Hour ending <t:%d:F>\n"+
 		"**Hosted AI** $%.2f · %d tokens\n**Hosted runners** %d runner minutes · %d running at the time of the check\n%s",
 		environment, discordIdentity(org.Name), alert.ObservedAt.Unix(), float64(alert.ModelCostMicros)/1e6,
@@ -130,7 +131,7 @@ func discordIdentity(name string) string {
 	return strings.ReplaceAll(name, "`", "'")
 }
 
-func alertLinks(baseURL, subject, id string, at time.Time, lookback time.Duration) (string, string) {
+func alertLinks(baseURL, subject string, id uuid.UUID, at time.Time, lookback time.Duration) (string, string) {
 	base, err := url.Parse(baseURL)
 	if err != nil || base.Hostname() == "" || (base.Scheme != "https" && base.Scheme != "http") {
 		return "SuperPlane", ""
@@ -142,10 +143,10 @@ func alertLinks(baseURL, subject, id string, at time.Time, lookback time.Duratio
 	case "staging.superplane.com":
 		environment, project = "Staging", "superplane-stg"
 	}
-	admin := base.JoinPath("admin/organizations", id)
+	admin := base.JoinPath("admin/organizations", url.PathEscape(id.String()))
 	if subject == "account" {
 		admin = base.JoinPath("admin/accounts")
-		admin.RawQuery = "search=" + id
+		admin.RawQuery = "search=" + id.String()
 	}
 	links := "[View " + subject + "](<" + admin.String() + ">)"
 	if project != "" {
