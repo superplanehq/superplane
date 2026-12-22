@@ -33,6 +33,12 @@ func (i *FactoryWorkOrderQueueItem) Delete(tx *gorm.DB) error {
 	return tx.Delete(i).Error
 }
 
+func FindFactoryWorkOrderQueueItem(tx *gorm.DB, factoryID, id uuid.UUID) (*FactoryWorkOrderQueueItem, error) {
+	var item FactoryWorkOrderQueueItem
+	err := tx.Where("factory_id = ? AND id = ?", factoryID, id).First(&item).Error
+	return &item, err
+}
+
 // Keep an attempt without a run when a queued Cursor step is canceled. A retry
 // can reuse this dispatch, so its final status cannot represent the old attempt.
 func (l *FactoryWorkOrderLineDispatch) cancelQueuedSteps(tx *gorm.DB, start, end int) error {
@@ -445,7 +451,8 @@ func admitQueuedForStage(tx *gorm.DB, line *FactoryLine, appID uuid.UUID, stageK
 			continue
 		}
 
-		result, err := dispatch.StartStep(tx, order, item.StepIndex)
+		// Keep the receipt ID stable after admission deletes the queue item.
+		result, err := dispatch.startStep(tx, order, item.StepIndex, &lineDispatchSubscriptions{}, item.ID)
 		if err != nil {
 			return nil, err
 		}
