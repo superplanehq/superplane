@@ -3,7 +3,6 @@ import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/Text/text";
 import { useSelectablePickerModels } from "@/hooks/useSelectablePickerModels";
-import { useClaudeSubscriptionAccess } from "@/hooks/useClaudeSubscriptionAccess";
 import { useOrganizationWorkspaceUsage } from "@/hooks/useOrganizationWorkspaceUsage";
 import { cursorModelPicker } from "@/lib/cursorModelPicker";
 import { HOSTED_MODEL_ALL_PROVIDERS, shortClaudeModelLabel } from "@/lib/hostedLLMModels";
@@ -148,13 +147,6 @@ const SUBSCRIPTION_MODEL_FIELDS = {
 } as const;
 
 function ClaudeSubscriptionModelField(props: FieldRendererProps) {
-  const access = useClaudeSubscriptionAccess(props.organizationId);
-  if (access.message) return <Text role="status">{access.message}</Text>;
-  if (!access.enabled) {
-    return (
-      <Text className="text-sm text-muted-foreground">Choose an available credential source to select a model.</Text>
-    );
-  }
   return <SubscriptionModelField {...props} provider="anthropic" />;
 }
 
