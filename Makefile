@@ -806,7 +806,7 @@ image.scan.archive:
 test.image:
 	$(COMPOSE) exec -T app bash /app/scripts/build_image_ownership_test.sh
 	bash scripts/image_push_test.sh
-	python3 scripts/install_go_test.py
+	$(COMPOSE) exec -T app python3 /app/scripts/install_go_test.py
 
 image.auth:
 	@test -n "$$GHCR_PUSH_TOKEN" || (echo "GHCR_PUSH_TOKEN is empty" >&2; exit 1)

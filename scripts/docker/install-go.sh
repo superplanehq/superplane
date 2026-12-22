@@ -19,7 +19,8 @@ trap 'rm -f "$archive"' EXIT
 
 download_archive() {
   local attempt status http_code
-  for attempt in 1 2 3; do
+  local max_attempts=5 retry_deadline=$((SECONDS + 240))
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
     status=0
     # Keep partial bytes between curl calls and stop stalled transfers early.
     http_code=$(curl --connect-timeout 15 --max-time 120 --speed-limit 1 --speed-time 20 \
@@ -34,13 +35,14 @@ download_archive() {
       return 0
     fi
 
-    if [[ $attempt != 3 ]]; then
-      echo "Go archive download failed (attempt $attempt/3). Retry in 1 second." >&2
-      sleep 1
+    if ((attempt == max_attempts || SECONDS + 1 >= retry_deadline)); then
+      break
     fi
+    echo "Go archive download failed (attempt $attempt/$max_attempts). Retry in 1 second." >&2
+    sleep 1
   done
 
-  echo "Cannot download Go ${GO_VERSION} for ${ARCH} after 3 attempts." >&2
+  echo "Cannot download Go ${GO_VERSION} for ${ARCH} after $attempt attempts." >&2
   return 1
 }
 

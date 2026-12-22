@@ -109,6 +109,19 @@ bash "$1" 1.27.5
                 self.assertEqual(requests, [None, f"bytes={offset}-", None])
                 self.assertEqual(installed, b"go fixture")
 
+    def test_recovers_on_the_fourth_retry(self):
+        archive = self.archive()
+
+        def respond(_requested_range, attempt):
+            if attempt <= 4:
+                return 503, {}, b""
+            return 200, {}, archive
+
+        result, requests, installed = self.run_installer(respond)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(installed, b"go fixture")
+
     def test_does_not_install_unavailable_or_invalid_archives(self):
         for code, body, message in (
             (503, b"", "Cannot download Go"),
@@ -119,7 +132,7 @@ bash "$1" 1.27.5
                 result, requests, installed = self.run_installer(lambda *_: (code, {}, body))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
-                self.assertEqual(len(requests), 3 if code == 503 else 1)
+                self.assertEqual(len(requests), 5 if code == 503 else 1)
                 self.assertIsNone(installed)
 
 
