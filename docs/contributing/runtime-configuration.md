@@ -31,9 +31,16 @@ The public registration endpoint allows 120 new registrations per installation i
 Each IPv4 address or IPv6 /64 network can register up to 10 clients in that hour.
 If the API is behind a reverse proxy, set `TRUSTED_PROXIES` to the proxy addresses or CIDRs.
 Otherwise, clients behind the same proxy share one quota.
+
+The single-host installer trusts only the bundled Caddy address on a dedicated network.
+If that subnet overlaps another network, set `SUPERPLANE_CADDY_SUBNET` in the Compose `.env` file.
+Set `SUPERPLANE_PROXY_IP_RANGE` to a smaller CIDR in that subnet for dynamic addresses.
+Set `SUPERPLANE_CADDY_IP` to an unused address in the subnet, outside the dynamic range.
+
 Set `SUPERPLANE_MCP_REGISTRATION_RETENTION=yes` on the API and cleanup workers.
 This removes registrations that users do not approve within 24 hours.
 The default is `no`. No new service or secret is necessary.
+For Coolify, set this variable in the deployment environment and redeploy.
 
 1. Apply the database migrations.
 2. Deploy the updated API and workers with retention off.
