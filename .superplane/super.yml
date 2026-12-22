@@ -126,7 +126,9 @@ stages:
               - correctness
               - reversibility
             publish_pr_check: false
-            publish_results: false
+            publish_results: true
+            results_body: false
+            results_comment: true
       - id: review-pull-request
         name: Review pull request
         uses: automations/review-pull-request.yaml
