@@ -112,6 +112,13 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 		return nil, err
 	}
 
+	captured, err := b.applyCursorChoice(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if captured {
+		return resolved, nil
+	}
 	if b.nodeID == "refine-task" {
 		resolved, err = b.applyRefinementModel(resolved)
 	} else {
@@ -215,19 +222,23 @@ func (b *NodeConfigurationBuilder) resolveFieldValue(value any, field configurat
 }
 
 // fieldAllowsExpressionResolution reports whether {{ }} placeholders in this
-// field should be evaluated. Text fields can opt out via
-// TypeOptions.Text.AllowExpressions=false; placeholders are then left as
-// literal text (e.g. runner scripts).
+// field should be evaluated. String and text fields can keep their literal values.
 func fieldAllowsExpressionResolution(field configuration.Field) bool {
-	if field.Type != configuration.FieldTypeText || field.TypeOptions == nil || field.TypeOptions.Text == nil {
+	if field.TypeOptions == nil {
 		return true
 	}
 
-	if field.TypeOptions.Text.AllowExpressions == nil {
-		return true
+	switch field.Type {
+	case configuration.FieldTypeString:
+		if options := field.TypeOptions.String; options != nil && options.AllowExpressions != nil {
+			return *options.AllowExpressions
+		}
+	case configuration.FieldTypeText:
+		if options := field.TypeOptions.Text; options != nil && options.AllowExpressions != nil {
+			return *options.AllowExpressions
+		}
 	}
-
-	return *field.TypeOptions.Text.AllowExpressions
+	return true
 }
 
 func (b *NodeConfigurationBuilder) resolveListItems(list []any, itemDef *configuration.ListItemDefinition) ([]any, error) {
@@ -1309,26 +1320,11 @@ func (b *NodeConfigurationBuilder) workOrderMatchesCanvas(order *models.FactoryW
 }
 
 func (b *NodeConfigurationBuilder) resolveOrderSpec(order *models.FactoryWorkOrder) (string, error) {
-	artifact, err := order.FindArtifactByKey(b.tx, models.PlanningSpecArtifactKey+":"+order.ID.String())
-	if errors.Is(err, models.ErrFactoryWorkOrderArtifactNotFound) {
-		return "", nil
-	}
+	body, err := order.PlanningSpecBody(b.tx)
 	if err != nil {
 		return "", fmt.Errorf("order() could not load the refinement spec: %w", err)
 	}
-	return planningSpecArtifactBody(artifact), nil
-}
-
-func planningSpecArtifactBody(artifact *models.FactoryWorkOrderArtifact) string {
-	if artifact == nil || artifact.Type != models.FactoryWorkOrderArtifactTypeMarkdown {
-		return ""
-	}
-	var data map[string]any
-	if err := json.Unmarshal(artifact.Data, &data); err != nil {
-		return ""
-	}
-	body, _ := data["body"].(string)
-	return strings.TrimSpace(body)
+	return body, nil
 }
 
 func attachOrderFiles(tx *gorm.DB, order *models.FactoryWorkOrder, payload map[string]any) error {
@@ -1423,8 +1419,8 @@ func assigneeExpressionPayload(assignee *models.FactoryWorkOrderAssignee) map[st
 
 func artifactExpressionPayload(artifact *models.FactoryWorkOrderArtifact) (map[string]any, error) {
 	data := map[string]any{}
-	if len(artifact.Data) > 0 {
-		if err := json.Unmarshal(artifact.Data, &data); err != nil {
+	if raw := artifact.ReadableData(); len(raw) > 0 {
+		if err := json.Unmarshal(raw, &data); err != nil {
 			return nil, fmt.Errorf("order() could not decode artifact data: %w", err)
 		}
 	}
@@ -2349,12 +2345,44 @@ func (b *NodeConfigurationBuilder) listDirectUpstreamExecutions() ([]models.Canv
 	return executions, nil
 }
 
+// Cursor admission validates the saved model again when the worker reserves
+// the runner. Do not resolve a queued request using today's automation defaults.
+func (b *NodeConfigurationBuilder) applyCursorChoice(resolved map[string]any) (bool, error) {
+	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
+		return false, nil
+	}
+	// Early Cursor tasks used native model IDs without a credentials field.
+	credentials, _ := resolved["credentials"].(map[string]any)
+	if credentials["source"] != "subscription" && (credentials != nil || resolved["model"] == nil) {
+		return false, nil
+	}
+	runID, err := b.executionRunID()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil || runID == uuid.Nil {
+		return false, err
+	}
+	run, err := models.FindCanvasRunInTransaction(b.tx, b.workflowID, runID)
+	if err != nil || run.FactoryContext == nil {
+		return false, err
+	}
+	choice, ok := run.FactoryContext.Data().CursorChoices[b.nodeID]
+	if !ok {
+		return false, nil
+	}
+	resolved["model"] = choice.Model
+	resolved[models.AutomationRequestedModelKey] = choice.Model
+	resolved["cursorVariant"] = choice.Variant
+	return true, nil
+}
+
 func (b *NodeConfigurationBuilder) applyLineDispatchOverrides(resolved map[string]any) (map[string]any, error) {
 	dispatch, err := b.lineDispatch()
 	if err != nil || dispatch == nil {
 		return resolved, err
 	}
-	resolved, err = b.applyLineDispatchModel(resolved, dispatch)
+	resolved, err = b.applyModelOverride(resolved, dispatch.NonCursorModelOverride())
 	if err != nil {
 		return resolved, err
 	}
@@ -2399,13 +2427,6 @@ func (b *NodeConfigurationBuilder) applyRefinementModel(resolved map[string]any)
 	return b.applyModelOverride(resolved, *order.RefinementModel)
 }
 
-func (b *NodeConfigurationBuilder) applyLineDispatchModel(
-	resolved map[string]any,
-	dispatch *models.FactoryWorkOrderLineDispatch,
-) (map[string]any, error) {
-	return b.applyModelOverride(resolved, dispatch.Model)
-}
-
 func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, model string) (map[string]any, error) {
 	override := strings.TrimSpace(model)
 	if override == "" {
@@ -2421,7 +2442,15 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 	if err != nil {
 		return nil, err
 	}
-	if !isAgentModelRunner(node.ComponentName()) {
+	if node.ComponentName() == models.CursorRunnerComponent {
+		if credentials, _ := resolved["credentials"].(map[string]any); credentials["source"] == "subscription" {
+			resolved[models.AutomationRequestedModelKey] = override
+		}
+		delete(resolved, "cursorVariant")
+		resolved["model"] = override
+		return resolved, nil
+	}
+	if !isAgentModelRunner(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), resolved) {
 		return resolved, nil
 	}
 	if isScriptOnlyClaudeSubscription(node.ComponentName(), resolved) {

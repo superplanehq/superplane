@@ -162,6 +162,46 @@ function collectChainNodeIds(
   return chainNodeIds;
 }
 
+type AddTriggerExampleInput = {
+  chainNodeId: string;
+  chainNode: ComponentsNode;
+  nodeName: string;
+  context: AutocompleteExampleContext;
+  exampleObj: Record<string, unknown>;
+  nodeMetadata: Record<string, { name?: string; componentType: string; description?: string }>;
+};
+
+function addTriggerExample({
+  chainNodeId,
+  chainNode,
+  nodeName,
+  context,
+  exampleObj,
+  nodeMetadata,
+}: AddTriggerExampleInput): void {
+  const triggerMetadata = context.allTriggersByName.get(chainNode.component);
+  nodeMetadata[chainNodeId] = {
+    name: nodeName || undefined,
+    componentType: triggerMetadata?.label || "Trigger",
+    description: triggerMetadata?.description,
+  };
+
+  const latestEvent = context.visibleNodeEventsMap[chainNodeId]?.[0];
+  if (latestEvent?.data) {
+    exampleObj[chainNodeId] = { ...(latestEvent.data || {}) } as Record<string, unknown>;
+  }
+  if (exampleObj[chainNodeId]) {
+    return;
+  }
+
+  const exampleData = triggerMetadata?.exampleData;
+  if (exampleData && typeof exampleData === "object") {
+    exampleObj[chainNodeId] = Array.isArray(exampleData)
+      ? [...exampleData]
+      : ({ ...exampleData } as Record<string, unknown>);
+  }
+}
+
 function buildChainNodeExamples(
   chainNodeIds: Set<string>,
   context: AutocompleteExampleContext,
@@ -180,27 +220,7 @@ function buildChainNodeExamples(
     }
 
     if (chainNode.type === "TYPE_TRIGGER") {
-      const triggerMetadata = context.allTriggersByName.get(chainNode.component);
-      nodeMetadata[chainNodeId] = {
-        name: nodeName || undefined,
-        componentType: triggerMetadata?.label || "Trigger",
-        description: triggerMetadata?.description,
-      };
-
-      const latestEvent = context.visibleNodeEventsMap[chainNodeId]?.[0];
-      if (latestEvent?.data) {
-        exampleObj[chainNodeId] = { ...(latestEvent.data || {}) } as Record<string, unknown>;
-      }
-      if (exampleObj[chainNodeId]) {
-        return;
-      }
-
-      const exampleData = triggerMetadata?.exampleData;
-      if (exampleData && typeof exampleData === "object") {
-        exampleObj[chainNodeId] = Array.isArray(exampleData)
-          ? [...exampleData]
-          : ({ ...exampleData } as Record<string, unknown>);
-      }
+      addTriggerExample({ chainNodeId, chainNode, nodeName, context, exampleObj, nodeMetadata });
       return;
     }
 

@@ -22,6 +22,48 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 
 const menuItemClass = "cursor-pointer hover:bg-foreground/10 focus:bg-foreground/10";
 
+function DisableFleetDialog({
+  fleetId,
+  open,
+  saving,
+  error,
+  onOpenChange,
+  onConfirm,
+}: {
+  fleetId: string | undefined;
+  open: boolean;
+  saving: boolean;
+  error: string;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Disable fleet?</DialogTitle>
+          <DialogDescription>
+            Disabling {fleetId} stops new work and runner registration. Active work continues.
+          </DialogDescription>
+        </DialogHeader>
+        {error && (
+          <p role="alert" className="text-[12px] text-destructive">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+            Keep fleet enabled
+          </Button>
+          <Button variant="destructive" onClick={onConfirm} disabled={saving}>
+            {saving ? "Disabling…" : "Confirm disable"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function FleetActionsMenu({
   organizationId,
   fleet,
@@ -111,34 +153,16 @@ export function FleetActionsMenu({
           onClose={() => setDeleting(false)}
         />
       )}
-      <Dialog
+      <DisableFleetDialog
+        fleetId={fleet.id}
         open={confirming && canConfigure}
-        onOpenChange={(open) => {
+        saving={saving}
+        error={error}
+        onOpenChange={(open: boolean) => {
           if (!saving) setConfirming(open);
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Disable fleet?</DialogTitle>
-            <DialogDescription>
-              Disabling {fleet.id} stops new work and runner registration. Active work continues.
-            </DialogDescription>
-          </DialogHeader>
-          {error && (
-            <p role="alert" className="text-[12px] text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirming(false)} disabled={saving}>
-              Keep fleet enabled
-            </Button>
-            <Button variant="destructive" onClick={() => void saveEnabled(false)} disabled={saving}>
-              {saving ? "Disabling…" : "Confirm disable"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onConfirm={() => void saveEnabled(false)}
+      />
       {error && !confirming && (
         <p role="alert" className="mt-2 max-w-64 text-[12px] text-destructive">
           {error}

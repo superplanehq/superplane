@@ -123,7 +123,7 @@ export function factoryAppTemplateAgentFromRewrite(rewrite: FactoryAgentRewrite)
   if (credentials?.source === "subscription") {
     const claude = rewrite.component === CLAUDE_CODE_COMPONENT;
     return {
-      component: claude ? CLAUDE_CODE_COMPONENT : "runnerCodex",
+      component: rewrite.component,
       model: claude ? rewrite.model : "",
       planningModel: claude ? (rewrite.planningModel ?? "") : "",
       credentialSource: "subscription" as const,
@@ -143,6 +143,7 @@ function subscriptionAgentNode(component: string | undefined): boolean {
     component === CLAUDE_CODE_COMPONENT ||
     component === "runnerSuperPlane" ||
     component === "runnerCodex" ||
+    component === "runnerCursor" ||
     component === "runnerOpenRouter"
   );
 }
@@ -166,10 +167,8 @@ function applyRewrittenAgent(
     return;
   }
   if (rewrite.credentials?.source === "subscription") {
-    // A Claude subscription runs Claude Code with a Claude model. A ChatGPT
-    // subscription runs Codex with the task owner's catalog.
+    // Codex and Cursor resolve models from the task owner's catalog.
     const claude = rewrite.component === CLAUDE_CODE_COMPONENT;
-    node.component = claude ? CLAUDE_CODE_COMPONENT : "runnerCodex";
     configuration.credentials = { source: "subscription" };
     if (claude && rewrite.model) {
       configuration.model = planningAgentModel(node.id, rewrite);

@@ -1,8 +1,11 @@
 package pulls
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -441,5 +444,59 @@ func reviewWebhookContext(
 func reviewCommentsHTTPContext(body string) *contexts.HTTPContext {
 	return &contexts.HTTPContext{
 		Responses: []*http.Response{mocks.GitHubResponse(http.StatusOK, body)},
+	}
+}
+
+func TestSuperPlaneReviewBatch(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	batch := fmt.Sprintf("%x", sha256.Sum256([]byte("testhq/hello#42:"+head)))
+	marker := "<!-- superplane-reviewer:v1 batch=" + batch + " head=" + head + " -->"
+	finding := func(root, priority string) string {
+		return "<!-- superplane-reviewer:v1 finding=" + root + " priority=" + priority + " head=" + head + " -->\n**SuperPlane Reviewer · " + priority + "**\nFix the regression."
+	}
+	login := "custom-app[bot]"
+	comments := fmt.Sprintf(`[{"id":1,"body":%q,"user":{"login":%q,"type":"Bot"}},{"id":2,"body":%q,"user":{"login":%q,"type":"Bot"}}]`, finding("one", "P0"), login, finding("two", "P2"), login)
+	for _, tc := range []struct {
+		name, author, source, revision, body, comments string
+		disabled                                       bool
+		want                                           int
+	}{
+		{"all comments in one review", login, "testhq/hello", head, marker, comments, false, 1},
+		{"unanchored finding", login, "testhq/hello", head, marker + "\n" + finding("three", "P1"), "[]", false, 1},
+		{"disabled", login, "testhq/hello", head, marker, comments, true, 0},
+		{"copied marker", "other-app[bot]", "testhq/hello", head, marker, comments, false, 0},
+		{"stale", login, "testhq/hello", strings.Repeat("b", 40), marker, comments, false, 0},
+		{"fork", login, "someone/hello", head, marker, comments, false, 0},
+		{"no findings", login, "testhq/hello", head, marker, "[]", false, 0},
+		{"minor finding", login, "testhq/hello", head, marker + "\n" + finding("three", "P3"), "[]", false, 0},
+		{"verification", login, "testhq/hello", head, "<!-- superplane-reviewer:v1 verification=" + head + " -->", comments, false, 0},
+		{"invalid batch", login, "testhq/hello", head, strings.Replace(marker, batch, strings.Repeat("0", 64), 1), comments, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"action":       "submitted",
+				"review":       map[string]any{"id": 987, "body": tc.body, "state": "commented", "commit_id": head, "user": map[string]string{"login": tc.author, "type": "Bot"}},
+				"pull_request": map[string]any{"number": 42, "state": "open", "draft": false, "head": map[string]any{"sha": tc.revision, "repo": map[string]string{"full_name": tc.source}}},
+				"repository":   map[string]string{"full_name": "testhq/hello"},
+			})
+			require.NoError(t, err)
+			ctx := reviewWebhookContext(body, signedHeaders(body, "test-secret", "pull_request_review"), nil, reviewCommentsHTTPContext(tc.comments), map[string]any{
+				"repository": "testhq/hello", "contentFilter": "@custom-app", "ignoreBots": true, "addressAllBots": true, "fixSuperPlaneReviews": !tc.disabled,
+			})
+			ctx.Integration.(*contexts.IntegrationContext).CurrentProperties["appSlug"] = "custom-app"
+			events := &contexts.EventContext{}
+			ctx.Events = events
+			status, _, err := (&OnPRReview{}).HandleWebhook(ctx)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, tc.want, events.Count())
+			if tc.want != 0 {
+				data := events.Payloads[0].Data.(map[string]any)
+				assert.Equal(t, batch, data["superplane_review_batch"])
+				if tc.comments != "[]" {
+					assert.Len(t, data["review_comments"], 2)
+				}
+			}
+		})
 	}
 }

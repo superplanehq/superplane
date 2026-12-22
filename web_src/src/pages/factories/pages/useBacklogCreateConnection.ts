@@ -9,14 +9,14 @@ import { useContext } from "react";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useFactoryOwnerEligibility } from "@/hooks/useFactoryOwnerEligibility";
 import { showErrorToast } from "@/lib/toast";
-import { useClaudeSubscriptionBlock, SubscriptionActionContext } from "../subscriptions/subscriptionActionContext";
+import { useSubscriptionAccessBlock, SubscriptionActionContext } from "../subscriptions/subscriptionActionContext";
 
 export function useBacklogCreateConnection(organizationId: string, factoryId: string) {
   const { currentUserId } = usePermissions();
   const layout = useOptionalFactoriesLayout();
   const onboarding = layout?.factory?.onboarding;
   const provider = workspaceSubscriptionProvider(onboarding);
-  const accessBlock = useClaudeSubscriptionBlock(configuredWorkspaceSubscription(onboarding));
+  const accessBlock = useSubscriptionAccessBlock(configuredWorkspaceSubscription(onboarding));
   const eligibility = useFactoryOwnerEligibility(organizationId, accessBlock ? "" : factoryId);
   const connect = useContext(SubscriptionActionContext);
 
@@ -35,7 +35,7 @@ export function useBacklogCreateConnection(organizationId: string, factoryId: st
   };
 }
 
-function reportAccessBlock({ message, retry }: NonNullable<ReturnType<typeof useClaudeSubscriptionBlock>>) {
+function reportAccessBlock({ message, retry }: NonNullable<ReturnType<typeof useSubscriptionAccessBlock>>) {
   if (message) showErrorToast(retry ? `${message} Try again.` : message);
   retry?.();
   return false;

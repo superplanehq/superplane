@@ -227,10 +227,10 @@ func resetBuiltInAutomation(
 	if err != nil {
 		return false, err
 	}
-	if err := validateBuiltInResetSettings(doc, deps.Registry); err != nil {
+	if err := validateBuiltInResetSettings(doc, deps.automationRegistry()); err != nil {
 		return false, err
 	}
-	nodes, edges, err := doc.Parse(deps.Registry, canvas.OrganizationID.String())
+	nodes, edges, err := doc.Parse(deps.automationRegistry(), canvas.OrganizationID.String())
 	if err != nil {
 		return false, err
 	}
@@ -243,7 +243,7 @@ func resetBuiltInAutomation(
 		nodes,
 		edges,
 		changesets.CanvasPublisherOptions{
-			Registry:       deps.Registry,
+			Registry:       deps.automationRegistry(),
 			OrgID:          canvas.OrganizationID,
 			Encryptor:      deps.Encryptor,
 			AuthService:    deps.AuthService,
@@ -252,6 +252,11 @@ func resetBuiltInAutomation(
 	)
 	if err != nil {
 		return false, err
+	}
+	if materialized.templateID == intakeTemplateID(models.FactoryIntakeSourceSlackMentions) {
+		if err := validateSlackIntakeSetup(tx, canvas.ID); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }

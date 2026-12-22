@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,7 +44,7 @@ const (
 	appBootstrapDescription = `
 To complete the GitHub app setup:
 
-1. The "**Continue**" button/link will take you to GitHub with the app manifest pre-filled.
+1. Click **Open GitHub** to open the prefilled app manifest.
 2. **Create GitHub App**: Give the new app a name, and click the "Create" button.
 3. **Install GitHub App**: Install the new GitHub app in the user/organization.
 `
@@ -269,7 +270,7 @@ func (g *GitHub) HandleRequest(ctx core.HTTPRequestContext) {
 	}
 
 	if strings.HasSuffix(ctx.Request.URL.Path, "/webhook") {
-		g.handleWebhook(ctx)
+		g.handleWebhook(ctx, common.MaxAppWebhookBodyBytes)
 		return
 	}
 
@@ -296,7 +297,7 @@ func (g *GitHub) findWebhookSecret(ctx core.HTTPRequestContext) (string, error) 
 	return ctx.Integration.Secrets().Get(common.SecretAppWebhookSecret)
 }
 
-func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext) {
+func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext, maxBodyBytes int64) {
 	webhookSecret, err := g.findWebhookSecret(ctx)
 	if err != nil {
 		ctx.Logger.Errorf("Error finding webhook secret: %v", err)
@@ -304,8 +305,13 @@ func (g *GitHub) handleWebhook(ctx core.HTTPRequestContext) {
 		return
 	}
 
-	payload, err := github.ValidatePayload(ctx.Request, []byte(webhookSecret))
+	payload, err := common.ValidateAppWebhookPayload(ctx.Response, ctx.Request, webhookSecret, maxBodyBytes)
 	if err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			http.Error(ctx.Response, "webhook body is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		ctx.Logger.Errorf("Error validating webhook payload: %v", err)
 		http.Error(ctx.Response, "invalid webhook payload", http.StatusBadRequest)
 		return
@@ -1513,7 +1519,7 @@ func findAppPrivateKey(ctx core.IntegrationContext) (string, error) {
 }
 
 func (g *GitHub) ResolveSecrets(ctx core.IntegrationSecretContext) (core.IntegrationSecrets, error) {
-	token, err := resolveAccessToken(ctx.HTTP, ctx.Integration)
+	token, err := resolveAccessToken(ctx)
 	if err != nil {
 		return core.IntegrationSecrets{}, err
 	}
@@ -1530,13 +1536,15 @@ func (g *GitHub) ResolveSecrets(ctx core.IntegrationSecretContext) (core.Integra
 		values["GH_ENTERPRISE_TOKEN"] = []byte(token)
 	}
 	usage := githubSecretUsage(host)
-	contextToken, err := resolveContextAccessToken(ctx.HTTP, ctx.Integration)
-	if err != nil {
-		return core.IntegrationSecrets{}, err
-	}
-	if contextToken != "" {
-		values[integrationSecretGitHubContextToken] = []byte(contextToken)
-		usage += "\nRead-only workspace repositories are checked out with a read-only token. GITHUB_TOKEN writes to the other workspace repositories."
+	if !ctx.ReadOnlyRepositoryAccess {
+		contextToken, err := resolveContextAccessToken(ctx.HTTP, ctx.Integration)
+		if err != nil {
+			return core.IntegrationSecrets{}, err
+		}
+		if contextToken != "" {
+			values[integrationSecretGitHubContextToken] = []byte(contextToken)
+			usage += "\nRead-only workspace repositories are checked out with a read-only token. GITHUB_TOKEN writes to the other workspace repositories."
+		}
 	}
 
 	return core.IntegrationSecrets{

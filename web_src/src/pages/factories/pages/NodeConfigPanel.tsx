@@ -368,6 +368,7 @@ function StepIntegrationConnect({
 
   return (
     <IntegrationCreateDialog
+      appearance="factories"
       open={open}
       onOpenChange={onOpenChange}
       integrationDefinition={integration}

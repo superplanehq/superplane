@@ -7,7 +7,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 interface PersonalApiTokensTableProps {
   tokens: MeUserApiToken[];
   isLoading: boolean;
-  onCreate: () => void;
   onRevoke: (token: MeUserApiToken) => void;
   className?: string;
 }
@@ -41,13 +40,7 @@ function TokenDate({ value }: { value?: string }) {
   );
 }
 
-export function PersonalApiTokensTable({
-  tokens,
-  isLoading,
-  onCreate,
-  onRevoke,
-  className,
-}: PersonalApiTokensTableProps) {
+export function PersonalApiTokensTable({ tokens, isLoading, onRevoke, className }: PersonalApiTokensTableProps) {
   if (isLoading) {
     return <p className={cn("text-sm text-muted-foreground", className)}>Loading tokens...</p>;
   }
@@ -66,10 +59,6 @@ export function PersonalApiTokensTable({
         <p className="mt-1 max-w-sm text-xs text-muted-foreground">
           Create a token to call the SuperPlane API from a script or another tool.
         </p>
-        <Button size="sm" className="mt-4" onClick={onCreate} data-testid="user-token-empty-create">
-          <Icon name="plus" />
-          Create token
-        </Button>
       </div>
     );
   }

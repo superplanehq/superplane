@@ -187,6 +187,7 @@ type factoryTemplateIntegration struct {
 }
 
 type factoryTemplateAgent struct {
+	cursorVariant             string
 	component                 string
 	requestedModel            *string
 	model                     string
@@ -212,12 +213,17 @@ func factoryTemplateAgentFromIntake(agent *intakeAgent) *factoryTemplateAgent {
 			credentialSource: "hosted",
 		}
 	}
-	if source, _ := agent.Credentials["source"].(string); source == runner.CredentialsSourceSubscription {
-		return &factoryTemplateAgent{
+	if agent.subscription() {
+		template := &factoryTemplateAgent{
 			requestedModel:   requested,
 			component:        agent.component(),
 			credentialSource: runner.CredentialsSourceSubscription,
 		}
+		if template.component == models.CursorRunnerComponent {
+			template.model = agent.Model
+			template.cursorVariant = agent.CursorVariant
+		}
+		return template
 	}
 
 	integration, _ := agent.Credentials["integration"].(map[string]any)
@@ -492,9 +498,7 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 		node.Configuration[models.AutomationRequestedModelKey] = *agent.requestedModel
 	}
 	if agent.credentialSource == runner.CredentialsSourceSubscription {
-		switch node.Component {
-		case "runnerClaudeCode", models.SuperPlaneRunnerComponent, "runnerCodex", "runnerOpenRouter":
-		default:
+		if !isWorkspaceAgentComponent(node.Component) {
 			return
 		}
 		if node.Configuration == nil {
@@ -503,6 +507,20 @@ func rewriteFactoryAgent(node *yaml.Node, agent *factoryTemplateAgent) {
 		node.Component = agent.component
 		node.Configuration["credentials"] = map[string]any{"source": runner.CredentialsSourceSubscription}
 		delete(node.Configuration, "model")
+		delete(node.Configuration, "cursorVariant")
+		if agent.component == models.CursorRunnerComponent {
+			delete(node.Configuration, runner.ThinkingLevelKey)
+			delete(node.Configuration, "hostedProvider")
+			if agent.model != "" {
+				node.Configuration["model"] = agent.model
+			}
+			if agent.cursorVariant != "" {
+				node.Configuration["cursorVariant"] = agent.cursorVariant
+			}
+			if node.ID == planningAgentNodeID && agent.planningModel != "" {
+				node.Configuration["model"] = agent.planningModel
+			}
+		}
 		delete(node.Configuration, "maxTurns")
 		delete(node.Configuration, "llmProvider")
 		return
@@ -583,6 +601,7 @@ func factoryTemplateInputFromRequest(req *pb.MaterializeFactoryAppTemplateReques
 	if req.Agent != nil {
 		agent = &factoryTemplateAgent{
 			component:                 req.Agent.GetComponent(),
+			cursorVariant:             req.Agent.GetCursorVariant(),
 			model:                     req.Agent.GetModel(),
 			planningModel:             req.Agent.GetPlanningModel(),
 			credentialSource:          req.Agent.GetCredentialSource(),
@@ -800,6 +819,8 @@ func subscriptionFactoryTemplateAgent(factory *models.Factory) *factoryTemplateA
 		return nil
 	}
 	switch factory.SubscriptionProvider() {
+	case models.SubscriptionProviderCursor:
+		return &factoryTemplateAgent{component: models.CursorRunnerComponent, credentialSource: runner.CredentialsSourceSubscription}
 	case models.SubscriptionProviderClaude:
 		return &factoryTemplateAgent{component: "runnerClaudeCode", credentialSource: runner.CredentialsSourceSubscription}
 	case models.SubscriptionProviderCodex:
@@ -812,20 +833,11 @@ func subscriptionFactoryTemplateAgent(factory *models.Factory) *factoryTemplateA
 // subscriptionIntakeAgent is the intake agent for the member subscription of
 // the workspace. It is nil when the workspace uses none.
 func subscriptionIntakeAgent(factory *models.Factory) *intakeAgent {
-	if factory == nil {
+	agent := subscriptionFactoryTemplateAgent(factory)
+	if agent == nil {
 		return nil
 	}
-	switch factory.SubscriptionProvider() {
-	case models.SubscriptionProviderClaude:
-		return &intakeAgent{
-			Component:   "runnerClaudeCode",
-			Credentials: map[string]any{"source": runner.CredentialsSourceSubscription},
-		}
-	case models.SubscriptionProviderCodex:
-		return &intakeAgent{Component: "runnerCodex", Credentials: map[string]any{"source": runner.CredentialsSourceSubscription}}
-	default:
-		return nil
-	}
+	return &intakeAgent{Component: agent.component, Credentials: map[string]any{"source": agent.credentialSource}}
 }
 
 func hostedResetIntakeAgent(tx *gorm.DB, factory *models.Factory) *intakeAgent {
@@ -854,7 +866,13 @@ func deriveFactoryAgent(nodes []models.Node) *factoryTemplateAgent {
 				credentialSource: "hosted",
 			}
 		}
-		if name != "runnerClaudeCode" && name != "runnerCodex" && name != "runnerOpenRouter" {
+		if name == models.CursorRunnerComponent {
+			return &factoryTemplateAgent{
+				component: name, credentialSource: runner.CredentialsSourceSubscription,
+				model: configString(node.Configuration, "model"), cursorVariant: configString(node.Configuration, "cursorVariant"),
+			}
+		}
+		if !isWorkspaceAgentComponent(name) {
 			continue
 		}
 		model := configString(node.Configuration, "model")
@@ -1076,12 +1094,7 @@ func canvasAgentIncludesVisualEvidence(nodes []models.Node) bool {
 }
 
 func isFactoryAgentHarness(component string) bool {
-	switch component {
-	case models.SuperPlaneRunnerComponent, "runnerClaudeCode", "runnerCodex", "runnerOpenRouter":
-		return true
-	default:
-		return false
-	}
+	return models.IsAgentRunnerComponent(component)
 }
 
 func intakeAgentFromCanvasNodes(nodes []models.Node) *intakeAgent {
@@ -1091,9 +1104,10 @@ func intakeAgentFromCanvasNodes(nodes []models.Node) *intakeAgent {
 		}
 		credentials, _ := node.Configuration["credentials"].(map[string]any)
 		agent := &intakeAgent{
-			Component:   node.ComponentName(),
-			Credentials: maps.Clone(credentials),
-			Model:       configString(node.Configuration, "model"),
+			Component:     node.ComponentName(),
+			CursorVariant: configString(node.Configuration, "cursorVariant"),
+			Credentials:   maps.Clone(credentials),
+			Model:         configString(node.Configuration, "model"),
 		}
 		if requested, ok := node.Configuration[models.AutomationRequestedModelKey].(string); ok {
 			agent.RequestedModel = &requested
@@ -1131,6 +1145,7 @@ func materializePRFeedbackDefaults(
 		Mention:                settings.Mention,
 		IgnoreBots:             settings.IgnoreBots,
 		AddressAllBots:         settings.AddressAllBots,
+		FixSuperPlaneReviews:   settings.FixSuperPlaneReviews,
 		IncludeVisualEvidence:  prFeedbackVisualEvidenceEnabled(graph, spec),
 		AllowedBots:            settings.AllowedBots,
 		CheckNames:             settings.CheckNames,

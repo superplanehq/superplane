@@ -33,6 +33,7 @@ var builtInAutomations = []BuiltInAutomation{
 	{ID: intakeTemplateID(models.FactoryIntakeSourceDatadog), Name: "Datadog errors"},
 	{ID: intakeTemplateID(models.FactoryIntakeSourceLinearIssues), Name: "Linear issues"},
 	{ID: intakeTemplateID(models.FactoryIntakeSourceWebhook), Name: "Webhook"},
+	{ID: intakeTemplateID(models.FactoryIntakeSourceSlackMentions), Name: "Slack mentions"},
 }
 
 func intakeTemplateID(source string) string {

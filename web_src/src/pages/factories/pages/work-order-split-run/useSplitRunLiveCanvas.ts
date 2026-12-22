@@ -5,7 +5,13 @@ import { useMemo } from "react";
 import type { CanvasesCanvas, CanvasesCanvasRun } from "@/api-client";
 
 import { agentRunnerQueue, type AgentRunnerQueue } from "./agentRunnerQueue";
-import { liveCanvasKeyForPhase, splitRunCanvasFromLive, streamFromLiveRun } from "./splitRunLiveCanvas";
+import {
+  grokPlanningOutputError,
+  liveCanvasKeyForPhase,
+  splitRunCanvasFromLive,
+  streamFromLiveRun,
+} from "./splitRunLiveCanvas";
+import { currentPlanningRun, planningRunFailure, type BacklogAnalysisRun } from "../../lib/backlogAnalysis";
 import type { SplitRunCanvasModel } from "./splitRunCanvases";
 import type { SplitRunPhase, SplitRunStreamLine } from "./splitRunMocks";
 import { isRunnerComponent } from "./streamNotesFromLiveLog";
@@ -101,4 +107,14 @@ export function useSplitRunLiveCanvas(
     rootEventId: run?.rootEvent?.id,
     agentQueue,
   };
+}
+
+export function useCurrentPlanningRunFailure(
+  sessionRun: CanvasesCanvasRun | null | undefined,
+  backlogRuns?: BacklogAnalysisRun[],
+): string | undefined {
+  const run = currentPlanningRun(sessionRun, backlogRuns);
+  const failure = planningRunFailure(run);
+  const executionsQuery = useEventExecutions(run?.canvasId ?? "", failure ? (run?.rootEvent?.id ?? null) : null);
+  return failure ? (grokPlanningOutputError(run, executionsQuery.data?.executions) ?? failure) : undefined;
 }

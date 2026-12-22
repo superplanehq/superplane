@@ -150,7 +150,7 @@ func cancelRemovedSubscriptionOwnerWork(tx *gorm.DB, organizationID, ownerID uui
 	if provider == SubscriptionProviderClaude {
 		workspaces = workspaces.Where("onboarding_config->>'subscription_provider' = ?", string(SubscriptionProviderClaude))
 	} else {
-		workspaces = workspaces.Where("onboarding_config->>'subscription_provider' IS DISTINCT FROM ?", string(SubscriptionProviderClaude))
+		workspaces = workspaces.Where("COALESCE(onboarding_config->>'subscription_provider', '') NOT IN ?", []string{string(SubscriptionProviderClaude), string(SubscriptionProviderCursor)})
 	}
 	var outcomes []*RunCancellationResult
 	var orders []FactoryWorkOrder

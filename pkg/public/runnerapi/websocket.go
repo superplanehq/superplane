@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
+	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -435,13 +436,34 @@ func (s *Server) reconcileRunnerConnection(
 
 	var payload []byte
 	var spec api.TaskPayload
-	if shouldSendTask {
+	if shouldSendTask || shouldStartTask || shouldConfirmStart {
 		payload, err = s.encryptor.Decrypt(ctx, task.PayloadCiphertext, []byte(task.ID.String()))
 		if err != nil {
 			return fmt.Errorf("decrypt runner task payload: %w", err)
 		}
-		if json.Unmarshal(payload, &spec) != nil {
+		var stored runneraction.StoredRunnerTaskPayload
+		if json.Unmarshal(payload, &stored) != nil {
 			return errors.New("runner task payload is invalid")
+		}
+		spec = stored.TaskPayload
+		if shouldSendTask && len(stored.CodexRefinementCredentials) > 0 {
+			// A retry must never send the server's historical redaction values.
+			payload, err = json.Marshal(spec)
+			if err != nil {
+				return err
+			}
+		}
+		lease, err := models.FindCursorRunLease(database.DB(ctx), task.ID)
+		if err != nil {
+			return err
+		}
+		if spec.CursorSubscription != (lease != nil) || (spec.CursorSubscription && !validCursorTask(spec, task.ID)) {
+			return models.ErrCursorRunIneligible
+		}
+		if spec.CursorSubscription && (!slices.Contains(connection.capabilities, api.CursorSubscriptionCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) ||
+			!slices.Contains(connection.capabilities, api.RunnerTokenRotationCapability)) {
+			return errRunnerUpgradeRequired
 		}
 	}
 	if shouldStartTask {
@@ -467,7 +489,20 @@ func (s *Server) reconcileRunnerConnection(
 		return nil
 	}
 
-	payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	if spec.CursorSubscription {
+		err = cursorTransaction(database.DB(ctx), func(tx *gorm.DB) error {
+			lease, err := models.FindCursorRunLease(tx, task.ID)
+			if err != nil {
+				return err
+			}
+			if lease == nil {
+				return models.ErrCursorRunIneligible
+			}
+			return lease.RequireDelivery(tx, task, runner)
+		})
+	} else {
+		payload, err = s.refreshSubscriptionTaskToken(ctx, task, payload, spec)
+	}
 	if models.IsPermanentSubscriptionAdmissionError(err) {
 		db := database.DB(ctx)
 		rejected, err := models.RejectRunnerTaskWithInvalidSubscription(db, task.ID, &runner.ID)
@@ -483,7 +518,7 @@ func (s *Server) reconcileRunnerConnection(
 	if err != nil {
 		return err
 	}
-	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription
+	managedCredentials := len(spec.Authorization) > 0 || spec.ClaudeSubscription || spec.CursorSubscription
 	confirmReceipt := managedCredentials || isClaudeConnectionTask(spec)
 	if confirmReceipt && !slices.Contains(connection.capabilities, api.RunnerTaskReceiptCapability) {
 		return errRunnerUpgradeRequired
@@ -492,6 +527,13 @@ func (s *Server) reconcileRunnerConnection(
 		return errRunnerUpgradeRequired
 	}
 	if spec.ClaudeSubscription && !slices.Contains(connection.capabilities, api.ClaudeSubscriptionProxyCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if spec.IsolateRefinementEnv && !slices.Contains(connection.capabilities, api.RefinementEnvironmentCapability) {
+		return errRunnerUpgradeRequired
+	}
+	if spec.IsolateRefinementEnv && runneraction.UsesCodexSubscription(spec.Environment) &&
+		!slices.Contains(connection.capabilities, api.CodexRefinementCapability) {
 		return errRunnerUpgradeRequired
 	}
 	if err := s.initializeTaskLogs(ctx, task.ID); err != nil {
@@ -594,6 +636,9 @@ func (s *Server) completeRunnerTask(
 		if err != nil {
 			return err
 		}
+		if task.RunnerID == nil || *task.RunnerID != currentRunner.ID {
+			return models.ErrRunnerTaskNotCompletable
+		}
 		lease, err := models.FindCodexLeaseByTask(tx, task.ID)
 		if err != nil {
 			return err
@@ -604,6 +649,9 @@ func (s *Server) completeRunnerTask(
 				return err
 			}
 			loginConnections = append(loginConnections, *connection)
+		}
+		if !task.IsTerminal() && !lease.Login() {
+			complete.Result, complete.Error = s.redactTaskCompletion(tx, task, complete)
 		}
 		completedNow, err = task.Complete(
 			tx,

@@ -47,6 +47,10 @@ service Me {
     option (google.api.http) = { post: "/api/v1/me/cursor-connection:refresh-models" body: "*" };
   }
 
+  rpc DescribeCursorUsage(DescribeCursorUsageRequest) returns (DescribeCursorUsageResponse) {
+    option (google.api.http) = { get: "/api/v1/me/cursor-usage" };
+  }
+
   rpc DescribeCodexConnection(DescribeCodexConnectionRequest) returns (DescribeCodexConnectionResponse) {
     option (google.api.http) = { get: "/api/v1/me/codex-connection" };
   }
@@ -643,13 +647,29 @@ message CursorConnection {
   string login_url = 3;
   google.protobuf.Timestamp attempt_expires_at = 4;
   google.protobuf.Timestamp credential_expires_at = 5;
+  // The last saved reading for this account, if its billing period is still active.
+  DescribeCursorUsageResponse usage = 6;
+  // An opaque cache key that changes when the saved credential changes.
+  string credential_revision = 7;
+  // The ID of the pending sign-in attempt, if any.
+  string attempt_id = 8;
 }
 
 message DescribeCursorConnectionRequest {}
 message DescribeCursorConnectionResponse { CursorConnection connection = 1; }
-message StartCursorConnectionRequest {}
-message StartCursorConnectionResponse { CursorConnection connection = 1; }
-message CancelCursorConnectionRequest {}
+message StartCursorConnectionRequest {
+  // Optional fresh UUID v7 used only if this request creates the attempt.
+  string attempt_id = 1;
+}
+message StartCursorConnectionResponse {
+  CursorConnection connection = 1;
+  // Present only when this request created the pending attempt.
+  string started_attempt_id = 2;
+}
+message CancelCursorConnectionRequest {
+  // If set, cancel only this attempt.
+  string attempt_id = 1;
+}
 message CancelCursorConnectionResponse { CursorConnection connection = 1; }
 message DisconnectCursorConnectionRequest {}
 message DisconnectCursorConnectionResponse { CursorConnection connection = 1; }
@@ -660,4 +680,17 @@ message RefreshCursorModelsResponse {
   string status = 1;
   google.protobuf.Timestamp observed_at = 2;
   google.protobuf.Timestamp retry_at = 3;
+}
+
+message DescribeCursorUsageRequest {}
+
+// Personal plan usage from Cursor and guidance for this member's latest run.
+message DescribeCursorUsageResponse {
+  // The overall percentage and model allowances share a billing period.
+  optional double plan_used_percent = 1;
+  google.protobuf.Timestamp plan_period_end = 2;
+  // Only the latest run in this organization can supply recovery guidance.
+  string last_failure_reason = 3;
+  optional double grok_models_used_percent = 4;
+  optional double other_models_used_percent = 5;
 }

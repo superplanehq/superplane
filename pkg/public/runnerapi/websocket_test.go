@@ -739,6 +739,35 @@ func TestCompleteRunnerTaskDoesNotWaitForSlowExecutionRequest(t *testing.T) {
 	assert.Equal(t, models.NodeExecutionRequestStatePending, pending.State, "slow cleanup must still hold the request until its transaction commits")
 }
 
+func TestCompleteRunnerTaskRedactsCredentialsBeforeDownstreamPublication(t *testing.T) {
+	resource := support.Setup(t)
+	db := database.DB(t.Context())
+	runner, task, fleet, socketID := createRunningRunnerTask(t, resource)
+	payload, err := json.Marshal(api.TaskPayload{
+		ID: task.ID.String(), Authorization: json.RawMessage(`{"flow":"task"}`),
+		Environment: []api.EnvironmentVariable{
+			{Name: "DESIGN_ACCESS", Value: "fixture-opaque-credential"},
+			{Name: "SUPERPLANE_SECRET_ENV_NAMES", Value: `["DESIGN_ACCESS"]`},
+		},
+	})
+	require.NoError(t, err)
+	ciphertext, err := resource.Encryptor.Encrypt(t.Context(), payload, []byte(task.ID.String()))
+	require.NoError(t, err)
+	require.NoError(t, db.Model(task).Update("payload_ciphertext", ciphertext).Error)
+	server, err := NewServer(jwt.NewSigner("secret"), resource.Encryptor, runnerlogs.StoreFS, nil)
+	require.NoError(t, err)
+	completion := completeMessage{
+		RequestID: uuid.NewString(), TaskID: task.ID.String(),
+		Result: json.RawMessage(`{"comment":"Ready: fixture-opaque-\u0063redential"}`),
+	}
+	for range 2 {
+		require.NoError(t, server.completeRunnerTask(t.Context(), runner, socketID, completion, fleet.Slug, fleet.ScopeType))
+	}
+	stored, err := models.FindRunnerTask(db, task.ID)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"comment":"Ready: [REDACTED]"}`, string(stored.Result))
+}
+
 func createRunningRunnerTask(t *testing.T, resource *support.ResourceRegistry) (*models.Runner, *models.RunnerTask, *models.RunnerFleet, uuid.UUID) {
 	t.Helper()
 	db := database.DB(t.Context())

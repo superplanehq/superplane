@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	mcpOAuthTestApp      = "https://app.example"
+	mcpOAuthTestApp      = "http://localhost:8000"
 	mcpOAuthTestHooks    = "https://hooks.example"
 	mcpOAuthTestProvider = "https://provider.example"
 	mcpOAuthTestCallback = mcpOAuthTestApp + "/api/v1/mcp-oauth/callback"
@@ -41,10 +41,12 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 		Transport: "http", URL: mcpOAuthTestProvider + "/mcp", Auth: models.FactoryAgentResourceAuthOAuth,
 	})
 	require.NoError(t, err)
-	otherAccount, err := models.CreateAccountInTransaction(db, "another@example.com", "Another user")
+	account, err := models.CreateAccountInTransaction(db, "another@example.com", "Another user")
 	require.NoError(t, err)
-	_, err = models.CreateUserInTransaction(db, r.Organization.ID, otherAccount.ID, otherAccount.Email, otherAccount.Name)
+	member, err := models.CreateUserInTransaction(db, r.Organization.ID, account.ID, account.Email, account.Name)
 	require.NoError(t, err)
+	orgID := r.Organization.ID.String()
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
 
 	provider := stubMCPOAuthProvider(t)
 	signer := jwt.NewSigner("mcp-oauth-test-signer")
@@ -62,14 +64,14 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 		require.NoError(t, err)
 		return token
 	}
-	initiator := accountToken(r.Account.ID.String())
+	initiator := accountToken(account.ID.String())
 	claims, err := signer.ValidateAndGetClaims(initiator)
 	require.NoError(t, err)
 	claims["iat"] = startTime.Unix()
 	initiator, err = jwtlib.NewWithClaims(jwtlib.SigningMethodHS256, claims).SignedString([]byte(signer.Secret))
 	require.NoError(t, err)
-	otherSession := accountToken(r.Account.ID.String())
-	otherUser := accountToken(otherAccount.ID.String())
+	otherSession := accountToken(account.ID.String())
+	otherUser := accountToken(r.Account.ID.String())
 
 	resourcePath := fmt.Sprintf("/api/v1/factories/%s/agent-resources/%s", factory.ID, resource.ID)
 	request := func(method, path, token string, configure ...func(*http.Request)) *httptest.ResponseRecorder {
@@ -127,8 +129,8 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 	})
 	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "Browser session required")
-	require.NoError(t, models.PromoteToInstallationAdmin(r.Account.ID.String()))
-	supportToken, err := supportsession.GenerateToken(signer, r.Account.ID.String(), otherAccount.ID.String())
+	require.NoError(t, models.PromoteToInstallationAdmin(account.ID.String()))
+	supportToken, err := supportsession.GenerateToken(signer, account.ID.String(), r.Account.ID.String())
 	require.NoError(t, err)
 	withSupport := func(req *http.Request) {
 		req.AddCookie(&http.Cookie{Name: supportsession.CookieName, Value: supportToken})
@@ -148,9 +150,18 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 	rejected(callback(otherSession, state, "code=test-code"))
 	rejected(callback(otherSession, state, "error=access_denied"))
 	rejected(request(http.MethodGet, mcpOAuthTestCallback+"?state="+url.QueryEscape(state)+"&code=test-code", refreshed, withSupport))
-	require.NoError(t, db.Model(r.UserModel).Update("deleted_at", time.Now()).Error)
+	require.NoError(t, db.Model(member).Update("deleted_at", time.Now()).Error)
 	rejected(callback(refreshed, state, "code=test-code"))
-	require.NoError(t, db.Unscoped().Model(r.UserModel).Update("deleted_at", nil).Error)
+	require.NoError(t, db.Unscoped().Model(member).Update("deleted_at", nil).Error)
+	require.NoError(t, r.AuthService.RemoveRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
+	allowed, err := r.AuthService.CheckOrganizationPermission(t.Context(), member.ID.String(), orgID, "factories", "update")
+	require.NoError(t, err)
+	require.False(t, allowed)
+	for _, response := range []string{"code=test-code", "error=access_denied"} {
+		rec := callback(refreshed, state, response)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+	require.NoError(t, r.AuthService.AssignRole(member.ID.String(), models.RoleOrgMaintainer, orgID, models.DomainTypeOrganization))
 	assert.EqualValues(t, 0, provider.exchanges.Load())
 	saved := savedResource()
 	assert.Equal(t, models.FactoryAgentResourceOAuthNotConnected, saved.OAuthState())

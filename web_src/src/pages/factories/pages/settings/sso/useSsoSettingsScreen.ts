@@ -81,7 +81,7 @@ function applyTestFlag(
     return;
   }
   if (flag === "ok") {
-    showSuccessToast("The sign-in test succeeded.");
+    showSuccessToast("The login test succeeded.");
     setTestFailure(null);
   } else {
     const message = ssoTestFailureMessage(params.get("reason"));

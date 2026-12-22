@@ -45,7 +45,7 @@ func (a *Agent) requestTaskAccessToken(ctx context.Context, taskID string) (*api
 	}
 	var credential api.RunnerAccessToken
 	if json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&credential) != nil ||
-		(credential.Token == "" && credential.ClaudeSubscriptionToken == "") {
+		(credential.Token == "" && credential.ClaudeSubscriptionToken == "" && credential.CursorSubscriptionToken == "") {
 		return nil, false, errCredentialRenewal
 	}
 	if !credential.ExpiresAt.After(time.Now()) {
@@ -103,14 +103,24 @@ func writeAccessToken(directory, token string) error {
 // Renewal runs in the trusted runner. Child processes receive only the current access token.
 func (a *Agent) taskCredentials(ctx context.Context, task *api.TaskPayload) (context.Context, func(), <-chan error, error) {
 	failures := make(chan error, 1)
-	if len(task.Authorization) == 0 && !task.ClaudeSubscription {
+	if len(task.Authorization) == 0 && !task.ClaudeSubscription && !task.CursorSubscription {
 		return ctx, func() {}, failures, nil
 	}
 	credential, err := a.issueInitialTaskAccessToken(ctx, task.ID)
 	if err != nil {
 		return ctx, func() {}, failures, err
 	}
-	var proxy *claudeSubscriptionProxy
+	var proxy *subscriptionProxy
+	if task.CursorSubscription {
+		if task.ClaudeSubscription || task.ExecutionMode != "host" || !a.Config.Registration.Ephemeral || credential.CursorSubscriptionToken == "" {
+			return ctx, func() {}, failures, errCredentialRenewal
+		}
+		proxy, err = a.startCursorProxy(credential)
+		if err != nil {
+			return ctx, func() {}, failures, err
+		}
+		task.Environment = append(task.Environment, api.EnvironmentVariable{Name: api.CursorSubscriptionProxyEnvironment, Value: proxy.url})
+	}
 	if task.ClaudeSubscription {
 		if task.ExecutionMode != "host" || credential.ClaudeSubscriptionToken == "" {
 			return ctx, func() {}, failures, errCredentialRenewal
@@ -168,7 +178,7 @@ func prepareToolCredentials(task *api.TaskPayload, token string) (string, error)
 	return directory, nil
 }
 
-func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory string, proxy *claudeSubscriptionProxy, credential *api.RunnerAccessToken) error {
+func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory string, proxy *subscriptionProxy, credential *api.RunnerAccessToken) error {
 	delay := time.Until(credential.ExpiresAt) * 3 / 5
 	for {
 		timer := time.NewTimer(delay)
@@ -203,7 +213,7 @@ func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory stri
 			}
 		}
 		if proxy != nil {
-			if renewed.ClaudeSubscriptionToken == "" {
+			if (proxy.cursor && renewed.CursorSubscriptionToken == "") || (!proxy.cursor && renewed.ClaudeSubscriptionToken == "") {
 				return errCredentialRenewal
 			}
 			proxy.grant.Store(renewed)
@@ -219,6 +229,7 @@ func (a *Agent) renewTaskCredentials(ctx context.Context, taskID, directory stri
 }
 
 func (a *Agent) executeWithCredentials(ctx context.Context, executor Executor, task *api.TaskPayload, live io.Writer, resultPath string) (int, error) {
+
 	accessContext, cleanup, failures, err := a.taskCredentials(ctx, task)
 	if err != nil {
 		return 1, err
