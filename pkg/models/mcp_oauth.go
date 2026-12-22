@@ -122,7 +122,7 @@ func RegisterMCPOAuthClient(db *gorm.DB, client *MCPOAuthClient, limit, sourceLi
 		}
 		// The transaction has rolled back. Back off without a pool connection.
 		delay := 5 * time.Millisecond << attempt
-		timer := time.NewTimer(delay + rand.N(delay))
+		timer := time.NewTimer(delay + rand.N(delay)) // #nosec G404 -- Jitter spreads lock retries and does not need cryptographic randomness.
 		select {
 		case <-db.Statement.Context.Done():
 			timer.Stop()
