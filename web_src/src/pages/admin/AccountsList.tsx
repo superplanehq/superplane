@@ -7,6 +7,7 @@ import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { showErrorToast } from "@/lib/toast";
 import { Eye } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { AccountRow } from "./AccountRow";
 import AdminPagination from "./AdminPagination";
 import AdminSearchHeader from "./AdminSearchHeader";
@@ -164,7 +165,8 @@ const AccountsList: React.FC = () => {
   const [accounts, setAccounts] = useState<AdminAccount[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
-  const [search, setSearch] = useState("");
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(() => params.get("search") ?? "");
   const [installationAdminsOnly, setInstallationAdminsOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState<string | null>(null);
