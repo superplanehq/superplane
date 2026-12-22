@@ -5,7 +5,7 @@ import { modelSourceSwitchLabel } from "./organizationLLMModelsCopy";
 export function renderModelSourceSwitchHeader(source: LLMModelsSwitchSource, dialog: LLMModelsSwitchDialog) {
   if (!dialog) return null;
   const next = modelSourceSwitchLabel(dialog.target);
-  const current = source === "unavailable" ? "current" : modelSourceSwitchLabel(source);
+  const current = modelSourceSwitchLabel(source);
   if (dialog.step === "key") {
     return (
       <DialogHeader>

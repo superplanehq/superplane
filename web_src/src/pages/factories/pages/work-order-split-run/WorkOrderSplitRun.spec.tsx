@@ -15,7 +15,6 @@ import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
 import { organizationBillingQueryKey } from "@/hooks/useOrganizationBilling";
 import { factoryLineRunnerModelsQueryKey } from "@/hooks/useFactoryLineRunnerModels";
 import type { FactoriesFactory, OrganizationsDescribeOrganizationBillingResponse } from "@/api-client";
-import { CursorSubscriptionAccessContext } from "../../subscriptions/subscriptionActionContext";
 
 import type { PlanningSessionPayload } from "../planningSessionView";
 
@@ -199,9 +198,7 @@ function renderPopup(
       <MemoryRouter>
         <ThemeProvider>
           <TooltipProvider>
-            <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-              <WorkOrderSplitRunPopup {...next} />
-            </CursorSubscriptionAccessContext.Provider>
+            <WorkOrderSplitRunPopup {...next} />
           </TooltipProvider>
         </ThemeProvider>
       </MemoryRouter>

@@ -1,7 +1,7 @@
-import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { useState } from "react";
 import {
   confirmedEligibleOwner,
+  configuredWorkspaceSubscription,
   usesSubscriptionRoundRobin,
   subscriptionAgent,
   type SubscriptionProvider,
@@ -27,7 +27,7 @@ import { useColumnCanvasAgentEditor } from "./useColumnCanvasAgentEditor";
 
 export function SubscriptionIntakeOwnerRecovery() {
   const layout = useOptionalFactoriesLayout();
-  const subscription = useWorkspaceSubscription(layout?.factory?.onboarding);
+  const subscription = configuredWorkspaceSubscription(layout?.factory?.onboarding);
   if (!layout?.factory || !subscription || usesSubscriptionRoundRobin(layout.factory.onboarding)) return null;
   return (
     <IntakeOwnerRecovery organizationId={layout.organizationId} factoryId={layout.factoryId} provider={subscription} />
