@@ -687,6 +687,39 @@ func TestOIDCTestSignIn(t *testing.T) {
 		require.NotContains(t, result.Error, "secret-issuer-body")
 	})
 
+	for _, sessionType := range []string{"password-only session", "expired SSO proof"} {
+		t.Run("preserves the result when SSO is required and the callback has a "+sessionType, func(t *testing.T) {
+			f, fake, conn := activatedFakeConnection(t, models.SSOPresetOkta, func(fake *fakeOIDC) {
+				fake.emailVerified = true
+			})
+			current := time.Now()
+			f.service.Now = func() time.Time { return current }
+			session := f.testAccountCookie(t, f.r.Account)
+			if sessionType == "expired SSO proof" {
+				login := f.callback(t, conn, fake, callbackOptions{})
+				session = nil
+				for _, cookie := range login.Result().Cookies() {
+					if cookie.Name == "account_token" {
+						session = cookie
+						break
+					}
+				}
+				require.NotNil(t, session)
+			}
+			started := f.startTest(t, conn, session, "")
+			callback := testCallbackRequest(t, conn, fake, started)
+			callback.AddCookie(session)
+
+			conn.Enforcement = models.SSOEnforcementRequired
+			conn.AllowOwnerBypass = false
+			require.NoError(t, conn.Save(database.Conn()))
+			if sessionType == "expired SSO proof" {
+				current = current.Add(time.Duration(conn.MaxSessionAgeSeconds)*time.Second + time.Minute)
+			}
+			assertUnchanged(t, f, conn, callback)
+		})
+	}
+
 	t.Run("preserves the result when SSO proof is revoked", func(t *testing.T) {
 		f, fake, conn := activatedFakeConnection(t, models.SSOPresetOkta, func(fake *fakeOIDC) {
 			fake.emailVerified = true

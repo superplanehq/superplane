@@ -35,9 +35,9 @@ func (p *Pipeline) CheckOrganizationAccess(ctx context.Context, user *models.Use
 	}
 
 	now := p.now()
-	entry, ok := SessionProofFor(session.SSO, conn.ID)
+	entry, ok := sessionProofFor(session.SSO, conn.ID)
 	if ok {
-		valid, err := ValidSessionProof(ctx, user.AccountID, entry)
+		valid, err := validSessionProof(ctx, user.AccountID, entry)
 		if err != nil {
 			return nil, err
 		}
@@ -72,8 +72,8 @@ func required(conn *models.SSOConnection) *AccessDecision {
 	}
 }
 
-// SessionProofFor finds the account session's SSO proof for one connection.
-func SessionProofFor(raw string, connectionID uuid.UUID) (authentication.SSOSession, bool) {
+// sessionProofFor finds the account session's SSO proof for one connection.
+func sessionProofFor(raw string, connectionID uuid.UUID) (authentication.SSOSession, bool) {
 	for _, session := range authentication.ParseSSOSessions(raw) {
 		if session.ConnectionID == connectionID {
 			return session, true
@@ -82,8 +82,8 @@ func SessionProofFor(raw string, connectionID uuid.UUID) (authentication.SSOSess
 	return authentication.SSOSession{}, false
 }
 
-// ValidSessionProof checks the identity and revocation status of an SSO proof.
-func ValidSessionProof(ctx context.Context, accountID *uuid.UUID, proof authentication.SSOSession) (bool, error) {
+// validSessionProof checks the identity and revocation status of an SSO proof.
+func validSessionProof(ctx context.Context, accountID *uuid.UUID, proof authentication.SSOSession) (bool, error) {
 	if accountID == nil {
 		return false, nil
 	}

@@ -450,18 +450,14 @@ func (s *Service) allowTest(w http.ResponseWriter, r *http.Request, conn *models
 		return uuid.Nil, false
 	}
 	ctx := r.Context()
-	if conn.Status == models.SSOStatusActive {
-		if proof, ok := core.SessionProofFor(session.SSO, conn.ID); ok {
-			valid, err := core.ValidSessionProof(ctx, &account.ID, proof)
-			if err != nil || !valid {
-				s.failTestSession(w, r, conn, redirect)
-				return uuid.Nil, false
-			}
-		}
-	}
 	user, err := models.FindActiveHumanUserByAccountAndOrganization(database.DB(ctx), conn.OrganizationID, account.ID)
 	if err != nil {
 		s.failTest(w, r, conn, "test_member", redirect, nil)
+		return uuid.Nil, false
+	}
+	decision, err := s.pipeline().CheckOrganizationAccess(ctx, user, session)
+	if err != nil || (decision != nil && decision.Required) {
+		s.failTestSession(w, r, conn, redirect)
 		return uuid.Nil, false
 	}
 	allowed, err := s.Auth.CheckOrganizationPermission(ctx, user.ID.String(), conn.OrganizationID.String(), "sso", "update")
