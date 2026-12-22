@@ -714,13 +714,26 @@ type memberRow struct {
 	GitHubLogin string `json:"github_login"`
 }
 
+func assigneeDisplayName(user *pb.UserRef) string {
+	if user == nil {
+		return ""
+	}
+	if name := strings.TrimSpace(user.GetName()); name != "" {
+		return name
+	}
+	return strings.TrimSpace(user.GetId())
+}
+
 func assigneeRefs(users []*pb.UserRef) []assigneeRef {
 	refs := make([]assigneeRef, 0, len(users))
 	for _, user := range users {
 		if user == nil {
 			continue
 		}
-		refs = append(refs, assigneeRef{ID: user.GetId(), Name: user.GetName()})
+		refs = append(refs, assigneeRef{
+			ID:   user.GetId(),
+			Name: assigneeDisplayName(user),
+		})
 	}
 	return refs
 }
