@@ -93,6 +93,7 @@ const (
 )
 
 type Server struct {
+	abuseRules            *models.AccountAbuseRules
 	httpServer            *http.Server
 	encryptor             crypto.Encryptor
 	registry              *registry.Registry
@@ -115,6 +116,7 @@ type Server struct {
 	isDev                 bool
 	licenseService        *licensing.Service
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
+	mcpRegistrationLimit  int
 }
 
 // SetLicenseService connects the installation license. Without it, the server
@@ -225,7 +227,12 @@ func NewServer(
 	providers := getOAuthProviders()
 	authHandler.InitializeProviders(providers)
 
+	rules, err := models.ParseAccountAbuseRules(os.Getenv("ACCOUNT_ABUSE_RULES"))
+	if err != nil {
+		return nil, err
+	}
 	server := &Server{
+		abuseRules:            rules,
 		BaseURL:               baseURL,
 		WebhooksBaseURL:       webhooksBaseURL,
 		BasePath:              basePath,
@@ -866,6 +873,9 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 		otelmux.WithTracerProvider(nooptrace.NewTracerProvider()),
 	))
 	r.Use(middleware.LoggingMiddleware(log.StandardLogger()))
+	if s.abuseRules != nil {
+		r.Use(middleware.AccountAbuse(s.jwt, s.abuseRules))
+	}
 
 	if s.sso != nil {
 		r.PathPrefix("/auth/sso").Handler(s.sso.AuthHandler())
@@ -921,7 +931,7 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	// Match all paths under /integrations/{integrationID}/ including subpaths
 	//
 	r.PathPrefix(s.BasePath+"/integrations/{integrationID}").HandlerFunc(s.HandleIntegrationRequest).
-		Methods("GET", "POST")
+		Methods("GET", "POST").Name(middleware.IntegrationRequestRoute)
 	publicRoute.HandleFunc(s.BasePath+"/github/app/setup", s.HandleGitHubAppSetup).Methods("GET")
 	publicRoute.HandleFunc(s.BasePath+"/github/app/created", s.HandleGitHubAppCreated).Methods("GET").Name(middleware.GitHubAppCreatedRoute)
 	publicRoute.HandleFunc(s.BasePath+"/github/app/webhook", s.HandleGitHubAppWebhook).Methods("POST")
@@ -938,10 +948,10 @@ func (s *Server) InitRouter(additionalMiddlewares ...mux.MiddlewareFunc) {
 	sentryAppUserRoute := r.NewRoute().Subrouter()
 	sentryAppUserRoute.Use(middleware.AccountAuthMiddleware(s.jwt))
 	sentryAppUserRoute.HandleFunc(s.BasePath+"/sentry/app/install", s.HandleSentryAppInstall).Methods("GET")
-	sentryAppUserRoute.HandleFunc(s.BasePath+"/sentry/app/setup", s.HandleSentryAppSetup).Methods("GET")
+	sentryAppUserRoute.HandleFunc(s.BasePath+"/sentry/app/setup", s.HandleSentryAppSetup).Methods("GET").Name(middleware.SentryAppSetupRoute)
 	publicRoute.HandleFunc(s.BasePath+"/sentry/app/webhook", s.HandleSentryAppWebhook).Methods("POST")
-	publicRoute.HandleFunc(s.BasePath+"/jira/oauth/callback", s.HandleJiraOAuthCallback).Methods("GET")
-	publicRoute.HandleFunc(s.BasePath+"/linear/oauth/callback", s.HandleLinearOAuthCallback).Methods("GET")
+	publicRoute.HandleFunc(s.BasePath+"/jira/oauth/callback", s.HandleJiraOAuthCallback).Methods("GET").Name(middleware.JiraOAuthCallbackRoute)
+	publicRoute.HandleFunc(s.BasePath+"/linear/oauth/callback", s.HandleLinearOAuthCallback).Methods("GET").Name(middleware.LinearOAuthCallbackRoute)
 	publicRoute.HandleFunc(s.BasePath+"/linear/webhook", s.HandleLinearAppWebhook).Methods("POST")
 	publicRoute.HandleFunc(s.BasePath+"/mcp-oauth/callback", s.HandleMCPOAuthCallback).Methods("GET")
 
@@ -1247,6 +1257,10 @@ func (s *Server) createOrganization(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tx, err := acquireOrganizationCreationLock(r.Context(), account.ID)
+	if errors.Is(err, models.ErrAccountBlocked) {
+		http.Error(w, models.AccountBlockedMessage, http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		log.WithError(err).WithField("account_id", account.ID).Error("failed to lock organization creation")
 		http.Error(w, "Failed to create organization", http.StatusInternalServerError)
@@ -1375,6 +1389,10 @@ func (s *Server) createInitialWorkspace(w http.ResponseWriter, r *http.Request) 
 	}
 
 	creationLock, err := acquireOrganizationCreationLock(r.Context(), account.ID)
+	if errors.Is(err, models.ErrAccountBlocked) {
+		http.Error(w, models.AccountBlockedMessage, http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		log.WithError(err).WithField("account_id", account.ID).Error("failed to lock initial workspace creation")
 		http.Error(w, "Failed to create workspace", http.StatusInternalServerError)
@@ -1448,6 +1466,15 @@ func acquireOrganizationCreationLock(ctx context.Context, accountID uuid.UUID) (
 			return nil, err
 		}
 		if locked {
+			account, err := models.LockAccount(tx, accountID)
+			if err != nil {
+				tx.Rollback()
+				return nil, err
+			}
+			if account.IsBlocked() {
+				tx.Rollback()
+				return nil, models.ErrAccountBlocked
+			}
 			return tx, nil
 		}
 		if err := tx.Rollback().Error; err != nil {
@@ -2015,6 +2042,9 @@ func (s *Server) Serve(host string, port int) error {
 		Handler:           s.httpHandler(),
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go sendAccountAlerts(ctx, os.Getenv("DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL"))
 	return s.httpServer.ListenAndServe()
 }
 
@@ -2690,7 +2720,23 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	client := s.wsHub.NewClient(conn, canvasID.String())
 
-	<-client.Done
+	s.waitForSession(r, conn, client)
+}
+
+func (s *Server) waitForSession(r *http.Request, conn *websocket.Conn, client *ws.Client) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-client.Done:
+			return
+		case <-ticker.C:
+			if !middleware.WebSocketSessionActive(r, s.jwt) {
+				_ = conn.Close()
+				return
+			}
+		}
+	}
 }
 
 func isAPIPath(path string) bool {
@@ -2702,8 +2748,8 @@ func shouldProxyToVite(path string) bool {
 }
 
 func registerUnknownAPINotFound(router *mux.Router) {
-	router.PathPrefix("/api").HandlerFunc(http.NotFound)
-	router.PathPrefix("/admin/api").HandlerFunc(http.NotFound)
+	router.PathPrefix("/api").HandlerFunc(http.NotFound).Name("unknown-api")
+	router.PathPrefix("/admin/api").HandlerFunc(http.NotFound).Name("unknown-admin-api")
 }
 
 // setupDevProxy configures a simple reverse proxy to the Vite development server

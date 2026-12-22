@@ -18,7 +18,13 @@ import (
 	"github.com/superplanehq/superplane/pkg/logging"
 )
 
-const GitHubAppCreatedRoute = "github-app-created"
+const (
+	GitHubAppCreatedRoute    = "github-app-created"
+	SentryAppSetupRoute      = "sentry-app-setup"
+	JiraOAuthCallbackRoute   = "jira-oauth-callback"
+	LinearOAuthCallbackRoute = "linear-oauth-callback"
+	IntegrationRequestRoute  = "integration-request"
+)
 
 func LoggingMiddleware(logger *log.Logger) mux.MiddlewareFunc {
 	return func(next http.Handler) http.Handler {
@@ -280,8 +286,7 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactedPath := redactPathCredentials(path)
 	redactPath := redactedPath != path
 	isMCPCallback := strings.HasSuffix(path, "/mcp-oauth/callback")
-	route := mux.CurrentRoute(r)
-	redactQuery := isMCPCallback || (route != nil && route.GetName() == GitHubAppCreatedRoute)
+	redactQuery := isMCPCallback || hasIntegrationOAuthQuery(r)
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
 	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
@@ -316,6 +321,24 @@ func requestForSentry(r *http.Request) *http.Request {
 		clone.RequestURI = clone.URL.RequestURI()
 	}
 	return clone
+}
+
+func hasIntegrationOAuthQuery(r *http.Request) bool {
+	route := mux.CurrentRoute(r)
+	if route == nil {
+		return false
+	}
+	switch route.GetName() {
+	case GitHubAppCreatedRoute, SentryAppSetupRoute, JiraOAuthCallbackRoute, LinearOAuthCallbackRoute:
+		return true
+	case IntegrationRequestRoute:
+		// Providers dispatch callbacks by the final path segment on this mount.
+		return strings.HasSuffix(r.URL.Path, "/setup") ||
+			strings.HasSuffix(r.URL.Path, "/redirect") ||
+			strings.HasSuffix(r.URL.Path, "/callback")
+	default:
+		return false
+	}
 }
 
 func isIntegrationEventCallback(path string) bool {

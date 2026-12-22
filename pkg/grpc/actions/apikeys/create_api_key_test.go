@@ -84,3 +84,38 @@ func apiKeyContext(r *support.ResourceRegistry) context.Context {
 		),
 	)
 }
+
+func TestSuspensionRevokesDelegatedAPIKeys(t *testing.T) {
+	r := support.Setup(t)
+	parent, err := CreateAPIKey(apiKeyContext(r), &pb.CreateAPIKeyRequest{
+		Name: "parent", Role: models.RoleOrgAdmin,
+	}, r.AuthService)
+	require.NoError(t, err)
+	caller := metadata.NewIncomingContext(t.Context(), metadata.Pairs(
+		"x-organization-id", r.Organization.ID.String(), "x-user-id", parent.ApiKey.Id,
+	))
+	child, err := CreateAPIKey(caller, &pb.CreateAPIKeyRequest{
+		Name: "child", Role: models.RoleOrgOperator,
+	}, r.AuthService)
+	require.NoError(t, err)
+
+	db := database.DB(t.Context())
+	key, err := models.FindActiveUserByIDInTransaction(db, r.Organization.ID.String(), child.ApiKey.Id)
+	require.NoError(t, err)
+	require.NotNil(t, key.CreatedBy)
+	require.Equal(t, r.User, *key.CreatedBy)
+
+	require.NoError(t, r.Account.Block(db, time.Now()))
+	// The caller may have authenticated before the suspension committed.
+	_, err = CreateAPIKey(caller, &pb.CreateAPIKeyRequest{
+		Name: "late", Role: models.RoleOrgOperator,
+	}, r.AuthService)
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	_, err = RegenerateAPIKeyToken(apiKeyContext(r), &pb.RegenerateAPIKeyTokenRequest{Id: child.ApiKey.Id})
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+
+	require.NoError(t, r.Account.Unblock(db))
+	key, err = models.FindActiveUserByIDInTransaction(db, r.Organization.ID.String(), child.ApiKey.Id)
+	require.NoError(t, err)
+	require.Empty(t, key.TokenHash)
+}
