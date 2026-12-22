@@ -435,9 +435,11 @@ func TestMCPRegisterSharesQuotaAcrossServers(t *testing.T) {
 	first.mcpRegistrationLimit = 2
 	second.mcpRegistrationLimit = 2
 	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "no")
-	register := func(server *Server) *httptest.ResponseRecorder {
+	register := func(server *Server, peer string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		server.Router.ServeHTTP(rec, mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`))
+		req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`)
+		req.RemoteAddr = peer
+		server.Router.ServeHTTP(rec, req)
 		return rec
 	}
 	start := make(chan struct{})
@@ -446,7 +448,7 @@ func TestMCPRegisterSharesQuotaAcrossServers(t *testing.T) {
 		server := []*Server{first, second}[i%2]
 		go func() {
 			<-start
-			results <- register(server)
+			results <- register(server, "192.0.2."+strconv.Itoa(i+1)+":1234")
 		}()
 	}
 	close(start)
@@ -472,8 +474,46 @@ func TestMCPRegisterSharesQuotaAcrossServers(t *testing.T) {
 		require.Nil(t, client.ProvisionalExpiresAt)
 	}
 	require.NoError(t, db.Model(&clients[0]).Update("created_at", time.Now().Add(-2*time.Hour)).Error)
-	require.Equal(t, http.StatusCreated, register(second).Code)
-	require.Equal(t, http.StatusTooManyRequests, register(first).Code)
+	require.Equal(t, http.StatusCreated, register(second, "192.0.2.9:1234").Code)
+	require.Equal(t, http.StatusTooManyRequests, register(first, "192.0.2.10:1234").Code)
+}
+
+func TestMCPRegisterLimitsSourceAcrossServers(t *testing.T) {
+	r, first, _ := mcpEnabledServer(t)
+	second, _, _ := setupTestServer(r, t)
+	first.mcpRegistrationLimit = 4
+	second.mcpRegistrationLimit = 4
+	t.Setenv(TrustedProxiesEnv, "192.0.2.10")
+	register := func(server *Server, peer, forwarded string, want int) {
+		t.Helper()
+		req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`)
+		req.RemoteAddr = peer
+		req.Header.Set("X-Forwarded-For", forwarded)
+		rec := httptest.NewRecorder()
+		server.Router.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code, rec.Body.String())
+	}
+	register(first, "192.0.2.1:1234", "198.51.100.1", http.StatusCreated)
+	register(second, "192.0.2.10:1234", "192.0.2.1", http.StatusCreated)
+	register(second, "192.0.2.1:5678", "198.51.100.2", http.StatusTooManyRequests)
+	register(first, "192.0.2.10:5678", "192.0.2.2", http.StatusCreated)
+}
+
+func TestMCPRegisterReturnsRetryableResponseWhenLockIsBusy(t *testing.T) {
+	_, server, _ := mcpEnabledServer(t)
+	tx := database.DB(t.Context()).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "mcp-oauth-registration").Error)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	server.Router.ServeHTTP(rec, req)
+	require.NoError(t, ctx.Err())
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	require.Equal(t, "1", rec.Header().Get("Retry-After"))
 }
 
 func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {

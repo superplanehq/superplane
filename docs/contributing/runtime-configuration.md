@@ -28,11 +28,14 @@ Set `START_RUNNER_TASK_SCHEDULER=yes` on runner-worker processes.
 ## MCP client registration retention
 
 The public registration endpoint allows 120 new registrations per installation in a rolling hour.
+Each IPv4 address or IPv6 /64 network can register up to 10 clients in that hour.
+If the API is behind a reverse proxy, set `TRUSTED_PROXIES` to the proxy addresses or CIDRs.
+Otherwise, clients behind the same proxy share one quota.
 Set `SUPERPLANE_MCP_REGISTRATION_RETENTION=yes` on the API and cleanup workers.
 This removes registrations that users do not approve within 24 hours.
 The default is `no`. No new service or secret is necessary.
 
-1. Apply the database migration.
+1. Apply the database migrations.
 2. Deploy the updated API and workers with retention off.
 3. After all API replicas support approval of provisional registrations, enable retention on the API and workers.
 

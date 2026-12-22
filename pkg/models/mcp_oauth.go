@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ const MCPOAuthRegistrationWindow = time.Hour
 var (
 	ErrMCPOAuthClientNotFound    = errors.New("mcp oauth client not found")
 	ErrMCPOAuthRegistrationLimit = errors.New("mcp oauth registration limit reached")
+	ErrMCPOAuthRegistrationBusy  = errors.New("mcp oauth registration is busy")
 	ErrMCPOAuthCodeNotFound      = errors.New("mcp oauth code not found")
 	ErrMCPOAuthRefreshNotFound   = errors.New("mcp oauth refresh token not found")
 )
@@ -32,6 +34,7 @@ type MCPOAuthClient struct {
 	RedirectURIs         datatypes.JSONSlice[string]
 	CreatedAt            time.Time
 	ProvisionalExpiresAt *time.Time
+	RegistrationSource   *string `json:"-"`
 }
 
 func NewMCPOAuthClient(clientID, clientName string, redirectURIs []string) *MCPOAuthClient {
@@ -110,22 +113,50 @@ func CreateMCPOAuthClient(tx *gorm.DB, clientID, clientName string, redirectURIs
 	return client, nil
 }
 
-func RegisterMCPOAuthClient(db *gorm.DB, client *MCPOAuthClient, limit int, lifetime time.Duration) error {
+func RegisterMCPOAuthClient(db *gorm.DB, client *MCPOAuthClient, limit, sourceLimit int, lifetime time.Duration) error {
+	const maxRetries = 5
+	for attempt := 0; ; attempt++ {
+		err := tryRegisterMCPOAuthClient(db, client, limit, sourceLimit, lifetime)
+		if !errors.Is(err, ErrMCPOAuthRegistrationBusy) || attempt == maxRetries {
+			return err
+		}
+		// The transaction has rolled back. Back off without a pool connection.
+		delay := 5 * time.Millisecond << attempt
+		timer := time.NewTimer(delay + rand.N(delay))
+		select {
+		case <-db.Statement.Context.Done():
+			timer.Stop()
+			return db.Statement.Context.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func tryRegisterMCPOAuthClient(db *gorm.DB, client *MCPOAuthClient, limit, sourceLimit int, lifetime time.Duration) error {
 	return db.Transaction(func(tx *gorm.DB) error {
+		var locked bool
+		if err := tx.Raw("SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))", "mcp-oauth-registration").Row().Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
+			return ErrMCPOAuthRegistrationBusy
+		}
+
 		// Read the database clock after acquiring the installation-wide lock.
 		var now time.Time
-		err := tx.Raw("SELECT clock_timestamp() FROM pg_advisory_xact_lock(hashtextextended(?, 0))", "mcp-oauth-registration").
-			Row().Scan(&now)
+		if err := tx.Raw("SELECT clock_timestamp()").Row().Scan(&now); err != nil {
+			return err
+		}
+		// If the installation is under quota, this bounded scan includes every recent registration.
+		recent := tx.Model(&MCPOAuthClient{}).Select("registration_source").
+			Where("created_at > ?", now.Add(-MCPOAuthRegistrationWindow)).Limit(limit)
+		var quotaReached bool
+		err := tx.Raw(`SELECT count(*) >= ? OR count(*) FILTER (WHERE registration_source = ?) >= ?
+			FROM (?) AS recent_registrations`, limit, client.RegistrationSource, sourceLimit, recent).Row().Scan(&quotaReached)
 		if err != nil {
 			return err
 		}
-		var count int64
-		recent := tx.Model(&MCPOAuthClient{}).Select("created_at").
-			Where("created_at > ?", now.Add(-MCPOAuthRegistrationWindow)).Limit(limit)
-		if err := tx.Table("(?) AS recent_registrations", recent).Count(&count).Error; err != nil {
-			return err
-		}
-		if count >= int64(limit) {
+		if quotaReached {
 			return ErrMCPOAuthRegistrationLimit
 		}
 		client.CreatedAt = now

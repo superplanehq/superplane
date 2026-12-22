@@ -248,7 +248,7 @@ func TestResolveClientKeepsCursorCallbackExact(t *testing.T) {
 	require.Nil(t, oauthErr)
 	require.Equal(t, LocalClientID, client.ID)
 
-	registered, oauthErr := RegisterClient(database.Conn(), []byte(`{"client_name":"Cursor","redirect_uris":["cursor://anysphere.cursor-mcp/oauth/callback"]}`), 0)
+	registered, oauthErr := RegisterClient(database.Conn(), []byte(`{"client_name":"Cursor","redirect_uris":["cursor://anysphere.cursor-mcp/oauth/callback"]}`), "192.0.2.1", 0)
 	require.Nil(t, oauthErr)
 	_, oauthErr = ResolveClient(t.Context(), database.Conn(), nil, registered.ID, "http://localhost:52291/callback")
 	require.NotNil(t, oauthErr)
@@ -259,7 +259,7 @@ func TestRegisterClientAllowsCursorRedirects(t *testing.T) {
 	r := support.Setup(t)
 	defer r.Close()
 
-	client, oauthErr := RegisterClient(database.Conn(), []byte(`{"client_name":"Cursor","redirect_uris":["cursor://anysphere.cursor-mcp/oauth/callback"]}`), 0)
+	client, oauthErr := RegisterClient(database.Conn(), []byte(`{"client_name":"Cursor","redirect_uris":["cursor://anysphere.cursor-mcp/oauth/callback"]}`), "192.0.2.1", 0)
 	require.Nil(t, oauthErr)
 	require.Contains(t, client.RedirectURIs, "http://localhost:8787/callback")
 	require.Contains(t, client.RedirectURIs, "cursor://anysphere.cursor-mcp/oauth/callback")

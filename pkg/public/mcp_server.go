@@ -357,10 +357,13 @@ func (s *Server) handleMCPRegister(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, &mcpserver.OAuthError{Code: "invalid_client_metadata", Description: "request body is not valid", Status: http.StatusBadRequest})
 		return
 	}
-	client, oauthErr := mcpserver.RegisterClient(database.DB(r.Context()), body, s.mcpRegistrationLimit)
+	client, oauthErr := mcpserver.RegisterClient(database.DB(r.Context()), body, trustedClientIP(r), s.mcpRegistrationLimit)
 	if oauthErr != nil {
-		if oauthErr.Status == http.StatusTooManyRequests {
+		switch oauthErr.Status {
+		case http.StatusTooManyRequests:
 			w.Header().Set("Retry-After", strconv.Itoa(int(models.MCPOAuthRegistrationWindow/time.Second)))
+		case http.StatusServiceUnavailable:
+			w.Header().Set("Retry-After", "1")
 		}
 		writeOAuthError(w, oauthErr)
 		return

@@ -1653,7 +1653,8 @@ CREATE TABLE public.mcp_oauth_clients (
     client_name text DEFAULT ''::text NOT NULL,
     redirect_uris jsonb DEFAULT '[]'::jsonb NOT NULL,
     created_at timestamp without time zone NOT NULL,
-    provisional_expires_at timestamp with time zone
+    provisional_expires_at timestamp with time zone,
+    registration_source text
 );
 
 
@@ -8200,7 +8201,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261222161630	f
+20261222163616	f
 \.
 
 

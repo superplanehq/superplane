@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ const (
 	AuthorizationCodeTTL     = 10 * time.Minute
 	RefreshTokenTTL          = 30 * 24 * time.Hour
 	defaultRegistrationLimit = 120
+	maxRegistrationPerSource = 10
 	provisionalClientTTL     = 24 * time.Hour
 	maxClientNameBytes       = 256
 	maxRedirectURIs          = 10
@@ -449,7 +451,7 @@ func RefreshTokens(tx *gorm.DB, values url.Values, resource string) (*TokenIssue
 	return &issue, refresh, nil
 }
 
-func RegisterClient(db *gorm.DB, body []byte, limit int) (*Client, *OAuthError) {
+func RegisterClient(db *gorm.DB, body []byte, clientIP string, limit int) (*Client, *OAuthError) {
 	var payload struct {
 		ClientName   string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
@@ -493,14 +495,33 @@ func RegisterClient(db *gorm.DB, body []byte, limit int) (*Client, *OAuthError) 
 		lifetime = provisionalClientTTL
 	}
 	stored := models.NewMCPOAuthClient(clientID, name, redirectURIs)
-	err = models.RegisterMCPOAuthClient(db, stored, limit, lifetime)
+	source := registrationSource(clientIP)
+	stored.RegistrationSource = &source
+	sourceLimit := min(maxRegistrationPerSource, max(1, limit/2))
+	err = models.RegisterMCPOAuthClient(db, stored, limit, sourceLimit, lifetime)
 	if errors.Is(err, models.ErrMCPOAuthRegistrationLimit) {
 		return nil, &OAuthError{Code: "rate_limit_exceeded", Description: "The client registration limit is reached. Try again later.", Status: http.StatusTooManyRequests}
+	}
+	if errors.Is(err, models.ErrMCPOAuthRegistrationBusy) {
+		return nil, &OAuthError{Code: "temporarily_unavailable", Description: "Client registration is busy. Try again later.", Status: http.StatusServiceUnavailable}
 	}
 	if err != nil {
 		return nil, &OAuthError{Code: "server_error", Description: "failed to create client", Status: http.StatusInternalServerError}
 	}
 	return &Client{ID: stored.ClientID, Name: stored.ClientName, RedirectURIs: []string(stored.RedirectURIs)}, nil
+}
+
+func registrationSource(clientIP string) string {
+	addr, err := netip.ParseAddr(clientIP)
+	if err != nil {
+		return crypto.HashToken("unknown")
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		// IPv6 privacy addresses on the same network share a budget.
+		return crypto.HashToken(netip.PrefixFrom(addr, 64).Masked().String())
+	}
+	return crypto.HashToken(addr.String())
 }
 
 func credentialLookupError(err error) *OAuthError {
