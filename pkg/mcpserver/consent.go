@@ -225,6 +225,14 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
       cursor: pointer;
     }
     button:hover { opacity: 0.92; }
+    form.deny { margin-top: 0.75rem; }
+    form.deny button {
+      margin-top: 0;
+      background: var(--card);
+      color: var(--foreground);
+      border: 1px solid var(--border);
+    }
+    form.deny button:hover { background: var(--muted); }
     fieldset.workspaces {
       margin: 1.25rem 0 0;
       padding: 0;
@@ -310,6 +318,10 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
     {{else}}
     <p class="empty">This account has no organization that this application can use.</p>
     {{end}}
+    <form class="deny" method="post" action="/oauth/authorize">
+      <input type="hidden" name="consent" value="{{.Consent}}">
+      <button type="submit" name="decision" value="deny">Deny access</button>
+    </form>
   </main>
 </body>
 </html>`))
