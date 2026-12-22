@@ -37,6 +37,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/grpc"
 	factoryactions "github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/messages"
+	"github.com/superplanehq/superplane/pkg/integrations/linear"
 	"github.com/superplanehq/superplane/pkg/integrations/sentry"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/licensing"
@@ -2136,6 +2137,10 @@ func organizationIDForWebhookNode(tx *gorm.DB, node models.CanvasNode) string {
 }
 
 func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
+	s.handleWebhook(w, r, false)
+}
+
+func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, verifiedLinearAppDelivery bool) {
 	vars := mux.Vars(r)
 	webhookIDFromRequest := vars["webhookID"]
 	webhookID, err := uuid.Parse(webhookIDFromRequest)
@@ -2154,10 +2159,8 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 
 	body, err := io.ReadAll(r.Body)
-	track := s.openLinearWebhookReceipt(r.Context(), webhook, r.Header, body)
 	if err != nil {
 		if _, ok := err.(*http.MaxBytesError); ok {
-			track.complete(r.Context(), http.StatusRequestEntityTooLarge, 0)
 			http.Error(
 				w,
 				fmt.Sprintf("Request body is too large - must be up to %d bytes", MaxEventSize),
@@ -2167,7 +2170,6 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		track.complete(r.Context(), http.StatusBadRequest, 0)
 		http.Error(w, "Error reading request body", http.StatusBadRequest)
 		return
 	}
@@ -2179,10 +2181,16 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	if webhook.IsManaged() {
 		if code, err := s.authenticateFactoryWebhook(r.Context(), webhook, r.Header, body); err != nil {
-			track.complete(r.Context(), code, 0)
 			http.Error(w, err.Error(), code)
 			return
 		}
+	}
+
+	integration := linearReceiptIntegration(r.Context(), webhook)
+	var track *linearWebhookTrack
+	verifiedLinearDelivery := integration != nil && (verifiedLinearAppDelivery || s.linearReceiptSignatureMatches(r.Context(), webhook, r.Header.Get(linear.SignatureHeader), body))
+	if verifiedLinearDelivery {
+		track = openLinearWebhookReceipt(r.Context(), integration, webhook.ID, r.Header, body)
 	}
 
 	nodes, err := models.FindActiveWebhookNodes(webhookID)
@@ -2236,6 +2244,9 @@ func (s *Server) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		code, response, organizationID, err := s.executeWebhookNode(requestCtx, body, r.Header, r.URL.Query(), node, onNewEvents, recordExecution)
 		if err != nil {
 			track.complete(requestCtx, code, len(nodes))
+			if integration != nil && !verifiedLinearDelivery && code == http.StatusForbidden {
+				storeRejectedLinearWebhookReceipt(requestCtx, integration, webhook.ID)
+			}
 			s.replyWebhookError(w, r, webhook, node, code, err, organizationID)
 			return
 		}
