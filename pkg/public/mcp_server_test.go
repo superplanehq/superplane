@@ -2,10 +2,12 @@ package public
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 const mcpTestPKCEVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
@@ -405,7 +408,116 @@ func TestMCPUnauthenticatedGETReturns401(t *testing.T) {
 	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), "http://localhost:8000/.well-known/oauth-protected-resource/mcp")
 }
 
+func TestMCPRegisterRejectsOversizedMetadata(t *testing.T) {
+	_, server, _ := mcpEnabledServer(t)
+	const valid = `{"redirect_uris":["http://127.0.0.1/callback"]}`
+	for name, body := range map[string]string{
+		"body":       valid + strings.Repeat(" ", (1<<20)-len(valid)) + "x",
+		"name":       `{"client_name":"` + strings.Repeat("é", 129) + `","redirect_uris":["http://127.0.0.1/callback"]}`,
+		"URI count":  `{"redirect_uris":[` + strings.Repeat(`"http://127.0.0.1/callback",`, 10) + `"http://127.0.0.1/callback"]}`,
+		"URI length": `{"redirect_uris":["http://127.0.0.1/` + strings.Repeat("x", 2048) + `"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, mcpRequest(http.MethodPost, mcpserver.PathRegister, body))
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Contains(t, rec.Body.String(), `"error":"invalid_client_metadata"`)
+		})
+	}
+	var count int64
+	require.NoError(t, database.DB(t.Context()).Model(&models.MCPOAuthClient{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestMCPRegisterSharesQuotaAcrossServers(t *testing.T) {
+	r, first, _ := mcpEnabledServer(t)
+	second, _, _ := setupTestServer(r, t)
+	first.mcpRegistrationLimit = 2
+	second.mcpRegistrationLimit = 2
+	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "no")
+	register := func(server *Server, peer string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`)
+		req.RemoteAddr = peer
+		server.Router.ServeHTTP(rec, req)
+		return rec
+	}
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 8)
+	for i := range cap(results) {
+		server := []*Server{first, second}[i%2]
+		go func() {
+			<-start
+			results <- register(server, "192.0.2."+strconv.Itoa(i+1)+":1234")
+		}()
+	}
+	close(start)
+	created := 0
+	for range cap(results) {
+		rec := <-results
+		if rec.Code == http.StatusCreated {
+			created++
+			continue
+		}
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"error":"rate_limit_exceeded"`)
+		seconds, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+		require.NoError(t, err)
+		require.Positive(t, seconds)
+	}
+	require.Equal(t, 2, created)
+	db := database.DB(t.Context())
+	var clients []models.MCPOAuthClient
+	require.NoError(t, db.Find(&clients).Error)
+	require.Len(t, clients, 2)
+	for _, client := range clients {
+		require.Nil(t, client.ProvisionalExpiresAt)
+	}
+	require.NoError(t, db.Model(&clients[0]).Update("created_at", time.Now().Add(-2*time.Hour)).Error)
+	require.Equal(t, http.StatusCreated, register(second, "192.0.2.9:1234").Code)
+	require.Equal(t, http.StatusTooManyRequests, register(first, "192.0.2.10:1234").Code)
+}
+
+func TestMCPRegisterLimitsSourceAcrossServers(t *testing.T) {
+	r, first, _ := mcpEnabledServer(t)
+	second, _, _ := setupTestServer(r, t)
+	first.mcpRegistrationLimit = 4
+	second.mcpRegistrationLimit = 4
+	t.Setenv(TrustedProxiesEnv, "192.0.2.10")
+	register := func(server *Server, peer, forwarded string, want int) {
+		t.Helper()
+		req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`)
+		req.RemoteAddr = peer
+		req.Header.Set("X-Forwarded-For", forwarded)
+		rec := httptest.NewRecorder()
+		server.Router.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code, rec.Body.String())
+	}
+	register(first, "192.0.2.1:1234", "198.51.100.1", http.StatusCreated)
+	register(second, "192.0.2.10:1234", "192.0.2.1", http.StatusCreated)
+	register(second, "192.0.2.1:5678", "198.51.100.2", http.StatusTooManyRequests)
+	register(first, "192.0.2.10:5678", "192.0.2.2", http.StatusCreated)
+}
+
+func TestMCPRegisterReturnsRetryableResponseWhenLockIsBusy(t *testing.T) {
+	_, server, _ := mcpEnabledServer(t)
+	tx := database.DB(t.Context()).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "mcp-oauth-registration").Error)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	req := mcpRequest(http.MethodPost, mcpserver.PathRegister, `{"redirect_uris":["http://127.0.0.1/callback"]}`).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	server.Router.ServeHTTP(rec, req)
+	require.NoError(t, ctx.Err())
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	require.Equal(t, "1", rec.Header().Get("Retry-After"))
+}
+
 func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
+	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "yes")
 	r := support.Setup(t)
 	server, _, token := setupTestServer(r, t)
 	handler := server.httpHandler()
@@ -429,6 +541,11 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(regRec.Body.Bytes(), &registeredClient))
 	require.NotEmpty(t, registeredClient.ClientID)
+	db := database.DB(t.Context())
+	client, err := models.FindMCPOAuthClient(db, registeredClient.ClientID)
+	require.NoError(t, err)
+	require.NotNil(t, client.ProvisionalExpiresAt)
+	provisionalExpiry := *client.ProvisionalExpiresAt
 
 	query := url.Values{}
 	query.Set("client_id", registeredClient.ClientID)
@@ -470,10 +587,44 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 		assert.Contains(t, rec.Result().Header.Get("Content-Type"), "text/html")
 		assertFramingDenied(t, rec.Result().Header)
 	})
+	stillProvisional, err := models.FindMCPOAuthClient(db, client.ClientID)
+	require.NoError(t, err)
+	require.NotNil(t, stillProvisional.ProvisionalExpiresAt)
 
 	form.Set("factory_id", factory.ID.String())
 	form.Set("scope", "work_orders:create work_orders:update")
-	postRec := submitConsent()
+	require.NoError(t, db.Model(client).Update("provisional_expires_at", time.Now().Add(-time.Minute)).Error)
+	expired := submitConsent()
+	require.Equal(t, http.StatusBadRequest, expired.Code)
+	require.Contains(t, expired.Body.String(), `"error":"invalid_client"`)
+	var codes int64
+	require.NoError(t, db.Model(&models.MCPOAuthCode{}).Where("client_id = ?", client.ClientID).Count(&codes).Error)
+	require.Zero(t, codes)
+	require.NoError(t, db.Model(client).Update("provisional_expires_at", provisionalExpiry).Error)
+	t.Setenv("SUPERPLANE_MCP_REGISTRATION_RETENTION", "no")
+	var postRec *httptest.ResponseRecorder
+	t.Run("cleanup overlaps approval", func(t *testing.T) {
+		var deleted int64
+		var cleanupErr error
+		cleanupRan := false
+		creates := db.Callback().Create()
+		const callback = "test_mcp_cleanup_during_approval"
+		require.NoError(t, creates.Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Table != "mcp_oauth_codes" {
+				return
+			}
+			cleanupRan = true
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			deleted, cleanupErr = models.DeleteExpiredMCPOAuthClients(database.DB(ctx), provisionalExpiry.Add(time.Second), 500)
+		}))
+		t.Cleanup(func() { require.NoError(t, creates.Remove(callback)) })
+		postRec = submitConsent()
+		require.Equal(t, http.StatusFound, postRec.Code, postRec.Body.String())
+		require.True(t, cleanupRan)
+		require.NoError(t, cleanupErr)
+		require.Zero(t, deleted)
+	})
 	require.Equal(t, http.StatusFound, postRec.Code)
 	location, err := url.Parse(postRec.Header().Get("Location"))
 	require.NoError(t, err)
@@ -497,6 +648,21 @@ func TestMCPEphemeralLoopbackAuthorizeAndExchange(t *testing.T) {
 	claims, err := mcpserver.ParseAccessToken(server.jwt, tokenBody["access_token"].(string), "http://localhost:8000/mcp")
 	require.NoError(t, err)
 	require.Equal(t, []string{"work_orders:read"}, claims.Scopes)
+
+	_, err = models.DeleteExpiredMCPOAuthClients(db, provisionalExpiry.Add(time.Second), 500)
+	require.NoError(t, err)
+	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {client.ClientID}, "refresh_token": {tokenBody["refresh_token"].(string)}}
+	refreshReq := mcpRequest(http.MethodPost, mcpserver.PathToken, refresh.Encode())
+	refreshReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	refreshRec := httptest.NewRecorder()
+	server.Router.ServeHTTP(refreshRec, refreshReq)
+	require.Equal(t, http.StatusOK, refreshRec.Code, refreshRec.Body.String())
+	require.NoError(t, models.DeleteMCPOAuthRefreshTokensForClient(db, r.Organization.ID, factory.ID, r.User, client.ClientID))
+	_, err = models.DeleteExpiredMCPOAuthClients(db, provisionalExpiry.Add(time.Second), 500)
+	require.NoError(t, err)
+	approved, err := models.FindMCPOAuthClient(db, client.ClientID)
+	require.NoError(t, err)
+	require.Nil(t, approved.ProvisionalExpiresAt)
 }
 
 func TestMCPAuthorizeWithoutMatchingWorkspacesForDoesNotCreateCode(t *testing.T) {
