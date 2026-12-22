@@ -3,13 +3,14 @@ import { useWorkOrderFileUpload } from "@/hooks/useWorkOrderFileUpload";
 import type { ReactNode } from "react";
 
 import { analysisFirstResultDelivered } from "../lib/analysisOutcome";
-import { currentPlanningRunFailure, latestBacklogAnalysisRun, type BacklogAnalysisRun } from "../lib/backlogAnalysis";
+import { latestBacklogAnalysisRun, type BacklogAnalysisRun } from "../lib/backlogAnalysis";
 import { factoryPlanningEnabled } from "../pages/planningSettingsModel";
 import { draftStripAnalysis } from "../pages/work-order-split-run/draftStripAnalysis";
 import { useBacklogPlanningRunRefresh } from "../pages/work-order-split-run/useBacklogPlanningRunRefresh";
 import type { IntentAnalysisChat } from "../pages/work-order-split-run/intentAnalysisChat";
 import type { SplitRunFixture } from "../pages/work-order-split-run/splitRunMocks";
 import { useAnalysisPlanningSession } from "../pages/work-order-split-run/useAnalysisPlanningSession";
+import { useCurrentPlanningRunFailure } from "../pages/work-order-split-run/useSplitRunLiveCanvas";
 
 export type MobileRefineChat = {
   /** Refine chat for a Planning draft that has a session. Undefined otherwise. */
@@ -68,6 +69,7 @@ export function useMobileRefineChat({
     hasSession: Boolean(analysis.session),
     latestRun: latestBacklogAnalysisRun(analysisRuns)?.run,
   });
+  const planningFailure = useCurrentPlanningRunFailure(analysis.run, analysisRuns);
   if (!refines) {
     return { loadFailed: false, sessionMissing: false };
   }
@@ -82,7 +84,7 @@ export function useMobileRefineChat({
         factoryKey,
         fixture,
         analysis,
-        planningFailure: currentPlanningRunFailure(analysis.run, analysisRuns),
+        planningFailure,
         canUpdate,
       },
       modelSelect,

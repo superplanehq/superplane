@@ -511,19 +511,20 @@ func serializePlanningSessionActivity(activity models.PlanningSessionActivity) *
 			outputs = append(outputs, &pb.PlanningSessionActivityOutput{Stream: output.Stream, Text: output.Text})
 		}
 		serialized := &pb.PlanningSessionActivityItem{
-			Type:          item.Type,
-			Id:            item.ID,
-			Kind:          item.Kind,
-			Text:          item.Text,
-			Name:          item.Name,
-			Input:         item.Input,
-			Output:        item.Output,
-			OutputStreams: outputs,
-			Status:        item.Status,
-			Code:          item.Code,
-			DurationMs:    item.DurationMs,
-			Signal:        item.Signal,
-			Truncated:     item.Truncated,
+			Type:           item.Type,
+			Id:             item.ID,
+			Kind:           item.Kind,
+			Text:           item.Text,
+			Name:           item.Name,
+			Input:          item.Input,
+			Output:         item.Output,
+			OutputStreams:  outputs,
+			Status:         item.Status,
+			ProviderStatus: item.ProviderStatus,
+			Code:           item.Code,
+			DurationMs:     item.DurationMs,
+			Signal:         item.Signal,
+			Truncated:      item.Truncated,
 		}
 		if item.StartedAt > 0 {
 			serialized.StartedAt = timestamppb.New(time.UnixMilli(item.StartedAt))
