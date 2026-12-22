@@ -364,7 +364,7 @@ func TestRunSuperPlaneReviewerScriptUsesHostedModel(t *testing.T) {
 		"machineType":    testRunnerMachineType,
 		"enableReviewer": true,
 		"thinkingLevel":  "high",
-		"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "runner review --base main"}},
+		"steps":          []map[string]any{{"name": "Review", "type": "bash", "command": "roborev review --local"}},
 	}, core.DefaultHostedLLMModel{
 		Provider: models.UsageProviderOpenRouter, Model: "anthropic/claude-sonnet-4-6",
 	}, core.HostedLLMAccess{
