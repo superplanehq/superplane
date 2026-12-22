@@ -71,6 +71,12 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 		map[string]any{runneraction.ExecutionMetadataBrokerTaskID: task.ID.String()},
 	)
 	otherCanvas, _ := support.CreateCanvas(t, r.Organization.ID, r.User, nil, nil)
+	classifiedTask := createSessionRunnerTask(t, r)
+	require.NoError(t, database.DB(t.Context()).Model(&classifiedTask).Update("log_contains_secrets", true).Error)
+	classifiedCanvas, classifiedExecution := createCanvasWithComponentExecution(
+		t, r, runneraction.ComponentName, "classified-runner",
+		map[string]any{runneraction.ExecutionMetadataBrokerTaskID: classifiedTask.ID.String()},
+	)
 	readKey := func(name, allowedCanvas string, grantRole bool) (*models.User, string) {
 		key, err := models.CreateAPIKey(database.DB(t.Context()), r.Organization.ID, name, nil, r.User, nil, []string{allowedCanvas})
 		require.NoError(t, err)
@@ -82,34 +88,52 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 		}
 		return key, token
 	}
-	scopedToken := func(subject, action, allowedCanvas string) string {
+	scopedToken := func(subject, action, allowedCanvas string, extraPermissions ...jwt.Permission) string {
+		permissions := append([]jwt.Permission{
+			{ResourceType: "canvases", Action: action, Resources: []string{allowedCanvas}},
+		}, extraPermissions...)
 		token, err := signer.GenerateScopedToken(jwt.ScopedTokenClaims{
 			Subject: subject,
 			OrgID:   r.Organization.ID.String(),
 			Purpose: "canvas-read-test",
-			Scopes: jwt.ScopesFromPermissions([]jwt.Permission{
-				{ResourceType: "canvases", Action: action, Resources: []string{allowedCanvas}},
-			}),
+			Scopes:  jwt.ScopesFromPermissions(permissions),
 		}, time.Hour)
 		require.NoError(t, err)
 		return token
 	}
-	_, matchingKey := readKey("matching key", strings.ToUpper(canvasID.String()), true)
+	matchingUser, matchingKey := readKey("matching key", strings.ToUpper(canvasID.String()), true)
 	otherKey, nonmatchingKey := readKey("other canvas key", otherCanvas.ID.String(), true)
 	_, noRoleKey := readKey("key without canvas read", canvasID.String(), false)
+	operator := support.CreateUser(t, r, r.Organization.ID)
+	_, classifiedKey := readKey("classified canvas key", classifiedCanvas.String(), true)
+	for _, token := range []string{classifiedKey, scopedToken(operator.ID.String(), "read", classifiedCanvas.String())} {
+		path := fmt.Sprintf("/api/v1/canvases/%s/node-executions/%s", classifiedCanvas, classifiedExecution)
+		for suffix, status := range map[string]int{"/runner-live-logs/session": http.StatusOK, "/runner-logs": http.StatusNoContent} {
+			req := httptest.NewRequest(http.MethodGet, path+suffix, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, req)
+			require.Equal(t, status, rec.Code, rec.Body.String())
+		}
+	}
+	secretRead := jwt.Permission{ResourceType: "secrets", Action: "read"}
+	limitedSecretRead := jwt.Permission{ResourceType: "secrets", Action: "read", Resources: []string{"test-secret"}}
 
 	executionPath := fmt.Sprintf("/api/v1/canvases/%s/node-executions/%s", canvasID, executionID)
 	for _, test := range []struct {
-		name    string
-		token   string
-		allowed bool
+		name, token                string
+		readCanvas, readRunnerLogs bool
 	}{
-		{name: "API key for this canvas", token: matchingKey, allowed: true},
+		{name: "API key for this canvas", token: matchingKey, readCanvas: true},
 		{name: "API key for another canvas", token: nonmatchingKey},
 		{name: "API key without RBAC permission", token: noRoleKey},
-		{name: "token with canvas read scope", token: scopedToken(r.User.String(), "read", canvasID.String()), allowed: true},
+		{name: "token with canvas read scope", token: scopedToken(r.User.String(), "read", canvasID.String()), readCanvas: true},
+		{name: "token with canvas and organization secret read scopes", token: scopedToken(r.User.String(), "read", canvasID.String(), secretRead), readCanvas: true, readRunnerLogs: true},
+		{name: "token with both scopes for an operator", token: scopedToken(operator.ID.String(), "read", canvasID.String(), secretRead), readCanvas: true},
+		{name: "token with resource-limited secret read scope", token: scopedToken(r.User.String(), "read", canvasID.String(), limitedSecretRead), readCanvas: true},
 		{name: "token without read scope", token: scopedToken(r.User.String(), "update", canvasID.String())},
-		{name: "token for another canvas", token: scopedToken(r.User.String(), "read", otherCanvas.ID.String())},
+		{name: "token for another canvas", token: scopedToken(r.User.String(), "read", otherCanvas.ID.String(), secretRead)},
+		{name: "token with secret read scope whose API key is canvas scoped", token: scopedToken(matchingUser.ID.String(), "read", canvasID.String(), secretRead), readCanvas: true},
 		{name: "token whose API key excludes this canvas", token: scopedToken(otherKey.ID.String(), "read", canvasID.String())},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -122,7 +146,7 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 				if response != nil {
 					defer response.Body.Close()
 				}
-				if test.allowed {
+				if test.readCanvas {
 					require.NoError(t, err)
 					require.Equal(t, http.StatusSwitchingProtocols, response.StatusCode)
 					return
@@ -134,10 +158,11 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 			for _, route := range []struct {
 				name, path string
 				success    int
+				allowed    bool
 			}{
-				{"file", "/api/v1/canvases/" + canvasID.String() + "/file?path=canvas.yaml", http.StatusOK},
-				{"runner log session", executionPath + "/runner-live-logs/session", http.StatusOK},
-				{"runner logs", executionPath + "/runner-logs", http.StatusNoContent},
+				{"file", "/api/v1/canvases/" + canvasID.String() + "/file?path=canvas.yaml", http.StatusOK, test.readCanvas},
+				{"runner log session", executionPath + "/runner-live-logs/session", http.StatusOK, test.readRunnerLogs},
+				{"runner logs", executionPath + "/runner-logs", http.StatusNoContent, test.readRunnerLogs},
 			} {
 				t.Run(route.name, func(t *testing.T) {
 					req := httptest.NewRequest(http.MethodGet, route.path, nil)
@@ -145,7 +170,7 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 					rec := httptest.NewRecorder()
 					server.Router.ServeHTTP(rec, req)
 					want := http.StatusForbidden
-					if test.allowed {
+					if route.allowed {
 						want = route.success
 					}
 					require.Equal(t, want, rec.Code, rec.Body.String())
@@ -153,4 +178,16 @@ func TestCanvasDataRoutesRequireReadPermissionAndScope(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("expired legacy logs are unavailable even with secret read", func(t *testing.T) {
+		require.NoError(t, database.DB(t.Context()).Model(&task).Update("finished_at", time.Now().AddDate(0, 0, -31)).Error)
+		token := scopedToken(r.User.String(), "read", canvasID.String(), secretRead)
+		for _, suffix := range []string{"/runner-live-logs/session", "/runner-logs"} {
+			req := httptest.NewRequest(http.MethodGet, executionPath+suffix, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			server.Router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		}
+	})
 }
