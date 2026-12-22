@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { type Sentry, normalizeApiRouteTemplate, normalizeSentryFingerprint } from "./sentry";
+import { normalizeApiRouteTemplate, normalizeSentryFingerprint, type Sentry } from "./sentry";
 
 function buildMessageEvent(message: string, requestUrl?: string): Sentry.Event {
   return {
