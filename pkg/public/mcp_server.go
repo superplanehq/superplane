@@ -327,16 +327,7 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	access, err := mcpserver.MintAccessToken(s.jwt, mcpserver.AccessClaims{
-		PasswordVersion: issue.PasswordVersion,
-		UserID:          issue.UserID,
-		OrgID:           issue.OrgID,
-		FactoryID:       issue.FactoryID,
-		FactoryIDs:      issue.FactoryIDs,
-		ClientID:        issue.ClientID,
-		Resource:        issue.Resource,
-		Scopes:          issue.Scopes,
-	}, mcpserver.AccessTokenTTL)
+	access, err := mcpserver.MintAccessToken(s.jwt, issue.AccessClaims(), mcpserver.AccessTokenTTL)
 	if err != nil {
 		writeOAuthError(w, &mcpserver.OAuthError{Code: "server_error", Description: "failed to mint access token", Status: http.StatusInternalServerError})
 		return
@@ -403,7 +394,8 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !mcpserver.AccessGrantIsActive(database.DB(r.Context()), claims, time.Now()) {
+	grantScopes := mcpserver.ActiveAccessGrantScopes(database.DB(r.Context()), claims, time.Now())
+	if len(grantScopes) == 0 {
 		w.Header().Set("WWW-Authenticate", mcpserver.WWWAuthenticate(origin))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -440,9 +432,15 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			Encryptor:   s.encryptor,
 			AuthService: s.authService,
 		},
-		BaseURL: s.BaseURL,
+		BaseURL:     s.BaseURL,
+		GrantScopes: grantScopes,
 	}
-	response := mcpserver.HandleJSONRPC(r.Context(), runtime, claims, message)
+	response, scopeErr := mcpserver.HandleJSONRPC(r.Context(), runtime, claims, message)
+	if scopeErr != nil {
+		w.Header().Set("WWW-Authenticate", mcpserver.InsufficientScopeChallenge(origin, scopeErr.ChallengeScopes))
+		http.Error(w, scopeErr.Error(), http.StatusForbidden)
+		return
+	}
 	if response != nil && response.Error != nil {
 		logging.AddRequestLogFields(r.Context(), log.Fields{"outcome": "failure"})
 	}

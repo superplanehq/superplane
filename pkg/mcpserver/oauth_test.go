@@ -521,7 +521,7 @@ func TestAccessGrantRejectsSmallerWorkspaceSet(t *testing.T) {
 		ExpiresAt:      time.Now().Add(time.Hour),
 	}))
 
-	active := AccessGrantIsActive(database.Conn(), &AccessClaims{
+	grantScopes := ActiveAccessGrantScopes(database.Conn(), &AccessClaims{
 		UserID:     r.User,
 		OrgID:      r.Organization.ID,
 		FactoryID:  first,
@@ -530,11 +530,11 @@ func TestAccessGrantRejectsSmallerWorkspaceSet(t *testing.T) {
 		Resource:   "http://localhost:8000/mcp",
 		Scopes:     []string{scopeRead},
 	}, time.Now())
-	require.False(t, active)
+	require.Empty(t, grantScopes)
 
 	ids, err := models.NormalizeFactoryIDs([]uuid.UUID{second, first})
 	require.NoError(t, err)
-	active = AccessGrantIsActive(database.Conn(), &AccessClaims{
+	grantScopes = ActiveAccessGrantScopes(database.Conn(), &AccessClaims{
 		UserID:     r.User,
 		OrgID:      r.Organization.ID,
 		FactoryIDs: ids,
@@ -542,7 +542,7 @@ func TestAccessGrantRejectsSmallerWorkspaceSet(t *testing.T) {
 		Resource:   "http://localhost:8000/mcp",
 		Scopes:     []string{scopeRead},
 	}, time.Now())
-	require.True(t, active)
+	require.NotEmpty(t, grantScopes)
 }
 
 func TestReadOnlyReconnectionDoesNotRestoreWriteAccess(t *testing.T) {
@@ -559,16 +559,16 @@ func TestReadOnlyReconnectionDoesNotRestoreWriteAccess(t *testing.T) {
 	require.NoError(t, err)
 	_, err = storeRefreshToken(db, grant)
 	require.NoError(t, err)
-	require.True(t, AccessGrantIsActive(db, &old, time.Now()))
+	require.NotEmpty(t, ActiveAccessGrantScopes(db, &old, time.Now()))
 	require.NoError(t, models.DeleteMCPOAuthRefreshTokensForWorkspaceSet(db, old.OrgID, old.UserID, old.ClientID, old.WorkspaceIDs()))
 
 	grant.Scopes = []string{"work_orders:read"}
 	_, err = storeRefreshToken(db, grant)
 	require.NoError(t, err)
-	require.False(t, AccessGrantIsActive(db, &old, time.Now()))
+	require.Empty(t, ActiveAccessGrantScopes(db, &old, time.Now()))
 	readOnly := old
 	readOnly.Scopes = grant.Scopes
-	require.True(t, AccessGrantIsActive(db, &readOnly, time.Now()))
+	require.NotEmpty(t, ActiveAccessGrantScopes(db, &readOnly, time.Now()))
 
 	runtime := &Runtime{Auth: r.AuthService}
 	result, err := runtime.CallTool(t.Context(), &readOnly, "get_task", map[string]any{"task": order.ID.String()})
@@ -576,6 +576,7 @@ func TestReadOnlyReconnectionDoesNotRestoreWriteAccess(t *testing.T) {
 	require.Contains(t, result.Content[0]["text"], "Readable task")
 	for _, tool := range []string{"create_task", "hand_off_task"} {
 		_, err = runtime.CallTool(t.Context(), &readOnly, tool, map[string]any{"title": "Write denied"})
-		require.EqualError(t, err, "Not found")
+		var scopeErr *InsufficientScopeError
+		require.ErrorAs(t, err, &scopeErr)
 	}
 }
