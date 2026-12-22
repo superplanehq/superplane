@@ -37,7 +37,7 @@ type cursorCatalogSnapshot struct {
 }
 
 // SelectableCursorModels reads only persisted entitlement. Use one database
-// snapshot for the owner, feature flag and policy when serving a preview.
+// snapshot for the owner and policy when serving a preview.
 func SelectableCursorModels(tx *gorm.DB, orgID uuid.UUID, factory *Factory, callerID uuid.UUID, taskRef string) (CursorModelSelection, error) {
 	out := CursorModelSelection{Status: CursorCatalogUnavailable}
 	if (factory != nil && factory.OrganizationID != orgID) || (factory == nil && taskRef != "") {
@@ -54,12 +54,8 @@ func SelectableCursorModels(tx *gorm.DB, orgID uuid.UUID, factory *Factory, call
 			return out, err
 		}
 	}
-	enabled, err := CursorSubscriptionAvailable(tx, orgID)
-	if err != nil || !enabled {
-		return out, err
-	}
 	var snapshot cursorCatalogSnapshot
-	err = readyCursorConnections(tx, orgID).
+	err := readyCursorConnections(tx, orgID).
 		Where("cursor_connections.owner_user_id = ?", ownerID).
 		Select(`CASE WHEN `+cursorBoundCatalogSQL+` THEN catalog_models->'models' END AS catalog_models,
 			CASE WHEN `+cursorBoundCatalogSQL+` THEN ?
@@ -185,7 +181,7 @@ func (selection CursorModelSelection) resolve(requested string) (string, error) 
 
 // EligibleCursorOwners checks all connected members against one workspace policy.
 func (f *Factory) EligibleCursorOwners(tx *gorm.DB) (map[uuid.UUID]bool, error) {
-	if err := CheckCursorFeature(tx, f.OrganizationID); err != nil {
+	if _, err := FindOrganizationByIDInTransaction(tx, f.OrganizationID.String()); err != nil {
 		return nil, err
 	}
 	policy, err := FindFactoryLLMModelAllowlist(tx, f.ID, UsageProviderCursor, UsageFundingSourceSubscription)
@@ -214,12 +210,11 @@ func (f *Factory) EligibleCursorOwners(tx *gorm.DB) (map[uuid.UUID]bool, error) 
 
 // ListEligibleCursorModels supplies the shared policy union, with no provider or credential access.
 func ListEligibleCursorModels(tx *gorm.DB, orgID uuid.UUID) ([]string, map[string]string, error) {
-	enabled, err := CursorSubscriptionAvailable(tx, orgID)
-	if err != nil || !enabled {
+	if _, err := FindOrganizationByIDInTransaction(tx, orgID.String()); err != nil {
 		return nil, nil, err
 	}
 	var snapshots []cursorCatalogSnapshot
-	err = readyCursorConnections(tx, orgID).Where(cursorBoundCatalogSQL).
+	err := readyCursorConnections(tx, orgID).Where(cursorBoundCatalogSQL).
 		Select("catalog_models->'models' AS catalog_models").Order("cursor_connections.owner_user_id").Scan(&snapshots).Error
 	if err != nil {
 		return nil, nil, err
@@ -240,7 +235,7 @@ func ListEligibleCursorModels(tx *gorm.DB, orgID uuid.UUID) ([]string, map[strin
 
 const cursorBoundCatalogSQL = "catalog_observed_at IS NOT NULL AND catalog_models->>'credential' = encode(sha256(credential_ciphertext), 'hex')"
 
-// ValidateCursorAutomationNodes permits unrelated edits after a rollback or disconnect.
+// ValidateCursorAutomationNodes permits unrelated edits after a disconnect.
 // A task's own member and model policy are checked again at admission.
 func ValidateCursorAutomationNodes(tx *gorm.DB, canvas *Canvas, previous, nodes []Node) error {
 	var catalog *CursorModelSelection
@@ -268,9 +263,6 @@ func ValidateCursorAutomationNodes(tx *gorm.DB, canvas *Canvas, previous, nodes 
 			}
 			if factory.SubscriptionProvider() != SubscriptionProviderCursor {
 				return ErrCursorRunIneligible
-			}
-			if err := RequireCursorAdmission(tx, canvas.OrganizationID); err != nil {
-				return err
 			}
 			owner, err := uuid.Parse(factory.OnboardingConfigValue().CodexDefaultOwnerID)
 			if err != nil {

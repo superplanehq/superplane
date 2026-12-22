@@ -4,7 +4,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { FactoriesCodexUsageLimit, FactoriesFactoryCodexConnection } from "@/api-client";
 import { PermissionsContext } from "@/contexts/permissionsContextState";
 import { usePermissions } from "@/contexts/usePermissions";
-import { FEATURE_CURSOR, FEATURE_ORGANIZATION_BYOK } from "@/lib/experimentalFeatures";
+import { FEATURE_ORGANIZATION_BYOK } from "@/lib/experimentalFeatures";
 
 import { FactoriesHarness } from "../../__fixtures__/FactoriesHarness";
 import { ORGANIZATION_USERS, STORYBOOK_ME_USER_ID, daysFromNow, minutesAgo } from "../../__fixtures__/factoryPageIds";
@@ -191,13 +191,7 @@ function renderCursorSubscription(viewerConnected: boolean) {
       codexDefaultOwnerId: viewerConnected ? STORYBOOK_ME_USER_ID : connectedMembers[0]?.id,
     },
   }));
-  return (
-    <FactoriesHarness
-      pathSuffix={modelsPath}
-      experimentalFeatures={[...features, FEATURE_CURSOR]}
-      factoriesFixture={state}
-    />
-  );
+  return <FactoriesHarness pathSuffix={modelsPath} experimentalFeatures={features} factoriesFixture={state} />;
 }
 
 export const Subscription: Story = {

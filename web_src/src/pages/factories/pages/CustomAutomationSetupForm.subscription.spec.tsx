@@ -7,7 +7,6 @@ import { beforeEach, expect, it, vi } from "bun:test";
 import { MemoryRouter } from "react-router";
 
 import { AutomationModalProviders } from "./AutomationModalTestProviders";
-import { CursorSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
 import { SourceEditor } from "./customAutomationEditorTestSupport";
 import { CustomAutomationSetupForm } from "./CustomAutomationSetupForm";
 import { useCustomAutomationSetupPage } from "./useCustomAutomationSetupPage";
@@ -165,11 +164,7 @@ const subscriptionFactory: FactoriesFactory = {
 it("explains why an unattended Grok Build trigger cannot use an ineligible workspace owner", async () => {
   const user = userEvent.setup();
   const factory = { onboarding: { ...subscriptionFactory.onboarding, subscriptionProvider: "cursor" } };
-  render(
-    <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-      <Editor factory={factory} />
-    </CursorSubscriptionAccessContext.Provider>,
-  );
+  render(<Editor factory={factory} />);
   expect(screen.queryByText(/default owner/i)).toBeNull();
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
@@ -191,11 +186,7 @@ it.each([
       codexAssignmentMemberIds: [eligible ? "current" : "former"],
       codexDefaultOwnerId: defaultOwner,
     };
-    render(
-      <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-        <Editor factory={{ onboarding: ownerSettings }} />
-      </CursorSubscriptionAccessContext.Provider>,
-    );
+    render(<Editor factory={{ onboarding: ownerSettings }} />);
     await user.click(screen.getByRole("button", { name: "Add trigger" }));
     await user.click(screen.getByRole("menuitem", { name: /Schedule/ }));
     if (!defaultOwner) expect(screen.getByText(/default owner.*Grok Build/i)).toBeVisible();
@@ -210,11 +201,7 @@ it.each([
 ])("saves and reopens a native Grok Build model and selects $label", async ({ label, model, variant }) => {
   const user = userEvent.setup();
   const factory = { onboarding: { ...subscriptionFactory.onboarding, subscriptionProvider: "cursor" } };
-  const view = render(
-    <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-      <Editor factory={factory} />
-    </CursorSubscriptionAccessContext.Provider>,
-  );
+  const view = render(<Editor factory={factory} />);
   await user.click(screen.getByTestId("field-model-hosted-model"));
   expect(screen.queryByRole("menuitem", { name: "gpt-5.4" })).not.toBeInTheDocument();
   await user.click(screen.getByRole("menuitem", { name: "Composer" }));
@@ -233,11 +220,7 @@ it.each([
   });
   view.unmount();
   automation!.settings!.agent!.cursorVariant = "effort-high";
-  render(
-    <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-      <Editor factory={factory} editing />
-    </CursorSubscriptionAccessContext.Provider>,
-  );
+  render(<Editor factory={factory} editing />);
   expect(screen.getByTestId("field-model-hosted-model")).toHaveTextContent("Composer");
   await user.click(screen.getByTestId("field-model-hosted-model"));
   await user.click(screen.getByRole("menuitem", { name: label }));
@@ -280,9 +263,7 @@ it("saves command-only YAML with a thinking level in a Grok Build workspace", as
   const save = vi.fn();
   render(
     <AutomationModalProviders>
-      <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-        <SourceEditor source={source} save={save} automationId="saved" />
-      </CursorSubscriptionAccessContext.Provider>
+      <SourceEditor source={source} save={save} automationId="saved" />
     </AutomationModalProviders>,
   );
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -383,13 +364,7 @@ it.each([
   const user = userEvent.setup();
   render(
     <AutomationModalProviders>
-      <CursorSubscriptionAccessContext.Provider value={{ enabled: true }}>
-        <SourceEditor
-          source={yaml ? source.replace(`agent: ${agent}\n`, "") : source}
-          save={save}
-          automationId="saved"
-        />
-      </CursorSubscriptionAccessContext.Provider>
+      <SourceEditor source={yaml ? source.replace(`agent: ${agent}\n`, "") : source} save={save} automationId="saved" />
     </AutomationModalProviders>,
   );
   if (yaml) {

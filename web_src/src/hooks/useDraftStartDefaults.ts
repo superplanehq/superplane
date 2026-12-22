@@ -3,7 +3,6 @@ import type { CanvasesCanvas, FactoriesFactory, FactoriesPendingHandOff } from "
 import { usePermissions } from "@/contexts/usePermissions";
 import { cursorCatalogMessage, cursorVariantSelection } from "@/lib/selectableLLMModels";
 import { configuredWorkspaceSubscription } from "@/lib/subscriptionAssignment";
-import { useSubscriptionAccessBlock } from "@/pages/factories/subscriptions/subscriptionActionContext";
 import { useFactoryLineRunnerModels, type FactoryLineRunnerModels } from "./useFactoryLineRunnerModels";
 import { useFactory } from "./useFactoryData";
 import { useCanvas } from "./useCanvasData";
@@ -92,7 +91,6 @@ export function useDraftStartModels({
   footer: SplitRunFooter;
 }) {
   const cursor = configuredWorkspaceSubscription(factory?.onboarding) === "cursor";
-  const block = useSubscriptionAccessBlock(cursor ? "cursor" : undefined);
   const { currentUserId } = usePermissions();
   const startLine = resolveDraftStartLine(factory, { id: lineId, name: lineName }, pendingHandoff);
   const identity = JSON.stringify([
@@ -118,12 +116,11 @@ export function useDraftStartModels({
   const catalog = query.data;
   // Keep funding unknown until the owner's catalog loads.
   const startFunding = checkCursorCatalog ? { usesHostedFunding: catalog?.usesHostedFunding } : undefined;
-  const showPicker = loadCatalog && canShowPicker(cursor, planningEnabled, catalog, Boolean(block));
+  const showPicker = loadCatalog && canShowPicker(cursor, planningEnabled, catalog);
   const issue = draftStartIssue(query, selection, {
     lineIssue: startLine.issue,
     checkCursorCatalog,
     otherOwner: isOtherOwner(ownerIds, currentUserId),
-    accessIssue: block?.message,
   });
   return {
     footer: withStartIssue(footer, issue),
@@ -152,13 +149,8 @@ function resolveDraftStartLine(
   return { id, name, issue };
 }
 
-function canShowPicker(
-  cursor: boolean,
-  planningEnabled: boolean,
-  catalog: FactoryLineRunnerModels | undefined,
-  blocked: boolean,
-) {
-  if (catalog?.catalogStatus) return !blocked;
+function canShowPicker(cursor: boolean, planningEnabled: boolean, catalog: FactoryLineRunnerModels | undefined) {
+  if (catalog?.catalogStatus) return true;
   return planningEnabled && (!cursor || Boolean(catalog));
 }
 
@@ -195,15 +187,13 @@ function draftStartIssue(
     lineIssue,
     checkCursorCatalog,
     otherOwner,
-    accessIssue,
-  }: { lineIssue?: string; checkCursorCatalog: boolean; otherOwner: boolean; accessIssue?: string },
+  }: { lineIssue?: string; checkCursorCatalog: boolean; otherOwner: boolean },
 ) {
   if (lineIssue || !checkCursorCatalog) return lineIssue;
   if (query.isLoadingError) return "SuperPlane could not load Grok Build models. Reopen the task to try again.";
   const catalog = query.data;
   if (!catalog) return "Loading Grok Build models…";
   if (!catalog.catalogStatus) return undefined;
-  if (accessIssue) return accessIssue;
   if (catalog.catalogStatus !== "ready" || !catalog.models.length)
     return cursorCatalogMessage(catalog.catalogStatus, otherOwner);
   return cursorSelectionIssue(catalog, selection);

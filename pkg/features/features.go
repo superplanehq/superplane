@@ -21,9 +21,6 @@ type Feature struct {
 // for a organization until the feature is generally available.
 const FeatureFactories = "factories"
 
-// FeatureCursor enables Grok Build subscriptions when the installation has a hosted default. Status, cleanup, and switch-away remain available when off.
-const FeatureCursor = "cursor"
-
 // FeatureNewIntegrationSetupFlow enables the SetupProvider wizard for
 // integrations that register one (for example GitHub). When disabled, create
 // still uses the legacy IntegrationCreateDialog path.
@@ -87,7 +84,6 @@ func released() *bool {
 }
 
 var registry = []Feature{
-	{ID: FeatureCursor, Label: "Grok Build", Description: "Allow members to run workspace tasks with their own Grok Build subscription"},
 	{ID: FeatureGitHubEnterpriseServer, Label: "GitHub Enterprise Server", Description: "Connect GitHub Enterprise Server. This option is not available yet", Hidden: true},
 	{ID: FeatureFactories, Label: "Factories", Description: "Software factories for work orders and production workflows"},
 	{ID: FeatureNewIntegrationSetupFlow, Label: "New Integration Setup Flow", Description: "Use the multi-step SetupProvider wizard when connecting integrations such as GitHub"},

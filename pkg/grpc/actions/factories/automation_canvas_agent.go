@@ -88,9 +88,6 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		}
 		agent.LLMProvider = installed.LLMProvider
 	}
-	if err := agent.checkSubscriptionFeature(tx, factory); err != nil {
-		return nil, err
-	}
 	if agent.usesOtherSubscriptionProvider(factory.SubscriptionProvider()) {
 		return nil, source.Diagnostic("agent", "Configure the matching subscription in workspace settings.")
 	}

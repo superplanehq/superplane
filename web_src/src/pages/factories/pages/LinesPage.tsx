@@ -1,4 +1,3 @@
-import { useWorkspaceSubscription } from "../subscriptions/subscriptionActionContext";
 import { configuredWorkspaceSubscription, usesSubscriptionRoundRobin } from "@/lib/subscriptionAssignment";
 import { FactoryConfigurationNotice } from "../components/FactoryConfigurationNotice";
 import { WorkspaceSubscriptionBadge } from "../components/WorkspaceSubscriptionBadge";
@@ -1138,7 +1137,7 @@ function LineDetailHeader({
   );
   const visibleFilterCount =
     countWorkOrderFilters(visibleWorkOrderFilters(state.filters, showPullRequestMerge)) - state.filters.lineIds.length;
-  const subscription = useWorkspaceSubscription(factory?.onboarding);
+  const subscription = configuredWorkspaceSubscription(factory?.onboarding);
 
   return (
     <>

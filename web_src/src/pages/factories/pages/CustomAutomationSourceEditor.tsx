@@ -1,9 +1,7 @@
-import { CursorSubscriptionAccessContext } from "../subscriptions/subscriptionActionContext";
-import { MODEL_SOURCE_UNAVAILABLE } from "@/lib/subscriptionAssignment";
 import { AutomationIntegrationSettings } from "./AutomationIntegrationSettings";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { useContext, useEffect, useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useCustomAutomationEditorAgent } from "@/hooks/useCustomAutomationEditorAgent";
 import { useFactoryCustomAutomation } from "@/hooks/useFactoryCustomAutomationData";
 import type { useCustomAutomationSourceDraft } from "@/hooks/useCustomAutomationSourceDraft";
@@ -57,8 +55,7 @@ export function CustomAutomationSourceEditor({
   const membershipWarning = live.data?.settings?.triggers?.find(
     (trigger) => trigger.startMode === "START_MODE_PR_OPENED",
   )?.orgMembershipWarning;
-  const cursor = useContext(CursorSubscriptionAccessContext);
-  const { agent, customProvider, ready, blockedProvider } = useCustomAutomationEditorAgent(
+  const { agent, customProvider, ready } = useCustomAutomationEditorAgent(
     organizationId,
     factory?.onboarding,
     automationId,
@@ -66,8 +63,7 @@ export function CustomAutomationSourceEditor({
   );
   const [formTriggers, setFormTriggers] = useState<CustomAutomationTrigger[]>();
   const [saveError, setSaveError] = useState("");
-  const sourceProblem = (draft: AutomationDefinition) =>
-    automationSourceProblem(draft, agent?.component, blockedProvider, cursor);
+  const sourceProblem = (draft: AutomationDefinition) => automationSourceProblem(draft, agent?.component);
   const unavailableSource = definition && sourceProblem(definition);
   const hosted = useAutomationHostedModels(model, unavailableSource ? undefined : agent);
 
@@ -160,17 +156,9 @@ function automationSaveProblem(
   return sourceProblem(current);
 }
 
-function automationSourceProblem(
-  definition: AutomationDefinition,
-  component: string | undefined,
-  blockedProvider: "cursor" | undefined,
-  cursor: React.ContextType<typeof CursorSubscriptionAccessContext>,
-) {
+function automationSourceProblem(definition: AutomationDefinition, component?: string) {
   if (usesScriptRunner(definition)) return;
-  const draft = definition.agent;
-  const needsCursor = draft?.harness === "cursor" || (!draft?.credentials && blockedProvider === "cursor");
-  if (needsCursor && cursor.enabled !== true) return cursor.message ?? MODEL_SOURCE_UNAVAILABLE;
-  return cursorAgentProblem(draft, component);
+  return cursorAgentProblem(definition.agent, component);
 }
 
 // Match resolveAutomationAgent: command-only definitions can run without a model source.
