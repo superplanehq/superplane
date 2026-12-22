@@ -24,10 +24,11 @@ import (
 
 type abuseKey struct{}
 type abuseRequest struct {
-	rules        *models.AccountAbuseRules
-	accountID    uuid.UUID
-	deniedAdmin  bool
-	unknownRoute bool
+	rules            *models.AccountAbuseRules
+	accountID        uuid.UUID
+	deniedAdmin      bool
+	unknownRoute     bool
+	unreachedGateway *runtime.ServeMux
 }
 
 // AccountAbuse surrounds authentication so that gateway failures and unknown API routes count too.
@@ -53,7 +54,8 @@ func AccountAbuse(signer *jwt.Signer, rules *models.AccountAbuseRules) mux.Middl
 			observation := models.AbuseObservation{Admin: activity.deniedAdmin, Internal: denied.Load()}
 			if !observation.Internal && !observation.Admin {
 				// Missing resources and validation errors on known routes are normal during bulk work.
-				if !activity.unknownRoute || writer.statusCode != http.StatusNotFound {
+				if writer.statusCode != http.StatusNotFound ||
+					!(activity.unknownRoute || isUnknownGatewayPath(activity.unreachedGateway, r)) {
 					return
 				}
 				// Query parameters and embedded invitation credentials do not identify different endpoints.
@@ -70,11 +72,59 @@ func AccountAbuse(signer *jwt.Signer, rules *models.AccountAbuseRules) mux.Middl
 	}
 }
 
+// TrackGatewayRoutes registers the gateway behind organization authentication.
+func TrackGatewayRoutes(gateway *runtime.ServeMux, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if activity, ok := r.Context().Value(abuseKey{}).(*abuseRequest); ok {
+			activity.unreachedGateway = gateway
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// GatewayRouteProbe must run before middleware that can invoke API code.
+func GatewayRouteProbe(next runtime.HandlerFunc) runtime.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, params map[string]string) {
+		if _, probing := w.(*gatewayRouteProbeWriter); probing {
+			return
+		}
+		if activity, ok := r.Context().Value(abuseKey{}).(*abuseRequest); ok {
+			activity.unreachedGateway = nil
+		}
+		next(w, r, params)
+	}
+}
+
+func isUnknownGatewayPath(gateway *runtime.ServeMux, r *http.Request) bool {
+	if gateway == nil {
+		return false
+	}
+	// Authentication returned 404 before routing. Probe only the path: HEAD
+	// matches a registered route or returns 405 when another method matches.
+	probe := &gatewayRouteProbeWriter{header: make(http.Header)}
+	gateway.ServeHTTP(probe, &http.Request{Method: http.MethodHead, URL: r.URL})
+	return probe.status == http.StatusNotFound
+}
+
+type gatewayRouteProbeWriter struct {
+	header http.Header
+	status int
+}
+
+func (w *gatewayRouteProbeWriter) Header() http.Header         { return w.header }
+func (w *gatewayRouteProbeWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w *gatewayRouteProbeWriter) WriteHeader(status int)      { w.status = status }
+
 // GatewayRoutingError distinguishes unknown paths under a registered prefix
 // from a handler that returns 404 for a missing resource.
 func GatewayRoutingError(ctx context.Context, gateway *runtime.ServeMux, marshaler runtime.Marshaler, w http.ResponseWriter, r *http.Request, status int) {
-	if activity, ok := r.Context().Value(abuseKey{}).(*abuseRequest); ok && status == http.StatusNotFound {
-		activity.unknownRoute = true
+	if probe, ok := w.(*gatewayRouteProbeWriter); ok {
+		probe.WriteHeader(status)
+		return
+	}
+	if activity, ok := r.Context().Value(abuseKey{}).(*abuseRequest); ok {
+		activity.unreachedGateway = nil
+		activity.unknownRoute = status == http.StatusNotFound
 	}
 	runtime.DefaultRoutingErrorHandler(ctx, gateway, marshaler, w, r, status)
 }

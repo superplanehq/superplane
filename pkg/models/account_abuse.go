@@ -251,9 +251,10 @@ func (rules *AccountAbuseRules) Review(db *gorm.DB, id, admin, incident uuid.UUI
 		if rules == nil {
 			return ErrInvalidAbuseEvent
 		}
+		eligibleActions := []string{"temporary suspension", "pending review", "investigation", "restriction"}
 		confirmed := tx.Model(&AccountAbuseEvent{}).Where("account_id = ? AND confirmed_at IS NOT NULL", id)
 		result := tx.Model(&AccountAbuseEvent{}).Where("id = ? AND account_id = ? AND confirmed_at IS NULL", incident, id).
-			Where("action IN ?", []string{"temporary suspension", "pending review", "investigation", "restriction"}).
+			Where("action IN ?", eligibleActions).
 			Where("created_at > COALESCE((?), '-infinity'::timestamptz)", confirmed.Select("max(confirmed_at)")).
 			Updates(map[string]any{"confirmed_at": now, "confirmed_by": admin})
 		if result.Error != nil {
@@ -263,7 +264,8 @@ func (rules *AccountAbuseRules) Review(db *gorm.DB, id, admin, incident uuid.UUI
 			return ErrInvalidAbuseEvent
 		}
 		var count int64
-		if err := tx.Model(&AccountAbuseEvent{}).Where("account_id = ? AND confirmed_at IS NOT NULL", id).Count(&count).Error; err != nil {
+		if err := tx.Model(&AccountAbuseEvent{}).Where("account_id = ? AND confirmed_at IS NOT NULL", id).
+			Where("action IN ?", eligibleActions).Count(&count).Error; err != nil {
 			return err
 		}
 		if err := account.Block(tx, now); err != nil {

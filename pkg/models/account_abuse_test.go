@@ -28,6 +28,9 @@ func TestAbuseWindowAndReviews(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, active.IsBlocked())
 	admin := uuid.New()
+	previousReview := now.Add(-time.Hour)
+	legacy := AccountAbuseEvent{AccountID: account.ID, Action: "throttle", CreatedAt: previousReview.Add(-time.Minute), ConfirmedAt: &previousReview, ConfirmedBy: &admin}
+	require.NoError(t, db.Create(&legacy).Error)
 	for i := range 2 {
 		if i > 0 {
 			record(now)

@@ -78,7 +78,17 @@ func TestAccountAlertProductionLinks(t *testing.T) {
 	decoded, err := url.PathUnescape(alert)
 	require.NoError(t, err)
 	id := account.ID.String()
-	require.Contains(t, decoded, `(jsonPayload.account_id="`+id+`" OR jsonPayload.target_account_id="`+id+`") AND timestamp>=`)
+	_, filter, found := strings.Cut(decoded, ";query=(")
+	require.True(t, found)
+	fields, window, found := strings.Cut(filter, ") AND ")
+	require.True(t, found)
+	require.ElementsMatch(t, []string{
+		`jsonPayload.account_id="` + id + `"`,
+		`jsonPayload.target_account_id="` + id + `"`,
+		`jsonPayload.admin_account_id="` + id + `"`,
+	}, strings.Split(fields, " OR "))
+	require.Contains(t, window, `timestamp>="`+event.CreatedAt.Add(-5*time.Minute).UTC().Format(time.RFC3339)+`"`)
+	require.Contains(t, window, `timestamp<="`+event.CreatedAt.Add(5*time.Minute).UTC().Format(time.RFC3339)+`"`)
 	require.NotContains(t, alert, "\n@everyone")
 	require.NotContains(t, formatAccountAlert("https://example.com", account, event), "console.cloud.google.com")
 }

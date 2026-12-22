@@ -102,6 +102,25 @@ func TestBrowserAbuseIgnoresMissingResourcesOnKnownRoutes(t *testing.T) {
 	require.Equal(t, 200, execRequest(server, requestParams{method: "GET", path: "/account", authCookie: cookie}).Code)
 }
 
+func TestBrowserAbuseClassifiesGatewayPathsWithoutAnOrganization(t *testing.T) {
+	t.Setenv("ACCOUNT_ABUSE_RULES", `{"failedEndpoints":2}`)
+	r := support.Setup(t)
+	server, _, cookie := setupTestServer(r, t)
+	server.InitRouter()
+	registerTestGRPCGateway(t, server, r.AuthService, r.Registry, r.Encryptor, support.NewOIDCProvider())
+	get := func(path string) int {
+		return execRequest(server, requestParams{method: "GET", path: path, authCookie: cookie}).Code
+	}
+	for range 3 {
+		require.Equal(t, http.StatusNotFound, get("/api/v1/canvases/"+uuid.NewString()))
+	}
+	require.Equal(t, http.StatusOK, get("/account"))
+	for _, path := range []string{"/api/v1/canvases/example/missing-one", "/api/v1/canvases/example/missing-two"} {
+		require.Equal(t, http.StatusNotFound, get(path))
+	}
+	require.Equal(t, http.StatusTooManyRequests, get("/account"))
+}
+
 func TestAccountAbuseAllowsBulkAPIAndBrowserTraffic(t *testing.T) {
 	// Deployments may still supply the retired volume settings during upgrades.
 	t.Setenv("ACCOUNT_ABUSE_RULES", `{"requests":1,"throttleSeconds":300,"failedEndpoints":2}`)

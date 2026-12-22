@@ -359,6 +359,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		runtime.WithForwardResponseOption(grpc.AuditGatewayResponse),
 		runtime.WithIncomingHeaderMatcher(headersMatcher),
 		runtime.WithMiddlewares(
+			middleware.GatewayRouteProbe,
 			grpc.GatewayRecoveryMiddleware(),
 			restrictCLICredentialIssuance,
 			grpc.GatewayAuthorizationMiddleware(authorizer),
@@ -603,7 +604,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		orgAuthMiddleware(http.HandlerFunc(s.handleSubmitFeedback)),
 	).Methods(http.MethodPost)
 
-	protectedGRPCHandler := orgAuthMiddleware(s.organizationGatewayHandler(grpcGatewayMux))
+	protectedGRPCHandler := middleware.TrackGatewayRoutes(grpcGatewayMux, orgAuthMiddleware(s.organizationGatewayHandler(grpcGatewayMux)))
 	s.registerAutomationRoutes(orgAuthMiddleware, authorizer)
 
 	accountAuthMiddleware := middleware.AccountAuthMiddleware(s.jwt)

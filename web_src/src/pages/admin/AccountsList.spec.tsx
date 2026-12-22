@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { MemoryRouter } from "react-router";
+import { Link, MemoryRouter, useNavigate } from "react-router";
 import AccountsList from "./AccountsList";
 
 vi.mock("@/contexts/useAccount", () => ({
@@ -52,6 +52,50 @@ describe("AccountsList", () => {
       expect(lastQuery().has("installation_admin")).toBe(false);
       expect(lastQuery().get("offset")).toBe("0");
     });
+  });
+
+  it("loads accounts for the destination search when navigating on the accounts page", async () => {
+    const accounts = [
+      { id: "alert-account", name: "Ada", email: "ada@example.com", installation_admin: false, blocked: false },
+      { id: "other-account", name: "Grace", email: "grace@example.com", installation_admin: false, blocked: false },
+    ];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const search = new URL(String(input), "http://localhost").searchParams.get("search");
+      const items = search ? accounts.filter((account) => account.id === search) : accounts;
+      return Response.json({ items, total: items.length });
+    });
+
+    function HistoryControls() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <Link to="/admin/accounts">All accounts</Link>
+          <button onClick={() => navigate(-1)}>Back</button>
+        </>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/admin/accounts?search=alert-account"]}>
+        <HistoryControls />
+        <AccountsList />
+      </MemoryRouter>,
+    );
+    const searchBox = screen.getByRole("textbox");
+    await screen.findByText("Ada");
+    fireEvent.change(searchBox, { target: { value: "other-account" } });
+    await screen.findByText("Grace");
+    expect(screen.queryByText("Ada")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("link", { name: "All accounts" }));
+    await screen.findByText("Ada");
+    expect(screen.getByText("Grace")).toBeInTheDocument();
+    expect(searchBox).toHaveValue("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.queryByText("Grace")).not.toBeInTheDocument());
+    expect(screen.getByText("Ada")).toBeInTheDocument();
+    expect(searchBox).toHaveValue("alert-account");
   });
 
   it("returns to the first page after demoting the last admin on the second page", async () => {

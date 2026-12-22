@@ -6,7 +6,7 @@ import { useAccount } from "@/contexts/useAccount";
 import { useReportPageReady } from "@/hooks/useReportPageReady";
 import { showErrorToast } from "@/lib/toast";
 import { Eye } from "lucide-react";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { AccountRow } from "./AccountRow";
 import AdminPagination from "./AdminPagination";
@@ -160,13 +160,32 @@ function InstallationAdminFilter({ checked, onChange }: { checked: boolean; onCh
   );
 }
 
+function requestAccounts(
+  search: string,
+  offset: number,
+  sort: SortField,
+  direction: SortDirection,
+  adminsOnly: boolean,
+) {
+  const params = new URLSearchParams({
+    limit: String(PAGE_SIZE),
+    offset: String(offset),
+    sort_by: sort,
+    sort_direction: direction,
+  });
+  if (search) params.set("search", search);
+  if (adminsOnly) params.set("installation_admin", "true");
+  return fetch(`/admin/api/accounts?${params}`, { credentials: "include" });
+}
+
 const AccountsList: React.FC = () => {
   const { account: currentAccount } = useAccount();
   const [accounts, setAccounts] = useState<AdminAccount[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [params] = useSearchParams();
-  const [search, setSearch] = useState(() => params.get("search") ?? "");
+  const urlSearch = params.get("search") ?? "";
+  const [search, setSearch] = useState(urlSearch);
   const [installationAdminsOnly, setInstallationAdminsOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState<string | null>(null);
@@ -174,38 +193,42 @@ const AccountsList: React.FC = () => {
   const [blockTarget, setBlockTarget] = useState<AdminAccount | null>(null);
   const [sortBy, setSortBy] = useState<SortField>("created_at");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
+  const latestRequest = useRef(0);
 
   const fetchAccounts = useCallback(
     async (s: string, o: number, sort: SortField, direction: SortDirection) => {
+      const request = (latestRequest.current += 1);
       setLoading(true);
       try {
-        const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(o) });
-        if (s) params.set("search", s);
-        if (installationAdminsOnly) params.set("installation_admin", "true");
-        params.set("sort_by", sort);
-        params.set("sort_direction", direction);
-        const res = await fetch(`/admin/api/accounts?${params}`, { credentials: "include" });
-        if (res.ok) {
-          const d = await res.json();
-          setAccounts(d.items);
-          setTotal(d.total);
-        }
+        const res = await requestAccounts(s, o, sort, direction, installationAdminsOnly);
+        if (!res.ok) return;
+        const { items, total } = await res.json();
+        if (request !== latestRequest.current) return;
+        setAccounts(items);
+        setTotal(total);
       } catch {
-        showErrorToast("Failed to load accounts");
+        if (request === latestRequest.current) showErrorToast("Failed to load accounts");
       } finally {
-        setLoading(false);
+        if (request === latestRequest.current) setLoading(false);
       }
     },
     [installationAdminsOnly],
   );
 
   useEffect(() => {
+    setSearch(urlSearch);
+  }, [urlSearch]);
+
+  useEffect(() => {
     const t = setTimeout(() => {
       setOffset(0);
       fetchAccounts(search, 0, sortBy, sortDirection);
     }, 200);
-    return () => clearTimeout(t);
-  }, [search, sortBy, sortDirection, fetchAccounts]);
+    return () => {
+      clearTimeout(t);
+      latestRequest.current += 1;
+    };
+  }, [urlSearch, search, sortBy, sortDirection, fetchAccounts]);
 
   const onToggle = async (acc: AdminAccount) => {
     setConfirmTarget(null);
