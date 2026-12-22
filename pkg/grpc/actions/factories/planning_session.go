@@ -25,6 +25,16 @@ import (
 )
 
 func FindPlanningSessionByWorkOrder(ctx context.Context, organizationID string, req *pb.FindPlanningSessionByWorkOrderRequest) (*pb.FindPlanningSessionByWorkOrderResponse, error) {
+	return findPlanningSessionByWorkOrder(ctx, organizationID, req, true)
+}
+
+// ReadPlanningSessionByWorkOrder skips the heartbeat. Stale-session cleanup only
+// applies to task creation sessions, not to work order analysis sessions.
+func ReadPlanningSessionByWorkOrder(ctx context.Context, organizationID string, req *pb.FindPlanningSessionByWorkOrderRequest) (*pb.FindPlanningSessionByWorkOrderResponse, error) {
+	return findPlanningSessionByWorkOrder(ctx, organizationID, req, false)
+}
+
+func findPlanningSessionByWorkOrder(ctx context.Context, organizationID string, req *pb.FindPlanningSessionByWorkOrderRequest, recordHeartbeat bool) (*pb.FindPlanningSessionByWorkOrderResponse, error) {
 	orgID, factoryID, _, err := planningSessionActor(ctx, organizationID, req.GetFactoryId())
 	if err != nil {
 		return nil, err
@@ -45,7 +55,7 @@ func FindPlanningSessionByWorkOrder(ctx context.Context, organizationID string, 
 	if err != nil {
 		return nil, factoryErrorToStatus(err, "failed to find planning session")
 	}
-	if shouldHeartbeatPlanningSession(ctx, session) {
+	if recordHeartbeat && shouldHeartbeatPlanningSession(ctx, session) {
 		if err := session.Heartbeat(db); err != nil {
 			return nil, factoryErrorToStatus(err, "failed to find planning session")
 		}

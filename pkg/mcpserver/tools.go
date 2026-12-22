@@ -32,7 +32,8 @@ func Tools() []Tool {
 	tools := []Tool{
 		{
 			Name:        "list_workspaces",
-			Description: "List workspaces this connection can use. Each workspace has an id and a name.",
+			Annotations: &ToolAnnotations{Title: "List workspaces", ReadOnlyHint: true},
+			Description: "List workspaces this connection can use. Each workspace has an ID, name, slug, and URL.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -40,7 +41,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "list_tasks",
-			Description: "List tasks in this workspace. Draft is the backlog. Open is in progress. Closed is finished. Set mine to true to return tasks assigned to you or created by you. Set source_url to the full issue URL to return tasks created from that issue. Archived tasks stay hidden. Poll after a write to see new state.",
+			Annotations: &ToolAnnotations{Title: "List tasks", ReadOnlyHint: true},
+			Description: "List tasks in the workspace by state, creator or owner, or source issue URL. Draft means Backlog, open means in progress, and closed means finished. The list excludes archived tasks.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -66,7 +68,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "get_task_report",
-			Description: "Return recorded usage, pull requests, line steps, and automation runs for one task. The task is an id, a number, or a key. Archived tasks are included. usage.recorded is false when the task has no usage rows. Do not treat missing totals as zero. vm_duration_seconds is runner time, not elapsed time. Task totals are the usage authority. run_counts cover every associated run. The runs list is one page.",
+			Annotations: &ToolAnnotations{Title: "Get task report", ReadOnlyHint: true},
+			Description: "Return recorded usage, pull requests, line dispatches, and automation runs for one task, including archived tasks. Missing usage totals mean no usage is recorded. vm_duration_seconds measures runner time. Run counts cover all associated runs. The runs list is one page.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -88,7 +91,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "run_merge_confidence",
-			Description: "Assess tracked open pull requests for an existing task in Verify with its saved Merge confidence settings. Every call starts new assessments, even when the current revision already has an assessment. The tool returns immediately without waiting for completion. Call get_task_report to follow run status.",
+			Annotations: &ToolAnnotations{Title: "Run merge confidence", DestructiveHint: true, OpenWorldHint: true},
+			Description: "Start new Merge confidence assessments for eligible tracked open pull requests on a task in Verify. A repeat call starts new assessments. The saved settings can publish results or update an earlier pull request comment. The call does not wait for completion.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -97,7 +101,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "get_task",
-			Description: "Return one task by id, number, or key.",
+			Annotations: &ToolAnnotations{Title: "Get task", ReadOnlyHint: true},
+			Description: "Return one task by ID, number, or key. Archived tasks are not available.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -106,7 +111,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "list_task_artifacts",
-			Description: "List artifacts on a task. File artifacts include a public download URL. The response does not include file bytes.",
+			Annotations: &ToolAnnotations{Title: "List task artifacts", ReadOnlyHint: true},
+			Description: "List artifact details for a task. The response includes download URLs when available and does not include file contents.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -115,7 +121,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "get_task_agent",
-			Description: "Return the refinement agent for a task: session state, recent messages, and an open survey when one is waiting. If the task has no agent session, the tool reports that.",
+			Annotations: &ToolAnnotations{Title: "Get task agent", ReadOnlyHint: true},
+			Description: "Return the refinement session state, messages, and any open survey for a task. If the task has no refinement session, the call returns an error.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task": map[string]any{"type": "string", "description": "Task id, number, or key."}},
@@ -124,7 +131,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "send_task_message",
-			Description: "Send a message to the refinement agent on a draft task. This stores the message and may restart refinement. It does not wait for the agent. Call get_task_agent to read the reply. Use the same tool to answer a survey.",
+			Annotations: &ToolAnnotations{Title: "Send task message", DestructiveHint: true, OpenWorldHint: true},
+			Description: "Send a message to the refinement agent on a draft task. Each call stores another message and closes any open survey. It can restart refinement and add the sender as an owner. The call does not wait for a reply.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -136,7 +144,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "create_task",
-			Description: "Create a draft task in this workspace. The creator is the signed-in user. Refinement starts when the workspace backlog app is on. The result is the new task. It does not wait for an agent session.",
+			Annotations: &ToolAnnotations{Title: "Create task", DestructiveHint: true, OpenWorldHint: true},
+			Description: "Create a draft task. A repeat call can create another task. SuperPlane sets the default owner and can start refinement and automatic Backlog automations. It moves referenced workspace files to the new task, so a repeat call cannot reuse those files.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -148,7 +157,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "hand_off_task",
-			Description: "Create an open task from this MCP client and move it to Implement or Verify. Store plan as the spec the implement agent reads. Implement starts the implementation stage. Verify tracks one or more open pull requests and does not start an agent. Each pull request must be in a workspace repository. It does not wait for an agent.",
+			Annotations: &ToolAnnotations{Title: "Hand off task", DestructiveHint: true, OpenWorldHint: true},
+			Description: "Create a task and store the plan as its spec. A repeat call can create another task. Referenced workspace files move to the new task. Implement starts the implementation stage. Verify starts checks and automations for open pull requests in workspace repositories. If member subscriptions are required and no owner is eligible, the task stays in Backlog with a pending handoff.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -169,7 +179,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "assign_task",
-			Description: "Set or clear the owner of an existing task. assignee is an email, a GitHub login, or a user id. Set unassign to true to clear every owner. Set one of those values, not both.",
+			Annotations: &ToolAnnotations{Title: "Assign task", DestructiveHint: true},
+			Description: "Replace all current owners with one owner, or clear all owners with unassign. The two options are mutually exclusive. A repeat call with the same values leaves the owner list unchanged but updates the task timestamp.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -182,7 +193,8 @@ func Tools() []Tool {
 		},
 		{
 			Name:        "list_members",
-			Description: "List human members of this organization. Each member has an id, a name, an email, and a GitHub login. Use this list to choose an assignee.",
+			Annotations: &ToolAnnotations{Title: "List members", ReadOnlyHint: true},
+			Description: "List human members of this organization with their IDs, names, email addresses, and GitHub logins when available.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -190,6 +202,10 @@ func Tools() []Tool {
 		},
 	}
 	for i := range tools {
+		// Older clients use annotations.title instead of the top-level title.
+		if tools[i].Annotations != nil {
+			tools[i].Title = tools[i].Annotations.Title
+		}
 		if tools[i].Name == "list_members" || tools[i].Name == "list_workspaces" {
 			continue
 		}
@@ -445,7 +461,7 @@ func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args 
 	if err != nil {
 		return ToolResult{}, err
 	}
-	resp, err := factories.FindPlanningSessionByWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
+	resp, err := factories.ReadPlanningSessionByWorkOrder(toolContext(ctx, claims), claims.OrgID.String(), &pb.FindPlanningSessionByWorkOrderRequest{
 		FactoryId:   factory.ID.String(),
 		WorkOrderId: orderID,
 	})
@@ -497,7 +513,7 @@ func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, ar
 		"status":     "stored",
 		"session_id": resp.GetSession().GetId(),
 		"state":      resp.GetSession().GetState(),
-		"note":       "The message is stored. Call get_task_agent to read the agent reply.",
+		"note":       "The message is stored. get_task_agent returns the agent reply when available.",
 	})), nil
 }
 
