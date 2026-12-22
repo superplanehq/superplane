@@ -111,17 +111,21 @@ func Discover(ctx context.Context, httpClient HTTPDoer, mcpURL string) (*Discove
 	if err != nil {
 		return nil, err
 	}
-	canonical := canonicalResource(parsed)
+	parsed.Fragment = ""
+	configured := parsed.String()
 
-	protected, err := loadProtectedResourceMetadata(ctx, httpClient, canonical)
+	protected, err := loadProtectedResourceMetadata(ctx, httpClient, configured)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(protected.Resource) == "" {
-		protected.Resource = canonical
+		protected.Resource = configured
 	}
 	if err := ValidatePublicHTTPSURL(protected.Resource); err != nil {
 		return nil, fmt.Errorf("protected resource URL is not valid")
+	}
+	if !ResourceMatchesEndpoint(protected.Resource, mcpURL) {
+		return nil, fmt.Errorf("the protected resource does not match the MCP URL")
 	}
 	if len(protected.AuthorizationServers) == 0 {
 		return nil, fmt.Errorf("the MCP server did not list an authorization server")
@@ -356,12 +360,14 @@ func protectedResourceMetadataURLs(mcpURL string) ([]string, error) {
 		withPath := *parsed
 		withPath.Path = "/.well-known/oauth-protected-resource/" + path
 		withPath.RawQuery = ""
+		withPath.ForceQuery = false
 		withPath.Fragment = ""
 		candidates = append(candidates, withPath.String())
 	}
 	root := *parsed
 	root.Path = "/.well-known/oauth-protected-resource"
 	root.RawQuery = ""
+	root.ForceQuery = false
 	root.Fragment = ""
 	candidates = append(candidates, root.String())
 	for _, candidate := range candidates {
@@ -543,15 +549,6 @@ func doJSON(httpClient HTTPDoer, req *http.Request, dest any) error {
 		return fmt.Errorf("decode JSON: %w", err)
 	}
 	return nil
-}
-
-func canonicalResource(parsed *url.URL) string {
-	clone := *parsed
-	clone.Fragment = ""
-	if clone.Path == "" {
-		clone.Path = "/"
-	}
-	return strings.TrimRight(clone.String(), "/")
 }
 
 func TimeoutContext(parent context.Context) (context.Context, context.CancelFunc) {

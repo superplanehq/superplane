@@ -25,14 +25,22 @@ import (
 
 func TestAttachWorkspaceAgentResourcesRefreshesOAuthTokenThatWillNotLastTheRun(t *testing.T) {
 	t.Run("long run refreshes a short token", func(t *testing.T) {
-		header, calls := attachOAuthWorkspaceMCP(t, 3*time.Minute, 3600)
-		assert.Equal(t, "Bearer fresh-access", header)
+		servers, calls := attachOAuthWorkspaceMCP(t, "https://mcp.example.com", 3*time.Minute, 3600)
+		require.Len(t, servers, 1)
+		assert.Equal(t, "Bearer fresh-access", servers[0].Headers["Authorization"])
 		assert.Equal(t, 1, calls)
 	})
 
 	t.Run("short run reuses a token that outlasts it", func(t *testing.T) {
-		header, calls := attachOAuthWorkspaceMCP(t, 3*time.Minute, 60)
-		assert.Equal(t, "Bearer cached-access", header)
+		servers, calls := attachOAuthWorkspaceMCP(t, "https://mcp.example.com/mcp", 3*time.Minute, 60)
+		require.Len(t, servers, 1)
+		assert.Equal(t, "Bearer cached-access", servers[0].Headers["Authorization"])
+		assert.Zero(t, calls)
+	})
+
+	t.Run("unrelated grant omits the server and credentials", func(t *testing.T) {
+		servers, calls := attachOAuthWorkspaceMCP(t, "https://other.example/mcp", 3*time.Minute, 60)
+		assert.Empty(t, servers)
 		assert.Zero(t, calls)
 	})
 }
@@ -45,7 +53,11 @@ func setupWorkspaceAgentResources(t *testing.T) *support.ResourceRegistry {
 	return r
 }
 
-func attachOAuthWorkspaceMCP(t *testing.T, expiresIn time.Duration, timeoutSeconds int) (string, int) {
+type workspaceOAuthMCPServer struct {
+	Headers map[string]string `json:"headers"`
+}
+
+func attachOAuthWorkspaceMCP(t *testing.T, advertisedResource string, expiresIn time.Duration, timeoutSeconds int) ([]workspaceOAuthMCPServer, int) {
 	t.Helper()
 	r := setupWorkspaceAgentResources(t)
 	t.Setenv("NO_ENCRYPTION", "yes")
@@ -63,6 +75,7 @@ func attachOAuthWorkspaceMCP(t *testing.T, expiresIn time.Duration, timeoutSecon
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
 		TokenEndpoint:        "https://example.com/oauth/token",
 		ClientID:             "client-1",
+		Resource:             advertisedResource,
 		AccessTokenExpiresAt: time.Now().Add(expiresIn).UTC().Format(time.RFC3339),
 	}))
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
@@ -77,24 +90,16 @@ func attachOAuthWorkspaceMCP(t *testing.T, expiresIn time.Duration, timeoutSecon
 		HTTP:           httpClient,
 		Configuration:  map[string]any{"executionTimeoutSeconds": timeoutSeconds},
 	}, nil, nil)
-	require.NotEmpty(t, files)
-	var raw string
 	for _, file := range files {
 		if file.Path == runner.WorkspaceMCPConfigPath {
-			raw = file.Content
-			break
+			var payload struct {
+				Servers []workspaceOAuthMCPServer `json:"servers"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(file.Content), &payload))
+			return payload.Servers, httpClient.calls
 		}
 	}
-	require.NotEmpty(t, raw)
-
-	var payload struct {
-		Servers []struct {
-			Headers map[string]string `json:"headers"`
-		} `json:"servers"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(raw), &payload))
-	require.Len(t, payload.Servers, 1)
-	return payload.Servers[0].Headers["Authorization"], httpClient.calls
+	return nil, httpClient.calls
 }
 
 func storeWorkspaceOAuthSecret(t *testing.T, encryptor crypto.Encryptor, db *gorm.DB, resource *models.FactoryAgentResource, name, value string) error {

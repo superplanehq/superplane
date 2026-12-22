@@ -16,6 +16,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/test/support"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -82,6 +83,8 @@ func TestMintRefreshesOnceWhenAccessTokenIsNearExpiry(t *testing.T) {
 	var calls int
 	var callsMu sync.Mutex
 	client := tokenEndpointClient(t, func(w http.ResponseWriter, req *http.Request) {
+		assert.NoError(t, req.ParseForm())
+		assert.Equal(t, "https://MCP.example.com:443/", req.Form.Get("resource"))
 		callsMu.Lock()
 		calls++
 		callsMu.Unlock()
@@ -107,6 +110,61 @@ func TestMintRefreshesOnceWhenAccessTokenIsNearExpiry(t *testing.T) {
 	assert.WithinDuration(t, time.Now().Add(time.Hour), expiresAt, 2*time.Minute)
 	assert.Equal(t, "refresh-2", decryptedSecret(t, r, db, saved, models.FactoryAgentResourceSecretRefreshToken))
 	assert.Equal(t, "new-access", decryptedSecret(t, r, db, saved, models.FactoryAgentResourceSecretAccessToken))
+}
+
+func TestMintRejectsMissingOrMismatchedResource(t *testing.T) {
+	for _, test := range []struct {
+		name, resource string
+		expiresIn      time.Duration
+	}{
+		{"cached", "https://other.example/mcp", time.Hour},
+		{"expired", "https://other.example/mcp", -time.Minute},
+		{"missing", "", time.Hour},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := support.Setup(t)
+			db := database.DB(t.Context())
+			resource := connectOAuthResource(t, db, r, time.Now().Add(test.expiresIn), "access", "refresh")
+			metadata := resource.OAuthMetadata.Data()
+			metadata.Resource = test.resource
+			require.NoError(t, resource.SetOAuthMetadata(db, metadata))
+
+			token, err := mcp.MintFactoryAgentResourceAccessToken(t.Context(), r.Encryptor, noMintRequests(t), db, resource)
+			require.ErrorContains(t, err, "Sign in again")
+			assert.Empty(t, token)
+			saved := reloadResource(t, db, resource)
+			assert.Equal(t, models.FactoryAgentResourceOAuthNeedsReconnect, saved.OAuthState())
+			assert.Contains(t, saved.OAuthError, "Sign in again")
+		})
+	}
+}
+
+func TestMintRejectsStaleEndpointWithoutChangingCurrentGrant(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	current := connectOAuthResource(t, db, r, time.Now().Add(time.Hour), "current-access", "current-refresh")
+	stale := *current
+	staleConfig := stale.Config.Data()
+	staleConfig.URL = "https://mcp.example.com/previous-mcp"
+	stale.Config = datatypes.NewJSONType(staleConfig)
+	// The origin-level resource is valid for both endpoints, but the grant belongs to the current one.
+	require.NoError(t, current.SetOAuthStatus(db, models.FactoryAgentResourceOAuthNeedsReconnect, "previous refresh rejected", nil))
+
+	token, err := mcp.MintFactoryAgentResourceAccessToken(t.Context(), r.Encryptor, noMintRequests(t), db, &stale)
+	require.Error(t, err)
+	assert.Empty(t, token)
+	assert.Equal(t, staleConfig.URL, stale.Config.Data().URL)
+	saved := reloadResource(t, db, current)
+	assert.Equal(t, models.FactoryAgentResourceOAuthNeedsReconnect, saved.OAuthState())
+	assert.Equal(t, "previous refresh rejected", saved.OAuthError)
+}
+
+func noMintRequests(t *testing.T) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: roundTripper(func(req *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected token request: %s", req.URL)
+		return nil, nil
+	})}
 }
 
 func TestMintKeepsConnectionWhenRefreshFailsTemporarily(t *testing.T) {
@@ -203,6 +261,7 @@ func connectOAuthResource(t *testing.T, db *gorm.DB, r *support.ResourceRegistry
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
 		TokenEndpoint:        "https://mcp.example.com/token",
 		ClientID:             "client-1",
+		Resource:             "https://MCP.example.com:443/",
 		AccessTokenExpiresAt: expiresAt.UTC().Format(time.RFC3339),
 	}))
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
