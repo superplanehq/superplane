@@ -232,9 +232,14 @@ await review();
 assert.equal(invocations, afterFirstCleanReview + 1, "a second pull request does not replace clean completion");
 
 pr.base.sha = "4".repeat(40);
+// An ordinary task check may remain from the old completion scheme.
+const legacyKey = "roborev-completed-" + createHash("sha256")
+  .update(JSON.stringify([repo.full_name + "#" + number, pr.head.sha, pr.base.sha])).digest("hex");
+taskChecks.set(legacyKey, { key: legacyKey, name: "RoboRev completion", score: 1, max_score: 1,
+  level: "positive", reason: "Review complete." });
 await review();
 const afterRetarget = invocations;
-assert.equal(afterRetarget, afterFirstCleanReview + 2, "a new base needs its own clean review");
+assert.equal(afterRetarget, afterFirstCleanReview + 2, "an ordinary task check cannot suppress review of a new base");
 pr.base.sha = base;
 await review();
 assert.equal(invocations, afterRetarget, "returning to a completed comparison reuses the clean review");
@@ -289,3 +294,23 @@ await review();
 number = "123";
 await review();
 assert.equal(invocations, before + 2, "a completed comparison for this pull request is reused");
+
+// A comparison with only existing threads must still restore its scores after a clean review.
+const reusedBase = "6".repeat(40);
+pr.base.sha = reusedBase;
+const beforeExistingThreads = threads.length;
+await review();
+assert.equal(threads.length, beforeExistingThreads, "existing threads are not duplicated");
+assert.equal(taskChecks.get("code-review-security").score, 1);
+pr.base.sha = "7".repeat(40);
+findings = [];
+await review();
+assert.equal(taskChecks.get("code-review-security").score, 5);
+
+pr.base.sha = reusedBase;
+const beforeReuse = { invocations, reviews: reviews.length };
+await review();
+assert.equal(invocations, beforeReuse.invocations, "returning to a completed comparison skips the model");
+assert.equal(reviews.length, beforeReuse.reviews, "returning to a completed comparison skips publication");
+assert.equal(taskChecks.get("code-review-security").score, 1, "the reused comparison restores its score");
+assert.equal(openFindings()["code-review-confidence"], 1);

@@ -49,12 +49,11 @@ that supports the Codex sandbox. All agent routes request high reasoning.
 OpenCode has a 20-minute review limit. Codex and Claude Code each have a
 10-minute limit. Set provider spending limits to control API charges.
 
-The automation reviews the current head against its merge base. It
-publishes one GitHub review with actionable P0–P2 findings. The automation
-saves completion in a task check for each pull request, head, and base.
-A retry of that comparison reuses the completed review. A clean run records
-completion without posting a GitHub review. A failed run does not record
-completion.
+The automation reviews the current head against its merge base. The GitHub
+App submits a review for each pull request, head, and base. The review records
+all open P0–P2 findings, even when there are no new inline comments. A retry
+of that comparison restores the task scores from the submitted review. It
+does not run the model or submit another review.
 
 Both [SuperPlane](../../.superplane/super.yml) and
 [Codex](../../.superplane/codex.yml) keep Address PR feedback enabled.
