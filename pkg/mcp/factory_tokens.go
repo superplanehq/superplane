@@ -140,7 +140,8 @@ func mintFactoryAgentResourceAccessToken(
 		if err := reloadFactoryAgentResource(tx, resource); err != nil {
 			return err
 		}
-		if resource.HasLegacyOAuthAttempt() {
+		expiresAt := resource.VerifiedOAuthGrantExpiry()
+		if expiresAt.IsZero() {
 			const message = "SuperPlane cannot verify the stored OAuth grant. Sign in again."
 			refreshFailure = errors.New(message)
 			return resource.SetOAuthStatus(tx, models.FactoryAgentResourceOAuthNeedsReconnect, message, nil)
@@ -153,7 +154,6 @@ func mintFactoryAgentResourceAccessToken(
 		}
 
 		now := time.Now()
-		expiresAt := accessTokenExpiresAt(resource)
 		currentAccess, err := DecryptedResourceSecret(ctx, encryptor, tx, resource, models.FactoryAgentResourceSecretAccessToken)
 		if err != nil {
 			return err
@@ -287,18 +287,6 @@ func reloadFactoryAgentResource(tx *gorm.DB, resource *models.FactoryAgentResour
 	resource.OAuthConnectedBy = fresh.OAuthConnectedBy
 	resource.OAuthConnectedAt = fresh.OAuthConnectedAt
 	return nil
-}
-
-func accessTokenExpiresAt(resource *models.FactoryAgentResource) time.Time {
-	raw := strings.TrimSpace(resource.OAuthMetadata.Data().AccessTokenExpiresAt)
-	if raw == "" {
-		return time.Time{}
-	}
-	expiresAt, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}
-	}
-	return expiresAt
 }
 
 func accessTokenCurrent(expiresAt, now time.Time, minRemaining time.Duration) bool {

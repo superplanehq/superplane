@@ -125,7 +125,7 @@ func StartFactoryAgentResourceOAuth(
 			return invalidArgument("the MCP connection changed; start sign-in again")
 		}
 		previous := resource.OAuthMetadata.Data()
-		if resource.HasLegacyOAuthAttempt() || previous.Resource != metadata.Resource || previous.TokenEndpoint != metadata.TokenEndpoint || previous.ClientID != metadata.ClientID {
+		if resource.VerifiedOAuthGrantExpiry().IsZero() || previous.Resource != metadata.Resource || previous.TokenEndpoint != metadata.TokenEndpoint || previous.ClientID != metadata.ClientID {
 			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
 			for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken, models.FactoryAgentResourceSecretClientSecret} {
 				if err := resource.DeleteSecret(tx, name); err != nil {
@@ -134,6 +134,7 @@ func StartFactoryAgentResourceOAuth(
 			}
 		} else {
 			metadata.RevocationEndpoint = previous.RevocationEndpoint
+			metadata.AccessTokenExpiresAt = previous.AccessTokenExpiresAt
 		}
 		if err := persistOAuthStart(ctx, tx, deps.Encryptor, resource, metadata, clientSecret, pkce.Verifier); err != nil {
 			return err
@@ -431,7 +432,7 @@ func captureOAuthRevocation(
 	db *gorm.DB,
 	resource *models.FactoryAgentResource,
 ) *oauthRevocation {
-	if resource == nil || deps.Encryptor == nil || resource.HasLegacyOAuthAttempt() {
+	if resource == nil || deps.Encryptor == nil || resource.VerifiedOAuthGrantExpiry().IsZero() {
 		return nil
 	}
 	metadata := resource.OAuthMetadata.Data()

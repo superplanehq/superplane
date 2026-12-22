@@ -178,6 +178,21 @@ func (r *FactoryAgentResource) HasLegacyOAuthAttempt() bool {
 	return r.OAuthPendingState != "" && r.OAuthMetadata.Data().PendingRevocationEndpoint == nil
 }
 
+// VerifiedOAuthGrantExpiry returns zero if the stored settings cannot be tied to a grant.
+// Legacy sign-in replaced the endpoint and client and cleared the expiry before
+// exchange. A failed callback could clear the pending state but leave the old tokens.
+func (r *FactoryAgentResource) VerifiedOAuthGrantExpiry() time.Time {
+	metadata := r.OAuthMetadata.Data()
+	if r.HasLegacyOAuthAttempt() || metadata.TokenEndpoint == "" || metadata.ClientID == "" {
+		return time.Time{}
+	}
+	expiry, err := time.Parse(time.RFC3339, metadata.AccessTokenExpiresAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return expiry
+}
+
 func NormalizeFactoryAgentResourceName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }

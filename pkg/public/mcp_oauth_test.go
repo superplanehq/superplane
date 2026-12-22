@@ -20,6 +20,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/grpc"
 	"github.com/superplanehq/superplane/pkg/jwt"
+	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/supportsession"
 	"github.com/superplanehq/superplane/test/support"
@@ -286,6 +287,12 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 				provider.revocationEndpoint.Store(mcpOAuthTestProvider + "/abandoned-revoke")
 				provider.clientSecret.Store("synthetic-replacement-client-secret")
 				start(refreshed)
+				client := &http.Client{Transport: mcpOAuthTestTransport(func(req *http.Request) (*http.Response, error) {
+					return nil, fmt.Errorf("unexpected token request: %s", req.URL)
+				})}
+				token, err := mcp.MintFactoryAgentResourceAccessToken(t.Context(), r.Encryptor, client, db, savedResource())
+				require.NoError(t, err, "a pending sign-in with the same binding must preserve the current grant")
+				assert.Equal(t, "synthetic-access-token", token)
 				provider.tokenEndpoint.Store(mcpOAuthTestProvider + "/new-token")
 			} else {
 				test.change(&metadata)
@@ -356,30 +363,48 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 		})
 	}
 
-	t.Run("legacy pending sign-in requires a new attempt", func(t *testing.T) {
+	t.Run("unverified legacy credentials require a new sign-in", func(t *testing.T) {
 		provider.tokenEndpoint.Store(mcpOAuthTestProvider + "/token")
-		for _, operation := range []string{"restart", "disconnect"} {
-			state, _ := start(refreshed)
-			require.Equal(t, http.StatusFound, callback(refreshed, state, "code=test-code").Code)
-			legacyState, _ := start(refreshed)
-			saved := savedResource()
-			metadata := saved.OAuthMetadata.Data()
-			metadata.RevocationEndpoint = *metadata.PendingRevocationEndpoint
-			metadata.PendingRevocationEndpoint = nil
-			require.NoError(t, saved.SetOAuthMetadata(db, metadata))
-			before := provider.revocations.Load()
-			if operation == "restart" {
-				rejected(callback(refreshed, legacyState, "code=test-code"))
-				start(refreshed)
-			} else {
-				disconnect()
-			}
-			saved = savedResource()
-			for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
-				_, err := saved.FindSecret(db, name)
-				assert.ErrorIs(t, err, models.ErrFactoryAgentResourceSecretNotFound, operation)
-			}
-			assert.Equal(t, before, provider.revocations.Load(), operation)
+		for _, test := range []struct {
+			name    string
+			pending bool
+			restart bool
+		}{
+			{"restart pending sign-in", true, true},
+			{"disconnect pending sign-in", true, false},
+			{"restart failed sign-in", false, true},
+			{"disconnect failed sign-in", false, false},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				state, _ := start(refreshed)
+				require.Equal(t, http.StatusFound, callback(refreshed, state, "code=test-code").Code)
+				legacyState, _ := start(refreshed)
+				saved := savedResource()
+				metadata := saved.OAuthMetadata.Data()
+				metadata.RevocationEndpoint = *metadata.PendingRevocationEndpoint
+				metadata.PendingRevocationEndpoint = nil
+				metadata.AccessTokenExpiresAt = ""
+				require.NoError(t, saved.SetOAuthMetadata(db, metadata))
+				if !test.pending {
+					require.NoError(t, saved.ClearOAuthPending(db))
+					require.NoError(t, saved.SetOAuthStatus(db, models.FactoryAgentResourceOAuthNeedsReconnect, "code exchange failed", nil))
+				}
+				before := provider.revocations.Load()
+				if test.restart {
+					if test.pending {
+						rejected(callback(refreshed, legacyState, "code=test-code"))
+					}
+					start(refreshed)
+				} else {
+					disconnect()
+				}
+				saved = savedResource()
+				for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
+					_, err := saved.FindSecret(db, name)
+					assert.ErrorIs(t, err, models.ErrFactoryAgentResourceSecretNotFound)
+				}
+				assert.Equal(t, before, provider.revocations.Load())
+			})
 		}
 	})
 

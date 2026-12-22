@@ -69,10 +69,11 @@ func testOAuthInvalidationDuringRefresh(t *testing.T, editURL bool) {
 	}
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
-		ClientID:           "client-1",
-		TokenEndpoint:      "https://mcp.example.com/token",
-		Resource:           "https://mcp.example.com",
-		RevocationEndpoint: revocationEndpoint,
+		ClientID:             "client-1",
+		TokenEndpoint:        "https://mcp.example.com/token",
+		Resource:             "https://mcp.example.com",
+		RevocationEndpoint:   revocationEndpoint,
+		AccessTokenExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
 	}))
 	refresh, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "old-refresh")
 	require.NoError(t, err)
@@ -216,8 +217,10 @@ func Test__DeleteFactoryAgentResourceRevokesOAuth(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
-		ClientID:           "client-1",
-		RevocationEndpoint: revocationEndpoint,
+		ClientID:             "client-1",
+		TokenEndpoint:        "https://auth.example/token",
+		RevocationEndpoint:   revocationEndpoint,
+		AccessTokenExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)
@@ -254,8 +257,10 @@ func Test__UpdateFactoryAgentResourceRevokesOAuthOnURLChange(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
-		ClientID:           "client-1",
-		RevocationEndpoint: revocationEndpoint,
+		ClientID:             "client-1",
+		TokenEndpoint:        "https://auth.example/token",
+		RevocationEndpoint:   revocationEndpoint,
+		AccessTokenExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)
@@ -316,8 +321,10 @@ func Test__UpdateFactoryAgentResourceKeepsOAuthWhenUpdateFails(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
-		ClientID:           "client-1",
-		RevocationEndpoint: revocationEndpoint,
+		ClientID:             "client-1",
+		TokenEndpoint:        "https://auth.example/token",
+		RevocationEndpoint:   revocationEndpoint,
+		AccessTokenExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)
