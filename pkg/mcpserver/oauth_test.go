@@ -576,6 +576,7 @@ func TestReadOnlyReconnectionDoesNotRestoreWriteAccess(t *testing.T) {
 	require.Contains(t, result.Content[0]["text"], "Readable task")
 	for _, tool := range []string{"create_task", "hand_off_task"} {
 		_, err = runtime.CallTool(t.Context(), &readOnly, tool, map[string]any{"title": "Write denied"})
-		require.EqualError(t, err, "Not found")
+		var scopeErr *InsufficientScopeError
+		require.ErrorAs(t, err, &scopeErr)
 	}
 }
