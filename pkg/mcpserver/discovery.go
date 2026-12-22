@@ -28,9 +28,14 @@ func AuthorizationServerMetadata(origin string) map[string]any {
 }
 
 func WWWAuthenticate(origin string) string {
+	// Without a scope hint, clients can request every scope in discovery metadata.
+	return bearerChallenge(origin) + `, scope="` + scopeRead + `"`
+}
+
+func bearerChallenge(origin string) string {
 	return `Bearer realm="mcp", resource_metadata="` + origin + PathProtectedResourceMCP + `"`
 }
 
 func InsufficientScopeChallenge(origin string, scopes []string) string {
-	return WWWAuthenticate(origin) + `, scope="` + strings.Join(scopes, " ") + `", error="insufficient_scope"`
+	return bearerChallenge(origin) + `, scope="` + strings.Join(scopes, " ") + `", error="insufficient_scope"`
 }

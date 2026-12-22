@@ -79,8 +79,7 @@ func TestMCPUnauthenticatedReturns401AndMetadataURL(t *testing.T) {
 	server.Router.ServeHTTP(rec, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), "http://localhost:8000/.well-known/oauth-protected-resource/mcp")
-	assert.NotContains(t, rec.Header().Get("WWW-Authenticate"), `scope=`)
+	assert.Equal(t, `Bearer realm="mcp", resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp", scope="work_orders:read"`, rec.Header().Get("WWW-Authenticate"))
 }
 
 func TestMCPTokenExchangeFailureCases(t *testing.T) {
@@ -257,7 +256,7 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 		args                     map[string]any
 	}{
 		{"assign", "assign_task", readOnly, read + " " + update, map[string]any{"task": order.ID.String(), "unassign": true}},
-		{"assign nonexistent task", "assign_task", readOnly, read + " " + update, map[string]any{"task": uuid.NewString(), "unassign": true}},
+		{"assign without read scope", "assign_task", createOnly, create + " " + update, map[string]any{"task": uuid.NewString(), "unassign": true}},
 		{"send message", "send_task_message", readOnly, read + " " + update, map[string]any{"task": order.ID.String(), "message": "Hello"}},
 		{"run merge confidence", "run_merge_confidence", readOnly, read + " " + update, map[string]any{"task": order.ID.String()}},
 		{"hand off with read", "hand_off_task", readOnly, read + " " + handoff, handoffArgs},
@@ -271,10 +270,60 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 			challenge := rec.Header().Get("WWW-Authenticate")
 			assert.True(t, strings.HasPrefix(challenge, "Bearer "))
 			assert.Contains(t, challenge, `error="insufficient_scope"`)
+			assert.Equal(t, 1, strings.Count(challenge, `scope="`))
 			assert.Contains(t, challenge, `scope="`+tc.scope+`"`)
 			assert.Contains(t, challenge, `resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp"`)
 		})
 	}
+
+	t.Run("inaccessible tasks do not prompt for update consent", func(t *testing.T) {
+		other, err := models.CreateFactory(db, r.Organization.ID, "Other workspace", "", "OTH")
+		require.NoError(t, err)
+		otherOrder, err := other.CreateWorkOrder(db, "Other task", "", &r.User, nil, nil)
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			name, tool string
+			args       map[string]any
+		}{
+			{"assign missing task", "assign_task", map[string]any{"task": uuid.NewString(), "unassign": true}},
+			{"assign task in another workspace", "assign_task", map[string]any{"task": otherOrder.ID.String(), "unassign": true}},
+			{"send message in another workspace", "send_task_message", map[string]any{"task": otherOrder.ID.String(), "message": "Hello"}},
+			{"run merge confidence in another workspace", "run_merge_confidence", map[string]any{"task": otherOrder.ID.String()}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := callMCPTool(t, server, readOnly, tc.tool, tc.args)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				assert.Empty(t, rec.Header().Get("WWW-Authenticate"))
+				assert.JSONEq(t, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"Not found"}]}}`, rec.Body.String())
+			})
+		}
+	})
+
+	t.Run("a stale read scope cannot reveal whether a task exists", func(t *testing.T) {
+		account, err := models.CreateAccount("Task updater", "mcp-scope-updater@example.com")
+		require.NoError(t, err)
+		user, err := models.CreateUser(claims.OrgID, account.ID, account.Email, account.Name)
+		require.NoError(t, err)
+		role := &authorization.RoleDefinition{
+			Name: "task-updater", DisplayName: "Task updater", DomainType: models.DomainTypeOrganization,
+			Permissions: []*authorization.Permission{{Resource: "work_orders", Action: "update"}},
+		}
+		require.NoError(t, r.AuthService.CreateCustomRole(claims.OrgID.String(), role))
+		require.NoError(t, r.AuthService.AssignRole(user.ID.String(), role.Name, claims.OrgID.String(), models.DomainTypeOrganization))
+		stale := claims
+		stale.UserID = user.ID
+		stale.Scopes = []string{read}
+		insertMCPAccessGrant(t, stale)
+		token, err := mcpserver.MintAccessToken(signer, stale, time.Hour)
+		require.NoError(t, err)
+
+		for _, id := range []string{order.ID.String(), uuid.NewString()} {
+			rec := callMCPTool(t, server, token, "assign_task", map[string]any{"task": id, "unassign": true})
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `scope="`+update+`"`)
+		}
+	})
 
 	t.Run("refresh downscopes access but preserves the grant in a scope challenge", func(t *testing.T) {
 		for _, tc := range []struct{ grant, challenge string }{

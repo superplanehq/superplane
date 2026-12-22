@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -477,11 +478,7 @@ func (rt *Runtime) getTaskAgent(ctx context.Context, claims *AccessClaims, args 
 }
 
 func (rt *Runtime) sendTaskMessage(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
-	if err != nil {
-		return ToolResult{}, err
-	}
-	task, err := stringArg(args, "task")
+	factory, task, err := rt.beginTaskUpdate(ctx, claims, args)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -633,11 +630,7 @@ func (rt *Runtime) assignTask(ctx context.Context, claims *AccessClaims, args ma
 			return ToolResult{}, err
 		}
 	}
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, scopeUpdate)
-	if err != nil {
-		return ToolResult{}, err
-	}
-	task, err := stringArg(args, "task")
+	factory, task, err := rt.beginTaskUpdate(ctx, claims, args)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -1010,10 +1003,7 @@ type workspaceRow struct {
 }
 
 func (rt *Runtime) beginWorkspaceCall(ctx context.Context, claims *AccessClaims, args map[string]any, scopes ...string) (*models.Factory, error) {
-	if err := rt.authorizePermissions(ctx, claims, scopes); err != nil {
-		return nil, err
-	}
-	factory, err := rt.resolveGrantedWorkspace(ctx, claims, args)
+	factory, err := rt.authorizeWorkspace(ctx, claims, args, scopes)
 	if err != nil {
 		return nil, err
 	}
@@ -1021,6 +1011,47 @@ func (rt *Runtime) beginWorkspaceCall(ctx context.Context, claims *AccessClaims,
 		return nil, err
 	}
 	return factory, nil
+}
+
+func (rt *Runtime) beginTaskUpdate(ctx context.Context, claims *AccessClaims, args map[string]any) (*models.Factory, string, error) {
+	scopes := []string{scopeUpdate}
+	factory, err := rt.authorizeWorkspace(ctx, claims, args, scopes)
+	if err != nil {
+		return nil, "", err
+	}
+	task, taskErr := stringArg(args, "task")
+	if !claims.HasScope(scopeUpdate) && taskErr == nil && rt.hasTaskReadAccess(ctx, claims) {
+		// Do not prompt for consent if it cannot grant access to this task.
+		order, err := factory.FindWorkOrderByRef(database.DB(ctx), task)
+		if errors.Is(err, models.ErrFactoryWorkOrderNotFound) {
+			return nil, "", ToolError("Not found")
+		}
+		if err != nil {
+			return nil, "", ToolError("The request failed.")
+		}
+		if order.IsArchived() {
+			return nil, "", ToolError("Not found")
+		}
+	}
+	if err := rt.requireTokenScopes(ctx, claims, scopes); err != nil {
+		return nil, "", err
+	}
+	return factory, task, taskErr
+}
+
+func (rt *Runtime) hasTaskReadAccess(ctx context.Context, claims *AccessClaims) bool {
+	if !claims.HasScope(scopeRead) {
+		return false
+	}
+	allowed, err := checkScopePermission(ctx, rt.Auth, claims.UserID, claims.OrgID, scopeRead)
+	return err == nil && allowed
+}
+
+func (rt *Runtime) authorizeWorkspace(ctx context.Context, claims *AccessClaims, args map[string]any, scopes []string) (*models.Factory, error) {
+	if err := rt.authorizePermissions(ctx, claims, scopes); err != nil {
+		return nil, err
+	}
+	return rt.resolveGrantedWorkspace(ctx, claims, args)
 }
 
 func (rt *Runtime) resolveGrantedWorkspace(ctx context.Context, claims *AccessClaims, args map[string]any) (*models.Factory, error) {
