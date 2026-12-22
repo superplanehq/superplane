@@ -116,6 +116,7 @@ type Server struct {
 	isDev                 bool
 	licenseService        *licensing.Service
 	codexTokenRefresh     func(context.Context, string) (runner.CodexTokenSet, error)
+	pullRequestPublisher  factoryactions.TaskPullRequestPublisher
 }
 
 // SetLicenseService connects the installation license. Without it, the server
@@ -244,6 +245,7 @@ func NewServer(
 		jwt:                   jwtSigner,
 		oidcProvider:          oidcProvider,
 		registry:              registry,
+		pullRequestPublisher:  factoryactions.NewTaskPullRequestPublisher(),
 		authService:           authorizationService,
 		upgrader: &websocket.Upgrader{
 			CheckOrigin:     makeOriginChecker(getAllowedOrigins()),

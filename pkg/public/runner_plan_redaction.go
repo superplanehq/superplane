@@ -61,8 +61,16 @@ func (s *Server) loadPublicationPayload(r *http.Request, task *models.RunnerTask
 	return &spec
 }
 
-func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, scope *runner.RunnerScope) (func(string) string, bool) {
-	redact := s.loadRunnerRedactor(r, scope)
+type publicationKind int
+
+const (
+	artifactPublication publicationKind = iota
+	commentPublication
+	openPullRequestPublication
+)
+
+func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, scope *runner.RunnerScope, kind publicationKind) (func(string) string, bool) {
+	redact := s.loadRunnerRedactor(r, scope, kind)
 	if redact == nil {
 		http.Error(w, "Cannot verify credential protection for this pull request publication", http.StatusForbidden)
 		return nil, false
@@ -70,7 +78,7 @@ func (s *Server) pullRequestRedactor(w http.ResponseWriter, r *http.Request, sco
 	return redact, true
 }
 
-func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope) func(string) string {
+func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope, kind publicationKind) func(string) string {
 	if scope.RunnerTaskID == uuid.Nil {
 		return nil
 	}
@@ -79,10 +87,17 @@ func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope) 
 		return nil
 	}
 	spec := s.loadPublicationPayload(r, task, scope.OrganizationID)
-	if spec == nil || (!spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment)) {
+	if spec == nil {
 		return nil
 	}
-	return spec.OutputRedactor(bearerToken(r.Header.Get("Authorization")))
+	token := bearerToken(r.Header.Get("Authorization"))
+	if kind == openPullRequestPublication && spec.CodexImplement != nil {
+		return spec.ImplementRedactor(database.DB(r.Context()), task, scope, token)
+	}
+	if !spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment) {
+		return nil
+	}
+	return spec.OutputRedactor(token)
 }
 
 func redactPlanningSurvey(questions []models.PlanningSessionSurveyQuestion, redact func(string) string) {

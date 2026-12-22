@@ -90,6 +90,8 @@ spec:
               value: "yes"
             - name: SUPERPLANE_CODEX_SUBSCRIPTION_PLANNING
               value: {{ ternary "yes" "no" .Values.workers.codexSubscriptionPlanning | quote }}
+            - name: SUPERPLANE_CODEX_SUBSCRIPTION_IMPLEMENT
+              value: {{ ternary "yes" "no" .Values.workers.codexSubscriptionImplement | quote }}
             - name: START_EXECUTION_TERMINATOR
               value: "yes"
             - name: START_NODE_QUEUE_WORKER

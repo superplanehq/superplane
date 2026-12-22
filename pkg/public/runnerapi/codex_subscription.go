@@ -8,14 +8,21 @@ import (
 
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/encryption"
 	"github.com/superplanehq/superplane/pkg/models"
 	runnerpayload "github.com/superplanehq/superplane/pkg/runners/api"
 )
 
 // Mint the run token at delivery so queue time does not consume its lifetime.
 // Login tokens keep their original deadline because login leases expire in queue.
-func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.RunnerTask, payload []byte, spec runnerpayload.TaskPayload) ([]byte, error) {
+func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.RunnerTask, payload []byte, stored runneraction.StoredRunnerTaskPayload) ([]byte, error) {
 	db := database.DB(ctx)
+	spec := stored.TaskPayload
+	if stored.CodexImplement != nil {
+		if _, err := stored.ValidateCodexImplement(db, task.ID, task.OrganizationID); err != nil {
+			return nil, err
+		}
+	}
 	lease, err := models.FindCodexLeaseByTask(db, task.ID)
 	if err != nil {
 		return nil, err
@@ -56,14 +63,36 @@ func (s *Server) refreshSubscriptionTaskToken(ctx context.Context, task *models.
 		return nil, models.ErrCodexConnectionNotReady
 	}
 	return refreshTaskCredential(payload, spec, runneraction.EnvCodexSubscriptionToken, func(ttl time.Duration) (string, error) {
-		return runneraction.MintCodexSubscriptionToken(s.signer, runneraction.CodexSubscriptionScope{
+		scope := runneraction.CodexSubscriptionScope{
 			OrganizationID: connection.OrganizationID,
 			FactoryID:      *lease.FactoryID,
 			ConnectionID:   connection.ID,
 			TaskID:         task.ID,
 			Generation:     lease.Generation,
 			Refinement:     spec.IsolateRefinementEnv,
-		}, ttl)
+		}
+		token, err := runneraction.MintCodexSubscriptionToken(s.signer, scope, ttl)
+		if err != nil || stored.CodexImplement == nil {
+			return token, err
+		}
+		if stored.CodexImplement.Scope != scope {
+			return "", models.ErrCodexConnectionStale
+		}
+		if err := stored.CodexImplement.RecordOffer(token); err != nil {
+			return "", err
+		}
+		plain, err := json.Marshal(stored)
+		if err != nil {
+			return "", err
+		}
+		ciphertext, err := encryption.ForDB(db, s.encryptor).Encrypt(ctx, plain, []byte(task.ID.String()))
+		if err != nil {
+			return "", err
+		}
+		if err := task.UpdateReservedPayload(db, ciphertext); err != nil {
+			return "", err
+		}
+		return token, nil
 	})
 }
 
