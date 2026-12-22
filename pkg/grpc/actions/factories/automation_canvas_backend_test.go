@@ -1280,6 +1280,7 @@ func TestCanvasAutomationPreservesNativeCursorModel(t *testing.T) {
 
 func TestCanvasAutomationPreservesNativeCursorModelInConfiguration(t *testing.T) {
 	f := newConfigurationLifecycleFixture(t)
+	seedAutomationTestFleets(t, "e1-large-amd64")
 	db := database.DB(t.Context())
 	orgID := f.r.Organization.ID
 	const model = "anthropic/claude-opus-4.6"

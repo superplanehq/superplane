@@ -759,7 +759,7 @@ func switchFactoryModelSource(
 		modelOwnerID = uuid.MustParse(defaultOwnerID)
 	}
 	rewrite.ModelOwnerID = modelOwnerID
-	if err := validateWorkspaceAutomationModels(tx, factory, modelOwnerID, rewrite); err != nil {
+	if err := validateWorkspaceAutomationRewrite(tx, factory, modelOwnerID, rewrite); err != nil {
 		return nil, "", err
 	}
 
@@ -817,7 +817,7 @@ func preserveWorkspaceModel(node models.Node, nodes []models.Node, rewrite works
 	return marked || models.FactoryAppTemplateID(nodes) != ""
 }
 
-func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, rewrite workspaceAgentRewrite) error {
+func validateWorkspaceAutomationRewrite(tx *gorm.DB, factory *models.Factory, ownerID uuid.UUID, rewrite workspaceAgentRewrite) error {
 	canvases, err := factory.ListCanvases(tx)
 	if err != nil {
 		return err
@@ -830,6 +830,8 @@ func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, own
 		}
 	}
 	var incompatible []string
+	var incompatibleFleets []string
+	cursorFleetSupport := map[string]bool{}
 	for _, canvas := range canvases {
 		if canvas.LiveVersionID == nil {
 			continue
@@ -839,9 +841,22 @@ func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, own
 			return err
 		}
 		seen := map[string]bool{}
+		unsupportedFleet := false
 		for _, node := range version.Nodes {
 			if !isWorkspaceAgentComponent(node.ComponentName()) || models.IsScriptOnlyRunner(node.ComponentName(), node.Configuration) {
 				continue
+			}
+			if rewrite.Component == models.CursorRunnerComponent {
+				slug := strings.TrimSpace(configString(node.Configuration, "machineType"))
+				supported, checked := cursorFleetSupport[slug]
+				if !checked {
+					supported, err = workspaceFleetSupportsCursor(tx, factory.OrganizationID, slug)
+					if err != nil {
+						return err
+					}
+					cursorFleetSupport[slug] = supported
+				}
+				unsupportedFleet = unsupportedFleet || !supported
 			}
 			if !preserveWorkspaceModel(node, version.Nodes, rewrite) {
 				continue
@@ -877,11 +892,32 @@ func validateWorkspaceAutomationModels(tx *gorm.DB, factory *models.Factory, own
 				incompatible = append(incompatible, fmt.Sprintf("%s (%s): %s", canvas.Name, requested, err))
 			}
 		}
+		if unsupportedFleet {
+			incompatibleFleets = append(incompatibleFleets, canvas.Name)
+		}
+	}
+	if len(incompatibleFleets) > 0 {
+		slices.Sort(incompatibleFleets)
+		return invalidArgument("Select an enabled installation fleet for these automations before you switch to Grok Build: " + strings.Join(incompatibleFleets, "; "))
 	}
 	if len(incompatible) > 0 {
 		return invalidArgument("The model source does not support these automation models: " + strings.Join(incompatible, "; "))
 	}
 	return nil
+}
+
+func workspaceFleetSupportsCursor(tx *gorm.DB, organizationID uuid.UUID, slug string) (bool, error) {
+	if slug == "" {
+		return false, nil
+	}
+	fleet, err := models.FindEnabledRunnerFleetForOrganization(tx, organizationID, slug)
+	if errors.Is(err, models.ErrRunnerFleetNotFound) || errors.Is(err, models.ErrOrganizationRunnersDisabled) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return fleet.RequireCursorSupport() == nil, nil
 }
 
 func requestedWorkspaceAutomationModel(tx *gorm.DB, canvas *models.Canvas, version *models.CanvasVersion, node models.Node) (string, error) {
