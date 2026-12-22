@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/superplanehq/superplane/pkg/core"
 )
 
 const maxRedirects = 3
@@ -33,7 +35,7 @@ func ValidatePublicHTTPSURL(raw string) error {
 func rejectPrivateHost(host string) error {
 	lower := strings.ToLower(strings.TrimSpace(host))
 	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
-		return fmt.Errorf("MCP URL must not use a private host")
+		return core.NetworkDenial("MCP URL must not use a private host")
 	}
 
 	ip := net.ParseIP(host)
@@ -41,7 +43,7 @@ func rejectPrivateHost(host string) error {
 		return nil
 	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return fmt.Errorf("MCP URL must not use a private IP")
+		return core.NetworkDenial("MCP URL must not use a private IP")
 	}
 	return nil
 }

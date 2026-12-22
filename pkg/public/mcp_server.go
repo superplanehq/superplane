@@ -392,6 +392,16 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if s.abuseRules != nil {
+		user, err := models.FindActiveUserByIDAnyOrg(database.DB(r.Context()), claims.UserID)
+		if err != nil || user.AccountID == nil {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !middleware.AdmitAccount(w, r, *user.AccountID) {
+			return
+		}
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
