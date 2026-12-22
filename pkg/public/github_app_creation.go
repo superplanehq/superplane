@@ -46,15 +46,13 @@ func (s *Server) gitHubAppCreationCallbacks(r *http.Request, w http.ResponseWrit
 					return fmt.Errorf("GitHub App creation failed with status %d", buffer.Code)
 				}
 				if !fresh.IsLegacy() {
-					setup := fresh.SetupState.Data()
-					setup.PreviousSteps = append(setup.PreviousSteps, *setup.CurrentStep)
-					setup.CurrentStep = &core.SetupStep{
+					// The App now exists in GitHub, so earlier setup steps are no longer valid.
+					updated := datatypes.NewJSONType(models.SetupState{CurrentStep: &core.SetupStep{
 						Type:           core.SetupStepTypeRedirectPrompt,
 						Name:           github.SetupStepInstallApp,
 						Label:          "Install the GitHub app",
 						RedirectPrompt: &core.RedirectPrompt{URL: buffer.Header().Get("Location"), Method: "GET"},
-					}
-					updated := datatypes.NewJSONType(setup)
+					}})
 					fresh.SetupState = &updated
 				}
 				fresh.ClearGitHubAppCreationClaim()

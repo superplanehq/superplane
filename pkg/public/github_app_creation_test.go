@@ -23,6 +23,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/grpc/actions/organizations"
+	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/integrations/github"
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/logging"
@@ -30,6 +32,7 @@ import (
 	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/pkg/workers/contexts"
 	"github.com/superplanehq/superplane/test/support"
+	"google.golang.org/grpc/codes"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -155,8 +158,22 @@ func TestGitHubAppCreationClaimsOnce(t *testing.T) {
 			if legacy {
 				assert.Equal(t, state, fresh.Metadata.Data()["state"])
 				assert.Equal(t, map[string]any{"id": float64(123), "slug": "dummy-app", "clientId": "dummy-client"}, fresh.Metadata.Data()["githubApp"])
+				require.NotNil(t, fresh.BrowserAction)
+				action := fresh.BrowserAction.Data()
+				assert.Equal(t, "GET", action.Method)
+				assert.Equal(t, redirect.String(), action.URL)
+				assert.Empty(t, action.FormFields)
 			} else {
-				assert.Equal(t, github.SetupStepInstallApp, fresh.SetupState.Data().CurrentStep.Name)
+				_, err := organizations.PreviousIntegrationSetupStep(t.Context(), server.registry, i.OrganizationID.String(), i.ID.String())
+				code, _, ok := grpcerrors.HandlerStatus(err)
+				require.True(t, ok, "expected the wizard to reject Previous after App creation, got %v", err)
+				assert.Equal(t, codes.InvalidArgument, code)
+				fresh, err = models.FindUnscopedIntegration(i.ID)
+				require.NoError(t, err)
+				step := fresh.SetupState.Data().CurrentStep
+				assert.Equal(t, github.SetupStepInstallApp, step.Name)
+				require.NotNil(t, step.RedirectPrompt)
+				assert.Equal(t, redirect.String(), step.RedirectPrompt.URL)
 				for _, p := range fresh.Properties {
 					if p.Name == "appState" {
 						assert.Equal(t, state, p.Value)
@@ -282,7 +299,7 @@ func creationTestServer(t *testing.T) (*Server, *creationHTTPFixture) {
 	require.NoError(t, err)
 	auth, err := authorization.NewAuthService()
 	require.NoError(t, err)
-	server, err := NewServer(encryptor, reg, jwt.NewSigner("test"), support.NewOIDCProvider(), "/api/v1", "", "", "test", "/app/templates", auth, false)
+	server, err := NewServer(encryptor, reg, jwt.NewSigner("test"), support.NewOIDCProvider(), "/api/v1", "", "", "test", "/app/templates", auth, false, nil)
 	require.NoError(t, err)
 	server.RegisterWebRoutes("")
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -427,7 +444,10 @@ func seedGitHubCreation(t *testing.T, orgID uuid.UUID, legacy bool) *models.Inte
 		action := datatypes.NewJSONType(models.BrowserAction{Method: "POST", FormFields: map[string]string{"manifest": "{}", "state": "expected-state"}})
 		i.BrowserAction = &action
 	} else {
-		setup := datatypes.NewJSONType(models.SetupState{CurrentStep: &core.SetupStep{Name: github.SetupStepCreateApp, Type: core.SetupStepTypeRedirectPrompt}})
+		setup := datatypes.NewJSONType(models.SetupState{
+			CurrentStep:   &core.SetupStep{Name: github.SetupStepCreateApp, Type: core.SetupStepTypeRedirectPrompt},
+			PreviousSteps: []core.SetupStep{{Name: github.SetupStepSelectOwner, Type: core.SetupStepTypeInputs}},
+		})
 		i.SetupState = &setup
 		i.Properties = datatypes.NewJSONSlice([]core.IntegrationPropertyDefinition{{Name: "appState", Value: "expected-state", Type: core.IntegrationPropertyTypeString}, {Name: "owner", Value: "dummy-owner", Type: core.IntegrationPropertyTypeString}})
 		i.Properties = append(i.Properties, core.IntegrationPropertyDefinition{Name: "ownerType", Value: "Organization", Type: core.IntegrationPropertyTypeString})

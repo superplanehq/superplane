@@ -798,15 +798,13 @@ func (g *GitHub) afterAppCreationLegacy(ctx core.HTTPRequestContext, appData *Gi
 
 	ctx.Logger.Infof("Successfully created GitHub App %s - %d", metadata.GitHubApp.Slug, metadata.GitHubApp.ID)
 
-	//
-	// Redirect to app installation page
-	//
-	http.Redirect(
-		ctx.Response,
-		ctx.Request,
-		privateAppInstallURL(ctx, metadata.GitHubApp.Slug, state),
-		http.StatusSeeOther,
-	)
+	installURL := privateAppInstallURL(ctx, metadata.GitHubApp.Slug, state)
+	ctx.Integration.NewBrowserAction(core.BrowserAction{
+		Description: appInstallationDescription,
+		URL:         installURL,
+		Method:      "GET",
+	})
+	http.Redirect(ctx.Response, ctx.Request, installURL, http.StatusSeeOther)
 }
 
 func (g *GitHub) afterAppInstallation(ctx core.HTTPRequestContext) {

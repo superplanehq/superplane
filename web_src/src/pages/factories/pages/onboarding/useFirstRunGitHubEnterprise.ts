@@ -11,6 +11,7 @@ import { useMemo } from "react";
 import { useNavigate } from "react-router";
 
 import { factorySettingsSectionPath } from "../../lib/factoryPagePaths";
+import { isGitHubEnterpriseAppStep } from "./first-run/githubEnterpriseHostPhase";
 import { writeOnboardingGithubEnterprise } from "./onboardingGithubEnterprise";
 
 const GITHUB_OWNER_TYPE_ORGANIZATION = "Organization";
@@ -96,7 +97,7 @@ export function useFirstRunGitHubEnterprise(args: {
       return false;
     }
     rememberIntegrationSetupReturn(args.organizationId, returnTo);
-    if (currentStepName === "createApp") {
+    if (isGitHubEnterpriseAppStep(currentStepName)) {
       openRedirectPrompt(currentStep ?? null);
       return Boolean(currentStep?.redirectPrompt?.url);
     }

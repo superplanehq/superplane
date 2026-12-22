@@ -442,8 +442,9 @@ describe("FirstRunSetup GitHub Enterprise Cloud", () => {
     expect(screen.getByText("acme/api")).toBeInTheDocument();
   });
 
-  it("keeps a pending GitHub App on the finish-setup screen", () => {
-    gheApp.currentStepName = "createApp";
+  it.each(["createApp", "installApp"])("offers to resume the pending GitHub App step (%s)", async (step) => {
+    const user = userEvent.setup();
+    gheApp.currentStepName = step;
     writeOnboardingGithubEnterprise("factory-1", true, "acme.ghe.com", "int-ghe");
     const hook = renderHook(() => useOnboardingSetupState("Payments", { simulateDiscovery: false }));
     hook.result.current.selectVcsHost("github");
@@ -459,7 +460,9 @@ describe("FirstRunSetup GitHub Enterprise Cloud", () => {
 
     expect(screen.queryByTestId("first-run-github-enterprise-choose")).not.toBeInTheDocument();
     expect(screen.queryByText("SuperPlane cannot see repositories for this GitHub App.")).not.toBeInTheDocument();
-    expect(screen.getByTestId("first-run-github-enterprise-finish")).toBeInTheDocument();
+    await user.click(screen.getByTestId("first-run-github-enterprise-finish"));
+    expect(gheApp.resume).toHaveBeenCalledWith(expect.stringContaining("step=repo"));
+    expect(gheApp.submitOwner).not.toHaveBeenCalled();
   });
 
   it("resumes Enterprise from the saved integration host after the tab is closed", () => {
