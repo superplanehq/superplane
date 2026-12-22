@@ -5,7 +5,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 export PUSH_LOG="$fixture/push.log"
 
-install -m 755 /dev/stdin "$fixture/docker" <<'SH'
+cat > "$fixture/docker" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >> "$PUSH_LOG"
@@ -21,6 +21,7 @@ if [[ $MODE == denied ]]; then
   exit 1
 fi
 SH
+chmod +x "$fixture/docker"
 export PATH="$fixture:$PATH"
 
 check_push() {

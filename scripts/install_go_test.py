@@ -92,13 +92,15 @@ bash "$1" 1.27.5
         self.assertEqual(requests, [None, f"bytes={offset}-"])
         self.assertEqual(installed, b"go fixture")
 
-    def test_restarts_when_the_server_rejects_the_range(self):
+    def test_restarts_when_the_server_rejects_the_range_on_the_final_retry(self):
         archive = self.archive()
         offset = len(archive) // 2
         for status in (200, 416):
             with self.subTest(status=status):
                 def respond(requested_range, attempt):
-                    if attempt == 1:
+                    if attempt <= 3:
+                        return 503, {}, b""
+                    if attempt == 4:
                         return 200, {"Content-Length": len(archive)}, archive[:offset]
                     if requested_range and status == 416:
                         return 416, {"Content-Range": f"bytes */{len(archive)}"}, b""
@@ -106,7 +108,7 @@ bash "$1" 1.27.5
 
                 result, requests, installed = self.run_installer(respond)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(requests, [None, f"bytes={offset}-", None])
+                self.assertEqual(requests, [None] * 4 + [f"bytes={offset}-", None])
                 self.assertEqual(installed, b"go fixture")
 
     def test_recovers_on_the_fourth_retry(self):
