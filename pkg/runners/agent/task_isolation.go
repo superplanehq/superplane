@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -156,11 +157,16 @@ func (n taskNetwork) environment() []string {
 // Script and task files are staged before launch. Keep credentials runner-owned;
 // the read-only bind mount also protects new token files after atomic renewal.
 func makeTaskOwned(path string) error {
-	return filepath.WalkDir(path, func(path string, _ os.DirEntry, err error) error {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fs.WalkDir(root.FS(), ".", func(name string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		return os.Lchown(path, taskUID, taskUID)
+		return root.Lchown(name, taskUID, taskUID)
 	})
 }
 

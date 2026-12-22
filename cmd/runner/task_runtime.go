@@ -60,7 +60,8 @@ func runTaskRuntime(args []string) error {
 	if err := json.Unmarshal(encoded, &environment); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, args[1], args[2:]...) // #nosec G204 -- already inside the isolated, unprivileged task runtime.
+	// #nosec G204 G702 -- the runtime executes the task command directly after the sandbox launcher drops privileges.
+	cmd := exec.CommandContext(ctx, args[1], args[2:]...)
 	cmd.Env = environment
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
