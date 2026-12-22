@@ -364,6 +364,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 			grpc.GatewayAuthorizationMiddleware(authorizer),
 		),
 		runtime.WithErrorHandler(grpc.SanitizedGatewayErrorHandler),
+		runtime.WithRoutingErrorHandler(middleware.GatewayRoutingError),
 		runtime.WithMetadata(func(ctx context.Context, _ *http.Request) metadata.MD {
 			/*
 			 * grpc-gateway annotates the matched HTTP path template in the request context.
@@ -463,6 +464,7 @@ func (s *Server) RegisterGRPCGateway(services *grpc.Services) error {
 		runtime.WithIncomingHeaderMatcher(headersMatcher),
 		runtime.WithMiddlewares(grpc.GatewayRecoveryMiddleware()),
 		runtime.WithErrorHandler(grpc.SanitizedGatewayErrorHandler),
+		runtime.WithRoutingErrorHandler(middleware.GatewayRoutingError),
 		runtime.WithMetadata(func(ctx context.Context, _ *http.Request) metadata.MD {
 			grpc.RecordGatewayRequest(ctx)
 			pattern, ok := runtime.HTTPPathPattern(ctx)
@@ -2044,7 +2046,7 @@ func (s *Server) Serve(host string, port int) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go sendAccountAlerts(ctx, os.Getenv("DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL"), s.BaseURL)
+	go sendAccountAlerts(ctx, os.Getenv("DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL"), s.BaseURL, s.abuseRules)
 	return s.httpServer.ListenAndServe()
 }
 

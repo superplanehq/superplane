@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,4 +77,32 @@ func TestAccountAlertProductionLinks(t *testing.T) {
 	require.Contains(t, alert, "jsonPayload.account_id")
 	require.NotContains(t, alert, "\n@everyone")
 	require.NotContains(t, formatAccountAlert("https://example.com", account, event), "console.cloud.google.com")
+}
+
+func TestHostedUsageNotification(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	now := time.Now().UTC()
+	alert := models.HostedUsageAlert{OrganizationID: r.Organization.ID, ObservedAt: now,
+		ModelCostMicros: 125300000, ModelTokens: 24500, RunnerSeconds: 900, RunningTasks: 2, NotifyAfter: &now}
+	require.NoError(t, db.Create(&alert).Error)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var payload struct{ Content string }
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		for _, part := range []string{"Staging", r.Organization.Name, "$125.30", "24500 tokens", "15 runner minutes",
+			"2 running", "https://staging.superplane.com/admin/organizations/" + r.Organization.ID.String(), "No access change"} {
+			if !strings.Contains(payload.Content, part) {
+				t.Errorf("missing %q in alert %q", part, payload.Content)
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+	client := services.NewDiscordWebhookClient(receiver.URL)
+	require.NoError(t, deliverHostedUsageAlert(db, client, "https://staging.superplane.com", now.Add(time.Second)))
+	pending, err := models.ClaimHostedUsageAlert(db, now.Add(time.Hour))
+	require.NoError(t, err)
+	require.Nil(t, pending)
 }

@@ -15,10 +15,13 @@ import (
 	"gorm.io/gorm"
 )
 
-func sendAccountAlerts(ctx context.Context, webhook, baseURL string) {
+func sendAccountAlerts(ctx context.Context, webhook, baseURL string, rules *models.AccountAbuseRules) {
 	client := services.NewDiscordWebhookClient(webhook)
 	if !client.Enabled() {
 		return
+	}
+	if rules != nil && rules.HostedUsage != nil {
+		go monitorHostedUsage(ctx, *rules.HostedUsage)
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -29,6 +32,11 @@ func sendAccountAlerts(ctx context.Context, webhook, baseURL string) {
 		case now := <-ticker.C:
 			if err := deliverAccountAlert(database.DB(ctx), client, baseURL, now); err != nil {
 				log.WithError(err).Error("account alert delivery failed")
+			}
+			if rules != nil && rules.HostedUsage != nil {
+				if err := deliverHostedUsageAlert(database.DB(ctx), client, baseURL, now); err != nil {
+					log.WithError(err).Error("hosted usage alert delivery failed")
+				}
 			}
 		}
 	}
@@ -66,33 +74,85 @@ func formatAccountAlert(baseURL string, account *models.Account, event *models.A
 		action = event.Action
 	}
 
-	environment, project := "SuperPlane", ""
-	var links []string
-	base, err := url.Parse(baseURL)
-	if err == nil && base.Hostname() != "" && (base.Scheme == "https" || base.Scheme == "http") {
-		environment = base.Hostname()
-		switch environment {
-		case "app.superplane.com":
-			environment, project = "Production", "superplane-production"
-		case "staging.superplane.com":
-			environment, project = "Staging", "superplane-stg"
+	environment, links := alertLinks(baseURL, "account", event.AccountID.String(), event.CreatedAt, 5*time.Minute)
+	person := discordIdentity(account.Name + " " + account.Email)
+	return fmt.Sprintf("**%s · %s**\n`%.400s` · <t:%d:F>\n%s\n%s\nAccount `%s` · Incident `%s`",
+		environment, action, person, event.CreatedAt.Unix(), event.Evidence, links, event.AccountID, event.ID)
+}
+
+func monitorHostedUsage(ctx context.Context, rules models.HostedUsageRules) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := rules.QueueAlerts(database.DB(checkCtx), time.Now())
+		cancel()
+		if err != nil {
+			log.WithError(err).Error("hosted usage check failed")
 		}
-		admin := base.JoinPath("admin/accounts")
-		admin.RawQuery = "search=" + event.AccountID.String()
-		links = append(links, "[View account](<"+admin.String()+">)")
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
-	if project != "" {
-		query := fmt.Sprintf(`jsonPayload.account_id="%s" AND timestamp>="%s" AND timestamp<="%s"`,
-			event.AccountID, event.CreatedAt.Add(-5*time.Minute).UTC().Format(time.RFC3339), event.CreatedAt.Add(5*time.Minute).UTC().Format(time.RFC3339))
-		logs := "https://console.cloud.google.com/logs/query;query=" + url.PathEscape(query) + "?project=" + project
-		links = append(links, "[View request logs](<"+logs+">)")
+}
+
+func deliverHostedUsageAlert(db *gorm.DB, client *services.DiscordWebhookClient, baseURL string, now time.Time) error {
+	alert, err := models.ClaimHostedUsageAlert(db, now)
+	if err != nil || alert == nil {
+		return err
 	}
-	person := strings.Join(strings.Fields(account.Name+" "+account.Email), " ")
-	if person == "" {
-		person = "Account unavailable"
+	org, err := models.FindOrganizationByIDInTransaction(db, alert.OrganizationID.String())
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return alert.MarkDelivered(db)
+	}
+	if err != nil {
+		return err
+	}
+	environment, links := alertLinks(baseURL, "organization", org.ID.String(), alert.ObservedAt, time.Hour)
+	content := fmt.Sprintf("**%s · High hosted usage · No access change**\n`%.400s` · Hour ending <t:%d:F>\n"+
+		"**Hosted AI** $%.2f · %d tokens\n**Hosted runners** %d runner minutes · %d running at the time of the check\n%s",
+		environment, discordIdentity(org.Name), alert.ObservedAt.Unix(), float64(alert.ModelCostMicros)/1e6,
+		alert.ModelTokens, alert.RunnerSeconds/60, alert.RunningTasks, links)
+	if err := client.SendAccountAlert(content); err != nil {
+		return errors.New("Discord rejected hosted usage alert for organization " + org.ID.String())
+	}
+	return alert.MarkDelivered(db)
+}
+
+func discordIdentity(name string) string {
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" {
+		return "Name unavailable"
 	}
 	// Keep user-controlled names inside one Discord code span.
-	person = strings.ReplaceAll(person, "`", "'")
-	return fmt.Sprintf("**%s · %s**\n`%.400s` · <t:%d:F>\n%s\n%s\nAccount `%s` · Incident `%s`",
-		environment, action, person, event.CreatedAt.Unix(), event.Evidence, strings.Join(links, " · "), event.AccountID, event.ID)
+	return strings.ReplaceAll(name, "`", "'")
+}
+
+func alertLinks(baseURL, subject, id string, at time.Time, lookback time.Duration) (string, string) {
+	base, err := url.Parse(baseURL)
+	if err != nil || base.Hostname() == "" || (base.Scheme != "https" && base.Scheme != "http") {
+		return "SuperPlane", ""
+	}
+	environment, project := base.Hostname(), ""
+	switch environment {
+	case "app.superplane.com":
+		environment, project = "Production", "superplane-production"
+	case "staging.superplane.com":
+		environment, project = "Staging", "superplane-stg"
+	}
+	admin := base.JoinPath("admin/organizations", id)
+	if subject == "account" {
+		admin = base.JoinPath("admin/accounts")
+		admin.RawQuery = "search=" + id
+	}
+	links := "[View " + subject + "](<" + admin.String() + ">)"
+	if project != "" {
+		query := fmt.Sprintf(`jsonPayload.%s_id="%s" AND timestamp>="%s" AND timestamp<="%s"`,
+			subject, id, at.Add(-lookback).UTC().Format(time.RFC3339), at.Add(5*time.Minute).UTC().Format(time.RFC3339))
+		logs := "https://console.cloud.google.com/logs/query;query=" + url.PathEscape(query) + "?project=" + project
+		links += " · [View logs](<" + logs + ">)"
+	}
+	return environment, links
 }

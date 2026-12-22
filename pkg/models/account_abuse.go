@@ -21,22 +21,23 @@ var (
 )
 
 type AccountAbuseRules struct {
-	Requests           int `json:"requests"`
-	FailedEndpoints    int `json:"failedEndpoints"`
-	AdminAttempts      int `json:"adminAttempts"`
-	InternalAttempts   int `json:"internalAttempts"`
-	Signals            int `json:"signals"`
-	ConfirmedIncidents int `json:"confirmedIncidents"`
-	WindowSeconds      int `json:"windowSeconds"`
-	ThrottleSeconds    int `json:"throttleSeconds"`
-	RestrictSeconds    int `json:"restrictSeconds"`
-	SuspendSeconds     int `json:"suspendSeconds"`
-	SignalSeconds      int `json:"signalSeconds"`
+	HostedUsage *HostedUsageRules `json:"hostedUsage,omitempty"`
+	// Accept the old keys while operators replace the configuration. They have no effect.
+	LegacyRequests        int `json:"requests,omitempty"`
+	LegacyThrottleSeconds int `json:"throttleSeconds,omitempty"`
+	FailedEndpoints       int `json:"failedEndpoints"`
+	AdminAttempts         int `json:"adminAttempts"`
+	InternalAttempts      int `json:"internalAttempts"`
+	Signals               int `json:"signals"`
+	ConfirmedIncidents    int `json:"confirmedIncidents"`
+	WindowSeconds         int `json:"windowSeconds"`
+	RestrictSeconds       int `json:"restrictSeconds"`
+	SuspendSeconds        int `json:"suspendSeconds"`
+	SignalSeconds         int `json:"signalSeconds"`
 }
 
 type AbuseObservation struct {
 	Request         bool
-	WriteKey        string
 	FailedEndpoint  string
 	Admin, Internal bool
 }
@@ -47,16 +48,10 @@ type accountAbuseState struct {
 }
 
 type abuseActivity struct {
-	Writes          map[string]writeWindow
 	Admin, Internal []int64
 	Failures        map[string]int64
 	Signals         map[string]int64
 	LimitedUntil    time.Time
-}
-
-type writeWindow struct {
-	Times []int64
-	Until time.Time
 }
 
 type AccountAbuseEvent struct {
@@ -73,8 +68,8 @@ func ParseAccountAbuseRules(raw string) (*AccountAbuseRules, error) {
 		return nil, nil
 	}
 	rules := &AccountAbuseRules{
-		Requests: 300, FailedEndpoints: 50, AdminAttempts: 3, InternalAttempts: 3,
-		Signals: 2, ConfirmedIncidents: 2, WindowSeconds: 60, ThrottleSeconds: 300,
+		FailedEndpoints: 50, AdminAttempts: 3, InternalAttempts: 3,
+		Signals: 2, ConfirmedIncidents: 2, WindowSeconds: 60,
 		RestrictSeconds: 3600, SuspendSeconds: 3600, SignalSeconds: 86400,
 	}
 	dec := json.NewDecoder(strings.NewReader(raw))
@@ -85,12 +80,17 @@ func ParseAccountAbuseRules(raw string) (*AccountAbuseRules, error) {
 	if rules == nil || dec.Decode(new(any)) != io.EOF {
 		return nil, errors.New("ACCOUNT_ABUSE_RULES must be one JSON object")
 	}
-	for _, limit := range []int{rules.Requests, rules.FailedEndpoints, rules.AdminAttempts, rules.InternalAttempts} {
+	if usage := rules.HostedUsage; usage != nil {
+		if usage.AISpendCents <= 0 || usage.RunnerMinutes <= 0 {
+			return nil, errors.New("hostedUsage requires positive aiSpendCents and runnerMinutes")
+		}
+	}
+	for _, limit := range []int{rules.FailedEndpoints, rules.AdminAttempts, rules.InternalAttempts} {
 		if limit < 1 || limit > 10000 {
 			return nil, errors.New("request limits must be between 1 and 10000")
 		}
 	}
-	for _, seconds := range []int{rules.WindowSeconds, rules.ThrottleSeconds, rules.RestrictSeconds, rules.SuspendSeconds, rules.SignalSeconds} {
+	for _, seconds := range []int{rules.WindowSeconds, rules.RestrictSeconds, rules.SuspendSeconds, rules.SignalSeconds} {
 		if seconds < 1 || seconds > 31536000 {
 			return nil, errors.New("abuse durations must be between 1 second and 1 year")
 		}
@@ -106,10 +106,9 @@ func (rules *AccountAbuseRules) Record(db *gorm.DB, id uuid.UUID, observation Ab
 	var until time.Time
 	// Authentication already checks suspensions. Reads and browser sessions
 	// only need to check for a scan restriction, without locking the account.
-	if observation.Request && observation.WriteKey == "" {
+	if observation.Request {
 		var state accountAbuseState
-		err := db.Select("account_id, activity - 'Writes' - 'Requests' AS activity").
-			Where("account_id = ?", id).Find(&state).Error
+		err := db.Where("account_id = ?", id).Find(&state).Error
 		state.Activity.clearLegacyThrottle()
 		return state.Activity.LimitedUntil, err
 	}
@@ -127,25 +126,6 @@ func (rules *AccountAbuseRules) Record(db *gorm.DB, id uuid.UUID, observation Ab
 		}
 		a := &state.Activity
 		a.clearLegacyThrottle()
-		if observation.Request {
-			if now.Before(a.LimitedUntil) {
-				until = a.LimitedUntil
-				return nil
-			}
-			if window := a.Writes[observation.WriteKey]; now.Before(window.Until) {
-				until = window.Until
-				return nil
-			}
-			until = a.recordWrite(observation.WriteKey, rules, now)
-			if until.After(now) {
-				evidence := fmt.Sprintf("One API credential made %d write requests in %d seconds. Only its writes are limited until %s UTC. Browser sessions and reads are unaffected.",
-					rules.Requests+1, rules.WindowSeconds, until.UTC().Format(time.DateTime))
-				if err := recordAbuseEvent(tx, id, "throttle", evidence, now); err != nil {
-					return err
-				}
-			}
-			return tx.Save(&state).Error
-		}
 		signal := a.observe(rules, observation, now)
 		if signal != "" {
 			if err := a.enforce(tx, account, rules, signal, now); err != nil {
@@ -165,29 +145,6 @@ func (a *abuseActivity) clearLegacyThrottle() {
 		a.LimitedUntil = time.Time{}
 	}
 	delete(a.Signals, "request volume")
-}
-
-// Volume limits are local to one credential and never become suspension signals.
-func (a *abuseActivity) recordWrite(key string, rules *AccountAbuseRules, now time.Time) time.Time {
-	if a.Writes == nil {
-		a.Writes = make(map[string]writeWindow)
-	}
-	cutoff := now.UnixMilli() - int64(rules.WindowSeconds)*1000
-	for k, window := range a.Writes {
-		window.Times = slices.DeleteFunc(window.Times, func(t int64) bool { return t <= cutoff })
-		if len(window.Times) == 0 && !now.Before(window.Until) {
-			delete(a.Writes, k)
-			continue
-		}
-		a.Writes[k] = window
-	}
-	window := a.Writes[key]
-	window.Times = append(window.Times, now.UnixMilli())
-	if len(window.Times) > rules.Requests {
-		window = writeWindow{Until: now.Add(time.Duration(rules.ThrottleSeconds) * time.Second)}
-	}
-	a.Writes[key] = window
-	return window.Until
 }
 
 func (a *abuseActivity) observe(r *AccountAbuseRules, o AbuseObservation, now time.Time) string {
@@ -230,7 +187,7 @@ func (a *abuseActivity) enforce(tx *gorm.DB, account *Account, r *AccountAbuseRu
 	}
 	maps.DeleteFunc(a.Signals, func(_ string, t int64) bool { return t <= now.UnixMilli()-int64(r.SignalSeconds)*1000 })
 	a.Signals[signal] = now.UnixMilli()
-	evidence := fmt.Sprintf("%d distinct paths returned client errors in %d seconds.", len(a.Failures), r.WindowSeconds)
+	evidence := fmt.Sprintf("%d unknown API paths returned HTTP 404 in %d seconds.", len(a.Failures), r.WindowSeconds)
 	switch signal {
 	case "internal network":
 		evidence = fmt.Sprintf("Network policy blocked %d attempts to reach the internal network in %d seconds.", len(a.Internal), r.WindowSeconds)
@@ -296,7 +253,7 @@ func (rules *AccountAbuseRules) Review(db *gorm.DB, id, admin, incident uuid.UUI
 		}
 		confirmed := tx.Model(&AccountAbuseEvent{}).Where("account_id = ? AND confirmed_at IS NOT NULL", id)
 		result := tx.Model(&AccountAbuseEvent{}).Where("id = ? AND account_id = ? AND confirmed_at IS NULL", incident, id).
-			Where("action IN ?", []string{"temporary suspension", "pending review", "investigation", "restriction", "throttle"}).
+			Where("action IN ?", []string{"temporary suspension", "pending review", "investigation", "restriction"}).
 			Where("created_at > COALESCE((?), '-infinity'::timestamptz)", confirmed.Select("max(confirmed_at)")).
 			Updates(map[string]any{"confirmed_at": now, "confirmed_by": admin})
 		if result.Error != nil {

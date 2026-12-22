@@ -56,7 +56,7 @@ func TestAbuseWindowAndReviews(t *testing.T) {
 }
 
 func TestAccountAbuseRulesRejectInvalidLimits(t *testing.T) {
-	for _, raw := range []string{`{"requests":0}`, `{"confirmedIncidents":1}`, `{"signals":5}`, `{"typo":true}`, "null", "{} {}"} {
+	for _, raw := range []string{`{"hostedUsage":{"aiSpendCents":-1,"runnerMinutes":1}}`, `{"hostedUsage":{}}`, `{"confirmedIncidents":1}`, `{"signals":5}`, `{"typo":true}`, "null", "{} {}"} {
 		_, err := ParseAccountAbuseRules(raw)
 		require.Error(t, err, raw)
 	}
@@ -83,24 +83,4 @@ func TestAbuseLegacyThrottleDoesNotBlockOrEscalate(t *testing.T) {
 	current, err := FindActiveAccount(db, account.ID)
 	require.NoError(t, err)
 	require.False(t, current.IsBlocked())
-}
-
-func TestAbuseWriteRetriesDoNotExtendThrottle(t *testing.T) {
-	require.NoError(t, database.TruncateTables())
-	db := database.DB(t.Context())
-	account, err := CreateAccount("Writer", "writer@example.com")
-	require.NoError(t, err)
-	rules, err := ParseAccountAbuseRules(`{"requests":1,"throttleSeconds":30}`)
-	require.NoError(t, err)
-	now := time.Now().Truncate(time.Millisecond)
-	write := func(offset time.Duration) time.Time {
-		until, err := rules.Record(db, account.ID, AbuseObservation{Request: true, WriteKey: "hash"}, now.Add(offset))
-		require.NoError(t, err)
-		return until
-	}
-	require.True(t, write(-time.Minute).IsZero())
-	require.True(t, write(0).IsZero())
-	require.True(t, write(time.Second).Equal(now.Add(31*time.Second)))
-	require.True(t, write(30*time.Second).Equal(now.Add(31*time.Second)))
-	require.True(t, write(31*time.Second).IsZero())
 }

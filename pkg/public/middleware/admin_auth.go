@@ -60,7 +60,7 @@ func AdminAuthMiddleware(jwtSigner *jwt.Signer, fleetManagerToken string) mux.Mi
 				return
 			}
 
-			if !AdmitBearerAccount(w, r, account.ID) {
+			if !AdmitAccount(w, r, account.ID) {
 				return
 			}
 			ctx := context.WithValue(r.Context(), AccountContextKey, account)

@@ -368,7 +368,7 @@ func authenticateOrganizationBearer(w http.ResponseWriter, r *http.Request, jwtS
 	if err != nil {
 		return nil, nil, false, err
 	}
-	if !AdmitBearerAccount(w, r, session.Account.ID) {
+	if !AdmitAccount(w, r, session.Account.ID) {
 		return nil, nil, false, errAdmissionDenied
 	}
 	// The organization comes from the request. Membership is checked on every call.
