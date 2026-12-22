@@ -39,7 +39,7 @@ func RegenerateToken(ctx context.Context) (*pb.RegenerateTokenResponse, error) {
 	}
 
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := models.LockCredentialAccount(tx, user.ID); err != nil {
+		if _, err := models.LockCredentialAccount(tx, user.ID); err != nil {
 			return err
 		}
 		return user.UpdateTokenHash(tx, crypto.HashToken(plainToken))

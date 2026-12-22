@@ -133,33 +133,41 @@ func PreloadRemovedMember(db *gorm.DB) *gorm.DB {
 	return db.Unscoped().Preload("Account", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() })
 }
 
-// FindCredentialAccount follows delegated keys back to the human membership.
-// Include removed memberships and intermediate keys. UNION stops cycles.
 func FindCredentialAccount(tx *gorm.DB, userID uuid.UUID) (*Account, error) {
 	var account Account
-	err := tx.Where(`id IN (
-		WITH RECURSIVE owners AS (
-			SELECT id, account_id, created_by, type FROM users WHERE id = ?
-			UNION
-			SELECT u.id, u.account_id, u.created_by, u.type FROM users u
-			JOIN owners o ON u.id = o.created_by WHERE o.type = ?
-		)
-		SELECT account_id FROM owners WHERE account_id IS NOT NULL
-	)`, userID, UserTypeAPIKey).First(&account).Error
+	err := tx.Where("id IN (?)", credentialOwnerQuery(tx, userID).Select("account_id")).First(&account).Error
 	return &account, err
 }
 
-// LockCredentialAccount serializes credential issuance with account suspension.
-// Call this before taking the organization lock.
-func LockCredentialAccount(tx *gorm.DB, userID uuid.UUID) error {
-	account, err := FindCredentialAccount(tx.Clauses(clause.Locking{Strength: "UPDATE"}), userID)
+// LockCredentialAccount returns the human owner's user ID and serializes
+// issuance with account suspension. Call it before taking the organization lock.
+func LockCredentialAccount(tx *gorm.DB, userID uuid.UUID) (uuid.UUID, error) {
+	var owner User
+	if err := credentialOwnerQuery(tx, userID).Select("id", "account_id").First(&owner).Error; err != nil {
+		return uuid.Nil, err
+	}
+	account, err := LockAccount(tx, *owner.AccountID)
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	if account.IsBlocked() {
-		return ErrAccountBlocked
+		return uuid.Nil, ErrAccountBlocked
 	}
-	return nil
+	return owner.ID, nil
+}
+
+// Include removed memberships and intermediate keys. UNION stops cycles.
+func credentialOwnerQuery(tx *gorm.DB, userID uuid.UUID) *gorm.DB {
+	return tx.Unscoped().Model(&User{}).Where(`id IN (
+		WITH RECURSIVE owners AS (
+			SELECT id, organization_id, account_id, created_by, type FROM users WHERE id = ?
+			UNION
+			SELECT u.id, u.organization_id, u.account_id, u.created_by, u.type FROM users u
+			JOIN owners o ON u.id = o.created_by AND u.organization_id = o.organization_id
+			WHERE o.type = ?
+		)
+		SELECT id FROM owners WHERE type = ? AND account_id IS NOT NULL
+	)`, userID, UserTypeAPIKey, UserTypeHuman)
 }
 
 func (u *User) UpdateTokenHash(tx *gorm.DB, tokenHash string) error {
@@ -304,17 +312,6 @@ func FindUnscopedUsersByIDs(tx *gorm.DB, ids []uuid.UUID) ([]User, error) {
 	var users []User
 	err := PreloadRemovedMember(tx).Where("id IN ?", ids).Find(&users).Error
 	return users, err
-}
-
-func FindUnscopedUserByID(id string) (*User, error) {
-	var user User
-	userUUID, err := uuid.Parse(id)
-	if err != nil {
-		return nil, err
-	}
-
-	err = database.Conn().Unscoped().Where("id = ?", userUUID).First(&user).Error
-	return &user, err
 }
 
 func FindUsersByIDs(ids []string) ([]User, error) {

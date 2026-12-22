@@ -100,6 +100,11 @@ func TestSuspensionRevokesDelegatedAPIKeys(t *testing.T) {
 	require.NoError(t, err)
 
 	db := database.DB(t.Context())
+	key, err := models.FindActiveUserByIDInTransaction(db, r.Organization.ID.String(), child.ApiKey.Id)
+	require.NoError(t, err)
+	require.NotNil(t, key.CreatedBy)
+	require.Equal(t, r.User, *key.CreatedBy)
+
 	require.NoError(t, r.Account.Block(db, time.Now()))
 	// The caller may have authenticated before the suspension committed.
 	_, err = CreateAPIKey(caller, &pb.CreateAPIKeyRequest{
@@ -110,7 +115,7 @@ func TestSuspensionRevokesDelegatedAPIKeys(t *testing.T) {
 	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 
 	require.NoError(t, r.Account.Unblock(db))
-	key, err := models.FindActiveUserByID(r.Organization.ID.String(), child.ApiKey.Id)
+	key, err = models.FindActiveUserByIDInTransaction(db, r.Organization.ID.String(), child.ApiKey.Id)
 	require.NoError(t, err)
 	require.Empty(t, key.TokenHash)
 }

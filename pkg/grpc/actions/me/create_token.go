@@ -48,7 +48,7 @@ func CreateToken(ctx context.Context, req *pb.CreateTokenRequest) (*pb.CreateTok
 
 	db := database.DB(ctx)
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := models.LockCredentialAccount(tx, user.ID); err != nil {
+		if _, err := models.LockCredentialAccount(tx, user.ID); err != nil {
 			return err
 		}
 		return models.CreateUserAPIToken(tx, token)

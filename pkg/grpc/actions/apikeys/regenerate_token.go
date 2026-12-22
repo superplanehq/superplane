@@ -44,7 +44,7 @@ func RegenerateAPIKeyToken(ctx context.Context, req *pb.RegenerateAPIKeyTokenReq
 
 	err = database.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if user.CreatedBy != nil {
-			if err := models.LockCredentialAccount(tx, *user.CreatedBy); err != nil {
+			if _, err := models.LockCredentialAccount(tx, *user.CreatedBy); err != nil {
 				return err
 			}
 		}
