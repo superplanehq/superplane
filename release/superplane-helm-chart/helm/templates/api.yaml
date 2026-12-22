@@ -126,6 +126,8 @@ spec:
                 name: {{ include "secrets.linear.name" . }}
             {{- end }}
           env:
+            - name: SUPERPLANE_MCP_REGISTRATION_RETENTION
+              value: {{ ternary "yes" "no" .Values.mcpRegistrationRetention | quote }}
             - name: START_PUBLIC_API
               value: "yes"
             - name: START_EVENT_DISTRIBUTER
