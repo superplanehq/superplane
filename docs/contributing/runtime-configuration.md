@@ -24,3 +24,25 @@ They then become `queued` and ready for a runner. Fleet Manager scales for
 queued tasks. Queue-wait metrics exclude time spent pending.
 
 Set `START_RUNNER_TASK_SCHEDULER=yes` on runner-worker processes.
+
+## MCP client registration retention
+
+The public registration endpoint allows 120 new registrations per installation in a rolling hour.
+Set `SUPERPLANE_MCP_REGISTRATION_RETENTION=yes` on the API and cleanup workers.
+This removes registrations that users do not approve within 24 hours.
+The default is `no`. No new service or secret is necessary.
+
+1. Apply the database migration.
+2. Deploy the updated API and workers with retention off.
+3. After all API replicas support approval of provisional registrations, enable retention on the API and workers.
+
+For the in-repository chart, set `mcpRegistrationRetention: true`. For hosted deployments, add the same default-off value to `superplanehq/helm-chart`.
+Pass it to the API deployment and the deployment that runs `START_NODE_REQUEST_CLEANUP_WORKER`.
+Set the value in `helm/staging/values.yaml` and `helm/production/values.yaml` in `superplanehq/launchpad` after each API rollout.
+
+Before rolling back to an API that cannot protect approved clients, switch retention off on all API replicas and workers.
+Wait for that rollout to finish. Then clear the remaining provisional expiries before you roll back the API:
+
+```sql
+UPDATE mcp_oauth_clients SET provisional_expires_at = NULL WHERE provisional_expires_at IS NOT NULL;
+```
