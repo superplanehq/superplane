@@ -14,7 +14,7 @@ import (
 )
 
 func TestRunMergeConfidenceToolAuthorization(t *testing.T) {
-	for _, scenario := range []string{"Verify with read-only scope", "read-only role", "other workspace", "other task workspace", "factories disabled", "missing task", "outside Verify", "outside Verify with read-only scope", "outside Verify without read scope"} {
+	for _, scenario := range []string{"read-only scope", "read-only role", "other workspace", "other task workspace", "factories disabled", "missing task", "outside Verify"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := support.Setup(t)
 			enableFactories(t, r.Organization.ID)
@@ -28,14 +28,8 @@ func TestRunMergeConfidenceToolAuthorization(t *testing.T) {
 			runtime := &Runtime{Auth: r.AuthService}
 			expected := "Not found"
 			switch scenario {
-			case "Verify with read-only scope":
-				claims.Scopes = []string{scopeRead}
-				app, entry := support.CreateFactoryAppWithOnRunTrigger(t, r, factory.ID, "implement", "start")
-				line, err := factory.CreateLine(db, "ship", []models.FactoryLineStep{{Type: models.FactoryLineStepTypeRunApp, AppID: app.ID, Entrypoint: entry}})
-				require.NoError(t, err)
-				require.NoError(t, order.TransitionOnDispatch(db, &r.User))
-				_, _, err = line.RecordPassedStageWithoutRun(db, order, 0)
-				require.NoError(t, err)
+			case "read-only scope":
+				claims.Scopes = []string{"work_orders:read"}
 			case "read-only role":
 				reader := createHumanMember(t, r.Organization.ID, "Reader", "reader-"+uuid.NewString()+"@example.com")
 				roleName := "mcp-reader-" + uuid.NewString()
@@ -48,23 +42,16 @@ func TestRunMergeConfidenceToolAuthorization(t *testing.T) {
 				other, err := models.CreateFactory(db, r.Organization.ID, "Other", "", "OTH")
 				require.NoError(t, err)
 				claims = toolClaims(r, other.ID)
-				claims.Scopes = []string{scopeRead}
 			case "factories disabled":
 				require.NoError(t, models.DisableExperimentalFeature(r.Organization.ID, features.FeatureFactories))
 			case "missing task":
-				claims.Scopes = []string{scopeRead}
 				delete(args, "task")
 				expected = "task is required"
 			case "outside Verify":
 				expected = "The task is not in Verify."
-			case "outside Verify with read-only scope":
-				claims.Scopes = []string{scopeRead}
-				expected = "The task is not in Verify."
-			case "outside Verify without read scope":
-				claims.Scopes = []string{scopeCreate}
 			}
 			_, err = runtime.CallTool(t.Context(), claims, "run_merge_confidence", args)
-			if scenario == "Verify with read-only scope" || scenario == "outside Verify without read scope" {
+			if scenario == "read-only scope" {
 				var scopeErr *InsufficientScopeError
 				require.ErrorAs(t, err, &scopeErr)
 				return
