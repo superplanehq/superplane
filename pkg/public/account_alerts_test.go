@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -69,12 +70,15 @@ func TestAbuseAlertSurvivesFailedDelivery(t *testing.T) {
 
 func TestAccountAlertProductionLinks(t *testing.T) {
 	account := &models.Account{ID: uuid.New(), Name: "Ada`\n@everyone", Email: "ada@example.com"}
-	event := &models.AccountAbuseEvent{AccountID: account.ID, Action: "throttle", CreatedAt: time.Now()}
+	event := &models.AccountAbuseEvent{AccountID: account.ID, Action: "administrator suspension", CreatedAt: time.Now()}
 	alert := formatAccountAlert("https://app.superplane.com/", account, event)
 	require.Contains(t, alert, "Production")
 	require.Contains(t, alert, "https://app.superplane.com/admin/accounts?search="+account.ID.String())
 	require.Contains(t, alert, "project=superplane-production")
-	require.Contains(t, alert, "jsonPayload.account_id")
+	decoded, err := url.PathUnescape(alert)
+	require.NoError(t, err)
+	id := account.ID.String()
+	require.Contains(t, decoded, `(jsonPayload.account_id="`+id+`" OR jsonPayload.target_account_id="`+id+`") AND timestamp>=`)
 	require.NotContains(t, alert, "\n@everyone")
 	require.NotContains(t, formatAccountAlert("https://example.com", account, event), "console.cloud.google.com")
 }
@@ -91,11 +95,14 @@ func TestHostedUsageNotification(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
 			t.Error(err)
 		}
-		for _, part := range []string{"Staging", r.Organization.Name, "$125.30", "24500 tokens", "15 runner minutes",
+		for _, part := range []string{"Staging", r.Organization.Name, "AI charges recorded", "$125.30", "24500 tokens", "when tasks finish", "15 runner minutes",
 			"2 running", "https://staging.superplane.com/admin/organizations/" + r.Organization.ID.String(), "No access change"} {
 			if !strings.Contains(payload.Content, part) {
 				t.Errorf("missing %q in alert %q", part, payload.Content)
 			}
+		}
+		if strings.Contains(payload.Content, "target_account_id") || !strings.Contains(payload.Content, "jsonPayload.organization_id") {
+			t.Error("usage links must filter on the organization only")
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))

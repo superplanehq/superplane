@@ -113,7 +113,8 @@ func deliverHostedUsageAlert(db *gorm.DB, client *services.DiscordWebhookClient,
 	}
 	environment, links := alertLinks(baseURL, "organization", org.ID, alert.ObservedAt, time.Hour)
 	content := fmt.Sprintf("**%s · High hosted usage · No access change**\n`%.400s` · Hour ending <t:%d:F>\n"+
-		"**Hosted AI** $%.2f · %d tokens\n**Hosted runners** %d runner minutes · %d running at the time of the check\n%s",
+		"**Hosted AI charges recorded** $%.2f · %d tokens\nRunner agents report the full amount when tasks finish.\n"+
+		"**Hosted runners** %d runner minutes · %d running at the time of the check\n%s",
 		environment, discordIdentity(org.Name), alert.ObservedAt.Unix(), float64(alert.ModelCostMicros)/1e6,
 		alert.ModelTokens, alert.RunnerSeconds/60, alert.RunningTasks, links)
 	if err := client.SendAccountAlert(content); err != nil {
@@ -150,8 +151,13 @@ func alertLinks(baseURL, subject string, id uuid.UUID, at time.Time, lookback ti
 	}
 	links := "[View " + subject + "](<" + admin.String() + ">)"
 	if project != "" {
-		query := fmt.Sprintf(`jsonPayload.%s_id="%s" AND timestamp>="%s" AND timestamp<="%s"`,
-			subject, id, at.Add(-lookback).UTC().Format(time.RFC3339), at.Add(5*time.Minute).UTC().Format(time.RFC3339))
+		filter := fmt.Sprintf(`jsonPayload.organization_id="%s"`, id)
+		if subject == "account" {
+			// Admin audit logs identify the affected account separately from the actor.
+			filter = fmt.Sprintf(`(jsonPayload.account_id="%s" OR jsonPayload.target_account_id="%s")`, id, id)
+		}
+		query := fmt.Sprintf(`%s AND timestamp>="%s" AND timestamp<="%s"`,
+			filter, at.Add(-lookback).UTC().Format(time.RFC3339), at.Add(5*time.Minute).UTC().Format(time.RFC3339))
 		logs := "https://console.cloud.google.com/logs/query;query=" + url.PathEscape(query) + "?project=" + project
 		links += " · [View logs](<" + logs + ">)"
 	}

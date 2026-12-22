@@ -13,8 +13,8 @@ Keep these settings consistent across replicas. Workers and runners need no chan
 ## Hosted usage alerts
 
 Set both thresholds in `accountAbuse.rules.hostedUsage`. Omit this object to
-disable usage alerts. The following example alerts at $100 of hosted AI
-charges or 1,200 hosted runner minutes in one hour.
+disable usage alerts. This example alerts when SuperPlane records $100 in
+hosted AI charges or measures 1,200 hosted runner minutes in the last hour.
 
 ```yaml
 hostedUsage:
@@ -28,9 +28,12 @@ runner minutes, and current running task count. Use **View organization** to
 review the organization. The API queues at most one alert per organization
 per hour. It retries failed deliveries after one minute.
 
-- AI charges and tokens come from hosted model entries in the workspace
-  usage ledger. The totals exclude customer keys, subscriptions, and calls
-  outside that ledger.
+- AI totals include charges and tokens recorded in the workspace usage
+  ledger during the last hour. Runner agents report the full amount when
+  tasks finish. A six-hour task that costs $120 adds $120 to the hour
+  when it finishes. Its AI usage is absent while it runs. This alert
+  cannot detect live spending by those agents. The totals exclude customer
+  keys, subscriptions, and calls outside the ledger.
 - Runner time includes only the part of each integrated task that ran
   during the hour on an installation fleet. Concurrent tasks contribute
   separately. Waiting tasks and organization fleets do not count.
@@ -84,7 +87,7 @@ increase the distinct path count. An active limit does not extend on retry.
 Use a private channel. Discord shows the account name and email, the
 environment, the action, the time, and the reason. Select **View account**
 to open that account in the admin page. The hosted environments also link
-to logs for this account within five minutes of the event. The API uses
+to requests and admin actions for this account within five minutes of the event. The API uses
 `BASE_URL` to identify production and staging. Other installations show
 the host name and omit the hosted log link.
 The API retries failed deliveries after one minute. Use the incident ID to
