@@ -28,13 +28,9 @@ func AuthorizationServerMetadata(origin string) map[string]any {
 }
 
 func WWWAuthenticate(origin string) string {
-	return bearerChallenge(origin, defaultScope)
+	return `Bearer realm="mcp", resource_metadata="` + origin + PathProtectedResourceMCP + `"`
 }
 
 func InsufficientScopeChallenge(origin string, scopes []string) string {
-	return bearerChallenge(origin, strings.Join(scopes, " ")) + `, error="insufficient_scope"`
-}
-
-func bearerChallenge(origin, scope string) string {
-	return `Bearer realm="mcp", resource_metadata="` + origin + PathProtectedResourceMCP + `", scope="` + scope + `"`
+	return WWWAuthenticate(origin) + `, scope="` + strings.Join(scopes, " ") + `", error="insufficient_scope"`
 }

@@ -59,6 +59,21 @@ type TokenIssue struct {
 	ClientID        string
 	Resource        string
 	Scopes          []string
+	grantScopes     []string
+}
+
+func (issue TokenIssue) AccessClaims() AccessClaims {
+	return AccessClaims{
+		PasswordVersion: issue.PasswordVersion,
+		UserID:          issue.UserID,
+		OrgID:           issue.OrgID,
+		FactoryID:       issue.FactoryID,
+		FactoryIDs:      issue.FactoryIDs,
+		ClientID:        issue.ClientID,
+		Resource:        issue.Resource,
+		Scopes:          issue.Scopes,
+		grantScopes:     issue.grantScopes,
+	}
 }
 
 type OAuthError struct {
@@ -447,6 +462,9 @@ func RefreshTokens(tx *gorm.DB, values url.Values, resource string) (*TokenIssue
 		return nil, "", &OAuthError{Code: "server_error", Description: "failed to rotate refresh token", Status: http.StatusInternalServerError}
 	}
 	// A narrower access token does not change the grant for later refreshes.
+	if len(accessScopes) < len(issue.Scopes) {
+		issue.grantScopes = issue.Scopes
+	}
 	issue.Scopes = accessScopes
 	return &issue, refresh, nil
 }
@@ -556,24 +574,34 @@ func storeRefreshToken(tx *gorm.DB, issue TokenIssue) (string, error) {
 	return raw, nil
 }
 
-func AccessGrantIsActive(tx *gorm.DB, claims *AccessClaims, now time.Time) bool {
+// ActiveAccessGrantScopes returns the scopes for consent hints, or nil if the access token has no active grant.
+func ActiveAccessGrantScopes(tx *gorm.DB, claims *AccessClaims, now time.Time) []string {
 	if claims == nil {
-		return false
+		return nil
 	}
 	wanted := claims.WorkspaceIDs()
 	if len(wanted) == 0 {
-		return false
+		return nil
 	}
 	tokens, err := models.ListActiveMCPOAuthRefreshTokensForClient(tx, claims.OrgID, claims.UserID, claims.ClientID, now)
 	if err != nil {
-		return false
+		return nil
 	}
+	var scopes []string
 	for _, token := range tokens {
-		if token.Resource == claims.Resource && sameWorkspaceSet(token.WorkspaceIDs(), wanted) && coversScopes(token.Scopes, claims.Scopes) {
-			return true
+		if token.Resource != claims.Resource || !sameWorkspaceSet(token.WorkspaceIDs(), wanted) || !coversScopes(token.Scopes, claims.Scopes) {
+			continue
+		}
+		// A signed snapshot distinguishes the issuing grant's scopes from other grants.
+		if len(token.Scopes) == len(claims.grantScopes) && coversScopes(token.Scopes, claims.grantScopes) {
+			return token.Scopes
+		}
+		scopes = claims.Scopes
+		if len(claims.grantScopes) == 0 {
+			break
 		}
 	}
-	return false
+	return scopes
 }
 
 func AccessPasswordIsFresh(tx *gorm.DB, claims *AccessClaims) bool {

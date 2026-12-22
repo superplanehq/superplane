@@ -80,7 +80,7 @@ func TestMCPUnauthenticatedReturns401AndMetadataURL(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), "http://localhost:8000/.well-known/oauth-protected-resource/mcp")
-	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), `scope="work_orders:read"`)
+	assert.NotContains(t, rec.Header().Get("WWW-Authenticate"), `scope=`)
 }
 
 func TestMCPTokenExchangeFailureCases(t *testing.T) {
@@ -256,7 +256,6 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 		name, tool, token, scope string
 		args                     map[string]any
 	}{
-		{"create in unapproved workspace", "create_task", readOnly, read + " " + create, map[string]any{"workspace": unapprovedWorkspace, "title": "New task"}},
 		{"assign", "assign_task", readOnly, read + " " + update, map[string]any{"task": order.ID.String(), "unassign": true}},
 		{"assign nonexistent task", "assign_task", readOnly, read + " " + update, map[string]any{"task": uuid.NewString(), "unassign": true}},
 		{"send message", "send_task_message", readOnly, read + " " + update, map[string]any{"task": order.ID.String(), "message": "Hello"}},
@@ -276,6 +275,40 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 			assert.Contains(t, challenge, `resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp"`)
 		})
 	}
+
+	t.Run("refresh downscopes access but preserves the grant in a scope challenge", func(t *testing.T) {
+		for _, tc := range []struct{ grant, challenge string }{
+			{read + " " + create, read + " " + handoff},
+			{create, handoff},
+		} {
+			t.Run(tc.grant, func(t *testing.T) {
+				// Both grants use the same client and workspace as the full-scope grant above.
+				refreshToken := uuid.NewString()
+				require.NoError(t, models.CreateMCPOAuthRefreshToken(db, &models.MCPOAuthRefreshToken{
+					TokenHash: crypto.HashToken(refreshToken), ClientID: claims.ClientID, UserID: claims.UserID,
+					OrganizationID: claims.OrgID, FactoryID: factory.ID, Resource: claims.Resource,
+					Scopes: datatypes.NewJSONSlice(strings.Fields(tc.grant)), ExpiresAt: time.Now().Add(time.Hour),
+				}))
+				form := url.Values{"grant_type": {"refresh_token"}, "client_id": {claims.ClientID}, "refresh_token": {refreshToken}, "scope": {create}}
+				req := mcpRequest(http.MethodPost, mcpserver.PathToken, form.Encode())
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				res := httptest.NewRecorder()
+				server.Router.ServeHTTP(res, req)
+				require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+				var token struct {
+					AccessToken string `json:"access_token"`
+					Scope       string `json:"scope"`
+				}
+				require.NoError(t, json.Unmarshal(res.Body.Bytes(), &token))
+				require.Equal(t, create, token.Scope)
+				readAttempt := callMCPTool(t, server, token.AccessToken, "get_task", map[string]any{"task": order.ID.String()})
+				require.Equal(t, http.StatusForbidden, readAttempt.Code, readAttempt.Body.String())
+				upgrade := callMCPTool(t, server, token.AccessToken, "hand_off_task", handoffArgs)
+				require.Equal(t, http.StatusForbidden, upgrade.Code, upgrade.Body.String())
+				assert.Contains(t, upgrade.Header().Get("WWW-Authenticate"), `scope="`+tc.challenge+`"`)
+			})
+		}
+	})
 
 	t.Run("scope upgrade lets the client create and read the same task", func(t *testing.T) {
 		const title = "Task created after consent"
@@ -371,6 +404,7 @@ func TestMCPToolScopeChallenges(t *testing.T) {
 			{permissionDenied, factory.ID.String()},
 			{permissionDenied, unapprovedWorkspace},
 			{createOnly, unapprovedWorkspace},
+			{readOnly, unapprovedWorkspace},
 		} {
 			rec := callMCPTool(t, server, tc.token, "create_task", map[string]any{"workspace": tc.workspace, "title": "New task"})
 			require.Equal(t, http.StatusOK, rec.Code)
