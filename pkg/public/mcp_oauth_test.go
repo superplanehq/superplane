@@ -356,6 +356,33 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 		})
 	}
 
+	t.Run("legacy pending sign-in requires a new attempt", func(t *testing.T) {
+		provider.tokenEndpoint.Store(mcpOAuthTestProvider + "/token")
+		for _, operation := range []string{"restart", "disconnect"} {
+			state, _ := start(refreshed)
+			require.Equal(t, http.StatusFound, callback(refreshed, state, "code=test-code").Code)
+			legacyState, _ := start(refreshed)
+			saved := savedResource()
+			metadata := saved.OAuthMetadata.Data()
+			metadata.RevocationEndpoint = *metadata.PendingRevocationEndpoint
+			metadata.PendingRevocationEndpoint = nil
+			require.NoError(t, saved.SetOAuthMetadata(db, metadata))
+			before := provider.revocations.Load()
+			if operation == "restart" {
+				rejected(callback(refreshed, legacyState, "code=test-code"))
+				start(refreshed)
+			} else {
+				disconnect()
+			}
+			saved = savedResource()
+			for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
+				_, err := saved.FindSecret(db, name)
+				assert.ErrorIs(t, err, models.ErrFactoryAgentResourceSecretNotFound, operation)
+			}
+			assert.Equal(t, before, provider.revocations.Load(), operation)
+		}
+	})
+
 	provider.resource.Store("https://other.example/mcp")
 	authDiscoveries := provider.authDiscoveries.Load()
 	rec = request(http.MethodPost, resourcePath+"/oauth:start", refreshed)

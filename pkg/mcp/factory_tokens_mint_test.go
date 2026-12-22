@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -157,6 +158,24 @@ func TestMintRejectsStaleEndpointWithoutChangingCurrentGrant(t *testing.T) {
 	saved := reloadResource(t, db, current)
 	assert.Equal(t, models.FactoryAgentResourceOAuthNeedsReconnect, saved.OAuthState())
 	assert.Equal(t, "previous refresh rejected", saved.OAuthError)
+}
+
+func TestMintRejectsGrantDuringLegacyPendingSignIn(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	resource := connectOAuthResource(t, db, r, time.Now().Add(-time.Minute), "old-access", "old-refresh")
+	metadata := resource.OAuthMetadata.Data()
+	metadata.AccessTokenExpiresAt = ""
+	require.NoError(t, resource.SetOAuthMetadata(db, metadata))
+	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthNotConnected, "", nil))
+	require.NoError(t, resource.SetOAuthPending(db, "legacy-state", time.Now().Add(-time.Minute), uuid.New(), uuid.New()))
+
+	// Mint must use the pending state from the database, even for an older snapshot.
+	resource.OAuthPendingState = ""
+	token, err := mcp.MintFactoryAgentResourceAccessToken(t.Context(), r.Encryptor, noMintRequests(t), db, resource)
+	require.ErrorContains(t, err, "Sign in again")
+	assert.Empty(t, token)
+	assert.Equal(t, models.FactoryAgentResourceOAuthNeedsReconnect, reloadedOAuthStatus(t, db, resource))
 }
 
 func noMintRequests(t *testing.T) *http.Client {

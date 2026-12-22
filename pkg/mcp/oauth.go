@@ -158,6 +158,7 @@ func RegisterClient(ctx context.Context, httpClient HTTPDoer, registrationEndpoi
 	if err := ValidatePublicHTTPSURL(registrationEndpoint); err != nil {
 		return nil, fmt.Errorf("registration endpoint is not valid")
 	}
+	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, "")
 	body := map[string]any{
 		"client_name":                ClientName,
 		"redirect_uris":              []string{redirectURI},
@@ -233,7 +234,15 @@ func RefreshAccessToken(ctx context.Context, httpClient HTTPDoer, tokenEndpoint,
 }
 
 func RevokeToken(ctx context.Context, httpClient HTTPDoer, revocationEndpoint, clientID, clientSecret, token string) {
-	if strings.TrimSpace(token) == "" || ValidatePublicHTTPSURL(revocationEndpoint) != nil {
+	if strings.TrimSpace(token) == "" {
+		return
+	}
+	endpoint, err := url.Parse(revocationEndpoint)
+	if err != nil {
+		return
+	}
+	// The HTTP client applies the installation's network policy.
+	if _, _, ok := httpsOrigin(endpoint); !ok {
 		return
 	}
 	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, "")

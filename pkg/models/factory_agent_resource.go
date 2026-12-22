@@ -172,6 +172,12 @@ func (r *FactoryAgentResource) IsSystemSkill() bool {
 	return r.Kind == FactoryAgentResourceKindSkill && r.Config.Data().SystemSkill != nil
 }
 
+// HasLegacyOAuthAttempt reports whether a sign-in may have overwritten the
+// metadata of a retained grant before pending credentials were stored separately.
+func (r *FactoryAgentResource) HasLegacyOAuthAttempt() bool {
+	return r.OAuthPendingState != "" && r.OAuthMetadata.Data().PendingRevocationEndpoint == nil
+}
+
 func NormalizeFactoryAgentResourceName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }

@@ -140,6 +140,11 @@ func mintFactoryAgentResourceAccessToken(
 		if err := reloadFactoryAgentResource(tx, resource); err != nil {
 			return err
 		}
+		if resource.HasLegacyOAuthAttempt() {
+			const message = "SuperPlane cannot verify the stored OAuth grant. Sign in again."
+			refreshFailure = errors.New(message)
+			return resource.SetOAuthStatus(tx, models.FactoryAgentResourceOAuthNeedsReconnect, message, nil)
+		}
 		metadata := resource.OAuthMetadata.Data()
 		if !ResourceMatchesEndpoint(metadata.Resource, config.URL) {
 			const message = "The OAuth resource does not match this MCP URL. Sign in again."
@@ -278,6 +283,7 @@ func reloadFactoryAgentResource(tx *gorm.DB, resource *models.FactoryAgentResour
 	resource.OAuthStatus = fresh.OAuthStatus
 	resource.OAuthError = fresh.OAuthError
 	resource.OAuthMetadata = fresh.OAuthMetadata
+	resource.OAuthPendingState = fresh.OAuthPendingState
 	resource.OAuthConnectedBy = fresh.OAuthConnectedBy
 	resource.OAuthConnectedAt = fresh.OAuthConnectedAt
 	return nil

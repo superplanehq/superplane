@@ -125,7 +125,7 @@ func StartFactoryAgentResourceOAuth(
 			return invalidArgument("the MCP connection changed; start sign-in again")
 		}
 		previous := resource.OAuthMetadata.Data()
-		if previous.Resource != metadata.Resource || previous.TokenEndpoint != metadata.TokenEndpoint || previous.ClientID != metadata.ClientID {
+		if resource.HasLegacyOAuthAttempt() || previous.Resource != metadata.Resource || previous.TokenEndpoint != metadata.TokenEndpoint || previous.ClientID != metadata.ClientID {
 			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
 			for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken, models.FactoryAgentResourceSecretClientSecret} {
 				if err := resource.DeleteSecret(tx, name); err != nil {
@@ -263,6 +263,9 @@ func CompleteFactoryAgentResourceOAuth(
 		if err != nil {
 			return err
 		}
+		if resource.HasLegacyOAuthAttempt() {
+			return errors.New("MCP OAuth sign-in must be restarted")
+		}
 		member, err := models.FindActiveHumanUserByAccountAndOrganization(tx, resource.OrganizationID, accountID)
 		if err != nil {
 			return err
@@ -330,12 +333,7 @@ func loadOAuthExchangeSecrets(ctx context.Context, tx *gorm.DB, encryptor crypto
 	if err != nil || verifier == "" {
 		return "", ""
 	}
-	secretName := models.FactoryAgentResourceSecretPendingClientSecret
-	if resource.OAuthMetadata.Data().PendingRevocationEndpoint == nil {
-		// Attempts started before pending credentials were stored separately.
-		secretName = models.FactoryAgentResourceSecretClientSecret
-	}
-	clientSecret, err := mcp.DecryptedResourceSecret(ctx, encryptor, tx, resource, secretName)
+	clientSecret, err := mcp.DecryptedResourceSecret(ctx, encryptor, tx, resource, models.FactoryAgentResourceSecretPendingClientSecret)
 	if err != nil {
 		return "", ""
 	}
@@ -433,7 +431,7 @@ func captureOAuthRevocation(
 	db *gorm.DB,
 	resource *models.FactoryAgentResource,
 ) *oauthRevocation {
-	if resource == nil || deps.Encryptor == nil {
+	if resource == nil || deps.Encryptor == nil || resource.HasLegacyOAuthAttempt() {
 		return nil
 	}
 	metadata := resource.OAuthMetadata.Data()

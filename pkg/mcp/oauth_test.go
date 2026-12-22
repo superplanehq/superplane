@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/superplanehq/superplane/pkg/core"
+	"github.com/superplanehq/superplane/pkg/registry"
 )
 
 const testPublicHost = "mcp.example.com"
@@ -210,6 +212,63 @@ func TestRefreshDoesNotSendCredentialsToAnotherOrigin(t *testing.T) {
 	})}
 	_, err := RefreshAccessToken(t.Context(), client, "https://mcp.example.com/token", "client", "secret", "refresh", "https://mcp.example.com/mcp")
 	require.ErrorContains(t, err, "HTTP 307")
+}
+
+func TestRegisterClientRestrictsRedirects(t *testing.T) {
+	const endpoint = "https://mcp.example.com/register"
+	for _, test := range []struct {
+		name, location string
+		status         int
+		follow         bool
+	}{
+		{"canonical", "/registration", http.StatusPermanentRedirect, true},
+		{"method change", "/registration", http.StatusSeeOther, false},
+		{"other origin", "https://other.example/registration", http.StatusTemporaryRedirect, false},
+		{"plain HTTP", "http://mcp.example.com/registration", http.StatusTemporaryRedirect, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == endpoint {
+					return &http.Response{StatusCode: test.status, Header: http.Header{"Location": {test.location}}, Body: http.NoBody}, nil
+				}
+				require.True(t, test.follow, "registration followed a forbidden redirect")
+				assert.Equal(t, http.MethodPost, req.Method)
+				var payload struct {
+					RedirectURIs []string `json:"redirect_uris"`
+				}
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&payload))
+				assert.Equal(t, []string{"https://app.example/callback"}, payload.RedirectURIs)
+				return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(`{"client_id":"test-client"}`))}, nil
+			})}
+			registration, err := RegisterClient(t.Context(), client, endpoint, "https://app.example/callback", "")
+			if test.follow {
+				require.NoError(t, err)
+				assert.Equal(t, "test-client", registration.ClientID)
+				return
+			}
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestRevokeTokenUsesDestinationPolicy(t *testing.T) {
+	const endpoint = "https://127.0.0.1/revoke"
+	var requests int
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		assert.NoError(t, req.ParseForm())
+		assert.Equal(t, "test-refresh", req.Form.Get("token"))
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	RevokeToken(t.Context(), client, endpoint, "client", "", "test-refresh")
+	RevokeToken(t.Context(), client, "http://127.0.0.1/revoke", "client", "", "test-refresh")
+	assert.Equal(t, 1, requests)
+
+	blocked, err := registry.NewHTTPContext(registry.HTTPOptions{PrivateIPRanges: []string{"127.0.0.0/8"}})
+	require.NoError(t, err)
+	ctx, denied := core.TrackNetworkDenials(t.Context())
+	RevokeToken(ctx, blocked, endpoint, "client", "", "test-refresh")
+	assert.True(t, denied.Load())
 }
 
 func TestResourceMetadataFromWWWAuthenticate(t *testing.T) {
