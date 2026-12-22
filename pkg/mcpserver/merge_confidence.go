@@ -4,16 +4,20 @@ import (
 	"context"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/grpc/actions/factories"
 	"github.com/superplanehq/superplane/pkg/logging"
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 func (rt *Runtime) runMergeConfidence(ctx context.Context, claims *AccessClaims, args map[string]any) (ToolResult, error) {
-	factory, err := rt.beginWorkspaceCall(ctx, claims, args, "work_orders:update")
+	task, err := stringArg(args, "task")
 	if err != nil {
 		return ToolResult{}, err
 	}
-	task, err := stringArg(args, "task")
+	factory, err := rt.beginTaskUpdate(ctx, claims, args, task, func(order *models.FactoryWorkOrder) error {
+		return actionError(factories.CheckMergeConfidenceTask(database.DB(ctx), order))
+	})
 	if err != nil {
 		return ToolResult{}, err
 	}

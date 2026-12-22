@@ -361,12 +361,15 @@ func TestGetTaskAgentWithoutSessionReturnsToolError(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "This task has no agent session.", err.Error())
 
-	_, err = runtime.CallTool(ctx, toolClaims(r, factoryModel.ID), "send_task_message", map[string]any{
-		"task":    order.ID.String(),
-		"message": "Hello",
-	})
-	require.Error(t, err)
-	assert.Equal(t, "This task has no agent session.", err.Error())
+	for _, scopes := range [][]string{{scopeRead, scopeUpdate}, {scopeRead}} {
+		claims := toolClaims(r, factoryModel.ID)
+		claims.Scopes = scopes
+		_, err = runtime.CallTool(ctx, claims, "send_task_message", map[string]any{
+			"task":    order.ID.String(),
+			"message": "Hello",
+		})
+		require.EqualError(t, err, "This task has no agent session.")
+	}
 }
 
 func TestGetTaskAgentLeavesSessionTimestampsUnchanged(t *testing.T) {
@@ -402,10 +405,26 @@ func TestSendTaskMessageStoresMessage(t *testing.T) {
 	session := openAnalysisSessionForMCP(t, r, db)
 
 	runtime := &Runtime{Auth: r.AuthService}
-	result, err := runtime.CallTool(ctx, toolClaims(r, session.FactoryID), "send_task_message", map[string]any{
+	args := map[string]any{
 		"task":    session.DraftWorkOrderID.String(),
 		"message": "Use the current retry form.",
-	})
+	}
+	claims := toolClaims(r, session.FactoryID)
+	readOnly := *claims
+	readOnly.Scopes = []string{scopeRead}
+	before, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	_, err = runtime.CallTool(ctx, &readOnly, "send_task_message", map[string]any{"task": args["task"]})
+	require.EqualError(t, err, "message is required")
+	_, err = runtime.CallTool(ctx, &readOnly, "send_task_message", args)
+	var scopeErr *InsufficientScopeError
+	require.ErrorAs(t, err, &scopeErr)
+	require.Contains(t, scopeErr.ChallengeScopes, scopeUpdate)
+	after, err := models.FindPlanningSession(db, r.Organization.ID, session.FactoryID, session.ID)
+	require.NoError(t, err)
+	assert.Equal(t, before.HeartbeatAt, after.HeartbeatAt)
+
+	result, err := runtime.CallTool(ctx, claims, "send_task_message", args)
 	require.NoError(t, err)
 	payload := decodeToolJSON(t, result)
 	assert.Equal(t, "stored", payload["status"])
@@ -691,7 +710,8 @@ func TestAssignTaskRejectsInvalidChanges(t *testing.T) {
 		"task":     order.ID.String(),
 		"assignee": *owner.Email,
 	})
-	require.EqualError(t, err, "Not found")
+	var scopeErr *InsufficientScopeError
+	require.ErrorAs(t, err, &scopeErr)
 	assert.Equal(t, []string{owner.ID.String()}, storedAssigneeIDs(t, factoryModel, order.ID))
 }
 
@@ -806,6 +826,10 @@ func TestListMembersRequiresMembersRead(t *testing.T) {
 	runtime := &Runtime{Auth: r.AuthService}
 	_, err = runtime.CallTool(ctx, claims, "list_members", map[string]any{})
 	require.EqualError(t, err, "Not found")
+
+	claims.Scopes = []string{scopeUpdate}
+	_, err = runtime.CallTool(ctx, claims, "list_members", map[string]any{})
+	require.EqualError(t, err, "Not found")
 }
 
 func TestAssignTaskRequiresMembersRead(t *testing.T) {
@@ -846,6 +870,18 @@ func TestAssignTaskRequiresMembersRead(t *testing.T) {
 		require.EqualError(t, err, "Not found")
 		assert.Equal(t, []string{owner.ID.String()}, storedAssigneeIDs(t, factoryModel, order.ID))
 	}
+
+	underScoped := *claims
+	underScoped.Scopes = []string{scopeRead}
+	_, err = runtime.CallTool(ctx, &underScoped, "assign_task", map[string]any{
+		"task": order.ID.String(), "assignee": owner.ID.String(),
+	})
+	require.EqualError(t, err, "Not found")
+	_, err = runtime.CallTool(ctx, &underScoped, "assign_task", map[string]any{
+		"task": order.ID.String(), "unassign": true,
+	})
+	var scopeErr *InsufficientScopeError
+	require.ErrorAs(t, err, &scopeErr)
 
 	result, err := runtime.CallTool(ctx, claims, "assign_task", map[string]any{
 		"task":     order.ID.String(),

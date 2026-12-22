@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -78,34 +79,34 @@ func ParseJSONRPC(body io.Reader) (*JSONRPCRequest, error) {
 	return &message, nil
 }
 
-func HandleJSONRPC(ctx context.Context, runtime *Runtime, claims *AccessClaims, message *JSONRPCRequest) *JSONRPCResponse {
+func HandleJSONRPC(ctx context.Context, runtime *Runtime, claims *AccessClaims, message *JSONRPCRequest) (*JSONRPCResponse, *InsufficientScopeError) {
 	logging.AddRequestLogFields(ctx, log.Fields{"action": message.Method})
 	if message.Method == "notifications/initialized" || message.Method == "notifications/cancelled" {
-		return nil
+		return nil, nil
 	}
 	if message.ID == nil {
-		return nil
+		return nil, nil
 	}
 	switch message.Method {
 	case "initialize":
-		return rpcResult(message.ID, initializeResult(message.Params))
+		return rpcResult(message.ID, initializeResult(message.Params)), nil
 	case "ping":
-		return rpcResult(message.ID, map[string]any{})
+		return rpcResult(message.ID, map[string]any{}), nil
 	case "tools/list":
-		return rpcResult(message.ID, map[string]any{"tools": Tools()})
+		return rpcResult(message.ID, map[string]any{"tools": Tools()}), nil
 	case "tools/call":
 		return callTool(ctx, runtime, claims, message)
 	case "resources/list":
-		return rpcResult(message.ID, map[string]any{"resources": []any{}})
+		return rpcResult(message.ID, map[string]any{"resources": []any{}}), nil
 	case "resources/templates/list":
-		return rpcResult(message.ID, map[string]any{"resourceTemplates": []any{}})
+		return rpcResult(message.ID, map[string]any{"resourceTemplates": []any{}}), nil
 	case "prompts/list":
-		return rpcResult(message.ID, map[string]any{"prompts": []any{}})
+		return rpcResult(message.ID, map[string]any{"prompts": []any{}}), nil
 	case "logging/setLevel":
-		return rpcResult(message.ID, map[string]any{})
+		return rpcResult(message.ID, map[string]any{}), nil
 	default:
 		logging.AddRequestLogFields(ctx, log.Fields{"action": "unknown_mcp_method"})
-		return rpcError(message.ID, -32601, "Unknown method: "+message.Method)
+		return rpcError(message.ID, -32601, "Unknown method: "+message.Method), nil
 	}
 }
 
@@ -124,28 +125,32 @@ func initializeResult(params json.RawMessage) map[string]any {
 	}
 }
 
-func callTool(ctx context.Context, runtime *Runtime, claims *AccessClaims, message *JSONRPCRequest) *JSONRPCResponse {
+func callTool(ctx context.Context, runtime *Runtime, claims *AccessClaims, message *JSONRPCRequest) (*JSONRPCResponse, *InsufficientScopeError) {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(message.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
-		return rpcError(message.ID, -32602, "tool name is required")
+		return rpcError(message.ID, -32602, "tool name is required"), nil
 	}
 	args := map[string]any{}
 	if len(params.Arguments) > 0 {
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
-			return rpcError(message.ID, -32602, "tool arguments must be an object")
+			return rpcError(message.ID, -32602, "tool arguments must be an object"), nil
 		}
 	}
 	result, err := runtime.CallTool(ctx, claims, params.Name, args)
 	if err != nil {
+		var scopeErr *InsufficientScopeError
+		if errors.As(err, &scopeErr) {
+			return nil, scopeErr
+		}
 		return rpcResult(message.ID, ToolResult{
 			Content: []map[string]any{{"type": "text", "text": err.Error()}},
 			IsError: true,
-		})
+		}), nil
 	}
-	return rpcResult(message.ID, result)
+	return rpcResult(message.ID, result), nil
 }
 
 func rpcResult(id any, result any) *JSONRPCResponse {
