@@ -59,17 +59,18 @@ func (code MCPOAuthCode) WorkspaceIDs() []uuid.UUID {
 }
 
 type MCPOAuthRefreshToken struct {
-	ID             uuid.UUID
-	TokenHash      string
-	ClientID       string
-	UserID         uuid.UUID
-	OrganizationID uuid.UUID
-	FactoryID      uuid.UUID
-	FactoryIDs     datatypes.JSONSlice[string] `gorm:"column:factory_ids"`
-	Resource       string
-	Scopes         datatypes.JSONSlice[string]
-	ExpiresAt      time.Time
-	CreatedAt      time.Time
+	MCPCredentialsVersion int64
+	ID                    uuid.UUID
+	TokenHash             string
+	ClientID              string
+	UserID                uuid.UUID
+	OrganizationID        uuid.UUID
+	FactoryID             uuid.UUID
+	FactoryIDs            datatypes.JSONSlice[string] `gorm:"column:factory_ids"`
+	Resource              string
+	Scopes                datatypes.JSONSlice[string]
+	ExpiresAt             time.Time
+	CreatedAt             time.Time
 }
 
 func (MCPOAuthRefreshToken) TableName() string {
@@ -146,22 +147,34 @@ func DeleteMCPOAuthCode(tx *gorm.DB, code *MCPOAuthCode) error {
 	return tx.Delete(code).Error
 }
 
-// LockMCPOAuthAccount discovers ownership without locking a credential row.
-// Exchanges and revocations must lock the account before re-reading the grant.
-func LockMCPOAuthAccount(tx *gorm.DB, credential any, lookupColumn, value string) (*Account, error) {
-	var owner struct{ AccountID uuid.UUID }
+// LockMCPOAuthOwner locks the account, then the organization, before the caller re-reads the credential under lock.
+func LockMCPOAuthOwner(tx *gorm.DB, credential any, lookupColumn, value string) (*Account, uuid.UUID, error) {
+	var owner struct{ AccountID, OrganizationID uuid.UUID }
 	err := tx.Model(credential).
-		Select("users.account_id").
+		Select("users.account_id, users.organization_id").
 		Joins("JOIN users ON users.id = user_id").
 		Where(clause.Eq{Column: clause.Column{Table: clause.CurrentTable, Name: lookupColumn}, Value: value}).
 		Scan(&owner).Error
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	if owner.AccountID == uuid.Nil {
-		return nil, gorm.ErrRecordNotFound
+		return nil, uuid.Nil, gorm.ErrRecordNotFound
 	}
-	return LockAccount(tx, owner.AccountID)
+	account, err := LockAccount(tx, owner.AccountID)
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	if err := LockMCPOAuthOrganization(tx, owner.OrganizationID); err != nil {
+		return nil, uuid.Nil, err
+	}
+	return account, owner.OrganizationID, nil
+}
+
+// LockMCPOAuthOrganization serializes OAuth writes with membership removal.
+func LockMCPOAuthOrganization(tx *gorm.DB, orgID uuid.UUID) error {
+	_, err := FindOrganizationByIDInTransaction(tx.Clauses(clause.Locking{Strength: "SHARE"}), orgID.String())
+	return err
 }
 
 func DeleteMCPOAuthCredentialsForAccount(tx *gorm.DB, accountID uuid.UUID) error {
@@ -170,6 +183,13 @@ func DeleteMCPOAuthCredentialsForAccount(tx *gorm.DB, accountID uuid.UUID) error
 		return err
 	}
 	return tx.Where("user_id IN (?)", users).Delete(&MCPOAuthRefreshToken{}).Error
+}
+
+func deleteMCPOAuthCredentialsForMember(tx *gorm.DB, orgID, userID uuid.UUID) error {
+	if err := tx.Where("organization_id = ? AND user_id = ?", orgID, userID).Delete(&MCPOAuthCode{}).Error; err != nil {
+		return err
+	}
+	return tx.Where("organization_id = ? AND user_id = ?", orgID, userID).Delete(&MCPOAuthRefreshToken{}).Error
 }
 
 func CreateMCPOAuthRefreshToken(tx *gorm.DB, token *MCPOAuthRefreshToken) error {
