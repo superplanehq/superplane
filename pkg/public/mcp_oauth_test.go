@@ -384,6 +384,7 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 				metadata.RevocationEndpoint = *metadata.PendingRevocationEndpoint
 				metadata.PendingRevocationEndpoint = nil
 				metadata.AccessTokenExpiresAt = ""
+				metadata.GrantVerified = false
 				require.NoError(t, saved.SetOAuthMetadata(db, metadata))
 				if !test.pending {
 					require.NoError(t, saved.ClearOAuthPending(db))

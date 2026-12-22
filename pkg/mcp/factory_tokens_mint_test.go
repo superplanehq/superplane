@@ -161,22 +161,30 @@ func TestMintRejectsStaleEndpointWithoutChangingCurrentGrant(t *testing.T) {
 }
 
 func TestMintRejectsUnverifiedLegacyGrant(t *testing.T) {
-	for _, pending := range []string{"pending", "failed"} {
-		t.Run(pending, func(t *testing.T) {
+	for _, state := range []string{"pending", "failed", "refreshed after failure"} {
+		t.Run(state, func(t *testing.T) {
 			r := support.Setup(t)
 			db := database.DB(t.Context())
 			resource := connectOAuthResource(t, db, r, time.Now().Add(-time.Minute), "old-access", "old-refresh")
 			metadata := resource.OAuthMetadata.Data()
 			metadata.TokenEndpoint = "https://replacement.example/token"
-			if pending == "failed" {
+			metadata.GrantVerified = false
+			if state != "pending" {
 				metadata.AccessTokenExpiresAt = ""
 			}
 			require.NoError(t, resource.SetOAuthMetadata(db, metadata))
-			if pending == "pending" {
+			if state == "pending" {
 				require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthNotConnected, "", nil))
 				require.NoError(t, resource.SetOAuthPending(db, "legacy-state", time.Now().Add(-time.Minute), uuid.New(), uuid.New()))
 			} else {
 				require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthNeedsReconnect, "code exchange failed", nil))
+			}
+			if state == "refreshed after failure" {
+				// A legacy refresh can update the expiry without replacing the refresh token.
+				require.NoError(t, mcp.StoreOAuthTokens(t.Context(), r.Encryptor, db, resource, &mcp.TokenResponse{
+					AccessToken: "refreshed-access",
+					ExpiresIn:   3600,
+				}))
 			}
 
 			// Mint must use the pending state from the database, even for an older snapshot.
@@ -293,6 +301,7 @@ func connectOAuthResource(t *testing.T, db *gorm.DB, r *support.ResourceRegistry
 		ClientID:             "client-1",
 		Resource:             "https://MCP.example.com:443/",
 		AccessTokenExpiresAt: expiresAt.UTC().Format(time.RFC3339),
+		GrantVerified:        true,
 	}))
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	require.NoError(t, storePlainSecret(t.Context(), r, db, resource, models.FactoryAgentResourceSecretAccessToken, accessToken))

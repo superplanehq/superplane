@@ -149,6 +149,7 @@ type FactoryAgentResourceOAuthMetadata struct {
 	ClientID                  string  `json:"clientId,omitempty"`
 	Resource                  string  `json:"resource,omitempty"`
 	AccessTokenExpiresAt      string  `json:"accessTokenExpiresAt,omitempty"`
+	GrantVerified             bool    `json:"grantVerified,omitempty"`
 }
 
 type FactoryAgentResourceSecret struct {
@@ -179,11 +180,11 @@ func (r *FactoryAgentResource) HasLegacyOAuthAttempt() bool {
 }
 
 // VerifiedOAuthGrantExpiry returns zero if the stored settings cannot be tied to a grant.
-// Legacy sign-in replaced the endpoint and client and cleared the expiry before
-// exchange. A failed callback could clear the pending state but leave the old tokens.
+// Only a successful code exchange verifies a grant. A refresh can update the
+// expiry without replacing an old refresh token left by legacy sign-in.
 func (r *FactoryAgentResource) VerifiedOAuthGrantExpiry() time.Time {
 	metadata := r.OAuthMetadata.Data()
-	if r.HasLegacyOAuthAttempt() || metadata.TokenEndpoint == "" || metadata.ClientID == "" {
+	if !metadata.GrantVerified || r.HasLegacyOAuthAttempt() || metadata.TokenEndpoint == "" || metadata.ClientID == "" {
 		return time.Time{}
 	}
 	expiry, err := time.Parse(time.RFC3339, metadata.AccessTokenExpiresAt)

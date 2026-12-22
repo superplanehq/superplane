@@ -140,6 +140,7 @@ func Test__ListFactoryAgentResourceToolsUsesTokenWhenReconnectIsNeeded(t *testin
 		ClientID:             "client-1",
 		Resource:             server.URL,
 		AccessTokenExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		GrantVerified:        true,
 	}))
 	access, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "access-token")
 	require.NoError(t, err)

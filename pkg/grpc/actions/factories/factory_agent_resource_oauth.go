@@ -135,6 +135,7 @@ func StartFactoryAgentResourceOAuth(
 		} else {
 			metadata.RevocationEndpoint = previous.RevocationEndpoint
 			metadata.AccessTokenExpiresAt = previous.AccessTokenExpiresAt
+			metadata.GrantVerified = previous.GrantVerified
 		}
 		if err := persistOAuthStart(ctx, tx, deps.Encryptor, resource, metadata, clientSecret, pkce.Verifier); err != nil {
 			return err
@@ -193,6 +194,9 @@ func DisconnectFactoryAgentResourceOAuth(
 			return err
 		}
 		if err := resource.DeleteSecrets(tx); err != nil {
+			return err
+		}
+		if err := resource.SetOAuthMetadata(tx, models.FactoryAgentResourceOAuthMetadata{}); err != nil {
 			return err
 		}
 		return resource.SetOAuthStatus(tx, models.FactoryAgentResourceOAuthNotConnected, "", nil)
@@ -416,6 +420,7 @@ func promotePendingOAuthSettings(tx *gorm.DB, resource *models.FactoryAgentResou
 	}
 	metadata.RevocationEndpoint = *metadata.PendingRevocationEndpoint
 	metadata.PendingRevocationEndpoint = nil
+	metadata.GrantVerified = true
 	return resource.SetOAuthMetadata(tx, metadata)
 }
 

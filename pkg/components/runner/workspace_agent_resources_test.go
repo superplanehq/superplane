@@ -79,6 +79,7 @@ func attachOAuthWorkspaceMCP(t *testing.T, advertisedResource string, expiresIn 
 		ClientID:             "client-1",
 		Resource:             advertisedResource,
 		AccessTokenExpiresAt: time.Now().Add(expiresIn).UTC().Format(time.RFC3339),
+		GrantVerified:        true,
 	}))
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	encryptor := r.Encryptor

@@ -74,6 +74,7 @@ func testOAuthInvalidationDuringRefresh(t *testing.T, editURL bool) {
 		Resource:             "https://mcp.example.com",
 		RevocationEndpoint:   revocationEndpoint,
 		AccessTokenExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
+		GrantVerified:        true,
 	}))
 	refresh, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "old-refresh")
 	require.NoError(t, err)
@@ -221,6 +222,7 @@ func Test__DeleteFactoryAgentResourceRevokesOAuth(t *testing.T) {
 		TokenEndpoint:        "https://auth.example/token",
 		RevocationEndpoint:   revocationEndpoint,
 		AccessTokenExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		GrantVerified:        true,
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)
@@ -261,6 +263,7 @@ func Test__UpdateFactoryAgentResourceRevokesOAuthOnURLChange(t *testing.T) {
 		TokenEndpoint:        "https://auth.example/token",
 		RevocationEndpoint:   revocationEndpoint,
 		AccessTokenExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		GrantVerified:        true,
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)
@@ -325,6 +328,7 @@ func Test__UpdateFactoryAgentResourceKeepsOAuthWhenUpdateFails(t *testing.T) {
 		TokenEndpoint:        "https://auth.example/token",
 		RevocationEndpoint:   revocationEndpoint,
 		AccessTokenExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		GrantVerified:        true,
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)
@@ -558,9 +562,10 @@ func Test__finishFactoryAgentResourceOAuthLeavesDefaultUnsetWhenListFails(t *tes
 	})
 	require.NoError(t, err)
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
-		Resource:      server.URL,
-		TokenEndpoint: server.URL + "/token",
-		ClientID:      "client-1",
+		Resource:                  server.URL,
+		TokenEndpoint:             server.URL + "/token",
+		ClientID:                  "client-1",
+		PendingRevocationEndpoint: new(string),
 	}))
 	require.NoError(t, resource.ClaimOAuthAttempt(db, "test-claim"))
 	require.NoError(t, finishFactoryAgentResourceOAuth(t.Context(), IntakeDependencies{Encryptor: r.Encryptor}, db, resource,
