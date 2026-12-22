@@ -11,8 +11,12 @@ const dir = process.argv[2];
 const sdk = path.join(dir, "node_modules/@superplane/sdk");
 fs.mkdirSync(sdk, { recursive: true });
 fs.writeFileSync(path.join(sdk, "index.js"), "module.exports = globalThis.sdk;");
-const checks = [], reviews = [], statuses = [], threads = [];
-globalThis.sdk = { checks: { add: result => checks.push(result) } };
+const checks = [], reviews = [], threads = [];
+let deniedStatuses = 0;
+globalThis.sdk = { checks: {
+  add: result => checks.push(result),
+  list: () => checks.at(-1) ?? { checks: [] },
+} };
 const repo = { id: 7, full_name: "example/test" };
 const base = "b".repeat(40);
 const head = "a".repeat(40);
@@ -49,7 +53,7 @@ function execute(bin, args, opts) {
   if (bin === "tar") return "";
   if (bin === "timeout") {
     invocations++;
-    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", "10m"]);
+    assert.deepEqual(args.slice(0, 2), ["--kill-after=10s", route.harness === "openrouter" ? "20m" : "10m"]);
     const flag = name => args[args.indexOf(name) + 1];
     assert.equal(flag("--agent"), ({ codex: "codex", "claude-code": "claude-code", openrouter: "opencode" })[route.harness]);
     assert.equal(flag("--model"), route.harness === "openrouter" ? "openrouter/" + route.model : route.model);
@@ -59,6 +63,10 @@ function execute(bin, args, opts) {
     if (route.harness === "codex") assert.equal(opts.env.CODEX_API_KEY, "sk-fixturereviewkey");
     if (mode === "advance") pr.head.sha = "d".repeat(40);
     if (mode === "malformed") return "No result";
+    if (mode === "timeout") {
+      const stdout = JSON.stringify({type: "step_finish", part: {type: "step-finish"}});
+      throw Object.assign(new Error("provider diagnostic"), { status: 124, stdout });
+    }
     const doc = { schema_version: 4, verdict: findings.length ? "fail" : "pass", findings };
     if (route.harness === "claude-code") return JSON.stringify({ type: "result", structured_output: doc, usage: { input_tokens: 20, output_tokens: 8 } });
     if (route.harness === "openrouter") return JSON.stringify({ type: "text", part: { type: "text", text: JSON.stringify(doc) } });
@@ -83,8 +91,10 @@ function execute(bin, args, opts) {
       threads.push({ number: prNumber, comments: { nodes: [{ viewerDidAuthor: true, body: comment.body }] } });
     }
     if (mode === "lost") throw new Error("Accepted before the connection closed");
-  } else if (args.some(a => a.includes("/statuses/"))) statuses.push({ ...body, head: args[3].split("/").at(-1) });
-  else if (args.some(a => a.endsWith("/status"))) return JSON.stringify({ statuses: statuses.filter(s => s.head === args[1].split("/").at(-2)).reverse() });
+  } else if (args.some(a => a.includes("/statuses/"))) {
+    deniedStatuses++;
+    throw Object.assign(new Error("Forbidden"), { stderr: "Resource not accessible by integration (HTTP 403)" });
+  } else if (args.some(a => a.endsWith("/status"))) return JSON.stringify({ statuses: [] });
   else if (args.some(a => a.includes("/comments"))) assert.fail("Unexpected summary comment");
   else return JSON.stringify(pr);
   return "{}";
@@ -124,11 +134,10 @@ pr.draft = false;
 
 mode = "advance";
 await review();
-assert.equal(reviews.length + checks.length + statuses.length, 0);
+assert.equal(reviews.length + checks.length, 0);
 pr.head.sha = head;
 mode = "lost";
 await assert.rejects(review());
-assert.equal(statuses.at(-1).state, "error");
 assert.equal(reviews.length, 1);
 assert.deepEqual(reviews[0].comments.map(c => c.line), [2, 3, 1]);
 const batch = createHash("sha256").update(repo.full_name + "#123:" + head).digest("hex");
@@ -142,7 +151,6 @@ assert.equal(invocations, 2);
 assert.deepEqual(openFindings(), {
   "code-review-confidence": 3, "code-review-correctness": 0, "code-review-security": 3, "code-review-performance": 0,
 }, "a retry preserves finding categories");
-assert.equal(statuses.at(-1).state, "success");
 
 // Re-anchor a confirmed outdated finding. Keep a live finding without duplicating it.
 threads[0].isOutdated = true;
@@ -182,28 +190,36 @@ assert.deepEqual(openFindings(), {
 pr.head.sha = "f".repeat(40);
 mode = "malformed";
 await assert.rejects(review());
-assert.equal(statuses.at(-1).state, "error");
 assert.equal(reviews.length, 3);
 
 mode = undefined;
 findings = [];
 route = { harness: "claude-code", source: "integration", model: "claude-test" };
 await review();
-assert.equal(statuses.at(-1).state, "success");
 assert.equal(reviews.length, 3);
 
 pr.head.sha = "1".repeat(40);
 route = { harness: "openrouter", source: "hosted", model: "openai/test" };
 await review();
-assert.equal(statuses.at(-1).state, "success");
 const beforeCleanRetry = invocations;
 await review();
-assert.equal(invocations, beforeCleanRetry);
+assert.equal(invocations, beforeCleanRetry, "a clean review is reused with a read-only commit status token");
+assert.equal(deniedStatuses, 0, "review completion does not need to update GitHub commit statuses");
+
+pr.head.sha = "5".repeat(40);
+mode = "timeout";
+const beforeTimeout = checks.length;
+await assert.rejects(review(), /RoboRev timed out after 20 minutes using opencode/);
+assert.equal(checks.length, beforeTimeout, "an incomplete review does not record a completed check");
+mode = undefined;
+await review();
+assert.equal(invocations, beforeCleanRetry + 2, "retry runs again after timeout");
 
 pr.head.sha = "3".repeat(40);
 mode = "checksum";
+const beforeWrongArchive = invocations;
 await assert.rejects(review(), /archive checksum verification failed/);
-assert.equal(invocations, beforeCleanRetry);
+assert.equal(invocations, beforeWrongArchive);
 mode = undefined;
 
 pr.head.sha = "2".repeat(40);
@@ -211,7 +227,6 @@ route = { harness: "cursor", source: "subscription", model: "grok-test" };
 const before = invocations;
 await assert.rejects(review());
 assert.equal(invocations, before);
-assert.equal(statuses.at(-1).state, "error");
 
 // A retarget can change the comparison without moving the head.
 route = { harness: "codex", source: "integration", model: "custom-test-model" };
