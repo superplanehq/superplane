@@ -169,16 +169,18 @@ async function retrySingleWebhook() {
   render(notice());
   fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   expect(await screen.findByText("Setup in progress for 1 of 1 webhooks.")).toBeVisible();
+  // Let the retry finish its own refresh before sending a live update.
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   expect(screen.getByRole("alert")).toBeVisible();
   expect(screen.getByRole("button", { name: "Trying again" })).toBeDisabled();
   return webhook;
 }
 
-function receiveWebhookSetupChanged() {
+async function receiveWebhookSetupChanged() {
   const webhookSocket = webhookSockets.at(-1);
   expect(webhookSocket?.url).toContain(`organization_id=${organizationId}`);
   expect(typeof webhookSocket?.onmessage).toBe("function");
-  act(() => {
+  await act(async () => {
     webhookSocket?.onmessage?.(
       new MessageEvent("message", { data: JSON.stringify({ event: "webhook_setup_changed" }) }),
     );
@@ -188,15 +190,15 @@ function receiveWebhookSetupChanged() {
 it("clears the workspace notice when a live setup update resolves the webhook", async () => {
   await retrySingleWebhook();
   workspaceIntegrations[0].status!.webhookFailures = [];
-  receiveWebhookSetupChanged();
-  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  await receiveWebhookSetupChanged();
+  await waitFor(() => expect(screen.queryByRole("alert") === null).toBe(true));
 });
 
 it("shows the current webhook error and enables retry after a live failure update", async () => {
   const webhook = await retrySingleWebhook();
   const message = "GitHub could not create the webhook. Check repository access and try again.";
   workspaceIntegrations[0].status!.webhookFailures = [{ ...webhook, state: "failed", limitEvent: undefined, message }];
-  receiveWebhookSetupChanged();
+  await receiveWebhookSetupChanged();
   expect(await screen.findByText(message)).toBeVisible();
   expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 });
