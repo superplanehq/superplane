@@ -202,6 +202,31 @@ function addTriggerExample({
   }
 }
 
+function selectComponentExample(
+  executions: CanvasesCanvasNodeExecution[] | undefined,
+  componentMetadata: ActionsAction | undefined,
+): Record<string, unknown> | unknown[] | undefined {
+  const latestExecution = executions?.find(
+    (execution) => execution.state === "STATE_FINISHED" && execution.resultReason !== "RESULT_REASON_ERROR",
+  );
+  const exampleOutput = componentMetadata?.exampleOutput;
+  if (!latestExecution?.outputs) {
+    if (!exampleOutput || typeof exampleOutput !== "object") return;
+    return Array.isArray(exampleOutput) ? [...exampleOutput] : { ...exampleOutput };
+  }
+
+  const outputData = Object.values(latestExecution.outputs).find(
+    (output): output is unknown[] => Array.isArray(output) && output.length > 0,
+  );
+  if (outputData) {
+    return { ...(outputData[0] || {}) };
+  }
+
+  if (exampleOutput && typeof exampleOutput === "object" && Object.keys(exampleOutput).length > 0) {
+    return { ...exampleOutput };
+  }
+}
+
 function buildChainNodeExamples(
   chainNodeIds: Set<string>,
   context: AutocompleteExampleContext,
@@ -231,31 +256,9 @@ function buildChainNodeExamples(
       description: componentMetadata?.description,
     };
 
-    const latestExecution = context.visibleNodeExecutionsMap[chainNodeId]?.find(
-      (execution) => execution.state === "STATE_FINISHED" && execution.resultReason !== "RESULT_REASON_ERROR",
-    );
-    if (!latestExecution?.outputs) {
-      const exampleOutput = componentMetadata?.exampleOutput;
-      if (exampleOutput && typeof exampleOutput === "object") {
-        exampleObj[chainNodeId] = Array.isArray(exampleOutput)
-          ? [...exampleOutput]
-          : ({ ...exampleOutput } as Record<string, unknown>);
-      }
-      return;
-    }
-
-    const outputData: unknown[] = Object.values(latestExecution.outputs)?.find((output) => {
-      return Array.isArray(output) && output.length > 0;
-    }) as unknown[];
-
-    if (outputData?.length > 0) {
-      exampleObj[chainNodeId] = { ...(outputData?.[0] || {}) } as Record<string, unknown>;
-      return;
-    }
-
-    const exampleOutput = componentMetadata?.exampleOutput;
-    if (exampleOutput && typeof exampleOutput === "object" && Object.keys(exampleOutput).length > 0) {
-      exampleObj[chainNodeId] = { ...exampleOutput } as Record<string, unknown>;
+    const example = selectComponentExample(context.visibleNodeExecutionsMap[chainNodeId], componentMetadata);
+    if (example !== undefined) {
+      exampleObj[chainNodeId] = example;
     }
   });
 

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import type { SuperplaneComponentsNode, TriggersTrigger } from "@/api-client";
+import type {
+  ActionsAction,
+  CanvasesCanvasNodeExecution,
+  SuperplaneComponentsNode,
+  TriggersTrigger,
+} from "@/api-client";
 import { evaluateExpr } from "@/lib/exprEvaluator";
 import { buildAutocompleteExampleObj, type AutocompleteExampleContext } from "./buildAutocompleteExampleObj";
 
@@ -37,6 +42,20 @@ function makeContext(overrides: Partial<AutocompleteExampleContext>): Autocomple
     allTriggersByName: new Map(),
     ...overrides,
   };
+}
+
+function buildActionExamples(exampleOutput: ActionsAction["exampleOutput"], executions: CanvasesCanvasNodeExecution[]) {
+  const upstream = { id: "fetch-1", type: "TYPE_ACTION", component: "http.request" } as const;
+  return buildAutocompleteExampleObj(
+    "downstream-1",
+    makeContext({
+      canvasNodes: [upstream],
+      canvasNodesById: new Map([[upstream.id, upstream]]),
+      incomingNodeIdsByTargetId: new Map([["downstream-1", [upstream.id]]]),
+      visibleNodeExecutionsMap: { [upstream.id]: executions },
+      allComponentsByName: new Map([[upstream.component, { exampleOutput }]]),
+    }),
+  );
 }
 
 describe("buildAutocompleteExampleObj", () => {
@@ -144,5 +163,44 @@ describe("buildAutocompleteExampleObj", () => {
     expect(evaluateExpr("app().name", autocompleteContext!)).toBe("Deploy");
     expect(evaluateExpr("order().title", autocompleteContext!)).toBe("Ship feature");
     expect(evaluateExpr("task().title", autocompleteContext!)).toBe("Ship feature");
+  });
+
+  it("uses the first item from the first nonempty output array of the first qualifying execution", () => {
+    const selectedOutput = { status: 200 };
+    const autocompleteContext = buildActionExamples({ status: 0 }, [
+      { state: "STATE_STARTED", outputs: { success: [{ status: 102 }] } },
+      { state: "STATE_FINISHED", resultReason: "RESULT_REASON_ERROR", outputs: { error: [{ status: 500 }] } },
+      {
+        state: "STATE_FINISHED",
+        outputs: { error: [], success: [selectedOutput, { status: 201 }], other: [{ status: 202 }] },
+      },
+      { state: "STATE_FINISHED", outputs: { success: [{ status: 204 }] } },
+    ]);
+
+    expect(autocompleteContext?.__root).toEqual({ status: 200 });
+    expect(autocompleteContext?.__root).not.toBe(selectedOutput);
+  });
+
+  it("preserves an example array only when execution outputs are missing", () => {
+    const example = [{ status: 0 }];
+    // The generated API type describes objects, but autocomplete also accepts arrays.
+    const exampleOutput = example as unknown as ActionsAction["exampleOutput"];
+    const missingOutputs = buildActionExamples(exampleOutput, [
+      { state: "STATE_FINISHED" },
+      { state: "STATE_FINISHED", outputs: { success: [{ status: 200 }] } },
+    ]);
+    const emptyOutputs = buildActionExamples(exampleOutput, [{ state: "STATE_FINISHED", outputs: { success: [] } }]);
+
+    expect(missingOutputs?.__root).toEqual([{ status: 0 }]);
+    expect(missingOutputs?.__root).not.toBe(example);
+    expect(emptyOutputs?.__root).toEqual({ 0: { status: 0 } });
+  });
+
+  it("includes an empty component example only when execution outputs are missing", () => {
+    const missingOutputs = buildActionExamples({}, [{ state: "STATE_FINISHED" }]);
+    const emptyOutputs = buildActionExamples({}, [{ state: "STATE_FINISHED", outputs: {} }]);
+
+    expect(missingOutputs?.__root).toEqual({});
+    expect(emptyOutputs).not.toHaveProperty("__root");
   });
 });
