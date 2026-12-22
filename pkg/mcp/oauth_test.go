@@ -199,6 +199,19 @@ func TestExchangeCodePostsVerifier(t *testing.T) {
 	assert.Equal(t, "https://api.mobbin.com/mcp", posted.Get("resource"))
 }
 
+func TestRefreshDoesNotSendCredentialsToAnotherOrigin(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "https://mcp.example.com/token", req.URL.String())
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": {"https://other.example/token"}},
+			Body:       http.NoBody,
+		}, nil
+	})}
+	_, err := RefreshAccessToken(t.Context(), client, "https://mcp.example.com/token", "client", "secret", "refresh", "https://mcp.example.com/mcp")
+	require.ErrorContains(t, err, "HTTP 307")
+}
+
 func TestResourceMetadataFromWWWAuthenticate(t *testing.T) {
 	t.Parallel()
 	metadataURL := "https://api.mobbin.com/.well-known/oauth-protected-resource"

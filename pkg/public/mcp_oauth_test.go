@@ -248,26 +248,60 @@ func TestMCPOAuthBindsCallbackToBrowserSession(t *testing.T) {
 	assert.EqualValues(t, 3, provider.exchanges.Load())
 	assert.Equal(t, toolRequests, provider.toolRequests.Load())
 
-	// Reconnect with a valid origin-level resource, then start a sign-in with
-	// a different valid resource. Failure must not leave the previous grant.
-	provider.resource.Store("https://PROVIDER.example:443/")
-	state, _ = start(refreshed)
-	require.Equal(t, http.StatusFound, callback(refreshed, state, "code=test-code").Code)
-	saved = savedResource()
-	require.Equal(t, models.FactoryAgentResourceOAuthConnected, saved.OAuthState())
-	for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
-		_, err := saved.FindSecret(db, name)
-		require.NoError(t, err)
-	}
-	provider.resource.Store(mcpOAuthTestProvider + "/mcp")
-	revocations := provider.revocations.Load()
-	state, _ = start(refreshed)
-	assert.Equal(t, revocations+1, provider.revocations.Load(), "the old grant is revoked before the new callback")
-	require.Equal(t, http.StatusFound, callback(refreshed, state, "error=access_denied").Code)
-	saved = savedResource()
-	for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
-		_, err := saved.FindSecret(db, name)
-		assert.ErrorIs(t, err, models.ErrFactoryAgentResourceSecretNotFound)
+	for _, test := range []struct {
+		name           string
+		change         func(*models.FactoryAgentResourceOAuthMetadata)
+		wantRevocation bool
+	}{
+		{"resource changes", func(m *models.FactoryAgentResourceOAuthMetadata) { m.Resource = mcpOAuthTestProvider }, true},
+		{"token endpoint changes", func(m *models.FactoryAgentResourceOAuthMetadata) {
+			m.TokenEndpoint = mcpOAuthTestProvider + "/old-token"
+		}, true},
+		{"client ID changes", func(m *models.FactoryAgentResourceOAuthMetadata) { m.ClientID = "old-client" }, true},
+		{"insecure revocation endpoint", func(m *models.FactoryAgentResourceOAuthMetadata) {
+			m.Resource = mcpOAuthTestProvider
+			m.RevocationEndpoint = "http://provider.example/revoke"
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, _ := start(refreshed)
+			require.Equal(t, http.StatusFound, callback(refreshed, state, "code=test-code").Code)
+			saved := savedResource()
+			require.Equal(t, models.FactoryAgentResourceOAuthConnected, saved.OAuthState())
+			metadata := saved.OAuthMetadata.Data()
+			metadata.RevocationEndpoint = mcpOAuthTestProvider + "/revoke"
+			test.change(&metadata)
+			require.NoError(t, saved.SetOAuthMetadata(db, metadata))
+
+			// Observe the stored state from the HTTP transport when revocation runs.
+			previous := http.DefaultClient
+			client := *previous
+			client.Transport = mcpOAuthTestTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/revoke" {
+					assert.Equal(t, "https", req.URL.Scheme)
+					assert.NotEmpty(t, savedResource().OAuthPendingState, "revocation runs after commit")
+				}
+				return previous.Transport.RoundTrip(req)
+			})
+			http.DefaultClient = &client
+			t.Cleanup(func() { http.DefaultClient = previous })
+
+			wantRevocations := provider.revocations.Load()
+			if test.wantRevocation {
+				wantRevocations++
+			}
+			state, _ = start(refreshed)
+			assert.Equal(t, wantRevocations, provider.revocations.Load())
+			if test.wantRevocation {
+				assert.Equal(t, metadata.ClientID, provider.revokedClient.Load())
+			}
+			saved = savedResource()
+			assert.Equal(t, state, saved.OAuthPendingState)
+			for _, name := range []string{models.FactoryAgentResourceSecretAccessToken, models.FactoryAgentResourceSecretRefreshToken} {
+				_, err := saved.FindSecret(db, name)
+				assert.ErrorIs(t, err, models.ErrFactoryAgentResourceSecretNotFound)
+			}
+		})
 	}
 
 	provider.resource.Store("https://other.example/mcp")
@@ -297,6 +331,7 @@ func Test__HandleMCPOAuthClientMetadata(t *testing.T) {
 type mcpOAuthProviderStub struct {
 	exchanges       atomic.Int32
 	revocations     atomic.Int32
+	revokedClient   atomic.Value
 	registrations   atomic.Int32
 	authDiscoveries atomic.Int32
 	toolRequests    atomic.Int32
@@ -327,15 +362,15 @@ func stubMCPOAuthProvider(t *testing.T) *mcpOAuthProviderStub {
 			"issuer": mcpOAuthTestProvider, "authorization_endpoint": mcpOAuthTestProvider + "/authorize",
 			"token_endpoint": mcpOAuthTestProvider + "/token", "registration_endpoint": mcpOAuthTestProvider + "/register",
 		}
-		if stub.resource.Load() == "https://PROVIDER.example:443/" {
-			metadata["revocation_endpoint"] = mcpOAuthTestProvider + "/revoke"
-		}
 		respondJSON(w, metadata)
 	})
 	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/revoked", http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("POST /revoked", func(w http.ResponseWriter, r *http.Request) {
 		assert.NoError(t, r.ParseForm())
-		assert.Equal(t, "test-client", r.Form.Get("client_id"))
 		assert.Equal(t, "synthetic-refresh-token", r.Form.Get("token"))
+		stub.revokedClient.Store(r.Form.Get("client_id"))
 		stub.revocations.Add(1)
 		w.WriteHeader(http.StatusOK)
 	})

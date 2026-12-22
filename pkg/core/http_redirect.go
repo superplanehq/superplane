@@ -2,8 +2,24 @@ package core
 
 import (
 	"context"
+	"net/http"
 	"strings"
 )
+
+type redirectCheckKey struct{}
+
+// WithRedirectCheck adds a request-specific restriction to the HTTP client's redirect policy.
+func WithRedirectCheck(ctx context.Context, check func(*http.Request, []*http.Request) error) context.Context {
+	return context.WithValue(ctx, redirectCheckKey{}, check)
+}
+
+func CheckRequestRedirect(req *http.Request, via []*http.Request) error {
+	check, _ := via[0].Context().Value(redirectCheckKey{}).(func(*http.Request, []*http.Request) error)
+	if check == nil {
+		return nil
+	}
+	return check(req, via)
+}
 
 type credentialRedirectKey struct{}
 

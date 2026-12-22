@@ -233,9 +233,10 @@ func RefreshAccessToken(ctx context.Context, httpClient HTTPDoer, tokenEndpoint,
 }
 
 func RevokeToken(ctx context.Context, httpClient HTTPDoer, revocationEndpoint, clientID, token string) {
-	if strings.TrimSpace(revocationEndpoint) == "" || strings.TrimSpace(token) == "" {
+	if strings.TrimSpace(token) == "" || ValidatePublicHTTPSURL(revocationEndpoint) != nil {
 		return
 	}
+	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, "")
 	values := url.Values{}
 	values.Set("token", token)
 	values.Set("client_id", clientID)
@@ -500,6 +501,7 @@ func postToken(ctx context.Context, httpClient HTTPDoer, tokenEndpoint, clientID
 	if err := ValidatePublicHTTPSURL(tokenEndpoint); err != nil {
 		return nil, fmt.Errorf("token endpoint is not valid")
 	}
+	ctx, httpClient = oauthPOSTRedirects(ctx, httpClient, "")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(values.Encode()))
 	if err != nil {
 		return nil, err

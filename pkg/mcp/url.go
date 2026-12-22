@@ -21,12 +21,7 @@ func ResourceMatchesEndpoint(resource, endpoint string) bool {
 		return false
 	}
 	e, err := url.Parse(strings.TrimSpace(endpoint))
-	if err != nil {
-		return false
-	}
-	rHost, rPort, rOK := httpsOrigin(r)
-	eHost, ePort, eOK := httpsOrigin(e)
-	if !rOK || !eOK || rPort != ePort || !core.SameOriginHostname(rHost, eHost) {
+	if err != nil || !sameHTTPSOrigin(r, e) {
 		return false
 	}
 	if (r.ForceQuery || r.RawQuery != "") && (r.RawQuery != e.RawQuery || r.ForceQuery != e.ForceQuery) {
@@ -40,9 +35,15 @@ func ResourceMatchesEndpoint(resource, endpoint string) bool {
 	return rPath == "" || rPath == ePath || strings.HasPrefix(ePath, rPath+"/")
 }
 
+func sameHTTPSOrigin(a, b *url.URL) bool {
+	aHost, aPort, aOK := httpsOrigin(a)
+	bHost, bPort, bOK := httpsOrigin(b)
+	return aOK && bOK && aPort == bPort && core.SameOriginHostname(aHost, bHost)
+}
+
 func httpsOrigin(parsed *url.URL) (string, uint64, bool) {
 	host := parsed.Hostname()
-	if parsed.Scheme != "https" || host == "" || strings.HasSuffix(parsed.Host, ":") {
+	if parsed.Scheme != "https" || parsed.User != nil || host == "" || strings.HasSuffix(parsed.Host, ":") {
 		return "", 0, false
 	}
 	if strings.HasPrefix(parsed.Host, "[") {

@@ -19,7 +19,6 @@ import (
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
-	"github.com/superplanehq/superplane/pkg/registry"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/grpc/codes"
 )
@@ -173,30 +172,6 @@ func Test__ListFactoryAgentResourceToolsUsesTokenWhenReconnectIsNeeded(t *testin
 	require.ErrorIs(t, err, errFactoryAgentResourceNotConnected)
 	assert.Nil(t, response)
 	assert.Equal(t, before, requests.Load())
-}
-
-func TestOAuthToolListingDoesNotFollowRedirect(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/mcp" {
-			t.Errorf("unexpected MCP request to %s", req.URL.Path)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		http.Redirect(w, req, "/redirected", http.StatusTemporaryRedirect)
-	}))
-	t.Cleanup(server.Close)
-
-	config := models.FactoryAgentResourceConfig{URL: server.URL + "/mcp", Auth: models.FactoryAgentResourceAuthOAuth}
-	t.Run("registry", func(t *testing.T) {
-		reg, err := registry.NewRegistry(nil, registry.HTTPOptions{})
-		require.NoError(t, err)
-		_, err = listMCPTools(t.Context(), IntakeDependencies{Registry: reg}, config, nil)
-		require.ErrorContains(t, err, "HTTP 307")
-	})
-	t.Run("fallback", func(t *testing.T) {
-		_, err := listMCPTools(t.Context(), IntakeDependencies{}, config, nil)
-		require.ErrorContains(t, err, "HTTP 307")
-	})
 }
 
 func Test__ListFactoryAgentResourceToolsRejectsNonJSON(t *testing.T) {

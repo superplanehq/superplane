@@ -3,12 +3,10 @@ package factories
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/mcp"
 	"github.com/superplanehq/superplane/pkg/models"
@@ -54,7 +52,7 @@ func ListFactoryAgentResourceTools(
 		return nil, factoryErrorToStatus(err, "failed to list MCP tools")
 	}
 	listed := resource.Config.Data()
-	tools, err := listMCPTools(ctx, deps, listed, headers)
+	tools, err := listMCPTools(ctx, deps, resource, headers)
 	if err != nil {
 		return nil, factoryErrorToStatus(errors.Join(errListMCPTools, err), "failed to list MCP tools")
 	}
@@ -91,7 +89,7 @@ func applyDefaultMCPWriteTools(
 		return
 	}
 	listed := resource.Config.Data()
-	tools, err := listMCPTools(ctx, deps, listed, headers)
+	tools, err := listMCPTools(ctx, deps, resource, headers)
 	if err != nil {
 		return
 	}
@@ -177,23 +175,14 @@ func mcpHTTPClient(deps IntakeDependencies) mcp.HTTPDoer {
 	return mcp.DoerFromCore(deps.Registry.HTTPContext())
 }
 
-func listMCPTools(ctx context.Context, deps IntakeDependencies, config models.FactoryAgentResourceConfig, headers map[string]string) ([]mcp.Tool, error) {
+func listMCPTools(ctx context.Context, deps IntakeDependencies, resource *models.FactoryAgentResource, headers map[string]string) ([]mcp.Tool, error) {
+	config := resource.Config.Data()
 	endpoint := strings.TrimSpace(config.URL)
+	client := mcpHTTPClient(deps)
 	if config.MCPAuth() == models.FactoryAgentResourceAuthOAuth {
-		ctx, client := mcpHTTPClientForCredentialedPost(ctx, deps)
-		return mcp.ListTools(ctx, client, endpoint, headers)
+		return mcp.ListOAuthTools(ctx, client, endpoint, resource.OAuthMetadata.Data().Resource, headers)
 	}
-	return mcp.ListTools(ctx, mcpHTTPClient(deps), endpoint, headers)
-}
-
-func mcpHTTPClientForCredentialedPost(ctx context.Context, deps IntakeDependencies) (context.Context, mcp.HTTPDoer) {
-	if deps.Registry != nil {
-		return core.WithCredentialRedirectPolicy(ctx), mcpHTTPClient(deps)
-	}
-	// The default client does not enforce the registry's redirect policy.
-	client := *http.DefaultClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return ctx, &client
+	return mcp.ListTools(ctx, client, endpoint, headers)
 }
 
 func mcpHeadersForResource(

@@ -124,7 +124,8 @@ func StartFactoryAgentResourceOAuth(
 		if config.InvalidatesOAuth(resource.Config.Data()) {
 			return invalidArgument("the MCP connection changed; start sign-in again")
 		}
-		if resource.OAuthMetadata.Data().Resource != metadata.Resource {
+		previous := resource.OAuthMetadata.Data()
+		if previous.Resource != metadata.Resource || previous.TokenEndpoint != metadata.TokenEndpoint || previous.ClientID != metadata.ClientID {
 			revocation = captureOAuthRevocation(ctx, deps, tx, resource)
 			if err := resource.DeleteSecret(tx, models.FactoryAgentResourceSecretAccessToken); err != nil {
 				return err
@@ -414,8 +415,7 @@ func (r *oauthRevocation) run(ctx context.Context, deps IntakeDependencies) {
 	if r == nil {
 		return
 	}
-	ctx, httpClient := mcpHTTPClientForCredentialedPost(ctx, deps)
 	oauthCtx, cancel := mcp.TimeoutContext(ctx)
 	defer cancel()
-	mcp.RevokeToken(oauthCtx, httpClient, r.endpoint, r.clientID, r.refresh)
+	mcp.RevokeToken(oauthCtx, mcpHTTPClient(deps), r.endpoint, r.clientID, r.refresh)
 }

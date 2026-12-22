@@ -211,7 +211,13 @@ cannot match.
 
 SuperPlane checks the binding again before code exchange, token reuse, and
 refresh. A grant with a missing or mismatched resource requires a new sign-in.
-Server-side OAuth tool requests cannot follow redirects to another origin.
+Server-side OAuth POST requests follow only redirects that keep the method and
+stay on the original HTTPS origin. Tool requests must also stay within the
+advertised resource path and query.
+
+If the resource, token endpoint, or client ID changes at sign-in, SuperPlane
+deletes the old tokens. After it saves the new sign-in attempt, it tries to
+revoke the old refresh token through the previous HTTPS revocation endpoint.
 
 Deploy the SuperPlane application to API and execution-worker replicas. Old
 replicas use the previous behavior until they drain. No fleet runner release or

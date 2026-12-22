@@ -173,6 +173,9 @@ func (c *HTTPContext) checkRedirect(req *http.Request, via []*http.Request, tx *
 			req.Header.Del("Private-Token")
 		}
 	}
+	if err := core.CheckRequestRedirect(req, via); err != nil {
+		return err
+	}
 
 	policy, err := c.activePolicy(tx)
 	if err != nil {

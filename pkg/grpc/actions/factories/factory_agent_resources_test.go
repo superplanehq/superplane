@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -56,7 +57,7 @@ func testOAuthInvalidationDuringRefresh(t *testing.T, editURL bool) {
 	revokedTokens := make(chan string, 1)
 	var revocationEndpoint string
 	if editURL {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		revocationEndpoint = testOAuthRevocationEndpoint(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			assert.NoError(t, req.ParseForm())
 			select {
 			case revokedTokens <- req.Form.Get("token"):
@@ -65,8 +66,6 @@ func testOAuthInvalidationDuringRefresh(t *testing.T, editURL bool) {
 			}
 			w.WriteHeader(http.StatusOK)
 		}))
-		t.Cleanup(server.Close)
-		revocationEndpoint = server.URL
 	}
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
@@ -172,6 +171,29 @@ func (f mcpTokenEndpoint) Do(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func (f mcpTokenEndpoint) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func testOAuthRevocationEndpoint(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	local, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	previous := http.DefaultClient
+	client := *server.Client()
+	client.Transport = mcpTokenEndpoint(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "auth.example", req.URL.Host)
+		req = req.Clone(req.Context())
+		req.URL.Host = local.Host
+		return server.Client().Transport.RoundTrip(req)
+	})
+	http.DefaultClient = &client
+	t.Cleanup(func() { http.DefaultClient = previous })
+	return "https://auth.example/revoke"
+}
+
 func Test__DeleteFactoryAgentResourceRevokesOAuth(t *testing.T) {
 	r := support.Setup(t)
 	enableWorkspaceSkills(t, r.Organization.ID)
@@ -180,13 +202,12 @@ func Test__DeleteFactoryAgentResourceRevokesOAuth(t *testing.T) {
 	require.NoError(t, err)
 
 	var revoked atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	revocationEndpoint := testOAuthRevocationEndpoint(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
 		assert.Contains(t, string(body), "refresh-token")
 		revoked.Store(true)
 		w.WriteHeader(http.StatusOK)
 	}))
-	t.Cleanup(server.Close)
 
 	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "mobbin", true, models.FactoryAgentResourceConfig{
 		Transport: "http",
@@ -196,7 +217,7 @@ func Test__DeleteFactoryAgentResourceRevokesOAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
 		ClientID:           "client-1",
-		RevocationEndpoint: server.URL,
+		RevocationEndpoint: revocationEndpoint,
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)
@@ -220,11 +241,10 @@ func Test__UpdateFactoryAgentResourceRevokesOAuthOnURLChange(t *testing.T) {
 	require.NoError(t, err)
 
 	var revoked atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	revocationEndpoint := testOAuthRevocationEndpoint(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		revoked.Store(true)
 		w.WriteHeader(http.StatusOK)
 	}))
-	t.Cleanup(server.Close)
 
 	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "mobbin", true, models.FactoryAgentResourceConfig{
 		Transport: "http",
@@ -235,7 +255,7 @@ func Test__UpdateFactoryAgentResourceRevokesOAuthOnURLChange(t *testing.T) {
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
 		ClientID:           "client-1",
-		RevocationEndpoint: server.URL,
+		RevocationEndpoint: revocationEndpoint,
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)
@@ -283,11 +303,10 @@ func Test__UpdateFactoryAgentResourceKeepsOAuthWhenUpdateFails(t *testing.T) {
 	require.NoError(t, err)
 
 	var revoked atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	revocationEndpoint := testOAuthRevocationEndpoint(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		revoked.Store(true)
 		w.WriteHeader(http.StatusOK)
 	}))
-	t.Cleanup(server.Close)
 
 	resource, err := factory.CreateAgentResource(db, models.FactoryAgentResourceKindMCPServer, "mobbin", true, models.FactoryAgentResourceConfig{
 		Transport: "http",
@@ -298,7 +317,7 @@ func Test__UpdateFactoryAgentResourceKeepsOAuthWhenUpdateFails(t *testing.T) {
 	require.NoError(t, resource.SetOAuthStatus(db, models.FactoryAgentResourceOAuthConnected, "", nil))
 	require.NoError(t, resource.SetOAuthMetadata(db, models.FactoryAgentResourceOAuthMetadata{
 		ClientID:           "client-1",
-		RevocationEndpoint: server.URL,
+		RevocationEndpoint: revocationEndpoint,
 	}))
 	encrypted, err := mcp.EncryptResourceSecret(t.Context(), r.Encryptor, resource.ID, "refresh-token")
 	require.NoError(t, err)

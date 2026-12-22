@@ -275,6 +275,35 @@ func TestHTTPContextSameOriginRedirectsForBearerPOST(t *testing.T) {
 	}
 }
 
+func TestHTTPContextChecksEachRedirectBeforeSending(t *testing.T) {
+	httpContext, err := NewHTTPContext(HTTPOptions{})
+	require.NoError(t, err)
+	httpContext.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var location string
+		switch req.URL.Path {
+		case "/mcp":
+			location = "/mcp/"
+		case "/mcp/":
+			location = "/other"
+		default:
+			t.Fatalf("unexpected request to %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusTemporaryRedirect, Body: http.NoBody, Header: http.Header{"Location": {location}}}, nil
+	})
+	ctx := core.WithRedirectCheck(t.Context(), func(req *http.Request, _ []*http.Request) error {
+		if req.URL.Path != "/mcp/" {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://service.example/mcp", strings.NewReader("{}"))
+	require.NoError(t, err)
+	resp, err := httpContext.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, "/other", resp.Header.Get("Location"))
+}
+
 func Test__HTTPContext__Do__KeepsAuthorizationOnOriginalOrigin(t *testing.T) {
 	const originalURL = "https://service.example:8443/graphql"
 	const authorization = "Bearer dummy-token"
