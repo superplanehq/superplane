@@ -358,8 +358,9 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 		// own record, so GatewayAuthorizer.AuthorizeHTTP's no-rule-found
 		// path (allow without an org permission check) is the correct
 		// behavior. Authenticated handlers already require a valid session
-		// or personal token before reaching them. Feedback also rejects
-		// API keys in the HTTP handler.
+		// or personal token before reaching them. Personal token mutation
+		// handlers also reject scoped credentials and API keys. Feedback
+		// rejects API keys in the HTTP handler.
 		// Cursor handlers reject support sessions, scoped tokens, and nonhuman
 		// identities on every operation, and recheck active account membership.
 		{Method: "GET", Pattern: "/api/v1/me/notification-settings"}: {
