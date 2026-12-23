@@ -480,7 +480,6 @@ export function useWorkOrder(organizationId: string, factoryId: string, orderId:
     },
     enabled: (query) => Boolean(organizationId && factoryId && orderId) && query.state.data !== null,
     retry: (failureCount, error) => failureCount < 1 && !isApiNotFound(error),
-    select: (order) => order ?? undefined,
     staleTime: 0,
   });
 }

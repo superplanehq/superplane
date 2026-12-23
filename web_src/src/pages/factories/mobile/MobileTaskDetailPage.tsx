@@ -16,7 +16,7 @@ import { useLocation, useNavigate, useParams } from "react-router";
 
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
 import { factoryOverviewPath, firstFactoryLineId, workOrderBoardLineIdFromSearch } from "../lib/factoryPagePaths";
-import { factoryHomeColumnPath } from "../lib/boardColumnSearch";
+import { factoryLineBoardPath, taskRecoveryBoardPath } from "../lib/boardColumnSearch";
 import { latestBacklogAnalysisRun, planningRunFailure, type BacklogAnalysisRun } from "../lib/backlogAnalysis";
 import {
   boardColumnKeyFromNavigationState,
@@ -50,32 +50,29 @@ import { MobileDraftStartModelSelect } from "./MobileDraftStartModelSelect";
 import { MobileTaskSections, PhoneTaskReview, Section } from "./MobileTaskSections";
 import { useMobileRefineChat } from "./useMobileRefineChat";
 
-function taskBackLineId(
-  search: string,
-  locationState: unknown,
-  factory: { lines?: Array<{ id?: string }> } | null | undefined,
-  order: FactoriesWorkOrder | undefined,
-  taskPending: boolean,
-): string | undefined {
-  return displayedBoardLineId({
-    queryLineId: workOrderBoardLineIdFromSearch(search),
-    navigationLineId: boardLineIdFromNavigationState(locationState),
-    lines: factory?.lines ?? [],
-    order,
-    fallbackLineId: taskPending ? undefined : firstFactoryLineId(factory),
-  });
-}
-
 export function MobileTaskDetailPage() {
-  const { organizationId, factoryId, routeSegment, factory } = useFactoriesLayout();
+  const layout = useFactoriesLayout();
+  const { organizationId, factoryId, routeSegment, factory } = layout;
+  const { canAct } = usePermissions();
   const { orderNumber = "" } = useParams<{ orderNumber?: string }>();
   const { search, state: locationState } = useLocation();
   const navigate = useNavigate();
   const { data: order, isLoading, isError } = useWorkOrder(organizationId, factoryId, orderNumber);
   const taskPending = isLoading && !order;
-  const boardLineId = taskBackLineId(search, locationState, factory, order, taskPending);
+  const firstLineId = firstFactoryLineId(factory);
+  const boardLineId = displayedBoardLineId({
+    queryLineId: workOrderBoardLineIdFromSearch(search),
+    navigationLineId: boardLineIdFromNavigationState(locationState),
+    lines: factory?.lines ?? [],
+    order,
+    fallbackLineId: taskPending ? undefined : firstLineId,
+  });
   const boardColumnKey = boardColumnKeyFromNavigationState(locationState);
-  const boardHref = factoryHomeColumnPath(organizationId, routeSegment, boardColumnKey);
+  const boardHref = factoryLineBoardPath(organizationId, routeSegment, {
+    lineId: boardLineId,
+    firstLineId,
+    columnKey: boardColumnKey,
+  });
   const backToBoard = () => navigate(boardHref);
 
   usePageTitle([order?.title ?? "Task", factory?.name ?? "Workspace"]);
@@ -88,10 +85,14 @@ export function MobileTaskDetailPage() {
     );
   }
   if (!order?.id || isError) {
+    const recoveryBoardHref = taskRecoveryBoardPath(layout, boardLineId, {
+      canReadTasks: canAct("work_orders", "read"),
+      columnKey: boardColumnKey,
+    });
     return (
       <MobileTaskFrame
-        onBack={boardLineId ? backToBoard : () => navigate(factoryOverviewPath(organizationId, routeSegment))}
-        backLabel={boardLineId ? MOBILE_TASK_COPY.back : MOBILE_TASK_COPY.backToWorkspace}
+        onBack={() => navigate(recoveryBoardHref ?? factoryOverviewPath(organizationId, routeSegment))}
+        backLabel={recoveryBoardHref ? MOBILE_TASK_COPY.back : MOBILE_TASK_COPY.backToWorkspace}
       >
         <div className="px-4 py-8" data-testid="mobile-task-not-found">
           <p className="text-[15px] font-semibold text-foreground">{MOBILE_TASK_COPY.notFound}</p>

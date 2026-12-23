@@ -224,7 +224,6 @@ import {
   firstFactoryLineId,
   workOrderDetailPath,
   workOrderBoardLineIdFromSearch,
-  WORK_ORDER_LINE_SEARCH_PARAM,
   intakeIdFromSearch,
   intakeSettingsTabFromSearch,
   isIntakeSearchOpen,
@@ -294,6 +293,7 @@ import {
   type PRFeedbackSourceId,
 } from "./prFeedbackSettingsModel";
 import { isFactoryOnboardingComplete } from "./onboarding/onboardingStatus";
+import { factoryLineBoardPath, taskRecoveryBoardPath } from "../lib/boardColumnSearch";
 import { LaneListenerList, type LaneListener } from "./LaneListenerList";
 import { usePRFeedbackWorkOrderAttention, useWorkOrderPRFeedbackLog } from "./useWorkOrderPRFeedbackRunHref";
 import {
@@ -389,7 +389,8 @@ type EditMode = "board" | "canvas";
 
 export function LinesPage() {
   const configurationReadOnly = useFactoryConfigurationReadOnly();
-  const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = useFactoriesLayout();
+  const layout = useFactoriesLayout();
+  const { organizationId, factoryId, routeSegment, factory, openCreateWorkOrder } = layout;
   const subscription = configuredWorkspaceSubscription(factory?.onboarding);
   const { canAct, currentUserId, isLoading: permissionsLoading } = usePermissions();
   const { orderNumber: routeOrderNumber } = useParams<{ orderNumber?: string }>();
@@ -493,11 +494,10 @@ export function LinesPage() {
     enabled: addPRFeedbackOpen && Boolean(githubIntegrationId) && supportsReviewBots,
   });
   const [peekHint, setPeekHint] = useState<FactoriesWorkOrder | null>(null);
-  const boardHref = factoryHomePath(organizationId, routeSegment);
-  const boardReturnHref =
-    selectedLineId && selectedLineId !== firstLineId
-      ? `${boardHref}?${new URLSearchParams({ [WORK_ORDER_LINE_SEARCH_PARAM]: selectedLineId })}`
-      : boardHref;
+  const boardReturnHref = factoryLineBoardPath(organizationId, routeSegment, {
+    lineId: selectedLineId,
+    firstLineId,
+  });
   const closePeek = () => {
     setPeekHint(null);
     navigate(boardReturnHref, { replace: true });
@@ -557,12 +557,11 @@ export function LinesPage() {
     selectedLine?.id && editor?.lineId === selectedLine.id && (editor.mode === "canvas" ? canEditFactory : canUpdate)
       ? editor.mode
       : null;
-  const peekOrder = resolvePeekWorkOrder(
-    permalink,
-    routeOrderNumber,
-    peekOrderFromNavigationState(locationState),
-    peekHint,
-  );
+  const navigationPeekOrder = peekOrderFromNavigationState(locationState);
+  const peekOrder = resolvePeekWorkOrder(permalink, routeOrderNumber, navigationPeekOrder, peekHint);
+  // PR import can deliberately open an archived task that the describe endpoint does not return.
+  const viewingArchivedImport = peekOrder === navigationPeekOrder && peekOrder?.result === "RESULT_ARCHIVED";
+  const taskNotFound = !viewingArchivedImport && (describedPermalink === null || isApiNotFound(routeTaskQuery?.error));
 
   usePageTitle([factory?.name?.trim() || "Workspace"]);
 
@@ -588,7 +587,6 @@ export function LinesPage() {
   const redirectCanonical = Boolean(
     routeOrderNumber && canonicalNumber && workOrderRouteNeedsCanonicalRedirect(permalink, routeOrderNumber),
   );
-  const taskNotFound = !peekOrder && isApiNotFound(routeTaskQuery?.error);
   const holdBoard =
     workOrdersLoading && !isPlaceholderData && !redirectCanonical && !taskNotFound && Boolean(selectedLine);
   const overlayHoldsBoard = useWorkspaceLoading(WORKSPACE_LOADING_COPY.board, holdBoard);
@@ -596,7 +594,9 @@ export function LinesPage() {
   if (taskNotFound) {
     return (
       <TaskPermalinkUnavailable
-        boardHref={selectedLine ? boardReturnHref : undefined}
+        boardHref={taskRecoveryBoardPath(layout, selectedLineId, {
+          canReadTasks: canAct("work_orders", "read"),
+        })}
         workspaceHref={factoryOverviewPath(organizationId, routeSegment)}
       />
     );

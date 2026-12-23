@@ -175,7 +175,7 @@ describe("MobileTaskDetailPage back link", () => {
   });
 
   it.each([
-    { column: "verify", suffix: "?column=verify" },
+    { column: "verify", suffix: "&column=verify" },
     { column: undefined, suffix: "" },
   ])("returns to the selected line with column $column from navigation state", async ({ column, suffix }) => {
     renderTask({
@@ -183,9 +183,9 @@ describe("MobileTaskDetailPage back link", () => {
       state: { lineId: REFUND_LINE_HOTFIX_ID, column },
     });
     await userEvent.setup().click(screen.getByTestId("mobile-task-back"));
-    const location = screen.getByTestId("mobile-task-location");
-    expect(location).toHaveTextContent(`/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}${suffix}`);
-    if (!column) expect(location).not.toHaveTextContent("column=");
+    expect(screen.getByTestId("mobile-task-location").textContent).toBe(
+      `/org-1/workspaces/${PRIMARY_FACTORY_ROUTE_SEGMENT}?lineId=${REFUND_LINE_HOTFIX_ID}${suffix}`,
+    );
   });
 
   it("returns to the line in the task URL when that line still exists", async () => {
