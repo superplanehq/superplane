@@ -104,6 +104,8 @@ func loadTaskLabels(tx *gorm.DB, orders ...*FactoryWorkOrder) error {
 	if len(orders) == 0 {
 		return nil
 	}
+	// Keep the transaction without inheriting clauses from the task query.
+	tx = tx.Session(&gorm.Session{NewDB: true})
 	err := requireTaskLabels(tx, orders[0].OrganizationID)
 	if errors.Is(err, ErrTaskLabelsDisabled) {
 		for _, o := range orders {
