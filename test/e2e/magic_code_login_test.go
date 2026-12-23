@@ -26,10 +26,11 @@ func TestMagicLinkBrowserHandoff(t *testing.T) {
 		steps.start()
 		steps.assertRejectedLinkDoesNotLeak()
 	})
-	t.Run("existing account signs in", func(t *testing.T) {
+	t.Run("valid link retries on reload after a network failure", func(t *testing.T) {
 		steps := &magicCodeSteps{t: t}
 		steps.start()
-		steps.followLegacyMagicLink("e2e@superplane.local")
+		steps.followLegacyMagicLinkWithNetworkFailure("e2e@superplane.local")
+		steps.reloadLoginAfterVerificationFailure()
 		steps.assertRedirectedToOrganization()
 	})
 	t.Run("new account reaches welcome destination", func(t *testing.T) {
@@ -62,10 +63,25 @@ func (s *magicCodeSteps) followSignupMagicLink(email string, destination string)
 	s.session.Visit("/auth/magic-code/verify?" + query.Encode())
 }
 
-func (s *magicCodeSteps) followLegacyMagicLink(email string) {
+func (s *magicCodeSteps) followLegacyMagicLinkWithNetworkFailure(email string) {
 	s.t.Helper()
+	page := s.session.Page()
+	require.NoError(s.t, page.Route("**/auth/magic-code/verify", func(route pw.Route) {
+		if err := route.Abort("failed"); err != nil {
+			s.t.Errorf("abort verification request: %v", err)
+		}
+	}, 1))
 	query := url.Values{"magic_link_token": {s.issueMagicLink(email)}}
 	s.session.Visit("/login?" + query.Encode())
+}
+
+func (s *magicCodeSteps) reloadLoginAfterVerificationFailure() {
+	s.t.Helper()
+	page := s.session.Page()
+	s.session.AssertVisible(q.Text("Could not verify the link. Reload this page to try again."))
+	require.Equal(s.t, s.session.BaseURL+"/login", page.URL())
+	_, err := page.Reload()
+	require.NoError(s.t, err)
 }
 
 func (s *magicCodeSteps) issueMagicLink(email string) string {
@@ -81,7 +97,10 @@ func (s *magicCodeSteps) issueMagicLink(email string) string {
 
 func (s *magicCodeSteps) assertRejectedLinkDoesNotLeak() {
 	s.t.Helper()
-	const token = "synthetic-magic-credential"
+	token, err := jwt.NewSigner("wrong-test-key").GenerateWithClaims(time.Minute, map[string]string{
+		"email": "e2e@superplane.local", "code": "543210", "type": "magic_link",
+	})
+	require.NoError(s.t, err)
 	const invite = "synthetic-invitation-credential"
 	page := s.session.Page()
 	envelopes := make(chan string, 32)
@@ -137,7 +156,7 @@ func (s *magicCodeSteps) assertRejectedLinkDoesNotLeak() {
 
 	_, err = page.Evaluate(`([token, invite]) => {
 		const clean = location.href;
-		history.pushState(history.state, "", location.origin + "/invite/" + invite + "#magic_link_token=" + token);
+		history.replaceState(history.state, "", location.origin + "/invite/" + invite + "#magic_link_token=" + token);
 		history.replaceState(history.state, "", clean);
 	}`, []string{token, invite})
 	require.NoError(s.t, err)
@@ -149,6 +168,10 @@ func (s *magicCodeSteps) assertRejectedLinkDoesNotLeak() {
 	require.Equal(s.t, cleanURL, page.URL())
 	s.assertTelemetryEnvelope(envelopes, "verification rejected", token, invite, "/auth/magic-code/verify?redirect=")
 	require.Empty(s.t, verification, "verification must only run once")
+	_, err = page.Reload()
+	require.NoError(s.t, err)
+	s.assertMagicCodeFormVisible()
+	require.Empty(s.t, verification, "reloading must not retry a rejected token")
 }
 
 func (s *magicCodeSteps) assertTelemetryEnvelope(envelopes <-chan string, message, token, invite, expectedContext string) {

@@ -72,6 +72,9 @@ interface LoginProps {
   mode?: AuthMode;
 }
 
+type MagicLinkHandoff = { token: string; clear: () => void };
+const MAGIC_LINK_RETRY_MESSAGE = "Could not verify the link. Reload this page to try again.";
+
 const getAuthErrorMessage = (authError: string | null) => {
   return ssoAuthErrorMessage(authError) ?? (authError === "account_blocked" ? ACCOUNT_BLOCKED_MESSAGE : null);
 };
@@ -387,16 +390,16 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
   }, [mode]);
 
   useEffect(() => {
-    const handoff = window as Window & { superplaneMagicLinkToken?: string };
-    const magicLinkToken = handoff.superplaneMagicLinkToken;
-    delete handoff.superplaneMagicLinkToken;
-    if (!magicLinkToken) return;
+    const authWindow = window as Window & { superplaneMagicLinkHandoff?: MagicLinkHandoff };
+    const handoff = authWindow.superplaneMagicLinkHandoff;
+    delete authWindow.superplaneMagicLinkHandoff;
+    if (!handoff) return;
 
     const verifyMagicLink = async () => {
       setSubmitLoading(true);
       try {
         const { url, body } = buildMagicLinkVerifyRequest({
-          token: magicLinkToken,
+          token: handoff.token,
           inviteToken,
           redirectTarget,
           signupIntent: mode === "signup",
@@ -413,10 +416,15 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
         });
 
         if (!response.ok) {
-          setFormError("Invalid or expired link. Request a new verification code.");
+          const linkRejected = response.status === 400 || response.status === 401 || response.status === 403;
+          if (linkRejected) handoff.clear();
+          setFormError(
+            linkRejected ? "Invalid or expired link. Request a new verification code." : MAGIC_LINK_RETRY_MESSAGE,
+          );
           setSubmitLoading(false);
           return;
         }
+        handoff.clear();
 
         const authRedirectURL = await getAuthRedirectURL(response);
         if (mode === "signup" && !getWelcomeRedirectPath(authRedirectURL, redirectTarget)) {
@@ -425,7 +433,7 @@ export const Login: React.FC<LoginProps> = ({ mode = "login" }) => {
 
         await handleRedirectAfterAuth(response, authRedirectURL);
       } catch {
-        setFormError("Network error occurred");
+        setFormError(MAGIC_LINK_RETRY_MESSAGE);
         setSubmitLoading(false);
       }
     };
