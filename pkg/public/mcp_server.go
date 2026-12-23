@@ -83,7 +83,7 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 			Resource:            req.Resource,
 			ResponseType:        req.ResponseType,
 			RequestedScopes:     req.RequestedScopes,
-		}, "", "", http.StatusOK)
+		}, "", "", http.StatusOK, false)
 		return
 	}
 
@@ -101,16 +101,20 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, oauthErr)
 		return
 	}
-	if r.PostForm.Get("decision") == "deny" {
+	decision := r.PostForm.Get("decision")
+	if decision == "deny" {
 		redirectMCPAuthorization(w, r, consent.RedirectURI, consent.State, url.Values{"error": {"access_denied"}})
 		return
 	}
 	organizationID := strings.TrimSpace(r.FormValue("organization_id"))
 	workspacesFor := strings.TrimSpace(r.FormValue("workspaces_for"))
+	matchesReview := workspacesFor != "" && workspacesFor == organizationID && consent.ReviewedOrgID == organizationID
+	requestedAlternativeReview := decision == "review_alternatives"
+	reviewAlternatives := matchesReview && (consent.ReviewsAlternativeScopes() || (requestedAlternativeReview && len(consent.ReviewedScopes) == 0))
 	writeSelectionPage := func(message string, status int) {
-		s.writeConsentPage(w, r, account, consentClientName(client), *consent, organizationID, message, status)
+		s.writeConsentPage(w, r, account, consentClientName(client), *consent, organizationID, message, status, reviewAlternatives)
 	}
-	if workspacesFor == "" || workspacesFor != organizationID || consent.ReviewedOrgID != organizationID {
+	if !matchesReview || requestedAlternativeReview || decision == "review_organization" {
 		writeSelectionPage("", http.StatusOK)
 		return
 	}
@@ -150,9 +154,12 @@ func (s *Server) handleMCPAuthorize(w http.ResponseWriter, r *http.Request) {
 		if checkedMember != nil && (member.ID != checkedMember.ID || member.IsOwner != checkedMember.IsOwner) {
 			return staleMembership
 		}
-		scopes, err := mcpserver.EffectiveConsentScopes(r.Context(), s.authService, member, consent.RequestedScopes)
+		scopes, alternatives, err := mcpserver.ConsentScopeOptions(r.Context(), s.authService, member, consent.RequestedScopes)
 		if err != nil {
 			return err
+		}
+		if consent.ReviewsAlternativeScopes() {
+			scopes = alternatives
 		}
 		if len(scopes) == 0 || !slices.Equal(scopes, consent.ReviewedScopes) {
 			return staleScopes
@@ -248,6 +255,7 @@ func (s *Server) writeConsentPage(
 	consent mcpserver.ConsentClaims,
 	organizationID, errMessage string,
 	status int,
+	reviewAlternatives bool,
 ) {
 	view, err := mcpserver.BuildConsentView(r.Context(), account, organizationID, errMessage)
 	if err != nil {
@@ -263,10 +271,16 @@ func (s *Server) writeConsentPage(
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 			return
 		}
-		consent.ReviewedScopes, err = mcpserver.EffectiveConsentScopes(r.Context(), s.authService, member, consent.RequestedScopes)
+		scopes, alternatives, err := mcpserver.ConsentScopeOptions(r.Context(), s.authService, member, consent.RequestedScopes)
 		if err != nil {
 			http.Error(w, "Could not verify organization access. Try again.", http.StatusInternalServerError)
 			return
+		}
+		view.ReviewingAlternatives = reviewAlternatives && len(alternatives) > 0
+		view.CanReviewAlternatives = !reviewAlternatives && len(alternatives) > 0
+		consent.ReviewedScopes = scopes
+		if view.ReviewingAlternatives {
+			consent.ReviewedScopes = alternatives
 		}
 		view.Capabilities = mcpserver.ConsentCapabilities(consent.ReviewedScopes)
 	}
@@ -335,16 +349,7 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	access, err := mcpserver.MintAccessToken(s.jwt, mcpserver.AccessClaims{
-		PasswordVersion: issue.PasswordVersion,
-		UserID:          issue.UserID,
-		OrgID:           issue.OrgID,
-		FactoryID:       issue.FactoryID,
-		FactoryIDs:      issue.FactoryIDs,
-		ClientID:        issue.ClientID,
-		Resource:        issue.Resource,
-		Scopes:          issue.Scopes,
-	}, mcpserver.AccessTokenTTL)
+	access, err := mcpserver.MintAccessToken(s.jwt, issue.AccessClaims(), mcpserver.AccessTokenTTL)
 	if err != nil {
 		writeOAuthError(w, &mcpserver.OAuthError{Code: "server_error", Description: "failed to mint access token", Status: http.StatusInternalServerError})
 		return
@@ -532,7 +537,8 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !mcpserver.AccessGrantIsActive(database.DB(r.Context()), claims, time.Now()) {
+	grantScopes := mcpserver.ActiveAccessGrantScopes(database.DB(r.Context()), claims, time.Now())
+	if len(grantScopes) == 0 {
 		w.Header().Set("WWW-Authenticate", mcpserver.WWWAuthenticate(origin))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -569,9 +575,15 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			Encryptor:   s.encryptor,
 			AuthService: s.authService,
 		},
-		BaseURL: s.BaseURL,
+		BaseURL:     s.BaseURL,
+		GrantScopes: grantScopes,
 	}
-	response := mcpserver.HandleJSONRPC(r.Context(), runtime, claims, message)
+	response, scopeErr := mcpserver.HandleJSONRPC(r.Context(), runtime, claims, message)
+	if scopeErr != nil {
+		w.Header().Set("WWW-Authenticate", mcpserver.InsufficientScopeChallenge(origin, scopeErr.ChallengeScopes))
+		http.Error(w, scopeErr.Error(), http.StatusForbidden)
+		return
+	}
 	if response != nil && response.Error != nil {
 		logging.AddRequestLogFields(r.Context(), log.Fields{"outcome": "failure"})
 	}

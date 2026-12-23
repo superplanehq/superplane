@@ -35,16 +35,28 @@ type WorkspaceOption struct {
 }
 
 type ConsentView struct {
-	Organizations  []OrganizationOption
-	Workspaces     []WorkspaceOption
-	OrganizationID string
-	ShowWorkspaces bool
-	Error          string
-	RedirectURI    string
-	Capabilities   []string
+	Organizations         []OrganizationOption
+	Workspaces            []WorkspaceOption
+	OrganizationID        string
+	ShowWorkspaces        bool
+	Error                 string
+	RedirectURI           string
+	Capabilities          []string
+	CanReviewAlternatives bool
+	ReviewingAlternatives bool
 }
 
-func EffectiveConsentScopes(ctx context.Context, auth authorization.PermissionChecker, member *models.User, requested []string) ([]string, error) {
+// ConsentScopeOptions offers alternative scopes only when none of the requested scopes are allowed.
+func ConsentScopeOptions(ctx context.Context, auth authorization.PermissionChecker, member *models.User, requested []string) (scopes, alternatives []string, err error) {
+	scopes, err = effectiveConsentScopes(ctx, auth, member, requested)
+	if err != nil || len(scopes) > 0 {
+		return scopes, nil, err
+	}
+	alternatives, err = effectiveConsentScopes(ctx, auth, member, SupportedScopes)
+	return nil, alternatives, err
+}
+
+func effectiveConsentScopes(ctx context.Context, auth authorization.PermissionChecker, member *models.User, requested []string) ([]string, error) {
 	var scopes []string
 	for _, scope := range requested {
 		allowed, err := checkScopePermission(ctx, auth, member.ID, member.OrganizationID, scope)
@@ -301,6 +313,7 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
         {{end}}
       </fieldset>
       {{if .Capabilities}}
+      {{if .ReviewingAlternatives}}<p class="lead">These actions replace the actions that the client requested.</p>{{end}}
       <p class="lead">This client can:</p>
       <ul class="lead">
         {{range .Capabilities}}<li>{{.}}</li>{{end}}
@@ -309,7 +322,8 @@ var consentPage = template.Must(template.New("mcp-consent").Parse(`<!DOCTYPE htm
       <button type="submit">Allow access</button>
       {{else}}
       <p class="lead">Your role does not allow any of the requested actions.</p>
-      <button type="submit">Review access</button>
+      <button type="submit" name="decision" value="review_organization">Review organization access</button>
+      {{if .CanReviewAlternatives}}<button type="submit" name="decision" value="review_alternatives">Review other actions</button>{{end}}
       {{end}}
       {{else}}
       <button type="submit">Review access</button>
