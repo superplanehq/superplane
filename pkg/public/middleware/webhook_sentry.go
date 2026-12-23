@@ -38,7 +38,11 @@ func SetWebhookSentryRequest(scope *sentry.Scope, r *http.Request, route string)
 	})
 }
 
-func webhookSentryRoute(r *http.Request) string {
+// WebhookSentryRoute returns the matched webhook route without request identifiers.
+func WebhookSentryRoute(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
 	route := mux.CurrentRoute(r)
 	if route == nil {
 		return ""
@@ -46,6 +50,9 @@ func webhookSentryRoute(r *http.Request) string {
 	template, err := route.GetPathTemplate()
 	if err != nil {
 		return ""
+	}
+	if template == "/api/v1/polar/webhooks" {
+		return template
 	}
 
 	if route.GetName() == IntegrationRequestRoute {

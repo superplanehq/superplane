@@ -297,8 +297,9 @@ func TestLoggingMiddleware_RedactsWebhookCredentials(t *testing.T) {
 		{base + "/github/app/webhook", "", "", true},
 		{base + "/sentry/app/webhook", "", "", true},
 		{base + "/linear/webhook", "", "", false},
+		{"/api/v1/polar/webhooks", "", "", false},
 	} {
-		t.Run(strings.TrimPrefix(tc.path, base+"/"), func(t *testing.T) {
+		t.Run(strings.TrimPrefix(strings.TrimPrefix(tc.path, base), "/"), func(t *testing.T) {
 			capture := sentrytest.BindHub(t)
 			scope := sentry.CurrentHub().PushScope()
 			t.Cleanup(sentry.CurrentHub().PopScope)
@@ -311,6 +312,7 @@ func TestLoggingMiddleware_RedactsWebhookCredentials(t *testing.T) {
 				"X-Hub-Signature-256":   privateValue + "-github-signature",
 				"X-Forge-OAuth-System":  privateValue + "-forge-token",
 				"Sentry-Hook-Signature": privateValue + "-sentry-signature",
+				"Webhook-Signature":     privateValue + "-polar-signature",
 				"X-Custom-Auth":         privateValue + "-custom-token",
 				"Authorization":         "Bearer " + privateValue + "-authorization",
 				"Cookie":                "session=" + privateValue + "-cookie",

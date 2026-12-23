@@ -259,7 +259,7 @@ func captureHTTPError(r *http.Request, status int) {
 }
 
 func setHTTPReportRequest(scope *sentry.Scope, r *http.Request, omitBody bool) string {
-	if route := webhookSentryRoute(r); route != "" {
+	if route := WebhookSentryRoute(r); route != "" {
 		SetWebhookSentryRequest(scope, r, route)
 		return route
 	}

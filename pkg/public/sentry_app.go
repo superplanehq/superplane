@@ -274,7 +274,7 @@ func captureSentryWebhookErrorToSentry(r *http.Request, err error, tags ...strin
 		return
 	}
 	hub.WithScope(func(scope *sentry.Scope) {
-		middleware.SetWebhookSentryRequest(scope, r, "/sentry/app/webhook")
+		middleware.SetWebhookSentryRequest(scope, r, middleware.WebhookSentryRoute(r))
 		applySentryWebhookErrorTags(scope, r, tags)
 		hub.CaptureException(err)
 	})
