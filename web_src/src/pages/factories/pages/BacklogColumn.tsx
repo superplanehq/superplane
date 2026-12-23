@@ -62,6 +62,7 @@ export type BacklogColumnProps = {
   automationRowCount?: number;
   onAutomationRowAction?: (automation: ColumnAutomation, action: ColumnAutomationRowAction) => void;
   paging?: {
+    totalCount?: number | null;
     hasMore: boolean;
     isLoading: boolean;
     onLoadMore: () => void;
@@ -134,7 +135,7 @@ export function BacklogColumn({
         canRename={canRename}
         onRename={onRename}
         titleTestId="lines-column-title-backlog"
-        count={orders.length}
+        count={paging?.totalCount ?? orders.length}
         tone="neutral"
         surfaceClassName={lane.surfaceClassName}
         emptyDescription="No tasks in the backlog."

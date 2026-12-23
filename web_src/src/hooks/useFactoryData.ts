@@ -73,6 +73,7 @@ import {
 import {
   applyWorkOrderToListCaches,
   cachedWorkOrderFromLists,
+  historicalWorkOrdersKey,
   pageKeysWithUnknownWorkOrderMembership,
   reconcileWorkOrderPageFetch,
   updateWorkOrderListsAfterArchive,
@@ -84,7 +85,7 @@ import {
   useBoardOptimisticMoves,
 } from "./workOrderBoardOptimistic";
 import { boardCountBasis, nextBoardCountVersion, type BoardPages } from "./workOrderBoardRepair";
-import { newerSnapshot } from "./workOrderListSummary";
+import { newerSnapshot, preserveTaskLabels } from "./workOrderListSummary";
 import { integrationKeys } from "./useIntegrations";
 import { organizationBillingQueryKey } from "./useOrganizationBilling";
 import {
@@ -101,12 +102,13 @@ import {
 import { useEffect, useState } from "react";
 
 export const factoryQueryKeys = {
+  taskLabels: (organizationId: string, factoryId: string) =>
+    ["factories", organizationId, factoryId, "task-labels"] as const,
   list: (organizationId: string) => ["factories", organizationId] as const,
   detail: (organizationId: string, factoryId: string) => ["factories", organizationId, factoryId] as const,
   workOrders: (organizationId: string, factoryId: string) =>
     ["factories", organizationId, factoryId, "work-orders"] as const,
-  historicalWorkOrders: (organizationId: string, factoryId: string) =>
-    ["factories", organizationId, factoryId, "work-orders", "including-archived"] as const,
+  historicalWorkOrders: historicalWorkOrdersKey,
   workOrdersPagePrefix: factoryWorkOrdersPagePrefix,
   workOrdersPage: factoryWorkOrdersPageKey,
   workOrderDetail: (organizationId: string, factoryId: string, orderId: string) =>
@@ -227,7 +229,7 @@ export function useFactoryWorkOrders(
     queryKey: includeArchived
       ? factoryQueryKeys.historicalWorkOrders(organizationId, factoryId)
       : workOrdersKey(organizationId, factoryId),
-    queryFn: async (): Promise<FactoriesWorkOrderSummary[]> => {
+    queryFn: async ({ queryKey }): Promise<FactoriesWorkOrderSummary[]> => {
       const orders: FactoriesWorkOrderSummary[] = [];
       let beforeId: string | undefined;
       for (;;) {
@@ -247,8 +249,11 @@ export function useFactoryWorkOrders(
         beforeId = response.data?.hasNextPage ? page.at(-1)?.id : undefined;
         if (!beforeId) break;
       }
-      if (!includeArchived) observeOptimisticBoardMoves(queryClient, organizationId, factoryId, orders);
-      return orders;
+      const existing = queryClient.getQueryData<FactoriesWorkOrderSummary[]>(queryKey);
+      const cached = new Map(existing?.map((order) => [order.id, order]));
+      const latest = orders.map((order) => preserveTaskLabels(order, cached.get(order.id)));
+      if (!includeArchived) observeOptimisticBoardMoves(queryClient, organizationId, factoryId, latest);
+      return latest;
     },
     enabled: Boolean(organizationId && factoryId),
     // Live via websocket; remount must refetch instead of serving 5m global stale cache.
@@ -279,6 +284,7 @@ function workOrdersPageQueryFromOptions(options?: FactoryWorkOrdersPageOptions):
     unassigned: options?.unassigned,
     results: options?.results,
     lineId: options?.lineId,
+    labelIds: options?.labelIds,
   });
 }
 
@@ -306,6 +312,7 @@ export function useFactoryWorkOrdersPage(
           ...(pageQuery.unassigned ? { unassigned: true } : {}),
           ...(pageQuery.results.length > 0 ? { results: [...pageQuery.results] } : {}),
           ...(pageQuery.lineId ? { lineId: pageQuery.lineId } : {}),
+          ...(pageQuery.labelIds ? { labelIds: [...pageQuery.labelIds] } : {}),
           ...(pageParam ? { beforeId: pageParam.beforeId } : {}),
         },
       }),
@@ -416,6 +423,7 @@ function sharedBoardPageOptions(options?: FactoryBoardWorkOrdersOptions): Factor
   return {
     userId: options.userId,
     unassigned: options.unassigned,
+    labelIds: options.labelIds,
     requireUser: options.requireUser,
   };
 }
@@ -461,10 +469,21 @@ function invalidateWorkOrderLists(
   void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
 }
 
+export function invalidateAfterTaskLabelDeletion(
+  queryClient: ReturnType<typeof useQueryClient>,
+  organizationId: string,
+  factoryId: string,
+) {
+  void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.taskLabels(organizationId, factoryId) });
+  // Deletion removes the label from every task, including archived tasks and open details.
+  invalidateWorkOrderLists(queryClient, organizationId, factoryId);
+}
+
 export function useWorkOrder(organizationId: string, factoryId: string, orderId: string) {
+  const client = useQueryClient();
   return useQuery({
     queryKey: workOrderDetailKey(organizationId, factoryId, orderId),
-    queryFn: async ({ signal }): Promise<FactoriesWorkOrder | null> => {
+    queryFn: async ({ signal, queryKey }): Promise<FactoriesWorkOrder | null> => {
       const response = await factoriesDescribeWorkOrder(
         withOrganizationHeader({
           organizationId,
@@ -475,7 +494,7 @@ export function useWorkOrder(organizationId: string, factoryId: string, orderId:
       if (!response.data?.order) {
         throw new Error("Task not found");
       }
-      return response.data.order;
+      return preserveTaskLabels(response.data.order, client.getQueryData<FactoriesWorkOrder | null>(queryKey));
     },
     enabled: (query) => Boolean(organizationId && factoryId && orderId) && query.state.data !== null,
     select: (order) => order ?? undefined,
@@ -738,7 +757,10 @@ export function useUpdateWorkOrder(organizationId: string, factoryId: string) {
     },
     onSuccess: (order, variables) => {
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
-      queryClient.setQueryData(workOrderDetailKey(organizationId, factoryId, variables.orderId), order);
+      queryClient.setQueryData<FactoriesWorkOrder>(
+        workOrderDetailKey(organizationId, factoryId, variables.orderId),
+        (previous) => preserveTaskLabels(order, previous),
+      );
       void queryClient.invalidateQueries({
         queryKey: workOrderDetailKey(organizationId, factoryId, variables.orderId),
       });
@@ -878,7 +900,10 @@ export function useDispatchWorkOrder(organizationId: string, factoryId: string) 
       // Backlog before the invalidated queries below refetch.
       applyWorkOrderToListCaches(queryClient, organizationId, factoryId, variables.orderId, order);
       context?.optimisticMove?.clear();
-      queryClient.setQueryData(workOrderDetailKey(organizationId, factoryId, variables.orderId), order);
+      queryClient.setQueryData<FactoriesWorkOrder>(
+        workOrderDetailKey(organizationId, factoryId, variables.orderId),
+        (previous) => preserveTaskLabels(order, previous),
+      );
       invalidateWorkOrderLists(queryClient, organizationId, factoryId);
       void queryClient.invalidateQueries({
         queryKey: workOrderDetailKey(organizationId, factoryId, variables.orderId),

@@ -30,7 +30,8 @@ import { WorkOrderAgentQuestionChip, WorkOrderCardPlanningStatus } from "./WorkO
 import { WORK_ORDER_CARD_HOVER_SURFACE_CLASS } from "./workOrderCardSurface";
 import { useStageRuns } from "../pages/stageRuns/stageRunsContext";
 import { useExperimentalFeature } from "@/hooks/useExperimentalFeature";
-import { FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/lib/experimentalFeatures";
+import { CardTaskLabels } from "./CardTaskLabels";
+import { FEATURE_FACTORY_PULL_REQUEST_MERGE, FEATURE_FACTORY_TASK_LABELS } from "@/lib/experimentalFeatures";
 
 const EMPTY_ADDRESSING_FEEDBACK_IDS: ReadonlySet<string> = new Set();
 const EMPTY_ADDRESSING_FEEDBACK_LABELS: ReadonlyMap<string, string> = new Map();
@@ -174,8 +175,7 @@ export function WorkOrderCard({
     interactive ? factoryId : undefined,
   );
   const mergeConfidenceChecks = mergeConfidence ? mergeConfidence.checks : entry.order.checkScores;
-  const pullRequestMerge = useExperimentalFeature(organizationId ? organizationId : null);
-  const showPullRequestMerge = pullRequestMerge.has(FEATURE_FACTORY_PULL_REQUEST_MERGE);
+  const { showPullRequestMerge, labels } = useCardFeatures(organizationId, interactive, entry.order);
   const attentionReasons = visibleWorkOrderCardAttentionReasons(
     getWorkOrderAttentionReasons(entry.order, {
       addressingFeedback: addressingFeedbackOrderIds.has(entry.id),
@@ -215,6 +215,7 @@ export function WorkOrderCard({
           onAssigneesSave={onAssigneesSave}
         />
 
+        {labels?.length ? <CardTaskLabels labels={labels} /> : null}
         <WorkOrderCardPlanningStatus
           organizationId={organizationId}
           state={showAgentQuestion ? undefined : runnerState}
@@ -249,6 +250,14 @@ export function WorkOrderCard({
       </div>
     </article>
   );
+}
+
+function useCardFeatures(organizationId: string, interactive: boolean, order: WorkOrderListEntry["order"]) {
+  const { has } = useExperimentalFeature(organizationId || null);
+  return {
+    showPullRequestMerge: has(FEATURE_FACTORY_PULL_REQUEST_MERGE),
+    labels: interactive && organizationId && has(FEATURE_FACTORY_TASK_LABELS) ? order.labels : undefined,
+  };
 }
 
 function useCreatorAutomationIcon(order: WorkOrderListEntry["order"], organizationId: string, factoryId = "") {

@@ -20,6 +20,7 @@ export type WorkOrderTimelineEventKind =
   | "dispatched"
   | "queued"
   | "assigned"
+  | "labelsUpdated"
   | "statusChanged"
   | "commented"
   | "artifactAdded"

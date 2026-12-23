@@ -6,6 +6,7 @@ import (
 
 	runneraction "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/database"
+	"github.com/superplanehq/superplane/pkg/features"
 	"github.com/superplanehq/superplane/pkg/models"
 )
 
@@ -14,11 +15,22 @@ func (s *Server) handleRunnerTools(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	grants := runneraction.ActiveGitHubPullRequestScopes(database.DB(r.Context()), scope)
+	db := database.DB(r.Context())
+	grants := runneraction.ActiveGitHubPullRequestScopes(db, scope)
 	scopes := slices.DeleteFunc(scope.Scopes, func(grant runneraction.RunnerToolScope) bool {
 		return runneraction.IsGitHubPullRequestScope(grant) && !slices.Contains(grants, grant)
 	})
 	tools := runneraction.AllowedRunnerTools(scope.Flow, scopes)
+	labelsEnabled, err := models.OrganizationHasExperimentalFeatures(db, scope.OrganizationID, features.FeatureFactoryTaskLabels)
+	if err != nil {
+		http.Error(w, "Tool catalog unavailable", http.StatusInternalServerError)
+		return
+	}
+	if !labelsEnabled {
+		tools = slices.DeleteFunc(tools, func(name string) bool {
+			return name == "list_task_labels" || name == "update_task_labels"
+		})
+	}
 	calls, err := s.registry.CallableActions()
 	if err != nil {
 		http.Error(w, "Action catalog unavailable", http.StatusInternalServerError)

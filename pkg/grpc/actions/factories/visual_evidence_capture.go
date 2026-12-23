@@ -450,10 +450,6 @@ func visualEvidenceEventData(
 			"title":       pullRequest.Title,
 			"state":       pullRequest.State,
 		},
-		"workOrder": map[string]any{
-			"id":          order.ID.String(),
-			"title":       order.Title,
-			"description": order.Description,
-		},
+		"workOrder": verifyTaskPayload(order),
 	}
 }
