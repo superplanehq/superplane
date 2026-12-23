@@ -690,6 +690,16 @@ service Factories {
     };
   }
 
+  rpc DeleteTaskLabel(DeleteTaskLabelRequest) returns (DeleteTaskLabelResponse) {
+    option (google.api.http) = {
+      delete: "/api/v1/factories/{factory_id}/labels/{label_id}"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Delete a workspace label and remove it from all tasks";
+      tags: "Factory";
+    };
+  }
+
   rpc UpdateWorkOrderLabels(UpdateWorkOrderLabelsRequest) returns (UpdateWorkOrderLabelsResponse) {
     option (google.api.http) = {
       patch: "/api/v1/factories/{factory_id}/orders/{order_id}/labels"
@@ -2387,6 +2397,13 @@ message ListTaskLabelsResponse {
   repeated TaskLabel labels = 1;
   uint32 total_count = 2;
 }
+
+message DeleteTaskLabelRequest {
+  string factory_id = 1;
+  string label_id = 2;
+}
+
+message DeleteTaskLabelResponse {}
 
 message UpdateWorkOrderLabelsRequest {
   string factory_id = 1;

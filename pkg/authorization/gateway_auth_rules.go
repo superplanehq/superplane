@@ -122,6 +122,12 @@ func DefaultAuthorizationRules() map[HTTPRoute]AuthorizationRule {
 			DomainType:                   models.DomainTypeOrganization,
 			RequiredExperimentalFeatures: []string{features.FeatureFactories},
 		},
+		{Method: "DELETE", Pattern: "/api/v1/factories/{factory_id}/labels/{label_id}"}: {
+			Resource:                     "factories",
+			Action:                       "update",
+			DomainType:                   models.DomainTypeOrganization,
+			RequiredExperimentalFeatures: []string{features.FeatureFactories, features.FeatureFactoryTaskLabels},
+		},
 		{Method: "DELETE", Pattern: "/api/v1/factories/{factory_id}/intakes/{intake_id}"}: {
 			Resource:                     "factories",
 			Action:                       "update",

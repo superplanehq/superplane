@@ -91,6 +91,37 @@ func TestTaskLabels(t *testing.T) {
 	require.Equal(t, 2, changes)
 }
 
+func TestDeleteTaskLabel(t *testing.T) {
+	r := support.Setup(t)
+	org := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
+	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
+	f, err := models.CreateFactory(database.DB(ctx), org, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	created, err := CreateWorkOrder(ctx, org.String(), &pb.CreateWorkOrderRequest{
+		FactoryId: f.ID.String(), Title: "Investigate", Labels: []string{"Security"},
+	})
+	require.NoError(t, err)
+
+	req := &pb.DeleteTaskLabelRequest{FactoryId: f.ID.String(), LabelId: "Security"}
+	_, err = DeleteTaskLabel(ctx, org.String(), req)
+	require.Equal(t, codes.InvalidArgument, grpcerrors.Code(err))
+	req.LabelId = created.Order.Labels[0].Id
+	_, err = DeleteTaskLabel(t.Context(), org.String(), req)
+	require.Equal(t, codes.Unauthenticated, grpcerrors.Code(err))
+
+	_, err = DeleteTaskLabel(ctx, org.String(), req)
+	require.NoError(t, err)
+	catalog, err := ListTaskLabels(ctx, org.String(), &pb.ListTaskLabelsRequest{FactoryId: req.FactoryId})
+	require.NoError(t, err)
+	require.Empty(t, catalog.Labels)
+	task, err := DescribeWorkOrder(ctx, org.String(), &pb.DescribeWorkOrderRequest{FactoryId: req.FactoryId, OrderId: created.Order.Id})
+	require.NoError(t, err)
+	require.Empty(t, task.Order.Labels)
+	_, err = DeleteTaskLabel(ctx, org.String(), req)
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+}
+
 func TestTaskLabelsFeatureGate(t *testing.T) {
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
@@ -112,6 +143,8 @@ func TestTaskLabelsFeatureGate(t *testing.T) {
 	task := created.Order.Id
 	require.NoError(t, models.DisableExperimentalFeature(org, features.FeatureFactoryTaskLabels))
 	_, err = UpdateWorkOrderLabels(ctx, org.String(), &pb.UpdateWorkOrderLabelsRequest{FactoryId: id, OrderId: task, Remove: []string{"Security"}})
+	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
+	_, err = DeleteTaskLabel(ctx, org.String(), &pb.DeleteTaskLabelRequest{FactoryId: id, LabelId: created.Order.Labels[0].Id})
 	require.Equal(t, codes.NotFound, grpcerrors.Code(err))
 	_, err = ListTaskLabels(ctx, org.String(), &pb.ListTaskLabelsRequest{FactoryId: id})
 	require.Equal(t, codes.NotFound, grpcerrors.Code(err))

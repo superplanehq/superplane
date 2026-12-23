@@ -21,8 +21,14 @@ function labelKey(name: string) {
 export function taskLabelOptions(search: string, selected: string[], catalog?: FactoriesTaskLabel[]) {
   const candidate = search.trim().replace(/\s+/gu, " ").normalize("NFC");
   const query = labelKey(candidate);
-  const options = new Map<string, string>();
-  for (const name of [...taskLabelNames(catalog), ...selected]) options.set(labelKey(name), name);
+  const options = new Map<string, { id?: string; name: string }>();
+  for (const { id, name } of catalog ?? []) {
+    if (name) options.set(labelKey(name), { id, name });
+  }
+  for (const name of selected) {
+    const key = labelKey(name);
+    if (!options.has(key)) options.set(key, { name });
+  }
   const matches = [...options].filter(([key]) => key.includes(query));
   const invalid = /\p{Cc}/u.test(search) || [...candidate].length > 64;
   const atLimit = selected.length >= MAX_TASK_LABELS;

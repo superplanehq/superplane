@@ -43,16 +43,53 @@ func ListTaskLabels(ctx context.Context, organizationID string, req *pb.ListTask
 	return &pb.ListTaskLabelsResponse{Labels: serializeTaskLabels(labels), TotalCount: uint32(count)}, nil
 }
 
+func taskLabelActor(ctx context.Context) (models.TaskLabelActor, error) {
+	user, ok := authentication.GetUserIdFromMetadata(ctx)
+	userID, err := uuid.Parse(user)
+	if !ok || err != nil {
+		return models.TaskLabelActor{}, grpcerrors.Unauthenticated(nil, "user not authenticated")
+	}
+	return models.TaskLabelActor{UserID: userID}, nil
+}
+
+func DeleteTaskLabel(ctx context.Context, organizationID string, req *pb.DeleteTaskLabelRequest) (*pb.DeleteTaskLabelResponse, error) {
+	const failure = "failed to delete task label"
+	orgID, err := parseOrganizationID(organizationID)
+	if err != nil {
+		return nil, factoryErrorToStatus(err, failure)
+	}
+	actor, err := taskLabelActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	labelID, err := uuid.Parse(req.GetLabelId())
+	if err != nil {
+		return nil, grpcerrors.InvalidArgument(err, "invalid label id")
+	}
+	db := database.DB(ctx)
+	workspace, err := findFactory(db, orgID, req.GetFactoryId())
+	if err != nil {
+		return nil, factoryErrorToStatus(err, failure)
+	}
+	if err := workspace.DeleteTaskLabel(db, labelID, actor); err != nil {
+		return nil, factoryErrorToStatus(err, failure)
+	}
+	// Refresh the workspace once, even when the label was on many tasks.
+	if err := messages.PublishFactoryWorkOrderUpdated(workspace.ID.String(), "", "task_label.deleted"); err != nil {
+		log.WithError(err).Warnf("Failed to publish label deletion for workspace %s", workspace.ID)
+	}
+	return &pb.DeleteTaskLabelResponse{}, nil
+}
+
 func UpdateWorkOrderLabels(ctx context.Context, organizationID string, req *pb.UpdateWorkOrderLabelsRequest) (*pb.UpdateWorkOrderLabelsResponse, error) {
 	const failure = "failed to update task labels"
 	orgID, err := parseOrganizationID(organizationID)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, failure)
 	}
-	user, ok := authentication.GetUserIdFromMetadata(ctx)
-	userID, err := uuid.Parse(user)
-	if !ok || err != nil {
-		return nil, grpcerrors.Unauthenticated(nil, "user not authenticated")
+	actor, err := taskLabelActor(ctx)
+	if err != nil {
+		return nil, err
 	}
 	db := database.DB(ctx)
 	workspace, err := findFactory(db, orgID, req.GetFactoryId())
@@ -63,7 +100,7 @@ func UpdateWorkOrderLabels(ctx context.Context, organizationID string, req *pb.U
 	if err != nil {
 		return nil, factoryErrorToStatus(err, failure)
 	}
-	change, err := order.UpdateLabels(db, req.GetAdd(), req.GetRemove(), models.TaskLabelActor{UserID: userID})
+	change, err := order.UpdateLabels(db, req.GetAdd(), req.GetRemove(), actor)
 	if err != nil {
 		return nil, factoryErrorToStatus(err, failure)
 	}

@@ -989,20 +989,25 @@ func (o *FactoryWorkOrder) updateAssigneesWithStart(tx *gorm.DB, assigneeIDs []u
 }
 
 func (o *FactoryWorkOrder) recordEvent(tx *gorm.DB, eventType string, payload any) error {
-	jsonData, err := json.Marshal(payload)
+	event, err := newWorkOrderEvent(o.ID, eventType, payload)
 	if err != nil {
 		return err
 	}
+	return tx.Create(event).Error
+}
 
-	event := &FactoryWorkOrderEvent{
+func newWorkOrderEvent(orderID uuid.UUID, eventType string, payload any) (*FactoryWorkOrderEvent, error) {
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return &FactoryWorkOrderEvent{
 		ID:          uuid.New(),
-		WorkOrderID: o.ID,
+		WorkOrderID: orderID,
 		Type:        eventType,
 		Data:        datatypes.JSON(jsonData),
 		CreatedAt:   time.Now(),
-	}
-
-	return tx.Create(event).Error
+	}, nil
 }
 
 // IsValidWorkOrderCommentAuthorKind reports whether the given author kind is

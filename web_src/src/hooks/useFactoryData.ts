@@ -469,6 +469,16 @@ function invalidateWorkOrderLists(
   void queryClient.invalidateQueries({ queryKey: factoryWorkOrdersPagePrefix(organizationId, factoryId) });
 }
 
+export function invalidateAfterTaskLabelDeletion(
+  queryClient: ReturnType<typeof useQueryClient>,
+  organizationId: string,
+  factoryId: string,
+) {
+  void queryClient.invalidateQueries({ queryKey: factoryQueryKeys.taskLabels(organizationId, factoryId) });
+  // Deletion removes the label from every task, including archived tasks and open details.
+  invalidateWorkOrderLists(queryClient, organizationId, factoryId);
+}
+
 export function useWorkOrder(organizationId: string, factoryId: string, orderId: string) {
   const client = useQueryClient();
   return useQuery({

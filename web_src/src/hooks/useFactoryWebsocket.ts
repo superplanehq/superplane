@@ -7,7 +7,7 @@ import { factoryWorkOrdersPagePrefix } from "@/pages/factories/lib/workOrderList
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { canvasKeys } from "./useCanvasData";
-import { factoryQueryKeys } from "./useFactoryData";
+import { factoryQueryKeys, invalidateAfterTaskLabelDeletion } from "./useFactoryData";
 import { isBrowserTransportError } from "./useFactoryWebsocketErrors";
 import {
   invalidateSubscriptionState,
@@ -520,6 +520,9 @@ function refreshWorkspaceEvent(
   reason?: string,
 ): boolean {
   switch (reason) {
+    case "task_label.deleted":
+      invalidateAfterTaskLabelDeletion(queryClient, organizationId, factoryId);
+      return true;
     case "codex_connection":
       invalidateSubscriptionState(queryClient, organizationId, factoryId, "codex");
       return true;

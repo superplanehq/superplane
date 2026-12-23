@@ -2,12 +2,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { useDismissOnEscape } from "@/hooks/useDismissOnEscape";
 import { TaskLabels } from "./TaskLabels";
 
-const { listLabels, updateLabels, feature } = vi.hoisted(() => ({
+const { listLabels, updateLabels, deleteLabel, feature } = vi.hoisted(() => ({
   listLabels: vi.fn(),
   updateLabels: vi.fn(),
-  feature: { enabled: true },
+  deleteLabel: vi.fn(),
+  feature: { enabled: true, canEditWorkspace: true },
+}));
+vi.mock("@/contexts/usePermissions", () => ({
+  usePermissions: () => ({
+    canAct: (resource: string, action: string) =>
+      feature.canEditWorkspace && resource === "factories" && action === "update",
+  }),
 }));
 vi.mock("@/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: (organizationId: string) => ({
@@ -17,6 +25,7 @@ vi.mock("@/hooks/useExperimentalFeature", () => ({
 vi.mock("@/api-client", () => ({
   factoriesListTaskLabels: listLabels,
   factoriesUpdateWorkOrderLabels: updateLabels,
+  factoriesDeleteTaskLabel: deleteLabel,
 }));
 
 const workspace = { organizationId: "org-1", factoryId: "factory-1" };
@@ -28,11 +37,18 @@ function renderLabels(ui: React.ReactNode) {
   return userEvent.setup();
 }
 
+function TaskPopup({ onDismiss }: { onDismiss: () => void }) {
+  useDismissOnEscape(onDismiss);
+  return <TaskLabels {...workspace} orderId="order-1" canUpdate labels={labels} />;
+}
+
 describe("task labels", () => {
   beforeEach(() => {
     updateLabels.mockReset().mockResolvedValue({ data: { order: { id: "order-1", labelsRevision: "2" } } });
-    listLabels.mockReset();
+    listLabels.mockReset().mockResolvedValue({ data: { labels } });
+    deleteLabel.mockReset().mockResolvedValue({ data: {} });
     feature.enabled = true;
+    feature.canEditWorkspace = true;
   });
 
   it("hides saved names and edit controls without requesting labels when disabled", () => {
@@ -111,5 +127,72 @@ describe("task labels", () => {
     render(<TaskLabels {...workspace} orderId="order-1" canUpdate={false} labels={labels} />);
     expect(screen.getByText("Security review")).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("lets a task editor assign a saved label without workspace deletion rights", async () => {
+    feature.canEditWorkspace = false;
+    const user = renderLabels(<TaskLabels {...workspace} orderId="order-1" canUpdate />);
+    await user.click(screen.getByRole("button", { name: "Add label" }));
+    const option = await screen.findByRole("option", { name: "Security review" });
+    await user.hover(option);
+    expect(screen.queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
+    await user.click(option);
+    await waitFor(() =>
+      expect(updateLabels).toHaveBeenCalledWith(expect.objectContaining({ body: { add: ["Security review"] } })),
+    );
+  });
+
+  it("opens deletion from the keyboard without changing the task and keeps the task open on Escape", async () => {
+    const dismiss = vi.fn();
+    const user = renderLabels(<TaskPopup onDismiss={dismiss} />);
+    const trigger = screen.getByRole("button", { name: "Add label" });
+    await user.click(trigger);
+    const trash = await screen.findByRole("button", { name: /Delete.*Security review/ });
+    await user.tab();
+    expect(trash).toHaveFocus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("alertdialog", { name: /Security review/ });
+    expect(dialog).toHaveAccessibleDescription(/all tasks in this workspace/);
+    expect(screen.getByRole("button", { name: "Keep label" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Labels" })).toHaveFocus());
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(updateLabels).not.toHaveBeenCalled();
+    expect(deleteLabel).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Remove Security review" })).toBeEnabled();
+  });
+
+  it("allows cancellation after tapping trash for an unassigned label", async () => {
+    const user = renderLabels(<TaskLabels {...workspace} orderId="order-1" canUpdate />);
+    await user.click(screen.getByRole("button", { name: "Add label" }));
+    const trash = await screen.findByRole("button", { name: /Delete.*Security review/ });
+    await user.pointer({ keys: "[TouchA]", target: trash });
+    await user.click(await screen.findByRole("button", { name: "Keep label" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(deleteLabel).not.toHaveBeenCalled();
+    expect(updateLabels).not.toHaveBeenCalled();
+  });
+
+  it("deletes the selected workspace label by ID only after confirmation and allows retry on failure", async () => {
+    deleteLabel.mockRejectedValueOnce(new Error("Connection lost"));
+    const user = renderLabels(<TaskLabels {...workspace} orderId="order-1" canUpdate labels={labels} />);
+    await user.click(screen.getByRole("button", { name: "Add label" }));
+    const search = await screen.findByRole("combobox", { name: "Labels" });
+    await user.type(search, "Security");
+    await user.click(await screen.findByRole("button", { name: /Delete.*Security review/ }));
+    expect(deleteLabel).not.toHaveBeenCalled();
+    const confirm = await screen.findByRole("button", { name: "Delete label" });
+    await user.click(confirm);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Connection lost");
+    listLabels.mockResolvedValue({ data: { labels: [] } });
+    await user.click(confirm);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(search).toHaveValue("");
+    expect(deleteLabel).toHaveBeenCalledTimes(2);
+    expect(deleteLabel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: { factoryId: "factory-1", labelId: "a" } }),
+    );
+    expect(updateLabels).not.toHaveBeenCalled();
   });
 });

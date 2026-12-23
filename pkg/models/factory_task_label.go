@@ -20,6 +20,7 @@ import (
 
 var ErrTaskLabelsDisabled = errors.New("task labels are disabled")
 var ErrInvalidTaskLabel = errors.New("invalid task label")
+var ErrTaskLabelMembersChanged = errors.New("task label assignments changed during deletion")
 
 const maxTaskLabels = 20
 
@@ -177,6 +178,76 @@ func (f *Factory) ListTaskLabels(tx *gorm.DB, search string, limit, offset int) 
 	return labels, count, err
 }
 
+// DeleteTaskLabel removes a workspace label and records its removal on every
+// affected task. The foreign key cascades the deletion to the assignments.
+func (f *Factory) DeleteTaskLabel(db *gorm.DB, labelID uuid.UUID, actor TaskLabelActor) error {
+	// Bound retries if a busy workspace keeps changing this label.
+	for range 5 {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			return f.deleteTaskLabel(tx, labelID, actor)
+		})
+		if !errors.Is(err, ErrTaskLabelMembersChanged) {
+			return err
+		}
+	}
+	return ErrTaskLabelMembersChanged
+}
+
+func (f *Factory) deleteTaskLabel(tx *gorm.DB, labelID uuid.UUID, actor TaskLabelActor) error {
+	if err := requireTaskLabels(tx, f.OrganizationID); err != nil {
+		return err
+	}
+	// Match UpdateLabels' task-before-catalog lock order. Two deletions with
+	// overlapping tasks must also lock those tasks in the same order.
+	members := tx.Model(&factoryWorkOrderLabel{}).Select("work_order_id").
+		Where("factory_id = ? AND label_id = ?", f.ID, labelID)
+	lock := clause.Locking{Strength: "UPDATE"}
+	var orders []factory.WorkOrderRef
+	if err := tx.Model(&FactoryWorkOrder{}).Select("id", "title").Where("factory_id = ? AND id IN (?)", f.ID, members).
+		Order("id").Clauses(lock).Find(&orders).Error; err != nil {
+		return err
+	}
+	var label FactoryTaskLabel
+	if err := tx.Clauses(lock).Where("factory_id = ? AND id = ?", f.ID, labelID).Take(&label).Error; err != nil {
+		return err
+	}
+
+	// An edit might have committed while we waited. Restart with a fresh set
+	// of locks instead of acquiring more task locks while holding the label.
+	var current []uuid.UUID
+	if err := members.Session(&gorm.Session{}).Order("work_order_id").Pluck("work_order_id", &current).Error; err != nil {
+		return err
+	}
+	if !slices.EqualFunc(orders, current, func(order factory.WorkOrderRef, id uuid.UUID) bool { return order.ID == id }) {
+		return ErrTaskLabelMembersChanged
+	}
+	if len(orders) > 0 {
+		// LabelsRevision is read-only on the model. Only label mutations may advance it.
+		result := tx.Table(FactoryWorkOrder{}.TableName()).Where("factory_id = ? AND id IN (?)", f.ID, members).
+			UpdateColumn("labels_revision", gorm.Expr("labels_revision + 1"))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != int64(len(orders)) {
+			return ErrTaskLabelMembersChanged
+		}
+		change := TaskLabelChange{Removed: []FactoryTaskLabel{label}}
+		events := make([]*FactoryWorkOrderEvent, 0, len(orders))
+		for i := range orders {
+			payload := change.payload(&orders[i], actor)
+			event, err := newWorkOrderEvent(orders[i].ID, factory.EventTypeOrderLabelsUpdated, payload)
+			if err != nil {
+				return err
+			}
+			events = append(events, event)
+		}
+		if err := tx.CreateInBatches(events, 500).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Where("factory_id = ?", f.ID).Delete(&label).Error
+}
+
 func (f *Factory) applyWorkOrderLabelFilter(tx, query *gorm.DB, filters ListFactoryWorkOrdersFilters) *gorm.DB {
 	if len(filters.LabelNames)+len(filters.LabelIDs) == 0 {
 		return query
@@ -266,7 +337,7 @@ func (o *FactoryWorkOrder) UpdateLabels(db *gorm.DB, add, remove []string, actor
 		if err := tx.Table(o.TableName()).Where("id = ?", o.ID).UpdateColumn("labels_revision", locked.LabelsRevision).Error; err != nil {
 			return err
 		}
-		if err := locked.recordLabelChange(tx, actor, change); err != nil {
+		if err := locked.recordEvent(tx, factory.EventTypeOrderLabelsUpdated, change.payload(locked.Ref(), actor)); err != nil {
 			return err
 		}
 		return loadTaskLabelMemberships(tx, &locked)
@@ -287,22 +358,24 @@ func (o *FactoryWorkOrder) addTaskLabels(tx *gorm.DB, names map[string]string) (
 	for _, key := range keys {
 		labels = append(labels, FactoryTaskLabel{ID: uuid.New(), FactoryID: o.FactoryID, Name: names[key], NormalizedName: key})
 	}
-	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&labels).Error; err != nil {
+	// Keep the original display name and hold each catalog row until the links
+	// are saved. A separate lookup after DO NOTHING can miss a concurrent deletion.
+	conflict := clause.OnConflict{
+		Columns:   []clause.Column{{Name: "factory_id"}, {Name: "normalized_name"}},
+		DoUpdates: clause.Assignments(map[string]any{"name": gorm.Expr("factory_task_labels.name")}),
+	}
+	if err := tx.Clauses(conflict, clause.Returning{}).Create(&labels).Error; err != nil {
 		return nil, err
 	}
-	var saved []FactoryTaskLabel
-	if err := orderedTaskLabels(tx).Where("factory_id = ? AND normalized_name IN ?", o.FactoryID, keys).Find(&saved).Error; err != nil {
-		return nil, err
-	}
-	links := make([]factoryWorkOrderLabel, 0, len(saved))
-	for _, label := range saved {
+	links := make([]factoryWorkOrderLabel, 0, len(labels))
+	for _, label := range labels {
 		links = append(links, factoryWorkOrderLabel{FactoryID: o.FactoryID, WorkOrderID: o.ID, LabelID: label.ID})
 	}
-	return saved, tx.Create(&links).Error
+	return labels, tx.Create(&links).Error
 }
 
-func (o *FactoryWorkOrder) recordLabelChange(tx *gorm.DB, actor TaskLabelActor, change TaskLabelChange) error {
-	data := factory.WorkOrderLabelsUpdated{Order: o.Ref()}
+func (c TaskLabelChange) payload(order *factory.WorkOrderRef, actor TaskLabelActor) factory.WorkOrderLabelsUpdated {
+	data := factory.WorkOrderLabelsUpdated{Order: order}
 	if actor.UserID != uuid.Nil {
 		data.User = &factory.UserRef{ID: actor.UserID}
 	}
@@ -312,13 +385,13 @@ func (o *FactoryWorkOrder) recordLabelChange(tx *gorm.DB, actor TaskLabelActor, 
 	if actor.CanvasID != uuid.Nil {
 		data.App = &factory.AppRef{ID: actor.CanvasID}
 	}
-	for _, label := range change.Added {
+	for _, label := range c.Added {
 		data.Added = append(data.Added, factory.TaskLabelRef{ID: label.ID, Name: label.Name})
 	}
-	for _, label := range change.Removed {
+	for _, label := range c.Removed {
 		data.Removed = append(data.Removed, factory.TaskLabelRef{ID: label.ID, Name: label.Name})
 	}
-	return o.recordEvent(tx, factory.EventTypeOrderLabelsUpdated, data)
+	return data
 }
 
 // AddLabelsToPayload exposes only public label fields when the organization enables labels.

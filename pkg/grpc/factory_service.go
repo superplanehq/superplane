@@ -376,6 +376,14 @@ func (s *FactoryService) ListTaskLabels(
 	return actions.ListTaskLabels(ctx, organizationID, req)
 }
 
+func (s *FactoryService) DeleteTaskLabel(
+	ctx context.Context,
+	req *pb.DeleteTaskLabelRequest,
+) (*pb.DeleteTaskLabelResponse, error) {
+	organizationID := ctx.Value(authorization.OrganizationContextKey).(string)
+	return actions.DeleteTaskLabel(ctx, organizationID, req)
+}
+
 func (s *FactoryService) UpdateWorkOrderLabels(
 	ctx context.Context,
 	req *pb.UpdateWorkOrderLabelsRequest,

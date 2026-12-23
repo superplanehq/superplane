@@ -1,7 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { factoriesListTaskLabels, factoriesUpdateWorkOrderLabels, type FactoriesTaskLabel } from "@/api-client";
+import {
+  factoriesDeleteTaskLabel,
+  factoriesListTaskLabels,
+  factoriesUpdateWorkOrderLabels,
+  type FactoriesTaskLabel,
+} from "@/api-client";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
-import { factoryQueryKeys } from "./useFactoryData";
+import { factoryQueryKeys, invalidateAfterTaskLabelDeletion } from "./useFactoryData";
 import { applyWorkOrderToCaches } from "./workOrderListCache";
 
 export function useTaskLabels(organizationId: string, factoryId: string, enabled = true) {
@@ -45,6 +50,21 @@ export function useUpdateTaskLabels(organizationId: string, factoryId: string, o
       applyWorkOrderToCaches(client, organizationId, factoryId, orderId, order);
       void client.invalidateQueries({ queryKey: factoryQueryKeys.workOrderEvents(organizationId, factoryId, orderId) });
       void client.invalidateQueries({ queryKey: factoryQueryKeys.taskLabels(organizationId, factoryId) });
+    },
+  });
+}
+
+export function useDeleteTaskLabel(organizationId: string, factoryId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (labelId: string) => {
+      await factoriesDeleteTaskLabel(withOrganizationHeader({ organizationId, path: { factoryId, labelId } }));
+    },
+    onSuccess: (_, labelId) => {
+      client.setQueryData<FactoriesTaskLabel[]>(factoryQueryKeys.taskLabels(organizationId, factoryId), (labels) =>
+        labels?.filter((label) => label.id !== labelId),
+      );
+      invalidateAfterTaskLabelDeletion(client, organizationId, factoryId);
     },
   });
 }

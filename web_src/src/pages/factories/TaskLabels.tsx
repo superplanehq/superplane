@@ -1,12 +1,23 @@
-import { Check, Plus, Tag, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Check, Plus, Tag, Trash2, X } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
 import type { FactoriesTaskLabel } from "@/api-client";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { useTaskLabels, useUpdateTaskLabels, type TaskLabelChange } from "@/hooks/useTaskLabels";
+import { LoadingButton } from "@/components/ui/loading-button";
+import { usePermissions } from "@/contexts/usePermissions";
+import { useDeleteTaskLabel, useTaskLabels, useUpdateTaskLabels, type TaskLabelChange } from "@/hooks/useTaskLabels";
 import { useTaskLabelsEnabled } from "@/hooks/useTaskLabelsEnabled";
 import { getApiErrorMessage } from "@/lib/errors";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/ui/alertDialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { MAX_TASK_LABELS, taskLabelNames, taskLabelOptions } from "./lib/taskLabels";
 
@@ -119,7 +130,7 @@ function LabelPicker({ names, editor, disabled }: { names: string[]; editor: Lab
       <PopoverContent
         align="start"
         aria-label="Labels"
-        className="z-[70] w-72 max-w-[calc(100vw-2rem)] p-0"
+        className="z-[70] w-72 max-w-[calc(100vw-2rem)] p-0 in-aria-hidden:invisible"
         onEscapeKeyDown={(event) => event.stopPropagation()}
       >
         <LabelOptions editor={editor} names={names} disabled={disabled} />
@@ -129,8 +140,17 @@ function LabelPicker({ names, editor, disabled }: { names: string[]; editor: Lab
   );
 }
 
+interface SavedLabel {
+  id: string;
+  name: string;
+}
+
 function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names: string[]; disabled?: boolean }) {
   const catalog = useTaskLabels(editor.organizationId, editor.factoryId);
+  const { canAct, isLoading } = usePermissions();
+  const canDelete = !isLoading && canAct("factories", "update");
+  const [target, setTarget] = useState<SavedLabel>();
+  const input = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const { candidate, matches, atLimit, invalid, empty, canCreate } = taskLabelOptions(search, names, catalog.data);
 
@@ -140,48 +160,134 @@ function LabelOptions({ editor, names, disabled }: { editor: LabelEditor; names:
   };
 
   return (
-    <Command shouldFilter={false} label="Labels">
-      <CommandInput value={search} onValueChange={setSearch} placeholder="Find or create a label" autoFocus />
-      <CommandList className="max-h-[min(16rem,calc(var(--radix-popover-content-available-height)-3rem))] p-1">
-        {catalog.isPending && <p className="p-2 text-xs text-muted-foreground">Loading labels…</p>}
-        {catalog.isError && (
-          <div role="alert" className="flex items-center gap-1 p-2 text-xs">
-            Could not load labels.
-            <Button type="button" size="xs" variant="link" onClick={() => void catalog.refetch()}>
-              Retry
-            </Button>
-          </div>
-        )}
-        {catalog.isSuccess && empty && (
-          <p className="p-2 text-xs text-muted-foreground">Type a name to create the first label.</p>
-        )}
-        {matches.map(([key, name]) => {
-          const checked = names.includes(name);
-          return (
-            <CommandItem
-              key={key}
-              value={key}
-              disabled={disabled || (!checked && atLimit)}
-              onSelect={() => toggle(name)}
-            >
-              <span className="min-w-0 flex-1 wrap-anywhere">{name}</span>
-              {checked && <Check aria-label="Applied" />}
+    <>
+      <Command shouldFilter={false} label="Labels">
+        <CommandInput
+          ref={input}
+          value={search}
+          onValueChange={setSearch}
+          placeholder="Find or create a label"
+          autoFocus
+        />
+        <CommandList className="max-h-[min(16rem,calc(var(--radix-popover-content-available-height)-3rem))] p-1">
+          {catalog.isPending && <p className="p-2 text-xs text-muted-foreground">Loading labels…</p>}
+          {catalog.isError && (
+            <div role="alert" className="flex items-center gap-1 p-2 text-xs">
+              Could not load labels.
+              <Button type="button" size="xs" variant="link" onClick={() => void catalog.refetch()}>
+                Retry
+              </Button>
+            </div>
+          )}
+          {catalog.isSuccess && empty && (
+            <p className="p-2 text-xs text-muted-foreground">Type a name to create the first label.</p>
+          )}
+          {matches.map(([key, { id, name }]) => {
+            const checked = names.includes(name);
+            return (
+              <div key={key} className="group/label flex items-center gap-1">
+                <CommandItem
+                  className="min-w-0 flex-1"
+                  value={key}
+                  disabled={disabled || (!checked && atLimit)}
+                  onSelect={() => toggle(name)}
+                >
+                  <span className="min-w-0 flex-1 wrap-anywhere">{name}</span>
+                  {checked && <Check aria-label="Applied" />}
+                </CommandItem>
+                {canDelete && id && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="text-muted-foreground opacity-0 group-hover/label:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100"
+                    aria-label={`Delete label ${name} from workspace`}
+                    disabled={disabled}
+                    onKeyDown={(event) => event.stopPropagation()}
+                    onClick={() => setTarget({ id, name })}
+                  >
+                    <Trash2 aria-hidden />
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+          {invalid && (
+            <p role="alert" className="p-2 text-xs text-destructive">
+              Use up to 64 characters without control characters.
+            </p>
+          )}
+          {catalog.isSuccess && canCreate && (
+            <CommandItem value={candidate} disabled={disabled} onSelect={() => toggle(candidate)}>
+              <Plus />
+              <span className="min-w-0 wrap-anywhere">Create “{candidate}”</span>
             </CommandItem>
-          );
-        })}
-        {invalid && (
-          <p role="alert" className="p-2 text-xs text-destructive">
-            Use up to 64 characters without control characters.
+          )}
+          {atLimit && <p className="p-2 text-xs text-muted-foreground">Remove a label to add another.</p>}
+        </CommandList>
+      </Command>
+      {canDelete && target && (
+        <DeleteLabelDialog
+          editor={editor}
+          label={target}
+          onClose={(deleted) => {
+            setTarget(undefined);
+            if (deleted) setSearch("");
+          }}
+          restoreFocus={() => input.current?.focus()}
+        />
+      )}
+    </>
+  );
+}
+
+function DeleteLabelDialog({
+  editor,
+  label,
+  onClose,
+  restoreFocus,
+}: {
+  editor: Workspace;
+  label: SavedLabel;
+  onClose: (deleted: boolean) => void;
+  restoreFocus: () => void;
+}) {
+  const deletion = useDeleteTaskLabel(editor.organizationId, editor.factoryId);
+  const confirm = () => deletion.mutate(label.id, { onSuccess: () => onClose(true) });
+
+  return (
+    <AlertDialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !deletion.isPending) onClose(false);
+      }}
+    >
+      <AlertDialogContent
+        className="z-[80] max-w-[min(26rem,calc(100vw-2rem))]"
+        onEscapeKeyDown={(event) => event.stopPropagation()}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreFocus();
+        }}
+      >
+        <AlertDialogHeader>
+          <AlertDialogTitle className="wrap-anywhere">Delete label “{label.name}”?</AlertDialogTitle>
+          <AlertDialogDescription>This removes the label from all tasks in this workspace.</AlertDialogDescription>
+        </AlertDialogHeader>
+        {deletion.isError && (
+          <p role="alert" className="text-sm text-destructive">
+            {getApiErrorMessage(deletion.error, "Could not delete the label. Try again.")}
           </p>
         )}
-        {catalog.isSuccess && canCreate && (
-          <CommandItem value={candidate} disabled={disabled} onSelect={() => toggle(candidate)}>
-            <Plus />
-            <span className="min-w-0 wrap-anywhere">Create “{candidate}”</span>
-          </CommandItem>
-        )}
-        {atLimit && <p className="p-2 text-xs text-muted-foreground">Remove a label to add another.</p>}
-      </CommandList>
-    </Command>
+        <AlertDialogFooter>
+          <AlertDialogCancel className="h-8 rounded-md px-4" disabled={deletion.isPending}>
+            Keep label
+          </AlertDialogCancel>
+          <LoadingButton type="button" variant="destructive" loading={deletion.isPending} onClick={confirm}>
+            Delete label
+          </LoadingButton>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

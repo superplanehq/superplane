@@ -42,6 +42,24 @@ async function emit(payload: unknown) {
 }
 
 describe("useFactoryWebsocket subscription recovery", () => {
+  it("refreshes task and catalog data only in the workspace where a label was deleted", async () => {
+    const client = new QueryClient();
+    const keys = (factoryId: string) => [
+      factoryQueryKeys.taskLabels("org", factoryId),
+      factoryQueryKeys.workOrdersPage("org", factoryId, ["STATE_DRAFT"]),
+      factoryQueryKeys.workOrders("org", factoryId),
+      factoryQueryKeys.historicalWorkOrders("org", factoryId),
+      factoryQueryKeys.workOrderDetail("org", factoryId, "task"),
+    ];
+    for (const key of [...keys("workspace"), ...keys("other")]) client.setQueryData(key, []);
+    renderHook(() => useFactoryWebsocket("org", "workspace"), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children),
+    });
+    await emit({ event: "work_order_updated", payload: { factoryId: "workspace", reason: "task_label.deleted" } });
+    for (const key of keys("workspace")) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    for (const key of keys("other")) expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+
   it("refreshes the workspace catalog and a numbered detail after an agent labels an unloaded task", async () => {
     const queryClient = new QueryClient();
     renderHook(() => useFactoryWebsocket("org-1", "factory-1"), {
