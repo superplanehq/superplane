@@ -15,7 +15,7 @@ if git log -1 --format=%B | grep -Eq '^SuperPlane-Review-Batch: [0-9a-f]{64}$'; 
 fi
 `
 
-// Read only findings from the authenticated review. Replies are not fix requests.
+// Verify the triggering review and read app-authored thread roots on the PR.
 const superPlaneReviewLookup = `
 read_roborev_review() {
   [[ "$REVIEW_ID" =~ ^[0-9]+$ && "$REVIEW_SHA" =~ ^[a-f0-9]{40}$ && "$REVIEW_BATCH" =~ ^[a-f0-9]{64}$ ]] || return 1
@@ -23,7 +23,6 @@ read_roborev_review() {
   review_node=$(jq -er --arg head "$REVIEW_SHA" --arg marker "<!-- superplane-reviewer:v1 batch=$REVIEW_BATCH head=$REVIEW_SHA -->" '
     select(.state == "COMMENTED" and .commit_id == $head and (.body | split("\n") | index($marker) != null))
     | .node_id | select(type == "string" and length > 0)' <<< "$review") || return 1
-  finding_marker="^<!-- superplane-reviewer:v1 finding=roborev-[0-9a-f]{24} priority=P[012] head=$REVIEW_SHA -->$"
   threads=$(gh api graphql --paginate -f owner="${REPO%/*}" -f name="${REPO#*/}" -F number="$PR_NUMBER" -f review="$review_node" -f query='
     query($owner:String!, $name:String!, $number:Int!, $review:ID!, $endCursor:String) {
       review: node(id:$review) { ... on PullRequestReview { viewerDidAuthor } }
@@ -37,14 +36,14 @@ read_roborev_review() {
           }
         }
       }
-    }' | jq -ces --arg review "$review_node" --arg marker "$finding_marker" '
+    }' | jq -ces '
       if length == 0 or any(.[]; .errors or .data.review.viewerDidAuthor != true or
         (.data.repository.pullRequest.reviewThreads.nodes | type) != "array") then error("Cannot verify the review threads") else
         [.[].data.repository.pullRequest.reviewThreads.nodes[]
         | select(.isResolved == false) | .isOutdated as $outdated | .comments.nodes[0]
-        | select(.viewerDidAuthor == true and .pullRequestReview.id == $review and
-            (.body | split("\n")[0] | test($marker)))
-        | {outdated:$outdated, path, line, body, url}]
+        | select(.viewerDidAuthor == true)
+        | (.body | split("\n")[0] | capture("^<!-- superplane-reviewer:v1 finding=(?<id>roborev-[0-9a-f]{24}) priority=P[012] head=(?<head>[0-9a-f]{40}) -->$")) as $finding
+        | {findingID:$finding.id, head:$finding.head, reviewID:.pullRequestReview.id, outdated:$outdated, path, line, body, url}]
       end')
 }
 `
@@ -53,8 +52,10 @@ const prepareSuperPlaneReview = `set -euo pipefail
 if [[ -n "${REVIEW_BATCH:-}" ]]; then
 ` + superPlaneReviewHeadCheck + superPlaneReviewLookup + `
   read_roborev_review || exit $?
-  printf '%s\n' "$review" "$threads" | jq -s '{reviewBody:.[0].body, inlineFindings:[.[1][] | select(.outdated == false) | {path,line,body}]}' \
-    > "$SUPERPLANE_TASK_DIR/review-findings"
+  printf '%s\n' "$review" "$threads" | jq -s --arg review "$review_node" --arg head "$REVIEW_SHA" '
+    {reviewBody:.[0].body, inlineFindings:[.[1][]
+      | select(.reviewID == $review and .head == $head and .outdated == false) | {path,line,body}]}' \
+      > "$SUPERPLANE_TASK_DIR/review-findings"
 fi`
 
 const superPlaneReviewFixPrompt = `Address one submitted review in the current checkout.
@@ -85,10 +86,12 @@ if [[ -n "${REVIEW_BATCH:-}" ]]; then
     git push --force-with-lease="refs/heads/$PR_HEAD:$REVIEW_SHA" origin "HEAD:refs/heads/$PR_HEAD" || exit $?
   fi
   if [[ -s "$summary" ]]; then
-    # List open threads from GitHub, even if the fix made their anchors outdated.
-    if read_roborev_review && open_findings=$(jq -r '
-      .[] | (.body | split("\n")[0] | capture("finding=(?<id>roborev-[0-9a-f]{24})").id) as $id
-      | "- [\($id)](\(.url))"' <<< "$threads"); then
+    # Match current results to open threads, including earlier reviews and outdated anchors.
+    if read_roborev_review && open_findings=$(printf '%s\n' "$review" "$threads" | jq -sr '
+      [.[0].body | split("\n")[]
+        | capture("^<!-- superplane-reviewer:v1 result=(?<id>roborev-[0-9a-f]{24}) priority=P[012] area=(correctness|security|performance) -->$").id] as $results
+      | .[1][] | select(.findingID as $id | $results | index($id) != null)
+      | "- [\(.findingID)](\(.url))"'); then
       if [[ -n "$open_findings" ]]; then
         open_findings=$(printf '### Inline findings for maintainer review\n\n%s' "$open_findings")
       fi

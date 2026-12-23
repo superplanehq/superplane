@@ -129,9 +129,14 @@ func testSuperPlaneReviewFixPush(t *testing.T, scenario string, pushes, fails bo
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "gh"), []byte(`#!/bin/bash
 set -eu
 thread() {
-  local finding=0123456789abcdef01234567 line=1
-  if [[ "$1" == unfixed ]]; then finding=abcdef0123456789abcdef02; line=2; fi
-  jq -n --arg id "$1" --arg head "$REVIEW_SHA" --arg current "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" \
+  local finding=0123456789abcdef01234567 line=1 review=PRR_1 head="$REVIEW_SHA"
+  case "$1" in
+    unfixed) finding=abcdef0123456789abcdef02; line=2 ;;
+    earlier|human|resolved) finding=bbbbbbbbbbbbbbbbbbbbbbbb; review=PRR_2; head=1234567890abcdef1234567890abcdef12345678 ;;
+    other) finding=cccccccccccccccccccccccc; review=PRR_2 ;;
+    outdated) finding=dddddddddddddddddddddddd ;;
+  esac
+  jq -n --arg id "$1" --arg head "$head" --arg review "$review" --arg current "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" \
     --arg finding "$finding" --argjson line "$line" \
     --argjson own "$2" --argjson resolved "$3" --argjson outdated "$4" --argjson permission "$5" '
     {id:$id, isResolved:$resolved, isOutdated:$outdated, viewerCanResolve:$permission,
@@ -139,7 +144,7 @@ thread() {
        state:"OPEN", isDraft:false, headRefName:"feedback", headRefOid:$current},
      comments:{nodes:[{id:("comment-" + $id), viewerDidAuthor:$own, path:"README", line:$line, url:("https://github.com/acme/app/pull/7#" + $id),
      body:("<!-- superplane-reviewer:v1 finding=roborev-" + $finding + " priority=P1 head=" + $head + " -->\nreview root " + $id),
-     pullRequestReview:{id:(if $id == "other" then "PRR_2" else "PRR_1" end)}}]}}'
+      pullRequestReview:{id:$review}}]}}'
 }
 case "$1 $2" in
   "api repos/acme/app/pulls/7")
@@ -148,7 +153,10 @@ case "$1 $2" in
     printf '%s %s\n' "$current" "$PR_HEAD" ;;
   "api repos/acme/app/pulls/7/reviews/100")
     jq -n --arg head "$REVIEW_SHA" --arg batch "$REVIEW_BATCH" '{node_id:"PRR_1", state:"COMMENTED", commit_id:$head,
-      body:("<!-- superplane-reviewer:v1 batch=" + $batch + " head=" + $head + " -->\n<!-- superplane-reviewer:v1 finding=roborev-aaaaaaaaaaaaaaaaaaaaaaaa priority=P1 head=" + $head + " -->")}' ;;
+      body:(["<!-- superplane-reviewer:v1 batch=" + $batch + " head=" + $head + " -->",
+        ( ["0123456789abcdef01234567", "abcdef0123456789abcdef02", "bbbbbbbbbbbbbbbbbbbbbbbb", "dddddddddddddddddddddddd"][]
+          | "<!-- superplane-reviewer:v1 result=roborev-" + . + " priority=P1 area=correctness -->" ),
+        "<!-- superplane-reviewer:v1 finding=roborev-aaaaaaaaaaaaaaaaaaaaaaaa priority=P1 head=" + $head + " -->"] | join("\n"))}' ;;
   "api graphql")
     args="$*"
     if [[ "$args" == *resolveReviewThread* ]]; then
@@ -161,7 +169,7 @@ case "$1 $2" in
       { thread fixed true false "$fixed_outdated" true;
         if [[ "$SCENARIO" == partial ]]; then thread unfixed true false false true; fi
         thread resolved true true false true; thread outdated true false true true;
-        thread human false false false true; thread other true false false true; } |
+        thread earlier true false false true; thread human false false false true; thread other true false false true; } |
         jq -s '{data:{review:{viewerDidAuthor:true}, repository:{pullRequest:{reviewThreads:{nodes:.}}}}}'
     else
       thread "${4#id=}" true false true true | jq '{data:{node:.}}'
@@ -194,6 +202,7 @@ esac
 	require.NoError(t, err)
 	require.Contains(t, string(input), "review root fixed")
 	require.Contains(t, string(input), "roborev-aaaaaaaaaaaaaaaaaaaaaaaa")
+	require.NotContains(t, string(input), "review root earlier")
 	require.NotContains(t, string(input), "review root human")
 	require.NotContains(t, string(input), "review root other")
 	require.NotContains(t, string(input), "review root resolved")
@@ -251,6 +260,7 @@ esac
 	if scenario == "partial" {
 		require.Contains(t, string(published), "[roborev-0123456789abcdef01234567](https://github.com/acme/app/pull/7#fixed)")
 		require.Contains(t, string(published), "[roborev-abcdef0123456789abcdef02](https://github.com/acme/app/pull/7#unfixed)")
+		require.Contains(t, string(published), "[roborev-bbbbbbbbbbbbbbbbbbbbbbbb](https://github.com/acme/app/pull/7#earlier)")
 		for _, excluded := range []string{"#resolved", "#human", "#other"} {
 			require.NotContains(t, string(published), excluded)
 		}
