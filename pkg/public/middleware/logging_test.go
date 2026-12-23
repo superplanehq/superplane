@@ -271,6 +271,7 @@ func TestLoggingMiddleware_RedactsPathCredentialsInSentry(t *testing.T) {
 func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
 	const integrationPath = "/api/v1/integrations/a2c704af-35d6-4074-b4d5-f10c5e1956fd"
 	const forgeHeader = "X-Forge-OAuth-System"
+	const webhookHeader = "X-SuperPlane-Webhook-Secret"
 	const dummyCredential = "dummy-callback-credential"
 	const secondCredential = "another-dummy-query-credential"
 	const harmlessQuery = "source=test&source=callback"
@@ -282,6 +283,7 @@ func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
 		integrationPath + "/artifact-push-events",
 		integrationPath + "/artifact-analysis-events",
 		integrationPath + "/pubsub-events",
+		integrationPath + "/webhook",
 		"/api/v1/bitbucket/forge/lifecycle",
 		"/api/v1/bitbucket/forge/events",
 		"/api/v1/bitbucket/forge/scheduled",
@@ -294,20 +296,27 @@ func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
 				transport := bindMiddlewareSentryHub(t)
 				logger, _ := newJSONLogger()
 				target := path + "?" + harmlessQuery
-				queryCredential := strings.HasPrefix(path, integrationPath+"/")
-				if queryCredential {
+				var credentialHeader string
+				switch {
+				case path == integrationPath+"/webhook":
+					credentialHeader = webhookHeader
+				case strings.HasPrefix(path, integrationPath+"/"):
 					target += "&token=" + dummyCredential + "&token=" + secondCredential
+				default:
+					credentialHeader = forgeHeader
 				}
 				request := httptest.NewRequest(http.MethodPost, target, nil)
-				if !queryCredential {
-					request.Header.Set(forgeHeader, dummyCredential)
+				request.Header.Set("Content-Type", "application/json")
+				if credentialHeader != "" {
+					request.Header.Set(credentialHeader, dummyCredential)
 				}
 				originalQuery := request.URL.RawQuery
-				originalHeader := request.Header.Get(forgeHeader)
 				assertOriginal := func(r *http.Request) {
 					assert.Equal(t, originalQuery, r.URL.RawQuery)
 					assert.Equal(t, target, r.RequestURI)
-					assert.Equal(t, originalHeader, r.Header.Get(forgeHeader))
+					if credentialHeader != "" {
+						assert.Equal(t, dummyCredential, r.Header.Get(credentialHeader))
+					}
 				}
 				var handledRequest *http.Request
 				handler := LoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -339,6 +348,7 @@ func TestLoggingMiddleware_RedactsProviderCallbackCredentials(t *testing.T) {
 				assert.Equal(t, "500", event.Tags["status"])
 				require.NotNil(t, event.Request)
 				assert.Equal(t, "http://example.com"+path, event.Request.URL)
+				assert.Equal(t, "application/json", event.Request.Headers["Content-Type"])
 				query, err := url.ParseQuery(event.Request.QueryString)
 				require.NoError(t, err)
 				assert.Equal(t, []string{"test", "callback"}, query["source"])

@@ -13,6 +13,7 @@ import (
 	"github.com/getsentry/sentry-go"
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
+	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/grpc"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
 	"github.com/superplanehq/superplane/pkg/logging"
@@ -289,13 +290,15 @@ func requestForSentry(r *http.Request) *http.Request {
 	redactQuery := isMCPCallback || hasIntegrationOAuthQuery(r)
 	isIntegrationCallback := isIntegrationEventCallback(path)
 	isForge := isForgeCallback(path)
-	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && len(r.Header.Values("Referer")) == 0 {
+	hasWebhookSecret := len(r.Header.Values(core.IntegrationWebhookSecretHeader)) > 0
+	if !redactPath && !redactQuery && !isIntegrationCallback && !isForge && !hasWebhookSecret && len(r.Header.Values("Referer")) == 0 {
 		return r
 	}
 
 	clone := r.Clone(r.Context())
 	// Referrer URLs can contain credentials in paths and redirect parameters.
 	clone.Header.Del("Referer")
+	clone.Header.Del(core.IntegrationWebhookSecretHeader)
 	if redactPath {
 		clone.URL.Path = redactedPath
 		clone.URL.RawPath = ""

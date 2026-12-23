@@ -87,7 +87,7 @@ func (w *IntegrationRequestWorker) Start(ctx context.Context) {
 //
 //   - Phase 1 (short tx): Lease the request by pushing run_at past the work window
 //   - Phase 2 (no tx): Run integration.Sync / HandleHook with a non-transactional context
-//   - Phase 3 (short tx): Persist instance state and mark the request completed
+//   - Phase 3 (short tx): Persist instance state and complete or retry the request
 func (w *IntegrationRequestWorker) LockAndProcessRequest(request models.IntegrationRequest) error {
 	claimed, err := w.claimRequest(request)
 	if err != nil {
@@ -179,13 +179,16 @@ func (w *IntegrationRequestWorker) syncIntegration(request *models.IntegrationRe
 	}
 
 	//
-	// Phase 3: persist instance state and complete the claimed request.
+	// Phase 3: persist instance state and complete or retry the claimed request.
 	//
 	return database.Conn().Transaction(func(tx *gorm.DB) error {
 		if err := tx.Save(instance).Error; err != nil {
 			return fmt.Errorf("failed to save integration after sync: %v", err)
 		}
 
+		if errors.Is(syncErr, core.ErrRetryIntegrationSync) {
+			return request.Retry(tx, syncErr)
+		}
 		return request.Complete(tx)
 	})
 }

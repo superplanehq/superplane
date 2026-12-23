@@ -1,9 +1,14 @@
 package dash0
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -26,7 +31,10 @@ type Configuration struct {
 
 type Metadata struct {
 	NotificationChannelID string `json:"notificationChannelId" mapstructure:"notificationChannelId"`
+	AuthenticatedWebhook  bool   `json:"authenticatedWebhook" mapstructure:"authenticatedWebhook"`
 }
+
+const webhookSecretName = "webhookSecret"
 
 func (d *Dash0) Name() string {
 	return "dash0"
@@ -123,6 +131,9 @@ func (d *Dash0) Sync(ctx core.SyncContext) error {
 	testQuery := "up"
 	_, err = client.ExecutePrometheusInstantQuery(testQuery, "default")
 	if err != nil {
+		if isTransientDash0Error(err) {
+			return fmt.Errorf("error validating connection: %w", core.ErrRetryIntegrationSync)
+		}
 		return fmt.Errorf("error validating connection: %v", err)
 	}
 
@@ -132,17 +143,38 @@ func (d *Dash0) Sync(ctx core.SyncContext) error {
 		ctx.Integration.ID().String(),
 	)
 
-	channelID, err := provisionNotificationChannel(client, ctx.Integration, webhookURL)
+	secret, err := ctx.Integration.Secrets().GetOrCreate(webhookSecretName, func() (string, error) {
+		secret := make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			return "", err
+		}
+		return base64.RawURLEncoding.EncodeToString(secret), nil
+	})
+	if err != nil || secret == "" {
+		return fmt.Errorf("failed to prepare callback authentication")
+	}
+	channelID, err := provisionNotificationChannel(client, ctx.Integration, webhookURL, secret)
 	if err != nil {
 		return err
 	}
 
 	ctx.Integration.SetMetadata(Metadata{
 		NotificationChannelID: channelID,
+		AuthenticatedWebhook:  true,
 	})
 
 	ctx.Integration.Ready()
 	return nil
+}
+
+func isTransientDash0Error(err error) bool {
+	var response *responseError
+	if errors.As(err, &response) {
+		return response.status == http.StatusRequestTimeout || response.status == http.StatusTooManyRequests ||
+			(response.status >= 500 && response.status < 600)
+	}
+	var networkErr net.Error
+	return errors.As(err, &networkErr) && networkErr.Timeout()
 }
 
 func (d *Dash0) Cleanup(ctx core.IntegrationCleanupContext) error {
@@ -266,6 +298,17 @@ func (d *Dash0) HandleRequest(ctx core.HTTPRequestContext) {
 
 	if ctx.Request.Method != http.MethodPost {
 		ctx.Response.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	secret, err := ctx.Integration.Secrets().Get(webhookSecretName)
+	if err != nil && !errors.Is(err, core.ErrIntegrationSecretNotFound) {
+		ctx.Response.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	credential := ctx.Request.Header.Get(core.IntegrationWebhookSecretHeader)
+	if secret == "" || credential == "" || subtle.ConstantTimeCompare([]byte(credential), []byte(secret)) != 1 {
+		ctx.Response.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 
