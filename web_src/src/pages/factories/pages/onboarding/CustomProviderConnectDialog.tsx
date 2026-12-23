@@ -22,6 +22,7 @@ import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { CUSTOM_LLM_API_TYPES } from "@/pages/factories/pages/settings/organizationLLMModelsCopy";
 import { selectionFromInstance, type IntegrationSelections } from "@/pages/home/homeIntegrationStatus";
 import { getNextIntegrationName } from "@/pages/organization/settings/components/IntegrationSetup/lib";
+import { BedrockConnectForm } from "./BedrockConnectForm";
 
 const CUSTOM_LLM_INTEGRATION = "customLlm";
 
@@ -188,19 +189,23 @@ function CustomProviderFields({
 export function OnboardingConnectDialogs({
   connectDialogs,
   customProviderOpen,
+  bedrockOpen,
   organizationId,
   existingNames,
   selections,
   onSelectionsChange,
   onCloseCustomProvider,
+  onCloseBedrock,
 }: {
   connectDialogs: ReactNode;
   customProviderOpen: boolean;
+  bedrockOpen?: boolean;
   organizationId: string;
   existingNames: Set<string>;
   selections: IntegrationSelections;
   onSelectionsChange: (selections: IntegrationSelections) => void;
   onCloseCustomProvider: () => void;
+  onCloseBedrock?: () => void;
 }) {
   return (
     <>
@@ -213,6 +218,30 @@ export function OnboardingConnectDialogs({
         onSelectionsChange={onSelectionsChange}
         onClose={onCloseCustomProvider}
       />
+      {bedrockOpen && onCloseBedrock && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) onCloseBedrock();
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Connect Amazon Bedrock</DialogTitle>
+              <DialogDescription>AWS bills your organization for model use.</DialogDescription>
+            </DialogHeader>
+            <BedrockConnectForm
+              organizationId={organizationId}
+              onCancel={onCloseBedrock}
+              onConnected={(integration) => {
+                const selection = selectionFromInstance(integration);
+                if (selection) onSelectionsChange({ ...selections, bedrock: selection });
+                onCloseBedrock();
+              }}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
     </>
   );
 }

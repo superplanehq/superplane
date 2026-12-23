@@ -5,7 +5,7 @@ import { useSearchParams } from "react-router";
 import type { FactoriesFactory } from "@/api-client";
 import { usePermissions } from "@/contexts/usePermissions";
 import { useBYOKAccess } from "@/hooks/useBYOKAccess";
-import { useBYOKLLMModels } from "@/hooks/useLLMModelAllowlists";
+import { useBYOKLLMModels, useProviderKeyModels } from "@/hooks/useLLMModelAllowlists";
 import { useIntegrationsBasePath } from "@/lib/integrationSettingsPaths";
 
 import type {
@@ -23,17 +23,19 @@ const NAMED_BYOK_PROVIDERS: LLMModelsSwitchProvider[] = ["anthropic", "openai", 
 
 function useModelProviderConnections(organizationId: string, factoryId: string, canRead: boolean) {
   const access = useBYOKAccess(organizationId);
-  const providers = byokProviders(access.allowed, access.customProviderAllowed);
   const anthropic = useBYOKLLMModels(organizationId, "anthropic", canRead, factoryId);
   const openai = useBYOKLLMModels(organizationId, "openai", canRead, factoryId);
   const openrouter = useBYOKLLMModels(organizationId, "openrouter", canRead, factoryId);
   const custom = useBYOKLLMModels(organizationId, "custom", canRead && access.customProviderAllowed, factoryId);
-  const byokQueries: Record<string, BYOKQuery> = { anthropic, openai, openrouter, custom };
-  const connected = providers.filter(
+  const bedrock = useProviderKeyModels(organizationId, "bedrock", canRead, factoryId);
+  const providers = byokProviders(access.allowed, access.customProviderAllowed);
+  const offered = bedrock.isSuccess ? [...providers, "bedrock" as const] : providers;
+  const byokQueries: Record<string, BYOKQuery> = { anthropic, openai, openrouter, custom, bedrock };
+  const connected = offered.filter(
     (provider) => byokQueries[provider].data?.connected || byokQueries[provider].isError,
   );
   return {
-    providers,
+    providers: offered,
     byokQueries,
     connected,
     planRestrictsKeys: access.planRestrictsKeys,

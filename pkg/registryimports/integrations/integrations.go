@@ -5,6 +5,7 @@ import (
 	// These imports register the built-in integrations via init.
 	_ "github.com/superplanehq/superplane/pkg/integrations/aws"
 	_ "github.com/superplanehq/superplane/pkg/integrations/azure"
+	_ "github.com/superplanehq/superplane/pkg/integrations/bedrock"
 	_ "github.com/superplanehq/superplane/pkg/integrations/bitbucket"
 	_ "github.com/superplanehq/superplane/pkg/integrations/circleci"
 	_ "github.com/superplanehq/superplane/pkg/integrations/claude"

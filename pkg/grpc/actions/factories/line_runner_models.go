@@ -325,8 +325,8 @@ func concreteLineRunnerModels(ids []string) []string {
 }
 
 func runnerNodeProvider(node models.Node) (string, bool) {
-	if provider, _ := node.Configuration["llmProvider"].(string); strings.TrimSpace(provider) == models.UsageProviderCustom {
-		return models.UsageProviderCustom, true
+	if provider := configString(node.Configuration, "llmProvider"); provider == models.UsageProviderCustom || provider == models.UsageProviderBedrock {
+		return provider, true
 	}
 	return runnerComponentProvider(node.ComponentName())
 }

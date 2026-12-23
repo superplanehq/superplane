@@ -59,6 +59,9 @@ func RecordRunnerLLMUsage(usage core.UsageRecorder, logger *log.Entry, finishedE
 
 func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMessage) (core.UsageRecord, bool) {
 	parsed := parseRunnerResultUsage(result)
+	if provider == models.UsageProviderBedrock {
+		parsed.CostMicros = nil
+	}
 	total := parsed.InputTokens + parsed.OutputTokens + parsed.CacheReadTokens + parsed.CacheWriteTokens + parsed.ReasoningTokens
 	measuredZero := provider == models.UsageProviderCursor && parsed.Measured
 	if total == 0 && parsed.CostMicros == nil && !measuredZero {
@@ -68,6 +71,8 @@ func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMess
 	model := modelid.CatalogModelID(parsed.Model)
 	if provider == models.UsageProviderCursor {
 		model = parsed.Model
+	} else if provider == models.UsageProviderBedrock {
+		model = configurationString(configuration, "model")
 	} else if model == "" {
 		model = modelid.CatalogModelID(configurationString(configuration, "model"))
 	}
@@ -79,6 +84,9 @@ func ParseRunnerLLMUsage(provider string, configuration any, result json.RawMess
 	}
 
 	fundingSource := FundingSourceForCredentials(configurationCredentialsSource(configuration))
+	if provider == models.UsageProviderBedrock {
+		fundingSource = models.UsageFundingSourceBYOK
+	}
 	if provider == models.UsageProviderCursor {
 		// Cursor always uses the confirmed funding member's subscription.
 		fundingSource = models.UsageFundingSourceSubscription
@@ -106,8 +114,8 @@ func providerForFinishedEvent(finishedEventType string, configuration any) (stri
 	case "runnerCursor.finished":
 		return models.UsageProviderCursor, true
 	case "runnerOpenRouter.finished":
-		if configurationString(configuration, "llmProvider") == models.UsageProviderCustom {
-			return models.UsageProviderCustom, true
+		if provider := configurationString(configuration, "llmProvider"); provider == models.UsageProviderCustom || provider == models.UsageProviderBedrock {
+			return provider, true
 		}
 		return models.UsageProviderOpenRouter, true
 	case "runnerSuperPlane.finished":

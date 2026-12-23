@@ -3,6 +3,7 @@ const BYOK_PROVIDER_PRODUCT_NAMES: Record<string, string> = {
   openai: "OpenAI",
   openrouter: "OpenRouter",
   custom: "Custom provider",
+  bedrock: "Amazon Bedrock",
 };
 
 export const CUSTOM_LLM_API_TYPES = [

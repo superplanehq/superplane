@@ -172,12 +172,15 @@ func (s *workspaceModelSources) addClaudeSubscription(tx *gorm.DB, caller *works
 func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB, deps IntakeDependencies, caller *workspaceSetupCaller, options workspaceModelOptions) error {
 	org := caller.organization.ID
 	allowed, err := models.OrganizationBYOKAccess(tx, org, "")
-	if err != nil || !allowed {
-		return err
-	}
-	custom, err := models.OrganizationBYOKAccess(tx, org, modelSourceCustom)
 	if err != nil {
 		return err
+	}
+	custom := false
+	if allowed {
+		custom, err = models.OrganizationBYOKAccess(tx, org, modelSourceCustom)
+		if err != nil {
+			return err
+		}
 	}
 	canConnect := false
 	if caller.user.IsHuman() {
@@ -196,11 +199,23 @@ func (s *workspaceModelSources) addProviderKeys(ctx context.Context, tx *gorm.DB
 		{id: modelSourceOpenAI, name: "OpenAI", harness: models.FactoryOnboardingAgentHarnessCodex},
 		{id: modelSourceOpenRouter, name: "OpenRouter", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
 		{id: modelSourceCustom, name: "Custom provider", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
+		{id: models.UsageProviderBedrock, name: "Amazon Bedrock", harness: models.FactoryOnboardingAgentHarnessClaudeCode},
 	} {
 		if options.requested != "" && options.requested != source.id {
 			continue
 		}
 		if source.id == modelSourceCustom && !custom {
+			continue
+		}
+		if source.id == models.UsageProviderBedrock {
+			bedrockAllowed, err := models.OrganizationBYOKAccess(tx, org, source.id)
+			if err != nil {
+				return err
+			}
+			if !bedrockAllowed {
+				continue
+			}
+		} else if !allowed {
 			continue
 		}
 		ids, saved := policies[source.id]

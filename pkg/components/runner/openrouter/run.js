@@ -251,6 +251,9 @@ function openRouterModelId(model) {
 }
 
 function agentModelId(model, env) {
+  if (envFlag(env, "SUPERPLANE_BEDROCK_REGION")) {
+    return model ? `amazon-bedrock/${model}` : "";
+  }
   const custom = customLLMFromEnv(env);
   if (!custom) {
     return openRouterModelId(model);
@@ -875,7 +878,26 @@ function buildOpenCodeConfig({
   };
   const custom = customLLMFromEnv(env);
   const modelIds = uniqueCatalogModels(models);
-  if (custom) {
+  const bedrockRegion = String(env.SUPERPLANE_BEDROCK_REGION || "").trim();
+  if (bedrockRegion) {
+    config.enabled_providers = ["amazon-bedrock"];
+    if (modelIds.length === 1) {
+      config.model = agentModelId(modelIds[0], env);
+      config.small_model = config.model;
+    }
+    config.provider = {
+      "amazon-bedrock": {
+        npm: "@ai-sdk/amazon-bedrock",
+        options: { region: bedrockRegion, endpoint: `https://bedrock-runtime.${bedrockRegion}.amazonaws.com` },
+        whitelist: modelIds,
+        models: Object.fromEntries(modelIds.map((id) => [id, {
+          id, name: id, tool_call: true, attachment: true,
+          modalities: { input: ["text", "image"], output: ["text"] },
+          limit: { context: 64_000, output: 4_096 },
+        }])),
+      },
+    };
+  } else if (custom) {
     const modelEntries = {};
     for (const id of modelIds) {
       modelEntries[id] = {
@@ -996,6 +1018,14 @@ function openCodeProcessEnv(taskDir, baseEnv = process.env) {
   ]) {
     delete env[key];
   }
+  if (envFlag(env, "SUPERPLANE_BEDROCK_REGION")) {
+    for (const key of Object.keys(env)) {
+      if (key.startsWith("AWS_") && key !== "AWS_BEARER_TOKEN_BEDROCK") delete env[key];
+    }
+    env.AWS_REGION = env.SUPERPLANE_BEDROCK_REGION;
+  } else {
+    delete env.AWS_BEARER_TOKEN_BEDROCK;
+  }
   return env;
 }
 
@@ -1041,7 +1071,7 @@ function ensureOpenCodeModelCatalog(
   childEnv,
   run = spawnSync,
 ) {
-  if (customLLMFromEnv(childEnv)) {
+  if (envFlag(childEnv, "SUPERPLANE_BEDROCK_REGION") || customLLMFromEnv(childEnv)) {
     return "config";
   }
   if (!model) {
@@ -1133,6 +1163,10 @@ function main() {
 async function runPrompt(promptFile, model, helpers = {}) {
   const thinking = helpers.thinking || "";
   const env = helpers.env || process.env;
+  const bedrock = envFlag(env, "SUPERPLANE_BEDROCK_REGION");
+  if (bedrock && (!envFlag(env, "AWS_BEARER_TOKEN_BEDROCK") || !model)) {
+    throw new Error("Amazon Bedrock requires a connection and model");
+  }
   const sp = env.SUPERPLANE_TASK_DIR;
   if (!sp) {
     throw new Error("SUPERPLANE_TASK_DIR is required");
@@ -1174,7 +1208,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
     env.PLAYWRIGHT_MCP_BROWSER = env.PLAYWRIGHT_MCP_BROWSER || "chromium";
   }
   const activity = loadActivityStreamModule().createActivityStream({
-    provider: "openrouter",
+    provider: bedrock ? "bedrock" : "openrouter",
     env,
     turn: promptCount + 1,
   });
@@ -1196,7 +1230,7 @@ async function runPrompt(promptFile, model, helpers = {}) {
     );
   }
   let providerOrder = [];
-  if (!customLLMFromEnv(env) && currentModel) {
+  if (!bedrock && !customLLMFromEnv(env) && currentModel) {
     const endpoints = await listModelEndpoints(currentModel, env, helpers.fetch);
     providerOrder = orderProviderTags(endpoints);
     printLiveLogLine(providerOrderLogLine(providerOrder));

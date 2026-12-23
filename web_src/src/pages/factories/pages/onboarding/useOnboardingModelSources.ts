@@ -11,6 +11,7 @@ const providerSources: Record<AgentProviderId, string> = {
   openai: "openai",
   openrouter: "openrouter",
   customLlm: "custom",
+  bedrock: "bedrock",
 };
 
 export function modelSourceId(plan: OnboardingAgentPlan) {

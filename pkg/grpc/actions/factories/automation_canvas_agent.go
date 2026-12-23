@@ -88,6 +88,9 @@ func resolveAutomationAgent(tx *gorm.DB, factory *models.Factory, source *automa
 		}
 		agent.LLMProvider = installed.LLMProvider
 	}
+	if agent.LLMProvider == models.UsageProviderBedrock && settings != nil && settings.EnableReviewer {
+		return nil, source.Diagnostic("agent.enableReviewer", "The optional reviewer is unavailable with Amazon Bedrock.")
+	}
 	if err := agent.checkSubscriptionFeature(tx, factory); err != nil {
 		return nil, err
 	}

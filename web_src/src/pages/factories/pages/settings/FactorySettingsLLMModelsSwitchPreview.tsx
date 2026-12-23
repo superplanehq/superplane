@@ -23,7 +23,7 @@ import {
   ORGANIZATION_LLM_MODELS_COPY as COPY,
 } from "./organizationLLMModelsCopy";
 
-export type LLMModelsSwitchProvider = "anthropic" | "openai" | "openrouter" | "custom";
+export type LLMModelsSwitchProvider = "anthropic" | "openai" | "openrouter" | "custom" | "bedrock";
 
 export type CustomProviderConnection = {
   apiKey: string;
@@ -52,6 +52,7 @@ const PROVIDER_MODELS: Record<LLMModelsSwitchProvider, string[]> = {
   openai: ["gpt-5", "gpt-4.1"],
   openrouter: ["anthropic/claude-sonnet-4-6", "openai/gpt-5"],
   custom: [],
+  bedrock: [],
 };
 
 export interface FactorySettingsLLMModelsSwitchPreviewProps {

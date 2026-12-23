@@ -104,6 +104,29 @@ func Test__RecordUsage__SubscriptionCostsNothingAndIsNotHosted(t *testing.T) {
 	assert.Zero(t, rows[0].BYOKCostCents())
 }
 
+func TestBedrockUsageDoesNotDebitHostedCredit(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	execution := dispatchWorkOrderExecution(t, r)
+	runID := requireExecutionRunID(t, execution)
+	input := sonnetUsage(t, r, runID)
+	input.Provider = models.UsageProviderBedrock
+	input.Model = "arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-lite-v1:0"
+	input.FundingSource = models.UsageFundingSourceBYOK
+	input.CostMicros = nil
+	before, err := billingmodels.RemainingHostedCreditMicros(db, []uuid.UUID{r.Organization.ID})
+	require.NoError(t, err)
+	require.NoError(t, models.RecordUsage(db, input))
+	event := requireUsageEventForRun(t, db, runID)
+	assert.Equal(t, input.Model, event.Model)
+	assert.Equal(t, input.FundingSource, event.FundingSource)
+	assert.Equal(t, input.TotalTokens, event.TotalTokens)
+	assert.Zero(t, event.CostMicros)
+	after, err := billingmodels.RemainingHostedCreditMicros(db, []uuid.UUID{r.Organization.ID})
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
 func Test__RecordUsage__SameNodeExecutionRecordsEachBilledCall(t *testing.T) {
 	r := support.Setup(t)
 	db := database.DB(t.Context())

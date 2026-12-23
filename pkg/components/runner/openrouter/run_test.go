@@ -129,6 +129,33 @@ func TestBuildOpenCodeConfigWritesCustomProvider(t *testing.T) {
 	assert.NotContains(t, args, "openrouter/kimi-k3")
 }
 
+func TestBedrockPromptUsesExplicitNativeTargetAndRedactsKey(t *testing.T) {
+	target := "arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-lite-v1:0"
+	const key = "fixture-bedrock-secret"
+	result := runOpenRouterPrompt(t, promptHarness{
+		model:  target,
+		spawns: []spawnScript{successSpawn("Do not publish " + key)},
+		env: map[string]string{
+			"SUPERPLANE_BEDROCK_REGION": "eu-west-1", "AWS_REGION": "us-east-1",
+			"AWS_ACCESS_KEY_ID": "fixture-host-identity", "AWS_BEARER_TOKEN_BEDROCK": key,
+		},
+	})
+	require.Zero(t, result.exitCode, result.stderr)
+	require.Len(t, result.spawns, 1)
+	require.Contains(t, result.spawns[0], "amazon-bedrock/"+target)
+	env := result.childOptions[0].Env
+	require.Equal(t, "eu-west-1", env["AWS_REGION"])
+	require.Equal(t, key, env["AWS_BEARER_TOKEN_BEDROCK"])
+	require.NotContains(t, env, "AWS_ACCESS_KEY_ID")
+	config, err := os.ReadFile(filepath.Join(result.taskDir, "opencode.json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(config), key)
+	require.Contains(t, string(config), "https://bedrock-runtime.eu-west-1.amazonaws.com")
+	require.Contains(t, string(config), `"`+target+`"`)
+	require.Contains(t, string(config), "@ai-sdk/amazon-bedrock")
+	require.NotContains(t, result.output+result.stderr+result.resultFile, key)
+}
+
 func TestBuildOpenCodeConfigWritesBaseURLAndAnalysisMCP(t *testing.T) {
 	config := jsBuildConfig(t, "/task", map[string]string{
 		"OPENROUTER_API_KEY":               "sk-or",
@@ -1912,7 +1939,7 @@ const helpers = {
     return catalogSource;
   },
   spawnOpenCode(args, options) {
-    childOptions.push({ cwd: options.cwd, env: Object.fromEntries(Object.entries(options.env).filter(([key]) => key.startsWith("OPENCODE_"))) });
+    childOptions.push({ cwd: options.cwd, env: Object.fromEntries(Object.entries(options.env).filter(([key]) => key.startsWith("OPENCODE_") || (process.env.SUPERPLANE_BEDROCK_REGION && key.startsWith("AWS_")))) });
     const spec = spawns[index] || { exitCode: 1, stderr: "unexpected extra spawn", stdout: [] };
     index += 1;
     calls.push(args);

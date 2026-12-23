@@ -41,7 +41,7 @@ func PortableAutomationModelID(value, providerHint string) (string, error) {
 			parsed, err := ParseSelectableLLMModelKey(model)
 			return parsed.Model.ID, err
 		}
-		if !cursorNative && (provider == UsageProviderCustom || slices.Contains(hostedLLMProviders, provider)) {
+		if !cursorNative && (provider == UsageProviderCustom || provider == UsageProviderBedrock || slices.Contains(hostedLLMProviders, provider)) {
 			// A native model ID can itself contain the routing separator.
 			model = strings.TrimSpace(rest)
 			if model == "" {
@@ -51,7 +51,7 @@ func PortableAutomationModelID(value, providerHint string) (string, error) {
 			return "", ErrSelectableLLMModelIncomplete
 		}
 	}
-	if cursorNative {
+	if cursorNative || providerHint == UsageProviderBedrock || strings.HasPrefix(model, "arn:aws:bedrock:") {
 		return model, nil
 	}
 	if native, found := strings.CutPrefix(model, "openai/"); found && isOpenAICatalogModel(native) {

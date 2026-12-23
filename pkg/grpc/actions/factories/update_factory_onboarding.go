@@ -220,6 +220,9 @@ func requireOnboardingAgentBYOK(tx *gorm.DB, orgID uuid.UUID, integrationID stri
 	if integration.AppName == models.CustomLLMAppName {
 		provider = models.UsageProviderCustom
 	}
+	if integration.AppName == models.UsageProviderBedrock {
+		provider = models.UsageProviderBedrock
+	}
 	return models.RequireOrganizationBYOKAccess(tx, orgID, provider)
 }
 
@@ -421,7 +424,7 @@ func validateOnboardingAgentResources(db *gorm.DB, organizationID uuid.UUID, con
 		}
 		expectedNames := map[string][]string{
 			// OpenCode agents (OpenRouter and a custom provider) use this harness.
-			models.FactoryOnboardingAgentHarnessClaudeCode: {"claude", "openrouter", models.CustomLLMAppName},
+			models.FactoryOnboardingAgentHarnessClaudeCode: {"claude", "openrouter", models.CustomLLMAppName, models.UsageProviderBedrock},
 			models.FactoryOnboardingAgentHarnessCursor:     {"cursor"},
 			models.FactoryOnboardingAgentHarnessCodex:      {"openai"},
 		}[config.AgentHarness]

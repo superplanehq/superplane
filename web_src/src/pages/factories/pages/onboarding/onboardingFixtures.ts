@@ -8,6 +8,7 @@ export type IntegrationId =
   | "openai"
   | "openrouter"
   | "customLlm"
+  | "bedrock"
   | "linear"
   | "jira";
 export type AgentHarnessId = "claude-code" | "codex";
@@ -66,6 +67,12 @@ export const CUSTOM_PROVIDER_OPTION: IntegrationOption = {
   id: "customLlm",
   label: "Custom provider",
   detail: "Set a provider URL, token, and API type.",
+};
+
+export const BEDROCK_OPTION: IntegrationOption = {
+  id: "bedrock",
+  label: "Amazon Bedrock",
+  detail: "Use an API key and models from your AWS account.",
 };
 
 /** Large enough that Storybook can demonstrate search filtering. */
@@ -182,6 +189,8 @@ export function integrationLabel(id: IntegrationId) {
       return "OpenRouter";
     case "customLlm":
       return "Custom provider";
+    case "bedrock":
+      return "Amazon Bedrock";
     case "linear":
       return "Linear";
     case "jira":

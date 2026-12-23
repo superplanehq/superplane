@@ -4,7 +4,7 @@ import { formatUsdCents } from "@/pages/factories/lib/workOrderUsage";
 import type { SubscriptionProvider } from "@/lib/subscriptionAssignment";
 import type { IntegrationId } from "./onboardingFixtures";
 
-export const AGENT_PROVIDER_IDS = ["claude", "openai", "openrouter", "customLlm"] as const;
+export const AGENT_PROVIDER_IDS = ["claude", "openai", "openrouter", "customLlm", "bedrock"] as const;
 
 export type AgentProviderId = (typeof AGENT_PROVIDER_IDS)[number];
 
@@ -26,8 +26,8 @@ export type OnboardingAgentPlan = {
   model: string;
   /** Model for agents that weigh evidence rather than write code, such as planning. */
   planningModel: string;
-  /** Set when the agent runs OpenCode against a custom provider. */
-  llmProvider?: "custom";
+  /** Set when OpenCode uses a specific API key provider. */
+  llmProvider?: "custom" | "bedrock";
 };
 
 export type HostedModelsByProvider = Record<HostedLLMProviderId, string[]>;
@@ -47,7 +47,7 @@ type AgentProviderSpec = {
   planningModelFamily?: string;
 };
 
-const AGENT_PROVIDER_SPECS: Record<AgentProviderId, AgentProviderSpec> = {
+const AGENT_PROVIDER_SPECS: Record<Exclude<AgentProviderId, "customLlm" | "bedrock">, AgentProviderSpec> = {
   claude: {
     component: "runnerClaudeCode",
     hostedProvider: "anthropic",
@@ -73,14 +73,6 @@ const AGENT_PROVIDER_SPECS: Record<AgentProviderId, AgentProviderSpec> = {
     defaultModel: "anthropic/claude-sonnet-4-6",
     defaultPlanningModel: "anthropic/claude-opus-5-5",
     planningModelHint: "opus",
-  },
-  customLlm: {
-    component: "runnerOpenRouter",
-    hostedProvider: "openrouter",
-    harness: "AGENT_HARNESS_CLAUDE_CODE",
-    defaultModel: "",
-    defaultPlanningModel: "",
-    planningModelHint: "",
   },
 };
 
@@ -113,6 +105,7 @@ export function resolveOnboardingAgent(args: {
   hostedModels: HostedModelsByProvider;
   /** Model ids returned by a connected custom provider. */
   customModels?: string[];
+  bedrockModels?: string[];
   hostedAvailable?: boolean;
   /** Require a connected provider key instead of falling back to hosted models. */
   preferOwnKey?: boolean;
@@ -135,10 +128,12 @@ function connectedProviderPlan(args: {
   connected: Set<IntegrationId>;
   hostedModels: HostedModelsByProvider;
   customModels?: string[];
+  bedrockModels?: string[];
 }): OnboardingAgentPlan | undefined {
   for (const providerId of AGENT_PROVIDER_IDS) {
     if (!args.connected.has(providerId)) continue;
-    const plan = planForConnectedProvider(providerId, args.hostedModels, args.customModels ?? []);
+    const explicitModels = providerId === "bedrock" ? args.bedrockModels : args.customModels;
+    const plan = planForConnectedProvider(providerId, args.hostedModels, explicitModels ?? []);
     if (plan) return plan;
   }
   return undefined;
@@ -255,10 +250,10 @@ export function hostedCreditGrantCopy(remainingCreditCents: number): string {
 function planForConnectedProvider(
   providerId: AgentProviderId,
   hostedModels: HostedModelsByProvider,
-  customModels: string[],
+  explicitModels: string[],
 ): OnboardingAgentPlan | undefined {
-  if (providerId === "customLlm") {
-    const model = [...customModels]
+  if (providerId === "customLlm" || providerId === "bedrock") {
+    const model = [...explicitModels]
       .map((id) => id.trim())
       .filter(Boolean)
       .sort()[0];
@@ -271,7 +266,7 @@ function planForConnectedProvider(
       harness: "AGENT_HARNESS_CLAUDE_CODE",
       model,
       planningModel: model,
-      llmProvider: "custom",
+      llmProvider: providerId === "bedrock" ? "bedrock" : "custom",
     };
   }
   const spec = AGENT_PROVIDER_SPECS[providerId];

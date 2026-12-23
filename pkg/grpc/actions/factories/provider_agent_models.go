@@ -3,6 +3,8 @@ package factories
 import (
 	"slices"
 	"strings"
+
+	"github.com/superplanehq/superplane/pkg/models"
 )
 
 // providerAgentModelSpec matches the onboarding agent plan. The run model
@@ -37,7 +39,7 @@ var providerAgentModelSpecs = map[string]providerAgentModelSpec{
 }
 
 func agentModelsForSource(source string, modelIDs []string) (string, string) {
-	if source == modelSourceCustom {
+	if source == modelSourceCustom || source == models.UsageProviderBedrock {
 		ids := uniqueSortedModelIDs(modelIDs)
 		if len(ids) == 0 {
 			return "", ""
