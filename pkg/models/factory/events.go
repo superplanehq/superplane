@@ -8,6 +8,7 @@ const (
 	// Work order events. `order.status.updated` is the sole authoritative
 	// lifecycle event: every FSM transition emits one, enriched with the
 	// actor / automation / originating run / app when applicable.
+	EventTypeOrderLabelsUpdated    = "order.labels.updated"
 	EventTypeOrderAssigneesUpdated = "order.assignees.updated"
 	// EventTypeOrderUpdated is a websocket-only notification reason.
 	// Title and description edits update the row in place and do not
@@ -101,6 +102,20 @@ const (
 )
 
 // Events
+
+type TaskLabelRef struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+type WorkOrderLabelsUpdated struct {
+	Order   *WorkOrderRef  `json:"order"`
+	User    *UserRef       `json:"user,omitempty"`
+	Run     *RunRef        `json:"run,omitempty"`
+	App     *AppRef        `json:"app,omitempty"`
+	Added   []TaskLabelRef `json:"added,omitempty"`
+	Removed []TaskLabelRef `json:"removed,omitempty"`
+}
 
 // WorkOrderAssigneesUpdated records an owner change. User is empty when
 // the planning agent chose the owner; Source is then "agent" and Reason says

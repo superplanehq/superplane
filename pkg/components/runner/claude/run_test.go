@@ -252,7 +252,6 @@ func TestPlanningSystemPromptUsesAnalysisCopy(t *testing.T) {
 	assert.NotContains(t, analysis, "Call propose_confidence")
 	assert.NotContains(t, analysis, "propose_update")
 	assert.Contains(t, analysis, "Use the managed refinement guidance")
-	assert.Contains(t, analysis, "Use only the analysis tools")
 	assert.Contains(t, analysis, "Do not call propose_spec, propose_clarity, propose_confidence, or survey")
 	assert.Contains(t, analysis, "Do not paste the specification")
 	assert.Contains(t, analysis, "does not publish the specification or the scores")

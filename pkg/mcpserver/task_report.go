@@ -137,18 +137,19 @@ type reportFactory struct {
 }
 
 type reportTask struct {
-	ID          string `json:"id"`
-	Key         string `json:"key"`
-	Number      int64  `json:"number"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	State       string `json:"state"`
-	Result      string `json:"result"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
-	SourceURL   string `json:"source_url"`
-	SourceLabel string `json:"source_label"`
-	URL         string `json:"url"`
+	Labels      []*pb.TaskLabel `json:"labels,omitzero"`
+	ID          string          `json:"id"`
+	Key         string          `json:"key"`
+	Number      int64           `json:"number"`
+	Title       string          `json:"title"`
+	Description string          `json:"description"`
+	State       string          `json:"state"`
+	Result      string          `json:"result"`
+	CreatedAt   string          `json:"created_at"`
+	UpdatedAt   string          `json:"updated_at"`
+	SourceURL   string          `json:"source_url"`
+	SourceLabel string          `json:"source_label"`
+	URL         string          `json:"url"`
 }
 
 type reportUsage struct {
@@ -261,6 +262,7 @@ func taskReportJSON(report *factories.TaskReport, links taskLinks) taskReportDoc
 
 func reportTaskJSON(order *pb.WorkOrder, links taskLinks) reportTask {
 	task := reportTask{
+		Labels:      order.GetLabels(),
 		ID:          order.GetId(),
 		Key:         order.GetKey(),
 		Number:      order.GetNumber(),
