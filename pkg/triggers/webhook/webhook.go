@@ -78,7 +78,7 @@ func (w *Webhook) Documentation() string {
 
 The webhook payload includes:
 - **body**: Parsed request body (JSON if possible, otherwise raw data)
-- **headers**: All HTTP headers from the request
+- **headers**: HTTP headers from the request. SuperPlane masks the header it uses to verify the token or HMAC signature before it stores the event.
 
 ## Security
 
@@ -285,12 +285,13 @@ func (w *Webhook) Cleanup(ctx core.TriggerContext) error {
 }
 
 // Authenticate checks a request against the configured authentication mode.
-// It masks the token header in place so emitted events do not carry the secret.
+// It masks the authentication header in place so emitted events do not carry its value.
 // The "none" mode accepts every request.
 func Authenticate(config Configuration, secret []byte, headers http.Header, body []byte) (int, error) {
 	switch config.Authentication {
 	case "signature":
-		signature := headers.Get(config.SignatureHeaderName())
+		headerName := config.SignatureHeaderName()
+		signature := headers.Get(headerName)
 		if signature == "" {
 			return http.StatusForbidden, fmt.Errorf("missing signature header")
 		}
@@ -303,6 +304,8 @@ func Authenticate(config Configuration, secret []byte, headers http.Header, body
 		if err := crypto.VerifySignature(secret, body, signature); err != nil {
 			return http.StatusForbidden, fmt.Errorf("invalid signature")
 		}
+
+		headers.Set(headerName, "********")
 	case "bearer":
 		authHeader := headers.Get("Authorization")
 		if authHeader == "" {

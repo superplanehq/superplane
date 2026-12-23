@@ -20,8 +20,8 @@ var factoryWebhookAuthenticationModes = []string{
 }
 
 // authenticateFactoryWebhook checks a request to a webhook from the workspace
-// settings once, before any listening automation sees it. It masks the token
-// header in place.
+// settings once, before any listening automation sees it. It masks the
+// authentication header in place.
 func (s *Server) authenticateFactoryWebhook(ctx context.Context, webhook *models.Webhook, headers http.Header, body []byte) (int, error) {
 	config := webhook.AuthenticationConfig()
 	if !slices.Contains(factoryWebhookAuthenticationModes, config.Authentication) {
