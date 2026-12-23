@@ -9,15 +9,20 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	agentrunner "github.com/superplanehq/superplane/pkg/components/runner"
 	"github.com/superplanehq/superplane/pkg/yaml"
 )
 
-func TestGitHubFeedbackPushesSignedCommitWithCleanWorkingTree(t *testing.T) {
+func TestGitHubFeedbackPushAndResult(t *testing.T) {
 	cases := []struct {
-		name  string
-		build func(prFeedbackBuildRequest) *yaml.Canvas
+		name      string
+		build     func(prFeedbackBuildRequest) *yaml.Canvas
+		noChanges bool
+		reject    bool
 	}{
 		{name: "discussion", build: buildDiscussionPRFeedbackCanvas},
+		{name: "discussion without changes", build: buildDiscussionPRFeedbackCanvas, noChanges: true},
+		{name: "discussion with rejected push", build: buildDiscussionPRFeedbackCanvas, reject: true},
 		{name: "checks", build: buildChecksPRFeedbackCanvas},
 	}
 	for _, testCase := range cases {
@@ -27,36 +32,61 @@ func TestGitHubFeedbackPushesSignedCommitWithCleanWorkingTree(t *testing.T) {
 			work := t.TempDir()
 			runGit(t, work, "clone", "--branch", "feedback", fileURL(remote), ".")
 			base := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-			canvas := testCase.build(prFeedbackBuildRequest{Repository: "acme/app"})
+			publishCheck := testCase.name != "checks"
+			canvas := testCase.build(prFeedbackBuildRequest{Repository: "acme/app", PublishCheck: publishCheck})
 			runner := findSpecNode(t, canvas, prFeedbackRunnerNodeID)
 
-			bin := filepath.Join(t.TempDir(), "bin")
+			taskDir := t.TempDir()
+			bin := filepath.Join(taskDir, "bin")
 			require.NoError(t, os.Mkdir(bin, 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte("#!/bin/sh\nprintf '{}'\n"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "jq"), []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$REMOTE_HEAD_FIXTURE\"\n"), 0o755))
+			resultFile := filepath.Join(taskDir, "result.json")
+			require.NoError(t, os.WriteFile(filepath.Join(taskDir, "llm_usage.js"), nil, 0o644))
 			env := []string{
 				"PATH=" + bin + ":" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 				"REPO=acme/app", "PR_NUMBER=7", "GITHUB_TOKEN=test", "PR_REVISION=" + base,
 				"REMOTE_HEAD_FIXTURE=" + base,
+				"SUPERPLANE_RESULT_FILE=" + resultFile,
+				"SUPERPLANE_TASK_DIR=" + taskDir,
 			}
 			setup := exec.Command("bash", "-c", runnerStepCommand(t, runner, "Set Up DCO Signing"))
 			setup.Dir, setup.Env = work, env
 			output, err := setup.CombinedOutput()
 			require.NoError(t, err, "%s", output)
 
-			require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte("signed\n"), 0o644))
-			commit := exec.Command(gitBinary(t), "commit", "-am", "fix: address feedback")
-			commit.Dir, commit.Env = work, env
-			output, err = commit.CombinedOutput()
-			require.NoError(t, err, "%s", output)
+			if !testCase.noChanges {
+				require.NoError(t, os.WriteFile(filepath.Join(work, "README"), []byte("signed\n"), 0o644))
+				commit := exec.Command(gitBinary(t), "commit", "-am", "fix: address feedback")
+				commit.Dir, commit.Env = work, env
+				output, err = commit.CombinedOutput()
+				require.NoError(t, err, "%s", output)
+			}
 			assert.Empty(t, strings.TrimSpace(runGit(t, work, "status", "--porcelain")))
+			if testCase.reject {
+				require.NoError(t, os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+			}
 
-			push := exec.Command("bash", "-c", runnerStepCommand(t, runner, "Commit and Push"))
+			require.NoError(t, os.WriteFile(filepath.Join(taskDir, "push.sh"), []byte(runnerStepCommand(t, runner, "Commit and Push")), 0o644))
+			push := exec.Command("bash", "-c", agentrunner.WrapAgentStepCommand(`source "$SUPERPLANE_TASK_DIR/push.sh"`))
 			push.Dir, push.Env = work, env
 			output, err = push.CombinedOutput()
+			if testCase.reject {
+				require.Error(t, err, "%s", output)
+				require.Contains(t, string(output), "pre-receive hook declined")
+				require.NoFileExists(t, resultFile)
+				require.Equal(t, base, strings.TrimSpace(runGit(t, remote, "rev-parse", "refs/heads/feedback")))
+				return
+			}
 			require.NoError(t, err, "%s", output)
-			assert.Equal(t, strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD")),
+			head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
+			assert.Equal(t, head,
 				strings.TrimSpace(runGit(t, remote, "rev-parse", "refs/heads/feedback")))
+			if publishCheck {
+				result, err := os.ReadFile(resultFile)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"feedbackStart":"`+base+`","feedbackHead":"`+head+`"}`, string(result))
+			}
 		})
 	}
 }
@@ -91,9 +121,11 @@ func testSuperPlaneReviewFixPush(t *testing.T, scenario string, pushes, fails bo
 	}
 	head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
 	batch := strings.Repeat("a", 64)
-	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{Repository: "acme/app", FixSuperPlaneReviews: true})
+	canvas := buildDiscussionPRFeedbackCanvas(prFeedbackBuildRequest{Repository: "acme/app", FixSuperPlaneReviews: true, PublishCheck: true})
 	runner := findSpecNode(t, canvas, prFeedbackReviewRunnerNodeID)
 	dir := t.TempDir()
+	resultFile := filepath.Join(dir, "result.json")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "llm_usage.js"), nil, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "gh"), []byte(`#!/bin/bash
 set -eu
 thread() {
@@ -124,7 +156,9 @@ case "$1 $2" in
       [[ "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" != "$REVIEW_SHA" ]]
       jq -n --arg id "${4#id=}" '{data:{resolveReviewThread:{thread:{id:$id,isResolved:true}}}}'
     elif [[ "$args" == *--paginate* ]]; then
-      { thread fixed true false false true;
+      fixed_outdated=false
+      if [[ "$(git -C "$REMOTE" rev-parse refs/heads/feedback)" != "$REVIEW_SHA" ]]; then fixed_outdated=true; fi
+      { thread fixed true false "$fixed_outdated" true;
         if [[ "$SCENARIO" == partial ]]; then thread unfixed true false false true; fi
         thread resolved true true false true; thread outdated true false true true;
         thread human false false false true; thread other true false false true; } |
@@ -137,12 +171,18 @@ case "$1 $2" in
 esac
 `), 0o755))
 	run := func(step, scenario string) error {
-		cmd := exec.Command("bash", "-c", runnerStepCommand(t, runner, step))
+		command := runnerStepCommand(t, runner, step)
+		if step == "Commit and Push" {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "push.sh"), []byte(command), 0o644))
+			command = agentrunner.WrapAgentStepCommand(`source "$SUPERPLANE_TASK_DIR/push.sh"`)
+		}
+		cmd := exec.Command("bash", "-c", command)
 		cmd.Dir = work
 		cmd.Env = []string{
 			"PATH=" + dir + ":" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 			"REPO=acme/app", "PR_NUMBER=7", "PR_HEAD=feedback", "GITHUB_TOKEN=test", "SUPERPLANE_TASK_DIR=" + dir,
 			"REVIEW_ID=100", "REVIEW_BATCH=" + batch, "REVIEW_SHA=" + head, "REMOTE=" + remote, "SCENARIO=" + scenario,
+			"SUPERPLANE_RESULT_FILE=" + resultFile,
 		}
 		output, err := cmd.CombinedOutput()
 		t.Log(string(output))
@@ -197,10 +237,22 @@ esac
 	if fails {
 		require.Error(t, err)
 		require.NoFileExists(t, filepath.Join(dir, "published"))
+		require.NoFileExists(t, resultFile)
 		return
 	}
 	require.NoError(t, err)
+	result, err := os.ReadFile(resultFile)
+	require.NoError(t, err)
+	remoteHead := strings.TrimSpace(runGit(t, remote, "rev-parse", "refs/heads/feedback"))
+	require.JSONEq(t, `{"feedbackStart":"`+head+`","feedbackHead":"`+remoteHead+`"}`, string(result))
 	published, err := os.ReadFile(filepath.Join(dir, "published"))
 	require.NoError(t, err)
-	require.Equal(t, "Fixed one finding. The other needs review.", string(published))
+	require.Contains(t, string(published), "Fixed one finding. The other needs review.")
+	if scenario == "partial" {
+		require.Contains(t, string(published), "[roborev-0123456789abcdef01234567](https://github.com/acme/app/pull/7#fixed)")
+		require.Contains(t, string(published), "[roborev-abcdef0123456789abcdef02](https://github.com/acme/app/pull/7#unfixed)")
+		for _, excluded := range []string{"#resolved", "#human", "#other"} {
+			require.NotContains(t, string(published), excluded)
+		}
+	}
 }
