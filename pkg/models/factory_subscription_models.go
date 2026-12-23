@@ -98,19 +98,6 @@ func (c *FactoryClaudeConnection) CatalogModelChoices() []ClaudeModel {
 	return c.AvailableModels
 }
 
-// RequireClaudeCodeBYOSNodes allows edits to historical canvases after rollback.
-// Adding a node or switching its credentials requires subscription access.
-func RequireClaudeCodeBYOSNodes(tx *gorm.DB, organizationID uuid.UUID, previous, next []Node) error {
-	for _, node := range next {
-		if usesClaudeCodeBYOS(node) && !slices.ContainsFunc(previous, func(old Node) bool {
-			return old.ID == node.ID && usesClaudeCodeBYOS(old)
-		}) {
-			return RequireClaudeSubscriptionAccess(tx, organizationID)
-		}
-	}
-	return nil
-}
-
 // FactorySubscriptionModels intersects the task owner's catalog with workspace policy.
 func FactorySubscriptionModels(tx *gorm.DB, provider SubscriptionProvider, organizationID, factoryID, ownerID uuid.UUID) ([]string, error) {
 	ids, _, err := FactorySubscriptionModelCatalog(tx, provider, organizationID, factoryID, ownerID)
@@ -119,6 +106,19 @@ func FactorySubscriptionModels(tx *gorm.DB, provider SubscriptionProvider, organ
 
 // FactorySubscriptionModelCatalog returns the permitted native IDs and any catalog display names.
 func FactorySubscriptionModelCatalog(tx *gorm.DB, provider SubscriptionProvider, organizationID, factoryID, ownerID uuid.UUID) ([]string, map[string]string, error) {
+	if provider == SubscriptionProviderCursor {
+		selection, err := cursorOwnerModels(tx, organizationID, factoryID, ownerID)
+		if err != nil {
+			return nil, nil, err
+		}
+		ids := make([]string, 0, len(selection.Models))
+		names := make(map[string]string, len(selection.Models))
+		for _, model := range selection.Models {
+			ids = append(ids, model.Model.ID)
+			names[model.Model.ID] = model.Label
+		}
+		return ids, names, nil
+	}
 	if provider == SubscriptionProviderCodex {
 		ids, err := FactoryCodexSubscriptionModels(tx, organizationID, factoryID, ownerID)
 		return ids, nil, err
@@ -142,10 +142,6 @@ func FactorySubscriptionModelCatalog(tx *gorm.DB, provider SubscriptionProvider,
 // LoadClaudeSubscriptionModelCatalog applies workspace policy to a member's Claude models.
 func LoadClaudeSubscriptionModelCatalog(tx *gorm.DB, organizationID, factoryID, ownerID uuid.UUID) (ClaudeSubscriptionModelCatalog, error) {
 	var catalog ClaudeSubscriptionModelCatalog
-	enabled, err := ClaudeSubscriptionAvailable(tx, organizationID)
-	if err != nil || !enabled {
-		return catalog, err
-	}
 	connection, err := FindClaudeConnection(tx, organizationID, ownerID)
 	if errors.Is(err, ErrClaudeConnectionNotFound) {
 		return catalog, nil
@@ -186,6 +182,13 @@ func ResolveFactorySubscriptionModel(tx *gorm.DB, provider SubscriptionProvider,
 	if provider == SubscriptionProviderCodex {
 		return ResolveFactoryCodexSubscriptionModel(tx, organizationID, factoryID, ownerID, requested)
 	}
+	if provider == SubscriptionProviderCursor {
+		selection, err := cursorOwnerModels(tx, organizationID, factoryID, ownerID)
+		if err != nil {
+			return "", err
+		}
+		return selection.resolve(requested)
+	}
 	if provider != SubscriptionProviderClaude {
 		return "", ErrSubscriptionTaskAssociation
 	}
@@ -212,8 +215,10 @@ func ResolveFactoryClaudeSubscriptionModel(tx *gorm.DB, organizationID, factoryI
 	return catalog.defaultModelID, catalog.DefaultModel(), nil
 }
 
-func usesClaudeCodeBYOS(node Node) bool {
-	credentials, _ := node.Configuration["credentials"].(map[string]any)
-	return node.Ref.Component != nil && node.Ref.Component.Name == "runnerClaudeCode" &&
-		configurationStringValue(credentials, "source") == UsageFundingSourceSubscription
+func cursorOwnerModels(tx *gorm.DB, orgID, factoryID, ownerID uuid.UUID) (CursorModelSelection, error) {
+	factory, err := FindFactory(tx, orgID, factoryID)
+	if err != nil {
+		return CursorModelSelection{}, err
+	}
+	return SelectableCursorModels(tx, orgID, factory, ownerID, "")
 }

@@ -23,7 +23,7 @@ export function FirstRunCardScreenHost({
     useOnboardingCardFlow(organizationId, flow);
   const payAsYouGo = !cardStep.planActive || planKey === "pay_as_you_go";
   const memberLimit = cardStep.payAsYouGo?.seatMaximum;
-  const busy = working || flow.busy || (!cardStep.ready && !cardStep.failed);
+  const busy = flow.busy || (!cardStep.failed && (working || !cardStep.ready));
   const billingError = cardStep.failed ? "SuperPlane could not verify billing. Try again." : error;
   if (session)
     return (

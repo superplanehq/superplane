@@ -62,7 +62,8 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	}
 	connect(r.User)
 	ownerConnection := connect(owner.ID)
-	assert.Equal(t, "refresh_required", list(request).CatalogStatus)
+	assert.Equal(t, "owner_refresh_required", list(request).CatalogStatus)
+	assert.Equal(t, "refresh_required", list(&pb.ListSelectableLLMModelsRequest{Provider: "cursor", FundingSource: "subscription"}).CatalogStatus)
 	_, err = resolve("")
 	require.ErrorIs(t, err, models.ErrCursorCatalogRefreshRequired)
 	_, err = resolve("gpt-shared")
@@ -70,10 +71,12 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	save(r.User, []cursor.Model{{ID: "caller-only", Name: "Caller"}, {ID: "gpt-shared", Name: "Shared"}})
 	save(owner.ID, []cursor.Model{{ID: "gpt-shared", Name: "Shared"}, {ID: "owner-only", Name: "Owner", Default: true}})
 	require.NoError(t, db.Model(ownerConnection).UpdateColumn("catalog_observed_at", time.Now().Add(-24*time.Hour)).Error)
-	assert.Equal(t, "caller-only", list(&pb.ListSelectableLLMModelsRequest{Provider: "cursor", FundingSource: "subscription"}).EffectiveDefaultModelId)
+	assert.Empty(t, list(&pb.ListSelectableLLMModelsRequest{Provider: "cursor", FundingSource: "subscription"}).EffectiveDefaultModelId)
 	result := list(request)
 	require.Len(t, result.Models, 2)
 	assert.Equal(t, "subscription::cursor::gpt-shared", result.Models[0].Key)
+	assert.Equal(t, "Grok Build", result.Models[0].GetProvider().GetName())
+	assert.Equal(t, "Grok Build subscription", result.Models[0].GetSource().GetName())
 	assert.Equal(t, "gpt-shared", result.Models[0].PortableId)
 	assert.Equal(t, "Owner", result.Models[1].Label)
 	assert.Equal(t, "owner-only", result.EffectiveDefaultModelId)
@@ -95,10 +98,9 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	inherit := false
 	_, err = models.UpsertFactoryLLMModelAllowlist(db, orgID, factory.ID, "cursor", "subscription", []string{"gpt-shared"}, &inherit)
 	require.NoError(t, err)
-	assert.Equal(t, "gpt-shared", list(request).EffectiveDefaultModelId)
-	defaultID, err = resolve("")
-	require.NoError(t, err)
-	assert.Equal(t, "gpt-shared", defaultID)
+	assert.Empty(t, list(request).EffectiveDefaultModelId)
+	_, err = resolve("")
+	require.ErrorIs(t, err, models.ErrCursorModelChoiceRequired)
 	explicit, err = resolve("gpt-shared")
 	require.NoError(t, err)
 	assert.Equal(t, "gpt-shared", explicit)
@@ -116,7 +118,7 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 
 	// An old API can replace a credential without clearing catalog columns.
 	require.NoError(t, db.Model(ownerConnection).UpdateColumn("credential_ciphertext", []byte("replacement")).Error)
-	assert.Equal(t, "refresh_required", list(request).CatalogStatus)
+	assert.Equal(t, "owner_refresh_required", list(request).CatalogStatus)
 	_, err = resolve("owner-only")
 	require.ErrorIs(t, err, models.ErrCursorCatalogRefreshRequired)
 	save(owner.ID, []cursor.Model{{ID: "gpt-shared", Name: "Shared", Default: true}})
@@ -128,7 +130,7 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	assert.Equal(t, "ready", result.CatalogStatus)
 	assert.Empty(t, result.Models)
 	save(owner.ID, []cursor.Model{{ID: "gpt-shared"}})
-	assert.Equal(t, "gpt-shared", list(request).EffectiveDefaultModelId)
+	assert.Empty(t, list(request).EffectiveDefaultModelId)
 	account, err := models.FindAccountByID(owner.AccountID.String())
 	require.NoError(t, err)
 	require.NoError(t, account.Block(db, time.Now()))
@@ -140,11 +142,36 @@ func TestSelectableCursorModelsUsesSavedOwnerAndWorkspacePolicy(t *testing.T) {
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User, owner.ID}))
 	assert.Empty(t, list(request).Models)
 	require.NoError(t, order.ReplaceAssignees(db, []uuid.UUID{r.User}))
-	assert.Equal(t, "caller-only", list(request).EffectiveDefaultModelId)
+	assert.Empty(t, list(request).EffectiveDefaultModelId)
+	support.SetHostedDefaultModel(t, "hosted-model")
 	require.NoError(t, models.DisableExperimentalFeature(orgID, features.FeatureCursor))
 	assert.Equal(t, "unavailable", list(request).CatalogStatus)
 	_, err = resolve("caller-only")
 	require.ErrorIs(t, err, models.ErrCursorModelChoiceRequired)
+}
+
+func TestSharedCursorCatalogRequiresItsOwnerToRefresh(t *testing.T) {
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	orgID := r.Organization.ID
+	require.NoError(t, models.EnableExperimentalFeature(orgID, features.FeatureCursor))
+	owner := support.CreateUser(t, r, orgID)
+	factory, err := models.CreateFactory(db, orgID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	subscription, provider, ownerID := true, string(models.SubscriptionProviderCursor), owner.ID.String()
+	require.NoError(t, factory.UpdateOnboarding(db, models.FactoryOnboardingPatch{
+		CodexSubscription: &subscription, MemberSubscriptionProvider: &provider, CodexDefaultOwnerID: &ownerID,
+	}))
+	connection, started, err := models.BeginCursorLogin(db, orgID, owner.ID, time.Now())
+	require.NoError(t, err)
+	require.True(t, started)
+	require.NoError(t, connection.CompleteLogin(db, []byte("fixture"), time.Now().Add(time.Hour), time.Now()))
+	for member, status := range map[uuid.UUID]string{r.User: "owner_refresh_required", owner.ID: "refresh_required"} {
+		ctx := authentication.SetUserIdInMetadata(t.Context(), member.String())
+		listed, err := ListSelectableLLMModels(ctx, nil, orgID.String(), &pb.ListSelectableLLMModelsRequest{FactoryId: factory.ID.String()})
+		require.NoError(t, err)
+		require.Equal(t, status, listed.CatalogStatus)
+	}
 }
 
 func Test__ListSelectableLLMModels(t *testing.T) {
@@ -249,7 +276,6 @@ func Test__ListSelectableLLMModels__UsesClaudeSubscriptionCatalog(t *testing.T) 
 	r := support.Setup(t)
 	ctx := authentication.SetUserIdInMetadata(t.Context(), r.User.String())
 	db := database.DB(ctx)
-	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureClaudeCodeBYOS))
 	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
 	require.NoError(t, err)
 	subscription, provider := true, string(models.SubscriptionProviderClaude)

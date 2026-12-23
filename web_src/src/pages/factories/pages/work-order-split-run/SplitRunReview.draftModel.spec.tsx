@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "bun:test";
@@ -138,6 +138,242 @@ describe("SplitRunReview draft model select", () => {
     render(<Selector disabled />);
     expect(screen.getByTestId("split-run-draft-model")).toBeDisabled();
   });
+
+  it.each(["desktop", "mobile"])("keeps classic Auto and the smart Cost variant selectable on %s", async (surface) => {
+    const user = userEvent.setup();
+    const Component = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
+    const models = [
+      { id: "default", name: "Auto" },
+      { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      { id: "composer-2.5", name: "Composer 2.5" },
+      {
+        id: "auto-smart",
+        name: "Auto",
+        cursorVariants: [
+          { id: "optimize_for=balanced", name: "Auto Balance", isDefault: true },
+          { id: "optimize_for=cost", name: "Auto Cost" },
+          { id: "optimize_for=intelligence", name: "Auto Intelligence" },
+        ],
+      },
+      { id: "grok-4.7", name: "Grok 4.7" },
+    ];
+    const onChange = vi.fn();
+    const props = {
+      catalog: { models, catalogStatus: "ready", effectiveDefaultModelId: "auto-smart" },
+      defaults: { values: { model: "auto-smart" }, isLoading: false, isError: false, retry: vi.fn() },
+      onChange,
+    };
+    const view = render(<Component {...props} />);
+    const trigger = screen.getByTestId("split-run-draft-model");
+    await user.click(trigger);
+    if (surface === "desktop") await user.hover(screen.getByTestId("split-run-draft-model-list"));
+    const cursor = within(await screen.findByRole("group", { name: "Grok Build Models" }));
+    const other = within(screen.getByRole("group", { name: "Other Models" }));
+    expect(cursor.getByRole("menuitem", { name: "Grok 4.7" })).toBeVisible();
+    expect(cursor.getByRole("menuitem", { name: "Composer 2.5" })).toBeVisible();
+    expect(other.getByRole("menuitem", { name: "Claude Opus 5.5" })).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: "Auto Balance" })).toBeVisible();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Classic Auto Cost" }));
+    expect(onChange).toHaveBeenLastCalledWith({ model: "default" });
+    if (surface === "mobile") await user.click(trigger);
+    const search = screen.getByRole("textbox", { name: "Search models" });
+    fireEvent.change(search, { target: { value: "opus" } });
+    expect(screen.queryByRole("group", { name: "Grok Build Models" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Claude Opus 5.5" }));
+    expect(onChange).toHaveBeenLastCalledWith({ model: "claude-opus-5-5", thinkingLevel: undefined });
+
+    view.rerender(<Component {...props} model="auto-smart" cursorVariant="optimize_for=cost" />);
+    expect(trigger).toHaveAccessibleName("Model: Auto Cost");
+    if (surface === "mobile") await user.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Use default variant" }));
+    expect(onChange).toHaveBeenLastCalledWith({ model: "auto-smart" });
+    if (surface === "desktop") await user.hover(screen.getByRole("menuitem", { name: /Optimize For/ }));
+    else await user.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Intelligence" }));
+    expect(onChange).toHaveBeenLastCalledWith({ model: "auto-smart", cursorVariant: "optimize_for=intelligence" });
+  });
+
+  it.each(["desktop", "mobile"])("accepts the only available model when defaults fail on %s", async (surface) => {
+    const user = userEvent.setup();
+    const Component = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
+    const onChange = vi.fn();
+    render(
+      <Component
+        catalog={{
+          models: [{ id: "composer", name: "Composer" }],
+          catalogStatus: "ready",
+          effectiveDefaultModelId: "composer",
+        }}
+        defaults={{ values: undefined, isLoading: false, isError: true, retry: vi.fn() }}
+        onChange={onChange}
+      />,
+    );
+    const trigger = screen.getByTestId("split-run-draft-model");
+    expect(trigger).toHaveAccessibleName("Model: Composer (Default)");
+    await user.click(trigger);
+    expect(screen.queryByRole("menuitem", { name: "Retry Implementation defaults" })).not.toBeInTheDocument();
+    if (surface === "desktop") await choose(user, "split-run-draft-model-list", "Composer");
+    else await user.click(screen.getByRole("menuitem", { name: "Composer" }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ model: "composer" }));
+  });
+
+  it.each(["desktop", "mobile"])("keeps smart variants when only classic Auto supports Cost on %s", async (surface) => {
+    const user = userEvent.setup();
+    const Component = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
+    const onChange = vi.fn();
+    const models = [
+      { id: "default", name: "Auto" },
+      {
+        id: "auto-smart",
+        name: "Auto",
+        cursorVariants: [
+          { id: "optimize_for=balanced", name: "Auto Balance", isDefault: true },
+          { id: "optimize_for=intelligence", name: "Auto Intelligence" },
+        ],
+      },
+    ];
+    render(
+      <Component
+        catalog={{ models, catalogStatus: "ready", effectiveDefaultModelId: "auto-smart" }}
+        defaults={{ values: { model: "auto-smart" }, isLoading: false, isError: false, retry: vi.fn() }}
+        onChange={onChange}
+      />,
+    );
+    await user.click(screen.getByTestId("split-run-draft-model"));
+    if (surface === "desktop") await user.hover(screen.getByRole("menuitem", { name: /Optimize For/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Intelligence" }));
+    expect(onChange).toHaveBeenCalledWith({ model: "auto-smart", cursorVariant: "optimize_for=intelligence" });
+    if (surface === "mobile") await user.click(screen.getByTestId("split-run-draft-model"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Cost" }));
+    expect(onChange).toHaveBeenLastCalledWith({ model: "default" });
+  });
+
+  it("distinguishes models with the same display name by native ID", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const models = ["composer-a", "composer-b"].map((id) => ({ id, name: "Composer" }));
+    render(
+      <MobileDraftStartModelSelect
+        catalog={{ models, catalogStatus: "ready" }}
+        defaults={{ values: { model: "composer-a" }, isLoading: false, isError: false, retry: vi.fn() }}
+        onChange={onChange}
+      />,
+    );
+    await user.click(screen.getByTestId("split-run-draft-model"));
+    await user.type(screen.getByRole("textbox", { name: "Search models" }), "composer-b");
+    await user.click(screen.getByRole("menuitem", { name: /composer-b/ }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ model: "composer-b" }));
+  });
+
+  it("can search and return to search using only the keyboard", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <DraftStartModelSelect
+        catalog={{
+          models: [
+            { id: "composer", name: "Composer" },
+            { id: "grok", name: "Grok" },
+          ],
+          catalogStatus: "ready",
+        }}
+        defaults={{ values: { model: "" }, isLoading: false, isError: false, retry: vi.fn() }}
+        onChange={onChange}
+      />,
+    );
+    screen.getByTestId("split-run-draft-model").focus();
+    await user.keyboard("{Enter}{ArrowRight}");
+    const search = await screen.findByRole("textbox", { name: "Search models" });
+    expect(search).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(screen.getByRole("menuitem", { name: "Composer" })).toHaveFocus();
+    await user.click(search);
+    await user.keyboard("grok{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Grok" })).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(search).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onChange).toHaveBeenCalledWith({ model: "grok" });
+  });
+
+  it("shows an unavailable Smart Auto mode and does not infer a shared mode from Implementation", async () => {
+    const user = userEvent.setup();
+    const models = [
+      { id: "default", name: "Auto" },
+      { id: "auto-smart", name: "Auto", cursorVariants: [{ id: "optimize_for=balanced", isDefault: true }] },
+    ];
+    const props = {
+      catalog: { models, catalogStatus: "ready", effectiveDefaultModelId: "auto-smart" },
+      defaults: {
+        values: { model: "auto-smart", cursorVariant: "optimize_for=intelligence" },
+        isLoading: false,
+        isError: false,
+        retry: vi.fn(),
+      },
+      onChange: vi.fn(),
+    };
+    const view = render(<DraftStartModelSelect {...props} />);
+    const trigger = screen.getByTestId("split-run-draft-model");
+    expect(trigger).toHaveAccessibleName("Model: Auto (Default)");
+    await user.click(trigger);
+    await choose(user, "split-run-draft-model-list", "Auto Balance");
+    expect(props.onChange).toHaveBeenCalledWith({ model: "auto-smart", cursorVariant: undefined });
+    await user.keyboard("{Escape}");
+    view.rerender(<DraftStartModelSelect {...props} model="auto-smart" cursorVariant="optimize_for=intelligence" />);
+    expect(trigger).toHaveAccessibleName(/Unavailable variant/);
+    await user.click(trigger);
+    expect(screen.getByRole("menuitem", { name: /Optimize For.*Unavailable variant/ })).toBeVisible();
+  });
+
+  it("offers only variants from the selected Grok Build model and clears the variant on model change", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const models = [
+      { id: "composer", name: "Composer", cursorVariants: [{ id: "effort-high", name: "High effort" }] },
+      { id: "other", name: "Other model" },
+    ];
+    const props = {
+      catalog: { models, catalogStatus: "ready", effectiveDefaultModelId: "composer" },
+      defaults: { values: { model: "composer" }, isLoading: false, isError: false, retry: vi.fn() },
+      onChange,
+    };
+    const view = render(<DraftStartModelSelect {...props} />);
+    await user.click(screen.getByTestId("split-run-draft-model"));
+    await choose(user, "split-run-draft-variant", "High effort");
+    expect(onChange).toHaveBeenLastCalledWith({ model: "composer", cursorVariant: "effort-high" });
+    view.rerender(<DraftStartModelSelect {...props} model="composer" cursorVariant="effort-high" />);
+    await choose(user, "split-run-draft-model-list", "Other model");
+    expect(onChange).toHaveBeenLastCalledWith({ model: "other", thinkingLevel: undefined });
+    view.rerender(<DraftStartModelSelect {...props} model="other" />);
+    expect(screen.queryByTestId("split-run-draft-variant")).toBeNull();
+  });
+
+  it.each(["desktop", "mobile"])(
+    "keeps a removed Grok Build choice visible without offering thinking on %s",
+    async (surface) => {
+      const user = userEvent.setup();
+      const Component = surface === "mobile" ? MobileDraftStartModelSelect : DraftStartModelSelect;
+      const onChange = vi.fn();
+      const models = [{ id: "composer", name: "Composer" }];
+      const props = {
+        catalog: { models, catalogStatus: "ready", effectiveDefaultModelId: "composer" },
+        defaults: { values: { model: "" }, isLoading: false, isError: false, retry: vi.fn() },
+        onChange,
+      };
+      const view = render(<Component {...props} />);
+      const trigger = screen.getByTestId("split-run-draft-model");
+      expect(trigger).toHaveAccessibleName(/Composer/);
+      expect(trigger).not.toHaveAccessibleName(/Thinking/);
+      view.rerender(<Component {...props} model="removed" />);
+      expect(trigger).toHaveAccessibleName(/removed.*unavailable/);
+      expect(onChange).not.toHaveBeenCalled();
+      await user.click(trigger);
+      expect(screen.queryByText(/Thinking/)).not.toBeInTheDocument();
+      if (surface === "desktop") await choose(user, "split-run-draft-model-list", "Composer");
+      else await user.click(screen.getByRole("menuitem", { name: "Composer" }));
+      expect(onChange).toHaveBeenCalledWith({ model: "composer", thinkingLevel: undefined });
+    },
+  );
 
   it.each(["desktop", "mobile"])("uses the task model's reported thinking levels on %s", async (surface) => {
     const user = userEvent.setup();

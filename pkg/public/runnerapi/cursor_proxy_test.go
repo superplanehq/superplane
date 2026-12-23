@@ -28,6 +28,7 @@ func (f cursorTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 
 func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccessToken, holdOrder func(time.Duration) <-chan error, renew func(*Server) *httptest.ResponseRecorder, revoke func()) {
 	t.Helper()
+	const teamReposPath = "/aiserver.v1.DashboardService/GetTeamReposOrEmptyIfNotInTeam"
 	replica, err := NewServer(server.signer, server.encryptor, server.activeLogStoreName, nil)
 	require.NoError(t, err)
 	id := uuid.New()
@@ -51,7 +52,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 					return nil, r.Context().Err()
 				}
 			}
-			response.Body = io.NopCloser(strings.NewReader(`{"items":[{"id":"other"},{"id":"native-model"}]}`))
+			response.Body = io.NopCloser(strings.NewReader(`{"items":[{"id":"other"},{"id":"native-model","variants":[{"isDefault":true,"isMaxMode":true,"params":[{"id":"thinking","value":"high"}]}]}]}`))
 		case cursor.Stream:
 			b, _ := io.ReadAll(r.Body)
 			upstream, err := cursor.ParseStream(b)
@@ -93,7 +94,22 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 	catalog := send(server, cursor.Catalog, grant, nil)
 	require.Equal(t, 200, catalog.Code)
 	require.NotContains(t, catalog.Body.String(), "other")
+	require.NotContains(t, catalog.Body.String(), "variants")
 	require.NotContains(t, catalog.Body.String(), jwt)
+	lookupTeamRepos := func(token string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, api.CursorSubscriptionPath+teamReposPath, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/proto")
+		out := httptest.NewRecorder()
+		server.Handler().ServeHTTP(out, req)
+		return out
+	}
+	require.Equal(t, http.StatusUnauthorized, lookupTeamRepos(own.Token, nil).Code)
+	require.Equal(t, http.StatusBadRequest, lookupTeamRepos(grant, []byte{8, 1}).Code)
+	repos := lookupTeamRepos(grant, nil)
+	require.Equal(t, http.StatusOK, repos.Code)
+	require.Equal(t, "application/proto", repos.Header().Get("Content-Type"))
+	require.Empty(t, repos.Body.Bytes())
 	done := make(chan struct{})
 	go func() { defer close(done); send(server, cursor.Stream, grant, cursor.StreamBody(id)) }()
 	var upstream uuid.UUID
@@ -118,7 +134,7 @@ func checkCursorStream(t *testing.T, server *Server, own, other api.RunnerAccess
 		return data
 	}
 	appendMessage := func(token string, body []byte) int { return send(replica, cursor.Bidi, token, body).Code }
-	require.Equal(t, 403, appendMessage(grant, msg(id, "other", 0)))
+	require.Equal(t, http.StatusUnprocessableEntity, appendMessage(grant, msg(id, "other", 0)))
 	wait, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	require.Equal(t, 403, sendWithContext(wait, replica, cursor.Bidi, grant, msg(id, "", 1)).Code)

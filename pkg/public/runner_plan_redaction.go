@@ -3,7 +3,6 @@ package public
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -36,7 +35,7 @@ func (s *Server) loadPlanningRedactor(r *http.Request, scope *runner.PlanningSes
 		return nil
 	}
 	spec := s.loadPublicationPayload(r, task, scope.OrganizationID)
-	if spec == nil || !spec.IsolateRefinementEnv || usesCodexSubscription(spec) {
+	if spec == nil || !spec.IsolateRefinementEnv {
 		return nil
 	}
 	var stored runner.RunnerScope
@@ -46,16 +45,16 @@ func (s *Server) loadPlanningRedactor(r *http.Request, scope *runner.PlanningSes
 		(scope.NodeExecutionID != uuid.Nil && stored.NodeExecutionID != scope.NodeExecutionID) || runner.ValidateRunnerScope(db, &stored) != nil {
 		return nil
 	}
-	return runner.NewOutputRedactor(*spec, bearerToken(r.Header.Get("Authorization")))
+	return spec.OutputRedactor(bearerToken(r.Header.Get("Authorization")))
 }
 
-func (s *Server) loadPublicationPayload(r *http.Request, task *models.RunnerTask, orgID uuid.UUID) *api.TaskPayload {
+func (s *Server) loadPublicationPayload(r *http.Request, task *models.RunnerTask, orgID uuid.UUID) *runner.StoredRunnerTaskPayload {
 	if task.OrganizationID != orgID || task.State != models.RunnerTaskStateRunning || task.StartedAt == nil ||
 		task.CancelRequestedAt != nil || len(task.PayloadCiphertext) == 0 || s.encryptor == nil {
 		return nil
 	}
 	payload, err := encryption.ForDB(database.DB(r.Context()), s.encryptor).Decrypt(r.Context(), task.PayloadCiphertext, []byte(task.ID.String()))
-	var spec api.TaskPayload
+	var spec runner.StoredRunnerTaskPayload
 	if err != nil || json.Unmarshal(payload, &spec) != nil || spec.ID != task.ID.String() || api.ValidateEnvironment(spec.Environment) != "" {
 		return nil
 	}
@@ -80,17 +79,10 @@ func (s *Server) loadRunnerRedactor(r *http.Request, scope *runner.RunnerScope) 
 		return nil
 	}
 	spec := s.loadPublicationPayload(r, task, scope.OrganizationID)
-	if spec == nil || usesCodexSubscription(spec) {
+	if spec == nil || (!spec.IsolateRefinementEnv && runner.UsesCodexSubscription(spec.Environment)) {
 		return nil
 	}
-	return runner.NewOutputRedactor(*spec, bearerToken(r.Header.Get("Authorization")))
-}
-
-func usesCodexSubscription(spec *api.TaskPayload) bool {
-	// The task can receive rotating credentials that are not in its payload.
-	return slices.ContainsFunc(spec.Environment, func(item api.EnvironmentVariable) bool {
-		return item.Name == runner.EnvCodexSubscriptionToken && item.Value != ""
-	})
+	return spec.OutputRedactor(bearerToken(r.Header.Get("Authorization")))
 }
 
 func redactPlanningSurvey(questions []models.PlanningSessionSurveyQuestion, redact func(string) string) {
@@ -108,6 +100,7 @@ func redactPlanningActivity(snapshot *models.PlanningSessionActivitySnapshot, re
 	snapshot.Provider = strings.TrimSpace(redact(snapshot.Provider))
 	for i := range snapshot.Items {
 		item := &snapshot.Items[i]
+		item.ID = redact(item.ID)
 		if item.Type != "content" && item.Type != "tool" && item.Type != "notice" {
 			item.Type = redact(item.Type)
 		}
@@ -121,6 +114,7 @@ func redactPlanningActivity(snapshot *models.PlanningSessionActivitySnapshot, re
 		item.Name = redact(item.Name)
 		item.Input = redact(item.Input)
 		item.Output = redact(item.Output)
+		item.ProviderStatus = redact(item.ProviderStatus)
 		item.Code = redact(item.Code)
 		item.Signal = redact(item.Signal)
 		item.OutputStreams = redactPlanningActivityStreams(item.OutputStreams, redact)
@@ -128,32 +122,44 @@ func redactPlanningActivity(snapshot *models.PlanningSessionActivitySnapshot, re
 }
 
 func redactPlanningActivityStreams(outputs []models.PlanningSessionActivityOutput, redact func(string) string) []models.PlanningSessionActivityOutput {
-	// Check adjacent fragments together before redacting individual fragments.
+	type streamOutput struct {
+		combined strings.Builder
+		redacted string
+		changed  bool
+		written  bool
+	}
+	streams := make(map[string]*streamOutput)
+	for _, output := range outputs {
+		stream := streams[output.Stream]
+		if stream == nil {
+			stream = &streamOutput{}
+			streams[output.Stream] = stream
+		}
+		stream.combined.WriteString(output.Text)
+	}
+	for _, stream := range streams {
+		combined := stream.combined.String()
+		stream.redacted = redact(combined)
+		stream.changed = stream.redacted != combined
+	}
+
+	// Keep the original order for streams that did not need redaction.
 	result := outputs[:0]
-	for len(outputs) > 0 {
-		stream := outputs[0].Stream
-		end := 1
-		for end < len(outputs) && outputs[end].Stream == stream {
-			end++
-		}
-		if stream != "stdout" && stream != "stderr" {
-			stream = redact(stream)
-		}
-		if end > 1 {
-			var joined strings.Builder
-			for _, output := range outputs[:end] {
-				joined.WriteString(output.Text)
-			}
-			if text := redact(joined.String()); text != joined.String() {
-				result = append(result, models.PlanningSessionActivityOutput{Stream: stream, Text: text})
-				outputs = outputs[end:]
+	for _, output := range outputs {
+		stream := streams[output.Stream]
+		if stream.changed {
+			if stream.written {
 				continue
 			}
+			output.Text = stream.redacted
+			stream.written = true
+		} else {
+			output.Text = redact(output.Text)
 		}
-		for _, output := range outputs[:end] {
-			result = append(result, models.PlanningSessionActivityOutput{Stream: stream, Text: redact(output.Text)})
+		if output.Stream != "stdout" && output.Stream != "stderr" {
+			output.Stream = redact(output.Stream)
 		}
-		outputs = outputs[end:]
+		result = append(result, output)
 	}
 	return result
 }

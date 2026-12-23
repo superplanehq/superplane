@@ -91,6 +91,7 @@ func (d *Document) validateSemantics() error {
 func (d *Document) rejectReplacedFields() error {
 	replacements := map[string]string{
 		"timeout_seconds": "timeout", "execution_timeout_seconds": "timeout", "runs_on_task": "triggers[].run_context",
+		"enable_reviewer":     "agent.enable_reviewer",
 		"skip_setup_commands": "agent.skip_setup_commands", "skip_repository_checkout": "agent.skip_repository_checkout",
 	}
 	for index := 0; index < len(d.root.Content)-1; index += 2 {

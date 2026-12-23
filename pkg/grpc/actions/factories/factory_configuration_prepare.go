@@ -200,9 +200,9 @@ func prepareFactoryConfigurationBuiltIn(ctx context.Context, tx *gorm.DB, deps I
 			return nil, err
 		}
 		if reads := factoryAutomationReads(tx, target.factory); reads != nil {
-			prepared.Nodes, prepared.Edges, err = document.ParseInTransactionWithIntegrations(deps.Registry, target.factory.OrganizationID.String(), tx, reads.integrationsByID)
+			prepared.Nodes, prepared.Edges, err = document.ParseInTransactionWithIntegrations(deps.automationRegistry(), target.factory.OrganizationID.String(), tx, reads.integrationsByID)
 		} else {
-			prepared.Nodes, prepared.Edges, err = document.ParseInTransaction(deps.Registry, target.factory.OrganizationID.String(), tx)
+			prepared.Nodes, prepared.Edges, err = document.ParseInTransaction(deps.automationRegistry(), target.factory.OrganizationID.String(), tx)
 		}
 		if err != nil {
 			return nil, configurationPreparationError("with", err.Error())
@@ -673,6 +673,9 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 			return nil, prefixConfigurationPreparationSettings(err)
 		}
 	}
+	if feedback.FixSuperPlaneReviews && factoryVCSProviderOrDefault(factory) == models.ProviderBitbucket {
+		return nil, configurationPreparationError("with.pr_feedback.fix_superplane_reviews", "SuperPlane review fixes require a GitHub repository.")
+	}
 	feedback.Repository = binding.ResourceID
 	if prepared != nil && source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
 		if _, present := section["check_names"]; !present {
@@ -691,7 +694,15 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 	if prepared != nil {
 		feedback.RunnerIntegrationNames = prepared.RunnerIntegrationNames
 	}
-	request := prFeedbackBuildRequest{Name: name, Repository: feedback.Repository, Mention: feedback.Mention, IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots, CheckNames: feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts, RunnerIntegrationNames: feedback.RunnerIntegrationNames, Binding: configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues), Agent: agent, VCSProvider: factoryVCSProviderOrDefault(factory)}
+	request := prFeedbackBuildRequest{
+		Name: name, Repository: feedback.Repository, Mention: feedback.Mention,
+		IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots,
+		FixSuperPlaneReviews: feedback.FixSuperPlaneReviews,
+		CheckNames:           feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts,
+		RunnerIntegrationNames: feedback.RunnerIntegrationNames,
+		Binding:                configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues),
+		Agent:                  agent, VCSProvider: factoryVCSProviderOrDefault(factory),
+	}
 	document := buildDiscussionPRFeedbackCanvas(request)
 	trigger := prFeedbackCommentTriggerNodeID
 	if templateID == prFeedbackChecksTemplateID {
@@ -722,6 +733,9 @@ func buildConfigurationFactoryTemplate(tx *gorm.DB, factory *models.Factory, nam
 	}
 	if err := applyFactoryConfigurationTemplateSettings(templateID, section, &input); err != nil {
 		return nil, prefixConfigurationPreparationSettings(err)
+	}
+	if templateID == reviewRequestTemplateID && installed != nil {
+		preserveReviewRequestCheckGeneration(&input, installed)
 	}
 	if templateID == scheduledIntakeTemplateID && validateOwner {
 		owner := input.installParams["defaultOwnerId"]

@@ -1,12 +1,14 @@
 package public
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +29,8 @@ import (
 	"github.com/superplanehq/superplane/pkg/jwt"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
+	"github.com/superplanehq/superplane/pkg/runners/api"
+	runnerlogs "github.com/superplanehq/superplane/pkg/runners/logs"
 	"github.com/superplanehq/superplane/test/support"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
@@ -315,9 +319,9 @@ func TestCodexRunningTaskCredentialsAfterOrganizationChange(t *testing.T) {
 				body, err := json.Marshal(map[string]string{"refresh_token": secret})
 				require.NoError(t, err)
 				request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", bytes.NewReader(body))
-				response := httptest.NewRecorder()
+				response := newCodexRefreshRecorder()
 				server.handleRunnerCodexSubscriptionRefresh(response, request)
-				return response
+				return response.ResponseRecorder
 			}
 			response := credentials()
 			assert.Equal(t, tc.wantStatus, response.Code, response.Body.String())
@@ -339,6 +343,92 @@ func TestCodexRunningTaskCredentialsAfterOrganizationChange(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, refresh().Code, "revocation must still stop token refresh")
 		})
 	}
+}
+
+func TestCodexRefreshRequestBody(t *testing.T) {
+	resources := support.Setup(t)
+	server, _, _ := setupTestServer(resources, t)
+	server.InitRouter()
+	registerTestGRPCGateway(t, server, resources.AuthService, resources.Registry, resources.Encryptor, support.NewOIDCProvider())
+	const path = "/api/v1/runner/codex-subscription/refresh"
+
+	for _, tc := range []struct {
+		name                string
+		deadlineUnsupported bool
+		status              int
+	}{
+		{"incomplete body releases the handler", false, http.StatusBadRequest},
+		{"unavailable deadline closes the connection", true, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finished := make(chan struct{})
+			handler := server.httpHandler()
+			endpoint := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(finished)
+				if tc.deadlineUnsupported {
+					w = codexUnavailableBodyDeadlineWriter{w, w.(http.Flusher), w.(http.Hijacker)}
+				}
+				handler.ServeHTTP(w, r)
+			}))
+			endpoint.Config.ReadTimeout = 30 * time.Second
+			endpoint.Start()
+			defer endpoint.Close()
+
+			conn, err := net.DialTimeout("tcp", endpoint.Listener.Addr().String(), time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+			require.NoError(t, conn.SetWriteDeadline(time.Now().Add(time.Second)))
+			_, err = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{", path)
+			require.NoError(t, err)
+
+			// Leave the client open while the handler enforces the five-second limit.
+			select {
+			case <-finished:
+			case <-time.After(7 * time.Second):
+				t.Fatal("refresh handler did not finish within the body-read deadline plus scheduling tolerance")
+			}
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+			reader := bufio.NewReader(conn)
+			response, err := http.ReadResponse(reader, nil)
+			require.NoError(t, err)
+			defer response.Body.Close()
+			assert.Equal(t, tc.status, response.StatusCode)
+			_, err = io.Copy(io.Discard, response.Body)
+			require.NoError(t, err)
+			_, err = reader.ReadByte()
+			require.ErrorIs(t, err, io.EOF, "server must close without waiting for the rest of the body")
+		})
+	}
+
+	endpoint := httptest.NewServer(server.Router)
+	defer endpoint.Close()
+	client := endpoint.Client()
+	client.Timeout = 10 * time.Second
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{"missing grant", `{}`, http.StatusUnauthorized},
+		{"oversized body", `{}` + strings.Repeat(" ", maxCodexSubscriptionBodyBytes-1), http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := client.Post(endpoint.URL+path, "application/json", strings.NewReader(tc.body))
+			require.NoError(t, err)
+			defer response.Body.Close()
+			assert.Equal(t, tc.status, response.StatusCode)
+		})
+	}
+}
+
+type codexUnavailableBodyDeadlineWriter struct {
+	http.ResponseWriter
+	http.Flusher
+	http.Hijacker
+}
+
+func (codexUnavailableBodyDeadlineWriter) SetReadDeadline(time.Time) error {
+	return http.ErrNotSupported
 }
 
 func TestCodexRefreshIsSingleFlightAndHidesTheRefreshToken(t *testing.T) {
@@ -374,9 +464,9 @@ func TestCodexRefreshIsSingleFlightAndHidesTheRefreshToken(t *testing.T) {
 		body, err := json.Marshal(map[string]string{"grant_type": "refresh_token", "refresh_token": secret})
 		require.NoError(t, err)
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", bytes.NewReader(body))
-		response := httptest.NewRecorder()
+		response := newCodexRefreshRecorder()
 		server.handleRunnerCodexSubscriptionRefresh(response, request)
-		return response
+		return response.ResponseRecorder
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	start := make(chan struct{})
@@ -466,9 +556,9 @@ func TestCodexCredentialsRefreshBeforeRestoreAndReuseRotatedToken(t *testing.T) 
 	refresh := func(rejected string) *httptest.ResponseRecorder {
 		body, err := json.Marshal(map[string]string{"refresh_token": secret, "rejected_access_token": rejected})
 		require.NoError(t, err)
-		response := httptest.NewRecorder()
+		response := newCodexRefreshRecorder()
 		server.handleRunnerCodexSubscriptionRefresh(response, httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", bytes.NewReader(body)))
-		return response
+		return response.ResponseRecorder
 	}
 	stale := refresh(codexTestAccessToken(time.Now().Add(time.Minute)))
 	require.Equal(t, http.StatusOK, stale.Code, stale.Body.String())
@@ -478,6 +568,107 @@ func TestCodexCredentialsRefreshBeforeRestoreAndReuseRotatedToken(t *testing.T) 
 	require.Equal(t, http.StatusOK, forced.Code, forced.Body.String())
 	assert.Contains(t, forced.Body.String(), secondAccess)
 	assert.Equal(t, int32(2), exchanges.Load())
+}
+
+func TestCodexRedactsCredentialsIssuedBeforeAndAfterRefresh(t *testing.T) {
+	t.Run("standard", func(t *testing.T) { testCodexIssuedCredentialRedaction(t, false) })
+	t.Run("refinement", func(t *testing.T) { testCodexIssuedCredentialRedaction(t, true) })
+}
+
+func testCodexIssuedCredentialRedaction(t *testing.T, refinement bool) {
+	t.Helper()
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	connection, factory, secret := readyCodexRun(t, r)
+	lease, err := models.FindCodexRunLeaseBySecret(db, secret)
+	require.NoError(t, err)
+	task, err := models.FindRunnerTask(db, lease.TaskID)
+	require.NoError(t, err)
+
+	signer := jwt.NewSigner("test-refinement-credentials")
+	token, err := runneraction.MintCodexSubscriptionToken(signer, runneraction.CodexSubscriptionScope{
+		OrganizationID: connection.OrganizationID, FactoryID: factory.ID, ConnectionID: connection.ID,
+		TaskID: lease.TaskID, Generation: lease.Generation, Refinement: refinement,
+	}, time.Hour)
+	require.NoError(t, err)
+	payload, err := json.Marshal(api.TaskPayload{
+		ID: task.ID.String(), IsolateRefinementEnv: refinement,
+		Environment: []api.EnvironmentVariable{{Name: runneraction.EnvCodexSubscriptionToken, Value: token}},
+	})
+	require.NoError(t, err)
+	ciphertext, err := r.Encryptor.Encrypt(t.Context(), payload, []byte(task.ID.String()))
+	require.NoError(t, err)
+	require.NoError(t, db.Model(task).Updates(map[string]any{
+		"payload_ciphertext": ciphertext, "state": models.RunnerTaskStateRunning, "started_at": time.Now(), "log_contains_secrets": true,
+	}).Error)
+	require.NoError(t, db.Create(&models.RunnerTaskLogLifecycle{
+		TaskID: task.ID, ActiveStore: runnerlogs.StoreFS, State: models.RunnerTaskLogStateActive,
+	}).Error)
+
+	var exchanges atomic.Int32
+	server := &Server{
+		jwt: signer, encryptor: r.Encryptor,
+		codexTokenRefresh: func(context.Context, string) (runneraction.CodexTokenSet, error) {
+			next := exchanges.Add(1)
+			return runneraction.CodexTokenSet{
+				AccessToken:  codexTestAccessToken(time.Now().Add(time.Duration(next) * time.Hour)),
+				RefreshToken: fmt.Sprintf("provider-refresh-%d", next),
+				IDToken:      fmt.Sprintf("opaque-identity-%d", next),
+			}, nil
+		},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runner/codex-subscription/credentials", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	restore := httptest.NewRecorder()
+	server.handleRunnerCodexSubscriptionCredentials(restore, req)
+	require.Equal(t, http.StatusOK, restore.Code, restore.Body.String())
+	var restored struct {
+		Bundle map[string]string
+	}
+	require.NoError(t, json.Unmarshal(restore.Body.Bytes(), &restored))
+	expectedRefresh := secret
+	if refinement {
+		expectedRefresh = token
+	}
+	assert.Equal(t, expectedRefresh, restored.Bundle["refresh_token"])
+	assert.NotContains(t, restore.Body.String(), "provider-refresh-1")
+
+	body, err := json.Marshal(map[string]string{
+		"refresh_token": restored.Bundle["refresh_token"], "rejected_access_token": restored.Bundle["access_token"],
+	})
+	require.NoError(t, err)
+	refresh := newCodexRefreshRecorder()
+	server.handleRunnerCodexSubscriptionRefresh(refresh, httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, refresh.Code, refresh.Body.String())
+	assert.Contains(t, refresh.Body.String(), "opaque-identity-2")
+	assert.NotContains(t, refresh.Body.String(), "provider-refresh-2")
+	var refreshed map[string]string
+	require.NoError(t, json.Unmarshal(refresh.Body.Bytes(), &refreshed))
+	lifecycle, err := task.FindLifecycle(db)
+	require.NoError(t, err)
+	logRedactor, err := runnerlogs.OpenRedaction(t.Context(), r.Encryptor, task.ID, lifecycle.RedactionCiphertext)
+	require.NoError(t, err)
+	record, err := json.Marshal(map[string]string{"type": "line", "text": strings.Join([]string{
+		restored.Bundle["access_token"], restored.Bundle["id_token"], restored.Bundle["refresh_token"], refreshed["access_token"], refreshed["id_token"],
+	}, " ")})
+	require.NoError(t, err)
+	var masked bytes.Buffer
+	_, err = logRedactor.WriteNDJSON(&masked, bytes.NewReader(record))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"line","text":"[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"}`, masked.String())
+
+	if !refinement {
+		return
+	}
+	saved, err := models.FindRunnerTask(db, task.ID)
+	require.NoError(t, err)
+	plain, err := r.Encryptor.Decrypt(t.Context(), saved.PayloadCiphertext, []byte(task.ID.String()))
+	require.NoError(t, err)
+	var stored runneraction.StoredRunnerTaskPayload
+	require.NoError(t, json.Unmarshal(plain, &stored))
+	redact := stored.OutputRedactor()
+	require.NotNil(t, redact)
+	assert.Equal(t, "Plan [REDACTED] and [REDACTED]", redact("Plan opaque-identity-1 and opaque-identity-2"))
 }
 
 // The provider can rotate a token before the client disconnects. The stored
@@ -512,7 +703,7 @@ func TestCodexRefreshPersistsAfterRequestCancellation(t *testing.T) {
 				},
 			}
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", strings.NewReader(`{"refresh_token":"`+secret+`"}`)).WithContext(ctx)
-			response := httptest.NewRecorder()
+			response := newCodexRefreshRecorder()
 			server.handleRunnerCodexSubscriptionRefresh(response, request)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			require.NoError(t, db.First(connection, "id = ?", connection.ID).Error)
@@ -596,7 +787,7 @@ func TestCodexRefreshFailureRequiresReconnect(t *testing.T) {
 				},
 			}
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", strings.NewReader(`{"refresh_token":"`+secret+`"}`))
-			response := httptest.NewRecorder()
+			response := newCodexRefreshRecorder()
 			server.handleRunnerCodexSubscriptionRefresh(response, request)
 			require.NoError(t, db.First(connection, "id = ?", connection.ID).Error)
 			assert.Equal(t, original, []byte(connection.BundleCiphertext))
@@ -670,7 +861,7 @@ func TestCodexRefreshDoesNotReportReconnectAfterCommitFailure(t *testing.T) {
 		},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/codex-subscription/refresh", strings.NewReader(`{"refresh_token":"`+secret+`"}`))
-	response := httptest.NewRecorder()
+	response := newCodexRefreshRecorder()
 	server.handleRunnerCodexSubscriptionRefresh(response, request)
 	assert.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
 	assert.NotContains(t, response.Body.String(), "invalid_grant")
@@ -679,6 +870,16 @@ func TestCodexRefreshDoesNotReportReconnectAfterCommitFailure(t *testing.T) {
 	_, found, err := channel.Get(queue, true)
 	require.NoError(t, err)
 	assert.False(t, found, "failed commits must not publish a reconnect transition")
+}
+
+type codexRefreshRecorder struct {
+	*httptest.ResponseRecorder
+}
+
+func (codexRefreshRecorder) SetReadDeadline(time.Time) error { return nil }
+
+func newCodexRefreshRecorder() codexRefreshRecorder {
+	return codexRefreshRecorder{httptest.NewRecorder()}
 }
 
 func readyCodexRun(t *testing.T, r *support.ResourceRegistry) (*models.FactoryCodexConnection, *models.Factory, string) {

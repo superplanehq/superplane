@@ -27,9 +27,10 @@ const (
 )
 
 type Config struct {
-	BaseURL      string
-	Registration protocol.Registration
-	Version      string
+	TaskIsolation *TaskIsolation
+	BaseURL       string
+	Registration  protocol.Registration
+	Version       string
 
 	MaxOutputBytes      int
 	MaxExecutionSeconds int
@@ -220,6 +221,9 @@ func (a *Agent) runTask(
 	if strings.TrimSpace(task.ID) == "" {
 		return errors.New("task payload does not contain an ID")
 	}
+	if a.Config.TaskIsolation != nil && !isolatedTaskID.MatchString(task.ID) {
+		return errors.New("invalid isolated task ID")
+	}
 	task.Environment = useRunnerBaseURL(
 		task.Environment,
 		a.Config.BaseURL,
@@ -339,8 +343,12 @@ func (a *Agent) execute(
 		return taskExecutionResult{ExitCode: 1, RunErr: err}
 	}
 
-	resultPath := filepath.Join(os.TempDir(), "superplane-result-"+task.ID+".json")
-	_ = os.Remove(resultPath)
+	resultDir, err := os.MkdirTemp("", "sp-result-")
+	if err != nil {
+		return taskExecutionResult{ExitCode: 1, RunErr: err}
+	}
+	defer os.RemoveAll(resultDir)
+	resultPath := filepath.Join(resultDir, "result.json")
 
 	timeoutContext, cancelTimeout := context.WithTimeout(
 		ctx,
@@ -422,11 +430,13 @@ func (a *Agent) executorFor(task *api.TaskPayload) (Executor, error) {
 			MaxOutputBytes: a.Config.MaxOutputBytes,
 			TaskWorkDir:    a.Config.TaskWorkDir,
 			ResetTaskHome:  a.Config.ResetTaskHome || task.CursorSubscription,
+			Isolation:      a.Config.TaskIsolation,
 		}, nil
 	case models.ExecutionDocker:
 		return &DockerExecutor{
 			MaxOutputBytes: a.Config.MaxOutputBytes,
 			RunnerID:       a.Config.Registration.RunnerID,
+			Isolation:      a.Config.TaskIsolation,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown execution_mode %q", task.ExecutionMode)

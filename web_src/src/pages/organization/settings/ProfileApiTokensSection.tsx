@@ -23,11 +23,11 @@ export function ProfileApiTokensSection({ organizationId }: ProfileApiTokensSect
       <div className="flex items-center justify-between gap-4">
         <div>
           <Heading level={2} className="text-lg text-left font-medium text-gray-800 dark:text-white mb-0">
-            API Tokens
+            API tokens
           </Heading>
           <Text className="text-gray-800 text-left dark:text-gray-400 text-sm">
-            Use a personal API token to authenticate API requests to SuperPlane. Keep your tokens secure and do not
-            share them.
+            A personal API token belongs to you and uses your permissions in this organization. Do not share your
+            tokens.
           </Text>
         </div>
         <Button className="shrink-0" onClick={panel.openCreateDialog} data-testid="user-token-create-btn">
@@ -37,12 +37,7 @@ export function ProfileApiTokensSection({ organizationId }: ProfileApiTokensSect
       </div>
 
       <div className={settingsCardClassName}>
-        <PersonalApiTokensTable
-          tokens={panel.tokens}
-          isLoading={panel.tokensLoading}
-          onCreate={panel.openCreateDialog}
-          onRevoke={panel.requestRevoke}
-        />
+        <PersonalApiTokensTable tokens={panel.tokens} isLoading={panel.tokensLoading} onRevoke={panel.requestRevoke} />
       </div>
 
       <PersonalApiTokenDialogs panel={panel} />

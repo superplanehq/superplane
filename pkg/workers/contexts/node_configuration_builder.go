@@ -112,6 +112,13 @@ func (b *NodeConfigurationBuilder) Build(configuration map[string]any) (map[stri
 		return nil, err
 	}
 
+	captured, err := b.applyCursorChoice(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if captured {
+		return resolved, nil
+	}
 	if b.nodeID == "refine-task" {
 		resolved, err = b.applyRefinementModel(resolved)
 	} else {
@@ -1013,16 +1020,16 @@ func (b *NodeConfigurationBuilder) resolveAppPayload() (any, error) {
 		return nil, fmt.Errorf("app() could not resolve the current app: %w", err)
 	}
 
+	appURL, err := b.buildCanvasURL(canvas)
+	if err != nil {
+		return nil, fmt.Errorf("app() could not build the app URL: %w", err)
+	}
+
 	return map[string]any{
 		"id":          canvas.ID.String(),
 		"name":        canvas.Name,
 		"description": canvas.Description,
-		"url": fmt.Sprintf(
-			"%s/%s/apps/%s",
-			uiBaseURL(),
-			canvas.OrganizationID.String(),
-			canvas.ID.String(),
-		),
+		"url":         appURL,
 	}, nil
 }
 
@@ -1505,13 +1512,30 @@ func (b *NodeConfigurationBuilder) buildRunURL(run *models.CanvasRun) (string, e
 		return "", fmt.Errorf("run() could not resolve the organization for the run: %w", err)
 	}
 
-	return fmt.Sprintf(
-		"%s/%s/apps/%s?run=%s",
-		uiBaseURL(),
-		canvas.OrganizationID.String(),
-		b.workflowID.String(),
-		run.ID.String(),
-	), nil
+	appURL, err := b.buildCanvasURL(canvas)
+	if err != nil {
+		return "", fmt.Errorf("run() could not build the run URL: %w", err)
+	}
+
+	return appURL + "?run=" + run.ID.String(), nil
+}
+
+func (b *NodeConfigurationBuilder) buildCanvasURL(canvas *models.Canvas) (string, error) {
+	organizationURL := fmt.Sprintf("%s/%s", uiBaseURL(), canvas.OrganizationID)
+	if canvas.FactoryID == nil {
+		return fmt.Sprintf("%s/apps/%s", organizationURL, canvas.ID), nil
+	}
+
+	workspace, err := models.FindFactory(b.tx, canvas.OrganizationID, *canvas.FactoryID)
+	if err != nil {
+		return "", fmt.Errorf("could not resolve workspace %s for app %s: %w", *canvas.FactoryID, canvas.ID, err)
+	}
+	segment := workspace.RouteSegment()
+	if segment == "" {
+		return "", fmt.Errorf("workspace %s for app %s has no route segment", workspace.ID, canvas.ID)
+	}
+
+	return fmt.Sprintf("%s/workspaces/%s/automations/%s", organizationURL, segment, canvas.ID), nil
 }
 
 func workOrderPermalink(order *models.FactoryWorkOrder, routeSegment string) string {
@@ -2338,12 +2362,44 @@ func (b *NodeConfigurationBuilder) listDirectUpstreamExecutions() ([]models.Canv
 	return executions, nil
 }
 
+// Cursor admission validates the saved model again when the worker reserves
+// the runner. Do not resolve a queued request using today's automation defaults.
+func (b *NodeConfigurationBuilder) applyCursorChoice(resolved map[string]any) (bool, error) {
+	if b.tx == nil || b.workflowID == uuid.Nil || b.nodeID == "" {
+		return false, nil
+	}
+	// Early Cursor tasks used native model IDs without a credentials field.
+	credentials, _ := resolved["credentials"].(map[string]any)
+	if credentials["source"] != "subscription" && (credentials != nil || resolved["model"] == nil) {
+		return false, nil
+	}
+	runID, err := b.executionRunID()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil || runID == uuid.Nil {
+		return false, err
+	}
+	run, err := models.FindCanvasRunInTransaction(b.tx, b.workflowID, runID)
+	if err != nil || run.FactoryContext == nil {
+		return false, err
+	}
+	choice, ok := run.FactoryContext.Data().CursorChoices[b.nodeID]
+	if !ok {
+		return false, nil
+	}
+	resolved["model"] = choice.Model
+	resolved[models.AutomationRequestedModelKey] = choice.Model
+	resolved["cursorVariant"] = choice.Variant
+	return true, nil
+}
+
 func (b *NodeConfigurationBuilder) applyLineDispatchOverrides(resolved map[string]any) (map[string]any, error) {
 	dispatch, err := b.lineDispatch()
 	if err != nil || dispatch == nil {
 		return resolved, err
 	}
-	resolved, err = b.applyLineDispatchModel(resolved, dispatch)
+	resolved, err = b.applyModelOverride(resolved, dispatch.NonCursorModelOverride())
 	if err != nil {
 		return resolved, err
 	}
@@ -2388,13 +2444,6 @@ func (b *NodeConfigurationBuilder) applyRefinementModel(resolved map[string]any)
 	return b.applyModelOverride(resolved, *order.RefinementModel)
 }
 
-func (b *NodeConfigurationBuilder) applyLineDispatchModel(
-	resolved map[string]any,
-	dispatch *models.FactoryWorkOrderLineDispatch,
-) (map[string]any, error) {
-	return b.applyModelOverride(resolved, dispatch.Model)
-}
-
 func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, model string) (map[string]any, error) {
 	override := strings.TrimSpace(model)
 	if override == "" {
@@ -2411,6 +2460,10 @@ func (b *NodeConfigurationBuilder) applyModelOverride(resolved map[string]any, m
 		return nil, err
 	}
 	if node.ComponentName() == models.CursorRunnerComponent {
+		if credentials, _ := resolved["credentials"].(map[string]any); credentials["source"] == "subscription" {
+			resolved[models.AutomationRequestedModelKey] = override
+		}
+		delete(resolved, "cursorVariant")
 		resolved["model"] = override
 		return resolved, nil
 	}

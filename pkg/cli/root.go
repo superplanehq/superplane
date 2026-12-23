@@ -37,14 +37,24 @@ var cfgFile string
 var Verbose bool
 var OutputFormat string
 
+func isWorkspaceValidation(cmd *cobra.Command) bool {
+	return cmd != nil && cmd.Name() == "validate" && cmd.Parent() != nil && cmd.Parent().Name() == "workspace"
+}
+
 var RootCmd = &cobra.Command{
-	Use:   "superplane",
-	Short: "SuperPlane command line interface",
-	Long:  "SuperPlane CLI - Command line interface for the SuperPlane API\n\n" + core.AgentSkillsHelp(),
+	Use:           "superplane",
+	Short:         "SuperPlane command line interface",
+	Long:          "SuperPlane CLI - Command line interface for the SuperPlane API\n\n" + core.AgentSkillsHelp(),
+	SilenceUsage:  true,
+	SilenceErrors: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		if !Verbose {
 			log.SetOutput(io.Discard)
 		}
+		if isWorkspaceValidation(cmd) {
+			return nil
+		}
+		initConfig()
 		if cmd.Parent() != nil && cmd.Parent().Name() == "auth" && cmd.Name() == "login" {
 			return nil
 		}
@@ -54,7 +64,6 @@ var RootCmd = &cobra.Command{
 
 func init() {
 	viper.SetDefault(ConfigKeyOutput, "text")
-	cobra.OnInitialize(initConfig)
 
 	RootCmd.PersistentFlags().BoolVarP(&Verbose, "verbose", "v", false, "verbose output")
 	RootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.superplane.yaml)")
@@ -69,10 +78,10 @@ func init() {
 	RootCmd.AddCommand(integrations.NewCommand(options))
 	RootCmd.AddCommand(members.NewCommand(options))
 	RootCmd.AddCommand(oidc.NewCommand(options))
-	RootCmd.AddCommand(organizations.NewCommand(options))
+	RootCmd.AddCommand(organizations.NewCommand(options, listOrganizations))
 	RootCmd.AddCommand(secrets.NewCommand(options))
 	RootCmd.AddCommand(tasks.NewCommand(options))
-	RootCmd.AddCommand(workspaces.NewCommand(options))
+	RootCmd.AddCommand(workspaces.NewCommand(options, workspaces.InitOptions{BindOptions: identityBindOptions(), Resolve: resolveWorkspaceSession}))
 }
 
 func initConfig() {

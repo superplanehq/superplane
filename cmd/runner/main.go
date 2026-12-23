@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,14 +16,46 @@ import (
 	"time"
 
 	flag "github.com/spf13/pflag"
+	"github.com/superplanehq/superplane/pkg/reviewer"
 	"github.com/superplanehq/superplane/pkg/runners/agent"
+	"github.com/superplanehq/superplane/pkg/runners/egress"
 	"github.com/superplanehq/superplane/pkg/runners/hosttags"
 	"github.com/superplanehq/superplane/pkg/runners/protocol"
 )
 
 var Version = "dev"
 
+const tagsFromEC2Environment = "RUNNER_TAGS_FROM_EC2_METADATA"
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "ec2-metadata-enabled" {
+		fmt.Println(envBool(tagsFromEC2Environment, false))
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "task-runtime" || os.Args[1] == "task-relay") {
+		if err := runTaskRuntime(os.Args[1:]); err != nil {
+			slog.Error("task runtime stopped", slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "task-relay-ready" {
+		if err := waitForTaskRelay(); err != nil {
+			slog.Error("task relay unavailable", slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "review" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := reviewer.Run(ctx, os.Args[2:], os.Stdout, os.Stderr, nil)
+		stop()
+		if err != nil {
+			slog.Error("review failed", slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
+	}
 	if printVersion(os.Args[1:], os.Stdout) {
 		return
 	}
@@ -45,7 +78,7 @@ func run() error {
 	if err := registerRunnerTagFlags(flag.CommandLine, &tags); err != nil {
 		return err
 	}
-	tagsFromEC2 := flag.Bool("tags-from-ec2-metadata", envBool("RUNNER_TAGS_FROM_EC2_METADATA", false), "add EC2 instance details as runner tags")
+	tagsFromEC2 := flag.Bool("tags-from-ec2-metadata", envBool(tagsFromEC2Environment, false), "add EC2 instance details as runner tags")
 	tagsFromGCP := flag.Bool("tags-from-gcp-metadata", envBool("RUNNER_TAGS_FROM_GCP_METADATA", false), "add Google Cloud instance details as runner tags")
 	defaultWorkDirectory, err := agent.ResolveTaskWorkDir()
 	if err != nil {
@@ -100,6 +133,27 @@ func run() error {
 
 	if strings.TrimSpace(*apiURL) == "" {
 		return fmt.Errorf("--url or RUNNER_API_URL is required")
+	}
+	var isolation *agent.TaskIsolation
+	if *tagsFromEC2 {
+		var policy egress.Config
+		raw := strings.TrimSpace(os.Getenv("RUNNER_EC2_TASK_POLICY"))
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if !strings.HasPrefix(raw, "{") || decoder.Decode(&policy) != nil || decoder.Decode(new(any)) != io.EOF {
+			return fmt.Errorf("RUNNER_EC2_TASK_POLICY must contain an EC2 task policy object")
+		}
+		binary, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		isolation, err = agent.NewTaskIsolation(policy, binary)
+		if err != nil {
+			return err
+		}
+		if err := isolation.Prepare(); err != nil {
+			return err
+		}
 	}
 	if *tagsFromEC2 {
 		cloudTags, err := hosttags.FromEC2(context.Background())
@@ -164,6 +218,7 @@ func run() error {
 	config.Version = Version
 	config.TaskWorkDir = *taskWorkDirectory
 	config.ResetTaskHome = *resetTaskHome
+	config.TaskIsolation = isolation
 	config.MaxExecutionSeconds = *maxExecutionSeconds
 	config.LogSpoolDirectory = *spoolDirectory
 	config.LogChunkBytes = *logChunkBytes

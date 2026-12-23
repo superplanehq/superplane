@@ -15,6 +15,7 @@ image:
 workers:
   # Requires the same GitHub App, database, messaging, and encryption configuration as the API.
   startFactoryConfigurationSyncWorker: true
+  codexSubscriptionPlanning: false
   replicas: 1
   dbPoolSize: 5
   resources:
@@ -37,6 +38,9 @@ api:
     requests:
       cpu: 100m
       memory: 128Mi
+
+# Enable only after all API replicas can promote provisional registrations.
+mcpRegistrationRetention: false
 
 # WebSocket hubs run separately from the API. Ingress sends /ws here.
 websocket:
@@ -460,3 +464,11 @@ serviceAccount:
   create: false
   name: ""
   annotations: {}
+
+# Enable account rules on API and WebSocket pods after the database migration.
+# See docs/operations/account-abuse.md in the SuperPlane repository.
+accountAbuse:
+  enabled: false
+  rules: {}
+  # The API reads DISCORD_ACCOUNT_ABUSE_WEBHOOK_URL from this Secret.
+  secretName: ""

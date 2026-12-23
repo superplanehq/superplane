@@ -58,3 +58,27 @@ type Error struct {
 	Code     string `json:"error"`
 	StartURL string `json:"start_url,omitempty"`
 }
+
+const (
+	OrganizationsPath = SessionPath + "/organizations"
+	OnboardingPath    = "/api/v1/cli/workspace-onboarding"
+	OnboardingAPIPath = "/account/cli/workspace-onboarding/"
+	OnboardingPage    = "/cli/workspace-onboarding/"
+)
+
+type Organization struct {
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Slug                  string `json:"slug"`
+	PendingWorkspaceSetup bool   `json:"pending_workspace_setup,omitempty"`
+}
+
+type Onboarding struct {
+	RequestID      uuid.UUID `json:"request_id"`
+	Status         string    `json:"status"`
+	OrganizationID string    `json:"organization_id,omitempty"`
+	Repository     string    `json:"repository,omitempty"`
+	RepositoryHost string    `json:"repository_host,omitempty"`
+	ExpiresIn      int       `json:"expires_in,omitempty"`
+	Interval       int       `json:"interval,omitempty"`
+}

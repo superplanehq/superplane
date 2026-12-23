@@ -712,11 +712,11 @@ func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 		"items":[
 			{"type":"content","id":"content-1","kind":"assistant","text":"Content: %[4]s found."},
 			{"type":"notice","id":"notice-1","text":"Notice: %[4]s found.","code":"note-%[4]s"},
-			{"type":"tool","id":"tool-1","kind":"bash","name":"Inspect %[4]s","input":"Read %[4]s now.","status":"passed",
+			{"type":"tool","id":"tool-%[4]s","kind":"bash","name":"Inspect %[4]s","input":"Read %[4]s now.","status":"interrupted","provider_status":"future-%[4]s",
 			 "output":"Result: %[4]s found.","output_streams":[
 				{"stream":"stdout","text":"Started. %[5]s"},
-				{"stream":"stdout","text":"%[6]s Done."},
-				{"stream":"stderr","text":"Warning: %[4]s found."}
+				{"stream":"stderr","text":"Warning: %[4]s found."},
+				{"stream":"stdout","text":"%[6]s Done."}
 			 ]}
 		]
 	}`, activityID.String(), startedAt, time.Now().UnixMilli(), credential, credential[:10], credential[10:])
@@ -742,7 +742,7 @@ func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 	assert.Equal(t, "Notice: [REDACTED] found.", snapshot.Items[1].Text)
 	assert.Equal(t, "note-[REDACTED]", snapshot.Items[1].Code)
 	tool := snapshot.Items[2]
-	assert.Equal(t, "tool-1", tool.ID)
+	assert.Equal(t, "tool-[REDACTED]", tool.ID)
 	assert.Equal(t, "bash", tool.Kind)
 	assert.Equal(t, "Inspect [REDACTED]", tool.Name)
 	assert.Equal(t, "Read [REDACTED] now.", tool.Input)
@@ -782,6 +782,8 @@ func TestRunnerPlanningSessionStoresActivityAndLinksAgentMessage(t *testing.T) {
 	assert.EqualValues(t, 4, readActivity.GetLastSequence())
 	require.Len(t, readActivity.GetItems(), 3)
 	assert.Equal(t, "Result: [REDACTED] found.", readActivity.GetItems()[2].GetOutput())
+	assert.Equal(t, "interrupted", readActivity.GetItems()[2].GetStatus())
+	assert.Equal(t, "future-[REDACTED]", readActivity.GetItems()[2].GetProviderStatus())
 	var stdout strings.Builder
 	for _, output := range readActivity.GetItems()[2].GetOutputStreams() {
 		if output.GetStream() == "stdout" {

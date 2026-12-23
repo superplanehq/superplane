@@ -74,6 +74,8 @@ type RunnerTask struct {
 	 * Terminal transitions discard it; nil represents SQL NULL.
 	 */
 	PayloadCiphertext []byte
+	// Nil means log redaction was not confirmed at dispatch.
+	LogContainsSecrets *bool
 
 	/*
 	 * CompletionHash makes runner completion idempotent across reconnects.
@@ -119,6 +121,20 @@ func FindRunnerTask(tx *gorm.DB, id uuid.UUID) (*RunnerTask, error) {
 	return &task, nil
 }
 
+func (t *RunnerTask) UpdateRunningPayload(tx *gorm.DB, ciphertext []byte) error {
+	result := tx.Model(t).
+		Where("state = ? AND cancel_requested_at IS NULL AND payload_ciphertext = ?", RunnerTaskStateRunning, t.PayloadCiphertext).
+		UpdateColumn("payload_ciphertext", ciphertext)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrRunnerTaskNotCompletable
+	}
+	t.PayloadCiphertext = ciphertext
+	return nil
+}
+
 // FindActiveRunnerTaskForExecution binds a legacy token to a unique running task.
 func FindActiveRunnerTaskForExecution(tx *gorm.DB, orgID, runID, executionID uuid.UUID) (*RunnerTask, error) {
 	query := tx.Model(&RunnerTask{}).Distinct("runner_tasks.*").
@@ -156,6 +172,14 @@ func (t *RunnerTask) IsTerminal() bool {
 	default:
 		return false
 	}
+}
+
+func (t *RunnerTask) HasUnclassifiedLogs() bool {
+	return t.Backend != RunnerTaskBackendIntegrated || t.LogContainsSecrets == nil
+}
+
+func (t *RunnerTask) IsWaitingForLogs() bool {
+	return t.Backend == RunnerTaskBackendIntegrated && t.StartedAt == nil && !t.IsTerminal() && t.State != RunnerTaskStateRunning
 }
 
 /*
@@ -618,16 +642,39 @@ func (t *RunnerTask) Complete(
  * database.
  */
 type RunnerTaskLogLifecycle struct {
-	TaskID          uuid.UUID `gorm:"primaryKey"`
-	ActiveStore     string
-	State           string
-	FinalObjectKey  *string
-	FinalCursor     *string
-	Truncated       bool
-	CleanupAfter    *time.Time
-	ProcessingUntil *time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	TaskID              uuid.UUID `gorm:"primaryKey"`
+	ActiveStore         string
+	State               string
+	FinalObjectKey      *string
+	FinalCursor         *string
+	Truncated           bool
+	RedactionCiphertext []byte
+	CleanupAfter        *time.Time
+	ProcessingUntil     *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+func (t *RunnerTask) SaveLogRedaction(tx *gorm.DB, ciphertext []byte) error {
+	return tx.Model(&RunnerTaskLogLifecycle{}).Where("task_id = ?", t.ID).
+		Update("redaction_ciphertext", ciphertext).Error
+}
+
+func (t *RunnerTask) InitializeLogRedaction(tx *gorm.DB, ciphertext []byte) (bool, error) {
+	result := tx.Model(&RunnerTaskLogLifecycle{}).
+		Where("task_id = ? AND state = ?", t.ID, RunnerTaskLogStateActive).
+		Where("redaction_ciphertext IS NULL OR octet_length(redaction_ciphertext) = 0").
+		Update("redaction_ciphertext", ciphertext)
+	return result.RowsAffected == 1, result.Error
+}
+
+func (t *RunnerTask) ClassifyLogs(tx *gorm.DB, ciphertext []byte, containsSecrets bool) error {
+	if len(ciphertext) > 0 {
+		if err := t.SaveLogRedaction(tx, ciphertext); err != nil {
+			return err
+		}
+	}
+	return tx.Model(t).UpdateColumn("log_contains_secrets", containsSecrets).Error
 }
 
 func (t *RunnerTask) FindLifecycle(tx *gorm.DB) (*RunnerTaskLogLifecycle, error) {

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
+	log "github.com/sirupsen/logrus"
 	"github.com/superplanehq/superplane/pkg/crypto"
 	"github.com/superplanehq/superplane/pkg/cursor"
 	"github.com/superplanehq/superplane/pkg/database"
@@ -20,6 +21,11 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/api"
 	runnercontrol "github.com/superplanehq/superplane/pkg/runners/control"
 	"github.com/superplanehq/superplane/pkg/workers"
+)
+
+const (
+	registrationPath            = "/runner/v1/register"
+	registrationBodyReadTimeout = 5 * time.Second
 )
 
 type Server struct {
@@ -72,11 +78,11 @@ func (s *Server) registerRoutes() {
 	s.router.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}).Methods(http.MethodGet)
-	s.router.HandleFunc("/runner/v1/register", s.registerRunner).Methods(http.MethodPost)
+	s.router.HandleFunc(registrationPath, s.registerRunner).Methods(http.MethodPost)
 	s.router.Handle("/runner/v1/tasks/{task_id}/access-token", s.authenticateRunner(http.HandlerFunc(s.issueTaskAccessToken))).Methods(http.MethodPost)
 	s.registerClaudeSubscriptionRoutes(http.DefaultTransport)
 	s.cursorProvider.Transport = http.DefaultTransport
-	for _, path := range []string{cursor.Exchange, cursor.Catalog, cursor.Privacy, cursor.Config, cursor.Team, cursor.Stream, cursor.Bidi} {
+	for _, path := range []string{cursor.Exchange, cursor.Catalog, cursor.Privacy, cursor.Config, cursor.Team, cursor.TeamRepos, cursor.Stream, cursor.Bidi} {
 		s.router.HandleFunc(api.CursorSubscriptionPath+path, s.cursorProxy(path)).Methods(cursor.Method(path))
 	}
 	s.router.Handle(
@@ -89,10 +95,29 @@ func (s *Server) registerRoutes() {
 	).Methods(http.MethodPut)
 }
 
+func (s *Server) serveStandalone(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && r.URL.Path == registrationPath {
+		// Keep the deadline in effect while net/http drains any unread body data.
+		controller := http.NewResponseController(w)
+		if err := controller.SetReadDeadline(time.Now().Add(registrationBodyReadTimeout)); err != nil {
+			log.WithError(err).Error("failed to set runner registration body read deadline")
+			w.Header().Set("Connection", "close")
+			writeError(w, http.StatusInternalServerError, "runner registration failed")
+			// Close the HTTP/1 connection before net/http can drain the body.
+			_ = controller.Flush()
+			if conn, _, err := controller.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+	}
+	s.router.ServeHTTP(w, r)
+}
+
 func (s *Server) Serve(address string) error {
 	server := &http.Server{
 		Addr:              address,
-		Handler:           s.router,
+		Handler:           http.HandlerFunc(s.serveStandalone),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       75 * time.Second,
 	}
