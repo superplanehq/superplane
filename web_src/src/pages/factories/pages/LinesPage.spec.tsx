@@ -20,6 +20,7 @@ import {
   FEATURE_FACTORY_DATADOG_INTAKE,
   FEATURE_FACTORY_EDITOR,
   FEATURE_FACTORY_SCHEDULED_INTAKE,
+  FEATURE_FACTORY_TASK_LABELS,
   FEATURE_WORKSPACE_SKILLS,
 } from "@/lib/experimentalFeatures";
 import { unmockedSrc } from "@/test/unmockedModule";
@@ -61,8 +62,11 @@ import {
   REFUND_LINE_HOTFIX_ID,
   REFUND_LINE_PLAN_ID,
 } from "../__fixtures__/factoryPageResponses";
-import { BOARD_IMPLEMENT_NOTIFY_ORDER } from "../__fixtures__/lineMetricsBoardOrders";
-import { planLineActiveDispatch } from "../__fixtures__/lineMetricsPlanLine";
+import {
+  BOARD_IMPLEMENT_NOTIFY_ORDER,
+  dispatchDraftToImplement,
+  kickoffDraft,
+} from "../__fixtures__/lineMetricsBoardOrders";
 import { DEFAULT_CHECKS_BY_ORDER_ID } from "../__fixtures__/workOrderCheckFixtures";
 import { clearBacklogAnalysisPending, markBacklogAnalysisPending } from "../lib/backlogAnalysis";
 import type { FactoryPreviewFlags } from "./factoryPreviewFlagsContext";
@@ -151,6 +155,15 @@ function taskQueryMock<Args extends unknown[], Mock, Live>(
 }
 const useFactoryAutomations = vi.fn(() => ({ data: [] as FactoryAutomation[] }));
 const useFactoryIntakes = vi.fn(() => ({ data: [] as FactoriesFactoryIntake[] }));
+vi.mock("@/hooks/useTaskLabels", () => ({
+  useTaskLabels: () => ({
+    data: [
+      { id: "security", name: "Security" },
+      { id: "review-id", name: "Review" },
+    ],
+  }),
+  useUpdateTaskLabels: () => ({ isPending: false, isError: false, mutate: vi.fn() }),
+}));
 const createFactoryIntakeMutateAsync = vi.fn();
 const createFactoryAutomationMutateAsync = vi.fn();
 const deleteFactoryAutomationMutateAsync = vi.fn();
@@ -3305,7 +3318,9 @@ describe("LinesPage board editing", () => {
 
   it("hides the phase path and shows work-order filters", async () => {
     const user = userEvent.setup();
+    window.localStorage.setItem(`sp:work-orders:filters:${PRIMARY_FACTORY_ID}`, '{"taskLabelIds":["a"]}');
     renderLinesBoard();
+    expect(useFactoryBoardWorkOrders.mock.calls.at(-1)?.[2]).not.toHaveProperty("labelIds");
 
     const header = screen.getByTestId("lines-detail-header");
     expect(within(header).queryByText(/→/)).not.toBeInTheDocument();
@@ -3338,6 +3353,7 @@ describe("LinesPage board editing", () => {
 
     await user.click(within(header).getByTestId("work-orders-filter-trigger"));
     expect(screen.getByTestId("work-orders-filter-statuses")).toBeInTheDocument();
+    expect(screen.queryByTestId("work-orders-filter-taskLabelIds")).not.toBeInTheDocument();
     expect(screen.getByTestId("work-orders-filter-labels")).toHaveTextContent("Label");
     expect(screen.queryByTestId("work-orders-filter-lineIds")).not.toBeInTheDocument();
     expect(screen.getByTestId("work-orders-filter-sourceIds")).toBeInTheDocument();
@@ -3450,7 +3466,23 @@ describe("LinesPage board editing", () => {
     expect(within(board).queryByText("Notify on status change after a reopen")).not.toBeInTheDocument();
   });
 
-  it("narrows the board when a Review label filter is selected", async () => {
+  it("lets a workspace label with no loaded tasks narrow the board and removes it by name", async () => {
+    enabledExperimentalFeatures.add(FEATURE_FACTORY_TASK_LABELS);
+    const user = userEvent.setup();
+    useFactoryWorkOrders.mockReturnValue({ data: [BOARD_IMPLEMENT_NOTIFY_ORDER] });
+    renderLinesBoard();
+    await user.click(screen.getByTestId("work-orders-filter-trigger"));
+    expect(screen.getByTestId("work-orders-filter-labels")).toHaveTextContent("Pull request");
+    await user.hover(screen.getByTestId("work-orders-filter-taskLabelIds"));
+    fireEvent.click(await screen.findByTestId("work-orders-filter-taskLabelIds-review-id"));
+    expect(useFactoryBoardWorkOrders.mock.calls.at(-1)?.[2]).toMatchObject({ labelIds: ["review-id"] });
+    expect(screen.queryByText(BOARD_IMPLEMENT_NOTIFY_ORDER.title!)).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Remove filter Label · Review" }));
+    expect(screen.getByText(BOARD_IMPLEMENT_NOTIFY_ORDER.title!)).toBeInTheDocument();
+  });
+
+  it("narrows the board when the Review pull request filter is selected", async () => {
     const user = userEvent.setup();
     useFactoryWorkOrders.mockReturnValue({
       data: [
@@ -3596,39 +3628,6 @@ function stubElementHeights({ scrollHeight, clientHeight }: { scrollHeight: numb
   return () => {
     delete (HTMLElement.prototype as unknown as { scrollHeight?: number }).scrollHeight;
     delete (HTMLElement.prototype as unknown as { clientHeight?: number }).clientHeight;
-  };
-}
-
-function kickoffDraft(index: number): FactoriesWorkOrder {
-  const createdAt = new Date(Date.now() - (10 - index) * 1000).toISOString();
-  return {
-    id: `wo-kickoff-${index}`,
-    number: `${200 + index}`,
-    title: `Kickoff task ${index}`,
-    state: "STATE_DRAFT",
-    createdAt,
-    updatedAt: createdAt,
-  };
-}
-
-function dispatchDraftToImplement(order: FactoriesWorkOrder, at: string): FactoriesWorkOrder {
-  return {
-    ...order,
-    state: "STATE_OPEN",
-    updatedAt: at,
-    lineDispatches: [
-      planLineActiveDispatch(order.id!, [
-        {
-          id: `exec-${order.id}`,
-          step: "Implement",
-          stepIndex: 0,
-          state: "STATE_STARTED",
-          createdAt: at,
-          updatedAt: at,
-          run: { id: `run-${order.id}`, appId: "app-refund-implementer", appName: "Implement" },
-        },
-      ]),
-    ],
   };
 }
 
