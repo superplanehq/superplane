@@ -676,6 +676,9 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 	if feedback.FixSuperPlaneReviews && factoryVCSProviderOrDefault(factory) == models.ProviderBitbucket {
 		return nil, configurationPreparationError("with.pr_feedback.fix_superplane_reviews", "SuperPlane review fixes require a GitHub repository.")
 	}
+	if feedback.PublishCheck && factoryVCSProviderOrDefault(factory) != models.ProviderGitHub {
+		return nil, configurationPreparationError("with.pr_feedback.publish_check", "Publishing PR feedback checks requires a GitHub repository.")
+	}
 	feedback.Repository = binding.ResourceID
 	if prepared != nil && source == models.FactoryPRFeedbackHandlerSourcePullRequestChecks {
 		if _, present := section["check_names"]; !present {
@@ -698,6 +701,7 @@ func buildConfigurationPRFeedback(tx *gorm.DB, factory *models.Factory, name, te
 		Name: name, Repository: feedback.Repository, Mention: feedback.Mention,
 		IgnoreBots: feedback.IgnoreBots, AddressAllBots: feedback.AddressAllBots, AllowedBots: feedback.AllowedBots,
 		FixSuperPlaneReviews: feedback.FixSuperPlaneReviews,
+		PublishCheck:         feedback.PublishCheck,
 		CheckNames:           feedback.CheckNames, MaximumAttempts: feedback.MaximumAttempts,
 		RunnerIntegrationNames: feedback.RunnerIntegrationNames,
 		Binding:                configurationIntakeBinding(binding, integration, models.FactoryIntakeSourceGitHubIssues),

@@ -27,17 +27,20 @@ func TestGitHubFeedbackPushesSignedCommitWithCleanWorkingTree(t *testing.T) {
 			work := t.TempDir()
 			runGit(t, work, "clone", "--branch", "feedback", fileURL(remote), ".")
 			base := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
-			canvas := testCase.build(prFeedbackBuildRequest{Repository: "acme/app"})
+			publishCheck := testCase.name == "discussion"
+			canvas := testCase.build(prFeedbackBuildRequest{Repository: "acme/app", PublishCheck: publishCheck})
 			runner := findSpecNode(t, canvas, prFeedbackRunnerNodeID)
 
 			bin := filepath.Join(t.TempDir(), "bin")
 			require.NoError(t, os.Mkdir(bin, 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte("#!/bin/sh\nprintf '{}'\n"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "jq"), []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$REMOTE_HEAD_FIXTURE\"\n"), 0o755))
+			resultFile := filepath.Join(t.TempDir(), "result.json")
 			env := []string{
 				"PATH=" + bin + ":" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 				"REPO=acme/app", "PR_NUMBER=7", "GITHUB_TOKEN=test", "PR_REVISION=" + base,
 				"REMOTE_HEAD_FIXTURE=" + base,
+				"SUPERPLANE_RESULT_FILE=" + resultFile,
 			}
 			setup := exec.Command("bash", "-c", runnerStepCommand(t, runner, "Set Up DCO Signing"))
 			setup.Dir, setup.Env = work, env
@@ -55,8 +58,14 @@ func TestGitHubFeedbackPushesSignedCommitWithCleanWorkingTree(t *testing.T) {
 			push.Dir, push.Env = work, env
 			output, err = push.CombinedOutput()
 			require.NoError(t, err, "%s", output)
-			assert.Equal(t, strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD")),
+			head := strings.TrimSpace(runGit(t, work, "rev-parse", "HEAD"))
+			assert.Equal(t, head,
 				strings.TrimSpace(runGit(t, remote, "rev-parse", "refs/heads/feedback")))
+			if publishCheck {
+				result, err := os.ReadFile(resultFile)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"feedbackStart":"`+base+`","feedbackHead":"`+head+`"}`, string(result))
+			}
 		})
 	}
 }

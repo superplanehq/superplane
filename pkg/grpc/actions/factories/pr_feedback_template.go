@@ -7,6 +7,7 @@ import (
 
 	"github.com/superplanehq/superplane/pkg/components/runner"
 	githubcommon "github.com/superplanehq/superplane/pkg/integrations/github/common"
+	"github.com/superplanehq/superplane/pkg/integrations/github/components/pulls"
 	"github.com/superplanehq/superplane/pkg/models"
 	"github.com/superplanehq/superplane/pkg/yaml"
 )
@@ -87,6 +88,7 @@ type prFeedbackBuildRequest struct {
 	IgnoreBots             bool
 	AddressAllBots         bool
 	FixSuperPlaneReviews   bool
+	PublishCheck           bool
 	IncludeVisualEvidence  bool
 	AllowedBots            []string
 	CheckNames             []string
@@ -264,7 +266,7 @@ func buildBitbucketDiscussionPRFeedbackCanvas(request prFeedbackBuildRequest) *y
 		Description:  prFeedbackCommentActivityDescriptionExpression(),
 		Y:            prFeedbackCommentFlowY,
 	}, request)
-	commentFlow = commentFlow.withAcknowledgeFrom(prFeedbackFindNodeID, "found", yaml.Node{
+	commentFlow = commentFlow.withAcknowledge(yaml.Node{
 		ID:        prFeedbackAcknowledgeCommentNodeID,
 		Name:      "Acknowledge PR Comment",
 		Type:      yaml.NodeTypeAction,
@@ -356,10 +358,10 @@ type prFeedbackDiscussionFlowSpec struct {
 // The reaction stays on that path, so the canvas remains one line.
 // A mention on a pull request that is not a factory task does not reach it.
 func (flow prFeedbackDiscussionFlowSpec) withAcknowledge(node yaml.Node) prFeedbackDiscussionFlowSpec {
-	return flow.withAcknowledgeFrom(flow.findID, "found", node)
+	return flow.insertNodeAfter(flow.findID, "found", node)
 }
 
-func (flow prFeedbackDiscussionFlowSpec) withAcknowledgeFrom(sourceID, channel string, node yaml.Node) prFeedbackDiscussionFlowSpec {
+func (flow prFeedbackDiscussionFlowSpec) insertNodeAfter(sourceID, channel string, node yaml.Node) prFeedbackDiscussionFlowSpec {
 	flow.nodes = append(flow.nodes, node)
 	for i := range flow.edges {
 		if flow.edges[i].SourceID != sourceID || flow.edges[i].Channel != channel {
@@ -420,7 +422,12 @@ func prFeedbackDiscussionFlowNodes(
 		flow.Trigger.Configuration["fixSuperPlaneReviews"] = true
 	}
 	flow.Trigger.Position = yaml.Position{X: 80, Y: flow.Y}
-	return prFeedbackDiscussionFlowSpec{
+	request.PublishCheck = request.PublishCheck && prFeedbackVCSProvider(request) == models.ProviderGitHub
+	runnerX := prFeedbackRunnerX
+	if request.PublishCheck {
+		runnerX += prFeedbackRunnerX - prFeedbackActivityX
+	}
+	spec := prFeedbackDiscussionFlowSpec{
 		findID: flow.FindID,
 		nodes: []yaml.Node{
 			flow.Trigger,
@@ -456,7 +463,7 @@ func prFeedbackDiscussionFlowNodes(
 				Type:          yaml.NodeTypeAction,
 				Component:     request.Agent.component(),
 				Configuration: prFeedbackRunnerConfiguration(request),
-				Position:      yaml.Position{X: prFeedbackRunnerX, Y: flow.Y},
+				Position:      yaml.Position{X: runnerX, Y: flow.Y},
 			}),
 		},
 		edges: []yaml.Edge{
@@ -465,6 +472,26 @@ func prFeedbackDiscussionFlowNodes(
 			{Channel: "default", SourceID: flow.ActivityID, TargetID: flow.RunnerID},
 		},
 	}
+	if !request.PublishCheck {
+		return spec
+	}
+	config := map[string]any{
+		"repository": `{{ previous().data.pullRequest.repository }}`,
+		"pullNumber": `{{ previous().data.pullRequest.number }}`,
+		"context":    pulls.FeedbackCheckName,
+		"state":      "pending",
+		"reason":     "SuperPlane is addressing pull request comments.",
+		"resultUrl":  `{{ run().url }}`,
+		"followStep": flow.RunnerID,
+	}
+	if request.FixSuperPlaneReviews {
+		config["assessedSha"] = `{{ (root().data.superplane_review_batch ?? "") != "" ? root().data.review.commit_id : "" }}`
+	}
+	return spec.insertNodeAfter(flow.ActivityID, "default", yaml.Node{
+		ID: flow.RunnerID + "-check", Name: "Publish Feedback Check", Component: "github.setPullRequestCheckRun",
+		Type: yaml.NodeTypeAction, Configuration: config, Integration: request.Binding.integrationRef(),
+		Position: yaml.Position{X: prFeedbackRunnerX, Y: flow.Y},
+	})
 }
 
 func prFeedbackReplyTriggerConfiguration(mention string, ignoreBots bool, allowedBots []string, addressAllBots bool, includeReviewSubmissions bool) map[string]any {
@@ -692,6 +719,19 @@ func prFeedbackRunnerStepsFor(request prFeedbackBuildRequest) []any {
 			"name": "Read SuperPlane review", "type": "bash", "workingDirectory": "repo", "command": prepareSuperPlaneReview,
 		})
 		publish = publishSuperPlaneReviewFix + publish + "\nfi"
+	}
+	if request.PublishCheck {
+		// Report the checkout and resulting commit, never a model-supplied check target.
+		publish += `
+export FEEDBACK_START=$(cat "$(git rev-parse --git-path superplane-checkout-head)")
+export FEEDBACK_HEAD=$(git rev-parse HEAD)
+node -e '
+  const fs = require("node:fs");
+  const file = process.env.SUPERPLANE_RESULT_FILE;
+  let result;
+  try { result = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+  fs.writeFileSync(file, JSON.stringify({ ...result, feedbackStart: process.env.FEEDBACK_START, feedbackHead: process.env.FEEDBACK_HEAD }));
+'`
 	}
 	return append(steps,
 		map[string]any{
