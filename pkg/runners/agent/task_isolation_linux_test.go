@@ -29,14 +29,22 @@ func TestEC2HostToolPreflight(t *testing.T) {
 	isolation, err := NewTaskIsolation(egress.Config{}, os.Getenv("SUPERPLANE_TEST_RUNNER"))
 	require.NoError(t, err)
 	executor := &HostExecutor{Isolation: isolation}
-	for _, tool := range []string{"git", "node"} {
-		t.Run(tool, func(t *testing.T) {
+	const checkNodeFetchProxyVersion = `
+const [major, minor] = process.versions.node.split(".").map(Number)
+if (!(major >= 24 || (major === 22 && minor >= 21))) {
+  console.error("Node.js " + process.version + " does not support NODE_USE_ENV_PROXY for fetch.")
+  console.error("Install Node.js 22.21 or later in the 22.x series, or Node.js 24 or later.")
+  process.exitCode = 1
+}
+`
+	for _, command := range [][]string{{"git", "--version"}, {"node", "-e", checkNodeFetchProxyVersion}} {
+		t.Run(command[0], func(t *testing.T) {
 			task := &api.TaskPayload{
 				ID:      "isolation-preflight",
-				Command: []string{"bash", "-c", `exec "$1" --version`, "_", tool},
+				Command: append([]string{"bash", "-c", `exec "$@"`, "_"}, command...),
 			}
 			_, output, err := executor.Execute(t.Context(), task, nil, "")
-			require.NoError(t, err, "Cannot run %s in the host task sandbox with PATH=%s: %s", tool, os.Getenv("PATH"), output)
+			require.NoError(t, err, "%s preflight failed in the host task sandbox with PATH=%s: %s", command[0], os.Getenv("PATH"), output)
 		})
 	}
 	t.Run("awk", func(t *testing.T) {
@@ -172,7 +180,14 @@ echo setup-content > /tmp/setup-file
 				if online {
 					if mode != "docker" {
 						// Run before proxyChecks, which unsets HTTP(S)_PROXY.
-						script += `node -e 'fetch("http://allowed.example:8080").then(r => r.text()).then(t => { if (!t.includes("fixture-response")) process.exit(1) }).catch(() => process.exit(1))'` + "\n"
+						script += `
+node -e '
+fetch("http://allowed.example:8080").then(async response => {
+  if (!response.ok || !(await response.text()).includes("fixture-response")) {
+    throw new Error("Unexpected response from the egress proxy fixture: HTTP " + response.status)
+  }
+}).catch(error => { console.error(error); process.exitCode = 1 })'
+`
 					}
 					script += proxyChecks
 				} else {

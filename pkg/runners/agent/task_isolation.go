@@ -150,9 +150,10 @@ func (n taskNetwork) environment() []string {
 		return nil
 	}
 	endpoint := "http://" + egress.ProxyAddress
+	const loopback = "127.0.0.1,localhost"
 	// Node fetch ignores HTTP(S)_PROXY unless NODE_USE_ENV_PROXY is set.
 	return []string{"HTTP_PROXY=" + endpoint, "HTTPS_PROXY=" + endpoint, "http_proxy=" + endpoint,
-		"https_proxy=" + endpoint, "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1", "NODE_USE_ENV_PROXY=1"}
+		"https_proxy=" + endpoint, "NO_PROXY=" + loopback, "no_proxy=" + loopback, "NODE_USE_ENV_PROXY=1"}
 }
 
 // Script and task files are staged before launch. Keep credentials runner-owned;
