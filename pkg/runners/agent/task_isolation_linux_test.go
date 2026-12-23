@@ -22,6 +22,25 @@ import (
 	"github.com/superplanehq/superplane/pkg/runners/models"
 )
 
+func TestEC2HostToolPreflight(t *testing.T) {
+	if os.Getenv("SUPERPLANE_EC2_ISOLATION_FIXTURE") != "1" {
+		t.Skip("requires the disposable EC2 isolation fixture")
+	}
+	isolation, err := NewTaskIsolation(egress.Config{}, os.Getenv("SUPERPLANE_TEST_RUNNER"))
+	require.NoError(t, err)
+	executor := &HostExecutor{Isolation: isolation}
+	for _, tool := range []string{"git", "node"} {
+		t.Run(tool, func(t *testing.T) {
+			task := &api.TaskPayload{
+				ID:      "isolation-preflight",
+				Command: []string{"bash", "-c", `exec "$1" --version`, "_", tool},
+			}
+			_, output, err := executor.Execute(t.Context(), task, nil, "")
+			require.NoError(t, err, "Cannot run %s in the host task sandbox with PATH=%s: %s", tool, os.Getenv("PATH"), output)
+		})
+	}
+}
+
 // Run with release/runner/test-ec2-isolation.sh on disposable Linux.
 func TestEC2TaskIsolationRuntime(t *testing.T) {
 	if os.Getenv("SUPERPLANE_EC2_ISOLATION_FIXTURE") != "1" {

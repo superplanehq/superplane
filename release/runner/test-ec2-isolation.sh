@@ -6,12 +6,10 @@ set -euo pipefail
 runner=$(realpath "${1:?pass the static Linux runner binary}")
 tests=$(realpath "${2:?pass the Linux agent test binary}")
 fixture_path=/usr/sbin:/usr/bin:/sbin:/bin
-for tool in git node; do
-  if ! env -i PATH="$fixture_path" "$tool" --version >/dev/null 2>&1; then
-    echo "Cannot run $tool on the fixture PATH ($fixture_path). Install it system-wide." >&2
-    exit 1
-  fi
-done
+# Check the tools in the runner's host task sandbox before pulling the image.
+sudo env -i PATH="$fixture_path" HOME=/root \
+  SUPERPLANE_EC2_ISOLATION_FIXTURE=1 SUPERPLANE_TEST_RUNNER="$runner" \
+  "$tests" -test.run '^TestEC2HostToolPreflight$' -test.timeout=10s
 
 # This image supplies Bash and a relative executable in its WORKDIR.
 image=docker.io/library/httpd@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc

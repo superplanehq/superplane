@@ -77,8 +77,8 @@ Coordinate revocation with the incident owner. Revoke any still-valid role sessi
 ## Verify on disposable Linux
 
 Use a disposable Linux host with Bubblewrap, Docker, `iproute2`, and Python 3.
-Install Git and Node.js so the fixture can run `git` and `node` with `PATH=/usr/sbin:/usr/bin:/sbin:/bin`.
-The fixture replaces your shell's `PATH`.
+Install Git and Node.js where the host task sandbox can run them with `PATH=/usr/sbin:/usr/bin:/sbin:/bin`.
+The fixture checks both tools in the sandbox before it pulls the Docker image.
 
 Build the static runner and the Linux agent test binary. Then run the fixture.
 
