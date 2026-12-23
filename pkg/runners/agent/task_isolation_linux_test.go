@@ -171,11 +171,30 @@ test "$(id -u)" = 65534 || exit
 git config --global credential.helper cache || exit
 node -e 'require("tls")' || exit
 awk 'BEGIN { }' || exit
-test -x /etc && test -x /etc/ssl || exit
+test -x /etc && test -x /etc/ssl && test -x /opt || exit
+"$SHELL" -c true || exit
+: > /dev/shm/probe || exit
 test ! -e /tmp/setup-file
 echo setup-content > /tmp/setup-file
 `
 					script += `test "$(cat /tmp/setup-file)" = setup-content` + "\n"
+				}
+				if mode != "docker" {
+					// localhost must resolve, and a local server must not use the egress proxy.
+					script += `
+node -e '
+const http = require("http")
+const reach = (host, origin) => new Promise((resolve, reject) => {
+  const server = http.createServer((_, response) => response.end("local"))
+  // A host without IPv6 has no ::1 address.
+  server.on("error", error => host === "::1" && error.code === "EADDRNOTAVAIL" ? resolve() : reject(error))
+  server.listen(0, host, () => fetch(origin + ":" + server.address().port).then(response => response.text()).then(text => {
+    server.close()
+    text === "local" ? resolve() : reject(new Error("Unexpected response from the local server on " + host))
+  }, reject))
+})
+reach("localhost", "http://localhost").then(() => reach("::1", "http://[::1]")).catch(error => { console.error(error); process.exit(1) })'
+`
 				}
 				if online {
 					if mode != "docker" {
