@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/superplanehq/superplane/pkg/bedrock"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -21,6 +22,7 @@ var byokIntegrationAppNames = map[string]string{
 	UsageProviderOpenAI:     "openai",
 	UsageProviderOpenRouter: "openrouter",
 	UsageProviderCustom:     CustomLLMAppName,
+	UsageProviderBedrock:    UsageProviderBedrock,
 }
 
 var ErrModelNotInParentList = errors.New("model is not in the parent selected-model list")
@@ -65,7 +67,7 @@ func (f *FactoryLLMModelAllowlist) InheritsParent() bool {
 
 func NormalizeBYOKLLMProvider(provider string) (string, error) {
 	normalized := strings.ToLower(strings.TrimSpace(provider))
-	if normalized == UsageProviderCustom || slices.Contains(hostedLLMProviders, normalized) {
+	if _, ok := byokIntegrationAppNames[normalized]; ok {
 		return normalized, nil
 	}
 	return "", fmt.Errorf("unsupported byok llm provider: %s", provider)
@@ -85,6 +87,9 @@ func NormalizeFactoryLLMPolicyScope(provider, fundingSource string) (string, str
 	}
 	if source == UsageFundingSourceSubscription && normalized != UsageProviderOpenAI && normalized != UsageProviderAnthropic {
 		return "", "", errors.New("subscription model policies require provider openai, anthropic, or cursor")
+	}
+	if normalized == UsageProviderBedrock && source != UsageFundingSourceBYOK {
+		return "", "", errors.New("Amazon Bedrock requires an organization API key")
 	}
 	return normalized, source, nil
 }
@@ -395,6 +400,23 @@ func parentSelectableLLMModels(tx *gorm.DB, orgID uuid.UUID, provider, fundingSo
 		return IntersectModelIDs(row.AllowedModels, selection.AllowedModels), nil
 	}
 
+	if provider == UsageProviderBedrock {
+		connection, err := FindReadyBYOKIntegration(tx, orgID, provider)
+		if err != nil || connection == nil {
+			return nil, err
+		}
+		raw, _ := connection.Configuration.Data()["models"].(string)
+		catalog := bedrock.Targets(raw)
+		var selection OrganizationBYOKModelAllowlist
+		err = tx.Where("organization_id = ? AND provider = ?", orgID, provider).First(&selection).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return catalog, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return IntersectModelIDs(catalog, selection.AllowedModels), nil
+	}
 	row, err := FindOrganizationBYOKModelAllowlist(tx, orgID, provider)
 	if err != nil {
 		return nil, err

@@ -82,8 +82,18 @@ func onboardingAgentRewrite(ctx context.Context, tx *gorm.DB, deps IntakeDepende
 	provider := map[string]string{
 		"claude": modelSourceAnthropic, "openai": modelSourceOpenAI,
 		"openrouter": modelSourceOpenRouter, models.CustomLLMAppName: modelSourceCustom,
+		models.UsageProviderBedrock: models.UsageProviderBedrock,
 	}[integration.AppName]
 	var modelIDs []string
+	if provider == models.UsageProviderBedrock {
+		if err := models.RequireOrganizationBYOKAccess(tx, factory.OrganizationID, provider); err != nil {
+			return workspaceAgentRewrite{}, err
+		}
+		modelIDs, err = models.ResolveSelectableLLMModels(tx, factory.OrganizationID, &factory.ID, provider, models.UsageFundingSourceBYOK)
+		if err != nil {
+			return workspaceAgentRewrite{}, err
+		}
+	}
 	if provider == modelSourceCustom {
 		modelIDs, err = organizations.ListConnectedBYOKModelIDs(ctx, tx, deps.Registry, integration)
 		if err != nil {

@@ -71,6 +71,9 @@ func initialConfigurationAgentSettings(tx *gorm.DB, factory *models.Factory) (st
 	if selected.AppName == models.CustomLLMAppName {
 		provider = models.UsageProviderCustom
 	}
+	if selected.AppName == models.UsageProviderBedrock {
+		provider = models.UsageProviderBedrock
+	}
 	allowed, err := models.OrganizationBYOKAccess(tx, factory.OrganizationID, provider)
 	if err != nil {
 		return "", "", err

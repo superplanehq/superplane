@@ -988,6 +988,7 @@ func TestResetPreservesRunnerProviderAndCredentials(t *testing.T) {
 		{component: "runnerCodex", app: "openai", model: "gpt-5"},
 		{component: "runnerOpenRouter", app: "openrouter", model: "anthropic/claude-sonnet-4-6"},
 		{component: "runnerOpenRouter", app: models.CustomLLMAppName, model: "local-model", llmProvider: models.UsageProviderCustom},
+		{component: "runnerOpenRouter", app: models.UsageProviderBedrock, model: "eu.anthropic.claude-sonnet-4-6", llmProvider: models.UsageProviderBedrock},
 	}
 	for _, tc := range cases {
 		t.Run(tc.app, func(t *testing.T) {

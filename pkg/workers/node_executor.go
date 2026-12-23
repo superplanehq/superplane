@@ -605,6 +605,9 @@ func (w *NodeExecutor) executeActionNode(
 		source, _ := credentials["source"].(string)
 		if source == "integration" || source == "secret" {
 			provider, _ := configuration["llmProvider"].(string)
+			if provider == models.UsageProviderBedrock && (workflow.FactoryID == nil || componentName != "runnerOpenRouter") {
+				return failNodeExecution(tx, ctx.ExecutionState, execution.RunID, errors.New("Amazon Bedrock requires a workspace agent"))
+			}
 			if err := models.RequireOrganizationBYOKAccess(tx, workflow.OrganizationID, provider); err != nil {
 				if !errors.Is(err, models.ErrBYOKAccessDenied) {
 					return err

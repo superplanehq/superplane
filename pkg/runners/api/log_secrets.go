@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/superplanehq/superplane/pkg/bedrock"
 )
 
 const (
@@ -29,6 +31,7 @@ func IsCustomLLMProviderSetting(name string) bool {
 // LogSecrets selects resolved credentials by their server-assigned environment names.
 func (p TaskPayload) LogSecrets() ([]string, error) {
 	names := map[string]bool{
+		bedrock.KeyEnv:                         true,
 		"BITBUCKET_TOKEN":                      true,
 		"SUPERPLANE_CODEX_SUBSCRIPTION_TOKEN":  true,
 		"SUPERPLANE_CLAUDE_SUBSCRIPTION_TOKEN": true,

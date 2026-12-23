@@ -115,7 +115,7 @@ export type FactoryAgentRewrite = {
   model: string;
   planningModel?: string;
   credentials?: { source: "integration"; name: string } | { source: "subscription" };
-  llmProvider?: "custom";
+  llmProvider?: "custom" | "bedrock";
 };
 
 export function factoryAppTemplateAgentFromRewrite(rewrite: FactoryAgentRewrite) {
@@ -186,8 +186,8 @@ function applyRewrittenAgent(
     };
   }
   configuration.model = planningAgentModel(node.id, rewrite);
-  if (rewrite.llmProvider === "custom") {
-    configuration.llmProvider = "custom";
+  if (rewrite.llmProvider) {
+    configuration.llmProvider = rewrite.llmProvider;
   } else {
     delete configuration.llmProvider;
   }

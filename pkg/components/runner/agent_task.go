@@ -31,8 +31,9 @@ type AgentTaskInput struct {
 	PromptCommand   AgentPromptCommand
 	// Attachments is authoritative when non-nil, including an empty slice.
 	// Only nil permits the fallback to allowlisted hosted videos in step text.
-	Attachments   []TaskAttachment
-	InspectImages bool
+	Attachments      []TaskAttachment
+	InspectImages    bool
+	SeparateCheckout bool
 }
 
 type TaskAttachment struct {
@@ -75,6 +76,9 @@ func BuildAgentTask(input AgentTaskInput) (commands []TaskCommand, files []TaskF
 
 	for i, step := range input.Steps {
 		file, command := buildAgentStep(i+1, step, AgentStepForDispatch(input.Steps, input.DispatchedSteps, i), input.WorkingDirectory, input.Usage, input.Model, input.PromptCommand, attachments, input.InspectImages)
+		if input.SeparateCheckout && NormalizeAgentStepType(step.Type) == AgentStepBash && commandChecksOutRepository(stringPtrValue(step.Command)) {
+			command.CheckoutOnly = true
+		}
 		files = append(files, file)
 		commands = append(commands, command)
 	}

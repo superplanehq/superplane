@@ -98,6 +98,18 @@ func (c *SecretsContext) GetSecretKeys(secretName string) (map[string][]byte, er
 }
 
 func (c *SecretsContext) GetIntegrationSecrets(integrationName string) (core.IntegrationSecrets, error) {
+	return c.integrationSecrets(integrationName, "")
+}
+
+// Bedrock credentials are only available to the native agent credential path.
+func (c *SecretsContext) GetBedrockAgentSecrets(integrationName string) (core.IntegrationSecrets, error) {
+	if err := models.RequireOrganizationBYOKAccess(c.tx, c.organizationID, models.UsageProviderBedrock); err != nil {
+		return core.IntegrationSecrets{}, err
+	}
+	return c.integrationSecrets(integrationName, models.UsageProviderBedrock)
+}
+
+func (c *SecretsContext) integrationSecrets(integrationName, expectedProvider string) (core.IntegrationSecrets, error) {
 	name := strings.TrimSpace(integrationName)
 	if name == "" {
 		return core.IntegrationSecrets{}, fmt.Errorf("integration name is required")
@@ -110,6 +122,9 @@ func (c *SecretsContext) GetIntegrationSecrets(integrationName string) (core.Int
 
 	if integration.State != models.IntegrationStateReady {
 		return core.IntegrationSecrets{}, fmt.Errorf("integration %q is not ready", integration.InstallationName)
+	}
+	if (integration.AppName == models.UsageProviderBedrock) != (expectedProvider == models.UsageProviderBedrock) {
+		return core.IntegrationSecrets{}, fmt.Errorf("select an Amazon Bedrock connection only for an Amazon Bedrock workspace agent")
 	}
 
 	integrationImpl, err := c.registry.GetIntegration(integration.AppName)

@@ -71,6 +71,35 @@ func TestHostExecutorRefinementSeparatesCheckoutAndAgentCredentials(t *testing.T
 	}
 }
 
+func TestHostExecutorBedrockCheckoutDoesNotReceiveAgentKey(t *testing.T) {
+	for _, planning := range []bool{false, true} {
+		name := "automation"
+		if planning {
+			name = "planning"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("AWS_BEARER_TOKEN_BEDROCK", "fixture-host-key")
+			t.Setenv("AWS_REGION", "us-east-1")
+			task := &api.TaskPayload{
+				ID: name, IsolateRefinementEnv: planning,
+				Environment: []api.EnvironmentVariable{
+					{Name: "GITHUB_TOKEN", Value: "fixture-checkout"},
+					{Name: "AWS_BEARER_TOKEN_BEDROCK", Value: "fixture-agent-key"},
+					{Name: "SUPERPLANE_BEDROCK_REGION", Value: "eu-west-1"},
+				},
+				Commands: models.CommandList{
+					{CheckoutOnly: true, Command: `test "$GITHUB_TOKEN" = fixture-checkout && test -z "${AWS_BEARER_TOKEN_BEDROCK:-}${SUPERPLANE_BEDROCK_REGION:-}${AWS_REGION:-}" && touch checkout-complete`},
+					{Command: `test -f checkout-complete && test "$AWS_BEARER_TOKEN_BEDROCK" = fixture-agent-key && test "$SUPERPLANE_BEDROCK_REGION" = eu-west-1 && printf 'ready'`},
+				},
+			}
+			exit, output, err := (&HostExecutor{TaskWorkDir: t.TempDir()}).Execute(t.Context(), task, nil, "")
+			if err != nil || exit != 0 || !strings.Contains(output, "ready") {
+				t.Fatalf("Bedrock agent did not receive its credentials after checkout: exit=%d err=%v", exit, err)
+			}
+		})
+	}
+}
+
 func TestHostExecutorArgvUsesTaskEnvironmentWithResultFile(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {

@@ -928,7 +928,7 @@ CREATE TABLE public.factory_llm_model_allowlists (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     inherit_parent boolean,
     CONSTRAINT factory_llm_model_allowlists_funding CHECK ((funding_source = ANY (ARRAY['hosted'::text, 'byok'::text, 'subscription'::text]))),
-    CONSTRAINT factory_llm_model_allowlists_known_provider CHECK ((((funding_source = 'subscription'::text) AND (provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'cursor'::text]))) OR ((funding_source <> 'subscription'::text) AND (provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text])))))
+    CONSTRAINT factory_llm_model_allowlists_known_provider CHECK ((((funding_source = 'subscription'::text) AND (provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'cursor'::text]))) OR ((funding_source <> 'subscription'::text) AND (provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text]))) OR ((funding_source = 'byok'::text) AND (provider = 'bedrock'::text))))
 );
 
 
@@ -1777,7 +1777,7 @@ CREATE TABLE public.organization_byok_model_allowlists (
     provider text NOT NULL,
     allowed_models jsonb DEFAULT '[]'::jsonb NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT organization_byok_model_allowlists_known_provider CHECK ((provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text])))
+    CONSTRAINT organization_byok_model_allowlists_known_provider CHECK ((provider = ANY (ARRAY['anthropic'::text, 'openai'::text, 'openrouter'::text, 'custom'::text, 'bedrock'::text])))
 );
 
 
@@ -8255,7 +8255,7 @@ SET row_security = off;
 --
 
 COPY public.schema_migrations (version, dirty) FROM stdin;
-20261222192242	f
+20261223134451	f
 \.
 
 

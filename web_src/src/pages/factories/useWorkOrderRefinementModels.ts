@@ -135,7 +135,12 @@ function refinementModelSelection(
       hostedSelectableLLMModelKey(usage?.defaultHostedProvider ?? "", usage?.defaultHostedModel ?? "");
     return { defaultModel, options };
   }
-  return byokModelSelection(current, configuration.llmProvider === "custom" ? "custom" : provider, models);
+  const configuredProvider = configuration.llmProvider;
+  return byokModelSelection(
+    current,
+    configuredProvider === "custom" || configuredProvider === "bedrock" ? configuredProvider : provider,
+    models,
+  );
 }
 
 function staticModelSelection(

@@ -100,14 +100,19 @@ function OwnKeyModelSource({
             {providerConnectionStatus(providerQuery)}
           </p>
         </div>
-        <Button asChild variant="outline" size="sm">
-          <Link to={integrationHref}>
-            Open integration
-            <ArrowUpRight className="size-3.5" aria-hidden />
-          </Link>
-        </Button>
+        {currentProvider === "bedrock" && integrationId ? (
+          <ReplaceBedrockKey organizationId={organizationId} integrationId={integrationId} />
+        ) : (
+          <Button asChild variant="outline" size="sm">
+            <Link to={integrationHref}>
+              Open integration
+              <ArrowUpRight className="size-3.5" aria-hidden />
+            </Link>
+          </Button>
+        )}
       </div>
       <p className="text-xs text-muted-foreground">{COPY.ownKeyHelper}</p>
+      {currentProvider === "bedrock" && <p className="text-xs text-muted-foreground">{BEDROCK_REVIEWER_LIMIT}</p>}
       {currentProvider && providers.includes(currentProvider) ? (
         <WorkspaceModelPolicyEditor
           key={currentProvider}
@@ -124,6 +129,40 @@ function OwnKeyModelSource({
         </p>
       )}
     </div>
+  );
+}
+
+function ReplaceBedrockKey({ organizationId, integrationId }: { organizationId: string; integrationId: string }) {
+  const [open, setOpen] = useState(false);
+  const permissions = usePermissions();
+  const connection = useIntegration(organizationId, open ? integrationId : "");
+  if (!permissions.canAct("integrations", "update")) return null;
+  return (
+    <>
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        Replace key
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Replace Amazon Bedrock key</DialogTitle>
+            <DialogDescription>This connection is shared across the organization.</DialogDescription>
+          </DialogHeader>
+          {connection.data ? (
+            <BedrockConnectForm
+              organizationId={organizationId}
+              connection={connection.data}
+              onCancel={() => setOpen(false)}
+              onConnected={() => setOpen(false)}
+            />
+          ) : (
+            <p role="status">
+              {connection.isError ? "SuperPlane could not load the connection." : "Loading connection…"}
+            </p>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -166,3 +205,8 @@ function providerConnectionStatus(query: BYOKQuery | undefined) {
   if (query?.isError) return "Connection unavailable";
   return query?.data?.connected ? "Connected" : "Not connected";
 }
+import { useState } from "react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { usePermissions } from "@/contexts/usePermissions";
+import { useIntegration } from "@/hooks/useIntegrations";
+import { BedrockConnectForm, BEDROCK_REVIEWER_LIMIT } from "../onboarding/BedrockConnectForm";

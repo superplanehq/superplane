@@ -48,7 +48,7 @@ func organizationIDFromContext(ctx context.Context) (uuid.UUID, error) {
 func serializeIntegrations(registry *registry.Registry, orgID uuid.UUID, in []core.Integration) []*pb.IntegrationDefinition {
 	visible := make([]core.Integration, 0, len(in))
 	for _, integration := range in {
-		if integration.Name() == models.CustomLLMAppName {
+		if integration.Name() == models.CustomLLMAppName || integration.Name() == models.UsageProviderBedrock {
 			continue
 		}
 		visible = append(visible, integration)

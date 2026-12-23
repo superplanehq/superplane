@@ -108,6 +108,7 @@ export function useProviderKeyModels(
           organizationId: organizationId!,
           path: { id: organizationId! },
           query: { provider, factoryId },
+          throwOnError: provider === "bedrock",
         }),
       );
       return response.data ?? {};

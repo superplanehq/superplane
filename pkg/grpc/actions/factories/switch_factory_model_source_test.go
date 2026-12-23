@@ -13,10 +13,12 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
+	billingmodels "github.com/superplanehq/superplane/ee/billing/models"
 	"github.com/superplanehq/superplane/pkg/core"
 	"github.com/superplanehq/superplane/pkg/database"
 	"github.com/superplanehq/superplane/pkg/features"
 	grpcerrors "github.com/superplanehq/superplane/pkg/grpc/errors"
+	"github.com/superplanehq/superplane/pkg/integrations/bedrock"
 	"github.com/superplanehq/superplane/pkg/models"
 	pb "github.com/superplanehq/superplane/pkg/protos/factories"
 	"github.com/superplanehq/superplane/pkg/registry"
@@ -597,6 +599,52 @@ func Test__SwitchFactoryModelSource__CustomProviderRequiresBothFlags(t *testing.
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
 	assertCanvasLiveVersion(t, db, canvas.ID, live)
+}
+
+func TestBedrockSourceSwitchRequiresEntitlementAndReadyConnection(t *testing.T) {
+	t.Setenv("SUPERPLANE_INSTALLATION_TYPE", "cloud")
+	t.Setenv("SUPERPLANE_SELF_HOSTED", "no")
+	t.Setenv("SUPERPLANE_BILLING_ENABLED", "yes")
+	r := support.Setup(t)
+	db := database.DB(t.Context())
+	factory, err := models.CreateFactory(db, r.Organization.ID, support.RandomName("factory"), "", "")
+	require.NoError(t, err)
+	canvas := createLineAppWithRunner(t, r, factory.ID, models.SuperPlaneRunnerComponent, "hosted", "")
+	previous := *canvas.LiveVersionID
+	const provider = models.UsageProviderBedrock
+	const target = "eu.anthropic.claude-sonnet-4-6"
+	r.Registry.Integrations[provider] = &bedrock.Bedrock{}
+	switchSource := func() ([]uuid.UUID, string, error) {
+		return SwitchFactoryModelSourceInTransaction(t.Context(), r.Registry, r.Organization.ID.String(), factory.ID.String(), provider, "", "", "")
+	}
+	require.NoError(t, models.EnableExperimentalFeature(r.Organization.ID, features.FeatureOrganizationBedrock))
+	require.NoError(t, billingmodels.SetOrganizationFeatureGrant(db, billingmodels.OrganizationFeatureGrant{OrganizationID: r.Organization.ID, FeatureKey: "byo_key", Enabled: true}))
+	_, _, err = switchSource()
+	require.Equal(t, codes.PermissionDenied, grpcerrors.Code(err))
+	require.NoError(t, billingmodels.SetOrganizationFeatureGrant(db, billingmodels.OrganizationFeatureGrant{OrganizationID: r.Organization.ID, FeatureKey: provider, Enabled: true}))
+	_, _, err = switchSource()
+	require.Equal(t, codes.FailedPrecondition, grpcerrors.Code(err))
+	assertCanvasLiveVersion(t, db, canvas.ID, previous)
+	id := createReadyOnboardingIntegration(t, r.Organization.ID, provider)
+	require.NoError(t, db.Model(&models.Integration{}).Where("id = ?", id).Updates(map[string]any{
+		"installation_name": provider,
+		"configuration":     datatypes.NewJSONType(map[string]any{"region": "eu-west-1", "models": target}),
+	}).Error)
+	changed, connected, err := switchSource()
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{canvas.ID}, changed)
+	assert.NotEmpty(t, connected)
+	assertAgentNode(t, db, canvas.ID, "runnerOpenRouter", target, provider)
+	live, err := models.FindLiveCanvasVersionInTransaction(db, canvas.ID)
+	require.NoError(t, err)
+	node := findIntakeNode(live.Nodes, "agent")
+	require.NotNil(t, node)
+	require.Equal(t, provider, node.Configuration["llmProvider"])
+	node.Configuration[models.EnableReviewerField] = true
+	require.NoError(t, db.Model(live).Update("nodes", datatypes.NewJSONSlice(live.Nodes)).Error)
+	_, _, err = switchSource()
+	require.ErrorContains(t, err, "optional reviewer is unavailable")
+	assertCanvasLiveVersion(t, db, canvas.ID, live.ID)
 }
 
 func Test__SwitchFactoryModelSource__CustomProviderRewritesAgents(t *testing.T) {

@@ -481,10 +481,11 @@ function modelFieldTestId(fieldName: string | undefined, control: string) {
   return fieldName ? toTestId(`field-${fieldName}-hosted-${control}`) : undefined;
 }
 
-/** OpenCode agents store llmProvider "custom" while the component field still says openrouter. */
+/** OpenCode agents can use a provider other than the component field's default. */
 function byokModelProvider(fieldProvider: string, llmProvider: unknown): string {
-  if (typeof llmProvider === "string" && llmProvider.trim() === "custom") {
-    return "custom";
+  const configured = typeof llmProvider === "string" ? llmProvider.trim() : "";
+  if (configured === "custom" || configured === "bedrock") {
+    return configured;
   }
   return fieldProvider;
 }

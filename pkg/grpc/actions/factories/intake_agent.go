@@ -79,7 +79,7 @@ func (a *intakeAgent) model() string {
 	if a != nil && a.Model != "" {
 		return a.Model
 	}
-	if a != nil && a.LLMProvider == models.UsageProviderCustom {
+	if a != nil && (a.LLMProvider == models.UsageProviderCustom || a.LLMProvider == models.UsageProviderBedrock) {
 		return ""
 	}
 	return defaultIntakeAgentModel(a.component())
@@ -375,6 +375,12 @@ func intakeAgentFromIntegration(integration *models.Integration) *intakeAgent {
 	if integration.State != models.IntegrationStateReady {
 		return nil
 	}
+	// Bedrock only runs when an operator selects it explicitly.
+	if integration.AppName == models.UsageProviderBedrock {
+		return &intakeAgent{Component: "runnerOpenRouter", LLMProvider: models.UsageProviderBedrock, Credentials: map[string]any{
+			"source": runner.CredentialsSourceIntegration, "integration": map[string]any{"name": integration.InstallationName},
+		}}
+	}
 
 	index := slices.IndexFunc(intakeAgentSpecs, func(spec intakeAgentSpec) bool {
 		return spec.integrationApp == integration.AppName
@@ -404,23 +410,23 @@ func (a *intakeAgent) applyLLMProvider(configuration map[string]any) {
 	if a.RequestedModel != nil {
 		configuration[models.AutomationRequestedModelKey] = *a.RequestedModel
 	}
-	if a.LLMProvider == models.UsageProviderCustom {
-		configuration["llmProvider"] = models.UsageProviderCustom
+	if a.LLMProvider == models.UsageProviderCustom || a.LLMProvider == models.UsageProviderBedrock {
+		configuration["llmProvider"] = a.LLMProvider
 	}
 }
 
 func fillCustomProviderModel(tx *gorm.DB, factory *models.Factory, agent *intakeAgent) *intakeAgent {
-	if agent == nil || agent.LLMProvider != models.UsageProviderCustom || strings.TrimSpace(agent.Model) != "" {
+	if agent == nil || (agent.LLMProvider != models.UsageProviderCustom && agent.LLMProvider != models.UsageProviderBedrock) || strings.TrimSpace(agent.Model) != "" {
 		return agent
 	}
-	if model := customModelFromFactory(tx, factory); model != "" {
+	if model := explicitProviderModelFromFactory(tx, factory, agent.LLMProvider); model != "" {
 		agent.Model = model
 		return agent
 	}
 	if tx == nil || factory == nil {
 		return agent
 	}
-	ids, err := models.ResolveSelectableLLMModels(tx, factory.OrganizationID, &factory.ID, models.UsageProviderCustom, models.UsageFundingSourceBYOK)
+	ids, err := models.ResolveSelectableLLMModels(tx, factory.OrganizationID, &factory.ID, agent.LLMProvider, models.UsageFundingSourceBYOK)
 	if err != nil || len(ids) == 0 {
 		return agent
 	}
@@ -429,7 +435,7 @@ func fillCustomProviderModel(tx *gorm.DB, factory *models.Factory, agent *intake
 	return agent
 }
 
-func customModelFromFactory(tx *gorm.DB, factory *models.Factory) string {
+func explicitProviderModelFromFactory(tx *gorm.DB, factory *models.Factory, llmProvider string) string {
 	if tx == nil || factory == nil {
 		return ""
 	}
@@ -465,7 +471,7 @@ func customModelFromFactory(tx *gorm.DB, factory *models.Factory) string {
 				continue
 			}
 			provider, _ := node.Configuration["llmProvider"].(string)
-			if provider != models.UsageProviderCustom {
+			if provider != llmProvider {
 				continue
 			}
 			if model := strings.TrimSpace(configString(node.Configuration, "model")); model != "" {

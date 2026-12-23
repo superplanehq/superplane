@@ -562,6 +562,12 @@ func CountFactoriesUsingVCSIntegration(tx *gorm.DB, organizationID, integrationI
 	return count, err
 }
 
+func CountFactoriesUsingAgentIntegration(tx *gorm.DB, organizationID, integrationID uuid.UUID) (int64, error) {
+	var count int64
+	err := tx.Model(&Factory{}).Where("organization_id = ? AND onboarding_config->>'agent_integration_id' = ?", organizationID, integrationID.String()).Count(&count).Error
+	return count, err
+}
+
 // OrganizationIDsPendingInitialOnboardingOnly returns organizations with
 // unfinished first-run setup and no completed workspace.
 func OrganizationIDsPendingInitialOnboardingOnly(tx *gorm.DB, organizationIDs []uuid.UUID) (map[uuid.UUID]struct{}, error) {

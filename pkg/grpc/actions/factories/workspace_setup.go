@@ -102,7 +102,7 @@ func createWorkspaceSetup(ctx context.Context, deps IntakeDependencies, organiza
 		if err := plan.source.verifyCatalogCredentials(tx); err != nil {
 			return err
 		}
-		if plan.source.needsCatalog {
+		if plan.source.needsCatalog && plan.ModelSource != models.UsageProviderBedrock {
 			if err := models.CreateOrganizationBYOKModelAllowlistIfAbsent(tx, caller.organization.ID, plan.ModelSource, plan.source.catalog); err != nil {
 				return err
 			}
