@@ -40,6 +40,7 @@ import type {
   FactoriesFactoryLineStep,
   OrganizationsDescribeOrganizationBillingResponse,
 } from "@/api-client";
+import { isApiNotFound } from "@/lib/errors";
 import { withOrganizationHeader } from "@/lib/withOrganizationHeader";
 import { markBacklogAnalysisPending } from "@/pages/factories/lib/backlogAnalysis";
 import { buildOptimisticDispatchedOrder } from "@/pages/factories/lib/dispatchOptimistic";
@@ -473,12 +474,12 @@ export function useWorkOrder(organizationId: string, factoryId: string, orderId:
         }),
       );
       if (!response.data?.order) {
-        throw new Error("Task not found");
+        throw Object.assign(new Error("Task not found"), { status: 404 });
       }
       return response.data.order;
     },
     enabled: (query) => Boolean(organizationId && factoryId && orderId) && query.state.data !== null,
-    select: (order) => order ?? undefined,
+    retry: (failureCount, error) => failureCount < 1 && !isApiNotFound(error),
     staleTime: 0,
   });
 }
