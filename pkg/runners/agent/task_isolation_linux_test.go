@@ -39,6 +39,15 @@ func TestEC2HostToolPreflight(t *testing.T) {
 			require.NoError(t, err, "Cannot run %s in the host task sandbox with PATH=%s: %s", tool, os.Getenv("PATH"), output)
 		})
 	}
+	t.Run("awk", func(t *testing.T) {
+		task := &api.TaskPayload{
+			ID:      "isolation-preflight",
+			Command: []string{"bash", "-c", `awk 'BEGIN { print "ok" }'`},
+		}
+		_, output, err := executor.Execute(t.Context(), task, nil, "")
+		require.NoError(t, err, "Cannot run awk in the host task sandbox with PATH=%s: %s", os.Getenv("PATH"), output)
+		require.Contains(t, output, "ok")
+	})
 }
 
 // Run with release/runner/test-ec2-isolation.sh on disposable Linux.
@@ -153,6 +162,7 @@ test "$(cat "$SUPERPLANE_RUNNER_TOKEN_FILE")" = renewed
 test "$(id -u)" = 65534 || exit
 git config --global credential.helper cache || exit
 node -e 'require("tls")' || exit
+awk 'BEGIN { }' || exit
 test -x /etc && test -x /etc/ssl || exit
 test ! -e /tmp/setup-file
 echo setup-content > /tmp/setup-file
@@ -160,6 +170,10 @@ echo setup-content > /tmp/setup-file
 					script += `test "$(cat /tmp/setup-file)" = setup-content` + "\n"
 				}
 				if online {
+					if mode != "docker" {
+						// Run before proxyChecks, which unsets HTTP(S)_PROXY.
+						script += `node -e 'fetch("http://allowed.example:8080").then(r => r.text()).then(t => { if (!t.includes("fixture-response")) process.exit(1) }).catch(() => process.exit(1))'` + "\n"
+					}
 					script += proxyChecks
 				} else {
 					script += `if timeout 1 bash -c 'echo > /dev/tcp/127.0.0.1/3128' 2>/dev/null; then exit 55; fi` + "\n"
