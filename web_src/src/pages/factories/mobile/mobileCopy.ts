@@ -29,6 +29,7 @@ export const MOBILE_SETTINGS_COPY = {
 
 export const MOBILE_TASK_COPY = {
   back: "Back to board",
+  backToWorkspace: "Back to workspace",
   loading: "Loading task…",
   notFound: "This task could not be opened.",
   notFoundHelp: "It may have been deleted or you may not have access to it.",

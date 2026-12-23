@@ -42,7 +42,7 @@ import { useDismissOnEscape } from "@/hooks/useDismissOnEscape";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useWorkspaceLoading } from "@/hooks/useWorkspaceLoading";
 import { useWorkOrderCardActions } from "@/hooks/useWorkOrderCardActions";
-import { getApiErrorMessage } from "@/lib/errors";
+import { getApiErrorMessage, isApiNotFound } from "@/lib/errors";
 import { WORKSPACE_LOADING_COPY } from "@/lib/workspaceLoadingCopy";
 import { showErrorToast, showSuccessToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -50,7 +50,8 @@ import { FEATURE_FACTORY_EDITOR, FEATURE_FACTORY_PULL_REQUEST_MERGE } from "@/li
 import { useAutoLoadMoreOnScroll } from "@/hooks/useAutoLoadMoreOnScroll";
 import { Button } from "@/components/ui/button";
 import { FactoryEditorCanvas, FactoryStageCard } from "./FactoryEditorCanvas";
-import { Clock, Pencil, Plus } from "lucide-react";
+import { AlertTriangle, Clock, Pencil, Plus } from "lucide-react";
+import { Link } from "@/components/Link/link";
 import {
   useCallback,
   useEffect,
@@ -426,16 +427,14 @@ export function LinesPage() {
   const lineSources = { queryLineId: boardLineId, navigationLineId, lines };
   const knownBoardLineId = displayedBoardLineId(lineSources);
   const taskLineOrderId = !knownBoardLineId && routeOrderNumber ? routeOrderNumber : "";
-  const { data: taskForBoardLine, isLoading: taskLineLoading } = useWorkOrder(
-    organizationId,
-    factoryId,
-    taskLineOrderId,
-  );
+  const taskLineQuery = useWorkOrder(organizationId, factoryId, taskLineOrderId);
+  const { data: taskForBoardLine, isLoading: taskLineLoading } = taskLineQuery;
   const taskLinePending = Boolean(taskLineOrderId) && taskLineLoading && !taskForBoardLine;
+  const firstLineId = firstFactoryLineId(factory);
   const selectedLineId = displayedBoardLineId({
     ...lineSources,
     order: taskForBoardLine,
-    fallbackLineId: taskLinePending ? undefined : firstFactoryLineId(factory),
+    fallbackLineId: taskLinePending ? undefined : firstLineId,
   });
   const {
     workOrders,
@@ -494,16 +493,14 @@ export function LinesPage() {
     enabled: addPRFeedbackOpen && Boolean(githubIntegrationId) && supportsReviewBots,
   });
   const [peekHint, setPeekHint] = useState<FactoriesWorkOrder | null>(null);
+  const boardHref = factoryHomePath(organizationId, routeSegment);
+  const boardReturnHref =
+    selectedLineId && selectedLineId !== firstLineId
+      ? `${boardHref}?${new URLSearchParams({ [WORK_ORDER_LINE_SEARCH_PARAM]: selectedLineId })}`
+      : boardHref;
   const closePeek = () => {
     setPeekHint(null);
-    const lineId = selectedLineId !== firstFactoryLineId(factory) ? selectedLineId : undefined;
-    navigate(
-      {
-        pathname: factoryHomePath(organizationId, routeSegment),
-        search: lineId ? new URLSearchParams({ [WORK_ORDER_LINE_SEARCH_PARAM]: lineId }).toString() : "",
-      },
-      { replace: true },
-    );
+    navigate(boardReturnHref, { replace: true });
   };
   // A refresh can remove the popup before the archive response arrives.
   const dismissArchivedPeek = useCurrentPopupDismiss(
@@ -532,17 +529,13 @@ export function LinesPage() {
     () => resolveWorkOrderByNumber(workOrders, routeOrderNumber, workOrdersLoading),
     [routeOrderNumber, workOrders, workOrdersLoading],
   );
-  const describePermalinkId = routeOrderNumber && listPermalink.status === "not-found" ? routeOrderNumber : "";
-  const { data: describedPermalink, isLoading: describedPermalinkLoading } = useWorkOrder(
-    organizationId,
-    factoryId,
-    describePermalinkId,
-  );
+  const describePermalinkId = !taskLineOrderId && listPermalink.status === "not-found" ? (routeOrderNumber ?? "") : "";
+  const permalinkQuery = useWorkOrder(organizationId, factoryId, describePermalinkId);
+  // Enabling a second observer after a list miss can re-fetch a failed lookup.
+  const routeTaskQuery = taskLineOrderId ? taskLineQuery : describePermalinkId ? permalinkQuery : undefined;
+  const { data: describedPermalink, isLoading: describedPermalinkLoading } = routeTaskQuery ?? {};
   const permalink = useMemo(() => {
     if (listPermalink.status === "found") {
-      return listPermalink;
-    }
-    if (!describePermalinkId) {
       return listPermalink;
     }
     if (describedPermalink) {
@@ -552,7 +545,7 @@ export function LinesPage() {
       return { status: "loading" as const, order: null, matchedBy: null };
     }
     return listPermalink;
-  }, [describePermalinkId, describedPermalink, describedPermalinkLoading, listPermalink]);
+  }, [describedPermalink, describedPermalinkLoading, listPermalink]);
   const selectedLine = useMemo(
     () => (selectedLineId ? (lines.find((line) => line.id === selectedLineId) ?? null) : null),
     [lines, selectedLineId],
@@ -595,8 +588,19 @@ export function LinesPage() {
   const redirectCanonical = Boolean(
     routeOrderNumber && canonicalNumber && workOrderRouteNeedsCanonicalRedirect(permalink, routeOrderNumber),
   );
-  const holdBoard = workOrdersLoading && !isPlaceholderData && !redirectCanonical && Boolean(selectedLine);
+  const taskNotFound = !peekOrder && isApiNotFound(routeTaskQuery?.error);
+  const holdBoard =
+    workOrdersLoading && !isPlaceholderData && !redirectCanonical && !taskNotFound && Boolean(selectedLine);
   const overlayHoldsBoard = useWorkspaceLoading(WORKSPACE_LOADING_COPY.board, holdBoard);
+
+  if (taskNotFound) {
+    return (
+      <TaskPermalinkUnavailable
+        boardHref={selectedLine ? boardReturnHref : undefined}
+        workspaceHref={factoryOverviewPath(organizationId, routeSegment)}
+      />
+    );
+  }
 
   if (redirectCanonical && canonicalNumber) {
     return <Navigate to={workOrderDetailPath(organizationId, routeSegment, canonicalNumber, boardLineId)} replace />;
@@ -1084,6 +1088,28 @@ export function LinesPage() {
             planningEnabled={factory?.planning?.enabled !== false}
           />
         </div>
+      </div>
+    </div>
+  );
+}
+
+function TaskPermalinkUnavailable({ boardHref, workspaceHref }: { boardHref?: string; workspaceHref: string }) {
+  return (
+    <div className="flex min-h-full items-center justify-center bg-background px-6 text-foreground">
+      <div className="max-w-md rounded-lg border border-border bg-card p-8 text-center">
+        <div className="mx-auto mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+          <AlertTriangle className="h-5 w-5" aria-hidden />
+        </div>
+        <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-foreground">This task could not be opened.</h1>
+        <p className="mt-2 text-[13px] text-muted-foreground">
+          It may have been deleted or you may not have access to it.
+        </p>
+        <Link
+          href={boardHref ?? workspaceHref}
+          className="mt-6 inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-[13px] font-medium text-primary-foreground hover:opacity-90"
+        >
+          {boardHref ? "Back to board" : "Back to workspace"}
+        </Link>
       </div>
     </div>
   );

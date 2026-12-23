@@ -48,6 +48,10 @@ export function getApiErrorReason(error: unknown): string | null {
   return null;
 }
 
+export function isApiNotFound(error: unknown): boolean {
+  return getErrorField(error, "status") === 404;
+}
+
 function getErrorField(value: unknown, field: string): unknown {
   if (!value || typeof value !== "object" || !(field in value)) {
     return null;

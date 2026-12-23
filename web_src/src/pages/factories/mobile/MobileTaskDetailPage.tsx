@@ -15,7 +15,7 @@ import { type ReactNode } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 
 import { useFactoriesLayout } from "../layout/factoriesLayoutContext";
-import { firstFactoryLineId, workOrderBoardLineIdFromSearch } from "../lib/factoryPagePaths";
+import { factoryOverviewPath, firstFactoryLineId, workOrderBoardLineIdFromSearch } from "../lib/factoryPagePaths";
 import { factoryHomeColumnPath } from "../lib/boardColumnSearch";
 import { latestBacklogAnalysisRun, planningRunFailure, type BacklogAnalysisRun } from "../lib/backlogAnalysis";
 import {
@@ -75,16 +75,12 @@ export function MobileTaskDetailPage() {
   const taskPending = isLoading && !order;
   const boardLineId = taskBackLineId(search, locationState, factory, order, taskPending);
   const boardColumnKey = boardColumnKeyFromNavigationState(locationState);
-  const backToBoard = () => {
-    if (!boardLineId) {
-      return;
-    }
-    navigate(factoryHomeColumnPath(organizationId, routeSegment, boardColumnKey));
-  };
+  const boardHref = factoryHomeColumnPath(organizationId, routeSegment, boardColumnKey);
+  const backToBoard = () => navigate(boardHref);
 
   usePageTitle([order?.title ?? "Task", factory?.name ?? "Workspace"]);
 
-  if (isLoading && !order) {
+  if (taskPending) {
     return (
       <MobileTaskFrame onBack={backToBoard} backDisabled={!boardLineId}>
         <p className="px-4 py-8 text-[13px] text-muted-foreground">{MOBILE_TASK_COPY.loading}</p>
@@ -93,7 +89,10 @@ export function MobileTaskDetailPage() {
   }
   if (!order?.id || isError) {
     return (
-      <MobileTaskFrame onBack={backToBoard} backDisabled={!boardLineId}>
+      <MobileTaskFrame
+        onBack={boardLineId ? backToBoard : () => navigate(factoryOverviewPath(organizationId, routeSegment))}
+        backLabel={boardLineId ? MOBILE_TASK_COPY.back : MOBILE_TASK_COPY.backToWorkspace}
+      >
         <div className="px-4 py-8" data-testid="mobile-task-not-found">
           <p className="text-[15px] font-semibold text-foreground">{MOBILE_TASK_COPY.notFound}</p>
           <p className="mt-1 text-[13px] text-muted-foreground">{MOBILE_TASK_COPY.notFoundHelp}</p>
@@ -485,11 +484,13 @@ function MobileTaskHeader({ order, model }: { order: FactoriesWorkOrder; model: 
 function MobileTaskFrame({
   onBack,
   backDisabled = false,
+  backLabel = MOBILE_TASK_COPY.back,
   scroll = true,
   children,
 }: {
   onBack: () => void;
   backDisabled?: boolean;
+  backLabel?: string;
   scroll?: boolean;
   children: ReactNode;
 }) {
@@ -506,7 +507,7 @@ function MobileTaskFrame({
           data-testid="mobile-task-back"
         >
           <ArrowLeft className="size-4" aria-hidden />
-          {MOBILE_TASK_COPY.back}
+          {backLabel}
         </Button>
       </div>
       <div
