@@ -64,8 +64,8 @@ The automation does not use GitHub commit statuses. The feedback trigger
 authenticates the review author and binds the batch to its head. The fixer
 checks the findings and pushes at most one signed-off fix commit per batch.
 Forks and review fix commits receive review feedback without starting
-another fix. The automation leaves earlier review threads available for
-the maintainers.
+another fix. The fixer posts a summary and leaves inline review threads
+open for maintainers to verify and resolve.
 
 Run a manual review in a test factory before syncing production
 configuration. Confirm the configured agent can use its selected
