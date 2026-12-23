@@ -72,6 +72,7 @@ func TestHostExecutorRefinementSeparatesCheckoutAndAgentCredentials(t *testing.T
 }
 
 func TestHostExecutorBedrockCheckoutDoesNotReceiveAgentKey(t *testing.T) {
+	t.Setenv("RUNNER_SHELL_USE_PIPE", "1")
 	for _, planning := range []bool{false, true} {
 		name := "automation"
 		if planning {
@@ -92,7 +93,9 @@ func TestHostExecutorBedrockCheckoutDoesNotReceiveAgentKey(t *testing.T) {
 					{Command: `test -f checkout-complete && test "$AWS_BEARER_TOKEN_BEDROCK" = fixture-agent-key && test "$SUPERPLANE_BEDROCK_REGION" = eu-west-1 && printf 'ready'`},
 				},
 			}
-			exit, output, err := (&HostExecutor{TaskWorkDir: t.TempDir()}).Execute(t.Context(), task, nil, "")
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			exit, output, err := (&HostExecutor{TaskWorkDir: t.TempDir()}).Execute(ctx, task, nil, "")
 			if err != nil || exit != 0 || !strings.Contains(output, "ready") {
 				t.Fatalf("Bedrock agent did not receive its credentials after checkout: exit=%d err=%v", exit, err)
 			}
