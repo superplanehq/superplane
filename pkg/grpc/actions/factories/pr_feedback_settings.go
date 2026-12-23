@@ -16,6 +16,7 @@ type prFeedbackSettings struct {
 	IgnoreBots             bool
 	AddressAllBots         bool
 	FixSuperPlaneReviews   bool
+	PublishCheck           bool
 	AllowedBots            []string
 	CheckNames             []string
 	MaximumAttempts        int
@@ -122,6 +123,10 @@ func prFeedbackSettingsFromGraph(graph prFeedbackGraph, spec models.LiveCanvasSp
 			settings.Repository = repository
 		}
 		settings.RunnerIntegrationNames = runnerExtraIntegrationNames(findIntakeNode(spec.Nodes, graph.RunnerNodeID))
+	}
+	if !graph.isChecks() {
+		check := findIntakeNode(spec.Nodes, prFeedbackRunnerNodeID+"-check")
+		settings.PublishCheck = check != nil && check.ComponentName() == "github.setPullRequestCheckRun" && prFeedbackNodeBool(check, "enabled", true)
 	}
 
 	return settings.normalized()

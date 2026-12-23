@@ -231,3 +231,15 @@ func TestSuperPlaneReviewFixesRequireDiscussionOptIn(t *testing.T) {
 	_, err = parseFactoryConfigurationPRFeedbackSettings(models.FactoryPRFeedbackHandlerSourcePullRequestChecks, map[string]any{"fix_superplane_reviews": true})
 	require.Error(t, err)
 }
+
+func TestFeedbackCheckSettingRoundTripsOnlyForDiscussion(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		section := map[string]any{"publish_check": enabled}
+		discussion := models.FactoryPRFeedbackHandlerSourcePullRequestDiscussion
+		settings, err := parseFactoryConfigurationPRFeedbackSettings(discussion, section)
+		require.NoError(t, err)
+		require.Equal(t, enabled, exportFactoryConfigurationPRFeedbackSettings(discussion, settings)["publish_check"])
+		_, err = parseFactoryConfigurationPRFeedbackSettings(models.FactoryPRFeedbackHandlerSourcePullRequestChecks, section)
+		require.Error(t, err)
+	}
+}
