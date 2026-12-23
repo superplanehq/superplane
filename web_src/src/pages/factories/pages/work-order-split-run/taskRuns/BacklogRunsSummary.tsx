@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Frame, FrameHeader } from "@/components/reui/frame";
 import { cn } from "@/lib/utils";
 import { stageRunTime } from "../../../lib/stageRunPresentation";
@@ -16,12 +16,18 @@ export function BacklogRunsSummary({
   lead,
   total,
   children,
+  reveal,
 }: {
   lead: BacklogRunsLead;
   total: number;
   children: ReactNode;
+  reveal?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (reveal) setOpen(true);
+  }, [reveal]);
+  const expanded = open || reveal === true;
   const listId = useId();
   const others = total - 1;
   return (
@@ -31,7 +37,7 @@ export function BacklogRunsSummary({
           <button
             type="button"
             className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-[inherit] px-3 py-[9px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            aria-expanded={open}
+            aria-expanded={expanded}
             aria-controls={listId}
             onClick={() => setOpen((current) => !current)}
             data-testid="backlog-runs-summary"
@@ -50,15 +56,15 @@ export function BacklogRunsSummary({
             <ChevronRight
               className={cn(
                 "size-4 shrink-0 text-muted-foreground transition-transform duration-200",
-                open && "rotate-90",
+                expanded && "rotate-90",
               )}
               aria-hidden
             />
           </button>
         </FrameHeader>
       </Frame>
-      <div id={listId} hidden={!open} className="flex flex-col gap-3">
-        {open ? children : null}
+      <div id={listId} hidden={!expanded} className="flex flex-col gap-3">
+        {expanded ? children : null}
       </div>
     </>
   );
