@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# Run on disposable Linux with Docker, bubblewrap, iproute2, and Python 3.
+# Run on disposable Linux with Docker, bubblewrap, iproute2, Python 3, Git, and Node.js.
 # Pass the static Linux runner and agent test binaries built from this checkout.
 set -euo pipefail
 
 runner=$(realpath "${1:?pass the static Linux runner binary}")
 tests=$(realpath "${2:?pass the Linux agent test binary}")
+fixture_path=/usr/sbin:/usr/bin:/sbin:/bin
+for tool in git node; do
+  if ! env -i PATH="$fixture_path" "$tool" --version >/dev/null 2>&1; then
+    echo "Cannot run $tool on the fixture PATH ($fixture_path). Install it system-wide." >&2
+    exit 1
+  fi
+done
+
 # This image supplies Bash and a relative executable in its WORKDIR.
 image=docker.io/library/httpd@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc
 docker pull "$image"
 
 # The fixture namespace has no route to any live endpoint.
-sudo unshare --mount --net --propagation private bash -s -- "$runner" "$tests" "$image" <<'FIXTURE'
+sudo unshare --mount --net --propagation private bash -s -- "$runner" "$tests" "$image" "$fixture_path" <<'FIXTURE'
 set -euo pipefail
 work=$(mktemp -d)
 credentials_parent=/run/superplane-runner
@@ -57,7 +65,7 @@ fd00:ec2::254 metadata-v6.example
 10.19.0.1 private.example
 HOSTS
 mount --bind "$work/hosts" /etc/hosts
-env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
+env -i PATH="$4" HOME=/root \
   SUPERPLANE_EC2_ISOLATION_FIXTURE=1 SUPERPLANE_TEST_RUNNER="$1" SUPERPLANE_TEST_IMAGE="$3" \
   "$2" -test.run '^TestEC2TaskIsolationRuntime$' -test.v -test.timeout=35s
 FIXTURE
